@@ -42,7 +42,7 @@ serde_json = "1.0.150"
 # num-bigint: the arbitrary-precision integers behind the `nat` native extension.
 # In crates/antt-native and kernels/judge, which has the extensions built in
 # (docs/kernel/judge.md), and in antt-proved-wide, antt-values and antt-tactics; never antt-terms, which sees a natural as opaque bytes.
-num-bigint = "0.4.6"
+num-bigint = "0.5.1"
 
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"
