@@ -85,7 +85,7 @@ level-max-loop-i-preserved known =
           let below : known.loop-i.i < length a = grind_qf in
           moved a b _ _ _ _ _ _ _ _ _ (way.offsets-is ∙ way.push.ensures.value) (way.i-is ∙ way.i.is) way.j-is
             (omega, in-b, keeps-left a b known.loop-i.offsets known.loop-i.i known.loop-i.j _ found kept,
-              λ normal-a normal-b. 
+              λ normal-a normal-b.
                 let x = way.element-value.value in
                 let starts : Starts x.0 rest-b =
                     elim way.after-if-j-len-then-j-len.branch [
@@ -107,7 +107,7 @@ level-max-loop-i-preserved known =
                 moved a b _ _ _ _ _ _ _ _ _ (way.offsets-is ∙ right.offsets-is ∙ right.push-then-deref-deref.ensures.value)
                   (way.i-is ∙ right.i-is) (way.j-is ∙ right.j-is ∙ right.j.is)
                   (in-a, omega, keeps-right a b known.loop-i.offsets known.loop-i.i known.loop-i.j _ found kept,
-                    λ normal-a normal-b. 
+                    λ normal-a normal-b.
                       let y = right.element-value.value in
                       let starts : Starts y.0 rest-a =
                           elim right.after-if-i-len-else-i-len-2.branch [
@@ -121,7 +121,7 @@ level-max-loop-i-preserved known =
                         starts
                         (subst (λ rest. Ordered n rest-a rest known.loop-i.offsets) (drop_next b known.loop-i.j found)
                           (orders normal-a normal-b)))
-            | inr both ↦ 
+            | inr both ↦
                 let at-a : get_elem? a known.loop-i.i ≡ some both.element-value-3.value = grind_qf in
                 let at-a-2 : get_elem? a known.loop-i.i ≡ some both.element-value-4.value = grind_qf in
                 let at-b : get_elem? b known.loop-i.j ≡ some both.element-value-5.value = grind_qf in
@@ -141,7 +141,7 @@ level-max-loop-i-preserved known =
                   (way.i-is ∙ both.i-is ∙ both.i.is) (way.j-is ∙ both.j-is ∙ both.j.is)
                   (omega, omega,
                     keeps-both a b known.loop-i.offsets known.loop-i.i known.loop-i.j _ _ at-a at-b omega kept,
-                    λ normal-a normal-b. 
+                    λ normal-a normal-b.
                       let x = both.element-value-3.value in
                       let y = both.element-value-5.value in
                       ordered-both n x y (x.0, larger x.1 y.1) (drop (known.loop-i.i + 1) a) (drop (known.loop-i.j + 1) b)

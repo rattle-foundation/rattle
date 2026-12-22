@@ -1,0 +1,2 @@
+# Copies of the kernels' fixtures, byte for byte: corpus/reference.tsv holds their hashes.
+tests/library/*.core.antt -whitespace

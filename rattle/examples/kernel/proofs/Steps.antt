@@ -151,7 +151,7 @@ steps-under_dimensions-loop-r-preserved known = grind (reverse-cons, append_asso
 last : (l : List Tree) {x : Tree} → get_elem? l (length l - 1) ≡ some x → l ≡ take (length l - 1) l ++ [ x ]
 last [] found = grind
 last (y ∷ []) found = grind
-last (y ∷ z ∷ l) {x = x} found = 
+last (y ∷ z ∷ l) {x = x} found =
     let there : get_elem? (z ∷ l) (length (z ∷ l) - 1) ≡ some x = grind in
     let before : z ∷ l ≡ take (length (z ∷ l) - 1) (z ∷ l) ++ [ x ] = last (z ∷ l) there in
     grind
