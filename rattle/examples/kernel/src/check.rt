@@ -1,0 +1,536 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The typing rules. Introductions are checked and eliminations inferred, as in theory.md, R4.
+
+use crate::cof::{clauses, equivalent, has_symbol, holds};
+use crate::conv::{rows_at, tubes_at};
+use crate::eval::{Fields, Kernel};
+use crate::level::{self, Level};
+use crate::scope::Fault;
+use crate::steps::{live, under_dimensions};
+use crate::term::{T, Label, Term, apply, at_levels, instantiate, instantiate_all, node, number, replace_free, universe, unwind};
+use crate::tree::BinderSort;
+use crate::universe::{Composite, VType, tubes_of};
+
+pub fn distinct(labels: &[(Label, T)]) -> bool {
+    for i in 0..labels.len() {
+        for j in 0..i {
+            if labels[i].0 == labels[j].0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+impl Kernel {
+    /// 0, 1 or a variable of 𝕀.
+    pub fn is_dimension(&self, r: &T) -> bool {
+        match &r.term {
+            Term::Zero | Term::One => true,
+            Term::Free(i) => matches!(&self.context[*i as usize].ty.term, Term::Interval),
+            _ => false,
+        }
+    }
+
+    /// The level of a type, which is Kan.
+    pub fn is_type(&mut self, t: &T) -> Result<Level, Fault> {
+        match self.sort_of(t)? {
+            Some(l) => Ok(l),
+            None => Err(Fault::No("ExpectedType")),
+        }
+    }
+
+    /// A type for `coe` or `hcom`.
+    fn is_kan(&mut self, t: &T) -> Result<(), Fault> {
+        match self.is_type(t) {
+            Ok(_) => Ok(()),
+            Err(Fault::No("ExpectedType")) => Err(Fault::No("NotKan")),
+            Err(fault) => Err(fault),
+        }
+    }
+
+    /// The level of a type, or None for a pretype.
+    pub fn sort_of(&mut self, t: &T) -> Result<Option<Level>, Fault> {
+        match &t.term {
+            Term::Pi(a, b) => {
+                self.step()?;
+                if let Term::Proof(phi) = &a.term {
+                    let b = instantiate(b, &node(Term::Star));
+                    let outer = self.assumed.clone();
+                    for clause in clauses(&outer, phi) {
+                        self.assumed = clause;
+                        let _ = self.sort_of(&b)?;
+                    }
+                    self.assumed = outer;
+                    return Ok(None);
+                }
+                let first = match &a.term {
+                    Term::Interval | Term::Cofibration => None,
+                    _ => self.sort_of(a)?,
+                };
+                let x = self.assume(a);
+                let second = self.sort_of(&instantiate(b, &x))?;
+                self.forget();
+                Ok(match (first, second) {
+                    (Some(l), Some(k)) => Some(level::max(&l, &k)),
+                    _ => None,
+                })
+            }
+            Term::Sub(a, phi, u) => {
+                let _ = self.sort_of(a)?;
+                self.check_under(phi, u, a)?;
+                Ok(None)
+            }
+            Term::System(rows) => {
+                self.covers(rows)?;
+                let mut sort = None;
+                for i in 0..rows.len() {
+                    let outer = self.assumed.clone();
+                    let mut own = None;
+                    for clause in clauses(&outer, &rows[i].0) {
+                        self.assumed = clause;
+                        let found = self.sort_of(&rows[i].1)?;
+                        if *own.get_or_insert(found.clone()) != found {
+                            return Err(Fault::No("ExpectedType"));
+                        }
+                    }
+                    self.assumed = outer;
+                    self.agree_with_earlier(None, rows, i)?;
+                    if let Some(found) = own {
+                        if *sort.get_or_insert(found.clone()) != found {
+                            return Err(Fault::No("ExpectedType"));
+                        }
+                    }
+                }
+                match sort {
+                    Some(sort) => Ok(sort),
+                    None => Err(Fault::No("ExpectedType")),
+                }
+            }
+            Term::Let(a, value, body) => {
+                let x = self.binding(a, value)?;
+                let sort = self.sort_of(&instantiate(body, &x))?;
+                self.forget();
+                Ok(sort)
+            }
+            _ => {
+                let ty = self.infer(t)?;
+                let ty = self.whnf(&ty)?;
+                match &ty.term {
+                    Term::Type(l) => Ok(Some(l.clone())),
+                    _ => Err(Fault::No("ExpectedType")),
+                }
+            }
+        }
+    }
+
+    /// The variable of a `let`, whose type and term are checked.
+    fn binding(&mut self, a: &T, value: &T) -> Result<T, Fault> {
+        let _ = self.sort_of(a)?;
+        self.check(value, a)?;
+        Ok(self.define(a, value))
+    }
+
+    pub fn check_under(&mut self, phi: &T, t: &T, ty: &T) -> Result<(), Fault> {
+        let outer = self.assumed.clone();
+        for clause in clauses(&outer, phi) {
+            self.assumed = clause;
+            self.check(t, ty)?;
+        }
+        self.assumed = outer;
+        Ok(())
+    }
+
+    /// Two terms, or two types, are equal where the cofibration holds.
+    pub fn meet(&mut self, phi: &T, ty: Option<&T>, a: &T, b: &T) -> Result<(), Fault> {
+        if self.equal_under(phi, ty, a, b)? { Ok(()) } else { Err(Fault::No("BoundaryMismatch")) }
+    }
+
+    /// Some face holds.
+    fn covers(&self, rows: &[(T, T)]) -> Result<(), Fault> {
+        if live(&self.assumed, rows).is_some() { Ok(()) } else { Err(Fault::No("CofibrationNotEntailed")) }
+    }
+
+    /// The component is equal to each one before it where both faces hold.
+    fn agree_with_earlier(&mut self, ty: Option<&T>, rows: &[(T, T)], i: usize) -> Result<(), Fault> {
+        for j in 0..i {
+            let both = node(Term::And(rows[j].0.clone(), rows[i].0.clone()));
+            self.meet(&both, ty, &rows[j].1, &rows[i].1)?;
+        }
+        Ok(())
+    }
+
+    fn agree(&mut self, ty: &T, rows: &[(T, T)]) -> Result<(), Fault> {
+        for i in 0..rows.len() {
+            self.agree_with_earlier(Some(ty), rows, i)?;
+        }
+        Ok(())
+    }
+
+    /// L1 to L3 without the cover: each component has the type under its face, and they agree.
+    pub fn check_partial(&mut self, rows: &[(T, T)], ty: &T) -> Result<(), Fault> {
+        for row in rows {
+            self.check_under(&row.0, &row.1, ty)?;
+        }
+        self.agree(ty, rows)
+    }
+
+    /// An argument of a function over this.
+    fn check_argument(&mut self, x: &T, domain: &T) -> Result<(), Fault> {
+        match &domain.term {
+            Term::Interval => match &x.term {
+                _ if self.is_dimension(x) => Ok(()),
+                _ => Err(Fault::No("ExpectedDimension")),
+            },
+            Term::Cofibration => match &x.term {
+                Term::Eq(_, _) | Term::And(_, _) | Term::Or(_, _) | Term::Top | Term::Bot | Term::Symbol(_, _) => Ok(()),
+                Term::Free(i) if matches!(&self.context[*i as usize].ty.term, Term::Cofibration) => Ok(()),
+                _ => Err(Fault::No("ExpectedCofibration")),
+            },
+            Term::Proof(phi) => {
+                if !matches!(&x.term, Term::Star) {
+                    return Err(Fault::No("TypeMismatch"));
+                }
+                if holds(&self.assumed, phi) { Ok(()) } else { Err(Fault::No("CofibrationNotEntailed")) }
+            }
+            _ => self.check(x, domain),
+        }
+    }
+
+    /// The types of a telescope, under the values of what is outside of it, the innermost first: the least level that holds them all. Its variables
+    /// stay in the context, and `values` gets them.
+    pub fn telescope(&mut self, fields: &[(Label, T)], values: &mut Vec<T>) -> Result<Level, Fault> {
+        let mut sum = level::constant(0);
+        for field in fields {
+            let ty = instantiate_all(&field.1, values);
+            let l = self.is_type(&ty)?;
+            sum = level::max(&sum, &l);
+            let x = self.assume(&ty);
+            values.insert(0, x);
+        }
+        Ok(sum)
+    }
+
+    pub fn infer(&mut self, t: &T) -> Result<T, Fault> {
+        self.step()?;
+        match &t.term {
+            Term::Bound(_) => Err(Fault::No("UnboundVariable")),
+            Term::Free(x) => match &self.context[*x as usize].ty.term {
+                Term::Interval | Term::Cofibration => Err(Fault::No("ExpectedDimension")),
+                _ => Ok(self.context[*x as usize].ty.clone()),
+            },
+            Term::Type(l) => Ok(universe(level::plus(l, 1))),
+            Term::Pi(_, _) => match self.sort_of(t)? {
+                Some(l) => Ok(universe(l)),
+                None => Err(Fault::No("TypeMismatch")),
+            },
+            Term::App(f, x) => {
+                let ty = self.infer(f)?;
+                let ty = self.whnf(&ty)?;
+                let Term::Pi(domain, codomain) = &ty.term else {
+                    return Err(Fault::No("ExpectedFunction"));
+                };
+                self.check_argument(x, domain)?;
+                Ok(instantiate(codomain, x))
+            }
+            Term::Let(a, value, body) => {
+                let x = self.binding(a, value)?;
+                let ty = self.infer(&instantiate(body, &x))?;
+                self.forget();
+                Ok(replace_free(&ty, self.context.len() as u32, value))
+            }
+            Term::The(a, t) => {
+                let _ = self.sort_of(a)?;
+                self.check(t, a)?;
+                Ok(a.clone())
+            }
+            Term::RecTy(fields) => {
+                if !distinct(fields) {
+                    return Err(Fault::No("InvalidRecordType"));
+                }
+                let l = self.telescope(fields, &mut Vec::new())?;
+                for _ in 0..fields.len() {
+                    self.forget();
+                }
+                Ok(universe(l))
+            }
+            Term::Proj(r, label) => {
+                let ty = self.infer(r)?;
+                let ty = self.whnf(&ty)?;
+                let Some(record) = self.fields(&ty) else {
+                    return Err(Fault::No("ExpectedRecord"));
+                };
+                match record.find(*label) {
+                    Some(k) => Ok(record.of(k, r)),
+                    None => Err(Fault::No("UnknownField")),
+                }
+            }
+            // (the walk of class.rt has counted the levels)
+            Term::Def(d, levels) => Ok(self.instance(self.definitions[*d as usize].ty.clone(), levels)),
+            Term::Record(r, levels) => Ok(self.instance(self.records[*r as usize].ty.clone(), levels)),
+            Term::Sort(s, levels) => Ok(self.instance(self.sorts[*s as usize].ty.clone(), levels)),
+            Term::Elim(s, levels) => Ok(self.eliminator_type(*s, levels)),
+            Term::PathCon(c, levels) => match self.path_constructor_type(*c, levels) {
+                Some(ty) => Ok(ty),
+                None => Err(Fault::No("CannotInfer")),
+            },
+            Term::Fcoe(r, s, line, t) => self.infer_fcoe(r, s, line, t),
+            Term::Tcoe(r, s, line, indices, t) => self.infer_tcoe(r, s, line, indices, t),
+            Term::Ext(n, family, rows) => self.infer_ext(*n, family, rows),
+            Term::At(e, rs) => {
+                let ty = self.infer(e)?;
+                let ty = self.whnf(&ty)?;
+                match &ty.term {
+                    Term::Ext(n, family, _) if *n as usize == rs.len() => Ok(under_dimensions(family, rs)),
+                    _ => Err(Fault::No("ExpectedPath")),
+                }
+            }
+            Term::Out(t) => {
+                let ty = self.infer(t)?;
+                let ty = self.whnf(&ty)?;
+                match &ty.term {
+                    Term::Sub(a, _, _) => Ok(a.clone()),
+                    _ => Err(Fault::No("TypeMismatch")),
+                }
+            }
+            Term::Coe(r, s, line, t) => {
+                let z = self.assume_dimension();
+                self.is_kan(&instantiate(line, &z))?;
+                self.forget();
+                self.check(t, &instantiate(line, r))?;
+                Ok(instantiate(line, s))
+            }
+            Term::V(r, a, b, e) => Ok(universe(self.v_formation(&VType::new(r, a, b, e))?)),
+            Term::Vproj(r, a, b, e, t) => {
+                let v = VType::new(r, a, b, e);
+                let _ = self.v_formation(&v)?;
+                self.check(t, &v.ty())?;
+                Ok(b.clone())
+            }
+            Term::Cap(r, s, a, tubes, t) => {
+                let ty = self.composite_formation(&Composite::new(r, s, a, tubes))?;
+                self.check(t, &ty)?;
+                Ok(a.clone())
+            }
+            Term::Hcom(r, _, a, tubes, cap) => {
+                self.is_kan(a)?;
+                self.check(cap, a)?;
+                self.check_tubes(r, a, tubes, cap)?;
+                Ok(a.clone())
+            }
+            Term::Zero | Term::One => Err(Fault::No("ExpectedDimension")),
+            Term::Eq(_, _) | Term::And(_, _) | Term::Or(_, _) | Term::Top | Term::Bot | Term::Symbol(_, _) => Err(Fault::No("ExpectedCofibration")),
+            _ => Err(Fault::No("CannotInfer")),
+        }
+    }
+
+    /// N5: the parameters stand still along the line, and the sort has an index.
+    fn infer_fcoe(&mut self, r: &T, s: &T, line: &T, t: &T) -> Result<T, Fault> {
+        let z = self.assume_dimension();
+        let along = instantiate(line, &z);
+        let _ = self.is_type(&along)?;
+        let along = self.whnf(&along)?;
+        let start = instantiate(line, r);
+        let at_r = self.whnf(&start)?;
+        let (Some((sort, levels, arguments)), Some((_, _, first))) = (self.sort_instance(&along), self.sort_instance(&at_r)) else {
+            return Err(Fault::No("ExpectedDataType"));
+        };
+        let np = self.data_of(sort).params;
+        if arguments.len() == np {
+            return Err(Fault::No("ExpectedDataType"));
+        }
+        // (the sort's constant at two lists of parameters, whose type goes through them one by one)
+        let head = node(Term::Sort(sort, levels));
+        if !self.equal_types(&apply(&head, &arguments[0..np]), &apply(&head, &first[0..np]))? {
+            return Err(Fault::No("TypeMismatch"));
+        }
+        self.forget();
+        self.check(t, &start)?;
+        Ok(instantiate(line, s))
+    }
+
+    /// N6. The walk of class.rt has made sure that the line is a sort's name, applied.
+    fn infer_tcoe(&mut self, r: &T, s: &T, line: &T, indices: &[T], t: &T) -> Result<T, Fault> {
+        let (head, params) = unwind(line);
+        let Term::Sort(sort, levels) = &head.term else {
+            return Err(Fault::No("ExpectedDataType"));
+        };
+        let telescope = self.sorts[*sort as usize].indices.clone();
+        if params.len() != self.data_of(*sort).params || telescope.len() == 0 {
+            return Err(Fault::No("ExpectedDataType"));
+        }
+        let z = self.assume_dimension();
+        let _ = self.infer(&instantiate(line, &z))?;
+        self.forget();
+        if indices.len() != telescope.len() {
+            return Err(Fault::No("IndexMismatch"));
+        }
+        let start = instantiate(line, r);
+        let mut values = Vec::new();
+        for param in unwind(&start).1 {
+            values.insert(0, param);
+        }
+        for k in 0..indices.len() {
+            self.check(&indices[k], &instantiate_all(&at_levels(&telescope[k], levels), &values))?;
+            values.insert(0, indices[k].clone());
+        }
+        self.check(t, &apply(&start, indices))?;
+        Ok(self.tcoe_type(r, s, line, indices))
+    }
+
+    /// P4.1. The faces are formed from the type's own dimensions alone, and each can hold.
+    fn infer_ext(&mut self, n: u32, family: &T, rows: &[(T, T)]) -> Result<T, Fault> {
+        for row in rows {
+            // (a variable that is bound outside of the type is one of the context by now)
+            if row.0.free > 0 || has_symbol(&row.0) {
+                return Err(Fault::No("ExtBoundaryScope"));
+            }
+        }
+        let rs = self.assume_dimensions(n);
+        let family = under_dimensions(family, &rs);
+        let l = self.is_type(&family)?;
+        let rows = rows_at(rows, &rs);
+        for row in &rows {
+            if clauses(&self.assumed, &row.0).len() == 0 {
+                return Err(Fault::No("ExtBoundaryScope"));
+            }
+        }
+        self.check_partial(&rows, &family)?;
+        self.forget_dimensions(n);
+        Ok(universe(l))
+    }
+
+    /// The tubes of a composite from r in the type: each meets the cap at r, and they agree.
+    pub fn check_tubes(&mut self, r: &T, ty: &T, tubes: &[(T, T)], cap: &T) -> Result<(), Fault> {
+        for tube in tubes {
+            let z = self.assume_dimension();
+            self.check_under(&tube.0, &instantiate(&tube.1, &z), ty)?;
+            self.forget();
+            self.meet(&tube.0, Some(ty), &instantiate(&tube.1, r), cap)?;
+        }
+        let z = self.assume_dimension();
+        self.agree(ty, &tubes_at(tubes, &z))?;
+        self.forget();
+        Ok(())
+    }
+
+    /// `ty` is a type or a pretype.
+    pub fn check(&mut self, t: &T, ty: &T) -> Result<(), Fault> {
+        self.step()?;
+        match &t.term {
+            Term::Lam(sort, body) => {
+                let ty = self.whnf(ty)?;
+                let Term::Pi(domain, codomain) = &ty.term else {
+                    return Err(Fault::No("ExpectedFunction"));
+                };
+                let fits = match &domain.term {
+                    Term::Interval => *sort == BinderSort::Interval,
+                    Term::Cofibration => *sort == BinderSort::Cof,
+                    Term::Proof(_) => false,
+                    _ => *sort == BinderSort::Term,
+                };
+                if !fits {
+                    return Err(Fault::No("ExpectedFunction"));
+                }
+                let x = self.assume(domain);
+                self.check(&instantiate(body, &x), &instantiate(codomain, &x))?;
+                self.forget();
+                Ok(())
+            }
+            Term::LamProof(phi, body) => {
+                let ty = self.whnf(ty)?;
+                let Term::Pi(domain, codomain) = &ty.term else {
+                    return Err(Fault::No("ExpectedFunction"));
+                };
+                let Term::Proof(psi) = &domain.term else {
+                    return Err(Fault::No("ExpectedFunction"));
+                };
+                if !equivalent(&self.assumed, phi, psi) {
+                    return Err(Fault::No("TypeMismatch"));
+                }
+                let x = node(Term::Star);
+                self.check_under(phi, &instantiate(body, &x), &instantiate(codomain, &x))
+            }
+            Term::System(rows) => {
+                self.covers(rows)?;
+                self.check_partial(rows, ty)
+            }
+            Term::In(t) => {
+                let ty = self.whnf(ty)?;
+                let Term::Sub(base, phi, u) = &ty.term else {
+                    return Err(Fault::No("TypeMismatch"));
+                };
+                self.check(t, base)?;
+                self.meet(phi, Some(base), t, u)
+            }
+            Term::Cube(_) => {
+                let ty = self.whnf(ty)?;
+                let Term::Ext(n, family, rows) = &ty.term else {
+                    return Err(Fault::No("ExpectedPath"));
+                };
+                let mut body = t.clone();
+                for _ in 0..*n {
+                    body = match &body.clone().term {
+                        Term::Cube(b) => b.clone(),
+                        _ => return Err(Fault::No("ExpectedPath")),
+                    };
+                }
+                let rs = self.assume_dimensions(*n);
+                let body = under_dimensions(&body, &rs);
+                let family = under_dimensions(family, &rs);
+                self.check(&body, &family)?;
+                for row in rows_at(rows, &rs) {
+                    self.meet(&row.0, Some(&family), &body, &row.1)?;
+                }
+                self.forget_dimensions(*n);
+                Ok(())
+            }
+            Term::Vin(r, a, b, e, u, v) => self.check_vin(&VType::new(r, a, b, e), u, v, ty),
+            Term::Box(r, s, a, sides, cap) => self.check_box(&Composite::new(r, s, a, &tubes_of(sides)), sides, cap, ty),
+            Term::Rec(literal) => {
+                let ty = self.whnf(ty)?;
+                match self.fields(&ty) {
+                    Some(record) => self.check_literal(literal, &record),
+                    None => Err(Fault::No("ExpectedRecord")),
+                }
+            }
+            Term::Con(c, fields) => {
+                let ty = self.whnf(ty)?;
+                self.check_constructor_term(*c, fields, &ty)
+            }
+            // `suc zero` is of the type, and `zero` of the type of its field. Both are constructors of one sort without arguments, so the two types are one
+            Term::Number(zero, suc, _) => {
+                let ty = self.whnf(ty)?;
+                self.check_constructor_term(*suc, &[number(*zero, *suc, 0)], &ty)
+            }
+            Term::Let(a, value, body) => {
+                let x = self.binding(a, value)?;
+                self.check(&instantiate(body, &x), ty)?;
+                self.forget();
+                Ok(())
+            }
+            _ => {
+                let found = self.infer(t)?;
+                if self.equal_types(&found, ty)? { Ok(()) } else { Err(Fault::No("TypeMismatch")) }
+            }
+        }
+    }
+
+    /// The literal has the record type's fields, in its order.
+    fn check_literal(&mut self, literal: &[(Label, T)], record: &Fields) -> Result<(), Fault> {
+        if literal.len() != record.fields.len() {
+            return Err(Fault::No("FieldMismatch"));
+        }
+        for k in 0..literal.len() {
+            if literal[k].0 != record.fields[k].0 {
+                return Err(Fault::No("FieldMismatch"));
+            }
+        }
+        for k in 0..literal.len() {
+            self.check(&literal[k].1, &record.in_literal(k, literal))?;
+        }
+        Ok(())
+    }
+}

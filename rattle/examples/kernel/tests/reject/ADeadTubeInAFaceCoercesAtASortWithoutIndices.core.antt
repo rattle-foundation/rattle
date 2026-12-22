@@ -1,0 +1,8 @@
+-- expect: reject [InvalidSignature] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `fcoe` stands in a face only at a sort that has an index, in a dead tube too.
+
+data D : Type 0 where
+  a : D
+  p : (i : 𝕀) → D [i = 0 ↦ hcom 0 1 D [i = 1 ↦ _. fcoe 0 1 (_. D) a] a]

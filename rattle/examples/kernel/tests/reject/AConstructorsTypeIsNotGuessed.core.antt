@@ -1,0 +1,10 @@
+-- expect: reject [CannotInfer] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- R4: a constructor is checked and not inferred.
+
+data N : Type 0 where
+  zero : N
+
+t : N
+t = (λ x. x) zero

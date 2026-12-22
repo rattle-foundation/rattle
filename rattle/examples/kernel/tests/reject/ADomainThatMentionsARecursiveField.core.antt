@@ -1,0 +1,7 @@
+-- expect: reject [NotStrictlyPositive] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- sig-R1: no infinitary domain mentions a recursive field.
+
+data D (F : (X : Type 1) → X → Type 0) : Type 0 where
+  c : (x : D F) → ({} → F (Type 0) x → D F) → D F

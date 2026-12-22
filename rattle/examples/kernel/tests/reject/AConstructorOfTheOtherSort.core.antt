@@ -1,0 +1,11 @@
+-- expect: reject [ExpectedDataType] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N2: also within one declaration.
+
+data C : Type 0 | D : Type 0 where
+  c : C
+  d : D
+
+t : C
+t = d

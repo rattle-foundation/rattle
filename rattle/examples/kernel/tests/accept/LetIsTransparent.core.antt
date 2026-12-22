@@ -1,0 +1,31 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- What a `let` binds is the value itself, in the body and in the type of the body.
+
+one : (A : Type 0) (B : A → Type 0) (a : A) → B a → B a
+one = λ A B a b. let x : A = a in the (B x) b
+
+two : (A : Type 0) → A → A
+two = λ A a. let F : Type 0 → Type 0 = λ X. X → X in let id : F A = λ x. x in id a
+
+three : (A : Type 0) (P : A → Type 0) (a : A) (p : P a) → P a
+three = λ A P a p. (let y : A = a in let q : P y = p in q)
+
+inferred : (A : Type 0) (P : A → Type 0) (f : (x : A) → P x) (a : A) → P a
+inferred = λ A P f a. (let y : A = a in f y)
+
+applied : (A : Type 0) (P : A → Type 0) (f : (x : A) → P x) (a : A) → P a
+applied = λ A P f a. (let g : (x : A) → P x = f in g) a
+
+in-a-type : (A : Type 0) (a : A) → let B : Type 0 = A in B
+in-a-type = λ A a. a
+
+under : (A : Type 0) → let B : Type 0 = A → A in B → B
+under = λ A f x. let g : A → A = f in g (g x)
+
+fields : Type 1
+fields = let U : Type 2 = Type 1 in {A : Type 0; f : let B : Type 0 = A in B → A}
+
+out-of-scope : (A B : Type 0) (P : A → Type 0) (f : (x : A) → B → P x) (a : A) → B → P a
+out-of-scope = λ A B P f a b. (let y : A = a in f y) b

@@ -1,0 +1,94 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A term with no level parameter is the same under every assignment.
+from RattleGenerated.Prelude use ThisTarget
+mod Instances ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ
+from Rattle.kernel.specs.Instances use
+    level_at, many, many_fields, many_levels, many_rows, many_sides, many_trees, read, read_fields, read_rows, read_sides, read_trees
+from Rattle.kernel.specs.Levels use Assignment
+from Rattle.kernel.specs.Trees use
+    Fields, Rows, Sides, Tree, Trees,
+    app, at_dimensions, both, bottom, bound, box, cap, coerce, coerce_formal, coerce_total, cofibration, compose, constructor_of, cube, define,
+    definition, dimension_one, dimension_zero, either, eliminator, equal, extension, extent, extent_in, extent_out, field, free, interval, lam,
+    lam_proof, no_field, no_row, no_side, no_tree, number, path_constructor, pi, project, proof, record_constant, record_type, row, side, sort, star,
+    symbol, system, the, top, tree, tuple, universe, v_in, v_project, v_type
+from native.List use length
+from std.List use List, map, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+mod _ {ρ σ : Assignment} where
+  same_level : (l : ℕ × List (ℕ × ℕ)) → length l.1 ≡ 0 → level_at ρ l ≡ level_at σ l
+  same_level (_, []) _ = refl
+  same_level (_, _ ∷ _) some = absurd omega
+
+  same_levels : (ls : List (ℕ × List (ℕ × ℕ))) → many_levels ls ≡ 0 → map (level_at ρ) ls ≡ map (level_at σ) ls
+  same_levels [] _ = refl
+  same_levels (l ∷ ls) none = λ i. same_level l omega i ∷ same_levels ls omega i
+
+  mutual
+    pub same : (t : Tree) → many t ≡ 0 → read ρ t ≡ read σ t
+    same (bound _) _ = refl
+    same (free _) _ = refl
+    same (universe l) none = λ i. universe (same_level l omega i)
+    same (pi a b) none = λ i. pi (same a omega i) (same b omega i)
+    same (lam n b) none = λ i. lam n (same b omega i)
+    same (app a b) none = λ i. app (same a omega i) (same b omega i)
+    same (define a b c) none = λ i. define (same a omega i) (same b omega i) (same c omega i)
+    same (the a b) none = λ i. the (same a omega i) (same b omega i)
+    same (record_type fs) none = λ i. record_type (same_fields fs omega i)
+    same (tuple fs) none = λ i. tuple (same_fields fs omega i)
+    same (project a n) none = λ i. project (same a omega i) n
+    same (definition n ls) none = λ i. definition n (same_levels ls omega i)
+    same (record_constant n ls) none = λ i. record_constant n (same_levels ls omega i)
+    same (sort n ls) none = λ i. sort n (same_levels ls omega i)
+    same (constructor_of n ts) none = λ i. constructor_of n (same_trees ts omega i)
+    same (number _ _ _) _ = refl
+    same (path_constructor n ls) none = λ i. path_constructor n (same_levels ls omega i)
+    same (eliminator n ls) none = λ i. eliminator n (same_levels ls omega i)
+    same dimension_zero _ = refl
+    same dimension_one _ = refl
+    same interval _ = refl
+    same cofibration _ = refl
+    same (proof a) none = λ i. proof (same a omega i)
+    same star _ = refl
+    same (lam_proof a b) none = λ i. lam_proof (same a omega i) (same b omega i)
+    same (equal a b) none = λ i. equal (same a omega i) (same b omega i)
+    same (both a b) none = λ i. both (same a omega i) (same b omega i)
+    same (either a b) none = λ i. either (same a omega i) (same b omega i)
+    same top _ = refl
+    same bottom _ = refl
+    same (symbol _ _) _ = refl
+    same (extent a b c) none = λ i. extent (same a omega i) (same b omega i) (same c omega i)
+    same (extent_in a) none = λ i. extent_in (same a omega i)
+    same (extent_out a) none = λ i. extent_out (same a omega i)
+    same (system rs) none = λ i. system (same_rows rs omega i)
+    same (extension n b rs) none = λ i. extension n (same b omega i) (same_rows rs omega i)
+    same (cube a) none = λ i. cube (same a omega i)
+    same (at_dimensions a ts) none = λ i. at_dimensions (same a omega i) (same_trees ts omega i)
+    same (coerce a b c d) none = λ i. coerce (same a omega i) (same b omega i) (same c omega i) (same d omega i)
+    same (coerce_formal a b c d) none = λ i. coerce_formal (same a omega i) (same b omega i) (same c omega i) (same d omega i)
+    same (coerce_total a b c ts e) none = λ i. coerce_total (same a omega i) (same b omega i) (same c omega i) (same_trees ts omega i) (same e omega i)
+    same (v_type a b c d) none = λ i. v_type (same a omega i) (same b omega i) (same c omega i) (same d omega i)
+    same (v_in a b c d e g) none = λ i. v_in (same a omega i) (same b omega i) (same c omega i) (same d omega i) (same e omega i) (same g omega i)
+    same (v_project a b c d e) none = λ i. v_project (same a omega i) (same b omega i) (same c omega i) (same d omega i) (same e omega i)
+    same (box a b c ss e) none = λ i. box (same a omega i) (same b omega i) (same c omega i) (same_sides ss omega i) (same e omega i)
+    same (cap a b c rs e) none = λ i. cap (same a omega i) (same b omega i) (same c omega i) (same_rows rs omega i) (same e omega i)
+    same (compose a b c rs e) none = λ i. compose (same a omega i) (same b omega i) (same c omega i) (same_rows rs omega i) (same e omega i)
+
+    same_trees : (ts : Trees) → many_trees ts ≡ 0 → read_trees ρ ts ≡ read_trees σ ts
+    same_trees no_tree _ = refl
+    same_trees (tree t ts) none = λ i. tree (same t omega i) (same_trees ts omega i)
+
+    same_fields : (fs : Fields) → many_fields fs ≡ 0 → read_fields ρ fs ≡ read_fields σ fs
+    same_fields no_field _ = refl
+    same_fields (field n t fs) none = λ i. field n (same t omega i) (same_fields fs omega i)
+
+    same_rows : (rs : Rows) → many_rows rs ≡ 0 → read_rows ρ rs ≡ read_rows σ rs
+    same_rows no_row _ = refl
+    same_rows (row a b rs) none = λ i. row (same a omega i) (same b omega i) (same_rows rs omega i)
+
+    same_sides : (ss : Sides) → many_sides ss ≡ 0 → read_sides ρ ss ≡ read_sides σ ss
+    same_sides no_side _ = refl
+    same_sides (side a b c ss) none = λ i. side (same a omega i) (same b omega i) (same c omega i) (same_sides ss omega i)

@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: and so is the order.
+
+t : (A : Type 0) → {f : A; g : A} → {g : A; f : A}
+t = λ A r. r

@@ -1,0 +1,57 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Infinitary fields, records in fields, data inside data as an external field, and a sort at a level that its fields give.
+
+data W {α β} (S : Type α) (P : S → Type β) : Type (α ⊔ β) where
+  sup : (s : S) → (P s → W S P) → W S P
+
+fold {α β κ} : (S : Type α) (P : S → Type β) (A : Type κ) → ((s : S) → (P s → A) → A) → W {α, β} S P → A
+fold = λ S P A f. elim W {α, β, κ} S P (λ _. A) (λ s _ h. f s h)
+
+folds : (S : Type 0) (P : S → Type 0) (A : Type 0) (f : (s : S) → (P s → A) → A) (s : S) (g : P s → W {0, 0} S P) (Q : A → Type 0) → Q (fold {0, 0, 0} S P A f (sup s g)) → Q (f s (λ p. fold {0, 0, 0} S P A f (g p)))
+folds = λ S P A f s g Q q. q
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+data Ord : Type 0 where
+  zero : Ord
+  next : Ord → Ord
+  limit : (N → Ord) → Ord
+  twice : (N → N → Ord) → (x : Ord) → Ord
+
+numbers : N → Ord
+numbers = elim N {0} (λ _. Ord) Ord.zero (λ _ h. next h)
+
+plus : Ord → Ord → Ord
+plus = λ x y. elim Ord {0} (λ _. Ord) y (λ _ h. next h) (λ _ h. limit h) (λ _ h _ k. twice h k) x
+
+infinite : (P : Ord → Type 0) → P (plus (limit numbers) (next Ord.zero)) → P (limit (λ n. plus (numbers n) (next Ord.zero)))
+infinite = λ P p. p
+
+record Pair (A : Type 0) (B : Type 0) : Type 0 where
+  fst : A
+  snd : B
+
+data Rose (A : Type 0) : Type 0 | Forest : Type 0 where
+  rose : Pair A N → Forest A → Rose A
+  none : Forest A
+  more : Rose A → Forest A → Forest A
+
+size : (A : Type 0) → Rose A → N
+size = λ A. elim Rose {0} A (λ _. N) (λ _. N) (λ p _ h. suc (elim N {0} (λ _. N) h (λ _ k. suc k) p.snd)) N.zero (λ _ h _ k. elim N {0} (λ _. N) k (λ _ m. suc m) h)
+
+sized : (P : N → Type 0) → P (size N (rose (record {fst = N.zero; snd = suc N.zero}) (more (rose (record {fst = N.zero; snd = N.zero}) none) none))) → P (suc (suc (suc N.zero)))
+sized = λ P p. p
+
+data Code : Type 1 where
+  base : Type 0 → Code
+  arrow : Code → Code → Code
+
+decode : Code → Type 0
+decode = elim Code {1} (λ _. Type 0) (λ A. A) (λ _ A _ B. A → B)
+
+apply : (A : Type 0) (a : A) → decode (arrow (base A) (base N)) → N
+apply = λ A a f. f a

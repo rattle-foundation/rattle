@@ -1,0 +1,66 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Data with indices: vectors, the identity type with its exact rule, accessibility, two sorts, one sort in the index of another.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+data Vec {α} (A : Type α) : N → Type α where
+  nil : Vec A zero
+  cons : (n : N) → A → Vec A n → Vec A (suc n)
+
+add : N → N → N
+add = λ m n. elim N {0} (λ _. N) n (λ _ h. suc h) m
+
+append {α} : (A : Type α) (m n : N) → Vec {α} A m → Vec {α} A n → Vec {α} A (add m n)
+append = λ A m n v w. elim Vec {α, α} A (λ m _. Vec {α} A (add m n)) w (λ m a _ h. cons (add m n) a h) m v
+
+two : Vec {0} N (suc (suc zero))
+two = append {0} N (suc zero) (suc zero) (cons zero zero nil) (cons zero (suc zero) nil)
+
+computed : (P : Vec {0} N (suc (suc zero)) → Type 0) → P two → P (cons (suc zero) zero (cons zero (suc zero) nil))
+computed = λ P p. p
+
+data Id {α} (A : Type α) (a : A) : A → Type α where
+  refl : Id A a a
+
+J {α κ} : (A : Type α) (a : A) (P : (b : A) → Id {α} A a b → Type κ) → P a refl → (b : A) (p : Id {α} A a b) → P b p
+J = λ A a P d b p. elim Id {α, κ} A a P d b p
+
+J-computes {α κ} : (A : Type α) (a : A) (P : (b : A) → Id {α} A a b → Type κ) (d : P a refl) (Q : P a refl → Type 0) → Q (J {α, κ} A a P d a refl) → Q d
+J-computes = λ A a P d Q q. q
+
+sym {α} : (A : Type α) (a b : A) → Id {α} A a b → Id {α} A b a
+sym = λ A a b. J {α, α} A a (λ b _. Id {α} A b a) refl b
+
+data Acc {α β} (A : Type α) (R : A → A → Type β) : A → Type (α ⊔ β) where
+  acc : (x : A) → ((y : A) → R y x → Acc A R y) → Acc A R x
+
+recursion {α β κ} : (A : Type α) (R : A → A → Type β) (P : A → Type κ) → ((x : A) → ((y : A) → R y x → P y) → P x) → (x : A) → Acc {α, β} A R x → P x
+recursion = λ A R P f. elim Acc {α, β, κ} A R (λ x _. P x) (λ x _ h. f x h)
+
+unfolds {α β κ} : (A : Type α) (R : A → A → Type β) (P : A → Type κ) (f : (x : A) → ((y : A) → R y x → P y) → P x) (x : A) (h : (y : A) → R y x → Acc {α, β} A R y) (Q : P x → Type 0) → Q (recursion {α, β, κ} A R P f x (acc x h)) → Q (f x (λ y r. recursion {α, β, κ} A R P f y (h y r)))
+unfolds = λ A R P f x h Q q. q
+
+data Even : N → Type 0 | Odd : N → Type 0 where
+  none : Even zero
+  after-odd : (n : N) → Odd n → Even (suc n)
+  after-even : (n : N) → Even n → Odd (suc n)
+
+half : (n : N) → Even n → N
+half = elim Even {0} (λ _ _. N) (λ _ _. N) zero (λ _ _ h. h) (λ _ _ h. suc h)
+
+halves : (P : N → Type 0) → P (half (suc (suc zero)) (after-odd (suc zero) (after-even zero none))) → P (suc zero)
+halves = λ P p. p
+
+data Fin : N → Type 0 where
+  first : (n : N) → Fin (suc n)
+  next : (n : N) → Fin n → Fin (suc n)
+
+count : (n : N) → Fin n → N
+count = elim Fin {0} (λ _ _. N) (λ _. zero) (λ _ _ h. suc h)
+
+counted : (P : N → Type 0) → P (count (suc (suc zero)) (next (suc zero) (first zero))) → P (suc zero)
+counted = λ P p. p

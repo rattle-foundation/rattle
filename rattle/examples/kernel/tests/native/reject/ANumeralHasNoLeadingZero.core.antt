@@ -1,0 +1,8 @@
+-- expect: reject [Parse] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Each number has one spelling.
+
+t : "Prim.Native.Nat.ℕ"
+t = \nat 02

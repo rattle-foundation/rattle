@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `the A t`: t is of type A.
+
+t : (A B : Type 0) → A → B → {}
+t = λ A B a b. (the (B → {}) (λ x. record {})) (the B a)

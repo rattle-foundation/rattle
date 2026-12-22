@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: each field is compared, not the last alone.
+
+data D (A : Type 0) : Type 0 where
+  c : A → A → D A
+
+t : (A : Type 0) (P : D A → Type 0) (x y z : A) → P (c x z) → P (c y z)
+t = λ A P x y z p. p

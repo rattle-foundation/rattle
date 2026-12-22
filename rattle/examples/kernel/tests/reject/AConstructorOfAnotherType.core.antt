@@ -1,0 +1,10 @@
+-- expect: reject [Parse] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A constructor ends in a sort of its declaration.
+
+data N : Type 0 where
+  zero : N
+
+data D : Type 0 where
+  c : N → N

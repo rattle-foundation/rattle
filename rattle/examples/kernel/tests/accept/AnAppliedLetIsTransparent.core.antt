@@ -1,0 +1,7 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- What a `let` binds is known in the type of its body.
+
+t : (A : Type 0) → A → A
+t = λ A a. (let B : Type 0 = A in the (B → A) (λ x. x)) a

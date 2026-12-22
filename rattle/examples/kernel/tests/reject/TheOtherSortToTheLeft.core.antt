@@ -1,0 +1,8 @@
+-- expect: reject [NotStrictlyPositive] C
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- sig-R1: the sorts of one declaration are all kept out.
+
+data C : Type 0 | D : Type 0 where
+  c : (D → C) → C
+  d : (C → {}) → D

@@ -1,0 +1,30 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals of `rows_at` and `tubes_at` in `src/conv.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Rows ⦃this_target : ThisTarget⦄ where
+use Rattle.kernel.crate.needs as needs
+from Rattle.kernel.crate.proofs.Records use nothing_after
+from Rattle.kernel.specs.Rows use rows_of_boundary, sides_of_composite
+from std.List use [], append_assoc, ◌∷◌
+
+pub conv-rows_at-loop-row-preserved {𝓁} : needs.conv-rows_at-loop-row-preserved-goal {𝓁}
+conv-rows_at-loop-row-preserved known =
+    let moved = append_assoc known.loop-row.out [ (known.under_dimensions.result, known.under_dimensions-2.result) ] (rows_of_boundary known.borrow-next.new known.args.rs.now) in
+    grind
+
+pub conv-rows_at-returns {𝓁} : needs.conv-rows_at-returns-goal {𝓁}
+conv-rows_at-returns known =
+    let all = nothing_after known.loop-row.out in
+    grind
+
+pub conv-tubes_at-loop-tube-preserved {𝓁} : needs.conv-tubes_at-loop-tube-preserved-goal {𝓁}
+conv-tubes_at-loop-tube-preserved known =
+    let moved = append_assoc known.loop-tube.out [ (known.clone.result, known.instantiate.result) ] (sides_of_composite known.borrow-next.new known.args.z.now) in
+    grind
+
+pub conv-tubes_at-returns {𝓁} : needs.conv-tubes_at-returns-goal {𝓁}
+conv-tubes_at-returns known =
+    let all = nothing_after known.loop-tube.out in
+    grind

@@ -1,0 +1,10 @@
+-- expect: reject [IndexMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N2: refl is not between two variables.
+
+data Id (A : Type 0) (a : A) : A → Type 0 where
+  refl : Id A a a
+
+t : (A : Type 0) (a b : A) → Id A a b
+t = λ A a b. refl

@@ -1,0 +1,8 @@
+-- expect: reject [InvalidSignature] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- S4: and so is an infinitary domain's.
+
+data D : Type 0 where
+  c : D
+  s : (Type 0 → D) → D

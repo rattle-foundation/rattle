@@ -1,0 +1,7 @@
+-- expect: reject [InvalidSignature] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- S3: an external field's level is at most the declaration's.
+
+data D : Type 0 where
+  c : (A : Type 0) → D

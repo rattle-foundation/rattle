@@ -1,0 +1,7 @@
+-- expect: reject [DuplicateDefinition] coe:V/along
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Another of the four names that AnTT keeps.
+
+"coe:V/along" : Type 1
+"coe:V/along" = Type 0

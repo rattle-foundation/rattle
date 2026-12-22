@@ -1,0 +1,7 @@
+-- expect: reject [InvalidSignature] R
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: α is not at most β.
+
+record R {α β} (A : Type α) : Type β where
+  f : A

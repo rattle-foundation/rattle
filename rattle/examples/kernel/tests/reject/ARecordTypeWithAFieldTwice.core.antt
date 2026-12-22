@@ -1,0 +1,7 @@
+-- expect: reject [InvalidRecordType] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P3: no two fields share a name.
+
+t : (A : Type 0) → Type 0
+t = λ A. {f : A; g : A; f : A}

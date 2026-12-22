@@ -1,0 +1,52 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Level expressions: rows T5.1 to T5.5 of `antt/docs/kernel/theory.md`, section 5. A dot of a row's id is a low line here.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from native.Bool use leb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+-- T5.1. `ℓ ::= n ∣ u + n ∣ ℓ ⊔ ℓ`. The row names a parameter, and here it is its number in the declaration's list,
+-- as the text after T5.6 says of the kernel's items: `t {u v} : Type (v + 1)` has `T5_1_parameter 1 1`.
+pub data Level : Type 0 where
+  T5_1_numeral : ℕ → Level
+  T5_1_parameter : (u n : ℕ) → Level
+  T5_1_join : Level → Level → Level
+
+-- A natural number for each parameter.
+abbrev pub Assignment : Type 0
+Assignment = ℕ → ℕ
+
+abbrev pub larger : ℕ → ℕ → ℕ
+larger m n = cond (leb m n) n m
+
+abbrev pub value : Assignment → Level → ℕ
+value _ (T5_1_numeral n) = n
+value ρ (T5_1_parameter u n) = ρ u + n
+value ρ (T5_1_join k l) = larger (value ρ k) (value ρ l)
+
+-- T5.2. Two expressions are equal when they agree under every assignment.
+abbrev pub T5_2 : Level → Level → Type 0
+T5_2 k l = (ρ : Assignment) → value ρ k ≡ value ρ l
+
+-- T5.3. `ℓ + n` adds n to every summand. (The row says it of `ℓ + 1`, and `ℓ + n` is that n times: `plus-again` in the proofs.)
+abbrev pub T5_3 : Level → ℕ → Level
+T5_3 (T5_1_numeral m) n = T5_1_numeral (m + n)
+T5_3 (T5_1_parameter u m) n = T5_1_parameter u (m + n)
+T5_3 (T5_1_join k l) n = T5_1_join (T5_3 k n) (T5_3 l n)
+
+-- T5.4. `ℓ ≤ ℓ′` means `ℓ ⊔ ℓ′ = ℓ′`.
+abbrev pub T5_4 : Level → Level → Type 0
+T5_4 k l = T5_2 (T5_1_join k l) l
+
+-- What T5.4 comes to: `at_most-reads` in the proofs.
+abbrev pub AtMost : Level → Level → Type 0
+AtMost k l = (ρ : Assignment) → value ρ k ≤ value ρ l
+
+-- T5.5. `(u + n)[ℓ/u] = ℓ + n`, and it goes through `⊔`. The row substitutes for one parameter, and this for all at once, as an
+-- instance `d{ℓ̄}` does: in `(u ⊔ v)[v/u, u/v]` the new `v` is not replaced again.
+abbrev pub T5_5 : (ℕ → Level) → Level → Level
+T5_5 _ (T5_1_numeral n) = T5_1_numeral n
+T5_5 σ (T5_1_parameter u n) = T5_3 (σ u) n
+T5_5 σ (T5_1_join k l) = T5_1_join (T5_5 σ k) (T5_5 σ l)

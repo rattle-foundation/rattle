@@ -1,0 +1,10 @@
+-- expect: reject [UnboundName] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ1: only what stands above is in scope.
+
+t : Type 1
+t = later
+
+later : Type 1
+later = Type 0

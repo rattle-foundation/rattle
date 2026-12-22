@@ -1,0 +1,280 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Data declarations as signatures (signatures.md): each constructor's type is taken apart into external and recursive fields. Strict positivity is
+//! decided here, by shape: a sort stands only at the end of a recursive field's type and of the constructor's own, and no field's type, no
+//! infinitary domain and no index mentions a recursive field.
+
+use crate::level::Level;
+use crate::scope::{Fault, KnownConstructor, Named, Names, Own, Scope};
+use crate::term::{T, Term, node, parts, unwind};
+use crate::tree::DataClause;
+
+/// `(v : Ψ) → X p ē`, under the parameters and the constructor's earlier fields.
+#[derive(Clone)]
+pub struct Recursive {
+    pub sort: u32,
+    pub domains: Vec<T>,
+    /// Under the domains too
+    pub indices: Vec<T>,
+}
+
+#[derive(Clone)]
+pub struct Field {
+    /// Under the parameters and all earlier fields
+    pub ty: T,
+    pub recursive: Option<Recursive>,
+}
+
+#[derive(Clone)]
+pub struct Constructor {
+    pub sort: u32,
+    pub fields: Vec<Field>,
+    /// How many dimensions it has, after its fields
+    pub dimensions: usize,
+    /// The indices of its own type, under the parameters, the fields and the dimensions, of which none occurs
+    pub target: Vec<T>,
+    /// Each face and what the constructor is there, under the same
+    pub faces: Vec<(T, T)>,
+    /// `(p : Γ) (x̄ : Φ) (ī : 𝕀) → X p ē`, if it has a dimension
+    pub ty: Option<T>,
+}
+
+pub struct Signature {
+    pub levels: usize,
+    pub first_sort: u32,
+    /// Each under the earlier ones
+    pub params: Vec<T>,
+    pub level: Level,
+    /// The index telescope of each sort, under the parameters
+    pub sorts: Vec<Vec<T>>,
+    pub constructors: Vec<Constructor>,
+}
+
+/// `X p ē` for a sort X of the declaration, and p its parameters unchanged: the sort, and the indices. `depth` binders stand inside of the parameters.
+fn instance(t: &T, signature: &Signature, depth: usize) -> Result<Option<(u32, Vec<T>)>, Fault> {
+    let (head, arguments) = unwind(t);
+    let Term::Sort(sort, _) = &head.term else {
+        return Ok(None);
+    };
+    if *sort < signature.first_sort {
+        return Ok(None);
+    }
+    let np = signature.params.len();
+    if arguments.len() != np + signature.sorts[(*sort - signature.first_sort) as usize].len() {
+        return Err(Fault::No("Parse"));
+    }
+    let mut indices = Vec::new();
+    for i in 0..arguments.len() {
+        if i >= np {
+            indices.push(arguments[i].clone());
+        } else if !matches!(&arguments[i].term, Term::Bound(k) if *k as usize == depth + np - 1 - i) {
+            return Err(Fault::No("Parse"));
+        }
+    }
+    Ok(Some((*sort, indices)))
+}
+
+pub fn iterated(domains: &[T], end: T) -> T {
+    let mut t = end;
+    for i in 0..domains.len() {
+        t = node(Term::Pi(domains[domains.len() - 1 - i].clone(), t));
+    }
+    t
+}
+
+/// Whether the term, under so many binders, names one of the k variables that stand outside of those.
+pub fn mentions(t: &T, k: u32, inside: u32) -> bool {
+    if t.loose <= inside {
+        return false;
+    }
+    if let Term::Bound(i) = &t.term {
+        return *i < inside + k;
+    }
+    for part in parts(t) {
+        if mentions(&part.0, k, inside + part.1) {
+            return true;
+        }
+    }
+    false
+}
+
+fn mentions_a_sort(t: &T, first_sort: u32) -> bool {
+    if let Term::Sort(s, _) = &t.term {
+        return *s >= first_sort;
+    }
+    for part in parts(t) {
+        if mentions_a_sort(&part.0, first_sort) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The term mentions no sort of the declaration, and none of the fields that are recursive. `inside` binders stand between the fields and the term.
+fn is_external(t: &T, first_sort: u32, fields: &[Field], inside: u32) -> bool {
+    match &t.term {
+        Term::Sort(s, _) | Term::Elim(s, _) => *s < first_sort,
+        Term::Bound(i) => {
+            let past = (*i - if *i < inside { *i } else { inside }) as usize;
+            *i < inside || past >= fields.len() || fields[fields.len() - 1 - past].recursive.is_none()
+        }
+        _ => {
+            for part in parts(t) {
+                if !is_external(&part.0, first_sort, fields, inside + part.1) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+}
+
+fn external(t: &T, signature: &Signature, fields: &[Field], inside: usize) -> Result<(), Fault> {
+    if is_external(t, signature.first_sort, fields, inside as u32) { Ok(()) } else { Err(Fault::No("NotStrictlyPositive")) }
+}
+
+/// A recursive field's type, or None if it does not end in a sort of the declaration.
+fn recursive(ty: &T, signature: &Signature, fields: &[Field]) -> Result<Option<Recursive>, Fault> {
+    let mut domains = Vec::new();
+    let mut end = ty.clone();
+    while let Term::Pi(a, b) = &end.clone().term {
+        domains.push(a.clone());
+        end = b.clone();
+    }
+    let Some((sort, indices)) = instance(&end, signature, fields.len() + domains.len())? else {
+        return Ok(None);
+    };
+    for index in &indices {
+        external(index, signature, fields, domains.len())?;
+    }
+    for k in 0..domains.len() {
+        external(&domains[k], signature, fields, k)?;
+    }
+    Ok(Some(Recursive { sort, domains, indices }))
+}
+
+fn constructor(whole: &T, signature: &Signature) -> Result<Constructor, Fault> {
+    let mut fields = Vec::new();
+    let mut dimensions = 0;
+    let mut end = whole.clone();
+    while let Term::Pi(a, b) = &end.clone().term {
+        if matches!(&a.term, Term::Interval) {
+            dimensions += 1;
+        } else {
+            if dimensions > 0 {
+                return Err(Fault::No("Parse"));
+            }
+            let recursive = recursive(a, signature, &fields)?;
+            if recursive.is_none() {
+                external(a, signature, &fields, 0)?;
+            }
+            fields.push(Field { ty: a.clone(), recursive });
+        }
+        end = b.clone();
+    }
+    let mut faces = Vec::new();
+    if let Term::App(instance, system) = &end.clone().term {
+        if let Term::System(rows) = &system.term {
+            for row in rows {
+                if mentions_a_sort(&row.0, signature.first_sort) {
+                    return Err(Fault::No("NotStrictlyPositive"));
+                }
+            }
+            faces = rows.clone();
+            end = instance.clone();
+        }
+    }
+    let Some((sort, target)) = instance(&end, signature, fields.len() + dimensions)? else {
+        return Err(Fault::No("Parse"));
+    };
+    for index in &target {
+        // (no dimension occurs either)
+        if !is_external(index, signature.first_sort, &fields, dimensions as u32) || mentions(index, dimensions as u32, 0) {
+            return Err(Fault::No("NotStrictlyPositive"));
+        }
+    }
+    let mut ty = None;
+    if dimensions > 0 {
+        let mut domains = signature.params.clone();
+        for field in &fields {
+            domains.push(field.ty.clone());
+        }
+        for _ in 0..dimensions {
+            domains.push(node(Term::Interval));
+        }
+        ty = Some(iterated(&domains, end));
+    }
+    Ok(Constructor { sort, fields, dimensions, target, faces, ty })
+}
+
+/// The sorts and the constructors have names of their own: a constructor may share its name with another declaration's.
+fn check_names(names: &mut Names, d: &DataClause, taken: fn(&str) -> bool) -> Result<(), Fault> {
+    for i in 0..d.names.len() + d.constructors.len() {
+        let is_sort = i < d.names.len();
+        let x: &str = if is_sort { &d.names[i] } else { &d.constructors[i - d.names.len()].0 };
+        names.note_prim(x);
+        let mut twice = taken(x) || names.items.get(x).is_some() || (is_sort && names.is_taken(x));
+        for j in 0..i {
+            let y: &str = if j < d.names.len() { &d.names[j] } else { &d.constructors[j - d.names.len()].0 };
+            twice = twice || x == y;
+        }
+        if twice {
+            return Err(Fault::No("DuplicateDefinition"));
+        }
+    }
+    Ok(())
+}
+
+/// Reads a data declaration, whose sorts and constructors get the next numbers, and adds its names.
+pub fn signature(names: &mut Names, d: &DataClause, first_sort: u32, first_constructor: u32, taken: fn(&str) -> bool) -> Result<Signature, Fault> {
+    check_names(names, d, taken)?;
+    let mut scope = Scope::new(names, &d.level_params);
+    let mut params = Vec::new();
+    for param in &d.params {
+        params.push(scope.term(&param.1)?);
+        scope.bind(&param.0);
+    }
+    let mut level: Option<Level> = None;
+    let mut sorts = Vec::new();
+    for k in 0..d.names.len() {
+        let written = if d.sort_types.len() == 1 { &d.sort_types[0] } else { &d.sort_types[k] };
+        let mut end = scope.term(written)?;
+        let mut indices = Vec::new();
+        while let Term::Pi(a, b) = &end.clone().term {
+            indices.push(a.clone());
+            end = b.clone();
+        }
+        let Term::Type(l) = &end.term else {
+            return Err(Fault::No("Parse"));
+        };
+        if let Some(first) = &level {
+            if first != l {
+                return Err(Fault::No("Parse"));
+            }
+        }
+        level = Some(l.clone());
+        sorts.push(indices);
+    }
+    let Some(level) = level else {
+        return Err(Fault::No("Parse"));
+    };
+    let mut out = Signature { levels: d.level_params.len(), first_sort, params, level, sorts, constructors: Vec::new() };
+    for k in 0..d.constructors.len() {
+        let own = Own { first_sort, sorts: d.names.len() };
+        let mut scope = Scope::within(names, &d.level_params, &d.names, own);
+        for param in &d.params {
+            scope.bind(&param.0);
+        }
+        let whole = scope.term(&d.constructors[k].1)?;
+        let new = constructor(&whole, &out)?;
+        let fields = if new.dimensions == 0 { Some(new.fields.len()) } else { None };
+        let known = KnownConstructor { id: first_constructor + k as u32, sort: new.sort, fields };
+        names.add_constructor(&d.constructors[k].0, known);
+        out.constructors.push(new);
+    }
+    for k in 0..d.names.len() {
+        names.items.insert(d.names[k].clone(), Named::Sort(first_sort + k as u32));
+    }
+    Ok(out)
+}

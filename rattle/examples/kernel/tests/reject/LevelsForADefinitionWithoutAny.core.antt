@@ -1,0 +1,10 @@
+-- expect: reject [LevelArity] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A definition without level parameters is given a level.
+
+U : Type 1
+U = Type 0
+
+t : Type 1
+t = U {0}

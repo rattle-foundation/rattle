@@ -1,0 +1,21 @@
+-- expect: reject [BoundaryMismatch] t
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The sum has its equations at `other` and `up`, and a numeral is of `zero` and `suc`: here `2 + 3` is 4.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+  other : "Prim.Native.Nat.ℕ"
+  up : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+symbol "Prim.Native.Nat.@{◌+◌}"
+
+"Prim.Native.Nat.◌+◌.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.◌+◌.@unfolding" = λ m n. elim "Prim.Native.Nat.ℕ" {0} (λ _. "Prim.Native.Nat.ℕ") ("Prim.Native.Nat.suc" n) (λ _ h. h) n (λ _ h. up h) m
+
+sealed "Prim.Native.Nat.◌+◌" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{◌+◌}" ↦ "Prim.Native.Nat.◌+◌.@unfolding"]
+
+t : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" (\nat 2) (\nat 3)) (\nat 5)
+t = ⟨_⟩ (\nat 5)

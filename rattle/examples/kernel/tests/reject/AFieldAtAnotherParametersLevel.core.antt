@@ -1,0 +1,7 @@
+-- expect: reject [InvalidSignature] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- S3: α is not at most β.
+
+data D {α β} (A : Type α) : Type β where
+  c : A → D A

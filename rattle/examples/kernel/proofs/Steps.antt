@@ -1,0 +1,171 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals of `src/steps.rt`: what it gives is what the term computes to.
+from RattleGenerated.Prelude use ThisTarget
+mod Steps ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+use Rattle.kernel.crate.needs as needs
+from Rattle.kernel.crate.proofs.Substitution use unchanged
+from Rattle.kernel.crate.proofs.Together use Closed, together
+from Rattle.kernel.specs.Computes use
+    Component, Computes, F6_app, F6_reflexive, F6_transitive, J5_β, J6_β, P1_β, P4_β, applied, cubes, here, later, Δ2_2, Δ2_4
+from Rattle.kernel.specs.Substitution use loose_of, replace, values
+from Rattle.kernel.specs.Trees use Tree, app, at_dimensions, cube, define, extent_in, extent_out, field, fields_of, lam, lam_proof, the, trees_of
+from native.List use drop, get_elem?, length, take
+from std.List use List, [], append-nil, append_assoc, reverse, reverse-append, reverse-cons, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+along : {f g : Tree} → Computes f g → (rest : List Tree) → Computes (applied f rest) (applied g rest)
+along known [] = known
+along known (a ∷ rest) = along (F6_app known) rest
+
+inner : (n : ℕ) (t : Tree) → cubes n (cube t) ≡ cube (cubes n t)
+inner zero t = refl
+inner (suc n) t = λ i. cube (inner n t i)
+
+-- One more β, for as many as were done
+at_lam : (n : ℕ) (b a : Tree) (vs : List Tree) → Closed vs
+    → Computes (app (replace (values vs) 0 (lam n b)) a) (replace (values (a ∷ vs)) 0 b)
+at_lam n b a vs closed = subst (Computes (app (replace (values vs) 0 (lam n b)) a)) (together closed b 0 1 refl) P1_β
+
+at_lam_proof : (φ b a : Tree) (vs : List Tree) → Closed vs
+    → Computes (app (replace (values vs) 0 (lam_proof φ b)) a) (replace (values (a ∷ vs)) 0 b)
+at_lam_proof φ b a vs closed = subst (Computes (app (replace (values vs) 0 (lam_proof φ b)) a)) (together closed b 0 1 refl) J5_β
+
+-- What is left of a list from k on, if x stands there
+left : (l : List Tree) (k : ℕ) {x : Tree} → get_elem? l k ≡ some x → drop k l ≡ x ∷ drop (suc k) l
+left [] k found = grind
+left (y ∷ l) zero found = grind
+left (y ∷ l) (suc k) found = left l k found
+
+pub steps-at_once-returns {𝓁} : needs.steps-at_once-returns-goal {𝓁}
+steps-at_once-returns known = λ u same.
+    elim known.match-term.branch
+      [ inl way ↦
+          let is : known.args.t.now ≡ define way.in-Let.field-0 way.in-Let.field-1 way.in-Let.field-2 = grind_qf in
+          let gives : replace (values [ way.in-Let.field-1 ]) 0 way.in-Let.field-2 ≡ u = grind_qf in
+          subst (λ (t : Tree). Computes t u) (sym is) (subst (Computes (define way.in-Let.field-0 way.in-Let.field-1 way.in-Let.field-2)) gives Δ2_2)
+      | inr (inl way) ↦
+          let is : known.args.t.now ≡ the way.in-The.field-0 u = grind_qf in
+          subst (λ (t : Tree). Computes t u) (sym is) Δ2_4
+      | inr (inr (inl way)) ↦
+          elim way.match-term-in-Out.branch
+            [ inl deep ↦
+                let is : known.args.t.now ≡ extent_out (extent_in u) = grind_qf in
+                subst (λ (t : Tree). Computes t u) (sym is) J6_β
+            | inr deep ↦ absurd grind_qf
+            ]
+      | inr (inr (inr way)) ↦ absurd grind_qf
+      ]
+
+pub steps-beta-loop-k-init {𝓁} : needs.steps-beta-loop-k-init-goal {𝓁}
+steps-beta-loop-k-init known =
+    let shut : loose_of known.args.head.now ≤ 0 = grind_qf in
+    let same : known.args.head.now ≡ replace (values []) 0 known.args.head.now = sym (unchanged (values []) known.args.head.now 0 shut) in
+    let all : applied known.args.head.now known.args.arguments.now
+            ≡ applied (replace (values known.new-values.result) 0 known.clone-body.result) (drop 0 known.args.arguments.now) = grind_qf in
+    (subst (Computes (applied known.args.head.now known.args.arguments.now)) all F6_reflexive, grind_qf, omega)
+
+pub steps-beta-loop-k-preserved {𝓁} : needs.steps-beta-loop-k-preserved-goal {𝓁}
+steps-beta-loop-k-preserved known =
+    let vs : List Tree = known.loop-k.values in
+    let a : Tree = known.element-arguments.value in
+    let b : Tree = known.clone-body-2.result in
+    let whole : Tree = applied known.args.head.now known.args.arguments.now in
+    let onward : suc known.loop-k.k ≡ known.loop-k.k + 1 = omega in
+    let rest : List Tree = drop (known.loop-k.k + 1) known.args.arguments.now in
+    let found : drop known.loop-k.k known.args.arguments.now ≡ a ∷ rest =
+        left known.args.arguments.now known.loop-k.k known.element-arguments.is ∙ (λ i. a ∷ drop (onward i) known.args.arguments.now) in
+    let shut : loose_of a ≡ 0 = grind_qf in
+    let new : known.borrow-insert.new ≡ a ∷ vs = grind_qf in
+    let closed : Closed vs = known.loop-k.invariant.1 in
+    let one : Computes (app (replace (values vs) 0 known.loop-k.body) a) (replace (values (a ∷ vs)) 0 b) =
+        elim known.after-match-term-3.branch
+          [ inl way ↦
+              let is : known.loop-k.body ≡ lam way.in-Lam.field-0 b = grind_qf in
+              subst (λ (t : Tree). Computes (app (replace (values vs) 0 t) a) (replace (values (a ∷ vs)) 0 b)) (sym is) (at_lam way.in-Lam.field-0 b a vs closed)
+          | inr way ↦
+              let is : known.loop-k.body ≡ lam_proof way.in-LamProof.field-0 b = grind_qf in
+              subst (λ (t : Tree). Computes (app (replace (values vs) 0 t) a) (replace (values (a ∷ vs)) 0 b)) (sym is)
+                (at_lam_proof way.in-LamProof.field-0 b a vs closed)
+          ] in
+    let before : Computes whole (applied (replace (values vs) 0 known.loop-k.body) (a ∷ rest)) =
+        subst (λ (r : List Tree). Computes whole (applied (replace (values vs) 0 known.loop-k.body) r)) found known.loop-k.invariant.0 in
+    let after : Computes whole (applied (replace (values (a ∷ vs)) 0 b) rest) = F6_transitive before (along one rest) in
+    let same : applied (replace (values (a ∷ vs)) 0 b) rest
+            ≡ applied (replace (values known.borrow-insert.new) 0 b) (drop known.k.result known.args.arguments.now) = grind_qf in
+    (subst (Computes whole) same after, subst Closed (sym new) (shut, closed), grind_qf)
+
+pub steps-beta-returns {𝓁} : needs.steps-beta-returns-goal {𝓁}
+steps-beta-returns known =
+    let whole : Tree = applied known.args.head.now known.args.arguments.now in
+    let rest : known.checked_subslice.result.now ≡ drop known.loop-k.k known.args.arguments.now = grind_qf in
+    let same : applied (replace (values known.loop-k.values) 0 known.loop-k.body) (drop known.loop-k.k known.args.arguments.now) ≡ known.apply.result = grind_qf in
+    subst (Computes whole) same known.loop-k.invariant.0
+
+pub steps-component-returns-then-field-label {𝓁} : needs.steps-component-returns-then-field-label-goal {𝓁}
+steps-component-returns-then-field-label known = λ t same.
+    let front : fields_of known.loop-field.field-iterator ≡ field known.args.label t (fields_of known.borrow-next.new) = grind_qf in
+    known.loop-field.invariant t (subst (Component known.args.label t) (sym front) here)
+
+pub steps-component-loop-field-preserved {𝓁} : needs.steps-component-loop-field-preserved-goal {𝓁}
+steps-component-loop-field-preserved known = λ t stands.
+    let front : fields_of known.loop-field.field-iterator
+            ≡ field known.in-Some.field-0.now.0 known.in-Some.field-0.now.1 (fields_of known.borrow-next.new) = grind_qf in
+    known.loop-field.invariant t (subst (Component known.args.label t) (sym front) (later stands))
+
+pub steps-cube_at-loop-k-preserved {𝓁} : needs.steps-cube_at-loop-k-preserved-goal {𝓁}
+steps-cube_at-loop-k-preserved known =
+    let moved : cubes known.loop-k.k (cube known.clone-body-in-Cube.result) ≡ cube (cubes known.loop-k.k known.clone-body-in-Cube.result) =
+        inner known.loop-k.k known.clone-body-in-Cube.result in
+    grind_qf
+
+pub steps-cube_at-returns {𝓁} : needs.steps-cube_at-returns-goal {𝓁}
+steps-cube_at-returns known =
+    let rs : List Tree = known.args.rs.now in
+    let all : known.loop-k.k ≡ length rs = grind_qf in
+    let is : cubes (length rs) known.loop-k.body ≡ known.args.cube.now = grind_qf in
+    let same : replace (values (reverse rs)) 0 known.loop-k.body ≡ known.under_dimensions.result = grind_qf in
+    subst (Computes (at_dimensions known.args.cube.now (trees_of rs))) same
+      (subst (λ (t : Tree). Computes (at_dimensions t (trees_of rs)) (replace (values (reverse rs)) 0 known.loop-k.body)) is (P4_β rs))
+
+pub term-apply-loop-x-preserved {𝓁} : needs.term-apply-loop-x-preserved-goal {𝓁}
+term-apply-loop-x-preserved known = grind_qf
+
+pub term-unwind-loop-head-preserved {𝓁} : needs.term-unwind-loop-head-preserved-goal {𝓁}
+term-unwind-loop-head-preserved known =
+    let turned : reverse known.borrow-push.new ≡ known.clone-in-App.result ∷ reverse known.loop-head.backward =
+        (λ i. reverse (known.push.ensures.value i)) ∙ reverse-append known.loop-head.backward [ known.clone-in-App.result ] in
+    grind_qf
+
+pub steps-under_dimensions-loop-r-init {𝓁} : needs.steps-under_dimensions-loop-r-init-goal {𝓁}
+steps-under_dimensions-loop-r-init known = grind (append-nil)
+
+pub steps-under_dimensions-loop-r-preserved {𝓁} : needs.steps-under_dimensions-loop-r-preserved-goal {𝓁}
+steps-under_dimensions-loop-r-preserved known = grind (reverse-cons, append_assoc)
+
+-- The last of a list, and those before it
+last : (l : List Tree) {x : Tree} → get_elem? l (length l - 1) ≡ some x → l ≡ take (length l - 1) l ++ [ x ]
+last [] found = grind
+last (y ∷ []) found = grind
+last (y ∷ z ∷ l) {x = x} found = 
+    let there : get_elem? (z ∷ l) (length (z ∷ l) - 1) ≡ some x = grind in
+    let before : z ∷ l ≡ take (length (z ∷ l) - 1) (z ∷ l) ++ [ x ] = last (z ∷ l) there in
+    grind
+
+pub term-unwind-loop-backward-preserved {𝓁} : needs.term-unwind-loop-backward-preserved-goal {𝓁}
+term-unwind-loop-backward-preserved known =
+    let x : Tree = known.in-Some.field-0 in
+    let kept : take (length known.loop-backward.backward - 1) known.loop-backward.backward ≡ known.borrow-pop.new = grind_qf in
+    let split : known.loop-backward.backward ≡ known.borrow-pop.new ++ [ x ] = last known.loop-backward.backward grind_qf ∙ (λ i. kept i ++ [ x ]) in
+    let turned : reverse known.loop-backward.backward ≡ x ∷ reverse known.borrow-pop.new =
+        (λ i. reverse (split i)) ∙ reverse-append known.borrow-pop.new [ x ] in
+    grind (append_assoc)
+
+pub term-unwind-returns {𝓁} : needs.term-unwind-returns-goal {𝓁}
+term-unwind-returns known =
+    let none-left : known.loop-backward.backward ≡ [] = grind in
+    grind (append-nil)

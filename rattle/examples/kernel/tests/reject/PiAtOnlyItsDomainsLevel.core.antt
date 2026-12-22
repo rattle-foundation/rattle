@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P1: a function type is at the join of the two levels, and the codomain counts.
+
+t : (A : Type 0) → Type 0
+t = λ A. A → Type 0

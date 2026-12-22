@@ -1,0 +1,7 @@
+-- expect: reject [FieldMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P3: the fields of a literal stand in the order of its type.
+
+t : (A : Type 0) → A → {f : A; g : A}
+t = λ A a. record {g = a; f = a}

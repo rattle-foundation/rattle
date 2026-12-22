@@ -1,0 +1,10 @@
+-- expect: reject [ExpectedType] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: a record that has a parameter is no type without it.
+
+record R (A : Type 0) : Type 0 where
+  f : A
+
+t : Type 0
+t = R → R

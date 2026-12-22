@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P1: an argument is of the domain's type.
+
+t : (A B : Type 0) (f : A → A) → B → A
+t = λ A B f b. f b

@@ -1,0 +1,16 @@
+-- expect: accept
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Numbers that have a level are not the extension's, so the sum is a sealed constant like any other.
+
+data "Prim.Native.Nat.ℕ" {l} : Type l where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+symbol p
+
+add : "Prim.Native.Nat.ℕ" {0} → "Prim.Native.Nat.ℕ" {0} → "Prim.Native.Nat.ℕ" {0}
+add = elim "Prim.Native.Nat.ℕ" {0,0} (λ _. "Prim.Native.Nat.ℕ" {0} → "Prim.Native.Nat.ℕ" {0}) (λ n. n) (λ m h n. "Prim.Native.Nat.suc" (h n))
+
+sealed "Prim.Native.Nat.◌+◌" : Sub ("Prim.Native.Nat.ℕ" {0} → "Prim.Native.Nat.ℕ" {0} → "Prim.Native.Nat.ℕ" {0}) [Υ p ↦ add]

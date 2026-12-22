@@ -1,0 +1,304 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The walk of raw-terms.md. Before an item is typed, all of its text is held to the grammar, that under a face which cannot hold too: each place
+//! asks for text of one class. Nothing else ever looks at text that no rule types.
+
+use crate::eval::{Body, Kernel};
+use crate::level::Level;
+use crate::scope::Fault;
+use crate::term::{T, Term, unwind};
+use crate::tree::BinderSort;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Class {
+    Term,
+    Dimension,
+    Cofibration,
+    Proof,
+}
+
+/// What a place asks for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Place {
+    Dimension,
+    Cofibration,
+    Term,
+    /// A type or a pretype
+    Type,
+    /// The same, or a sort of binders
+    Domain,
+    Argument,
+}
+
+const ILL_SORTED: Fault = Fault::No("IllSorted");
+
+/// The class of the variable of a function type over this.
+fn class_of_domain(a: &T) -> Class {
+    match &a.term {
+        Term::Interval => Class::Dimension,
+        Term::Cofibration => Class::Cofibration,
+        Term::Proof(_) => Class::Proof,
+        _ => Class::Term,
+    }
+}
+
+fn may_stand(class: Class, place: Place) -> bool {
+    match class {
+        Class::Dimension => place == Place::Dimension || place == Place::Argument,
+        Class::Cofibration => place == Place::Cofibration || place == Place::Argument,
+        Class::Term => place != Place::Dimension && place != Place::Cofibration,
+        Class::Proof => false,
+    }
+}
+
+fn wants(place: Place, class: Class) -> Result<(), Fault> {
+    if may_stand(class, place) { Ok(()) } else { Err(ILL_SORTED) }
+}
+
+/// The place of the parts at which the term's own place says whether a pretype may stand.
+fn within(place: Place) -> Place {
+    if place == Place::Type || place == Place::Domain { Place::Type } else { Place::Term }
+}
+
+impl Kernel {
+    fn is_symbol(&self, d: u32) -> bool {
+        matches!(&self.definitions[d as usize].body, Body::Symbol)
+    }
+
+    fn at_arity(&self, wanted: usize, levels: &[Level]) -> Result<(), Fault> {
+        if levels.len() == wanted { Ok(()) } else { Err(Fault::No("LevelArity")) }
+    }
+
+    /// Whether the constructor makes a term of n fields. One with dimensions makes none: it is a constant, which is applied (raw-terms.md).
+    pub fn at_fields(&self, c: u32, n: usize) -> Result<(), Fault> {
+        // a constructor of the declaration that is being checked is not there yet, nor is a sort
+        if c as usize >= self.constructors.len() {
+            return Err(Fault::No("UnknownData"));
+        }
+        let constructor = &self.constructors[c as usize];
+        if constructor.dimensions == 0 && constructor.fields.len() == n { Ok(()) } else { Err(Fault::No("ConstructorArity")) }
+    }
+
+    fn walk_under(&self, binders: &mut Vec<Class>, class: Class, n: usize, t: &T, place: Place) -> Result<(), Fault> {
+        for _ in 0..n {
+            binders.push(class);
+        }
+        self.walk(binders, t, place)?;
+        for _ in 0..n {
+            let _ = binders.pop();
+        }
+        Ok(())
+    }
+
+    /// Walks a term under these binders, the innermost last.
+    pub fn walk(&self, binders: &mut Vec<Class>, t: &T, place: Place) -> Result<(), Fault> {
+        match &t.term {
+            Term::Bound(i) => wants(place, binders[binders.len() - 1 - *i as usize]),
+            // a symbol's name is no term, and only a symbol's stands after `Υ`
+            Term::Def(d, _) if self.is_symbol(*d) => Err(Fault::No("ExpectedCofibration")),
+            Term::Symbol(d, _) if !self.is_symbol(*d) => Err(Fault::No("ExpectedCofibration")),
+            Term::Symbol(_, _) => wants(place, Class::Cofibration),
+            Term::Zero | Term::One => wants(place, Class::Dimension),
+            Term::Top | Term::Bot => wants(place, Class::Cofibration),
+            Term::Eq(a, b) => {
+                wants(place, Class::Cofibration)?;
+                self.walk(binders, a, Place::Dimension)?;
+                self.walk(binders, b, Place::Dimension)
+            }
+            Term::And(a, b) | Term::Or(a, b) => {
+                wants(place, Class::Cofibration)?;
+                self.walk(binders, a, Place::Cofibration)?;
+                self.walk(binders, b, Place::Cofibration)
+            }
+            Term::Star => if place == Place::Argument { Ok(()) } else { Err(ILL_SORTED) },
+            Term::Interval | Term::Cofibration => if place == Place::Domain { Ok(()) } else { Err(ILL_SORTED) },
+            Term::Proof(phi) => {
+                if place != Place::Domain {
+                    return Err(ILL_SORTED);
+                }
+                self.walk(binders, phi, Place::Cofibration)
+            }
+            Term::Sub(a, phi, u) => {
+                if within(place) != Place::Type {
+                    return Err(ILL_SORTED);
+                }
+                self.walk(binders, a, Place::Type)?;
+                self.walk(binders, phi, Place::Cofibration)?;
+                self.walk(binders, u, Place::Term)
+            }
+            Term::Pi(a, b) => {
+                wants(place, Class::Term)?;
+                let part = within(place);
+                self.walk(binders, a, if part == Place::Type { Place::Domain } else { Place::Term })?;
+                self.walk_under(binders, class_of_domain(a), 1, b, part)
+            }
+            _ => {
+                wants(place, Class::Term)?;
+                self.walk_term(binders, t, within(place))
+            }
+        }
+    }
+
+    fn walk_parts(&self, binders: &mut Vec<Class>, r: &T, ts: &[&T]) -> Result<(), Fault> {
+        self.walk(binders, r, Place::Dimension)?;
+        for t in ts {
+            self.walk(binders, t, Place::Term)?;
+        }
+        Ok(())
+    }
+
+    fn walk_term(&self, binders: &mut Vec<Class>, t: &T, part: Place) -> Result<(), Fault> {
+        match &t.term {
+            Term::System(rows) => {
+                for row in rows {
+                    self.walk(binders, &row.0, Place::Cofibration)?;
+                    self.walk(binders, &row.1, part)?;
+                }
+                Ok(())
+            }
+            Term::Let(a, t, u) => {
+                self.walk(binders, a, Place::Type)?;
+                self.walk(binders, t, Place::Term)?;
+                self.walk_under(binders, Class::Term, 1, u, part)
+            }
+            Term::The(a, t) => {
+                self.walk(binders, a, Place::Type)?;
+                self.walk(binders, t, Place::Term)
+            }
+            Term::App(f, x) => {
+                self.walk(binders, f, Place::Term)?;
+                self.walk(binders, x, Place::Argument)
+            }
+            Term::Lam(sort, b) => {
+                let class = match sort {
+                    BinderSort::Term => Class::Term,
+                    BinderSort::Interval => Class::Dimension,
+                    BinderSort::Cof => Class::Cofibration,
+                };
+                self.walk_under(binders, class, 1, b, Place::Term)
+            }
+            Term::LamProof(phi, b) => {
+                self.walk(binders, phi, Place::Cofibration)?;
+                self.walk_under(binders, Class::Proof, 1, b, Place::Term)
+            }
+            Term::Cube(b) => self.walk_under(binders, Class::Dimension, 1, b, Place::Term),
+            Term::RecTy(fields) => {
+                for k in 0..fields.len() {
+                    self.walk_under(binders, Class::Term, k, &fields[k].1, Place::Term)?;
+                }
+                Ok(())
+            }
+            Term::Rec(fields) => {
+                for field in fields {
+                    self.walk(binders, &field.1, Place::Term)?;
+                }
+                Ok(())
+            }
+            Term::Proj(t, _) | Term::In(t) | Term::Out(t) => self.walk(binders, t, Place::Term),
+            Term::Con(c, fields) => {
+                self.at_fields(*c, fields.len())?;
+                for field in fields {
+                    self.walk(binders, field, Place::Term)?;
+                }
+                Ok(())
+            }
+            Term::Number(zero, suc, _) => {
+                self.at_fields(*zero, 0)?;
+                self.at_fields(*suc, 1)
+            }
+            Term::Ext(n, a, rows) => {
+                let n = *n as usize;
+                self.walk_under(binders, Class::Dimension, n, a, Place::Term)?;
+                for row in rows {
+                    self.walk_under(binders, Class::Dimension, n, &row.0, Place::Cofibration)?;
+                    self.walk_under(binders, Class::Dimension, n, &row.1, Place::Term)?;
+                }
+                Ok(())
+            }
+            Term::At(e, rs) => {
+                self.walk(binders, e, Place::Term)?;
+                for r in rs {
+                    self.walk(binders, r, Place::Dimension)?;
+                }
+                Ok(())
+            }
+            Term::Coe(r, s, line, t) | Term::Fcoe(r, s, line, t) => {
+                self.walk(binders, r, Place::Dimension)?;
+                self.walk(binders, s, Place::Dimension)?;
+                self.walk_under(binders, Class::Dimension, 1, line, Place::Term)?;
+                self.walk(binders, t, Place::Term)
+            }
+            Term::Tcoe(r, s, line, indices, t) => {
+                self.walk(binders, r, Place::Dimension)?;
+                self.walk(binders, s, Place::Dimension)?;
+                // the line is the name of a sort, applied to terms
+                let (head, params) = unwind(line);
+                if !matches!(&head.term, Term::Sort(_, _)) {
+                    return Err(ILL_SORTED);
+                }
+                self.walk_under(binders, Class::Dimension, 1, &head, Place::Term)?;
+                for param in &params {
+                    self.walk_under(binders, Class::Dimension, 1, param, Place::Term)?;
+                }
+                for index in indices {
+                    self.walk(binders, index, Place::Term)?;
+                }
+                self.walk(binders, t, Place::Term)
+            }
+            Term::V(r, a, b, e) => self.walk_parts(binders, r, &[a, b, e]),
+            Term::Vin(r, a, b, e, t, u) => self.walk_parts(binders, r, &[a, b, e, t, u]),
+            Term::Vproj(r, a, b, e, t) => self.walk_parts(binders, r, &[a, b, e, t]),
+            Term::Box(r, s, a, sides, cap) => {
+                self.walk(binders, r, Place::Dimension)?;
+                self.walk(binders, s, Place::Dimension)?;
+                self.walk(binders, a, Place::Term)?;
+                for side in sides {
+                    self.walk(binders, &side.0, Place::Cofibration)?;
+                    self.walk_under(binders, Class::Dimension, 1, &side.1.0, Place::Term)?;
+                    self.walk(binders, &side.1.1, Place::Term)?;
+                }
+                self.walk(binders, cap, Place::Term)
+            }
+            Term::Hcom(r, s, a, tubes, cap) | Term::Cap(r, s, a, tubes, cap) => {
+                self.walk(binders, r, Place::Dimension)?;
+                self.walk(binders, s, Place::Dimension)?;
+                self.walk(binders, a, Place::Term)?;
+                for tube in tubes {
+                    self.walk(binders, &tube.0, Place::Cofibration)?;
+                    self.walk_under(binders, Class::Dimension, 1, &tube.1, Place::Term)?;
+                }
+                self.walk(binders, cap, Place::Term)
+            }
+            Term::Def(d, levels) => self.at_arity(self.definitions[*d as usize].levels, levels),
+            Term::Record(r, levels) => self.at_arity(self.records[*r as usize].levels, levels),
+            Term::Sort(s, levels) => {
+                if *s as usize >= self.sorts.len() {
+                    return Err(Fault::No("UnknownData"));
+                }
+                self.at_arity(self.data_of(*s).levels, levels)
+            }
+            Term::PathCon(c, levels) => {
+                if *c as usize >= self.constructors.len() {
+                    return Err(Fault::No("UnknownData"));
+                }
+                if self.constructors[*c as usize].dimensions == 0 {
+                    return Err(Fault::No("ConstructorArity"));
+                }
+                self.at_arity(self.data_of(self.constructors[*c as usize].sort).levels, levels)
+            }
+            Term::Elim(s, levels) => self.at_arity(self.data_of(*s).levels + 1, levels),
+            Term::Type(_) => Ok(()),
+            _ => Err(ILL_SORTED),
+        }
+    }
+
+    /// The types of a telescope, whose variables are terms.
+    pub fn walk_telescope(&self, binders: &mut Vec<Class>, types: &[T]) -> Result<(), Fault> {
+        for ty in types {
+            self.walk(binders, ty, Place::Term)?;
+            binders.push(Class::Term);
+        }
+        Ok(())
+    }
+}

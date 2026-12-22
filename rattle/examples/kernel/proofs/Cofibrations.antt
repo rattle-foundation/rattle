@@ -1,0 +1,140 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What follows from the rows of cofibrations, and why clauses cover one.
+mod Cofibrations where
+from Prim.Native.Nat use ℕ
+from Rattle.kernel.specs.Assumed use Covers, Fits, Meets, True, Within, atom_of, dimension_of, read_cofibration
+from Rattle.kernel.specs.Cofibrations use
+    Bounds, C10, C3, C4_equation, C6_and, C7_or, C8_bottom, C8_bottom_is, C8_top, C9_symbol, Cofibration, Derives, Dimension,
+    F6_cofibrations_turned, F6_joined, F6_same, F6_turned, ForAll, HU2_and, HU2_bottom, HU2_left, HU2_neither, HU2_or, HU2_right, HU2_same, HU2_symbol, HU2_top,
+    HU2_variable, Has, I1_one, I1_zero, IsTrue, J0_1, J0_2a, J0_2b, J0_3, J0_4a, J0_4b, J0_5a, J0_5b, J0_5c, J0_6a, J0_6b,
+    J0_7a, J0_7b, SameCofibration, SameDimension, Statement, dimension_variable
+from Rattle.kernel.types use cof-Atom, cof-Dimension, Equal, Holds, One, Symbol, Variable, Zero
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+pub has-left : {A : Type 0} {x : A} (xs ys : List A) → Has x xs → Has x (xs ++ ys)
+has-left [] ys none = absurd none
+has-left (y ∷ xs) ys (inl same) = inl same
+has-left (y ∷ xs) ys (inr rest) = inr (has-left xs ys rest)
+
+pub has-right : {A : Type 0} {x : A} (xs ys : List A) → Has x ys → Has x (xs ++ ys)
+has-right [] ys found = found
+has-right (y ∷ xs) ys found = inr (has-right xs ys found)
+
+pub has-either : {A : Type 0} {x : A} (xs ys : List A) → Has x (xs ++ ys) → Has x xs ⊎ Has x ys
+has-either [] ys found = inr found
+has-either (y ∷ xs) ys (inl same) = inl (inl same)
+has-either (y ∷ xs) ys (inr rest) = elim (has-either xs ys rest) [ inl a ↦ inl (inr a) | inr b ↦ inr b ]
+
+under-one : {φ : Cofibration} {Γ Δ : List Cofibration} → Within Γ Δ → Within (φ ∷ Γ) (φ ∷ Δ)
+under-one more x (inl same) = inl same
+under-one more x (inr rest) = inr (more x rest)
+
+pub later : {φ : Cofibration} {Γ : List Cofibration} → Within Γ (φ ∷ Γ)
+later x found = inr found
+
+-- ---- J9.w. More hypotheses take nothing away.
+
+pub weaken : {bounds : Bounds} {Γ Δ : List Cofibration} {it : Statement} → Within Γ Δ → Derives bounds Γ it → Derives bounds Δ it
+weaken more (J0_1 found) = J0_1 (more _ found)
+weaken more J0_2a = J0_2a
+weaken more J0_2b = J0_2b
+weaken more (J0_3 a b) = J0_3 (weaken more a) (weaken more b)
+weaken more (J0_4a a) = J0_4a (weaken more a)
+weaken more (J0_4b a) = J0_4b (weaken more a)
+weaken more (J0_5a a b) = J0_5a (weaken more a) (weaken more b)
+weaken more (J0_5b a) = J0_5b (weaken more a)
+weaken more (J0_5c a) = J0_5c (weaken more a)
+weaken more (J0_6a a) = J0_6a (weaken more a)
+weaken more (J0_6b a) = J0_6b (weaken more a)
+weaken more (J0_7a a b c) = J0_7a (weaken more a) (weaken (under-one more) b) (weaken (under-one more) c)
+weaken more (J0_7b a) = J0_7b (weaken more a)
+weaken more (C3 a b) = C3 (weaken (under-one more) a) (weaken (under-one more) b)
+weaken more C8_bottom_is = C8_bottom_is
+weaken more (C10 p a) = C10 p (weaken more a)
+weaken more F6_same = F6_same
+weaken more (F6_cofibrations_turned a) = F6_cofibrations_turned (weaken more a)
+weaken more (F6_turned a) = F6_turned (weaken more a)
+weaken more (F6_joined a b) = F6_joined (weaken more a) (weaken more b)
+
+pub meets-more : {bounds : Bounds} {Γ Δ : List Cofibration} (atoms : List cof-Atom) → Within Γ Δ → Meets bounds Γ atoms → Meets bounds Δ atoms
+meets-more atoms more meets atom found = weaken more (meets atom found)
+
+-- ---- Clauses
+
+pub meets-one : {bounds : Bounds} {Γ : List Cofibration} (atoms : List cof-Atom) (atom : cof-Atom)
+    → Meets bounds Γ atoms → True bounds Γ (atom_of atom) → Meets bounds Γ (atoms ++ [ atom ])
+meets-one {bounds} {Γ} atoms atom meets one it found =
+    elim (has-either atoms [ atom ] found) [
+      | inl before ↦ meets it before
+      | inr last ↦ elim last [ inl same ↦ subst (λ a. True bounds Γ (atom_of a)) (sym same) one | inr none ↦ absurd none ]
+    ]
+
+-- One clause, whose atoms are all true where φ is
+pub covers-one : {bounds : Bounds} (assumed clause : List cof-Atom) (φ : Cofibration)
+    → ((Γ : List Cofibration) → Meets bounds Γ assumed → True bounds Γ φ → Meets bounds Γ clause)
+    → Covers bounds assumed φ [ clause ]
+covers-one assumed clause φ all Γ χ meets true each = each clause (inl refl) Γ (λ _ found. found) (all Γ meets true)
+
+pub covers-none : {bounds : Bounds} (assumed : List cof-Atom) (φ : Cofibration)
+    → ((Γ : List Cofibration) → Meets bounds Γ assumed → True bounds Γ φ → True bounds Γ C8_bottom)
+    → Covers bounds assumed φ []
+covers-none assumed φ false Γ χ meets true each = J0_7b (false Γ meets true)
+
+pub covers-more : {bounds : Bounds} {assumed : List cof-Atom} {φ : Cofibration} {xs ys : List (List cof-Atom)}
+    → Within xs ys → Covers bounds assumed φ xs → Covers bounds assumed φ ys
+covers-more more covers Γ χ meets true each = covers Γ χ meets true (λ clause found. each clause (more clause found))
+
+pub covers-both : {bounds : Bounds} {assumed : List cof-Atom} {φ ψ : Cofibration} {firsts all : List (List cof-Atom)}
+    → Covers bounds assumed φ firsts → ((first : List cof-Atom) → Has first firsts → Covers bounds first ψ all)
+    → Covers bounds assumed (C6_and φ ψ) all
+covers-both left right Γ χ meets true each =
+    left Γ χ meets (J0_5b true) λ first found Δ more meets-first.
+      right first found Δ χ meets-first (weaken more (J0_5c true)) λ clause in-all Δ′ more′.
+        each clause in-all Δ′ (λ x has. more′ x (more x has))
+
+pub covers-either : {bounds : Bounds} {assumed : List cof-Atom} {φ ψ : Cofibration} {all : List (List cof-Atom)}
+    → Covers bounds assumed φ all → Covers bounds assumed ψ all → Covers bounds assumed (C7_or φ ψ) all
+covers-either {bounds} {assumed} {φ} {ψ} {all} left right Γ χ meets true each =
+    J0_7a true (side left) (side right)
+  where
+    side : {θ : Cofibration} → Covers bounds assumed θ all → True bounds (θ ∷ Γ) χ
+    side {θ} covers =
+        covers (θ ∷ Γ) χ (meets-more assumed later meets) (J0_1 (inl refl))
+          (λ clause found Δ more. each clause found Δ (λ x has. more x (later x has)))
+
+-- Every clause of the bound is there with the symbol.
+pub covers-symbol : {bounds : Bounds} {assumed : List cof-Atom} {ψ : Cofibration} (p : ℕ) {inner all : List (List cof-Atom)}
+    → ((Γ : List Cofibration) → True bounds Γ (C9_symbol p) → True bounds Γ ψ)
+    → Covers bounds assumed ψ inner
+    → ((clause : List cof-Atom) → Has clause inner → Has (clause ++ [ Symbol p ]) all)
+    → Covers bounds assumed (C9_symbol p) all
+covers-symbol p {inner} fits covers there Γ χ meets true each =
+    covers Γ χ meets (fits Γ true) λ clause found Δ more meets-clause.
+      each (clause ++ [ Symbol p ]) (there clause found) Δ more (meets-one clause (Symbol p) meets-clause (weaken more true))
+
+-- ---- Dimensions
+
+pub ends-differ : {bounds : Bounds} {Γ : List Cofibration} → Derives bounds Γ (SameDimension I1_zero I1_one) → True bounds Γ C8_bottom
+ends-differ same = J0_3 (J0_4b same) (F6_cofibrations_turned C8_bottom_is)
+
+-- ---- `∀x.φ`
+
+-- (a) of section 16.2: it makes φ true at every x.
+pub for_all-gives : {bounds : Bounds} {x : ℕ} {φ ψ : Cofibration} {Γ : List Cofibration} → ForAll x φ ψ → True bounds Γ ψ → True bounds Γ φ
+for_all-gives HU2_top true = true
+for_all-gives HU2_bottom true = true
+for_all-gives (HU2_variable α) true = true
+for_all-gives (HU2_symbol p) true = true
+for_all-gives (HU2_and a b) true = J0_5a (for_all-gives a (J0_5b true)) (for_all-gives b (J0_5c true))
+for_all-gives (HU2_or a b) true =
+    J0_7a true (J0_6a (for_all-gives a (J0_1 (inl refl)))) (J0_6b (for_all-gives b (J0_1 (inl refl))))
+for_all-gives (HU2_same r) true = J0_2a
+for_all-gives (HU2_neither p q) true = true
+for_all-gives (HU2_left p) true = J0_7b true
+for_all-gives (HU2_right p) true = J0_7b true

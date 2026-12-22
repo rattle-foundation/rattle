@@ -1,0 +1,325 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Cofibrations (theory.md, section 4). What is assumed is always one consistent conjunction, so that it entails `φ ∨ ψ` only if it entails one of the
+//! two. A judgment under a hypothesis is made once under each conjunction that the hypothesis allows, and not at all if it allows none.
+
+use crate::term::{T, Term, node};
+
+ghost { use Rattle.kernel.specs.Trees as trees };
+ghost { from Rattle.kernel.specs.Cofibrations use Bounds, C4_equation, C8_bottom, Cofibration, Derives, ForAll, Has, OfSymbols, SameCofibration, SameDimension, dimension_variable };
+ghost { from Rattle.kernel.specs.Assumed use Covers, Fits, Meets, True, Within, atom_of, dimension_of, or_faces, read_cofibration, read_dimension };
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Dimension {
+    Zero,
+    One,
+    Variable(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Atom {
+    /// The variable of 𝕀 is equal to a dimension that comes before it. No two of a conjunction are of one variable
+    Equal(u32, Dimension),
+    /// The variable of 𝔽 holds
+    Holds(u32),
+    /// The symbol holds. Those that it entails stand before it
+    Symbol(u32),
+}
+
+/// A term of the class of dimensions, which the walk of class.rt has made sure of. It aborts at any other.
+pub fn dimension(r: &T) -> Dimension
+    ensures { dimension_of result ≡ read_dimension r.now }
+{
+    match &r.term {
+        Term::Zero => Dimension::Zero,
+        Term::One => Dimension::One,
+        Term::Free(x) => Dimension::Variable(*x),
+        _ => panic!("no dimension"),
+    }
+}
+
+// (A derived `==` of an enum has no contract, so what the proofs rest on is written out.)
+
+fn is_same(r: Dimension, s: Dimension) -> bool
+    ensures { result ≡ true → r ≡ s }
+    ensures otherwise { result ≡ false → r ≢ s }
+{
+    match (r, s) {
+        (Dimension::Zero, Dimension::Zero) | (Dimension::One, Dimension::One) => true,
+        (Dimension::Variable(x), Dimension::Variable(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn is_same_atom(a: Atom, b: Atom) -> bool
+    ensures { result ≡ true → a ≡ b }
+{
+    match (a, b) {
+        (Atom::Equal(x, r), Atom::Equal(y, s)) => x == y && is_same(r, s),
+        (Atom::Holds(x), Atom::Holds(y)) => x == y,
+        (Atom::Symbol(p), Atom::Symbol(q)) => p == q,
+        _ => false,
+    }
+}
+
+fn are_same(xs: &[Atom], ys: &[Atom]) -> bool
+    ensures { result ≡ true → xs.now ≡ ys.now }
+{
+    if xs.len() != ys.len() {
+        return false;
+    }
+    for i in 0..xs.len() {
+        if !is_same_atom(xs[i], ys[i]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn has(assumed: &[Atom], atom: Atom) -> bool
+    ensures { result ≡ true → Has atom assumed.now }
+{
+    for it in assumed {
+        if is_same_atom(atom, *it) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The least dimension that is equal to r. An equation leads to a dimension that was the least of its class, so only later ones lead further.
+fn class_of(assumed: &[Atom], r: Dimension) -> Dimension
+    ensures {
+        (bounds : Bounds) (Γ : List Cofibration) → Meets bounds Γ assumed.now
+        → Derives bounds Γ (SameDimension (dimension_of r) (dimension_of result))
+    }
+{
+    let mut r = r;
+    for atom in assumed {
+        if let (Atom::Equal(x, s), Dimension::Variable(y)) = (*atom, r) {
+            if x == y {
+                r = s;
+            }
+        }
+    }
+    r
+}
+
+pub fn same_dimension(assumed: &[Atom], r: &T, s: &T) -> bool
+    ensures {
+        result ≡ true → (bounds : Bounds) (Γ : List Cofibration) → Meets bounds Γ assumed.now
+        → True bounds Γ (C4_equation (read_dimension r.now) (read_dimension s.now))
+    }
+{
+    is_same(class_of(assumed, dimension(r)), class_of(assumed, dimension(s)))
+}
+
+/// Whether the conjunction entails the cofibration.
+pub fn holds(assumed: &[Atom], phi: &T) -> bool
+    ensures {
+        result ≡ true → (bounds : Bounds) (Γ : List Cofibration) → Meets bounds Γ assumed.now
+        → True bounds Γ (read_cofibration phi.now)
+    }
+{
+    match &phi.term {
+        Term::Eq(r, s) => same_dimension(assumed, r, s),
+        Term::And(a, b) => holds(assumed, a) && holds(assumed, b),
+        Term::Or(a, b) => holds(assumed, a) || holds(assumed, b),
+        Term::Top => true,
+        Term::Bot => false,
+        Term::Free(x) => has(assumed, Atom::Holds(*x)),
+        Term::Symbol(p, _) => has(assumed, Atom::Symbol(*p)),
+        _ => panic!("no cofibration"),
+    }
+}
+
+fn with(assumed: &[Atom], atom: Atom) -> Vec<Atom>
+    ensures { result ≡ assumed.now ++ [ atom ] }
+{
+    let mut out = assumed.to_vec();
+    out.push(atom);
+    out
+}
+
+/// The conjunction with `r = s`, or none if that is inconsistent with it.
+fn equated(assumed: &[Atom], r: &T, s: &T) -> Vec<Vec<Atom>>
+    ensures { (bounds : Bounds) → Covers bounds assumed.now (C4_equation (read_dimension r.now) (read_dimension s.now)) result }
+{
+    let mut out = Vec::new();
+    match (class_of(assumed, dimension(r)), class_of(assumed, dimension(s))) {
+        (Dimension::Variable(x), Dimension::Variable(y)) if x < y => out.push(with(assumed, Atom::Equal(y, Dimension::Variable(x)))),
+        (Dimension::Variable(x), end) | (end, Dimension::Variable(x)) => out.push(with(assumed, Atom::Equal(x, end))),
+        (one, other) => {
+            if is_same(one, other) {
+                out.push(assumed.to_vec());
+            }
+        }
+    }
+    out
+}
+
+fn add(out: &mut Vec<Vec<Atom>>, clause: Vec<Atom>)
+    ensures kept { Within out.old out.new }
+    ensures added { Has clause out.new }
+{
+    for known in &*out {
+        if are_same(known, &clause) {
+            return;
+        }
+    }
+    out.push(clause);
+}
+
+/// The conjunctions, each with all that is assumed at its front, that together cover the cofibration.
+pub fn clauses(assumed: &[Atom], phi: &T) -> Vec<Vec<Atom>>
+    ensures { (bounds : Bounds) → Fits bounds phi.now → Covers bounds assumed.now (read_cofibration phi.now) result }
+{
+    let mut out = Vec::new();
+    if holds(assumed, phi) {
+        out.push(assumed.to_vec());
+        return out;
+    }
+    match &phi.term {
+        Term::Eq(r, s) => return equated(assumed, r, s),
+        Term::And(a, b) => {
+            for first in clauses(assumed, a) {
+                for clause in clauses(&first, b) {
+                    add(&mut out, clause);
+                }
+            }
+        }
+        Term::Or(a, b) => {
+            for clause in clauses(assumed, a) {
+                add(&mut out, clause);
+            }
+            for clause in clauses(assumed, b) {
+                add(&mut out, clause);
+            }
+        }
+        Term::Free(x) => out.push(with(assumed, Atom::Holds(*x))),
+        Term::Symbol(p, bound) => {
+            for clause in clauses(assumed, bound) {
+                add(&mut out, with(&clause, Atom::Symbol(*p)));
+            }
+        }
+        Term::Bot => {}
+        _ => panic!("no cofibration"),
+    }
+    out
+}
+
+/// Each entails the other.
+pub fn equivalent(assumed: &[Atom], phi: &T, psi: &T) -> bool
+    ensures {
+        result ≡ true → (bounds : Bounds) (Γ : List Cofibration) → Fits bounds phi.now → Fits bounds psi.now
+        → Meets bounds Γ assumed.now
+        → Derives bounds Γ (SameCofibration (read_cofibration phi.now) (read_cofibration psi.now))
+    }
+{
+    entails(assumed, phi, psi) && entails(assumed, psi, phi)
+}
+
+fn entails(assumed: &[Atom], phi: &T, psi: &T) -> bool
+    ensures {
+        result ≡ true → (bounds : Bounds) (Γ : List Cofibration) → Fits bounds phi.now → Meets bounds Γ assumed.now
+        → True bounds Γ (read_cofibration phi.now) → True bounds Γ (read_cofibration psi.now)
+    }
+{
+    for clause in clauses(assumed, phi) {
+        if !holds(&clause, psi) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_variable(r: &T, x: u32) -> bool
+    ensures yes { result ≡ true → read_dimension r.now ≡ dimension_variable x }
+    ensures otherwise { result ≡ false → read_dimension r.now ≢ dimension_variable x }
+{
+    is_same(dimension(r), Dimension::Variable(x))
+}
+
+/// `∀x. φ`, which has no x (theory-universe.md, 16.2).
+pub fn for_all(phi: &T, x: u32) -> T
+    ensures { ForAll x (read_cofibration phi.now) (read_cofibration result) }
+{
+    match &phi.term {
+        Term::Eq(r, s) => {
+            if is_variable(r, x) {
+                if is_variable(s, x) { node(Term::Top) } else { node(Term::Bot) }
+            } else if is_variable(s, x) {
+                node(Term::Bot)
+            } else {
+                phi.clone()
+            }
+        }
+        Term::And(a, b) => node(Term::And(for_all(a, x), for_all(b, x))),
+        Term::Or(a, b) => node(Term::Or(for_all(a, x), for_all(b, x))),
+        Term::Top | Term::Bot | Term::Free(_) | Term::Symbol(_, _) => phi.clone(),
+        _ => panic!("no cofibration"),
+    }
+}
+
+/// Whether a proposition symbol stands in the cofibration.
+pub fn has_symbol(phi: &T) -> bool {
+    match &phi.term {
+        Term::Symbol(_, _) => true,
+        Term::And(a, b) | Term::Or(a, b) => has_symbol(a) || has_symbol(b),
+        _ => false,
+    }
+}
+
+/// The shape rule of theory.md, Δ6 and Δ7: a conjunction of symbols.
+pub fn is_of_symbols(phi: &T) -> bool
+    ensures { result ≡ true → OfSymbols (read_cofibration phi.now) }
+{
+    match &phi.term {
+        Term::Symbol(_, _) | Term::Top => true,
+        Term::And(a, b) => is_of_symbols(a) && is_of_symbols(b),
+        _ => false,
+    }
+}
+
+pub fn equation(r: &T, s: &T) -> T
+    ensures { read_cofibration result ≡ C4_equation (read_dimension r.now) (read_dimension s.now) }
+{
+    node(Term::Eq(r.clone(), s.clone()))
+}
+
+/// The cofibration that the atoms make together.
+pub fn conjunction(atoms: &[Atom]) -> T
+    ensures makes { (bounds : Bounds) (Γ : List Cofibration) → Meets bounds Γ atoms.now → True bounds Γ (read_cofibration result) }
+    ensures needs { (bounds : Bounds) (Γ : List Cofibration) → True bounds Γ (read_cofibration result) → Meets bounds Γ atoms.now }
+{
+    let mut phi = node(Term::Top);
+    for atom in atoms {
+        let one = match atom {
+            Atom::Holds(x) => node(Term::Free(*x)),
+            // (what it entails is among the atoms)
+            Atom::Symbol(p) => node(Term::Symbol(*p, node(Term::Top))),
+            Atom::Equal(x, r) => {
+                let r = match r {
+                    Dimension::Zero => node(Term::Zero),
+                    Dimension::One => node(Term::One),
+                    Dimension::Variable(y) => node(Term::Free(*y)),
+                };
+                equation(&node(Term::Free(*x)), &r)
+            }
+        };
+        phi = node(Term::And(phi, one));
+    }
+    phi
+}
+
+/// `φ₁ ∨ … ∨ φₙ`, of the faces of a system.
+pub fn cover(rows: &[(T, T)]) -> T
+    ensures { read_cofibration result ≡ or_faces C8_bottom rows.now }
+{
+    let mut phi = node(Term::Bot);
+    for row in rows {
+        phi = node(Term::Or(phi, row.0.clone()));
+    }
+    phi
+}

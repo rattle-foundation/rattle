@@ -1,0 +1,7 @@
+-- expect: reject [UnknownField] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P3: the field is one of the type's.
+
+t : (A : Type 0) → {f : A} → A
+t = λ A r. r.g

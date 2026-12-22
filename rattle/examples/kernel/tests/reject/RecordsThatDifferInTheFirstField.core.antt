@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- η: records are equal if every field is.
+
+t : (A : Type 0) (P : {f : A; g : A} → Type 0) (r s : {f : A; g : A}) → P r → P (record {f = s.f; g = r.g})
+t = λ A P r s p. p

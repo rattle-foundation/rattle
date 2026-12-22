@@ -1,0 +1,22 @@
+-- expect: accept
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `7 / 2` is 4 by this module's own term, one of whose equations is not the arithmetic's.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+"Prim.Native.Nat.div_helper" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.div_helper" = let "div_helper.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ k m j. k) (λ n hn k m j. elim "Prim.Native.Nat.ℕ" {0} (λ j'. "Prim.Native.Nat.ℕ") (hn ("Prim.Native.Nat.suc" k) m m) (λ j' hj. hn k m j') j) in λ k m x j. "div_helper.@elim" x k m j
+
+symbol "Prim.Native.Nat.@{◌/◌}" ≤ ⊤
+
+"Prim.Native.Nat.◌/◌.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.◌/◌.@unfolding" = λ n. let "◌/◌.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ") "Prim.Native.Nat.zero" (λ m hm. "Prim.Native.Nat.div_helper" ("Prim.Native.Nat.suc" "Prim.Native.Nat.zero") m n m) in λ x. "◌/◌.@elim" x
+
+sealed "Prim.Native.Nat.◌/◌" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{◌/◌}" ↦ "Prim.Native.Nat.◌/◌.@unfolding"]
+
+t : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌/◌" (\nat 7) (\nat 2)) (\nat 4)
+t = ⟨_⟩ (\nat 4)

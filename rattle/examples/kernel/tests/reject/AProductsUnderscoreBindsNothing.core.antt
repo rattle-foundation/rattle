@@ -1,0 +1,7 @@
+-- expect: reject [UnboundName] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A part of a product that is written `_` can not be named.
+
+t : Type 1
+t = (_ : Type 0) × _

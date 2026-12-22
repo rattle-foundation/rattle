@@ -1,0 +1,99 @@
+-- expect: reject [ConstructorArity] absurd
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- If a numeral could leave out the dimension of `suc`, its elimination would have a boundary that no rule gives, and here that proves the empty type.
+
+"lib.Path" {ℓ} : (A : Type ℓ) → A → A → Type ℓ
+"lib.Path" = λ A a b. Path A a b
+
+data "std.Bool.Bool" : Type 0 where
+  "std.Bool.false" : "std.Bool.Bool"
+  "std.Bool.true" : "std.Bool.Bool"
+
+"std.Bool.not" : "std.Bool.Bool" → "std.Bool.Bool"
+"std.Bool.not" = let "not.@elim" : "std.Bool.Bool" → "std.Bool.Bool" = elim "std.Bool.Bool" {0} (λ x. "std.Bool.Bool") "std.Bool.true" "std.Bool.false" in λ x. "not.@elim" x
+
+"std.Path.◌≡◌" {ℓ} : (A : Type ℓ) → A → A → Type ℓ
+"std.Path.◌≡◌" = λ A a b. Path A a b
+
+"std.Path.refl" {ℓ} : (A : Type ℓ) → (a : A) → "std.Path.◌≡◌" {ℓ} A a a
+"std.Path.refl" = λ A a. ⟨x⟩ a
+
+"scratch.invo.@unfolding" : (b : "std.Bool.Bool") → "lib.Path" {0} "std.Bool.Bool" ("std.Bool.not" ("std.Bool.not" b)) b
+"scratch.invo.@unfolding" = let "invo.@elim" : (b : "std.Bool.Bool") → "lib.Path" {0} "std.Bool.Bool" ("std.Bool.not" ("std.Bool.not" b)) b = elim "std.Bool.Bool" {0} (λ b. "lib.Path" {0} "std.Bool.Bool" ("std.Bool.not" ("std.Bool.not" b)) b) ("std.Path.refl" {0} "std.Bool.Bool" ("std.Bool.not" ("std.Bool.not" "std.Bool.false"))) ("std.Path.refl" {0} "std.Bool.Bool" ("std.Bool.not" ("std.Bool.not" "std.Bool.true"))) in λ b. "invo.@elim" b
+
+sealed "scratch.invo" : Sub ((b : "std.Bool.Bool") → "lib.Path" {0} "std.Bool.Bool" ("std.Bool.not" ("std.Bool.not" b)) b) [⊤ ↦ "scratch.invo.@unfolding"]
+
+record "std.Equiv.Iso" {ℓ ℓ'} (A : Type ℓ) (B : Type ℓ') : Type (ℓ ⊔ ℓ') where
+  fun : A → B
+  inv : B → A
+  rinv : (b : B) → "std.Path.◌≡◌" {ℓ'} B (fun (inv b)) b
+  linv : (a : A) → "std.Path.◌≡◌" {ℓ} A (inv (fun a)) a
+
+"scratch.notIso.@unfolding" : "std.Equiv.Iso" {0, 0} "std.Bool.Bool" "std.Bool.Bool"
+"scratch.notIso.@unfolding" = record {fun = "std.Bool.not"; inv = "std.Bool.not"; rinv = "scratch.invo"; linv = "scratch.invo"}
+
+sealed "scratch.notIso" : Sub ("std.Equiv.Iso" {0, 0} "std.Bool.Bool" "std.Bool.Bool") [⊤ ↦ "scratch.notIso.@unfolding"]
+
+"std.Equiv.Fiber" {ℓ ℓ'} : (A : Type ℓ) → (B : Type ℓ') → (A → B) → B → Type (ℓ ⊔ ℓ')
+"std.Equiv.Fiber" = λ A B f b. (x : A) × "std.Path.◌≡◌" {ℓ'} B (f x) b
+
+"std.Equiv.sq.@unfolding" {ℓ ℓ'} : (A : Type ℓ) → (B : Type ℓ') → (I : "std.Equiv.Iso" {ℓ, ℓ'} A B) → (b : B) → "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b → 𝕀 → 𝕀 → A
+"std.Equiv.sq.@unfolding" = λ A B I b fib. λ (j : 𝕀) (k : 𝕀). hcom k j A [k = 0 ↦ j'. I.inv (fib.1 @ j') | k = 1 ↦ x. fib.0] (I.linv fib.0 @ k)
+
+sealed "std.Equiv.sq" {ℓ ℓ'} : Sub ((A : Type ℓ) → (B : Type ℓ') → (I : "std.Equiv.Iso" {ℓ, ℓ'} A B) → (b : B) → "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b → 𝕀 → 𝕀 → A) [⊤ ↦ "std.Equiv.sq.@unfolding" {ℓ, ℓ'}]
+
+"std.Equiv.line.@unfolding" {ℓ ℓ'} : [⊤] → (A : Type ℓ) → (B : Type ℓ') → (I : "std.Equiv.Iso" {ℓ, ℓ'} A B) → (b : B) → "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b → "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b → 𝕀 → 𝕀 → A
+"std.Equiv.line.@unfolding" = λ [⊤]. λ A B I b fib₀ fib₁. λ (i : 𝕀) (k : 𝕀). hcom 0 k A [i = 0 ↦ k'. "std.Equiv.sq" {ℓ, ℓ'} A B I b fib₀ 1 k' | i = 1 ↦ k'. "std.Equiv.sq" {ℓ, ℓ'} A B I b fib₁ 1 k'] (I.inv b)
+
+sealed "std.Equiv.line" {ℓ ℓ'} : Sub ((A : Type ℓ) → (B : Type ℓ') → (I : "std.Equiv.Iso" {ℓ, ℓ'} A B) → (b : B) → "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b → "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b → 𝕀 → 𝕀 → A) [⊤ ↦ "std.Equiv.line.@unfolding" {ℓ, ℓ'} *]
+
+"std.Equiv.Fiber-path.@unfolding" {ℓ ℓ'} : [⊤] → (A : Type ℓ) → (B : Type ℓ') → (I : "std.Equiv.Iso" {ℓ, ℓ'} A B) → (b : B) → (fib₀ : "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b) → (fib₁ : "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b) → "std.Path.◌≡◌" {ℓ ⊔ ℓ'} ("std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b) fib₀ fib₁
+"std.Equiv.Fiber-path.@unfolding" = λ [⊤]. λ A B I b fib₀ fib₁. ⟨i⟩ let aux : 𝕀 → A = λ (j : 𝕀). hcom j 0 A [j = 1 ↦ k. "std.Equiv.line" {ℓ, ℓ'} A B I b fib₀ fib₁ i k | i = 0 ↦ k. "std.Equiv.sq" {ℓ, ℓ'} A B I b fib₀ j k | i = 1 ↦ k. "std.Equiv.sq" {ℓ, ℓ'} A B I b fib₁ j k] (I.linv ("std.Equiv.line" {ℓ, ℓ'} A B I b fib₀ fib₁ i 1) @ j) in record {0 = "std.Equiv.line" {ℓ, ℓ'} A B I b fib₀ fib₁ i 1; 1 = ⟨j⟩ hcom 0 1 B [i = 0 ↦ m. I.rinv (fib₀.1 @ j) @ m | i = 1 ↦ m. I.rinv (fib₁.1 @ j) @ m | j = 0 ↦ m. I.rinv (I.fun ("std.Equiv.line" {ℓ, ℓ'} A B I b fib₀ fib₁ i 1)) @ m | j = 1 ↦ m. I.rinv b @ m] (I.fun (aux j))}
+
+sealed "std.Equiv.Fiber-path" {ℓ ℓ'} : Sub ((A : Type ℓ) → (B : Type ℓ') → (I : "std.Equiv.Iso" {ℓ, ℓ'} A B) → (b : B) → (fib₀ : "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b) → (fib₁ : "std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b) → "std.Path.◌≡◌" {ℓ ⊔ ℓ'} ("std.Equiv.Fiber" {ℓ, ℓ'} A B I.fun b) fib₀ fib₁) [⊤ ↦ "std.Equiv.Fiber-path.@unfolding" {ℓ, ℓ'} *]
+
+"std.Equiv.IsContr" {ℓ} : Type ℓ → Type ℓ
+"std.Equiv.IsContr" = λ A. (x : A) × ((x' : A) → "std.Path.◌≡◌" {ℓ} A x' x)
+
+"std.Equiv.IsEquiv" {ℓ ℓ'} : (A : Type ℓ) → (B : Type ℓ') → (A → B) → Type (ℓ ⊔ ℓ')
+"std.Equiv.IsEquiv" = λ A B f. (b : B) → "std.Equiv.IsContr" {ℓ ⊔ ℓ'} ("std.Equiv.Fiber" {ℓ, ℓ'} A B f b)
+
+"std.Equiv.◌≃◌" {ℓ ℓ'} : Type ℓ → Type ℓ' → Type (ℓ ⊔ ℓ')
+"std.Equiv.◌≃◌" = λ A B. (x : A → B) × "std.Equiv.IsEquiv" {ℓ, ℓ'} A B x
+
+"std.Equiv.iso_to_equiv" {ℓ ℓ'} : (A : Type ℓ) → (B : Type ℓ') → "std.Equiv.Iso" {ℓ, ℓ'} A B → "std.Equiv.◌≃◌" {ℓ, ℓ'} A B
+"std.Equiv.iso_to_equiv" = λ A B I. record {0 = I.fun; 1 = λ b. record {0 = record {0 = I.inv b; 1 = I.rinv b}; 1 = λ fib. "std.Equiv.Fiber-path" {ℓ, ℓ'} A B I b fib record {0 = I.inv b; 1 = I.rinv b}}}
+
+"scratch.not_eq.@unfolding" : "std.Equiv.◌≃◌" {0, 0} "std.Bool.Bool" "std.Bool.Bool"
+"scratch.not_eq.@unfolding" = "std.Equiv.iso_to_equiv" {0, 0} "std.Bool.Bool" "std.Bool.Bool" "scratch.notIso"
+
+sealed "scratch.not_eq" : Sub ("std.Equiv.◌≃◌" {0, 0} "std.Bool.Bool" "std.Bool.Bool") [⊤ ↦ "scratch.not_eq.@unfolding"]
+
+data Void : Type 0 where
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → (i : 𝕀) → "Prim.Native.Nat.ℕ"
+
+uaNot : Path (Type 0) "std.Bool.Bool" "std.Bool.Bool"
+uaNot = ⟨x⟩ V x "std.Bool.Bool" "std.Bool.Bool" "scratch.not_eq"
+
+Code : "std.Bool.Bool" → Type 0
+Code = elim "std.Bool.Bool" {1} (λ _. Type 0)  Void "std.Bool.Bool"
+
+T : Path (Type 0) "std.Bool.Bool" "std.Bool.Bool" → Type 0
+T = λ x. Path (x @ 1) (coe 0 1 (j. x @ j) (the (x @ 0) "std.Bool.true")) "std.Bool.true"
+
+distinct' : Path "std.Bool.Bool" "std.Bool.false" "std.Bool.true" → Void
+distinct' = λ p. coe 1 0 (i. Code (p @ i)) "std.Bool.true"
+
+z0 : (x : Path (Type 0) "std.Bool.Bool" "std.Bool.Bool") → x @ 0
+z0 = λ x. "std.Bool.true"
+
+g : (n : "Prim.Native.Nat.ℕ") → T (elim "Prim.Native.Nat.ℕ" {1} (λ _. Path (Type 0) "std.Bool.Bool" "std.Bool.Bool") (uaNot) (λ n h. ⟨i⟩ uaNot) n) → Void
+g = λ n. elim "Prim.Native.Nat.ℕ" {0} (λ n. T (elim "Prim.Native.Nat.ℕ" {1} (λ _. Path (Type 0) "std.Bool.Bool" "std.Bool.Bool") (uaNot) (λ n h. ⟨i⟩ uaNot) n) → Void) (λ q. distinct' q) (λ n h. ⟨i⟩ λ q. distinct' q) n
+
+absurd : Void
+absurd = g (\nat 1) (⟨i⟩ coe i 1 (_. (elim "Prim.Native.Nat.ℕ" {1} (λ _. Path (Type 0) "std.Bool.Bool" "std.Bool.Bool") (uaNot) (λ n h. ⟨i⟩ uaNot) (\nat 1)) @ 0) (z0 (elim "Prim.Native.Nat.ℕ" {1} (λ _. Path (Type 0) "std.Bool.Bool" "std.Bool.Bool") (uaNot) (λ n h. ⟨i⟩ uaNot) (\nat 1))))

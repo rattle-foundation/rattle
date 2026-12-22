@@ -1,0 +1,9 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: a parameter's value is of its type.
+
+record R (A : Type 0) (x : A) : Type 0 where
+
+t : (A B : Type 0) → B → Type 0
+t = λ A B b. R A b

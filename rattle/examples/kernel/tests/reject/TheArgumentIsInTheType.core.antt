@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P1: the type of f y is the codomain at y.
+
+t : (A : Type 0) (P : A → Type 0) (f : (x : A) → P x) (x y : A) → P x
+t = λ A P f x y. f y

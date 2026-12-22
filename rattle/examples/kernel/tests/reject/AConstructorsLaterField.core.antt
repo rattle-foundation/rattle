@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N2: a later field's type is taken at the earlier fields.
+
+data S (A : Type 0) (P : A → Type 0) : Type 0 where
+  pair : (a : A) → P a → S A P
+
+t : (A : Type 0) (P : A → Type 0) (a b : A) → P b → S A P
+t = λ A P a b p. pair a p

@@ -1,0 +1,8 @@
+-- expect: reject [BoundaryMismatch] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `2 + m` is no `suc` where the seal is shut.
+
+t : (m : "Prim.Native.Nat.ℕ") → Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" (\nat 2) m) ("Prim.Native.Nat.suc" ("Prim.Native.Nat.◌+◌" (\nat 1) m))
+t = λ m. ⟨_⟩ "Prim.Native.Nat.suc" ("Prim.Native.Nat.◌+◌" (\nat 1) m)

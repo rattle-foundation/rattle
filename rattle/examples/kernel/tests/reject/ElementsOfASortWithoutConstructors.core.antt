@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- E5: only where the whole declaration has no constructor. Here another sort has one.
+
+data One : Type 0 | None : Type 0 where
+  one : One
+
+t : (P : None → Type 0) (x y : None) → P x → P y
+t = λ P x y p. p

@@ -1,0 +1,11 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: a constructor at two fields gives two elements.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+t : (P : N → Type 0) (x y : N) → P (suc x) → P (suc y)
+t = λ P x y p. p

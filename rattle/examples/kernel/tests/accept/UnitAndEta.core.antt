@@ -1,0 +1,33 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A record without fields has one element, by η, also inside of other types.
+
+Unit : Type 0
+Unit = {}
+
+record One {α} : Type α where
+
+one {α} : One {α}
+one = record {}
+
+all {α} : (P : One {α} → Type 0) (x y : One {α}) → P x → P y
+all = λ P x y p. p
+
+functions : (A : Type 0) (P : (A → Unit) → Type 0) (f g : A → Unit) → P f → P g
+functions = λ A P f g p. p
+
+nested : (P : {a : Unit; b : Unit → Unit} → Type 0) (x y : {a : Unit; b : Unit → Unit}) → P x → P y
+nested = λ P x y p. p
+
+argument : (F : Unit → Type 0) (x y : Unit) → F x → F y
+argument = λ F x y p. p
+
+spine : (A : Type 0) (h : Unit → A → A) (a : A) (P : A → Type 0) (x y : Unit) → P (h x a) → P (h y a)
+spine = λ A h a P x y p. p
+
+projected : (A : Type 0) (h : Unit → {f : A}) (P : A → Type 0) (x y : Unit) → P (h x).f → P (h y).f
+projected = λ A h P x y p. p
+
+at-a-type-that-is-given : (A : Type 0) (f : (X : Type 0) → X → A) (P : A → Type 0) (x y : Unit) → P (f Unit x) → P (f Unit y)
+at-a-type-that-is-given = λ A f P x y p. p

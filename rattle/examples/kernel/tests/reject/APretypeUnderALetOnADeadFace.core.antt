@@ -1,0 +1,7 @@
+-- expect: reject [IllSorted] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- raw-terms.md, section 3: a `let` passes its place's class to its body, on a face that cannot hold too.
+
+bad : (A : Type 0) → A → A
+bad = λ A a. hcom 0 1 A [0 = 1 ↦ z. let x : A = a in (𝕀 → A)] a

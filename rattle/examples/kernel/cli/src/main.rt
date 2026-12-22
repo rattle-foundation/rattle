@@ -1,0 +1,166 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle-kernel FILE.core.antt` prints one line, the kernel's answer. A file with an axiom is `unsupported`, unless `--allow-axioms NAME,...` before the
+//! file names it. `--allow-native-ext nat,char,string` reads native literals, over the extensions' modules, which the file itself holds under their
+//! names in `Prim.Native`.
+//!
+//! `--library FILE…` checks files that build on each other, in this order. It prints a line for each file and one for each item that is refused, and goes
+//! on without that item.
+//!
+//! `--print` prints the file as the reader took it. `--round-trip FILE…` says of each file whether that print reads back as the same tree.
+
+#![dialect(Rust)]
+
+use kernel::load::{Library, decide};
+use kernel::parser::parse;
+use kernel::print::{name, print};
+use kernel::tree::Refusal;
+use std::env;
+use std::fs;
+use std::thread::join_with_stack;
+
+const ACCEPTED: u8 = 0;
+const REJECTED: u8 = 1;
+const CALLED_WRONGLY: u8 = 2;
+const LIMIT: u8 = 3;
+const UNSUPPORTED: u8 = 4;
+
+/// The kernel recurses, and this much is reserved for it.
+const STACK: usize = 1 << 30;
+
+fn read(path: &str) -> Option<String> {
+    String::from_utf8(fs::read(path).ok()?).ok()
+}
+
+/// The kernel's line about one item or file.
+fn line_of(refusal: Refusal) -> String {
+    let item_of = |item: String| if item.as_str() == "-" { item } else { name(&item).to_string() };
+    match refusal {
+        Refusal::Reject(kind, item) => format!("reject {} {}", kind, item_of(item)),
+        Refusal::Unsupported(why, item) => format!("unsupported {} {}", why, item_of(item)),
+        Refusal::Limit(what) => format!("limit {}", what),
+    }
+}
+
+/// Checks the files in this order, each over those before it, and prints a line for each and one for each item that is refused.
+#[unconfined]
+fn library(paths: &[String], axioms: &[String], natives: &[String]) -> u8 {
+    let mut library = match Library::new(axioms, natives) {
+        Ok(library) => library,
+        Err(refusal) => {
+            println!("{}", line_of(refusal));
+            return REJECTED;
+        }
+    };
+    let mut all = 0;
+    let mut of = 0;
+    for path in paths {
+        let Some(text) = read(path) else {
+            println!("cannot read as UTF-8 text: {}", path);
+            return CALLED_WRONGLY;
+        };
+        match library.add_file(&text) {
+            Ok((admitted, refused)) => {
+                all += admitted;
+                of += admitted + refused.len();
+                println!("{} {} of {} items: {}", if refused.len() == 0 { "accept" } else { "refused" }, admitted, admitted + refused.len(), path);
+                for refusal in refused {
+                    match refusal.1 {
+                        Refusal::Limit(what) => println!("  limit {} {}", what, name(&refusal.0)),
+                        other => println!("  {}", line_of(other)),
+                    }
+                }
+            }
+            Err(refusal) => {
+                of += 1;
+                println!("refused, not read: {}\n  {}", path, line_of(refusal));
+            }
+        }
+    }
+    println!("accepted {} of {} items", all, of);
+    if all == of { ACCEPTED } else { REJECTED }
+}
+
+#[unconfined]
+fn answer(text: &str, axioms: &[String], natives: &[String]) -> u8 {
+    let (decided, _) = join_with_stack(STACK, || decide(text, axioms, natives), || ());
+    match decided {
+        Ok(()) => {
+            println!("accept");
+            ACCEPTED
+        }
+        Err(Refusal::Reject(kind, item)) => {
+            println!("reject {} {}", kind, if item.as_str() == "-" { item } else { name(&item) });
+            REJECTED
+        }
+        Err(Refusal::Unsupported(why, item)) => {
+            println!("unsupported {} {}", why, if item.as_str() == "-" { item } else { name(&item) });
+            UNSUPPORTED
+        }
+        Err(Refusal::Limit(what)) => {
+            println!("limit {}", what);
+            LIMIT
+        }
+    }
+}
+
+fn comes_back(text: &str) -> &'static str {
+    let Ok(first) = parse(text) else {
+        return "unread";
+    };
+    match parse(&print(&first)) {
+        Ok(second) if second == first => "same",
+        Ok(_) => "different",
+        Err(_) => "unreadable",
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut args = env::args();
+    let _ = args.next();
+    let Some(mut first) = args.next() else {
+        println!("usage: rattle-kernel [--allow-axioms NAME,...] [--allow-native-ext EXTENSION,...] FILE.core.antt | --library FILE... | --print FILE | --round-trip FILE...");
+        return CALLED_WRONGLY;
+    };
+    if first.as_str() == "--round-trip" {
+        while let Some(path) = args.next() {
+            let word = if let Some(text) = read(&path) { comes_back(&text) } else { "no-file" };
+            println!("{} {}", word, path);
+        }
+        return ACCEPTED;
+    }
+    let mut axioms = Vec::new();
+    let mut natives = Vec::new();
+    let mut paths = Vec::new();
+    while first.as_str() == "--allow-axioms" || first.as_str() == "--allow-native-ext" {
+        for name in args.next().unwrap_or_default().split(',') {
+            if first.as_str() == "--allow-axioms" {
+                axioms.push(name.to_string());
+            } else {
+                natives.push(name.to_string());
+            }
+        }
+        first = args.next().unwrap_or_default();
+    }
+    if first.as_str() == "--library" {
+        while let Some(path) = args.next() {
+            paths.push(path);
+        }
+        return join_with_stack(STACK, || library(&paths, &axioms, &natives), || ()).0;
+    }
+    let only_print = first.as_str() == "--print";
+    let path = if only_print { args.next().unwrap_or_default() } else { first };
+    let Some(text) = read(&path) else {
+        println!("cannot read the file as UTF-8 text");
+        return CALLED_WRONGLY;
+    };
+    if only_print {
+        if let Ok(clauses) = parse(&text) {
+            print!("{}", print(&clauses));
+            return ACCEPTED;
+        }
+    }
+    answer(&text, &axioms, &natives)
+}

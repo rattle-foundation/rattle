@@ -1,0 +1,11 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N2: a constructor's field is of its type.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+t : (A : Type 0) → A → N
+t = λ A a. suc a

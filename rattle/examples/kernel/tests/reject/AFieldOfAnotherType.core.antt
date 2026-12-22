@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P3: each field of a literal is of its type.
+
+t : (A B : Type 0) → A → {f : A; g : B}
+t = λ A B a. record {f = a; g = a}

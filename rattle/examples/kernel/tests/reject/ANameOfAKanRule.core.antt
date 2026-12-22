@@ -1,0 +1,7 @@
+-- expect: reject [DuplicateDefinition] coe:V/across
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- AnTT keeps four names for the definitions behind its Kan rules. No text can mean them, and none can declare one.
+
+"coe:V/across" : Type 1
+"coe:V/across" = Type 0

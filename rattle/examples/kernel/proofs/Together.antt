@@ -1,0 +1,107 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A substitution inside of another one is the one of both, if what the inner one puts has no loose variables: several β steps are one.
+from RattleGenerated.Prelude use ThisTarget
+mod Together ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.kernel.crate.proofs.Substitution use unchanged
+from Rattle.kernel.specs.Substitution use
+    Put, loose_of, put_bound, replace, replace_fields, replace_rows, replace_sides, replace_telescope, replace_trees, values
+from Rattle.kernel.specs.Trees use
+    Fields, Rows, Sides, Tree, Trees, field, no_field, no_row, no_side, no_tree, row, side, tree,
+    app, at_dimensions, both, bottom, bound, box, cap, coerce, coerce_formal, coerce_total, cofibration, compose, constructor_of, cube, define, definition, dimension_one, dimension_zero, either, eliminator, equal, extension, extent, extent_in, extent_out, free, interval, lam, lam_proof, number, path_constructor, pi, project, proof, record_constant, record_type, sort, star, symbol, system, the, top, tuple, universe, v_in, v_project, v_type
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- No term of the list has a bound variable that reaches out of it.
+abbrev pub Closed : List Tree → Type 0
+Closed [] = Unit {0}
+Closed (v ∷ vs) = (loose_of v ≡ 0) × Closed vs
+
+past : (x : Tree) (vs : List Tree) → Closed vs → (k n i : ℕ) → suc i ≤ n
+    → replace (values [ x ]) i (elim (get_elem? vs k) [ none ↦ bound n | some v ↦ v ]) ≡ elim (get_elem? vs k) [ none ↦ bound n | some v ↦ v ]
+past x [] _ k n i same = grind
+past x (v ∷ vs) (closed, _) zero n i same = unchanged (values [ x ]) v i omega
+past x (v ∷ vs) (_, closed) (suc k) n i same = past x vs closed k n i same
+
+mod _ {x : Tree} {vs : List Tree} (closed : Closed vs) where
+  at_bound : (n i m : ℕ) → m ≡ i + 1 → replace (values [ x ]) i (put_bound (values vs) m n) ≡ put_bound (values (x ∷ vs)) i n
+  at_bound n i m same =
+    let beyond : suc i ≤ n → replace (values [ x ]) i (elim (get_elem? vs (n - m)) [ none ↦ bound n | some v ↦ v ])
+            ≡ elim (get_elem? vs (n - m)) [ none ↦ bound n | some v ↦ v ]
+        = past x vs closed (n - m) n i in
+    grind
+
+  mutual
+    pub together : (t : Tree) (i m : ℕ) → m ≡ i + 1 → replace (values [ x ]) i (replace (values vs) m t) ≡ replace (values (x ∷ vs)) i t
+    together (bound n) i m same = at_bound n i m same
+    together (free _) _ _ _ = refl
+    together (universe _) _ _ _ = refl
+    together (pi a b) i m same = λ j. pi (together a i m same j) (together b (i + 1) (m + 1) omega j)
+    together (lam n b) i m same = λ j. lam n (together b (i + 1) (m + 1) omega j)
+    together (app a b) i m same = λ j. app (together a i m same j) (together b i m same j)
+    together (define a b c) i m same = λ j. define (together a i m same j) (together b i m same j) (together c (i + 1) (m + 1) omega j)
+    together (the a b) i m same = λ j. the (together a i m same j) (together b i m same j)
+    together (record_type fs) i m same = λ j. record_type (together_telescope fs i m same j)
+    together (tuple fs) i m same = λ j. tuple (together_fields fs i m same j)
+    together (project a n) i m same = λ j. project (together a i m same j) n
+    together (definition _ _) _ _ _ = refl
+    together (record_constant _ _) _ _ _ = refl
+    together (sort _ _) _ _ _ = refl
+    together (constructor_of n ts) i m same = λ j. constructor_of n (together_trees ts i m same j)
+    together (number _ _ _) _ _ _ = refl
+    together (path_constructor _ _) _ _ _ = refl
+    together (eliminator _ _) _ _ _ = refl
+    together dimension_zero _ _ _ = refl
+    together dimension_one _ _ _ = refl
+    together interval _ _ _ = refl
+    together cofibration _ _ _ = refl
+    together (proof a) i m same = λ j. proof (together a i m same j)
+    together star _ _ _ = refl
+    together (lam_proof a b) i m same = λ j. lam_proof (together a i m same j) (together b (i + 1) (m + 1) omega j)
+    together (equal a b) i m same = λ j. equal (together a i m same j) (together b i m same j)
+    together (both a b) i m same = λ j. both (together a i m same j) (together b i m same j)
+    together (either a b) i m same = λ j. either (together a i m same j) (together b i m same j)
+    together top _ _ _ = refl
+    together bottom _ _ _ = refl
+    together (symbol _ _) _ _ _ = refl
+    together (extent a b c) i m same = λ j. extent (together a i m same j) (together b i m same j) (together c i m same j)
+    together (extent_in a) i m same = λ j. extent_in (together a i m same j)
+    together (extent_out a) i m same = λ j. extent_out (together a i m same j)
+    together (system rs) i m same = λ j. system (together_rows rs i m i m same same j)
+    together (extension n b rs) i m same = λ j. extension n (together b (i + n) (m + n) omega j) (together_rows rs (i + n) (m + n) (i + n) (m + n) omega omega j)
+    together (cube a) i m same = λ j. cube (together a (i + 1) (m + 1) omega j)
+    together (at_dimensions a ts) i m same = λ j. at_dimensions (together a i m same j) (together_trees ts i m same j)
+    together (coerce a b c d) i m same = λ j. coerce (together a i m same j) (together b i m same j) (together c (i + 1) (m + 1) omega j) (together d i m same j)
+    together (coerce_formal a b c d) i m same = λ j. coerce_formal (together a i m same j) (together b i m same j) (together c (i + 1) (m + 1) omega j) (together d i m same j)
+    together (coerce_total a b c ts e) i m same = λ j. coerce_total (together a i m same j) (together b i m same j) (together c (i + 1) (m + 1) omega j) (together_trees ts i m same j) (together e i m same j)
+    together (v_type a b c d) i m same = λ j. v_type (together a i m same j) (together b i m same j) (together c i m same j) (together d i m same j)
+    together (v_in a b c d e g) i m same = λ j. v_in (together a i m same j) (together b i m same j) (together c i m same j) (together d i m same j) (together e i m same j) (together g i m same j)
+    together (v_project a b c d e) i m same = λ j. v_project (together a i m same j) (together b i m same j) (together c i m same j) (together d i m same j) (together e i m same j)
+    together (box a b c ss e) i m same = λ j. box (together a i m same j) (together b i m same j) (together c i m same j) (together_sides ss i m same j) (together e i m same j)
+    together (cap a b c rs e) i m same = λ j. cap (together a i m same j) (together b i m same j) (together c i m same j) (together_rows rs i m (i + 1) (m + 1) same omega j) (together e i m same j)
+    together (compose a b c rs e) i m same = λ j. compose (together a i m same j) (together b i m same j) (together c i m same j) (together_rows rs i m (i + 1) (m + 1) same omega j) (together e i m same j)
+
+    together_trees : (ts : Trees) (i m : ℕ) → m ≡ i + 1 → replace_trees (values [ x ]) i (replace_trees (values vs) m ts) ≡ replace_trees (values (x ∷ vs)) i ts
+    together_trees no_tree _ _ _ = refl
+    together_trees (tree t ts) i m same = λ j. tree (together t i m same j) (together_trees ts i m same j)
+
+    together_fields : (fs : Fields) (i m : ℕ) → m ≡ i + 1 → replace_fields (values [ x ]) i (replace_fields (values vs) m fs) ≡ replace_fields (values (x ∷ vs)) i fs
+    together_fields no_field _ _ _ = refl
+    together_fields (field n t fs) i m same = λ j. field n (together t i m same j) (together_fields fs i m same j)
+
+    together_telescope : (fs : Fields) (i m : ℕ) → m ≡ i + 1 → replace_telescope (values [ x ]) i (replace_telescope (values vs) m fs) ≡ replace_telescope (values (x ∷ vs)) i fs
+    together_telescope no_field _ _ _ = refl
+    together_telescope (field n t fs) i m same = λ j. field n (together t i m same j) (together_telescope fs (i + 1) (m + 1) omega j)
+
+    together_sides : (ss : Sides) (i m : ℕ) → m ≡ i + 1 → replace_sides (values [ x ]) i (replace_sides (values vs) m ss) ≡ replace_sides (values (x ∷ vs)) i ss
+    together_sides no_side _ _ _ = refl
+    together_sides (side a b c ss) i m same = λ j. side (together a i m same j) (together b (i + 1) (m + 1) omega j) (together c i m same j) (together_sides ss i m same j)
+
+    together_rows : (rs : Rows) (i m k e : ℕ) → m ≡ i + 1 → e ≡ k + 1
+        → replace_rows (values [ x ]) i k (replace_rows (values vs) m e rs) ≡ replace_rows (values (x ∷ vs)) i k rs
+    together_rows no_row _ _ _ _ _ _ = refl
+    together_rows (row a b rs) i m k e same same′ = λ j. row (together a i m same j) (together b k e same′ j) (together_rows rs i m k e same same′ j)

@@ -1,0 +1,9 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: a record is in the universe that it states, and not in the least one that holds it.
+
+record R : Type 1 where
+
+t : Type 0
+t = R

@@ -1,0 +1,9 @@
+-- expect: reject [LevelArity] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: likewise of a record.
+
+record R {α} : Type α where
+
+t : Type 0
+t = R {0, 0}

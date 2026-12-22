@@ -1,0 +1,587 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes a tree as core text that reads back as the same tree. It serves tests and messages, and no verdict rests on it.
+
+use crate::lexer::{all_digits, is_escaped, is_ident_char, keyword};
+use crate::tree::{BinderSort, Clause, DataClause, Raw, RawLevel, Side, Tube};
+
+fn escaped_code(c: u32) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut left = c;
+    let mut backward: Vec<u8> = Vec::new();
+    loop {
+        backward.push(digits[(left % 16) as usize]);
+        left = left / 16;
+        if left == 0 {
+            break;
+        }
+    }
+    let mut out = "\\u{".to_string();
+    while let Some(d) = backward.pop() {
+        out.push(d as char);
+    }
+    out.push('}');
+    out
+}
+
+fn is_plain(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.len() == 0 || keyword(name).is_some() || all_digits(bytes) {
+        return false;
+    }
+    if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+        return false;
+    }
+    for c in name.chars() {
+        if !is_ident_char(c as u32) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn name(x: &str) -> String {
+    if is_plain(x) {
+        return x.to_string();
+    }
+    let mut out = "\"".to_string();
+    for c in x.chars() {
+        if is_escaped(c as u32) {
+            out.push_str(&escaped_code(c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A field's name, which may be a number.
+fn label(x: &str) -> String {
+    let bytes = x.as_bytes();
+    if all_digits(bytes) && bytes.len() < 10 && (bytes.len() == 1 || bytes[0] != b'0') { x.to_string() } else { name(x) }
+}
+
+struct Printer {
+    out: String,
+}
+
+impl Printer {
+    fn text(&mut self, words: &str) {
+        self.out.push_str(words);
+    }
+
+    fn name(&mut self, x: &str) {
+        self.out.push_str(&name(x));
+    }
+
+    fn names(&mut self, xs: &[String]) {
+        for i in 0..xs.len() {
+            if i > 0 {
+                self.text(" ");
+            }
+            self.name(&xs[i]);
+        }
+    }
+
+    // Levels.
+
+    fn level(&mut self, l: &RawLevel) {
+        match l {
+            RawLevel::Max(a, b) => {
+                self.level_sum(a);
+                self.text(" ⊔ ");
+                self.level(b);
+            }
+            _ => self.level_sum(l),
+        }
+    }
+
+    fn level_sum(&mut self, l: &RawLevel) {
+        match l {
+            RawLevel::Plus(a, n) => {
+                self.level_atom(a);
+                self.text(" + ");
+                self.text(&n.to_string());
+            }
+            _ => self.level_atom(l),
+        }
+    }
+
+    fn level_atom(&mut self, l: &RawLevel) {
+        match l {
+            RawLevel::Num(n) => self.text(&n.to_string()),
+            RawLevel::Var(x) => self.name(x),
+            _ => {
+                self.text("(");
+                self.level(l);
+                self.text(")");
+            }
+        }
+    }
+
+    fn levels(&mut self, ls: &[RawLevel]) {
+        if ls.len() == 0 {
+            return;
+        }
+        self.text(" {");
+        for i in 0..ls.len() {
+            if i > 0 {
+                self.text(", ");
+            }
+            self.level(&ls[i]);
+        }
+        self.text("}");
+    }
+
+    // Terms.
+
+    fn parenthesized(&mut self, t: &Raw) {
+        self.text("(");
+        self.term(t);
+        self.text(")");
+    }
+
+    fn marked(&mut self, x: &str, past: u32) {
+        self.name(x);
+        if past > 0 {
+            self.text("@");
+            self.text(&past.to_string());
+        }
+    }
+
+    fn fields(&mut self, fields: &[(String, Raw)], between: &str) {
+        self.text("{");
+        for i in 0..fields.len() {
+            if i > 0 {
+                self.text("; ");
+            }
+            self.text(&label(&fields[i].0));
+            self.text(between);
+            self.term(&fields[i].1);
+        }
+        self.text("}");
+    }
+
+    fn faces(&mut self, faces: &[(Raw, Raw)]) {
+        self.text("[");
+        for i in 0..faces.len() {
+            if i > 0 {
+                self.text(" | ");
+            }
+            self.term(&faces[i].0);
+            self.text(" ↦ ");
+            self.term(&faces[i].1);
+        }
+        self.text("]");
+    }
+
+    fn tubes(&mut self, tubes: &[Tube]) {
+        self.text(" [");
+        for i in 0..tubes.len() {
+            if i > 0 {
+                self.text(" | ");
+            }
+            self.term(&tubes[i].face);
+            self.text(" ↦ ");
+            self.name(&tubes[i].dimension);
+            self.text(". ");
+            self.term(&tubes[i].body);
+        }
+        self.text("] ");
+    }
+
+    fn sides(&mut self, sides: &[Side]) {
+        self.text(" [");
+        for i in 0..sides.len() {
+            if i > 0 {
+                self.text(" | ");
+            }
+            self.term(&sides[i].face);
+            self.text(" ↦");
+            self.line(&sides[i].dimension, &sides[i].line);
+            self.argument(&sides[i].element);
+        }
+        self.text("] ");
+    }
+
+    /// ` (x. a) `
+    fn line(&mut self, x: &str, a: &Raw) {
+        self.text(" (");
+        self.name(x);
+        self.text(". ");
+        self.term(a);
+        self.text(") ");
+    }
+
+    /// An atom that no parentheses surround. False: the form is no atom, and nothing is written.
+    fn bare_atom(&mut self, t: &Raw) -> bool {
+        match t {
+            Raw::Var(x, past) => self.marked(x, *past),
+            Raw::Inst(x, past, ls) => {
+                self.marked(x, *past);
+                self.levels(ls);
+            }
+            Raw::Elim(x, ls) => {
+                self.text("elim ");
+                self.name(x);
+                self.levels(ls);
+            }
+            Raw::Proj(t, f, ls) => {
+                self.projected(t);
+                self.text(".");
+                self.text(&label(f));
+                self.levels(ls);
+            }
+            Raw::Paren(t) => self.parenthesized(t),
+            Raw::Hole => self.text("?"),
+            Raw::I => self.text("𝕀"),
+            Raw::I0 => self.text("0"),
+            Raw::I1 => self.text("1"),
+            Raw::CofTy => self.text("𝔽"),
+            Raw::CofTop => self.text("⊤"),
+            Raw::CofBot => self.text("⊥"),
+            Raw::Star => self.text("*"),
+            Raw::PrfTy(phi) => {
+                self.text("[");
+                self.term(phi);
+                self.text("]");
+            }
+            Raw::Sys(faces) => self.faces(faces),
+            Raw::RecTy(fields) => self.fields(fields, " : "),
+            Raw::Rec(fields) => {
+                self.text("record ");
+                self.fields(fields, " = ");
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// What a dot follows: the grammar has an atom there.
+    fn projected(&mut self, t: &Raw) {
+        if !self.bare_atom(t) {
+            self.parenthesized(t);
+        }
+    }
+
+    /// An argument. A record type stands in parentheses, so that no `elim X` before it takes its brace for level arguments.
+    fn argument(&mut self, t: &Raw) {
+        let is_record_type = matches!(t, Raw::RecTy(_));
+        if is_record_type || !self.bare_atom(t) {
+            self.parenthesized(t);
+        }
+    }
+
+    fn arguments(&mut self, ts: &[Raw]) {
+        for t in ts {
+            self.text(" ");
+            self.argument(t);
+        }
+    }
+
+    /// What stands before an argument or an `@`: the forms that take no argument need parentheses there.
+    fn head(&mut self, t: &Raw) {
+        let closed = matches!(
+            t,
+            Raw::Type(_) | Raw::Ext(_, _, _) | Raw::PathP(_, _, _, _) | Raw::Path(_, _, _) | Raw::SubTy(_, _, _) | Raw::CofSym(_)
+        );
+        if closed {
+            self.parenthesized(t);
+        } else {
+            self.app(t);
+        }
+    }
+
+    /// An application, or what may stand as an operand of `=`.
+    fn app(&mut self, t: &Raw) {
+        match t {
+            Raw::App(f, x) => {
+                self.head(f);
+                self.text(" ");
+                self.argument(x);
+            }
+            Raw::ExtApp(e, dims) => {
+                self.head(e);
+                self.text(" @");
+                self.arguments(dims);
+            }
+            Raw::The(a, t) => {
+                self.text("the ");
+                self.argument(a);
+                self.text(" ");
+                self.argument(t);
+            }
+            Raw::Type(l) => {
+                self.text("Type ");
+                self.level_atom(l);
+            }
+            Raw::Ext(xs, a, faces) => {
+                self.text("Ext (");
+                self.names(xs);
+                self.text(". ");
+                self.term(a);
+                self.text(") ");
+                self.faces(faces);
+            }
+            Raw::PathP(x, a, left, right) => {
+                self.text("PathP");
+                self.line(x, a);
+                self.argument(left);
+                self.text(" ");
+                self.argument(right);
+            }
+            Raw::Path(a, left, right) => {
+                self.text("Path ");
+                self.argument(a);
+                self.text(" ");
+                self.argument(left);
+                self.text(" ");
+                self.argument(right);
+            }
+            Raw::SubTy(a, phi, u) => {
+                self.text("Sub ");
+                self.argument(a);
+                self.text(" [");
+                self.term(phi);
+                self.text(" ↦ ");
+                self.term(u);
+                self.text("]");
+            }
+            Raw::CofSym(c) => {
+                self.text("Υ ");
+                self.name(c);
+            }
+            Raw::Lit(words) => {
+                self.text("\\");
+                self.text(words);
+            }
+            Raw::InS(t) => {
+                self.text("in_s ");
+                self.argument(t);
+            }
+            Raw::OutS(t) => {
+                self.text("out_s ");
+                self.argument(t);
+            }
+            Raw::V(ts) => {
+                self.text("V");
+                self.arguments(ts);
+            }
+            Raw::VIn(ts) => {
+                self.text("vin");
+                self.arguments(ts);
+            }
+            Raw::VProj(ts) => {
+                self.text("vproj");
+                self.arguments(ts);
+            }
+            Raw::Coe(r, s, x, a, t) => self.coercion("coe ", r, s, x, a, t),
+            Raw::FCoe(r, s, x, a, t) => self.coercion("fcoe ", r, s, x, a, t),
+            Raw::TCoe(r, s, x, a, indices, t) => {
+                self.ends("tcoe ", r, s);
+                self.line(x, a);
+                self.text("⟨");
+                for i in 0..indices.len() {
+                    if i > 0 {
+                        self.text(", ");
+                    }
+                    self.term(&indices[i]);
+                }
+                self.text("⟩ ");
+                self.argument(t);
+            }
+            Raw::HCom(r, s, a, tubes, t) => {
+                self.ends("hcom ", r, s);
+                self.text(" ");
+                self.argument(a);
+                self.tubes(tubes);
+                self.argument(t);
+            }
+            Raw::Cap(r, s, a, tubes, t) => {
+                self.ends("cap ", r, s);
+                self.text(" ");
+                self.argument(a);
+                self.tubes(tubes);
+                self.argument(t);
+            }
+            Raw::Box(r, s, a, sides, t) => {
+                self.ends("box ", r, s);
+                self.text(" ");
+                self.argument(a);
+                self.sides(sides);
+                self.argument(t);
+            }
+            _ => self.projected(t),
+        }
+    }
+
+    fn ends(&mut self, form: &str, r: &Raw, s: &Raw) {
+        self.text(form);
+        self.argument(r);
+        self.text(" ");
+        self.argument(s);
+    }
+
+    fn coercion(&mut self, form: &str, r: &Raw, s: &Raw, x: &str, a: &Raw, t: &Raw) {
+        self.ends(form, r, s);
+        self.line(x, a);
+        self.argument(t);
+    }
+
+    fn pair(&mut self, a: &Raw, between: &str, b: &Raw) {
+        self.app(a);
+        self.text(between);
+        self.app(b);
+    }
+
+    fn binder(&mut self, xs: &[String], a: &Raw) {
+        self.text("(");
+        self.names(xs);
+        self.text(" : ");
+        self.term(a);
+        self.text(")");
+    }
+
+    fn term(&mut self, t: &Raw) {
+        match t {
+            Raw::Pi(x, a, b) => {
+                self.binder(&[x.clone()], a);
+                self.text(" → ");
+                self.term(b);
+            }
+            Raw::Pis(xs, a, b) => {
+                self.binder(xs, a);
+                self.text(" → ");
+                self.term(b);
+            }
+            Raw::Lam(sort, x, body) => {
+                self.text("λ ");
+                match sort {
+                    BinderSort::Term => self.name(x),
+                    BinderSort::Interval => self.binder(&[x.clone()], &Raw::I),
+                    BinderSort::Cof => self.binder(&[x.clone()], &Raw::CofTy),
+                }
+                self.text(". ");
+                self.term(body);
+            }
+            Raw::LamP(phi, body) => {
+                self.text("λ [");
+                self.term(phi);
+                self.text("]. ");
+                self.term(body);
+            }
+            Raw::PLam(x, body) => {
+                self.text("⟨");
+                self.name(x);
+                self.text("⟩ ");
+                self.term(body);
+            }
+            Raw::Let(x, a, t, u) => {
+                self.text("let ");
+                self.name(x);
+                self.text(" : ");
+                self.parenthesized(a);
+                self.text(" = ");
+                self.term(t);
+                self.text(" in ");
+                self.term(u);
+            }
+            Raw::Sigma(parts) => {
+                for i in 0..parts.len() {
+                    if i > 0 {
+                        self.text(" × ");
+                    }
+                    self.binder(&[parts[i].0.clone()], &parts[i].1);
+                }
+            }
+            Raw::CofEq(a, b) => self.pair(a, " = ", b),
+            Raw::CofAnd(a, b) => self.pair(a, " ∧ ", b),
+            Raw::CofOr(a, b) => self.pair(a, " ∨ ", b),
+            _ => self.app(t),
+        }
+    }
+
+    // Declarations.
+
+    fn level_params(&mut self, xs: &[String]) {
+        if xs.len() > 0 {
+            self.text(" {");
+            self.names(xs);
+            self.text("}");
+        }
+    }
+
+    fn typed(&mut self, form: &str, x: &str, levels: &[String], ty: &Raw) {
+        self.text(form);
+        self.name(x);
+        self.level_params(levels);
+        self.text(" : ");
+        self.term(ty);
+    }
+
+    fn data(&mut self, form: &str, d: &DataClause) {
+        let shared = d.sort_types.len() == 1;
+        self.text(form);
+        self.name(&d.names[0]);
+        if shared {
+            for i in 1..d.names.len() {
+                self.text(" | ");
+                self.name(&d.names[i]);
+            }
+        }
+        self.level_params(&d.level_params);
+        for param in &d.params {
+            self.text(" ");
+            self.binder(&[param.0.clone()], &param.1);
+        }
+        self.text(" : ");
+        self.term(&d.sort_types[0]);
+        for i in 1..d.sort_types.len() {
+            self.text(" | ");
+            self.name(&d.names[i]);
+            self.text(" : ");
+            self.term(&d.sort_types[i]);
+        }
+        self.text(" where");
+        for con in &d.constructors {
+            self.text("\n  ");
+            self.name(&con.0);
+            self.text(" : ");
+            self.term(&con.1);
+        }
+    }
+
+    fn clause(&mut self, clause: &Clause) {
+        match clause {
+            Clause::Sig(x, levels, ty) => self.typed("", x, levels, ty),
+            Clause::Sealed(x, levels, ty) => self.typed("sealed ", x, levels, ty),
+            Clause::Axiom(x, levels, ty) => self.typed("axiom ", x, levels, ty),
+            Clause::Def(x, body) => {
+                self.name(x);
+                self.text(" = ");
+                self.term(body);
+            }
+            Clause::Symbol(x, bound) => {
+                self.text("symbol ");
+                self.name(x);
+                if let Some(phi) = bound {
+                    self.text(" ≤ ");
+                    self.term(phi);
+                }
+            }
+            Clause::Data(d) => self.data("data ", d),
+            Clause::Record(d) => self.data("record ", d),
+        }
+        self.text("\n");
+    }
+}
+
+pub fn print(clauses: &[Clause]) -> String {
+    let mut printer = Printer { out: String::new() };
+    for clause in clauses {
+        printer.clause(clause);
+    }
+    printer.out
+}

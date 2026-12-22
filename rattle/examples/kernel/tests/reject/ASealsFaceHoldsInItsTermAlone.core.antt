@@ -1,0 +1,16 @@
+-- expect: reject [TypeMismatch] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The second term has its type only where the first seal is open, and so has a path to it.
+
+symbol p
+
+sealed T : Sub (Type 1) [Υ p ↦ Type 0]
+
+sealed g : Sub T [Υ p ↦ {}]
+
+x : [Υ p] → Path T g {}
+x = λ [Υ p]. ⟨_⟩ g
+
+bad : Path T g {}
+bad = ⟨_⟩ g

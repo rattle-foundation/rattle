@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: a field's type is taken at the record's parameters, in their order.
+
+record R (A : Type 0) (B : Type 0) : Type 0 where
+  f : A
+
+t : (A B : Type 0) → R A B → B
+t = λ A B r. r.f

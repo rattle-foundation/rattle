@@ -1,0 +1,10 @@
+-- expect: reject [NotStrictlyPositive] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- sig-R1: a sort does not stand under another type former.
+
+data List (A : Type 0) : Type 0 where
+  nil : List A
+
+data D : Type 0 where
+  node : List D → D

@@ -1,0 +1,17 @@
+-- expect: reject [BoundaryMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `first a y` is `true` in the first component, where a is `true`, and not in the second. There y is of the same type and stands in the same place.
+
+data Bool : Type 0 where
+  true : Bool
+  false : Bool
+
+first : Bool → Bool → Bool
+first = elim Bool {0} (λ _. Bool → Bool) (λ _. true) (λ _. false)
+
+known : (a : Bool) → ((y : Bool) → Path Bool (first a y) true) → Bool
+known = λ a p. true
+
+t : (_ : Bool) × Bool
+t = record {0 = let a : Bool = true in known a (λ y. ⟨_⟩ true); 1 = let a : Bool = false in known a (λ y. ⟨_⟩ true)}

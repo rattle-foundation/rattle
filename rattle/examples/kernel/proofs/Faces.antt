@@ -1,0 +1,128 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals of `at_face` in `src/steps.rt`: each of its answers is by a rule of `specs/Faces.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Faces ⦃this_target : ThisTarget⦄ where
+use Rattle.kernel.crate.needs as needs
+from Rattle.kernel.specs.Faces use
+    AtFace, H1_cap, H1_tube, H2, N5, N6, P6_1, P6_2, P6_3, P6_4, P6_5, P6_6, P7_3, P7_4, P7_5, P7_6, RowOf, SideOf, X1_elem, later_row, later_side,
+    this_row, this_side
+from Rattle.kernel.specs.Substitution use replace, values
+from Rattle.kernel.specs.Trees use
+    Tree, app, box, cap, coerce, coerce_formal, coerce_total, compose, project, row, rows_of, side, sides_of, system, trees_of, v_in, v_project, v_type
+from Rattle.kernel.types use scope-FIRST
+from std.List use [], ◌∷◌
+from std.Path use subst, sym, ◌≡◌
+
+pub steps-live-returns-then-holds {𝓁} : needs.steps-live-returns-then-holds-goal {𝓁}
+steps-live-returns-then-holds known = λ u same bounds Γ meets.
+    let front : rows_of known.loop-row.row-iterator ≡ row known.in-Some.field-0.now.0 u (rows_of known.borrow-next.new) = grind_qf in
+    let stands : RowOf known.in-Some.field-0.now.0 u (rows_of known.args.rows.now) =
+        known.loop-row.invariant known.in-Some.field-0.now.0 u (subst (RowOf known.in-Some.field-0.now.0 u) (sym front) this_row) in
+    (known.in-Some.field-0.now.0, stands, known.holds.ensures.value known.if-holds.is bounds Γ meets)
+
+pub steps-live-loop-row-preserved {𝓁} : needs.steps-live-loop-row-preserved-goal {𝓁}
+steps-live-loop-row-preserved known = λ φ u stands.
+    let front : rows_of known.loop-row.row-iterator ≡ row known.in-Some.field-0.now.0 known.in-Some.field-0.now.1 (rows_of known.borrow-next.new) = grind_qf in
+    known.loop-row.invariant φ u (subst (RowOf φ u) (sym front) (later_row stands))
+
+pub steps-live_side-returns-then-holds {𝓁} : needs.steps-live_side-returns-then-holds-goal {𝓁}
+steps-live_side-returns-then-holds known = λ u same bounds Γ meets.
+    let front : sides_of known.loop-side.side-iterator ≡ side known.in-Some.field-0.now.0 known.in-Some.field-0.now.1.0 u (sides_of known.borrow-next.new) = grind_qf in
+    let stands : SideOf known.in-Some.field-0.now.0 u (sides_of known.args.sides.now) =
+        known.loop-side.invariant known.in-Some.field-0.now.0 u (subst (SideOf known.in-Some.field-0.now.0 u) (sym front) this_side) in
+    (known.in-Some.field-0.now.0, stands, known.holds.ensures.value known.if-holds.is bounds Γ meets)
+
+pub steps-live_side-loop-side-preserved {𝓁} : needs.steps-live_side-loop-side-preserved-goal {𝓁}
+steps-live_side-loop-side-preserved known = λ φ u stands.
+    let front : sides_of known.loop-side.side-iterator ≡ side known.in-Some.field-0.now.0 known.in-Some.field-0.now.1.0 known.in-Some.field-0.now.1.1 (sides_of known.borrow-next.new) = grind_qf in
+    known.loop-side.invariant φ u (subst (SideOf φ u) (sym front) (later_side stands))
+
+pub steps-at_face-returns-then-same_dimension {𝓁} : needs.steps-at_face-returns-then-same_dimension-goal {𝓁}
+steps-at_face-returns-then-same_dimension known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ coerce known.in-Coe.field-0 known.in-Coe.field-1 known.in-Coe.field-2 u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (H2 (known.same_dimension.ensures.value known.if-same_dimension.is bounds Γ meets))
+
+pub steps-at_face-returns-then-same_dimension-2 {𝓁} : needs.steps-at_face-returns-then-same_dimension-2-goal {𝓁}
+steps-at_face-returns-then-same_dimension-2 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ coerce_formal known.in-Fcoe.field-0 known.in-Fcoe.field-1 known.in-Fcoe.field-2 u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (N5 (known.same_dimension-in-Fcoe.ensures.value known.if-same_dimension-in-Fcoe.is bounds Γ meets))
+
+pub steps-at_face-returns-then-same_dimension-3 {𝓁} : needs.steps-at_face-returns-then-same_dimension-3-goal {𝓁}
+steps-at_face-returns-then-same_dimension-3 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ coerce_total known.in-Tcoe.field-0 known.in-Tcoe.field-1 known.in-Tcoe.field-2 (trees_of known.in-Tcoe.field-3) u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (N6 (known.same_dimension-in-Tcoe.ensures.value known.if-same_dimension-in-Tcoe.is bounds Γ meets))
+
+pub steps-at_face-returns-then-same_dimension-4 {𝓁} : needs.steps-at_face-returns-then-same_dimension-4-goal {𝓁}
+steps-at_face-returns-then-same_dimension-4 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ compose known.in-Hcom.field-0 known.in-Hcom.field-1 known.in-Hcom.field-2 (rows_of known.in-Hcom.field-3) u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (H1_cap (known.same_dimension-in-Hcom.ensures.value known.if-same_dimension-in-Hcom.is bounds Γ meets))
+
+pub steps-at_face-returns-then-same_dimension-5 {𝓁} : needs.steps-at_face-returns-then-same_dimension-5-goal {𝓁}
+steps-at_face-returns-then-same_dimension-5 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ box known.in-Box.field-0 known.in-Box.field-1 known.in-Box.field-2 (sides_of known.in-Box.field-3) u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (P7_3 (known.same_dimension-in-Box.ensures.value known.if-same_dimension-in-Box.is bounds Γ meets))
+
+pub steps-at_face-returns-then-same_dimension-6 {𝓁} : needs.steps-at_face-returns-then-same_dimension-6-goal {𝓁}
+steps-at_face-returns-then-same_dimension-6 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ cap known.in-Cap.field-0 known.in-Cap.field-1 known.in-Cap.field-2 (rows_of known.in-Cap.field-3) u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (P7_5 (known.same_dimension-in-Cap.ensures.value known.if-same_dimension-in-Cap.is bounds Γ meets))
+
+pub steps-at_face-returns-then-is_zero {𝓁} : needs.steps-at_face-returns-then-is_zero-goal {𝓁}
+steps-at_face-returns-then-is_zero known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ v_type known.in-V.field-0 u known.in-V.field-2 known.in-V.field-3 = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (P6_1 (known.is_zero.ensures.value known.if-is_zero.is bounds Γ meets))
+
+pub steps-at_face-returns-then-is_one {𝓁} : needs.steps-at_face-returns-then-is_one-goal {𝓁}
+steps-at_face-returns-then-is_one known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ v_type known.in-V.field-0 known.in-V.field-1 u known.in-V.field-3 = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (P6_2 (known.is_one.ensures.value known.if-is_one.is bounds Γ meets))
+
+pub steps-at_face-returns-then-is_zero-2 {𝓁} : needs.steps-at_face-returns-then-is_zero-2-goal {𝓁}
+steps-at_face-returns-then-is_zero-2 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ v_in known.in-Vin.field-0 known.in-Vin.field-1 known.in-Vin.field-2 known.in-Vin.field-3 u known.in-Vin.field-5 = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (P6_3 (known.is_zero-in-Vin.ensures.value known.if-is_zero-in-Vin.is bounds Γ meets))
+
+pub steps-at_face-returns-then-is_one-2 {𝓁} : needs.steps-at_face-returns-then-is_one-2-goal {𝓁}
+steps-at_face-returns-then-is_one-2 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ v_in known.in-Vin.field-0 known.in-Vin.field-1 known.in-Vin.field-2 known.in-Vin.field-3 known.in-Vin.field-4 u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (P6_4 (known.is_one-in-Vin.ensures.value known.if-is_one-in-Vin.is bounds Γ meets))
+
+pub steps-at_face-returns-then-is_one-3 {𝓁} : needs.steps-at_face-returns-then-is_one-3-goal {𝓁}
+steps-at_face-returns-then-is_one-3 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ v_project known.in-Vproj.field-0 known.in-Vproj.field-1 known.in-Vproj.field-2 known.in-Vproj.field-3 u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (P6_6 (known.is_one-in-Vproj.ensures.value known.if-is_one-in-Vproj.is bounds Γ meets))
+
+pub steps-at_face-returns-then-is_zero-3 {𝓁} : needs.steps-at_face-returns-then-is_zero-3-goal {𝓁}
+steps-at_face-returns-then-is_zero-3 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ v_project known.in-Vproj.field-0 known.in-Vproj.field-1 known.in-Vproj.field-2 known.in-Vproj.field-3 known.in-Vproj.field-4 = grind_qf in
+    let gives : app (project known.in-Vproj.field-3 scope-FIRST) known.in-Vproj.field-4 ≡ u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (subst (AtFace bounds Γ (v_project known.in-Vproj.field-0 known.in-Vproj.field-1 known.in-Vproj.field-2 known.in-Vproj.field-3 known.in-Vproj.field-4)) gives
+      (P6_5 (known.is_zero-in-Vproj.ensures.value known.if-is_zero-in-Vproj.is bounds Γ meets)))
+
+pub steps-at_face-returns-in-System {𝓁} : needs.steps-at_face-returns-in-System-goal {𝓁}
+steps-at_face-returns-in-System known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ system (rows_of known.deref.result.now) = grind_qf in
+    let (φ, stands, holds) = known.live.ensures.value u same bounds Γ meets in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (X1_elem stands holds)
+
+pub steps-at_face-returns-in-Box {𝓁} : needs.steps-at_face-returns-in-Box-goal {𝓁}
+steps-at_face-returns-in-Box known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ box known.in-Box.field-0 known.in-Box.field-1 known.in-Box.field-2 (sides_of known.deref-in-Box.result.now) known.in-Box.field-4 = grind_qf in
+    let (φ, stands, holds) = known.live_side.ensures.value u same bounds Γ meets in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (P7_4 stands holds)
+
+pub steps-at_face-returns-in-Some {𝓁} : needs.steps-at_face-returns-in-Some-goal {𝓁}
+steps-at_face-returns-in-Some known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ compose known.in-Hcom.field-0 known.in-Hcom.field-1 known.in-Hcom.field-2 (rows_of known.deref-in-Hcom.result.now) known.in-Hcom.field-4 = grind_qf in
+    let (φ, stands, holds) = known.live-in-Hcom.ensures.value known.in-Some.field-0 grind_qf bounds Γ meets in
+    let gives : replace (values [ known.in-Hcom.field-1 ]) 0 known.in-Some.field-0 ≡ u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (subst (AtFace bounds Γ (compose known.in-Hcom.field-0 known.in-Hcom.field-1 known.in-Hcom.field-2 (rows_of known.deref-in-Hcom.result.now) known.in-Hcom.field-4)) gives (H1_tube stands holds))
+
+pub steps-at_face-returns-in-Some-2 {𝓁} : needs.steps-at_face-returns-in-Some-2-goal {𝓁}
+steps-at_face-returns-in-Some-2 known = λ u same bounds Γ meets.
+    let is : known.args.t.now ≡ cap known.in-Cap.field-0 known.in-Cap.field-1 known.in-Cap.field-2 (rows_of known.deref-in-Cap.result.now) known.in-Cap.field-4 = grind_qf in
+    let (φ, stands, holds) = known.live-in-Cap.ensures.value known.in-Some-live.field-0 grind_qf bounds Γ meets in
+    let gives : coerce known.in-Cap.field-1 known.in-Cap.field-0 known.in-Some-live.field-0 known.in-Cap.field-4 ≡ u = grind_qf in
+    subst (λ (t : Tree). AtFace bounds Γ t u) (sym is) (subst (AtFace bounds Γ (cap known.in-Cap.field-0 known.in-Cap.field-1 known.in-Cap.field-2 (rows_of known.deref-in-Cap.result.now) known.in-Cap.field-4)) gives (P7_6 stands holds))

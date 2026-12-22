@@ -1,0 +1,8 @@
+-- expect: reject [BoundaryMismatch] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Computing `len_utf8 "a"` opens its seal for that alone, so beside it the operation at a variable is stuck.
+
+t : (c : "Prim.Native.Char.Char") → Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" ("Prim.Native.Char.len_utf8" (\char "a")) ("Prim.Native.Char.len_utf8" c)) ("Prim.Native.Nat.◌+◌" (\nat 1) ("Prim.Native.Char.len_utf8.@unfolding" c))
+t = λ c. ⟨_⟩ "Prim.Native.Nat.◌+◌" (\nat 1) ("Prim.Native.Char.len_utf8.@unfolding" c)

@@ -1,0 +1,11 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- E1: it is that constructor's method.
+
+data B : Type 0 where
+  tt : B
+  ff : B
+
+t : (A : Type 0) (P : A → Type 0) (a b : A) → P a → P (elim B {0} (λ _. A) a b ff)
+t = λ A P a b p. p

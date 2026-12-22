@@ -1,0 +1,997 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Terms with no names. A bound variable is an index, and a variable of the context a number, so a term that is put in for a bound variable has none
+//! of its own to shift.
+
+use crate::level::{self, Level};
+use crate::tree::BinderSort;
+use std::collections::HashMap;
+use std::marker::Model;
+use std::rc::Rc;
+
+ghost { use Rattle.kernel.specs.Trees as trees };
+ghost { from std.List use map };
+ghost { from Rattle.kernel.specs.Computes use applied };
+ghost { use Rattle.kernel.specs.Substitution as substitution };
+ghost { from Rattle.kernel.specs.Substitution use replace, replace_fields, replace_rows, replace_sides, replace_telescope, replace_trees };
+ghost { from Rattle.kernel.specs.Forms use meaning };
+ghost { from Rattle.kernel.specs.Instances use level_at, many, many_fields, many_levels, many_rows, many_sides, many_trees, read, read_fields, read_rows, read_sides, read_trees, under };
+ghost { from Rattle.kernel.specs.Levels use Assignment, value };
+ghost { from Rattle.kernel.types use level-Level as LevelForm };
+ghost { from std.List use [] };
+ghost { from std.Logic use inl, inr, ◌⊎◌ };
+ghost { from Rattle.kernel.specs.Substitution use free_of, free_of_fields, free_of_rows, free_of_sides, free_of_trees, loose_of, loose_of_fields, loose_of_rows, loose_of_sides, loose_of_telescope, loose_of_trees };
+ghost { from Rattle.kernel.specs.Tables use IsTelescope };
+
+/// A field's label, by its number in the loader's table.
+pub type Label = u32;
+
+pub type T = Rc<Node>;
+
+#[derive(Debug)]
+pub struct Node {
+    pub term: Term,
+    /// How many binders outside of the node its bound variables reach.
+    pub loose: u32,
+    /// Whether a level parameter occurs.
+    pub levels: bool,
+    /// One more than the greatest variable of the context that occurs, or 0.
+    pub free: u32,
+    /// A number that equal texts share. Others may share it too, so whoever finds two terms by it compares them
+    pub digest: u64,
+    ghost invariant: { loose_of term ≤ loose × free_of term ≤ free × (levels ≡ false → many term ≡ 0) },
+}
+
+#[derive(Debug)]
+pub enum Term {
+    Bound(u32),
+    Free(u32),
+    Type(Level),
+    /// The second is under the binder
+    Pi(T, T),
+    Lam(BinderSort, T),
+    App(T, T),
+    /// Type, term, and the body under the binder
+    Let(T, T, T),
+    The(T, T),
+    /// Field k is under the k fields before it
+    RecTy(Vec<(Label, T)>),
+    Rec(Vec<(Label, T)>),
+    Proj(T, Label),
+    Def(u32, Vec<Level>),
+    /// A declared record's type constant, which is applied to the parameters
+    Record(u32, Vec<Level>),
+    /// A sort of a data declaration, which is applied to the parameters and the indices
+    Sort(u32, Vec<Level>),
+    /// A constructor with all of its fields. Its type gives the levels and the parameters
+    Con(u32, Vec<T>),
+    /// `sucⁿ zero` for an n above 0: the two constructors and n
+    Number(u32, u32, u64),
+    /// A constructor with dimensions, a constant that is applied to the parameters, the fields and the dimensions
+    PathCon(u32, Vec<Level>),
+    /// A sort's eliminator, with the motives' level as its last level
+    Elim(u32, Vec<Level>),
+    /// The ends of the interval
+    Zero,
+    One,
+    /// `𝕀`, `𝔽` and `[φ]`, which stand only as the domain of a function type
+    Interval,
+    Cofibration,
+    Proof(T),
+    /// The proof `*`
+    Star,
+    /// `λ[φ]. t`, whose variable nothing can name
+    LamProof(T, T),
+    /// Of two dimensions
+    Eq(T, T),
+    And(T, T),
+    Or(T, T),
+    Top,
+    Bot,
+    /// `Υ p`, for the declaration p, and p's bound, which it entails (theory.md, C9 and C10)
+    Symbol(u32, T),
+    /// `A [φ ↦ u]`
+    Sub(T, T, T),
+    In(T),
+    Out(T),
+    /// `[φ₁ ↦ u₁ ∣ …]`
+    System(Vec<(T, T)>),
+    /// `Ext (ī). A [φ₁ ↦ u₁ ∣ …]`: the number of its dimensions, under which all the rest stands
+    Ext(u32, T, Vec<(T, T)>),
+    /// `⟨i⟩ t`
+    Cube(T),
+    At(T, Vec<T>),
+    /// r, s, the line under its dimension, and the term
+    Coe(T, T, T, T),
+    /// `fcoe`, the formal coercion between indices, with the same parts
+    Fcoe(T, T, T, T),
+    /// `tcoe`: r, s, a sort at the parameters under the dimension, the indices at r, and the term
+    Tcoe(T, T, T, Vec<T>, T),
+    /// `V r A B e`
+    V(T, T, T, T),
+    /// r, A, B, e, and the two elements
+    Vin(T, T, T, T, T, T),
+    /// r, A, B, e, and the element
+    Vproj(T, T, T, T, T),
+    /// r, s, the type, the sides, each a face, a line of types under its dimension and an element of its end, and the cap
+    Box(T, T, T, Vec<(T, (T, T))>, T),
+    /// r, s, the type, the tubes of types, and the element
+    Cap(T, T, T, Vec<(T, T)>, T),
+    /// r, s, the type, the tubes, each under its dimension, and the cap. At a universe it is a type, the composite
+    Hcom(T, T, T, Vec<(T, T)>, T),
+}
+
+// What a contract sees of a term. (A type that recurs through `Rc` needs a model to be seen at all.)
+impl Model for Term {
+    ghost Value = { trees.Tree };
+    ghost Bound = { trees.bound };
+    ghost Free = { trees.free };
+    ghost Type = { λ l. trees.universe (l.constant, l.offsets) };
+    ghost Pi = { trees.pi };
+    ghost Lam = { trees.lam };
+    ghost App = { trees.app };
+    ghost Let = { trees.define };
+    ghost The = { trees.the };
+    ghost RecTy = { λ fs. trees.record_type (trees.fields_of fs) };
+    ghost Rec = { λ fs. trees.tuple (trees.fields_of fs) };
+    ghost Proj = { trees.project };
+    ghost Def = { λ d ls. trees.definition d (map (λ l. (l.constant, l.offsets)) ls) };
+    ghost Record = { λ d ls. trees.record_constant d (map (λ l. (l.constant, l.offsets)) ls) };
+    ghost Sort = { λ d ls. trees.sort d (map (λ l. (l.constant, l.offsets)) ls) };
+    ghost Con = { λ c ts. trees.constructor_of c (trees.trees_of ts) };
+    ghost Number = { trees.number };
+    ghost PathCon = { λ d ls. trees.path_constructor d (map (λ l. (l.constant, l.offsets)) ls) };
+    ghost Elim = { λ d ls. trees.eliminator d (map (λ l. (l.constant, l.offsets)) ls) };
+    ghost Zero = { trees.dimension_zero };
+    ghost One = { trees.dimension_one };
+    ghost Interval = { trees.interval };
+    ghost Cofibration = { trees.cofibration };
+    ghost Proof = { trees.proof };
+    ghost Star = { trees.star };
+    ghost LamProof = { trees.lam_proof };
+    ghost Eq = { trees.equal };
+    ghost And = { trees.both };
+    ghost Or = { trees.either };
+    ghost Top = { trees.top };
+    ghost Bot = { trees.bottom };
+    ghost Symbol = { trees.symbol };
+    ghost Sub = { trees.extent };
+    ghost In = { trees.extent_in };
+    ghost Out = { trees.extent_out };
+    ghost System = { λ rs. trees.system (trees.rows_of rs) };
+    ghost Ext = { λ n a rs. trees.extension n a (trees.rows_of rs) };
+    ghost Cube = { trees.cube };
+    ghost At = { λ e rs. trees.at_dimensions e (trees.trees_of rs) };
+    ghost Coe = { trees.coerce };
+    ghost Fcoe = { trees.coerce_formal };
+    ghost Tcoe = { λ r s a is t. trees.coerce_total r s a (trees.trees_of is) t };
+    ghost V = { trees.v_type };
+    ghost Vin = { trees.v_in };
+    ghost Vproj = { trees.v_project };
+    ghost Box = { λ r s a sides t. trees.box r s a (trees.sides_of sides) t };
+    ghost Cap = { λ r s a rs t. trees.cap r s a (trees.rows_of rs) t };
+    ghost Hcom = { λ r s a rs t. trees.compose r s a (trees.rows_of rs) t };
+}
+
+impl Model for Node {
+    ghost Value = { trees.Tree };
+    ghost Node = { λ term _ _ _ _. term };
+    ghost any = { trees.star };
+}
+
+struct Facts {
+    loose: u32,
+    levels: bool,
+    free: u32,
+    digest: u64,
+}
+
+fn mixed(a: u64, b: u64) -> u64 {
+    let sum = (a ^ b).wrapping_mul(11400714819323198485);
+    sum ^ (sum >> 29)
+}
+
+impl Facts {
+    fn child(&mut self, t: &T, binders: u32)
+        ensures loose { self.old.loose ≤ self.new.loose × loose_of t.now - binders ≤ self.new.loose }
+        ensures free { self.old.free ≤ self.new.free × free_of t.now ≤ self.new.free }
+        ensures levels { self.new.levels ≡ false → self.old.levels ≡ false × many t.now ≡ 0 }
+    {
+        let node: &Node = t;
+        let Node { loose, levels, free, digest, .. } = node;
+        let loose = if *loose > binders { *loose - binders } else { 0 };
+        if loose > self.loose {
+            self.loose = loose;
+        }
+        if *free > self.free {
+            self.free = *free;
+        }
+        self.levels = self.levels || *levels;
+        self.digest = mixed(self.digest, *digest);
+    }
+
+    fn all(&mut self, ts: &[&T])
+        ensures loose { self.old.loose ≤ self.new.loose × loose_of_trees (trees.trees_of (map (λ t. t.now) ts.now)) ≤ self.new.loose }
+        ensures free { self.old.free ≤ self.new.free × free_of_trees (trees.trees_of (map (λ t. t.now) ts.now)) ≤ self.new.free }
+        ensures levels { self.new.levels ≡ false → self.old.levels ≡ false × many_trees (trees.trees_of (map (λ t. t.now) ts.now)) ≡ 0 }
+    {
+        for t in ts {
+            self.child(t, 0);
+        }
+    }
+
+    fn trees(&mut self, ts: &[T])
+        ensures loose { self.old.loose ≤ self.new.loose × loose_of_trees (trees.trees_of ts.now) ≤ self.new.loose }
+        ensures free { self.old.free ≤ self.new.free × free_of_trees (trees.trees_of ts.now) ≤ self.new.free }
+        ensures levels { self.new.levels ≡ false → self.old.levels ≡ false × many_trees (trees.trees_of ts.now) ≡ 0 }
+    {
+        for t in ts {
+            self.child(t, 0);
+        }
+    }
+
+    fn fields(&mut self, fields: &[(Label, T)])
+        ensures loose { self.old.loose ≤ self.new.loose × loose_of_fields (trees.fields_of fields.now) ≤ self.new.loose }
+        ensures free { self.old.free ≤ self.new.free × free_of_fields (trees.fields_of fields.now) ≤ self.new.free }
+        ensures levels { self.new.levels ≡ false → self.old.levels ≡ false × many_fields (trees.fields_of fields.now) ≡ 0 }
+    {
+        for field in fields {
+            self.child(&field.1, 0);
+        }
+    }
+
+    /// Each field is under those before it.
+    fn telescope(&mut self, fields: &[(Label, T)])
+        ensures loose { self.old.loose ≤ self.new.loose × loose_of_telescope 0 (trees.fields_of fields.now) ≤ self.new.loose }
+        ensures free { self.old.free ≤ self.new.free × free_of_fields (trees.fields_of fields.now) ≤ self.new.free }
+        ensures levels { self.new.levels ≡ false → self.old.levels ≡ false × many_fields (trees.fields_of fields.now) ≡ 0 }
+    {
+        let mut before: u32 = 0;
+        for field in fields {
+            self.child(&field.1, before);
+            before += 1;
+        }
+    }
+
+    /// The sides of a box: a face, a line under its dimension, and an element.
+    fn sides(&mut self, sides: &[(T, (T, T))])
+        ensures loose { self.old.loose ≤ self.new.loose × loose_of_sides (trees.sides_of sides.now) ≤ self.new.loose }
+        ensures free { self.old.free ≤ self.new.free × free_of_sides (trees.sides_of sides.now) ≤ self.new.free }
+        ensures levels { self.new.levels ≡ false → self.old.levels ≡ false × many_sides (trees.sides_of sides.now) ≡ 0 }
+    {
+        for side in sides {
+            self.child(&side.0, 0);
+            self.child(&side.1.0, 1);
+            self.child(&side.1.1, 0);
+        }
+    }
+
+    /// Faces, and what stands under each.
+    fn rows(&mut self, rows: &[(T, T)], outside: u32, inside: u32)
+        ensures loose { self.old.loose ≤ self.new.loose × loose_of_rows outside inside (trees.rows_of rows.now) ≤ self.new.loose }
+        ensures free { self.old.free ≤ self.new.free × free_of_rows (trees.rows_of rows.now) ≤ self.new.free }
+        ensures levels { self.new.levels ≡ false → self.old.levels ≡ false × many_rows (trees.rows_of rows.now) ≡ 0 }
+    {
+        for row in rows {
+            self.child(&row.0, outside);
+            self.child(&row.1, inside);
+        }
+    }
+
+    fn levels(&mut self, ls: &[Level])
+        ensures loose { self.new.loose ≡ self.old.loose }
+        ensures free { self.new.free ≡ self.old.free }
+        ensures levels { self.new.levels ≡ false → self.old.levels ≡ false × many_levels (map (λ l. (l.constant, l.offsets)) ls.now) ≡ 0 }
+    {
+        for l in ls {
+            self.levels = self.levels || level::has_params(l);
+            self.digest = mixed(self.digest, level::digest(l));
+        }
+    }
+}
+
+/// What of a node is no term below it, as a number.
+fn kind(term: &Term) -> u64 {
+    match term {
+        Term::Bound(i) => mixed(1, *i as u64),
+        Term::Free(x) => mixed(2, *x as u64),
+        Term::Type(_) => 3,
+        Term::Pi(_, _) => 4,
+        Term::Lam(_, _) => 5,
+        Term::App(_, _) => 6,
+        Term::Let(_, _, _) => 7,
+        Term::Rec(fields) => labels(8, fields),
+        Term::RecTy(fields) => labels(9, fields),
+        Term::Proj(_, label) => mixed(10, *label as u64),
+        Term::Def(d, _) => mixed(11, *d as u64),
+        Term::Record(r, _) => mixed(12, *r as u64),
+        Term::Sort(s, _) => mixed(13, *s as u64),
+        Term::PathCon(c, _) => mixed(14, *c as u64),
+        Term::Elim(s, _) => mixed(15, *s as u64),
+        Term::Con(c, _) => mixed(16, *c as u64),
+        Term::Number(_, suc, n) => mixed(mixed(17, *suc as u64), *n),
+        Term::Zero => 18,
+        Term::One => 19,
+        Term::Hcom(_, _, _, _, _) => 20,
+        Term::Coe(_, _, _, _) => 21,
+        Term::At(_, _) => 22,
+        Term::Cube(_) => 23,
+        _ => 24,
+    }
+}
+
+fn labels(first: u64, fields: &[(Label, T)]) -> u64 {
+    let mut out = first;
+    for field in fields {
+        out = mixed(out, field.0 as u64);
+    }
+    out
+}
+
+fn is_same_sort(a: BinderSort, b: BinderSort) -> bool
+    ensures { result ≡ true → a ≡ b }
+{
+    match (a, b) {
+        (BinderSort::Term, BinderSort::Term) | (BinderSort::Interval, BinderSort::Interval) | (BinderSort::Cof, BinderSort::Cof) => true,
+        _ => false,
+    }
+}
+
+/// Whether the term has no variable of a context, and none of a binder outside of it.
+pub fn is_closed(t: &T) -> bool
+    ensures { result ≡ true → (loose_of t.now ≡ 0) × (free_of t.now ≡ 0) }
+{
+    t.loose == 0 && t.free == 0
+}
+
+/// Whether each of these has only the variables of `outside` binders and of the entries before it.
+pub fn is_telescope(outside: usize, entries: &[(Label, T)]) -> bool
+    ensures { result ≡ true → IsTelescope outside entries.now }
+{
+    for k in 0..entries.len() {
+        let t = &entries[k].1;
+        if t.loose as usize > outside + k || t.free > 0 {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn are_same_levels(ks: &[Level], ls: &[Level]) -> bool
+    ensures { result ≡ true → ks.now ≡ ls.now }
+{
+    if ks.len() != ls.len() {
+        return false;
+    }
+    for i in 0..ks.len() {
+        if !level::equal(&ks[i], &ls[i]) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the two are one text. It says no also where the form is a rare one, or where there is much to look at and `left` runs out.
+pub fn is_same_text(a: &T, b: &T, left: &mut u32) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    if Rc::ptr_eq(a, b) {
+        return true;
+    }
+    if a.digest != b.digest || *left == 0 {
+        return false;
+    }
+    *left -= 1;
+    match (&a.term, &b.term) {
+        (Term::App(f, x), Term::App(g, y)) => is_same_text(f, g, left) && is_same_text(x, y, left),
+        (Term::Pi(x, y), Term::Pi(z, w)) | (Term::The(x, y), Term::The(z, w)) => is_same_text(x, z, left) && is_same_text(y, w, left),
+        (Term::Lam(x, b), Term::Lam(y, c)) => is_same_sort(*x, *y) && is_same_text(b, c, left),
+        (Term::Cube(b), Term::Cube(c)) | (Term::In(b), Term::In(c)) | (Term::Out(b), Term::Out(c)) => is_same_text(b, c, left),
+        (Term::Let(a, t, u), Term::Let(b, v, w)) => is_same_text(a, b, left) && is_same_text(t, v, left) && is_same_text(u, w, left),
+        (Term::Proj(x, k), Term::Proj(y, l)) => k == l && is_same_text(x, y, left),
+        (Term::Free(x), Term::Free(y)) | (Term::Bound(x), Term::Bound(y)) => x == y,
+        (Term::Def(x, k), Term::Def(y, l))
+        | (Term::Sort(x, k), Term::Sort(y, l))
+        | (Term::Record(x, k), Term::Record(y, l))
+        | (Term::Elim(x, k), Term::Elim(y, l))
+        | (Term::PathCon(x, k), Term::PathCon(y, l)) => x == y && are_same_levels(k, l),
+        (Term::Type(k), Term::Type(l)) => level::equal(k, l),
+        (Term::Zero, Term::Zero) | (Term::One, Term::One) | (Term::Interval, Term::Interval) | (Term::Star, Term::Star) => true,
+        (Term::Number(z, c, n), Term::Number(y, d, m)) => z == y && c == d && n == m,
+        (Term::Con(c, xs), Term::Con(d, ys)) => c == d && are_same_texts(xs, ys, left),
+        (Term::Rec(xs), Term::Rec(ys)) | (Term::RecTy(xs), Term::RecTy(ys)) => are_same_fields(xs, ys, left),
+        (Term::At(e, rs), Term::At(f, ss)) => is_same_text(e, f, left) && are_same_texts(rs, ss, left),
+        (Term::Eq(x, y), Term::Eq(z, w)) => is_same_text(x, z, left) && is_same_text(y, w, left),
+        (Term::System(xs), Term::System(ys)) => are_same_rows(xs, ys, left),
+        (Term::Ext(n, x, xs), Term::Ext(m, y, ys)) => n == m && is_same_text(x, y, left) && are_same_rows(xs, ys, left),
+        (Term::Coe(r, s, x, t), Term::Coe(p, q, y, u)) => {
+            is_same_text(r, p, left) && is_same_text(s, q, left) && is_same_text(x, y, left) && is_same_text(t, u, left)
+        }
+        (Term::Hcom(r, s, x, xs, t), Term::Hcom(p, q, y, ys, u)) => {
+            is_same_text(r, p, left) && is_same_text(s, q, left) && is_same_text(x, y, left) && are_same_rows(xs, ys, left) && is_same_text(t, u, left)
+        }
+        _ => false,
+    }
+}
+
+/// How much `is_same_text` looks at for a term whose parts are kept already: each of these is one place in memory, and what is not kept is one node deep.
+const LOOK: u32 = 64;
+
+/// The terms of the items, so that each stands in memory once.
+pub struct Kept {
+    found: HashMap<u64, T>,
+}
+
+impl Kept {
+    pub fn new() -> Kept {
+        Kept { found: HashMap::new() }
+    }
+
+    /// The term, at the place where an equal one stands already if it is found.
+    pub fn one(&mut self, t: T) -> T
+        ensures { result ≡ t }
+    {
+        if let Some(known) = self.found.get(&t.digest) {
+            let mut left = LOOK;
+            if is_same_text(known, &t, &mut left) {
+                return known.clone();
+            }
+            return t;
+        }
+        let _ = self.found.insert(t.digest, t.clone());
+        t
+    }
+}
+
+fn are_same_texts(xs: &[T], ys: &[T], left: &mut u32) -> bool
+    ensures { result ≡ true → xs.now ≡ ys.now }
+{
+    if xs.len() != ys.len() {
+        return false;
+    }
+    for i in 0..xs.len() {
+        if !is_same_text(&xs[i], &ys[i], left) {
+            return false;
+        }
+    }
+    true
+}
+
+fn are_same_fields(xs: &[(Label, T)], ys: &[(Label, T)], left: &mut u32) -> bool
+    ensures { result ≡ true → xs.now ≡ ys.now }
+{
+    if xs.len() != ys.len() {
+        return false;
+    }
+    for i in 0..xs.len() {
+        if xs[i].0 != ys[i].0 || !is_same_text(&xs[i].1, &ys[i].1, left) {
+            return false;
+        }
+    }
+    true
+}
+
+fn are_same_rows(xs: &[(T, T)], ys: &[(T, T)], left: &mut u32) -> bool
+    ensures { result ≡ true → xs.now ≡ ys.now }
+{
+    if xs.len() != ys.len() {
+        return false;
+    }
+    for i in 0..xs.len() {
+        if !is_same_text(&xs[i].0, &ys[i].0, left) || !is_same_text(&xs[i].1, &ys[i].1, left) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn node(term: Term) -> T
+    ensures { result ≡ term }
+{
+    let mut facts = Facts { loose: 0, levels: false, free: 0, digest: kind(&term) };
+    match &term {
+        Term::Bound(i) => facts.loose = *i + 1,
+        Term::Free(x) => facts.free = *x + 1,
+        Term::Type(l) => facts.levels(&[l.clone()]),
+        Term::Pi(a, b) => {
+            facts.child(a, 0);
+            facts.child(b, 1);
+        }
+        Term::Lam(_, b) | Term::Cube(b) => facts.child(b, 1),
+        Term::App(a, b) | Term::The(a, b) | Term::Eq(a, b) | Term::And(a, b) | Term::Or(a, b) => {
+            facts.child(a, 0);
+            facts.child(b, 0);
+        }
+        Term::Let(a, t, u) => {
+            facts.child(a, 0);
+            facts.child(t, 0);
+            facts.child(u, 1);
+        }
+        Term::RecTy(fields) => facts.telescope(fields),
+        Term::Rec(fields) => facts.fields(fields),
+        Term::Proj(t, _) | Term::Proof(t) | Term::In(t) | Term::Out(t) => facts.child(t, 0),
+        Term::Zero | Term::One | Term::Interval | Term::Cofibration | Term::Star | Term::Top | Term::Bot | Term::Symbol(_, _) | Term::Number(_, _, _) => {}
+        Term::LamProof(phi, b) => {
+            facts.child(phi, 0);
+            facts.child(b, 1);
+        }
+        Term::Sub(a, phi, u) => {
+            facts.child(a, 0);
+            facts.child(phi, 0);
+            facts.child(u, 0);
+        }
+        Term::System(rows) => facts.rows(rows, 0, 0),
+        Term::Ext(n, a, rows) => {
+            facts.child(a, *n);
+            facts.rows(rows, *n, *n);
+        }
+        Term::At(e, rs) => {
+            facts.child(e, 0);
+            facts.trees(rs);
+        }
+        Term::Coe(r, s, line, t) | Term::Fcoe(r, s, line, t) => {
+            facts.child(r, 0);
+            facts.child(s, 0);
+            facts.child(line, 1);
+            facts.child(t, 0);
+        }
+        Term::Tcoe(r, s, line, indices, t) => {
+            facts.child(r, 0);
+            facts.child(s, 0);
+            facts.child(line, 1);
+            facts.trees(indices);
+            facts.child(t, 0);
+        }
+        Term::V(r, a, b, e) => facts.all(&[r, a, b, e]),
+        Term::Vin(r, a, b, e, t, u) => facts.all(&[r, a, b, e, t, u]),
+        Term::Vproj(r, a, b, e, t) => facts.all(&[r, a, b, e, t]),
+        Term::Box(r, s, a, sides, cap) => {
+            facts.all(&[r, s, a, cap]);
+            facts.sides(sides);
+        }
+        Term::Hcom(r, s, a, tubes, cap) | Term::Cap(r, s, a, tubes, cap) => {
+            facts.child(r, 0);
+            facts.child(s, 0);
+            facts.child(a, 0);
+            facts.rows(tubes, 0, 1);
+            facts.child(cap, 0);
+        }
+        Term::Def(_, ls) | Term::Record(_, ls) | Term::Sort(_, ls) | Term::PathCon(_, ls) | Term::Elim(_, ls) => facts.levels(ls),
+        Term::Con(_, fields) => facts.trees(fields),
+    }
+    Rc::new(Node { term, loose: facts.loose, levels: facts.levels, free: facts.free, digest: facts.digest })
+}
+
+/// `sucⁿ zero`
+pub fn number(zero: u32, suc: u32, n: u64) -> T {
+    node(if n == 0 { Term::Con(zero, Vec::new()) } else { Term::Number(zero, suc, n) })
+}
+
+/// The term with the outermost constructor of a number written out.
+pub fn opened(t: &T) -> T {
+    match &t.term {
+        Term::Number(zero, suc, n) => node(Term::Con(*suc, vec![number(*zero, *suc, *n - 1)])),
+        _ => t.clone(),
+    }
+}
+
+pub fn app(f: &T, x: &T) -> T
+    ensures { result ≡ trees.app f.now x.now }
+{
+    node(Term::App(f.clone(), x.clone()))
+}
+
+pub fn proj(t: &T, label: Label) -> T
+    ensures { result ≡ trees.project t.now label }
+{
+    node(Term::Proj(t.clone(), label))
+}
+
+pub fn free(x: usize) -> T {
+    node(Term::Free(x as u32))
+}
+
+pub fn at(e: &T, rs: &[T]) -> T {
+    node(Term::At(e.clone(), rs.to_vec()))
+}
+
+pub fn universe(l: Level) -> T {
+    node(Term::Type(l))
+}
+
+/// What a walk over a term puts for its leaves.
+enum Put<'a> {
+    /// For the bound variables that reach out of the term: `values[0]` for the innermost
+    Values(&'a [T]),
+    /// For the level parameters
+    Levels(&'a [Level]),
+    /// For the last variable of the context
+    Variable(u32, &'a T),
+    /// For the same, the variable of a binder that is put round the term
+    Binder(u32),
+}
+
+/// What a contract sees of it.
+impl<'a> Model for Put<'a> {
+    ghost Value = { List LevelForm ⊎ substitution.Put };
+    ghost Values = { λ vs. inr (substitution.values vs.now) };
+    ghost Levels = { λ ls. inl ls.now };
+    ghost Variable = { λ x v. inr (substitution.value_of x v.now) };
+    ghost Binder = { λ x. inr (substitution.binder_of x) };
+}
+
+fn unchanged(put: &Put, t: &T, depth: u32) -> bool
+    ensures value { result ≡ true → (p : substitution.Put) → put.now ≡ inr p → replace p depth t.now ≡ t.now }
+    ensures instance { result ≡ true → (args : List LevelForm) → put.now ≡ inl args → many t.now ≡ 0 }
+{
+    match put {
+        Put::Values(_) => t.loose <= depth,
+        Put::Levels(_) => !t.levels,
+        Put::Variable(x, _) => t.free <= *x,
+        Put::Binder(x) => t.free <= *x,
+    }
+}
+
+fn put_level(put: &Put, l: &Level) -> Level
+    ensures value { (p : substitution.Put) → put.now ≡ inr p → result ≡ l.now }
+    ensures instance { (args : List LevelForm) → put.now ≡ inl args → (ρ : Assignment) → value ρ (meaning result) ≡ value (under args ρ) (meaning l.now) }
+{
+    if let Put::Levels(args) = put { level::instance(l, args) } else { level::copy_of(l) }
+}
+
+fn put_levels(put: &Put, ls: &[Level]) -> Vec<Level>
+    ensures value { (p : substitution.Put) → put.now ≡ inr p → result ≡ ls.now }
+    ensures instance {
+        (args : List LevelForm) → put.now ≡ inl args → (ρ : Assignment)
+          → map (level_at ρ) (map (λ l. (l.constant, l.offsets)) result) ≡ map (level_at (under args ρ)) (map (λ l. (l.constant, l.offsets)) ls.now)
+    }
+{
+    let mut out = Vec::new();
+    for l in ls {
+        out.push(put_level(put, l));
+    }
+    out
+}
+
+fn walk_rows(put: &Put, rows: &[(T, T)], outside: u32, inside: u32) -> Vec<(T, T)>
+    ensures value { (p : substitution.Put) → put.now ≡ inr p → trees.rows_of result ≡ replace_rows p outside inside (trees.rows_of rows.now) }
+    ensures instance { (args : List LevelForm) → put.now ≡ inl args → (ρ : Assignment) → read_rows ρ (trees.rows_of result) ≡ read_rows (under args ρ) (trees.rows_of rows.now) }
+{
+    let mut out = Vec::new();
+    for row in rows {
+        out.push((walk(put, &row.0, outside), walk(put, &row.1, inside)));
+    }
+    out
+}
+
+fn walk_all(put: &Put, ts: &[T], depth: u32) -> Vec<T>
+    ensures value { (p : substitution.Put) → put.now ≡ inr p → trees.trees_of result ≡ replace_trees p depth (trees.trees_of ts.now) }
+    ensures instance { (args : List LevelForm) → put.now ≡ inl args → (ρ : Assignment) → read_trees ρ (trees.trees_of result) ≡ read_trees (under args ρ) (trees.trees_of ts.now) }
+{
+    let mut out = Vec::new();
+    for t in ts {
+        out.push(walk(put, t, depth));
+    }
+    out
+}
+
+fn walk_fields(put: &Put, fields: &[(Label, T)], depth: u32) -> Vec<(Label, T)>
+    ensures value { (p : substitution.Put) → put.now ≡ inr p → trees.fields_of result ≡ replace_fields p depth (trees.fields_of fields.now) }
+    ensures instance { (args : List LevelForm) → put.now ≡ inl args → (ρ : Assignment) → read_fields ρ (trees.fields_of result) ≡ read_fields (under args ρ) (trees.fields_of fields.now) }
+{
+    let mut out = Vec::new();
+    for field in fields {
+        out.push((field.0, walk(put, &field.1, depth)));
+    }
+    out
+}
+
+/// Each field is under those before it.
+fn walk_telescope(put: &Put, fields: &[(Label, T)], depth: u32) -> Vec<(Label, T)>
+    ensures value { (p : substitution.Put) → put.now ≡ inr p → trees.fields_of result ≡ replace_telescope p depth (trees.fields_of fields.now) }
+    ensures instance { (args : List LevelForm) → put.now ≡ inl args → (ρ : Assignment) → read_fields ρ (trees.fields_of result) ≡ read_fields (under args ρ) (trees.fields_of fields.now) }
+{
+    let mut out = Vec::new();
+    let mut inside = depth;
+    for field in fields {
+        out.push((field.0, walk(put, &field.1, inside)));
+        inside += 1;
+    }
+    out
+}
+
+fn walk_sides(put: &Put, sides: &[(T, (T, T))], depth: u32) -> Vec<(T, (T, T))>
+    ensures value { (p : substitution.Put) → put.now ≡ inr p → trees.sides_of result ≡ replace_sides p depth (trees.sides_of sides.now) }
+    ensures instance { (args : List LevelForm) → put.now ≡ inl args → (ρ : Assignment) → read_sides ρ (trees.sides_of result) ≡ read_sides (under args ρ) (trees.sides_of sides.now) }
+{
+    let mut out = Vec::new();
+    for side in sides {
+        out.push((walk(put, &side.0, depth), (walk(put, &side.1.0, depth + 1), walk(put, &side.1.1, depth))));
+    }
+    out
+}
+
+/// The values are closed but for variables of the context, so none is shifted under a binder.
+fn walk(put: &Put, t: &T, depth: u32) -> T
+    ensures value { (p : substitution.Put) → put.now ≡ inr p → result ≡ replace p depth t.now }
+    ensures instance { (args : List LevelForm) → put.now ≡ inl args → (ρ : Assignment) → read ρ result ≡ read (under args ρ) t.now }
+{
+    if unchanged(put, t, depth) {
+        return t.clone();
+    }
+    node(match &t.term {
+        Term::Bound(i) => {
+            if let Put::Values(values) = put {
+                // i is at least depth, for the term is not unchanged. There is a value for each: a variable without one aborts
+                return values[(*i - depth) as usize].clone();
+            }
+            Term::Bound(*i)
+        }
+        Term::Free(x) => {
+            if let Put::Variable(y, value) = put {
+                if x == y {
+                    return (*value).clone();
+                }
+            }
+            match put {
+                Put::Binder(y) if x == y => Term::Bound(depth),
+                _ => Term::Free(*x),
+            }
+        }
+        Term::Type(l) => Term::Type(put_level(put, l)),
+        Term::Pi(a, b) => Term::Pi(walk(put, a, depth), walk(put, b, depth + 1)),
+        Term::Lam(sort, b) => Term::Lam(*sort, walk(put, b, depth + 1)),
+        Term::App(f, x) => Term::App(walk(put, f, depth), walk(put, x, depth)),
+        Term::The(a, t) => Term::The(walk(put, a, depth), walk(put, t, depth)),
+        Term::Let(a, t, u) => Term::Let(walk(put, a, depth), walk(put, t, depth), walk(put, u, depth + 1)),
+        Term::RecTy(fields) => Term::RecTy(walk_telescope(put, fields, depth)),
+        Term::Rec(fields) => Term::Rec(walk_fields(put, fields, depth)),
+        Term::Proj(t, label) => Term::Proj(walk(put, t, depth), *label),
+        Term::Def(d, ls) => Term::Def(*d, put_levels(put, ls)),
+        Term::Record(r, ls) => Term::Record(*r, put_levels(put, ls)),
+        Term::Sort(s, ls) => Term::Sort(*s, put_levels(put, ls)),
+        Term::PathCon(c, ls) => Term::PathCon(*c, put_levels(put, ls)),
+        Term::Elim(s, ls) => Term::Elim(*s, put_levels(put, ls)),
+        Term::Con(c, fields) => Term::Con(*c, walk_all(put, fields, depth)),
+        // these have no variable and no level, so they are unchanged
+        Term::Zero | Term::One | Term::Interval | Term::Cofibration | Term::Star | Term::Top | Term::Bot | Term::Symbol(_, _) | Term::Number(_, _, _) => return t.clone(),
+        Term::Proof(phi) => Term::Proof(walk(put, phi, depth)),
+        Term::LamProof(phi, b) => Term::LamProof(walk(put, phi, depth), walk(put, b, depth + 1)),
+        Term::Eq(a, b) => Term::Eq(walk(put, a, depth), walk(put, b, depth)),
+        Term::And(a, b) => Term::And(walk(put, a, depth), walk(put, b, depth)),
+        Term::Or(a, b) => Term::Or(walk(put, a, depth), walk(put, b, depth)),
+        Term::Sub(a, phi, u) => Term::Sub(walk(put, a, depth), walk(put, phi, depth), walk(put, u, depth)),
+        Term::In(t) => Term::In(walk(put, t, depth)),
+        Term::Out(t) => Term::Out(walk(put, t, depth)),
+        Term::System(rows) => Term::System(walk_rows(put, rows, depth, depth)),
+        Term::Ext(n, a, rows) => Term::Ext(*n, walk(put, a, depth + *n), walk_rows(put, rows, depth + *n, depth + *n)),
+        Term::Cube(b) => Term::Cube(walk(put, b, depth + 1)),
+        Term::At(e, rs) => Term::At(walk(put, e, depth), walk_all(put, rs, depth)),
+        Term::Coe(r, s, line, t) => {
+            Term::Coe(walk(put, r, depth), walk(put, s, depth), walk(put, line, depth + 1), walk(put, t, depth))
+        }
+        Term::Fcoe(r, s, line, t) => {
+            Term::Fcoe(walk(put, r, depth), walk(put, s, depth), walk(put, line, depth + 1), walk(put, t, depth))
+        }
+        Term::Tcoe(r, s, line, indices, t) => Term::Tcoe(
+            walk(put, r, depth),
+            walk(put, s, depth),
+            walk(put, line, depth + 1),
+            walk_all(put, indices, depth),
+            walk(put, t, depth),
+        ),
+        Term::V(r, a, b, e) => Term::V(walk(put, r, depth), walk(put, a, depth), walk(put, b, depth), walk(put, e, depth)),
+        Term::Vin(r, a, b, e, t, u) => Term::Vin(
+            walk(put, r, depth),
+            walk(put, a, depth),
+            walk(put, b, depth),
+            walk(put, e, depth),
+            walk(put, t, depth),
+            walk(put, u, depth),
+        ),
+        Term::Vproj(r, a, b, e, t) => {
+            Term::Vproj(walk(put, r, depth), walk(put, a, depth), walk(put, b, depth), walk(put, e, depth), walk(put, t, depth))
+        }
+        Term::Box(r, s, a, sides, cap) => {
+            Term::Box(walk(put, r, depth), walk(put, s, depth), walk(put, a, depth), walk_sides(put, sides, depth), walk(put, cap, depth))
+        }
+        Term::Cap(r, s, a, tubes, t) => Term::Cap(
+            walk(put, r, depth),
+            walk(put, s, depth),
+            walk(put, a, depth),
+            walk_rows(put, tubes, depth, depth + 1),
+            walk(put, t, depth),
+        ),
+        Term::Hcom(r, s, a, tubes, cap) => Term::Hcom(
+            walk(put, r, depth),
+            walk(put, s, depth),
+            walk(put, a, depth),
+            walk_rows(put, tubes, depth, depth + 1),
+            walk(put, cap, depth),
+        ),
+    })
+}
+
+/// The body of one binder at a value.
+pub fn instantiate(body: &T, value: &T) -> T
+    ensures { result ≡ replace (substitution.values [ value.now ]) 0 body.now }
+{
+    walk(&Put::Values(&[value.clone()]), body, 0)
+}
+
+/// A term under several binders, at their values: `values[0]` is the innermost's.
+pub fn instantiate_all(body: &T, values: &[T]) -> T
+    ensures { result ≡ replace (substitution.values values.now) 0 body.now }
+{
+    walk(&Put::Values(values), body, 0)
+}
+
+/// The term at these levels (T5.6): under every assignment, it is the term at the values of the levels.
+pub fn at_levels(t: &T, args: &[Level]) -> T
+    ensures { (ρ : Assignment) → read ρ result ≡ read (under args.now ρ) t.now }
+{
+    walk(&Put::Levels(args), t, 0)
+}
+
+/// The term with a value in place of the context's last variable.
+pub fn replace_free(t: &T, x: u32, value: &T) -> T
+    ensures { result ≡ replace (substitution.value_of x value.now) 0 t.now }
+{
+    walk(&Put::Variable(x, value), t, 0)
+}
+
+/// The body of a binder whose variable was the context's last.
+pub fn bind(t: &T, x: u32) -> T
+    ensures { result ≡ replace (substitution.binder_of x) 0 t.now }
+{
+    walk(&Put::Binder(x), t, 0)
+}
+
+/// The same for a term that stands under so many more binders, inside of the new one.
+pub fn bind_outside(t: &T, x: u32, binders: u32) -> T
+    ensures { result ≡ replace (substitution.binder_of x) binders t.now }
+{
+    walk(&Put::Binder(x), t, binders)
+}
+
+/// `instantiate_all` for a term that keeps its innermost variables, those of so many binders.
+pub fn instantiate_under(body: &T, values: &[T], binders: usize) -> T
+    ensures { result ≡ replace (substitution.values values.now) (binders % 2 ^ 32) body.now }
+{
+    walk(&Put::Values(values), body, binders as u32)
+}
+
+pub fn apply(f: &T, xs: &[T]) -> T
+    ensures { result ≡ applied f.now xs.now }
+{
+    let mut t = f.clone();
+    for x in xs {
+        t = app(&t, x);
+    }
+    t
+}
+
+/// The head of an application, and its arguments in order.
+pub fn unwind(t: &T) -> (T, Vec<T>)
+    ensures { applied result.0 result.1 ≡ t.now }
+{
+    let mut backward = Vec::new();
+    let mut head = t.clone();
+    while let Term::App(f, x) = &head.clone().term {
+        backward.push(x.clone());
+        head = f.clone();
+    }
+    let mut arguments = Vec::new();
+    while let Some(x) = backward.pop() {
+        arguments.push(x);
+    }
+    (head, arguments)
+}
+
+fn rows_of(rows: &[(T, T)], outside: u32, inside: u32, out: &mut Vec<(T, u32)>) {
+    for row in rows {
+        out.push((row.0.clone(), outside));
+        out.push((row.1.clone(), inside));
+    }
+}
+
+fn all_of(ts: &[&T], out: &mut Vec<(T, u32)>) {
+    for t in ts {
+        out.push(((*t).clone(), 0));
+    }
+}
+
+/// The parts of a term, each with the number of binders that stand round it.
+pub fn parts(t: &T) -> Vec<(T, u32)> {
+    let mut out = Vec::new();
+    match &t.term {
+        Term::Bound(_) | Term::Free(_) | Term::Type(_) | Term::Def(_, _) | Term::Record(_, _) | Term::Sort(_, _) => {}
+        Term::PathCon(_, _) | Term::Elim(_, _) => {}
+        Term::Zero | Term::One | Term::Interval | Term::Cofibration | Term::Star | Term::Top | Term::Bot | Term::Symbol(_, _) | Term::Number(_, _, _) => {}
+        Term::Pi(a, b) => {
+            out.push((a.clone(), 0));
+            out.push((b.clone(), 1));
+        }
+        Term::Lam(_, b) | Term::Cube(b) => out.push((b.clone(), 1)),
+        Term::LamProof(phi, b) => {
+            out.push((phi.clone(), 0));
+            out.push((b.clone(), 1));
+        }
+        Term::Sub(a, phi, u) => {
+            out.push((a.clone(), 0));
+            out.push((phi.clone(), 0));
+            out.push((u.clone(), 0));
+        }
+        Term::System(rows) => rows_of(rows, 0, 0, &mut out),
+        Term::Ext(n, a, rows) => {
+            out.push((a.clone(), *n));
+            rows_of(rows, *n, *n, &mut out);
+        }
+        Term::At(e, rs) => {
+            out.push((e.clone(), 0));
+            for r in rs {
+                out.push((r.clone(), 0));
+            }
+        }
+        Term::Coe(r, s, line, t) | Term::Fcoe(r, s, line, t) => {
+            out.push((r.clone(), 0));
+            out.push((s.clone(), 0));
+            out.push((line.clone(), 1));
+            out.push((t.clone(), 0));
+        }
+        Term::Tcoe(r, s, line, indices, t) => {
+            out.push((r.clone(), 0));
+            out.push((s.clone(), 0));
+            out.push((line.clone(), 1));
+            for index in indices {
+                out.push((index.clone(), 0));
+            }
+            out.push((t.clone(), 0));
+        }
+        Term::V(r, a, b, e) => all_of(&[r, a, b, e], &mut out),
+        Term::Vin(r, a, b, e, t, u) => all_of(&[r, a, b, e, t, u], &mut out),
+        Term::Vproj(r, a, b, e, t) => all_of(&[r, a, b, e, t], &mut out),
+        Term::Box(r, s, a, sides, cap) => {
+            all_of(&[r, s, a, cap], &mut out);
+            for side in sides {
+                out.push((side.0.clone(), 0));
+                out.push((side.1.0.clone(), 1));
+                out.push((side.1.1.clone(), 0));
+            }
+        }
+        Term::Hcom(r, s, a, tubes, cap) | Term::Cap(r, s, a, tubes, cap) => {
+            out.push((r.clone(), 0));
+            out.push((s.clone(), 0));
+            out.push((a.clone(), 0));
+            rows_of(tubes, 0, 1, &mut out);
+            out.push((cap.clone(), 0));
+        }
+        Term::App(a, b) | Term::The(a, b) | Term::Eq(a, b) | Term::And(a, b) | Term::Or(a, b) => {
+            out.push((a.clone(), 0));
+            out.push((b.clone(), 0));
+        }
+        Term::Let(a, t, u) => {
+            out.push((a.clone(), 0));
+            out.push((t.clone(), 0));
+            out.push((u.clone(), 1));
+        }
+        Term::RecTy(fields) => {
+            for k in 0..fields.len() {
+                out.push((fields[k].1.clone(), k as u32));
+            }
+        }
+        Term::Rec(fields) => {
+            for field in fields {
+                out.push((field.1.clone(), 0));
+            }
+        }
+        Term::Proj(t, _) | Term::Proof(t) | Term::In(t) | Term::Out(t) => out.push((t.clone(), 0)),
+        Term::Con(_, fields) => {
+            for field in fields {
+                out.push((field.clone(), 0));
+            }
+        }
+    }
+    out
+}

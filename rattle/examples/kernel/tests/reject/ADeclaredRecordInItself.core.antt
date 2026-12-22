@@ -1,0 +1,7 @@
+-- expect: reject [UnboundName] R
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: a record is not recursive.
+
+record R : Type 0 where
+  f : R → {}

@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: a declared record is not the record type with its fields.
+
+record R : Type 0 where
+  f : {}
+
+t : R → {f : {}}
+t = λ r. r

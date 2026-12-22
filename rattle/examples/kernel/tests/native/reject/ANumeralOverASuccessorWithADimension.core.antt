@@ -1,0 +1,19 @@
+-- expect: reject [ConstructorArity] one
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A constructor with a dimension makes no term of its fields alone.
+
+data Bool : Type 0 where
+  true : Bool
+  false : Bool
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → (i : 𝕀) → "Prim.Native.Nat.ℕ"
+
+one : "Prim.Native.Nat.ℕ"
+one = \nat 1
+
+b : Bool
+b = elim "Prim.Native.Nat.ℕ" {0} (λ _. Bool) true (λ n h. ⟨i⟩ h) one

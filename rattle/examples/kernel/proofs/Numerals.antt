@@ -1,0 +1,121 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A function with the equations of an operation has that operation's value at every two numerals, by induction. `src/native.rt` finds the equations of
+-- the checked term by conversion, with variables for the elements, and then lets machine arithmetic answer.
+from RattleGenerated.Prelude use ThisTarget
+mod Numerals ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use compare, div_helper, max, min, mod_helper, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+use Rattle.kernel.crate.needs as needs
+use Prim.Native.Nat.add as plus
+use Prim.Native.Nat.compare as comparing
+use Prim.Native.Nat.div as quotient
+use Prim.Native.Nat.max as greater_of
+use Prim.Native.Nat.min as lesser_of
+use Prim.Native.Nat.mod as rest_of
+use Prim.Native.Nat.mul as times
+use Prim.Native.Nat.pow as raised
+use Prim.Native.Nat.sub as minus
+from Rattle.kernel.specs.Numerals use
+    Adds, Divides, Helps, IsGreatest, IsLeast, Multiplies, Orders, Raises, Remains, Subtracts, numeral, ordered
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {N : Type ℓ} (z : N) (s : N → N) where
+  abbrev num : ℕ → N
+  num = numeral z s
+
+  pub adds : {f : N → N → N} → Adds z s f → (m n : ℕ) → f (num m) (num n) ≡ num (m + n)
+  adds known zero n = known.at_zero (num n) ∙ (λ i. num (sym (plus.zero n) i))
+  adds known (suc m) n = known.at_suc (num m) (num n) ∙ (λ i. s (adds known m n i)) ∙ (λ i. num (sym (plus.suc m n) i))
+
+  pub multiplies : {sum f : N → N → N} → Adds z s sum → Multiplies z s sum f → (m n : ℕ) → f (num m) (num n) ≡ num (m * n)
+  multiplies _ known zero n = known.at_zero (num n) ∙ (λ i. num (sym (times.zero n) i))
+  multiplies {sum = sum} by known (suc m) n =
+      known.at_suc (num m) (num n) ∙ (λ i. sum (num n) (multiplies by known m n i)) ∙ adds by n (m * n) ∙ (λ i. num (sym (times.suc m n) i))
+
+  pub subtracts : {f : N → N → N} → Subtracts z s f → (m n : ℕ) → f (num m) (num n) ≡ num (m - n)
+  subtracts known m zero = known.by_zero (num m) ∙ (λ i. num (sym (minus.zero m) i))
+  subtracts known zero (suc n) = known.at_zero (num n) ∙ (λ i. num (sym (minus.zero-suc n) i))
+  subtracts known (suc m) (suc n) = known.at_suc (num m) (num n) ∙ subtracts known m n ∙ (λ i. num (sym (minus.suc-suc m n) i))
+
+  pub raises : {product f : N → N → N} → ((m n : ℕ) → product (num m) (num n) ≡ num (m * n)) → Raises z s product f
+      → (m n : ℕ) → f (num m) (num n) ≡ num (m ^ n)
+  raises _ known m zero = known.at_zero (num m) ∙ (λ i. num (sym (raised.zero m) i))
+  raises {product = product} by known m (suc n) =
+      known.at_suc (num m) (num n) ∙ (λ i. product (raises by known m n i) (num m)) ∙ by (m ^ n) m ∙ (λ i. num (sym (raised.suc m n) i))
+
+  pub least : {f : N → N → N} → IsLeast z s f → (m n : ℕ) → f (num m) (num n) ≡ num (min m n)
+  least known zero n = known.at_zero (num n) ∙ (λ i. num (sym (lesser_of.zero n) i))
+  least known (suc m) zero = known.by_zero (num m) ∙ (λ i. num (sym (lesser_of.suc-zero m) i))
+  least known (suc m) (suc n) = known.at_suc (num m) (num n) ∙ (λ i. s (least known m n i)) ∙ (λ i. num (sym (lesser_of.suc-suc m n) i))
+
+  pub greatest : {f : N → N → N} → IsGreatest z s f → (m n : ℕ) → f (num m) (num n) ≡ num (max m n)
+  greatest known zero n = known.at_zero (num n) ∙ (λ i. num (sym (greater_of.zero n) i))
+  greatest known (suc m) zero = known.by_zero (num m) ∙ (λ i. num (sym (greater_of.suc-zero m) i))
+  greatest known (suc m) (suc n) = known.at_suc (num m) (num n) ∙ (λ i. s (greatest known m n i)) ∙ (λ i. num (sym (greater_of.suc-suc m n) i))
+
+  whole : {h : N → N → N → N → N} → Helps z s s (λ k. k) h → (n k m j : ℕ) → h (num k) (num m) (num n) (num j) ≡ num (div_helper k m n j)
+  whole known zero k m j = known.at_zero (num k) (num m) (num j)
+  whole known (suc n) k m zero = known.at_block (num k) (num m) (num n) ∙ whole known n (suc k) m m
+  whole known (suc n) k m (suc j) = known.at_suc (num k) (num m) (num n) (num j) ∙ whole known n k m j
+
+  rest : {h : N → N → N → N → N} → Helps z s (λ _. z) s h → (n k m j : ℕ) → h (num k) (num m) (num n) (num j) ≡ num (mod_helper k m n j)
+  rest known zero k m j = known.at_zero (num k) (num m) (num j)
+  rest known (suc n) k m zero = known.at_block (num k) (num m) (num n) ∙ rest known n zero m m
+  rest known (suc n) k m (suc j) = known.at_suc (num k) (num m) (num n) (num j) ∙ rest known n (suc k) m j
+
+  pub divides : {h : N → N → N → N → N} {f : N → N → N} → Divides z s h f → (m n : ℕ) → f (num m) (num n) ≡ num (m / n)
+  divides known m zero = known.by_zero (num m) ∙ (λ i. num (sym (quotient.zero m) i))
+  divides known m (suc n) = known.at_suc (num m) (num n) ∙ whole known.helper m zero n n ∙ (λ i. num (sym (quotient.suc m n) i))
+
+  pub remains : {h : N → N → N → N → N} {f : N → N → N} → Remains z s h f → (m n : ℕ) → f (num m) (num n) ≡ num (m % n)
+  remains known m zero = known.by_zero (num m) ∙ (λ i. num (sym (rest_of.zero m) i))
+  remains known m (suc n) = known.at_suc (num m) (num n) ∙ rest known.helper m zero n n ∙ (λ i. num (sym (rest_of.suc m n) i))
+
+  pub orders : {A : Type ℓ} {less equal greater : A} {f : N → N → A} → Orders z s less equal greater f
+      → (m n : ℕ) → f (num m) (num n) ≡ ordered less equal greater (compare m n)
+  orders {less = less} {equal = equal} {greater = greater} known zero zero = known.at_equal ∙ (λ i. ordered less equal greater (sym comparing.zero-zero i))
+  orders {less = less} {equal = equal} {greater = greater} known zero (suc n) = known.at_less (num n) ∙ (λ i. ordered less equal greater (sym (comparing.zero-suc n) i))
+  orders {less = less} {equal = equal} {greater = greater} known (suc m) zero = known.at_greater (num m) ∙ (λ i. ordered less equal greater (sym (comparing.suc-zero m) i))
+  orders {less = less} {equal = equal} {greater = greater} known (suc m) (suc n) =
+      known.at_suc (num m) (num n) ∙ orders known m n ∙ (λ i. ordered less equal greater (sym (comparing.suc-suc m n) i))
+
+-- ---- `power` of `src/numerals.rt`
+
+-- 0 and 1 to a power above 0
+small : (m n : ℕ) → suc m ≤ 2 → m ^ suc n ≡ m
+small zero n _ = raised.suc zero n ∙ grind
+small (suc zero) zero _ = raised.suc 1 zero ∙ (λ i. raised.zero 1 i * 1)
+small (suc zero) (suc n) few = raised.suc 1 (suc n) ∙ (λ i. small 1 n few i * 1)
+small (suc (suc m)) n few = absurd omega
+
+of_small : (m n v : ℕ) → suc m ≤ 2 → (n ≡ 0) × (v ≡ 1) ⊎ ¬ (n ≡ 0) × (v ≡ m) → v ≡ m ^ n
+of_small m zero v few (inl (_, is)) = is ∙ sym (raised.zero m)
+of_small m zero v few (inr (not, _)) = absurd (not refl)
+of_small m (suc n) v few (inl (none, _)) = absurd omega
+of_small m (suc n) v few (inr (_, is)) = is ∙ sym (small m n few)
+
+pub numerals-power-returns-then-m-lt2 {𝓁} : needs.numerals-power-returns-then-m-lt2-goal {𝓁}
+numerals-power-returns-then-m-lt2 known = λ v same.
+    let way : (known.args.n ≡ 0) × (known.if-n-eq0.value ≡ 1) ⊎ ¬ (known.args.n ≡ 0) × (known.if-n-eq0.value ≡ known.args.m) = grind_qf in
+    let is : known.if-n-eq0.value ≡ v = grind_qf in
+    sym is ∙ of_small known.args.m known.args.n known.if-n-eq0.value known.if-m-lt2.is way
+
+pub numerals-power-loop-left-init {𝓁} : needs.numerals-power-loop-left-init-goal {𝓁}
+numerals-power-loop-left-init known =
+    let none : known.args.n - known.args.n ≡ 0 = omega in
+    (omega, sym (raised.zero known.args.m) ∙ (λ i. known.args.m ^ sym none i))
+
+pub numerals-power-loop-left-preserved {𝓁} : needs.numerals-power-loop-left-preserved-goal {𝓁}
+numerals-power-loop-left-preserved known =
+    let m = known.args.m in
+    let next : known.args.n - known.left.result ≡ suc (known.args.n - known.loop-left.left) = grind_qf in
+    let one : known.in_ok-out.field-0 ≡ known.loop-left.out * m = grind_qf in
+    (grind_qf, one ∙ (λ i. known.loop-left.invariant.1 i * m) ∙ sym (raised.suc m (known.args.n - known.loop-left.left)) ∙ (λ i. m ^ sym next i))
+
+pub numerals-power-returns {𝓁} : needs.numerals-power-returns-goal {𝓁}
+numerals-power-returns known = λ v same.
+    let done : known.args.n - known.loop-left.left ≡ known.args.n = grind_qf in
+    let is : known.loop-left.out ≡ v = grind_qf in
+    sym is ∙ known.loop-left.invariant.1 ∙ (λ i. known.args.m ^ done i)

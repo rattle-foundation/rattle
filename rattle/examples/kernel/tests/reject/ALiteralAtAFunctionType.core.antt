@@ -1,0 +1,7 @@
+-- expect: reject [ExpectedRecord] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P3: a literal is of a record type.
+
+t : (A : Type 0) → A → A
+t = record {}

@@ -1,0 +1,36 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- E5: any two elements of a sort without constructors and without indices are equal, also inside of other types.
+
+data Empty {α} : Type α where
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+absurd {α κ} : (P : Empty {α} → Type κ) (x : Empty {α}) → P x
+absurd = elim Empty {α, κ}
+
+all : (P : Empty {0} → Type 0) (x y : Empty {0}) → P x → P y
+all = λ P x y p. p
+
+negations : (A : Type 0) (P : (A → Empty {0}) → Type 0) (f g : A → Empty {0}) → P f → P g
+negations = λ A P f g p. p
+
+eliminated : (P : N → Type 0) (x y : Empty {0}) → P (elim Empty {0, 0} (λ _. N) x) → P (elim Empty {0, 0} (λ _. N) y)
+eliminated = λ P x y p. p
+
+fields : (P : {a : Empty {0}; b : {}} → Type 0) (x y : {a : Empty {0}; b : {}}) → P x → P y
+fields = λ P x y p. p
+
+data One : Type 0 | None : Type 0 where
+  one : One
+
+none : (P : None → Type 0) (x : None) → P x → P x
+none = λ P x p. p
+
+data With (A : Type 0) : Type 0 where
+
+parameter : (A : Type 0) (P : With A → Type 0) (x y : With A) → P x → P y
+parameter = λ A P x y p. p

@@ -1,0 +1,141 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Universe levels (theory.md, section 5): `max(n, α₁ + n₁, …)`, with each parameter once, in order, and the constant at least every offset. Two
+//! levels are equal under every assignment exactly when these forms are the same.
+
+ghost { from Rattle.kernel.specs.Forms use AllNormal, HasAll, Normal, argument, meaning };
+ghost { from Rattle.kernel.specs.Levels use Level as LevelExpression, larger as larger_of, T5_1_join, T5_1_numeral, T5_1_parameter, T5_2, T5_3, T5_4, T5_5 };
+
+use std::lang::rust::native::PartialEq;
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Level {
+    constant: u64,
+    /// (parameter, offset)
+    offsets: Vec<(u32, u64)>,
+}
+
+/// A number that equal levels share.
+pub fn digest(l: &Level) -> u64 {
+    let mut out = l.constant;
+    for pair in &l.offsets {
+        out = out.wrapping_mul(1099511628211).wrapping_add(pair.0 as u64).wrapping_mul(1099511628211).wrapping_add(pair.1);
+    }
+    out
+}
+
+/// The same level. `clone` runs the same code, but only this has a contract.
+pub fn copy_of(l: &Level) -> Level
+    ensures { result ≡ l.now }
+{
+    let mut offsets = Vec::new();
+    for pair in &l.offsets {
+        offsets.push((pair.0, pair.1));
+    }
+    Level { constant: l.constant, offsets }
+}
+
+/// The largest numeral that AnTT writes in a level.
+const LARGEST: u64 = 16777216;
+
+pub fn constant(n: u64) -> Level
+    ensures value { T5_2 (meaning result) (T5_1_numeral n) }
+    ensures normal { Normal result }
+{
+    Level { constant: n, offsets: Vec::new() }
+}
+
+pub fn param(p: u32) -> Level
+    ensures value { T5_2 (meaning result) (T5_1_parameter p 0) }
+    ensures normal { Normal result }
+{
+    let mut offsets = Vec::new();
+    offsets.push((p, 0));
+    Level { constant: 0, offsets }
+}
+
+fn larger(a: u64, b: u64) -> u64
+    ensures { result ≡ larger_of a b }
+{
+    if a < b { b } else { a }
+}
+
+/// T5: adds n to every summand.
+pub fn plus(l: &Level, n: u64) -> Level
+    ensures value { T5_2 (meaning result) (T5_3 (meaning l.now) n) }
+    ensures normal { Normal l.now → Normal result }
+{
+    let mut offsets = Vec::new();
+    for pair in &l.offsets {
+        offsets.push((pair.0, pair.1 + n));
+    }
+    Level { constant: l.constant + n, offsets }
+}
+
+pub fn max(a: &Level, b: &Level) -> Level
+    ensures value { T5_2 (meaning result) (T5_1_join (meaning a.now) (meaning b.now)) }
+    ensures normal { Normal a.now → Normal b.now → Normal result }
+{
+    let mut offsets = Vec::new();
+    let mut i = 0;
+    let mut j = 0;
+    while i < a.offsets.len() || j < b.offsets.len() {
+        if j == b.offsets.len() || (i < a.offsets.len() && a.offsets[i].0 < b.offsets[j].0) {
+            offsets.push(a.offsets[i]);
+            i += 1;
+        } else if i == a.offsets.len() || b.offsets[j].0 < a.offsets[i].0 {
+            offsets.push(b.offsets[j]);
+            j += 1;
+        } else {
+            offsets.push((a.offsets[i].0, larger(a.offsets[i].1, b.offsets[j].1)));
+            i += 1;
+            j += 1;
+        }
+    }
+    Level { constant: larger(a.constant, b.constant), offsets }
+}
+
+/// The level with `args[p]` put for each parameter p. It aborts if there is no such argument.
+pub fn instance(l: &Level, args: &[Level]) -> Level
+    ensures value { T5_2 (meaning result) (T5_5 (argument args.now) (meaning l.now)) }
+    ensures has_all { HasAll (length args.now) l.now.offsets }
+    ensures normal { AllNormal args.now → Normal result }
+{
+    let mut sum = constant(l.constant);
+    for pair in &l.offsets {
+        sum = max(&sum, &plus(&args[pair.0 as usize], pair.1));
+    }
+    sum
+}
+
+/// T5.2. `==` runs the same code, but only a call of this has a contract.
+pub fn equal(a: &Level, b: &Level) -> bool
+    ensures value { result ≡ true ↔ a.now ≡ b.now }
+    ensures sound { result ≡ true → T5_2 (meaning a.now) (meaning b.now) }
+    ensures complete { Normal a.now → Normal b.now → T5_2 (meaning a.now) (meaning b.now) → result ≡ true }
+{
+    PartialEq::eq(a, b)
+}
+
+/// `a ≤ b`, that is, `a ⊔ b = b`.
+pub fn at_most(a: &Level, b: &Level) -> bool
+    ensures sound { result ≡ true → T5_4 (meaning a.now) (meaning b.now) }
+    ensures complete { Normal a.now → Normal b.now → T5_4 (meaning a.now) (meaning b.now) → result ≡ true }
+{
+    equal(&max(a, b), b)
+}
+
+pub fn has_params(l: &Level) -> bool
+    ensures value { result ≡ false → (args : ℕ → LevelExpression) → T5_5 args (meaning l.now) ≡ meaning l.now }
+    ensures none { result ≡ false → l.now.offsets ≡ [] }
+{
+    l.offsets.len() > 0
+}
+
+/// Whether AnTT can write the level. (No offset is above the constant.)
+pub fn is_small(l: &Level) -> bool
+    ensures { result ≡ true ↔ l.now.constant ≤ types.level-LARGEST }
+{
+    l.constant <= LARGEST
+}

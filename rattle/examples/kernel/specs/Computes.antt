@@ -1,0 +1,45 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The steps of evaluation: the β rules of `antt/docs/kernel/theory.md`, each read from left to right, and `let` and `the`. A constructor has the name
+-- of its row in `theory-index.md`, with `_` for a dot.
+--
+-- **What differs from the rows.** They say it of terms that have a type, and this says it of any term, so it is the untyped half of each: that the two are
+-- equal at a type follows where the first has one. A term keeps no types that the rows' constants have, as `Terms` says.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.kernel.specs.Substitution use replace, values
+from Rattle.kernel.specs.Trees use
+    Fields, Tree, app, at_dimensions, cube, define, extent_in, extent_out, field, lam, lam_proof, project, the, trees_of, tuple
+from native.List use length
+from std.List use List, [], reverse, ◌∷◌
+
+-- `f a₁ … aₙ`
+abbrev pub applied : Tree → List Tree → Tree
+applied f [] = f
+applied f (a ∷ rest) = applied (app f a) rest
+
+-- `⟨i₁ … iₙ⟩ t`
+abbrev pub cubes : ℕ → Tree → Tree
+cubes zero t = t
+cubes (suc n) t = cube (cubes n t)
+
+-- That t stands at the label.
+pub data Component (label : ℕ) (t : Tree) : Fields → Type 0 where
+  here : {fs : Fields} → Component label t (field label t fs)
+  later : {other : ℕ} {u : Tree} {fs : Fields} → Component label t fs → Component label t (field other u fs)
+
+pub data Computes : Tree → Tree → Type 0 where
+  F6_reflexive : {t : Tree} → Computes t t
+  F6_transitive : {t u v : Tree} → Computes t u → Computes u v → Computes t v
+  -- F6 at the function of an application
+  F6_app : {f g a : Tree} → Computes f g → Computes (app f a) (app g a)
+  -- P1.β after J2.β. At a function of a dimension it is J3.β, and of a cofibration J4.β: the first part of `lam` tells which.
+  P1_β : {b a : Tree} {n : _} → Computes (app (lam n b) a) (replace (values [ a ]) 0 b)
+  -- For a function of a proof of φ
+  J5_β : {φ b a : Tree} → Computes (app (lam_proof φ b) a) (replace (values [ a ]) 0 b)
+  J6_β : {t : Tree} → Computes (extent_out (extent_in t)) t
+  P3_β : {fs : Fields} {label : ℕ} {t : Tree} → Component label t fs → Computes (project (tuple fs) label) t
+  -- The innermost dimension is the last one.
+  P4_β : {b : Tree} (rs : List Tree) → Computes (at_dimensions (cubes (length rs) b) (trees_of rs)) (replace (values (reverse rs)) 0 b)
+  Δ2_2 : {A t b : Tree} → Computes (define A t b) (replace (values [ t ]) 0 b)
+  Δ2_4 : {A t : Tree} → Computes (the A t) t

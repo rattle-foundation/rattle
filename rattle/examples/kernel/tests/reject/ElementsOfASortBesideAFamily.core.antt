@@ -1,0 +1,9 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- E5: also if it is another sort of the declaration that has the index.
+
+data None : Type 0 | Other : {} → Type 0 where
+
+t : (P : None → Type 0) (x y : None) → P x → P y
+t = λ P x y p. p

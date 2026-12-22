@@ -1,0 +1,9 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- E5: only without indices.
+
+data None : {} → Type 0 where
+
+t : (P : None (record {}) → Type 0) (x y : None (record {})) → P x → P y
+t = λ P x y p. p

@@ -1,0 +1,10 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A universe under a name is a universe.
+
+U : Type 1
+U = Type 0
+
+t : (A : U) → A → A
+t = λ A x. x

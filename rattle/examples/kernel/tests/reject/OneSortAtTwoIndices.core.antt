@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: and at two indices.
+
+data D : Type 0 → Type 1 where
+  c : D {}
+
+t : (A B : Type 0) → D A → D B
+t = λ A B x. x

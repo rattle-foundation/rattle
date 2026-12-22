@@ -1,0 +1,175 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The fence. A file with a form for which the kernel has no rule is refused here, before anything is decided. Only what passes can be accepted, so a
+//! form is added to the first list below together with its rule and the rule's tests.
+
+use crate::tree::{Clause, DataClause, Raw, Side, Tube};
+
+ghost { use Rattle.kernel.specs.Texts as texts };
+ghost { from Rattle.kernel.specs.Fragment use AllInside, Inside, InsideClause, InsideDeclaration, InsideFile };
+
+/// Nothing, or why the text is outside of the fragment.
+type Answer = Result<(), &'static str>;
+
+fn both(literals: bool, a: &Raw, b: &Raw) -> Answer
+    ensures { result ≡ Ok tt → Inside literals a.now × Inside literals b.now }
+{
+    term(literals, a)?;
+    term(literals, b)
+}
+
+fn all(literals: bool, ts: &[Raw]) -> Answer
+    ensures { result ≡ Ok tt → AllInside literals (texts.texts_of ts.now) }
+{
+    for t in ts {
+        term(literals, t)?;
+    }
+    Ok(())
+}
+
+fn fields(literals: bool, fields: &[(String, Raw)]) -> Answer
+    ensures { result ≡ Ok tt → AllInside literals (texts.texts_of (texts.fields fields.now)) }
+{
+    for field in fields {
+        term(literals, &field.1)?;
+    }
+    Ok(())
+}
+
+fn faces(literals: bool, rows: &[(Raw, Raw)]) -> Answer
+    ensures { result ≡ Ok tt → AllInside literals (texts.texts_of (texts.rows rows.now)) }
+{
+    for row in rows {
+        both(literals, &row.0, &row.1)?;
+    }
+    Ok(())
+}
+
+fn tubes(literals: bool, tubes: &[Tube]) -> Answer
+    ensures { result ≡ Ok tt → AllInside literals (texts.texts_of (texts.tubes tubes.now)) }
+{
+    for tube in tubes {
+        both(literals, &tube.face, &tube.body)?;
+    }
+    Ok(())
+}
+
+fn sides(literals: bool, sides: &[Side]) -> Answer
+    ensures { result ≡ Ok tt → AllInside literals (texts.texts_of (texts.sides sides.now)) }
+{
+    for side in sides {
+        both(literals, &side.face, &side.line)?;
+        term(literals, &side.element)?;
+    }
+    Ok(())
+}
+
+/// Why the text is outside of the fragment, if it is. Native literals are let through if the caller allows the extensions.
+fn term(literals: bool, t: &Raw) -> Answer
+    ensures { result ≡ Ok tt → Inside literals t.now }
+{
+    match t {
+        Raw::Var(_, _) | Raw::Inst(_, _, _) | Raw::Type(_) | Raw::Hole | Raw::Elim(_, _) => Ok(()),
+        Raw::Pi(_, a, b) | Raw::Pis(_, a, b) | Raw::App(a, b) | Raw::The(a, b) => both(literals, a, b),
+        Raw::Lam(_, _, b) => term(literals, b),
+        Raw::Let(_, a, t, u) => {
+            both(literals, a, t)?;
+            term(literals, u)
+        }
+        Raw::RecTy(parts) | Raw::Sigma(parts) | Raw::Rec(parts) => fields(literals, parts),
+        Raw::Proj(t, _, _) | Raw::Paren(t) => term(literals, t),
+        Raw::I | Raw::I0 | Raw::I1 | Raw::CofTy | Raw::CofTop | Raw::CofBot | Raw::CofSym(_) | Raw::Star => Ok(()),
+        Raw::PrfTy(a) | Raw::PLam(_, a) | Raw::InS(a) | Raw::OutS(a) => term(literals, a),
+        Raw::CofEq(a, b) | Raw::CofAnd(a, b) | Raw::CofOr(a, b) | Raw::LamP(a, b) => both(literals, a, b),
+        Raw::SubTy(a, b, c) | Raw::Path(a, b, c) | Raw::PathP(_, a, b, c) => {
+            both(literals, a, b)?;
+            term(literals, c)
+        }
+        Raw::Sys(rows) => faces(literals, rows),
+        Raw::Ext(_, a, rows) => {
+            term(literals, a)?;
+            faces(literals, rows)
+        }
+        Raw::ExtApp(e, rs) => {
+            term(literals, e)?;
+            all(literals, rs)
+        }
+        Raw::Coe(r, s, _, line, t) | Raw::FCoe(r, s, _, line, t) => {
+            both(literals, r, s)?;
+            both(literals, line, t)
+        }
+        Raw::TCoe(r, s, _, line, indices, t) => {
+            both(literals, r, s)?;
+            both(literals, line, t)?;
+            all(literals, indices)
+        }
+        Raw::HCom(r, s, a, rows, cap) | Raw::Cap(r, s, a, rows, cap) => {
+            both(literals, r, s)?;
+            both(literals, a, cap)?;
+            tubes(literals, rows)
+        }
+        Raw::V(ts) | Raw::VIn(ts) | Raw::VProj(ts) => all(literals, ts),
+        Raw::Box(r, s, a, rows, cap) => {
+            both(literals, r, s)?;
+            both(literals, a, cap)?;
+            sides(literals, rows)
+        }
+        Raw::Lit(_) => if literals { Ok(()) } else { Err("native-literal") },
+    }
+}
+
+fn declaration(literals: bool, d: &DataClause) -> Answer
+    ensures { result ≡ Ok tt → InsideDeclaration literals d.now }
+{
+    fields(literals, &d.params)?;
+    all(literals, &d.sort_types)?;
+    fields(literals, &d.constructors)
+}
+
+fn is_name(x: &str, y: &str) -> bool
+    ensures { result ≡ true → x.now ≡ y.now }
+{
+    let (xs, ys) = (x.as_bytes(), y.as_bytes());
+    if xs.len() != ys.len() {
+        return false;
+    }
+    for i in 0..xs.len() {
+        if xs[i] != ys[i] {
+            return false;
+        }
+    }
+    true
+}
+
+/// An axiom is let through if it is among those that the caller allows by name.
+fn clause(literals: bool, c: &Clause, axioms: &[String]) -> Answer
+    ensures { result ≡ Ok tt → InsideClause literals axioms.now c.now }
+{
+    match c {
+        Clause::Sig(_, _, t) | Clause::Def(_, t) | Clause::Sealed(_, _, t) => term(literals, t),
+        Clause::Record(d) | Clause::Data(d) => declaration(literals, d),
+        Clause::Symbol(_, None) => Ok(()),
+        Clause::Symbol(_, Some(bound)) => term(literals, bound),
+        Clause::Axiom(x, _, t) => {
+            for allowed in axioms {
+                if is_name(allowed, x) {
+                    return term(literals, t);
+                }
+            }
+            Err("axiom")
+        }
+    }
+}
+
+/// Where a file leaves the fragment, by the number of the declaration, and why.
+pub fn fragment(clauses: &[Clause], axioms: &[String], literals: bool) -> Result<(), (usize, &'static str)>
+    ensures { result ≡ Ok tt → InsideFile literals axioms.now clauses.now }
+{
+    for i in 0..clauses.len() {
+        if let Err(why) = clause(literals, &clauses[i], axioms) {
+            return Err((i, why));
+        }
+    }
+    Ok(())
+}

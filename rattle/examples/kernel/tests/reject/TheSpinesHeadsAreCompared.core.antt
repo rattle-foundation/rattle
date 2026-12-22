@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: f x is not g x.
+
+t : (A : Type 0) (f g : A → A) (P : A → Type 0) (x : A) → P (f x) → P (g x)
+t = λ A f g P x p. p

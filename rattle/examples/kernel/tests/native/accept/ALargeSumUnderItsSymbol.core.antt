@@ -1,0 +1,8 @@
+-- expect: accept
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Where the sum's own seal is open, it could unfold, and would count to 100,000,000.
+
+a : [Υ "Prim.Native.Nat.@{◌+◌}"] → Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.bit_and" (\nat 4) ("Prim.Native.Nat.◌+◌" (\nat 100000000) (\nat 1000))) (\nat 0)
+a = λ [Υ "Prim.Native.Nat.@{◌+◌}"]. ⟨_⟩ (\nat 0)

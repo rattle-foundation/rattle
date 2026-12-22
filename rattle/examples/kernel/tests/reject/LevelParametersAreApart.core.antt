@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- T5: two parameters are two levels.
+
+t {α β} : Type α → Type β
+t = λ A. A

@@ -1,0 +1,8 @@
+-- expect: reject [NotStrictlyPositive] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The equation of a face names a sort of the declaration.
+
+data D : Type 0 where
+  a : D
+  p : (i : 𝕀) → D [D = 0 ↦ a]

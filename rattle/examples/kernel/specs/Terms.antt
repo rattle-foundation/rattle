@@ -1,0 +1,243 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The terms and forms of the core fragment: `theory.md`, sections 2, 5, 6 and 8, without 𝕀, 𝔽 and `[φ]`.
+--
+-- The rows' terms are annotated: each constant has all its arguments. These have what the table in section 8 prints in bold, and leave out the other
+-- parameters, as the raw terms do (R4). So P1's `lam` with ℓ₁, ℓ₂, A, B and f is `P1_lam f`: the identities of `Type 0` and of `Type 1` are both
+-- `P1_lam (J2_abstract (variable 0))`. The rules in `Judgments` have a premise for each parameter that is left out.
+--
+-- Unlike a raw term, one here tells P1's `lam` and `app` from J2's abstraction and application, so P1's equations say something. A raw `λ x. t` of this
+-- fragment is `P1_lam (J2_abstract t)`, and `f a` is `J2_apply (P1_app f) a`. (R1: both sides of a raw `(x : A) → B` are types here.)
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.kernel.specs.Levels use Level, T5_1_join, T5_1_numeral, T5_5
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- A field's name.
+abbrev pub Label : Type 0
+Label = ℕ
+
+mutual
+  -- Bound variables are indices: 0 is the innermost.
+  pub data Term : Type 0 where
+    variable : ℕ → Term
+    -- `x ↦ t` and `f(a)`, the framework's own
+    J2_abstract : Term → Term
+    J2_apply : Term → Term → Term
+    -- `Type ℓ`
+    T4_type : Level → Term
+    -- `Π(A, x ↦ B)`, with B under the binder
+    P1_pi : Term → Term → Term
+    P1_lam : Term → Term
+    P1_app : Term → Term
+    -- `Rec(f₁ : A₁, …, fₙ : Aₙ)`, with each type under the fields before it
+    P3_record : Fields → Term
+    P3_tuple : Fields → Term
+    P3_project : Term → Label → Term
+    -- `d{ℓ̄}`, by its place in the table
+    Δ1_constant : ℕ → List Level → Term
+    -- `R{ℓ̄}`, a declared record's constant
+    Δ4_constant : ℕ → List Level → Term
+    -- `let x : A = t in u`, with u under the binder, and `the A t`
+    Δ2_let : (A t u : Term) → Term
+    Δ2_the : (A t : Term) → Term
+
+  pub data Fields : Type 0 where
+    end : Fields
+    field : Label → Term → Fields → Fields
+
+-- J3 to J7 need 𝕀, 𝔽 or `[φ]`, and are left out.
+pub data Form : Type 0 where
+  -- `tp_ℓ`
+  T1_tp : Level → Form
+  -- `tm_ℓ(A)`
+  J1_tm : Level → Term → Form
+  -- `(x : J) ⇒ J′`, with J′ under the binder
+  J2_product : Form → Form → Form
+
+-- ---- Substitution
+
+-- A renaming under one more binder.
+abbrev pub lifted : (ℕ → ℕ) → ℕ → ℕ
+lifted _ zero = 0
+lifted r (suc i) = suc (r i)
+
+abbrev mutual
+  pub rename : (ℕ → ℕ) → Term → Term
+  rename r (variable i) = variable (r i)
+  rename r (J2_abstract t) = J2_abstract (rename (lifted r) t)
+  rename r (J2_apply f a) = J2_apply (rename r f) (rename r a)
+  rename _ (T4_type l) = T4_type l
+  rename r (P1_pi A B) = P1_pi (rename r A) (rename (lifted r) B)
+  rename r (P1_lam f) = P1_lam (rename r f)
+  rename r (P1_app f) = P1_app (rename r f)
+  rename r (P3_record Θ) = P3_record (rename_types r Θ)
+  rename r (P3_tuple ts) = P3_tuple (rename_fields r ts)
+  rename r (P3_project t f) = P3_project (rename r t) f
+  rename _ (Δ1_constant d ls) = Δ1_constant d ls
+  rename _ (Δ4_constant d ls) = Δ4_constant d ls
+  rename r (Δ2_let A t u) = Δ2_let (rename r A) (rename r t) (rename (lifted r) u)
+  rename r (Δ2_the A t) = Δ2_the (rename r A) (rename r t)
+
+  pub rename_fields : (ℕ → ℕ) → Fields → Fields
+  rename_fields _ end = end
+  rename_fields r (field f t ts) = field f (rename r t) (rename_fields r ts)
+
+  -- Each type binds a variable in the later ones.
+  pub rename_types : (ℕ → ℕ) → Fields → Fields
+  rename_types _ end = end
+  rename_types r (field f A Θ) = field f (rename r A) (rename_types (lifted r) Θ)
+
+abbrev pub Substitution : Type 0
+Substitution = ℕ → Term
+
+abbrev pub under : Substitution → Substitution
+under _ zero = variable 0
+under σ (suc i) = rename suc (σ i)
+
+abbrev mutual
+  pub substitute : Substitution → Term → Term
+  substitute σ (variable i) = σ i
+  substitute σ (J2_abstract t) = J2_abstract (substitute (under σ) t)
+  substitute σ (J2_apply f a) = J2_apply (substitute σ f) (substitute σ a)
+  substitute _ (T4_type l) = T4_type l
+  substitute σ (P1_pi A B) = P1_pi (substitute σ A) (substitute (under σ) B)
+  substitute σ (P1_lam f) = P1_lam (substitute σ f)
+  substitute σ (P1_app f) = P1_app (substitute σ f)
+  substitute σ (P3_record Θ) = P3_record (substitute_types σ Θ)
+  substitute σ (P3_tuple ts) = P3_tuple (substitute_fields σ ts)
+  substitute σ (P3_project t f) = P3_project (substitute σ t) f
+  substitute _ (Δ1_constant d ls) = Δ1_constant d ls
+  substitute _ (Δ4_constant d ls) = Δ4_constant d ls
+  substitute σ (Δ2_let A t u) = Δ2_let (substitute σ A) (substitute σ t) (substitute (under σ) u)
+  substitute σ (Δ2_the A t) = Δ2_the (substitute σ A) (substitute σ t)
+
+  pub substitute_fields : Substitution → Fields → Fields
+  substitute_fields _ end = end
+  substitute_fields σ (field f t ts) = field f (substitute σ t) (substitute_fields σ ts)
+
+  pub substitute_types : Substitution → Fields → Fields
+  substitute_types _ end = end
+  substitute_types σ (field f A Θ) = field f (substitute σ A) (substitute_types (under σ) Θ)
+
+abbrev pub substitute_form : Substitution → Form → Form
+substitute_form _ (T1_tp l) = T1_tp l
+substitute_form σ (J1_tm l A) = J1_tm l (substitute σ A)
+substitute_form σ (J2_product J K) = J2_product (substitute_form σ J) (substitute_form (under σ) K)
+
+-- `[a/x]`, where x is the innermost variable.
+abbrev pub put : Term → Substitution
+put a zero = a
+put _ (suc i) = variable i
+
+-- `[a/x]`, where n variables are bound inside of x.
+abbrev pub put_below : Term → ℕ → Substitution
+put_below a zero = put a
+put_below a (suc n) = under (put_below a n)
+
+-- One variable is new, where n are bound inside of it.
+abbrev pub shifted_below : ℕ → ℕ → ℕ
+shifted_below zero = suc
+shifted_below (suc n) = lifted (shifted_below n)
+
+abbrev pub rename_form : (ℕ → ℕ) → Form → Form
+rename_form _ (T1_tp l) = T1_tp l
+rename_form r (J1_tm l A) = J1_tm l (rename r A)
+rename_form r (J2_product J K) = J2_product (rename_form r J) (rename_form (lifted r) K)
+
+-- ---- Levels for a declaration's parameters: `t[ℓ̄]`
+
+abbrev pub level_argument : List Level → ℕ → Level
+level_argument ls u = elim (get_elem? ls u) [ none ↦ T5_1_numeral 0 | some l ↦ l ]
+
+abbrev pub levels_at : List Level → List Level → List Level
+levels_at _ [] = []
+levels_at ls (k ∷ ks) = T5_5 (level_argument ls) k ∷ levels_at ls ks
+
+abbrev mutual
+  pub at_levels : List Level → Term → Term
+  at_levels _ (variable i) = variable i
+  at_levels ls (J2_abstract t) = J2_abstract (at_levels ls t)
+  at_levels ls (J2_apply f a) = J2_apply (at_levels ls f) (at_levels ls a)
+  at_levels ls (T4_type l) = T4_type (T5_5 (level_argument ls) l)
+  at_levels ls (P1_pi A B) = P1_pi (at_levels ls A) (at_levels ls B)
+  at_levels ls (P1_lam f) = P1_lam (at_levels ls f)
+  at_levels ls (P1_app f) = P1_app (at_levels ls f)
+  at_levels ls (P3_record Θ) = P3_record (fields_at_levels ls Θ)
+  at_levels ls (P3_tuple ts) = P3_tuple (fields_at_levels ls ts)
+  at_levels ls (P3_project t f) = P3_project (at_levels ls t) f
+  at_levels ls (Δ1_constant d ks) = Δ1_constant d (levels_at ls ks)
+  at_levels ls (Δ4_constant d ks) = Δ4_constant d (levels_at ls ks)
+  at_levels ls (Δ2_let A t u) = Δ2_let (at_levels ls A) (at_levels ls t) (at_levels ls u)
+  at_levels ls (Δ2_the A t) = Δ2_the (at_levels ls A) (at_levels ls t)
+
+  pub fields_at_levels : List Level → Fields → Fields
+  fields_at_levels _ end = end
+  fields_at_levels ls (field f t ts) = field f (at_levels ls t) (fields_at_levels ls ts)
+
+abbrev pub form_at_levels : List Level → Form → Form
+form_at_levels ls (T1_tp l) = T1_tp (T5_5 (level_argument ls) l)
+form_at_levels ls (J1_tm l A) = J1_tm (T5_5 (level_argument ls) l) (at_levels ls A)
+form_at_levels ls (J2_product J K) = J2_product (form_at_levels ls J) (form_at_levels ls K)
+
+-- ---- Records
+
+-- `ℓ₁ ⊔ … ⊔ ℓₙ`, and 0 when n = 0.
+abbrev pub join_all : List Level → Level
+join_all [] = T5_1_numeral 0
+join_all (l ∷ ls) = T5_1_join l (join_all ls)
+
+abbrev pub names : Fields → List Label
+names end = []
+names (field f _ rest) = f ∷ names rest
+
+abbrev pub has_name : Label → List Label → Bool
+has_name _ [] = false
+has_name f (g ∷ rest) = cond (eqb f g) true (has_name f rest)
+
+-- The names are pairwise distinct.
+abbrev pub distinct : List Label → Bool
+distinct [] = true
+distinct (f ∷ rest) = cond (has_name f rest) false (distinct rest)
+
+-- `t_k`, of the first field with the name.
+abbrev pub component : Fields → Label → Option Term
+component end _ = none
+component (field g t rest) f = cond (eqb f g) (some t) (component rest f)
+
+-- The level and the type of the field f of t: `Aₖ[t.f₁, …, t.f_{k−1}]`. The substitution has the earlier fields' projections.
+abbrev pub type_of_field : Term → Substitution → Fields → List Level → Label → Option (Level × Term)
+type_of_field _ _ end _ _ = none
+type_of_field _ _ (field _ _ _) [] _ = none
+type_of_field t σ (field g A Θ) (l ∷ ls) f =
+    cond (eqb f g) (some (l, substitute σ A)) (type_of_field t (λ i. elim i [ zero ↦ P3_project t g | suc j ↦ σ j ]) Θ ls f)
+
+-- `t.f₁, …, t.fₙ`
+abbrev pub projections : Term → Fields → Fields
+projections _ end = end
+projections t (field f _ Θ) = field f (P3_project t f) (projections t Θ)
+
+-- ---- Declared records: M3's abbreviations, for the parameters
+
+-- `Π*(Θ; B)`, and its level.
+abbrev pub iterated_pi : Fields → Term → Term
+iterated_pi end B = B
+iterated_pi (field _ A Θ) B = P1_pi A (iterated_pi Θ B)
+
+abbrev pub level_of_pi : List Level → Level → Level
+level_of_pi [] l = l
+level_of_pi (k ∷ ks) l = T5_1_join k (level_of_pi ks l)
+
+-- `f t̄`
+abbrev pub applied : Term → Fields → Term
+applied f end = f
+applied f (field _ t ts) = applied (J2_apply (P1_app f) t) ts
+
+-- `[p̄/x̄]`, where the last variable of x̄ is the innermost.
+abbrev pub values : Fields → Substitution → Substitution
+values end σ = σ
+values (field _ t ts) σ = values ts (λ i. elim i [ zero ↦ t | suc j ↦ σ j ])

@@ -1,0 +1,9 @@
+-- expect: reject [UnboundName] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `elim X`: X is a sort.
+
+record R : Type 0 where
+
+t : Type 0
+t = elim R {0}

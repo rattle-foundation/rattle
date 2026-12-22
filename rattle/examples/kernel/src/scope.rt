@@ -1,0 +1,642 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Finds what each name means: a variable, a definition or a record that stands above. The answer is a term with no names.
+
+use crate::level::{self, Level};
+use crate::native::literal;
+use crate::term::{Kept, Label, T, Term, node};
+use crate::tree::{Raw, RawLevel, Tube};
+use std::collections::HashMap;
+
+/// Why a declaration is refused.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fault {
+    /// The kind of the refusal, in the words of AnTT's kernels
+    No(&'static str),
+    Unsupported(&'static str),
+    Limit(&'static str),
+}
+
+/// The kernel would put a term into its tables that is not closed. No declaration that passes the walk is one.
+pub const FREE: Fault = Fault::Unsupported("a declaration with a free variable");
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Named {
+    Definition(u32),
+    Record(u32),
+    Sort(u32),
+}
+
+/// A constructor, as a name means it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct KnownConstructor {
+    pub id: u32,
+    pub sort: u32,
+    /// How many it has, if it has no dimension: one that has is a constant, which is applied like any other
+    pub fields: Option<usize>,
+}
+
+/// The data declaration that is being read. Its sorts are bound outside of its parameters, and so can be shadowed.
+#[derive(Clone, Copy)]
+pub struct Own {
+    pub first_sort: u32,
+    pub sorts: usize,
+}
+
+/// How many items of each kind there are, which are the numbers of the next.
+#[derive(Clone, Copy)]
+pub struct Counts {
+    pub definitions: u32,
+    pub records: u32,
+    pub sorts: u32,
+    pub constructors: u32,
+}
+
+/// The names of the file so far, and the numbers of its labels.
+pub struct Names {
+    pub items: HashMap<String, Named>,
+    /// Those of several declarations may share a name
+    pub constructors: HashMap<String, Vec<KnownConstructor>>,
+    /// What each proposition symbol entails
+    pub bounds: HashMap<u32, T>,
+    labels: HashMap<String, Label>,
+    /// A declaration has taken a name under `Prim`, as antt-core lets none do
+    pub under_prim: bool,
+    /// The native extensions that are allowed
+    pub natives: Vec<String>,
+    /// The names of the items that were refused, where the reading went on past them
+    refused: HashMap<String, ()>,
+    kept: Kept,
+}
+
+impl Names {
+    pub fn new(natives: &[String]) -> Names {
+        let mut labels = HashMap::new();
+        labels.insert("0".to_string(), FIRST);
+        labels.insert("1".to_string(), SECOND);
+        Names { items: HashMap::new(), constructors: HashMap::new(), bounds: HashMap::new(), labels, under_prim: false, natives: natives.to_vec(), refused: HashMap::new(), kept: Kept::new() }
+    }
+
+    /// Whether an item or a constructor has the name.
+    pub fn is_taken(&self, x: &str) -> bool {
+        self.items.get(x).is_some() || self.constructors.get(x).is_some()
+    }
+
+    /// Takes back the names of a clause that was refused, as far as they mean items from these numbers on.
+    pub fn refuse(&mut self, all: &[&str], first: &Counts) {
+        for x in all {
+            let is_new = match self.items.get(*x) {
+                Some(Named::Definition(d)) => *d >= first.definitions,
+                Some(Named::Record(r)) => *r >= first.records,
+                Some(Named::Sort(s)) => *s >= first.sorts,
+                None => false,
+            };
+            if is_new {
+                let _ = self.items.remove(*x);
+            }
+            let mut left = Vec::new();
+            for constructor in self.constructors.get(*x).map(|all| all.clone()).unwrap_or_default() {
+                if constructor.id < first.constructors {
+                    left.push(constructor);
+                }
+            }
+            let _ = if left.len() > 0 { self.constructors.insert(x.to_string(), left) } else { self.constructors.remove(*x) };
+            if !self.is_taken(x) {
+                self.refused.insert(x.to_string(), ());
+            }
+        }
+    }
+
+    /// Why a name that means nothing is refused.
+    fn unbound(&self, x: &str) -> Fault {
+        if self.refused.get(x).is_some() { Fault::Unsupported("rests-on-a-refused-item") } else { Fault::No("UnboundName") }
+    }
+
+    pub fn note_prim(&mut self, x: &str) {
+        self.under_prim = self.under_prim || x == "Prim" || x.starts_with("Prim.");
+    }
+
+    pub fn add_constructor(&mut self, x: &str, constructor: KnownConstructor) {
+        let mut all = match self.constructors.get(x) {
+            Some(known) => known.clone(),
+            None => Vec::new(),
+        };
+        all.push(constructor);
+        self.constructors.insert(x.to_string(), all);
+    }
+
+    pub fn label(&mut self, name: &str) -> Label {
+        if let Some(known) = self.labels.get(name) {
+            return *known;
+        }
+        let label = self.labels.len() as Label;
+        self.labels.insert(name.to_string(), label);
+        label
+    }
+}
+
+/// The labels `0` and `1`, those of a pair.
+pub const FIRST: Label = 0;
+pub const SECOND: Label = 1;
+
+/// The definition that is there before the file, if the name is one's: `Prim.X` for the X given here.
+pub fn built_in(name: &str) -> Option<u32> {
+    match name {
+        "Fiber" => Some(0),
+        "IsContr" => Some(1),
+        "Equiv" => Some(2),
+        _ => None,
+    }
+}
+
+pub struct Scope<'a> {
+    pub names: &'a mut Names,
+    pub level_params: &'a [String],
+    /// Innermost last. None: a binder that is written `_`, to which nothing refers
+    locals: Vec<Option<String>>,
+    own: Option<Own>,
+}
+
+impl<'a> Scope<'a> {
+    pub fn new(names: &'a mut Names, level_params: &'a [String]) -> Scope<'a> {
+        Scope { names, level_params, locals: Vec::new(), own: None }
+    }
+
+    /// The scope of a constructor's type.
+    pub fn within(names: &'a mut Names, level_params: &'a [String], sorts: &[String], own: Own) -> Scope<'a> {
+        let mut scope = Scope::new(names, level_params);
+        for x in sorts {
+            scope.bind_label(x);
+        }
+        scope.own = Some(own);
+        scope
+    }
+
+    pub fn bind(&mut self, x: &str) {
+        self.locals.push(if x == "_" { None } else { Some(x.to_string()) })
+    }
+
+    /// A field's label binds whatever its spelling.
+    pub fn bind_label(&mut self, x: &str) {
+        self.locals.push(Some(x.to_string()))
+    }
+
+    fn forget(&mut self, n: usize) {
+        for _ in 0..n {
+            let _ = self.locals.pop();
+        }
+    }
+
+    /// The index of the variable x past so many nearer ones, or how many are left to pass.
+    fn local(&self, x: &str, past: u32) -> Result<u32, u32> {
+        let mut left = past;
+        let n = self.locals.len();
+        for i in 0..n {
+            if let Some(y) = &self.locals[n - 1 - i] {
+                if y.as_str() == x {
+                    if left == 0 {
+                        return Ok(i as u32);
+                    }
+                    left -= 1;
+                }
+            }
+        }
+        Err(left)
+    }
+
+    fn level_of(&self, l: &RawLevel) -> Result<Level, Fault> {
+        match l {
+            RawLevel::Num(n) => Ok(level::constant(*n as u64)),
+            RawLevel::Var(x) => {
+                for i in 0..self.level_params.len() {
+                    if self.level_params[i] == *x {
+                        return Ok(level::param(i as u32));
+                    }
+                }
+                Err(Fault::No("UnboundName"))
+            }
+            RawLevel::Plus(a, n) => Ok(level::plus(&self.level_of(a)?, *n as u64)),
+            RawLevel::Max(a, b) => Ok(level::max(&self.level_of(a)?, &self.level_of(b)?)),
+        }
+    }
+
+    /// A level that the text writes, which has a greatest size.
+    fn level(&self, l: &RawLevel) -> Result<Level, Fault> {
+        let l = self.level_of(l)?;
+        if level::is_small(&l) { Ok(l) } else { Err(Fault::No("LevelTooLarge")) }
+    }
+
+    fn levels(&self, ls: &[RawLevel]) -> Result<Vec<Level>, Fault> {
+        let mut out = Vec::new();
+        for l in ls {
+            out.push(self.level(l)?);
+        }
+        Ok(out)
+    }
+
+    /// The sort of the declaration being read that the variable stands for, if it does.
+    fn own_sort(&self, i: u32) -> Option<u32> {
+        let own = self.own?;
+        let place = self.locals.len() - 1 - i as usize;
+        if place < own.sorts { Some(own.first_sort + place as u32) } else { None }
+    }
+
+    /// The declaration's own level parameters, at which alone it may use its sorts.
+    pub fn own_levels(&self) -> Vec<Level> {
+        let mut out = Vec::new();
+        for i in 0..self.level_params.len() {
+            out.push(level::param(i as u32));
+        }
+        out
+    }
+
+    fn variable(&self, i: u32, levels: Option<&[RawLevel]>) -> Result<T, Fault> {
+        match (self.own_sort(i), levels) {
+            (None, None) => Ok(node(Term::Bound(i))),
+            (None, Some(_)) => Err(Fault::No("Parse")),
+            (Some(sort), None) => Ok(node(Term::Sort(sort, self.own_levels()))),
+            (Some(sort), Some(ls)) => {
+                if self.levels(ls)? != self.own_levels() {
+                    return Err(Fault::No("InvalidSignature"));
+                }
+                Ok(node(Term::Sort(sort, self.own_levels())))
+            }
+        }
+    }
+
+    /// A name that is no constructor's.
+    fn named(&self, x: &str, past: u32, levels: Option<&[RawLevel]>) -> Result<T, Fault> {
+        let mut past_the_item = false;
+        match self.local(x, past) {
+            Ok(i) => return self.variable(i, levels),
+            Err(0) => {}
+            // past the item of the name stands the built-in one
+            Err(1) if self.names.is_taken(x) => past_the_item = true,
+            Err(_) => return Err(Fault::No("UnboundName")),
+        }
+        let levels = match levels {
+            Some(ls) => self.levels(ls)?,
+            None => Vec::new(),
+        };
+        let item = if past_the_item { None } else { self.names.items.get(x) };
+        match item {
+            Some(Named::Definition(d)) => Ok(node(Term::Def(*d, levels))),
+            Some(Named::Record(r)) => Ok(node(Term::Record(*r, levels))),
+            Some(Named::Sort(s)) => Ok(node(Term::Sort(*s, levels))),
+            None => match built_in(x).or(built_in(x.strip_prefix("Prim.").unwrap_or(""))) {
+                Some(d) => Ok(node(Term::Def(d, levels))),
+                None => Err(self.names.unbound(x)),
+            },
+        }
+    }
+
+    /// The constructor of this name, if it is one's. The names of the declaration being read are among them, as far as it is read.
+    fn bare(&self, x: &str, past: u32) -> Result<Option<KnownConstructor>, Fault> {
+        if self.local(x, past) != Err(0) || self.names.items.get(x).is_some() {
+            return Ok(None);
+        }
+        match self.names.constructors.get(x) {
+            None => Ok(None),
+            Some(all) if all.len() == 1 => Ok(Some(all[0])),
+            Some(_) => Err(Fault::No("AmbiguousName")),
+        }
+    }
+
+    /// The constructor `x.c`, if x is a sort.
+    fn qualified(&self, x: &str, past: u32, c: &str) -> Result<Option<KnownConstructor>, Fault> {
+        let sort = match self.local(x, past) {
+            Ok(i) => self.own_sort(i),
+            Err(0) => match self.names.items.get(x) {
+                Some(Named::Sort(s)) => Some(*s),
+                _ => None,
+            },
+            Err(_) => None,
+        };
+        let Some(sort) = sort else {
+            return Ok(None);
+        };
+        if let Some(all) = self.names.constructors.get(c) {
+            for constructor in all {
+                if constructor.sort == sort {
+                    return Ok(Some(*constructor));
+                }
+            }
+        }
+        Err(Fault::No("UnboundName"))
+    }
+
+    /// An application, with its arguments the last first: a constructor takes exactly its fields.
+    fn spine(&mut self, head: &Raw, backward: &[&Raw]) -> Result<T, Fault> {
+        let no_levels: &[RawLevel] = &[];
+        let (constructor, levels) = match head {
+            Raw::Var(x, past) => (self.bare(x, *past)?, no_levels),
+            Raw::Inst(x, past, ls) => (self.bare(x, *past)?, &ls[..]),
+            Raw::Proj(t, c, ls) => match &**t {
+                Raw::Var(x, past) => (self.qualified(x, *past, c)?, &ls[..]),
+                _ => (None, no_levels),
+            },
+            _ => (None, no_levels),
+        };
+        let mut f = match constructor {
+            Some(c) if c.fields.is_none() => Some(node(Term::PathCon(c.id, self.levels(levels)?))),
+            Some(_) => None,
+            None => {
+                let t = self.form(head)?;
+                Some(self.names.kept.one(t))
+            }
+        };
+        let mut arguments = Vec::new();
+        for i in 0..backward.len() {
+            let x = self.term(backward[backward.len() - 1 - i])?;
+            match &f {
+                Some(g) => f = Some(self.names.kept.one(node(Term::App(g.clone(), x)))),
+                None => arguments.push(x),
+            }
+        }
+        match (f, constructor) {
+            (Some(t), _) => Ok(t),
+            (None, Some(c)) if levels.len() == 0 && c.fields == Some(arguments.len()) => Ok(self.names.kept.one(node(Term::Con(c.id, arguments)))),
+            _ => Err(Fault::No("Parse")),
+        }
+    }
+
+    /// The body under one binder.
+    fn under(&mut self, x: &str, body: &Raw) -> Result<T, Fault> {
+        self.bind(x);
+        let body = self.term(body)?;
+        self.forget(1);
+        Ok(body)
+    }
+
+    fn all(&mut self, ts: &[Raw]) -> Result<Vec<T>, Fault> {
+        let mut out = Vec::new();
+        for t in ts {
+            out.push(self.term(t)?);
+        }
+        Ok(out)
+    }
+
+    fn tubes(&mut self, tubes: &[Tube]) -> Result<Vec<(T, T)>, Fault> {
+        let mut out = Vec::new();
+        for tube in tubes {
+            let phi = self.term(&tube.face)?;
+            out.push((phi, self.under(&tube.dimension, &tube.body)?));
+        }
+        Ok(out)
+    }
+
+    fn rows(&mut self, rows: &[(Raw, Raw)]) -> Result<Vec<(T, T)>, Fault> {
+        let mut out = Vec::new();
+        for row in rows {
+            let phi = self.term(&row.0)?;
+            out.push((phi, self.term(&row.1)?));
+        }
+        Ok(out)
+    }
+
+    /// `PathP (x. A) a b` is `Ext (x). A [x = 0 ↦ a ∣ x = 1 ↦ b]`, whose ends do not see x.
+    fn path(&mut self, x: &str, a: &Raw, left: &Raw, right: &Raw) -> Result<T, Fault> {
+        let a = self.under(x, a)?;
+        let left = self.under("_", left)?;
+        let right = self.under("_", right)?;
+        let i = node(Term::Bound(0));
+        let rows = vec![(node(Term::Eq(i.clone(), node(Term::Zero))), left), (node(Term::Eq(i, node(Term::One))), right)];
+        Ok(node(Term::Ext(1, a, rows)))
+    }
+
+    /// `(x y : A) → B`: A is read again under each binder, where the names before it are not in scope.
+    fn group(&mut self, xs: &[String], a: &Raw, b: &Raw) -> Result<T, Fault> {
+        let mut domains = Vec::new();
+        let depth = self.locals.len();
+        for _ in 0..xs.len() {
+            domains.push(self.term(a)?);
+            self.bind("_");
+        }
+        self.forget(self.locals.len() - depth);
+        for x in xs {
+            self.bind(x);
+        }
+        let mut t = self.term(b)?;
+        self.forget(xs.len());
+        while let Some(domain) = domains.pop() {
+            t = node(Term::Pi(domain, t));
+        }
+        Ok(t)
+    }
+
+    pub fn term(&mut self, t: &Raw) -> Result<T, Fault> {
+        let mut backward: Vec<&Raw> = Vec::new();
+        let mut head = t;
+        while let Raw::App(f, x) = head {
+            backward.push(&**x);
+            head = &**f;
+        }
+        self.spine(head, &backward)
+    }
+
+    /// A term that is neither an application nor a constructor.
+    fn form(&mut self, t: &Raw) -> Result<T, Fault> {
+        Ok(match t {
+            Raw::Var(x, past) => self.named(x, *past, None)?,
+            Raw::Inst(x, past, ls) => self.named(x, *past, Some(ls))?,
+            Raw::Elim(x, ls) => match self.names.items.get(x) {
+                Some(Named::Sort(s)) => node(Term::Elim(*s, self.levels(ls)?)),
+                _ => return Err(Fault::No("UnboundName")),
+            },
+            Raw::Type(l) => node(Term::Type(self.level(l)?)),
+            Raw::Pi(x, a, b) => {
+                let a = self.term(a)?;
+                node(Term::Pi(a, self.under(x, b)?))
+            }
+            Raw::Pis(xs, a, b) => self.group(xs, a, b)?,
+            Raw::Lam(sort, x, b) => node(Term::Lam(*sort, self.under(x, b)?)),
+            Raw::Let(x, a, t, u) => {
+                let a = self.term(a)?;
+                let t = self.term(t)?;
+                node(Term::Let(a, t, self.under(x, u)?))
+            }
+            Raw::The(a, t) => {
+                let a = self.term(a)?;
+                node(Term::The(a, self.term(t)?))
+            }
+            Raw::RecTy(fields) => {
+                let mut out = Vec::new();
+                for field in fields {
+                    let a = self.term(&field.1)?;
+                    out.push((self.names.label(&field.0), a));
+                    self.bind_label(&field.0);
+                }
+                self.forget(fields.len());
+                node(Term::RecTy(out))
+            }
+            Raw::Sigma(parts) => {
+                let mut out = Vec::new();
+                for k in 0..parts.len() {
+                    let a = self.term(&parts[k].1)?;
+                    out.push((self.names.label(&k.to_string()), a));
+                    self.bind(&parts[k].0);
+                }
+                self.forget(parts.len());
+                node(Term::RecTy(out))
+            }
+            Raw::Rec(fields) => {
+                let mut out = Vec::new();
+                for field in fields {
+                    let t = self.term(&field.1)?;
+                    out.push((self.names.label(&field.0), t));
+                }
+                node(Term::Rec(out))
+            }
+            Raw::Proj(t, f, ls) => {
+                if let Raw::Var(x, 0) = &**t {
+                    // `Prim.X` is a definition of the kernel's own
+                    if x.as_str() == "Prim" && self.local(x, 0).is_err() && !self.names.is_taken(x) {
+                        return match built_in(f) {
+                            Some(d) => Ok(node(Term::Def(d, self.levels(ls)?))),
+                            None => Err(Fault::No("UnboundName")),
+                        };
+                    }
+                }
+                if ls.len() > 0 {
+                    return Err(Fault::No("Parse"));
+                }
+                let t = self.term(t)?;
+                node(Term::Proj(t, self.names.label(f)))
+            }
+            Raw::Paren(t) => self.term(t)?,
+            Raw::I => node(Term::Interval),
+            Raw::I0 => node(Term::Zero),
+            Raw::I1 => node(Term::One),
+            Raw::CofTy => node(Term::Cofibration),
+            Raw::CofTop => node(Term::Top),
+            Raw::CofBot => node(Term::Bot),
+            Raw::Star => node(Term::Star),
+            Raw::Lit(text) => literal(&*self.names, &self.names.natives, text)?,
+            Raw::CofSym(x) => {
+                let d = match self.names.items.get(x) {
+                    Some(Named::Definition(d)) => Some(*d),
+                    Some(_) => None,
+                    None => built_in(x.strip_prefix("Prim.").unwrap_or("")),
+                };
+                match d {
+                    // the walk refuses a definition that is no symbol
+                    Some(d) => node(Term::Symbol(d, self.names.bounds.get(&d).cloned().unwrap_or(node(Term::Top)))),
+                    None => return Err(Fault::No("UnboundName")),
+                }
+            }
+            Raw::PrfTy(phi) => node(Term::Proof(self.term(phi)?)),
+            Raw::CofEq(a, b) => {
+                let a = self.term(a)?;
+                node(Term::Eq(a, self.term(b)?))
+            }
+            Raw::CofAnd(a, b) => {
+                let a = self.term(a)?;
+                node(Term::And(a, self.term(b)?))
+            }
+            Raw::CofOr(a, b) => {
+                let a = self.term(a)?;
+                node(Term::Or(a, self.term(b)?))
+            }
+            Raw::LamP(phi, b) => {
+                let phi = self.term(phi)?;
+                // the proof is bound as `"*"`, which no text can use and which hides what else has that name
+                node(Term::LamProof(phi, self.under("*", b)?))
+            }
+            Raw::SubTy(a, phi, u) => {
+                let a = self.term(a)?;
+                let phi = self.term(phi)?;
+                node(Term::Sub(a, phi, self.term(u)?))
+            }
+            Raw::InS(t) => node(Term::In(self.term(t)?)),
+            Raw::OutS(t) => node(Term::Out(self.term(t)?)),
+            Raw::Sys(rows) => node(Term::System(self.rows(rows)?)),
+            Raw::Ext(xs, a, rows) => {
+                for x in xs {
+                    self.bind(x);
+                }
+                let a = self.term(a)?;
+                let rows = self.rows(rows)?;
+                self.forget(xs.len());
+                node(Term::Ext(xs.len() as u32, a, rows))
+            }
+            Raw::PathP(x, a, left, right) => self.path(x, a, left, right)?,
+            Raw::Path(a, left, right) => self.path("_", a, left, right)?,
+            Raw::PLam(x, b) => node(Term::Cube(self.under(x, b)?)),
+            Raw::ExtApp(e, rs) => {
+                let e = self.term(e)?;
+                let mut out = Vec::new();
+                for r in rs {
+                    out.push(self.term(r)?);
+                }
+                node(Term::At(e, out))
+            }
+            Raw::Coe(r, s, x, line, t) => {
+                let r = self.term(r)?;
+                let s = self.term(s)?;
+                let line = self.under(x, line)?;
+                node(Term::Coe(r, s, line, self.term(t)?))
+            }
+            Raw::FCoe(r, s, x, line, t) => {
+                let r = self.term(r)?;
+                let s = self.term(s)?;
+                let line = self.under(x, line)?;
+                node(Term::Fcoe(r, s, line, self.term(t)?))
+            }
+            Raw::TCoe(r, s, x, line, indices, t) => {
+                let r = self.term(r)?;
+                let s = self.term(s)?;
+                let line = self.under(x, line)?;
+                let t = self.term(t)?;
+                let mut out = Vec::new();
+                for index in indices {
+                    out.push(self.term(index)?);
+                }
+                node(Term::Tcoe(r, s, line, out, t))
+            }
+            Raw::HCom(r, s, a, tubes, cap) => {
+                let r = self.term(r)?;
+                let s = self.term(s)?;
+                let a = self.term(a)?;
+                let tubes = self.tubes(tubes)?;
+                node(Term::Hcom(r, s, a, tubes, self.term(cap)?))
+            }
+            Raw::Cap(r, s, a, tubes, t) => {
+                let r = self.term(r)?;
+                let s = self.term(s)?;
+                let a = self.term(a)?;
+                let t = self.term(t)?;
+                node(Term::Cap(r, s, a, self.tubes(tubes)?, t))
+            }
+            Raw::Box(r, s, a, sides, cap) => {
+                let r = self.term(r)?;
+                let s = self.term(s)?;
+                let a = self.term(a)?;
+                let cap = self.term(cap)?;
+                let mut out = Vec::new();
+                for side in sides {
+                    let phi = self.term(&side.face)?;
+                    let line = self.under(&side.dimension, &side.line)?;
+                    out.push((phi, (line, self.term(&side.element)?)));
+                }
+                node(Term::Box(r, s, a, out, cap))
+            }
+            // (the reader has counted the parts of these three)
+            Raw::V(ts) => {
+                let t = self.all(ts)?;
+                node(Term::V(t[0].clone(), t[1].clone(), t[2].clone(), t[3].clone()))
+            }
+            Raw::VIn(ts) => {
+                let t = self.all(ts)?;
+                node(Term::Vin(t[0].clone(), t[1].clone(), t[2].clone(), t[3].clone(), t[4].clone(), t[5].clone()))
+            }
+            Raw::VProj(ts) => {
+                let t = self.all(ts)?;
+                node(Term::Vproj(t[0].clone(), t[1].clone(), t[2].clone(), t[3].clone(), t[4].clone()))
+            }
+            Raw::Hole => return Err(Fault::No("MetaInKernel")),
+            // (the caller goes down an application)
+            Raw::App(_, _) => return Err(Fault::No("Parse")),
+        })
+    }
+}

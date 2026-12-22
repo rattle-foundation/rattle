@@ -1,0 +1,26 @@
+-- expect: accept
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A numeral is `suc` of the one before it, and the eliminator computes at one of any size.
+
+l0 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.zero") (\nat 0)
+l0 = ⟨_⟩ (\nat 0)
+
+l2 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.suc" ("Prim.Native.Nat.suc" "Prim.Native.Nat.zero")) (\nat 2)
+l2 = ⟨_⟩ (\nat 2)
+
+l5 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.suc" (\nat 1000000000000)) (\nat 1000000000001)
+l5 = ⟨_⟩ (\nat 1000000000001)
+
+under : (m : "Prim.Native.Nat.ℕ") → Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.suc" ("Prim.Native.Nat.suc" m)) ("Prim.Native.Nat.suc" ("Prim.Native.Nat.suc" m))
+under = λ m. ⟨_⟩ "Prim.Native.Nat.suc" ("Prim.Native.Nat.suc" m)
+
+isZero : "Prim.Native.Nat.ℕ" → Type 1
+isZero = elim "Prim.Native.Nat.ℕ" {2} (λ _. Type 1) (Type 0) (λ m _. (_ : Type 0) → Type 0)
+
+atALiteral : isZero (\nat 0)
+atALiteral = {}
+
+atALargeOne : isZero (\nat 1000000000000)
+atALargeOne = λ A. A

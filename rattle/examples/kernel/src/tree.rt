@@ -1,0 +1,240 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a core text says, before any name in it is looked up.
+
+use std::marker::Model;
+
+ghost { use Rattle.kernel.specs.Texts as texts };
+
+/// Why there is no answer of yes.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Refusal {
+    /// The file is wrong: the kind of fault, and the declaration in which it is.
+    Reject(String, String),
+    /// The kernel has no rule for something in the file, or the reader does not understand it.
+    Unsupported(String, String),
+    /// The file is nested deeper than the kernel follows.
+    Limit(String),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum RawLevel {
+    Num(u32),
+    Var(String),
+    Plus(Box<RawLevel>, u32),
+    Max(Box<RawLevel>, Box<RawLevel>),
+}
+
+impl Model for RawLevel {
+    ghost Value = { texts.LevelText };
+    ghost Num = { texts.number };
+    ghost Var = { texts.level_name };
+    ghost Plus = { texts.plus };
+    ghost Max = { texts.larger };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BinderSort {
+    Term,
+    Interval,
+    Cof,
+}
+
+/// What a contract sees of it, which is a number: a contract's `Tree` has one for each sort.
+impl Model for BinderSort {
+    ghost Value = { ℕ };
+    ghost Term = { 0 };
+    ghost Interval = { 1 };
+    ghost Cof = { 2 };
+}
+
+/// A term with the names that the text has. `Paren` stands where parentheses change what is read: before a projection's dot, and
+/// round the head of an application.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Raw {
+    /// A name, past so many nearer bindings of its spelling
+    Var(String, u32),
+    Inst(String, u32, Vec<RawLevel>),
+    Type(RawLevel),
+    Pi(String, Box<Raw>, Box<Raw>),
+    /// `(x y : A) → B`: A is written once, and read outside of x
+    Pis(Vec<String>, Box<Raw>, Box<Raw>),
+    Lam(BinderSort, String, Box<Raw>),
+    App(Box<Raw>, Box<Raw>),
+    Let(String, Box<Raw>, Box<Raw>, Box<Raw>),
+    The(Box<Raw>, Box<Raw>),
+    RecTy(Vec<(String, Raw)>),
+    Sigma(Vec<(String, Raw)>),
+    Rec(Vec<(String, Raw)>),
+    Proj(Box<Raw>, String, Vec<RawLevel>),
+    Paren(Box<Raw>),
+    Hole,
+    /// A native literal, as it is written after its backslash
+    Lit(String),
+    Elim(String, Vec<RawLevel>),
+    I,
+    I0,
+    I1,
+    CofTy,
+    CofEq(Box<Raw>, Box<Raw>),
+    CofAnd(Box<Raw>, Box<Raw>),
+    CofOr(Box<Raw>, Box<Raw>),
+    CofTop,
+    CofBot,
+    CofSym(String),
+    PrfTy(Box<Raw>),
+    Star,
+    LamP(Box<Raw>, Box<Raw>),
+    Ext(Vec<String>, Box<Raw>, Vec<(Raw, Raw)>),
+    PathP(String, Box<Raw>, Box<Raw>, Box<Raw>),
+    Path(Box<Raw>, Box<Raw>, Box<Raw>),
+    PLam(String, Box<Raw>),
+    ExtApp(Box<Raw>, Vec<Raw>),
+    SubTy(Box<Raw>, Box<Raw>, Box<Raw>),
+    InS(Box<Raw>),
+    OutS(Box<Raw>),
+    Sys(Vec<(Raw, Raw)>),
+    Coe(Box<Raw>, Box<Raw>, String, Box<Raw>, Box<Raw>),
+    FCoe(Box<Raw>, Box<Raw>, String, Box<Raw>, Box<Raw>),
+    TCoe(Box<Raw>, Box<Raw>, String, Box<Raw>, Vec<Raw>, Box<Raw>),
+    HCom(Box<Raw>, Box<Raw>, Box<Raw>, Vec<Tube>, Box<Raw>),
+    /// r A B e
+    V(Vec<Raw>),
+    /// r A B e t u
+    VIn(Vec<Raw>),
+    /// r A B e t
+    VProj(Vec<Raw>),
+    Box(Box<Raw>, Box<Raw>, Box<Raw>, Vec<Side>, Box<Raw>),
+    Cap(Box<Raw>, Box<Raw>, Box<Raw>, Vec<Tube>, Box<Raw>),
+}
+
+/// `φ ↦ i. t` in `hcom` and `cap`. (It is no tuple of three, since a contract could then say nothing of a `Raw`.)
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tube {
+    pub face: Raw,
+    pub dimension: String,
+    pub body: Raw,
+}
+
+/// `φ ↦ i. B, u` in `box`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Side {
+    pub face: Raw,
+    pub dimension: String,
+    pub line: Raw,
+    pub element: Raw,
+}
+
+/// What a contract sees of a term: the kind of its node, and the terms below it.
+impl Model for Raw {
+    ghost Value = { texts.Text };
+    ghost Var = { λ x k. texts.over (texts.variable x k) [] };
+    ghost Inst = { λ x k ls. texts.over (texts.instance_of x k ls) [] };
+    ghost Type = { λ l. texts.over (texts.universe l) [] };
+    ghost Pi = { λ x a b. texts.over (texts.pi x) [ a, b ] };
+    ghost Pis = { λ xs a b. texts.over (texts.pi_of_several xs) [ a, b ] };
+    ghost Lam = { λ s x b. texts.over (texts.lam s x) [ b ] };
+    ghost App = { λ f a. texts.over texts.app [ f, a ] };
+    ghost Let = { λ x a t u. texts.over (texts.define x) [ a, t, u ] };
+    ghost The = { λ a t. texts.over texts.the [ a, t ] };
+    ghost RecTy = { λ fs. texts.over (texts.record_type (texts.names_of fs)) (texts.fields fs) };
+    ghost Sigma = { λ fs. texts.over (texts.sigma (texts.names_of fs)) (texts.fields fs) };
+    ghost Rec = { λ fs. texts.over (texts.tuple (texts.names_of fs)) (texts.fields fs) };
+    ghost Proj = { λ t f ls. texts.over (texts.project f ls) [ t ] };
+    ghost Paren = { λ t. texts.over texts.parentheses [ t ] };
+    ghost Hole = { texts.over texts.hole [] };
+    ghost Lit = { λ x. texts.over (texts.native_literal x) [] };
+    ghost Elim = { λ x ls. texts.over (texts.eliminator x ls) [] };
+    ghost I = { texts.over texts.interval [] };
+    ghost I0 = { texts.over texts.dimension_zero [] };
+    ghost I1 = { texts.over texts.dimension_one [] };
+    ghost CofTy = { texts.over texts.cofibration [] };
+    ghost CofEq = { λ r s. texts.over texts.equation [ r, s ] };
+    ghost CofAnd = { λ a b. texts.over texts.both [ a, b ] };
+    ghost CofOr = { λ a b. texts.over texts.either [ a, b ] };
+    ghost CofTop = { texts.over texts.top [] };
+    ghost CofBot = { texts.over texts.bottom [] };
+    ghost CofSym = { λ p. texts.over (texts.symbol p) [] };
+    ghost PrfTy = { λ a. texts.over texts.proof [ a ] };
+    ghost Star = { texts.over texts.star [] };
+    ghost LamP = { λ a t. texts.over texts.lam_proof [ a, t ] };
+    ghost Ext = { λ xs a rows. texts.over (texts.extension xs) (a ∷ texts.rows rows) };
+    ghost PathP = { λ x a t u. texts.over (texts.path_over x) [ a, t, u ] };
+    ghost Path = { λ a t u. texts.over texts.path [ a, t, u ] };
+    ghost PLam = { λ x t. texts.over (texts.cube x) [ t ] };
+    ghost ExtApp = { λ t rs. texts.over texts.at_dimensions (t ∷ rs) };
+    ghost SubTy = { λ a phi u. texts.over texts.extent [ a, phi, u ] };
+    ghost InS = { λ t. texts.over texts.extent_in [ t ] };
+    ghost OutS = { λ t. texts.over texts.extent_out [ t ] };
+    ghost Sys = { λ rows. texts.over texts.system (texts.rows rows) };
+    ghost Coe = { λ r s x a t. texts.over (texts.coerce x) [ r, s, a, t ] };
+    ghost FCoe = { λ r s x a t. texts.over (texts.coerce_formal x) [ r, s, a, t ] };
+    ghost TCoe = { λ r s x a is t. texts.over (texts.coerce_total x) (r ∷ s ∷ a ∷ t ∷ is) };
+    ghost HCom = { λ r s a tubes t. texts.over (texts.compose (texts.names_of_tubes tubes)) (r ∷ s ∷ a ∷ t ∷ texts.tubes tubes) };
+    ghost V = { λ ts. texts.over texts.v_type ts };
+    ghost VIn = { λ ts. texts.over texts.v_in ts };
+    ghost VProj = { λ ts. texts.over texts.v_project ts };
+    ghost Box = { λ r s a sides t. texts.over (texts.box (texts.names_of_sides sides)) (r ∷ s ∷ a ∷ t ∷ texts.sides sides) };
+    ghost Cap = { λ r s a tubes t. texts.over (texts.cap (texts.names_of_tubes tubes)) (r ∷ s ∷ a ∷ t ∷ texts.tubes tubes) };
+    ghost any = { texts.over texts.hole [] };
+}
+
+impl Model for Tube {
+    ghost Value = { texts.Tube };
+    ghost any = { (texts.over texts.hole [], [], texts.over texts.hole []) };
+    ghost Tube = { λ face dimension body. (face, dimension, body) };
+}
+
+impl Model for Side {
+    ghost Value = { texts.Side };
+    ghost any = { (texts.over texts.hole [], [], texts.over texts.hole [], texts.over texts.hole []) };
+    ghost Side = { λ face dimension line element. (face, dimension, line, element) };
+}
+
+/// A `data` or `record` declaration.
+#[derive(Clone, PartialEq, Debug)]
+pub struct DataClause {
+    pub names: Vec<String>,
+    pub level_params: Vec<String>,
+    pub params: Vec<(String, Raw)>,
+    /// One that all sorts share, or one of each sort
+    pub sort_types: Vec<Raw>,
+    pub constructors: Vec<(String, Raw)>,
+}
+
+impl Model for DataClause {
+    ghost Value = { texts.Declaration };
+    ghost DataClause = {
+        λ names level_params params sort_types constructors. record {
+            names = names;
+            level_names = level_params;
+            parameters = params;
+            sort_types = sort_types;
+            constructors = constructors;
+        }
+    };
+}
+
+/// One declaration block.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Clause {
+    Sig(String, Vec<String>, Raw),
+    Def(String, Raw),
+    Sealed(String, Vec<String>, Raw),
+    Axiom(String, Vec<String>, Raw),
+    Symbol(String, Option<Raw>),
+    Data(DataClause),
+    Record(DataClause),
+}
+
+impl Model for Clause {
+    ghost Value = { texts.Clause };
+    ghost Sig = { texts.signature };
+    ghost Def = { texts.definition };
+    ghost Sealed = { texts.sealed_constant };
+    ghost Axiom = { texts.assumed };
+    ghost Symbol = { texts.symbol_declaration };
+    ghost Data = { texts.data_declaration };
+    ghost Record = { texts.record_declaration };
+}

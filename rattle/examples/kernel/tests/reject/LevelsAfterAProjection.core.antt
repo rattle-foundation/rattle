@@ -1,0 +1,7 @@
+-- expect: reject [Parse] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A projection takes no levels.
+
+t : {a : Type 0} → Type 0
+t = λ r. r.a {0}

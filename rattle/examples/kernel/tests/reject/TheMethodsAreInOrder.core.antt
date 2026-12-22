@@ -1,0 +1,11 @@
+-- expect: reject [ExpectedFunction] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N7: there is a method for each constructor, in the order of the constructors.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+t : N → N
+t = λ n. elim N {0} (λ _. N) (λ _ h. h) zero n

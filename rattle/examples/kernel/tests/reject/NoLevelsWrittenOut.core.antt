@@ -1,0 +1,10 @@
+-- expect: reject [LevelArity] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J2: no level argument is guessed.
+
+U {α} : Type (α + 1)
+U = Type α
+
+t : Type 1
+t = U

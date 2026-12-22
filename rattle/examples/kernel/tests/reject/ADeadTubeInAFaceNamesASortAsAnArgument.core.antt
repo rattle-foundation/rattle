@@ -1,0 +1,9 @@
+-- expect: reject [InvalidSignature] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- In a dead tube of a face, a sort of the declaration as an external argument. Nothing types that tube, so the grammar has to refuse it.
+
+data D : Type 1 where
+  a : D
+  w : (A : Type 0) → D
+  p : (i : 𝕀) → D [i = 0 ↦ hcom 0 1 D [i = 1 ↦ _. w D] a]

@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: and at two levels, in one universe.
+
+data D {α} : Type (α ⊔ 5) where
+  c : D
+
+t : D {1} → D {2}
+t = λ x. x

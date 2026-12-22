@@ -1,0 +1,7 @@
+-- expect: reject [DuplicateDefinition] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- signatures.md, "Names": a declaration's names are distinct.
+
+data D : Type 0 where
+  D : D

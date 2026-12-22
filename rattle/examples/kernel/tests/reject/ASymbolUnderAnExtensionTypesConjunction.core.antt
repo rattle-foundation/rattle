@@ -1,0 +1,9 @@
+-- expect: reject [ExtBoundaryScope] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A symbol deep in a face of an extension type.
+
+symbol p
+
+bad : Type 0
+bad = Ext (i. {}) [i = 0 ∧ (⊤ ∨ Υ p) ↦ record {}]

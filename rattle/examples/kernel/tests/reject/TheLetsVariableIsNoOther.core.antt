@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A variable that a `let` binds is equal to its value and to nothing else.
+
+t : (A : Type 0) (P : A → Type 0) (a b : A) → P b → {}
+t = λ A P a b p. let x : A = a in let q : P x = p in record {}

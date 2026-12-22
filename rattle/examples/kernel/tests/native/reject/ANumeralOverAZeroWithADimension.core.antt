@@ -1,0 +1,12 @@
+-- expect: reject [ConstructorArity] z
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The same of zero.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : (i : 𝕀) → "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+z : "Prim.Native.Nat.ℕ"
+z = \nat 0

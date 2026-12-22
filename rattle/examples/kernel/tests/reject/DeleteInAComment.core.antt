@@ -1,0 +1,8 @@
+-- expect: reject [Parse] -
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The character DEL, in a comment.
+
+-- ab
+t : Type 1
+t = Type 0

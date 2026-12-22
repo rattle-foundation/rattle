@@ -1,0 +1,114 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals of `Fields` in `src/eval.rt`: the types that it gives a record's fields.
+from RattleGenerated.Prelude use ThisTarget
+mod Records ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+use Rattle.kernel.crate.needs as needs
+from Rattle.kernel.specs.Records use tuple_of, type_after, type_of
+from Rattle.kernel.specs.Substitution use replace, values
+from Rattle.kernel.specs.Trees use Tree, project
+from native.List use drop, get_elem?, length, take
+from std.List use List, map, [], append_assoc, reverse, reverse-append, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+-- What is left of a list from k on, if x stands there
+left : {A : Type 0} (l : List A) (k : ℕ) {x : A} → get_elem? l k ≡ some x → drop k l ≡ x ∷ drop (suc k) l
+left [] k found = grind
+left (y ∷ l) zero found = grind
+left (y ∷ l) (suc k) found = left l k found
+
+-- The second components of a list of pairs, at a place
+seconds : (l : List (ℕ × Tree)) (k : ℕ) {f : ℕ × Tree} → get_elem? l k ≡ some f → get_elem? (map (λ p. p.1) l) k ≡ some f.1
+seconds [] k found = grind
+seconds (y ∷ l) zero found = grind
+seconds (y ∷ l) (suc k) found = seconds l k found
+
+-- The first k of the first k
+again : {A : Type 0} (l : List A) (k : ℕ) → take k (take k l) ≡ take k l
+again [] k = grind
+again (x ∷ l) zero = grind
+again (x ∷ l) (suc k) = (λ j. x ∷ again l k j)
+
+-- One field further
+further : (t : Tree) (Θ : List (ℕ × Tree)) (σ : List Tree) (i k : ℕ) {f : ℕ × Tree}
+  → get_elem? Θ i ≡ some f → i < k
+  → type_of t (drop i Θ) σ (k - i) ≡ type_of t (drop (suc i) Θ) (project t f.0 ∷ σ) (k - suc i)
+further t Θ σ i k {f} found below =
+    let more : k - i ≡ suc (k - suc i) = omega in
+    (λ j. type_of t (left Θ i found j) σ (more j))
+
+-- The field where the walk ends
+arrived : (t : Tree) (Θ : List (ℕ × Tree)) (σ : List Tree) (k : ℕ) {f : ℕ × Tree}
+  → get_elem? Θ k ≡ some f → type_of t (drop k Θ) σ zero ≡ some (replace (values σ) 0 f.1)
+arrived t Θ σ k found = (λ j. type_of t (left Θ k found j) σ zero)
+
+pub eval-impl-Fields-at-loop-i-preserved {𝓁} : needs.eval-impl-Fields-at-loop-i-preserved-goal {𝓁}
+eval-impl-Fields-at-loop-i-preserved known =
+    let i : ℕ = known.loop-i.i in
+    let x : Tree = known.element-before.value in
+    let front : List Tree = take i known.args.before.now in
+    let more : take (i + 1) known.args.before.now ≡ front ++ [ x ] = take_next known.args.before.now i known.element-before.is in
+    let turned : reverse (take (i + 1) known.args.before.now) ≡ x ∷ reverse front = (λ j. reverse (more j)) ∙ reverse-append front [ x ] in
+    let was : known.loop-i.values ≡ reverse front ++ known.args.self.now.outside = known.loop-i.invariant.0 in
+    grind_qf
+
+pub eval-impl-Fields-in_literal-loop-i-preserved {𝓁} : needs.eval-impl-Fields-in_literal-loop-i-preserved-goal {𝓁}
+eval-impl-Fields-in_literal-loop-i-preserved known =
+    let there = seconds known.args.literal.now known.loop-i.i known.element-literal.is in
+    let more = take_next (map (λ f. f.1) known.args.literal.now) known.loop-i.i there in
+    grind_qf
+
+pub eval-impl-Fields-in_literal-returns {𝓁} : needs.eval-impl-Fields-in_literal-returns-goal {𝓁}
+eval-impl-Fields-in_literal-returns known =
+    let whole = again (map (λ f. f.1) known.args.literal.now) known.args.k in
+    grind
+
+pub eval-impl-Fields-of-loop-i-preserved {𝓁} : needs.eval-impl-Fields-of-loop-i-preserved-goal {𝓁}
+eval-impl-Fields-of-loop-i-preserved known =
+    let there : get_elem? known.args.self.now.fields known.loop-i.i ≡ some known.element-value.value = grind_qf in
+    let next = further known.args.t.now known.args.self.now.fields known.loop-i.values known.loop-i.i known.args.k there known.loop-i-test.is in
+    grind_qf
+
+pub eval-impl-Fields-of-returns {𝓁} : needs.eval-impl-Fields-of-returns-goal {𝓁}
+eval-impl-Fields-of-returns known =
+    let there : get_elem? known.args.self.now.fields known.args.k ≡ some known.element-value.value = grind_qf in
+    let last = arrived known.args.t.now known.args.self.now.fields known.loop-i.values known.args.k there in
+    grind_qf
+
+-- One element further
+filled : (Θ : List (ℕ × Tree)) (rest : List Tree) (k : ℕ) {f : ℕ × Tree} {a : Tree}
+  → get_elem? Θ k ≡ some f → get_elem? rest k ≡ some a
+  → tuple_of (drop k Θ) (drop k rest) ≡ (f.0, a) ∷ tuple_of (drop (suc k) Θ) (drop (suc k) rest)
+filled Θ rest k here there = (λ j. tuple_of (left Θ k here j) (left rest k there j))
+
+-- Without elements there are no fields
+empty : (Θ : List (ℕ × Tree)) (rest : List Tree) → tuple_of Θ (drop (length rest) rest) ≡ []
+empty [] [] = grind
+empty (f ∷ Θ) [] = grind
+empty Θ (a ∷ rest) = empty Θ rest
+
+pub nothing_after : {A : Type 0} (l : List A) → l ++ [] ≡ l
+nothing_after [] = grind
+nothing_after (x ∷ l) = (λ j. x ∷ nothing_after l j)
+
+pub eval-impl-Fields-literal-loop-k-preserved {𝓁} : needs.eval-impl-Fields-literal-loop-k-preserved-goal {𝓁}
+eval-impl-Fields-literal-loop-k-preserved known =
+    let i : ℕ = known.loop-k.k in
+    let here : get_elem? known.args.self.now.fields i ≡ some known.element-value.value = grind_qf in
+    let there : get_elem? known.args.values.now i ≡ some known.element-values.value = grind_qf in
+    let next = filled known.args.self.now.fields known.args.values.now i here there in
+    let moved = append_assoc known.loop-k.out [ (known.element-value.value.0, known.element-values.value) ] (tuple_of (drop (suc i) known.args.self.now.fields) (drop (suc i) known.args.values.now)) in
+    grind_qf
+
+pub eval-impl-Fields-literal-returns {𝓁} : needs.eval-impl-Fields-literal-returns-goal {𝓁}
+eval-impl-Fields-literal-returns known =
+    let last = empty (drop known.loop-k.k known.args.self.now.fields) known.args.values.now in
+
+    let end : known.loop-k.k ≡ length known.args.values.now = grind in
+    let nothing = nothing_after known.loop-k.out in
+    let all : known.loop-k.out ≡ tuple_of known.args.self.now.fields known.args.values.now = grind in
+    grind

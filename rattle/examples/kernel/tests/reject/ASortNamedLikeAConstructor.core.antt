@@ -1,0 +1,9 @@
+-- expect: reject [DuplicateDefinition] c
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- signatures.md, "Names": a sort's name is no constructor's of an earlier declaration.
+
+data D : Type 0 where
+  c : D
+
+data c : Type 0 where

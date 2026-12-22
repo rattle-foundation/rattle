@@ -1,0 +1,24 @@
+-- expect: reject [BoundaryMismatch] t
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- This module compares a successor with another as if that were 1.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+data "Prim.Native.Nat.Ordering" : Type 0 where
+  "Prim.Native.Nat.lt" : "Prim.Native.Nat.Ordering"
+  "Prim.Native.Nat.eq" : "Prim.Native.Nat.Ordering"
+  "Prim.Native.Nat.gt" : "Prim.Native.Nat.Ordering"
+
+symbol "Prim.Native.Nat.@{compare}" ≤ ⊤
+
+"Prim.Native.Nat.compare.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.Ordering"
+"Prim.Native.Nat.compare.@unfolding" = let "compare.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.Ordering" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.Ordering") (λ x. elim "Prim.Native.Nat.ℕ" {0} (λ x'. "Prim.Native.Nat.Ordering") "Prim.Native.Nat.eq" (λ n hn. "Prim.Native.Nat.lt") x) (λ m hm x. elim "Prim.Native.Nat.ℕ" {0} (λ x'. "Prim.Native.Nat.Ordering") "Prim.Native.Nat.gt" (λ n hn. hm "Prim.Native.Nat.zero") x) in λ x x'. "compare.@elim" x x'
+
+sealed "Prim.Native.Nat.compare" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.Ordering") [Υ "Prim.Native.Nat.@{compare}" ↦ "Prim.Native.Nat.compare.@unfolding"]
+
+t : Path "Prim.Native.Nat.Ordering" ("Prim.Native.Nat.compare" (\nat 2) (\nat 2)) "Prim.Native.Nat.eq"
+t = ⟨_⟩ "Prim.Native.Nat.eq"

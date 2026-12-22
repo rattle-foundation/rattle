@@ -1,0 +1,24 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Levels
+pub mod Normal
+pub mod Level
+pub mod Examples
+pub mod Cofibrations
+pub mod Cover
+pub mod Fence
+pub mod Tables
+pub mod Text
+pub mod Substitution
+pub mod Numerals
+pub mod Records
+pub mod Rows
+pub mod Steps
+pub mod Faces
+pub mod Together
+pub mod Instances
+pub mod Truth
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

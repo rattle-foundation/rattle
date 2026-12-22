@@ -1,0 +1,262 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals of `src/level.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Level ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, same_if_list_eq
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
+use Rattle.kernel.crate.needs as needs
+from Rattle.kernel.crate.proofs.Levels use
+    has_all-next, instance-constant, joined-constant, joined-shifted, keeps-both, keeps-left, keeps-right, Keeps,
+    larger_assoc, larger_comm, shifted, value-instance, value-plus
+from Rattle.kernel.crate.proofs.Normal use
+    Ordered, Starts, bounded-element, bounded-shifted, normal-at, ordered-both, ordered-left, ordered-right, rises-end, starts-end, starts-less,
+    rises-shifted, same-forms
+from Rattle.kernel.specs.Forms use Bounded, HasAll, Rises, argument, joined, meaning
+from Rattle.kernel.specs.Levels use Assignment, Level, T5_1_numeral, T5_3, T5_5, larger, value
+from Rattle.kernel.types use level-Level as Form
+from native.List use drop, drop_of_length-le, get_elem?, length
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Equality
+
+abbrev pairs_match : ℕ × ℕ → ℕ × ℕ → Bool
+pairs_match p q = is_eq (nat_cmp p.0 q.0) && (is_eq (nat_cmp p.1 q.1) && true)
+
+pairs-same : (p q : ℕ × ℕ) → pairs_match p q ≡ true → p ≡ q
+pairs-same p q match = let first : p.0 ≡ q.0 = grind in let second : p.1 ≡ q.1 = grind in λ i. (first i, second i)
+
+pub level-equal-returns {𝓁} : needs.level-equal-returns-goal {𝓁}
+level-equal-returns known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let computed : known.eq.result
+            ≡ is_eq (nat_cmp a.constant b.constant) && (list_eq pairs_match a.offsets b.offsets && true) =
+        known.eq.ensures.value in
+    (λ match.
+        let numbers : a.constant ≡ b.constant = grind in
+        let lists : a.offsets ≡ b.offsets =
+            same_if_list_eq pairs_match a.offsets b.offsets (grind_qf only (computed, match)) pairs-same in
+        λ i. record { constant = numbers i; offsets = lists i },
+      λ same.
+        let itself : list_eq pairs_match b.offsets b.offsets ≡ true =
+            list_eq_itself pairs_match b.offsets (λ p. grind) in
+        computed
+        ∙ ap (λ c. is_eq (nat_cmp c.constant b.constant) && (list_eq pairs_match c.offsets b.offsets && true)) same
+        ∙ ap (λ m. is_eq (nat_cmp b.constant b.constant) && (m && true)) itself
+        ∙ grind)
+
+pub level-plus-loop-pair-preserved {𝓁} : needs.level-plus-loop-pair-preserved-goal {𝓁}
+level-plus-loop-pair-preserved known = grind (append_assoc)
+
+pub level-plus-returns {𝓁} : needs.level-plus-returns-goal {𝓁}
+level-plus-returns known ρ =
+    let all : known.loop-pair.offsets ≡ shifted known.args.n known.args.l.now.offsets = grind (append-nil) in
+    ap (λ xs. value ρ (joined (known.args.l.now.constant + known.args.n) xs)) all
+    ∙ ap (value ρ) (joined-shifted known.args.l.now.constant known.args.n known.args.l.now.offsets)
+
+under-left : (m n k : ℕ) → k ≤ m → k ≤ larger m n
+under-left m n k below = grind
+
+under-right : (m n k : ℕ) → k ≤ n → k ≤ larger m n
+under-right m n k below = grind
+
+under-both : (m n j k : ℕ) → j ≤ m → k ≤ n → larger j k ≤ larger m n
+under-both m n j k left right = grind
+
+pub level-max-loop-i-preserved {𝓁} : needs.level-max-loop-i-preserved-goal {𝓁}
+level-max-loop-i-preserved known =
+    let a = known.args.a.now.offsets in
+    let b = known.args.b.now.offsets in
+    let (in-a, in-b, kept, orders) = known.loop-i.invariant in
+    let n = larger known.args.a.now.constant known.args.b.now.constant in
+    let rest-a = drop known.loop-i.i a in
+    let rest-b = drop known.loop-i.j b in
+    elim known.after-if-j-len.branch [
+      | inl way ↦
+          let found : get_elem? a known.loop-i.i ≡ some way.element-value.value = grind_qf in
+          let below : known.loop-i.i < length a = grind_qf in
+          moved a b _ _ _ _ _ _ _ _ _ (way.offsets-is ∙ way.push.ensures.value) (way.i-is ∙ way.i.is) way.j-is
+            (omega, in-b, keeps-left a b known.loop-i.offsets known.loop-i.i known.loop-i.j _ found kept,
+              λ normal-a normal-b. 
+                let x = way.element-value.value in
+                let starts : Starts x.0 rest-b =
+                    elim way.after-if-j-len-then-j-len.branch [
+                      | inl end ↦ starts-end x.0 b known.loop-i.j grind_qf
+                      | inr more ↦
+                          starts-less x.0 b known.loop-i.j more.element-value-2.value grind_qf grind_qf
+                    ] in
+                ordered-left n x (drop (known.loop-i.i + 1) a) rest-b known.loop-i.offsets
+                  (under-left known.args.a.now.constant known.args.b.now.constant x.1
+                    (bounded-element known.args.a.now.constant a known.loop-i.i x normal-a.1 found))
+                  starts
+                  (subst (λ rest. Ordered n rest rest-b known.loop-i.offsets) (drop_next a known.loop-i.i found)
+                    (orders normal-a normal-b)))
+      | inr way ↦
+          elim way.after-if-i-len-else-i-len.branch [
+            | inl right ↦
+                let found : get_elem? b known.loop-i.j ≡ some right.element-value.value = grind_qf in
+                let below : known.loop-i.j < length b = grind_qf in
+                moved a b _ _ _ _ _ _ _ _ _ (way.offsets-is ∙ right.offsets-is ∙ right.push-then-deref-deref.ensures.value)
+                  (way.i-is ∙ right.i-is) (way.j-is ∙ right.j-is ∙ right.j.is)
+                  (in-a, omega, keeps-right a b known.loop-i.offsets known.loop-i.i known.loop-i.j _ found kept,
+                    λ normal-a normal-b. 
+                      let y = right.element-value.value in
+                      let starts : Starts y.0 rest-a =
+                          elim right.after-if-i-len-else-i-len-2.branch [
+                            | inl end ↦ starts-end y.0 a known.loop-i.i grind_qf
+                            | inr more ↦
+                                starts-less y.0 a known.loop-i.i more.element-value-2.value grind_qf grind_qf
+                          ] in
+                      ordered-right n y rest-a (drop (known.loop-i.j + 1) b) known.loop-i.offsets
+                        (under-right known.args.a.now.constant known.args.b.now.constant y.1
+                          (bounded-element known.args.b.now.constant b known.loop-i.j y normal-b.1 found))
+                        starts
+                        (subst (λ rest. Ordered n rest-a rest known.loop-i.offsets) (drop_next b known.loop-i.j found)
+                          (orders normal-a normal-b)))
+            | inr both ↦ 
+                let at-a : get_elem? a known.loop-i.i ≡ some both.element-value-3.value = grind_qf in
+                let at-a-2 : get_elem? a known.loop-i.i ≡ some both.element-value-4.value = grind_qf in
+                let at-b : get_elem? b known.loop-i.j ≡ some both.element-value-5.value = grind_qf in
+                let one : both.element-value-4.value ≡ both.element-value-3.value = grind_qf only (at-a, at-a-2) in
+                let below-a : known.loop-i.i < length a = grind_qf in
+                let below-b : known.loop-i.j < length b = grind_qf in
+                let up : both.element-value-3.value.0 ≤ both.element-value-5.value.0 = grind_qf in
+                let down : both.element-value-5.value.0 ≤ both.element-value-3.value.0 =
+                    elim way.not-then-i-len-then-j-len.branch [ inl end ↦ grind_qf | inr more ↦ grind_qf ] in
+                let pushed : both.borrow-push-else-deref-deref.new
+                        ≡ known.loop-i.offsets
+                            ++ [ (both.element-value-3.value.0, larger both.element-value-3.value.1 both.element-value-5.value.1) ] =
+                    both.push-else-deref-deref.ensures.value
+                    ∙ ap (λ n. known.loop-i.offsets ++ [ (both.element-value-3.value.0, n) ])
+                        (both.larger.ensures.value ∙ ap (λ p. larger p.1 both.element-value-5.value.1) one) in
+                moved a b _ _ _ _ _ _ _ _ _ (way.offsets-is ∙ both.offsets-is ∙ pushed)
+                  (way.i-is ∙ both.i-is ∙ both.i.is) (way.j-is ∙ both.j-is ∙ both.j.is)
+                  (omega, omega,
+                    keeps-both a b known.loop-i.offsets known.loop-i.i known.loop-i.j _ _ at-a at-b omega kept,
+                    λ normal-a normal-b. 
+                      let x = both.element-value-3.value in
+                      let y = both.element-value-5.value in
+                      ordered-both n x y (x.0, larger x.1 y.1) (drop (known.loop-i.i + 1) a) (drop (known.loop-i.j + 1) b)
+                        known.loop-i.offsets
+                        (under-both known.args.a.now.constant known.args.b.now.constant x.1 y.1
+                          (bounded-element known.args.a.now.constant a known.loop-i.i x normal-a.1 at-a)
+                          (bounded-element known.args.b.now.constant b known.loop-i.j y normal-b.1 at-b))
+                        refl omega
+                        (subst (λ rest. Ordered n rest (y ∷ drop (known.loop-i.j + 1) b) known.loop-i.offsets)
+                          (drop_next a known.loop-i.i at-a)
+                          (subst (λ rest. Ordered n rest-a rest known.loop-i.offsets) (drop_next b known.loop-i.j at-b)
+                            (orders normal-a normal-b))))
+          ]
+    ]
+  where
+    moved : (a b built built′ : List (ℕ × ℕ)) (i i′ j j′ n : ℕ) (P Q : Type 0)
+        → built′ ≡ built → i′ ≡ i → j′ ≡ j
+        → (i ≤ length a) × (j ≤ length b) × Keeps a b built i j
+            × (P → Q → Ordered n (drop i a) (drop j b) built)
+        → (i′ ≤ length a) × (j′ ≤ length b) × Keeps a b built′ i′ j′
+            × (P → Q → Ordered n (drop i′ a) (drop j′ b) built′)
+    moved a b built built′ i i′ j j′ n P Q p q r = rw (p, q, r) (λ kept. kept)
+
+
+pub level-max-returns {𝓁} : needs.level-max-returns-goal {𝓁}
+level-max-returns known ρ =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let rest-a : drop known.loop-i.i a.offsets ≡ [] = drop_of_length-le a.offsets {i = known.loop-i.i} omega in
+    let rest-b : drop known.loop-i.j b.offsets ≡ [] = drop_of_length-le b.offsets {i = known.loop-i.j} omega in
+    let kept = known.loop-i.invariant.2 ρ in
+    let all : value ρ (joined 0 known.loop-i.offsets)
+            ≡ larger (value ρ (joined 0 a.offsets)) (value ρ (joined 0 b.offsets)) =
+        sym (larger-end (value ρ (joined 0 known.loop-i.offsets)))
+        ∙ sym (rw (rest-a, rest-b) at (sym kept)) in
+    constants (value ρ (joined 0 known.loop-i.offsets)) (value ρ (joined 0 a.offsets)) (value ρ (joined 0 b.offsets))
+      a.constant b.constant known.larger-2.result _ _ _ known.larger-2.ensures.value all
+      (joined-constant ρ known.larger-2.result known.loop-i.offsets)
+      (joined-constant ρ a.constant a.offsets) (joined-constant ρ b.constant b.offsets)
+  where
+    larger-end : (v : ℕ) → larger v (larger 0 0) ≡ v
+    larger-end v = grind
+    constants : (v x y m n k v′ x′ y′ : ℕ)
+        → k ≡ larger m n → v ≡ larger x y → v′ ≡ larger k v → x′ ≡ larger m x → y′ ≡ larger n y
+        → v′ ≡ larger x′ y′
+    constants v x y m n k v′ x′ y′ e all p q r = grind
+
+
+pub level-instance-loop-pair-init {𝓁} : needs.level-instance-loop-pair-init-goal {𝓁}
+level-instance-loop-pair-init known =
+    let σ = argument known.args.args.now in
+    let xs = known.args.l.now.offsets in
+    let n = known.args.l.now.constant in
+    let start : known.into_iter.result ≡ xs = grind_qf in
+    (λ ρ.
+        ap (λ k. larger k (value ρ (T5_5 σ (joined 0 known.into_iter.result)))) (known.constant-sum.ensures.value ρ)
+        ∙ ap (λ ys. larger n (value ρ (T5_5 σ (joined 0 ys)))) start
+        ∙ sym (instance-constant ρ σ n xs),
+      subst (λ ys. HasAll (length known.args.args.now) ys → HasAll (length known.args.args.now) xs) (sym start)
+        (λ has. has),
+      λ _. known.constant-sum.ensures.normal)
+
+
+
+pub level-equal-returns-clause-sound {𝓁} : needs.level-equal-returns-clause-sound-goal {𝓁}
+level-equal-returns-clause-sound known same ρ = ap (λ l. value ρ (meaning l)) ((level-equal-returns known).0 same)
+
+pub level-equal-returns-clause-complete {𝓁} : needs.level-equal-returns-clause-complete-goal {𝓁}
+level-equal-returns-clause-complete known normal-a normal-b same =
+    (level-equal-returns known).1 (same-forms known.args.a.now known.args.b.now normal-a normal-b same)
+
+pub level-plus-returns-clause-normal {𝓁} : needs.level-plus-returns-clause-normal-goal {𝓁}
+level-plus-returns-clause-normal known (rises, bounded) =
+    let l = known.args.l.now in
+    let n = known.args.n in
+    let all : known.loop-pair.offsets ≡ shifted n l.offsets = grind (append-nil) in
+    rw all (rises-shifted n l.offsets rises, bounded-shifted l.constant n l.offsets bounded)
+
+pub level-max-returns-clause-normal {𝓁} : needs.level-max-returns-clause-normal-goal {𝓁}
+level-max-returns-clause-normal known normal-a normal-b =
+    let a = known.args.a.now.offsets in
+    let rest-a : drop known.loop-i.i a ≡ [] = drop_of_length-le a {i = known.loop-i.i} omega in
+    let (rises, _, bounded) = known.loop-i.invariant.3 normal-a normal-b in
+    (rises-end known.loop-i.offsets (subst (λ rest. Rises (known.loop-i.offsets ++ rest)) rest-a rises),
+      subst (λ n. Bounded n known.loop-i.offsets) (sym known.larger-2.ensures.value) bounded)
+
+pub level-instance-loop-pair-preserved {𝓁} : needs.level-instance-loop-pair-preserved-goal {𝓁}
+level-instance-loop-pair-preserved known =
+    let args = known.args.args.now in
+    let σ = argument args in
+    let pair = known.in-Some.field-0.now in
+    let rest = known.borrow-next.new in
+    let was : known.loop-pair.pair-iterator ≡ pair ∷ rest = grind_qf in
+    let (kept, has, normal) = known.loop-pair.invariant in
+    let found : σ pair.0 ≡ meaning known.element-args.value =
+        ap (λ it. elim it [ none ↦ T5_1_numeral 0 | some l ↦ meaning l ]) known.element-args.is in
+    (λ ρ.
+        added (value ρ (meaning known.loop-pair.sum)) _ _ _ _ _
+          (known.max-sum.ensures.value ρ)
+          (known.plus.ensures.value ρ ∙ ap (λ l. value ρ (T5_3 l pair.1)) (sym found))
+          (ap (λ xs. value ρ (T5_5 σ (joined 0 xs))) (sym was))
+          (kept ρ),
+      λ rest-has. has (subst (HasAll (length args)) (sym was) (has_all-next (length args) pair rest known.check_bound.ensures.value rest-has)),
+      λ all.
+        known.max-sum.ensures.normal (normal all)
+          (known.plus.ensures.normal (normal-at args pair.0 known.element-args.value all known.element-args.is)))
+  where
+    added : (v p q r t w : ℕ)
+        → q ≡ larger v p → p ≡ r → larger r t ≡ w → {whole : ℕ} → larger v w ≡ whole → larger q t ≡ whole
+    added v p q r t w sum one left kept = grind
+
+pub level-copy_of-loop-pair-preserved {𝓁} : needs.level-copy_of-loop-pair-preserved-goal {𝓁}
+level-copy_of-loop-pair-preserved known = grind (append_assoc)
+
+pub level-copy_of-returns {𝓁} : needs.level-copy_of-returns-goal {𝓁}
+level-copy_of-returns known =
+    let all : known.loop-pair.offsets ≡ known.args.l.now.offsets = grind (append-nil) in
+    grind_qf

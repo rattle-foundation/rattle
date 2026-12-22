@@ -1,0 +1,10 @@
+-- expect: reject [InvalidSignature] S
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A symbol deep in the face of a tube in a constructor's face.
+
+symbol p
+
+data S : Type 0 where
+  base : S
+  loop : (i : 𝕀) → S [i = 0 ↦ hcom 0 1 S [i = 0 ∧ (⊤ ∨ Υ p) ↦ z. base] base | i = 1 ↦ base]

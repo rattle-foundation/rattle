@@ -1,0 +1,8 @@
+-- expect: reject [BoundaryMismatch] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The tube is a variable's path, which is no numeral, though the cap is.
+
+t : (p : Path "Prim.Native.Nat.ℕ" (\nat 2) (\nat 2)) → Path (Path "Prim.Native.Nat.ℕ" (\nat 2) (\nat 2)) (⟨i⟩ hcom 0 1 "Prim.Native.Nat.ℕ" [i = 0 ↦ z. p @ z] (\nat 2)) (⟨_⟩ \nat 2)
+t = λ p. ⟨_⟩ ⟨_⟩ \nat 2

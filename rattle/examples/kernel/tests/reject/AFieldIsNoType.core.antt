@@ -1,0 +1,7 @@
+-- expect: reject [ExpectedType] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- S3: a field's type is a type.
+
+data D (A : Type 0) (a : A) : Type 0 where
+  c : a → D A a

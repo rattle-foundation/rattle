@@ -1,0 +1,14 @@
+-- expect: reject [IndexMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N2: a constructor's type is at its own indices.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+data Fin : N → Type 0 where
+  first : (n : N) → Fin (suc n)
+
+t : Fin zero
+t = first zero

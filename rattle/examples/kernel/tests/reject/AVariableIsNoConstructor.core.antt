@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: there is no η for data: a variable is not equal to its only constructor.
+
+data One : Type 0 where
+  one : One
+
+t : (P : One → Type 0) (x : One) → P one → P x
+t = λ P x p. p

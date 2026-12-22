@@ -1,0 +1,7 @@
+-- expect: reject [InvalidSignature] R
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- signatures.md, "Record declarations": "no two parameters … share a name", and `_` is one.
+
+record R (_ : Type 0) (_ : Type 0) : Type 1 where
+  f : Type 0

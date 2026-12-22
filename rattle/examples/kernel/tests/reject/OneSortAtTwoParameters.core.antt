@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: a sort at two parameters gives two types, also where no field uses the parameter.
+
+data D (A : Type 0) : Type 0 where
+  c : D A
+
+t : (A B : Type 0) → D A → D B
+t = λ A B x. x

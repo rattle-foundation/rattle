@@ -1,0 +1,7 @@
+-- expect: reject [UnboundName] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- No item has the name, so there is nothing to go past but the built-in definition itself.
+
+bad : (A : Type 0) → Type 0
+bad = λ A. Equiv@1 {0} A A

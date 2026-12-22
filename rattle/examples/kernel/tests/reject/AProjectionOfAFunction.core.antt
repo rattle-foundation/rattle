@@ -1,0 +1,7 @@
+-- expect: reject [ExpectedRecord] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P3: only a record has fields.
+
+t : (A : Type 0) (f : A → A) → A
+t = λ A f. f.x

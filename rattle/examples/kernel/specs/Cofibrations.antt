@@ -1,0 +1,116 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Dimensions, cofibrations and what makes a cofibration true: `theory.md`, section 3, and the rows J0 of `theory-index.md`. A constructor's name starts
+-- with its row's id, with `_` for a dot.
+--
+-- **What differs from the rows.** Variables are numbers, and a context is a list of its hypotheses `[φ]` alone: none of these rules looks at another
+-- entry. That each variable stands in the context, and that each dimension and cofibration is well formed, is left to the judgments that use these.
+-- C2 (any two proofs of `[φ]` are equal) says nothing here, since a proof has no name. C5 (`∀`) is no constant of the terms, as its row says.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+pub data Dimension : Type 0 where
+  I1_zero : Dimension
+  I1_one : Dimension
+  -- J9.v2
+  dimension_variable : ℕ → Dimension
+
+pub data Cofibration : Type 0 where
+  -- J9.v3
+  cofibration_variable : ℕ → Cofibration
+  -- `r = s`
+  C4_equation : Dimension → Dimension → Cofibration
+  C6_and : Cofibration → Cofibration → Cofibration
+  C7_or : Cofibration → Cofibration → Cofibration
+  C8_top : Cofibration
+  C8_bottom : Cofibration
+  -- `Υ p`, by the number of the declaration of p
+  C9_symbol : ℕ → Cofibration
+
+-- Δ7. The ψ of each symbol's declaration `p ≤ ψ`.
+abbrev pub Bounds : Type 0
+Bounds = ℕ → Cofibration
+
+abbrev pub Has : {A : Type 0} → A → List A → Type 0
+Has _ [] = ⊥
+Has a (b ∷ rest) = (a ≡ b) ⊎ Has a rest
+
+pub data Statement : Type 0 where
+  -- `φ true`
+  IsTrue : Cofibration → Statement
+  -- `r = s : 𝕀`
+  SameDimension : Dimension → Dimension → Statement
+  -- `φ = ψ : 𝔽`
+  SameCofibration : Cofibration → Cofibration → Statement
+
+-- `Γ ⊢ …`, over a table with these bounds.
+pub data Derives (bounds : Bounds) : List Cofibration → Statement → Type 0 where
+  J0_1 : {Γ : List Cofibration} {φ : Cofibration} → Has φ Γ → Derives bounds Γ (IsTrue φ)
+  J0_2a : {Γ : List Cofibration} {r : Dimension} → Derives bounds Γ (IsTrue (C4_equation r r))
+  J0_2b : {Γ : List Cofibration} → Derives bounds Γ (IsTrue C8_top)
+  J0_3 : {Γ : List Cofibration} {φ ψ : Cofibration}
+      → Derives bounds Γ (IsTrue φ) → Derives bounds Γ (SameCofibration φ ψ) → Derives bounds Γ (IsTrue ψ)
+  -- C4 has the same two.
+  J0_4a : {Γ : List Cofibration} {r s : Dimension}
+      → Derives bounds Γ (IsTrue (C4_equation r s)) → Derives bounds Γ (SameDimension r s)
+  J0_4b : {Γ : List Cofibration} {r s : Dimension}
+      → Derives bounds Γ (SameDimension r s) → Derives bounds Γ (IsTrue (C4_equation r s))
+  -- C6
+  J0_5a : {Γ : List Cofibration} {φ ψ : Cofibration}
+      → Derives bounds Γ (IsTrue φ) → Derives bounds Γ (IsTrue ψ) → Derives bounds Γ (IsTrue (C6_and φ ψ))
+  J0_5b : {Γ : List Cofibration} {φ ψ : Cofibration}
+      → Derives bounds Γ (IsTrue (C6_and φ ψ)) → Derives bounds Γ (IsTrue φ)
+  J0_5c : {Γ : List Cofibration} {φ ψ : Cofibration}
+      → Derives bounds Γ (IsTrue (C6_and φ ψ)) → Derives bounds Γ (IsTrue ψ)
+  -- C7
+  J0_6a : {Γ : List Cofibration} {φ ψ : Cofibration}
+      → Derives bounds Γ (IsTrue φ) → Derives bounds Γ (IsTrue (C7_or φ ψ))
+  J0_6b : {Γ : List Cofibration} {φ ψ : Cofibration}
+      → Derives bounds Γ (IsTrue ψ) → Derives bounds Γ (IsTrue (C7_or φ ψ))
+  J0_7a : {Γ : List Cofibration} {φ ψ χ : Cofibration}
+      → Derives bounds Γ (IsTrue (C7_or φ ψ))
+      → Derives bounds (φ ∷ Γ) (IsTrue χ) → Derives bounds (ψ ∷ Γ) (IsTrue χ)
+      → Derives bounds Γ (IsTrue χ)
+  J0_7b : {Γ : List Cofibration} {χ : Cofibration}
+      → Derives bounds Γ (IsTrue C8_bottom) → Derives bounds Γ (IsTrue χ)
+  -- C3. Entailment both ways is equality.
+  C3 : {Γ : List Cofibration} {φ ψ : Cofibration}
+      → Derives bounds (φ ∷ Γ) (IsTrue ψ) → Derives bounds (ψ ∷ Γ) (IsTrue φ)
+      → Derives bounds Γ (SameCofibration φ ψ)
+  -- C8. `⊥ := (0 = 1)`; the row's `⊤ := (0 = 0)` follows from J0.2a, J0.2b and C3.
+  C8_bottom_is : {Γ : List Cofibration} → Derives bounds Γ (SameCofibration C8_bottom (C4_equation I1_zero I1_one))
+  -- C10. Whatever makes `Υ p` true makes its bound true.
+  C10 : {Γ : List Cofibration} (p : ℕ)
+      → Derives bounds Γ (IsTrue (C9_symbol p)) → Derives bounds Γ (IsTrue (bounds p))
+  -- F6. (Of cofibrations the other two laws follow from J0.3 and C3.)
+  F6_same : {Γ : List Cofibration} {r : Dimension} → Derives bounds Γ (SameDimension r r)
+  F6_turned : {Γ : List Cofibration} {r s : Dimension}
+      → Derives bounds Γ (SameDimension r s) → Derives bounds Γ (SameDimension s r)
+  F6_joined : {Γ : List Cofibration} {r s t : Dimension}
+      → Derives bounds Γ (SameDimension r s) → Derives bounds Γ (SameDimension s t) → Derives bounds Γ (SameDimension r t)
+  F6_cofibrations_turned : {Γ : List Cofibration} {φ ψ : Cofibration}
+      → Derives bounds Γ (SameCofibration φ ψ) → Derives bounds Γ (SameCofibration ψ φ)
+
+-- `∀x.φ`, the definition in section 16.2 of `theory-universe.md`: x, φ and `∀x.φ`. An equation of a dimension other than x with itself has two readings
+-- there, `⊤` and itself, which C3 makes equal. A proposition symbol has no x, as a variable of 𝔽 has none.
+pub data ForAll (x : ℕ) : Cofibration → Cofibration → Type 0 where
+  HU2_top : ForAll x C8_top C8_top
+  HU2_bottom : ForAll x C8_bottom C8_bottom
+  HU2_variable : (α : ℕ) → ForAll x (cofibration_variable α) (cofibration_variable α)
+  HU2_symbol : (p : ℕ) → ForAll x (C9_symbol p) (C9_symbol p)
+  HU2_and : {φ ψ φ′ ψ′ : Cofibration} → ForAll x φ φ′ → ForAll x ψ ψ′ → ForAll x (C6_and φ ψ) (C6_and φ′ ψ′)
+  HU2_or : {φ ψ φ′ ψ′ : Cofibration} → ForAll x φ φ′ → ForAll x ψ ψ′ → ForAll x (C7_or φ ψ) (C7_or φ′ ψ′)
+  HU2_same : (r : Dimension) → ForAll x (C4_equation r r) C8_top
+  HU2_neither : {r s : Dimension} → r ≢ dimension_variable x → s ≢ dimension_variable x
+      → ForAll x (C4_equation r s) (C4_equation r s)
+  HU2_left : {s : Dimension} → s ≢ dimension_variable x → ForAll x (C4_equation (dimension_variable x) s) C8_bottom
+  HU2_right : {r : Dimension} → r ≢ dimension_variable x → ForAll x (C4_equation r (dimension_variable x)) C8_bottom
+
+-- The shape rule of Δ6 and Δ7: an expression built from symbols, `⊤` and `∧` alone.
+pub data OfSymbols : Cofibration → Type 0 where
+  Δ6_symbol : (p : ℕ) → OfSymbols (C9_symbol p)
+  Δ6_top : OfSymbols C8_top
+  Δ6_and : {φ ψ : Cofibration} → OfSymbols φ → OfSymbols ψ → OfSymbols (C6_and φ ψ)

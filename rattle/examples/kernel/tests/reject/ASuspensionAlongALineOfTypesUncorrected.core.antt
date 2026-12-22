@@ -1,0 +1,13 @@
+-- expect: reject [BoundaryMismatch] meridian
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The twin of ASuspensionAlongALineOfTypes: the formal correction is part of what `coe` gives.
+
+data S (A : Type 0) : Type 0 where
+  n : S A
+  s : S A
+  m : A → (i : 𝕀) → S A [i = 0 ↦ n | i = 1 ↦ s]
+
+meridian : (A : 𝕀 → Type 0) (a : A 0) (i : 𝕀)
+  → Path (S (A 1)) (coe 0 1 (z. S (A z)) (m (A 0) a i)) (m (A 1) (coe 0 1 (z. A z) a) i)
+meridian = λ A a (i : 𝕀). ⟨_⟩ coe 0 1 (z. S (A z)) (m (A 0) a i)

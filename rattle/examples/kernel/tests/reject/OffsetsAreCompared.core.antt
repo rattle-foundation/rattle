@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- T5: α + 1 is not α + 2.
+
+t {α} : Type (α + 1) → Type (α + 2)
+t = λ A. A

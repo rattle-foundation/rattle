@@ -1,0 +1,11 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N7: a recursive field's hypothesis is of the motive at the field.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+t : (P : N → Type 0) → P zero → ((n : N) → P n → P (suc n)) → (n : N) → P (suc n)
+t = λ P z s. elim N {0} (λ n. P (suc n)) (s zero z) (λ n h. s n h)

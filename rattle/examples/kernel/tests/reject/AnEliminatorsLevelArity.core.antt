@@ -1,0 +1,10 @@
+-- expect: reject [LevelArity] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N7: an eliminator has one level more than its sort.
+
+data N : Type 0 where
+  zero : N
+
+t : N → N
+t = elim N (λ _. N) zero

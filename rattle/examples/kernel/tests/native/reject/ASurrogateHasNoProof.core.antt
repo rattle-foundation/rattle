@@ -1,0 +1,8 @@
+-- expect: reject [ExpectedRecord] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The proof that the number is a character's has the empty type.
+
+t : "Prim.Native.Char.Char"
+t = "Prim.Native.Char.char" (\nat 55296) (record {})

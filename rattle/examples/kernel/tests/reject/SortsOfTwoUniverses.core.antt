@@ -1,0 +1,7 @@
+-- expect: reject [Parse] C
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- sig-R6: the sorts of one declaration are in one universe.
+
+data C : Type 0 | D : Type 1 where
+  c : C

@@ -1,0 +1,7 @@
+-- expect: reject [Parse] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- sig-R3: and in the constructor's own type.
+
+data D (A : Type 0) (B : Type 0) : Type 0 where
+  c : D A A

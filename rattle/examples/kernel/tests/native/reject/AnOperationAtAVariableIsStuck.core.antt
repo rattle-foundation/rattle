@@ -1,0 +1,8 @@
+-- expect: reject [BoundaryMismatch] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The sum would be the numeral only by unfolding, for which the symbol is not assumed.
+
+t : (m : "Prim.Native.Nat.ℕ") → Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" (\nat 0) m) m
+t = λ m. ⟨_⟩ m

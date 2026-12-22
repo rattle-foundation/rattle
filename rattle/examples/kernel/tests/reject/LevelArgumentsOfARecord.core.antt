@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: a declared record at two levels gives two types, also where one universe holds both.
+
+record R {α} : Type (α ⊔ 5) where
+  f : {}
+
+t : R {1} → R {2}
+t = λ r. r

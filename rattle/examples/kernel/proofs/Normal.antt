@@ -1,0 +1,243 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `max` keeps normal forms, and two of them with equal values are the same.
+mod Normal where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.kernel.crate.proofs.Levels use shifted
+from Rattle.kernel.specs.Forms use Above, AllNormal, Bounded, Normal, Rises, joined
+from Rattle.kernel.specs.Levels use Assignment, T5_2, larger, value
+from Rattle.kernel.types use level-Level as Form
+from native.Bool use eqb
+from native.List use drop, drop_of_length-le, get_elem?, length
+from std.Bool use cond
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Order
+
+pub above-less : (u v : ℕ) (xs : List (ℕ × ℕ)) → u ≤ v → Above v xs → Above u xs
+above-less u v [] _ _ = tt
+above-less u v (x ∷ xs) below (first, rest) = (omega, above-less u v xs below rest)
+
+above-front : (u : ℕ) (xs ys : List (ℕ × ℕ)) → Above u (xs ++ ys) → Above u xs
+above-front u [] ys _ = tt
+above-front u (x ∷ xs) ys (first, rest) = (first, above-front u xs ys rest)
+
+above-back : (u : ℕ) (xs ys : List (ℕ × ℕ)) → Above u (xs ++ ys) → Above u ys
+above-back u [] ys above = above
+above-back u (x ∷ xs) ys (_, rest) = above-back u xs ys rest
+
+above-both : (u : ℕ) (xs ys : List (ℕ × ℕ)) → Above u xs → Above u ys → Above u (xs ++ ys)
+above-both u [] ys _ above = above
+above-both u (x ∷ xs) ys (first, rest) above = (first, above-both u xs ys rest above)
+
+rises-next : (built : List (ℕ × ℕ)) (x : ℕ × ℕ) (rest : List (ℕ × ℕ)) → Rises (built ++ x ∷ rest) → Above x.0 rest
+rises-next [] x rest (above, _) = above
+rises-next (z ∷ built) x rest (_, rises) = rises-next built x rest rises
+
+rises-without : (built : List (ℕ × ℕ)) (x : ℕ × ℕ) (rest : List (ℕ × ℕ))
+    → Rises (built ++ x ∷ rest) → Rises (built ++ rest)
+rises-without [] x rest (_, rises) = rises
+rises-without (z ∷ built) x rest (above, rises) =
+    (above-both z.0 built rest (above-front z.0 built (x ∷ rest) above) (above-back z.0 built (x ∷ rest) above).1,
+      rises-without built x rest rises)
+
+-- An x that may stand after what is built may stand there before another tail.
+rises-with : (built : List (ℕ × ℕ)) (x w : ℕ × ℕ) (rest tail : List (ℕ × ℕ))
+    → w.0 ≡ x.0 → Rises (built ++ x ∷ rest) → Above w.0 tail → Rises (built ++ tail)
+    → Rises ((built ++ [ w ]) ++ tail)
+rises-with [] x w rest tail _ _ above rises = (above, rises)
+rises-with (z ∷ built) x w rest tail same (z-above, rises) above (z-above-tail, rises-tail) =
+    let z-below : z.0 < x.0 = (above-back z.0 built (x ∷ rest) z-above).0 in
+    (above-both z.0 (built ++ [ w ]) tail
+      (above-both z.0 built [ w ] (above-front z.0 built (x ∷ rest) z-above) (omega, tt))
+      (above-back z.0 built tail z-above-tail),
+      rises-with built x w rest tail same rises above rises-tail)
+
+-- ---- Bounds
+
+bounded-more : (m n : ℕ) (xs : List (ℕ × ℕ)) → m ≤ n → Bounded m xs → Bounded n xs
+bounded-more m n [] _ _ = tt
+bounded-more m n (x ∷ xs) below (first, rest) = (omega, bounded-more m n xs below rest)
+
+bounded-last : (n : ℕ) (xs : List (ℕ × ℕ)) (x : ℕ × ℕ) → Bounded n xs → x.1 ≤ n → Bounded n (xs ++ [ x ])
+bounded-last n [] x _ below = (below, tt)
+bounded-last n (y ∷ xs) x (first, rest) below = (first, bounded-last n xs x rest below)
+
+bounded-at : (n : ℕ) (xs : List (ℕ × ℕ)) (i : ℕ) (x : ℕ × ℕ) → Bounded n xs → get_elem? xs i ≡ some x → x.1 ≤ n
+bounded-at n [] i x _ found = absurd (grind only found)
+bounded-at n (y ∷ xs) zero x (first, _) found = let same : y ≡ x = grind only found in rw (sym same) first
+bounded-at n (y ∷ xs) (suc i) x (_, rest) found = bounded-at n xs i x rest found
+
+-- ---- The loop of `max`
+
+abbrev pub Ordered : (n : ℕ) (a-rest b-rest built : List (ℕ × ℕ)) → Type 0
+Ordered n a-rest b-rest built = Rises (built ++ a-rest) × Rises (built ++ b-rest) × Bounded n built
+
+-- u stands before the first element of what is left of a list, if that has one.
+abbrev pub Starts : ℕ → List (ℕ × ℕ) → Type 0
+Starts u ys = (y : ℕ × ℕ) (rest : List (ℕ × ℕ)) → ys ≡ y ∷ rest → u < y.0
+
+pub starts-end : (u : ℕ) (ys : List (ℕ × ℕ)) (j : ℕ) → length ys ≤ j → Starts u (drop j ys)
+starts-end u ys j all y rest is = absurd (grind only (drop_of_length-le ys {i = j} all, is))
+
+pub starts-less : (u : ℕ) (ys : List (ℕ × ℕ)) (j : ℕ) (x : ℕ × ℕ)
+    → get_elem? ys j ≡ some x → u < x.0 → Starts u (drop j ys)
+starts-less u ys j x found less y rest is =
+    let same : x ≡ y = grind only (drop_next ys j found, is) in
+    subst (λ p. u < p.0) same less
+
+above-start : (u : ℕ) (built ys : List (ℕ × ℕ)) → Starts u ys → Rises (built ++ ys) → Above u ys
+above-start u built [] _ _ = tt
+above-start u built (y ∷ ys) starts rises =
+    let below : u < y.0 = starts y ys refl in
+    (below, above-less u y.0 ys omega (rises-next built y ys rises))
+
+pub ordered-left : (n : ℕ) (x : ℕ × ℕ) (rest ys built : List (ℕ × ℕ))
+    → x.1 ≤ n → Starts x.0 ys → Ordered n (x ∷ rest) ys built → Ordered n rest ys (built ++ [ x ])
+ordered-left n x rest ys built below starts (left, right, bounded) =
+    (rises-with built x x rest rest refl left (rises-next built x rest left) (rises-without built x rest left),
+      rises-with built x x rest ys refl left (above-start x.0 built ys starts right) right,
+      bounded-last n built x bounded below)
+
+pub ordered-right : (n : ℕ) (y : ℕ × ℕ) (xs rest built : List (ℕ × ℕ))
+    → y.1 ≤ n → Starts y.0 xs → Ordered n xs (y ∷ rest) built → Ordered n xs rest (built ++ [ y ])
+ordered-right n y xs rest built below starts (left, right, bounded) =
+    let (first, second, third) = ordered-left n y rest xs built below starts (right, left, bounded) in
+    (second, first, third)
+
+pub ordered-both : (n : ℕ) (x y w : ℕ × ℕ) (xs ys built : List (ℕ × ℕ))
+    → w.1 ≤ n → w.0 ≡ x.0 → w.0 ≡ y.0
+    → Ordered n (x ∷ xs) (y ∷ ys) built → Ordered n xs ys (built ++ [ w ])
+ordered-both n x y w xs ys built below same-x same-y (left, right, bounded) =
+    (rises-with built x w xs xs same-x left (rw same-x (rises-next built x xs left)) (rises-without built x xs left),
+      rises-with built y w ys ys same-y right (rw same-y (rises-next built y ys right)) (rises-without built y ys right),
+      bounded-last n built w bounded below)
+
+pub rises-end : (built : List (ℕ × ℕ)) → Rises (built ++ []) → Rises built
+rises-end built rises = rw append-nil at rises
+
+pub bounded-element : (n : ℕ) (xs : List (ℕ × ℕ)) (i : ℕ) (x : ℕ × ℕ)
+    → Bounded n xs → get_elem? xs i ≡ some x → x.1 ≤ n
+bounded-element = bounded-at
+
+-- ---- `plus` and `instance`
+
+above-shifted : (u n : ℕ) (xs : List (ℕ × ℕ)) → Above u xs → Above u (shifted n xs)
+above-shifted u n [] _ = tt
+above-shifted u n (x ∷ xs) (first, rest) = (first, above-shifted u n xs rest)
+
+pub rises-shifted : (n : ℕ) (xs : List (ℕ × ℕ)) → Rises xs → Rises (shifted n xs)
+rises-shifted n [] _ = tt
+rises-shifted n (x ∷ xs) (above, rises) = (above-shifted x.0 n xs above, rises-shifted n xs rises)
+
+pub bounded-shifted : (m n : ℕ) (xs : List (ℕ × ℕ)) → Bounded m xs → Bounded (m + n) (shifted n xs)
+bounded-shifted m n [] _ = tt
+bounded-shifted m n (x ∷ xs) (first, rest) = (omega, bounded-shifted m n xs rest)
+
+pub normal-at : (ls : List Form) (i : ℕ) (l : Form) → AllNormal ls → get_elem? ls i ≡ some l → Normal l
+normal-at [] i l _ found = absurd (grind only found)
+normal-at (k ∷ ls) zero l (first, _) found = let same : k ≡ l = grind only found in subst Normal same first
+normal-at (k ∷ ls) (suc i) l (_, rest) found = normal-at ls i l rest found
+
+-- ---- Two normal forms with equal values
+
+-- One parameter is n, and the others are 0.
+spike : (u n : ℕ) → Assignment
+spike u n v = cond (eqb u v) n 0
+
+-- One parameter is 0 instead.
+without : ℕ → Assignment → Assignment
+without u ρ v = cond (eqb u v) 0 (ρ v)
+
+value-zero : (c : ℕ) (xs : List (ℕ × ℕ)) → Bounded c xs → value (λ _. 0) (joined c xs) ≡ c
+value-zero c [] _ = refl
+value-zero c (x ∷ xs) (first, rest) = let rest-is = value-zero c xs rest in grind only (first, rest-is)
+
+value-absent : (u n c : ℕ) (xs : List (ℕ × ℕ)) → Above u xs → Bounded c xs → value (spike u n) (joined c xs) ≡ c
+unfolding spike
+value-absent u n c [] _ _ = refl
+value-absent u n c (x ∷ xs) (above, all-above) (first, rest) =
+    let rest-is = value-absent u n c xs all-above rest in grind only (above, first, rest-is)
+
+value-present : (n c : ℕ) (x : ℕ × ℕ) (xs : List (ℕ × ℕ))
+    → Above x.0 xs → Bounded c xs → value (spike x.0 n) (joined c (x ∷ xs)) ≡ larger (n + x.1) c
+unfolding spike
+value-present n c x xs above bounded =
+    let rest-is = value-absent x.0 n c xs above bounded in grind only rest-is
+
+value-without : (u c : ℕ) (ρ : Assignment) (xs : List (ℕ × ℕ))
+    → Above u xs → value (without u ρ) (joined c xs) ≡ value ρ (joined c xs)
+unfolding without
+value-without u c ρ [] _ = refl
+value-without u c ρ (x ∷ xs) (above, all-above) =
+    let rest-is = value-without u c ρ xs all-above in grind only (above, rest-is)
+
+value-least : (c : ℕ) (ρ : Assignment) (xs : List (ℕ × ℕ)) → c ≤ value ρ (joined c xs)
+value-least c ρ [] = omega
+value-least c ρ (x ∷ xs) = let rest-is = value-least c ρ xs in grind only rest-is
+
+-- Without its own parameter, the first pair adds nothing.
+value-tail : (c : ℕ) (ρ : Assignment) (x : ℕ × ℕ) (xs : List (ℕ × ℕ))
+    → Above x.0 xs → x.1 ≤ c → value (without x.0 ρ) (joined c (x ∷ xs)) ≡ value ρ (joined c xs)
+unfolding without
+value-tail c ρ x xs above below =
+    let rest-is : value (without x.0 ρ) (joined c xs) ≡ value ρ (joined c xs) = value-without x.0 c ρ xs above in
+    let least = value-least c ρ xs in
+    grind only (rest-is, least, below)
+
+apart : (c : ℕ) (x : ℕ × ℕ) (xs ys : List (ℕ × ℕ))
+    → Above x.0 xs → Bounded c xs → Above x.0 ys → Bounded c ys → T5_2 (joined c (x ∷ xs)) (joined c ys) → ⊥
+apart c x xs ys above bounded above-ys bounded-ys same =
+    let here = value-present (suc c) c x xs above bounded in
+    let there = value-absent x.0 (suc c) c ys above-ys bounded-ys in
+    let both = same (spike x.0 (suc c)) in
+    let clash : larger (suc c + x.1) c ≡ c = sym here ∙ both ∙ there in
+    grind only clash
+
+same-offsets : (c : ℕ) (xs ys : List (ℕ × ℕ))
+    → Rises xs → Bounded c xs → Rises ys → Bounded c ys → T5_2 (joined c xs) (joined c ys) → xs ≡ ys
+same-offsets c [] [] _ _ _ _ _ = refl
+same-offsets c [] (y ∷ ys) _ _ (above, _) (_, bounded) same =
+    absurd (apart c y ys [] above bounded tt tt (λ ρ. sym (same ρ)))
+same-offsets c (x ∷ xs) [] (above, _) (_, bounded) _ _ same = absurd (apart c x xs [] above bounded tt tt same)
+same-offsets c (x ∷ xs) (y ∷ ys) (x-above, x-rises) (x-below, x-bounded) (y-above, y-rises) (y-below, y-bounded) same =
+    let cases : (x.0 < y.0) ⊎ ((y.0 < x.0) ⊎ (x.0 ≡ y.0)) = omega in
+    elim cases [
+      | inl less ↦
+          absurd (apart c x xs (y ∷ ys) x-above x-bounded (less, above-less x.0 y.0 ys omega y-above) (y-below, y-bounded) same)
+      | inr (inl less) ↦
+          absurd
+            (apart c y ys (x ∷ xs) y-above y-bounded (less, above-less y.0 x.0 xs omega x-above) (x-below, x-bounded)
+              (λ ρ. sym (same ρ)))
+      | inr (inr one) ↦
+          let left = value-present (suc c) c x xs x-above x-bounded in
+          let right = value-present (suc c) c y ys y-above y-bounded in
+          let middle : value (spike x.0 (suc c)) (joined c (y ∷ ys)) ≡ value (spike y.0 (suc c)) (joined c (y ∷ ys)) =
+              ap (λ u. value (spike u (suc c)) (joined c (y ∷ ys))) one in
+          let numbers : larger (suc c + x.1) c ≡ larger (suc c + y.1) c =
+              sym left ∙ same (spike x.0 (suc c)) ∙ middle ∙ right in
+          let offsets : x.1 ≡ y.1 = grind only numbers in
+          let tails : T5_2 (joined c xs) (joined c ys) =
+              λ ρ.
+                sym (value-tail c ρ x xs x-above x-below)
+                ∙ same (without x.0 ρ)
+                ∙ ap (λ u. value (without u ρ) (joined c (y ∷ ys))) one
+                ∙ value-tail c ρ y ys y-above y-below in
+          let rest = same-offsets c xs ys x-rises x-bounded y-rises y-bounded tails in
+          λ i. (one i, offsets i) ∷ rest i
+    ]
+
+-- Two normal forms are the same if they agree under every assignment.
+pub same-forms : (a b : Form) → Normal a → Normal b → T5_2 (joined a.constant a.offsets) (joined b.constant b.offsets) → a ≡ b
+same-forms a b (a-rises, a-bounded) (b-rises, b-bounded) same =
+    let constants : a.constant ≡ b.constant =
+        sym (value-zero a.constant a.offsets a-bounded) ∙ same (λ _. 0) ∙ value-zero b.constant b.offsets b-bounded in
+    let lists : a.offsets ≡ b.offsets =
+        same-offsets b.constant a.offsets b.offsets a-rises (subst (λ n. Bounded n a.offsets) constants a-bounded) b-rises
+          b-bounded (λ ρ. ap (λ n. value ρ (joined n a.offsets)) (sym constants) ∙ same ρ) in
+    λ i. record { constant = constants i; offsets = lists i }

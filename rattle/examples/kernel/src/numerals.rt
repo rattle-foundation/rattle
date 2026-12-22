@@ -1,0 +1,88 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Machine arithmetic for the operations of the extension `nat`. Its answers are proved to be the numbers that `specs/Numerals.antt` says, and
+//! `proofs/Numerals.antt` proves that a function with an operation's equations has that number at every two numerals.
+
+use std::marker::Model;
+
+ghost { use Rattle.kernel.specs.Numerals as numerals };
+ghost { from Prim.Native.Nat use compare };
+ghost { from std.Option use some };
+
+/// What a checked term was seen to compute, by its equations.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Arithmetic {
+    Add,
+    Multiply,
+    /// Down to 0
+    Subtract,
+    /// By 0 it is 0
+    Divide,
+    /// By 0 it is the number
+    Remainder,
+    Power,
+    Least,
+    Greatest,
+    /// The constructors for less, equal and greater
+    Compare(u32, u32, u32),
+}
+
+impl Model for Arithmetic {
+    ghost Value = { numerals.Operation };
+    ghost Add = { numerals.add };
+    ghost Multiply = { numerals.multiply };
+    ghost Subtract = { numerals.subtract };
+    ghost Divide = { numerals.divide };
+    ghost Remainder = { numerals.remainder };
+    ghost Power = { numerals.power };
+    ghost Least = { numerals.least };
+    ghost Greatest = { numerals.greatest };
+    ghost Compare = { numerals.comparison };
+}
+
+/// The value at two numbers. None: it has more than 64 bits.
+pub fn compute(arithmetic: Arithmetic, m: u64, n: u64) -> Option<u64>
+    ensures { (v : ℕ) → result ≡ some v → numerals.answer arithmetic m n ≡ some v }
+{
+    match arithmetic {
+        Arithmetic::Add => m.checked_add(n),
+        Arithmetic::Multiply => m.checked_mul(n),
+        Arithmetic::Subtract => Some(if m < n { 0 } else { m - n }),
+        Arithmetic::Divide => Some(if n == 0 { 0 } else { m / n }),
+        Arithmetic::Remainder => Some(if n == 0 { m } else { m % n }),
+        Arithmetic::Power => power(m, n),
+        Arithmetic::Least => Some(if m < n { m } else { n }),
+        Arithmetic::Greatest => Some(if m < n { n } else { m }),
+        Arithmetic::Compare(_, _, _) => None,
+    }
+}
+
+fn power(m: u64, n: u64) -> Option<u64>
+    ensures { (v : ℕ) → result ≡ some v → v ≡ m ^ n }
+{
+    if m < 2 {
+        return Some(if n == 0 { 1 } else { m });
+    }
+    // more than 64 factors of 2 or more do not fit
+    let mut out: u64 = 1;
+    let mut left = n;
+    while left > 0 {
+        out = out.checked_mul(m)?;
+        left -= 1;
+    }
+    Some(out)
+}
+
+/// What stands for the order of the two.
+pub fn ordered(less: u32, equal: u32, greater: u32, m: u64, n: u64) -> u32
+    ensures { result ≡ numerals.ordered less equal greater (compare m n) }
+{
+    if m < n {
+        less
+    } else if m == n {
+        equal
+    } else {
+        greater
+    }
+}

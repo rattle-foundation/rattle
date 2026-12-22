@@ -1,0 +1,7 @@
+-- expect: reject [ExpectedType] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P3: a field's type is a type.
+
+t : (A : Type 0) → A → Type 0
+t = λ A x. {f : A; g : x}

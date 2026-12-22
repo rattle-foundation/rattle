@@ -1,0 +1,12 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: the eliminators of two sorts are not equal, also where any two elements of either sort are.
+
+data N : Type 0 where
+  zero : N
+
+data C : Type 0 | D : Type 0 where
+
+t : (P : N → Type 0) (x : C) (y : D) → P (elim C {0} (λ _. N) (λ _. N) x) → P (elim D {0} (λ _. N) (λ _. N) y)
+t = λ P x y p. p

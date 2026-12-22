@@ -1,0 +1,7 @@
+-- expect: reject [BoundaryMismatch] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P2 has no such equation: a composite with no face is a new element.
+
+bad : (A : Type 0) (a : A) → Path A (hcom 0 1 A [] a) a
+bad = λ A a. ⟨_⟩ a

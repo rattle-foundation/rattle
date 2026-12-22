@@ -1,0 +1,6 @@
+-- expect: reject [InvalidSeal] q
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+symbol p
+symbol q ≤ Υ p ∧ ⊥

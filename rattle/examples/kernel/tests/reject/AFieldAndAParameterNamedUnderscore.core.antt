@@ -1,0 +1,7 @@
+-- expect: reject [InvalidSignature] R
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- signatures.md, "Record declarations": "a field may not carry a parameter's name".
+
+record R (_ : Type 0) : Type 1 where
+  _ : Type 0

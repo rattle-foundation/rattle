@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P3: the type of a later field is taken at the values of the earlier ones.
+
+t : (A : Type 0) (P : A → Type 0) (x y : A) → P y → {f : A; g : P f}
+t = λ A P x y p. record {f = x; g = p}

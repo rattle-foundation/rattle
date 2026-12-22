@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N1: a sort is in the universe that its declaration states.
+
+data D : Type 1 where
+  c : D
+
+t : Type 0
+t = D

@@ -1,0 +1,55 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The rules of `antt/docs/kernel/theory.md` that say what a term is where a cofibration is true: the extents of `coe` and `hcom`, of V types and of
+-- composites, and the components of a system. A constructor has the name of its row in `theory-index.md`, with `_` for a dot. As in `Computes`,
+-- the terms have no types here, so each is the untyped half of its row.
+from Prim.Native.Nat use ℕ
+from Rattle.kernel.specs.Assumed use True, read_cofibration, read_dimension
+from Rattle.kernel.specs.Cofibrations use Bounds, C4_equation, Cofibration
+from Rattle.kernel.specs.Substitution use replace, values
+from Rattle.kernel.specs.Trees use
+    Rows, Sides, Tree, Trees, app, box, cap, coerce, coerce_formal, coerce_total, compose, dimension_one, dimension_zero, project, row, side, system,
+    v_in, v_project, v_type
+from Rattle.kernel.types use scope-FIRST
+from std.List use List, [], ◌∷◌
+
+-- A row has the face φ and the component u.
+pub data RowOf (φ u : Tree) : Rows → Type 0 where
+  this_row : {rows : Rows} → RowOf φ u (row φ u rows)
+  later_row : {ψ v : Tree} {rows : Rows} → RowOf φ u rows → RowOf φ u (row ψ v rows)
+
+-- A side has the face φ and the element u.
+pub data SideOf (φ u : Tree) : Sides → Type 0 where
+  this_side : {line : Tree} {sides : Sides} → SideOf φ u (side φ line u sides)
+  later_side : {ψ line v : Tree} {sides : Sides} → SideOf φ u sides → SideOf φ u (side ψ line v sides)
+
+abbrev pub Meet : Bounds → List Cofibration → Tree → Tree → Type 0
+Meet bounds Γ r s = True bounds Γ (C4_equation (read_dimension r) (read_dimension s))
+
+-- `Γ ⊢ t = u`, by a face that is true in Γ
+pub data AtFace (bounds : Bounds) (Γ : List Cofibration) : Tree → Tree → Type 0 where
+  -- `[φ₁ ↦ u₁ ∣ …]` is uₖ under φₖ.
+  X1_elem : {φ u : Tree} {rows : Rows} → RowOf φ u rows → True bounds Γ (read_cofibration φ) → AtFace bounds Γ (system rows) u
+  -- `coe r s (i. A) a : A(s)` is a under `r = s`.
+  H2 : {r s line a : Tree} → Meet bounds Γ r s → AtFace bounds Γ (coerce r s line a) a
+  -- `hcom r s A [φ ↦ j. t] b` is b under `r = s`, and `t[s/j]` under φ. At a universe these are P7.1 and P7.2.
+  H1_cap : {r s A b : Tree} {tubes : Rows} → Meet bounds Γ r s → AtFace bounds Γ (compose r s A tubes b) b
+  H1_tube : {r s A b φ t : Tree} {tubes : Rows}
+      → RowOf φ t tubes → True bounds Γ (read_cofibration φ) → AtFace bounds Γ (compose r s A tubes b) (replace (values [ s ]) 0 t)
+  N5 : {r s line a : Tree} → Meet bounds Γ r s → AtFace bounds Γ (coerce_formal r s line a) a
+  N6 : {r s line a : Tree} {indices : Trees} → Meet bounds Γ r s → AtFace bounds Γ (coerce_total r s line indices a) a
+  P6_1 : {r A B e : Tree} → Meet bounds Γ r dimension_zero → AtFace bounds Γ (v_type r A B e) A
+  P6_2 : {r A B e : Tree} → Meet bounds Γ r dimension_one → AtFace bounds Γ (v_type r A B e) B
+  P6_3 : {r A B e u v : Tree} → Meet bounds Γ r dimension_zero → AtFace bounds Γ (v_in r A B e u v) u
+  P6_4 : {r A B e u v : Tree} → Meet bounds Γ r dimension_one → AtFace bounds Γ (v_in r A B e u v) v
+  -- `e.0(t)`. `scope-FIRST` is the number of the label `0`.
+  P6_5 : {r A B e t : Tree} → Meet bounds Γ r dimension_zero → AtFace bounds Γ (v_project r A B e t) (app (project e scope-FIRST) t)
+  P6_6 : {r A B e t : Tree} → Meet bounds Γ r dimension_one → AtFace bounds Γ (v_project r A B e t) t
+  P7_3 : {r s A u₀ : Tree} {sides : Sides} → Meet bounds Γ r s → AtFace bounds Γ (box r s A sides u₀) u₀
+  P7_4 : {r s A u₀ φ u : Tree} {sides : Sides}
+      → SideOf φ u sides → True bounds Γ (read_cofibration φ) → AtFace bounds Γ (box r s A sides u₀) u
+  P7_5 : {r s A t : Tree} {tubes : Rows} → Meet bounds Γ r s → AtFace bounds Γ (cap r s A tubes t) t
+  -- `coe s r (i. B) t`: from the far end of the tube back to the start
+  P7_6 : {r s A t φ B : Tree} {tubes : Rows}
+      → RowOf φ B tubes → True bounds Γ (read_cofibration φ) → AtFace bounds Γ (cap r s A tubes t) (coerce s r B t)

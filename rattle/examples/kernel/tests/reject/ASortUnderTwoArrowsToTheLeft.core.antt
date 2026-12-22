@@ -1,0 +1,7 @@
+-- expect: reject [NotStrictlyPositive] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- sig-R1: a positive place that is not a strictly positive one.
+
+data D : Type 0 where
+  node : ((D → {}) → {}) → D

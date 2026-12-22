@@ -1,0 +1,7 @@
+-- expect: reject [UnboundName] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ1: a definition's name is not in scope in its body.
+
+t : (A : Type 0) → A
+t = t

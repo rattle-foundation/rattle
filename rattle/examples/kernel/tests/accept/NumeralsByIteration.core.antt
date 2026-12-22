@@ -1,0 +1,43 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Computes with functions alone, to see that evaluation and conversion agree on more than a few steps.
+
+Nat {α} : Type (α + 1)
+Nat = (A : Type α) → (A → A) → A → A
+
+zero {α} : Nat {α}
+zero = λ A s z. z
+
+suc {α} : Nat {α} → Nat {α}
+suc = λ n A s z. s (n A s z)
+
+add {α} : Nat {α} → Nat {α} → Nat {α}
+add = λ m n A s z. m A s (n A s z)
+
+mul {α} : Nat {α} → Nat {α} → Nat {α}
+mul = λ m n A s. m A (n A s)
+
+pow {α} : Nat {α + 1} → Nat {α} → Nat {α}
+pow = λ n m. n (Nat {α}) (mul {α} m) (suc {α} (zero {α}))
+
+two {α} : Nat {α}
+two = suc {α} (suc {α} (zero {α}))
+
+three {α} : Nat {α}
+three = suc {α} (two {α})
+
+eight {α} : Nat {α}
+eight = add {α} (mul {α} two {α} three {α}) two {α}
+
+Same {α} : Nat {α} → Nat {α} → Type (α + 2)
+Same = λ m n. (P : Nat {α} → Type (α + 1)) → P m → P n
+
+power {α} : Same {α} (pow {α} (three {α + 1}) (two {α})) (eight {α})
+power = λ P p. p
+
+big {α} : Same {α} (pow {α} (eight {α + 1}) (two {α})) (pow {α} (pow {α + 1} (three {α + 2}) (two {α + 1})) (two {α}))
+big = λ P p. let x : P (pow {α} (eight {α + 1}) (two {α})) = p in x
+
+square {α} : Same {α} (mul {α} (pow {α} (three {α + 1}) (two {α})) (eight {α})) (pow {α} (add {α + 1} (three {α + 1}) (three {α + 1})) (two {α}))
+square = λ P p. p

@@ -1,0 +1,13 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: a definition's applications at two levels are not equal.
+
+record R {α} (A : Type α) : Type (α + 1) where
+  f : Type α
+
+U {α} : Type (α + 2)
+U = {f : Type α; g : Type (α + 1)}
+
+t : U {0} → U {1}
+t = λ r. r

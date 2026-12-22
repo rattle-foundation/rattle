@@ -1,0 +1,13 @@
+-- expect: reject [ExpectedDataType] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N2: a constructor is of its own sort.
+
+data N : Type 0 where
+  zero : N
+
+data B : Type 0 where
+  tt : B
+
+t : B
+t = zero

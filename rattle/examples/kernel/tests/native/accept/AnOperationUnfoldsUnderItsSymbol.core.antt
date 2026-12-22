@@ -1,0 +1,11 @@
+-- expect: accept
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Under the symbol the operation is its checked term, at a variable too, and still computes at numerals of any size.
+
+opened : (m : "Prim.Native.Nat.ℕ") → [Υ "Prim.Native.Nat.@{◌+◌}"] → Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" ("Prim.Native.Nat.suc" m) (\nat 3)) ("Prim.Native.Nat.suc" ("Prim.Native.Nat.◌+◌" m (\nat 3)))
+opened = λ m. λ [Υ "Prim.Native.Nat.@{◌+◌}"]. ⟨_⟩ "Prim.Native.Nat.suc" ("Prim.Native.Nat.◌+◌" m (\nat 3))
+
+and : [Υ "Prim.Native.Nat.@{◌+◌}"] → Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" (\nat 1000000000000) (\nat 3)) (\nat 1000000000003)
+and = λ [Υ "Prim.Native.Nat.@{◌+◌}"]. ⟨_⟩ \nat 1000000000003

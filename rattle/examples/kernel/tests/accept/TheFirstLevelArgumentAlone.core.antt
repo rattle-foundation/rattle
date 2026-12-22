@@ -1,0 +1,13 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Of two level arguments, only the first has a parameter.
+
+D {a b} : Type (a + 1)
+D = Type a
+
+E {a} : Type (a + 1)
+E = D {a, 0}
+
+t : E {1}
+t = Type 0

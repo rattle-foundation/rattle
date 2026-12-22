@@ -1,0 +1,15 @@
+-- expect: reject [TypeMismatch] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- S5: a later index is of its type at the earlier ones.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+data E : N → Type 0 where
+  e : (n : N) → E n
+
+data D : (n : N) → E n → Type 0 where
+  c : D zero (e zero)
+  d : (x : E zero) → D (suc zero) x

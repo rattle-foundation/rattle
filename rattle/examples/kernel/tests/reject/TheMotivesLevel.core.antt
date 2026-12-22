@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N7: the last level is the motives'.
+
+data N : Type 0 where
+  zero : N
+
+t : N → Type 0
+t = elim N {0} (λ _. Type 0) N

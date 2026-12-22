@@ -1,0 +1,30 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The types of a record's fields: each field's type is under the ones before it, and those under what is outside of the record type, such as the
+-- parameters of a declaration. M2 of `antt/docs/kernel/theory-data.md`, and P3 of `theory.md`.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.kernel.specs.Substitution use replace, values
+from Rattle.kernel.specs.Trees use Tree, project
+from native.List use get_elem?, take
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- M2. `Aₖ[a₁, …, aₖ₋₁]`, where the list has the elements of the fields before k.
+abbrev pub type_after : List (ℕ × Tree) → (outside before : List Tree) → ℕ → Option Tree
+type_after Θ outside before k = elim (get_elem? Θ k)
+  [ none ↦ none
+  | some f ↦ some (replace (values (reverse (take k before) ++ outside)) 0 f.1)
+  ]
+
+-- P3. `Aₖ[t.f₁, …, t.fₖ₋₁]`, the type of the field k of t: the substitution takes the earlier fields' projections, one after another.
+abbrev pub type_of : Tree → List (ℕ × Tree) → List Tree → ℕ → Option Tree
+type_of _ [] _ _ = none
+type_of _ (f ∷ _) σ zero = some (replace (values σ) 0 f.1)
+type_of t (f ∷ Θ) σ (suc k) = type_of t Θ (project t f.0 ∷ σ) k
+
+-- `rec(t₁, …, tₙ)` of P3, whose second equation compares an element with the record of its projections
+abbrev pub tuple_of : List (ℕ × Tree) → List Tree → List (ℕ × Tree)
+tuple_of [] _ = []
+tuple_of (_ ∷ _) [] = []
+tuple_of (f ∷ Θ) (a ∷ rest) = (f.0, a) ∷ tuple_of Θ rest

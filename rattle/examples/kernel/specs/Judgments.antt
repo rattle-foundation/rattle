@@ -1,0 +1,398 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The judgments of the core fragment, with a constructor for each row of `antt/docs/kernel/theory.md`. A constructor's name starts with the row's id
+-- from `theory-index.md`, with `_` for a dot, and then a word where one row has several constructors.
+--
+-- **What differs from the rows everywhere.**
+-- * Some parameters are left out of the terms, as `Terms` says. Each rule has a premise for each argument of its constant that the term leaves out.
+-- * 𝕀, 𝔽 and `[φ]` are left out, and with them J0.c3 to J0.c5, J3 to J7, J8.c3 to J8.c7, J8.d, J8.f, J9.v2, J9.v3, J9.s2 to J9.s4, J9.w and section 7. What
+--   the theory derives with them has no derivation here: `coe` at a constant line is one of its elements.
+-- * So an equation is one between terms with parameters left out, and F6's transitivity may read its middle term in two ways: from `t = u` with
+--   `u = P1_app g` at one codomain and `u = v` with it at another. That the two readings are equal is a claim about the theory (section 10), which these
+--   judgments take for granted and nothing here proves.
+-- * Data (Δ3) and sealed constants (Δ6) are left out, and M6's Kan equations at declared records.
+-- * Section 6 says that a rule holds only where what its conclusion presupposes does. Such a premise is written where no other gives it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.kernel.specs.Levels use Level, T5_1_join, T5_1_numeral, T5_1_parameter, T5_2, T5_3, T5_4, T5_5
+from Rattle.kernel.specs.Terms use
+    Fields, Form, J1_tm, J2_abstract, J2_apply, J2_product, Label, P1_app, P1_lam, P1_pi, P3_project, P3_record, P3_tuple,
+    T1_tp, T4_type, Term, applied, at_levels, component, distinct, end, field, fields_at_levels, form_at_levels, iterated_pi,
+    join_all, level_argument, level_of_pi, levels_at, names, projections, put, put_below, rename, rename_form,
+    shifted_below, substitute, substitute_form, substitute_types, type_of_field, values, variable, Δ1_constant, Δ2_let,
+    Δ2_the, Δ4_constant
+from native.List use get_elem?, length
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- T5.1. The parameters are those of the enclosing declaration, which has this many. In `t {u} : Type 1 := Type v` the level `v` is no level.
+abbrev pub InScope : ℕ → Level → Type 0
+InScope _ (T5_1_numeral _) = Unit {0}
+InScope arity (T5_1_parameter u _) = u < arity
+InScope arity (T5_1_join k l) = InScope arity k × InScope arity l
+
+abbrev pub AllInScope : ℕ → List Level → Type 0
+AllInScope _ [] = Unit {0}
+AllInScope arity (l ∷ ls) = InScope arity l × AllInScope arity ls
+
+-- T5.2, of each pair.
+abbrev pub SameLevels : List Level → List Level → Type 0
+SameLevels [] [] = Unit {0}
+SameLevels [] (_ ∷ _) = ⊥
+SameLevels (_ ∷ _) [] = ⊥
+SameLevels (k ∷ ks) (l ∷ ls) = T5_2 k l × SameLevels ks ls
+
+-- Δ1. `d {ū} : J := t`. The row's J is any form, and here it is `tm_ℓ(A)`, for a raw definition gives A and R1 and R2 read it so. `d : Type 0 := …` has
+-- the form `tm_1(Type 0)`, which is `tp_0` by T4.2. What is lost is a definition at `(x : tp_0) ⇒ tp_0`, which no raw text of this fragment writes.
+pub record Definition : Type 0 where
+  pub arity : ℕ
+  pub level : Level
+  pub type : Term
+  pub body : Term
+
+-- Δ4a. `record {ū} Γ_P ▷ ℓ ; Θ`. The names in `parameters` are those of the text, and no rule reads them.
+pub record Declaration : Type 0 where
+  pub arity : ℕ
+  pub parameters : Fields
+  pub parameter_levels : List Level
+  pub level : Level
+  pub fields : Fields
+  pub field_levels : List Level
+
+pub data Entry : Type 0 where
+  definition : Definition → Entry
+  record_type : Declaration → Entry
+
+-- The declarations, the oldest first. A constant's number is its place here, of whichever kind it is.
+abbrev pub Table : Type 0
+Table = List Entry
+
+-- `Θ[ℓ̄][p̄]`, and its levels
+abbrev pub fields_at : Declaration → List Level → Fields → Fields
+fields_at it ls ps = substitute_types (values ps variable) (fields_at_levels ls it.fields)
+
+-- The level and the type of `R{ℓ̄}`: `Π*(Γ_P; Type ℓ)[ℓ̄]`.
+abbrev pub form_of_record : Declaration → List Level → Form
+form_of_record it ls =
+    form_at_levels ls
+      (J1_tm (level_of_pi it.parameter_levels (T5_3 it.level 1)) (iterated_pi it.parameters (T4_type it.level)))
+
+-- `tm_ℓ(R{ℓ̄} p̄)`, for the record at d
+abbrev pub at_record : ℕ → Declaration → List Level → Fields → Form
+at_record d it ls ps = J1_tm (T5_5 (level_argument ls) it.level) (applied (Δ4_constant d ls) ps)
+
+-- J0. Its last variable is first, with a form under the ones after it in this list.
+abbrev pub Context : Type 0
+Context = List Form
+
+-- `Γ′[a/x]`, where Γ′ comes after x.
+abbrev pub put_in : Term → Context → Context
+put_in _ [] = []
+put_in a (J ∷ later) = substitute_form (put_below a (length later)) J ∷ put_in a later
+
+-- Γ′ after one more variable.
+abbrev pub weakened : Context → Context
+weakened [] = []
+weakened (J ∷ later) = rename_form (shifted_below (length later)) J ∷ weakened later
+
+-- Γ after the variables of a telescope.
+abbrev pub extended : Context → Fields → List Level → Context
+extended Γ end _ = Γ
+extended Γ (field _ _ _) [] = Γ
+extended Γ (field _ A Θ) (l ∷ ls) = extended (J1_tm l A ∷ Γ) Θ ls
+
+-- What may stand right of `Γ ⊢` (J9), and M1's and M2's lists of such.
+pub data Judgment : Type 0 where
+  IsContext : Judgment
+  IsForm : Form → Judgment
+  SameForm : Form → Form → Judgment
+  Is : Term → Form → Judgment
+  Same : Term → Term → Form → Judgment
+  -- `Θ tele`, with a level for each field
+  IsTelescope : Fields → List Level → Judgment
+  SameTelescope : Fields → Fields → List Level → Judgment
+  -- `t̄ : Θ`
+  IsTuple : Fields → Fields → List Level → Judgment
+  SameTuple : Fields → Fields → Fields → List Level → Judgment
+
+-- J9's 𝒥 with a renaming or a substitution done to it. M1's and M2's judgments are abbreviations of several of J9's, so they are left out: 𝒥 has
+-- no such instance here, and one is got from its parts.
+pub data J9 (on_term : Term → Term) (on_form : Form → Form) : Judgment → Judgment → Type 0 where
+  J9_form : (J : Form) → J9 on_term on_form (IsForm J) (IsForm (on_form J))
+  J9_same_form : (J K : Form) → J9 on_term on_form (SameForm J K) (SameForm (on_form J) (on_form K))
+  J9_is : (t : Term) (J : Form) → J9 on_term on_form (Is t J) (Is (on_term t) (on_form J))
+  J9_same : (t u : Term) (J : Form)
+      → J9 on_term on_form (Same t u J) (Same (on_term t) (on_term u) (on_form J))
+  J9_context : J9 on_term on_form IsContext IsContext
+
+-- `Γ ⊢ 𝒥`, over a table and with this many level parameters as symbols (T5.6).
+pub data Holds (table : Table) (arity : ℕ) : Context → Judgment → Type 0 where
+
+  -- ---- J0. Contexts
+  J0_c1 : Holds table arity [] IsContext
+  J0_c2 : {Γ : Context} {J : Form} → Holds table arity Γ (IsForm J) → Holds table arity (J ∷ Γ) IsContext
+
+  -- ---- J1, J2, T1. Forms
+  T1_f : {Γ : Context} {l : Level}
+      → Holds table arity Γ IsContext → InScope arity l → Holds table arity Γ (IsForm (T1_tp l))
+  J1_f : {Γ : Context} {l : Level} {A : Term}
+      → Holds table arity Γ (Is A (T1_tp l)) → Holds table arity Γ (IsForm (J1_tm l A))
+  J2_f : {Γ : Context} {J K : Form}
+      → Holds table arity Γ (IsForm J) → Holds table arity (J ∷ Γ) (IsForm K)
+      → Holds table arity Γ (IsForm (J2_product J K))
+
+  J2_i : {Γ : Context} {J K : Form} {t : Term}
+      → Holds table arity Γ (IsForm J) → Holds table arity (J ∷ Γ) (Is t K)
+      → Holds table arity Γ (Is (J2_abstract t) (J2_product J K))
+  J2_e : {Γ : Context} {J K : Form} {f a : Term}
+      → Holds table arity Γ (Is f (J2_product J K)) → Holds table arity Γ (Is a J)
+      → Holds table arity Γ (Is (J2_apply f a) (substitute_form (put a) K))
+  J2_β : {Γ : Context} {J K : Form} {t a : Term}
+      → Holds table arity (J ∷ Γ) (Is t K) → Holds table arity Γ (Is a J)
+      → Holds table arity Γ
+          (Same (J2_apply (J2_abstract t) a) (substitute (put a) t) (substitute_form (put a) K))
+  J2_η : {Γ : Context} {J K : Form} {f : Term}
+      → Holds table arity Γ (Is f (J2_product J K))
+      → Holds table arity Γ
+          (Same f (J2_abstract (J2_apply (rename suc f) (variable 0))) (J2_product J K))
+
+  -- ---- J8. Equality of forms
+  J8_a1 : {Γ : Context} {J : Form} → Holds table arity Γ (IsForm J) → Holds table arity Γ (SameForm J J)
+  J8_a2 : {Γ : Context} {J K : Form} → Holds table arity Γ (SameForm J K) → Holds table arity Γ (SameForm K J)
+  J8_a3 : {Γ : Context} {J K L : Form}
+      → Holds table arity Γ (SameForm J K) → Holds table arity Γ (SameForm K L)
+      → Holds table arity Γ (SameForm J L)
+  J8_b : {Γ : Context} {l : Level} {A B : Term}
+      → Holds table arity Γ (Same A B (T1_tp l)) → Holds table arity Γ (SameForm (J1_tm l A) (J1_tm l B))
+  J8_c2 : {Γ : Context} {J J′ K K′ : Form}
+      → Holds table arity Γ (SameForm J J′) → Holds table arity (J ∷ Γ) (SameForm K K′)
+      → Holds table arity Γ (SameForm (J2_product J K) (J2_product J′ K′))
+
+  -- J8.1. The row says it of elements. An equation is one between elements of J (F2), so it goes along.
+  J8_1 : {Γ : Context} {J K : Form} {t : Term}
+      → Holds table arity Γ (Is t J) → Holds table arity Γ (SameForm J K) → Holds table arity Γ (Is t K)
+  J8_1_same : {Γ : Context} {J K : Form} {t u : Term}
+      → Holds table arity Γ (Same t u J) → Holds table arity Γ (SameForm J K) → Holds table arity Γ (Same t u K)
+
+  -- ---- J9. Variables, substitution, weakening
+  J9_v1 : {Γ later : Context} {J : Form}
+      → Holds table arity (later ++ J ∷ Γ) IsContext
+      → Holds table arity (later ++ J ∷ Γ)
+          (Is (variable (length later)) (rename_form (λ i. i + suc (length later)) J))
+  J9_s1 : {Γ : Context} (later : Context) {J : Form} {a : Term} {𝒥 𝒥′ : Judgment}
+      → J9 (substitute (put_below a (length later))) (substitute_form (put_below a (length later))) 𝒥 𝒥′
+      → Holds table arity (later ++ J ∷ Γ) 𝒥 → Holds table arity Γ (Is a J)
+      → Holds table arity (put_in a later ++ Γ) 𝒥′
+  J9_w2 : {Γ : Context} (later : Context) {J : Form} {𝒥 𝒥′ : Judgment}
+      → J9 (rename (shifted_below (length later))) (rename_form (shifted_below (length later))) 𝒥 𝒥′
+      → Holds table arity (later ++ Γ) 𝒥 → Holds table arity Γ (IsForm J)
+      → Holds table arity (weakened later ++ J ∷ Γ) 𝒥′
+  -- J9.q has "the two instances are equal", which is a judgment for a form and for an element
+  J9_q_form : {Γ : Context} (later : Context) {J K : Form} {a b : Term}
+      → Holds table arity (later ++ J ∷ Γ) (IsForm K) → Holds table arity Γ (Same a b J)
+      → Holds table arity (put_in a later ++ Γ)
+          (SameForm (substitute_form (put_below a (length later)) K) (substitute_form (put_below b (length later)) K))
+  J9_q_element : {Γ : Context} (later : Context) {J K : Form} {a b t : Term}
+      → Holds table arity (later ++ J ∷ Γ) (Is t K) → Holds table arity Γ (Same a b J)
+      → Holds table arity (put_in a later ++ Γ)
+          (Same (substitute (put_below a (length later)) t) (substitute (put_below b (length later)) t)
+            (substitute_form (put_below a (length later)) K))
+
+  -- ---- F6. Equality of elements is an equivalence and a congruence. J9.q gives the congruence at each argument that stands under no binder, and these
+  -- give it where a constant's argument is a function whose abstraction the term leaves out, and at J2's own.
+  F6_reflexive : {Γ : Context} {t : Term} {J : Form}
+      → Holds table arity Γ (Is t J) → Holds table arity Γ (Same t t J)
+  F6_symmetric : {Γ : Context} {t u : Term} {J : Form}
+      → Holds table arity Γ (Same t u J) → Holds table arity Γ (Same u t J)
+  F6_transitive : {Γ : Context} {t u v : Term} {J : Form}
+      → Holds table arity Γ (Same t u J) → Holds table arity Γ (Same u v J) → Holds table arity Γ (Same t v J)
+  F6_J2 : {Γ : Context} {J K : Form} {t u : Term}
+      → Holds table arity Γ (IsForm J) → Holds table arity (J ∷ Γ) (Same t u K)
+      → Holds table arity Γ (Same (J2_abstract t) (J2_abstract u) (J2_product J K))
+  F6_P1 : {Γ : Context} {k l : Level} {A A′ B B′ : Term}
+      → Holds table arity Γ (Same A A′ (T1_tp k)) → Holds table arity (J1_tm k A ∷ Γ) (Same B B′ (T1_tp l))
+      → Holds table arity Γ (Same (P1_pi A B) (P1_pi A′ B′) (T1_tp (T5_1_join k l)))
+  F6_P3 : {Γ : Context} {Θ Θ′ : Fields} {ls : List Level}
+      → distinct (names Θ) ≡ true → Holds table arity Γ (SameTelescope Θ Θ′ ls)
+      → Holds table arity Γ (Same (P3_record Θ) (P3_record Θ′) (T1_tp (join_all ls)))
+  F6_P3_tuple : {Γ : Context} {Θ ts us : Fields} {ls : List Level}
+      → distinct (names Θ) ≡ true → Holds table arity Γ (SameTuple ts us Θ ls)
+      → Holds table arity Γ (Same (P3_tuple ts) (P3_tuple us) (J1_tm (join_all ls) (P3_record Θ)))
+
+  -- ---- T4. Universes
+  T4_1 : {Γ : Context} {l : Level}
+      → Holds table arity Γ IsContext → InScope arity l
+      → Holds table arity Γ (Is (T4_type l) (T1_tp (T5_3 l 1)))
+  T4_2 : {Γ : Context} {l : Level}
+      → Holds table arity Γ IsContext → InScope arity l
+      → Holds table arity Γ (SameForm (J1_tm (T5_3 l 1) (T4_type l)) (T1_tp l))
+
+  -- ---- T5.2. Whatever bears a level bears it up to equality: `tp`, `tm`, `Type` and the constants
+  T5_2_tp : {Γ : Context} {k l : Level}
+      → Holds table arity Γ IsContext → InScope arity k → InScope arity l → T5_2 k l
+      → Holds table arity Γ (SameForm (T1_tp k) (T1_tp l))
+  T5_2_tm : {Γ : Context} {k l : Level} {A : Term}
+      → Holds table arity Γ (Is A (T1_tp k)) → InScope arity l → T5_2 k l
+      → Holds table arity Γ (SameForm (J1_tm k A) (J1_tm l A))
+  T5_2_type : {Γ : Context} {k l : Level}
+      → Holds table arity Γ IsContext → InScope arity k → InScope arity l → T5_2 k l
+      → Holds table arity Γ (Same (T4_type k) (T4_type l) (T1_tp (T5_3 k 1)))
+  T5_2_constant : {Γ : Context} {d : ℕ} {ks ls : List Level} {it : Definition}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (definition it)
+      → length ks ≡ it.arity → AllInScope arity ks → AllInScope arity ls → SameLevels ks ls
+      → Holds table arity Γ
+          (Same (Δ1_constant d ks) (Δ1_constant d ls) (form_at_levels ks (J1_tm it.level it.type)))
+
+  T5_2_record : {Γ : Context} {d : ℕ} {ks ls : List Level} {it : Declaration}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (record_type it)
+      → length ks ≡ it.arity → AllInScope arity ks → AllInScope arity ls → SameLevels ks ls
+      → Holds table arity Γ (Same (Δ4_constant d ks) (Δ4_constant d ls) (form_of_record it ks))
+
+  -- ---- P1. Functions
+  P1_f : {Γ : Context} {k l : Level} {A B : Term}
+      → Holds table arity Γ (Is A (T1_tp k)) → Holds table arity (J1_tm k A ∷ Γ) (Is B (T1_tp l))
+      → Holds table arity Γ (Is (P1_pi A B) (T1_tp (T5_1_join k l)))
+  P1_i : {Γ : Context} {k l : Level} {A B f : Term}
+      → Holds table arity Γ (Is A (T1_tp k)) → Holds table arity (J1_tm k A ∷ Γ) (Is B (T1_tp l))
+      → Holds table arity Γ (Is f (J2_product (J1_tm k A) (J1_tm l B)))
+      → Holds table arity Γ (Is (P1_lam f) (J1_tm (T5_1_join k l) (P1_pi A B)))
+  P1_e : {Γ : Context} {k l : Level} {A B g : Term}
+      → Holds table arity Γ (Is A (T1_tp k)) → Holds table arity (J1_tm k A ∷ Γ) (Is B (T1_tp l))
+      → Holds table arity Γ (Is g (J1_tm (T5_1_join k l) (P1_pi A B)))
+      → Holds table arity Γ (Is (P1_app g) (J2_product (J1_tm k A) (J1_tm l B)))
+  P1_β : {Γ : Context} {k l : Level} {A B f : Term}
+      → Holds table arity Γ (Is A (T1_tp k)) → Holds table arity (J1_tm k A ∷ Γ) (Is B (T1_tp l))
+      → Holds table arity Γ (Is f (J2_product (J1_tm k A) (J1_tm l B)))
+      → Holds table arity Γ (Same (P1_app (P1_lam f)) f (J2_product (J1_tm k A) (J1_tm l B)))
+  P1_η : {Γ : Context} {k l : Level} {A B g : Term}
+      → Holds table arity Γ (Is A (T1_tp k)) → Holds table arity (J1_tm k A ∷ Γ) (Is B (T1_tp l))
+      → Holds table arity Γ (Is g (J1_tm (T5_1_join k l) (P1_pi A B)))
+      → Holds table arity Γ (Same (P1_lam (P1_app g)) g (J1_tm (T5_1_join k l) (P1_pi A B)))
+
+  -- ---- M1, M2. Telescopes and tuples, which P3's rules speak of
+  M1_none : {Γ : Context} → Holds table arity Γ IsContext → Holds table arity Γ (IsTelescope end [])
+  M1_next : {Γ : Context} {f : Label} {l : Level} {A : Term} {Θ : Fields} {ls : List Level}
+      → Holds table arity Γ (Is A (T1_tp l)) → Holds table arity (J1_tm l A ∷ Γ) (IsTelescope Θ ls)
+      → Holds table arity Γ (IsTelescope (field f A Θ) (l ∷ ls))
+  M1_same_none : {Γ : Context} → Holds table arity Γ IsContext → Holds table arity Γ (SameTelescope end end [])
+  M1_same_next : {Γ : Context} {f : Label} {l : Level} {A A′ : Term} {Θ Θ′ : Fields} {ls : List Level}
+      → Holds table arity Γ (Same A A′ (T1_tp l)) → Holds table arity (J1_tm l A ∷ Γ) (SameTelescope Θ Θ′ ls)
+      → Holds table arity Γ (SameTelescope (field f A Θ) (field f A′ Θ′) (l ∷ ls))
+  M2_none : {Γ : Context} → Holds table arity Γ IsContext → Holds table arity Γ (IsTuple end end [])
+  M2_next : {Γ : Context} {f : Label} {l : Level} {t A : Term} {ts Θ : Fields} {ls : List Level}
+      → Holds table arity Γ (IsTelescope (field f A Θ) (l ∷ ls))
+      → Holds table arity Γ (Is t (J1_tm l A)) → Holds table arity Γ (IsTuple ts (substitute_types (put t) Θ) ls)
+      → Holds table arity Γ (IsTuple (field f t ts) (field f A Θ) (l ∷ ls))
+  M2_same_none : {Γ : Context} → Holds table arity Γ IsContext → Holds table arity Γ (SameTuple end end end [])
+  M2_same_next : {Γ : Context} {f : Label} {l : Level} {t u A : Term} {ts us Θ : Fields} {ls : List Level}
+      → Holds table arity Γ (IsTelescope (field f A Θ) (l ∷ ls))
+      → Holds table arity Γ (Same t u (J1_tm l A)) → Holds table arity Γ (SameTuple ts us (substitute_types (put t) Θ) ls)
+      → Holds table arity Γ (SameTuple (field f t ts) (field f u us) (field f A Θ) (l ∷ ls))
+
+  -- ---- P3. Records
+  P3_f : {Γ : Context} {Θ : Fields} {ls : List Level}
+      → distinct (names Θ) ≡ true → Holds table arity Γ (IsTelescope Θ ls)
+      → Holds table arity Γ (Is (P3_record Θ) (T1_tp (join_all ls)))
+  P3_i : {Γ : Context} {Θ ts : Fields} {ls : List Level}
+      → distinct (names Θ) ≡ true → Holds table arity Γ (IsTelescope Θ ls) → Holds table arity Γ (IsTuple ts Θ ls)
+      → Holds table arity Γ (Is (P3_tuple ts) (J1_tm (join_all ls) (P3_record Θ)))
+  P3_e : {Γ : Context} {Θ : Fields} {ls : List Level} {t A : Term} {f : Label} {l : Level}
+      → distinct (names Θ) ≡ true → Holds table arity Γ (IsTelescope Θ ls)
+      → Holds table arity Γ (Is t (J1_tm (join_all ls) (P3_record Θ)))
+      → type_of_field t variable Θ ls f ≡ some (l, A)
+      → Holds table arity Γ (Is (P3_project t f) (J1_tm l A))
+  P3_β : {Γ : Context} {Θ ts : Fields} {ls : List Level} {t A : Term} {f : Label} {l : Level}
+      → distinct (names Θ) ≡ true → Holds table arity Γ (IsTelescope Θ ls) → Holds table arity Γ (IsTuple ts Θ ls)
+      → type_of_field (P3_tuple ts) variable Θ ls f ≡ some (l, A) → component ts f ≡ some t
+      → Holds table arity Γ (Same (P3_project (P3_tuple ts) f) t (J1_tm l A))
+  P3_η : {Γ : Context} {Θ : Fields} {ls : List Level} {t : Term}
+      → distinct (names Θ) ≡ true → Holds table arity Γ (IsTelescope Θ ls)
+      → Holds table arity Γ (Is t (J1_tm (join_all ls) (P3_record Θ)))
+      → Holds table arity Γ (Same t (P3_tuple (projections t Θ)) (J1_tm (join_all ls) (P3_record Θ)))
+
+  -- ---- Δ1. A definition of the table
+  Δ1_1 : {Γ : Context} {d : ℕ} {ls : List Level} {it : Definition}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (definition it)
+      → length ls ≡ it.arity → AllInScope arity ls
+      → Holds table arity Γ (Is (Δ1_constant d ls) (form_at_levels ls (J1_tm it.level it.type)))
+  Δ1_2 : {Γ : Context} {d : ℕ} {ls : List Level} {it : Definition}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (definition it)
+      → length ls ≡ it.arity → AllInScope arity ls
+      → Holds table arity Γ
+          (Same (Δ1_constant d ls) (at_levels ls it.body) (form_at_levels ls (J1_tm it.level it.type)))
+
+  -- ---- Δ2. `let` and `the`. The rows' J is any form, and here `tm_ℓ(A)`, as at `Definition`. Δ2.5 and Δ2.6 make a form of a `let`: at `tm_ℓ` of a
+  -- `let` they follow from these two and J8.b, and `let x : A = t in ((y : tp_0) ⇒ tp_0)` has no raw text here.
+  Δ2_1 : {Γ : Context} {l : Level} {A t u : Term} {J : Form}
+      → Holds table arity Γ (Is t (J1_tm l A)) → Holds table arity Γ (Is (substitute (put t) u) J)
+      → Holds table arity Γ (Is (Δ2_let A t u) J)
+  Δ2_2 : {Γ : Context} {l : Level} {A t u : Term} {J : Form}
+      → Holds table arity Γ (Is t (J1_tm l A)) → Holds table arity Γ (Is (substitute (put t) u) J)
+      → Holds table arity Γ (Same (Δ2_let A t u) (substitute (put t) u) J)
+  Δ2_3 : {Γ : Context} {l : Level} {A t : Term}
+      → Holds table arity Γ (Is t (J1_tm l A)) → Holds table arity Γ (Is (Δ2_the A t) (J1_tm l A))
+  Δ2_4 : {Γ : Context} {l : Level} {A t : Term}
+      → Holds table arity Γ (Is t (J1_tm l A)) → Holds table arity Γ (Same (Δ2_the A t) t (J1_tm l A))
+
+  -- ---- Δ4a. A declared record: its constant, and P3's isomorphism at `tm_ℓ(R{ℓ̄} p̄)`. The row says it in one sentence, and the names after `Δ4a_` are
+  -- P3's. `p̄` is a tuple with the parameters' names.
+  Δ4a_f : {Γ : Context} {d : ℕ} {ls : List Level} {it : Declaration}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (record_type it)
+      → length ls ≡ it.arity → AllInScope arity ls
+      → Holds table arity Γ (Is (Δ4_constant d ls) (form_of_record it ls))
+  Δ4a_i : {Γ : Context} {d : ℕ} {ls : List Level} {it : Declaration} {ps ts : Fields}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (record_type it)
+      → length ls ≡ it.arity → AllInScope arity ls
+      → Holds table arity Γ (IsTuple ps (fields_at_levels ls it.parameters) (levels_at ls it.parameter_levels))
+      → Holds table arity Γ (IsTuple ts (fields_at it ls ps) (levels_at ls it.field_levels))
+      → Holds table arity Γ (Is (P3_tuple ts) (at_record d it ls ps))
+  F6_Δ4a_tuple : {Γ : Context} {d : ℕ} {ls : List Level} {it : Declaration} {ps ts us : Fields}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (record_type it)
+      → length ls ≡ it.arity → AllInScope arity ls
+      → Holds table arity Γ (IsTuple ps (fields_at_levels ls it.parameters) (levels_at ls it.parameter_levels))
+      → Holds table arity Γ (SameTuple ts us (fields_at it ls ps) (levels_at ls it.field_levels))
+      → Holds table arity Γ (Same (P3_tuple ts) (P3_tuple us) (at_record d it ls ps))
+  Δ4a_e : {Γ : Context} {d : ℕ} {ls : List Level} {it : Declaration} {ps : Fields} {t A : Term} {f : Label} {l : Level}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (record_type it)
+      → length ls ≡ it.arity → AllInScope arity ls
+      → Holds table arity Γ (IsTuple ps (fields_at_levels ls it.parameters) (levels_at ls it.parameter_levels))
+      → Holds table arity Γ (Is t (at_record d it ls ps))
+      → type_of_field t variable (fields_at it ls ps) (levels_at ls it.field_levels) f ≡ some (l, A)
+      → Holds table arity Γ (Is (P3_project t f) (J1_tm l A))
+  Δ4a_β : {Γ : Context} {d : ℕ} {ls : List Level} {it : Declaration} {ps ts : Fields} {t A : Term} {f : Label} {l : Level}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (record_type it)
+      → length ls ≡ it.arity → AllInScope arity ls
+      → Holds table arity Γ (IsTuple ps (fields_at_levels ls it.parameters) (levels_at ls it.parameter_levels))
+      → Holds table arity Γ (IsTuple ts (fields_at it ls ps) (levels_at ls it.field_levels))
+      → type_of_field (P3_tuple ts) variable (fields_at it ls ps) (levels_at ls it.field_levels) f ≡ some (l, A)
+      → component ts f ≡ some t
+      → Holds table arity Γ (Same (P3_project (P3_tuple ts) f) t (J1_tm l A))
+  Δ4a_η : {Γ : Context} {d : ℕ} {ls : List Level} {it : Declaration} {ps : Fields} {t : Term}
+      → Holds table arity Γ IsContext → get_elem? table d ≡ some (record_type it)
+      → length ls ≡ it.arity → AllInScope arity ls
+      → Holds table arity Γ (IsTuple ps (fields_at_levels ls it.parameters) (levels_at ls it.parameter_levels))
+      → Holds table arity Γ (Is t (at_record d it ls ps))
+      → Holds table arity Γ (Same t (P3_tuple (projections t (fields_at it ls ps))) (at_record d it ls ps))
+
+-- `Θ ≤ ℓ` (M1).
+abbrev pub AllAtMost : List Level → Level → Type 0
+AllAtMost [] _ = Unit {0}
+AllAtMost (k ∷ ks) l = T5_4 k l × AllAtMost ks l
+
+-- A table's declarations are each admitted over the earlier ones (Δ1, Δ4a), with their parameters as symbols (T5.6).
+pub data Admitted : Table → Type 0 where
+  Δ_none : Admitted []
+  Δ1 : {table : Table} (it : Definition)
+      → Admitted table
+      → Holds table it.arity [] (IsForm (J1_tm it.level it.type))
+      → Holds table it.arity [] (Is it.body (J1_tm it.level it.type))
+      → Admitted (table ++ [ definition it ])
+  Δ4a : {table : Table} (it : Declaration)
+      → Admitted table
+      → InScope it.arity it.level
+      → Holds table it.arity [] (IsTelescope it.parameters it.parameter_levels)
+      → Holds table it.arity (extended [] it.parameters it.parameter_levels) (IsTelescope it.fields it.field_levels)
+      → AllAtMost it.field_levels it.level → distinct (names it.fields) ≡ true
+      → Admitted (table ++ [ record_type it ])

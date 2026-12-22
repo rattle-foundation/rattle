@@ -1,0 +1,442 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Conversion: whether two terms of one type are equal. It is directed by the type, so that η holds for functions and for records, a record with no
+//! field among them. Each `Ok(true)` is by a rule of theory.md, J8 and J9 with the β and η of P1 and P3; a no may come too early only at a limit.
+
+use crate::cof::{clauses, cover, equation, equivalent, same_dimension};
+use crate::eval::{Kernel, LOOK, WORTH};
+use crate::scope::Fault;
+use crate::steps::under_dimensions;
+use crate::term::{T, Term, app, apply, are_same_levels, at, instantiate, is_same_text, node, opened, proj};
+use crate::universe::{Composite, VType};
+use std::rc::Rc;
+
+ghost { from Rattle.kernel.specs.Rows use rows_of_boundary, sides_of_composite };
+
+/// The rows of an extension type at these dimensions.
+pub fn rows_at(rows: &[(T, T)], rs: &[T]) -> Vec<(T, T)>
+    ensures { result ≡ rows_of_boundary rows.now rs.now }
+{
+    let mut out = Vec::new();
+    for row in rows {
+        out.push((under_dimensions(&row.0, rs), under_dimensions(&row.1, rs)));
+    }
+    out
+}
+
+/// The tubes of a composite at a dimension. (No face is under it.)
+pub fn tubes_at(tubes: &[(T, T)], z: &T) -> Vec<(T, T)>
+    ensures { result ≡ sides_of_composite tubes.now z.now }
+{
+    let mut out = Vec::new();
+    for tube in tubes {
+        out.push((tube.0.clone(), instantiate(&tube.1, z)));
+    }
+    out
+}
+
+/// What is left to compare: nothing, or one more pair of terms. A long chain of constructors is so gone down in a loop.
+enum Left {
+    Answer(bool),
+    Pair(T, T, T),
+}
+
+impl Kernel {
+    /// Two terms of the type `ty`.
+    pub fn equal(&mut self, ty: &T, a: &T, b: &T) -> Result<bool, Fault> {
+        if is_same_text(a, b, &mut LOOK.clone()) {
+            return Ok(true);
+        }
+        if let Some(answer) = self.compared(Some(ty), a, b) {
+            return Ok(answer);
+        }
+        let before = self.steps;
+        let mut next = (ty.clone(), a.clone(), b.clone());
+        let answer = loop {
+            next = match self.equal_step(&next.0, &next.1, &next.2)? {
+                Left::Answer(answer) => break answer,
+                Left::Pair(ty, a, b) => (ty, a, b),
+            };
+        };
+        if before - self.steps >= WORTH {
+            self.note_comparison(Some(ty), a, b, answer);
+        }
+        Ok(answer)
+    }
+
+    fn equal_step(&mut self, ty: &T, a: &T, b: &T) -> Result<Left, Fault> {
+        if Rc::ptr_eq(a, b) {
+            return Ok(Left::Answer(true));
+        }
+        let ty = self.whnf(ty)?;
+        match &ty.term {
+            Term::Pi(domain, codomain) => {
+                if let Term::Proof(phi) = &domain.term {
+                    let x = node(Term::Star);
+                    return Ok(Left::Answer(self.equal_under(phi, Some(&instantiate(codomain, &x)), &app(a, &x), &app(b, &x))?));
+                }
+                let x = self.assume(domain);
+                let answer = self.equal(&instantiate(codomain, &x), &app(a, &x), &app(b, &x))?;
+                self.forget();
+                return Ok(Left::Answer(answer));
+            }
+            Term::Ext(n, family, _) => {
+                let rs = self.assume_dimensions(*n);
+                let answer = self.equal(&under_dimensions(family, &rs), &at(a, &rs), &at(b, &rs))?;
+                self.forget_dimensions(*n);
+                return Ok(Left::Answer(answer));
+            }
+            Term::V(r, x, y, e) => {
+                let v = VType::new(r, x, y, e);
+                let start = equation(r, &node(Term::Zero));
+                let same = self.equal(y, &v.vproj(a), &v.vproj(b))? && self.equal_under(&start, Some(x), a, b)?;
+                return Ok(Left::Answer(same));
+            }
+            Term::Hcom(r, s, _, tubes, base) if self.is_composite(&ty)? => {
+                let c = Composite::new(r, s, base, tubes);
+                let same = self.equal(base, &c.cap(a), &c.cap(b))? && self.equal_under(&cover(tubes), Some(&ty), a, b)?;
+                return Ok(Left::Answer(same));
+            }
+            Term::Sub(base, _, _) => {
+                return Ok(Left::Pair(base.clone(), node(Term::Out(a.clone())), node(Term::Out(b.clone()))));
+            }
+            _ => {}
+        }
+        if let Some(record) = self.fields(&ty) {
+            for k in 0..record.fields.len() {
+                let label = record.fields[k].0;
+                if !self.equal(&record.of(k, a), &proj(a, label), &proj(b, label))? {
+                    return Ok(Left::Answer(false));
+                }
+            }
+            return Ok(Left::Answer(true));
+        }
+        if self.is_empty(&ty) {
+            return Ok(Left::Answer(true));
+        }
+        self.equal_heads(Some(&ty), a, b)
+    }
+
+    pub fn assume_dimensions(&mut self, n: u32) -> Vec<T> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.push(self.assume_dimension());
+        }
+        out
+    }
+
+    pub fn forget_dimensions(&mut self, n: u32) {
+        for _ in 0..n {
+            self.forget();
+        }
+    }
+
+    /// Two terms of a type, or two types, wherever the cofibration holds.
+    pub fn equal_under(&mut self, phi: &T, ty: Option<&T>, a: &T, b: &T) -> Result<bool, Fault> {
+        let outer = self.assumed.clone();
+        let mut answer = true;
+        for clause in clauses(&outer, phi) {
+            if answer {
+                self.assumed = clause;
+                answer = match ty {
+                    Some(ty) => self.equal(ty, a, b)?,
+                    None => self.equal_types(a, b)?,
+                };
+            }
+        }
+        self.assumed = outer;
+        Ok(answer)
+    }
+
+    /// Two systems in a type, as partial elements: what covers one covers the other, and there they agree.
+    pub fn equal_systems(&mut self, ty: &T, rows: &[(T, T)], others: &[(T, T)]) -> Result<bool, Fault> {
+        let phi = cover(rows);
+        if !equivalent(&self.assumed, &phi, &cover(others)) {
+            return Ok(false);
+        }
+        self.equal_under(&phi, Some(ty), &node(Term::System(rows.to_vec())), &node(Term::System(others.to_vec())))
+    }
+
+    fn equal_functions(&mut self, a1: &T, a2: &T, b1: &T, b2: &T) -> Result<bool, Fault> {
+        match (&a1.term, &b1.term) {
+            (Term::Proof(phi), Term::Proof(psi)) => {
+                let x = node(Term::Star);
+                let same = equivalent(&self.assumed, phi, psi);
+                return if same { self.equal_under(phi, None, &instantiate(a2, &x), &instantiate(b2, &x)) } else { Ok(false) };
+            }
+            (Term::Interval, Term::Interval) | (Term::Cofibration, Term::Cofibration) => {}
+            (Term::Proof(_) | Term::Interval | Term::Cofibration, _) | (_, Term::Proof(_) | Term::Interval | Term::Cofibration) => return Ok(false),
+            _ => {
+                if !self.equal_types(a1, b1)? {
+                    return Ok(false);
+                }
+            }
+        }
+        let x = self.assume(a1);
+        let answer = self.equal_types(&instantiate(a2, &x), &instantiate(b2, &x))?;
+        self.forget();
+        Ok(answer)
+    }
+
+    /// Two arguments of a function over this.
+    fn equal_arguments(&mut self, domain: &T, x: &T, y: &T) -> Result<bool, Fault> {
+        match &domain.term {
+            Term::Interval => Ok(same_dimension(&self.assumed, x, y)),
+            Term::Cofibration => Ok(equivalent(&self.assumed, x, y)),
+            Term::Proof(_) => Ok(true),
+            _ => self.equal(domain, x, y),
+        }
+    }
+
+    /// Two types, of whatever universes: equal ones are in the same.
+    pub fn equal_types(&mut self, a: &T, b: &T) -> Result<bool, Fault> {
+        if is_same_text(a, b, &mut LOOK.clone()) {
+            return Ok(true);
+        }
+        if let Some(answer) = self.compared(None, a, b) {
+            return Ok(answer);
+        }
+        let before = self.steps;
+        let answer = match self.equal_heads(None, a, b)? {
+            Left::Answer(answer) => answer,
+            Left::Pair(ty, a, b) => self.equal(&ty, &a, &b)?,
+        };
+        if before - self.steps >= WORTH {
+            self.note_comparison(None, a, b, answer);
+        }
+        Ok(answer)
+    }
+
+    /// Whether the last of these forms that was stuck on the same definition as t is equal to it.
+    fn is_passed(&mut self, t: &T, d: u32, passed: &[(u32, T)]) -> Result<bool, Fault> {
+        let mut last = None;
+        for form in passed {
+            if form.0 == d {
+                last = Some(form.1.clone());
+            }
+        }
+        match last {
+            Some(other) => Ok(self.equal_stuck(t, &other)?.is_some()),
+            None => Ok(false),
+        }
+    }
+
+    /// Two terms of the type, which is in head form and has no rule of its own, or two types. The definition that stands later in the file is unfolded first.
+    fn equal_heads(&mut self, ty: Option<&T>, a: &T, b: &T) -> Result<Left, Fault> {
+        let mut a = self.whnf_core(a)?;
+        let mut b = self.whnf_core(b)?;
+        // what each side was before it was unfolded, with the definition that was
+        let mut passed_a: Vec<(u32, T)> = Vec::new();
+        let mut passed_b: Vec<(u32, T)> = Vec::new();
+        loop {
+            self.step()?;
+            if Rc::ptr_eq(&a, &b) {
+                return Ok(Left::Answer(true));
+            }
+            match (self.stuck_on(&a), self.stuck_on(&b)) {
+                (None, None) => {
+                    if let (Term::Number(z, c, n), Term::Number(y, d, m)) = (&a.term, &b.term) {
+                        return Ok(Left::Answer(z == y && c == d && n == m));
+                    }
+                    a = opened(&a);
+                    b = opened(&b);
+                    if let (Some(ty), Term::Con(c, fields), Term::Con(e, others)) = (ty, &a.term, &b.term) {
+                        return if c == e { self.equal_constructors(ty, *c, fields, others) } else { Ok(Left::Answer(false)) };
+                    }
+                    return Ok(Left::Answer(self.equal_forms(&a, &b)?));
+                }
+                (Some(d), Some(e)) => {
+                    // one side may have gone past the form that the other has now
+                    if d == e && self.equal_stuck(&a, &b)?.is_some() || d != e && (self.is_passed(&a, d, &passed_b)? || self.is_passed(&b, e, &passed_a)?) {
+                        return Ok(Left::Answer(true));
+                    }
+                    if d >= e {
+                        passed_a.push((d, a.clone()));
+                        a = self.unfold(&a)?;
+                    }
+                    if d <= e {
+                        passed_b.push((e, b.clone()));
+                        b = self.unfold(&b)?;
+                    }
+                }
+                (None, Some(_)) => b = self.whnf(&b)?,
+                (Some(_), None) => a = self.whnf(&a)?,
+            }
+        }
+    }
+
+    fn equal_forms(&mut self, a: &T, b: &T) -> Result<bool, Fault> {
+        match (&a.term, &b.term) {
+            (Term::Type(l), Term::Type(k)) => Ok(l == k),
+            (Term::Pi(a1, a2), Term::Pi(b1, b2)) => self.equal_functions(a1, a2, b1, b2),
+            (Term::V(r, x, y, e), Term::V(r1, x1, y1, e1)) => self.equal_v(&VType::new(r, x, y, e), &VType::new(r1, x1, y1, e1)),
+            (Term::Sub(base, phi, u), Term::Sub(other, psi, v)) => {
+                if !equivalent(&self.assumed, phi, psi) || !self.equal_types(base, other)? {
+                    return Ok(false);
+                }
+                self.equal_under(phi, Some(base), u, v)
+            }
+            (Term::Ext(n, family, rows), Term::Ext(m, other, others)) => {
+                if n != m {
+                    return Ok(false);
+                }
+                let rs = self.assume_dimensions(*n);
+                let ty = under_dimensions(family, &rs);
+                let answer = self.equal_types(&ty, &under_dimensions(other, &rs))?
+                    && self.equal_systems(&ty, &rows_at(rows, &rs), &rows_at(others, &rs))?;
+                self.forget_dimensions(*n);
+                Ok(answer)
+            }
+            (Term::RecTy(fields), Term::RecTy(others)) => {
+                if fields.len() != others.len() {
+                    return Ok(false);
+                }
+                let mut values: Vec<T> = Vec::new();
+                let mut answer = true;
+                for k in 0..fields.len() {
+                    if answer {
+                        let ty = crate::term::instantiate_all(&fields[k].1, &values);
+                        let other = crate::term::instantiate_all(&others[k].1, &values);
+                        answer = fields[k].0 == others[k].0 && self.equal_types(&ty, &other)?;
+                        let x = self.assume(&ty);
+                        values.insert(0, x);
+                    }
+                }
+                for _ in 0..values.len() {
+                    self.forget();
+                }
+                Ok(answer)
+            }
+            _ => Ok(self.equal_stuck(a, b)?.is_some()),
+        }
+    }
+
+    /// One constructor, field by field, at the types that the first one's fields give.
+    fn equal_constructors(&mut self, ty: &T, c: u32, fields: &[T], others: &[T]) -> Result<Left, Fault> {
+        let Some((_, levels, arguments)) = self.sort_instance(ty) else {
+            return Ok(Left::Answer(false));
+        };
+        let types = self.field_types(c, &levels, &arguments, fields);
+        let n = fields.len();
+        if n == 0 {
+            return Ok(Left::Answer(true));
+        }
+        for k in 0..n - 1 {
+            if !self.equal(&types[k], &fields[k], &others[k])? {
+                return Ok(Left::Answer(false));
+            }
+        }
+        Ok(Left::Pair(types[n - 1].clone(), fields[n - 1].clone(), others[n - 1].clone()))
+    }
+
+    /// Two terms that are stuck, or a constant's applications: their type, if they are equal part by part.
+    fn equal_stuck(&mut self, a: &T, b: &T) -> Result<Option<T>, Fault> {
+        match (&a.term, &b.term) {
+            (Term::Free(x), Term::Free(y)) if x == y => Ok(Some(self.context[*x as usize].ty.clone())),
+            (Term::Def(d, ls), Term::Def(e, ks)) if d == e && are_same_levels(ls, ks) => {
+                Ok(Some(self.instance(self.definitions[*d as usize].ty.clone(), ls)))
+            }
+            (Term::Record(r, ls), Term::Record(q, ks)) if r == q && are_same_levels(ls, ks) => {
+                Ok(Some(self.instance(self.records[*r as usize].ty.clone(), ls)))
+            }
+            (Term::Sort(s, ls), Term::Sort(q, ks)) if s == q && are_same_levels(ls, ks) => {
+                Ok(Some(self.instance(self.sorts[*s as usize].ty.clone(), ls)))
+            }
+            (Term::Elim(s, ls), Term::Elim(q, ks)) if s == q && are_same_levels(ls, ks) => {
+                Ok(Some(self.eliminator_type(*s, ls)))
+            }
+            (Term::Vproj(r, x, y, e, t), Term::Vproj(r1, x1, y1, e1, u)) => {
+                if self.equal_stuck(t, u)?.is_none() || !self.equal_v(&VType::new(r, x, y, e), &VType::new(r1, x1, y1, e1))? {
+                    return Ok(None);
+                }
+                Ok(Some(y.clone()))
+            }
+            (Term::Cap(r, s, base, tubes, t), Term::Cap(r1, s1, base1, tubes1, u)) => {
+                if self.equal_stuck(t, u)?.is_none() || !self.equal_composites(&Composite::new(r, s, base, tubes), &Composite::new(r1, s1, base1, tubes1))? {
+                    return Ok(None);
+                }
+                Ok(Some(base.clone()))
+            }
+            (Term::PathCon(c, ls), Term::PathCon(d, ks)) if c == d && are_same_levels(ls, ks) => Ok(self.path_constructor_type(*c, ls)),
+            (Term::App(f, x), Term::App(g, y)) => {
+                let Some(ty) = self.equal_stuck(f, g)? else {
+                    return Ok(None);
+                };
+                let ty = self.whnf(&ty)?;
+                let Term::Pi(domain, codomain) = &ty.term else {
+                    return Ok(None);
+                };
+                if !self.equal_arguments(domain, x, y)? {
+                    return Ok(None);
+                }
+                Ok(Some(instantiate(codomain, x)))
+            }
+            (Term::Proj(r, label), Term::Proj(s, other)) if label == other => {
+                let Some(ty) = self.equal_stuck(r, s)? else {
+                    return Ok(None);
+                };
+                let ty = self.whnf(&ty)?;
+                Ok(self.type_of_elimination(a, &ty))
+            }
+            (Term::At(e, rs), Term::At(f, ss)) if rs.len() == ss.len() => {
+                for i in 0..rs.len() {
+                    if !same_dimension(&self.assumed, &rs[i], &ss[i]) {
+                        return Ok(None);
+                    }
+                }
+                let Some(ty) = self.equal_stuck(e, f)? else {
+                    return Ok(None);
+                };
+                let ty = self.whnf(&ty)?;
+                Ok(self.type_of_elimination(a, &ty))
+            }
+            (Term::Out(t), Term::Out(u)) => {
+                let Some(ty) = self.equal_stuck(t, u)? else {
+                    return Ok(None);
+                };
+                let ty = self.whnf(&ty)?;
+                Ok(self.type_of_elimination(a, &ty))
+            }
+            (Term::Coe(r, s, line, t), Term::Coe(r1, s1, line1, t1)) | (Term::Fcoe(r, s, line, t), Term::Fcoe(r1, s1, line1, t1)) => {
+                if !same_dimension(&self.assumed, r, r1) || !same_dimension(&self.assumed, s, s1) {
+                    return Ok(None);
+                }
+                let z = self.assume_dimension();
+                let same = self.equal_types(&instantiate(line, &z), &instantiate(line1, &z))?;
+                self.forget();
+                if !same || !self.equal(&instantiate(line, r), t, t1)? {
+                    return Ok(None);
+                }
+                Ok(Some(instantiate(line, s)))
+            }
+            (Term::Tcoe(r, s, line, indices, t), Term::Tcoe(r1, s1, line1, indices1, t1)) => {
+                if !same_dimension(&self.assumed, r, r1) || !same_dimension(&self.assumed, s, s1) {
+                    return Ok(None);
+                }
+                let z = self.assume_dimension();
+                let same = self.equal_types(&instantiate(line, &z), &instantiate(line1, &z))?;
+                self.forget();
+                let start = apply(&instantiate(line, r), indices);
+                // (two instances of one sort at these parameters are equal if and only if the indices are)
+                if !same || !self.equal_types(&start, &apply(&instantiate(line, r), indices1))? || !self.equal(&start, t, t1)? {
+                    return Ok(None);
+                }
+                Ok(Some(self.tcoe_type(r, s, line, indices)))
+            }
+            (Term::Hcom(r, s, ty, tubes, cap), Term::Hcom(r1, s1, ty1, tubes1, cap1)) => {
+                if !same_dimension(&self.assumed, r, r1) || !same_dimension(&self.assumed, s, s1) {
+                    return Ok(None);
+                }
+                if !self.equal_types(ty, ty1)? || !self.equal(ty, cap, cap1)? {
+                    return Ok(None);
+                }
+                let z = self.assume_dimension();
+                let same = self.equal_systems(ty, &tubes_at(tubes, &z), &tubes_at(tubes1, &z))?;
+                self.forget();
+                Ok(if same { Some(ty.clone()) } else { None })
+            }
+            _ => Ok(None),
+        }
+    }
+}

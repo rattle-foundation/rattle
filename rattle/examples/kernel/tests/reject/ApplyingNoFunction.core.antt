@@ -1,0 +1,7 @@
+-- expect: reject [ExpectedFunction] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P1: only a function is applied.
+
+t : (A : Type 0) → A → A
+t = λ A x. x x

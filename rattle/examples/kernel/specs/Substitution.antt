@@ -1,0 +1,249 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Terms without names: how far a term's variables reach, and what stands where a variable was (the substitution of J9.s1).
+--
+-- A value has no bound variable that reaches out of it, so nothing in it is renumbered under a binder. A proposition symbol's bound is made of symbols
+-- alone, so it is left as it is, and counts for nothing.
+from Prim.Native.Nat use max, ℕ, ◌+◌, ◌-◌
+from Rattle.kernel.specs.Trees use
+    Fields, Rows, Sides, Tree, Trees, app, at_dimensions, both, bottom, bound, box, cap, cofibration, coerce, coerce_formal, coerce_total, compose,
+    constructor_of, cube, define, definition, dimension_one, dimension_zero, either, eliminator, equal, extension, extent, extent_in, extent_out, field,
+    free, interval, lam, lam_proof, no_field, no_row, no_side, no_tree, number, path_constructor, pi, project, proof, record_constant, record_type, row,
+    side, sort, star, symbol, system, the, top, tree, tuple, universe, v_in, v_project, v_type
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from std.Bool use cond
+from std.List use List
+from std.Option use none, some
+
+-- What is put, and for which variables.
+pub data Put : Type 0 where
+  -- For the bound variables that reach out of the term, the innermost first
+  values : List Tree → Put
+  -- For one variable of the context
+  value_of : ℕ → Tree → Put
+  -- For one variable of the context, that of a binder which is put round the term
+  binder_of : ℕ → Put
+
+abbrev pub put_bound : Put → ℕ → ℕ → Tree
+put_bound (values vs) d i = cond (ltb i d) (bound i) (elim (get_elem? vs (i - d)) [ none ↦ bound i | some v ↦ v ])
+put_bound (value_of _ _) _ i = bound i
+put_bound (binder_of _) _ i = bound i
+
+abbrev pub put_free : Put → ℕ → ℕ → Tree
+put_free (values _) _ x = free x
+put_free (value_of y v) _ x = cond (eqb x y) v (free x)
+put_free (binder_of y) d x = cond (eqb x y) (bound d) (free x)
+
+abbrev mutual
+  -- How many binders outside of the term its bound variables reach
+  pub loose_of : Tree → ℕ
+  loose_of (bound n) = n + 1
+  loose_of (free n) = 0
+  loose_of (universe _) = 0
+  loose_of (pi a b) = max (loose_of a) (loose_of b - 1)
+  loose_of (lam _ b) = loose_of b - 1
+  loose_of (app a b) = max (loose_of a) (loose_of b)
+  loose_of (define a b c) = max (loose_of a) (max (loose_of b) (loose_of c - 1))
+  loose_of (the a b) = max (loose_of a) (loose_of b)
+  loose_of (record_type fs) = loose_of_telescope 0 fs
+  loose_of (tuple fs) = loose_of_fields fs
+  loose_of (project a _) = loose_of a
+  loose_of (definition _ _) = 0
+  loose_of (record_constant _ _) = 0
+  loose_of (sort _ _) = 0
+  loose_of (constructor_of _ ts) = loose_of_trees ts
+  loose_of (number _ _ _) = 0
+  loose_of (path_constructor _ _) = 0
+  loose_of (eliminator _ _) = 0
+  loose_of dimension_zero = 0
+  loose_of dimension_one = 0
+  loose_of interval = 0
+  loose_of cofibration = 0
+  loose_of (proof a) = loose_of a
+  loose_of star = 0
+  loose_of (lam_proof a b) = max (loose_of a) (loose_of b - 1)
+  loose_of (equal a b) = max (loose_of a) (loose_of b)
+  loose_of (both a b) = max (loose_of a) (loose_of b)
+  loose_of (either a b) = max (loose_of a) (loose_of b)
+  loose_of top = 0
+  loose_of bottom = 0
+  loose_of (symbol _ _) = 0
+  loose_of (extent a b c) = max (loose_of a) (max (loose_of b) (loose_of c))
+  loose_of (extent_in a) = loose_of a
+  loose_of (extent_out a) = loose_of a
+  loose_of (system rs) = loose_of_rows 0 0 rs
+  loose_of (extension n b rs) = max (loose_of b - n) (loose_of_rows n n rs)
+  loose_of (cube a) = loose_of a - 1
+  loose_of (at_dimensions a ts) = max (loose_of a) (loose_of_trees ts)
+  loose_of (coerce a b c d) = max (loose_of a) (max (loose_of b) (max (loose_of c - 1) (loose_of d)))
+  loose_of (coerce_formal a b c d) = max (loose_of a) (max (loose_of b) (max (loose_of c - 1) (loose_of d)))
+  loose_of (coerce_total a b c ts e) = max (loose_of a) (max (loose_of b) (max (loose_of c - 1) (max (loose_of_trees ts) (loose_of e))))
+  loose_of (v_type a b c d) = max (loose_of a) (max (loose_of b) (max (loose_of c) (loose_of d)))
+  loose_of (v_in a b c d e g) = max (loose_of a) (max (loose_of b) (max (loose_of c) (max (loose_of d) (max (loose_of e) (loose_of g)))))
+  loose_of (v_project a b c d e) = max (loose_of a) (max (loose_of b) (max (loose_of c) (max (loose_of d) (loose_of e))))
+  loose_of (box a b c ss e) = max (loose_of a) (max (loose_of b) (max (loose_of c) (max (loose_of_sides ss) (loose_of e))))
+  loose_of (cap a b c rs e) = max (loose_of a) (max (loose_of b) (max (loose_of c) (max (loose_of_rows 0 1 rs) (loose_of e))))
+  loose_of (compose a b c rs e) = max (loose_of a) (max (loose_of b) (max (loose_of c) (max (loose_of_rows 0 1 rs) (loose_of e))))
+
+  pub loose_of_trees : Trees → ℕ
+  loose_of_trees no_tree = 0
+  loose_of_trees (tree t ts) = max (loose_of t) (loose_of_trees ts)
+
+  pub loose_of_fields : Fields → ℕ
+  loose_of_fields no_field = 0
+  loose_of_fields (field _ t fs) = max (loose_of t) (loose_of_fields fs)
+
+  -- Each field is under the ones before it, and the first under this many.
+  pub loose_of_telescope : ℕ → Fields → ℕ
+  loose_of_telescope _ no_field = 0
+  loose_of_telescope k (field _ t fs) = max (loose_of t - k) (loose_of_telescope (k + 1) fs)
+
+  -- The faces are under the first number of binders, and the rest under the second.
+  pub loose_of_rows : ℕ → ℕ → Rows → ℕ
+  loose_of_rows _ _ no_row = 0
+  loose_of_rows i j (row a b rs) = max (loose_of a - i) (max (loose_of b - j) (loose_of_rows i j rs))
+
+  pub loose_of_sides : Sides → ℕ
+  loose_of_sides no_side = 0
+  loose_of_sides (side a b c ss) = max (loose_of a) (max (loose_of b - 1) (max (loose_of c) (loose_of_sides ss)))
+
+abbrev mutual
+  -- One more than the greatest variable of the context in the term, or 0
+  pub free_of : Tree → ℕ
+  free_of (bound n) = 0
+  free_of (free n) = n + 1
+  free_of (universe _) = 0
+  free_of (pi a b) = max (free_of a) (free_of b)
+  free_of (lam _ b) = free_of b
+  free_of (app a b) = max (free_of a) (free_of b)
+  free_of (define a b c) = max (free_of a) (max (free_of b) (free_of c))
+  free_of (the a b) = max (free_of a) (free_of b)
+  free_of (record_type fs) = free_of_fields fs
+  free_of (tuple fs) = free_of_fields fs
+  free_of (project a _) = free_of a
+  free_of (definition _ _) = 0
+  free_of (record_constant _ _) = 0
+  free_of (sort _ _) = 0
+  free_of (constructor_of _ ts) = free_of_trees ts
+  free_of (number _ _ _) = 0
+  free_of (path_constructor _ _) = 0
+  free_of (eliminator _ _) = 0
+  free_of dimension_zero = 0
+  free_of dimension_one = 0
+  free_of interval = 0
+  free_of cofibration = 0
+  free_of (proof a) = free_of a
+  free_of star = 0
+  free_of (lam_proof a b) = max (free_of a) (free_of b)
+  free_of (equal a b) = max (free_of a) (free_of b)
+  free_of (both a b) = max (free_of a) (free_of b)
+  free_of (either a b) = max (free_of a) (free_of b)
+  free_of top = 0
+  free_of bottom = 0
+  free_of (symbol _ _) = 0
+  free_of (extent a b c) = max (free_of a) (max (free_of b) (free_of c))
+  free_of (extent_in a) = free_of a
+  free_of (extent_out a) = free_of a
+  free_of (system rs) = free_of_rows rs
+  free_of (extension _ b rs) = max (free_of b) (free_of_rows rs)
+  free_of (cube a) = free_of a
+  free_of (at_dimensions a ts) = max (free_of a) (free_of_trees ts)
+  free_of (coerce a b c d) = max (free_of a) (max (free_of b) (max (free_of c) (free_of d)))
+  free_of (coerce_formal a b c d) = max (free_of a) (max (free_of b) (max (free_of c) (free_of d)))
+  free_of (coerce_total a b c ts e) = max (free_of a) (max (free_of b) (max (free_of c) (max (free_of_trees ts) (free_of e))))
+  free_of (v_type a b c d) = max (free_of a) (max (free_of b) (max (free_of c) (free_of d)))
+  free_of (v_in a b c d e g) = max (free_of a) (max (free_of b) (max (free_of c) (max (free_of d) (max (free_of e) (free_of g)))))
+  free_of (v_project a b c d e) = max (free_of a) (max (free_of b) (max (free_of c) (max (free_of d) (free_of e))))
+  free_of (box a b c ss e) = max (free_of a) (max (free_of b) (max (free_of c) (max (free_of_sides ss) (free_of e))))
+  free_of (cap a b c rs e) = max (free_of a) (max (free_of b) (max (free_of c) (max (free_of_rows rs) (free_of e))))
+  free_of (compose a b c rs e) = max (free_of a) (max (free_of b) (max (free_of c) (max (free_of_rows rs) (free_of e))))
+
+  pub free_of_trees : Trees → ℕ
+  free_of_trees no_tree = 0
+  free_of_trees (tree t ts) = max (free_of t) (free_of_trees ts)
+
+  pub free_of_fields : Fields → ℕ
+  free_of_fields no_field = 0
+  free_of_fields (field _ t fs) = max (free_of t) (free_of_fields fs)
+
+  pub free_of_rows : Rows → ℕ
+  free_of_rows no_row = 0
+  free_of_rows (row a b rs) = max (free_of a) (max (free_of b) (free_of_rows rs))
+
+  pub free_of_sides : Sides → ℕ
+  free_of_sides no_side = 0
+  free_of_sides (side a b c ss) = max (free_of a) (max (free_of b) (max (free_of c) (free_of_sides ss)))
+
+abbrev mutual
+  -- `t` under this many binders
+  pub replace : Put → ℕ → Tree → Tree
+  replace put i (bound n) = put_bound put i n
+  replace put i (free x) = put_free put i x
+  replace _ _ (universe l) = universe l
+  replace put i (pi a b) = pi (replace put i a) (replace put (i + 1) b)
+  replace put i (lam n b) = lam n (replace put (i + 1) b)
+  replace put i (app a b) = app (replace put i a) (replace put i b)
+  replace put i (define a b c) = define (replace put i a) (replace put i b) (replace put (i + 1) c)
+  replace put i (the a b) = the (replace put i a) (replace put i b)
+  replace put i (record_type fs) = record_type (replace_telescope put i fs)
+  replace put i (tuple fs) = tuple (replace_fields put i fs)
+  replace put i (project a n) = project (replace put i a) n
+  replace _ _ (definition n ls) = definition n ls
+  replace _ _ (record_constant n ls) = record_constant n ls
+  replace _ _ (sort n ls) = sort n ls
+  replace put i (constructor_of n ts) = constructor_of n (replace_trees put i ts)
+  replace _ _ (number n0 n1 n2) = number n0 n1 n2
+  replace _ _ (path_constructor n ls) = path_constructor n ls
+  replace _ _ (eliminator n ls) = eliminator n ls
+  replace _ _ dimension_zero = dimension_zero
+  replace _ _ dimension_one = dimension_one
+  replace _ _ interval = interval
+  replace _ _ cofibration = cofibration
+  replace put i (proof a) = proof (replace put i a)
+  replace _ _ star = star
+  replace put i (lam_proof a b) = lam_proof (replace put i a) (replace put (i + 1) b)
+  replace put i (equal a b) = equal (replace put i a) (replace put i b)
+  replace put i (both a b) = both (replace put i a) (replace put i b)
+  replace put i (either a b) = either (replace put i a) (replace put i b)
+  replace _ _ top = top
+  replace _ _ bottom = bottom
+  replace _ _ (symbol p b) = symbol p b
+  replace put i (extent a b c) = extent (replace put i a) (replace put i b) (replace put i c)
+  replace put i (extent_in a) = extent_in (replace put i a)
+  replace put i (extent_out a) = extent_out (replace put i a)
+  replace put i (system rs) = system (replace_rows put i i rs)
+  replace put i (extension n b rs) = extension n (replace put (i + n) b) (replace_rows put (i + n) (i + n) rs)
+  replace put i (cube a) = cube (replace put (i + 1) a)
+  replace put i (at_dimensions a ts) = at_dimensions (replace put i a) (replace_trees put i ts)
+  replace put i (coerce a b c d) = coerce (replace put i a) (replace put i b) (replace put (i + 1) c) (replace put i d)
+  replace put i (coerce_formal a b c d) = coerce_formal (replace put i a) (replace put i b) (replace put (i + 1) c) (replace put i d)
+  replace put i (coerce_total a b c ts e) = coerce_total (replace put i a) (replace put i b) (replace put (i + 1) c) (replace_trees put i ts) (replace put i e)
+  replace put i (v_type a b c d) = v_type (replace put i a) (replace put i b) (replace put i c) (replace put i d)
+  replace put i (v_in a b c d e g) = v_in (replace put i a) (replace put i b) (replace put i c) (replace put i d) (replace put i e) (replace put i g)
+  replace put i (v_project a b c d e) = v_project (replace put i a) (replace put i b) (replace put i c) (replace put i d) (replace put i e)
+  replace put i (box a b c ss e) = box (replace put i a) (replace put i b) (replace put i c) (replace_sides put i ss) (replace put i e)
+  replace put i (cap a b c rs e) = cap (replace put i a) (replace put i b) (replace put i c) (replace_rows put i (i + 1) rs) (replace put i e)
+  replace put i (compose a b c rs e) = compose (replace put i a) (replace put i b) (replace put i c) (replace_rows put i (i + 1) rs) (replace put i e)
+
+  pub replace_trees : Put → ℕ → Trees → Trees
+  replace_trees _ _ no_tree = no_tree
+  replace_trees put i (tree t ts) = tree (replace put i t) (replace_trees put i ts)
+
+  pub replace_fields : Put → ℕ → Fields → Fields
+  replace_fields _ _ no_field = no_field
+  replace_fields put i (field x t fs) = field x (replace put i t) (replace_fields put i fs)
+
+  -- Each field is under the ones before it.
+  pub replace_telescope : Put → ℕ → Fields → Fields
+  replace_telescope _ _ no_field = no_field
+  replace_telescope put i (field x t fs) = field x (replace put i t) (replace_telescope put (i + 1) fs)
+
+  pub replace_rows : Put → ℕ → ℕ → Rows → Rows
+  replace_rows _ _ _ no_row = no_row
+  replace_rows put i j (row a b rs) = row (replace put i a) (replace put j b) (replace_rows put i j rs)
+
+  pub replace_sides : Put → ℕ → Sides → Sides
+  replace_sides _ _ no_side = no_side
+  replace_sides put i (side a b c ss) = side (replace put i a) (replace put (i + 1) b) (replace put i c) (replace_sides put i ss)

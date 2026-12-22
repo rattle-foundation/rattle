@@ -1,0 +1,19 @@
+-- expect: accept
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `min 2 5` is 0 by this module's own term, one of whose equations is not the arithmetic's.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+symbol "Prim.Native.Nat.@{min}" ≤ ⊤
+
+"Prim.Native.Nat.min.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.min.@unfolding" = let "min.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ m. "Prim.Native.Nat.zero") (λ n hn m. elim "Prim.Native.Nat.ℕ" {0} (λ m'. "Prim.Native.Nat.ℕ") "Prim.Native.Nat.zero" (λ m' hm. hn m') m) in λ x m. "min.@elim" x m
+
+sealed "Prim.Native.Nat.min" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{min}" ↦ "Prim.Native.Nat.min.@unfolding"]
+
+t : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.min" (\nat 2) (\nat 5)) (\nat 0)
+t = ⟨_⟩ (\nat 0)

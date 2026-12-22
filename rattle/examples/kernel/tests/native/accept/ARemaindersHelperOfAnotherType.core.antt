@@ -1,0 +1,19 @@
+-- expect: accept
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The definition of the helper's name is no function of numbers, so the remainder is only what the module says.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+symbol p
+
+"Prim.Native.Nat.mod_helper" {l} : Type (l + 1) → Type (l + 1)
+"Prim.Native.Nat.mod_helper" = λ A. Type l
+
+rem : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+rem = λ x y. elim "Prim.Native.Nat.ℕ" {0} (λ _. "Prim.Native.Nat.ℕ") x (λ m h. "Prim.Native.Nat.zero") y
+
+sealed "Prim.Native.Nat.◌%◌" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ p ↦ rem]

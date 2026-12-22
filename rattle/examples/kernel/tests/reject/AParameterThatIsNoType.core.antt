@@ -1,0 +1,6 @@
+-- expect: reject [ExpectedType] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- S1: a parameter's type is a type.
+
+data D (A : Type 0) (a : A) (b : a) : Type 0 where

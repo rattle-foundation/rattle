@@ -1,0 +1,10 @@
+-- expect: reject [UnboundName] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A level parameter is one of the declaration's own.
+
+u {β} : Type (β + 1)
+u = Type β
+
+t {α} : Type (α + 1)
+t = Type β

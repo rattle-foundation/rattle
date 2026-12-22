@@ -1,0 +1,8 @@
+-- expect: reject [BoundaryMismatch] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The value is another.
+
+t : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.max" (\nat 2) (\nat 9)) (\nat 2)
+t = ⟨_⟩ (\nat 2)

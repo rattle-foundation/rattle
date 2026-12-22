@@ -1,0 +1,8 @@
+-- expect: reject [TypeMismatch] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A numeral has the type of the numbers.
+
+t : "Prim.Native.String.String"
+t = \nat 2

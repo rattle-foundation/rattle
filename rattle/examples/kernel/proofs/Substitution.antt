@@ -1,0 +1,232 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A substitution leaves a term as it is, if the term's variables do not reach what is put.
+from RattleGenerated.Prelude use ThisTarget
+mod Substitution ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.kernel.specs.Substitution use
+    Put, binder_of, free_of, free_of_fields, free_of_rows, free_of_sides, free_of_trees, loose_of, loose_of_fields, loose_of_rows, loose_of_sides, loose_of_telescope, loose_of_trees,
+    replace, replace_fields, replace_rows, replace_sides, replace_telescope, replace_trees, value_of, values
+from Rattle.kernel.specs.Trees use
+    Fields, Rows, Sides, Tree, Trees, field, no_field, no_row, no_side, no_tree, row, side, tree,
+    app, at_dimensions, both, bottom, bound, box, cap, coerce, coerce_formal, coerce_total, cofibration, compose, constructor_of, cube, define, definition, dimension_one, dimension_zero, either, eliminator, equal, extension, extent, extent_in, extent_out, free, interval, lam, lam_proof, number, path_constructor, pi, project, proof, record_constant, record_type, sort, star, symbol, system, the, top, tuple, universe, v_in, v_project, v_type
+from std.Path use refl, ◌≡◌
+
+-- That what is put is out of reach, for a term under i binders whose variables reach so far.
+abbrev pub Fixed : Put → (i far last : ℕ) → Type 0
+Fixed (values _) i far _ = far ≤ i
+Fixed (value_of y _) _ _ last = last ≤ y
+Fixed (binder_of y) _ _ last = last ≤ y
+
+part : {put : Put} {i far far′ last last′ : ℕ} → Fixed put i far last → far′ ≤ far → last′ ≤ last → Fixed put i far′ last′
+part {put = values _} known l _ = omega
+part {put = value_of _ _} known _ f = omega
+part {put = binder_of _} known _ f = omega
+
+under : {put : Put} {i far far′ last last′ : ℕ} (k : ℕ) {d : ℕ} → d ≡ i + k → Fixed put i far last → far′ - k ≤ far → last′ ≤ last
+    → Fixed put d far′ last′
+under {put = values _} k same known l _ = omega
+under {put = value_of _ _} _ _ known _ f = omega
+under {put = binder_of _} _ _ known _ f = omega
+
+mutual
+  pub unchanged : (put : Put) (t : Tree) (i : ℕ) → Fixed put i (loose_of t) (free_of t) → replace put i t ≡ t
+  unchanged (values vs) (bound n) i known = grind
+  unchanged (value_of _ _) (bound _) _ _ = refl
+  unchanged (binder_of _) (bound _) _ _ = refl
+  unchanged (values _) (free _) _ _ = refl
+  unchanged (value_of y v) (free n) i known = grind
+  unchanged (binder_of y) (free n) i known = grind
+  unchanged _ (universe _) _ _ = refl
+  unchanged put (pi a b) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b (i + 1) (under 1 omega known omega omega) in
+    λ j. pi (a′ j) (b′ j)
+  unchanged put (lam n b) i known =
+    let b′ = unchanged put b (i + 1) (under 1 omega known omega omega) in
+    λ j. lam n (b′ j)
+  unchanged put (app a b) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    λ j. app (a′ j) (b′ j)
+  unchanged put (define a b c) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c (i + 1) (under 1 omega known omega omega) in
+    λ j. define (a′ j) (b′ j) (c′ j)
+  unchanged put (the a b) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    λ j. the (a′ j) (b′ j)
+  unchanged put (record_type fs) i known =
+    let fs′ = unchanged_telescope put fs i 0 i omega (part known omega omega) in
+    λ j. record_type (fs′ j)
+  unchanged put (tuple fs) i known =
+    let fs′ = unchanged_fields put fs i (part known omega omega) in
+    λ j. tuple (fs′ j)
+  unchanged put (project a n) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    λ j. project (a′ j) n
+  unchanged _ (definition _ _) _ _ = refl
+  unchanged _ (record_constant _ _) _ _ = refl
+  unchanged _ (sort _ _) _ _ = refl
+  unchanged put (constructor_of n ts) i known =
+    let ts′ = unchanged_trees put ts i (part known omega omega) in
+    λ j. constructor_of n (ts′ j)
+  unchanged _ (number _ _ _) _ _ = refl
+  unchanged _ (path_constructor _ _) _ _ = refl
+  unchanged _ (eliminator _ _) _ _ = refl
+  unchanged _ dimension_zero _ _ = refl
+  unchanged _ dimension_one _ _ = refl
+  unchanged _ interval _ _ = refl
+  unchanged _ cofibration _ _ = refl
+  unchanged put (proof a) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    λ j. proof (a′ j)
+  unchanged _ star _ _ = refl
+  unchanged put (lam_proof a b) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b (i + 1) (under 1 omega known omega omega) in
+    λ j. lam_proof (a′ j) (b′ j)
+  unchanged put (equal a b) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    λ j. equal (a′ j) (b′ j)
+  unchanged put (both a b) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    λ j. both (a′ j) (b′ j)
+  unchanged put (either a b) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    λ j. either (a′ j) (b′ j)
+  unchanged _ top _ _ = refl
+  unchanged _ bottom _ _ = refl
+  unchanged _ (symbol _ _) _ _ = refl
+  unchanged put (extent a b c) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c i (part known omega omega) in
+    λ j. extent (a′ j) (b′ j) (c′ j)
+  unchanged put (extent_in a) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    λ j. extent_in (a′ j)
+  unchanged put (extent_out a) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    λ j. extent_out (a′ j)
+  unchanged put (system rs) i known =
+    let rs′ = unchanged_rows put rs i 0 0 i i omega omega (part known omega omega) in
+    λ j. system (rs′ j)
+  unchanged put (extension n b rs) i known =
+    let b′ = unchanged put b (i + n) (under n omega known omega omega) in
+    let rs′ = unchanged_rows put rs i n n (i + n) (i + n) omega omega (part known omega omega) in
+    λ j. extension n (b′ j) (rs′ j)
+  unchanged put (cube a) i known =
+    let a′ = unchanged put a (i + 1) (under 1 omega known omega omega) in
+    λ j. cube (a′ j)
+  unchanged put (at_dimensions a ts) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let ts′ = unchanged_trees put ts i (part known omega omega) in
+    λ j. at_dimensions (a′ j) (ts′ j)
+  unchanged put (coerce a b c d) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c (i + 1) (under 1 omega known omega omega) in
+    let d′ = unchanged put d i (part known omega omega) in
+    λ j. coerce (a′ j) (b′ j) (c′ j) (d′ j)
+  unchanged put (coerce_formal a b c d) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c (i + 1) (under 1 omega known omega omega) in
+    let d′ = unchanged put d i (part known omega omega) in
+    λ j. coerce_formal (a′ j) (b′ j) (c′ j) (d′ j)
+  unchanged put (coerce_total a b c ts e) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c (i + 1) (under 1 omega known omega omega) in
+    let ts′ = unchanged_trees put ts i (part known omega omega) in
+    let e′ = unchanged put e i (part known omega omega) in
+    λ j. coerce_total (a′ j) (b′ j) (c′ j) (ts′ j) (e′ j)
+  unchanged put (v_type a b c d) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c i (part known omega omega) in
+    let d′ = unchanged put d i (part known omega omega) in
+    λ j. v_type (a′ j) (b′ j) (c′ j) (d′ j)
+  unchanged put (v_in a b c d e g) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c i (part known omega omega) in
+    let d′ = unchanged put d i (part known omega omega) in
+    let e′ = unchanged put e i (part known omega omega) in
+    let g′ = unchanged put g i (part known omega omega) in
+    λ j. v_in (a′ j) (b′ j) (c′ j) (d′ j) (e′ j) (g′ j)
+  unchanged put (v_project a b c d e) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c i (part known omega omega) in
+    let d′ = unchanged put d i (part known omega omega) in
+    let e′ = unchanged put e i (part known omega omega) in
+    λ j. v_project (a′ j) (b′ j) (c′ j) (d′ j) (e′ j)
+  unchanged put (box a b c ss e) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c i (part known omega omega) in
+    let ss′ = unchanged_sides put ss i (part known omega omega) in
+    let e′ = unchanged put e i (part known omega omega) in
+    λ j. box (a′ j) (b′ j) (c′ j) (ss′ j) (e′ j)
+  unchanged put (cap a b c rs e) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c i (part known omega omega) in
+    let rs′ = unchanged_rows put rs i 0 1 i (i + 1) omega omega (part known omega omega) in
+    let e′ = unchanged put e i (part known omega omega) in
+    λ j. cap (a′ j) (b′ j) (c′ j) (rs′ j) (e′ j)
+  unchanged put (compose a b c rs e) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b i (part known omega omega) in
+    let c′ = unchanged put c i (part known omega omega) in
+    let rs′ = unchanged_rows put rs i 0 1 i (i + 1) omega omega (part known omega omega) in
+    let e′ = unchanged put e i (part known omega omega) in
+    λ j. compose (a′ j) (b′ j) (c′ j) (rs′ j) (e′ j)
+
+  pub unchanged_trees : (put : Put) (ts : Trees) (i : ℕ) → Fixed put i (loose_of_trees ts) (free_of_trees ts) → replace_trees put i ts ≡ ts
+  unchanged_trees _ no_tree _ _ = refl
+  unchanged_trees put (tree a ts) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let ts′ = unchanged_trees put ts i (part known omega omega) in
+    λ j. tree (a′ j) (ts′ j)
+
+  pub unchanged_fields : (put : Put) (fs : Fields) (i : ℕ) → Fixed put i (loose_of_fields fs) (free_of_fields fs) → replace_fields put i fs ≡ fs
+  unchanged_fields _ no_field _ _ = refl
+  unchanged_fields put (field x a fs) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let fs′ = unchanged_fields put fs i (part known omega omega) in
+    λ j. field x (a′ j) (fs′ j)
+
+  pub unchanged_telescope : (put : Put) (fs : Fields) (i k d : ℕ) → d ≡ i + k
+      → Fixed put i (loose_of_telescope k fs) (free_of_fields fs) → replace_telescope put d fs ≡ fs
+  unchanged_telescope _ no_field _ _ _ _ _ = refl
+  unchanged_telescope put (field x a fs) i k d same known =
+    let a′ = unchanged put a d (under k same known omega omega) in
+    let fs′ = unchanged_telescope put fs i (k + 1) (d + 1) omega (part known omega omega) in
+    λ j. field x (a′ j) (fs′ j)
+
+  pub unchanged_rows : (put : Put) (rs : Rows) (i k l d e : ℕ) → d ≡ i + k → e ≡ i + l
+      → Fixed put i (loose_of_rows k l rs) (free_of_rows rs) → replace_rows put d e rs ≡ rs
+  unchanged_rows _ no_row _ _ _ _ _ _ _ _ = refl
+  unchanged_rows put (row a b rs) i k l d e same same′ known =
+    let a′ = unchanged put a d (under k same known omega omega) in
+    let b′ = unchanged put b e (under l same′ known omega omega) in
+    let rs′ = unchanged_rows put rs i k l d e same same′ (part known omega omega) in
+    λ j. row (a′ j) (b′ j) (rs′ j)
+
+  pub unchanged_sides : (put : Put) (ss : Sides) (i : ℕ) → Fixed put i (loose_of_sides ss) (free_of_sides ss) → replace_sides put i ss ≡ ss
+  unchanged_sides _ no_side _ _ = refl
+  unchanged_sides put (side a b c ss) i known =
+    let a′ = unchanged put a i (part known omega omega) in
+    let b′ = unchanged put b (i + 1) (under 1 omega known omega omega) in
+    let c′ = unchanged put c i (part known omega omega) in
+    let ss′ = unchanged_sides put ss i (part known omega omega) in
+    λ j. side (a′ j) (b′ j) (c′ j) (ss′ j)

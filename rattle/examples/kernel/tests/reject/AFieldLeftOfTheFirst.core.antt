@@ -1,0 +1,8 @@
+-- expect: reject [Parse] -
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The fields of a record begin in one column.
+
+record R : Type 1 where
+  x : Type 0 →
+ Type 0

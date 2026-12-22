@@ -1,0 +1,7 @@
+-- expect: reject [DuplicateDefinition] hcom:composite
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Another of the four names that AnTT keeps.
+
+"hcom:composite" : Type 1
+"hcom:composite" = Type 0

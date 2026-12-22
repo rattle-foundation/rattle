@@ -1,0 +1,15 @@
+-- expect: reject [ConstructorArity] c
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The same of a character.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+data "Prim.Native.Char.Char" : Type 0 where
+  "Prim.Native.Char.char" : "Prim.Native.Nat.ℕ" → {} → (i : 𝕀) → "Prim.Native.Char.Char"
+
+c : "Prim.Native.Char.Char"
+c = \char "a"

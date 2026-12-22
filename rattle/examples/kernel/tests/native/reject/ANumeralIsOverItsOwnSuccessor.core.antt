@@ -1,0 +1,18 @@
+-- expect: reject [ExpectedDataType] t
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Here `suc` takes another type than the numbers, so there is a zero and no 1.
+
+data Bool : Type 0 where
+  true : Bool
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : Bool → "Prim.Native.Nat.ℕ"
+
+zero : "Prim.Native.Nat.ℕ"
+zero = \nat 0
+
+t : "Prim.Native.Nat.ℕ"
+t = \nat 1

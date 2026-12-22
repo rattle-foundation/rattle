@@ -1,0 +1,18 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The boundary of an extension type at dimensions, and the sides of a composite at one. P4 and H1 of `antt/docs/kernel/theory.md` have these.
+from Prim.Native.Nat use ℕ
+from Rattle.kernel.specs.Substitution use replace, values
+from Rattle.kernel.specs.Trees use Tree
+from std.List use List, [], map, reverse, ◌∷◌
+
+-- P4. `φᵢ[r̄]` and `uᵢ[r̄]`: both the face and the term are under the type's dimensions, of which the last is the innermost.
+abbrev pub rows_of_boundary : List (Tree × Tree) → List Tree → List (Tree × Tree)
+rows_of_boundary [] _ = []
+rows_of_boundary (row ∷ rest) rs = (replace (values (reverse rs)) 0 row.0, replace (values (reverse rs)) 0 row.1) ∷ rows_of_boundary rest rs
+
+-- H1. `uᵢ[s]` where φᵢ holds: only the term is under the composite's dimension.
+abbrev pub sides_of_composite : List (Tree × Tree) → Tree → List (Tree × Tree)
+sides_of_composite [] _ = []
+sides_of_composite (tube ∷ rest) z = (tube.0, replace (values [ z ]) 0 tube.1) ∷ sides_of_composite rest z

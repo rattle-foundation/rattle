@@ -1,0 +1,41 @@
+-- expect: accept
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A text is the list of its characters, a character is its number with a proof, and the operations of both compute.
+
+app : Path "Prim.Native.String.String" ("Prim.Native.String.◌++◌" (\string "aλ") (\string "b")) (\string "aλb")
+app = ⟨_⟩ (\string "aλb")
+
+len : Path "Prim.Native.Nat.ℕ" ("Prim.Native.String.len" (\string "aλ😀")) (\nat 7)
+len = ⟨_⟩ (\nat 7)
+
+count : Path "Prim.Native.Nat.ℕ" ("Prim.Native.String.count" (\string "aλ😀")) (\nat 3)
+count = ⟨_⟩ (\nat 3)
+
+cmp : Path "Prim.Native.Nat.Ordering" ("Prim.Native.String.compare" (\string "ab") (\string "b")) "Prim.Native.Nat.lt"
+cmp = ⟨_⟩ "Prim.Native.Nat.lt"
+
+cmp2 : Path "Prim.Native.Nat.Ordering" ("Prim.Native.String.compare" (\string "ab") (\string "a")) "Prim.Native.Nat.gt"
+cmp2 = ⟨_⟩ "Prim.Native.Nat.gt"
+
+chr : Path "Prim.Native.Char.Char" ("Prim.Native.String.char_at" (\string "aλb") (\nat 1)) (\char "λ")
+chr = ⟨_⟩ (\char "λ")
+
+slice : Path "Prim.Native.String.String" ("Prim.Native.String.slice" (\string "aλb") (\nat 1) (\nat 3)) (\string "λ")
+slice = ⟨_⟩ (\string "λ")
+
+find : Path "Prim.Native.Nat.ℕ" ("Prim.Native.String.find" (\string "abcb") (\string "cb")) (\nat 2)
+find = ⟨_⟩ (\nat 2)
+
+width : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Char.len_utf8" (\char "€")) (\nat 3)
+width = ⟨_⟩ (\nat 3)
+
+empty : Path "Prim.Native.String.String" ("Prim.Native.String.[]") (\string "")
+empty = ⟨_⟩ (\string "")
+
+cons : Path "Prim.Native.String.String" ("Prim.Native.String.◌∷◌" (\char "a") (\string "b")) (\string "ab")
+cons = ⟨_⟩ (\string "ab")
+
+escapes : Path "Prim.Native.String.String" ("Prim.Native.String.◌∷◌" ("Prim.Native.Char.char" (\nat 10) (record {})) ("Prim.Native.String.◌∷◌" ("Prim.Native.Char.char" (\nat 34) (record {})) ("Prim.Native.String.◌∷◌" ("Prim.Native.Char.char" (\nat 7) (record {})) "Prim.Native.String.[]"))) (\string "\n\"\u{7}")
+escapes = ⟨_⟩ (\string "\n\"\u{7}")

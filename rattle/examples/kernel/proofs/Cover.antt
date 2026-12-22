@@ -1,0 +1,424 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals of `src/cof.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Cover ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+use Rattle.kernel.crate.needs as needs
+from Rattle.kernel.crate.proofs.Cofibrations use
+    covers-both, covers-either, covers-more, covers-none, covers-one, covers-symbol, ends-differ, has-left, has-right, later, meets-more, meets-one
+from Rattle.kernel.specs.Assumed use Covers, Fits, Meets, True, Within, atom_of, dimension_of, read_cofibration, read_dimension
+from Rattle.kernel.specs.Cofibrations use
+    Bounds, C3, C4_equation, C6_and, C8_bottom, C8_top, C9_symbol, Cofibration, Derives, Dimension, F6_joined, F6_same, F6_turned, ForAll, HU2_and, HU2_bottom, HU2_left, HU2_neither, HU2_or, HU2_right,
+    HU2_same, HU2_symbol, HU2_top, HU2_variable, Has, OfSymbols, Δ6_and, Δ6_symbol, Δ6_top, I1_one, I1_zero, IsTrue,
+    J0_1, J0_2b, J0_4a, J0_4b, J0_5a, J0_5b, J0_5c, J0_6a, J0_6b, SameDimension, cofibration_variable, dimension_variable
+from Rattle.kernel.specs.Trees use Tree
+use Rattle.kernel.specs.Trees as trees
+from Rattle.kernel.types use cof-Atom, cof-Dimension, Equal, Holds, One, Symbol, Variable, Zero
+from native.List use get_elem?, length, take, take_of_length-le
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+never : {A : Type 0} → ⊥ → A
+never nothing = absurd nothing
+
+pub cof-are_same-loop-i-preserved {𝓁} : needs.cof-are_same-loop-i-preserved-goal {𝓁}
+cof-are_same-loop-i-preserved known =
+    let n = known.loop-i.i in
+    let at-x : get_elem? known.args.xs.now n ≡ some known.element-xs.value = known.element-xs.is in
+    let at-y : get_elem? known.args.ys.now n ≡ some known.element-ys.value = known.element-ys.is in
+    let one : known.element-xs.value ≡ known.element-ys.value = grind_qf in
+    let next : take (n + 1) known.args.xs.now ≡ take (n + 1) known.args.ys.now =
+        take_next known.args.xs.now n at-x
+        ∙ (λ i. known.loop-i.invariant i ++ [ one i ])
+        ∙ sym (take_next known.args.ys.now n at-y) in
+    grind_qf
+
+pub cof-are_same-returns {𝓁} : needs.cof-are_same-returns-goal {𝓁}
+cof-are_same-returns known _ =
+    sym (take_of_length-le known.args.xs.now {i = known.loop-i.i} omega) ∙ known.loop-i.invariant
+    ∙ take_of_length-le known.args.ys.now {i = known.loop-i.i} omega
+
+pub cof-class_of-loop-atom-init {𝓁} : needs.cof-class_of-loop-atom-init-goal {𝓁}
+cof-class_of-loop-atom-init known =
+    let start : known.into_iter.result ≡ known.args.assumed.now = grind_qf in
+    (λ x found. subst (Has x) start found, λ bounds Γ meets. F6_same)
+
+pub cof-class_of-loop-atom-preserved {𝓁} : needs.cof-class_of-loop-atom-preserved-goal {𝓁}
+cof-class_of-loop-atom-preserved known =
+    let was : known.loop-atom.atom-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new = grind_qf in
+    let (within, same) = known.loop-atom.invariant in
+    (λ x found. within x (subst (Has x) (sym was) (inr found)),
+      λ bounds Γ meets.
+        elim known.after-match.branch [
+          | inl way ↦
+              elim way.if-x-y.branch [
+                | inl alike ↦
+                    let atom : True bounds Γ (atom_of (Equal way.in-Equal.field-0 way.in-Equal.field-1)) =
+                        subst (λ a. True bounds Γ (atom_of a)) way.in-Equal.is
+                          (meets known.in-Some.field-0.now (within _ (subst (Has known.in-Some.field-0.now) (sym was) (inl refl)))) in
+                    let at : dimension_of known.loop-atom.r ≡ dimension_variable way.in-Equal.field-0 =
+                        ap dimension_of way.in-Variable.is ∙ ap dimension_variable (sym alike.if-x-y.is) in
+                    subst (λ r. Derives bounds Γ (SameDimension (dimension_of known.args.r) (dimension_of r)))
+                      (sym (way.r-is ∙ alike.r-is))
+                      (F6_joined
+                        (subst (λ r. Derives bounds Γ (SameDimension (dimension_of known.args.r) r)) at (same bounds Γ meets))
+                        (J0_4a atom))
+                | inr other ↦
+                    subst (λ r. Derives bounds Γ (SameDimension (dimension_of known.args.r) (dimension_of r)))
+                      (sym (way.r-is ∙ other.r-is)) (same bounds Γ meets)
+              ]
+          | inr way ↦
+              subst (λ r. Derives bounds Γ (SameDimension (dimension_of known.args.r) (dimension_of r)))
+                (sym way.r-is) (same bounds Γ meets)
+        ])
+
+-- What `class_of` says of a term's dimension
+class-is : {bounds : Bounds} {Γ : List Cofibration} {t r : Dimension} {a c : cof-Dimension}
+    → dimension_of a ≡ t → Derives bounds Γ (SameDimension (dimension_of a) (dimension_of c)) → dimension_of c ≡ r
+    → Derives bounds Γ (SameDimension t r)
+class-is {bounds} {Γ} {t} {r} {a} {c} of-term same is =
+    subst (λ d. Derives bounds Γ (SameDimension d r)) of-term
+      (subst (λ d. Derives bounds Γ (SameDimension (dimension_of a) d)) is same)
+
+pub cof-same_dimension-returns {𝓁} : needs.cof-same_dimension-returns-goal {𝓁}
+cof-same_dimension-returns known positive bounds Γ meets =
+    let one : known.class_of.result ≡ known.class_of-2.result = known.is_same.ensures.value positive in
+    J0_4b
+      (F6_joined
+        (class-is known.dimension.ensures.value (known.class_of.ensures.value bounds Γ meets) refl)
+        (F6_turned (class-is known.dimension-2.ensures.value (known.class_of-2.ensures.value bounds Γ meets) (ap dimension_of (sym one)))))
+
+pub cof-holds-returns {𝓁} : needs.cof-holds-returns-goal {𝓁}
+cof-holds-returns known positive bounds Γ meets =
+    elim known.match-term.branch [
+      | inl way ↦
+          at (trees.equal way.in-Eq.field-0 way.in-Eq.field-1) grind_qf (way.same_dimension.ensures.value grind_qf bounds Γ meets)
+      | inr (inl way) ↦
+          at (trees.both way.in-And.field-0 way.in-And.field-1) grind_qf
+            (J0_5a (way.holds.ensures.value grind_qf bounds Γ meets)
+              (elim way.after-if-holds.branch [
+                | inl both ↦ both.holds-then-holds.ensures.value both.if-holds-then-holds.is bounds Γ meets
+                | inr other ↦ never grind_qf
+              ]))
+      | inr (inr (inl way)) ↦
+          at (trees.either way.in-Or.field-0 way.in-Or.field-1) grind_qf
+            (elim way.after-if-holds-in-Or.branch [
+              | inl one ↦
+                  elim one.after-if-holds-in-Or-2.branch [
+                    | inl left ↦ J0_6a (way.holds-in-Or.ensures.value left.if-holds-in-Or.is bounds Γ meets)
+                    | inr right ↦ J0_6b (right.holds-else-holds.ensures.value right.if-holds-else-holds.is bounds Γ meets)
+                  ]
+              | inr other ↦ never grind_qf
+            ])
+      | inr (inr (inr (inl way))) ↦ at trees.top grind_qf J0_2b
+      | inr (inr (inr (inr (inl way)))) ↦ never grind_qf
+      | inr (inr (inr (inr (inr (inl way))))) ↦
+          at (trees.free way.in-Free.field-0) grind_qf (meets (Holds way.in-Free.field-0) (way.has.ensures.value grind_qf))
+      | inr (inr (inr (inr (inr (inr way))))) ↦
+          at (trees.symbol way.in-Symbol.field-0 way.in-Symbol.field-1) grind_qf
+            (meets (Symbol way.in-Symbol.field-0) (way.has-in-Symbol.ensures.value grind_qf))
+    ]
+  where
+    at : (t : Tree) → known.args.phi.now ≡ t → True bounds Γ (read_cofibration t) → True bounds Γ (read_cofibration known.args.phi.now)
+    at t is it = subst (λ t. True bounds Γ (read_cofibration t)) (sym is) it
+
+-- One clause has the equation of a variable with the other class.
+covers-equation : {bounds : Bounds} (assumed : List cof-Atom) (r s : Dimension) (a b end : cof-Dimension) (x : ℕ)
+    → ((Γ : List Cofibration) → Meets bounds Γ assumed → Derives bounds Γ (SameDimension r (dimension_of a)))
+    → ((Γ : List Cofibration) → Meets bounds Γ assumed → Derives bounds Γ (SameDimension s (dimension_of b)))
+    → ((a ≡ Variable x) × (end ≡ b)) ⊎ ((b ≡ Variable x) × (end ≡ a))
+    → Covers bounds assumed (C4_equation r s) [ assumed ++ [ Equal x end ] ]
+covers-equation {bounds} assumed r s a b end x at-a at-b way =
+    covers-one assumed (assumed ++ [ Equal x end ]) (C4_equation r s) λ Γ meets true.
+      let ends : Derives bounds Γ (SameDimension (dimension_of a) (dimension_of b)) =
+          F6_joined (F6_turned (at-a Γ meets)) (F6_joined (J0_4a true) (at-b Γ meets)) in
+      meets-one assumed (Equal x end) meets
+        (elim way [
+          | inl (is-a, is-b) ↦
+              J0_4b
+                (subst (λ d. Derives bounds Γ (SameDimension (dimension_of d) (dimension_of end))) is-a
+                  (subst (λ d. Derives bounds Γ (SameDimension (dimension_of a) (dimension_of d))) (sym is-b) ends))
+          | inr (is-b, is-a) ↦
+              J0_4b
+                (subst (λ d. Derives bounds Γ (SameDimension (dimension_of d) (dimension_of end))) is-b
+                  (subst (λ d. Derives bounds Γ (SameDimension (dimension_of b) (dimension_of d))) (sym is-a) (F6_turned ends)))
+        ])
+
+ends-apart : {bounds : Bounds} {Γ : List Cofibration} (a b : cof-Dimension)
+    → (a ≡ Zero) ⊎ (a ≡ One) → (b ≡ Zero) ⊎ (b ≡ One) → (a ≡ b → ⊥)
+    → Derives bounds Γ (SameDimension (dimension_of a) (dimension_of b)) → True bounds Γ C8_bottom
+ends-apart {bounds} {Γ} a b (inl p) (inl q) apart same = absurd (apart (p ∙ sym q))
+ends-apart {bounds} {Γ} a b (inr p) (inr q) apart same = absurd (apart (p ∙ sym q))
+ends-apart {bounds} {Γ} a b (inl p) (inr q) apart same =
+    ends-differ (subst (λ d. Derives bounds Γ (SameDimension (dimension_of d) I1_one)) p
+      (subst (λ d. Derives bounds Γ (SameDimension (dimension_of a) (dimension_of d))) q same))
+ends-apart {bounds} {Γ} a b (inr p) (inl q) apart same =
+    ends-differ (F6_turned (subst (λ d. Derives bounds Γ (SameDimension (dimension_of d) I1_zero)) p
+      (subst (λ d. Derives bounds Γ (SameDimension (dimension_of a) (dimension_of d))) q same)))
+
+pub cof-equated-returns {𝓁} : needs.cof-equated-returns-goal {𝓁}
+cof-equated-returns known bounds =
+    elim known.after-match.branch [
+      | inl way ↦
+          one [ assumed ++ [ Equal way.in-Variable-2.field-0 (Variable way.in-Variable.field-0) ] ] grind_qf
+            (covers-equation assumed r s a b _ _ at-a at-b (inr (way.in-Variable-2.is, sym way.in-Variable.is)))
+      | inr (inl way) ↦
+          one [ assumed ++ [ Equal way.after-match-else-2.x way.after-match-else-2.end ] ] grind_qf
+            (covers-equation assumed r s a b _ _ at-a at-b
+              (elim way.after-match-else-2.branch [
+                | inl left ↦ inl (left.in-Variable-3.is ∙ ap Variable (sym left.x-is), left.end-is)
+                | inr right ↦ inr (right.in-Variable-4.is ∙ ap Variable (sym right.x-is), right.end-is)
+              ]))
+      | inr (inr way) ↦
+          elim way.if-is_same.branch [
+            | inl alike ↦
+                let copied : alike.to_vec.result ≡ assumed = grind (auto) in
+                one [ assumed ] (way.out-is ∙ alike.out-is ∙ alike.push-then-is_same.ensures.value ∙ (λ i. (known.new-out.ensures.value i) ++ [ copied i ]))
+                  (covers-one assumed assumed (C4_equation r s) (λ Γ meets true. meets))
+            | inr apart ↦
+                one [] (way.out-is ∙ apart.out-is ∙ known.new-out.ensures.value)
+                  (covers-none assumed (C4_equation r s) λ Γ meets true.
+                    ends-apart a b
+                      (elim way.in_default-3.is [ inl p ↦ inl p.is | inr p ↦ inr p.is ])
+                      (elim way.in_default-4.is [ inl p ↦ inl p.is | inr p ↦ inr p.is ])
+                      (way.is_same.ensures.otherwise apart.if-is_same.is)
+                      (F6_joined (F6_turned (at-a Γ meets)) (F6_joined (J0_4a true) (at-b Γ meets))))
+          ]
+    ]
+  where
+    assumed : List cof-Atom
+    assumed = known.args.assumed.now
+    r : Dimension
+    r = read_dimension known.args.r.now
+    s : Dimension
+    s = read_dimension known.args.s.now
+    a : cof-Dimension
+    a = known.class_of.result
+    b : cof-Dimension
+    b = known.class_of-2.result
+    at-a : (Γ : List Cofibration) → Meets bounds Γ assumed → Derives bounds Γ (SameDimension r (dimension_of a))
+    at-a Γ meets = class-is known.dimension.ensures.value (known.class_of.ensures.value bounds Γ meets) refl
+    at-b : (Γ : List Cofibration) → Meets bounds Γ assumed → Derives bounds Γ (SameDimension s (dimension_of b))
+    at-b Γ meets = class-is known.dimension-2.ensures.value (known.class_of-2.ensures.value bounds Γ meets) refl
+    one : (all : List (List cof-Atom)) → known.after-match.out ≡ all
+        → Covers bounds assumed (C4_equation r s) all → Covers bounds assumed (C4_equation r s) known.after-match.out
+    one all is covers = subst (Covers bounds assumed (C4_equation r s)) (sym is) covers
+
+pub cof-add-returns-clause-kept {𝓁} : needs.cof-add-returns-clause-kept-goal {𝓁}
+cof-add-returns-clause-kept known x found =
+    subst (Has x) (sym known.push.ensures.value) (has-left known.args.out.old [ known.args.clause ] found)
+
+pub cof-add-returns-clause-added {𝓁} : needs.cof-add-returns-clause-added-goal {𝓁}
+cof-add-returns-clause-added known =
+    subst (Has known.args.clause) (sym known.push.ensures.value) (has-right known.args.out.old [ known.args.clause ] (inl refl))
+
+pub cof-equivalent-returns {𝓁} : needs.cof-equivalent-returns-goal {𝓁}
+cof-equivalent-returns known positive bounds Γ fits-phi fits-psi meets =
+    elim known.after-if-entails.branch [
+      | inl way ↦
+          C3
+            (known.entails.ensures.value way.if-entails.is bounds _ fits-phi (meets-more known.args.assumed.now later meets) (J0_1 (inl refl)))
+            (way.entails-then-entails.ensures.value way.if-entails-then-entails.is bounds _ fits-psi
+              (meets-more known.args.assumed.now later meets) (J0_1 (inl refl)))
+      | inr other ↦ never grind_qf
+    ]
+
+pub cof-clauses-loop-first-init {𝓁} : needs.cof-clauses-loop-first-init-goal {𝓁}
+cof-clauses-loop-first-init known bounds fits all within each =
+    let is : known.args.phi.now ≡ trees.both known.in-And.field-0 known.in-And.field-1 = grind_qf in
+    let from : known.into_iter.result ≡ known.clauses.result = grind_qf in
+    subst (λ t. Covers bounds known.args.assumed.now (read_cofibration t) all) (sym is)
+      (covers-both (known.clauses.ensures.value bounds (subst (Fits bounds) is fits).0)
+        (λ first found. each first (subst (Has first) (sym from) found)))
+
+pub cof-clauses-loop-clause-in-Or-2-init {𝓁} : needs.cof-clauses-loop-clause-in-Or-2-init-goal {𝓁}
+cof-clauses-loop-clause-in-Or-2-init known bounds fits all within more =
+    let is : known.args.phi.now ≡ trees.either known.in-Or.field-0 known.in-Or.field-1 = grind_qf in
+    let from : known.into_iter-in-Or-2.result ≡ known.clauses-in-Or-2.result = grind_qf in
+    let done : known.loop-clause-in-Or.clause-iterator ≡ [] = grind_qf in
+    subst (λ t. Covers bounds known.args.assumed.now (read_cofibration t) all) (sym is)
+      (covers-either
+        (known.loop-clause-in-Or.invariant bounds fits all within
+          (λ x found. absurd (subst (Has x) done found)))
+        (covers-more (λ x found. more x (subst (Has x) (sym from) found))
+          (known.clauses-in-Or-2.ensures.value bounds (subst (Fits bounds) is fits).1)))
+
+pub cof-clauses-loop-clause-in-Symbol-init {𝓁} : needs.cof-clauses-loop-clause-in-Symbol-init-goal {𝓁}
+cof-clauses-loop-clause-in-Symbol-init known bounds fits all within more =
+    let is : known.args.phi.now ≡ trees.symbol known.in-Symbol.field-0 known.in-Symbol.field-1 = grind_qf in
+    let from : known.into_iter-in-Symbol.result ≡ known.clauses-in-Symbol.result = grind_qf in
+    let (entails, inner) = subst (Fits bounds) is fits in
+    subst (λ t. Covers bounds known.args.assumed.now (read_cofibration t) all) (sym is)
+      (covers-symbol known.in-Symbol.field-0 entails (known.clauses-in-Symbol.ensures.value bounds inner)
+        (λ clause found. more clause (subst (Has clause) (sym from) found)))
+
+pub cof-clauses-returns {𝓁} : needs.cof-clauses-returns-goal {𝓁}
+cof-clauses-returns known bounds fits =
+    elim known.match-term.branch [
+      | inl way ↦
+          let done : way.loop-first.first-iterator ≡ [] = grind_qf in
+          subst (Covers bounds assumed φ) (sym way.out-is)
+            (way.loop-first.invariant bounds fits _ (λ x found. found) (λ x found. absurd (subst (Has x) done found)))
+      | inr (inl way) ↦
+          let done : way.loop-clause-in-Or-2.clause-iterator ≡ [] = grind_qf in
+          subst (Covers bounds assumed φ) (sym way.out-is)
+            (way.loop-clause-in-Or-2.invariant bounds fits _ (λ x found. found) (λ x found. absurd (subst (Has x) done found)))
+      | inr (inr (inl way)) ↦
+          let is : known.args.phi.now ≡ trees.free way.in-Free.field-0 = grind_qf in
+          let all : known.match-term.out ≡ [ assumed ++ [ Holds way.in-Free.field-0 ] ] = grind_qf in
+          subst (Covers bounds assumed φ) (sym all)
+            (covers-one assumed _ φ λ Γ meets true.
+              meets-one assumed (Holds way.in-Free.field-0) meets (subst (λ t. True bounds Γ (read_cofibration t)) is true))
+      | inr (inr (inr (inl way))) ↦
+          let done : way.loop-clause-in-Symbol.clause-iterator ≡ [] = grind_qf in
+          subst (Covers bounds assumed φ) (sym way.out-is)
+            (way.loop-clause-in-Symbol.invariant bounds fits _ (λ x found. found) (λ x found. absurd (subst (Has x) done found)))
+      | inr (inr (inr (inr way))) ↦
+          let is : known.args.phi.now ≡ trees.bottom = grind_qf in
+          let all : known.match-term.out ≡ [] = grind_qf in
+          subst (Covers bounds assumed φ) (sym all)
+            (covers-none assumed φ λ Γ meets true. subst (λ t. True bounds Γ (read_cofibration t)) is true)
+    ]
+  where
+    assumed : List cof-Atom
+    assumed = known.args.assumed.now
+    φ : Cofibration
+    φ = read_cofibration known.args.phi.now
+
+pub cof-for_all-returns {𝓁} : needs.cof-for_all-returns-goal {𝓁}
+cof-for_all-returns known =
+    elim known.match-term.branch [
+      | inl way ↦
+          let r = way.in-Eq.field-0 in
+          let s = way.in-Eq.field-1 in
+          elim way.if-is_variable.branch [
+            | inl left ↦
+                let at-r : read_dimension r ≡ dimension_variable x = way.is_variable.ensures.yes left.if-is_variable.is in
+                let at-s = left.is_variable-then-is_variable.ensures in
+                elim left.if-is_variable-then-is_variable.branch [
+                  | inl both ↦
+                      it (trees.equal r s) trees.top grind_qf grind_qf
+                        (rw (at-r, at-s.yes both.if-is_variable-then-is_variable.is) (HU2_same (dimension_variable x)))
+                  | inr one ↦
+                      it (trees.equal r s) trees.bottom grind_qf grind_qf
+                        (rw at-r (HU2_left (at-s.otherwise one.if-is_variable-then-is_variable.is)))
+                ]
+            | inr other ↦
+                let at-r = way.is_variable.ensures.otherwise other.if-is_variable.is in
+                let at-s = other.is_variable-else-is_variable.ensures in
+                elim other.if-is_variable-else-is_variable.branch [
+                  | inl one ↦
+                      it (trees.equal r s) trees.bottom grind_qf grind_qf
+                        (rw (at-s.yes one.if-is_variable-else-is_variable.is) (HU2_right at-r))
+                  | inr neither ↦
+                      it (trees.equal r s) (trees.equal r s) grind_qf grind_qf
+                        (HU2_neither at-r (at-s.otherwise neither.if-is_variable-else-is_variable.is))
+                ]
+          ]
+      | inr (inl way) ↦
+          it (trees.both _ _) (trees.both way.for_all.result way.for_all-in-And.result) grind_qf grind_qf
+            (HU2_and way.for_all.ensures.value way.for_all-in-And.ensures.value)
+      | inr (inr (inl way)) ↦
+          it (trees.either _ _) (trees.either way.for_all-in-Or.result way.for_all-in-Or-2.result) grind_qf grind_qf
+            (HU2_or way.for_all-in-Or.ensures.value way.for_all-in-Or-2.ensures.value)
+      | inr (inr (inr way)) ↦
+          elim way.in-Top.is [
+            | inl top ↦ it trees.top trees.top grind_qf grind_qf HU2_top
+            | inr (inl bottom) ↦ it trees.bottom trees.bottom grind_qf grind_qf HU2_bottom
+            | inr (inr (inl variable)) ↦ it (trees.free variable.field-0) (trees.free variable.field-0) grind_qf grind_qf (HU2_variable _)
+            | inr (inr (inr symbol)) ↦
+                it (trees.symbol symbol.field-0 symbol.field-1) (trees.symbol symbol.field-0 symbol.field-1) grind_qf grind_qf
+                  (HU2_symbol _)
+          ]
+    ]
+  where
+    x : ℕ
+    x = known.args.x
+    it : (t u : Tree) → known.args.phi.now ≡ t → known.match-term.value ≡ u
+        → ForAll x (read_cofibration t) (read_cofibration u)
+        → ForAll x (read_cofibration known.args.phi.now) (read_cofibration known.match-term.value)
+    it t u p q all = rw (p, q) all
+
+pub cof-is_of_symbols-returns {𝓁} : needs.cof-is_of_symbols-returns-goal {𝓁}
+cof-is_of_symbols-returns known positive =
+    elim known.match-term.branch [
+      | inl way ↦
+          elim way.in-Symbol.is [
+            | inl symbol ↦ it (trees.symbol symbol.field-0 symbol.field-1) grind_qf (Δ6_symbol _)
+            | inr top ↦ it trees.top grind_qf Δ6_top
+          ]
+      | inr (inl way) ↦
+          elim way.after-if-is_of_symbols.branch [
+            | inl both ↦
+                it (trees.both way.in-And.field-0 way.in-And.field-1) grind_qf
+                  (Δ6_and (way.is_of_symbols.ensures.value both.if-is_of_symbols.is)
+                    (both.is_of_symbols-then-is_of_symbols.ensures.value both.if-is_of_symbols-then-is_of_symbols.is))
+            | inr other ↦ never grind_qf
+          ]
+      | inr (inr way) ↦ never (apart (sym way.value-is ∙ positive))
+    ]
+  where
+    it : (t : Tree) → known.args.phi.now ≡ t → OfSymbols (read_cofibration t) → OfSymbols (read_cofibration known.args.phi.now)
+    it t p shape = rw p shape
+    apart : false ≡ true → ⊥
+    apart same = grind_qf
+
+pub cof-conjunction-loop-atom-init {𝓁} : needs.cof-conjunction-loop-atom-init-goal {𝓁}
+cof-conjunction-loop-atom-init known =
+    let is : known.node-phi.result ≡ trees.top = grind_qf in
+    let from : known.into_iter.result ≡ known.args.atoms.now = grind_qf in
+    (λ bounds Γ true meets atom found. meets atom (subst (Has atom) (sym from) found),
+      λ bounds Γ meets. subst (λ t. True bounds Γ (read_cofibration t)) (sym is) J0_2b,
+      λ atom found. subst (Has atom) from found)
+
+pub cof-conjunction-loop-atom-preserved {𝓁} : needs.cof-conjunction-loop-atom-preserved-goal {𝓁}
+cof-conjunction-loop-atom-preserved known =
+    let atom = known.in-Some.field-0.now in
+    let was : known.loop-atom.atom-iterator ≡ atom ∷ known.borrow-next.new = grind_qf in
+    let is : known.node-phi-2.result ≡ trees.both known.loop-atom.phi known.match-atom.one = grind_qf in
+    let (needs-all, makes, within) = known.loop-atom.invariant in
+    let one : read_cofibration known.match-atom.one ≡ atom_of atom =
+        elim known.match-atom.branch [
+          | inl way ↦ ap read_cofibration (way.one-is ∙ way.node-one.ensures.value) ∙ sym (ap atom_of way.in-Holds.is)
+          | inr (inl way) ↦
+              ap read_cofibration (way.one-is ∙ way.node-one-in-Symbol.ensures.value) ∙ sym (ap atom_of way.in-Symbol.is)
+          | inr (inr way) ↦
+              let end-is : read_dimension way.match-r.r ≡ dimension_of way.in-Equal.field-1 =
+                  elim way.match-r.branch [
+                    | inl end ↦ ap read_dimension (end.r-is ∙ end.node-r.ensures.value) ∙ sym (ap dimension_of end.in-Zero.is)
+                    | inr (inl end) ↦
+                        ap read_dimension (end.r-is ∙ end.node-r-in-One.ensures.value) ∙ sym (ap dimension_of end.in-One.is)
+                    | inr (inr end) ↦
+                        ap read_dimension (end.r-is ∙ end.node-r-in-Variable.ensures.value) ∙ sym (ap dimension_of end.in-Variable.is)
+                  ] in
+              ap read_cofibration way.one-is ∙ way.equation-one.ensures.value
+              ∙ (λ i. C4_equation (read_dimension (way.node-in-Equal.ensures.value i)) (end-is i))
+              ∙ sym (ap atom_of way.in-Equal.is)
+        ] in
+    let read : read_cofibration known.node-phi-2.result ≡ C6_and (read_cofibration known.loop-atom.phi) (atom_of atom) =
+        ap read_cofibration is ∙ ap (C6_and (read_cofibration known.loop-atom.phi)) one in
+    (λ bounds Γ proof meets.
+        let both = subst (True bounds Γ) read proof in
+        needs-all bounds Γ (J0_5b both)
+          (subst (Meets bounds Γ) (sym was)
+            (λ it found.
+              elim found [
+                | inl same ↦ subst (λ a. True bounds Γ (atom_of a)) (sym same) (J0_5c both)
+                | inr rest ↦ meets it rest
+              ])),
+      λ bounds Γ meets.
+        subst (True bounds Γ) (sym read)
+          (J0_5a (makes bounds Γ meets) (meets atom (within atom (subst (Has atom) (sym was) (inl refl))))),
+      λ it found. within it (subst (Has it) (sym was) (inr found)))
+
+pub cof-conjunction-returns-clause-needs {𝓁} : needs.cof-conjunction-returns-clause-needs-goal {𝓁}
+cof-conjunction-returns-clause-needs known bounds Γ proof =
+    let done : known.loop-atom.atom-iterator ≡ [] = grind_qf in
+    known.loop-atom.invariant.0 bounds Γ proof (λ atom found. absurd (subst (Has atom) done found))

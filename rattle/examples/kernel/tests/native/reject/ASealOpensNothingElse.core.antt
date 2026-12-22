@@ -1,0 +1,26 @@
+-- expect: reject [BoundaryMismatch] t
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The operation calls a sealed constant that is none, whose symbol its own does not entail.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+symbol "Prim.Native.Nat.@{hidden}"
+
+"Prim.Native.Nat.hidden.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.hidden.@unfolding" = λ m n. n
+
+sealed "Prim.Native.Nat.hidden" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{hidden}" ↦ "Prim.Native.Nat.hidden.@unfolding"]
+
+symbol "Prim.Native.Nat.@{log2}"
+
+"Prim.Native.Nat.log2.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.log2.@unfolding" = λ n. "Prim.Native.Nat.hidden" n ("Prim.Native.Nat.suc" n)
+
+sealed "Prim.Native.Nat.log2" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{log2}" ↦ "Prim.Native.Nat.log2.@unfolding"]
+
+t : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.log2" (\nat 2)) (\nat 3)
+t = ⟨_⟩ (\nat 3)

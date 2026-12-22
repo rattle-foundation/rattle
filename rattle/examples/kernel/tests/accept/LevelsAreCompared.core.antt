@@ -1,0 +1,31 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Two levels are one when they agree at every value of their parameters.
+
+flat {α β} : Type ((α ⊔ β) + 2) → Type (α + 2 ⊔ β + 2)
+flat = λ A. A
+
+absorbed {α} : Type (α ⊔ (α + 3)) → Type (α + 3)
+absorbed = λ A. A
+
+zero {α} : Type (0 ⊔ α) → Type α
+zero = λ A. A
+
+small-constant {α} : Type (2 ⊔ α + 2) → Type (α + 2)
+small-constant = λ A. A
+
+constants : Type (1 ⊔ 3 ⊔ 2) → Type 3
+constants = λ A. A
+
+record Lift {α β} (A : Type α) : Type (α ⊔ β) where
+  lower : A
+
+raise {α β} : (A : Type α) → A → Lift {α, β} A
+raise = λ A a. record {lower = a}
+
+at {α} : (A : Type α) → Lift {α, α + 1} A → Lift {0 ⊔ α, 1 ⊔ (α + 1)} A
+at = λ A x. x
+
+instance {α β} : Type ((α ⊔ β) + 1) → Type ((β ⊔ α) + 1)
+instance = λ A. A

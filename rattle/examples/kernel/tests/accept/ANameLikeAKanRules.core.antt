@@ -1,0 +1,10 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- AnTT keeps four names, and this is none of them.
+
+"coe:V" : Type 1
+"coe:V" = Type 0
+
+"hcom:fcom" : Type 1
+"hcom:fcom" = "coe:V"

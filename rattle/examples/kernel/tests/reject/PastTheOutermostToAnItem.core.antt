@@ -1,0 +1,10 @@
+-- expect: reject [UnboundName] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `x@k` past every binding of x is not the item x, unless it passes exactly that many.
+
+x : Type 1
+x = Type 0
+
+t : (x : Type 0) → Type 1
+t = λ x. x@2

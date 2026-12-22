@@ -1,0 +1,7 @@
+-- expect: reject [Parse] -
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The definition after a signature is another one's.
+
+t : Type 1
+u = Type 0

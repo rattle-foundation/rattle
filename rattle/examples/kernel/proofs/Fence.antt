@@ -1,0 +1,256 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals of `src/fragment.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Fence ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+use Rattle.kernel.crate.needs as needs
+from Rattle.kernel.specs.Fragment use
+    AllInside, Among, HasRule, Inside, InsideClause, InsideFile, C1, C1_proof, C4, C6, C7, C8_bottom, C8_top, C9, H1, H2, I1, I1_one, I1_zero, J0_p, J5_i, J6_e, J6_f, J6_i, J9_v1, L2, N5, N6, N7, P1_e, P1_f, P1_f_several, P1_i, P3_e, P3_f, P3_f_sigma, P3_i, P4_e, P4_f, P4_f_path, P4_f_path_over, P4_i, P6_e, P6_f, P6_i, P7_e, P7_i, T4_1, no_row_hole, no_row_parentheses, Δ1, Δ2_1, Δ2_3, Δ5_literal
+from Rattle.kernel.specs.Texts use Name, Text, Texts, Tube, Side, texts_of
+use Rattle.kernel.specs.Texts as texts
+from native.List use drop, get_elem?, take, take_of_length-le
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+
+never : {A : Type 0} → ⊥ → A
+never nothing = absurd nothing
+
+one : {literals : Bool} {a′ : Text} (a : Text) → a′ ≡ a → Inside literals a′ → Inside literals a
+one {literals} a same = subst (Inside literals) same
+
+two : {literals : Bool} {a′ b′ : Text} (a b : Text) → a′ ≡ a → b′ ≡ b
+    → Inside literals a′ × Inside literals b′ → Inside literals a × Inside literals b
+two a b p q (x, y) = (one a p x, one b q y)
+
+many : {literals : Bool} {A : Type 0} (parts : List A → List Text) {ts′ : List A} (ts : List A) → ts′ ≡ ts
+    → AllInside literals (texts_of (parts ts′)) → AllInside literals (texts_of (parts ts))
+many {literals} parts ts same = subst (λ ts. AllInside literals (texts_of (parts ts))) same
+
+pub fragment-term-returns {𝓁} : needs.fragment-term-returns-goal {𝓁}
+fragment-term-returns known positive =
+    elim known.after-match-t.branch [
+      | inl way ↦
+          let p0 = one way.in-Lam.field-2 grind_qf (way.term.ensures.value grind_qf) in
+          into way.in-Lam.is ((P1_i _ _), (p0, tt))
+      | inr (inl way) ↦
+          let (p0, q0) = two way.in-Let.field-1 way.in-Let.field-2 grind_qf grind_qf (way.both.ensures.value grind_qf) in
+          let p1 = one way.in-Let.field-3 grind_qf (way.term-in-Let.ensures.value grind_qf) in
+          into way.in-Let.is ((Δ2_1 _), (p0, (q0, (p1, tt))))
+      | inr (inr (inl way)) ↦
+          let rest = many texts.rows way.in-Sys.field-0 grind_qf (way.faces.ensures.value grind_qf) in
+          into way.in-Sys.is (L2, rest)
+      | inr (inr (inr (inl way))) ↦
+          let p0 = one way.in-Ext.field-1 grind_qf (way.term-in-Ext.ensures.value grind_qf) in
+          let rest = many texts.rows way.in-Ext.field-2 grind_qf (way.faces-in-Ext.ensures.value grind_qf) in
+          into way.in-Ext.is ((P4_f _), (p0, rest))
+      | inr (inr (inr (inr (inl way)))) ↦
+          let p0 = one way.in-ExtApp.field-0 grind_qf (way.term-in-ExtApp.ensures.value grind_qf) in
+          let rest = many (λ ts. ts) way.in-ExtApp.field-1 grind_qf (way.all.ensures.value grind_qf) in
+          into way.in-ExtApp.is (P4_e, (p0, rest))
+      | inr (inr (inr (inr (inr (inl way))))) ↦
+          let (p0, q0) = two way.in-TCoe.field-0 way.in-TCoe.field-1 grind_qf grind_qf (way.both-in-TCoe.ensures.value grind_qf) in
+          let (p1, q1) = two way.in-TCoe.field-3 way.in-TCoe.field-5 grind_qf grind_qf (way.both-in-TCoe-2.ensures.value grind_qf) in
+          let rest = many (λ ts. ts) way.in-TCoe.field-4 grind_qf (way.all-in-TCoe.ensures.value grind_qf) in
+          into way.in-TCoe.is ((N6 _), (p0, (q0, (p1, (q1, rest)))))
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦
+          let (p0, q0) = two way.in-Box.field-0 way.in-Box.field-1 grind_qf grind_qf (way.both-in-Box.ensures.value grind_qf) in
+          let (p1, q1) = two way.in-Box.field-2 way.in-Box.field-4 grind_qf grind_qf (way.both-in-Box-2.ensures.value grind_qf) in
+          let rest = many texts.sides way.in-Box.field-3 grind_qf (way.sides.ensures.value grind_qf) in
+          into way.in-Box.is ((P7_i _), (p0, (q0, (p1, (q1, rest)))))
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦
+          elim way.if-literals.branch [
+            | inl allowed ↦ into way.in-Lit.is (Δ5_literal _ allowed.if-literals.is, tt)
+            | inr refused ↦ never grind_qf
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦
+          elim way.after-match-t-12.branch [
+            | inl alt ↦
+                into alt.in-Var.is ((J9_v1 _ _), tt)
+            | inr (inl alt) ↦
+                into alt.in-Inst.is ((Δ1 _ _ _), tt)
+            | inr (inr (inl alt)) ↦
+                into alt.in-Type.is ((T4_1 _), tt)
+            | inr (inr (inr (inl alt))) ↦
+                into alt.in-Hole.is (no_row_hole, tt)
+            | inr (inr (inr (inr alt))) ↦
+                into alt.in-Elim.is ((N7 _ _), tt)
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦
+          elim way.after-match-t-11.branch [
+            | inl alt ↦
+                let (p0, q0) = two alt.in-Pi.field-1 alt.in-Pi.field-2 grind_qf grind_qf (way.both-2.ensures.value grind_qf) in
+                into alt.in-Pi.is ((P1_f _), (p0, (q0, tt)))
+            | inr (inl alt) ↦
+                let (p0, q0) = two alt.in-Pis.field-1 alt.in-Pis.field-2 grind_qf grind_qf (way.both-2.ensures.value grind_qf) in
+                into alt.in-Pis.is ((P1_f_several _), (p0, (q0, tt)))
+            | inr (inr (inl alt)) ↦
+                let (p0, q0) = two alt.in-App.field-0 alt.in-App.field-1 grind_qf grind_qf (way.both-2.ensures.value grind_qf) in
+                into alt.in-App.is (P1_e, (p0, (q0, tt)))
+            | inr (inr (inr alt)) ↦
+                let (p0, q0) = two alt.in-The.field-0 alt.in-The.field-1 grind_qf grind_qf (way.both-2.ensures.value grind_qf) in
+                into alt.in-The.is (Δ2_3, (p0, (q0, tt)))
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦
+          elim way.after-match-t-10.branch [
+            | inl alt ↦
+                let rest = many texts.fields alt.in-RecTy.field-0 grind_qf (way.fields.ensures.value grind_qf) in
+                into alt.in-RecTy.is ((P3_f _), rest)
+            | inr (inl alt) ↦
+                let rest = many texts.fields alt.in-Sigma.field-0 grind_qf (way.fields.ensures.value grind_qf) in
+                into alt.in-Sigma.is ((P3_f_sigma _), rest)
+            | inr (inr alt) ↦
+                let rest = many texts.fields alt.in-Rec.field-0 grind_qf (way.fields.ensures.value grind_qf) in
+                into alt.in-Rec.is ((P3_i _), rest)
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦
+          elim way.after-match-t-9.branch [
+            | inl alt ↦
+                let p0 = one alt.in-Proj.field-0 grind_qf (way.term-2.ensures.value grind_qf) in
+                into alt.in-Proj.is ((P3_e _ _), (p0, tt))
+            | inr alt ↦
+                let p0 = one alt.in-Paren.field-0 grind_qf (way.term-2.ensures.value grind_qf) in
+                into alt.in-Paren.is (no_row_parentheses, (p0, tt))
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦
+          elim way.after-match-t-8.branch [
+            | inl alt ↦
+                into alt.in-I.is (I1, tt)
+            | inr (inl alt) ↦
+                into alt.in-I0.is (I1_zero, tt)
+            | inr (inr (inl alt)) ↦
+                into alt.in-I1.is (I1_one, tt)
+            | inr (inr (inr (inl alt))) ↦
+                into alt.in-CofTy.is (C1, tt)
+            | inr (inr (inr (inr (inl alt)))) ↦
+                into alt.in-CofTop.is (C8_top, tt)
+            | inr (inr (inr (inr (inr (inl alt))))) ↦
+                into alt.in-CofBot.is (C8_bottom, tt)
+            | inr (inr (inr (inr (inr (inr (inl alt)))))) ↦
+                into alt.in-CofSym.is ((C9 _), tt)
+            | inr (inr (inr (inr (inr (inr (inr alt)))))) ↦
+                into alt.in-Star.is (J0_p, tt)
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))) ↦
+          elim way.after-match-t-7.branch [
+            | inl alt ↦
+                let p0 = one alt.in-PrfTy.field-0 grind_qf (way.term-3.ensures.value grind_qf) in
+                into alt.in-PrfTy.is (C1_proof, (p0, tt))
+            | inr (inl alt) ↦
+                let p0 = one alt.in-PLam.field-1 grind_qf (way.term-3.ensures.value grind_qf) in
+                into alt.in-PLam.is ((P4_i _), (p0, tt))
+            | inr (inr (inl alt)) ↦
+                let p0 = one alt.in-InS.field-0 grind_qf (way.term-3.ensures.value grind_qf) in
+                into alt.in-InS.is (J6_i, (p0, tt))
+            | inr (inr (inr alt)) ↦
+                let p0 = one alt.in-OutS.field-0 grind_qf (way.term-3.ensures.value grind_qf) in
+                into alt.in-OutS.is (J6_e, (p0, tt))
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))) ↦
+          elim way.after-match-t-6.branch [
+            | inl alt ↦
+                let (p0, q0) = two alt.in-CofEq.field-0 alt.in-CofEq.field-1 grind_qf grind_qf (way.both-3.ensures.value grind_qf) in
+                into alt.in-CofEq.is (C4, (p0, (q0, tt)))
+            | inr (inl alt) ↦
+                let (p0, q0) = two alt.in-CofAnd.field-0 alt.in-CofAnd.field-1 grind_qf grind_qf (way.both-3.ensures.value grind_qf) in
+                into alt.in-CofAnd.is (C6, (p0, (q0, tt)))
+            | inr (inr (inl alt)) ↦
+                let (p0, q0) = two alt.in-CofOr.field-0 alt.in-CofOr.field-1 grind_qf grind_qf (way.both-3.ensures.value grind_qf) in
+                into alt.in-CofOr.is (C7, (p0, (q0, tt)))
+            | inr (inr (inr alt)) ↦
+                let (p0, q0) = two alt.in-LamP.field-0 alt.in-LamP.field-1 grind_qf grind_qf (way.both-3.ensures.value grind_qf) in
+                into alt.in-LamP.is (J5_i, (p0, (q0, tt)))
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))) ↦
+          elim way.after-match-t-5.branch [
+            | inl alt ↦
+                let (p0, q0) = two alt.in-SubTy.field-0 alt.in-SubTy.field-1 grind_qf grind_qf (way.both-4.ensures.value grind_qf) in
+                let p1 = one alt.in-SubTy.field-2 grind_qf (way.term-4.ensures.value grind_qf) in
+                into alt.in-SubTy.is (J6_f, (p0, (q0, (p1, tt))))
+            | inr (inl alt) ↦
+                let (p0, q0) = two alt.in-Path.field-0 alt.in-Path.field-1 grind_qf grind_qf (way.both-4.ensures.value grind_qf) in
+                let p1 = one alt.in-Path.field-2 grind_qf (way.term-4.ensures.value grind_qf) in
+                into alt.in-Path.is (P4_f_path, (p0, (q0, (p1, tt))))
+            | inr (inr alt) ↦
+                let (p0, q0) = two alt.in-PathP.field-1 alt.in-PathP.field-2 grind_qf grind_qf (way.both-4.ensures.value grind_qf) in
+                let p1 = one alt.in-PathP.field-3 grind_qf (way.term-4.ensures.value grind_qf) in
+                into alt.in-PathP.is ((P4_f_path_over _), (p0, (q0, (p1, tt))))
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))) ↦
+          elim way.after-match-t-4.branch [
+            | inl alt ↦
+                let (p0, q0) = two alt.in-Coe.field-0 alt.in-Coe.field-1 grind_qf grind_qf (way.both-5.ensures.value grind_qf) in
+                let (p1, q1) = two alt.in-Coe.field-3 alt.in-Coe.field-4 grind_qf grind_qf (way.both-6.ensures.value grind_qf) in
+                into alt.in-Coe.is ((H2 _), (p0, (q0, (p1, (q1, tt)))))
+            | inr alt ↦
+                let (p0, q0) = two alt.in-FCoe.field-0 alt.in-FCoe.field-1 grind_qf grind_qf (way.both-5.ensures.value grind_qf) in
+                let (p1, q1) = two alt.in-FCoe.field-3 alt.in-FCoe.field-4 grind_qf grind_qf (way.both-6.ensures.value grind_qf) in
+                into alt.in-FCoe.is ((N5 _), (p0, (q0, (p1, (q1, tt)))))
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))) ↦
+          elim way.after-match-t-3.branch [
+            | inl alt ↦
+                let (p0, q0) = two alt.in-HCom.field-0 alt.in-HCom.field-1 grind_qf grind_qf (way.both-7.ensures.value grind_qf) in
+                let (p1, q1) = two alt.in-HCom.field-2 alt.in-HCom.field-4 grind_qf grind_qf (way.both-8.ensures.value grind_qf) in
+                let rest = many texts.tubes alt.in-HCom.field-3 grind_qf (way.tubes.ensures.value grind_qf) in
+                into alt.in-HCom.is ((H1 _), (p0, (q0, (p1, (q1, rest)))))
+            | inr alt ↦
+                let (p0, q0) = two alt.in-Cap.field-0 alt.in-Cap.field-1 grind_qf grind_qf (way.both-7.ensures.value grind_qf) in
+                let (p1, q1) = two alt.in-Cap.field-2 alt.in-Cap.field-4 grind_qf grind_qf (way.both-8.ensures.value grind_qf) in
+                let rest = many texts.tubes alt.in-Cap.field-3 grind_qf (way.tubes.ensures.value grind_qf) in
+                into alt.in-Cap.is ((P7_e _), (p0, (q0, (p1, (q1, rest)))))
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))))))))) ↦
+          elim way.after-match-t-2.branch [
+            | inl alt ↦
+                let rest = many (λ ts. ts) alt.in-V.field-0 grind_qf (way.all-2.ensures.value grind_qf) in
+                into alt.in-V.is (P6_f, rest)
+            | inr (inl alt) ↦
+                let rest = many (λ ts. ts) alt.in-VIn.field-0 grind_qf (way.all-2.ensures.value grind_qf) in
+                into alt.in-VIn.is (P6_i, rest)
+            | inr (inr alt) ↦
+                let rest = many (λ ts. ts) alt.in-VProj.field-0 grind_qf (way.all-2.ensures.value grind_qf) in
+                into alt.in-VProj.is (P6_e, rest)
+          ]
+    ]
+  where
+    into : {t : Text} → known.args.t.now ≡ t → Inside known.args.literals t → Inside known.args.literals known.args.t.now
+    into same = subst (Inside known.args.literals) (sym same)
+
+pub fragment-is_name-loop-i-preserved {𝓁} : needs.fragment-is_name-loop-i-preserved-goal {𝓁}
+fragment-is_name-loop-i-preserved known =
+    let n = known.loop-i.i in
+    let x = known.as_bytes.result.now in
+    let y = known.as_bytes-2.result.now in
+    let at-x : get_elem? x n ≡ some known.element-xs.value = known.element-xs.is in
+    let at-y : get_elem? y n ≡ some known.element-ys.value = known.element-ys.is in
+    let one : known.element-xs.value ≡ known.element-ys.value = grind_qf in
+    let next : take (n + 1) x ≡ take (n + 1) y =
+        take_next x n at-x ∙ (λ i. known.loop-i.invariant i ++ [ one i ]) ∙ sym (take_next y n at-y) in
+    grind_qf
+
+pub fragment-is_name-returns {𝓁} : needs.fragment-is_name-returns-goal {𝓁}
+fragment-is_name-returns known _ =
+    let x = known.as_bytes.result.now in
+    let y = known.as_bytes-2.result.now in
+    let same : x ≡ y =
+        sym (take_of_length-le x {i = known.loop-i.i} omega) ∙ known.loop-i.invariant
+        ∙ take_of_length-le y {i = known.loop-i.i} omega in
+    sym known.as_bytes.ensures.same ∙ same ∙ known.as_bytes-2.ensures.same
+
+pub fragment-fragment-loop-i-preserved {𝓁} : needs.fragment-fragment-loop-i-preserved-goal {𝓁}
+fragment-fragment-loop-i-preserved known rest =
+    let clauses = known.args.clauses.now in
+    let i = known.loop-i.i in
+    let inside : InsideClause known.args.literals known.args.axioms.now known.element-clauses.value =
+        known.clause.ensures.value grind_qf in
+    let next : drop i clauses ≡ known.element-clauses.value ∷ drop (i + 1) clauses =
+        drop_next clauses i known.element-clauses.is in
+    known.loop-i.invariant
+      (subst (InsideFile known.args.literals known.args.axioms.now) (sym next)
+        (inside, subst (λ n. InsideFile known.args.literals known.args.axioms.now (drop n clauses)) grind rest))

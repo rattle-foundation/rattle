@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: a record at two parameters gives two types, also where no field uses the parameter.
+
+record R (A : Type 0) : Type 0 where
+  f : {}
+
+t : (A B : Type 0) → R A → R B
+t = λ A B r. r

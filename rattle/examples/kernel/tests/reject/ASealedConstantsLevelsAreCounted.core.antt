@@ -1,0 +1,10 @@
+-- expect: reject [LevelArity] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+symbol p
+
+sealed T {a} : Sub (Type (a + 2)) [Υ p ↦ Type (a + 1)]
+
+bad : Type 2
+bad = T

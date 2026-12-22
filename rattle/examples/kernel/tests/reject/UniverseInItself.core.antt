@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- T1: Type ℓ is in Type (ℓ + 1), and in no other universe.
+
+t : Type 0
+t = Type 0

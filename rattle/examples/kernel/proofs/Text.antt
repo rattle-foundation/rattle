@@ -1,0 +1,306 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals of `src/term.rt`: two terms that `is_same_text` takes for one are one.
+from RattleGenerated.Prelude use ThisTarget
+mod Text ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.kernel.crate.proofs.Substitution use unchanged
+use Rattle.kernel.crate.needs as needs
+from Rattle.kernel.crate.proofs.Instances use same
+from Rattle.kernel.crate.proofs.Levels use value-instance
+from Rattle.kernel.specs.Forms use argument, meaning
+from Rattle.kernel.specs.Instances use level_at, many, read, read_fields, read_rows, read_sides, read_trees, under
+from Rattle.kernel.specs.Levels use Assignment, T5_5, value
+from std.Logic use inl, inr
+from Rattle.kernel.specs.Substitution use
+    binder_of, replace, replace_fields, replace_rows, replace_sides, replace_telescope, replace_trees, value_of, values
+from Rattle.kernel.specs.Trees use fields_of, rows_of, sides_of, trees_of
+from Rattle.kernel.types use level-Level as Form
+from native.List use get_elem?, take, take_of_length-le
+from std.List use List, map, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+pub term-are_same_levels-loop-i-preserved {𝓁} : needs.term-are_same_levels-loop-i-preserved-goal {𝓁}
+term-are_same_levels-loop-i-preserved known =
+    let n = known.loop-i.i in
+    let at-x : get_elem? known.args.ks.now n ≡ some known.element-ks.value = known.element-ks.is in
+    let at-y : get_elem? known.args.ls.now n ≡ some known.element-ls.value = known.element-ls.is in
+    let one : known.element-ks.value ≡ known.element-ls.value = grind_qf in
+    let next : take (n + 1) known.args.ks.now ≡ take (n + 1) known.args.ls.now =
+        take_next known.args.ks.now n at-x
+        ∙ (λ i. known.loop-i.invariant i ++ [ one i ])
+        ∙ sym (take_next known.args.ls.now n at-y) in
+    grind_qf
+
+pub term-are_same_levels-returns {𝓁} : needs.term-are_same_levels-returns-goal {𝓁}
+term-are_same_levels-returns known _ =
+    sym (take_of_length-le known.args.ks.now {i = known.loop-i.i} omega) ∙ known.loop-i.invariant
+    ∙ take_of_length-le known.args.ls.now {i = known.loop-i.i} omega
+
+pub term-are_same_texts-loop-i-preserved {𝓁} : needs.term-are_same_texts-loop-i-preserved-goal {𝓁}
+term-are_same_texts-loop-i-preserved known =
+    let n = known.loop-i.i in
+    let at-x : get_elem? known.args.xs.now n ≡ some known.element-xs.value = known.element-xs.is in
+    let at-y : get_elem? known.args.ys.now n ≡ some known.element-ys.value = known.element-ys.is in
+    let one : known.element-xs.value ≡ known.element-ys.value = grind_qf in
+    let next : take (n + 1) known.args.xs.now ≡ take (n + 1) known.args.ys.now =
+        take_next known.args.xs.now n at-x
+        ∙ (λ i. known.loop-i.invariant i ++ [ one i ])
+        ∙ sym (take_next known.args.ys.now n at-y) in
+    grind_qf
+
+pub term-are_same_texts-returns {𝓁} : needs.term-are_same_texts-returns-goal {𝓁}
+term-are_same_texts-returns known _ =
+    sym (take_of_length-le known.args.xs.now {i = known.loop-i.i} omega) ∙ known.loop-i.invariant
+    ∙ take_of_length-le known.args.ys.now {i = known.loop-i.i} omega
+
+pub term-are_same_fields-loop-i-preserved {𝓁} : needs.term-are_same_fields-loop-i-preserved-goal {𝓁}
+term-are_same_fields-loop-i-preserved known =
+    let n = known.loop-i.i in
+    let at-x : get_elem? known.args.xs.now n ≡ some known.element-xs.value = known.element-xs.is in
+    let at-y : get_elem? known.args.ys.now n ≡ some known.element-ys.value = known.element-ys.is in
+    let one : known.element-xs.value ≡ known.element-ys.value = grind_qf in
+    let next : take (n + 1) known.args.xs.now ≡ take (n + 1) known.args.ys.now =
+        take_next known.args.xs.now n at-x
+        ∙ (λ i. known.loop-i.invariant i ++ [ one i ])
+        ∙ sym (take_next known.args.ys.now n at-y) in
+    grind_qf
+
+pub term-are_same_fields-returns {𝓁} : needs.term-are_same_fields-returns-goal {𝓁}
+term-are_same_fields-returns known _ =
+    sym (take_of_length-le known.args.xs.now {i = known.loop-i.i} omega) ∙ known.loop-i.invariant
+    ∙ take_of_length-le known.args.ys.now {i = known.loop-i.i} omega
+
+pub term-are_same_rows-loop-i-preserved {𝓁} : needs.term-are_same_rows-loop-i-preserved-goal {𝓁}
+term-are_same_rows-loop-i-preserved known =
+    let n = known.loop-i.i in
+    let at-x : get_elem? known.args.xs.now n ≡ some known.element-xs.value = known.element-xs.is in
+    let at-y : get_elem? known.args.ys.now n ≡ some known.element-ys.value = known.element-ys.is in
+    let one : known.element-xs.value ≡ known.element-ys.value = grind_qf in
+    let next : take (n + 1) known.args.xs.now ≡ take (n + 1) known.args.ys.now =
+        take_next known.args.xs.now n at-x
+        ∙ (λ i. known.loop-i.invariant i ++ [ one i ])
+        ∙ sym (take_next known.args.ys.now n at-y) in
+    grind_qf
+
+pub term-are_same_rows-returns {𝓁} : needs.term-are_same_rows-returns-goal {𝓁}
+term-are_same_rows-returns known _ =
+    sym (take_of_length-le known.args.xs.now {i = known.loop-i.i} omega) ∙ known.loop-i.invariant
+    ∙ take_of_length-le known.args.ys.now {i = known.loop-i.i} omega
+
+-- ---- Substitution
+
+pub term-walk_rows-loop-row-preserved {𝓁} : needs.term-walk_rows-loop-row-preserved-goal {𝓁}
+term-walk_rows-loop-row-preserved known =
+    ( λ p is rest same.
+        let part-1 : known.walk.result ≡ replace p known.args.outside known.in-Some.field-0.now.0 =
+            known.walk.ensures.value p is in
+        let part-2 : known.walk-2.result ≡ replace p known.args.inside known.in-Some.field-0.now.1 =
+            known.walk-2.ensures.value p is in
+        let more : rows_of ((known.walk.result, known.walk-2.result) ∷ rest) ≡ replace_rows p known.args.outside known.args.inside (rows_of known.loop-row.row-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-row.out ++ (known.walk.result, known.walk-2.result) ∷ rest = grind (append_assoc) in
+        (λ i. rows_of (moved i)) ∙ known.loop-row.invariant.0 p is ((known.walk.result, known.walk-2.result) ∷ rest) more
+    , λ ls is ρ rest same.
+        let part-1 : read ρ known.walk.result ≡ read (under ls ρ) known.in-Some.field-0.now.0 =
+            known.walk.ensures.instance ls is ρ in
+        let part-2 : read ρ known.walk-2.result ≡ read (under ls ρ) known.in-Some.field-0.now.1 =
+            known.walk-2.ensures.instance ls is ρ in
+        let more : read_rows ρ (rows_of ((known.walk.result, known.walk-2.result) ∷ rest)) ≡ read_rows (under ls ρ) (rows_of known.loop-row.row-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-row.out ++ (known.walk.result, known.walk-2.result) ∷ rest = grind (append_assoc) in
+        (λ i. read_rows ρ (rows_of (moved i))) ∙ known.loop-row.invariant.1 ls is ρ ((known.walk.result, known.walk-2.result) ∷ rest) more
+    )
+
+pub term-walk_rows-returns {𝓁} : needs.term-walk_rows-returns-goal {𝓁}
+term-walk_rows-returns known p is =
+    let none-left : rows_of [] ≡ replace_rows p known.args.outside known.args.inside (rows_of known.loop-row.row-iterator) = grind_qf in
+    let all : known.loop-row.out ≡ known.loop-row.out ++ [] = grind (append-nil) in
+    (λ i. rows_of (all i)) ∙ known.loop-row.invariant.0 p is [] none-left
+
+pub term-walk_rows-returns-clause-instance {𝓁} : needs.term-walk_rows-returns-clause-instance-goal {𝓁}
+term-walk_rows-returns-clause-instance known ls is ρ =
+    let none-left : read_rows ρ (rows_of []) ≡ read_rows (under ls ρ) (rows_of known.loop-row.row-iterator) = grind_qf in
+    let all : known.loop-row.out ≡ known.loop-row.out ++ [] = grind (append-nil) in
+    (λ i. read_rows ρ (rows_of (all i))) ∙ known.loop-row.invariant.1 ls is ρ [] none-left
+
+pub term-walk_all-loop-t-preserved {𝓁} : needs.term-walk_all-loop-t-preserved-goal {𝓁}
+term-walk_all-loop-t-preserved known =
+    ( λ p is rest same.
+        let part-1 : known.walk.result ≡ replace p known.args.depth known.in-Some.field-0.now =
+            known.walk.ensures.value p is in
+        let more : trees_of (known.walk.result ∷ rest) ≡ replace_trees p known.args.depth (trees_of known.loop-t.t-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-t.out ++ known.walk.result ∷ rest = grind (append_assoc) in
+        (λ i. trees_of (moved i)) ∙ known.loop-t.invariant.0 p is (known.walk.result ∷ rest) more
+    , λ ls is ρ rest same.
+        let part-1 : read ρ known.walk.result ≡ read (under ls ρ) known.in-Some.field-0.now =
+            known.walk.ensures.instance ls is ρ in
+        let more : read_trees ρ (trees_of (known.walk.result ∷ rest)) ≡ read_trees (under ls ρ) (trees_of known.loop-t.t-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-t.out ++ known.walk.result ∷ rest = grind (append_assoc) in
+        (λ i. read_trees ρ (trees_of (moved i))) ∙ known.loop-t.invariant.1 ls is ρ (known.walk.result ∷ rest) more
+    )
+
+pub term-walk_all-returns {𝓁} : needs.term-walk_all-returns-goal {𝓁}
+term-walk_all-returns known p is =
+    let none-left : trees_of [] ≡ replace_trees p known.args.depth (trees_of known.loop-t.t-iterator) = grind_qf in
+    let all : known.loop-t.out ≡ known.loop-t.out ++ [] = grind (append-nil) in
+    (λ i. trees_of (all i)) ∙ known.loop-t.invariant.0 p is [] none-left
+
+pub term-walk_all-returns-clause-instance {𝓁} : needs.term-walk_all-returns-clause-instance-goal {𝓁}
+term-walk_all-returns-clause-instance known ls is ρ =
+    let none-left : read_trees ρ (trees_of []) ≡ read_trees (under ls ρ) (trees_of known.loop-t.t-iterator) = grind_qf in
+    let all : known.loop-t.out ≡ known.loop-t.out ++ [] = grind (append-nil) in
+    (λ i. read_trees ρ (trees_of (all i))) ∙ known.loop-t.invariant.1 ls is ρ [] none-left
+
+pub term-walk_fields-loop-field-preserved {𝓁} : needs.term-walk_fields-loop-field-preserved-goal {𝓁}
+term-walk_fields-loop-field-preserved known =
+    ( λ p is rest same.
+        let part-1 : known.walk.result ≡ replace p known.args.depth known.in-Some.field-0.now.1 =
+            known.walk.ensures.value p is in
+        let more : fields_of ((known.in-Some.field-0.now.0, known.walk.result) ∷ rest) ≡ replace_fields p known.args.depth (fields_of known.loop-field.field-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-field.out ++ (known.in-Some.field-0.now.0, known.walk.result) ∷ rest = grind (append_assoc) in
+        (λ i. fields_of (moved i)) ∙ known.loop-field.invariant.0 p is ((known.in-Some.field-0.now.0, known.walk.result) ∷ rest) more
+    , λ ls is ρ rest same.
+        let part-1 : read ρ known.walk.result ≡ read (under ls ρ) known.in-Some.field-0.now.1 =
+            known.walk.ensures.instance ls is ρ in
+        let more : read_fields ρ (fields_of ((known.in-Some.field-0.now.0, known.walk.result) ∷ rest)) ≡ read_fields (under ls ρ) (fields_of known.loop-field.field-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-field.out ++ (known.in-Some.field-0.now.0, known.walk.result) ∷ rest = grind (append_assoc) in
+        (λ i. read_fields ρ (fields_of (moved i))) ∙ known.loop-field.invariant.1 ls is ρ ((known.in-Some.field-0.now.0, known.walk.result) ∷ rest) more
+    )
+
+pub term-walk_fields-returns {𝓁} : needs.term-walk_fields-returns-goal {𝓁}
+term-walk_fields-returns known p is =
+    let none-left : fields_of [] ≡ replace_fields p known.args.depth (fields_of known.loop-field.field-iterator) = grind_qf in
+    let all : known.loop-field.out ≡ known.loop-field.out ++ [] = grind (append-nil) in
+    (λ i. fields_of (all i)) ∙ known.loop-field.invariant.0 p is [] none-left
+
+pub term-walk_fields-returns-clause-instance {𝓁} : needs.term-walk_fields-returns-clause-instance-goal {𝓁}
+term-walk_fields-returns-clause-instance known ls is ρ =
+    let none-left : read_fields ρ (fields_of []) ≡ read_fields (under ls ρ) (fields_of known.loop-field.field-iterator) = grind_qf in
+    let all : known.loop-field.out ≡ known.loop-field.out ++ [] = grind (append-nil) in
+    (λ i. read_fields ρ (fields_of (all i))) ∙ known.loop-field.invariant.1 ls is ρ [] none-left
+
+pub term-walk_telescope-loop-field-preserved {𝓁} : needs.term-walk_telescope-loop-field-preserved-goal {𝓁}
+term-walk_telescope-loop-field-preserved known =
+    ( λ p is rest same.
+        let part-1 : known.walk.result ≡ replace p known.loop-field.inside known.in-Some.field-0.now.1 =
+            known.walk.ensures.value p is in
+        let more : fields_of ((known.in-Some.field-0.now.0, known.walk.result) ∷ rest) ≡ replace_telescope p known.loop-field.inside (fields_of known.loop-field.field-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-field.out ++ (known.in-Some.field-0.now.0, known.walk.result) ∷ rest = grind (append_assoc) in
+        (λ i. fields_of (moved i)) ∙ known.loop-field.invariant.0 p is ((known.in-Some.field-0.now.0, known.walk.result) ∷ rest) more
+    , λ ls is ρ rest same.
+        let part-1 : read ρ known.walk.result ≡ read (under ls ρ) known.in-Some.field-0.now.1 =
+            known.walk.ensures.instance ls is ρ in
+        let more : read_fields ρ (fields_of ((known.in-Some.field-0.now.0, known.walk.result) ∷ rest)) ≡ read_fields (under ls ρ) (fields_of known.loop-field.field-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-field.out ++ (known.in-Some.field-0.now.0, known.walk.result) ∷ rest = grind (append_assoc) in
+        (λ i. read_fields ρ (fields_of (moved i))) ∙ known.loop-field.invariant.1 ls is ρ ((known.in-Some.field-0.now.0, known.walk.result) ∷ rest) more
+    )
+
+pub term-walk_telescope-returns {𝓁} : needs.term-walk_telescope-returns-goal {𝓁}
+term-walk_telescope-returns known p is =
+    let none-left : fields_of [] ≡ replace_telescope p known.loop-field.inside (fields_of known.loop-field.field-iterator) = grind_qf in
+    let all : known.loop-field.out ≡ known.loop-field.out ++ [] = grind (append-nil) in
+    (λ i. fields_of (all i)) ∙ known.loop-field.invariant.0 p is [] none-left
+
+pub term-walk_telescope-returns-clause-instance {𝓁} : needs.term-walk_telescope-returns-clause-instance-goal {𝓁}
+term-walk_telescope-returns-clause-instance known ls is ρ =
+    let none-left : read_fields ρ (fields_of []) ≡ read_fields (under ls ρ) (fields_of known.loop-field.field-iterator) = grind_qf in
+    let all : known.loop-field.out ≡ known.loop-field.out ++ [] = grind (append-nil) in
+    (λ i. read_fields ρ (fields_of (all i))) ∙ known.loop-field.invariant.1 ls is ρ [] none-left
+
+pub term-walk_sides-loop-side-preserved {𝓁} : needs.term-walk_sides-loop-side-preserved-goal {𝓁}
+term-walk_sides-loop-side-preserved known =
+    ( λ p is rest same.
+        let part-1 : known.walk.result ≡ replace p known.args.depth known.in-Some.field-0.now.0 =
+            known.walk.ensures.value p is in
+        let part-2 : known.walk-2.result ≡ replace p (known.args.depth + 1) known.in-Some.field-0.now.1.0 =
+            known.walk-2.ensures.value p is in
+        let part-3 : known.walk-3.result ≡ replace p known.args.depth known.in-Some.field-0.now.1.1 =
+            known.walk-3.ensures.value p is in
+        let more : sides_of ((known.walk.result, (known.walk-2.result, known.walk-3.result)) ∷ rest) ≡ replace_sides p known.args.depth (sides_of known.loop-side.side-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-side.out ++ (known.walk.result, (known.walk-2.result, known.walk-3.result)) ∷ rest = grind (append_assoc) in
+        (λ i. sides_of (moved i)) ∙ known.loop-side.invariant.0 p is ((known.walk.result, (known.walk-2.result, known.walk-3.result)) ∷ rest) more
+    , λ ls is ρ rest same.
+        let part-1 : read ρ known.walk.result ≡ read (under ls ρ) known.in-Some.field-0.now.0 =
+            known.walk.ensures.instance ls is ρ in
+        let part-2 : read ρ known.walk-2.result ≡ read (under ls ρ) known.in-Some.field-0.now.1.0 =
+            known.walk-2.ensures.instance ls is ρ in
+        let part-3 : read ρ known.walk-3.result ≡ read (under ls ρ) known.in-Some.field-0.now.1.1 =
+            known.walk-3.ensures.instance ls is ρ in
+        let more : read_sides ρ (sides_of ((known.walk.result, (known.walk-2.result, known.walk-3.result)) ∷ rest)) ≡ read_sides (under ls ρ) (sides_of known.loop-side.side-iterator) = grind_qf in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-side.out ++ (known.walk.result, (known.walk-2.result, known.walk-3.result)) ∷ rest = grind (append_assoc) in
+        (λ i. read_sides ρ (sides_of (moved i))) ∙ known.loop-side.invariant.1 ls is ρ ((known.walk.result, (known.walk-2.result, known.walk-3.result)) ∷ rest) more
+    )
+
+pub term-walk_sides-returns {𝓁} : needs.term-walk_sides-returns-goal {𝓁}
+term-walk_sides-returns known p is =
+    let none-left : sides_of [] ≡ replace_sides p known.args.depth (sides_of known.loop-side.side-iterator) = grind_qf in
+    let all : known.loop-side.out ≡ known.loop-side.out ++ [] = grind (append-nil) in
+    (λ i. sides_of (all i)) ∙ known.loop-side.invariant.0 p is [] none-left
+
+pub term-walk_sides-returns-clause-instance {𝓁} : needs.term-walk_sides-returns-clause-instance-goal {𝓁}
+term-walk_sides-returns-clause-instance known ls is ρ =
+    let none-left : read_sides ρ (sides_of []) ≡ read_sides (under ls ρ) (sides_of known.loop-side.side-iterator) = grind_qf in
+    let all : known.loop-side.out ≡ known.loop-side.out ++ [] = grind (append-nil) in
+    (λ i. read_sides ρ (sides_of (all i))) ∙ known.loop-side.invariant.1 ls is ρ [] none-left
+
+-- What the levels come to
+abbrev come : Assignment → List Form → List (ℕ × List (ℕ × ℕ))
+come ρ ls = map (level_at ρ) (map (λ l. (l.constant, l.offsets)) ls)
+
+pub term-put_level-returns-clause-instance {𝓁} : needs.term-put_level-returns-clause-instance-goal {𝓁}
+term-put_level-returns-clause-instance known args is ρ =
+    elim known.after-match-put.branch
+      [ inl way ↦
+          let all : way.in-Levels.field-0.now ≡ args = grind_qf in
+          let result : way.instance.result ≡ known.after-match-put.value = grind_qf in
+          let there : value ρ (meaning way.instance.result) ≡ value ρ (T5_5 (argument way.in-Levels.field-0.now) (meaning known.args.l.now)) = way.instance.ensures.value ρ in
+          (λ i. value ρ (meaning (sym result i))) ∙ there ∙ (λ i. value ρ (T5_5 (argument (all i)) (meaning known.args.l.now)))
+            ∙ value-instance ρ (argument args) (meaning known.args.l.now)
+      | inr way ↦ absurd grind_qf
+      ]
+
+pub term-put_levels-loop-l-preserved {𝓁} : needs.term-put_levels-loop-l-preserved-goal {𝓁}
+term-put_levels-loop-l-preserved known =
+    ( λ p is.
+        let whole : known.loop-l.out ++ known.loop-l.l-iterator ≡ known.args.ls.now = known.loop-l.invariant.0 p is in
+        let same : known.put_level.result ≡ known.in-Some.field-0.now = known.put_level.ensures.value p is in
+        grind (append_assoc)
+    , λ args is ρ rest same.
+        let x : Form = known.put_level.result in
+        let one : value ρ (meaning x) ≡ value (under args ρ) (meaning known.in-Some.field-0.now) = known.put_level.ensures.instance args is ρ in
+        let front : known.loop-l.l-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new = grind_qf in
+        let more : come ρ (x ∷ rest) ≡ come (under args ρ) known.loop-l.l-iterator =
+            (λ i. (one i, []) ∷ same i) ∙ (λ i. come (under args ρ) (sym front i)) in
+        let moved : known.borrow-push.new ++ rest ≡ known.loop-l.out ++ x ∷ rest = grind (append_assoc) in
+        (λ i. come ρ (moved i)) ∙ known.loop-l.invariant.1 args is ρ (x ∷ rest) more
+    )
+
+pub term-put_levels-returns {𝓁} : needs.term-put_levels-returns-goal {𝓁}
+term-put_levels-returns known p is =
+    let whole : known.loop-l.out ++ known.loop-l.l-iterator ≡ known.args.ls.now = known.loop-l.invariant.0 p is in
+    grind (append-nil)
+
+pub term-put_levels-returns-clause-instance {𝓁} : needs.term-put_levels-returns-clause-instance-goal {𝓁}
+term-put_levels-returns-clause-instance known args is ρ =
+    let none-left : come ρ [] ≡ come (under args ρ) known.loop-l.l-iterator = grind_qf in
+    let all : known.loop-l.out ≡ known.loop-l.out ++ [] = grind (append-nil) in
+    (λ i. come ρ (all i)) ∙ known.loop-l.invariant.1 args is ρ [] none-left
+
+pub term-unchanged-returns {𝓁} : needs.term-unchanged-returns-goal {𝓁}
+term-unchanged-returns known holds (values vs) is = unchanged (values vs) known.args.t.now known.args.depth grind_qf
+term-unchanged-returns known holds (value_of x v) is = unchanged (value_of x v) known.args.t.now known.args.depth grind_qf
+term-unchanged-returns known holds (binder_of x) is = unchanged (binder_of x) known.args.t.now known.args.depth grind_qf
+
+pub term-walk-returns {𝓁} : needs.term-walk-returns-goal {𝓁}
+term-walk-returns known p is = grind
+
+pub term-walk-returns-clause-instance {𝓁} : needs.term-walk-returns-clause-instance-goal {𝓁}
+term-walk-returns-clause-instance known ls is ρ = grind
+
+pub term-walk-returns-then-unchanged-clause-instance {𝓁} : needs.term-walk-returns-then-unchanged-clause-instance-goal {𝓁}
+term-walk-returns-then-unchanged-clause-instance known ls is ρ =
+    let none : many known.args.t.now ≡ 0 = known.unchanged.ensures.instance known.if-unchanged.is ls is in
+    let kept : known.clone.result ≡ known.args.t.now = grind_qf in
+    (λ i. read ρ (kept i)) ∙ same known.args.t.now none

@@ -1,0 +1,96 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a contract sees of a term of `src/term.rt`: its text alone, without the numbers that the kernel keeps beside each node.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+
+-- A level's constant, and a pair of a parameter's number and what is added to it for each of the others.
+abbrev pub LevelForm : Type 0
+LevelForm = ℕ × List (ℕ × ℕ)
+
+mutual
+  pub data Tree : Type 0 where
+    bound : ℕ → Tree
+    free : ℕ → Tree
+    universe : LevelForm → Tree
+    pi : Tree → Tree → Tree
+    lam : ℕ → Tree → Tree
+    app : Tree → Tree → Tree
+    define : Tree → Tree → Tree → Tree
+    the : Tree → Tree → Tree
+    record_type : Fields → Tree
+    tuple : Fields → Tree
+    project : Tree → ℕ → Tree
+    definition : ℕ → List LevelForm → Tree
+    record_constant : ℕ → List LevelForm → Tree
+    sort : ℕ → List LevelForm → Tree
+    constructor_of : ℕ → Trees → Tree
+    number : ℕ → ℕ → ℕ → Tree
+    path_constructor : ℕ → List LevelForm → Tree
+    eliminator : ℕ → List LevelForm → Tree
+    dimension_zero : Tree
+    dimension_one : Tree
+    interval : Tree
+    cofibration : Tree
+    proof : Tree → Tree
+    star : Tree
+    lam_proof : Tree → Tree → Tree
+    equal : Tree → Tree → Tree
+    both : Tree → Tree → Tree
+    either : Tree → Tree → Tree
+    top : Tree
+    bottom : Tree
+    symbol : ℕ → Tree → Tree
+    extent : Tree → Tree → Tree → Tree
+    extent_in : Tree → Tree
+    extent_out : Tree → Tree
+    system : Rows → Tree
+    extension : ℕ → Tree → Rows → Tree
+    cube : Tree → Tree
+    at_dimensions : Tree → Trees → Tree
+    coerce : Tree → Tree → Tree → Tree → Tree
+    coerce_formal : Tree → Tree → Tree → Tree → Tree
+    coerce_total : Tree → Tree → Tree → Trees → Tree → Tree
+    v_type : Tree → Tree → Tree → Tree → Tree
+    v_in : Tree → Tree → Tree → Tree → Tree → Tree → Tree
+    v_project : Tree → Tree → Tree → Tree → Tree → Tree
+    box : Tree → Tree → Tree → Sides → Tree → Tree
+    cap : Tree → Tree → Tree → Rows → Tree → Tree
+    compose : Tree → Tree → Tree → Rows → Tree → Tree
+
+  -- Lists of them. (A constructor's field cannot be a `List` of the type that is declared.)
+  pub data Trees : Type 0 where
+    no_tree : Trees
+    tree : Tree → Trees → Trees
+
+  -- Labels, and what stands at each.
+  pub data Fields : Type 0 where
+    no_field : Fields
+    field : ℕ → Tree → Fields → Fields
+
+  -- Faces, and what stands under each.
+  pub data Rows : Type 0 where
+    no_row : Rows
+    row : Tree → Tree → Rows → Rows
+
+  -- A face, a line of types and an element of its end.
+  pub data Sides : Type 0 where
+    no_side : Sides
+    side : Tree → Tree → Tree → Sides → Sides
+
+abbrev pub trees_of : List Tree → Trees
+trees_of [] = no_tree
+trees_of (t ∷ ts) = tree t (trees_of ts)
+
+abbrev pub fields_of : List (ℕ × Tree) → Fields
+fields_of [] = no_field
+fields_of (f ∷ rest) = field f.0 f.1 (fields_of rest)
+
+abbrev pub rows_of : List (Tree × Tree) → Rows
+rows_of [] = no_row
+rows_of (r ∷ rest) = row r.0 r.1 (rows_of rest)
+
+abbrev pub sides_of : List (Tree × (Tree × Tree)) → Sides
+sides_of [] = no_side
+sides_of (r ∷ rest) = side r.0 r.1.0 r.1.1 (sides_of rest)

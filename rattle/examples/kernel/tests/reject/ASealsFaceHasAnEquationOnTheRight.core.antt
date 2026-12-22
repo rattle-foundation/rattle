@@ -1,0 +1,7 @@
+-- expect: reject [InvalidSeal] f
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+symbol p
+
+sealed f : Sub (Type 1) [Υ p ∧ 0 = 0 ↦ Type 0]

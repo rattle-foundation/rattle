@@ -1,0 +1,7 @@
+-- expect: reject [ExpectedFunction] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P1: a λ is of a function type.
+
+t : (A : Type 0) → A
+t = λ A x. x

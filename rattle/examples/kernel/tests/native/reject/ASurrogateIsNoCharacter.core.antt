@@ -1,0 +1,8 @@
+-- expect: reject [Parse] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The number is of no character.
+
+t : "Prim.Native.Char.Char"
+t = \char "\u{d800}"

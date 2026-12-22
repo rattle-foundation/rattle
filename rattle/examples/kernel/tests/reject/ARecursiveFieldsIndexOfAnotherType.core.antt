@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- S4: and so is a recursive field's.
+
+data N : Type 0 where
+  zero : N
+
+data D (A : Type 0) (a : A) : N → Type 0 where
+  c : D A a a → D A a zero

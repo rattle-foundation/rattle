@@ -1,0 +1,7 @@
+-- expect: reject [ExpectedType] R
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Δ4: every field's type is a type.
+
+record R (A : Type 0) (x : A) : Type 0 where
+  f : x

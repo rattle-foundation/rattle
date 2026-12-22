@@ -1,0 +1,20 @@
+-- expect: accept
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- What is no numeral is computed too.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  other : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+symbol "Prim.Native.Nat.@{log2}"
+
+"Prim.Native.Nat.log2.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.log2.@unfolding" = λ n. n
+
+sealed "Prim.Native.Nat.log2" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{log2}" ↦ "Prim.Native.Nat.log2.@unfolding"]
+
+t : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.log2" ("Prim.Native.Nat.suc" other)) ("Prim.Native.Nat.suc" other)
+t = ⟨_⟩ "Prim.Native.Nat.suc" other

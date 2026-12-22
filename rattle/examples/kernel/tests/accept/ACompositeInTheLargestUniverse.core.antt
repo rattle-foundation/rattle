@@ -1,0 +1,7 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Twin of ACompositeInAUniverseThatIsTooLarge.
+
+good : (i : 𝕀) (A : Type 16777215) → Type 16777215
+good = λ (i : 𝕀) A. cap 0 i (Type 16777215) [] (the (hcom 0 i (Type 16777216) [] (Type 16777215)) (box 0 i (Type 16777215) [] A))

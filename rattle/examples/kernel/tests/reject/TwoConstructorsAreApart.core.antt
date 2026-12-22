@@ -1,0 +1,11 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: two constructors are not equal.
+
+data B : Type 0 where
+  tt : B
+  ff : B
+
+t : (P : B → Type 0) → P tt → P ff
+t = λ P p. p

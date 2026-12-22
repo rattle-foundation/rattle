@@ -1,0 +1,266 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The faces of a constructor: their equations (S6), the grammar of what stands on them (S7, 17.3 of theory-data.md), and in the same pass its dependent
+//! reading (19.2), which the eliminator's methods are typed by. Each term is held to the grammar where it is read, so none is read that is outside of it.
+
+use crate::cof::has_symbol;
+use crate::eval::Kernel;
+use crate::kan::com;
+use crate::level::Level;
+use crate::scope::Fault;
+use crate::signature::{Constructor, Signature};
+use crate::term::{T, Term, app, apply, at, bind, instantiate, node, parts, unwind};
+use crate::tree::BinderSort;
+
+const SHAPE: Fault = Fault::No("InvalidSignature");
+
+/// What a dependent reading is over. All of it is variables of the context.
+pub struct Reading<'a> {
+    pub signature: &'a Signature,
+    pub first_constructor: u32,
+    /// The declaration's own level parameters
+    pub levels: &'a [Level],
+    /// In order
+    pub params: &'a [T],
+    pub motives: &'a [T],
+    /// Those of the constructors before this one
+    pub methods: &'a [T],
+    /// The fields of this one, and the hypothesis of each that is recursive
+    pub fields: &'a [(T, Option<T>)],
+}
+
+/// S6: each face is one equation over the constructor's dimensions, which neither always holds nor never does, and none is given twice.
+pub fn check_equations(constructor: &Constructor) -> Result<(), Fault> {
+    let mut seen: Vec<(u32, u32)> = Vec::new();
+    for face in &constructor.faces {
+        let Term::Eq(r, s) = &face.0.term else {
+            return Err(SHAPE);
+        };
+        let n = constructor.dimensions as u32;
+        let (r, s) = (end(r, n)?, end(s, n)?);
+        let pair = if r < s { (r, s) } else { (s, r) };
+        if r == s || pair.0 >= n || seen.contains(&pair) {
+            return Err(SHAPE);
+        }
+        seen.push(pair);
+    }
+    Ok(())
+}
+
+/// A number for a dimension of a face: the variable's index, or one past them all for 0 and two for 1.
+fn end(r: &T, n: u32) -> Result<u32, Fault> {
+    match &r.term {
+        Term::Zero => Ok(n),
+        Term::One => Ok(n + 1),
+        Term::Bound(i) if *i < n => Ok(*i),
+        _ => Err(SHAPE),
+    }
+}
+
+fn same_variables(xs: &[T], ys: &[T]) -> bool {
+    if xs.len() != ys.len() {
+        return false;
+    }
+    for i in 0..xs.len() {
+        match (&xs[i].term, &ys[i].term) {
+            (Term::Free(x), Term::Free(y)) if x == y => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+impl<'a> Reading<'a> {
+    /// The field that the variable is.
+    fn field(&self, x: u32) -> Option<usize> {
+        for k in 0..self.fields.len() {
+            if matches!(&self.fields[k].0.term, Term::Free(y) if *y == x) {
+                return Some(k);
+            }
+        }
+        None
+    }
+
+    /// Nothing that the declaration declares occurs, nor a recursive field.
+    fn keeps_off(&self, t: &T) -> bool {
+        match &t.term {
+            Term::Free(x) => match self.field(*x) {
+                Some(k) => self.fields[k].1.is_none(),
+                None => true,
+            },
+            Term::Sort(s, _) | Term::Elim(s, _) if *s >= self.signature.first_sort => false,
+            Term::Con(c, _) | Term::PathCon(c, _) if *c >= self.first_constructor => false,
+            Term::Number(zero, suc, _) if *zero >= self.first_constructor || *suc >= self.first_constructor => false,
+            _ => {
+                for part in parts(t) {
+                    if !self.keeps_off(&part.0) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// Which constructor of the declaration it is, if it stands before this one.
+    fn earlier(&self, c: u32) -> Result<usize, Fault> {
+        if c < self.first_constructor || (c - self.first_constructor) as usize >= self.methods.len() {
+            return Err(SHAPE);
+        }
+        Ok((c - self.first_constructor) as usize)
+    }
+
+    /// `P ē x` for the element x of a sort of the declaration at its own parameters and at the external indices ē.
+    fn motive(&self, kernel: &Kernel, ty: &T, x: &T) -> Result<T, Fault> {
+        let (head, arguments) = unwind(ty);
+        let Term::Sort(s, _) = &head.term else {
+            return Err(SHAPE);
+        };
+        if *s < self.signature.first_sort {
+            return Err(SHAPE);
+        }
+        let sort = (*s - self.signature.first_sort) as usize;
+        let np = self.params.len();
+        if arguments.len() != np + self.signature.sorts[sort].len() || !same_variables(&arguments[0..np], self.params) {
+            return Err(SHAPE);
+        }
+        let mut motive = self.motives[sort].clone();
+        for index in &arguments[np..arguments.len()] {
+            self.external(kernel, index)?;
+            motive = app(&motive, index);
+        }
+        Ok(app(&motive, x))
+    }
+
+    fn external(&self, kernel: &Kernel, t: &T) -> Result<(), Fault> {
+        let is_term = match &t.term {
+            Term::Free(_) => !kernel.is_dimension(t),
+            Term::Zero | Term::One | Term::Star | Term::Top | Term::Bot | Term::Symbol(_, _) => false,
+            Term::Eq(_, _) | Term::And(_, _) | Term::Or(_, _) => false,
+            _ => true,
+        };
+        if is_term && self.keeps_off(t) { Ok(()) } else { Err(SHAPE) }
+    }
+
+    /// The method of an earlier constructor at these fields, each recursive one followed by its reading.
+    fn method(&self, kernel: &mut Kernel, c: usize, fields: &[T]) -> Result<T, Fault> {
+        let mut t = self.methods[c].clone();
+        for k in 0..fields.len() {
+            t = app(&t, &fields[k]);
+            match &self.signature.constructors[c].fields[k].recursive {
+                None => self.external(kernel, &fields[k])?,
+                Some(r) => t = app(&t, &self.read(kernel, &fields[k], r.domains.len())?),
+            }
+        }
+        Ok(t)
+    }
+
+    /// The reading of a boundary term that takes so many more arguments.
+    pub fn read(&self, kernel: &mut Kernel, m: &T, length: usize) -> Result<T, Fault> {
+        kernel.step()?;
+        let (head, arguments) = unwind(m);
+        if let Term::Free(x) = &head.term {
+            // B1
+            let Some(k) = self.field(*x) else {
+                return Err(SHAPE);
+            };
+            let (Some(hypothesis), Some(r)) = (&self.fields[k].1, &self.signature.constructors[self.methods.len()].fields[k].recursive) else {
+                return Err(SHAPE);
+            };
+            if r.domains.len() != length + arguments.len() {
+                return Err(SHAPE);
+            }
+            for x in &arguments {
+                self.external(kernel, x)?;
+            }
+            return Ok(apply(hypothesis, &arguments));
+        }
+        if let Term::Lam(BinderSort::Term, body) = &m.term {
+            // B4. What the variable is a variable of does not matter here
+            if length == 0 {
+                return Err(SHAPE);
+            }
+            let mark = kernel.context.len() as u32;
+            let v = kernel.assume(&node(Term::Top));
+            let read = self.read(kernel, &instantiate(body, &v), length - 1)?;
+            kernel.forget();
+            return Ok(node(Term::Lam(BinderSort::Term, bind(&read, mark))));
+        }
+        if length > 0 {
+            return Err(SHAPE);
+        }
+        if let Term::PathCon(c, levels) = &head.term {
+            // B3
+            let c = self.earlier(*c)?;
+            let constructor = &self.signature.constructors[c];
+            let np = self.params.len();
+            let dimensions = np + constructor.fields.len();
+            if arguments.len() != dimensions + constructor.dimensions {
+                return Err(Fault::No("ConstructorArity"));
+            }
+            if levels.len() != self.levels.len() {
+                return Err(Fault::No("LevelArity"));
+            }
+            if levels[..] != *self.levels || !same_variables(&arguments[0..np], self.params) {
+                return Err(SHAPE);
+            }
+            let method = self.method(kernel, c, &arguments[np..dimensions])?;
+            for r in &arguments[dimensions..arguments.len()] {
+                if !kernel.is_dimension(r) {
+                    return Err(SHAPE);
+                }
+            }
+            return Ok(at(&method, &arguments[dimensions..arguments.len()]));
+        }
+        self.read_form(kernel, m)
+    }
+
+    fn read_form(&self, kernel: &mut Kernel, m: &T) -> Result<T, Fault> {
+        match &m.term {
+            // B2
+            Term::Con(c, fields) => {
+                let c = self.earlier(*c)?;
+                self.method(kernel, c, fields)
+            }
+            // B5: `com` in the motive along the composite's own filler
+            Term::Hcom(r, s, a, tubes, cap) => {
+                if !kernel.is_dimension(r) || !kernel.is_dimension(s) {
+                    return Err(SHAPE);
+                }
+                let z = kernel.context.len() as u32;
+                let w = kernel.assume_dimension();
+                let filler = node(Term::Hcom(r.clone(), w.clone(), a.clone(), tubes.clone(), cap.clone()));
+                let line = bind(&self.motive(kernel, a, &filler)?, z);
+                let mut read = Vec::new();
+                for tube in tubes {
+                    if !self.keeps_off(&tube.0) || has_symbol(&tube.0) {
+                        return Err(SHAPE);
+                    }
+                    let side = self.read(kernel, &instantiate(&tube.1, &w), 0)?;
+                    read.push((tube.0.clone(), bind(&side, z)));
+                }
+                kernel.forget();
+                Ok(com(r, s, &line, &read, &self.read(kernel, cap, 0)?))
+            }
+            // B6: `coe` in the motive along the coercion's own filler
+            Term::Fcoe(r, s, line, t) => {
+                if !kernel.is_dimension(r) || !kernel.is_dimension(s) {
+                    return Err(SHAPE);
+                }
+                let z = kernel.context.len() as u32;
+                let w = kernel.assume_dimension();
+                let filler = node(Term::Fcoe(r.clone(), w.clone(), line.clone(), t.clone()));
+                let at_w = instantiate(line, &w);
+                let motive = self.motive(kernel, &at_w, &filler)?;
+                kernel.forget();
+                if unwind(&at_w).1.len() == self.params.len() {
+                    return Err(SHAPE);
+                }
+                let read = self.read(kernel, t, 0)?;
+                Ok(node(Term::Coe(r.clone(), s.clone(), bind(&motive, z), read)))
+            }
+            _ => Err(SHAPE),
+        }
+    }
+}

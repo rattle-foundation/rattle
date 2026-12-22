@@ -1,0 +1,71 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Data without indices: iteration, recursion, large elimination, parameters, constructors that share a name.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+data B : Type 0 where
+  tt : B
+  ff : B
+
+add : N → N → N
+add = λ m n. elim N {0} (λ _. N) n (λ _ h. suc h) m
+
+mul : N → N → N
+mul = λ m n. elim N {0} (λ _. N) zero (λ _ h. add n h) m
+
+fact : N → N
+fact = elim N {0} (λ _. N) (suc zero) (λ k h. mul (suc k) h)
+
+Same {α} : (A : Type α) → A → A → Type (α ⊔ 1)
+Same = λ A x y. (P : A → Type 0) → P x → P y
+
+four : N
+four = suc (suc (suc (suc zero)))
+
+twenty-four : Same {0} N (fact four) (mul four (add four (suc (suc zero))))
+twenty-four = λ P p. p
+
+IsZero : N → Type 0
+IsZero = elim N {1} (λ _. Type 0) {} (λ _ _. (A : B) → N)
+
+zero-is-zero : IsZero zero
+zero-is-zero = record {}
+
+suc-is-not : IsZero (suc zero)
+suc-is-not = λ b. elim B {0} (λ _. N) zero (suc zero) b
+
+data List {α} (A : Type α) : Type α where
+  nil : List A
+  cons : A → List A → List A
+
+map {α β} : (A : Type α) (B : Type β) → (A → B) → List {α} A → List {β} B
+map = λ A B f. elim List {α, β} A (λ _. List {β} B) nil (λ a _ h. cons (f a) h)
+
+length {α} : (A : Type α) → List {α} A → N
+length = λ A. elim List {α, 0} A (λ _. N) zero (λ _ _ h. suc h)
+
+map-keeps-length : Same {0} N (length {0} B (map {0, 0} N B (λ _. tt) (cons zero (cons four nil)))) (suc (suc zero))
+map-keeps-length = λ P p. p
+
+add-is-associative : (x y z : N) → (P : N → Type 0) → P (add (add x y) z) → P (add x (add y z))
+add-is-associative = λ x y z. elim N {1} (λ x. (P : N → Type 0) → P (add (add x y) z) → P (add x (add y z))) (λ P p. p) (λ x h P. h (λ n. P (suc n))) x
+
+data Maybe (A : Type 0) : Type 0 where
+  zero : Maybe A
+  some : (x : A) → Maybe A
+
+from : (A : Type 0) → A → Maybe A → A
+from = λ A a m. elim Maybe {0} A (λ _. A) a (λ x. x) m
+
+here : Maybe N
+here = Maybe.zero
+
+there : Maybe N
+there = some N.zero
+
+computed : Same {0} N (from N four there) N.zero
+computed = λ P p. p

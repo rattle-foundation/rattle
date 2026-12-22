@@ -1,0 +1,141 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a contract sees of a term as the text writes it, `Raw` in `src/tree.rt`: the kind of a node, with its names and levels, and the terms below it.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Option use Option
+
+-- The bytes of a name.
+abbrev pub Name : Type 0
+Name = List ℕ
+
+pub data LevelText : Type 0 where
+  number : ℕ → LevelText
+  level_name : Name → LevelText
+  plus : LevelText → ℕ → LevelText
+  larger : LevelText → LevelText → LevelText
+
+pub data Kind : Type 0 where
+  variable : Name → ℕ → Kind
+  instance_of : Name → ℕ → List LevelText → Kind
+  universe : LevelText → Kind
+  pi : Name → Kind
+  pi_of_several : List Name → Kind
+  lam : ℕ → Name → Kind
+  app : Kind
+  define : Name → Kind
+  the : Kind
+  record_type : List Name → Kind
+  sigma : List Name → Kind
+  tuple : List Name → Kind
+  project : Name → List LevelText → Kind
+  parentheses : Kind
+  hole : Kind
+  native_literal : Name → Kind
+  eliminator : Name → List LevelText → Kind
+  interval : Kind
+  dimension_zero : Kind
+  dimension_one : Kind
+  cofibration : Kind
+  equation : Kind
+  both : Kind
+  either : Kind
+  top : Kind
+  bottom : Kind
+  symbol : Name → Kind
+  proof : Kind
+  star : Kind
+  lam_proof : Kind
+  extension : List Name → Kind
+  path_over : Name → Kind
+  path : Kind
+  cube : Name → Kind
+  at_dimensions : Kind
+  extent : Kind
+  extent_in : Kind
+  extent_out : Kind
+  system : Kind
+  coerce : Name → Kind
+  coerce_formal : Name → Kind
+  coerce_total : Name → Kind
+  compose : List Name → Kind
+  v_type : Kind
+  v_in : Kind
+  v_project : Kind
+  box : List Name → Kind
+  cap : List Name → Kind
+
+mutual
+  pub data Text : Type 0 where
+    node : Kind → Texts → Text
+
+  pub data Texts : Type 0 where
+    nothing : Texts
+    text : Text → Texts → Texts
+
+abbrev pub texts_of : List Text → Texts
+texts_of [] = nothing
+texts_of (t ∷ ts) = text t (texts_of ts)
+
+-- A node of this kind, over these terms
+abbrev pub over : Kind → List Text → Text
+over kind ts = node kind (texts_of ts)
+
+-- ---- The parts of the lists that some nodes have
+
+abbrev pub names_of : List (Name × Text) → List Name
+names_of [] = []
+names_of (f ∷ rest) = f.0 ∷ names_of rest
+
+abbrev pub fields : List (Name × Text) → List Text
+fields [] = []
+fields (f ∷ rest) = f.1 ∷ fields rest
+
+abbrev pub rows : List (Text × Text) → List Text
+rows [] = []
+rows (r ∷ rest) = r.0 ∷ r.1 ∷ rows rest
+
+-- `φ ↦ i. t`: the face, the name and the term
+abbrev pub Tube : Type 0
+Tube = Text × Name × Text
+
+abbrev pub names_of_tubes : List Tube → List Name
+names_of_tubes [] = []
+names_of_tubes (t ∷ rest) = t.1 ∷ names_of_tubes rest
+
+abbrev pub tubes : List Tube → List Text
+tubes [] = []
+tubes (t ∷ rest) = t.0 ∷ t.2 ∷ tubes rest
+
+-- `φ ↦ i. B, u`: the face, the name, the line and the element
+abbrev pub Side : Type 0
+Side = Text × Name × Text × Text
+
+abbrev pub names_of_sides : List Side → List Name
+names_of_sides [] = []
+names_of_sides (s ∷ rest) = s.1 ∷ names_of_sides rest
+
+abbrev pub sides : List Side → List Text
+sides [] = []
+sides (s ∷ rest) = s.0 ∷ s.2 ∷ s.3 ∷ sides rest
+
+-- ---- Declarations
+
+-- A `data` or `record` declaration
+pub record Declaration : Type 0 where
+  pub names : List Name
+  pub level_names : List Name
+  pub parameters : List (Name × Text)
+  -- One that all sorts share, or one of each sort
+  pub sort_types : List Text
+  pub constructors : List (Name × Text)
+
+pub data Clause : Type 0 where
+  signature : Name → List Name → Text → Clause
+  definition : Name → Text → Clause
+  sealed_constant : Name → List Name → Text → Clause
+  assumed : Name → List Name → Text → Clause
+  symbol_declaration : Name → Option Text → Clause
+  data_declaration : Declaration → Clause
+  record_declaration : Declaration → Clause

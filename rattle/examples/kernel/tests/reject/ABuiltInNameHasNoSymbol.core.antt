@@ -1,0 +1,7 @@
+-- expect: reject [ExpectedCofibration] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- After the sign of a symbol a built-in definition's name is found, and is no symbol's.
+
+bad : [Υ "Prim.Fiber"] → {}
+bad = λ [Υ "Prim.Fiber"]. record {}

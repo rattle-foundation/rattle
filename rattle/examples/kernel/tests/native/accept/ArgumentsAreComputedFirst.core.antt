@@ -1,0 +1,23 @@
+-- expect: accept
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- An operation computes where its arguments compute to numerals, and is stuck elsewhere.
+
+mixed : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" ("Prim.Native.Nat.suc" (\nat 1)) ("Prim.Native.Nat.◌*◌" (\nat 2) ("Prim.Native.Nat.suc" "Prim.Native.Nat.zero"))) (\nat 4)
+mixed = ⟨_⟩ (\nat 4)
+
+throughALet : Path "Prim.Native.Nat.ℕ" (let x : "Prim.Native.Nat.ℕ" = \nat 3 in "Prim.Native.Nat.◌+◌" x x) (\nat 6)
+throughALet = ⟨_⟩ (\nat 6)
+
+composed : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" (hcom 0 1 "Prim.Native.Nat.ℕ" [] (\nat 1000000000000)) (\nat 1)) (\nat 1000000000001)
+composed = ⟨_⟩ (\nat 1000000000001)
+
+coerced : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" (coe 0 1 (_. "Prim.Native.Nat.ℕ") (\nat 1000000000000)) (\nat 1)) (\nat 1000000000001)
+coerced = ⟨_⟩ (\nat 1000000000001)
+
+stuck : (m : "Prim.Native.Nat.ℕ") → Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" m (\nat 2)) ("Prim.Native.Nat.◌+◌" m ("Prim.Native.Nat.suc" (\nat 1)))
+stuck = λ m. ⟨_⟩ "Prim.Native.Nat.◌+◌" m (\nat 2)
+
+alone : Path ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") ("Prim.Native.Nat.◌+◌" (\nat 2)) (λ m. "Prim.Native.Nat.◌+◌" (\nat 2) m)
+alone = ⟨_⟩ "Prim.Native.Nat.◌+◌" (\nat 2)

@@ -1,0 +1,10 @@
+-- expect: reject [LevelArity] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J2: a definition is given as many levels as it has parameters.
+
+id {α β} : (A : Type α) → (B : Type β) → A → A
+id = λ A B x. x
+
+t : (A : Type 0) → A → A
+t = λ A. id {0} A A

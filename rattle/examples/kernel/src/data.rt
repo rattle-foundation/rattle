@@ -1,0 +1,616 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Data declarations: when one is admitted (theory-data.md, S1 to S9), and what it adds: its sorts, its constructors and an eliminator for each sort (N1,
+//! N2, N3, N7), which computes at a constructor and at what is formally composed or coerced (E1 to E4).
+
+use crate::boundary::{Reading, check_equations};
+use crate::class::{Class, Place};
+use crate::cof::holds;
+use crate::conv::rows_at;
+use crate::eval::Kernel;
+use crate::kan::com;
+use crate::level::{self, Level};
+use crate::scope::{FREE, Fault};
+use crate::signature::{Constructor, Field, Recursive, Signature, iterated};
+use crate::term::{T, Term, app, apply, at, at_levels, bind, bind_outside, free, instantiate, instantiate_all, instantiate_under, is_closed, node, opened, universe, unwind};
+use crate::tree::BinderSort;
+
+ghost { from Rattle.kernel.specs.Tables use IsClosed, IsClosedIfAny };
+
+pub struct DataType {
+    pub levels: usize,
+    pub params: usize,
+    pub first_sort: u32,
+    pub sorts: usize,
+    pub first_constructor: u32,
+    pub constructors: usize,
+    /// No sort of the declaration has an index, and no constructor a dimension
+    pub is_plain: bool,
+    /// It has no parameter, and no sort has an index
+    pub is_closed: bool,
+}
+
+pub struct Sort {
+    pub data: u32,
+    /// `(p : Γ) → (δ : Δ) → Type ℓ`
+    pub ty: T,
+    /// Its index telescope, under the parameters
+    pub indices: Vec<T>,
+    /// The eliminator's type, with one more level parameter. There is none while the declaration is looked at
+    pub eliminator: Option<T>,
+    ghost invariant: { IsClosed ty × IsClosedIfAny eliminator },
+}
+
+/// Terms under a telescope at values, `outer` for the telescope's variables with the last first.
+fn all_at(terms: &[T], outer: &[T]) -> Vec<T> {
+    let mut out = Vec::new();
+    for t in terms {
+        out.push(instantiate_all(t, outer));
+    }
+    out
+}
+
+fn reversed(xs: &[T]) -> Vec<T> {
+    let mut out = Vec::new();
+    for i in 0..xs.len() {
+        out.push(xs[xs.len() - 1 - i].clone());
+    }
+    out
+}
+
+/// The indices of a constructor's type at these levels and values, those of the fields and the parameters, the last first. They are written under its
+/// dimensions too, and name none.
+fn target_at(c: &Constructor, levels: &[Level], values: &[T]) -> Vec<T> {
+    let mut outer = Vec::new();
+    for _ in 0..c.dimensions {
+        outer.push(node(Term::Zero));
+    }
+    for v in values {
+        outer.push(v.clone());
+    }
+    let mut out = Vec::new();
+    for index in &c.target {
+        out.push(instantiate_all(&at_levels(index, levels), &outer));
+    }
+    out
+}
+
+/// An eliminator at all but the indices and the element.
+struct Shared<'a> {
+    sort: u32,
+    levels: &'a [Level],
+    /// The parameters, the motives and the methods
+    arguments: &'a [T],
+}
+
+impl<'a> Shared<'a> {
+    /// The eliminator at these indices and this element.
+    fn at(&self, indices: &[T], x: &T) -> T {
+        let head = apply(&node(Term::Elim(self.sort, self.levels.to_vec())), self.arguments);
+        app(&apply(&head, indices), x)
+    }
+}
+
+impl Kernel {
+    /// Entries of a telescope that are types and fit the declaration's universe. Each is assumed, and `values` gets the variables.
+    fn fitting(&mut self, telescope: &[T], bound: &Level, values: &mut Vec<T>) -> Result<(), Fault> {
+        for entry in telescope {
+            let ty = instantiate_all(entry, values);
+            let l = self.is_type(&ty)?;
+            if !level::at_most(&l, bound) {
+                return Err(Fault::No("InvalidSignature"));
+            }
+            let x = self.assume(&ty);
+            values.insert(0, x);
+        }
+        Ok(())
+    }
+
+    /// Terms under `outer`, for a telescope that is under `params`.
+    fn check_indices(&mut self, terms: &[T], outer: &[T], telescope: &[T], params: &[T]) -> Result<(), Fault> {
+        let mut values = params.to_vec();
+        for k in 0..telescope.len() {
+            let t = instantiate_all(&terms[k], outer);
+            self.check(&t, &instantiate_all(&telescope[k], &values))?;
+            values.insert(0, t);
+        }
+        Ok(())
+    }
+
+    fn forget_all(&mut self, from: usize) {
+        while self.context.len() > from {
+            self.forget();
+        }
+    }
+
+    /// S3, S4 and S5. A recursive field is no part of the context: the signature's reader has refused any mention of one, and the value that stands in
+    /// for it here is no variable of the context, so that a mention would abort.
+    fn check_constructor(&mut self, signature: &Signature, constructor: &Constructor, params: &[T]) -> Result<(), Fault> {
+        let mut values = params.to_vec();
+        for field in &constructor.fields {
+            match &field.recursive {
+                None => self.fitting(&[field.ty.clone()], &signature.level, &mut values)?,
+                Some(r) => {
+                    let mark = self.context.len();
+                    let mut inside = values.clone();
+                    self.fitting(&r.domains, &signature.level, &mut inside)?;
+                    let sort = (r.sort - signature.first_sort) as usize;
+                    self.check_indices(&r.indices, &inside, &signature.sorts[sort], params)?;
+                    self.forget_all(mark);
+                    values.insert(0, free(4294967294));
+                }
+            }
+        }
+        let sort = (constructor.sort - signature.first_sort) as usize;
+        for _ in 0..constructor.dimensions {
+            values.insert(0, node(Term::Zero));
+        }
+        self.check_indices(&constructor.target, &values, &signature.sorts[sort], params)
+    }
+
+    /// The walk over all of the declaration but its faces, and the recursive fields' own sorts, which its reader has looked at.
+    fn walk_signature(&self, signature: &Signature) -> Result<(), Fault> {
+        let mut params = Vec::new();
+        self.walk_telescope(&mut params, &signature.params)?;
+        for indices in &signature.sorts {
+            self.walk_telescope(&mut params.clone(), indices)?;
+        }
+        for constructor in &signature.constructors {
+            let mut binders = params.clone();
+            for field in &constructor.fields {
+                match &field.recursive {
+                    None => self.walk(&mut binders, &field.ty, Place::Term)?,
+                    Some(r) => {
+                        let mut inside = binders.clone();
+                        self.walk_telescope(&mut inside, &r.domains)?;
+                        for index in &r.indices {
+                            self.walk(&mut inside, index, Place::Term)?;
+                        }
+                    }
+                }
+                binders.push(Class::Term);
+            }
+            for _ in 0..constructor.dimensions {
+                binders.push(Class::Dimension);
+            }
+            for index in &constructor.target {
+                self.walk(&mut binders, index, Place::Term)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The walk over the faces, where the declaration is in the tables.
+    fn walk_faces(&self, signature: &Signature) -> Result<(), Fault> {
+        for constructor in &signature.constructors {
+            let mut binders = Vec::new();
+            for _ in 0..signature.params.len() + constructor.fields.len() {
+                binders.push(Class::Term);
+            }
+            for _ in 0..constructor.dimensions {
+                binders.push(Class::Dimension);
+            }
+            for face in &constructor.faces {
+                self.walk(&mut binders, &face.0, Place::Cofibration)?;
+                self.walk(&mut binders, &face.1, Place::Term)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// S1 to S5. The signature's reader has made sure that none of these terms names a sort or a constructor of the declaration.
+    fn check_signature(&mut self, signature: &Signature) -> Result<(), Fault> {
+        let mut params = Vec::new();
+        for param in &signature.params {
+            let ty = instantiate_all(param, &params);
+            let _ = self.is_type(&ty)?;
+            let x = self.assume(&ty);
+            params.insert(0, x);
+        }
+        let mark = self.context.len();
+        for indices in &signature.sorts {
+            self.fitting(indices, &signature.level, &mut params.clone())?;
+            self.forget_all(mark);
+        }
+        for constructor in &signature.constructors {
+            self.check_constructor(signature, constructor, &params)?;
+            self.forget_all(mark);
+        }
+        self.forget_all(0);
+        Ok(())
+    }
+
+    /// S8 and S9: under its equation each face is an element of the constructor's type, and where two hold they agree.
+    fn check_faces(&mut self, signature: &Signature) -> Result<(), Fault> {
+        for constructor in &signature.constructors {
+            let Some(ty) = &constructor.ty else {
+                continue;
+            };
+            let mut end = ty.clone();
+            let mut xs = Vec::new();
+            while let Term::Pi(a, b) = &end.clone().term {
+                let x = self.assume(a);
+                end = instantiate(b, &x);
+                xs.push(x);
+            }
+            self.check_partial(&rows_at(&constructor.faces, &xs), &end)?;
+            self.forget_all(0);
+        }
+        Ok(())
+    }
+
+    /// The function type over the context's variables from `mark` on, which are forgotten.
+    fn over(&mut self, mark: usize, body: T) -> T {
+        let mut t = body;
+        while self.context.len() > mark {
+            let x = self.context.len() - 1;
+            t = node(Term::Pi(self.context[x].ty.clone(), bind(&t, x as u32)));
+            self.forget();
+        }
+        t
+    }
+
+    /// Assumes a telescope that is under `outer`, and gives its variables in order.
+    fn assume_all(&mut self, telescope: &[T], outer: &[T]) -> Vec<T> {
+        let mut values = outer.to_vec();
+        let mut out = Vec::new();
+        for entry in telescope {
+            let x = self.assume(&instantiate_all(entry, &values));
+            values.insert(0, x.clone());
+            out.push(x);
+        }
+        out
+    }
+
+    /// `Meth_c` of 19.1: each recursive field is followed by its hypothesis. At a constructor with dimensions the method gives a cube, whose faces are
+    /// the dependent readings of the constructor's. The methods are those before it.
+    fn method(&mut self, signature: &Signature, first_constructor: u32, own: &[Level], params: &[T], motives: &[T], methods: &[T]) -> Result<T, Fault> {
+        let c = &signature.constructors[methods.len()];
+        let id = first_constructor + methods.len() as u32;
+        let mark = self.context.len();
+        let mut values = reversed(params);
+        let mut fields = Vec::new();
+        let mut read = Vec::new();
+        for field in &c.fields {
+            let x = self.assume(&instantiate_all(&field.ty, &values));
+            let mut known = None;
+            if let Some(r) = &field.recursive {
+                let inside = self.context.len();
+                let vs = self.assume_all(&r.domains, &values);
+                let mut outer = reversed(&vs);
+                for v in &values {
+                    outer.push(v.clone());
+                }
+                let motive = apply(&motives[(r.sort - signature.first_sort) as usize], &all_at(&r.indices, &outer));
+                let hypothesis = self.over(inside, app(&motive, &apply(&x, &vs)));
+                known = Some(self.assume(&hypothesis));
+            }
+            values.insert(0, x.clone());
+            read.push((x.clone(), known));
+            fields.push(x);
+        }
+        let motive = apply(&motives[(c.sort - signature.first_sort) as usize], &target_at(c, own, &values));
+        if c.dimensions == 0 {
+            return Ok(self.over(mark, app(&motive, &node(Term::Con(id, fields)))));
+        }
+        let first = self.context.len() as u32;
+        let rs = self.assume_dimensions(c.dimensions as u32);
+        for r in &rs {
+            fields.push(r.clone());
+        }
+        let built = apply(&apply(&node(Term::PathCon(id, own.to_vec())), params), &fields);
+        let reading = Reading { signature, first_constructor, levels: own, params, motives, methods, fields: &read };
+        let mut all = params.to_vec();
+        for x in &fields {
+            all.push(x.clone());
+        }
+        let mut rows = Vec::new();
+        for face in rows_at(&c.faces, &all) {
+            rows.push((face.0.clone(), reading.read(self, &face.1, 0)?));
+        }
+        let mut family = app(&motive, &built);
+        for i in 0..c.dimensions as u32 {
+            // the last dimension is the innermost
+            let x = first + c.dimensions as u32 - 1 - i;
+            family = bind_outside(&family, x, i);
+            for row in &mut rows {
+                *row = (bind_outside(&row.0, x, i), bind_outside(&row.1, x, i));
+            }
+        }
+        self.forget_dimensions(c.dimensions as u32);
+        Ok(self.over(mark, node(Term::Ext(c.dimensions as u32, family, rows))))
+    }
+
+    /// N7: `(p : Γ) (P : Mot) (q : Meth) (δ : Δ) (x : X p δ) → P δ x`.
+    fn eliminator(&mut self, signature: &Signature, first_constructor: u32, sort: usize, own: &[Level]) -> Result<T, Fault> {
+        let params = self.assume_all(&signature.params, &[]);
+        let outer = reversed(&params);
+        let to = universe(level::param(signature.levels as u32));
+        let mut motives = Vec::new();
+        for k in 0..signature.sorts.len() {
+            let mark = self.context.len();
+            let former = apply(&node(Term::Sort(signature.first_sort + k as u32, own.to_vec())), &params);
+            let indices = self.assume_all(&signature.sorts[k], &outer);
+            let _ = self.assume(&apply(&former, &indices));
+            let motive = self.over(mark, to.clone());
+            motives.push(self.assume(&motive));
+        }
+        let mut methods = Vec::new();
+        for _ in 0..signature.constructors.len() {
+            let method = self.method(signature, first_constructor, own, &params, &motives, &methods)?;
+            methods.push(self.assume(&method));
+        }
+        let former = apply(&node(Term::Sort(signature.first_sort + sort as u32, own.to_vec())), &params);
+        let indices = self.assume_all(&signature.sorts[sort], &outer);
+        let x = self.assume(&apply(&former, &indices));
+        Ok(self.over(0, app(&apply(&motives[sort], &indices), &x)))
+    }
+
+    /// Puts the declaration in the tables, without its eliminators.
+    fn declare(&mut self, signature: &Signature) -> Result<(), Fault> {
+        let data = self.data.len() as u32;
+        let mut is_simple = signature.params.len() == 0;
+        let mut has_dimensions = false;
+        let mut has_indices = false;
+        for indices in &signature.sorts {
+            has_indices = has_indices || indices.len() > 0;
+            let formation = iterated(indices, universe(signature.level.clone()));
+            let ty = iterated(&signature.params, formation);
+            if !is_closed(&ty) {
+                return Err(FREE);
+            }
+            self.sorts.push(Sort { data, ty, indices: indices.clone(), eliminator: None });
+        }
+        is_simple = is_simple && !has_indices;
+        let first_constructor = self.constructors.len() as u32;
+        for c in &signature.constructors {
+            has_dimensions = has_dimensions || c.dimensions > 0;
+            self.constructors.push(c.clone());
+        }
+        self.data.push(DataType {
+            levels: signature.levels,
+            params: signature.params.len(),
+            first_sort: signature.first_sort,
+            sorts: signature.sorts.len(),
+            first_constructor,
+            constructors: signature.constructors.len(),
+            is_plain: !has_indices && !has_dimensions,
+            is_closed: is_simple,
+        });
+        Ok(())
+    }
+
+    pub fn add_data(&mut self, signature: Signature) -> Result<(), Fault> {
+        self.walk_signature(&signature)?;
+        for constructor in &signature.constructors {
+            check_equations(constructor)?;
+        }
+        let mut own = Vec::new();
+        for i in 0..signature.levels {
+            own.push(level::param(i as u32));
+        }
+        let first_constructor = self.constructors.len() as u32;
+        self.declare(&signature)?;
+        for k in 0..signature.sorts.len() {
+            let eliminator = self.eliminator(&signature, first_constructor, k, &own)?;
+            if !is_closed(&eliminator) {
+                return Err(FREE);
+            }
+            self.sorts[signature.first_sort as usize + k].eliminator = Some(eliminator);
+        }
+        self.walk_faces(&signature)?;
+        self.check_signature(&signature)?;
+        self.check_faces(&signature)
+    }
+
+    pub fn eliminator_type(&mut self, sort: u32, levels: &[Level]) -> T {
+        match self.sorts[sort as usize].eliminator.clone() {
+            Some(ty) => self.instance(ty, levels),
+            None => panic!("an eliminator of the declaration that is being checked"),
+        }
+    }
+
+    /// N3, for a constructor with dimensions.
+    pub fn path_constructor_type(&self, c: u32, levels: &[Level]) -> Option<T> {
+        self.constructors[c as usize].ty.as_ref().map(|ty| at_levels(ty, levels))
+    }
+
+    /// The constructor that has all of its arguments here, if one with dimensions has: its number, its levels, and the arguments.
+    pub fn path_constructor(&self, t: &T) -> Option<(u32, Vec<Level>, Vec<T>)> {
+        let (head, arguments) = unwind(t);
+        let Term::PathCon(c, levels) = &head.term else {
+            return None;
+        };
+        let constructor = &self.constructors[*c as usize];
+        let n = self.data_of(constructor.sort).params + constructor.fields.len() + constructor.dimensions;
+        if arguments.len() == n { Some((*c, levels.clone(), arguments)) } else { None }
+    }
+
+    /// N4: what a constructor with dimensions is where the equation of one of its faces holds.
+    pub fn on_constructor_face(&self, t: &T) -> Option<T> {
+        let (c, levels, arguments) = self.path_constructor(t)?;
+        let values = reversed(&arguments);
+        for face in &self.constructors[c as usize].faces {
+            if holds(&self.assumed, &instantiate_all(&face.0, &values)) {
+                return Some(instantiate_all(&at_levels(&face.1, &levels), &values));
+            }
+        }
+        None
+    }
+
+    pub fn data_of(&self, sort: u32) -> &DataType {
+        &self.data[self.sorts[sort as usize].data as usize]
+    }
+
+    /// The sort, its levels and all of its arguments, if a type in head form is a sort's.
+    pub fn sort_instance(&self, ty: &T) -> Option<(u32, Vec<Level>, Vec<T>)> {
+        let (head, arguments) = unwind(ty);
+        let Term::Sort(s, levels) = &head.term else {
+            return None;
+        };
+        if arguments.len() != self.data_of(*s).params + self.sorts[*s as usize].indices.len() {
+            return None;
+        }
+        Some((*s, levels.clone(), arguments))
+    }
+
+    /// E5: a type that is a sort of a declaration with no constructor and no index, of which any two elements are equal.
+    pub fn is_empty(&self, ty: &T) -> bool {
+        match self.sort_instance(ty) {
+            Some((s, _, _)) => self.data_of(s).constructors == 0 && self.data_of(s).is_plain,
+            None => false,
+        }
+    }
+
+    /// The types of a constructor's fields where its type has these levels and arguments, and the fields these values.
+    pub fn field_types(&mut self, constructor: u32, levels: &[Level], arguments: &[T], fields: &[T]) -> Vec<T> {
+        let sort = self.constructors[constructor as usize].sort;
+        let mut values = reversed(&arguments[0..self.data_of(sort).params]);
+        let mut out = Vec::new();
+        for k in 0..self.constructors[constructor as usize].fields.len() {
+            let ty = self.instance(self.constructors[constructor as usize].fields[k].ty.clone(), levels);
+            out.push(instantiate_all(&ty, &values));
+            values.insert(0, fields[k].clone());
+        }
+        out
+    }
+
+    /// The indices of a constructor's type, at these values of its fields and the parameters, the last first.
+    pub fn target_of(&self, constructor: u32, levels: &[Level], values: &[T]) -> Vec<T> {
+        target_at(&self.constructors[constructor as usize], levels, values)
+    }
+
+    /// N2: `c x̄` against a type in head form.
+    pub fn check_constructor_term(&mut self, constructor: u32, fields: &[T], ty: &T) -> Result<(), Fault> {
+        self.at_fields(constructor, fields.len())?;
+        let Some((s, levels, arguments)) = self.sort_instance(ty) else {
+            return Err(Fault::No("ExpectedDataType"));
+        };
+        if self.constructors[constructor as usize].sort != s {
+            return Err(Fault::No("ExpectedDataType"));
+        }
+        let types = self.field_types(constructor, &levels, &arguments, fields);
+        for k in 0..fields.len() {
+            self.check(&fields[k], &types[k])?;
+        }
+        let params = self.data_of(s).params;
+        let mut values = reversed(fields);
+        for i in 0..params {
+            values.push(arguments[params - 1 - i].clone());
+        }
+        let mut target = node(Term::Sort(s, levels.clone()));
+        target = apply(&target, &arguments[0..params]);
+        for index in self.target_of(constructor, &levels, &values) {
+            target = app(&target, &index);
+        }
+        if self.equal_types(&target, ty)? { Ok(()) } else { Err(Fault::No("IndexMismatch")) }
+    }
+
+    /// How many arguments the eliminator has, the last of which is what it eliminates.
+    pub fn eliminator_arguments(&self, sort: u32) -> usize {
+        let d = self.data_of(sort);
+        d.params + d.sorts + d.constructors + self.sorts[sort as usize].indices.len() + 1
+    }
+
+    /// `act(x)` of 19.3: `λ v̄. elim ē (x v̄)`.
+    fn hypothesis(&self, r: &Recursive, levels: &[Level], shared: &[T], values: &[T], x: &T) -> T {
+        let n = r.domains.len();
+        let mut eliminator = apply(&node(Term::Elim(r.sort, levels.to_vec())), shared);
+        let mut scrutinee = x.clone();
+        for index in &r.indices {
+            let index = at_levels(index, &levels[0..levels.len() - 1]);
+            eliminator = app(&eliminator, &instantiate_under(&index, values, n));
+        }
+        for i in 0..n {
+            scrutinee = app(&scrutinee, &node(Term::Bound((n - 1 - i) as u32)));
+        }
+        let mut t = app(&eliminator, &scrutinee);
+        for _ in 0..n {
+            t = node(Term::Lam(BinderSort::Term, t));
+        }
+        t
+    }
+
+    /// What the eliminator with these arguments is, where the last of them is an element x in head form.
+    pub fn eliminate(&mut self, sort: u32, levels: &[Level], arguments: &[T], x: &T) -> Result<Option<T>, Fault> {
+        if let Term::Con(c, fields) = &opened(x).term {
+            return Ok(Some(self.eliminate_constructor(sort, levels, arguments, *c, fields)));
+        }
+        let d = self.data_of(sort);
+        if d.is_plain {
+            return Ok(None);
+        }
+        let n = d.params + d.sorts + d.constructors;
+        let motive = arguments[d.params + (sort - d.first_sort) as usize].clone();
+        let shared = Shared { sort, levels, arguments: &arguments[0..n] };
+        let w = node(Term::Bound(0));
+        match &x.term {
+            // E3
+            Term::Hcom(r, s, a, tubes, cap) => {
+                let indices = &arguments[n..arguments.len() - 1];
+                let filler = node(Term::Hcom(r.clone(), w, a.clone(), tubes.clone(), cap.clone()));
+                let line = app(&apply(&motive, indices), &filler);
+                let mut sides = Vec::new();
+                for tube in tubes {
+                    sides.push((tube.0.clone(), shared.at(indices, &tube.1)));
+                }
+                Ok(Some(com(r, s, &line, &sides, &shared.at(indices, cap))))
+            }
+            // E4
+            Term::Fcoe(r, s, line, t) => {
+                let along = self.indices_along(line)?;
+                let filler = node(Term::Fcoe(r.clone(), w, line.clone(), t.clone()));
+                let mut start = Vec::new();
+                for index in &along {
+                    start.push(instantiate(index, r));
+                }
+                Ok(Some(node(Term::Coe(r.clone(), s.clone(), app(&apply(&motive, &along), &filler), shared.at(&start, t)))))
+            }
+            _ => {
+                let Some((c, _, own)) = self.path_constructor(x) else {
+                    return Ok(None);
+                };
+                // E2
+                let params = self.data_of(sort).params;
+                let dimensions = params + self.constructors[c as usize].fields.len();
+                let cube = self.eliminate_constructor(sort, levels, arguments, c, &own[params..dimensions]);
+                Ok(Some(at(&cube, &own[dimensions..own.len()])))
+            }
+        }
+    }
+
+    /// The indices in a line of elements of one sort, each under the line's dimension.
+    pub fn indices_along(&mut self, line: &T) -> Result<Vec<T>, Fault> {
+        let z = self.context.len() as u32;
+        let w = self.assume_dimension();
+        let ty = self.whnf(&instantiate(line, &w))?;
+        self.forget();
+        let Some((s, _, arguments)) = self.sort_instance(&ty) else {
+            panic!("a formal coercion at no sort");
+        };
+        let mut out = Vec::new();
+        for index in &arguments[self.data_of(s).params..arguments.len()] {
+            out.push(bind(index, z));
+        }
+        Ok(out)
+    }
+
+    /// E1, and E2 without the dimensions: the method at the fields, each recursive one followed by the hypothesis.
+    fn eliminate_constructor(&self, sort: u32, levels: &[Level], arguments: &[T], constructor: u32, fields: &[T]) -> T {
+        let d = self.data_of(sort);
+        let shared = &arguments[0..d.params + d.sorts + d.constructors];
+        let method = &shared[d.params + d.sorts + (constructor - d.first_constructor) as usize];
+        let mut t = method.clone();
+        let mut values = reversed(&arguments[0..d.params]);
+        for k in 0..fields.len() {
+            let field: &Field = &self.constructors[constructor as usize].fields[k];
+            t = app(&t, &fields[k]);
+            if let Some(r) = &field.recursive {
+                t = app(&t, &self.hypothesis(r, levels, shared, &values, &fields[k]));
+            }
+            values.insert(0, fields[k].clone());
+        }
+        t
+    }
+}

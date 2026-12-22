@@ -1,0 +1,10 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- δ: one definition at two arguments may be equal, but here it is not.
+
+id : (A : Type 0) → A → A
+id = λ A x. x
+
+t : (A : Type 0) (P : A → Type 0) (x y : A) → P (id A x) → P (id A y)
+t = λ A P x y p. p

@@ -1,0 +1,7 @@
+-- expect: reject [NotKan] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `hcom` in something that is no type.
+
+bad : (A : Type 0) (a : A) → A
+bad = λ A a. hcom 0 1 a [] a

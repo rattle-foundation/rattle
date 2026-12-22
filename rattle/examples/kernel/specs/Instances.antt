@@ -1,0 +1,163 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the levels of a term come to under an assignment of its declaration's parameters (T5.6), and with that, what the term at some levels is
+-- (Δ1.1 and Δ1.2 of `antt/docs/kernel/theory.md`): under every assignment, it is the term at the values of those levels.
+from Prim.Native.Nat use max, ℕ
+from Rattle.kernel.specs.Forms use argument, joined
+from Rattle.kernel.specs.Levels use Assignment, value
+from Rattle.kernel.specs.Trees use
+    Fields, Rows, Sides, Tree, Trees,
+    app, at_dimensions, both, bottom, bound, box, cap, coerce, coerce_formal, coerce_total, cofibration, compose, constructor_of, cube, define,
+    definition, dimension_one, dimension_zero, either, eliminator, equal, extension, extent, extent_in, extent_out, field, free, interval, lam,
+    lam_proof, no_field, no_row, no_side, no_tree, number, path_constructor, pi, project, proof, record_constant, record_type, row, side, sort, star,
+    symbol, system, the, top, tree, tuple, universe, v_in, v_project, v_type
+from Rattle.kernel.types use level-Level as Form
+from native.List use length
+from std.List use List, map, [], ◌∷◌
+
+-- A level is a constant and offsets of parameters. What it comes to is a constant.
+abbrev pub level_at : Assignment → ℕ × List (ℕ × ℕ) → ℕ × List (ℕ × ℕ)
+level_at ρ l = (value ρ (joined l.0 l.1), [])
+
+-- The assignment that gives each parameter the value of its argument
+abbrev pub under : List Form → Assignment → Assignment
+under args ρ u = value ρ (argument args u)
+
+abbrev mutual
+  -- A symbol's bound is made of symbols alone, so it has no level.
+  pub read : Assignment → Tree → Tree
+  read _ (bound n) = bound n
+  read _ (free n) = free n
+  read ρ (universe l) = universe (level_at ρ l)
+  read ρ (pi a b) = pi (read ρ a) (read ρ b)
+  read ρ (lam n b) = lam n (read ρ b)
+  read ρ (app a b) = app (read ρ a) (read ρ b)
+  read ρ (define a b c) = define (read ρ a) (read ρ b) (read ρ c)
+  read ρ (the a b) = the (read ρ a) (read ρ b)
+  read ρ (record_type fs) = record_type (read_fields ρ fs)
+  read ρ (tuple fs) = tuple (read_fields ρ fs)
+  read ρ (project a n) = project (read ρ a) n
+  read ρ (definition n ls) = definition n (map (level_at ρ) ls)
+  read ρ (record_constant n ls) = record_constant n (map (level_at ρ) ls)
+  read ρ (sort n ls) = sort n (map (level_at ρ) ls)
+  read ρ (constructor_of n ts) = constructor_of n (read_trees ρ ts)
+  read _ (number n0 n1 n2) = number n0 n1 n2
+  read ρ (path_constructor n ls) = path_constructor n (map (level_at ρ) ls)
+  read ρ (eliminator n ls) = eliminator n (map (level_at ρ) ls)
+  read _ dimension_zero = dimension_zero
+  read _ dimension_one = dimension_one
+  read _ interval = interval
+  read _ cofibration = cofibration
+  read ρ (proof a) = proof (read ρ a)
+  read _ star = star
+  read ρ (lam_proof a b) = lam_proof (read ρ a) (read ρ b)
+  read ρ (equal a b) = equal (read ρ a) (read ρ b)
+  read ρ (both a b) = both (read ρ a) (read ρ b)
+  read ρ (either a b) = either (read ρ a) (read ρ b)
+  read _ top = top
+  read _ bottom = bottom
+  read _ (symbol p b) = symbol p b
+  read ρ (extent a b c) = extent (read ρ a) (read ρ b) (read ρ c)
+  read ρ (extent_in a) = extent_in (read ρ a)
+  read ρ (extent_out a) = extent_out (read ρ a)
+  read ρ (system rs) = system (read_rows ρ rs)
+  read ρ (extension n b rs) = extension n (read ρ b) (read_rows ρ rs)
+  read ρ (cube a) = cube (read ρ a)
+  read ρ (at_dimensions a ts) = at_dimensions (read ρ a) (read_trees ρ ts)
+  read ρ (coerce a b c d) = coerce (read ρ a) (read ρ b) (read ρ c) (read ρ d)
+  read ρ (coerce_formal a b c d) = coerce_formal (read ρ a) (read ρ b) (read ρ c) (read ρ d)
+  read ρ (coerce_total a b c ts e) = coerce_total (read ρ a) (read ρ b) (read ρ c) (read_trees ρ ts) (read ρ e)
+  read ρ (v_type a b c d) = v_type (read ρ a) (read ρ b) (read ρ c) (read ρ d)
+  read ρ (v_in a b c d e g) = v_in (read ρ a) (read ρ b) (read ρ c) (read ρ d) (read ρ e) (read ρ g)
+  read ρ (v_project a b c d e) = v_project (read ρ a) (read ρ b) (read ρ c) (read ρ d) (read ρ e)
+  read ρ (box a b c ss e) = box (read ρ a) (read ρ b) (read ρ c) (read_sides ρ ss) (read ρ e)
+  read ρ (cap a b c rs e) = cap (read ρ a) (read ρ b) (read ρ c) (read_rows ρ rs) (read ρ e)
+  read ρ (compose a b c rs e) = compose (read ρ a) (read ρ b) (read ρ c) (read_rows ρ rs) (read ρ e)
+
+  pub read_trees : Assignment → Trees → Trees
+  read_trees _ no_tree = no_tree
+  read_trees ρ (tree t ts) = tree (read ρ t) (read_trees ρ ts)
+
+  pub read_fields : Assignment → Fields → Fields
+  read_fields _ no_field = no_field
+  read_fields ρ (field n t fs) = field n (read ρ t) (read_fields ρ fs)
+
+  pub read_rows : Assignment → Rows → Rows
+  read_rows _ no_row = no_row
+  read_rows ρ (row a b rs) = row (read ρ a) (read ρ b) (read_rows ρ rs)
+
+  pub read_sides : Assignment → Sides → Sides
+  read_sides _ no_side = no_side
+  read_sides ρ (side a b c ss) = side (read ρ a) (read ρ b) (read ρ c) (read_sides ρ ss)
+
+abbrev pub many_levels : List (ℕ × List (ℕ × ℕ)) → ℕ
+many_levels [] = 0
+many_levels (l ∷ ls) = max (length l.1) (many_levels ls)
+
+abbrev mutual
+  -- 0 if the term has no level parameter
+  pub many : Tree → ℕ
+  many (bound _) = 0
+  many (free _) = 0
+  many (universe l) = length l.1
+  many (pi a b) = max (many a) (many b)
+  many (lam _ b) = many b
+  many (app a b) = max (many a) (many b)
+  many (define a b c) = max (many a) (max (many b) (many c))
+  many (the a b) = max (many a) (many b)
+  many (record_type fs) = many_fields fs
+  many (tuple fs) = many_fields fs
+  many (project a _) = many a
+  many (definition _ ls) = many_levels ls
+  many (record_constant _ ls) = many_levels ls
+  many (sort _ ls) = many_levels ls
+  many (constructor_of _ ts) = many_trees ts
+  many (number _ _ _) = 0
+  many (path_constructor _ ls) = many_levels ls
+  many (eliminator _ ls) = many_levels ls
+  many dimension_zero = 0
+  many dimension_one = 0
+  many interval = 0
+  many cofibration = 0
+  many (proof a) = many a
+  many star = 0
+  many (lam_proof a b) = max (many a) (many b)
+  many (equal a b) = max (many a) (many b)
+  many (both a b) = max (many a) (many b)
+  many (either a b) = max (many a) (many b)
+  many top = 0
+  many bottom = 0
+  many (symbol _ _) = 0
+  many (extent a b c) = max (many a) (max (many b) (many c))
+  many (extent_in a) = many a
+  many (extent_out a) = many a
+  many (system rs) = many_rows rs
+  many (extension _ b rs) = max (many b) (many_rows rs)
+  many (cube a) = many a
+  many (at_dimensions a ts) = max (many a) (many_trees ts)
+  many (coerce a b c d) = max (many a) (max (many b) (max (many c) (many d)))
+  many (coerce_formal a b c d) = max (many a) (max (many b) (max (many c) (many d)))
+  many (coerce_total a b c ts e) = max (many a) (max (many b) (max (many c) (max (many_trees ts) (many e))))
+  many (v_type a b c d) = max (many a) (max (many b) (max (many c) (many d)))
+  many (v_in a b c d e g) = max (many a) (max (many b) (max (many c) (max (many d) (max (many e) (many g)))))
+  many (v_project a b c d e) = max (many a) (max (many b) (max (many c) (max (many d) (many e))))
+  many (box a b c ss e) = max (many a) (max (many b) (max (many c) (max (many_sides ss) (many e))))
+  many (cap a b c rs e) = max (many a) (max (many b) (max (many c) (max (many_rows rs) (many e))))
+  many (compose a b c rs e) = max (many a) (max (many b) (max (many c) (max (many_rows rs) (many e))))
+
+  pub many_trees : Trees → ℕ
+  many_trees no_tree = 0
+  many_trees (tree t ts) = max (many t) (many_trees ts)
+
+  pub many_fields : Fields → ℕ
+  many_fields no_field = 0
+  many_fields (field _ t fs) = max (many t) (many_fields fs)
+
+  pub many_rows : Rows → ℕ
+  many_rows no_row = 0
+  many_rows (row a b rs) = max (many a) (max (many b) (many_rows rs))
+
+  pub many_sides : Sides → ℕ
+  many_sides no_side = 0
+  many_sides (side a b c ss) = max (many a) (max (many b) (max (many c) (many_sides ss)))

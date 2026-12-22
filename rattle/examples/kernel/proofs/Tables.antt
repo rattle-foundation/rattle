@@ -1,0 +1,39 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goal of `is_telescope` in `src/term.rt`: what a declared record's fields may name.
+from RattleGenerated.Prelude use ThisTarget
+mod Tables ⦃this_target : ThisTarget⦄ where
+from RattleLanguage.Target use address_space
+use Rattle.kernel.crate.needs as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌≤◌
+from Rattle.kernel.specs.Substitution use free_of, loose_of
+from Rattle.kernel.specs.Tables use IsTelescope
+from Rattle.kernel.specs.Trees use Tree
+from native.List use drop, get_elem?
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌∙◌, ◌≡◌
+
+-- What is left of a list from k on, if x stands there
+left : {A : Type 0} (l : List A) (k : ℕ) {x : A} → get_elem? l k ≡ some x → drop k l ≡ x ∷ drop (suc k) l
+left [] k found = grind
+left (y ∷ l) zero found = grind
+left (y ∷ l) (suc k) found = left l k found
+
+pub term-is_telescope-loop-k-preserved {𝓁} : needs.term-is_telescope-loop-k-preserved-goal {𝓁}
+term-is_telescope-loop-k-preserved known =
+    let k : ℕ = known.loop-k.k in
+    let here = left known.args.entries.now k known.element-entries.is in
+    let n : ℕ = known.args.outside + k in
+    let narrow : (loose_of known.element-entries.value.1 ≤ n) × (free_of known.element-entries.value.1 ≡ 0) = grind in
+    let whole : IsTelescope n (drop k known.args.entries.now) → IsTelescope known.args.outside known.args.entries.now = known.loop-k.invariant.0 in
+    let more : IsTelescope (suc n) (drop (suc k) known.args.entries.now) → IsTelescope known.args.outside known.args.entries.now
+        = λ rest. whole (coe 1 0 (j. IsTelescope n (here j)) (narrow.0, narrow.1, rest)) in
+    let across : known.args.outside + suc k ≡ suc n = grind in
+    let inside : (k + 1) % address_space known.target ≡ suc k = grind in
+    let moved : known.args.outside + (k + 1) % address_space known.target ≡ suc n = (λ j. known.args.outside + inside j) ∙ across in
+    let next : IsTelescope (known.args.outside + (k + 1) % address_space known.target) (drop ((k + 1) % address_space known.target) known.args.entries.now)
+        → IsTelescope known.args.outside known.args.entries.now
+        = coe 1 0 (j. IsTelescope (moved j) (drop (inside j) known.args.entries.now) → IsTelescope known.args.outside known.args.entries.now) more in
+    (next, grind)

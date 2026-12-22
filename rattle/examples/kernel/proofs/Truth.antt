@@ -1,0 +1,135 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The rules of `specs/Cofibrations.antt` do not derive everything: each is right when a dimension is one of the two ends, a variable of 𝔽 holds or does
+-- not, and no symbol holds. And they can be used, and `Fits` can be met.
+mod Truth where
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.kernel.crate.proofs.Cofibrations use for_all-gives
+from Rattle.kernel.specs.Assumed use Covers, Fits, Meets, True, read_cofibration
+from Rattle.kernel.specs.Cofibrations use
+    Bounds, C10, C3, C4_equation, C6_and, C7_or, C8_bottom, C8_bottom_is, C8_top, C9_symbol, Cofibration, Derives, Dimension,
+    F6_cofibrations_turned, F6_joined, F6_same, F6_turned, Has, I1_one, I1_zero, IsTrue, J0_1, J0_2a, J0_2b, J0_3, J0_4a, J0_4b, J0_5a, J0_5b, J0_5c,
+    J0_6a, J0_6b, J0_7a, J0_7b, SameCofibration, SameDimension, Statement, cofibration_variable, dimension_variable
+use Rattle.kernel.specs.Trees as trees
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (ends : ℕ → Bool) (holds : ℕ → Bool) where
+  abbrev pub end_of : Dimension → Bool
+  end_of I1_zero = false
+  end_of I1_one = true
+  end_of (dimension_variable x) = ends x
+
+  abbrev pub alike : Bool → Bool → Bool
+  alike false false = true
+  alike true true = true
+  alike _ _ = false
+
+  abbrev pub truth : Cofibration → Bool
+  truth (cofibration_variable x) = holds x
+  truth (C4_equation r s) = alike (end_of r) (end_of s)
+  truth (C6_and φ ψ) = truth φ && truth ψ
+  truth (C7_or φ ψ) = truth φ || truth ψ
+  truth C8_top = true
+  truth C8_bottom = false
+  truth (C9_symbol _) = false
+
+  abbrev pub Right : Statement → Type 0
+  Right (IsTrue φ) = truth φ ≡ true
+  Right (SameDimension r s) = end_of r ≡ end_of s
+  Right (SameCofibration φ ψ) = truth φ ≡ truth ψ
+
+  alike-same : (a b : Bool) → alike a b ≡ true → a ≡ b
+  alike-same false false _ = refl
+  alike-same true true _ = refl
+  alike-same false true p = p
+  alike-same true false p = sym p
+
+  same-alike : (a b : Bool) → a ≡ b → alike a b ≡ true
+  same-alike false false _ = refl
+  same-alike true true _ = refl
+  same-alike false true p = p
+  same-alike true false p = sym p
+
+  both-ways : (a b : Bool) → (a ≡ true → b ≡ true) → (b ≡ true → a ≡ true) → a ≡ b
+  both-ways true b p q = sym (p refl)
+  both-ways false true p q = q refl
+  both-ways false false p q = refl
+
+  either-way : (a b c : Bool) → a || b ≡ true → (a ≡ true → c ≡ true) → (b ≡ true → c ≡ true) → c ≡ true
+  either-way true b c p q r = q refl
+  either-way false b c p q r = r p
+
+  never : {A : Type 0} → false ≡ true → A
+  never same = absurd (grind_qf only (same))
+
+  one-more : {Γ : List Cofibration} {φ : Cofibration} → ((ψ : Cofibration) → Has ψ Γ → truth ψ ≡ true) → truth φ ≡ true
+      → (ψ : Cofibration) → Has ψ (φ ∷ Γ) → truth ψ ≡ true
+  one-more all first ψ (inl same) = ap truth same ∙ first
+  one-more all first ψ (inr rest) = all ψ rest
+
+  pub right : {bounds : Bounds} {Γ : List Cofibration} {it : Statement} → Derives bounds Γ it
+      → ((ψ : Cofibration) → Has ψ Γ → truth ψ ≡ true) → Right it
+  right (J0_1 found) all = all _ found
+  right (J0_2a {r = r}) all = same-alike (end_of r) (end_of r) refl
+  right J0_2b all = refl
+  right (J0_3 a b) all = sym (right b all) ∙ right a all
+  right (J0_4a {r = r} {s = s} a) all = alike-same (end_of r) (end_of s) (right a all)
+  right (J0_4b {r = r} {s = s} a) all = same-alike (end_of r) (end_of s) (right a all)
+  right (J0_5a a b) all = (λ i. right a all i && right b all i)
+  right (J0_5b {φ = φ} {ψ = ψ} a) all = left (truth φ) (truth ψ) (right a all)
+    where
+      left : (a b : Bool) → a && b ≡ true → a ≡ true
+      left true b _ = refl
+      left false b p = p
+  right (J0_5c {φ = φ} {ψ = ψ} a) all = other (truth φ) (truth ψ) (right a all)
+    where
+      other : (a b : Bool) → a && b ≡ true → b ≡ true
+      other true b p = p
+      other false b p = never p
+  right (J0_6a {φ = φ} {ψ = ψ} a) all = ap (λ a. a || truth ψ) (right a all)
+  right (J0_6b {φ = φ} {ψ = ψ} b) all = into (truth φ) (truth ψ) (right b all)
+    where
+      into : (a b : Bool) → b ≡ true → a || b ≡ true
+      into true b p = refl
+      into false b p = p
+  right (J0_7a {φ = φ} {ψ = ψ} {χ = χ} a b c) all =
+      either-way (truth φ) (truth ψ) (truth χ) (right a all) (λ p. right b (one-more all p)) (λ p. right c (one-more all p))
+  right (J0_7b a) all = never (right a all)
+  right (C3 {φ = φ} {ψ = ψ} a b) all =
+      both-ways (truth φ) (truth ψ) (λ p. right a (one-more all p)) (λ p. right b (one-more all p))
+  right C8_bottom_is all = refl
+  right (C10 p a) all = never (right a all)
+  right F6_same all = refl
+  right (F6_turned a) all = sym (right a all)
+  right (F6_joined a b) all = right a all ∙ right b all
+  right (F6_cofibrations_turned a) all = sym (right a all)
+
+pub consistent : {bounds : Bounds} → Derives bounds [] (IsTrue C8_bottom) → ⊥
+consistent proof =
+    let same : false ≡ true = right (λ _. false) (λ _. false) proof (λ ψ found. absurd found) in
+    grind_qf only (same)
+
+-- Neither end is where every dimension is.
+pub not-every-end : {bounds : Bounds}
+    → Derives bounds [] (IsTrue (C7_or (C4_equation (dimension_variable 0) I1_zero) (C4_equation (dimension_variable 0) I1_zero))) → ⊥
+not-every-end proof =
+    let same : false ≡ true = right (λ _. true) (λ _. false) proof (λ ψ found. absurd found) in
+    grind_qf only (same)
+
+-- `Υ₁ ∧ i = 0`, where symbol 1 is declared below symbol 0
+abbrev pub bounds : Bounds
+bounds p = elim p [ zero ↦ C8_top | suc _ ↦ C9_symbol 0 ]
+
+abbrev pub sample : trees.Tree
+sample = trees.both (trees.symbol 1 (trees.symbol 0 trees.top)) (trees.equal (trees.free 0) trees.dimension_zero)
+
+pub sample-fits : Fits bounds sample
+sample-fits = ((λ Γ below. C10 1 below, (λ Γ below. J0_2b, tt)), tt)
+
+pub sample-gives :
+    True bounds [ read_cofibration sample ] (C6_and (C9_symbol 0) (C7_or (C4_equation (dimension_variable 0) I1_zero) C8_bottom))
+sample-gives = J0_5a (C10 1 (J0_5b (J0_1 (inl refl)))) (J0_6a (J0_5c (J0_1 (inl refl))))

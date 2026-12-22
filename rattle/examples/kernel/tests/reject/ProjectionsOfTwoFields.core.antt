@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: h.f is not h.g.
+
+t : (A : Type 0) (P : A → Type 0) (r : {f : A; g : A}) → P r.f → P r.g
+t = λ A P r p. p

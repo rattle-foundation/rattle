@@ -1,0 +1,21 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The bound of the last symbol names two that share a bound, and one twice.
+
+symbol a
+symbol b ≤ Υ a
+symbol c ≤ Υ a ∧ ⊤
+symbol d ≤ Υ b ∧ Υ c ∧ Υ b
+
+sealed T : Sub (Type 1) [Υ a ↦ Type 0]
+sealed U : Sub (Type 1) [Υ b ∧ Υ c ↦ Type 0]
+
+viaBoth : [Υ d] → (_ : T) × U
+viaBoth = λ [Υ d]. record {0 = {}; 1 = {}}
+
+inASystem : (φ : 𝔽) → [Υ d ∨ (φ ∧ Υ c)] → T
+inASystem = λ (φ : 𝔽). λ [Υ d ∨ (φ ∧ Υ c)]. {}
+
+same : (P : 𝔽 → Type 0) → P (Υ d ∧ Υ a) → P (Υ d ∨ (Υ d ∧ Υ b))
+same = λ P x. x

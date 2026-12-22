@@ -1,0 +1,9 @@
+-- expect: reject [LevelArity] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- N1: a sort is given as many levels as it has parameters.
+
+data D {α} : Type α where
+
+t : Type 0
+t = D {0, 0}

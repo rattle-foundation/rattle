@@ -1,0 +1,479 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The native extensions `nat`, `char` and `string` (theory.md, Δ5), for a kernel that takes nothing on trust from them. A literal is the closed
+//! constructor term that it abbreviates, over the declarations of the extension's module, which the file itself holds. An operation of an extension is
+//! a sealed constant; at literals it is equal to what its own checked term computes to where the seal is open (sealed.md, "A sealed native operation",
+//! the reading for a checker that does not trust the extension).
+//!
+//! Where that would take one step for each unit of a number, machine arithmetic does it, if the operation's equations hold of its checked term. They
+//! are its values at `zero` and at `suc m`, and conversion finds them with variables for m and the rest. By induction the term has the value of the
+//! arithmetic at all numerals.
+
+use crate::characters::is_forbidden;
+use crate::cof::{clauses, holds};
+use crate::eval::{Body, Kernel};
+use crate::lexer::{all_digits, escape_code};
+use crate::numerals::{Arithmetic, compute, ordered};
+use crate::scope::{Fault, Names, Named};
+use crate::term::{T, Term, apply, at_levels, node, number};
+
+/// The operations of each extension.
+const NAT: [&str; 15] = ["◌+◌", "◌*◌", "◌-◌", "◌/◌", "◌%◌", "compare", "◌^◌", "min", "max", "bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "log2"];
+const CHAR: [&str; 1] = ["len_utf8"];
+const STRING: [&str; 7] = ["◌++◌", "len", "count", "compare", "char_at", "slice", "find"];
+
+/// Whether the name is an operation's of an extension that is allowed.
+pub fn is_operation(allowed: &[String], x: &str) -> bool {
+    let is_one = |extension: &str, module: &str, operations: &[&str]| {
+        if let (true, Some(name)) = (allows(allowed, extension), x.strip_prefix(module)) {
+            for operation in operations {
+                if name == *operation {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    is_one("nat", "Prim.Native.Nat.", &NAT) || is_one("char", "Prim.Native.Char.", &CHAR) || is_one("string", "Prim.Native.String.", &STRING)
+}
+
+pub fn allows(allowed: &[String], extension: &str) -> bool {
+    for name in allowed {
+        if name.as_str() == extension {
+            return true;
+        }
+    }
+    false
+}
+
+/// The value of a numeral, which has one spelling. One past 64 bits is not supported.
+fn numeral(text: &str) -> Result<u64, Fault> {
+    let digits = text.as_bytes();
+    if !all_digits(digits) || (digits.len() > 1 && digits[0] == b'0') {
+        return Err(Fault::No("Parse"));
+    }
+    if digits.len() > 19 {
+        return Err(Fault::Unsupported("wide-numeral"));
+    }
+    let mut n: u64 = 0;
+    for d in digits {
+        n = n * 10 + (*d - b'0') as u64;
+    }
+    Ok(n)
+}
+
+/// The characters that a quoted literal spells. Each has one spelling.
+fn spelled(text: &str) -> Option<Vec<u32>> {
+    let inner = text.strip_prefix("\"")?.strip_suffix("\"")?;
+    let mut all = Vec::new();
+    for c in inner.chars() {
+        all.push(c as u32);
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        let c = all[i];
+        i += 1;
+        if c != '\\' as u32 {
+            if c == '"' as u32 || is_forbidden(c) || c < 32 {
+                return None;
+            }
+            out.push(c);
+            continue;
+        }
+        let e = char::from_u32(*all.get(i)?)?;
+        i += 1;
+        out.push(match e {
+            '\\' | '"' => e as u32,
+            'n' => 10,
+            'r' => 13,
+            't' => 9,
+            '0' => 0,
+            'u' if all.get(i) == Some(&('{' as u32)) => {
+                let mut digits = Vec::new();
+                i += 1;
+                while *all.get(i)? != '}' as u32 {
+                    digits.push(if all[i] < 128 { all[i] as u8 } else { 0 });
+                    i += 1;
+                }
+                i += 1;
+                let code = escape_code(&digits)?;
+                if !(is_forbidden(code) || code < 32) || code == 10 || code == 13 || code == 9 || code == 0 {
+                    return None;
+                }
+                let _ = char::from_u32(code)?;
+                code
+            }
+            _ => return None,
+        });
+    }
+    Some(out)
+}
+
+/// A sort of an extension's module, and its two constructors of these names or, where the second is empty, its one.
+struct Literals {
+    sort: u32,
+    first: u32,
+    second: u32,
+}
+
+fn literals(names: &Names, sort: &str, first: &str, second: &str) -> Result<Literals, Fault> {
+    let unbound = Fault::No("UnboundName");
+    let Some(Named::Sort(s)) = names.items.get(sort) else {
+        return Err(unbound);
+    };
+    let find = |x: &str| {
+        if let Some(all) = names.constructors.get(x) {
+            for c in all {
+                if c.sort == *s {
+                    return Some(c.id);
+                }
+            }
+        }
+        None
+    };
+    let first = find(first).ok_or(unbound)?;
+    let second = if second == "" { first } else { find(second).ok_or(unbound)? };
+    Ok(Literals { sort: *s, first, second })
+}
+
+fn number_of(names: &Names, n: u64) -> Result<(u32, T), Fault> {
+    let nat = literals(names, "Prim.Native.Nat.ℕ", "Prim.Native.Nat.zero", "Prim.Native.Nat.suc")?;
+    Ok((nat.sort, number(nat.first, nat.second, n)))
+}
+
+fn character_of(names: &Names, code: u32) -> Result<(u32, T), Fault> {
+    let char = literals(names, "Prim.Native.Char.Char", "Prim.Native.Char.char", "")?;
+    // the second field is the proof that the number is a character's: where it is one, its type is the record type with no field
+    let fields = vec![number_of(names, code as u64)?.1, node(Term::Rec(Vec::new()))];
+    Ok((char.sort, node(Term::Con(char.first, fields))))
+}
+
+fn string_of(names: &Names, codes: &[u32]) -> Result<(u32, T), Fault> {
+    let string = literals(names, "Prim.Native.String.String", "Prim.Native.String.[]", "Prim.Native.String.◌∷◌")?;
+    let mut t = node(Term::Con(string.first, Vec::new()));
+    for i in 0..codes.len() {
+        t = node(Term::Con(string.second, vec![character_of(names, codes[codes.len() - 1 - i])?.1, t]));
+    }
+    Ok((string.sort, t))
+}
+
+/// The term that a literal abbreviates, at its type. The text is the extension's name, a space and the spelling. It is checked like any other term.
+pub fn literal(names: &Names, allowed: &[String], text: &str) -> Result<T, Fault> {
+    let (extension, spelling) = text.split_once(' ').ok_or(Fault::No("Parse"))?;
+    if !allows(allowed, extension) {
+        return Err(Fault::No("UnboundName"));
+    }
+    let (sort, t) = match extension {
+        "nat" => number_of(names, numeral(spelling)?)?,
+        "char" => {
+            let codes = spelled(spelling).ok_or(Fault::No("Parse"))?;
+            if codes.len() != 1 {
+                return Err(Fault::No("Parse"));
+            }
+            character_of(names, codes[0])?
+        }
+        "string" => string_of(names, &spelled(spelling).ok_or(Fault::No("Parse"))?)?,
+        _ => return Err(Fault::No("UnboundName")),
+    };
+    Ok(node(Term::The(node(Term::Sort(sort, Vec::new())), t)))
+}
+
+/// The sort of numbers, and its two constructors.
+#[derive(Clone, Copy)]
+pub struct Numbers {
+    pub sort: u32,
+    pub zero: u32,
+    pub suc: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Operation {
+    /// How many literals it takes
+    pub arity: usize,
+    pub arithmetic: Option<Arithmetic>,
+}
+
+impl Kernel {
+    /// Two terms of the sort of an operation's answers, or false if they are none.
+    fn is_law(&mut self, ty: &T, left: &T, right: &T) -> Result<bool, Fault> {
+        self.equal(ty, left, right)
+    }
+
+    /// Whether the helper h of division or of the remainder has the equations
+    /// `h k m 0 j = k`, `h k m (suc n) 0 = h (carried k) m n m` and `h k m (suc n) (suc j) = h (kept k) m n j`.
+    fn is_helper(&mut self, h: &T, numbers: Numbers, divides: bool) -> Result<bool, Fault> {
+        let nat = node(Term::Sort(numbers.sort, Vec::new()));
+        let zero = node(Term::Con(numbers.zero, Vec::new()));
+        let suc = |x: &T| node(Term::Con(numbers.suc, vec![x.clone()]));
+        let (k, m, n, j) = (self.assume(&nat), self.assume(&nat), self.assume(&nat), self.assume(&nat));
+        let carried = if divides { suc(&k) } else { zero.clone() };
+        let kept = if divides { k.clone() } else { suc(&k) };
+        let at = |k: &T, n: &T, j: &T| apply(h, &[k.clone(), m.clone(), n.clone(), j.clone()]);
+        let holds = self.is_law(&nat, &at(&k, &zero, &j), &k)?
+            && self.is_law(&nat, &at(&k, &suc(&n), &zero), &at(&carried, &n, &m))?
+            && self.is_law(&nat, &at(&k, &suc(&n), &suc(&j)), &at(&kept, &n, &j))?;
+        for _ in 0..4 {
+            self.forget();
+        }
+        Ok(holds)
+    }
+
+    /// Whether the term has the equations of the operation of this name. The seals that are open are those that its own opens.
+    fn has_equations(&mut self, name: &str, u: &T, helper: Option<&T>, numbers: Numbers) -> Result<Option<Arithmetic>, Fault> {
+        let nat = node(Term::Sort(numbers.sort, Vec::new()));
+        let zero = node(Term::Con(numbers.zero, Vec::new()));
+        let suc = |x: &T| node(Term::Con(numbers.suc, vec![x.clone()]));
+        let at = |x: &T, y: &T| apply(u, &[x.clone(), y.clone()]);
+        // the operations that others are built on
+        let by = |f: &T, x: &T, y: &T| apply(f, &[x.clone(), y.clone()]);
+        let (m, n) = (self.assume(&nat), self.assume(&nat));
+        let is_known = |kernel: &Kernel, f: &T, wanted: Arithmetic| match &f.term {
+            Term::Def(d, _) => match &kernel.definitions[*d as usize].operation {
+                Some(operation) => operation.arithmetic == Some(wanted),
+                None => false,
+            },
+            _ => false,
+        };
+        let found = match name {
+            "◌+◌" => {
+                let holds = self.is_law(&nat, &at(&zero, &n), &n)? && self.is_law(&nat, &at(&suc(&m), &n), &suc(&at(&m, &n)))?;
+                if holds { Some(Arithmetic::Add) } else { None }
+            }
+            "◌*◌" => match helper {
+                Some(add) if is_known(&*self, add, Arithmetic::Add) => {
+                    let holds = self.is_law(&nat, &at(&zero, &n), &zero)? && self.is_law(&nat, &at(&suc(&m), &n), &by(add, &n, &at(&m, &n)))?;
+                    if holds { Some(Arithmetic::Multiply) } else { None }
+                }
+                _ => None,
+            },
+            "◌-◌" => {
+                let holds = self.is_law(&nat, &at(&m, &zero), &m)?
+                    && self.is_law(&nat, &at(&zero, &suc(&n)), &zero)?
+                    && self.is_law(&nat, &at(&suc(&m), &suc(&n)), &at(&m, &n))?;
+                if holds { Some(Arithmetic::Subtract) } else { None }
+            }
+            "◌^◌" => match helper {
+                Some(multiply) if is_known(&*self, multiply, Arithmetic::Multiply) => {
+                    let holds = self.is_law(&nat, &at(&m, &zero), &suc(&zero))? && self.is_law(&nat, &at(&m, &suc(&n)), &by(multiply, &at(&m, &n), &m))?;
+                    if holds { Some(Arithmetic::Power) } else { None }
+                }
+                _ => None,
+            },
+            "min" => {
+                let holds = self.is_law(&nat, &at(&zero, &n), &zero)?
+                    && self.is_law(&nat, &at(&suc(&m), &zero), &zero)?
+                    && self.is_law(&nat, &at(&suc(&m), &suc(&n)), &suc(&at(&m, &n)))?;
+                if holds { Some(Arithmetic::Least) } else { None }
+            }
+            "max" => {
+                let holds = self.is_law(&nat, &at(&zero, &n), &n)?
+                    && self.is_law(&nat, &at(&suc(&m), &zero), &suc(&m))?
+                    && self.is_law(&nat, &at(&suc(&m), &suc(&n)), &suc(&at(&m, &n)))?;
+                if holds { Some(Arithmetic::Greatest) } else { None }
+            }
+            "◌/◌" | "◌%◌" => match helper {
+                Some(h) => {
+                    let divides = name == "◌/◌";
+                    let by_zero = if divides { zero.clone() } else { m.clone() };
+                    let whole = apply(h, &[zero.clone(), n.clone(), m.clone(), n.clone()]);
+                    let holds = self.is_law(&nat, &at(&m, &zero), &by_zero)?
+                        && self.is_law(&nat, &at(&m, &suc(&n)), &whole)?
+                        && self.is_helper(h, numbers, divides)?;
+                    if !holds { None } else if divides { Some(Arithmetic::Divide) } else { Some(Arithmetic::Remainder) }
+                }
+                None => None,
+            },
+            "compare" => self.has_equations_of_an_order(u, &m, &n, numbers)?,
+            _ => None,
+        };
+        self.forget();
+        self.forget();
+        Ok(found)
+    }
+
+    fn has_equations_of_an_order(&mut self, u: &T, m: &T, n: &T, numbers: Numbers) -> Result<Option<Arithmetic>, Fault> {
+        let zero = node(Term::Con(numbers.zero, Vec::new()));
+        let suc = |x: &T| node(Term::Con(numbers.suc, vec![x.clone()]));
+        let mut answers = Vec::new();
+        for pair in [(zero.clone(), suc(n)), (zero.clone(), zero.clone()), (suc(m), zero.clone())] {
+            match &self.whnf(&apply(u, &[pair.0, pair.1]))?.term {
+                Term::Con(c, fields) if fields.len() == 0 => answers.push(*c),
+                _ => return Ok(None),
+            }
+        }
+        let ty = node(Term::Sort(self.constructors[answers[0] as usize].sort, Vec::new()));
+        let further = apply(u, &[suc(m), suc(n)]);
+        let holds = self.is_law(&ty, &further, &apply(u, &[m.clone(), n.clone()]))?;
+        Ok(if holds { Some(Arithmetic::Compare(answers[0], answers[1], answers[2])) } else { None })
+    }
+
+    /// Ties the sealed constant that was admitted last to the extension's operation of this name. `helper` is the definition that its equations name.
+    pub fn bind_operation(&mut self, name: &str, helper: Option<u32>) -> Result<(), Fault> {
+        let last = self.definitions.len() - 1;
+        let Body::Sealed(phi, u) = &self.definitions[last].body else {
+            return Ok(());
+        };
+        let (phi, u) = (phi.clone(), u.clone());
+        let Some(arity) = self.native_arity(&self.definitions[last].ty) else {
+            return Ok(());
+        };
+        let mut arithmetic = None;
+        if let (Some(numbers), 2, true) = (self.numbers, arity, self.takes_numbers(last, 2, name != "compare")) {
+            let helper = match helper {
+                Some(d) if self.takes_numbers(d as usize, if name == "◌/◌" || name == "◌%◌" { 4 } else { 2 }, true) => Some(node(Term::Def(d, Vec::new()))),
+                _ => None,
+            };
+            for clause in clauses(&[], &phi) {
+                self.assumed = clause;
+                arithmetic = self.has_equations(name, &u, helper.as_ref(), numbers)?;
+            }
+            self.assumed = Vec::new();
+        }
+        self.definitions[last].operation = Some(Operation { arity, arithmetic });
+        Ok(())
+    }
+
+    /// Whether the definition has no level and takes n numbers, and then is a number or, if it need not be, an element of another simple sort.
+    fn takes_numbers(&self, d: usize, n: usize, is_number: bool) -> bool {
+        let Some(numbers) = self.numbers else {
+            return false;
+        };
+        let is_nat = |a: &T| matches!(&a.term, Term::Sort(s, _) if *s == numbers.sort);
+        let mut ty = self.definitions[d].ty.clone();
+        for _ in 0..n {
+            ty = match &ty.term {
+                Term::Pi(a, rest) if is_nat(a) => rest.clone(),
+                _ => return false,
+            };
+        }
+        self.definitions[d].levels == 0 && if is_number { is_nat(&ty) } else { self.is_simple(&ty) }
+    }
+
+    /// Whether the term is a sort of a declaration that has no level, no parameter and no index.
+    pub fn is_simple(&self, ty: &T) -> bool {
+        match &ty.term {
+            Term::Sort(s, _) => {
+                let data = self.data_of(*s);
+                data.levels == 0 && data.params == 0 && self.sorts[*s as usize].indices.len() == 0
+            }
+            _ => false,
+        }
+    }
+
+    /// The number n, if the term is `sucⁿ zero` of the two constructors that the equations are about.
+    fn as_u64(&self, t: &T, numbers: Numbers) -> Option<u64> {
+        match &t.term {
+            Term::Number(zero, suc, n) if *zero == numbers.zero && *suc == numbers.suc => Some(*n),
+            Term::Con(c, _) if *c == numbers.zero => Some(0),
+            _ => None,
+        }
+    }
+
+    /// How many arguments an operation takes whose type is written with this one: arrows between sorts with no parameters.
+    pub fn native_arity(&self, ty: &T) -> Option<usize> {
+        let mut n = 0;
+        let mut ty = ty.clone();
+        loop {
+            ty = match &ty.clone().term {
+                Term::Pi(a, b) if self.is_simple(a) => b.clone(),
+                _ if n > 0 && self.is_simple(&ty) => return Some(n),
+                _ => return None,
+            };
+            n += 1;
+        }
+    }
+
+    /// The closed constructor term that the term computes to, if it does: a numeral, or constructors down to fields that are such or `record {}`.
+    fn value(&mut self, t: &T) -> Result<Option<T>, Fault> {
+        let mut counted: u64 = 0;
+        let mut successor = None;
+        let mut t = t.clone();
+        loop {
+            t = self.whnf(&t)?;
+            let (c, fields) = match &t.term {
+                Term::Number(zero, suc, n) => {
+                    if counted > 0 && successor != Some(*suc) {
+                        return Ok(None);
+                    }
+                    let Some(n) = n.checked_add(counted) else {
+                        return Err(Fault::Limit("numeral"));
+                    };
+                    return Ok(Some(number(*zero, *suc, n)));
+                }
+                Term::Rec(fields) if fields.len() == 0 && counted == 0 => return Ok(Some(t.clone())),
+                Term::Con(c, fields) => (*c, fields.clone()),
+                _ => return Ok(None),
+            };
+            if matches!(self.numbers, Some(numbers) if numbers.suc == c) && fields.len() == 1 {
+                successor = Some(c);
+                counted += 1;
+                t = fields[0].clone();
+                continue;
+            }
+            if counted > 0 {
+                return Ok(if fields.len() == 0 { Some(number(c, successor.unwrap_or(c), counted)) } else { None });
+            }
+            let mut out = Vec::new();
+            for field in &fields {
+                match self.value(field)? {
+                    Some(value) => out.push(value),
+                    None => return Ok(None),
+                }
+            }
+            return Ok(Some(node(Term::Con(c, out))));
+        }
+    }
+
+    /// Whether machine arithmetic answers for the definition although its seal is open.
+    pub fn has_arithmetic(&self, d: u32) -> bool {
+        let entry = &self.definitions[d as usize];
+        match (&entry.operation, &entry.body) {
+            (Some(operation), Body::Sealed(phi, _)) => operation.arithmetic.is_some() && holds(&self.assumed, phi),
+            _ => false,
+        }
+    }
+
+    /// What an operation is at literals. Without its equations it is only computed where its seal is shut, and nothing but the seal's own face is assumed
+    /// for that.
+    pub fn operation_step(&mut self, d: u32, head: &T, arguments: &[T]) -> Result<Option<T>, Fault> {
+        let Some(operation) = self.definitions[d as usize].operation else {
+            return Ok(None);
+        };
+        let (Body::Sealed(phi, u), Term::Def(_, levels)) = (&self.definitions[d as usize].body, &head.term) else {
+            return Ok(None);
+        };
+        let n = operation.arity;
+        if arguments.len() < n || operation.arithmetic.is_none() && holds(&self.assumed, phi) {
+            return Ok(None);
+        }
+        let (phi, u) = (phi.clone(), at_levels(u, levels));
+        let mut values = Vec::new();
+        for x in &arguments[0..n] {
+            match self.value(x)? {
+                Some(value) => values.push(value),
+                None => return Ok(None),
+            }
+        }
+        if let (Some(arithmetic), Some(numbers)) = (operation.arithmetic, self.numbers) {
+            if let (Some(m), Some(n)) = (self.as_u64(&values[0], numbers), self.as_u64(&values[1], numbers)) {
+                if let Arithmetic::Compare(less, equal, greater) = arithmetic {
+                    return Ok(Some(node(Term::Con(ordered(less, equal, greater, m, n), Vec::new()))));
+                }
+                return match compute(arithmetic, m, n) {
+                    Some(value) => Ok(Some(number(numbers.zero, numbers.suc, value))),
+                    None => Err(Fault::Unsupported("wide-numeral")),
+                };
+            }
+        }
+        let outer = self.assumed.clone();
+        let mut answer = Ok(None);
+        for clause in clauses(&[], &phi) {
+            self.assumed = clause;
+            answer = self.value(&apply(&u, &values));
+        }
+        self.assumed = outer;
+        answer
+    }
+}

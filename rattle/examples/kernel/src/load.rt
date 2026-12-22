@@ -1,0 +1,451 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! From a text to an answer: it is read, held to the fence, and its names are found; then each declaration is checked over those above it.
+
+use crate::check::distinct;
+use crate::class::{Class, Place};
+use crate::cof::is_of_symbols;
+use crate::eval::{Body, Definition, Kernel, RecordType, STEPS};
+use crate::fragment::fragment;
+use crate::level::{self, Level};
+use crate::native::{Numbers, allows, is_operation};
+use crate::parser::parse;
+use crate::scope::{Counts, FREE, Fault, Named, Names, Scope, built_in};
+use crate::signature::{Signature, signature};
+use crate::term::{Label, T, Term, is_closed, is_telescope, node, universe};
+use crate::tree::{Clause, DataClause, Raw, Refusal};
+use std::collections::HashMap;
+
+/// How many definitions stand before the file's.
+const BUILT_IN: u32 = 3;
+
+/// They are EQ1 to EQ3 of theory-universe.md, which AnTT has under `Prim`. They are read and checked like a file's.
+const PRELUDE: &str = "Fiber {l} : (A : Type l) (B : Type l) (f : A → B) (b : B) → Type l
+Fiber = λ A B f b. (a : A) × Path B (f a) b
+
+IsContr {l} : (C : Type l) → Type l
+IsContr = λ C. (c : C) × ((d : C) → Path C d c)
+
+Equiv {l} : (A : Type l) (B : Type l) → Type l
+Equiv = λ A B. (f : A → B) × ((b : B) → IsContr {l} (Fiber {l} A B f b))
+";
+
+struct NewRecord {
+    levels: usize,
+    params: Vec<(Label, T)>,
+    level: Level,
+    fields: Vec<(Label, T)>,
+}
+
+enum Item {
+    /// Levels, type and body. An axiom has no body
+    Definition(usize, T, Option<T>),
+    /// Levels and type
+    Sealed(usize, T),
+    /// Its bound
+    Symbol(T),
+    Data(Signature),
+    Record(NewRecord),
+}
+
+fn refusal(fault: Fault, item: &str) -> Refusal {
+    match fault {
+        Fault::No(kind) => Refusal::Reject(kind.to_string(), item.to_string()),
+        Fault::Unsupported(why) => Refusal::Unsupported(why.to_string(), item.to_string()),
+        Fault::Limit(what) => Refusal::Limit(what.to_string()),
+    }
+}
+
+fn name_of(clause: &Clause) -> &str {
+    match clause {
+        Clause::Sig(x, _, _)
+        | Clause::Def(x, _)
+        | Clause::Sealed(x, _, _)
+        | Clause::Axiom(x, _, _)
+        | Clause::Symbol(x, _) => x,
+        Clause::Data(d) | Clause::Record(d) => &d.names[0],
+    }
+}
+
+/// All names that the clause declares.
+fn names_of(clause: &Clause) -> Vec<&str> {
+    let mut out = Vec::new();
+    match clause {
+        Clause::Data(d) => {
+            for x in &d.names {
+                out.push(&x[..]);
+            }
+            for constructor in &d.constructors {
+                out.push(&constructor.0[..]);
+            }
+        }
+        _ => out.push(name_of(clause)),
+    }
+    out
+}
+
+/// The names of the definitions that serve the Kan rules in AnTT's kernels, which no declaration may take.
+fn is_taken_by_the_kernel(x: &str) -> bool {
+    built_in(x.strip_prefix("Prim.").unwrap_or("")).is_some() || x == "hcom:V" || x == "coe:V/along" || x == "coe:V/across" || x == "hcom:composite"
+}
+
+/// A name for a new item, which no other has.
+fn new_name(names: &mut Names, x: &str, named: Named) -> Result<(), Fault> {
+    names.note_prim(x);
+    if is_taken_by_the_kernel(x) || names.is_taken(x) {
+        return Err(Fault::No("DuplicateDefinition"));
+    }
+    names.items.insert(x.to_string(), named);
+    Ok(())
+}
+
+fn record(names: &mut Names, d: &DataClause) -> Result<NewRecord, Fault> {
+    let mut scope = Scope::new(names, &d.level_params);
+    let mut params = Vec::new();
+    for param in &d.params {
+        let ty = scope.term(&param.1)?;
+        params.push((scope.names.label(&param.0), ty));
+        scope.bind(&param.0);
+    }
+    let sort = scope.term(&d.sort_types[0])?;
+    let Term::Type(l) = &sort.term else {
+        return Err(Fault::No("Parse"));
+    };
+    let mut fields = Vec::new();
+    for field in &d.constructors {
+        let ty = scope.term(&field.1)?;
+        fields.push((scope.names.label(&field.0), ty));
+        scope.bind_label(&field.0);
+    }
+    Ok(NewRecord { levels: d.level_params.len(), params, level: l.clone(), fields })
+}
+
+/// The item that a clause declares, with its names found, and its own name added. None: a signature, whose definition is the next clause.
+fn item(names: &mut Names, clauses: &[Clause], i: usize, next: &Counts) -> Result<Option<Item>, Fault> {
+    let x = name_of(&clauses[i]);
+    let item = match &clauses[i] {
+        Clause::Sig(_, _, _) => return Ok(None),
+        Clause::Def(_, body) => match &clauses[i - 1] {
+            Clause::Sig(_, levels, ty) => definition(names, x, levels, ty, Some(body), next.definitions)?,
+            _ => return Err(Fault::No("Parse")),
+        },
+        Clause::Axiom(_, levels, ty) => definition(names, x, levels, ty, None, next.definitions)?,
+        Clause::Data(d) => Item::Data(signature(names, d, next.sorts, next.constructors, is_taken_by_the_kernel)?),
+        Clause::Record(d) => {
+            let new = record(names, d)?;
+            new_name(names, x, Named::Record(next.records))?;
+            Item::Record(new)
+        }
+        Clause::Sealed(_, levels, ty) => match definition(names, x, levels, ty, None, next.definitions)? {
+            Item::Definition(levels, ty, _) => Item::Sealed(levels, ty),
+            other => other,
+        },
+        Clause::Symbol(_, bound) => symbol(names, x, bound, next.definitions)?,
+    };
+    Ok(Some(item))
+}
+
+/// The names of the whole file are found before anything is checked, as AnTT does.
+fn items(clauses: &[Clause], first: u32, natives: &[String]) -> Result<Vec<(String, Item)>, Refusal> {
+    let mut names = Names::new(natives);
+    let mut out = Vec::new();
+    let mut prim_item = None;
+    let mut next = Counts { definitions: first, records: 0, sorts: 0, constructors: 0 };
+    for i in 0..clauses.len() {
+        let x = name_of(&clauses[i]);
+        match item(&mut names, clauses, i, &next) {
+            Ok(None) => continue,
+            Ok(Some(item)) => {
+                match &item {
+                    Item::Definition(_, _, _) | Item::Sealed(_, _) | Item::Symbol(_) => next.definitions += 1,
+                    Item::Record(_) => next.records += 1,
+                    Item::Data(new) => {
+                        next.sorts += new.sorts.len() as u32;
+                        next.constructors += new.constructors.len() as u32;
+                    }
+                }
+                out.push((x.to_string(), item));
+            }
+            Err(fault) => return Err(refusal(fault, x)),
+        }
+        if names.under_prim && natives.len() == 0 && prim_item.is_none() {
+            prim_item = Some(x.to_string());
+        }
+    }
+    // antt-core refuses the declaration too, but a fault in reading the file comes first
+    match prim_item {
+        Some(x) => Err(Refusal::Unsupported("name-under-Prim".to_string(), x)),
+        None => Ok(out),
+    }
+}
+
+fn definition(names: &mut Names, x: &str, levels: &[String], ty: &Raw, body: Option<&Raw>, id: u32) -> Result<Item, Fault> {
+    let mut scope = Scope::new(names, levels);
+    let ty = scope.term(ty)?;
+    let body = match body {
+        Some(body) => Some(scope.term(body)?),
+        None => None,
+    };
+    new_name(names, x, Named::Definition(id))?;
+    Ok(Item::Definition(levels.len(), ty, body))
+}
+
+fn symbol(names: &mut Names, x: &str, bound: &Option<Raw>, id: u32) -> Result<Item, Fault> {
+    let bound = match bound {
+        Some(bound) => Scope::new(names, &[]).term(bound)?,
+        None => node(Term::Top),
+    };
+    new_name(names, x, Named::Definition(id))?;
+    names.bounds.insert(id, bound.clone());
+    Ok(Item::Symbol(bound))
+}
+
+impl Kernel {
+    /// Whether the constructor's first field is of the constructor's own sort.
+    fn counts_itself(&self, suc: usize) -> bool {
+        matches!(&self.constructors[suc].fields[0].ty.term, Term::Sort(s, _) if *s == self.constructors[suc].sort)
+    }
+
+    /// Ties the item that was just admitted to the extension whose operation or numbers its name says it holds. `helpers` are the definitions of the
+    /// module so far, by name.
+    fn note_native(&mut self, x: &str, is_sealed: bool, natives: &[String], helpers: &mut HashMap<String, u32>) -> Result<(), Fault> {
+        if x == "Prim.Native.Nat.ℕ" && allows(natives, "nat") && self.constructors.len() > 1 {
+            let suc = self.constructors.len() - 1;
+            let sort = self.constructors[suc].sort;
+            // by position, as the literals are by name: a sort of another shape has no equations
+            let is_simple = self.is_simple(&node(Term::Sort(sort, Vec::new())));
+            if is_simple && self.at_fields(suc as u32, 1).is_ok() && self.at_fields(suc as u32 - 1, 0).is_ok() && self.constructors[suc - 1].sort == sort && self.counts_itself(suc) {
+                self.numbers = Some(Numbers { sort, zero: suc as u32 - 1, suc: suc as u32 });
+            }
+        }
+        let Some(name) = x.strip_prefix("Prim.Native.Nat.") else {
+            return if is_sealed && is_operation(natives, x) { self.bind_operation("", None) } else { Ok(()) };
+        };
+        if self.definitions.len() > 0 {
+            let _ = helpers.insert(name.to_string(), self.definitions.len() as u32 - 1);
+        }
+        if !is_sealed || !is_operation(natives, x) {
+            return Ok(());
+        }
+        let helper = match name {
+            "◌*◌" => "◌+◌",
+            "◌^◌" => "◌*◌",
+            "◌/◌" => "div_helper",
+            "◌%◌" => "mod_helper",
+            _ => "",
+        };
+        self.bind_operation(name, helpers.get(helper).copied())
+    }
+
+    fn add_record(&mut self, new: NewRecord) -> Result<(), Fault> {
+        // signatures.md, "Record declarations": no two parameters and no two fields share a name, and no field has a parameter's. `_` is a name here
+        let mut all = new.params.clone();
+        for field in &new.fields {
+            all.push(field.clone());
+        }
+        if !distinct(&all) {
+            return Err(Fault::No("InvalidSignature"));
+        }
+        let mut binders = Vec::new();
+        for entry in &all {
+            self.walk(&mut binders, &entry.1, Place::Term)?;
+            binders.push(Class::Term);
+        }
+        let mut values = Vec::new();
+        let _ = self.telescope(&new.params, &mut values)?;
+        let least = self.telescope(&new.fields, &mut values)?;
+        if !level::at_most(&least, &new.level) {
+            return Err(Fault::No("InvalidSignature"));
+        }
+        let mut ty = universe(new.level);
+        let mut k = new.params.len();
+        while k > 0 {
+            k -= 1;
+            ty = node(Term::Pi(new.params[k].1.clone(), ty));
+        }
+        if !is_closed(&ty) || !is_telescope(new.params.len(), &new.fields) {
+            return Err(FREE);
+        }
+        self.records.push(RecordType { levels: new.levels, ty, params: new.params.len(), fields: new.fields });
+        Ok(())
+    }
+
+    fn counts(&self) -> Counts {
+        Counts {
+            definitions: self.definitions.len() as u32,
+            records: self.records.len() as u32,
+            sorts: self.sorts.len() as u32,
+            constructors: self.constructors.len() as u32,
+        }
+    }
+
+    /// Leaves out what a refused item has added.
+    fn take_back(&mut self, to: &Counts) {
+        self.definitions.truncate(to.definitions as usize);
+        self.records.truncate(to.records as usize);
+        self.sorts.truncate(to.sorts as usize);
+        self.constructors.truncate(to.constructors as usize);
+        let data = match self.sorts.last() {
+            Some(sort) => sort.data as usize + 1,
+            None => 0,
+        };
+        self.data.truncate(data);
+        if matches!(self.numbers, Some(numbers) if numbers.sort >= to.sorts) {
+            self.numbers = None;
+        }
+    }
+
+    fn admit(&mut self, x: &str, item: Item, natives: &[String], helpers: &mut HashMap<String, u32>) -> Result<(), Fault> {
+        let is_sealed = matches!(&item, Item::Sealed(_, _));
+        self.add(item)?;
+        self.note_native(x, is_sealed, natives, helpers)
+    }
+
+    /// The entry of a declaration that is typed. The walk leaves only closed terms, and the table takes nothing else.
+    fn enter(&mut self, levels: usize, ty: T, body: Body) -> Result<(), Fault> {
+        let is_body_closed = match &body {
+            Body::Assumed | Body::Symbol => true,
+            Body::Term(t) => is_closed(t),
+            Body::Sealed(phi, u) => is_closed(phi) && is_closed(u),
+        };
+        if !is_closed(&ty) || !is_body_closed {
+            return Err(FREE);
+        }
+        self.definitions.push(Definition { levels, ty, body, operation: None });
+        Ok(())
+    }
+
+    fn add(&mut self, item: Item) -> Result<(), Fault> {
+        self.steps = STEPS;
+        self.context = Vec::new();
+        for known in &mut self.known {
+            known.clear();
+        }
+        self.compared.clear();
+        self.instances = HashMap::new();
+        self.contexts = HashMap::new();
+        self.assumed = Vec::new();
+        match item {
+            Item::Definition(levels, ty, body) => {
+                self.walk(&mut Vec::new(), &ty, Place::Type)?;
+                if let Some(body) = &body {
+                    self.walk(&mut Vec::new(), body, Place::Term)?;
+                }
+                let _ = self.sort_of(&ty)?;
+                if let Some(body) = &body {
+                    self.check(body, &ty)?;
+                }
+                let body = match body {
+                    Some(body) => Body::Term(body),
+                    None => Body::Assumed,
+                };
+                self.enter(levels, ty, body)
+            }
+            Item::Sealed(levels, ty) => {
+                self.walk(&mut Vec::new(), &ty, Place::Type)?;
+                // theory.md, Δ6: the text of the type is a subtype's, and its face a conjunction of symbols
+                let (a, phi, u) = match &ty.term {
+                    Term::Sub(a, phi, u) if is_of_symbols(phi) => (a.clone(), phi.clone(), u.clone()),
+                    _ => return Err(Fault::No("InvalidSeal")),
+                };
+                let _ = self.sort_of(&ty)?;
+                // a reference is read as `out_s` of the constant
+                self.enter(levels, a, Body::Sealed(phi, u))
+            }
+            Item::Symbol(bound) => {
+                self.walk(&mut Vec::new(), &bound, Place::Cofibration)?;
+                if !is_of_symbols(&bound) {
+                    return Err(Fault::No("InvalidSeal"));
+                }
+                self.definitions.push(Definition { levels: 0, ty: node(Term::Cofibration), body: Body::Symbol, operation: None });
+                Ok(())
+            }
+            Item::Record(new) => self.add_record(new),
+            Item::Data(new) => self.add_data(new),
+        }
+    }
+}
+
+/// The kernel with the definitions that stand before every file's.
+fn prepared() -> Result<Kernel, Refusal> {
+    let mut kernel = Kernel::new();
+    for item in items(&parse(PRELUDE)?, 0, &[])? {
+        if let Err(fault) = kernel.add(item.1) {
+            return Err(refusal(fault, &item.0));
+        }
+    }
+    Ok(kernel)
+}
+
+/// Whether every declaration of the text is well typed, where the axioms of these names are allowed.
+pub fn decide(text: &str, axioms: &[String], natives: &[String]) -> Result<(), Refusal> {
+    let clauses = parse(text)?;
+    if let Err((i, why)) = fragment(&clauses, axioms, natives.len() > 0) {
+        return Err(Refusal::Unsupported(why.to_string(), name_of(&clauses[i]).to_string()));
+    }
+    let mut kernel = prepared()?;
+    let mut helpers = HashMap::new();
+    for item in items(&clauses, BUILT_IN, natives)? {
+        if let Err(fault) = kernel.admit(&item.0, item.1, natives, &mut helpers) {
+            return Err(refusal(fault, &item.0));
+        }
+    }
+    Ok(())
+}
+
+/// The files of a library, one after another, each over the items of those before it that were admitted. An item that is refused is left out, and so
+/// each that names it.
+pub struct Library {
+    kernel: Kernel,
+    names: Names,
+    helpers: HashMap<String, u32>,
+    axioms: Vec<String>,
+}
+
+impl Library {
+    pub fn new(axioms: &[String], natives: &[String]) -> Result<Library, Refusal> {
+        Ok(Library { kernel: prepared()?, names: Names::new(natives), helpers: HashMap::new(), axioms: axioms.to_vec() })
+    }
+
+    fn admit(&mut self, clauses: &[Clause], i: usize, next: &Counts) -> Result<bool, Fault> {
+        let natives = self.names.natives.clone();
+        // a definition is of two clauses
+        let first = if matches!(&clauses[i], Clause::Def(_, _)) { i - 1 } else { i };
+        if let Err((_, why)) = fragment(&clauses[first..i + 1], &self.axioms, natives.len() > 0) {
+            return Err(Fault::Unsupported(why));
+        }
+        let Some(item) = item(&mut self.names, clauses, i, next)? else {
+            return Ok(false);
+        };
+        if self.names.under_prim && natives.len() == 0 {
+            return Err(Fault::Unsupported("name-under-Prim"));
+        }
+        self.kernel.admit(name_of(&clauses[i]), item, &natives, &mut self.helpers)?;
+        Ok(true)
+    }
+
+    /// How many items of the text were admitted, and the name of each of the others with the reason.
+    pub fn add_file(&mut self, text: &str) -> Result<(usize, Vec<(String, Refusal)>), Refusal> {
+        let clauses = parse(text)?;
+        let mut admitted = 0;
+        let mut refused = Vec::new();
+        for i in 0..clauses.len() {
+            if matches!(&clauses[i], Clause::Sig(_, _, _)) {
+                continue;
+            }
+            let next = self.kernel.counts();
+            self.names.under_prim = false;
+            match self.admit(&clauses, i, &next) {
+                Ok(true) => admitted += 1,
+                Ok(false) => {}
+                Err(fault) => {
+                    self.kernel.take_back(&next);
+                    self.names.refuse(&names_of(&clauses[i]), &next);
+                    refused.push((name_of(&clauses[i]).to_string(), refusal(fault, name_of(&clauses[i]))));
+                }
+            }
+        }
+        Ok((admitted, refused))
+    }
+}

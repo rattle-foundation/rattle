@@ -1,0 +1,72 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How the kernel's data of `src/cof.rt` are read, and what its answers claim.
+from Prim.Native.Nat use ℕ
+from Rattle.kernel.specs.Cofibrations use
+    Bounds, C4_equation, C6_and, C7_or, C8_bottom, C8_top, C9_symbol, Cofibration, Derives, Dimension, Has, I1_one, I1_zero, IsTrue,
+    cofibration_variable, dimension_variable
+from Rattle.kernel.specs.Trees use Tree
+use Rattle.kernel.specs.Trees as trees
+from Rattle.kernel.types use cof-Atom, cof-Dimension, Equal, Holds, One, Symbol, Variable, Zero
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub dimension_of : cof-Dimension → Dimension
+dimension_of Zero = I1_zero
+dimension_of One = I1_one
+dimension_of (Variable x) = dimension_variable x
+
+abbrev pub atom_of : cof-Atom → Cofibration
+atom_of (Equal x r) = C4_equation (dimension_variable x) (dimension_of r)
+atom_of (Holds x) = cofibration_variable x
+atom_of (Symbol p) = C9_symbol p
+
+-- A tree that is no dimension has no reading: the kernel stops there.
+abbrev pub read_dimension : Tree → Dimension
+read_dimension trees.dimension_one = I1_one
+read_dimension (trees.free x) = dimension_variable x
+read_dimension _ = I1_zero
+
+-- Nor has one that is no cofibration, where the kernel stops as well. (`clauses` gives such a one no clause, as it gives `⊥`.)
+abbrev pub read_cofibration : Tree → Cofibration
+read_cofibration (trees.free x) = cofibration_variable x
+read_cofibration (trees.equal r s) = C4_equation (read_dimension r) (read_dimension s)
+read_cofibration (trees.both a b) = C6_and (read_cofibration a) (read_cofibration b)
+read_cofibration (trees.either a b) = C7_or (read_cofibration a) (read_cofibration b)
+read_cofibration trees.top = C8_top
+read_cofibration (trees.symbol p _) = C9_symbol p
+read_cofibration _ = C8_bottom
+
+-- The kernel keeps a symbol's bound beside it. It has to be the declared one, or one that the symbol entails by C10.
+abbrev pub Fits : Bounds → Tree → Type 0
+Fits bounds (trees.both a b) = Fits bounds a × Fits bounds b
+Fits bounds (trees.either a b) = Fits bounds a × Fits bounds b
+Fits bounds (trees.symbol p limit) =
+    ((Γ : List Cofibration) → Derives bounds Γ (IsTrue (C9_symbol p)) → Derives bounds Γ (IsTrue (read_cofibration limit)))
+    × Fits bounds limit
+Fits _ _ = Unit {0}
+
+abbrev pub True : Bounds → List Cofibration → Cofibration → Type 0
+True bounds Γ φ = Derives bounds Γ (IsTrue φ)
+
+-- Γ makes each atom of the conjunction true.
+abbrev pub Meets : Bounds → List Cofibration → List cof-Atom → Type 0
+Meets bounds Γ atoms = (atom : cof-Atom) → Has atom atoms → True bounds Γ (atom_of atom)
+
+abbrev pub Within : {A : Type 0} → List A → List A → Type 0
+Within {A} xs ys = (x : A) → Has x xs → Has x ys
+
+-- R3, for what is true: under what is assumed and φ, a cofibration is true if it is true under each of the clauses.
+abbrev pub Covers : Bounds → List cof-Atom → Cofibration → List (List cof-Atom) → Type 0
+Covers bounds assumed φ clauses =
+    (Γ : List Cofibration) (χ : Cofibration)
+    → Meets bounds Γ assumed → True bounds Γ φ
+    → ((clause : List cof-Atom) → Has clause clauses
+        → (Δ : List Cofibration) → Within Γ Δ → Meets bounds Δ clause → True bounds Δ χ)
+    → True bounds Γ χ
+
+-- `φ ∨ φ₁ ∨ … ∨ φₙ`, of the faces of a system
+abbrev pub or_faces : Cofibration → List (Tree × Tree) → Cofibration
+or_faces φ [] = φ
+or_faces φ (r ∷ rest) = or_faces (C7_or φ (read_cofibration r.0)) rest

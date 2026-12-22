@@ -1,0 +1,8 @@
+-- expect: reject [TypeMismatch] f
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The term is checked where the face holds, against the type of the subtype.
+
+symbol p
+
+sealed f : Sub (Type 0) [Υ p ↦ Type 0]

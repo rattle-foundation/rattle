@@ -1,0 +1,47 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Records, literal and declared: β, η, dependent fields, fields that are types.
+
+Pair {α β} : Type α → Type β → Type (α ⊔ β)
+Pair = λ A B. {fst : A; snd : B}
+
+pair {α β} : (A : Type α) (B : Type β) → A → B → Pair {α, β} A B
+pair = λ A B a b. record {fst = a; snd = b}
+
+swap {α β} : (A : Type α) (B : Type β) → Pair {α, β} A B → Pair {β, α} B A
+swap = λ A B p. record {fst = p.snd; snd = p.fst}
+
+swap-twice {α β} : (A : Type α) (B : Type β) (P : Pair {α, β} A B → Type 0) (p : Pair {α, β} A B) → P p → P (swap {β, α} B A (swap {α, β} A B p))
+swap-twice = λ A B P p x. x
+
+first {α β} : (A : Type α) (B : Type β) (a : A) (b : B) (P : A → Type 0) → P a → P (pair {α, β} A B a b).fst
+first = λ A B a b P x. x
+
+Sum {α β} : (A : Type α) → (A → Type β) → Type (α ⊔ β)
+Sum = λ A B. {fst : A; snd : B fst}
+
+curry {α β γ} : (A : Type α) (B : A → Type β) (C : Sum {α, β} A B → Type γ) → ((p : Sum {α, β} A B) → C p) → (a : A) (b : B a) → C (record {fst = a; snd = b})
+curry = λ A B C f a b. f (record {fst = a; snd = b})
+
+uncurry {α β γ} : (A : Type α) (B : A → Type β) (C : Sum {α, β} A B → Type γ) → ((a : A) (b : B a) → C (record {fst = a; snd = b})) → (p : Sum {α, β} A B) → C p
+uncurry = λ A B C f p. f p.fst p.snd
+
+there-and-back {α β γ} : (A : Type α) (B : A → Type β) (C : Sum {α, β} A B → Type γ) (f : (p : Sum {α, β} A B) → C p) (P : ((p : Sum {α, β} A B) → C p) → Type 0) → P f → P (uncurry {α, β, γ} A B C (curry {α, β, γ} A B C f))
+there-and-back = λ A B C f P x. x
+
+record Both {α β} (A : Type α) (B : A → Type β) : Type (α ⊔ β) where
+  one : A
+  two : B one
+
+to {α β} : (A : Type α) (B : A → Type β) → Sum {α, β} A B → Both {α, β} A B
+to = λ A B p. record {one = p.fst; two = p.snd}
+
+from {α β} : (A : Type α) (B : A → Type β) → Both {α, β} A B → Sum {α, β} A B
+from = λ A B p. record {fst = p.one; snd = p.two}
+
+eta-declared {α β} : (A : Type α) (B : A → Type β) (P : Both {α, β} A B → Type 0) (p : Both {α, β} A B) → P p → P (to {α, β} A B (from {α, β} A B p))
+eta-declared = λ A B P p x. x
+
+third {α β} : (A : Type α) (B : A → Type β) (p : Both {α, β} A B) → B p.one
+third = λ A B p. p.two

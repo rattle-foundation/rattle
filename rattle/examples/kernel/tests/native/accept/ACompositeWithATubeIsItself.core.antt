@@ -1,0 +1,8 @@
+-- expect: accept
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A composite of numerals whose tube is a variable's path has its ends.
+
+t : (p : Path "Prim.Native.Nat.ℕ" (\nat 2) (\nat 2)) → Path "Prim.Native.Nat.ℕ" (\nat 2) (\nat 2)
+t = λ p. ⟨i⟩ hcom 0 1 "Prim.Native.Nat.ℕ" [i = 0 ↦ z. p @ z] (\nat 2)

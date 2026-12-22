@@ -1,0 +1,781 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the rules are read against: the items that were admitted, and the context. And evaluation, by plain substitution.
+
+use crate::cof::{Atom, holds};
+use crate::data::{DataType, Sort};
+use crate::level::Level;
+use crate::native::{Numbers, Operation};
+use crate::scope::Fault;
+use crate::signature::Constructor;
+use crate::steps::{at_face, at_once, beta, component, cube_at, under_dimensions};
+use crate::term::{apply, at, at_levels, free, instantiate, instantiate_all, is_same_text, Label, node, proj, T, Term, unwind};
+use crate::universe::{Composite, VType};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+ghost { from Rattle.kernel.specs.Tables use IsClosed, IsClosedBody, IsTelescope };
+ghost { use Rattle.kernel.specs.Records as records };
+ghost { use Rattle.kernel.specs.Trees as trees };
+ghost { from std.List use map };
+ghost { from std.Option use some };
+
+/// What the name of an entry is equal to.
+pub enum Body {
+    /// Nothing: it is an axiom
+    Assumed,
+    Term(T),
+    /// Of a sealed constant: the term where the face holds, and nothing elsewhere
+    Sealed(T, T),
+    /// It is a proposition symbol and no term
+    Symbol,
+}
+
+pub struct Definition {
+    /// How many level parameters it has
+    pub levels: usize,
+    pub ty: T,
+    pub body: Body,
+    /// If it is an operation of a native extension
+    pub operation: Option<Operation>,
+    ghost invariant: { IsClosed ty × IsClosedBody body },
+}
+
+/// A declared record.
+pub struct RecordType {
+    pub levels: usize,
+    /// `(p : A) → … → Type ℓ`
+    pub ty: T,
+    pub params: usize,
+    /// Field k is under the parameters and the k fields before it
+    pub fields: Vec<(Label, T)>,
+    ghost invariant: { IsClosed ty × IsTelescope params fields },
+}
+
+#[derive(Clone)]
+pub struct Variable {
+    pub ty: T,
+    /// Of a `let`
+    pub value: Option<T>,
+    /// The number of the context that ends here. Two contexts of the item share it only if they have the same variables, with the same types and
+    /// values
+    pub stamp: u64,
+}
+
+/// A record type at its parameters.
+pub struct Fields {
+    pub fields: Vec<(Label, T)>,
+    /// The values of the variables outside of the first field, the innermost first
+    pub outside: Vec<T>,
+}
+
+impl Fields {
+    /// The type of field k, after these in the fields before it.
+    pub fn at(&self, k: usize, before: &[T]) -> T
+        ensures { records.type_after self.now.fields self.now.outside before.now k ≡ some result }
+    {
+        let mut values = self.outside.clone();
+        for i in 0..k {
+            values.insert(0, before[i].clone());
+        }
+        instantiate_all(&self.fields[k].1, &values)
+    }
+
+    /// The type of field k in a literal with these fields.
+    pub fn in_literal(&self, k: usize, literal: &[(Label, T)]) -> T
+        ensures { records.type_after self.now.fields self.now.outside (map (λ f. f.1) literal.now) k ≡ some result }
+    {
+        let mut before = Vec::new();
+        for i in 0..k {
+            before.push(literal[i].1.clone());
+        }
+        self.at(k, &before)
+    }
+
+    /// The type of field k of the element t.
+    pub fn of(&self, k: usize, t: &T) -> T
+        ensures { records.type_of t.now self.now.fields self.now.outside k ≡ some result }
+    {
+        let mut values = self.outside.clone();
+        for i in 0..k {
+            values.insert(0, proj(t, self.fields[i].0));
+        }
+        instantiate_all(&self.fields[k].1, &values)
+    }
+
+    /// The record with these fields.
+    pub fn literal(&self, values: &[T]) -> T
+        ensures { result ≡ trees.tuple (trees.fields_of (records.tuple_of self.now.fields values.now)) }
+    {
+        let mut out = Vec::new();
+        for k in 0..values.len() {
+            out.push((self.fields[k].0, values[k].clone()));
+        }
+        node(Term::Rec(out))
+    }
+
+    pub fn find(&self, label: Label) -> Option<usize> {
+        for k in 0..self.fields.len() {
+            if self.fields[k].0 == label {
+                return Some(k);
+            }
+        }
+        None
+    }
+}
+
+pub struct Kernel {
+    pub definitions: Vec<Definition>,
+    pub records: Vec<RecordType>,
+    pub data: Vec<DataType>,
+    pub sorts: Vec<Sort>,
+    pub constructors: Vec<Constructor>,
+    pub context: Vec<Variable>,
+    /// The cofibrations that are assumed
+    pub assumed: Vec<Atom>,
+    /// The numbers of the extension `nat`, if the file has them
+    pub numbers: Option<Numbers>,
+    /// How many steps are left for this item
+    pub steps: u64,
+    /// The head forms that were found, of the evaluation that unfolds nothing and of the one that does
+    pub known: [HeadForms; 2],
+    pub compared: Comparisons,
+    /// How many contexts the item has had
+    pub stamps: u64,
+    /// The stamps of the contexts that the item has had, by the stamp of the context before the last variable and the digest of its type
+    pub contexts: HashMap<(u64, u64), Vec<Variable>>,
+    /// The items' terms at the levels that this item takes them at, by their place in memory. The items keep them there
+    pub instances: HashMap<usize, Vec<(Vec<Level>, T)>>,
+}
+
+/// The head form of a term, and what it was found under.
+struct HeadForm {
+    /// It keeps the place in memory that is the key
+    term: T,
+    assumed: Vec<Atom>,
+    stamp: u64,
+    value: T,
+}
+
+/// Head forms by the place of the term in memory, so that a term which stands in several places is evaluated once.
+pub struct HeadForms {
+    found: HashMap<u64, Vec<HeadForm>>,
+}
+
+/// More are not kept.
+const MOST: usize = 1000000;
+
+/// So many head forms of one term are kept, under different assumptions or in different contexts.
+const PLACES: usize = 8;
+
+/// From so many steps on a head form is kept.
+pub const WORTH: u64 = 4;
+
+fn larger(a: u64, b: u64) -> u64 {
+    if a < b { b } else { a }
+}
+
+/// Whether the atom says something of a variable before number `free`. An assumption tells what a variable is by those before it, so for a term
+/// whose variables are all before that number the other atoms are never looked at.
+fn matters(atom: &Atom, free: u32) -> bool {
+    match atom {
+        Atom::Equal(x, _) | Atom::Holds(x) => *x < free,
+        Atom::Symbol(_) => true,
+    }
+}
+
+fn most_free(ty: Option<&T>, a: &T, b: &T) -> u32 {
+    let mut free = if a.free < b.free { b.free } else { a.free };
+    if let Some(ty) = ty {
+        if free < ty.free {
+            free = ty.free;
+        }
+    }
+    free
+}
+
+/// The atoms that matter for terms with variables before number `free`.
+fn assumed_of(assumed: &[Atom], free: u32) -> Vec<Atom> {
+    let mut out = Vec::new();
+    for atom in assumed {
+        if matters(atom, free) {
+            out.push(*atom);
+        }
+    }
+    out
+}
+
+/// Whether these are the atoms that matter for terms with variables before number `free`.
+fn is_assumed(known: &[Atom], assumed: &[Atom], free: u32) -> bool {
+    let mut k = 0;
+    for atom in assumed {
+        if matters(atom, free) {
+            if k == known.len() || known[k] != *atom {
+                return false;
+            }
+            k += 1;
+        }
+    }
+    k == known.len()
+}
+
+fn place(t: &T) -> usize {
+    Rc::as_ptr(t).addr()
+}
+
+impl HeadForms {
+    fn new() -> HeadForms {
+        HeadForms { found: HashMap::new() }
+    }
+
+    pub fn clear(&mut self) {
+        self.found = HashMap::new();
+    }
+
+    fn get(&self, t: &T, stamp: u64, assumed: &[Atom]) -> Option<T> {
+        for found in self.found.get(&t.digest)? {
+            if found.stamp == stamp && is_assumed(&found.assumed, assumed, t.free) && is_same_text(&found.term, t, &mut LOOK.clone()) {
+                return Some(found.value.clone());
+            }
+        }
+        None
+    }
+
+    fn insert(&mut self, t: &T, stamp: u64, assumed: &[Atom], value: &T) {
+        if self.found.len() >= MOST {
+            self.clear();
+        }
+        let all = self.found.entry(t.digest).or_default();
+        if all.len() >= PLACES {
+            let _ = all.remove(0);
+        }
+        all.push(HeadForm { term: t.clone(), assumed: assumed_of(assumed, t.free), stamp, value: value.clone() });
+    }
+}
+
+/// The answer for two terms at a type, or for two types, and what it was found under.
+struct Comparison {
+    ty: Option<T>,
+    a: T,
+    b: T,
+    assumed: Vec<Atom>,
+    stamp: u64,
+    answer: bool,
+}
+
+/// The answers of conversion by the places of the two terms in memory: what is one term in many places is compared once.
+pub struct Comparisons {
+    found: HashMap<(u64, u64), Comparison>,
+}
+
+/// How much of two types is looked at to see that they are one text.
+pub const LOOK: u32 = 1000;
+
+impl Comparisons {
+    fn new() -> Comparisons {
+        Comparisons { found: HashMap::new() }
+    }
+
+    pub fn clear(&mut self) {
+        self.found = HashMap::new();
+    }
+}
+
+/// Whether evaluation leaves every term of this form as it is.
+fn is_head_form(t: &T) -> bool {
+    match &t.term {
+        Term::App(_, _) | Term::Let(_, _, _) | Term::The(_, _) | Term::Proj(_, _) | Term::Def(_, _) | Term::Free(_) => false,
+        Term::System(_) | Term::At(_, _) | Term::Out(_) | Term::Coe(_, _, _, _) | Term::Fcoe(_, _, _, _) | Term::Tcoe(_, _, _, _, _) => false,
+        Term::Hcom(_, _, _, _, _) | Term::V(_, _, _, _) | Term::Vin(_, _, _, _, _, _) | Term::Vproj(_, _, _, _, _) => false,
+        Term::Box(_, _, _, _, _) | Term::Cap(_, _, _, _, _) => false,
+        _ => true,
+    }
+}
+
+pub const STEPS: u64 = 20000000;
+
+impl Kernel {
+    /// What the definition unfolds to, if it does where the kernel stands.
+    fn body(&self, d: u32) -> Option<&T> {
+        match &self.definitions[d as usize].body {
+            Body::Term(t) => Some(t),
+            Body::Sealed(phi, t) if holds(&self.assumed, phi) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn new() -> Kernel {
+        Kernel {
+            definitions: Vec::new(),
+            records: Vec::new(),
+            data: Vec::new(),
+            sorts: Vec::new(),
+            constructors: Vec::new(),
+            context: Vec::new(),
+            assumed: Vec::new(),
+            numbers: None,
+            steps: STEPS,
+            known: [HeadForms::new(), HeadForms::new()],
+            compared: Comparisons::new(),
+            stamps: 0,
+            contexts: HashMap::new(),
+            instances: HashMap::new(),
+        }
+    }
+
+    /// The type or the body of an item, one of the kernel's own terms, at these levels. It is made once for each list of levels.
+    pub fn instance(&mut self, t: T, levels: &[Level]) -> T {
+        if !t.levels {
+            return t;
+        }
+        if let Some(all) = self.instances.get(&place(&t)) {
+            for known in all {
+                if known.0[..] == *levels {
+                    return known.1.clone();
+                }
+            }
+        }
+        let value = at_levels(&t, levels);
+        self.instances.entry(place(&t)).or_default().push((levels.to_vec(), value.clone()));
+        value
+    }
+
+    pub fn step(&mut self) -> Result<(), Fault> {
+        if self.steps == 0 {
+            return Err(Fault::Limit("steps"));
+        }
+        self.steps -= 1;
+        Ok(())
+    }
+
+    /// One more variable. A context that the item has had before gets its stamp again, and with it what was found there.
+    fn enter_variable(&mut self, ty: &T, value: Option<&T>) {
+        let before = match self.context.last() {
+            Some(last) => last.stamp,
+            None => 0,
+        };
+        let known = self.contexts.entry((before, ty.digest)).or_default();
+        for variable in known.iter() {
+            let is_same_value = match (&variable.value, value) {
+                (Some(a), Some(b)) => is_same_text(a, b, &mut LOOK.clone()),
+                (None, None) => true,
+                _ => false,
+            };
+            if is_same_value && is_same_text(&variable.ty, ty, &mut LOOK.clone()) {
+                self.context.push(variable.clone());
+                return;
+            }
+        }
+        self.stamps += 1;
+        let variable = Variable { ty: ty.clone(), value: value.cloned(), stamp: self.stamps };
+        known.push(variable.clone());
+        self.context.push(variable);
+    }
+
+    /// One more variable of this type.
+    pub fn assume(&mut self, ty: &T) -> T {
+        let x = free(self.context.len());
+        self.enter_variable(ty, None);
+        x
+    }
+
+    pub fn define(&mut self, ty: &T, value: &T) -> T {
+        let x = free(self.context.len());
+        self.enter_variable(ty, Some(value));
+        x
+    }
+
+    pub fn forget(&mut self) {
+        let _ = self.context.pop();
+    }
+
+    /// An application's next step, or None if there is none. `Err` holds what it is then: its head and the eliminated argument are computed.
+    fn application(&mut self, t: &T, unfolds: bool) -> Result<Result<T, T>, Fault> {
+        let (first, mut arguments) = unwind(t);
+        if let Term::Def(d, _) = &first.term {
+            // where its own seal is open it would unfold, and count
+            if unfolds && self.has_arithmetic(*d) {
+                if let Some(value) = self.operation_step(*d, &first, &arguments)? {
+                    return Ok(Ok(value));
+                }
+            }
+        }
+        let head = self.head_form(&first, unfolds)?;
+        match &head.term {
+            Term::Lam(_, _) | Term::LamProof(_, _) => return Ok(Ok(beta(&head, &arguments))),
+            // the head was no application, but computes to one
+            Term::App(_, _) => return Ok(Ok(apply(&head, &arguments))),
+            Term::Elim(sort, levels) => {
+                let n = self.eliminator_arguments(*sort);
+                if arguments.len() >= n {
+                    let last = self.head_form(&arguments[n - 1], unfolds)?;
+                    if let Some(value) = self.eliminate(*sort, levels, &arguments[0..n], &last)? {
+                        return Ok(Ok(apply(&value, &arguments[n..arguments.len()])));
+                    }
+                    if !Rc::ptr_eq(&last, &arguments[n - 1]) {
+                        arguments[n - 1] = last;
+                        return Ok(Err(apply(&head, &arguments)));
+                    }
+                }
+            }
+            Term::Def(d, _) if self.definitions[*d as usize].operation.is_some() => {
+                if let Some(value) = self.operation_step(*d, &head, &arguments)? {
+                    return Ok(Ok(value));
+                }
+            }
+            Term::PathCon(_, _) => {
+                if let Some(value) = self.on_constructor_face(t) {
+                    return Ok(Ok(value));
+                }
+            }
+            _ => {}
+        }
+        if Rc::ptr_eq(&first, &head) { Ok(Err(t.clone())) } else { Ok(Err(apply(&head, &arguments))) }
+    }
+
+    /// The type of a stuck term (extension-types.md, section 12).
+    pub fn type_of(&mut self, t: &T) -> Result<Option<T>, Fault> {
+        Ok(match &t.term {
+            Term::Free(x) => Some(self.context[*x as usize].ty.clone()),
+            Term::Def(d, ls) => Some(self.instance(self.definitions[*d as usize].ty.clone(), ls)),
+            Term::Record(r, ls) => Some(self.instance(self.records[*r as usize].ty.clone(), ls)),
+            Term::Sort(s, ls) => Some(self.instance(self.sorts[*s as usize].ty.clone(), ls)),
+            Term::Elim(s, ls) => Some(self.eliminator_type(*s, ls)),
+            Term::PathCon(c, ls) => self.path_constructor_type(*c, ls),
+            Term::Tcoe(r, s, line, indices, _) => Some(self.tcoe_type(r, s, line, indices)),
+            Term::Coe(_, s, line, _) | Term::Fcoe(_, s, line, _) => Some(instantiate(line, s)),
+            Term::Hcom(_, _, a, _, _) | Term::Cap(_, _, a, _, _) => Some(a.clone()),
+            Term::Vproj(_, _, b, _, _) => Some(b.clone()),
+            Term::App(f, _) | Term::Proj(f, _) | Term::At(f, _) | Term::Out(f) => {
+                let Some(ty) = self.type_of(f)? else {
+                    return Ok(None);
+                };
+                let ty = self.whnf(&ty)?;
+                self.type_of_elimination(t, &ty)
+            }
+            _ => None,
+        })
+    }
+
+    /// The type of an elimination, where `ty` is the head form of its principal's.
+    pub fn type_of_elimination(&mut self, t: &T, ty: &T) -> Option<T> {
+        match (&t.term, &ty.term) {
+            (Term::App(_, x), Term::Pi(_, codomain)) => Some(instantiate(codomain, x)),
+            (Term::At(_, rs), Term::Ext(n, family, _)) if rs.len() == *n as usize => Some(under_dimensions(family, rs)),
+            (Term::Out(_), Term::Sub(a, _, _)) => Some(a.clone()),
+            (Term::Proj(r, label), _) => {
+                let record = self.fields(ty)?;
+                let k = record.find(*label)?;
+                Some(record.of(k, r))
+            }
+            _ => None,
+        }
+    }
+
+    /// The component of the boundary of e's type whose face holds at these dimensions: what `e @ r̄` is then, whatever e.
+    fn on_boundary(&mut self, e: &T, rs: &[T]) -> Result<Option<T>, Fault> {
+        let Some(ty) = self.type_of(e)? else {
+            return Ok(None);
+        };
+        let ty = self.whnf(&ty)?;
+        let Term::Ext(n, _, rows) = &ty.term else {
+            return Ok(None);
+        };
+        if *n as usize != rs.len() {
+            return Ok(None);
+        }
+        for row in rows {
+            if holds(&self.assumed, &under_dimensions(&row.0, rs)) {
+                return Ok(Some(under_dimensions(&row.1, rs)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The same for `out_s t`.
+    fn on_face(&mut self, t: &T) -> Result<Option<T>, Fault> {
+        let Some(ty) = self.type_of(t)? else {
+            return Ok(None);
+        };
+        let ty = self.whnf(&ty)?;
+        match &ty.term {
+            Term::Sub(_, phi, u) if holds(&self.assumed, phi) => Ok(Some(u.clone())),
+            _ => Ok(None),
+        }
+    }
+
+    /// Computes until a former, a constructor, a variable or a definition's name is at the head: β, a record's β, an eliminator at a constructor, and
+    /// what a `let` binds.
+    pub fn whnf_core(&mut self, t: &T) -> Result<T, Fault> {
+        self.head_form(t, false)
+    }
+
+    /// The same, but that a definition is unfolded too.
+    pub fn whnf(&mut self, t: &T) -> Result<T, Fault> {
+        self.head_form(t, true)
+    }
+
+    /// What tells the context of a term from every other: a variable's stamp fixes those before it as well.
+    fn stamp(&self, t: &T) -> u64 {
+        if t.free == 0 { 0 } else { self.context[t.free as usize - 1].stamp }
+    }
+
+    fn stamp_of(&self, ty: Option<&T>, a: &T, b: &T) -> u64 {
+        let mut stamp = larger(self.stamp(a), self.stamp(b));
+        if let Some(ty) = ty {
+            stamp = larger(stamp, self.stamp(ty));
+        }
+        stamp
+    }
+
+    /// The answer that was found for the two, if they are still what they were.
+    pub fn compared(&self, ty: Option<&T>, a: &T, b: &T) -> Option<bool> {
+        let found = self.compared.found.get(&(a.digest, b.digest))?;
+        let is_at_type = match (&found.ty, ty) {
+            (Some(known), Some(ty)) => is_same_text(known, ty, &mut LOOK.clone()),
+            (None, None) => true,
+            _ => false,
+        };
+        let is_same = found.stamp == self.stamp_of(ty, a, b) && is_same_text(&found.a, a, &mut LOOK.clone()) && is_same_text(&found.b, b, &mut LOOK.clone());
+        if is_at_type && is_same && is_assumed(&found.assumed, &self.assumed, most_free(ty, a, b)) { Some(found.answer) } else { None }
+    }
+
+    pub fn note_comparison(&mut self, ty: Option<&T>, a: &T, b: &T, answer: bool) {
+        if self.compared.found.len() >= MOST {
+            self.compared.clear();
+        }
+        let stamp = self.stamp_of(ty, a, b);
+        let found = Comparison { ty: ty.cloned(), a: a.clone(), b: b.clone(), assumed: assumed_of(&self.assumed, most_free(ty, a, b)), stamp, answer };
+        let _ = self.compared.found.insert((a.digest, b.digest), found);
+    }
+
+    pub fn head_form(&mut self, t: &T, unfolds: bool) -> Result<T, Fault> {
+        if is_head_form(t) {
+            return Ok(t.clone());
+        }
+        let known = unfolds as usize;
+        let before = self.steps;
+        // of the terms that all have this one head form, those that something else holds: no other is met again
+        let mut met = Vec::new();
+        let mut is_shared = true;
+        let mut t = t.clone();
+        let value = loop {
+            if is_shared {
+                if let Some(value) = self.known[known].get(&t, self.stamp(&t), &self.assumed) {
+                    break value;
+                }
+                met.push(t.clone());
+            }
+            match self.head_step(&t, unfolds)? {
+                Ok(next) => {
+                    if is_head_form(&next) {
+                        break next;
+                    }
+                    is_shared = Rc::strong_count(&next) > 1;
+                    t = next;
+                }
+                Err(last) => break last,
+            }
+        };
+        // what took a few steps is not worth its place
+        if before - self.steps >= WORTH {
+            for t in &met {
+                let stamp = self.stamp(t);
+                self.known[known].insert(t, stamp, &self.assumed, &value);
+            }
+        }
+        Ok(value)
+    }
+
+    /// The next step to the head form, or in `Err` the head form.
+    fn head_step(&mut self, t: &T, unfolds: bool) -> Result<Result<T, T>, Fault> {
+        self.step()?;
+        let stuck = match self.core_step(t, unfolds)? {
+            Ok(next) => return Ok(Ok(next)),
+            Err(stuck) => stuck,
+        };
+        Ok(if unfolds && self.stuck_on(&stuck).is_some() { Ok(self.unfolded_head(&stuck)) } else { Err(stuck) })
+    }
+
+    fn core_step(&mut self, t: &T, unfolds: bool) -> Result<Result<T, T>, Fault> {
+        if let Some(next) = at_once(t) {
+            return Ok(Ok(next));
+        }
+        if let Some(next) = at_face(&self.assumed, t) {
+            return Ok(Ok(next));
+        }
+        let next = match &t.term {
+            Term::App(_, _) => match self.application(t, unfolds)? {
+                Ok(next) => next,
+                Err(stuck) => return Ok(Err(stuck)),
+            },
+            Term::Proj(r, label) => {
+                let head = self.head_form(r, unfolds)?;
+                match &head.term {
+                    Term::Rec(fields) => match component(fields, *label) {
+                        Some(value) => value,
+                        None => return Err(Fault::No("UnknownField")),
+                    },
+                    _ if Rc::ptr_eq(&head, r) => return Ok(Err(t.clone())),
+                    _ => return Ok(Err(proj(&head, *label))),
+                }
+            }
+            Term::System(_) => panic!("a system none of whose faces holds"),
+            Term::At(e, rs) => {
+                // the boundary is asked before anything is unfolded, which could take long
+                let mut head = self.head_form(e, false)?;
+                if let Term::Cube(_) = &head.term {
+                    return Ok(Ok(cube_at(&head, rs)));
+                }
+                if let Some(u) = self.on_boundary(&head, rs)? {
+                    return Ok(Ok(u));
+                }
+                if unfolds {
+                    head = self.head_form(&head, true)?;
+                }
+                if let Term::Cube(_) = &head.term {
+                    cube_at(&head, rs)
+                } else {
+                    return Ok(Err(if Rc::ptr_eq(&head, e) { t.clone() } else { at(&head, rs) }));
+                }
+            }
+            Term::Out(e) => {
+                let mut head = self.head_form(e, false)?;
+                if let Term::In(value) = &head.term {
+                    return Ok(Ok(value.clone()));
+                }
+                if let Some(u) = self.on_face(&head)? {
+                    return Ok(Ok(u));
+                }
+                if unfolds {
+                    head = self.head_form(&head, true)?;
+                }
+                if let Term::In(value) = &head.term {
+                    value.clone()
+                } else {
+                    return Ok(Err(if Rc::ptr_eq(&head, e) { t.clone() } else { node(Term::Out(head)) }));
+                }
+            }
+            Term::Coe(r, s, line, u) => match self.coe_step(r, s, line, u)? {
+                Some(next) => next,
+                None => return Ok(Err(t.clone())),
+            },
+            Term::Tcoe(r, s, line, indices, u) => match self.tcoe_step(r, s, line, indices, u)? {
+                Some(next) => next,
+                None => return Ok(Err(t.clone())),
+            },
+            Term::Vproj(r, a, b, e, u) => {
+                let v = VType::new(r, a, b, e);
+                match self.vproj_step(&v, u, unfolds)? {
+                    Ok(next) => next,
+                    Err(stuck) => return Ok(Err(if Rc::ptr_eq(&stuck, u) { t.clone() } else { v.vproj(&stuck) })),
+                }
+            }
+            Term::Cap(r, s, a, tubes, u) => {
+                let c = Composite::new(r, s, a, tubes);
+                match self.cap_step(&c, u, unfolds)? {
+                    Ok(next) => next,
+                    Err(stuck) => return Ok(Err(if Rc::ptr_eq(&stuck, u) { t.clone() } else { c.cap(&stuck) })),
+                }
+            }
+            Term::Hcom(r, s, a, tubes, cap) => match self.hcom_step(r, s, a, tubes, cap)? {
+                Some(next) => next,
+                None => return Ok(Err(t.clone())),
+            },
+            Term::Free(x) => match &self.context[*x as usize].value {
+                Some(value) => value.clone(),
+                None => return Ok(Err(t.clone())),
+            },
+            _ => return Ok(Err(t.clone())),
+        };
+        Ok(Ok(next))
+    }
+
+    /// The definition, in head position or under the eliminators and projections there, that keeps a term from computing, if one does.
+    pub fn stuck_on(&self, t: &T) -> Option<u32> {
+        match &t.term {
+            Term::App(_, _) => {
+                let (head, arguments) = unwind(t);
+                match &head.term {
+                    Term::Elim(sort, _) => {
+                        let n = self.eliminator_arguments(*sort);
+                        if arguments.len() < n { None } else { self.stuck_on(&arguments[n - 1]) }
+                    }
+                    _ => self.stuck_on(&head),
+                }
+            }
+            Term::Proj(r, _) | Term::At(r, _) | Term::Out(r) => self.stuck_on(r),
+            Term::Vproj(_, _, _, _, r) | Term::Cap(_, _, _, _, r) => self.stuck_on(r),
+            Term::Def(d, _) if self.body(*d).is_some() => Some(*d),
+            _ => None,
+        }
+    }
+
+    /// The term with that definition's body in its place.
+    fn unfolded_head(&mut self, t: &T) -> T {
+        match &t.term {
+            Term::App(_, _) => {
+                let (head, mut arguments) = unwind(t);
+                match &head.term {
+                    Term::Elim(sort, _) => {
+                        let n = self.eliminator_arguments(*sort);
+                        if arguments.len() >= n {
+                            arguments[n - 1] = self.unfolded_head(&arguments[n - 1]);
+                        }
+                        apply(&head, &arguments)
+                    }
+                    _ => apply(&self.unfolded_head(&head), &arguments),
+                }
+            }
+            Term::Proj(r, label) => proj(&self.unfolded_head(r), *label),
+            Term::At(e, rs) => at(&self.unfolded_head(e), rs),
+            Term::Out(e) => node(Term::Out(self.unfolded_head(e))),
+            Term::Vproj(r, a, b, e, u) => VType::new(r, a, b, e).vproj(&self.unfolded_head(u)),
+            Term::Cap(r, s, a, tubes, u) => Composite::new(r, s, a, tubes).cap(&self.unfolded_head(u)),
+            Term::Def(d, levels) => match self.body(*d) {
+                Some(body) => self.instance(body.clone(), levels),
+                None => t.clone(),
+            },
+            _ => t.clone(),
+        }
+    }
+
+    /// The answer of `whnf_core` with the definition at its head unfolded.
+    pub fn unfold(&mut self, t: &T) -> Result<T, Fault> {
+        let t = self.unfolded_head(t);
+        self.whnf_core(&t)
+    }
+
+    /// The fields of a type in head form, if it is a record type.
+    pub fn fields(&mut self, ty: &T) -> Option<Fields> {
+        let mut arguments = Vec::new();
+        let mut head = ty.clone();
+        loop {
+            let next = match &head.term {
+                Term::App(f, x) => {
+                    arguments.push(x.clone());
+                    f.clone()
+                }
+                Term::RecTy(fields) if arguments.len() == 0 => {
+                    return Some(Fields { fields: fields.clone(), outside: arguments });
+                }
+                Term::Record(r, levels) => return self.record_fields(*r, levels, arguments),
+                _ => return None,
+            };
+            head = next;
+        }
+    }
+
+    fn record_fields(&mut self, r: u32, levels: &[Level], outside: Vec<T>) -> Option<Fields> {
+        if outside.len() != self.records[r as usize].params {
+            return None;
+        }
+        let mut fields = Vec::new();
+        for k in 0..self.records[r as usize].fields.len() {
+            let (label, ty) = self.records[r as usize].fields[k].clone();
+            fields.push((label, self.instance(ty, levels)));
+        }
+        Some(Fields { fields, outside })
+    }
+}

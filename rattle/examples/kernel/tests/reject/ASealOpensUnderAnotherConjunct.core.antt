@@ -1,0 +1,19 @@
+-- expect: reject [TypeMismatch] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The seal's face names two symbols. Only the first is assumed.
+
+symbol p
+symbol q ≤ Υ p
+symbol r
+
+One : Type 1
+One = Type 0
+
+sealed T : Sub (Type 1) [Υ q ∧ Υ r ↦ One]
+
+good : [Υ r] → [Υ q] → T
+good = λ [Υ r]. λ [Υ q]. (x : {}) → {}
+
+bad : [Υ p ∧ Υ r] → T
+bad = λ [Υ p ∧ Υ r]. (x : {}) → {}

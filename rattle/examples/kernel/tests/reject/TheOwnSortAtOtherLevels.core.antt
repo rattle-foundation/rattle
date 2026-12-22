@@ -1,0 +1,7 @@
+-- expect: reject [InvalidSignature] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- signatures.md: in its declaration a sort is at the declaration's own levels.
+
+data D {α β} : Type (α ⊔ β) where
+  c : D {β, α} → D

@@ -1,0 +1,7 @@
+-- expect: reject [UnboundName] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `(x y : A) → B`: x is not in scope in A.
+
+t : (A : Type 0) (x y : x) → Type 0
+t = λ A x y. A

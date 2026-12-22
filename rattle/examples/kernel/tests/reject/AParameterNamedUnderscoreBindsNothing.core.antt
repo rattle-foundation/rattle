@@ -1,0 +1,7 @@
+-- expect: reject [UnboundName] R
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A parameter that is written `_` can not be named.
+
+record R (_ : Type 0) : Type 0 where
+  x : _

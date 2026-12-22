@@ -1,0 +1,10 @@
+-- expect: reject [LevelTooLarge] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The level of the composite is one more than the greatest that a text can write.
+
+Large : (A : Type 16777216) → Type 16777216
+Large = λ A. A
+
+bad : (i : 𝕀) (A : Type 16777216) → Type 16777216
+bad = λ (i : 𝕀) A. cap 0 i (Type 16777216) [] (box 0 i (Type 16777216) [] A)

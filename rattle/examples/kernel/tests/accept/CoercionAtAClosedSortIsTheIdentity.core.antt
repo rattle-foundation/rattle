@@ -1,0 +1,11 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- G2 at a declaration with no parameter and no index: `coe` returns its argument, a variable too.
+
+data ℕ : Type 0 where
+  zero : ℕ
+  suc : ℕ → ℕ
+
+still : (n : ℕ) → Path ℕ (coe 0 1 (z. ℕ) n) n
+still = λ n. ⟨_⟩ n

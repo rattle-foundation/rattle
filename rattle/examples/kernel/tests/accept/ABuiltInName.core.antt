@@ -1,0 +1,7 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A built-in definition by its short name.
+
+t {a} : Type a → Type a
+t = λ A. IsContr {a} A

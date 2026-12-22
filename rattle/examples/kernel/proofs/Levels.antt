@@ -1,0 +1,149 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Laws of level expressions and of the forms that stand for them.
+mod Levels where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.kernel.specs.Forms use HasAll, argument, joined, meaning
+from Rattle.kernel.specs.Levels use
+    Assignment, AtMost, Level, T5_1_join, T5_1_numeral, T5_1_parameter, T5_2, T5_3, T5_4, T5_5, larger, value
+from Rattle.kernel.types use level-Level as Form
+from native.List use drop, get_elem?, length
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Logic use ◌↔◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The larger of two numbers
+
+pub larger_assoc : (a b c : ℕ) → larger (larger a b) c ≡ larger a (larger b c)
+larger_assoc a b c = grind
+
+pub larger_comm : (a b : ℕ) → larger a b ≡ larger b a
+larger_comm a b = grind
+
+pub larger-plus : (a b n : ℕ) → larger (a + n) (b + n) ≡ larger a b + n
+larger-plus a b n = grind
+
+pub plus-larger : (n a b : ℕ) → n + larger a b ≡ larger (n + a) (n + b)
+plus-larger n a b = grind
+
+pub larger-zero : (a : ℕ) → larger 0 a ≡ a
+larger-zero a = grind
+
+-- ---- Expressions
+
+-- T5.4 is the order of the values.
+pub at_most-reads : (k l : Level) → T5_4 k l ↔ AtMost k l
+at_most-reads k l = (λ same ρ. there (same ρ), λ below ρ. back (below ρ))
+  where
+    there : {m n : ℕ} → larger m n ≡ n → m ≤ n
+    there {m} {n} same = grind
+    back : {m n : ℕ} → m ≤ n → larger m n ≡ n
+    back {m} {n} below = grind
+
+pub value-plus : (ρ : Assignment) (l : Level) (n : ℕ) → value ρ (T5_3 l n) ≡ value ρ l + n
+value-plus ρ (T5_1_numeral m) n = refl
+value-plus ρ (T5_1_parameter u m) n = omega
+value-plus ρ (T5_1_join k l) n =
+    rw (value-plus ρ k n, value-plus ρ l n) (larger-plus (value ρ k) (value ρ l) n)
+
+-- Adding `n + 1` is adding n and then 1, as the row has it.
+pub plus-again : (l : Level) (n : ℕ) → T5_3 l (n + 1) ≡ T5_3 (T5_3 l n) 1
+plus-again (T5_1_numeral m) n = ap T5_1_numeral omega
+plus-again (T5_1_parameter u m) n = ap (T5_1_parameter u) omega
+plus-again (T5_1_join k l) n = rw (plus-again k n, plus-again l n) refl
+
+-- An instance's value is the expression's, where each parameter has its argument's value.
+pub value-instance : (ρ : Assignment) (σ : ℕ → Level) (l : Level)
+    → value ρ (T5_5 σ l) ≡ value (λ u. value ρ (σ u)) l
+value-instance ρ σ (T5_1_numeral n) = refl
+value-instance ρ σ (T5_1_parameter u n) = value-plus ρ (σ u) n
+value-instance ρ σ (T5_1_join k l) = rw (value-instance ρ σ k, value-instance ρ σ l) refl
+
+-- ---- Forms
+
+pub joined-last : (ρ : Assignment) (n : ℕ) (xs : List (ℕ × ℕ)) (pair : ℕ × ℕ)
+    → value ρ (joined n (xs ++ [ pair ])) ≡ larger (value ρ (joined n xs)) (ρ pair.0 + pair.1)
+joined-last ρ n [] pair = larger_comm (ρ pair.0 + pair.1) n
+joined-last ρ n (x ∷ xs) pair =
+    ap (larger (ρ x.0 + x.1)) (joined-last ρ n xs pair)
+    ∙ sym (larger_assoc (ρ x.0 + x.1) (value ρ (joined n xs)) (ρ pair.0 + pair.1))
+
+-- The constant may be joined last.
+pub joined-constant : (ρ : Assignment) (n : ℕ) (xs : List (ℕ × ℕ))
+    → value ρ (joined n xs) ≡ larger n (value ρ (joined 0 xs))
+joined-constant ρ n [] = grind
+joined-constant ρ n (x ∷ xs) = grind (joined-constant ρ n xs)
+
+abbrev pub shifted : ℕ → List (ℕ × ℕ) → List (ℕ × ℕ)
+shifted _ [] = []
+shifted n (x ∷ xs) = (x.0, x.1 + n) ∷ shifted n xs
+
+pub joined-shifted : (m n : ℕ) (xs : List (ℕ × ℕ)) → joined (m + n) (shifted n xs) ≡ T5_3 (joined m xs) n
+joined-shifted m n [] = refl
+joined-shifted m n (x ∷ xs) = ap (T5_1_join (T5_1_parameter x.0 (x.1 + n))) (joined-shifted m n xs)
+
+pub instance-constant : (ρ : Assignment) (σ : ℕ → Level) (n : ℕ) (xs : List (ℕ × ℕ))
+    → value ρ (T5_5 σ (joined n xs)) ≡ larger n (value ρ (T5_5 σ (joined 0 xs)))
+instance-constant ρ σ n xs =
+    value-instance ρ σ (joined n xs)
+    ∙ joined-constant (λ u. value ρ (σ u)) n xs
+    ∙ ap (larger n) (sym (value-instance ρ σ (joined 0 xs)))
+
+pub has_all-next : (arity : ℕ) (x : ℕ × ℕ) (xs : List (ℕ × ℕ))
+    → x.0 < arity → HasAll arity xs → HasAll arity (x ∷ xs)
+has_all-next arity x xs first rest zero pair found = grind
+has_all-next arity x xs first rest (suc i) pair found = rest i pair found
+
+-- ---- The loop of `max`
+
+-- What is built and what is left have the value of the whole.
+abbrev pub Keeps : (a b built : List (ℕ × ℕ)) (i j : ℕ) → Type 0
+Keeps a b built i j =
+    (ρ : Assignment)
+    → larger (value ρ (joined 0 built))
+        (larger (value ρ (joined 0 (drop i a))) (value ρ (joined 0 (drop j b))))
+    ≡ larger (value ρ (joined 0 a)) (value ρ (joined 0 b))
+
+pub keeps-left : (a b built : List (ℕ × ℕ)) (i j : ℕ) (x : ℕ × ℕ)
+    → get_elem? a i ≡ some x → Keeps a b built i j → Keeps a b (built ++ [ x ]) (i + 1) j
+keeps-left a b built i j x found keeps ρ =
+    step (ap (λ xs. value ρ (joined 0 xs)) (drop_next a i found)) (joined-last ρ 0 built x) (keeps ρ)
+  where
+    step : {v v′ w l l′ r whole : ℕ}
+        → l ≡ larger w l′ → v′ ≡ larger v w → larger v (larger l r) ≡ whole → larger v′ (larger l′ r) ≡ whole
+    step left last kept = grind
+
+pub keeps-right : (a b built : List (ℕ × ℕ)) (i j : ℕ) (y : ℕ × ℕ)
+    → get_elem? b j ≡ some y → Keeps a b built i j → Keeps a b (built ++ [ y ]) i (j + 1)
+keeps-right a b built i j y found keeps ρ =
+    step (ap (λ xs. value ρ (joined 0 xs)) (drop_next b j found)) (joined-last ρ 0 built y) (keeps ρ)
+  where
+    step : {v v′ w l r r′ whole : ℕ}
+        → r ≡ larger w r′ → v′ ≡ larger v w → larger v (larger l r) ≡ whole → larger v′ (larger l r′) ≡ whole
+    step right last kept = grind
+
+pub keeps-both : (a b built : List (ℕ × ℕ)) (i j : ℕ) (x y : ℕ × ℕ)
+    → get_elem? a i ≡ some x → get_elem? b j ≡ some y → x.0 ≡ y.0
+    → Keeps a b built i j
+    → Keeps a b (built ++ [ (x.0, larger x.1 y.1) ]) (i + 1) (j + 1)
+keeps-both a b built i j x y at-i at-j same keeps ρ =
+    step (ρ x.0 + x.1) (ρ x.0 + y.1) (value ρ (joined 0 built)) _ _ _ _ _ _ left right last (keeps ρ)
+  where
+    left : value ρ (joined 0 (drop i a)) ≡ larger (ρ x.0 + x.1) (value ρ (joined 0 (drop (i + 1) a)))
+    left = ap (λ xs. value ρ (joined 0 xs)) (drop_next a i at-i)
+    right : value ρ (joined 0 (drop j b)) ≡ larger (ρ x.0 + y.1) (value ρ (joined 0 (drop (j + 1) b)))
+    right =
+        ap (λ xs. value ρ (joined 0 xs)) (drop_next b j at-j)
+        ∙ ap (λ u. larger (ρ u + y.1) (value ρ (joined 0 (drop (j + 1) b)))) (sym same)
+    last : value ρ (joined 0 (built ++ [ (x.0, larger x.1 y.1) ]))
+        ≡ larger (value ρ (joined 0 built)) (larger (ρ x.0 + x.1) (ρ x.0 + y.1))
+    last =
+        joined-last ρ 0 built (x.0, larger x.1 y.1)
+        ∙ ap (larger (value ρ (joined 0 built))) (plus-larger (ρ x.0) x.1 y.1)
+    step : (w z v v′ l l′ r r′ whole : ℕ)
+        → l ≡ larger w l′ → r ≡ larger z r′ → v′ ≡ larger v (larger w z)
+        → larger v (larger l r) ≡ whole → larger v′ (larger l′ r′) ≡ whole
+    step w z v v′ l l′ r r′ whole left right last kept = grind

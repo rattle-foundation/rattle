@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P3: a record type is at the join of its fields' levels, the last one counts.
+
+t : (A : Type 0) → Type 0
+t = λ A. {f : A; g : Type 0}

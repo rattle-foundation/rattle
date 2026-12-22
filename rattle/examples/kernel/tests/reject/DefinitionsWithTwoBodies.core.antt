@@ -1,0 +1,13 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- δ: two definitions are equal only if their bodies are.
+
+K1 : (A : Type 0) → A → A → A
+K1 = λ A x y. x
+
+K2 : (A : Type 0) → A → A → A
+K2 = λ A x y. y
+
+t : (A : Type 0) (P : (A → A → A) → Type 0) → P (K1 A) → P (K2 A)
+t = λ A P p. p

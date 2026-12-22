@@ -1,0 +1,32 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A structure whose carrier is a field, and maps between two of them.
+
+Same : (A : Type 0) → A → A → Type 1
+Same = λ A x y. (P : A → Type 0) → P x → P y
+
+record Monoid : Type 1 where
+  Carrier : Type 0
+  unit : Carrier
+  mul : Carrier → Carrier → Carrier
+  left : (x : Carrier) → Same Carrier (mul unit x) x
+  right : (x : Carrier) → Same Carrier (mul x unit) x
+  assoc : (x y z : Carrier) → Same Carrier (mul (mul x y) z) (mul x (mul y z))
+
+endo : Type 0 → Monoid
+endo = λ A. record {Carrier = A → A; unit = λ x. x; mul = λ f g x. f (g x); left = λ f P p. p; right = λ f P p. p; assoc = λ f g h P p. p}
+
+opposite : Monoid → Monoid
+opposite = λ M. record {Carrier = M.Carrier; unit = M.unit; mul = λ x y. M.mul y x; left = M.right; right = M.left; assoc = λ x y z P p. M.assoc z y x (λ w. P w → P (M.mul (M.mul z y) x)) (λ q. q) p}
+
+record Hom (M : Monoid) (N : Monoid) : Type 1 where
+  map : M.Carrier → N.Carrier
+  unit : Same N.Carrier (map M.unit) N.unit
+  mul : (x y : M.Carrier) → Same N.Carrier (map (M.mul x y)) (N.mul (map x) (map y))
+
+identity : (M : Monoid) → Hom M M
+identity = λ M. record {map = λ x. x; unit = λ P p. p; mul = λ x y P p. p}
+
+action : (M : Monoid) → {map : M.Carrier → (endo M.Carrier).Carrier; unit : Same M.Carrier (map M.unit M.unit) M.unit}
+action = λ M. record {map = λ x y. M.mul x y; unit = M.left M.unit}

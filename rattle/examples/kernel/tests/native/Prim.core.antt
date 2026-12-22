@@ -1,0 +1,256 @@
+-- The operations of the extensions `nat`, `char` and `string`, as `antt print --standalone` prints them, with what they rest on.
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+data "Prim.Native.Nat.Ordering" : Type 0 where
+  "Prim.Native.Nat.lt" : "Prim.Native.Nat.Ordering"
+  "Prim.Native.Nat.eq" : "Prim.Native.Nat.Ordering"
+  "Prim.Native.Nat.gt" : "Prim.Native.Nat.Ordering"
+
+symbol "Prim.Native.Nat.@{compare}" ≤ ⊤
+
+"Prim.Native.Nat.compare.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.Ordering"
+"Prim.Native.Nat.compare.@unfolding" = let "compare.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.Ordering" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.Ordering") (λ x. elim "Prim.Native.Nat.ℕ" {0} (λ x'. "Prim.Native.Nat.Ordering") "Prim.Native.Nat.eq" (λ n hn. "Prim.Native.Nat.lt") x) (λ m hm x. elim "Prim.Native.Nat.ℕ" {0} (λ x'. "Prim.Native.Nat.Ordering") "Prim.Native.Nat.gt" (λ n hn. hm n) x) in λ x x'. "compare.@elim" x x'
+
+sealed "Prim.Native.Nat.compare" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.Ordering") [Υ "Prim.Native.Nat.@{compare}" ↦ "Prim.Native.Nat.compare.@unfolding"]
+
+symbol "Prim.Native.Nat.@{◌*◌}" ≤ ⊤
+
+symbol "Prim.Native.Nat.@{◌+◌}" ≤ ⊤
+
+"Prim.Native.Nat.◌+◌.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.◌+◌.@unfolding" = let "◌+◌.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ n. n) (λ m hm n. "Prim.Native.Nat.suc" (hm n)) in λ x n. "◌+◌.@elim" x n
+
+sealed "Prim.Native.Nat.◌+◌" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{◌+◌}" ↦ "Prim.Native.Nat.◌+◌.@unfolding"]
+
+"Prim.Native.Nat.◌*◌.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.◌*◌.@unfolding" = let "◌*◌.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ n. "Prim.Native.Nat.zero") (λ m hm n. "Prim.Native.Nat.◌+◌" n (hm n)) in λ x n. "◌*◌.@elim" x n
+
+sealed "Prim.Native.Nat.◌*◌" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{◌*◌}" ↦ "Prim.Native.Nat.◌*◌.@unfolding"]
+
+"Prim.Native.Nat.one" : "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.one" = "Prim.Native.Nat.suc" "Prim.Native.Nat.zero"
+
+record "Prim.Unit" {ℓ} : Type ℓ where
+
+"Prim.tt" {ℓ} : "Prim.Unit" {ℓ}
+"Prim.tt" = record {}
+
+data "Prim.⊥" : Type 0 where
+
+symbol "Prim.Native.Nat.@{◌-◌}" ≤ ⊤
+
+"Prim.Native.Nat.◌-◌.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.◌-◌.@unfolding" = let "◌-◌.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ m. m) (λ n hn m. elim "Prim.Native.Nat.ℕ" {0} (λ m'. "Prim.Native.Nat.ℕ") "Prim.Native.Nat.zero" (λ m' hm. hn m') m) in λ m x. "◌-◌.@elim" x m
+
+sealed "Prim.Native.Nat.◌-◌" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{◌-◌}" ↦ "Prim.Native.Nat.◌-◌.@unfolding"]
+
+"Prim.Native.Nat.div_helper" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.div_helper" = let "div_helper.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ k m j. k) (λ n hn k m j. elim "Prim.Native.Nat.ℕ" {0} (λ j'. "Prim.Native.Nat.ℕ") (hn ("Prim.Native.Nat.suc" k) m m) (λ j' hj. hn k m j') j) in λ k m x j. "div_helper.@elim" x k m j
+
+"Prim.Native.Nat.mod_helper" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.mod_helper" = let "mod_helper.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ k m j. k) (λ n hn k m j. elim "Prim.Native.Nat.ℕ" {0} (λ j'. "Prim.Native.Nat.ℕ") (hn "Prim.Native.Nat.zero" m m) (λ j' hj. hn ("Prim.Native.Nat.suc" k) m j') j) in λ k m x j. "mod_helper.@elim" x k m j
+
+symbol "Prim.Native.Nat.@{◌/◌}" ≤ ⊤
+
+"Prim.Native.Nat.◌/◌.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.◌/◌.@unfolding" = λ n. let "◌/◌.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ") "Prim.Native.Nat.zero" (λ m hm. "Prim.Native.Nat.div_helper" "Prim.Native.Nat.zero" m n m) in λ x. "◌/◌.@elim" x
+
+sealed "Prim.Native.Nat.◌/◌" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{◌/◌}" ↦ "Prim.Native.Nat.◌/◌.@unfolding"]
+
+symbol "Prim.Native.Nat.@{◌%◌}" ≤ ⊤
+
+"Prim.Native.Nat.◌%◌.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.◌%◌.@unfolding" = λ n. let "◌%◌.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ") n (λ m hm. "Prim.Native.Nat.mod_helper" "Prim.Native.Nat.zero" m n m) in λ x. "◌%◌.@elim" x
+
+sealed "Prim.Native.Nat.◌%◌" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{◌%◌}" ↦ "Prim.Native.Nat.◌%◌.@unfolding"]
+
+data "Prim.Id" {ℓ} (A : Type ℓ) (a : A) : A → Type ℓ where
+  "Prim.refl" : "Prim.Id" {ℓ} A a a
+
+symbol "Prim.Native.Nat.@{max}" ≤ ⊤
+
+"Prim.Native.Nat.max.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.max.@unfolding" = let "max.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ m. m) (λ n hn m. elim "Prim.Native.Nat.ℕ" {0} (λ m'. "Prim.Native.Nat.ℕ") ("Prim.Native.Nat.suc" n) (λ m' hm. "Prim.Native.Nat.suc" (hn m')) m) in λ x m. "max.@elim" x m
+
+sealed "Prim.Native.Nat.max" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{max}" ↦ "Prim.Native.Nat.max.@unfolding"]
+
+symbol "Prim.Native.Nat.@{min}" ≤ ⊤
+
+"Prim.Native.Nat.min.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.min.@unfolding" = let "min.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ m. "Prim.Native.Nat.zero") (λ n hn m. elim "Prim.Native.Nat.ℕ" {0} (λ m'. "Prim.Native.Nat.ℕ") "Prim.Native.Nat.zero" (λ m' hm. "Prim.Native.Nat.suc" (hn m')) m) in λ x m. "min.@elim" x m
+
+sealed "Prim.Native.Nat.min" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{min}" ↦ "Prim.Native.Nat.min.@unfolding"]
+
+symbol "Prim.Native.Nat.@{◌^◌}" ≤ ⊤
+
+"Prim.Native.Nat.◌^◌.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.◌^◌.@unfolding" = λ n. let "◌^◌.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ") ("Prim.Native.Nat.suc" "Prim.Native.Nat.zero") (λ m hm. "Prim.Native.Nat.◌*◌" hm n) in λ x. "◌^◌.@elim" x
+
+sealed "Prim.Native.Nat.◌^◌" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{◌^◌}" ↦ "Prim.Native.Nat.◌^◌.@unfolding"]
+
+"Prim.Native.Nat.two" : "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.two" = "Prim.Native.Nat.suc" "Prim.Native.Nat.one"
+
+"Prim.Native.Nat.halvings" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.halvings" = let "halvings.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ n. "Prim.Native.Nat.zero") (λ f hf n. elim "Prim.Native.Nat.ℕ" {0} (λ n'. "Prim.Native.Nat.ℕ") "Prim.Native.Nat.zero" (λ x h_. elim "Prim.Native.Nat.ℕ" {0} (λ x'. "Prim.Native.Nat.ℕ") "Prim.Native.Nat.zero" (λ n' hn. "Prim.Native.Nat.suc" (hf ("Prim.Native.Nat.◌/◌" ("Prim.Native.Nat.suc" ("Prim.Native.Nat.suc" n')) "Prim.Native.Nat.two"))) x) n) in λ x n. "halvings.@elim" x n
+
+symbol "Prim.Native.Nat.@{log2}" ≤ ⊤
+
+"Prim.Native.Nat.log2.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.log2.@unfolding" = λ n. "Prim.Native.Nat.halvings" n n
+
+sealed "Prim.Native.Nat.log2" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{log2}" ↦ "Prim.Native.Nat.log2.@unfolding"]
+
+"Prim.Native.Nat.digits" : ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.digits" = λ z f. let "digits.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ a b. z b) (λ n hn a b. elim "Prim.Native.Nat.ℕ" {0} (λ a'. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ b'. z b') (λ a' ha b'. "Prim.Native.Nat.◌+◌" ("Prim.Native.Nat.◌*◌" (hn ("Prim.Native.Nat.◌/◌" ("Prim.Native.Nat.suc" a') "Prim.Native.Nat.two") ("Prim.Native.Nat.◌/◌" b' "Prim.Native.Nat.two")) "Prim.Native.Nat.two") (f ("Prim.Native.Nat.◌%◌" ("Prim.Native.Nat.suc" a') "Prim.Native.Nat.two") ("Prim.Native.Nat.◌%◌" b' "Prim.Native.Nat.two"))) a b) in λ x a b. "digits.@elim" x a b
+
+"Prim.Native.Nat.bitwise" : ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.bitwise" = λ z f a b. "Prim.Native.Nat.digits" z f a a b
+
+symbol "Prim.Native.Nat.@{bit_and}" ≤ ⊤
+
+"Prim.Native.Nat.bit_and.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.bit_and.@unfolding" = λ a b. "Prim.Native.Nat.bitwise" (λ b'. "Prim.Native.Nat.zero") "Prim.Native.Nat.min" a b
+
+sealed "Prim.Native.Nat.bit_and" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{bit_and}" ↦ "Prim.Native.Nat.bit_and.@unfolding"]
+
+symbol "Prim.Native.Nat.@{bit_or}" ≤ ⊤
+
+"Prim.Native.Nat.bit_or.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.bit_or.@unfolding" = λ a b. "Prim.Native.Nat.bitwise" (λ b'. b') "Prim.Native.Nat.max" a b
+
+sealed "Prim.Native.Nat.bit_or" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{bit_or}" ↦ "Prim.Native.Nat.bit_or.@unfolding"]
+
+"Prim.Native.Nat.differ" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.differ" = let "differ.@elim" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.ℕ" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ y. y) (λ x hx y. elim "Prim.Native.Nat.ℕ" {0} (λ y'. "Prim.Native.Nat.ℕ") ("Prim.Native.Nat.suc" x) (λ y' hy. hx y') y) in λ x y. "differ.@elim" x y
+
+symbol "Prim.Native.Nat.@{bit_xor}" ≤ ⊤
+
+"Prim.Native.Nat.bit_xor.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.bit_xor.@unfolding" = λ a b. "Prim.Native.Nat.bitwise" (λ b'. b') "Prim.Native.Nat.differ" a b
+
+sealed "Prim.Native.Nat.bit_xor" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{bit_xor}" ↦ "Prim.Native.Nat.bit_xor.@unfolding"]
+
+"Prim.Native.Char.IsLt" : "Prim.Native.Nat.Ordering" → Type 0
+"Prim.Native.Char.IsLt" = let "IsLt.@elim" : "Prim.Native.Nat.Ordering" → Type 0 = elim "Prim.Native.Nat.Ordering" {1} (λ x. Type 0) ("Prim.Unit" {0}) "Prim.⊥" "Prim.⊥" in λ x. "IsLt.@elim" x
+
+"Prim.Native.Char.both_lt" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → Type 0
+"Prim.Native.Char.both_lt" = let "both_lt.@elim" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → Type 0 = elim "Prim.Native.Nat.Ordering" {1} (λ x. "Prim.Native.Nat.Ordering" → Type 0) (λ o. "Prim.Native.Char.IsLt" o) (λ o. "Prim.⊥") (λ o. "Prim.⊥") in λ x o. "both_lt.@elim" x o
+
+"Prim.Native.Char.lt-or_both_lt" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → Type 0
+"Prim.Native.Char.lt-or_both_lt" = let "lt-or_both_lt.@elim" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → Type 0 = elim "Prim.Native.Nat.Ordering" {1} (λ x. "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → Type 0) (λ x x'. "Prim.Unit" {0}) (λ o p. "Prim.Native.Char.both_lt" o p) (λ o p. "Prim.Native.Char.both_lt" o p) in λ x o p. "lt-or_both_lt.@elim" x o p
+
+"Prim.Native.Char.IsScalar" : "Prim.Native.Nat.ℕ" → Type 0
+"Prim.Native.Char.IsScalar" = λ n. "Prim.Native.Char.lt-or_both_lt" ("Prim.Native.Nat.compare" n (\nat 55296)) ("Prim.Native.Nat.compare" (\nat 57343) n) ("Prim.Native.Nat.compare" n (\nat 1114112))
+
+data "Prim.Native.Char.Char" : Type 0 where
+  "Prim.Native.Char.char" : (n : "Prim.Native.Nat.ℕ") → "Prim.Native.Char.IsScalar" n → "Prim.Native.Char.Char"
+
+data "Prim.Native.String.String" : Type 0 where
+  "Prim.Native.String.[]" : "Prim.Native.String.String"
+  "Prim.Native.String.◌∷◌" : "Prim.Native.Char.Char" → "Prim.Native.String.String" → "Prim.Native.String.String"
+
+symbol "Prim.Native.String.@{compare}" ≤ ⊤
+
+"Prim.Native.Char.code" : "Prim.Native.Char.Char" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Char.code" = let "code.@elim" : "Prim.Native.Char.Char" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Char.Char" {0} (λ x. "Prim.Native.Nat.ℕ") (λ n x. n) in λ x. "code.@elim" x
+
+"Prim.Native.String.then" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering"
+"Prim.Native.String.then" = let "then.@elim" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" = elim "Prim.Native.Nat.Ordering" {0} (λ x. "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering") (λ x. "Prim.Native.Nat.lt") (λ o. o) (λ o. "Prim.Native.Nat.gt") in λ x o. "then.@elim" x o
+
+"Prim.Native.String.compare.@unfolding" : "Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.Nat.Ordering"
+"Prim.Native.String.compare.@unfolding" = let "compare.@elim" : "Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.Nat.Ordering" = elim "Prim.Native.String.String" {0} (λ x. "Prim.Native.String.String" → "Prim.Native.Nat.Ordering") (λ x. elim "Prim.Native.String.String" {0} (λ x'. "Prim.Native.Nat.Ordering") "Prim.Native.Nat.eq" (λ d t ht. "Prim.Native.Nat.lt") x) (λ c s hs x. elim "Prim.Native.String.String" {0} (λ x'. "Prim.Native.Nat.Ordering") "Prim.Native.Nat.gt" (λ d t ht. "Prim.Native.String.then" ("Prim.Native.Nat.compare" ("Prim.Native.Char.code" c) ("Prim.Native.Char.code" d)) (hs t)) x) in λ x x'. "compare.@elim" x x'
+
+sealed "Prim.Native.String.compare" : Sub ("Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.Nat.Ordering") [Υ "Prim.Native.String.@{compare}" ↦ "Prim.Native.String.compare.@unfolding"]
+
+symbol "Prim.Native.String.@{len}" ≤ ⊤
+
+symbol "Prim.Native.Char.@{len_utf8}" ≤ ⊤
+
+"Prim.Native.Char.width₃" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Char.width₃" = let "width₃.@elim" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.Ordering" {0} (λ x. "Prim.Native.Nat.ℕ") (\nat 3) (\nat 4) (\nat 4) in λ x. "width₃.@elim" x
+
+"Prim.Native.Char.width₂" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Char.width₂" = let "width₂.@elim" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.Ordering" {0} (λ x. "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ") (λ x. \nat 2) (λ o. "Prim.Native.Char.width₃" o) (λ o. "Prim.Native.Char.width₃" o) in λ x o. "width₂.@elim" x o
+
+"Prim.Native.Char.width" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Char.width" = let "width.@elim" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.Ordering" {0} (λ x. "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ") (λ x x'. \nat 1) (λ o p. "Prim.Native.Char.width₂" o p) (λ o p. "Prim.Native.Char.width₂" o p) in λ x o p. "width.@elim" x o p
+
+"Prim.Native.Char.len_utf8.@unfolding" : "Prim.Native.Char.Char" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Char.len_utf8.@unfolding" = λ c. "Prim.Native.Char.width" ("Prim.Native.Nat.compare" ("Prim.Native.Char.code" c) (\nat 128)) ("Prim.Native.Nat.compare" ("Prim.Native.Char.code" c) (\nat 2048)) ("Prim.Native.Nat.compare" ("Prim.Native.Char.code" c) (\nat 65536))
+
+sealed "Prim.Native.Char.len_utf8" : Sub ("Prim.Native.Char.Char" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Char.@{len_utf8}" ↦ "Prim.Native.Char.len_utf8.@unfolding"]
+
+"Prim.Native.String.len.@unfolding" : "Prim.Native.String.String" → "Prim.Native.Nat.ℕ"
+"Prim.Native.String.len.@unfolding" = let "len.@elim" : "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.String.String" {0} (λ x. "Prim.Native.Nat.ℕ") (\nat 0) (λ c s hs. "Prim.Native.Nat.◌+◌" ("Prim.Native.Char.len_utf8" c) hs) in λ x. "len.@elim" x
+
+sealed "Prim.Native.String.len" : Sub ("Prim.Native.String.String" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.String.@{len}" ↦ "Prim.Native.String.len.@unfolding"]
+
+symbol "Prim.Native.String.@{slice}" ≤ ⊤
+
+"Prim.Native.String.fits" : "Prim.Native.Nat.Ordering" → "Prim.Native.Char.Char" → "Prim.Native.String.String" → "Prim.Native.String.String"
+"Prim.Native.String.fits" = let "fits.@elim" : "Prim.Native.Nat.Ordering" → "Prim.Native.Char.Char" → "Prim.Native.String.String" → "Prim.Native.String.String" = elim "Prim.Native.Nat.Ordering" {0} (λ x. "Prim.Native.Char.Char" → "Prim.Native.String.String" → "Prim.Native.String.String") (λ c s. "Prim.Native.String.◌∷◌" c s) (λ c s. "Prim.Native.String.◌∷◌" c s) (λ c s. "Prim.Native.String.[]") in λ x c s. "fits.@elim" x c s
+
+"Prim.Native.String.slice.@unfolding" : "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.String.String"
+"Prim.Native.String.slice.@unfolding" = let "slice.@elim" : "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.String.String" = elim "Prim.Native.String.String" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.String.String") (λ a b. "Prim.Native.String.[]") (λ c s hs a b. elim "Prim.Native.Nat.ℕ" {0} (λ a'. "Prim.Native.Nat.ℕ" → "Prim.Native.String.String") (λ b'. "Prim.Native.String.fits" ("Prim.Native.Nat.compare" ("Prim.Native.Char.len_utf8" c) b') c (hs (\nat 0) ("Prim.Native.Nat.◌-◌" b' ("Prim.Native.Char.len_utf8" c)))) (λ a' ha b'. hs ("Prim.Native.Nat.◌-◌" ("Prim.Native.Nat.suc" a') ("Prim.Native.Char.len_utf8" c)) ("Prim.Native.Nat.◌-◌" b' ("Prim.Native.Char.len_utf8" c))) a b) in λ x a b. "slice.@elim" x a b
+
+sealed "Prim.Native.String.slice" : Sub ("Prim.Native.String.String" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.String.String") [Υ "Prim.Native.String.@{slice}" ↦ "Prim.Native.String.slice.@unfolding"]
+
+symbol "Prim.Native.String.@{char_at}" ≤ ⊤
+
+"Prim.Native.Char.nul" : "Prim.Native.Char.Char"
+"Prim.Native.Char.nul" = "Prim.Native.Char.char" (\nat 0) ("Prim.tt" {0})
+
+"Prim.Native.String.past" : "Prim.Native.Nat.Ordering" → "Prim.Native.Char.Char" → "Prim.Native.Char.Char"
+"Prim.Native.String.past" = let "past.@elim" : "Prim.Native.Nat.Ordering" → "Prim.Native.Char.Char" → "Prim.Native.Char.Char" = elim "Prim.Native.Nat.Ordering" {0} (λ x. "Prim.Native.Char.Char" → "Prim.Native.Char.Char") (λ x. "Prim.Native.Char.nul") (λ d. d) (λ d. d) in λ x d. "past.@elim" x d
+
+"Prim.Native.String.char_at.@unfolding" : "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" → "Prim.Native.Char.Char"
+"Prim.Native.String.char_at.@unfolding" = let "char_at.@elim" : "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" → "Prim.Native.Char.Char" = elim "Prim.Native.String.String" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Char.Char") (λ i. "Prim.Native.Char.nul") (λ c s hs i. elim "Prim.Native.Nat.ℕ" {0} (λ i'. "Prim.Native.Char.Char") c (λ i' hi. "Prim.Native.String.past" ("Prim.Native.Nat.compare" ("Prim.Native.Nat.suc" i') ("Prim.Native.Char.len_utf8" c)) (hs ("Prim.Native.Nat.◌-◌" ("Prim.Native.Nat.suc" i') ("Prim.Native.Char.len_utf8" c)))) i) in λ x i. "char_at.@elim" x i
+
+sealed "Prim.Native.String.char_at" : Sub ("Prim.Native.String.String" → "Prim.Native.Nat.ℕ" → "Prim.Native.Char.Char") [Υ "Prim.Native.String.@{char_at}" ↦ "Prim.Native.String.char_at.@unfolding"]
+
+symbol "Prim.Native.String.@{find}" ≤ ⊤
+
+"Prim.Native.String.same" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.String.same" = let "same.@elim" : "Prim.Native.Nat.Ordering" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.Nat.Ordering" {0} (λ x. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ x n. n) (λ y n. y) (λ y n. n) in λ x y n. "same.@elim" x y n
+
+"Prim.Native.String.begins" : "Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.String.begins" = let "begins.@elim" : "Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.String.String" {0} (λ x. "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ s y n. y) (λ d t ht s y n. elim "Prim.Native.String.String" {0} (λ s'. "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") (λ y' n'. n') (λ c s' hs y' n'. "Prim.Native.String.same" ("Prim.Native.Nat.compare" ("Prim.Native.Char.code" c) ("Prim.Native.Char.code" d)) (ht s' y' n') n') s y n) in λ s x y n. "begins.@elim" x s y n
+
+"Prim.Native.String.find.@unfolding" : "Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.Nat.ℕ"
+"Prim.Native.String.find.@unfolding" = let "find.@elim" : "Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.String.String" {0} (λ x. "Prim.Native.String.String" → "Prim.Native.Nat.ℕ") (λ t. "Prim.Native.String.begins" "Prim.Native.String.[]" t (\nat 0) (\nat 1)) (λ c s hs t. "Prim.Native.String.begins" ("Prim.Native.String.◌∷◌" c s) t (\nat 0) ("Prim.Native.Nat.◌+◌" ("Prim.Native.Char.len_utf8" c) (hs t))) in λ x t. "find.@elim" x t
+
+sealed "Prim.Native.String.find" : Sub ("Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.String.@{find}" ↦ "Prim.Native.String.find.@unfolding"]
+
+symbol "Prim.Native.String.@{◌++◌}" ≤ ⊤
+
+"Prim.Native.String.◌++◌.@unfolding" : "Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.String.String"
+"Prim.Native.String.◌++◌.@unfolding" = let "◌++◌.@elim" : "Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.String.String" = elim "Prim.Native.String.String" {0} (λ x. "Prim.Native.String.String" → "Prim.Native.String.String") (λ t. t) (λ c s hs t. "Prim.Native.String.◌∷◌" c (hs t)) in λ x t. "◌++◌.@elim" x t
+
+sealed "Prim.Native.String.◌++◌" : Sub ("Prim.Native.String.String" → "Prim.Native.String.String" → "Prim.Native.String.String") [Υ "Prim.Native.String.@{◌++◌}" ↦ "Prim.Native.String.◌++◌.@unfolding"]
+
+symbol "Prim.Native.String.@{count}" ≤ ⊤
+
+"Prim.Native.String.count.@unfolding" : "Prim.Native.String.String" → "Prim.Native.Nat.ℕ"
+"Prim.Native.String.count.@unfolding" = let "count.@elim" : "Prim.Native.String.String" → "Prim.Native.Nat.ℕ" = elim "Prim.Native.String.String" {0} (λ x. "Prim.Native.Nat.ℕ") (\nat 0) (λ c s hs. "Prim.Native.Nat.suc" hs) in λ x. "count.@elim" x
+
+sealed "Prim.Native.String.count" : Sub ("Prim.Native.String.String" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.String.@{count}" ↦ "Prim.Native.String.count.@unfolding"]
+
+symbol "Prim.Native.Nat.@{shift_left}" ≤ ⊤
+
+"Prim.Native.Nat.shift_left.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.shift_left.@unfolding" = λ n k. "Prim.Native.Nat.◌*◌" n ("Prim.Native.Nat.◌^◌" "Prim.Native.Nat.two" k)
+
+sealed "Prim.Native.Nat.shift_left" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{shift_left}" ↦ "Prim.Native.Nat.shift_left.@unfolding"]
+
+symbol "Prim.Native.Nat.@{shift_right}" ≤ ⊤
+
+"Prim.Native.Nat.shift_right.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.shift_right.@unfolding" = λ n k. "Prim.Native.Nat.◌/◌" n ("Prim.Native.Nat.◌^◌" "Prim.Native.Nat.two" k)
+
+sealed "Prim.Native.Nat.shift_right" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{shift_right}" ↦ "Prim.Native.Nat.shift_right.@unfolding"]

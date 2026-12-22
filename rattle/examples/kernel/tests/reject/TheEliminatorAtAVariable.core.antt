@@ -1,0 +1,11 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- E1: an eliminator computes at a constructor, and not at a variable.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+t : (P : N → Type 0) (n : N) → P n → P (elim N {0} (λ _. N) zero (λ _ h. suc h) n)
+t = λ P n p. p

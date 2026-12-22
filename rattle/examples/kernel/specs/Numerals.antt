@@ -1,0 +1,86 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The operations of the extension `nat` that machine arithmetic answers (Δ5): what the answer is, and the equations that the checked term of an
+-- operation has to have before it may be asked. The equations are the clauses of `Prim.Native.Nat`, asked at every element of the numbers' type.
+from Prim.Native.Nat use Ordering, max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub data Operation : Type 0 where
+  add multiply subtract divide remainder power least greatest : Operation
+  -- With the constructors for less, equal and greater, whose answer is no number
+  comparison : ℕ → ℕ → ℕ → Operation
+
+abbrev pub answer : Operation → ℕ → ℕ → Option ℕ
+answer add m n = some (m + n)
+answer multiply m n = some (m * n)
+answer subtract m n = some (m - n)
+answer divide m n = some (m / n)
+answer remainder m n = some (m % n)
+answer power m n = some (m ^ n)
+answer least m n = some (min m n)
+answer greatest m n = some (max m n)
+answer (comparison _ _ _) _ _ = none
+
+-- The answer of a comparison, where the three are what stands for less, equal and greater
+abbrev pub ordered {ℓ} : {A : Type ℓ} → (less equal greater : A) → Ordering → A
+ordered less _ _ Ordering.lt = less
+ordered _ equal _ Ordering.eq = equal
+ordered _ _ greater Ordering.gt = greater
+
+-- A type with a zero and a successor. Nothing else is asked of it.
+mod _ {ℓ} {N : Type ℓ} (z : N) (s : N → N) where
+  -- `sucⁿ zero`
+  abbrev pub numeral : ℕ → N
+  numeral zero = z
+  numeral (suc n) = s (numeral n)
+
+  pub record Adds (f : N → N → N) : Type ℓ where
+    pub at_zero : (n : N) → f z n ≡ n
+    pub at_suc : (m n : N) → f (s m) n ≡ s (f m n)
+
+  pub record Multiplies (plus f : N → N → N) : Type ℓ where
+    pub at_zero : (n : N) → f z n ≡ z
+    pub at_suc : (m n : N) → f (s m) n ≡ plus n (f m n)
+
+  pub record Subtracts (f : N → N → N) : Type ℓ where
+    pub by_zero : (m : N) → f m z ≡ m
+    pub at_zero : (n : N) → f z (s n) ≡ z
+    pub at_suc : (m n : N) → f (s m) (s n) ≡ f m n
+
+  pub record Raises (times f : N → N → N) : Type ℓ where
+    pub at_zero : (m : N) → f m z ≡ s z
+    pub at_suc : (m n : N) → f m (s n) ≡ times (f m n) m
+
+  pub record IsLeast (f : N → N → N) : Type ℓ where
+    pub at_zero : (n : N) → f z n ≡ z
+    pub by_zero : (m : N) → f (s m) z ≡ z
+    pub at_suc : (m n : N) → f (s m) (s n) ≡ s (f m n)
+
+  pub record IsGreatest (f : N → N → N) : Type ℓ where
+    pub at_zero : (n : N) → f z n ≡ n
+    pub by_zero : (m : N) → f (s m) z ≡ s m
+    pub at_suc : (m n : N) → f (s m) (s n) ≡ s (f m n)
+
+  -- `carried` is what a full block does to the first argument, and `kept` what any other step does.
+  pub record Helps (carried kept : N → N) (h : N → N → N → N → N) : Type ℓ where
+    pub at_zero : (k m j : N) → h k m z j ≡ k
+    pub at_block : (k m n : N) → h k m (s n) z ≡ h (carried k) m n m
+    pub at_suc : (k m n j : N) → h k m (s n) (s j) ≡ h (kept k) m n j
+
+  pub record Divides (h : N → N → N → N → N) (f : N → N → N) : Type ℓ where
+    pub helper : Helps s (λ k. k) h
+    pub by_zero : (m : N) → f m z ≡ z
+    pub at_suc : (m n : N) → f m (s n) ≡ h z n m n
+
+  pub record Remains (h : N → N → N → N → N) (f : N → N → N) : Type ℓ where
+    pub helper : Helps (λ _. z) s h
+    pub by_zero : (m : N) → f m z ≡ m
+    pub at_suc : (m n : N) → f m (s n) ≡ h z n m n
+
+  pub record Orders {A : Type ℓ} (less equal greater : A) (f : N → N → A) : Type ℓ where
+    pub at_less : (n : N) → f z (s n) ≡ less
+    pub at_equal : f z z ≡ equal
+    pub at_greater : (m : N) → f (s m) z ≡ greater
+    pub at_suc : (m n : N) → f (s m) (s n) ≡ f m n

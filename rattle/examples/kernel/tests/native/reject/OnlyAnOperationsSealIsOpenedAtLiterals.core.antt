@@ -1,0 +1,19 @@
+-- expect: reject [BoundaryMismatch] t
+-- natives: own
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A sealed constant under the extension's name that is none of its operations is stuck.
+
+data "Prim.Native.Nat.ℕ" : Type 0 where
+  "Prim.Native.Nat.zero" : "Prim.Native.Nat.ℕ"
+  "Prim.Native.Nat.suc" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+
+symbol "Prim.Native.Nat.@{hidden}"
+
+"Prim.Native.Nat.hidden.@unfolding" : "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ"
+"Prim.Native.Nat.hidden.@unfolding" = λ m n. n
+
+sealed "Prim.Native.Nat.hidden" : Sub ("Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ" → "Prim.Native.Nat.ℕ") [Υ "Prim.Native.Nat.@{hidden}" ↦ "Prim.Native.Nat.hidden.@unfolding"]
+
+t : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.hidden" (\nat 2) (\nat 3)) (\nat 3)
+t = ⟨_⟩ (\nat 3)

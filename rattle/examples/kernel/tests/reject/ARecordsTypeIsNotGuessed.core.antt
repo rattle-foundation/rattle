@@ -1,0 +1,7 @@
+-- expect: reject [CannotInfer] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- R4: an introduction is checked and not inferred.
+
+t : (A : Type 0) → A → A
+t = λ A x. (record {f = x}).f

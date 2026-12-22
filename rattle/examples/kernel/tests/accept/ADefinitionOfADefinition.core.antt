@@ -1,0 +1,13 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Two definitions have to be unfolded, one after the other.
+
+U : Type 1
+U = Type 0
+
+W : Type 1
+W = U
+
+t : (A : W) → A → A
+t = λ A x. x

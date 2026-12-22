@@ -1,0 +1,7 @@
+-- expect: reject [UnboundName] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `x@k` does not pass more bindings than there are.
+
+t : (A : Type 0) → A → A
+t = λ A x. x@1

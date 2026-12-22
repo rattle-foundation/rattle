@@ -1,0 +1,18 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `coe` at a type with a parameter and a constructor with faces: the constructor is built again from the coerced field, and its two faces,
+-- which were the poles, need no correction but the formal one.
+
+data S (A : Type 0) : Type 0 where
+  n : S A
+  s : S A
+  m : A → (i : 𝕀) → S A [i = 0 ↦ n | i = 1 ↦ s]
+
+pole : (A : 𝕀 → Type 0) → Path (S (A 1)) (coe 0 1 (z. S (A z)) n) n
+pole = λ A. ⟨_⟩ n
+
+meridian : (A : 𝕀 → Type 0) (a : A 0) (i : 𝕀)
+  → Path (S (A 1)) (coe 0 1 (z. S (A z)) (m (A 0) a i))
+      (hcom 1 0 (S (A 1)) [i = 0 ↦ _. n | i = 1 ↦ _. s] (m (A 1) (coe 0 1 (z. A z) a) i))
+meridian = λ A a (i : 𝕀). ⟨_⟩ coe 0 1 (z. S (A z)) (m (A 0) a i)

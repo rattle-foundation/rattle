@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: each argument of a stuck application is compared, not the last alone.
+
+t : (A : Type 0) (f : A → A → Type 0) (x y z : A) → f x z → f y z
+t = λ A f x y z p. p

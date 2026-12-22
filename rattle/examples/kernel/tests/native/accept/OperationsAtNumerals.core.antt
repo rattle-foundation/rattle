@@ -1,0 +1,89 @@
+-- expect: accept
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Each operation of `nat`, at small and at large numbers, and at the zeros that have a rule of their own.
+
+t0 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" (\nat 2) (\nat 3)) (\nat 5)
+t0 = ⟨_⟩ (\nat 5)
+
+t1 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌+◌" (\nat 4294967296) (\nat 1)) (\nat 4294967297)
+t1 = ⟨_⟩ (\nat 4294967297)
+
+t2 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌*◌" (\nat 6) (\nat 7)) (\nat 42)
+t2 = ⟨_⟩ (\nat 42)
+
+t3 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌*◌" (\nat 0) (\nat 9)) (\nat 0)
+t3 = ⟨_⟩ (\nat 0)
+
+t4 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌-◌" (\nat 7) (\nat 3)) (\nat 4)
+t4 = ⟨_⟩ (\nat 4)
+
+t5 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌-◌" (\nat 3) (\nat 7)) (\nat 0)
+t5 = ⟨_⟩ (\nat 0)
+
+t6 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌/◌" (\nat 17) (\nat 5)) (\nat 3)
+t6 = ⟨_⟩ (\nat 3)
+
+t7 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌/◌" (\nat 17) (\nat 0)) (\nat 0)
+t7 = ⟨_⟩ (\nat 0)
+
+t8 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌%◌" (\nat 17) (\nat 5)) (\nat 2)
+t8 = ⟨_⟩ (\nat 2)
+
+t9 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌%◌" (\nat 17) (\nat 0)) (\nat 17)
+t9 = ⟨_⟩ (\nat 17)
+
+t10 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌^◌" (\nat 2) (\nat 40)) (\nat 1099511627776)
+t10 = ⟨_⟩ (\nat 1099511627776)
+
+t11 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌^◌" (\nat 0) (\nat 0)) (\nat 1)
+t11 = ⟨_⟩ (\nat 1)
+
+t12 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌^◌" (\nat 0) (\nat 3)) (\nat 0)
+t12 = ⟨_⟩ (\nat 0)
+
+t13 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.◌^◌" (\nat 1) (\nat 1000000)) (\nat 1)
+t13 = ⟨_⟩ (\nat 1)
+
+t14 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.min" (\nat 2) (\nat 9)) (\nat 2)
+t14 = ⟨_⟩ (\nat 2)
+
+t15 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.min" (\nat 9) (\nat 2)) (\nat 2)
+t15 = ⟨_⟩ (\nat 2)
+
+t16 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.max" (\nat 2) (\nat 9)) (\nat 9)
+t16 = ⟨_⟩ (\nat 9)
+
+t17 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.max" (\nat 9) (\nat 2)) (\nat 9)
+t17 = ⟨_⟩ (\nat 9)
+
+t18 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.bit_and" (\nat 12) (\nat 10)) (\nat 8)
+t18 = ⟨_⟩ (\nat 8)
+
+t19 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.bit_or" (\nat 12) (\nat 10)) (\nat 14)
+t19 = ⟨_⟩ (\nat 14)
+
+t20 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.bit_xor" (\nat 12) (\nat 10)) (\nat 6)
+t20 = ⟨_⟩ (\nat 6)
+
+t21 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.shift_left" (\nat 5) (\nat 3)) (\nat 40)
+t21 = ⟨_⟩ (\nat 40)
+
+t22 : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.shift_right" (\nat 40) (\nat 3)) (\nat 5)
+t22 = ⟨_⟩ (\nat 5)
+
+log : Path "Prim.Native.Nat.ℕ" ("Prim.Native.Nat.log2" (\nat 1000)) (\nat 9)
+log = ⟨_⟩ (\nat 9)
+
+c0 : Path "Prim.Native.Nat.Ordering" ("Prim.Native.Nat.compare" (\nat 2) (\nat 3)) "Prim.Native.Nat.lt"
+c0 = ⟨_⟩ "Prim.Native.Nat.lt"
+
+c1 : Path "Prim.Native.Nat.Ordering" ("Prim.Native.Nat.compare" (\nat 1000000000000) (\nat 1000000000000)) "Prim.Native.Nat.eq"
+c1 = ⟨_⟩ "Prim.Native.Nat.eq"
+
+c2 : Path "Prim.Native.Nat.Ordering" ("Prim.Native.Nat.compare" (\nat 1000000000001) (\nat 1000000000000)) "Prim.Native.Nat.gt"
+c2 = ⟨_⟩ "Prim.Native.Nat.gt"
+
+c3 : Path "Prim.Native.Nat.Ordering" ("Prim.Native.Nat.compare" (\nat 0) (\nat 0)) "Prim.Native.Nat.eq"
+c3 = ⟨_⟩ "Prim.Native.Nat.eq"

@@ -1,0 +1,10 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- P2: `hcom` is its tube at the far end where the face holds, and its cap where the ends are equal.
+
+face : (A : Type 0) (φ : 𝔽) (a : A) → [φ] → Path A (hcom 0 1 A [φ ↦ z. a] a) a
+face = λ A (φ : 𝔽) a. λ [φ]. ⟨_⟩ a
+
+same_ends : (A : Type 0) (φ : 𝔽) (a : A) (i : 𝕀) → Path A (hcom i i A [φ ↦ z. a] a) a
+same_ends = λ A (φ : 𝔽) a (i : 𝕀). ⟨_⟩ a

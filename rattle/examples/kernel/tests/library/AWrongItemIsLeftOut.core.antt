@@ -1,0 +1,39 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- What rests on a refused item is not decided. The rest is, over the items that were admitted, and a refused name may be taken again.
+-- prints: reject TypeMismatch wrong
+-- prints: unsupported rests-on-a-refused-item after
+-- prints: reject TypeMismatch again
+-- prints: reject UnboundName nothing
+-- prints: reject DuplicateDefinition a
+
+a : Type 1
+a = Type 0
+
+wrong : a
+wrong = a
+
+after : a
+after = wrong
+
+b : Type 2
+b = Type 1
+
+again : a
+again = b
+
+wrong : Type 2
+wrong = Type 1
+
+last : Type 2
+last = wrong
+
+nothing : a
+nothing = nowhere
+
+a : Type 2
+a = Type 1
+
+stillTheFirst : Type 1
+stillTheFirst = a

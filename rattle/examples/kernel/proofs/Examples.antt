@@ -1,0 +1,238 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Derivations of concrete terms: the rules of `specs/Judgments.antt` can be used, and a table can be admitted.
+mod Examples where
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.kernel.crate.proofs.Levels use at_most-reads
+from Rattle.kernel.specs.Forms use AllNormal, Normal, meaning
+from Rattle.kernel.specs.Judgments use
+    Admitted, Context, Declaration, Definition, definition, record_type, Δ4a, Δ4a_β, F6_transitive, Holds, Is, IsContext, IsTelescope, IsTuple, J0_c1, J0_c2,
+    J1_f, J2_e, J2_f, J2_i, J2_β, J8_1, J8_a2, J9_q_element, J9_v1, Judgment, M1_next, M1_none, M2_next,
+    M2_none, P1_e, P1_f, P1_i, P1_β, P3_β, Same, SameForm, T4_1, T4_2, Table, Δ1, Δ1_2, Δ_none
+from Rattle.kernel.specs.Levels use Level, T5_1_join, T5_1_numeral, T5_1_parameter, T5_2, T5_3, T5_4
+from Rattle.kernel.specs.Terms use
+    Fields, J1_tm, J2_abstract, J2_apply, J2_product, P1_app, P1_lam, P1_pi, P3_project, P3_tuple, T1_tp,
+    T4_type, Term, end, field, put, substitute, variable, Δ1_constant
+from Rattle.kernel.types use level-Level as Form
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+mod _ {table : Table} {arity : ℕ} {Γ : Context} where
+  -- ---- The usual rules for a raw `λ x. t` and `f a`
+
+  pub lambda : {k l : Level} {A B t : Term}
+      → Holds table arity Γ (Is A (T1_tp k)) → Holds table arity (J1_tm k A ∷ Γ) (Is B (T1_tp l))
+      → Holds table arity (J1_tm k A ∷ Γ) (Is t (J1_tm l B))
+      → Holds table arity Γ (Is (P1_lam (J2_abstract t)) (J1_tm (T5_1_join k l) (P1_pi A B)))
+  lambda A B t = P1_i A B (J2_i (J1_f A) t)
+
+  pub application : {k l : Level} {A B f a : Term}
+      → Holds table arity Γ (Is A (T1_tp k)) → Holds table arity (J1_tm k A ∷ Γ) (Is B (T1_tp l))
+      → Holds table arity Γ (Is f (J1_tm (T5_1_join k l) (P1_pi A B))) → Holds table arity Γ (Is a (J1_tm k A))
+      → Holds table arity Γ (Is (J2_apply (P1_app f) a) (J1_tm l (substitute (put a) B)))
+  application A B f a = J2_e (P1_e A B f) a
+
+  -- An element of `Type ℓ` is a type, and the other way round.
+  pub decoded : {l : Level} {A : Term}
+      → Holds table arity Γ (SameForm (J1_tm (T5_3 l 1) (T4_type l)) (T1_tp l))
+      → Holds table arity Γ (Is A (J1_tm (T5_3 l 1) (T4_type l))) → Holds table arity Γ (Is A (T1_tp l))
+  decoded same A = J8_1 A same
+
+-- ---- `id {α} : (A : Type α) → A → A := λ A x. x`
+
+abbrev α : Level
+α = T5_1_parameter 0 0
+
+abbrev identity : Definition
+identity = record {
+  arity = 1;
+  level = T5_1_join (T5_3 α 1) (T5_1_join α α);
+  type = P1_pi (T4_type α) (P1_pi (variable 0) (variable 1));
+  body = P1_lam (J2_abstract (P1_lam (J2_abstract (variable 0))));
+}
+
+mod _ {table : Table} where
+  type-α : Holds table 1 [] (Is (T4_type α) (T1_tp (T5_3 α 1)))
+  type-α = T4_1 J0_c1 omega
+
+  abbrev with-A : Context
+  with-A = [ J1_tm (T5_3 α 1) (T4_type α) ]
+
+  A-context : Holds table 1 with-A IsContext
+  A-context = J0_c2 (J1_f type-α)
+
+  A-type : Holds table 1 with-A (Is (variable 0) (T1_tp α))
+  A-type = decoded (T4_2 A-context omega) (J9_v1 {later = []} A-context)
+
+  abbrev with-x : Context
+  with-x = J1_tm α (variable 0) ∷ with-A
+
+  x-context : Holds table 1 with-x IsContext
+  x-context = J0_c2 (J1_f A-type)
+
+  A-type-later : Holds table 1 with-x (Is (variable 1) (T1_tp α))
+  A-type-later =
+      decoded (T4_2 x-context omega) (J9_v1 {later = [ J1_tm α (variable 0) ]} x-context)
+
+  pub identity-type : Holds table 1 [] (Is identity.type (T1_tp identity.level))
+  identity-type = P1_f type-α (P1_f A-type A-type-later)
+
+  pub identity-body : Holds table 1 [] (Is identity.body (J1_tm identity.level identity.type))
+  identity-body = lambda type-α (P1_f A-type A-type-later) (lambda A-type A-type-later (J9_v1 {later = []} x-context))
+
+pub identity-admitted : Admitted [ definition identity ]
+identity-admitted = Δ1 {table = []} identity Δ_none (J1_f identity-type) identity-body
+
+-- ---- `id {1} (Type 0) = λ x. x : Type 0 → Type 0`, by δ and β, over the table that has `id`
+
+abbrev one : Level
+one = T5_1_numeral 1
+
+abbrev instance-level : Level
+instance-level = T5_1_join (T5_3 one 1) (T5_1_join one one)
+
+abbrev instance-type : Term
+instance-type = P1_pi (T4_type one) (P1_pi (variable 0) (variable 1))
+
+abbrev at-type-0 : Term → Term
+at-type-0 f = J2_apply (P1_app f) (T4_type (T5_1_numeral 0))
+
+abbrev at-table : Context → Judgment → Type 0
+at-table = Holds [ definition identity ] 0
+
+mod _ {Γ : Context} (context : at-table Γ IsContext) where
+  type-1 : at-table Γ (Is (T4_type one) (T1_tp (T5_3 one 1)))
+  type-1 = T4_1 context tt
+
+  B-context : at-table (J1_tm (T5_3 one 1) (T4_type one) ∷ Γ) IsContext
+  B-context = J0_c2 (J1_f type-1)
+
+  B-type : at-table (J1_tm (T5_3 one 1) (T4_type one) ∷ Γ) (Is (variable 0) (T1_tp one))
+  B-type = decoded (T4_2 B-context tt) (J9_v1 {later = []} B-context)
+
+  y-context : at-table (J1_tm one (variable 0) ∷ J1_tm (T5_3 one 1) (T4_type one) ∷ Γ) IsContext
+  y-context = J0_c2 (J1_f B-type)
+
+  B-type-later :
+      at-table (J1_tm one (variable 0) ∷ J1_tm (T5_3 one 1) (T4_type one) ∷ Γ) (Is (variable 1) (T1_tp one))
+  B-type-later = decoded (T4_2 y-context tt) (J9_v1 {later = [ J1_tm one (variable 0) ]} y-context)
+
+  functions : at-table (J1_tm (T5_3 one 1) (T4_type one) ∷ Γ) (Is (P1_pi (variable 0) (variable 1)) (T1_tp (T5_1_join one one)))
+  functions = P1_f B-type B-type-later
+
+  type-0 : at-table Γ (Is (T4_type (T5_1_numeral 0)) (J1_tm (T5_3 one 1) (T4_type one)))
+  type-0 = J8_1 (T4_1 context tt) (J8_a2 (T4_2 context tt))
+
+  -- `f (Type 0) : Type 0 → Type 0`, for an f of `id {1}`'s type
+  pub applied : {f : Term} → at-table Γ (Is f (J1_tm instance-level instance-type))
+      → at-table Γ (Is (at-type-0 f) (J1_tm (T5_1_join one one) (P1_pi (T4_type (T5_1_numeral 0)) (T4_type (T5_1_numeral 0)))))
+  applied f = application type-1 functions f type-0
+
+  pub inner : at-table (J1_tm (T5_3 one 1) (T4_type one) ∷ Γ)
+      (Is (P1_lam (J2_abstract (variable 0))) (J1_tm (T5_1_join one one) (P1_pi (variable 0) (variable 1))))
+  inner = lambda B-type B-type-later (J9_v1 {later = []} y-context)
+
+abbrev instance-body : Term
+instance-body = P1_lam (J2_abstract (P1_lam (J2_abstract (variable 0))))
+
+pub identity-at-type-0 :
+    at-table []
+      (Same (at-type-0 (Δ1_constant 0 [ one ])) (P1_lam (J2_abstract (variable 0)))
+        (J1_tm (T5_1_join one one) (P1_pi (T4_type (T5_1_numeral 0)) (T4_type (T5_1_numeral 0)))))
+identity-at-type-0 =
+    F6_transitive
+      (J9_q_element [] (applied f-context (J9_v1 {later = []} f-context)) unfolded)
+      (F6_transitive
+        (J9_q_element [] (J2_e {f = variable 0} (J9_v1 {later = []} g-context) (type-0 g-context))
+          (P1_β (type-1 J0_c1) (functions J0_c1) (J2_i (J1_f (type-1 J0_c1)) (inner J0_c1))))
+        (J2_β (inner J0_c1) (type-0 J0_c1)))
+  where
+    unfolded : at-table [] (Same (Δ1_constant 0 [ one ]) instance-body (J1_tm instance-level instance-type))
+    unfolded = Δ1_2 {it = identity} J0_c1 refl refl (tt, tt)
+    f-context : at-table [ J1_tm instance-level instance-type ] IsContext
+    f-context = J0_c2 (J1_f (P1_f (type-1 J0_c1) (functions J0_c1)))
+    g-context :
+        at-table
+          [ J2_product (J1_tm (T5_3 one 1) (T4_type one)) (J1_tm (T5_1_join one one) (P1_pi (variable 0) (variable 1))) ]
+          IsContext
+    g-context = J0_c2 (J2_f (J1_f (type-1 J0_c1)) (J1_f (functions J0_c1)))
+
+-- ---- `(7 = Type 0, 8 = Type 0).8 = Type 0 : Type 1`, where the second field's type is `Type 1` too. (A label is a number here.)
+
+abbrev pair-type : Fields
+pair-type = field 7 (T4_type one) (field 8 (T4_type one) end)
+
+abbrev pair : Fields
+pair = field 7 (T4_type (T5_1_numeral 0)) (field 8 (T4_type (T5_1_numeral 0)) end)
+
+abbrev pair-levels : List Level
+pair-levels = T5_3 one 1 ∷ T5_3 one 1 ∷ []
+
+pub second-of-pair :
+    at-table [] (Same (P3_project (P3_tuple pair) 8) (T4_type (T5_1_numeral 0)) (J1_tm (T5_3 one 1) (T4_type one)))
+second-of-pair = P3_β {Θ = pair-type} {ls = pair-levels} refl telescope tuple refl refl
+  where
+    rest : {Γ : Context} → at-table Γ IsContext → at-table Γ (IsTelescope (field 8 (T4_type one) end) [ T5_3 one 1 ])
+    rest context = M1_next (type-1 context) (M1_none (B-context context))
+    telescope : at-table [] (IsTelescope pair-type pair-levels)
+    telescope = M1_next (type-1 J0_c1) (rest (B-context J0_c1))
+    tuple : at-table [] (IsTuple pair pair-type pair-levels)
+    tuple = M2_next telescope (type-0 J0_c1) (M2_next (rest J0_c1) (type-0 J0_c1) (M2_none J0_c1))
+
+-- ---- The premises of the contracts in `src/level.rt` can be met: `u ≤ u + 1`, and `u + 1` is not at most u
+
+abbrev u-form : Form
+u-form = record { constant = 0; offsets = [ (0, 0) ] }
+
+abbrev next-form : Form
+next-form = record { constant = 1; offsets = [ (0, 1) ] }
+
+pub forms-normal : Normal u-form × Normal next-form × AllNormal [ u-form, next-form ]
+forms-normal = (((tt, tt), (omega, tt)), ((tt, tt), (omega, tt)), (((tt, tt), (omega, tt)), (((tt, tt), (omega, tt)), tt)))
+
+-- So `at_most` returns true here, by its clause `complete`, and `sound`'s premise holds.
+pub below-next : T5_4 (meaning u-form) (meaning next-form)
+below-next = (at_most-reads (meaning u-form) (meaning next-form)).1 (λ ρ. grind)
+
+pub not-below : T5_4 (meaning next-form) (meaning u-form) → ⊥
+not-below same = let below = (at_most-reads (meaning next-form) (meaning u-form)).0 same (λ _. 0) in absurd (grind only below)
+
+-- `1 ⊔ (u + 1) = u + 1`, the row's own example, and `u = v` is false.
+pub saturated : T5_2 (T5_1_join (T5_1_numeral 1) (T5_1_parameter 0 1)) (T5_1_parameter 0 1)
+saturated ρ = grind
+
+pub parameters-differ : T5_2 (T5_1_parameter 0 0) (T5_1_parameter 1 0) → ⊥
+parameters-differ same = let at = same (λ u. u) in absurd (grind only at)
+
+-- ---- `record Cell {u} (A : Type u) : Type u where value : A`, and `(value = Type 0).value = Type 0 : Type 1` at `Cell {2} (Type 1)`
+
+abbrev cell : Declaration
+cell = record {
+  arity = 1;
+  parameters = field 0 (T4_type α) end;
+  parameter_levels = [ T5_3 α 1 ];
+  level = α;
+  fields = field 1 (variable 0) end;
+  field_levels = [ α ];
+}
+
+pub cell-admitted : Admitted [ record_type cell ]
+cell-admitted =
+    Δ4a {table = []} cell Δ_none omega (M1_next type-α (M1_none A-context)) (M1_next A-type (M1_none x-context))
+      ((λ ρ. grind), tt) refl
+
+-- `Type n` as an element of `Type (n + 1)`
+universe : {table : Table} {Γ : Context} (n : ℕ) → Holds table 0 Γ IsContext
+    → Holds table 0 Γ (Is (T4_type (T5_1_numeral n)) (J1_tm (T5_1_numeral (n + 1 + 1)) (T4_type (T5_1_numeral (n + 1)))))
+universe n context = J8_1 (T4_1 context tt) (J8_a2 (T4_2 context tt))
+
+pub cell-computes :
+    Holds [ record_type cell ] 0 []
+      (Same (P3_project (P3_tuple (field 1 (T4_type (T5_1_numeral 0)) end)) 1) (T4_type (T5_1_numeral 0))
+        (J1_tm (T5_1_numeral 2) (T4_type one)))
+cell-computes =
+    Δ4a_β {d = 0} {ls = [ T5_1_numeral 2 ]} {it = cell} {ps = field 0 (T4_type one) end} J0_c1 refl refl (tt, tt)
+      (M2_next (M1_next (T4_1 J0_c1 tt) (M1_none (J0_c2 (J1_f (T4_1 J0_c1 tt))))) (universe 1 J0_c1) (M2_none J0_c1))
+      (M2_next (M1_next (T4_1 J0_c1 tt) (M1_none (J0_c2 (J1_f (T4_1 J0_c1 tt))))) (universe 0 J0_c1) (M2_none J0_c1))
+      refl refl

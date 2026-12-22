@@ -1,0 +1,10 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Past the file's own item of the name stands the built-in one.
+
+Equiv : Type 1
+Equiv = Type 0
+
+t {a} : Type a → Type a
+t = λ A. Equiv@1 {a} A A

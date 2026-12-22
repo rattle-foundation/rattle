@@ -1,0 +1,348 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! V types and composites of types: when they are formed and what is in them (theory.md, P6 and P7), and `coe` and `hcom` at them (theory-universe.md).
+//! Such a type is one only where no face holds: at a face it is computed to what stands there. What a text gives for a face that does not hold is
+//! never evaluated.
+
+use crate::cof::{equation, for_all, same_dimension};
+use crate::conv::tubes_at;
+use crate::eval::Kernel;
+use crate::kan::{coe, com, hcom};
+use crate::level::{self, Level};
+use crate::scope::{FIRST, Fault, SECOND};
+use crate::steps::live;
+use crate::term::{T, Term, app, at, bind, bind_outside, instantiate, instantiate_under, node, proj, universe};
+
+fn zero() -> T {
+    node(Term::Zero)
+}
+
+fn one() -> T {
+    node(Term::One)
+}
+
+fn bound(i: u32) -> T {
+    node(Term::Bound(i))
+}
+
+fn path(ty: T, left: T, right: T) -> T {
+    let i = bound(0);
+    node(Term::Ext(1, ty, vec![(equation(&i, &zero()), left), (equation(&i, &one()), right)]))
+}
+
+fn pair(a: T, b: T) -> Vec<(u32, T)> {
+    vec![(FIRST, a), (SECOND, b)]
+}
+
+/// EQ1: `(x : A) × Path B (f x) y`. `f` and `y` are given as they are read under x and the path's dimension.
+fn fiber(a: &T, b: &T, f: T, y: T) -> T {
+    node(Term::RecTy(pair(a.clone(), path(b.clone(), app(&f, &bound(1)), y))))
+}
+
+/// EQ3: `(f : A → B) × ((y : B) → IsContr (Fiber A B f y))`, with the two other definitions unfolded.
+pub fn equivalence(a: &T, b: &T) -> T {
+    // the fiber under f, y and so many more
+    let over = |n: u32| fiber(a, b, bound(n + 3), bound(n + 2));
+    let to_center = path(over(3), bound(1), bound(2));
+    let contractible = node(Term::RecTy(pair(over(0), node(Term::Pi(over(1), to_center)))));
+    node(Term::RecTy(pair(node(Term::Pi(a.clone(), b.clone())), node(Term::Pi(b.clone(), contractible)))))
+}
+
+/// `V r A B e`
+#[derive(Clone)]
+pub struct VType {
+    pub r: T,
+    pub a: T,
+    pub b: T,
+    pub e: T,
+}
+
+impl VType {
+    pub fn new(r: &T, a: &T, b: &T, e: &T) -> VType {
+        VType { r: r.clone(), a: a.clone(), b: b.clone(), e: e.clone() }
+    }
+
+    pub fn ty(&self) -> T {
+        node(Term::V(self.r.clone(), self.a.clone(), self.b.clone(), self.e.clone()))
+    }
+
+    fn vin(&self, u: &T, v: &T) -> T {
+        node(Term::Vin(self.r.clone(), self.a.clone(), self.b.clone(), self.e.clone(), u.clone(), v.clone()))
+    }
+
+    pub fn vproj(&self, t: &T) -> T {
+        node(Term::Vproj(self.r.clone(), self.a.clone(), self.b.clone(), self.e.clone(), t.clone()))
+    }
+
+    /// Of a line of them, which are all under one dimension.
+    fn at(&self, s: &T) -> VType {
+        VType { r: instantiate(&self.r, s), a: instantiate(&self.a, s), b: instantiate(&self.b, s), e: instantiate(&self.e, s) }
+    }
+}
+
+/// `hcom r s Type [φ ↦ z. B] A`
+#[derive(Clone)]
+pub struct Composite {
+    pub r: T,
+    pub s: T,
+    pub a: T,
+    /// Each line of types under its dimension
+    pub tubes: Vec<(T, T)>,
+}
+
+impl Composite {
+    pub fn new(r: &T, s: &T, a: &T, tubes: &[(T, T)]) -> Composite {
+        Composite { r: r.clone(), s: s.clone(), a: a.clone(), tubes: tubes.to_vec() }
+    }
+
+    pub fn cap(&self, t: &T) -> T {
+        node(Term::Cap(self.r.clone(), self.s.clone(), self.a.clone(), self.tubes.clone(), t.clone()))
+    }
+
+    /// One side for each tube.
+    fn boxed(&self, sides: &[T], cap: &T) -> T {
+        let mut all = Vec::new();
+        for i in 0..sides.len() {
+            all.push((self.tubes[i].0.clone(), (self.tubes[i].1.clone(), sides[i].clone())));
+        }
+        node(Term::Box(self.r.clone(), self.s.clone(), self.a.clone(), all, cap.clone()))
+    }
+
+    /// Of a line of them, which are all under one dimension.
+    fn at(&self, x: &T) -> Composite {
+        let mut tubes = Vec::new();
+        for tube in &self.tubes {
+            tubes.push((instantiate(&tube.0, x), instantiate_under(&tube.1, &[x.clone()], 1)));
+        }
+        Composite { r: instantiate(&self.r, x), s: instantiate(&self.s, x), a: instantiate(&self.a, x), tubes }
+    }
+}
+
+pub fn tubes_of(sides: &[(T, (T, T))]) -> Vec<(T, T)> {
+    let mut out = Vec::new();
+    for side in sides {
+        out.push((side.0.clone(), side.1.0.clone()));
+    }
+    out
+}
+
+/// HV3: the V type's dimension is the line's. `v` is under it.
+fn coe_along(r: &T, s: &T, v: &VType, u: &T) -> T {
+    let start = v.at(r);
+    let end = v.at(s);
+    let n = coe(r, s, &v.b, &start.vproj(u));
+    // what follows is used under s = 0 alone, up to `corrected`
+    let center = app(&proj(&end.e, SECOND), &n);
+    let point = node(Term::Rec(pair(u.clone(), node(Term::Cube(n.clone())))));
+    let fibers = fiber(&end.a, &end.b, proj(&end.e, FIRST), n.clone());
+    let from_point = at(&app(&proj(&center, SECOND), &point), &[bound(0)]);
+    let sides = vec![(equation(r, &zero()), from_point), (equation(r, &one()), proj(&center, FIRST))];
+    let o = hcom(&one(), &zero(), &fibers, &sides, &proj(&center, FIRST));
+    let tubes = vec![
+        (equation(r, &zero()), n.clone()),
+        (equation(r, s), n.clone()),
+        (equation(s, &zero()), at(&proj(&o, SECOND), &[bound(0)])),
+    ];
+    let corrected = hcom(&one(), s, &end.b, &tubes, &n);
+    end.vin(&proj(&o, FIRST), &corrected)
+}
+
+impl Kernel {
+    /// The V types of a line at the dimension z, a variable of the context: HV3 if theirs is that one, and HV2 otherwise.
+    pub fn coe_v(&mut self, z: u32, r: &T, s: &T, v: &VType, u: &T) -> T {
+        let line = VType { r: bind(&v.r, z), a: bind(&v.a, z), b: bind(&v.b, z), e: bind(&v.e, z) };
+        if same_dimension(&self.assumed, &v.r, &node(Term::Free(z))) {
+            return coe_along(r, s, &line, u);
+        }
+        let x = self.context.len() as u32;
+        let w = self.assume_dimension();
+        let moved = app(&proj(&instantiate(&line.e, &w), FIRST), &coe(r, &w, &line.a, u));
+        let tubes = vec![(equation(&v.r, &zero()), bind(&moved, x)), (equation(&v.r, &one()), bind(&coe(r, &w, &line.b, u), x))];
+        self.forget();
+        line.at(s).vin(&coe(r, s, &line.a, u), &com(r, s, &line.b, &tubes, &line.at(r).vproj(u)))
+    }
+
+    /// HV1
+    pub fn hcom_v(&mut self, r: &T, s: &T, v: &VType, tubes: &[(T, T)], cap: &T) -> T {
+        let x = self.context.len() as u32;
+        let w = self.assume_dimension();
+        let mut all = Vec::new();
+        for tube in tubes {
+            all.push((tube.0.clone(), v.vproj(&tube.1)));
+        }
+        let moved = app(&proj(&v.e, FIRST), &hcom(r, &w, &v.a, tubes, cap));
+        all.push((equation(&v.r, &zero()), bind(&moved, x)));
+        all.push((equation(&v.r, &one()), bind(&hcom(r, &w, &v.b, tubes, cap), x)));
+        self.forget();
+        v.vin(&hcom(r, s, &v.a, tubes, cap), &hcom(r, s, &v.b, &all, &v.vproj(cap)))
+    }
+
+    /// HU1
+    pub fn hcom_composite(&mut self, r: &T, s: &T, c: &Composite, tubes: &[(T, T)], cap: &T) -> T {
+        let x = self.context.len() as u32;
+        let w = self.assume_dimension();
+        let mut all = Vec::new();
+        for tube in tubes {
+            all.push((tube.0.clone(), c.cap(&tube.1)));
+        }
+        let mut sides = Vec::new();
+        for tube in &c.tubes {
+            let far = instantiate(&tube.1, &c.s);
+            all.push((tube.0.clone(), bind(&coe(&c.s, &c.r, &tube.1, &hcom(r, &w, &far, tubes, cap)), x)));
+            sides.push(hcom(r, s, &far, tubes, cap));
+        }
+        all.push((equation(&c.r, &c.s), bind(&hcom(r, &w, &c.a, tubes, cap), x)));
+        self.forget();
+        c.boxed(&sides, &hcom(r, s, &c.a, &all, &c.cap(cap)))
+    }
+
+    /// HU2, face by face. The composites are given at the dimension x of their line, a variable of the context. The names are those of 16.3.
+    pub fn coe_composite(&mut self, x: u32, r: &T, s: &T, c: &Composite, m: &T) -> T {
+        let mut under = Vec::new();
+        // the lines `x. B(x)(σ′(x))`
+        let mut far = Vec::new();
+        let mut always = Vec::new();
+        for tube in &c.tubes {
+            under.push((bind(&tube.0, x), bind_outside(&tube.1, x, 1)));
+            far.push(bind(&instantiate(&tube.1, &c.s), x));
+            always.push(for_all(&tube.0, x));
+        }
+        let line = Composite { r: bind(&c.r, x), s: bind(&c.s, x), a: bind(&c.a, x), tubes: under };
+        let start = line.at(r);
+        let end = line.at(s);
+        // N(w, z) of the tube i
+        let n = |i: usize, w: &T, z: &T| {
+            let there = line.at(w);
+            coe(&there.s, z, &there.tubes[i].1, &coe(r, w, &far[i], m))
+        };
+        let k = self.context.len() as u32;
+        let v = self.assume_dimension();
+        let mut o_tubes = Vec::new();
+        for tube in &start.tubes {
+            o_tubes.push((tube.0.clone(), bind(&coe(&v, &start.r, &tube.1, &coe(&start.s, &v, &tube.1, m)), k)));
+        }
+        let o = |z: &T| hcom(&start.s, z, &start.a, &o_tubes, &start.cap(m));
+        let mut p_tubes = Vec::new();
+        let mut q_tubes = Vec::new();
+        for i in 0..always.len() {
+            p_tubes.push((always[i].clone(), bind(&n(i, &v, &instantiate(&line.r, &v)), k)));
+            q_tubes.push((always[i].clone(), bind(&n(i, s, &v), k)));
+        }
+        p_tubes.push((for_all(&equation(&c.r, &c.s), x), bind(&coe(r, &v, &line.a, m), k)));
+        let p = com(r, s, &line.a, &p_tubes, &o(&start.r));
+        let mut h_tubes = Vec::new();
+        let mut sides = Vec::new();
+        for tube in &end.tubes {
+            let mut own = q_tubes.clone();
+            own.push((equation(r, s), bind(&coe(&end.s, &v, &tube.1, m), k)));
+            let q = |z: &T| com(&end.r, z, &tube.1, &own, &p);
+            h_tubes.push((tube.0.clone(), bind(&coe(&v, &end.r, &tube.1, &q(&v)), k)));
+            sides.push(q(&end.s));
+        }
+        h_tubes.push((equation(r, s), bind(&o(&v), k)));
+        self.forget();
+        end.boxed(&sides, &hcom(&end.r, &end.s, &end.a, &h_tubes, &p))
+    }
+
+    /// The next step of `vproj` where its dimension is no end, or its argument in head form.
+    pub fn vproj_step(&mut self, v: &VType, t: &T, unfolds: bool) -> Result<Result<T, T>, Fault> {
+        let t = self.head_form(t, unfolds)?;
+        if let Term::Vin(_, _, _, _, _, b) = &t.term {
+            return Ok(Ok(b.clone()));
+        }
+        Ok(Err(t))
+    }
+
+    pub fn cap_step(&mut self, c: &Composite, t: &T, unfolds: bool) -> Result<Result<T, T>, Fault> {
+        let t = self.head_form(t, unfolds)?;
+        if let Term::Box(_, _, _, _, cap) = &t.term {
+            return Ok(Ok(cap.clone()));
+        }
+        Ok(Err(t))
+    }
+
+    /// The V type is formed, at this level.
+    pub fn v_formation(&mut self, v: &VType) -> Result<Level, Fault> {
+        let l = self.is_type(&v.b)?;
+        let start = equation(&v.r, &zero());
+        self.check_under(&start, &v.a, &universe(l.clone()))?;
+        self.check_under(&start, &v.e, &equivalence(&v.a, &v.b))?;
+        Ok(l)
+    }
+
+    /// The composite is formed: the type that it is.
+    pub fn composite_formation(&mut self, c: &Composite) -> Result<T, Fault> {
+        let l = self.is_type(&c.a)?;
+        if !level::is_small(&l) {
+            return Err(Fault::No("LevelTooLarge"));
+        }
+        let ty = universe(l);
+        self.check_tubes(&c.r, &ty, &c.tubes, &c.a)?;
+        Ok(hcom(&c.r, &c.s, &ty, &c.tubes, &c.a))
+    }
+
+    pub fn check_vin(&mut self, v: &VType, u: &T, b: &T, ty: &T) -> Result<(), Fault> {
+        let _ = self.v_formation(v)?;
+        if !self.equal_types(&v.ty(), ty)? {
+            let ty = self.whnf(ty)?;
+            return Err(Fault::No(match &ty.term {
+                Term::V(r, _, _, _) if same_dimension(&self.assumed, r, &v.r) => "AnnotationMismatch",
+                Term::V(_, _, _, _) => "ExpectedVType",
+                _ if same_dimension(&self.assumed, &v.r, &zero()) || same_dimension(&self.assumed, &v.r, &one()) => "TypeMismatch",
+                _ => "ExpectedVType",
+            }));
+        }
+        self.check(b, &v.b)?;
+        let start = equation(&v.r, &zero());
+        self.check_under(&start, u, &v.a)?;
+        self.meet(&start, Some(&v.b), &app(&proj(&v.e, FIRST), u), b)
+    }
+
+    pub fn check_box(&mut self, c: &Composite, sides: &[(T, (T, T))], cap: &T, ty: &T) -> Result<(), Fault> {
+        let found = self.composite_formation(c)?;
+        if !self.equal_types(&found, ty)? {
+            let ty = self.whnf(ty)?;
+            let computes = same_dimension(&self.assumed, &c.r, &c.s) || live(&self.assumed, &c.tubes).is_some();
+            return Err(Fault::No(match &ty.term {
+                Term::Hcom(r, s, _, _, _) if same_dimension(&self.assumed, r, &c.r) && same_dimension(&self.assumed, s, &c.s) => "AnnotationMismatch",
+                _ if computes => "TypeMismatch",
+                _ => "ExpectedComposite",
+            }));
+        }
+        self.check(cap, &c.a)?;
+        for side in sides {
+            self.check_under(&side.0, &side.1.1, &instantiate(&side.1.0, &c.s))?;
+            self.meet(&side.0, Some(&c.a), &coe(&c.s, &c.r, &side.1.0, &side.1.1), cap)?;
+        }
+        for i in 0..sides.len() {
+            for j in 0..i {
+                let both = node(Term::And(sides[j].0.clone(), sides[i].0.clone()));
+                self.meet(&both, Some(&instantiate(&sides[i].1.0, &c.s)), &sides[i].1.1, &sides[j].1.1)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Two V types, or what two `vproj` say theirs is.
+    pub fn equal_v(&mut self, v: &VType, w: &VType) -> Result<bool, Fault> {
+        if !same_dimension(&self.assumed, &v.r, &w.r) || !self.equal_types(&v.b, &w.b)? {
+            return Ok(false);
+        }
+        let start = equation(&v.r, &zero());
+        Ok(self.equal_under(&start, None, &v.a, &w.a)? && self.equal_under(&start, Some(&equivalence(&v.a, &v.b)), &v.e, &w.e)?)
+    }
+
+    /// What two `cap` say their composite is.
+    pub fn equal_composites(&mut self, c: &Composite, d: &Composite) -> Result<bool, Fault> {
+        if !same_dimension(&self.assumed, &c.r, &d.r) || !same_dimension(&self.assumed, &c.s, &d.s) || !self.equal_types(&c.a, &d.a)? {
+            return Ok(false);
+        }
+        let z = self.assume_dimension();
+        // (the level of the universe directs nothing)
+        let ty = universe(level::constant(0));
+        let answer = self.equal_systems(&ty, &tubes_at(&c.tubes, &z), &tubes_at(&d.tubes, &z))?;
+        self.forget();
+        Ok(answer)
+    }
+}

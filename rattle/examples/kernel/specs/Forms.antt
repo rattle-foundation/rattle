@@ -1,0 +1,49 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Which level expression a `Level` of `src/level.rt` stands for.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.kernel.specs.Levels use Level, T5_1_join, T5_1_numeral, T5_1_parameter
+from Rattle.kernel.types use level-Level as Form
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+from std.Option use none, some
+
+
+-- `n ⊔ (u₁ + n₁) ⊔ …`
+abbrev pub joined : ℕ → List (ℕ × ℕ) → Level
+joined n [] = T5_1_numeral n
+joined n (pair ∷ rest) = T5_1_join (T5_1_parameter pair.0 pair.1) (joined n rest)
+
+abbrev pub meaning : Form → Level
+meaning l = joined l.constant l.offsets
+
+-- The argument for a parameter. A parameter that has none reads as 0, and `HasAll` says that there is no such parameter.
+abbrev pub argument : List Form → ℕ → Level
+argument args u = elim (get_elem? args u) [ none ↦ T5_1_numeral 0 | some l ↦ meaning l ]
+
+abbrev pub HasAll : (arity : ℕ) → List (ℕ × ℕ) → Type 0
+HasAll arity offsets = (i : ℕ) (pair : ℕ × ℕ) → get_elem? offsets i ≡ some pair → pair.0 < arity
+
+-- ---- The normal form of section 5: each parameter once, in order, and the constant at least every offset. Each `Level` is in it, and only the
+-- contracts that say when an answer is yes need that.
+
+abbrev pub Above : ℕ → List (ℕ × ℕ) → Type 0
+Above _ [] = Unit {0}
+Above u (pair ∷ rest) = u < pair.0 × Above u rest
+
+abbrev pub Rises : List (ℕ × ℕ) → Type 0
+Rises [] = Unit {0}
+Rises (pair ∷ rest) = Above pair.0 rest × Rises rest
+
+abbrev pub Bounded : ℕ → List (ℕ × ℕ) → Type 0
+Bounded _ [] = Unit {0}
+Bounded n (pair ∷ rest) = pair.1 ≤ n × Bounded n rest
+
+abbrev pub Normal : Form → Type 0
+Normal l = Rises l.offsets × Bounded l.constant l.offsets
+
+abbrev pub AllNormal : List Form → Type 0
+AllNormal [] = Unit {0}
+AllNormal (l ∷ ls) = Normal l × AllNormal ls

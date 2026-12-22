@@ -1,0 +1,10 @@
+-- expect: reject [UnboundName] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Past the one item of the name nothing stands, and no built-in definition has it.
+
+T : Type 1
+T = Type 0
+
+bad : Type 1
+bad = T@2

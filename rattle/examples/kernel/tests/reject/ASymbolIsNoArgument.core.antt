@@ -1,0 +1,9 @@
+-- expect: reject [ExpectedCofibration] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A bare name of a symbol as the argument of a function over cofibrations.
+
+symbol p
+
+bad : (P : 𝔽 → Type 0) → P (Υ p) → P p
+bad = λ P x. x

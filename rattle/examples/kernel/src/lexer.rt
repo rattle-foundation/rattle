@@ -1,0 +1,540 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Tokens. A projection's dot touches what stands on both of its sides, a binder's dot has white space after it, and a declaration starts
+//! at a token in the first column.
+
+use crate::characters::is_forbidden;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tok {
+    Ident,
+    /// `x@k`
+    Marked,
+    /// `.f`
+    Proj,
+    Num,
+    /// `\nat 5`
+    Lit,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Colon,
+    Semi,
+    Comma,
+    Eq,
+    Arrow,
+    Lambda,
+    Dot,
+    Max,
+    Plus,
+    Bar,
+    Hole,
+    LBrack,
+    RBrack,
+    At,
+    MapsTo,
+    And,
+    Or,
+    Top,
+    Bot,
+    LAngle,
+    RAngle,
+    Star,
+    Interval,
+    Cof,
+    Sym,
+    Ext,
+    PathP,
+    Path,
+    Coe,
+    FCoe,
+    TCoe,
+    HCom,
+    V,
+    VIn,
+    VProj,
+    Box,
+    Cap,
+    InS,
+    OutS,
+    Sub,
+    Times,
+    Let,
+    In,
+    The,
+    Type,
+    Record,
+    Sealed,
+    Symbol,
+    Axiom,
+    Data,
+    Where,
+    Elim,
+    Com,
+    /// No token: the end of a declaration
+    End,
+}
+
+#[derive(Clone, Debug)]
+pub struct Token {
+    pub tok: Tok,
+    /// The name of an Ident, a Marked and a Proj, and the words of a Lit
+    pub name: String,
+    /// The value of a Num, and the mark of a Marked
+    pub number: u32,
+    pub start: usize,
+    pub end: usize,
+    pub line: usize,
+    /// In characters, from 0
+    pub column: usize,
+}
+
+/// The character at a byte offset of UTF-8 text, and how many bytes it has.
+fn char_at(text: &[u8], i: usize) -> (u32, usize) {
+    let first = text[i] as u32;
+    if first < 0x80 {
+        (first, 1)
+    } else if first < 0xE0 {
+        ((first - 0xC0) * 64 + rest_bits(text, i + 1), 2)
+    } else if first < 0xF0 {
+        (((first - 0xE0) * 64 + rest_bits(text, i + 1)) * 64 + rest_bits(text, i + 2), 3)
+    } else {
+        let high = ((first - 0xF0) * 64 + rest_bits(text, i + 1)) * 64 + rest_bits(text, i + 2);
+        (high * 64 + rest_bits(text, i + 3), 4)
+    }
+}
+
+fn rest_bits(text: &[u8], i: usize) -> u32 {
+    text[i] as u32 - 0x80
+}
+
+/// The token of a punctuation mark. Each ends a word. `"` is one too, and begins a quoted name.
+fn punctuation(c: u32) -> Option<Tok> {
+    Some(match c {
+        0x28 => Tok::LParen,
+        0x29 => Tok::RParen,
+        0x7B => Tok::LBrace,
+        0x7D => Tok::RBrace,
+        0x3A => Tok::Colon,
+        0x3B => Tok::Semi,
+        0x2C => Tok::Comma,
+        0x2E => Tok::Dot,
+        0x3D => Tok::Eq,
+        0x2192 => Tok::Arrow,
+        0x3BB => Tok::Lambda,
+        0xD7 => Tok::Times,
+        0x2294 => Tok::Max,
+        0x3F => Tok::Hole,
+        0x7C => Tok::Bar,
+        0x5B => Tok::LBrack,
+        0x5D => Tok::RBrack,
+        0x40 => Tok::At,
+        0x21A6 => Tok::MapsTo,
+        0x2227 => Tok::And,
+        0x2228 => Tok::Or,
+        0x22A4 => Tok::Top,
+        0x22A5 => Tok::Bot,
+        0x27E8 => Tok::LAngle,
+        0x27E9 => Tok::RAngle,
+        _ => return None,
+    })
+}
+
+const QUOTE: u32 = 0x22;
+const BACKSLASH: u32 = 0x5C;
+
+/// A name may hold any character that a text may hold but white space, punctuation and the backslash.
+pub fn is_ident_char(c: u32) -> bool {
+    c != 32 && c != 10 && c != BACKSLASH && c != QUOTE && punctuation(c).is_none() && !is_forbidden(c)
+}
+
+pub fn keyword(word: &str) -> Option<Tok> {
+    Some(match word {
+        "let" => Tok::Let,
+        "in" => Tok::In,
+        "the" => Tok::The,
+        "Type" => Tok::Type,
+        "record" => Tok::Record,
+        "sealed" => Tok::Sealed,
+        "symbol" => Tok::Symbol,
+        "axiom" => Tok::Axiom,
+        "+" => Tok::Plus,
+        "data" => Tok::Data,
+        "where" => Tok::Where,
+        "elim" => Tok::Elim,
+        "com" => Tok::Com,
+        "𝕀" => Tok::Interval,
+        "𝔽" => Tok::Cof,
+        "Υ" => Tok::Sym,
+        "*" => Tok::Star,
+        "Ext" => Tok::Ext,
+        "PathP" => Tok::PathP,
+        "Path" => Tok::Path,
+        "coe" => Tok::Coe,
+        "fcoe" => Tok::FCoe,
+        "tcoe" => Tok::TCoe,
+        "hcom" => Tok::HCom,
+        "V" => Tok::V,
+        "vin" => Tok::VIn,
+        "vproj" => Tok::VProj,
+        "box" => Tok::Box,
+        "cap" => Tok::Cap,
+        "in_s" => Tok::InS,
+        "out_s" => Tok::OutS,
+        "Sub" => Tok::Sub,
+        _ => return None,
+    })
+}
+
+fn is_digit(b: u8) -> bool {
+    b'0' <= b && b <= b'9'
+}
+
+pub fn all_digits(word: &[u8]) -> bool {
+    let mut i = 0;
+    while i < word.len() {
+        if !is_digit(word[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    word.len() > 0
+}
+
+/// The value of a word of digits. A number has one spelling, with no zero before it, and fits 32 bits.
+fn number(word: &[u8]) -> Option<u32> {
+    if word.len() > 10 || (word.len() > 1 && word[0] == b'0') {
+        return None;
+    }
+    let mut n: u64 = 0;
+    let mut i = 0;
+    while i < word.len() {
+        n = n * 10 + (word[i] - b'0') as u64;
+        i += 1;
+    }
+    if n < 4294967296 { Some(n as u32) } else { None }
+}
+
+/// Where the run of characters of names that starts at `i` ends.
+fn word_end(text: &[u8], mut i: usize) -> usize {
+    while i < text.len() {
+        let (c, len) = char_at(text, i);
+        if !is_ident_char(c) {
+            return i;
+        }
+        i += len;
+    }
+    i
+}
+
+/// Where the block comment that opens at `i` ends, if it does. Comments nest.
+fn comment_end(text: &[u8], mut i: usize) -> Option<usize> {
+    let mut depth: usize = 0;
+    while i + 1 < text.len() {
+        if text[i] == b'{' && text[i + 1] == b'-' {
+            depth += 1;
+            i += 2;
+        } else if text[i] == b'-' && text[i + 1] == b'}' {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return Some(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn hex(b: u8) -> Option<u32> {
+    if is_digit(b) {
+        Some((b - b'0') as u32)
+    } else if b'a' <= b && b <= b'f' {
+        Some((b - b'a') as u32 + 10)
+    } else {
+        None
+    }
+}
+
+/// The code that an escape's digits spell, `\u{H}`: one to six, with no zero before them.
+pub fn escape_code(digits: &[u8]) -> Option<u32> {
+    if digits.len() == 0 || digits.len() > 6 || (digits.len() > 1 && digits[0] == b'0') {
+        return None;
+    }
+    let mut n: u32 = 0;
+    let mut i = 0;
+    while i < digits.len() {
+        n = n * 16 + hex(digits[i])?;
+        i += 1;
+    }
+    Some(n)
+}
+
+/// Whether a character cannot stand for itself in a quoted name.
+pub fn is_escaped(c: u32) -> bool {
+    c == QUOTE || c == BACKSLASH || c == 10 || is_forbidden(c)
+}
+
+/// The name between two quotes. An escape that is not needed is an error, so that a name has one spelling.
+fn unquoted(text: &[u8]) -> Option<String> {
+    let mut name = String::new();
+    let mut i = 0;
+    while i < text.len() {
+        let (c, len) = char_at(text, i);
+        if c != BACKSLASH {
+            if is_escaped(c) {
+                return None;
+            }
+            name.push(char::from_u32(c)?);
+            i += len;
+            continue;
+        }
+        if i + 2 >= text.len() || text[i + 1] != b'u' || text[i + 2] != b'{' {
+            return None;
+        }
+        let first = i + 3;
+        let mut last = first;
+        while last < text.len() && text[last] != b'}' {
+            last += 1;
+        }
+        if last == text.len() {
+            return None;
+        }
+        let code = escape_code(&text[first..last])?;
+        if !is_escaped(code) {
+            return None;
+        }
+        name.push(char::from_u32(code)?);
+        i = last + 1;
+    }
+    Some(name)
+}
+
+/// How long the quoted text is that a native literal begins with, with its quotes: a backslash takes the next character along.
+fn quoted_literal_end(text: &[u8], mut i: usize) -> Option<usize> {
+    if i >= text.len() || text[i] != b'"' {
+        return None;
+    }
+    i += 1;
+    while i < text.len() {
+        if text[i] == b'\n' {
+            return None;
+        }
+        if text[i] == b'"' {
+            return Some(i + 1);
+        }
+        if text[i] == b'\\' && !(i + 1 < text.len() && text[i + 1] == b'\n') {
+            i += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Where the native literal that starts at a backslash ends.
+fn literal_end(text: &[u8], i: usize) -> Option<usize> {
+    let name_end = word_end(text, i + 1);
+    if name_end == i + 1 || name_end >= text.len() || text[name_end] != b' ' {
+        return None;
+    }
+    let at = name_end + 1;
+    if at < text.len() && is_digit(text[at]) {
+        return Some(word_end(text, at));
+    }
+    quoted_literal_end(text, at)
+}
+
+struct Lexer<'a> {
+    text: &'a str,
+    out: Vec<Token>,
+    line: usize,
+    /// A place on this line, and its column: columns are counted from here on, so a long line is read once
+    counted: usize,
+    column: usize,
+}
+
+fn characters(text: &[u8], from: usize, to: usize) -> usize {
+    let mut n = 0;
+    let mut i = from;
+    while i < to {
+        i += char_at(text, i).1;
+        n += 1;
+    }
+    n
+}
+
+impl<'a> Lexer<'a> {
+    fn push(&mut self, tok: Tok, name: String, number: u32, start: usize, end: usize) {
+        // a token that joins others starts before the place that was counted to, and never on another line
+        if start >= self.counted {
+            self.column += characters(self.text.as_bytes(), self.counted, start);
+        } else {
+            self.column -= characters(self.text.as_bytes(), start, self.counted);
+        }
+        self.counted = start;
+        self.out.push(Token { tok, name, number, start, end, line: self.line, column: self.column });
+    }
+
+    fn mark(&mut self, tok: Tok, start: usize, end: usize) {
+        self.push(tok, String::new(), 0, start, end)
+    }
+
+    /// Passes over white space and comments from `i` to `end`, which may hold line ends.
+    fn skip(&mut self, mut i: usize, end: usize) {
+        let text = self.text.as_bytes();
+        while i < end {
+            if text[i] == b'\n' {
+                self.line += 1;
+                self.counted = i + 1;
+                self.column = 0;
+            }
+            i += 1;
+        }
+    }
+
+    /// Whether the last token is this one, and ends at `at`.
+    fn touches(&self, tok: Tok, back: usize, at: usize) -> bool {
+        let n = self.out.len();
+        n > back && self.out[n - 1 - back].tok == tok && self.out[n - 1 - back].end == at
+    }
+
+    /// `"…"` from `start`. After a dot that it touches it is a projection.
+    fn quoted(&mut self, start: usize) -> Option<usize> {
+        let text = self.text.as_bytes();
+        let mut close = start + 1;
+        while close < text.len() && text[close] != b'"' && text[close] != b'\n' {
+            close += 1;
+        }
+        if close >= text.len() || text[close] != b'"' {
+            return None;
+        }
+        let name = unquoted(&text[start + 1..close])?;
+        if self.touches(Tok::Dot, 0, start) {
+            let _ = self.out.pop();
+            self.push(Tok::Proj, name, 0, start - 1, close + 1);
+        } else {
+            self.push(Tok::Ident, name, 0, start, close + 1);
+        }
+        Some(close + 1)
+    }
+
+    fn dot(&mut self, start: usize) -> Option<usize> {
+        let text = self.text.as_bytes();
+        let touching = start > 0 && text[start - 1] != b' ' && text[start - 1] != b'\n';
+        let after = start + 1;
+        let end = word_end(text, after);
+        if touching && end > after {
+            if all_digits(&text[after..end]) && number(&text[after..end]).is_none() {
+                return None;
+            }
+            self.push(Tok::Proj, self.text[after..end].to_string(), 0, start, end);
+            return Some(end);
+        }
+        let ends_a_binder = after == text.len()
+            || text[after] == b' '
+            || text[after] == b'\n'
+            || (text[after] == b'{' && after + 1 < text.len() && text[after + 1] == b'-')
+            || (touching && text[after] == b'"');
+        if !ends_a_binder {
+            return None;
+        }
+        self.mark(Tok::Dot, start, after);
+        Some(after)
+    }
+
+    fn word(&mut self, start: usize) -> Option<usize> {
+        let text = self.text.as_bytes();
+        let end = word_end(text, start);
+        let word = &text[start..end];
+        // `x@k`, with no white space
+        if is_digit(word[0]) && self.touches(Tok::At, 0, start) && self.touches(Tok::Ident, 1, start - 1) {
+            if !all_digits(word) || word[0] == b'0' {
+                return None;
+            }
+            let k = number(word)?;
+            let _ = self.out.pop();
+            let name = self.out.pop()?;
+            self.push(Tok::Marked, name.name, k, name.start, end);
+            return Some(end);
+        }
+        let written = &self.text[start..end];
+        if let Some(tok) = keyword(written) {
+            self.mark(tok, start, end);
+        } else if all_digits(word) {
+            let n = number(word)?;
+            self.push(Tok::Num, String::new(), n, start, end);
+        } else {
+            self.push(Tok::Ident, written.to_string(), 0, start, end);
+        }
+        Some(end)
+    }
+
+    /// The token or the white space that starts at `i`: where it ends.
+    fn piece(&mut self, i: usize) -> Option<usize> {
+        let text = self.text.as_bytes();
+        let next = if i + 1 < text.len() { text[i + 1] } else { 0 };
+        let (c, len) = char_at(text, i);
+        if c == 32 || c == 10 {
+            self.skip(i, i + 1);
+            return Some(i + 1);
+        }
+        if text[i] == b'-' && next == b'-' {
+            let mut end = i;
+            while end < text.len() && text[end] != b'\n' {
+                end += 1;
+            }
+            return Some(end);
+        }
+        if text[i] == b'{' && next == b'-' {
+            let end = comment_end(text, i)?;
+            self.skip(i, end);
+            return Some(end);
+        }
+        if c == QUOTE {
+            return self.quoted(i);
+        }
+        if c == BACKSLASH {
+            let end = literal_end(text, i)?;
+            self.push(Tok::Lit, self.text[i + 1..end].to_string(), 0, i, end);
+            return Some(end);
+        }
+        if text[i] == b'.' {
+            return self.dot(i);
+        }
+        if text[i] == b'?' {
+            let mut end = i + 1;
+            while end < text.len() && is_digit(text[end]) {
+                end += 1;
+            }
+            self.mark(Tok::Hole, i, end);
+            return Some(end);
+        }
+        if let Some(tok) = punctuation(c) {
+            self.mark(tok, i, i + len);
+            return Some(i + len);
+        }
+        self.word(i)
+    }
+}
+
+/// The tokens of a text, or None if it is no core text.
+pub fn tokens(text: &str) -> Option<Vec<Token>> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let (c, len) = char_at(bytes, i);
+        if is_forbidden(c) {
+            return None;
+        }
+        i += len;
+    }
+    let mut lexer = Lexer { text, out: Vec::new(), line: 0, counted: 0, column: 0 };
+    i = 0;
+    while i < bytes.len() {
+        i = lexer.piece(i)?;
+    }
+    Some(lexer.out)
+}

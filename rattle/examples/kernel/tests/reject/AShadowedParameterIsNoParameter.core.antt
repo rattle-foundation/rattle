@@ -1,0 +1,7 @@
+-- expect: reject [Parse] D
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- sig-R3: a field of the parameter's name is another variable.
+
+data D (A : Type 0) : Type 1 where
+  c : (A : Type 0) → D A

@@ -1,0 +1,98 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The fragment: the kinds of node that have a rule, each named by the row of `theory.md`, `theory-data.md` or `theory-universe.md` that has it. Parentheses are only text. `hole` is
+-- the one kind without a row: the reader of names refuses it wherever it stands (`MetaInKernel`).
+from Prim.Native.Nat use ℕ
+use Rattle.kernel.specs.Texts as texts
+from Rattle.kernel.specs.Texts use
+    Clause, Declaration, Kind, LevelText, Name, Text, Texts, fields, node, nothing, text, texts_of
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- `literals`: whether the caller lets native literals through (Δ5)
+pub data HasRule (literals : Bool) : Kind → Type 0 where
+  J9_v1 : (a : Name) (b : ℕ) → HasRule literals (texts.variable a b)
+  Δ1 : (a : Name) (b : ℕ) (c : List LevelText) → HasRule literals (texts.instance_of a b c)
+  T4_1 : (a : LevelText) → HasRule literals (texts.universe a)
+  P1_f : (a : Name) → HasRule literals (texts.pi a)
+  P1_f_several : (a : List Name) → HasRule literals (texts.pi_of_several a)
+  P1_i : (a : ℕ) (b : Name) → HasRule literals (texts.lam a b)
+  P1_e : HasRule literals texts.app
+  Δ2_1 : (a : Name) → HasRule literals (texts.define a)
+  Δ2_3 : HasRule literals texts.the
+  P3_f : (a : List Name) → HasRule literals (texts.record_type a)
+  P3_f_sigma : (a : List Name) → HasRule literals (texts.sigma a)
+  P3_i : (a : List Name) → HasRule literals (texts.tuple a)
+  P3_e : (a : Name) (b : List LevelText) → HasRule literals (texts.project a b)
+  N7 : (a : Name) (b : List LevelText) → HasRule literals (texts.eliminator a b)
+  I1 : HasRule literals texts.interval
+  I1_zero : HasRule literals texts.dimension_zero
+  I1_one : HasRule literals texts.dimension_one
+  C1 : HasRule literals texts.cofibration
+  C4 : HasRule literals texts.equation
+  C6 : HasRule literals texts.both
+  C7 : HasRule literals texts.either
+  C8_top : HasRule literals texts.top
+  C8_bottom : HasRule literals texts.bottom
+  C9 : (a : Name) → HasRule literals (texts.symbol a)
+  C1_proof : HasRule literals texts.proof
+  J0_p : HasRule literals texts.star
+  J5_i : HasRule literals texts.lam_proof
+  P4_f : (a : List Name) → HasRule literals (texts.extension a)
+  P4_f_path_over : (a : Name) → HasRule literals (texts.path_over a)
+  P4_f_path : HasRule literals texts.path
+  P4_i : (a : Name) → HasRule literals (texts.cube a)
+  P4_e : HasRule literals texts.at_dimensions
+  J6_f : HasRule literals texts.extent
+  J6_i : HasRule literals texts.extent_in
+  J6_e : HasRule literals texts.extent_out
+  L2 : HasRule literals texts.system
+  H2 : (a : Name) → HasRule literals (texts.coerce a)
+  N5 : (a : Name) → HasRule literals (texts.coerce_formal a)
+  N6 : (a : Name) → HasRule literals (texts.coerce_total a)
+  H1 : (a : List Name) → HasRule literals (texts.compose a)
+  P6_f : HasRule literals texts.v_type
+  P6_i : HasRule literals texts.v_in
+  P6_e : HasRule literals texts.v_project
+  P7_i : (a : List Name) → HasRule literals (texts.box a)
+  P7_e : (a : List Name) → HasRule literals (texts.cap a)
+  no_row_hole : HasRule literals texts.hole
+  no_row_parentheses : HasRule literals texts.parentheses
+  Δ5_literal : (a : Name) → literals ≡ true → HasRule literals (texts.native_literal a)
+
+abbrev mutual
+  -- Each node of the term has a rule.
+  pub Inside : Bool → Text → Type 0
+  Inside literals (node kind ts) = HasRule literals kind × AllInside literals ts
+
+  pub AllInside : Bool → Texts → Type 0
+  AllInside _ nothing = Unit {0}
+  AllInside literals (text t ts) = Inside literals t × AllInside literals ts
+
+abbrev pub InsideDeclaration : Bool → Declaration → Type 0
+InsideDeclaration literals d =
+    AllInside literals (texts_of (fields d.parameters)) × AllInside literals (texts_of d.sort_types)
+    × AllInside literals (texts_of (fields d.constructors))
+
+abbrev pub Among : Name → List Name → Type 0
+Among _ [] = ⊥
+Among x (y ∷ rest) = (x ≡ y) ⊎ Among x rest
+
+-- An axiom has to be one that the caller allows by name (Δ5).
+abbrev pub InsideClause : Bool → List Name → Clause → Type 0
+InsideClause literals _ (texts.signature _ _ t) = Inside literals t
+InsideClause literals _ (texts.definition _ t) = Inside literals t
+InsideClause literals _ (texts.sealed_constant _ _ t) = Inside literals t
+InsideClause literals axioms (texts.assumed x _ t) = Among x axioms × Inside literals t
+InsideClause _ _ (texts.symbol_declaration _ none) = Unit {0}
+InsideClause literals _ (texts.symbol_declaration _ (some bound)) = Inside literals bound
+InsideClause literals _ (texts.data_declaration d) = InsideDeclaration literals d
+InsideClause literals _ (texts.record_declaration d) = InsideDeclaration literals d
+
+abbrev pub InsideFile : Bool → List Name → List Clause → Type 0
+InsideFile _ _ [] = Unit {0}
+InsideFile literals axioms (c ∷ rest) = InsideClause literals axioms c × InsideFile literals axioms rest

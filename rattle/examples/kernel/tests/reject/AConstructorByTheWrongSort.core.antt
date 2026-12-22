@@ -1,0 +1,11 @@
+-- expect: reject [UnboundName] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- signatures.md, "Names": `X.c` is X's constructor.
+
+data C : Type 0 | D : Type 0 where
+  c : C
+  d : D
+
+t : D
+t = C.d

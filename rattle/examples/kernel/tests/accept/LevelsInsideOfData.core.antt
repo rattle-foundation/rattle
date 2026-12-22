@@ -1,0 +1,27 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A field's type, an index and a hypothesis's index that mention the declaration's level, at another one.
+
+data N : Type 0 where
+  zero : N
+  suc : N → N
+
+record One {α} : Type α where
+
+data D {α} : Type α → Type (α + 1) where
+  c : D (One {α})
+  s : D (One {α}) → D (One {α})
+  many : (X : Type α) → (X → D (One {α})) → D X
+
+count {α} : (A : Type α) → D {α} A → N
+count = elim D {α, 0} (λ _ _. N) zero (λ _ h. suc h) (λ _ _ _. zero)
+
+steps : (x : D {1} (One {1})) (Q : N → Type 0) → Q (suc (count {1} (One {1}) x)) → Q (count {1} (One {1}) (s x))
+steps = λ x Q q. q
+
+all {α κ} : (P : (A : Type α) → D {α} A → Type κ) → P (One {α}) c → ((x : D {α} (One {α})) → P (One {α}) x → P (One {α}) (s x)) → ((X : Type α) (f : X → D {α} (One {α})) → ((x : X) → P (One {α}) (f x)) → P X (many X f)) → (A : Type α) (x : D {α} A) → P A x
+all = λ P p q r. elim D {α, κ} P p q r
+
+at-many : (P : (A : Type 2) → D {2} A → Type 0) (p : P (One {2}) c) (q : (x : D {2} (One {2})) → P (One {2}) x → P (One {2}) (s x)) (r : (X : Type 2) (f : X → D {2} (One {2})) → ((x : X) → P (One {2}) (f x)) → P X (many X f)) (X : Type 2) (f : X → D {2} (One {2})) (Q : P X (many X f) → Type 0) → Q (all {2, 0} P p q r X (many X f)) → Q (r X f (λ x. all {2, 0} P p q r (One {2}) (f x)))
+at-many = λ P p q r X f Q x. x

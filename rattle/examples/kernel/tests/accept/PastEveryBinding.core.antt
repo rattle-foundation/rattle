@@ -1,0 +1,13 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `x@k` that passes every binding of x is the item x.
+
+x : Type 1
+x = Type 0
+
+t : (x : Type 0) → Type 1
+t = λ x. x@1
+
+u : (x : Type 0) → (x : Type 0) → x@2
+u = λ x x. x

@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The type of a `let` has the value in place of the variable, so it says nothing of a variable that comes later.
+
+t : (A B : Type 0) (P : A → Type 0) (f : (x : A) → B → P x) (a : A) → B → (z : A) → P z
+t = λ A B P f a b z. (let y : A = a in f y) b

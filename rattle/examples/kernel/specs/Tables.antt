@@ -1,0 +1,30 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the table of definitions holds. Δ1, Δ6 and Δ7 of `antt/docs/kernel/theory.md` type a declaration in the empty context, so
+-- it is a closed term: nothing outside of it binds a variable of it, and it has no variable of a context.
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from Rattle.kernel.specs.Substitution use free_of, loose_of
+from Rattle.kernel.specs.Trees use Tree
+from Rattle.kernel.types use eval-Body, Assumed, Sealed, Symbol, Term
+
+abbrev pub IsClosed : Tree → Type 0
+IsClosed t = (loose_of t ≡ 0) × (free_of t ≡ 0)
+
+abbrev pub IsClosedBody : eval-Body Tree → Type 0
+IsClosedBody Assumed = Unit {0}
+IsClosedBody (Term t) = IsClosed t
+IsClosedBody (Sealed φ a) = IsClosed φ × IsClosed a
+IsClosedBody Symbol = Unit {0}
+
+abbrev pub IsClosedIfAny : Option Tree → Type 0
+IsClosedIfAny none = Unit {0}
+IsClosedIfAny (some t) = IsClosed t
+
+-- Each entry has only the variables of n binders and of the entries before it.
+abbrev pub IsTelescope : ℕ → List (ℕ × Tree) → Type 0
+IsTelescope n [] = Unit {0}
+IsTelescope n (f ∷ rest) = (loose_of f.1 ≤ n) × (free_of f.1 ≡ 0) × IsTelescope (suc n) rest

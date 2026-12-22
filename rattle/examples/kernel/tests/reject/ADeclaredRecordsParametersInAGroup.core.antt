@@ -1,0 +1,6 @@
+-- expect: reject [Parse] -
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The parameters of a declaration are written one by one.
+
+record R (A B : Type 0) : Type 0 where

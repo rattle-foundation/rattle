@@ -1,0 +1,28 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Leibniz's equality, and that it is symmetric and transitive and goes under functions.
+
+Eq {α β} : (A : Type α) → A → A → Type (α ⊔ (β + 1))
+Eq = λ A x y. (P : A → Type β) → P x → P y
+
+refl {α β} : (A : Type α) (x : A) → Eq {α, β} A x x
+refl = λ A x P p. p
+
+sym {α β} : (A : Type α) (x y : A) → Eq {α, α ⊔ (β + 1)} A x y → Eq {α, β} A y x
+sym = λ A x y e. e (λ z. Eq {α, β} A z x) (refl {α, β} A x)
+
+trans {α β} : (A : Type α) (x y z : A) → Eq {α, β} A x y → Eq {α, β} A y z → Eq {α, β} A x z
+trans = λ A x y z e f P p. f P (e P p)
+
+cong {α β γ} : (A : Type α) (B : Type β) (f : A → B) (x y : A) → Eq {α, γ} A x y → Eq {β, γ} B (f x) (f y)
+cong = λ A B f x y e P. e (λ z. P (f z))
+
+transport {α β} : (A : Type α) (B : A → Type β) (x y : A) → Eq {α, β} A x y → B x → B y
+transport = λ A B x y e. e B
+
+compose {α β γ} : (A : Type α) (B : Type β) (C : Type γ) → (B → C) → (A → B) → A → C
+compose = λ A B C g f x. g (f x)
+
+assoc {α} : (A B C D : Type α) (h : C → D) (g : B → C) (f : A → B) → Eq {α, α} (A → D) (compose {α, α, α} A C D h (compose {α, α, α} A B C g f)) (compose {α, α, α} A B D (compose {α, α, α} B C D h g) f)
+assoc = λ A B C D h g f. refl {α, α} (A → D) (λ x. h (g (f x)))

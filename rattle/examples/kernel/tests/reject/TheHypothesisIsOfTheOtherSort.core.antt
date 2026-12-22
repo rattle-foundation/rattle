@@ -1,0 +1,11 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- E1: a hypothesis is by the eliminator of the field's own sort.
+
+data C : Type 0 | D : Type 0 where
+  c : D → C
+  d : D
+
+t : (A : Type 0) (P : A → Type 0) (a b : A) → P b → P (elim C {0} (λ _. A) (λ _. A) (λ _ h. h) a (c d))
+t = λ A P a b p. p

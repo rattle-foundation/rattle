@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: a later field's type is compared over the earlier fields, each at its own place: g a is not g b, and f x would be f y.
+
+t : (A : Type 0) (Q : A → Type 0) (a b : A) → {f : {} → A; g : A → A; w : Q (g a)} → {f : {} → A; g : A → A; w : Q (g b)}
+t = λ A Q a b r. r

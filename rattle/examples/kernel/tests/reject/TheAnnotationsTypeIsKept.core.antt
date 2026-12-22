@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- `the A t` is of type A, not of the type that is wanted.
+
+t : (A B : Type 0) → A → B
+t = λ A B a. the A a

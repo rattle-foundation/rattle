@@ -1,0 +1,7 @@
+-- expect: reject [FieldMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The third label of a literal is not the type's.
+
+t : {a : Type 1; b : Type 1; c : Type 1}
+t = record {a = Type 0; b = Type 0; d = Type 0}

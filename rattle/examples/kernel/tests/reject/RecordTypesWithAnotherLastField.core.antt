@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: each field's type is compared, not the first alone.
+
+t : (A B : Type 0) → {f : A; g : A} → {f : A; g : B}
+t = λ A B r. r

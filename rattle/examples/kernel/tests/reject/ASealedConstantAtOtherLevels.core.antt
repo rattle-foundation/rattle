@@ -1,0 +1,14 @@
+-- expect: reject [TypeMismatch] bad
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Two references to one constant are equal at equal levels alone.
+
+symbol p
+
+sealed T {a b} : Sub (Type 1) [Υ p ↦ Type 0]
+
+good : [Υ p] → T {0, 1} → T {1, 0}
+good = λ [Υ p]. λ x. x
+
+bad : T {0, 1} → T {1, 0}
+bad = λ x. x

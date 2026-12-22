@@ -1,0 +1,905 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The grammar of core text, one function to a level of it (antt/crates/antt-text/src/parser.rs states it). `None` is a text that is not in the
+//! grammar; nothing is passed over.
+
+use crate::lexer::{Tok, Token, tokens};
+use crate::tree::{BinderSort, Clause, DataClause, Raw, RawLevel, Refusal, Side, Tube};
+
+/// How many terms may be nested. A deeper text meets a limit, and not the end of the stack.
+const DEPTH: usize = 4000;
+
+struct Parser {
+    toks: Vec<Token>,
+    pos: usize,
+    /// Inside a `let`'s type, where `=` ends the type
+    no_eq: bool,
+    depth: usize,
+    too_deep: bool,
+}
+
+fn boxed(t: Raw) -> Box<Raw> {
+    Box::new(t)
+}
+
+impl Parser {
+    fn new(toks: Vec<Token>) -> Parser {
+        Parser { toks, pos: 0, no_eq: false, depth: 0, too_deep: false }
+    }
+
+    fn at(&self, k: usize) -> Tok {
+        if self.pos + k < self.toks.len() { self.toks[self.pos + k].tok } else { Tok::End }
+    }
+
+    fn peek(&self) -> Tok {
+        self.at(0)
+    }
+
+    fn eat(&mut self, tok: Tok) -> bool {
+        let found = self.peek() == tok;
+        if found {
+            self.pos += 1;
+        }
+        found
+    }
+
+    fn expect(&mut self, tok: Tok) -> Option<()> {
+        if self.eat(tok) { Some(()) } else { None }
+    }
+
+    fn name(&mut self) -> Option<String> {
+        self.expect(Tok::Ident)?;
+        Some(self.toks[self.pos - 1].name.clone())
+    }
+
+    /// The names that stand here, perhaps none.
+    fn names(&mut self) -> Option<Vec<String>> {
+        let mut found = Vec::new();
+        while self.peek() == Tok::Ident {
+            found.push(self.name()?);
+        }
+        Some(found)
+    }
+
+    fn number(&mut self) -> Option<u32> {
+        self.expect(Tok::Num)?;
+        Some(self.toks[self.pos - 1].number)
+    }
+
+    fn enter(&mut self) -> Option<()> {
+        self.depth += 1;
+        if self.depth > DEPTH {
+            self.too_deep = true;
+            return None;
+        }
+        Some(())
+    }
+
+    // Levels.
+
+    fn level(&mut self) -> Option<RawLevel> {
+        self.enter()?;
+        let mut l = self.level_atom()?;
+        if self.eat(Tok::Plus) {
+            l = RawLevel::Plus(Box::new(l), self.number()?);
+        }
+        if self.eat(Tok::Max) {
+            l = RawLevel::Max(Box::new(l), Box::new(self.level()?));
+        }
+        self.depth -= 1;
+        Some(l)
+    }
+
+    fn level_atom(&mut self) -> Option<RawLevel> {
+        if self.eat(Tok::LParen) {
+            let l = self.level()?;
+            self.expect(Tok::RParen)?;
+            return Some(l);
+        }
+        if self.peek() == Tok::Num {
+            return Some(RawLevel::Num(self.number()?));
+        }
+        Some(RawLevel::Var(self.name()?))
+    }
+
+    /// Whether `{ℓ, …}` follows, and not a record type `{f : A; …}` or `{}`.
+    fn level_args_follow(&self) -> bool {
+        let label = self.at(1) == Tok::Ident || self.at(1) == Tok::Num;
+        self.peek() == Tok::LBrace && self.at(1) != Tok::RBrace && !(label && self.at(2) == Tok::Colon)
+    }
+
+    fn level_args(&mut self) -> Option<Vec<RawLevel>> {
+        self.expect(Tok::LBrace)?;
+        let mut levels = Vec::new();
+        levels.push(self.level()?);
+        while self.eat(Tok::Comma) {
+            levels.push(self.level()?);
+        }
+        self.expect(Tok::RBrace)?;
+        Some(levels)
+    }
+
+    // Terms.
+
+    fn term(&mut self) -> Option<Raw> {
+        self.enter()?;
+        let t = match self.peek() {
+            Tok::Lambda => self.lambda()?,
+            Tok::LAngle => self.path_lambda()?,
+            Tok::Let => self.let_in()?,
+            _ => {
+                if self.is_binder() {
+                    self.binders_and_type()?
+                } else {
+                    let a = self.cof()?;
+                    self.after_domain(a)?
+                }
+            }
+        };
+        self.depth -= 1;
+        Some(t)
+    }
+
+    /// `term` inside brackets, where an equation is a cofibration again.
+    fn term_in_brackets(&mut self) -> Option<Raw> {
+        let saved = self.no_eq;
+        self.no_eq = false;
+        let t = self.term()?;
+        self.no_eq = saved;
+        Some(t)
+    }
+
+    fn cof_in_brackets(&mut self) -> Option<Raw> {
+        let saved = self.no_eq;
+        self.no_eq = false;
+        let t = self.cof()?;
+        self.no_eq = saved;
+        Some(t)
+    }
+
+    /// `a × …`, `a → b`, or `a` alone.
+    fn after_domain(&mut self, a: Raw) -> Option<Raw> {
+        if self.peek() == Tok::Times {
+            return self.product("_".to_string(), a);
+        }
+        self.arrow(a)
+    }
+
+    fn arrow(&mut self, a: Raw) -> Option<Raw> {
+        if !self.eat(Tok::Arrow) {
+            return Some(a);
+        }
+        let b = self.term()?;
+        Some(Raw::Pi("_".to_string(), boxed(a), boxed(b)))
+    }
+
+    fn lambda(&mut self) -> Option<Raw> {
+        self.expect(Tok::Lambda)?;
+        if self.eat(Tok::LBrack) {
+            let phi = self.cof_in_brackets()?;
+            self.expect(Tok::RBrack)?;
+            self.expect(Tok::Dot)?;
+            let body = self.term()?;
+            return Some(Raw::LamP(boxed(phi), boxed(body)));
+        }
+        let mut binders: Vec<(BinderSort, String)> = Vec::new();
+        loop {
+            if self.peek() == Tok::Ident {
+                binders.push((BinderSort::Term, self.name()?));
+            } else if self.eat(Tok::LParen) {
+                let names = self.names()?;
+                self.expect(Tok::Colon)?;
+                let sort = if self.eat(Tok::Interval) {
+                    BinderSort::Interval
+                } else {
+                    self.expect(Tok::Cof)?;
+                    BinderSort::Cof
+                };
+                self.expect(Tok::RParen)?;
+                if names.len() == 0 {
+                    return None;
+                }
+                for x in names {
+                    binders.push((sort, x));
+                }
+            } else {
+                break;
+            }
+        }
+        if binders.len() == 0 {
+            return None;
+        }
+        self.expect(Tok::Dot)?;
+        let mut body = self.term()?;
+        while let Some((sort, x)) = binders.pop() {
+            body = Raw::Lam(sort, x, boxed(body));
+        }
+        Some(body)
+    }
+
+    fn path_lambda(&mut self) -> Option<Raw> {
+        self.expect(Tok::LAngle)?;
+        let mut binders = self.names()?;
+        self.expect(Tok::RAngle)?;
+        if binders.len() == 0 {
+            return None;
+        }
+        let mut body = self.term()?;
+        while let Some(x) = binders.pop() {
+            body = Raw::PLam(x, boxed(body));
+        }
+        Some(body)
+    }
+
+    fn let_in(&mut self) -> Option<Raw> {
+        self.expect(Tok::Let)?;
+        let x = self.name()?;
+        self.expect(Tok::Colon)?;
+        let saved = self.no_eq;
+        self.no_eq = true;
+        let a = self.term()?;
+        self.no_eq = saved;
+        self.expect(Tok::Eq)?;
+        let t = self.term()?;
+        self.expect(Tok::In)?;
+        let u = self.term()?;
+        Some(Raw::Let(x, boxed(a), boxed(t), boxed(u)))
+    }
+
+    /// Whether `(x … : ` stands here.
+    fn is_binder(&self) -> bool {
+        if self.peek() != Tok::LParen {
+            return false;
+        }
+        let mut k = 1;
+        while self.at(k) == Tok::Ident {
+            k += 1;
+        }
+        k > 1 && self.at(k) == Tok::Colon
+    }
+
+    fn binder(&mut self) -> Option<(Vec<String>, Raw)> {
+        self.expect(Tok::LParen)?;
+        let names = self.names()?;
+        self.expect(Tok::Colon)?;
+        let a = self.term_in_brackets()?;
+        self.expect(Tok::RParen)?;
+        Some((names, a))
+    }
+
+    fn binders_and_type(&mut self) -> Option<Raw> {
+        let mut groups: Vec<(Vec<String>, Raw)> = Vec::new();
+        while self.is_binder() {
+            groups.push(self.binder()?);
+        }
+        if self.peek() == Tok::Times {
+            if groups.len() > 1 {
+                return None;
+            }
+            let (mut names, a) = groups.pop()?;
+            let x = names.pop()?;
+            if names.len() > 0 {
+                return None;
+            }
+            return self.product(x, a);
+        }
+        self.expect(Tok::Arrow)?;
+        let mut b = self.term()?;
+        while let Some((mut names, a)) = groups.pop() {
+            b = if names.len() == 1 {
+                Raw::Pi(names.pop()?, boxed(a), boxed(b))
+            } else {
+                Raw::Pis(names, boxed(a), boxed(b))
+            };
+        }
+        Some(b)
+    }
+
+    /// The rest of a `×` type after its first component. A last component with a name may not stand before `→`, which would not bind it.
+    fn product(&mut self, x: String, a: Raw) -> Option<Raw> {
+        let mut parts = Vec::new();
+        parts.push((x, a));
+        let mut last_named = false;
+        while self.eat(Tok::Times) {
+            last_named = self.is_binder();
+            if last_named {
+                let (mut names, b) = self.binder()?;
+                let y = names.pop()?;
+                if names.len() > 0 {
+                    return None;
+                }
+                parts.push((y, b));
+            } else {
+                parts.push(("_".to_string(), self.cof()?));
+            }
+        }
+        if last_named && self.peek() == Tok::Arrow {
+            return None;
+        }
+        self.arrow(Raw::Sigma(parts))
+    }
+
+    fn cof(&mut self) -> Option<Raw> {
+        let mut a = self.conjunction()?;
+        while self.eat(Tok::Or) {
+            let b = self.conjunction()?;
+            a = Raw::CofOr(boxed(a), boxed(b));
+        }
+        Some(a)
+    }
+
+    fn conjunction(&mut self) -> Option<Raw> {
+        let mut a = self.equation()?;
+        while self.eat(Tok::And) {
+            let b = self.equation()?;
+            a = Raw::CofAnd(boxed(a), boxed(b));
+        }
+        Some(a)
+    }
+
+    fn equation(&mut self) -> Option<Raw> {
+        let a = self.app()?;
+        if self.no_eq || !self.eat(Tok::Eq) {
+            return Some(a);
+        }
+        let b = self.app()?;
+        Some(Raw::CofEq(boxed(a), boxed(b)))
+    }
+
+    /// `(i. A)`
+    fn line(&mut self) -> Option<(String, Raw)> {
+        self.expect(Tok::LParen)?;
+        let x = self.name()?;
+        self.expect(Tok::Dot)?;
+        let a = self.term()?;
+        self.expect(Tok::RParen)?;
+        Some((x, a))
+    }
+
+    /// What follows a face's cofibration, or the end of the system. True: another face stands here.
+    fn face_follows(&mut self, first: bool) -> Option<bool> {
+        if first {
+            return Some(!self.eat(Tok::RBrack));
+        }
+        if self.eat(Tok::Bar) {
+            return Some(true);
+        }
+        self.expect(Tok::RBrack)?;
+        Some(false)
+    }
+
+    /// `φ ↦ t | …]`
+    fn faces(&mut self) -> Option<Vec<(Raw, Raw)>> {
+        let saved = self.no_eq;
+        self.no_eq = false;
+        let mut out = Vec::new();
+        while self.face_follows(out.len() == 0)? {
+            let phi = self.cof()?;
+            self.expect(Tok::MapsTo)?;
+            out.push((phi, self.term()?));
+        }
+        self.no_eq = saved;
+        Some(out)
+    }
+
+    /// `[φ ↦ i. t | …]`
+    fn tubes(&mut self) -> Option<Vec<Tube>> {
+        self.expect(Tok::LBrack)?;
+        let saved = self.no_eq;
+        self.no_eq = false;
+        let mut out = Vec::new();
+        while self.face_follows(out.len() == 0)? {
+            let phi = self.cof()?;
+            self.expect(Tok::MapsTo)?;
+            let x = self.name()?;
+            self.expect(Tok::Dot)?;
+            out.push(Tube { face: phi, dimension: x, body: self.term()? });
+        }
+        self.no_eq = saved;
+        Some(out)
+    }
+
+    /// `[φ ↦ (i. B) u | …]`
+    fn sides(&mut self) -> Option<Vec<Side>> {
+        self.expect(Tok::LBrack)?;
+        let saved = self.no_eq;
+        self.no_eq = false;
+        let mut out = Vec::new();
+        while self.face_follows(out.len() == 0)? {
+            let phi = self.cof()?;
+            self.expect(Tok::MapsTo)?;
+            let (x, b) = self.line()?;
+            out.push(Side { face: phi, dimension: x, line: b, element: self.proj()? });
+        }
+        self.no_eq = saved;
+        Some(out)
+    }
+
+    fn starts_atom(&self) -> bool {
+        matches!(
+            self.peek(),
+            Tok::Ident
+                | Tok::Marked
+                | Tok::Hole
+                | Tok::LParen
+                | Tok::LBrace
+                | Tok::Record
+                | Tok::LBrack
+                | Tok::Num
+                | Tok::Interval
+                | Tok::Cof
+                | Tok::Top
+                | Tok::Bot
+                | Tok::Star
+                | Tok::Elim
+        )
+    }
+
+    fn app(&mut self) -> Option<Raw> {
+        self.enter()?;
+        let t = if self.starts_atom() {
+            let opens = self.peek() == Tok::LParen;
+            let head = self.proj()?;
+            let closes = self.toks[self.pos - 1].tok == Tok::RParen;
+            // parentheses end an application: in `(c t) u` the constructor c has the one field
+            let head = if opens && closes && self.starts_atom() { Raw::Paren(boxed(head)) } else { head };
+            self.app_rest(head)?
+        } else {
+            match self.peek() {
+                Tok::Ext | Tok::PathP | Tok::Path | Tok::Sub | Tok::Sym | Tok::Type => self.closed_form()?,
+                _ => {
+                    let head = self.keyword_head()?;
+                    self.app_rest(head)?
+                }
+            }
+        };
+        self.depth -= 1;
+        Some(t)
+    }
+
+    /// The arguments after a head. `e @ r …` binds looser than application, and every atom after `@` is a dimension.
+    fn app_rest(&mut self, mut f: Raw) -> Option<Raw> {
+        loop {
+            if self.starts_atom() {
+                f = Raw::App(boxed(f), boxed(self.proj()?));
+            } else if self.eat(Tok::At) {
+                let mut dims = Vec::new();
+                dims.push(self.atom()?);
+                while self.starts_atom() {
+                    dims.push(self.atom()?);
+                }
+                f = Raw::ExtApp(boxed(f), dims);
+            } else {
+                return Some(f);
+            }
+        }
+    }
+
+    /// The forms that take no argument.
+    fn closed_form(&mut self) -> Option<Raw> {
+        let tok = self.peek();
+        self.pos += 1;
+        match tok {
+            Tok::Ext => {
+                self.expect(Tok::LParen)?;
+                let names = self.names()?;
+                self.expect(Tok::Dot)?;
+                if names.len() == 0 {
+                    return None;
+                }
+                let a = self.term()?;
+                self.expect(Tok::RParen)?;
+                self.expect(Tok::LBrack)?;
+                Some(Raw::Ext(names, boxed(a), self.faces()?))
+            }
+            Tok::PathP => {
+                let (x, a) = self.line()?;
+                let left = self.proj()?;
+                Some(Raw::PathP(x, boxed(a), boxed(left), boxed(self.proj()?)))
+            }
+            Tok::Path => {
+                let a = self.proj()?;
+                let left = self.proj()?;
+                Some(Raw::Path(boxed(a), boxed(left), boxed(self.proj()?)))
+            }
+            Tok::Sub => {
+                let a = self.proj()?;
+                self.expect(Tok::LBrack)?;
+                let phi = self.cof_in_brackets()?;
+                self.expect(Tok::MapsTo)?;
+                let u = self.term_in_brackets()?;
+                self.expect(Tok::RBrack)?;
+                Some(Raw::SubTy(boxed(a), boxed(phi), boxed(u)))
+            }
+            Tok::Sym => Some(Raw::CofSym(self.name()?)),
+            _ => Some(Raw::Type(self.level_atom()?)),
+        }
+    }
+
+    fn projs(&mut self, n: usize) -> Option<Vec<Raw>> {
+        let mut out = Vec::new();
+        while out.len() < n {
+            out.push(self.proj()?);
+        }
+        Some(out)
+    }
+
+    /// The forms that begin with a keyword and may head an application.
+    fn keyword_head(&mut self) -> Option<Raw> {
+        let tok = self.peek();
+        if tok == Tok::End {
+            return None;
+        }
+        self.pos += 1;
+        match tok {
+            Tok::The => {
+                let a = self.proj()?;
+                Some(Raw::The(boxed(a), boxed(self.proj()?)))
+            }
+            Tok::Coe | Tok::FCoe => {
+                let r = self.proj()?;
+                let s = self.proj()?;
+                let (x, a) = self.line()?;
+                let t = self.proj()?;
+                Some(if tok == Tok::Coe {
+                    Raw::Coe(boxed(r), boxed(s), x, boxed(a), boxed(t))
+                } else {
+                    Raw::FCoe(boxed(r), boxed(s), x, boxed(a), boxed(t))
+                })
+            }
+            Tok::TCoe => {
+                let r = self.proj()?;
+                let s = self.proj()?;
+                let (x, a) = self.line()?;
+                self.expect(Tok::LAngle)?;
+                let mut indices = Vec::new();
+                if self.peek() != Tok::RAngle {
+                    indices.push(self.term_in_brackets()?);
+                    while self.eat(Tok::Comma) {
+                        indices.push(self.term_in_brackets()?);
+                    }
+                }
+                self.expect(Tok::RAngle)?;
+                Some(Raw::TCoe(boxed(r), boxed(s), x, boxed(a), indices, boxed(self.proj()?)))
+            }
+            Tok::HCom | Tok::Cap => {
+                let r = self.proj()?;
+                let s = self.proj()?;
+                let a = self.proj()?;
+                let tubes = self.tubes()?;
+                let t = self.proj()?;
+                Some(if tok == Tok::HCom {
+                    Raw::HCom(boxed(r), boxed(s), boxed(a), tubes, boxed(t))
+                } else {
+                    Raw::Cap(boxed(r), boxed(s), boxed(a), tubes, boxed(t))
+                })
+            }
+            Tok::Box => {
+                let r = self.proj()?;
+                let s = self.proj()?;
+                let a = self.proj()?;
+                let sides = self.sides()?;
+                Some(Raw::Box(boxed(r), boxed(s), boxed(a), sides, boxed(self.proj()?)))
+            }
+            Tok::InS => Some(Raw::InS(boxed(self.proj()?))),
+            Tok::OutS => Some(Raw::OutS(boxed(self.proj()?))),
+            Tok::V => Some(Raw::V(self.projs(4)?)),
+            Tok::VIn => Some(Raw::VIn(self.projs(6)?)),
+            Tok::VProj => Some(Raw::VProj(self.projs(5)?)),
+            Tok::Lit => Some(Raw::Lit(self.toks[self.pos - 1].name.clone())),
+            _ => None,
+        }
+    }
+
+    /// An atom and the projections after it.
+    fn proj(&mut self) -> Option<Raw> {
+        let mut in_parentheses = self.peek() == Tok::LParen;
+        let mut t = self.atom()?;
+        // level arguments stand after the one label that follows a name, `X.c {ℓ}`
+        let mut after_a_name = !in_parentheses && matches!(t, Raw::Var(_, _));
+        while self.eat(Tok::Proj) {
+            let label = self.toks[self.pos - 1].name.clone();
+            if in_parentheses {
+                t = Raw::Paren(boxed(t));
+            }
+            let levels = if after_a_name && self.level_args_follow() { self.level_args()? } else { Vec::new() };
+            t = Raw::Proj(boxed(t), label, levels);
+            in_parentheses = false;
+            after_a_name = false;
+        }
+        Some(t)
+    }
+
+    fn atom(&mut self) -> Option<Raw> {
+        self.enter()?;
+        let tok = self.peek();
+        if tok == Tok::End {
+            return None;
+        }
+        self.pos += 1;
+        let t = match tok {
+            Tok::LParen => {
+                let t = self.term_in_brackets()?;
+                self.expect(Tok::RParen)?;
+                t
+            }
+            Tok::Ident | Tok::Marked => {
+                let name = self.toks[self.pos - 1].name.clone();
+                let past = self.toks[self.pos - 1].number;
+                if self.level_args_follow() { Raw::Inst(name, past, self.level_args()?) } else { Raw::Var(name, past) }
+            }
+            Tok::Hole => Raw::Hole,
+            Tok::Interval => Raw::I,
+            Tok::Cof => Raw::CofTy,
+            Tok::Top => Raw::CofTop,
+            Tok::Bot => Raw::CofBot,
+            Tok::Star => Raw::Star,
+            Tok::Num => match self.toks[self.pos - 1].number {
+                0 => Raw::I0,
+                1 => Raw::I1,
+                _ => return None,
+            },
+            Tok::LBrack => self.bracket()?,
+            Tok::Elim => {
+                let x = self.name()?;
+                Raw::Elim(x, if self.peek() == Tok::LBrace { self.level_args()? } else { Vec::new() })
+            }
+            Tok::LBrace => Raw::RecTy(self.fields(Tok::Colon)?),
+            Tok::Record => {
+                self.expect(Tok::LBrace)?;
+                Raw::Rec(self.fields(Tok::Eq)?)
+            }
+            _ => return None,
+        };
+        self.depth -= 1;
+        Some(t)
+    }
+
+    /// `f : A; …}` or `f = t; …}`
+    fn fields(&mut self, between: Tok) -> Option<Vec<(String, Raw)>> {
+        let mut out = Vec::new();
+        if self.eat(Tok::RBrace) {
+            return Some(out);
+        }
+        loop {
+            let label = if self.peek() == Tok::Num { self.number()?.to_string() } else { self.name()? };
+            self.expect(between)?;
+            let t = if between == Tok::Colon { self.term_in_brackets()? } else { self.term()? };
+            out.push((label, t));
+            if !self.eat(Tok::Semi) {
+                self.expect(Tok::RBrace)?;
+                return Some(out);
+            }
+        }
+    }
+
+    /// After `[`: `]`, `φ]` or `φ ↦ t | …]`
+    fn bracket(&mut self) -> Option<Raw> {
+        if self.eat(Tok::RBrack) {
+            return Some(Raw::Sys(Vec::new()));
+        }
+        let phi = self.cof_in_brackets()?;
+        if self.eat(Tok::RBrack) {
+            return Some(Raw::PrfTy(boxed(phi)));
+        }
+        self.expect(Tok::MapsTo)?;
+        let mut parts = Vec::new();
+        parts.push((phi, self.term_in_brackets()?));
+        while self.face_follows(false)? {
+            let phi = self.cof_in_brackets()?;
+            self.expect(Tok::MapsTo)?;
+            parts.push((phi, self.term_in_brackets()?));
+        }
+        Some(Raw::Sys(parts))
+    }
+
+    // Declarations.
+
+    fn level_params(&mut self) -> Option<Vec<String>> {
+        if !self.eat(Tok::LBrace) {
+            return Some(Vec::new());
+        }
+        let names = self.names()?;
+        self.expect(Tok::RBrace)?;
+        let mut i = 0;
+        while i < names.len() {
+            if names[..i].contains(&names[i]) {
+                return None;
+            }
+            i += 1;
+        }
+        if names.len() == 0 { None } else { Some(names) }
+    }
+
+    fn typed(&mut self) -> Option<(String, Vec<String>, Raw)> {
+        let name = self.name()?;
+        let levels = self.level_params()?;
+        self.expect(Tok::Colon)?;
+        Some((name, levels, self.term()?))
+    }
+
+    fn clause(&mut self) -> Option<Clause> {
+        if self.eat(Tok::Data) {
+            return Some(Clause::Data(self.data(true)?));
+        }
+        if self.peek() == Tok::Record && self.at(1) == Tok::Ident {
+            self.pos += 1;
+            return Some(Clause::Record(self.data(false)?));
+        }
+        if self.eat(Tok::Symbol) {
+            let name = self.name()?;
+            let bounded = self.peek() == Tok::Ident && self.toks[self.pos].name.as_str() == "≤";
+            if !bounded {
+                return Some(Clause::Symbol(name, None));
+            }
+            self.pos += 1;
+            return Some(Clause::Symbol(name, Some(self.term()?)));
+        }
+        if self.eat(Tok::Sealed) {
+            let (name, levels, ty) = self.typed()?;
+            return Some(Clause::Sealed(name, levels, ty));
+        }
+        if self.eat(Tok::Axiom) {
+            let (name, levels, ty) = self.typed()?;
+            return Some(Clause::Axiom(name, levels, ty));
+        }
+        if self.at(1) == Tok::Eq {
+            let name = self.name()?;
+            self.expect(Tok::Eq)?;
+            return Some(Clause::Def(name, self.term()?));
+        }
+        let (name, levels, ty) = self.typed()?;
+        Some(Clause::Sig(name, levels, ty))
+    }
+
+    fn data(&mut self, is_data: bool) -> Option<DataClause> {
+        let head_line = self.toks[self.pos - 1].line;
+        let mut names = Vec::new();
+        names.push(self.name()?);
+        while is_data && self.eat(Tok::Bar) {
+            names.push(self.name()?);
+        }
+        let shared = names.len() > 1;
+        let level_params = self.level_params()?;
+        let mut params = Vec::new();
+        while self.is_binder() {
+            let (mut xs, a) = self.binder()?;
+            let x = xs.pop()?;
+            if xs.len() > 0 {
+                return None;
+            }
+            params.push((x, a));
+        }
+        self.expect(Tok::Colon)?;
+        let mut sort_types = Vec::new();
+        sort_types.push(self.term()?);
+        while is_data && self.eat(Tok::Bar) {
+            if shared {
+                return None;
+            }
+            names.push(self.name()?);
+            self.expect(Tok::Colon)?;
+            sort_types.push(self.term()?);
+        }
+        self.expect(Tok::Where)?;
+        let constructors = self.constructors(head_line)?;
+        Some(DataClause { names, level_params, params, sort_types, constructors })
+    }
+
+    /// One to a line, each at the first one's column; a line that is indented deeper goes on with the one above.
+    fn constructors(&mut self, head_line: usize) -> Option<Vec<(String, Raw)>> {
+        let mut out = Vec::new();
+        if self.peek() == Tok::End {
+            return Some(out);
+        }
+        if self.toks[self.pos].line == head_line {
+            return None;
+        }
+        let column = self.toks[self.pos].column;
+        let mut blocks: Vec<Vec<Token>> = Vec::new();
+        let mut line = head_line;
+        while self.pos < self.toks.len() {
+            let token = self.toks[self.pos].clone();
+            self.pos += 1;
+            if token.line != line {
+                if token.column < column {
+                    return None;
+                }
+                if token.column == column {
+                    blocks.push(Vec::new());
+                }
+                line = token.line;
+            }
+            blocks.last_mut()?.push(token);
+        }
+        for block in blocks {
+            let mut parser = Parser::new(block);
+            let read = parser.constructor();
+            self.too_deep = self.too_deep || parser.too_deep;
+            out.push(read?);
+        }
+        Some(out)
+    }
+
+    fn constructor(&mut self) -> Option<(String, Raw)> {
+        let name = self.name()?;
+        self.expect(Tok::Colon)?;
+        let ty = self.term()?;
+        self.expect_end()?;
+        Some((name, ty))
+    }
+
+    fn expect_end(&self) -> Option<()> {
+        if self.peek() == Tok::End { Some(()) } else { None }
+    }
+}
+
+/// The name of the declaration that a block begins, for a refusal.
+fn item_of(block: &[Token]) -> String {
+    let mut i = 0;
+    while i < block.len() && i < 2 {
+        if block[i].tok == Tok::Ident {
+            return block[i].name.clone();
+        }
+        i += 1;
+    }
+    "-".to_string()
+}
+
+fn parse_error(item: String) -> Refusal {
+    Refusal::Reject("Parse".to_string(), item)
+}
+
+fn clause_of(block: Vec<Token>) -> Result<Clause, Refusal> {
+    let item = item_of(&block);
+    let mut parser = Parser::new(block);
+    let read = parser.clause();
+    if parser.too_deep {
+        return Err(Refusal::Limit("nesting".to_string()));
+    }
+    match read {
+        Some(clause) if parser.peek() == Tok::End => Ok(clause),
+        _ => Err(parse_error(item)),
+    }
+}
+
+/// The declaration blocks of a text, in order.
+pub fn parse(text: &str) -> Result<Vec<Clause>, Refusal> {
+    let Some(toks) = tokens(text) else {
+        return Err(parse_error("-".to_string()));
+    };
+    let mut clauses = Vec::new();
+    let mut block: Vec<Token> = Vec::new();
+    for token in toks {
+        if token.column == 0 && block.len() > 0 {
+            clauses.push(clause_of(block)?);
+            block = Vec::new();
+        } else if token.column > 0 && block.len() == 0 {
+            // it belongs to no declaration
+            return Err(parse_error("-".to_string()));
+        }
+        block.push(token);
+    }
+    if block.len() > 0 {
+        clauses.push(clause_of(block)?);
+    }
+    signatures_are_followed(&clauses)?;
+    Ok(clauses)
+}
+
+/// `x : A` stands right before `x = t`, and neither stands alone.
+fn signatures_are_followed(clauses: &[Clause]) -> Result<(), Refusal> {
+    let mut waiting: Option<String> = None;
+    for clause in clauses {
+        let defines = if let Clause::Def(name, _) = clause { Some(name.clone()) } else { None };
+        if waiting != defines {
+            return Err(parse_error(waiting.or(defines).unwrap_or_default()));
+        }
+        waiting = if let Clause::Sig(name, _, _) = clause { Some(name.clone()) } else { None };
+    }
+    match waiting {
+        Some(name) => Err(parse_error(name)),
+        None => Ok(()),
+    }
+}

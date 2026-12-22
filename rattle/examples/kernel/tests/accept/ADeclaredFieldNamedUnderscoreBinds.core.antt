@@ -1,0 +1,8 @@
+-- expect: accept
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A declared record's field binds whatever its name.
+
+record R : Type 1 where
+  _ : Type 0
+  x : _

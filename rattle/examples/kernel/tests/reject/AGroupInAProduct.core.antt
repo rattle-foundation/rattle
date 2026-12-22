@@ -1,0 +1,7 @@
+-- expect: reject [Parse] -
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- The parts of a product are written one by one.
+
+t : Type 1
+t = Type 0 × (x y : Type 0)

@@ -1,0 +1,7 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- T1: a type of Type 0 is not one of Type 1.
+
+t : Type 0 → Type 1
+t = λ A. A

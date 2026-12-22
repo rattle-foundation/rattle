@@ -1,0 +1,8 @@
+-- expect: reject [TypeMismatch] t
+-- natives: over
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- A text has the type of the texts.
+
+t : "Prim.Native.Nat.ℕ"
+t = \string "2"

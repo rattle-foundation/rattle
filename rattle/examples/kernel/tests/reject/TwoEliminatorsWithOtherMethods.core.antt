@@ -1,0 +1,11 @@
+-- expect: reject [TypeMismatch] t
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- J8: a stuck eliminator's methods are compared.
+
+data B : Type 0 where
+  tt : B
+  ff : B
+
+t : (A : Type 0) (P : A → Type 0) (a b : A) (x : B) → P (elim B {0} (λ _. A) a a x) → P (elim B {0} (λ _. A) a b x)
+t = λ A P a b x p. p
