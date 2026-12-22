@@ -1048,10 +1048,10 @@ class WindowsStarters(unittest.TestCase):
         system = os.environ.get("SystemRoot", "C:\\Windows")
         self.path = ";".join([system + "\\System32", system])
 
-    def start(self, program, path=None, cwd=None):
-        env = dict(os.environ, PATH=path if path is not None else self.path)
+    def start(self, program, path=None, cwd=None, argument="--version", **more):
+        env = dict(os.environ, PATH=path if path is not None else self.path, **more)
         env.pop("NoDefaultCurrentDirectoryInExePath", None)
-        return subprocess.run([str(program), "--version"], cwd=cwd or self.project, env=env,
+        return subprocess.run([str(program), argument], cwd=cwd or self.project, env=env,
                               capture_output=True, text=True, timeout=60)
 
     def refused(self, done):
@@ -1074,8 +1074,13 @@ class WindowsStarters(unittest.TestCase):
     def test_the_cmd_takes_the_python_beside_it_first(self):
         shutil.copytree(Path(sys.executable).parent, self.tool / "python",
                         ignore=shutil.ignore_patterns("Lib", "Scripts", "Doc", "include", "libs", "tcl", "Tools"))
-        done = self.start(self.tool / "cargo-rattle.cmd")
-        self.assertEqual(done.returncode, 0, done.stderr)
+        home = {"PYTHONHOME": str(Path(sys.executable).parent)}  # the copy has no library of its own
+        done = self.start(self.tool / "cargo-rattle.cmd", **home)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "cargo rattle " + cargo_rattle.VERSION),
+                         done.stderr)
+        # and its exit code comes through: `%ERRORLEVEL%` inside a block of cmd is read before the program runs
+        done = self.start(self.tool / "cargo-rattle.cmd", argument="no-such-command", **home)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
 
     def store_folders(self):
         """The Microsoft Store's stand-in python.exe (a program that fails when asked to run code), and a folder
@@ -1114,6 +1119,14 @@ class WindowsStarters(unittest.TestCase):
         for path in (self.path, self.path + ";" + folder):
             done = self.start(self.tool / "cargo-rattle.cmd", path + ";" + str(self.project / "a&b"))
             self.assertEqual(self.planted(), [], done.stdout + done.stderr)
+
+    def test_the_cmd_finds_a_python_in_a_folder_with_percent_and_caret_in_its_name(self):
+        import _winapi
+        odd = self.tmp / "a^b%c%d"
+        _winapi.CreateJunction(str(Path(sys.executable).parent), str(odd))
+        done = self.start(self.tool / "cargo-rattle.cmd", self.path + ";" + str(odd), cwd=self.tool)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "cargo rattle " + cargo_rattle.VERSION),
+                         done.stderr)
 
     def test_the_cmd_does_not_run_a_command_named_by_a_folder_of_path(self):
         # a folder called `odd&planted`: read as a command line, it would start `planted`, which is the project's own

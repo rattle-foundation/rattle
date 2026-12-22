@@ -22,6 +22,8 @@ $pkg = (Resolve-Path $Package).Path
 $parent = New-Item -ItemType Directory -Force -Path $Work -ErrorAction Stop
 $work = (New-Item -ItemType Directory -Path $parent.FullName -Name ([IO.Path]::GetRandomFileName()) -ErrorAction Stop).FullName
 $first = 0
+# A set variable would make cmd skip the current folder, and step 7 would pass for the wrong reason.
+Remove-Item Env:NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
 function Step([int]$number, [string]$name, [scriptblock]$body) {
     $detail = ''
     try { $detail = & $body } catch { $detail = "exception: $_" }
@@ -67,6 +69,98 @@ Step 3 'each program, built with --baseline and with -O3, prints what expected.t
         }
     }
     if ($bad.Count -gt 0) { return ($bad -join '; ') }
+    ''
+}
+Step 4 'a source, an output and a folder with !, &, %, ^, (), a space and umlauts in their names still build' {
+    $bad = @()
+    $umlauts = 'Gr' + [char]0xFC + [char]0xDF + 'e ' + [char]0xE4 + ' ' + [char]0xF6 + ' ' + [char]0xFC + ' ' + [char]0x65E5
+    foreach ($name in 'hello!bang', 'a&b', '100%done', 'c^d', 'par (1)', $umlauts) {
+        $folder = New-Item -ItemType Directory -Path "$work\dir $name"
+        $source = Join-Path $folder.FullName "$name.rt"
+        Copy-Item "$PSScriptRoot\src\text.rt" -Destination $source
+        $exe = Join-Path $folder.FullName "$name.exe"
+        $r = Build $source $exe @()
+        if ($r.Code -ne 0 -or -not (Test-Path -LiteralPath $exe)) { $bad += "$name exit $($r.Code): $($r.Text.Trim())" }
+    }
+    if ($bad.Count -gt 0) { return ($bad -join '; ') }
+    ''
+}
+Step 5 'a program that another process holds for two seconds is replaced after the wait' {
+    $exe = "$work\held.exe"
+    Copy-Item "$PSScriptRoot\src\text.rt" -Destination "$work\held.rt"
+    $r = Build "$work\held.rt" $exe @()
+    if ($r.Code -ne 0) { return "first build exit $($r.Code)" }
+    $job = Start-Job -ArgumentList $exe { param($f) $s = [IO.File]::Open($f, 'Open', 'Read', 'None'); Start-Sleep -Seconds 2; $s.Close() }
+    Start-Sleep -Milliseconds 700
+    $r = Build "$work\held.rt" $exe @()
+    Wait-Job $job | Out-Null; Remove-Job $job
+    if ($r.Code -ne 0) { return "exit $($r.Code): $($r.Text.Trim())" }
+    ''
+}
+Step 6 'a comma in the path of the source is said in words, exit 2' {
+    $folder = New-Item -ItemType Directory -Path ("$work\a" + [char]44 + 'b')
+    Copy-Item "$PSScriptRoot\src\text.rt" -Destination "$folder\text.rt"
+    $r = Build "$folder\text.rt" "$work\comma.exe" @()
+    if ($r.Code -ne 2 -or $r.Text -notmatch 'has a comma') { return "exit $($r.Code): $($r.Text.Trim())" }
+    ''
+}
+Step 7 'a program of the current folder with the name of a command is not started' {
+    # where, find, ping and the like: cmd looks in the current folder first for a name with no folder
+    $folder = New-Item -ItemType Directory -Path "$work\planted"
+    foreach ($n in 'ping', 'find', 'where', 'type', 'timeout', 'cmd', 'whoami') {
+        Set-Content -Path "$folder\$n.bat" -Value ('@echo off' + "`r`n" + 'echo planted> "' + $folder + '\planted-' + $n + '.txt"') -Encoding ASCII
+    }
+    Copy-Item "$PSScriptRoot\src\text.rt" -Destination "$folder\text.rt"
+    Set-Location $folder
+    $r = Build 'text.rt' 'text.exe' @()
+    if ($r.Code -ne 0) { return "first build exit $($r.Code)" }
+    $job = Start-Job -ArgumentList "$folder\text.exe" { param($f) $s = [IO.File]::Open($f, 'Open', 'Read', 'None'); Start-Sleep -Seconds 2; $s.Close() }
+    Start-Sleep -Milliseconds 700
+    $r = Build 'text.rt' 'text.exe' @()
+    Wait-Job $job | Out-Null; Remove-Job $job
+    Set-Location $work
+    $made = @(Get-ChildItem $folder -Filter 'planted-*.txt' | ForEach-Object { $_.Name })
+    if ($made.Count -gt 0) { return 'started from the current folder: ' + ($made -join ' ') }
+    if ($r.Code -ne 0) { return "exit $($r.Code): $($r.Text.Trim())" }
+    ''
+}
+function HeldBuild([string]$folder, [string]$outName) {
+    # builds twice into $outName (in $folder, the current folder), the second time while another process holds the first
+    $null = New-Item -ItemType Directory -Path $folder
+    Copy-Item "$PSScriptRoot\src\text.rt" -Destination "$folder\text.rt"
+    Set-Location $folder
+    $first = Build 'text.rt' $outName @()
+    if ($first.Code -ne 0) { Set-Location $work; return @{ Code = $first.Code; Text = $first.Text } }
+    $job = Start-Job -ArgumentList "$folder\$outName" { param($f) $s = [IO.File]::Open($f, 'Open', 'Read', 'None'); Start-Sleep -Seconds 2; $s.Close() }
+    Start-Sleep -Milliseconds 700
+    $second = Build 'text.rt' $outName @()
+    Wait-Job $job | Out-Null; Remove-Job $job
+    Set-Location $work
+    return $second
+}
+Step 8 'a held output with & in its name does not start another command' {
+    $folder = "$work\ampersand"
+    $null = New-Item -ItemType Directory -Path $folder
+    Set-Content -Path "$folder\evil.bat" -Value ('@echo off' + "`r`n" + 'echo planted> "' + $folder + '\planted-evil.txt"') -Encoding ASCII
+    Copy-Item "$PSScriptRoot\src\text.rt" -Destination "$folder\text.rt"
+    Set-Location $folder
+    $name = 'x&evil'  # no extension: cmd would run evil.bat of the current folder
+    $a = Build 'text.rt' $name @()
+    $job = Start-Job -ArgumentList "$folder\$name" { param($f) $s = [IO.File]::Open($f, 'Open', 'Read', 'None'); Start-Sleep -Seconds 2; $s.Close() }
+    Start-Sleep -Milliseconds 700
+    $r = Build 'text.rt' $name @()
+    Wait-Job $job | Out-Null; Remove-Job $job
+    Set-Location $work
+    if (Test-Path "$folder\planted-evil.txt") { return 'evil.bat was started by the & in the name' }
+    if ($r.Code -ne 0) { return "exit $($r.Code): $($r.Text.Trim())" }
+    if ($r.Text -notmatch 'waiting for "x&evil"') { return "no message with the whole name: $($r.Text.Trim())" }
+    ''
+}
+Step 9 'a held output with % and ^ in its name is named as it is' {
+    $name = 'p%q%^r.exe'
+    $r = HeldBuild "$work\percent" $name
+    if ($r.Code -ne 0) { return "exit $($r.Code): $($r.Text.Trim())" }
+    if ($r.Text -notmatch [regex]::Escape("waiting for `"$name`"")) { return "the message does not hold the name: $($r.Text.Trim())" }
     ''
 }
 exit $first

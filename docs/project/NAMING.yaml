@@ -87,6 +87,7 @@ words:
   - {"word": "serverless", "meaning": "Functions run by a cloud on demand"}
   - {"word": "session", "meaning": "User sessions and cookies"}
   - {"word": "src", "meaning": "Source"}
+  - {"word": "stablehlo", "meaning": "StableHLO, the MLIR dialect accepted by XLA (TPU) and AWS Neuron (Trainium)"}
   - {"word": "state", "meaning": "App state"}
   - {"word": "terminal", "meaning": "A text terminal"}
   - {"word": "tls", "meaning": "TLS"}

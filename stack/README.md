@@ -86,6 +86,7 @@ Every crate below has a README. The table lists each one with the crates it uses
 | [`aws-live`](aws-live/README.md) | One check of each AWS client against a real account | the clients it checks |
 | [`google`](google/README.md) | Cloud Firestore and BigQuery: documents, and statements with named parameters, with a token that the caller gives | `json`, `client` |
 | [`google-live`](google-live/README.md) | One check of each Google Cloud client against a real project | the clients it checks |
+| [`stablehlo`](stablehlo/README.md) | StableHLO v1.0 IR, static verifier, MLIR text emitter, `f64`/`i64` host evaluator, and order-independent error bounds | |
 
 `cloud` is build files, not a Rust crate, so `test.sh` doesn't list it.
 

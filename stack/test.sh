@@ -97,6 +97,7 @@ CRATES=(
   "google:google:client,json"
   "google-live:google_live:client,json,tls,google"
   "vulkan:vulkan:"
+  "stablehlo:stablehlo:"
 )
 
 # A typo must not report success without running any tests. Check the
