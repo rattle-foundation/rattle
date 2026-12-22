@@ -8,7 +8,6 @@ rulings:
     specialist: mythos (claude-mythos-5-2)
     applicable_entries: [OPT-MODULE-001]
     repo_commit_read: 7ad5dc5cc
-    review: docs/project/reviews/2026-12-19-mythos-optimize-layout.md
     owner_overrides:
       - Owner, 19 Dec 2026: folders may start empty and be backfilled; no legacy stubs; fix issue links (overrides OPT-OR-008 'no placeholder')
     findings:

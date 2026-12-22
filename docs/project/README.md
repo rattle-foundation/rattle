@@ -27,7 +27,6 @@ These are the notes with which the maintainers and their agents run this project
 - [DECISIONS.yaml](DECISIONS.yaml): settled decisions and where each is kept.
 - [FIXLOG.yaml](FIXLOG.yaml): fixes that landed, newest first.
 - [RELEASE_NOTES.yaml](RELEASE_NOTES.yaml): one entry per release tag.
-- [reviews](reviews): the full review reports that the rulings cite.
 
 ## Status and checklists
 

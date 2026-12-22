@@ -15,8 +15,10 @@ body:
     LICENSE: Apache 2.0, from upstream.
     NOTICE: Upstream notices plus the fork notice.
     docs/project/MISTAKES.yaml: Lessons, each bound to its check.
-    docs/project/GC.yaml: What the collector cancels and deletes from GitHub Actions on its own, with its limits and a test per rule.
     docs/project/TODO.yaml: Open work only.
+    docs/project/SECURITY-BASELINE.md: The OpenSSF baseline, level 1, control by control: met or not, and by what.
+    docs/project/SYNC.md: How to take changes from Open Rattle with tools/sync.
+    docs/README.md: Where to find what.
     docs/project/FUNCTIONALITY-CHECKLIST.yaml: Every feature next to Rust's, Yes or No; the only ledger of missing features.
     docs/project/MYTHOS-QUESTIONS.yaml: Open questions batched for one Mythos consultation.
     docs/project/AUDIT.yaml: Lanes over every source area; open findings only.
@@ -27,23 +29,18 @@ body:
     docs/project/CICD.yaml: CI rules (time limits, concurrency, landing), each bound to its check.
     docs/project/LINT-RULES.yaml: Naming, link, owner, path and asset rules, each bound to its lint.
     docs/project/OPERATIONS.yaml: How the site and upstream sync run, each rule bound to its check.
-    docs/project/PRIVACY.yaml: What the site keeps and sends about a visitor (nothing), each rule bound to its check.
     docs/project/README.yaml: The project in short, and where to start reading.
     docs/project/FOLDER.yaml: The repository's identity and top-level layout.
     docs/project/FIXLOG.yaml: Fixes that landed, what broke and why, newest first.
     docs/project/RELEASE_NOTES.yaml: One entry per release tag, newest first.
-    docs/project/HIGHER-MODEL-OPINION.yaml: Higher-model rulings outside /optimize, append-only, each citing its report in docs/project/reviews/.
+    docs/project/HIGHER-MODEL-OPINION.yaml: Higher-model rulings outside /optimize, append-only.
     docs/project/UPSTREAM.yaml: How the fork relates to upstream; rules bound to checks, open questions from discussion 857.
     docs/project/OWNERSHIP.yaml: Who may merge what; rules bound to the CODEOWNERS, trusted-base and merge-bot checks.
-    docs/project/UI-DESIGN.yaml: How the sites look and behave; rules bound to the site checks.
     docs/project/DEVELOPMENT-CHECKS.yaml: Every check script and what it does; floor_docs.py keeps the list equal to the folder.
-    docs/project/EXTERNAL-IDENTITIES.yaml: Every public name and address the project owns.
     docs/project/GUIDANCE-RATIONALE.yaml: Why the rules in CLAUDE.md, AGENTS.md and CONTRIBUTING.md exist.
     docs/project/PLAN.yaml: The goals being worked on now, each with its tracking issue.
     docs/project/REFERENCE.yaml: The specifications each stack crate follows.
-    docs/project/PROVIDER-SETUP.yaml: The outside services (Pages, Actions, the stats repo) and how each is set up.
     docs/project/DECISIONS.yaml: Settled project decisions and where each is kept.
     docs/project/PERFORMANCE.yaml: Measurements and budgets, unmeasured where nothing was taken.
     docs/project/REDTEST-RESUME.yaml: Where negative-control work picks up next.
-    docs/project/reviews/: Full Mythos review reports that OPTIMIZE.yaml and TODO.yaml cite.
     tools/: Local guards for MISTAKES.yaml; tools/hooks/ is the git hooks folder (git config core.hooksPath tools/hooks).

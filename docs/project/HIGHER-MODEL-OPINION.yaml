@@ -21,7 +21,7 @@ entries:
   model: claude-mythos-5-2
   date: 19 December 2026
   subject: Is the fork's structure and process sound, and what should the next 8 weeks hold?
-  context: Read-only review of main at db1bacdb9; full report in docs/project/reviews/2026-12-19-mythos-structural-review.md.
+  context: Read-only review of main at db1bacdb9.
   ruling: The process on paper was ahead of the process in force; land the real gate, narrow the roadmap, and open
     issues outsiders can take.
   do_not_re_escalate: The verdict and plan in the report.
@@ -32,7 +32,7 @@ entries:
   model: claude-mythos-5-2
   date: 19 December 2026
   subject: How should the repository be laid out?
-  context: Read-only review at 7ad5dc5cc; full report in docs/project/reviews/2026-12-19-mythos-optimize-layout.md.
+  context: Read-only review at 7ad5dc5cc.
   ruling: Recorded in OPTIMIZE.yaml layout-2026-12-19, which owns each finding's status.
   do_not_re_escalate: Layout decisions already ruled there.
   verify_instead: OPTIMIZE.yaml layout-2026-12-19.

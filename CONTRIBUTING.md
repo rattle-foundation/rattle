@@ -18,7 +18,7 @@ This project is based on Anthropic's Rattle and on Open Rattle (see the [README]
 1. **Talk first for anything large.** Comment on the issue, or open one, and say what you plan, so nobody does the same work. A design that changes the language, a target or the trusted base starts as an [RFC](rfcs/README.md).
 2. **Work on a topic branch** in your fork, one topic per branch, and open a pull request against `main`. Fill in the template.
 3. **CI runs.** GitHub holds a first-time contributor's run until a maintainer approves it. The check is `ci` ([.github/workflows/ci.yml](.github/workflows/ci.yml)); run `python3 tools/check.py` first to see what it will say.
-4. **A maintainer reviews and merges.** A change to the trusted base, `.github/`, `tools/` or a rule of the project needs a `## Soundness` section, and the core team's review (see [GOVERNANCE.md](GOVERNANCE.md)). Answer review comments by changing the code or by saying why not. You stay the author.
+4. **A maintainer answers, reviews and merges.** We try to give a first answer within a day, even if it is only that somebody will read it. It is an aim, not a promise. A change to the trusted base, `.github/`, `tools/` or a rule of the project needs a `## Soundness` section, and the core team's review (see [GOVERNANCE.md](GOVERNANCE.md)). Answer review comments by changing the code or by saying why not. You stay the author.
 
 Nobody pushes to `main` directly, maintainers included.
 
@@ -34,7 +34,7 @@ Labels let you filter for what suits you:
 | `tracking` | A goal with several parts; the work happens in issues of their own |
 | `after the core` | Welcome, and it comes after the compiler, the language, the proofs and the library |
 
-To take an issue, comment on it and say so. Tracking issues can't be taken: take one of their sub-issues. A maintainer may free an issue that has had no activity for 30 days.
+To take an issue, comment on it. A maintainer assigns it to you, usually the same day. Tracking issues can't be taken: take one of their sub-issues. A maintainer may free an issue that has had no activity for 30 days. After a first small issue we point you to a real one in the same area, so that you do not stay with beginner issues.
 
 Who reviews what is in [MAINTAINERS](MAINTAINERS), in the Linux kernel's format. Areas marked `Orphan` or `Planned` have nobody working on them: contribute there for a while and the core team can add you (see [GOVERNANCE.md](GOVERNANCE.md)).
 

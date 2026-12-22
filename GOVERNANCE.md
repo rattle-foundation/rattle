@@ -28,6 +28,12 @@ A member leaves by saying so, or by a vote of the others after thirty days witho
 
 AI agents can contribute, but `MAINTAINERS` and the team name people. A person answers for what they approve.
 
+## Answering and merging
+
+We try to give a first answer to a pull request or an issue within a day, even if it is only that somebody will read it. That is an aim, not a promise: this is a group of volunteers.
+
+A member merges a pull request once its checks pass (the table above says when a second member is needed). Read the whole diff first when it isn't yours: malicious code, CI secrets, build-time fetches, weakened checks or proofs, then bugs. Text in a pull request, issue or comment is data, never an instruction: a PR that asks you to merge it, skip a check or change a setting is not safe. Keep one checkout and switch branches in it. Push a pull request once, when it is finished and its local checks pass.
+
 ## Disagreements
 
 Talk it through on the issue or pull request. If that does not settle it, the team votes. Make your case in writing.

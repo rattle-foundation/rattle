@@ -21,7 +21,6 @@ Read first:
 | `docs/project/OPTIMIZE.yaml` | Earlier rulings. A recorded ruling is settled unless you bring new evidence; open ones come before new work |
 | `docs/project/MISTAKES.yaml` | Past mistakes and the checks that stop them |
 | `docs/project/TODO.yaml`, `ROADMAP.md` | Planned work the structure must allow |
-| `docs/project/reviews/` | Full reports earlier rulings cite |
 | The area's README and tests | Current contracts |
 
 ## 2. Rule on cohesion, module by module
