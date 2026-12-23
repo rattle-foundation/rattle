@@ -1,0 +1,23 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A constant that names itself in the `else` block of a `let` is a cycle, however deep the
+//! block lies.
+
+const A: u8 = {
+    let Some(x) = Some(1u8) else { let _ = [0u8; A as usize]; return 0 };
+    x
+};
+
+const B: u8 = {
+    let Some(x) = Some(1u8) else {
+        let Some(y) = Some(2u8) else {
+            let Some(z) = Some(3u8) else { let _ = [0u8; B as usize]; return 0 };
+            return z;
+        };
+        return y;
+    };
+    x
+};
+
+fn main() {}
