@@ -1,0 +1,104 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Instruction selection correctness for MIR control flow operations on A64.
+--
+-- The baseline codegen emits:
+--   MIR branch(target)       → B #offset
+--   MIR branch_if(cond, t)   → CMP + B.cc #offset
+--   MIR cbz(reg, target)     → CBZ Xn, #offset
+--   MIR cbnz(reg, target)    → CBNZ Xn, #offset
+--   MIR tbz(reg, bit, target)→ TBZ Xn, #bit, #offset
+--   MIR call(func)           → BL #offset  or  BLR Xn
+--   MIR ret                  → RET (alias for BR X30)
+--
+-- Branch offsets are PC-relative and measured in instructions (4-byte units).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.Nat use mod-eq_of_lt
+from native.Bool use eqb
+from std.Bool use Bool, true
+from std.Path use refl, ◌≡◌
+
+-- ## PC-relative offset computation
+--
+-- A64 branch instructions encode a signed offset in instructions (4 bytes each).
+-- B: 26-bit offset → ±128 MB range
+-- B.cc: 19-bit offset → ±1 MB range
+-- CBZ/CBNZ: 19-bit offset → ±1 MB range
+-- TBZ/TBNZ: 14-bit offset → ±32 KB range
+
+-- Target PC from current PC and instruction offset (in 4-byte units).
+abbrev pub branch_target : (pc offset : ℕ) → ℕ
+branch_target pc offset = (pc + offset * 4) % 2 ^ 64
+
+-- For a known target address, the offset is (target - pc) / 4.
+abbrev pub offset_from_target : (pc target : ℕ) → ℕ
+offset_from_target pc target = (target - pc) / 4
+
+-- Round-trip property: computing target from offset and back recovers the target.
+-- This depends on alignment and division properties of the concrete addresses.
+
+-- ## CBZ/CBNZ: Compare and branch
+--
+-- CBZ Xn, #offset: branch if Xn == 0
+-- CBNZ Xn, #offset: branch if Xn != 0
+
+-- CBZ is taken when reg == 0; CBNZ is taken when reg != 0.
+-- eqb from native.Bool returns Bool.
+
+abbrev pub cbz_condition : ℕ → Bool
+cbz_condition n = eqb n 0
+
+-- CBZ is taken for zero: eqb 0 0 = true.
+abbrev pub cbz_zero : cbz_condition 0 ≡ true
+cbz_zero = refl
+
+-- ## TBZ/TBNZ: Test bit and branch
+--
+-- TBZ Xn, #bit, #offset: branch if bit #bit of Xn is 0
+-- The bit test is: (Xn / 2^bit) % 2 == 0
+
+abbrev pub test_bit : (val bit : ℕ) → ℕ
+test_bit val bit = (val / 2 ^ bit) % 2
+
+abbrev pub tbz_condition : (val bit : ℕ) → Bool
+tbz_condition val bit = eqb (test_bit val bit) 0
+
+-- Testing bit 0 of an even number gives 0.
+-- (n * 2) / 2^0 % 2 = (n * 2) % 2 = 0 for all n.
+
+-- ## Function call conventions
+--
+-- BL #offset: saves return address in X30 (LR), then branches.
+-- The return address is PC + 4 (the instruction after BL).
+-- BLR Xn: same but target is in register Xn.
+
+abbrev pub return_addr : (call_pc : ℕ) → ℕ
+return_addr call_pc = (call_pc + 4) % 2 ^ 64
+
+-- RET is BR X30: jumps to the address in the link register.
+-- If X30 was set by BL, this returns to the instruction after the call.
+abbrev pub ret_correct : (call_pc lr : ℕ)
+    → lr ≡ return_addr call_pc
+    → lr ≡ (call_pc + 4) % 2 ^ 64
+ret_correct call_pc lr p = p
+
+-- ## Stack frame
+--
+-- Function prologue: STP X29, X30, [SP, #-frame_size]!  (pre-indexed)
+-- Function epilogue: LDP X29, X30, [SP], #frame_size     (post-indexed)
+-- Frame size is always 16-byte aligned on A64.
+
+abbrev pub FrameAligned : ℕ → Type 0
+FrameAligned size = size % 16 ≡ 0
+
+-- Stack pointer after prologue.
+abbrev pub sp_after_prologue : (sp frame_size : ℕ) → ℕ
+sp_after_prologue sp frame_size = (sp - frame_size) % 2 ^ 64
+
+-- Stack pointer after epilogue restores original SP.
+abbrev pub sp_after_epilogue : (sp_saved frame_size : ℕ)
+    → sp_saved + frame_size < 2 ^ 64
+    → (sp_saved + frame_size) % 2 ^ 64 ≡ sp_saved + frame_size
+sp_after_epilogue sp_saved frame_size p = mod-eq_of_lt p

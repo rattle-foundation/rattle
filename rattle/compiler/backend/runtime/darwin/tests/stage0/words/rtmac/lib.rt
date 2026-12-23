@@ -1,0 +1,10 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A stand-in root for the parts of the runtime's macos_arm64 module that need only core, so that
+//! stage0 can build them on its core base and the app can run them. run.sh copies the real
+//! src/macos_arm64/*.rt next to the stand-in macos_arm64.rt.
+
+#![targets("x86_64-linux")]
+
+pub mod macos_arm64;

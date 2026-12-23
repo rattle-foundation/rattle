@@ -1,0 +1,190 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A stand-in for the runtime crate's root (src/lib.rt), for the front-end check of the real
+//! src/macos_arm64.rt and src/macos_arm64/*.rt, which run.sh copies next to it. It has the crate items
+//! that those use, with the real signatures and plain bodies, and `Starter` and `unproved_object` with
+//! the real crate's selection of the macOS runtime. Nothing runs it.
+
+#![targets("x86_64-linux")]
+
+mod calls {
+    /// A few of the real table's lines.
+    pub const CALLS: &[(&str, u16, u8)] = &[
+        ("read", 0, 1),
+        ("write", 1, 1),
+        ("close", 3, 1),
+        ("copy_file_range", 326, 37),
+        ("exit_group", 231, 0),
+    ];
+}
+
+mod config {
+    #[derive(Clone, Copy)]
+    pub struct RuntimeConfig {
+        stack_size: u64,
+        thread_overhead: u64,
+        table_space: u64,
+        uses_avx512: bool,
+    }
+
+    impl RuntimeConfig {
+        pub fn new(reserve: u64) -> Self {
+            RuntimeConfig {
+                stack_size: 8 << 20,
+                thread_overhead: reserve + 16,
+                table_space: 256 << 20,
+                uses_avx512: false,
+            }
+        }
+
+        pub fn stack_size(self) -> u64 {
+            self.stack_size
+        }
+
+        pub fn table_space(self) -> u64 {
+            self.table_space
+        }
+    }
+}
+
+mod fills {
+    use assembler::{Assembler, Register, RelativeOp};
+    use base::ItemId;
+    use object::{Declaration, Runtime, Symbol};
+
+    #[derive(Clone, Copy)]
+    pub struct Hole {
+        id: ItemId,
+        offset: u32,
+        slot: u32,
+    }
+
+    pub struct Fills {
+        pub ids: Vec<ItemId>,
+        pub holes: Vec<Hole>,
+        pub imports: Vec<Declaration>,
+    }
+
+    impl Fills {
+        pub fn new() -> Self {
+            Fills { ids: Vec::new(), holes: Vec::new(), imports: Vec::new() }
+        }
+
+        /// As the real one's start_all, through the assembler.
+        pub(crate) fn make_tables(&self, asm: &mut Assembler) {
+            for id in self.ids.iter() {
+                asm.refer(RelativeOp::LoadAddress(Register::Rsi), Symbol::Shortcut(*id));
+                asm.refer(RelativeOp::LoadAddress(Register::Rdi), Symbol::Recipe(*id));
+                asm.refer(RelativeOp::Call, Symbol::Runtime(Runtime::Table(0)));
+            }
+        }
+    }
+}
+
+mod inputs {
+    use base::{ItemId, Name};
+    use object::{Contents, Declaration, Definition, Symbol};
+
+    pub fn bounds() -> Definition {
+        let symbol = Symbol::Static(ItemId::input_bounds());
+        let declaration = Declaration::new(symbol, Name::new("_input_bounds"), Vec::new());
+        Definition::new(declaration, Contents::Zeroed(48, 8))
+    }
+}
+
+mod macos_arm64;
+
+mod slots {
+    pub const END: i32 = 128;
+}
+
+mod wanted {
+    use base::ItemId;
+
+    pub struct Calls {
+        has_all: bool,
+        ids: Vec<u64>,
+    }
+
+    impl Calls {
+        pub fn all() -> Self {
+            Calls { has_all: true, ids: Vec::new() }
+        }
+
+        pub(crate) fn has(&self, id: ItemId) -> bool {
+            if self.has_all {
+                return true;
+            }
+            for own in self.ids.iter() {
+                if *own == id.to_bits() {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
+use base::Name;
+pub use config::RuntimeConfig;
+pub use fills::Fills;
+use object::{Code, Contents, Declaration, Definition, Object, Runtime, Symbol};
+pub use wanted::Calls;
+
+/// Who starts a program, as in the real root.
+#[derive(Clone, Copy)]
+pub enum Starter {
+    Linux,
+    Libc,
+    MacosArm64,
+}
+
+/// The real root's selection; the x86 starts are left out.
+pub fn unproved_object(
+    main: Declaration,
+    starter: Starter,
+    calls: &Calls,
+    fills: &Fills,
+    defaults: RuntimeConfig,
+    reserve: u32,
+) -> Object {
+    let (stack, tables) = (defaults.stack_size(), table_bytes(defaults.table_space()));
+    let start = match starter {
+        Starter::Linux => x86_start(stack, tables),
+        Starter::Libc => x86_start(stack, tables),
+        Starter::MacosArm64 => return macos_arm64::object(main, calls, fills, defaults, reserve),
+    };
+    let mut definitions = Vec::new();
+    definitions.push(routine(Runtime::Start, "_start", start));
+    Object::new(definitions, Vec::new())
+}
+
+fn x86_start(stack: u64, tables: u64) -> Code {
+    let _ = (stack, tables);
+    Code::new(Vec::new(), Vec::new())
+}
+
+fn table_bytes(asked: u64) -> u64 {
+    asked.max(4096).min(1 << 47)
+}
+
+fn routine(symbol: Runtime, name: &str, code: Code) -> Definition {
+    let declaration = Declaration::new(Symbol::Runtime(symbol), Name::new(name), Vec::new());
+    Definition::new(declaration, Contents::Code(code))
+}
+
+fn settings(tables: u64) -> Definition {
+    let symbol = Symbol::Runtime(Runtime::Settings);
+    let declaration = Declaration::new(symbol, Name::new("_settings"), Vec::new());
+    Definition::new(declaration, Contents::Zeroed(slots::END as u64 + tables, 8))
+}
+
+fn ignore_action() -> Code {
+    let mut bytes = Vec::new();
+    bytes.push(1);
+    for _ in 1..32 {
+        bytes.push(0);
+    }
+    Code::new(bytes, Vec::new())
+}

@@ -1,0 +1,7 @@
+fn main() -> u8 {
+    let a: u8 = 10;
+    let b: u8 = 20;
+    let c: u8 = a + b;
+    let d: u8 = c + 12;
+    d
+}

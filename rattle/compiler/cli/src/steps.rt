@@ -215,6 +215,16 @@ pub fn link_inputs(
     if arguments.is_windows {
         return windows_link::link(arguments, inputs, pool);
     }
+    if arguments.is_darwin {
+        // The Darwin ARM64 link produces a Mach-O executable through Build.sh's stage 3 (link) and
+        // stage 4 (cc). The in-process linker writes ELF; for now, only the external pipeline handles
+        // Mach-O. Use `macos-arm64/Build.sh` or the bootstrap's `build_rattle.py` to link Darwin
+        // executables. The `interface`, `mir` and `object --baseline` steps work with `--target
+        // arm64-macos`; only the final link needs the external tool.
+        return Err(String::from(
+            "error: `link` for arm64-macos is not yet in-process; use macos-arm64/Build.sh stages 3-4 to produce a Mach-O executable from the .object file",
+        ));
+    }
     if let Some(path) = arguments.image {
         return link_hosted(arguments, path, stored::load_whole(inputs, pool)?, pool);
     }

@@ -1,0 +1,112 @@
+# Darwin ARM64 runtime: compile and run the native syscall test suite on Apple Silicon,
+# and lint the shell scripts that drive the build and test pipeline.
+# The native_calls_test binary exercises all 153 Darwin syscall wrappers in C, without
+# needing the Rattle compiler. The Rattle-level smoke test (syscall_smoke_test) is left
+# as `manual` until the ARM64 backend (#294) provides a bootstrapped compiler.
+name: darwin-runtime
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rattle/compiler/backend/runtime/darwin/**"
+      - "rattle/library/std/src/os/macos*"
+      - "rattle/library/std/src/os/macos/**"
+      - "rattle/macos-arm64/**"
+      - ".github/workflows/darwin-runtime.yml"
+  pull_request:
+    paths:
+      - "rattle/compiler/backend/runtime/darwin/**"
+      - "rattle/library/std/src/os/macos*"
+      - "rattle/library/std/src/os/macos/**"
+      - "rattle/macos-arm64/**"
+      - ".github/workflows/darwin-runtime.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: darwin-runtime-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # --- Job 1: Lint shell scripts (fast, runs on Linux) ---
+  lint:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Lint Build.sh, Test.sh and test runners
+        run: |
+          shellcheck --severity=warning \
+            rattle/macos-arm64/Build.sh \
+            rattle/macos-arm64/Test.sh \
+            rattle/macos-arm64/TestModel.sh \
+            rattle/macos-arm64/Benchmark.sh \
+            rattle/compiler/backend/runtime/darwin/tests/darwin_syscall_smoke/run.sh
+
+  # --- Job 2: Native syscall C tests on Apple Silicon ---
+  native-tests:
+    name: native syscall tests (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show environment
+        run: |
+          uname -a
+          cc --version
+          sysctl hw.optional.arm64
+
+      - name: Compile native syscall test suite
+        working-directory: rattle/compiler/backend/runtime/darwin
+        run: |
+          cc -Wall -Wextra -Werror -Wno-unused-parameter -O2 \
+            -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+            -I . \
+            test_native_calls.c \
+            native_calls.c \
+            shim.c \
+            -o "$RUNNER_TEMP/test_native_calls"
+
+      - name: Run native syscall tests
+        run: |
+          "$RUNNER_TEMP/test_native_calls" | tee "$RUNNER_TEMP/native_out.log"
+          # Verify all tests passed
+          if ! grep -q "0 failed" "$RUNNER_TEMP/native_out.log"; then
+            echo "::error::Some native syscall tests failed"
+            exit 1
+          fi
+          # Extract pass count
+          passes=$(grep -o '[0-9]* passed' "$RUNNER_TEMP/native_out.log" | grep -o '[0-9]*')
+          echo "## Native syscall tests: ${passes} passed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compile runtime libraries (hardened build)
+        working-directory: rattle/compiler/backend/runtime/darwin
+        run: |
+          # Verify all four C files compile cleanly with production flags.
+          for src in entry.c shim.c threads.c native_calls.c; do
+            cc -Wall -Wextra -Werror -Wno-unused-parameter -O2 \
+              -fno-common -ftrivial-auto-var-init=zero \
+              -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+              -fvisibility=hidden -fPIE \
+              -I . \
+              -c "$src" -o "$RUNNER_TEMP/${src%.c}.o"
+            echo "  OK: $src"
+          done
+          echo "All runtime C files compile with hardened flags."
+          echo "## Hardened compilation: 4/4 files OK" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,91 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A stand-in for std, for the front-end check of the runtime's macos_arm64 module through stage0 on a
+//! base that has only core: a Vec of at most CAPACITY copies, with the methods that the module and the
+//! A64 assembler call, and a `Debug` derive that adds nothing. It isn't std, and nothing runs it. Unlike
+//! the assembler's own stand-in (arm64/assembler/tests/stage0/std), it is Copy, so that the object
+//! stand-in's items, which hold Vecs, can be Copy too.
+
+#![targets("x86_64-linux")]
+
+use core::mem::MaybeUninit;
+use core::ops::{DerefSlice, DerefSliceMut};
+
+pub const CAPACITY: usize = 512;
+
+pub struct Vec<T> {
+    items: [MaybeUninit<T>; CAPACITY],
+    len: usize,
+}
+
+impl<T: Copy> Clone for Vec<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Copy> Copy for Vec<T> {}
+
+impl<T: Copy> Vec<T> {
+    pub fn new() -> Vec<T> {
+        Vec { items: [MaybeUninit::uninit(); CAPACITY], len: 0 }
+    }
+
+    pub fn with_capacity(capacity: usize) -> Vec<T> {
+        let _ = capacity;
+        Vec::new()
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn push(&mut self, item: T) {
+        if self.len < CAPACITY {
+            self.items[self.len] = MaybeUninit::new(item);
+            self.len += 1;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub fn extend_from_slice(&mut self, items: &[T]) {
+        for item in items {
+            self.push(*item);
+        }
+    }
+
+    pub fn extend_from_copies(&mut self, items: &[T]) {
+        self.extend_from_slice(items);
+    }
+}
+
+impl<T> DerefSlice for Vec<T> {
+    type Elem = T;
+
+    fn deref(&self) -> &[T] {
+        unsafe { core::slice::from_raw_parts(self.items[0].as_ptr(), self.len) }
+    }
+}
+
+unsafe impl<T> DerefSliceMut for Vec<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        unsafe { core::slice::from_raw_parts_mut(self.items[0].as_mut_ptr(), self.len) }
+    }
+}
+
+// In a module, as in std, so that the crate root has only the exported name.
+mod macros {
+    #[macro_export]
+    macro_rules! Debug {
+        derive() ($item:item) => {};
+    }
+}
+
+pub mod prelude {
+    pub use crate::Debug;
+    pub use crate::Vec;
+}

@@ -171,7 +171,7 @@ options of link and verdict:
 
 option of the steps that read source and write no proof (interface, codegen-interface, shims,
 mir, bodies, expand, test-list, and object with --baseline or -O3), and of link:
-  --target NAME     x86_64-linux (default), or x86_64-windows, for which a file NAME.windows.rt
+  --target NAME     x86_64-linux (default), x86_64-windows, or arm64-macos. For Windows a file NAME.windows.rt
                     takes the place of NAME.rt where both are there. A step that makes or checks
                     a proof refuses it, since nothing models Windows yet. build takes it only in a
                     rattle that runs on Windows, with --unproved and either --baseline or -O3, and says
@@ -282,6 +282,9 @@ pub struct Arguments<'a> {
     pub foreign_stack: u64,
     /// Whether a `.windows.rt` file stands in for its `.rt` file.
     pub is_windows: bool,
+    /// Whether the target is Darwin ARM64 (`arm64-macos`). The link step uses `Build.sh` externally;
+    /// a `.macos_arm64.rt` file stands in for its `.rt` file where both are there.
+    pub is_darwin: bool,
     search_depth: u32,
     effort: EffortConfig,
     pub tests: Tests,
@@ -350,6 +353,7 @@ impl<'a> Arguments<'a> {
             uses_avx512: false,
             foreign_stack: limits::DEFAULT_FOREIGN_STACK_BYTES,
             is_windows: false,
+            is_darwin: false,
             search_depth: limits::DEFAULT_SEARCH_DEPTH,
             effort: EffortConfig::default(),
             tests: Tests::Erased,
@@ -547,9 +551,9 @@ impl<'a> Arguments<'a> {
                 "error: only `build` takes `-g`, so a proved program has no line tables yet",
             ));
         }
-        if self.is_incremental || self.is_windows || self.image.is_some() {
+        if self.is_incremental || self.is_windows || self.is_darwin || self.image.is_some() {
             return Err(String::from(
-                "error: `-g` doesn't go with `--incremental`, `--watch`, `--image` or Windows yet",
+                "error: `-g` doesn't go with `--incremental`, `--watch`, `--image`, Windows or Darwin yet",
             ));
         }
         Ok(())
@@ -880,7 +884,11 @@ impl<'a> Arguments<'a> {
             "--table-space" => self.table_space = parse_size(value)?,
             "--processor" => self.uses_avx512 = parse_processor(value)?,
             "--foreign-stack" => self.foreign_stack = parse_size(value)?,
-            "--target" => self.is_windows = parse_target(value)?,
+            "--target" => {
+                let (w, d) = parse_target(value)?;
+                self.is_windows = w;
+                self.is_darwin = d;
+            }
             "--threads" => self.threads = Some(parse_count(value)?),
             "--seed" => self.seed = Some(parse_amount(value)?),
             _ => set_effort(&mut self.effort, option, value)?,
@@ -1100,14 +1108,19 @@ fn parse_processor(word: &str) -> Result<bool, String> {
     }
 }
 
-/// Each target's name, and whether it is Windows. The first is the default.
-pub(crate) const TARGETS: &[(&str, bool)] = &[("x86_64-linux", false), ("x86_64-windows", true)];
+/// Each target's name, whether it is Windows, and whether it is Darwin ARM64. The first is the default.
+pub(crate) const TARGETS: &[(&str, bool, bool)] = &[
+    ("x86_64-linux", false, false),
+    ("x86_64-windows", true, false),
+    ("arm64-macos", false, true),
+    ("aarch64-macos", false, true),
+];
 
-/// Whether it is Windows.
-fn parse_target(word: &str) -> Result<bool, String> {
-    for &(name, is_windows) in TARGETS {
+/// (is_windows, is_darwin).
+fn parse_target(word: &str) -> Result<(bool, bool), String> {
+    for &(name, is_windows, is_darwin) in TARGETS {
         if name == word {
-            return Ok(is_windows);
+            return Ok((is_windows, is_darwin));
         }
     }
     Err(format!("error: unknown target `{word}`"))

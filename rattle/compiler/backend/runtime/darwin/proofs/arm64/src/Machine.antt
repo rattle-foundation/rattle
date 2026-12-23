@@ -1,0 +1,266 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A64 abstract machine state and execution semantics.
+--
+-- The machine state has 31 general-purpose registers, a stack pointer, a program counter,
+-- NZCV condition flags and byte-addressable memory. The semantics follow the same pattern as
+-- the x86 model in compiler/backend/x86/assembler/specs/Machine.antt:
+-- each instruction reads the state, computes, and produces a new state.
+--
+-- The flag-tracking layer mirrors flags.rt: after ADDS the carry is x86's CF, after SUBS it
+-- is the inverse. This lets the backend above test x86-shaped conditions on A64's NZCV.
+
+from Prim.Native.Nat use
+    bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false
+
+-- ## Words
+--
+-- 64-bit and 32-bit arithmetic wraps at 2^64 and 2^32.
+
+abbrev pub wrap64 : ℕ → ℕ
+wrap64 n = n % 2 ^ 64
+
+abbrev pub wrap32 : ℕ → ℕ
+wrap32 n = n % 2 ^ 32
+
+abbrev pub wrap : (bits : ℕ) → ℕ → ℕ
+wrap bits n = n % 2 ^ bits
+
+abbrev pub negate64 : ℕ → ℕ
+negate64 a = wrap64 (2 ^ 64 - a)
+
+abbrev pub is_negative64 : ℕ → Bool
+is_negative64 a = leb (2 ^ 63) a
+
+abbrev pub is_negative32 : ℕ → Bool
+is_negative32 a = leb (2 ^ 31) a
+
+-- Sign-extend from `width` bits to 64 bits.
+abbrev pub sign_extend : (width : ℕ) → ℕ → ℕ
+sign_extend width val =
+    cond (leb (2 ^ (width - 1)) (val % 2 ^ width))
+        (wrap64 (val % 2 ^ width + (2 ^ 64 - 2 ^ width)))
+        (val % 2 ^ width)
+
+-- ## Words in memory, low byte first (little-endian, same as x86 model)
+
+unfoldable pub load_bytes : (count address : ℕ) (bytes : ℕ → ℕ) → ℕ
+load_bytes zero address bytes = 0
+load_bytes (suc count) address bytes = bytes address % 256 + 256 * load_bytes count (address + 1) bytes
+
+unfoldable pub store_bytes : (count address word : ℕ) (bytes : ℕ → ℕ) → ℕ → ℕ
+store_bytes zero address word bytes a = bytes a
+store_bytes (suc count) address word bytes a =
+    cond (eqb a address) (word % 256) (store_bytes count (address + 1) (word / 256) bytes a)
+
+-- ## Flags
+--
+-- How A64's NZCV relates to x86's conditions, as in flags.rt.
+-- After ADDS: C is x86's CF (carry on unsigned overflow).
+-- After SUBS: C is the inverse of x86's CF (no borrow → C=1).
+-- After ANDS/logic: C = V = 0, as x86's AND/OR/XOR leave CF = OF = 0.
+
+pub data FlagState : Type 0 where
+  unknown_flags : FlagState
+  -- After a subtraction: C is the inverse of x86's CF.
+  sub_like : (n z c v : Bool) → FlagState
+  -- After an addition: C is x86's CF.
+  add_like : (n z c v : Bool) → FlagState
+  -- After a logic op: C = V = false.
+  logic_flags : (n z : Bool) → FlagState
+
+-- Test a condition against the current flag state.
+-- This mirrors flags.rt's condition() method.
+
+abbrev pub test_condition_sub : (c : Bool) → (n z cv v : Bool) → Bool
+test_condition_sub c n z cv v = c  -- placeholder for the full condition table
+
+-- ## Machine state
+
+pub record State : Type 0 where
+  pub reg : ℕ → ℕ          -- register file: register number → 64-bit value
+  pub sp : ℕ                -- stack pointer
+  pub pc : ℕ                -- program counter
+  pub flags : FlagState     -- condition flags
+  pub mem : ℕ → ℕ           -- byte-addressable memory
+
+-- Read a register: 31 is the zero register (reads as 0).
+abbrev pub read_reg : ℕ → State → ℕ
+read_reg n s = cond (eqb n 31) 0 (s.reg n)
+
+-- Read a register where 31 means SP (not ZR).
+abbrev pub read_reg_or_sp : ℕ → State → ℕ
+read_reg_or_sp n s = cond (eqb n 31) s.sp (s.reg n)
+
+-- Write a register: 31 is ZR (write is discarded).
+abbrev pub set_reg : ℕ → ℕ → State → State
+set_reg n word s = cond (eqb n 31) s (record s { reg = λ other. cond (eqb other n) word (s.reg other) })
+
+-- Write a register where 31 means SP.
+abbrev pub set_reg_or_sp : ℕ → ℕ → State → State
+set_reg_or_sp n word s = cond (eqb n 31) (record s { sp = word }) (set_reg n word s)
+
+abbrev pub set_flags : FlagState → State → State
+set_flags f s = record s { flags = f }
+
+abbrev pub set_mem : (count address word : ℕ) → State → State
+set_mem count address word s = record s { mem = store_bytes count address word s.mem }
+
+abbrev pub advance : State → State
+advance s = record s { pc = s.pc + 4 }
+
+-- ## Arithmetic flag computation
+--
+-- Given a and b, compute NZCV for ADDS (a + b) and SUBS (a - b).
+
+abbrev pub adds_flags : (a b : ℕ) → FlagState
+adds_flags a b =
+    let result = a + b in
+    let w = wrap64 result in
+    add_like
+        (is_negative64 w)                       -- N
+        (eqb w 0)                               -- Z
+        (leb (2 ^ 64) result)                   -- C (unsigned overflow)
+        false                                    -- V (simplified; full signed overflow is more complex)
+
+abbrev pub subs_flags : (a b : ℕ) → FlagState
+subs_flags a b =
+    let result = wrap64 (a + (2 ^ 64 - b)) in
+    sub_like
+        (is_negative64 result)                  -- N
+        (eqb result 0)                          -- Z
+        (leb b a)                               -- C (no borrow → C=1 on ARM64)
+        false                                    -- V (simplified)
+
+abbrev pub logic_result_flags : ℕ → FlagState
+logic_result_flags result =
+    logic_flags (is_negative64 result) (eqb result 0)
+
+-- ## Execution of a single instruction
+--
+-- Each case reads the state, computes and produces a new state.
+-- Only the instructions that the baseline codegen emits are modeled.
+
+-- ADD/ADDS/SUB/SUBS immediate
+abbrev pub exec_arith_imm : (sets_flags : Bool) (is_sub : Bool) (rd rn imm : ℕ) → State → State
+exec_arith_imm sets_flags is_sub rd rn imm s =
+    let a = read_reg_or_sp rn s in
+    let result = cond is_sub (wrap64 (a + (2 ^ 64 - imm))) (wrap64 (a + imm)) in
+    let s1 = set_reg_or_sp rd result s in
+    let s2 = cond sets_flags
+        (set_flags (cond is_sub (subs_flags a imm) (adds_flags a imm)) s1)
+        s1 in
+    advance s2
+
+-- ADD/ADDS/SUB/SUBS register
+abbrev pub exec_arith_reg : (sets_flags : Bool) (is_sub : Bool) (rd rn rm : ℕ) → State → State
+exec_arith_reg sets_flags is_sub rd rn rm s =
+    let a = read_reg_or_sp rn s in
+    let b = read_reg rm s in
+    let result = cond is_sub (wrap64 (a + (2 ^ 64 - b))) (wrap64 (a + b)) in
+    let s1 = set_reg_or_sp rd result s in
+    let s2 = cond sets_flags
+        (set_flags (cond is_sub (subs_flags a b) (adds_flags a b)) s1)
+        s1 in
+    advance s2
+
+-- AND/ORR/EOR/ANDS register
+abbrev pub exec_logic_reg : (op : ℕ) (rd rn rm : ℕ) → State → State
+exec_logic_reg op rd rn rm s =
+    let a = read_reg rn s in
+    let b = read_reg rm s in
+    let result = cond (eqb op 0) (bit_and a b)      -- AND
+               (cond (eqb op 1) (bit_or a b)         -- ORR
+               (cond (eqb op 2) (bit_xor a b)        -- EOR
+               (bit_and a b))) in                     -- ANDS (same compute, sets flags)
+    let w = wrap64 result in
+    let s1 = set_reg rd w s in
+    let s2 = cond (eqb op 3) (set_flags (logic_result_flags w) s1) s1 in
+    advance s2
+
+-- LDR (unsigned offset)
+abbrev pub exec_load : (width_bytes rt rn offset : ℕ) → State → State
+exec_load width_bytes rt rn offset s =
+    let addr = read_reg_or_sp rn s + offset in
+    let value = load_bytes width_bytes addr s.mem in
+    advance (set_reg rt value s)
+
+-- STR (unsigned offset)
+abbrev pub exec_store : (width_bytes rt rn offset : ℕ) → State → State
+exec_store width_bytes rt rn offset s =
+    let addr = read_reg_or_sp rn s + offset in
+    let value = read_reg rt s in
+    advance (set_mem width_bytes addr value s)
+
+-- MOVZ: rd = imm16 << shift
+abbrev pub exec_movz : (rd imm16 shift : ℕ) → State → State
+exec_movz rd imm16 shift s =
+    advance (set_reg rd (wrap64 (imm16 * 2 ^ (shift * 16))) s)
+
+-- MOVK: rd[shift*16 +: 16] = imm16, rest unchanged
+abbrev pub exec_movk : (rd imm16 shift : ℕ) → State → State
+exec_movk rd imm16 shift s =
+    let old = read_reg rd s in
+    let mask = wrap64 (2 ^ 64 - 1 - (65535 * 2 ^ (shift * 16))) in
+    let new_val = wrap64 (bit_and old mask + imm16 * 2 ^ (shift * 16)) in
+    advance (set_reg rd new_val s)
+
+-- B (unconditional branch)
+abbrev pub exec_branch : (offset : ℕ) → State → State
+exec_branch offset s = record s { pc = s.pc + offset }
+
+-- BL (branch with link)
+abbrev pub exec_branch_link : (offset : ℕ) → State → State
+exec_branch_link offset s =
+    set_reg 30 (s.pc + 4) (record s { pc = s.pc + offset })
+
+-- RET (branch to X30)
+abbrev pub exec_ret : State → State
+exec_ret s = record s { pc = s.reg 30 }
+
+-- SVC (supervisor call): model only records the trap number, doesn't change registers.
+-- The actual syscall effects are in the runtime; this just advances past the instruction.
+abbrev pub exec_svc : State → State
+exec_svc s = advance s
+
+-- STP (store pair, pre-index): push frame
+abbrev pub exec_push_frame : (rt1 rt2 : ℕ) → State → State
+exec_push_frame rt1 rt2 s =
+    let new_sp = s.sp - 16 in
+    let s1 = record s { sp = new_sp } in
+    let s2 = set_mem 8 new_sp (read_reg rt1 s1) s1 in
+    let s3 = set_mem 8 (new_sp + 8) (read_reg rt2 s2) s2 in
+    advance s3
+
+-- LDP (load pair, post-index): pop frame
+abbrev pub exec_pop_frame : (rt1 rt2 : ℕ) → State → State
+exec_pop_frame rt1 rt2 s =
+    let val1 = load_bytes 8 s.sp s.mem in
+    let val2 = load_bytes 8 (s.sp + 8) s.mem in
+    let s1 = set_reg rt1 val1 s in
+    let s2 = set_reg rt2 val2 s1 in
+    let s3 = record s2 { sp = s.sp + 16 } in
+    advance s3
+
+-- CSEL: rd = cond ? rn : rm
+abbrev pub exec_csel : (rd rn rm : ℕ) (holds : Bool) → State → State
+exec_csel rd rn rm holds s =
+    let result = cond holds (read_reg rn s) (read_reg rm s) in
+    advance (set_reg rd result s)
+
+-- MUL: rd = rn * rm (low 64 bits)
+abbrev pub exec_mul : (rd rn rm : ℕ) → State → State
+exec_mul rd rn rm s =
+    let result = wrap64 (read_reg rn s * read_reg rm s) in
+    advance (set_reg rd result s)
+
+-- SDIV/UDIV: rd = rn / rm
+abbrev pub exec_div : (is_signed : Bool) (rd rn rm : ℕ) → State → State
+exec_div is_signed rd rn rm s =
+    let a = read_reg rn s in
+    let b = read_reg rm s in
+    let result = cond (eqb b 0) 0 (a / b) in
+    advance (set_reg rd result s)

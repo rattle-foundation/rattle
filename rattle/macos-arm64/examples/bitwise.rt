@@ -1,0 +1,7 @@
+fn mask(a: u8, b: u8) -> u8 {
+    (a & b) | (a ^ b)
+}
+
+fn main() -> u8 {
+    mask(63, 42)
+}

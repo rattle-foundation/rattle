@@ -1,0 +1,256 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+# Darwin ARM64 runtime: the syscall translation layer, threading and program entry.
+#
+# Unlike the x86-64 runtime (written in Rattle), this is C code that links with every
+# macOS program the compiler produces. The linker resolves `rattle_native_read` etc.
+# directly, with no dispatch table.
+#
+# Build: bazel build //compiler/backend/runtime/darwin:darwin_runtime
+# Test:  bazel test  //compiler/backend/runtime/darwin:native_calls_test
+
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//compiler:__subpackages__"])
+
+# --- Runtime libraries ---
+
+cc_library(
+    name = "darwin_runtime",
+    srcs = [
+        "entry.c",
+        "native_calls.c",
+        "shim.c",
+        "threads.c",
+    ],
+    hdrs = [
+        "native_calls.h",
+        "shim.h",
+        "threads.h",
+    ],
+    copts = [
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",  # HANDLER dispatch macro
+        "-fno-common",
+        "-ftrivial-auto-var-init=zero",
+        "-fstack-protector-strong",
+        "-fvisibility=hidden",
+        "-fPIE",
+    ],
+    defines = [
+        "_FORTIFY_SOURCE=2",
+    ],
+    linkopts = [
+        "-lpthread",
+    ],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+# Individual libraries for fine-grained linking.
+
+cc_library(
+    name = "native_calls",
+    srcs = ["native_calls.c"],
+    hdrs = ["native_calls.h"],
+    copts = [
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fno-common",
+        "-ftrivial-auto-var-init=zero",
+        "-fstack-protector-strong",
+        "-fvisibility=hidden",
+    ],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+cc_library(
+    name = "shim",
+    srcs = ["shim.c"],
+    hdrs = ["shim.h"],
+    copts = [
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+        "-fno-common",
+        "-ftrivial-auto-var-init=zero",
+        "-fstack-protector-strong",
+        "-fvisibility=hidden",
+    ],
+    deps = [":native_calls"],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+cc_library(
+    name = "threads",
+    srcs = ["threads.c"],
+    hdrs = ["threads.h"],
+    copts = [
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fno-common",
+        "-ftrivial-auto-var-init=zero",
+        "-fstack-protector-strong",
+        "-fvisibility=hidden",
+    ],
+    linkopts = [
+        "-lpthread",
+    ],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+cc_library(
+    name = "entry",
+    srcs = ["entry.c"],
+    copts = [
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fno-common",
+    ],
+    deps = [
+        ":shim",
+        ":threads",
+    ],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+# --- Tests ---
+
+cc_test(
+    name = "native_calls_test",
+    size = "small",
+    srcs = ["test_native_calls.c"],
+    copts = [
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+        "-fno-common",
+    ],
+    deps = [
+        ":native_calls",
+        ":shim",
+        ":threads",
+    ],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+# End-to-end tests: compile each example .rt through the pipeline, run it and check the exit code.
+# These require a working rattle compiler binary on the PATH or as a data dependency.
+
+sh_test(
+    name = "examples_test",
+    size = "medium",
+    srcs = ["//macos-arm64:Test.sh"],
+    data = glob(["tests/**/*.rt"]) + [
+        "//macos-arm64:examples",
+    ],
+    tags = [
+        "manual",  # Requires a Mac runner and a rattle binary.
+        "runs_program",
+    ],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+# Syscall smoke test: compiles a Rattle program that exercises every core Darwin
+# syscall through native_calls.c and verifies PASS output + exit 0.
+
+sh_test(
+    name = "syscall_smoke_test",
+    size = "medium",
+    srcs = ["tests/darwin_syscall_smoke/run.sh"],
+    data = glob(["tests/darwin_syscall_smoke/**"]) + [
+        ":darwin_runtime",
+    ],
+    tags = [
+        "manual",  # Requires a Mac runner, rattle binary and stage5 artifacts.
+        "runs_program",
+    ],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+# --- Formal proofs ---
+#
+# The AnTT proof modules verify ARM64 instruction selection correctness.
+# `antt check proofs/arm64` and `antt check proofs/arm64-mir` verify them.
+# On Linux CI these are skipped (target_compatible_with or manual tag).
+
+filegroup(
+    name = "proofs_arm64",
+    srcs = glob(["proofs/arm64/**/*.antt"]) + [
+        "proofs/arm64/antt-project.json",
+    ],
+)
+
+filegroup(
+    name = "proofs_arm64_mir",
+    srcs = glob(["proofs/arm64-mir/**/*.antt"]) + [
+        "proofs/arm64-mir/antt-project.json",
+    ],
+)
+
+filegroup(
+    name = "proofs",
+    srcs = [
+        "proofs/README.md",
+        ":proofs_arm64",
+        ":proofs_arm64_mir",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Proof verification test. Requires the antt binary.
+sh_test(
+    name = "proofs_test",
+    size = "small",
+    srcs = ["//macos-arm64:TestModel.sh"],
+    data = [
+        ":proofs_arm64",
+        ":proofs_arm64_mir",
+    ],
+    tags = [
+        "manual",  # Requires antt and a Mac runner.
+    ],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)

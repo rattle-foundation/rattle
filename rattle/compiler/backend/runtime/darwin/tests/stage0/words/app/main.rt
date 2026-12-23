@@ -1,0 +1,168 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// Prints the words and relocations of each routine that the runtime's macos_arm64 module makes, with
+// the constants of tests/twins.S, for compare_words.py. One line a routine:
+//   name count word... | offset:field:target ...
+// It exits with 42 if every routine was whole.
+//
+// The crate is named os in the manifest: the front end allows #[system_call] only in core, alloc, os
+// and std.
+
+use rtmac::macos_arm64::words::{Field, Target, Words};
+use rtmac::macos_arm64::{routines, spawn, start};
+
+#[system_call = "write"]
+unsafe fn raw_write(file: u32, bytes: *const u8, size: usize) -> isize;
+
+const ROOM: usize = 4096;
+
+struct Out {
+    bytes: [u8; ROOM],
+    len: usize,
+    lost: bool,
+}
+
+impl Out {
+    fn byte(&mut self, b: u8) {
+        if self.len < ROOM {
+            self.bytes[self.len] = b;
+            self.len += 1;
+        } else {
+            self.lost = true;
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        for b in text.as_bytes() {
+            self.byte(*b);
+        }
+    }
+
+    fn hex(&mut self, value: u32) {
+        for index in 0..8u32 {
+            let digit = ((value >> (28 - 4 * index)) & 15) as u8;
+            self.byte(if digit < 10 { b'0' + digit } else { b'a' + digit - 10 });
+        }
+    }
+
+    fn number(&mut self, value: usize) {
+        let mut digits = [0u8; 20];
+        let mut count = 0;
+        let mut rest = value;
+        loop {
+            digits[count] = b'0' + (rest % 10) as u8;
+            count += 1;
+            rest /= 10;
+            if rest == 0 || count == 20 {
+                break;
+            }
+        }
+        while count > 0 {
+            count -= 1;
+            self.byte(digits[count]);
+        }
+    }
+
+    fn flush(&mut self) -> bool {
+        let written = unsafe { raw_write(1, self.bytes.as_ptr(), self.len) };
+        let whole = written == self.len as isize;
+        self.len = 0;
+        whole
+    }
+}
+
+fn target_name(target: Target) -> &'static str {
+    match target {
+        Target::Foreign(name) => name,
+        Target::Main => "main",
+        Target::Settings => "settings",
+        Target::InputBounds => "input_bounds",
+        Target::Overflow => "overflow",
+        Target::LoadAddress => "load_address",
+        Target::PointersStart => "pointers_start",
+        Target::PointersEnd => "pointers_end",
+        Target::LocalsStart => "locals_start",
+        Target::LocalsEnd => "locals_end",
+        Target::FirstLocal => "first_local",
+        Target::LocalsAlign => "locals_align",
+    }
+}
+
+fn dump(out: &mut Out, name: &str, words: &Words) -> bool {
+    out.text(name);
+    out.byte(b' ');
+    out.number(words.count());
+    for index in 0..words.count() {
+        out.byte(b' ');
+        out.hex(words.word(index));
+    }
+    out.text(" |");
+    for index in 0..words.reference_count() {
+        let reference = words.reference(index);
+        out.byte(b' ');
+        out.number(reference.offset as usize);
+        out.text(match reference.field {
+            Field::Branch26 => ":b26:",
+            Field::AdrpAdd => ":adrp:",
+        });
+        out.text(target_name(reference.target));
+    }
+    if !words.is_whole() {
+        out.text(" NOT-WHOLE");
+    }
+    out.byte(b'\n');
+    let lost = out.lost;
+    out.flush() && words.is_whole() && !lost
+}
+
+fn main() -> u8 {
+    let mut out = Out { bytes: [0; ROOM], len: 0, lost: false };
+    let mut whole = true;
+    if !dump(&mut out, "start_head", &start::head(0x80_0000, 0x1000_0000, 0x1_9000, 128)) {
+        whole = false;
+    }
+    if !dump(&mut out, "start_tail", &start::tail()) {
+        whole = false;
+    }
+    if !dump(&mut out, "spawn", &spawn::spawn(0x1_9000)) {
+        whole = false;
+    }
+    if !dump(&mut out, "getpid", &routines::system_call(39, 0)) {
+        whole = false;
+    }
+    if !dump(&mut out, "close", &routines::system_call(3, 1)) {
+        whole = false;
+    }
+    if !dump(&mut out, "write", &routines::system_call(1, 1)) {
+        whole = false;
+    }
+    if !dump(&mut out, "copy_file_range", &routines::system_call(326, 37)) {
+        whole = false;
+    }
+    if !dump(&mut out, "map_pages", &routines::map_pages()) {
+        whole = false;
+    }
+    if !dump(&mut out, "unmap_pages", &routines::unmap_pages()) {
+        whole = false;
+    }
+    if !dump(&mut out, "wait", &routines::wait()) {
+        whole = false;
+    }
+    if !dump(&mut out, "wake", &routines::wake()) {
+        whole = false;
+    }
+    if !dump(&mut out, "report", &routines::report()) {
+        whole = false;
+    }
+    if !dump(&mut out, "remap_pages", &routines::remap_pages()) {
+        whole = false;
+    }
+    if !dump(&mut out, "panic", &routines::panic()) {
+        whole = false;
+    }
+    if !dump(&mut out, "overflow", &routines::overflow()) {
+        whole = false;
+    }
+    if whole { 42 } else { 1 }
+}

@@ -1,0 +1,39 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A64 programs: sequences of instructions and their well-formedness.
+--
+-- A program is a list of decoded instructions. A well-formed program has every branch target
+-- within bounds and every register field in [0, 31]. These properties ensure that execution
+-- stays within the program and never reads an undefined register.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from std.List use List, [], ◌∷◌
+from A64.Decode use Instruction, InRange
+
+-- A program is a list of instructions.
+abbrev pub Program : Type 0
+Program = List Instruction
+
+-- Length of a program.
+unfoldable pub length : Program → ℕ
+length [] = 0
+length (_ ∷ rest) = suc (length rest)
+
+-- Fetch the instruction at position `i` (0-indexed). Returns `none` if out of bounds.
+unfoldable pub fetch : Program → ℕ → Instruction
+fetch [] _ = Instruction.nop
+fetch (instr ∷ _) zero = instr
+fetch (_ ∷ rest) (suc i) = fetch rest i
+
+-- All instructions in a program are in range.
+unfoldable pub AllInRange : Program → Type 0
+AllInRange [] = Unit
+AllInRange (instr ∷ rest) = InRange instr × AllInRange rest
+
+-- A program terminates if it reaches a RET or UDF instruction within `fuel` steps.
+-- This is a termination measure, not a correctness property.
+unfoldable pub Terminates : (fuel : ℕ) → Program → Type 0
+Terminates zero _ = ⊥
+Terminates (suc _) [] = Unit
+Terminates (suc n) (instr ∷ rest) = Terminates n rest

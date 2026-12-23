@@ -1,0 +1,11 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A stand-in for //compiler/limits with the constants that the assembler and the runtime's
+//! macos_arm64 module use, at their values there.
+
+#![targets("x86_64-linux")]
+
+pub const MAX_OFFSET: u32 = i32::MAX as u32;
+
+pub const DEFAULT_FOREIGN_STACK_BYTES: u64 = 100 << 10;

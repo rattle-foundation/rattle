@@ -1,0 +1,202 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A stand-in for //compiler/backend/object with the names and signatures that the A64 assembler and the
+//! runtime's macos_arm64 module use, as the real crate has them. Its items are Copy, since the std
+//! stand-in's Vec holds only copies. Nothing runs it.
+
+#![targets("x86_64-linux")]
+
+use base::{ItemId, Name};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Near,
+    Address(u8),
+    NearOrStub(u32),
+    AddressOrStub(u32),
+    FarLow,
+    FarHigh,
+    WordLow,
+    WordHigh,
+    Branch26,
+    Cond19,
+    AdrpAdd,
+    AdrpLdr,
+    MovWide,
+    Abs64,
+    Branch26OrStub(u32),
+    Cond19OrStub(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    Start,
+    Overflow,
+    Panic,
+    MapPages,
+    UnmapPages,
+    RemapPages,
+    Spawn,
+    Wait,
+    Wake,
+    Copy,
+    Fill,
+    Compare,
+    Remainder,
+    Settings,
+    SystemCall(ItemId),
+    Table(u8),
+    IgnoreAction,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Marker {
+    LoadAddress,
+    PointersStart,
+    PointersEnd,
+    LocalsStart,
+    LocalsEnd,
+    FirstLocal,
+    LocalsAlign,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Symbol {
+    Function(ItemId),
+    Static(ItemId),
+    ThreadLocal(ItemId),
+    Runtime(Runtime),
+    Marker(Marker),
+    Recipe(ItemId),
+    Thunk(ItemId),
+    Descriptors(ItemId),
+    Shortcut(ItemId),
+}
+
+pub struct Relocation<Target> {
+    offset: u32,
+    field: Field,
+    target: Target,
+}
+
+impl<Target: Copy> Clone for Relocation<Target> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Target: Copy> Copy for Relocation<Target> {}
+
+impl<Target: Copy> Relocation<Target> {
+    pub fn new(offset: u32, field: Field, target: Target) -> Self {
+        Relocation { offset, field, target }
+    }
+
+    pub fn offset(&self) -> u32 {
+        self.offset
+    }
+
+    pub fn field(&self) -> Field {
+        self.field
+    }
+
+    pub fn target(&self) -> Target {
+        self.target
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Code {
+    bytes: Vec<u8>,
+    relocations: Vec<Relocation<Symbol>>,
+}
+
+impl Code {
+    pub fn new(bytes: Vec<u8>, relocations: Vec<Relocation<Symbol>>) -> Code {
+        Code { bytes, relocations }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn relocations(&self) -> &[Relocation<Symbol>] {
+        &self.relocations
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Contents {
+    Code(Code),
+    Zeroed(u64, u64),
+}
+
+#[derive(Clone, Copy)]
+pub struct Declaration {
+    symbol: Symbol,
+    name: Name,
+}
+
+impl Declaration {
+    pub fn new(symbol: Symbol, name: Name, interface: Vec<u8>) -> Self {
+        let _ = interface;
+        Declaration { symbol, name }
+    }
+
+    pub fn foreign(name: &str) -> Self {
+        Declaration::new(Symbol::Function(foreign_id(name)), Name::new(name), Vec::new())
+    }
+
+    pub fn symbol(&self) -> Symbol {
+        self.symbol
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Definition {
+    declaration: Declaration,
+    contents: Contents,
+}
+
+impl Definition {
+    pub fn new(declaration: Declaration, contents: Contents) -> Self {
+        Definition { declaration, contents }
+    }
+
+    pub fn symbol(&self) -> Symbol {
+        self.declaration.symbol
+    }
+
+    /// The code's size, or 0 for data.
+    pub fn code_bytes(&self) -> usize {
+        match self.contents {
+            Contents::Code(code) => code.bytes().len(),
+            Contents::Zeroed(_, _) => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Object {
+    definitions: Vec<Definition>,
+    imports: Vec<Declaration>,
+}
+
+impl Object {
+    pub fn new(definitions: Vec<Definition>, imports: Vec<Declaration>) -> Self {
+        Object { definitions, imports }
+    }
+
+    pub fn definitions(&self) -> &[Definition] {
+        &self.definitions
+    }
+
+    pub fn imports(&self) -> &[Declaration] {
+        &self.imports
+    }
+}
+
+pub fn foreign_id(name: &str) -> ItemId {
+    ItemId::root("extern").child(name)
+}

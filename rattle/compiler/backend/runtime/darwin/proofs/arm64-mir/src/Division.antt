@@ -1,0 +1,87 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Instruction selection correctness for MIR extended multiply/divide on A64.
+--
+-- The baseline codegen emits:
+--   MIR udiv    → UDIV Xd, Xn, Xm
+--   MIR sdiv    → SDIV Xd, Xn, Xm
+--   MIR mulh    → UMULH Xd, Xn, Xm   (upper 64 bits of 128-bit product)
+--   MIR madd    → MADD Xd, Xn, Xm, Xa (Xa + Xn * Xm)
+--   MIR msub    → MSUB Xd, Xn, Xm, Xa (Xa - Xn * Xm)
+--   MIR urem    → UDIV + MSUB          (a - (a / b) * b)
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use div-le_self, mod-eq_of_lt
+from A64Mir.Arithmetic use nested_mod, truncate
+from std.Path use ◌≡◌
+
+-- ## UDIV: Unsigned division
+--
+-- UDIV Xd, Xn, Xm: Xd = Xn / Xm (integer division, 0 if Xm = 0)
+-- The quotient of two N-bit values fits in N bits: (a / b) ≤ a < 2^N.
+
+abbrev pub udiv_bounded : (a b : ℕ)
+    → a < 2 ^ 64
+    → a / b < 2 ^ 64
+udiv_bounded a b p =
+    let div_le = div-le_self a b in
+    grind_qf (div_le, p)
+
+-- UDIV result needs no truncation when inputs are in range.
+abbrev pub udiv_no_trunc : (a b : ℕ)
+    → a < 2 ^ 64
+    → (a / b) % 2 ^ 64 ≡ a / b
+udiv_no_trunc a b p =
+    let bounded = udiv_bounded a b p in
+    mod-eq_of_lt bounded
+
+-- For sub-64-bit widths: truncate(UDIV result) = truncate(a / b)
+-- when a, b < 2^width, the quotient is < 2^width too.
+abbrev pub udiv_trunc_correct : (width a b : ℕ)
+    → a < 2 ^ width
+    → width ≤ 64
+    → truncate width ((a / b) % 2 ^ 64) ≡ truncate width (a / b)
+udiv_trunc_correct width a b p q = nested_mod (a / b) 64 width q
+
+-- ## MADD: Multiply-add
+--
+-- MADD Xd, Xn, Xm, Xa: Xd = (Xa + Xn * Xm) % 2^64
+-- After truncation to width N: same as truncate(acc + a * b)
+
+abbrev pub madd_correct : (width acc a b : ℕ)
+    → width ≤ 64
+    → truncate width ((acc + a * b) % 2 ^ 64) ≡ truncate width (acc + a * b)
+madd_correct width acc a b p = nested_mod (acc + a * b) 64 width p
+
+-- ## MSUB: Multiply-subtract
+--
+-- MSUB Xd, Xn, Xm, Xa: Xd = (Xa + (2^64 - Xn * Xm)) % 2^64
+-- This computes Xa - Xn * Xm using wrapping subtraction.
+
+abbrev pub msub_correct : (width acc a b : ℕ)
+    → width ≤ 64
+    → truncate width ((acc + (2 ^ 64 - a * b)) % 2 ^ 64) ≡ truncate width (acc + (2 ^ 64 - a * b))
+msub_correct width acc a b p = nested_mod (acc + (2 ^ 64 - a * b)) 64 width p
+
+-- ## UREM: Unsigned remainder (via UDIV + MSUB)
+--
+-- There is no hardware remainder instruction on A64.
+-- The codegen emits: UDIV Xt, Xn, Xm; MSUB Xd, Xt, Xm, Xn
+-- Which computes: Xn - (Xn / Xm) * Xm = Xn % Xm
+
+-- The remainder is bounded by the dividend: a % b ≤ a < 2^64.
+-- So (a % b) % 2^64 = a % b when a < 2^64.
+abbrev pub urem_trunc_correct : (width a b : ℕ)
+    → width ≤ 64
+    → truncate width ((a % b) % 2 ^ 64) ≡ truncate width (a % b)
+urem_trunc_correct width a b p = nested_mod (a % b) 64 width p
+
+-- ## MNeg: Multiply-negate (alias for MSUB with Xa = XZR)
+--
+-- MNEG Xd, Xn, Xm = MSUB Xd, Xn, Xm, XZR = (2^64 - Xn * Xm) % 2^64
+
+abbrev pub mneg_correct : (width a b : ℕ)
+    → width ≤ 64
+    → truncate width ((2 ^ 64 - a * b) % 2 ^ 64) ≡ truncate width (2 ^ 64 - a * b)
+mneg_correct width a b p = nested_mod (2 ^ 64 - a * b) 64 width p

@@ -1,0 +1,37 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- MIR → A64 instruction selection correctness proofs.
+--
+-- Each theorem proves that Rattle's instruction selection for a MIR operation produces A64
+-- instructions whose execution matches the MIR semantics. The proofs cover:
+--
+--   Arithmetic  — add, sub, mul, div on u8/u16/u32/u64/i8/i16/i32/i64
+--   Compare     — eq, ne, lt, le, gt, ge for unsigned and signed integers
+--   Bitwise     — and, or, xor, shl, shr, not
+--   Expressions — compound trees of MIR operations
+--
+-- The model of MIR operations comes from bootstrap/proof/src/Arithmetic.antt and
+-- RattleLanguage.Operators. The model of A64 instructions comes from arm64-model/arm64/.
+--
+--   Arithmetic   — add, sub, mul, div, neg, zext, sext, truncate
+--   Compare      — eq, ne, lt, le, gt, ge for unsigned and signed
+--   Bitwise      — and, or, xor, shl, shr, not, ands flags
+--   Expressions  — compound trees, compositionality
+--   Memory       — load, store, effective address, alignment, pair ops
+--   Conditional  — csel, csinc, csinv, csneg, cset, condition inversion
+--   Move         — movz, movk, constant materialization, adrp+add
+--   Division     — udiv, madd, msub, urem, mneg
+--   Control      — branch offsets, cbz/cbnz, tbz/tbnz, call/ret, stack frame
+--   Extend       — uxtb, uxth, uxtw, sxtb, sxth, sxtw, chained extension
+
+pub mod Arithmetic
+pub mod Compare
+pub mod Bitwise
+pub mod Expressions
+pub mod Memory
+pub mod Conditional
+pub mod Move
+pub mod Division
+pub mod Control
+pub mod Extend

@@ -1,0 +1,13 @@
+fn count(n: u8) -> u8 {
+    let mut sum: u8 = 0;
+    let mut i: u8 = 0;
+    while i < n {
+        sum = sum + 1;
+        i = i + 1;
+    }
+    sum
+}
+
+fn main() -> u8 {
+    count(10)
+}

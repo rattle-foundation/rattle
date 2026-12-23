@@ -1,0 +1,210 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A64 register and instruction encoding.
+--
+-- The 31 general-purpose registers, each 64 bits wide, with the zero register (XZR/WZR) sharing
+-- encoding 31 with the stack pointer SP — which field means which is determined by the instruction.
+-- Condition codes test the NZCV flags. Data-processing opcodes cover arithmetic (ADD/SUB), logic
+-- (AND/ORR/EOR) and shifts. The register numbers follow the port's mapping in encode.rt.
+
+from Prim.Native.Nat use ℕ
+
+-- ## General-purpose registers
+--
+-- The port maps x86 names to A64 numbers (encode.rt:107):
+--   Rdi → X0, Rsi → X1, Rdx → X2, Rcx → X3, R8 → X4, R9 → X5,
+--   Rax → X6, R10 → X7, R11 → X8, Rbx → X19, R12 → X20, R13 → X21,
+--   R14 → X28, R15 → X27, Rbp → X29 (FP), Rsp → SP (31).
+-- X16 and X17 are scratch. X18 is reserved (Darwin TLS). X30 is LR.
+
+pub data Gpr : Type 0 where
+  x0 x1 x2 x3 x4 x5 x6 x7 : Gpr
+  x8 x9 x10 x11 x12 x13 x14 x15 : Gpr
+  x16 x17 x18 x19 x20 x21 x22 x23 : Gpr
+  x24 x25 x26 x27 x28 x29 x30 xzr : Gpr
+
+-- The 5-bit encoding of a register.
+abbrev pub gpr_number : Gpr → ℕ
+gpr_number x0 = 0
+gpr_number x1 = 1
+gpr_number x2 = 2
+gpr_number x3 = 3
+gpr_number x4 = 4
+gpr_number x5 = 5
+gpr_number x6 = 6
+gpr_number x7 = 7
+gpr_number x8 = 8
+gpr_number x9 = 9
+gpr_number x10 = 10
+gpr_number x11 = 11
+gpr_number x12 = 12
+gpr_number x13 = 13
+gpr_number x14 = 14
+gpr_number x15 = 15
+gpr_number x16 = 16
+gpr_number x17 = 17
+gpr_number x18 = 18
+gpr_number x19 = 19
+gpr_number x20 = 20
+gpr_number x21 = 21
+gpr_number x22 = 22
+gpr_number x23 = 23
+gpr_number x24 = 24
+gpr_number x25 = 25
+gpr_number x26 = 26
+gpr_number x27 = 27
+gpr_number x28 = 28
+gpr_number x29 = 29
+gpr_number x30 = 30
+gpr_number xzr = 31
+
+-- ## SIMD/FP registers
+
+pub data Vreg : Type 0 where
+  v0 v1 v2 v3 v4 v5 v6 v7 : Vreg
+
+abbrev pub vreg_number : Vreg → ℕ
+vreg_number v0 = 0
+vreg_number v1 = 1
+vreg_number v2 = 2
+vreg_number v3 = 3
+vreg_number v4 = 4
+vreg_number v5 = 5
+vreg_number v6 = 6
+vreg_number v7 = 7
+
+-- ## Condition codes (NZCV flags)
+
+pub data Cond : Type 0 where
+  eq ne cs cc mi pl vs vc : Cond
+  hi ls ge lt gt le al nv : Cond
+
+-- The 4-bit encoding of a condition.
+abbrev pub cond_number : Cond → ℕ
+cond_number eq = 0
+cond_number ne = 1
+cond_number cs = 2
+cond_number cc = 3
+cond_number mi = 4
+cond_number pl = 5
+cond_number vs = 6
+cond_number vc = 7
+cond_number hi = 8
+cond_number ls = 9
+cond_number ge = 10
+cond_number lt = 11
+cond_number gt = 12
+cond_number le = 13
+cond_number al = 14
+cond_number nv = 15
+
+-- The inverse of a condition: EQ ↔ NE, CS ↔ CC, etc.
+abbrev pub invert_cond : Cond → Cond
+invert_cond eq = ne
+invert_cond ne = eq
+invert_cond cs = cc
+invert_cond cc = cs
+invert_cond mi = pl
+invert_cond pl = mi
+invert_cond vs = vc
+invert_cond vc = vs
+invert_cond hi = ls
+invert_cond ls = hi
+invert_cond ge = lt
+invert_cond lt = ge
+invert_cond gt = le
+invert_cond le = gt
+invert_cond al = nv
+invert_cond nv = al
+
+-- ## Data-processing opcodes
+
+pub data ArithOp : Type 0 where
+  add adds sub subs : ArithOp
+
+abbrev pub arith_code : ArithOp → ℕ
+arith_code add = 0
+arith_code adds = 1
+arith_code sub = 2
+arith_code subs = 3
+
+pub data LogicOp : Type 0 where
+  and_op orr eor ands : LogicOp
+
+abbrev pub logic_code : LogicOp → ℕ
+logic_code and_op = 0
+logic_code orr = 1
+logic_code eor = 2
+logic_code ands = 3
+
+pub data ShiftType : Type 0 where
+  lsl lsr asr ror : ShiftType
+
+abbrev pub shift_code : ShiftType → ℕ
+shift_code lsl = 0
+shift_code lsr = 1
+shift_code asr = 2
+shift_code ror = 3
+
+-- ## Operand size
+
+pub data Size : Type 0 where
+  w x : Size  -- W = 32-bit, X = 64-bit
+
+abbrev pub size_bit : Size → ℕ
+size_bit w = 0
+size_bit x = 1
+
+abbrev pub size_bits : Size → ℕ
+size_bits w = 32
+size_bits x = 64
+
+-- ## Memory access width
+
+pub data MemWidth : Type 0 where
+  byte half word dword : MemWidth
+
+abbrev pub mem_width_code : MemWidth → ℕ
+mem_width_code byte = 0
+mem_width_code half = 1
+mem_width_code word = 2
+mem_width_code dword = 3
+
+abbrev pub mem_byte_count : MemWidth → ℕ
+mem_byte_count byte = 1
+mem_byte_count half = 2
+mem_byte_count word = 4
+mem_byte_count dword = 8
+
+-- ## Branch types
+
+pub data BranchType : Type 0 where
+  b bl br blr ret_op cbz cbnz tbz tbnz : BranchType
+  b_cond : Cond → BranchType
+
+-- ## The port's register mapping (x86 name → A64 number)
+--
+-- This is the same table as encode.rt:107–125.
+
+pub data PortReg : Type 0 where
+  rax rcx rdx rbx rsp rbp rsi rdi : PortReg
+  r8 r9 r10 r11 r12 r13 r14 r15 : PortReg
+
+abbrev pub port_number : PortReg → ℕ
+port_number rdi = 0
+port_number rsi = 1
+port_number rdx = 2
+port_number rcx = 3
+port_number r8 = 4
+port_number r9 = 5
+port_number rax = 6
+port_number r10 = 7
+port_number r11 = 8
+port_number rbx = 19
+port_number r12 = 20
+port_number r13 = 21
+port_number r14 = 28
+port_number r15 = 27
+port_number rbp = 29
+port_number rsp = 31

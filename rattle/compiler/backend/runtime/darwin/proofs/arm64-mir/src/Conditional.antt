@@ -1,0 +1,123 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Instruction selection correctness for MIR conditional operations on A64.
+--
+-- The baseline codegen emits:
+--   MIR select(cond, a, b) → CMP + CSEL Xd, Xn, Xm, cc
+--   MIR select(cond, a, a+1) → CMP + CSINC Xd, Xn, Xm, cc
+--   MIR bool_to_int(cond) → CMP + CSET Xd, cc  (alias for CSINC XZR, XZR, cc_inv)
+--
+-- Each theorem proves the A64 conditional instruction produces the correct value.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+-- ## Conditional select (CSEL)
+--
+-- CSEL Xd, Xn, Xm, cond:
+--   if cond then Xd = Xn else Xd = Xm
+-- This is a pure function of the condition and two register values.
+
+unfoldable pub csel : Bool → ℕ → ℕ → ℕ
+csel true a _ = a
+csel false _ b = b
+
+-- CSEL selects the first operand when condition is true.
+abbrev pub csel_true : (a b : ℕ) → csel true a b ≡ a
+unfolding csel
+csel_true a b = refl
+
+-- CSEL selects the second operand when condition is false.
+abbrev pub csel_false : (a b : ℕ) → csel false a b ≡ b
+unfolding csel
+csel_false a b = refl
+
+-- ## Conditional increment (CSINC)
+--
+-- CSINC Xd, Xn, Xm, cond:
+--   if cond then Xd = Xn else Xd = Xm + 1
+
+unfoldable pub csinc : Bool → ℕ → ℕ → ℕ
+csinc true a _ = a
+csinc false _ b = b + 1
+
+abbrev pub csinc_true : (a b : ℕ) → csinc true a b ≡ a
+unfolding csinc
+csinc_true a b = refl
+
+abbrev pub csinc_false : (a b : ℕ) → csinc false a b ≡ b + 1
+unfolding csinc
+csinc_false a b = refl
+
+-- ## Conditional set (CSET)
+--
+-- CSET Xd, cond = CSINC Xd, XZR, XZR, cond_inv
+--   if cond then Xd = 1 else Xd = 0
+-- This is used for bool_to_int conversions.
+
+unfoldable pub cset : Bool → ℕ
+cset true = 1
+cset false = 0
+
+abbrev pub cset_true : cset true ≡ 1
+unfolding cset
+cset_true = refl
+
+abbrev pub cset_false : cset false ≡ 0
+unfolding cset
+cset_false = refl
+
+-- CSET result is always < 2^64 (trivially, since it's 0 or 1).
+abbrev pub cset_bounded : (c : Bool) → cset c ≡ cset c % 2 ^ 64
+unfolding cset
+cset_bounded true = refl
+cset_bounded false = refl
+
+-- ## Conditional negate (CSNEG)
+--
+-- CSNEG Xd, Xn, Xm, cond:
+--   if cond then Xd = Xn else Xd = -Xm (mod 2^64)
+
+unfoldable pub csneg : Bool → ℕ → ℕ → ℕ
+csneg true a _ = a
+csneg false _ b = (2 ^ 64 - b) % 2 ^ 64
+
+abbrev pub csneg_true : (a b : ℕ) → csneg true a b ≡ a
+unfolding csneg
+csneg_true a b = refl
+
+-- ## Conditional invert (CSINV)
+--
+-- CSINV Xd, Xn, Xm, cond:
+--   if cond then Xd = Xn else Xd = NOT Xm
+
+unfoldable pub csinv : Bool → ℕ → ℕ → ℕ
+csinv true a _ = a
+csinv false _ b = (2 ^ 64 - 1 - b) % 2 ^ 64
+
+abbrev pub csinv_true : (a b : ℕ) → csinv true a b ≡ a
+unfolding csinv
+csinv_true a b = refl
+
+-- ## Condition inversion
+--
+-- The hardware encodes condition inversion by flipping the low bit.
+-- For the proof model: inverting a Bool gives the opposite branch.
+
+unfoldable pub invert_cond : Bool → Bool
+invert_cond true = false
+invert_cond false = true
+
+abbrev pub invert_cond_involutive : (c : Bool) → invert_cond (invert_cond c) ≡ c
+unfolding invert_cond
+invert_cond_involutive true = refl
+invert_cond_involutive false = refl
+
+-- CSEL with inverted condition swaps operands.
+abbrev pub csel_invert : (c : Bool) (a b : ℕ)
+    → csel (invert_cond c) a b ≡ csel c b a
+unfolding invert_cond csel
+csel_invert true a b = refl
+csel_invert false a b = refl

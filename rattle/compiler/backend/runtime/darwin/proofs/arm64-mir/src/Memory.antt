@@ -1,0 +1,100 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Instruction selection correctness for MIR memory operations on A64.
+--
+-- Each theorem proves that the A64 load/store instruction computes the correct
+-- effective address or transfers the correct value modulo the access width.
+--
+-- The baseline codegen emits:
+--   MIR load   → LDR Xd, [Xn, #offset]   (scaled or unscaled)
+--   MIR store  → STR Xd, [Xn, #offset]   (scaled or unscaled)
+--   MIR load8  → LDRB Wd, [Xn, #offset]  (zero-extended to 64 bits)
+--   MIR load16 → LDRH Wd, [Xn, #offset]  (zero-extended to 64 bits)
+--   MIR load32 → LDR Wd, [Xn, #offset]   (zero-extended to 64 bits)
+--   MIR sload8 → LDRSB Xd, [Xn, #offset] (sign-extended to 64 bits)
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use two-pow-pos
+from native.Nat use mod-eq_of_lt, mod-lt, pow-le-pow_right, zero-lt-suc
+from A64Mir.Arithmetic use nested_mod
+from std.Path use refl, ◌≡◌
+
+-- ## Effective address computation
+--
+-- For a base register `base` and an immediate offset `off`:
+--   EA = (base + off) % 2^64
+-- This is just addition modulo 2^64 — a special case of the existing add_correct.
+
+abbrev pub effective_addr : ℕ → ℕ → ℕ
+effective_addr base off = (base + off) % 2 ^ 64
+
+-- Scaled offset: the hardware multiplies the immediate by the access size.
+-- For a 64-bit access with immediate `imm`:  offset = imm * 8
+-- For a 32-bit access:  offset = imm * 4
+-- For a 16-bit access:  offset = imm * 2
+
+abbrev pub scaled_addr : (base scale imm : ℕ) → ℕ
+scaled_addr base scale imm = (base + imm * scale) % 2 ^ 64
+
+-- Scaled address equals unscaled with pre-multiplied offset.
+abbrev pub scaled_addr_correct : (base scale imm : ℕ)
+    → scaled_addr base scale imm ≡ effective_addr base (imm * scale)
+scaled_addr_correct base scale imm = refl
+
+-- ## Load correctness
+--
+-- A sub-word load (LDRB, LDRH, LDR Wd) zero-extends to 64 bits.
+-- The value read is `mem(EA) % 2^access_width`, placed in a 64-bit register.
+-- After truncation to the MIR width, this gives the correct value.
+
+-- Load with zero-extension: the loaded value is < 2^access_width,
+-- so truncating to any width >= access_width is a no-op.
+abbrev pub load_zext_correct : (access_width target_width val : ℕ)
+    → access_width ≤ target_width
+    → val < 2 ^ access_width
+    → (val % 2 ^ access_width) % 2 ^ target_width ≡ val % 2 ^ access_width
+load_zext_correct access_width target_width val p q =
+    let mod_bound = mod-lt val (two-pow-pos access_width) in
+    let pow_mono = pow-le-pow_right (zero-lt-suc 1) p in
+    mod-eq_of_lt (grind_qf (mod_bound, pow_mono))
+
+-- A 64-bit load places the full value in the register, no extension needed.
+-- truncate_64(mem_val) = mem_val when mem_val < 2^64.
+abbrev pub load64_correct : (val : ℕ)
+    → val < 2 ^ 64
+    → val % 2 ^ 64 ≡ val
+load64_correct val p = mod-eq_of_lt p
+
+-- ## Store correctness
+--
+-- A sub-word store (STRB, STRH, STR Wd) truncates to the access width.
+-- The stored value is `reg_val % 2^access_width`.
+
+-- Store truncation: the stored value equals the MIR truncation.
+abbrev pub store_trunc_correct : (access_width val : ℕ)
+    → access_width ≤ 64
+    → (val % 2 ^ 64) % 2 ^ access_width ≡ val % 2 ^ access_width
+store_trunc_correct access_width val p = nested_mod val 64 access_width p
+
+-- ## Alignment
+--
+-- A64 requires naturally aligned accesses for LDR/STR with scaled offsets.
+-- An address `a` is N-byte aligned iff a % N = 0.
+
+abbrev pub Aligned : ℕ → ℕ → Type 0
+Aligned alignment addr = addr % alignment ≡ 0
+
+-- If base is aligned and offset is a multiple of alignment, EA is aligned.
+-- (This is a semantic property that depends on modular arithmetic of alignment.)
+
+-- ## Pair load/store (LDP/STP)
+--
+-- LDP loads two consecutive registers from [base, #imm].
+-- The two values are at EA and EA+8 (for 64-bit) or EA+4 (for 32-bit).
+-- Correctness: each half is independently correct.
+
+abbrev pub pair_addr_correct : (base off size : ℕ)
+    → effective_addr base off + size ≡ base + off + size
+    → effective_addr base (off + size) ≡ (base + (off + size)) % 2 ^ 64
+pair_addr_correct base off size _ = refl

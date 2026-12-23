@@ -1,0 +1,20 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Darwin ARM64 twin of `host.rt`, which macOS on Apple Silicon reads in its place.
+//! When the compiler is built with `--target arm64-macos`, this file replaces `host.rt`.
+
+/// The target that this program runs on, as `--target` spells it.
+pub fn target() -> &'static str {
+    "arm64-macos"
+}
+
+/// Whether this program can write a program for Windows: only a compiler built for Windows has its linker.
+pub fn links_windows() -> bool {
+    false
+}
+
+/// Whether `\` ends a folder in the paths that the program gets.
+pub fn splits_at_backslash() -> bool {
+    false
+}

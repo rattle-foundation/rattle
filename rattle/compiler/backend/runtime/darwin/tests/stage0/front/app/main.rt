@@ -1,0 +1,32 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// Makes the macOS runtime's object through the stand-in root, so that stage0 needs (and so checks)
+// every function of src/macos_arm64.rt and src/macos_arm64/. It is not meant to run: the stand-ins'
+// Vecs are large copies.
+
+use base::{ItemId, Name};
+use object::{Declaration, Symbol};
+use runtime::{Calls, Fills, RuntimeConfig, Starter};
+
+fn main() -> u8 {
+    let main = Declaration::new(
+        Symbol::Function(ItemId::root("app").child("main")),
+        Name::new("app::main"),
+        Vec::new(),
+    );
+    let fills = Fills::new();
+    let object = runtime::unproved_object(
+        main,
+        Starter::MacosArm64,
+        &Calls::all(),
+        &fills,
+        RuntimeConfig::new(65536),
+        65536,
+    );
+    let mut bytes = 0;
+    for definition in object.definitions().iter() {
+        bytes += definition.code_bytes();
+    }
+    (bytes % 256) as u8
+}

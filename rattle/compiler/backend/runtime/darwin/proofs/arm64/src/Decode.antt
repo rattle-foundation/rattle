@@ -1,0 +1,102 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A64 instruction decoding.
+--
+-- Every A64 instruction is a fixed-width 32-bit word. The top bits [31:25] choose the encoding
+-- group, and each group's fields are at fixed positions. This module defines the decoded instruction
+-- type and bit-extraction helpers. The encoding groups that Rattle's baseline codegen emits are:
+--
+--   Data processing (immediate):  op0 = 100x  — ADD, SUB, MOVZ, MOVK, MOVN, logic immediates
+--   Data processing (register):   op0 = x101  — ADD, SUB, AND, ORR, EOR, shifts, MUL, DIV
+--   Loads and stores:             op0 = x1x0  — LDR, STR, LDP, STP, LDAR, STLR
+--   Branches:                     op0 = 101x  — B, BL, BR, BLR, RET, CBZ, CBNZ, B.cond
+--   System:                       encoded in branches group — SVC, DMB, ISB, MSR
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Bool use Bool
+from A64.Encoding use ArithOp, BranchType, Cond, LogicOp, MemWidth, ShiftType, Size
+
+-- ## Bit extraction
+--
+-- `bits word hi lo` extracts bits [hi:lo] from a 32-bit word.
+-- `bit word pos` extracts a single bit.
+
+abbrev pub bits : (word hi lo : ℕ) → ℕ
+bits word hi lo = (word / 2 ^ lo) % 2 ^ (hi + 1 - lo)
+
+abbrev pub bit : (word pos : ℕ) → ℕ
+bit word pos = bits word pos pos
+
+-- ## Decoded instruction
+
+pub data Instruction : Type 0 where
+  -- Data processing (immediate): rd = rn OP imm12
+  arith_imm : (sz : Size) (op : ArithOp) (rd rn : ℕ) (imm : ℕ) (shift : ℕ) → Instruction
+  -- Data processing (register): rd = rn OP rm
+  arith_reg : (sz : Size) (op : ArithOp) (rd rn rm : ℕ) (shift_type : ShiftType) (amount : ℕ) → Instruction
+  -- Logic (immediate): rd = rn OP bitmask
+  logic_imm : (sz : Size) (op : LogicOp) (rd rn : ℕ) (imm : ℕ) → Instruction
+  -- Logic (register): rd = rn OP (rm SHIFT amount)
+  logic_reg : (sz : Size) (op : LogicOp) (rd rn rm : ℕ) (shift_type : ShiftType) (amount : ℕ) → Instruction
+  -- Move wide: MOVZ/MOVN/MOVK rd, #imm16, LSL #shift
+  move_wide : (sz : Size) (opc : ℕ) (rd : ℕ) (imm16 : ℕ) (shift : ℕ) → Instruction
+  -- Load/store (unsigned offset): LDR/STR rt, [rn, #offset]
+  load_store : (is_load : Bool) (width : MemWidth) (rt rn : ℕ) (offset : ℕ) → Instruction
+  -- Load/store pair: LDP/STP rt1, rt2, [rn, #offset]
+  load_store_pair : (is_load : Bool) (rt1 rt2 rn : ℕ) (offset : ℕ) (index : ℕ) → Instruction
+  -- PC-relative: ADRP rd, #page
+  adrp : (rd : ℕ) (page : ℕ) → Instruction
+  -- Unconditional branch: B/BL #offset
+  branch_imm : (link : Bool) (offset : ℕ) → Instruction
+  -- Register branch: BR/BLR/RET rn
+  branch_reg : (op : BranchType) (rn : ℕ) → Instruction
+  -- Compare and branch: CBZ/CBNZ rt, #offset
+  compare_branch : (sz : Size) (nonzero : Bool) (rt : ℕ) (offset : ℕ) → Instruction
+  -- Conditional branch: B.cond #offset
+  conditional_branch : (cond_code : Cond) (offset : ℕ) → Instruction
+  -- Supervisor call: SVC #imm16
+  svc : (imm : ℕ) → Instruction
+  -- Barrier: DMB/DSB/ISB
+  barrier : (op : ℕ) (domain : ℕ) → Instruction
+  -- Conditional select: CSEL/CSINC/CSINV/CSNEG rd, rn, rm, cond
+  csel : (sz : Size) (op : ℕ) (rd rn rm : ℕ) (cond_code : Cond) → Instruction
+  -- Multiply-add: MADD/MSUB rd, rn, rm, ra
+  mul_add : (sz : Size) (sub : Bool) (rd rn rm ra : ℕ) → Instruction
+  -- Division: SDIV/UDIV rd, rn, rm
+  divide : (sz : Size) (is_signed : Bool) (rd rn rm : ℕ) → Instruction
+  -- Extension: SXTB/SXTH/SXTW/UXTB/UXTH
+  extend : (sz : Size) (is_signed : Bool) (width : ℕ) (rd rn : ℕ) → Instruction
+  -- Nop
+  nop : Instruction
+  -- Undefined / breakpoint
+  udf : (imm : ℕ) → Instruction
+  -- Unknown (not decoded)
+  unknown : (word : ℕ) → Instruction
+
+-- ## Instruction ranges
+--
+-- Each field that an instruction carries is in range.
+
+abbrev pub InRange : Instruction → Type 0
+InRange (arith_imm _ _ rd rn imm shift) = (rd < 32) × (rn < 32) × (imm < 4096) × (shift ≤ 1)
+InRange (arith_reg _ _ rd rn rm _ amount) = (rd < 32) × (rn < 32) × (rm < 32) × (amount < 64)
+InRange (logic_imm _ _ rd rn imm) = (rd < 32) × (rn < 32) × (imm < 2 ^ 64)
+InRange (logic_reg _ _ rd rn rm _ amount) = (rd < 32) × (rn < 32) × (rm < 32) × (amount < 64)
+InRange (move_wide _ opc rd imm16 shift) = (rd < 32) × (imm16 < 65536) × (shift < 4) × (opc < 3)
+InRange (load_store _ _ rt rn offset) = (rt < 32) × (rn < 32)
+InRange (load_store_pair _ rt1 rt2 rn _ _) = (rt1 < 32) × (rt2 < 32) × (rn < 32)
+InRange (adrp rd _) = rd < 32
+InRange (branch_imm _ offset) = offset < 2 ^ 26
+InRange (branch_reg _ rn) = rn < 32
+InRange (compare_branch _ _ rt offset) = (rt < 32) × (offset < 2 ^ 19)
+InRange (conditional_branch _ offset) = offset < 2 ^ 19
+InRange (svc imm) = imm < 65536
+InRange (barrier _ _) = Unit
+InRange (csel _ _ rd rn rm _) = (rd < 32) × (rn < 32) × (rm < 32)
+InRange (mul_add _ _ rd rn rm ra) = (rd < 32) × (rn < 32) × (rm < 32) × (ra < 32)
+InRange (divide _ _ rd rn rm) = (rd < 32) × (rn < 32) × (rm < 32)
+InRange (extend _ _ _ rd rn) = (rd < 32) × (rn < 32)
+InRange nop = Unit
+InRange (udf _) = Unit
+InRange (unknown _) = Unit

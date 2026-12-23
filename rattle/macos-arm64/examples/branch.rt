@@ -1,0 +1,7 @@
+fn max(a: u8, b: u8) -> u8 {
+    if a > b { a } else { b }
+}
+
+fn main() -> u8 {
+    max(10, 42)
+}

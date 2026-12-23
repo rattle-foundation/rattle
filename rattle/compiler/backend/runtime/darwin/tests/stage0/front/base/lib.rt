@@ -1,0 +1,41 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A stand-in for //compiler/base with the names and signatures that the runtime's macos_arm64 module
+//! uses. Nothing runs it.
+
+#![targets("x86_64-linux")]
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ItemId {
+    bits: u64,
+}
+
+impl ItemId {
+    pub fn root(name: &str) -> ItemId {
+        ItemId { bits: name.len() as u64 }
+    }
+
+    pub fn child(self, name: &str) -> ItemId {
+        ItemId { bits: self.bits * 31 + name.len() as u64 }
+    }
+
+    pub fn input_bounds() -> ItemId {
+        ItemId { bits: 2001 }
+    }
+
+    pub fn to_bits(self) -> u64 {
+        self.bits
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Name {
+    size: usize,
+}
+
+impl Name {
+    pub fn new(text: &str) -> Name {
+        Name { size: text.len() }
+    }
+}

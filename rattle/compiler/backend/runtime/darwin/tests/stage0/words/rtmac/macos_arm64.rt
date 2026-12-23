@@ -1,0 +1,11 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The real module root, src/macos_arm64.rt, needs std, object and the assembler. This stand-in has
+//! only its children, which need only core.
+
+pub mod encode;
+pub mod routines;
+pub mod spawn;
+pub mod start;
+pub mod words;

@@ -1,0 +1,10 @@
+fn safe_add(a: u8, b: u8) -> u8
+    requires { (a as u16) + (b as u16) < 256 }
+    ensures { result == a + b }
+{
+    a + b
+}
+
+fn main() -> u8 {
+    safe_add(20, 22)
+}

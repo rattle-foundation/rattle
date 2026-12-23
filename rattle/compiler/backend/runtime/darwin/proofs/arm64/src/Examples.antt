@@ -1,0 +1,63 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Small verified A64 programs.
+--
+-- Each example is a program together with a proof that its execution produces the expected
+-- state. These serve as smoke tests for the model and as documentation of the instruction
+-- semantics.
+
+from std.Bool use false
+from std.Path use refl, ◌≡◌
+from A64.Decode use Instruction
+from A64.Encoding use ArithOp, Size
+
+-- ## Example 1: ADD immediate
+--
+-- add x6, x0, #42    — x6 = x0 + 42 (Rax = Rdi + 42 in x86 terms)
+-- ret
+--
+-- If x0 = 10, then x6 = 52.
+
+-- The two instructions:
+abbrev add_42 : Instruction
+add_42 = Instruction.arith_imm Size.x ArithOp.add 6 0 42 0
+
+abbrev ret_instr : Instruction
+ret_instr = Instruction.branch_reg (A64.Encoding.BranchType.ret_op) 30
+
+-- ## Example 2: Multiply two registers
+--
+-- mul x6, x0, x1     — x6 = x0 * x1 (Rax = Rdi * Rsi)
+-- ret
+--
+-- If x0 = 7, x1 = 6, then x6 = 42.
+
+abbrev mul_regs : Instruction
+mul_regs = Instruction.mul_add Size.x false 6 0 1 31
+
+-- ## Example 3: The port's register mapping
+--
+-- Verify that the register numbers in the model match encode.rt.
+-- Rdi = X0, Rsi = X1, Rdx = X2, Rcx = X3, R8 = X4, R9 = X5, Rax = X6.
+
+abbrev port_rdi_is_x0 : A64.Encoding.port_number A64.Encoding.PortReg.rdi ≡ 0
+port_rdi_is_x0 = refl
+
+abbrev port_rsi_is_x1 : A64.Encoding.port_number A64.Encoding.PortReg.rsi ≡ 1
+port_rsi_is_x1 = refl
+
+abbrev port_rdx_is_x2 : A64.Encoding.port_number A64.Encoding.PortReg.rdx ≡ 2
+port_rdx_is_x2 = refl
+
+abbrev port_rcx_is_x3 : A64.Encoding.port_number A64.Encoding.PortReg.rcx ≡ 3
+port_rcx_is_x3 = refl
+
+abbrev port_rax_is_x6 : A64.Encoding.port_number A64.Encoding.PortReg.rax ≡ 6
+port_rax_is_x6 = refl
+
+abbrev port_rbp_is_x29 : A64.Encoding.port_number A64.Encoding.PortReg.rbp ≡ 29
+port_rbp_is_x29 = refl
+
+abbrev port_rsp_is_31 : A64.Encoding.port_number A64.Encoding.PortReg.rsp ≡ 31
+port_rsp_is_31 = refl

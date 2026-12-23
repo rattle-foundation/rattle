@@ -1,0 +1,22 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A64 (AArch64) instruction model for macOS.
+--
+-- This models the ARM64 instructions that Rattle's baseline code generator emits, their encoding
+-- and their semantics on a machine state. The register file uses the port's mapping from x86 names
+-- to A64 numbers (encode.rt), and the flags track how A64's NZCV relates to the x86 conditions
+-- that the backend above tests.
+--
+-- Structure:
+--   Encoding  — register and instruction encoding, the numbers that A64 words carry
+--   Decode    — the fixed-width 32-bit instruction format, bit extraction
+--   Machine   — abstract machine state (registers, flags, memory) and execution
+--   Program   — sequences of instructions, well-formedness
+--   Examples  — small verified programs
+
+pub mod Encoding
+pub mod Decode
+pub mod Machine
+pub mod Program
+pub mod Examples
