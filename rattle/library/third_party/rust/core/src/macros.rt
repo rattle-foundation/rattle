@@ -92,7 +92,7 @@ macro_rules! pin_temporary {
 macro_rules! ready_or_return {
     ($poll:expr $(,)?) => {
         match $poll {
-            $crate::task::Poll::Ready(value) => value,
+            $crate::task::Poll::Ready(t) => t,
             $crate::task::Poll::Pending => return $crate::task::Poll::Pending,
         }
     };

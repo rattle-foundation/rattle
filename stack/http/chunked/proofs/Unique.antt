@@ -1,0 +1,181 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Bytes start with at most one chunked body of `specs/Grammar.antt`, whatever its size.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.chunked.specs.Grammar use
+    Body, Chunk, Each, IsBody, IsChunk, IsSize, IsSkipped, body_text, chunk_text, chunks_text, contents, is_text,
+    size_from
+from Rattle.core.specs.Text.Char use is_ascii_hexdigit
+from Rattle.head.specs.Grammar use
+    All, AreFieldLines, Field, IsFieldLine, Stops, crlf, is_alpha, is_between, is_blank, is_digit, is_one_of, is_tchar,
+    joined
+from Rattle.head.specs.Lines use field_line_complete
+from Rattle.head.specs.Reading use field_line, left, taken
+from Rattle.head.specs.Runs use all_append, left_all, taken_all
+from native.List use length, length-append
+from std.Bool use Bool, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Two texts that start with as many bytes of `p` as there are.
+split-at : (p : ℕ → Bool) (xs rest xs' rest' : List ℕ) → All p xs → Stops p rest → All p xs' → Stops p rest'
+    → xs ++ rest ≡ xs' ++ rest' → (xs ≡ xs') × (rest ≡ rest')
+split-at p xs rest xs' rest' all stops all' stops' same =
+    (sym (taken_all p xs rest all stops) ∙ ap (taken p) same ∙ taken_all p xs' rest' all' stops',
+      sym (left_all p xs rest all stops) ∙ ap (left p) same ∙ left_all p xs' rest' all' stops')
+
+-- Two that start with equally many bytes.
+split-length : (xs rest xs' rest' : List ℕ) → length xs ≡ length xs' → xs ++ rest ≡ xs' ++ rest'
+    → (xs ≡ xs') × (rest ≡ rest')
+split-length [] rest [] rest' _ same = (refl, same)
+split-length [] rest (y ∷ ys) rest' size _ = absurd (omega (size))
+split-length (x ∷ xs) rest [] rest' size _ = absurd (omega (size))
+split-length (x ∷ xs) rest (y ∷ ys) rest' size same =
+    let later = split-length xs rest ys rest' (omega (size)) (cc only (same)) in
+    (cc only (same, later.0), later.1)
+
+cancel : (xs xs' rest rest' : List ℕ) → rest ≡ rest' → xs ++ rest ≡ xs' ++ rest' → xs ≡ xs'
+cancel xs xs' rest rest' end same =
+    (split-length xs rest xs' rest'
+      (omega (ap length same, length-append xs rest, length-append xs' rest', ap length end)) same).0
+
+-- ---- A size line
+
+blanks-are-text : (xs : List ℕ) → All is_blank xs → All is_text xs
+unfolding is_blank
+blanks-are-text [] _ = tt
+blanks-are-text (x ∷ xs) all = (grind only (all.0), blanks-are-text xs all.1)
+
+skipped-is-text : (text : List ℕ) → IsSkipped text → All is_text text
+skipped-is-text text (blanks, rest, is, blank, skips) =
+    subst (All is_text) (sym is) (all_append is_text blanks rest (blanks-are-text blanks blank) (elim skips [
+      | inl empty ↦ subst (All is_text) (sym empty) tt
+      | inr (skipped, semicolon, all) ↦ subst (All is_text) (sym semicolon) (refl, all)
+    ]))
+
+skipped-stops : (text rest : List ℕ) → IsSkipped text → Stops is_ascii_hexdigit (text ++ (crlf ++ rest))
+unfolding is_blank
+skipped-stops text rest (blanks, more, is, blank, skips) =
+    subst (λ t. Stops is_ascii_hexdigit (t ++ (crlf ++ rest))) (sym is) (go blanks blank)
+  where
+    go : (blanks : List ℕ) → All is_blank blanks → Stops is_ascii_hexdigit ((blanks ++ more) ++ (crlf ++ rest))
+    go [] _ = elim skips [
+      | inl empty ↦ subst (λ m. Stops is_ascii_hexdigit (m ++ (crlf ++ rest))) (sym empty) refl
+      | inr (_, semicolon, _) ↦ subst (λ m. Stops is_ascii_hexdigit (m ++ (crlf ++ rest))) (sym semicolon) refl
+    ]
+    go (x ∷ xs) all = grind only (all.0)
+
+one-line : (digits skipped rest digits' skipped' rest' : List ℕ)
+    → All is_ascii_hexdigit digits → IsSkipped skipped → All is_ascii_hexdigit digits' → IsSkipped skipped'
+    → digits ++ (skipped ++ (crlf ++ rest)) ≡ digits' ++ (skipped' ++ (crlf ++ rest'))
+    → (digits ≡ digits') × (skipped ≡ skipped') × (rest ≡ rest')
+one-line digits skipped rest digits' skipped' rest' hex skips hex' skips' same =
+    let first = split-at is_ascii_hexdigit digits (skipped ++ (crlf ++ rest)) digits' (skipped' ++ (crlf ++ rest'))
+        hex (skipped-stops skipped rest skips) hex' (skipped-stops skipped' rest' skips') same in
+    let second = split-at is_text skipped (crlf ++ rest) skipped' (crlf ++ rest')
+        (skipped-is-text skipped skips) refl (skipped-is-text skipped' skips') refl first.1 in
+    (first.0, second.0, cc only (second.1))
+
+-- ---- The trailers
+
+-- No field line starts with a CR.
+not-the-end : (line rest after : List ℕ) (field : Field) → IsFieldLine line field → crlf ++ after ≡ line ++ rest → ⊥
+unfolding is_tchar
+not-the-end line rest after field (before, behind, is, token, _, _, _) same = go field.name token.0 token.1 (
+    same ∙ ap (λ l. l ++ rest) is)
+  where
+    go : (name : List ℕ) → name ≢ [] → All is_tchar name
+        → crlf ++ after ≡ (name ++ (58 ∷ (before ++ (field.value ++ behind)))) ++ rest → ⊥
+    go [] some_ _ _ = some_ refl
+    go (x ∷ xs) _ all same =
+        let cr : x ≡ 13 = cc only (same) in absurd (grind only (all.0, cr))
+
+one-trailers : (text after text' after' : List ℕ) (fields fields' : List Field)
+    → AreFieldLines text fields → AreFieldLines text' fields'
+    → text ++ (crlf ++ after) ≡ text' ++ (crlf ++ after')
+    → (fields ≡ fields') × (after ≡ after')
+one-trailers text after text' after' [] [] is is' same =
+    (refl, cc only (sym (ap (λ t. t ++ (crlf ++ after)) is) ∙ same ∙ ap (λ t. t ++ (crlf ++ after')) is'))
+one-trailers text after text' after' [] (field ∷ fields) is (line, rest, is', good, _) same =
+    absurd (not-the-end line ((crlf ++ rest) ++ (crlf ++ after')) after field good
+      (sym (ap (λ t. t ++ (crlf ++ after)) is) ∙ same ∙ ap (λ t. t ++ (crlf ++ after')) is'
+        ∙ append_assoc line (crlf ++ rest) (crlf ++ after')))
+one-trailers text after text' after' (field ∷ fields) [] (line, rest, is, good, _) is' same =
+    absurd (not-the-end line ((crlf ++ rest) ++ (crlf ++ after)) after' field good
+      (sym (ap (λ t. t ++ (crlf ++ after')) is') ∙ sym same ∙ ap (λ t. t ++ (crlf ++ after)) is
+        ∙ append_assoc line (crlf ++ rest) (crlf ++ after)))
+one-trailers text after text' after' (field ∷ fields) (field' ∷ fields') (line, rest, is, good, are) (line', rest', is', good', are') same =
+    let more = rest ++ (crlf ++ after) in
+    let more' = rest' ++ (crlf ++ after') in
+    let whole : line ++ (crlf ++ more) ≡ line' ++ (crlf ++ more') =
+        sym (append_assoc line (crlf ++ rest) (crlf ++ after)) ∙ sym (ap (λ t. t ++ (crlf ++ after)) is) ∙ same
+        ∙ ap (λ t. t ++ (crlf ++ after')) is' ∙ append_assoc line' (crlf ++ rest') (crlf ++ after') in
+    let read : some (field, more) ≡ some (field', more') =
+        sym (field_line_complete line field more good) ∙ ap field_line whole
+        ∙ field_line_complete line' field' more' good' in
+    let later = one-trailers rest after rest' after' fields fields' are are' (cc only (read)) in
+    (cc only (read, later.0), later.1)
+
+-- ---- The body
+
+last_text : Body → List ℕ → List ℕ
+last_text b after = b.last_digits ++ (b.last_extensions ++ (crlf ++ (b.trailers ++ (crlf ++ after))))
+
+chunk-and : (c : Chunk) (more : List ℕ)
+    → chunk_text c ++ more ≡ c.digits ++ (c.extensions ++ (crlf ++ (c.content ++ (crlf ++ more))))
+chunk-and c more = simp (append_assoc)
+
+one-chunks : (cs cs' : List Chunk) (b b' : Body) (after after' : List ℕ)
+    → Each (IsChunk IsSkipped) cs → Each (IsChunk IsSkipped) cs'
+    → IsSize b.last_digits 0 → IsSkipped b.last_extensions → IsSize b'.last_digits 0 → IsSkipped b'.last_extensions
+    → chunks_text cs ++ last_text b after ≡ chunks_text cs' ++ last_text b' after'
+    → (cs ≡ cs') × (last_text b after ≡ last_text b' after')
+unfolding last_text
+one-chunks [] [] b b' after after' _ _ _ _ _ _ same = (refl, same)
+one-chunks [] (c ∷ cs) b b' after after' _ each last skips _ _ same =
+    let more = chunks_text cs ++ last_text b' after' in
+    let line = one-line b.last_digits b.last_extensions (b.trailers ++ (crlf ++ after))
+        c.digits c.extensions (c.content ++ (crlf ++ more)) last.1 skips each.0.0.1 each.0.2
+        (same ∙ append_assoc (chunk_text c) (chunks_text cs) (last_text b' after') ∙ chunk-and c more) in
+    absurd (omega (last.2, ap (size_from 0) line.0, each.0.0.2, each.0.1))
+one-chunks (c ∷ cs) [] b b' after after' each _ _ _ last skips same =
+    let more = chunks_text cs ++ last_text b after in
+    let line = one-line b'.last_digits b'.last_extensions (b'.trailers ++ (crlf ++ after'))
+        c.digits c.extensions (c.content ++ (crlf ++ more)) last.1 skips each.0.0.1 each.0.2
+        (sym same ∙ append_assoc (chunk_text c) (chunks_text cs) (last_text b after) ∙ chunk-and c more) in
+    absurd (omega (last.2, ap (size_from 0) line.0, each.0.0.2, each.0.1))
+one-chunks (c ∷ cs) (c' ∷ cs') b b' after after' each each' last skips last' skips' same =
+    let more = chunks_text cs ++ last_text b after in
+    let more' = chunks_text cs' ++ last_text b' after' in
+    let line = one-line c.digits c.extensions (c.content ++ (crlf ++ more))
+        c'.digits c'.extensions (c'.content ++ (crlf ++ more')) each.0.0.1 each.0.2 each'.0.0.1 each'.0.2
+        (sym (chunk-and c more) ∙ sym (append_assoc (chunk_text c) (chunks_text cs) (last_text b after)) ∙ same
+          ∙ append_assoc (chunk_text c') (chunks_text cs') (last_text b' after') ∙ chunk-and c' more') in
+    let size : length c.content ≡ length c'.content = sym each.0.0.2 ∙ ap (size_from 0) line.0 ∙ each'.0.0.2 in
+    let content = split-length c.content (crlf ++ more) c'.content (crlf ++ more') size line.2 in
+    let later = one-chunks cs cs' b b' after after' each.1 each'.1 last skips last' skips' (cc only (content.1)) in
+    (cc only (line.0, line.1, content.0, later.0), later.1)
+
+body-and : (b : Body) (after : List ℕ) → body_text b ++ after ≡ chunks_text b.chunks ++ last_text b after
+unfolding last_text
+body-and b after = simp (append_assoc)
+
+pub one-body : (text after text' after' : List ℕ) (b b' : Body)
+    → text ++ after ≡ text' ++ after'
+    → IsBody IsSkipped text b
+    → IsBody IsSkipped text' b'
+    → (text ≡ text') × (b ≡ b')
+unfolding last_text
+one-body text after text' after' b b' same (is, each, last, skips, are) (is', each', last', skips', are') =
+    let whole : chunks_text b.chunks ++ last_text b after ≡ chunks_text b'.chunks ++ last_text b' after' =
+        sym (body-and b after) ∙ sym (ap (λ t. t ++ after) is) ∙ same ∙ ap (λ t. t ++ after') is' ∙ body-and b' after' in
+    let chunks = one-chunks b.chunks b'.chunks b b' after after' each each' last skips last' skips' whole in
+    let line = one-line b.last_digits b.last_extensions (b.trailers ++ (crlf ++ after))
+        b'.last_digits b'.last_extensions (b'.trailers ++ (crlf ++ after')) last.1 skips last'.1 skips' chunks.1 in
+    let end = one-trailers b.trailers after b'.trailers after' b.fields b'.fields are are' line.2 in
+    let trailers : b.trailers ≡ b'.trailers =
+        cancel b.trailers b'.trailers (crlf ++ after) (crlf ++ after') (ap (λ t. crlf ++ t) end.1) line.2 in
+    (cancel text text' after after' end.1 same, cc only (chunks.0, line.0, line.1, trailers, end.0))

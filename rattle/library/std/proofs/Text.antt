@@ -64,6 +64,11 @@ pub fmt-formatter-impl-Formatter-W-write_any-returns-then-is_empty :
 fmt-formatter-impl-Formatter-W-write_any-returns-then-is_empty _ it =
     (grind, λ _ plain _. (grind plain, λ _ is. grind (is, append-nil, no_bytes it.args.text.now)))
 
+pub fmt-formatter-impl-Formatter-W-write_gathered-returns-then-not-was_written :
+    needs.fmt-formatter-impl-Formatter-W-write_gathered-returns-then-not-was_written-goal
+fmt-formatter-impl-Formatter-W-write_gathered-returns-then-not-was_written _ it =
+    (grind, λ _ plain _. (grind plain, λ _ is. grind (is, append-nil, no_bytes it.args.text.now)))
+
 pub fmt-Write-write_fmt-returns-in-Some-clause-shows :
     needs.fmt-Write-write_fmt-returns-in-Some-clause-shows-goal
 fmt-Write-write_fmt-returns-in-Some-clause-shows _ it _ succeeds is_told =

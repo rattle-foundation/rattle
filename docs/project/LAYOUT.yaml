@@ -1,0 +1,107 @@
+# Copyright 2026 The Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+schema: layout-v1
+document: LAYOUT
+# Allowed top-level entries in the repository root and crates in stack/.
+# Enforced by .github/scripts/repo_layout.py (run in CI and tools/check.py).
+#
+# To add a root entry, say in your pull request why it cannot live under docs/,
+# tools/, rattle/, antt/, stack/, or one of the model folders. To add a crate
+# in stack/, name it in an issue first, then add it here (and to stack/test.sh).
+# Remove an entry when the file, folder, or crate is removed.
+root:
+  - .gitattributes
+  - .github
+  - .gitignore
+  - AGENTS.md
+  - CLAUDE.md
+  - CODE_OF_CONDUCT.md
+  - CONTRIBUTING.md
+  - FORK-CHANGES.yaml
+  - GOVERNANCE.md
+  - LICENSE
+  - MAINTAINERS
+  - NOTICE
+  - README.md
+  - ROADMAP.md
+  - SECURITY.md
+  - antt
+  - arm64-model
+  - docs
+  - ptx-model
+  - rattle
+  - rfcs
+  - skills
+  - stack
+  - tools
+  - win-model
+  - x86-model
+# Folders counted as crates are those in stack/test.sh CRATES plus any tracked
+# stack/<name>/ holding Cargo.toml, Rattle.json, BUILD.bazel, or src/.
+# Non-crate folders (stack/cargo-rattle/, stack/cloud/) are not listed here.
+stack_crates:
+  - app
+  - assets
+  - auth
+  - aws
+  - aws-live
+  - azure-blob
+  - bindgen
+  - cbindgen
+  - client
+  - compress
+  - crypto
+  - csv
+  - datetime
+  - db
+  - deploy
+  - docs
+  - files
+  - foreign
+  - google
+  - google-live
+  - gpu
+  - gpu-core
+  - guide
+  - http
+  - http2
+  - http3
+  - https
+  - image
+  - jobs
+  - json
+  - load
+  - log
+  - lsp
+  - mail
+  - metrics
+  - middleware
+  - migrate
+  - monitoring
+  - no-panic
+  - notes
+  - object-store
+  - postgres
+  - redis
+  - rpc
+  - runtime
+  - secrets
+  - server
+  - serverless
+  - session
+  - stablehlo
+  - tls
+  - toml
+  - ui
+  - ui-desktop
+  - ui-live
+  - ui-primitives
+  - ui-pwa
+  - ui-server
+  - ui-state
+  - ui-terminal
+  - ui-web
+  - uuid
+  - vulkan
+  - ws
+  - x509

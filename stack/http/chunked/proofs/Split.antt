@@ -20,7 +20,7 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 -- ---- A run that ends well, by its bytes
 
 -- Such a run took none of its bytes, or a first one that is a step and then such a run.
-run-cases : (d : Decoder) (b : ℕ) (bs : List ℕ) (new : Decoder) (used : ℕ)
+pub run-cases : (d : Decoder) (b : ℕ) (bs : List ℕ) (new : Decoder) (used : ℕ)
     → run d (b ∷ bs) ≡ Ok (new, used)
     → ((is_done d.state ≡ true) × (new ≡ d) × (used ≡ 0))
       ⊎ ((next : Decoder) × (rest : ℕ) × (is_done d.state ≡ false) × (byte d b ≡ Ok next)

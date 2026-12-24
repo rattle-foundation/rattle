@@ -1,0 +1,40 @@
+# The StableHLO text that stack/stablehlo writes, compiled and run by XLA on a CPU: each result is compared with
+# the reference evaluator of the crate (stack/stablehlo/run.py). No TPU or Trainium is used.
+name: stablehlo-xla
+
+on:
+  push:
+    branches: [main]
+    paths: ["stack/stablehlo/**", ".github/workflows/stablehlo-xla.yml"]
+  pull_request:
+    paths: ["stack/stablehlo/**", ".github/workflows/stablehlo-xla.yml"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: stablehlo-xla-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  xla:
+    name: StableHLO compiled by XLA on a CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Write the modules and the values of the reference evaluator
+        run: |
+          STACK_OUT="$RUNNER_TEMP/stack" stack/test.sh stablehlo
+          "$RUNNER_TEMP/stack/stablehlo" "$RUNNER_TEMP/cases"
+      - name: Compile and run each module with XLA, and compare
+        run: |
+          python -m pip install --require-hashes -r stack/stablehlo/requirements-xla.txt
+          python stack/stablehlo/run.py "$RUNNER_TEMP/cases" cpu

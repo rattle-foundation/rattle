@@ -2,6 +2,24 @@
 # fork-changes-row-missing: FORK-CHANGES.yaml must list every upstream file we change.
 set -uo pipefail
 top=$(git rev-parse --show-toplevel) || exit 1
+# Git runs whatever hooks the checked-out branch has if it was told to look for them in this folder, and an earlier
+# version of the docs said to tell it so.
+hooks=$(cd "$top" && cd "$(git rev-parse --git-path hooks)" 2>/dev/null && pwd -P)
+tree_of() { env -u GIT_DIR -u GIT_WORK_TREE git -C "$1" rev-parse --is-inside-work-tree --path-format=absolute --git-common-dir 2>/dev/null; }
+if [ -n "$hooks" ] && [ "$(tree_of "$hooks")" = "$(tree_of "$top")" ]; then
+  echo "$(basename "$0"): Git takes its hooks from the checked-out tree, so any branch that you look at can run code here. Run bash tools/hooks/install.sh on main, once, and then this again" >&2
+  exit 1
+fi
+# The guards below are scripts of the tree that is checked out. A pull request that you look at can bring its own,
+# so they run only if they are the ones that main had where this branch left it (or if you say that they are yours).
+mine=$top/tools/hooks/$(basename "$0")
+paths=(":(icase)"{.github/scripts,tools,.cargo,antt/.cargo,{,antt/}rust-toolchain{,.toml}})
+base=$(git -C "$top" merge-base HEAD origin/main 2>/dev/null) || base=
+if [ "${RATTLE_HOOKS_TRUST:-}" != 1 ] && { [ -z "$base" ] || ! git -C "$top" diff --quiet "$base" -- "${paths[@]}"; }; then
+  echo "$(basename "$0"): guards NOT RUN: this tree changes the scripts that they are (or there is no origin/main). Read the change; if you trust it, run again with RATTLE_HOOKS_TRUST=1" >&2
+  exit 0
+fi
+cmp -s "$0" "$mine" || echo "$(basename "$0"): tools/hooks has another version of this hook; run tools/hooks/install.sh on main" >&2
 [ -f "$top/.github/scripts/fork_changes.py" ] || exit 0
 git -C "$top" fetch -q https://github.com/anthropics/rattle.git main:refs/upstream/main 2>/dev/null || { echo "pre-push: could not fetch upstream; fork-changes check NOT RUN" >&2; exit 0; }
 python3 -B "$top/.github/scripts/fork_changes.py" refs/upstream/main || { echo "pre-push: add the missing entries to FORK-CHANGES.yaml" >&2; exit 1; }

@@ -3,10 +3,12 @@
 //! Owns: the `Uuid` type (128 bits, ordered as its bytes), parsing and
 //! formatting the canonical 8-4-4-4-12 text form in either case on input
 //! and lower case on output, the nil and max UUIDs, the version and
-//! variant, version 4 from the operating system's random source, and
-//! version 7 from a Unix time in milliseconds plus random bytes, with a
-//! generator that stays strictly increasing within one millisecond and
-//! when the clock goes back. Never absorbs: the clock (a Unix time is an
+//! variant, version 4 from the operating system's random source, version 6
+//! from a timestamp, clock sequence and node the caller gives, version 7
+//! from a Unix time in milliseconds plus random bytes, with a generator
+//! that stays strictly increasing within one millisecond and when the
+//! clock goes back, and version 8 from 16 bytes of the caller's own
+//! layout. Never absorbs: the clock (a Unix time is an
 //! argument) and the random source (through `crypto::random`). No
 //! `unsafe`.
 //!
@@ -19,6 +21,9 @@
 //! - `new_v4` sets the version and variant bits and uses only the OS
 //!   random source: when there is none, it returns an `Error`, never a
 //!   predictable value.
+//! - `new_v6` writes the 60-bit timestamp, 14-bit clock sequence and node
+//!   in the layout RFC 9562 defines, so UUIDs sort by their timestamp.
+//! - `new_v8` changes only the version and variant bits of its bytes.
 //! - `new_v7` writes the 48-bit Unix time and the random fields in the
 //!   layout RFC 9562 defines. `GeneratorV7` returns strictly
 //!   increasing UUIDs within one millisecond and when the clock goes
@@ -169,6 +174,30 @@ impl Uuid {
         let mut bytes = random;
         bytes[6] = (bytes[6] & 0x0F) | 0x40;
         bytes[8] = (bytes[8] & 0x3F) | 0x80;
+        Uuid(bytes)
+    }
+
+    /// Version 6 (the time of version 1, reordered so that it sorts by
+    /// time) from values the caller gives (RFC 9562). The timestamp, which
+    /// the RFC counts in 100-nanosecond steps from 1582-10-15, is truncated
+    /// to its low 60 bits and the clock sequence to its low 14 bits. Pure:
+    /// no clock is read and no node is looked up.
+    pub fn new_v6(timestamp: u64, clock_seq: u16, node: [u8; 6]) -> Uuid {
+        let mut bytes = [0u8; 16];
+        bytes[..4].copy_from_slice(&((timestamp >> 28) as u32).to_be_bytes());
+        bytes[4..6].copy_from_slice(&((timestamp >> 12) as u16).to_be_bytes());
+        bytes[6..8].copy_from_slice(&(0x6000 | (timestamp & 0x0FFF) as u16).to_be_bytes());
+        bytes[8..10].copy_from_slice(&(0x8000 | (clock_seq & 0x3FFF)).to_be_bytes());
+        bytes[10..].copy_from_slice(&node);
+        Uuid(bytes)
+    }
+
+    /// Version 8 (the caller's own layout) from 16 bytes (RFC 9562): the
+    /// four version bits and the two variant bits are replaced, the other
+    /// 122 bits are kept. Uniqueness is up to the caller.
+    pub fn new_v8(mut bytes: [u8; 16]) -> Uuid {
+        bytes[6] = 0x80 | (bytes[6] & 0x0F);
+        bytes[8] = 0x80 | (bytes[8] & 0x3F);
         Uuid(bytes)
     }
 

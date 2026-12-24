@@ -33,10 +33,12 @@ pub mod inputs;
 mod launch;
 mod library;
 mod linux;
+mod overflow;
 mod pages;
 mod report;
 mod slots;
 mod thread;
+mod unproved_calls;
 mod vdso;
 mod wanted;
 
@@ -52,6 +54,7 @@ pub use thread::{
     enter_region, fill_in_pointers, find_region_size, find_stack_end, find_thread_pointer, load_locals_size,
     load_stack_size, record_settings,
 };
+pub use unproved_calls::{UNPROVED_CALLS, unproved_call_named, unproved_routines};
 pub use wanted::Calls;
 
 /// Who starts a program.
@@ -92,7 +95,8 @@ pub fn object(
     with_start(main, calls, fills, start, tables, reserve)
 }
 
-/// The same for a link with no theorem, whose program libc may start.
+/// The same for a link with no theorem, whose program libc may start. Its `_overflow` also reports a
+/// stack overflow on standard error.
 pub fn unproved_object(
     main: Declaration,
     starter: Starter,
@@ -123,7 +127,23 @@ pub fn unproved_object(
             fills,
         ),
     };
-    with_start(main, calls, fills, start, tables, reserve)
+    with_stack_report(with_start(main, calls, fills, start, tables, reserve))
+}
+
+/// The same object, except that `_overflow` first says that the stack overflowed, if it did (see
+/// [`overflow`]). `with_start`, which the proved runtime uses, keeps the three bytes that its theorem names.
+fn with_stack_report(object: Object) -> Object {
+    let mut definitions = Vec::new();
+    for batch in object.batches() {
+        for definition in batch.definitions() {
+            if definition.symbol() == Symbol::Runtime(Runtime::Overflow) {
+                definitions.push(routine(Runtime::Overflow, "_overflow", overflow::reporting()));
+            } else {
+                definitions.push(definition.clone());
+            }
+        }
+    }
+    Object::new(definitions, object.imports().to_vec())
 }
 
 /// At least a page. The linker refuses a size that is too large.

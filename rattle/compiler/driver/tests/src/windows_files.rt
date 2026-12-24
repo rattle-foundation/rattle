@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! For Windows, a file `NAME.windows.rt` stands in for `NAME.rt`. For Linux it is not read.
+//! `cfg` follows the target, too.
 
 use driver::{LoadError, Session};
 use engine::Mode;
@@ -175,4 +176,20 @@ fn the_target_changes_what_is_compiled() {
     assert_eq!(compile(&with_twin, false), linux);
     assert_eq!(compile(&plain, true), linux);
     assert!(compile(&with_twin, true) != linux);
+}
+
+#[test]
+fn cfg_follows_the_target() {
+    let root = "src/lib.rs";
+    let files = memory(&[
+        (root, "#[cfg(windows)] mod a; #[cfg(unix)] mod b;"),
+        ("src/a.rs", ""),
+        ("src/b.rs", ""),
+    ]);
+    for (is_windows, kept) in [(false, "src/b.rs"), (true, "src/a.rs")] {
+        let mut session = open(is_windows);
+        assert!(session.load(&files, root, &Pool::new(1)).is_ok());
+        let paths: Vec<&str> = session.modules().iter().map(|it| it.path()).collect();
+        assert_eq!(paths, [root, kept]);
+    }
 }

@@ -291,6 +291,32 @@ impl<'src> Checker<'src> {
         self.check_parts_kept(self.cx.span(expr), witnesses.as_slice());
     }
 
+    /// A `dyn` of `Iterator` calls `nth` as steps of `next`, so a type with its own would skip it.
+    pub(crate) fn check_dyn_tables(&mut self)
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        for index in 0..self.cx.len() {
+            let expr = self.cx.nth(index);
+            if let ExprKind::Table(types) = self.cx.kind(expr) {
+                let witnesses = SmallVec::from_slice(self.cx.types(types));
+                self.check_own_skipped(expr, witnesses.as_slice());
+            }
+        }
+    }
+
+    fn check_own_skipped(&mut self, table: Expr, witnesses: &[Ty])
+        requires { HasExpr self.old.cx table × HasTys self.old.cx witnesses.now }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        let table_ty = self.cx.ty(table);
+        let source = self.cx.child(table_ty, 0);
+        match self.cx.own_skipped_within(witnesses) {
+            Some(false) => self.report(self.cx.span(table), Error::DynSkipsNth(source)),
+            Some(true) => self.report(self.cx.span(table), Error::DynSkipsNthBack(source)),
+            None => {}
+        }
+    }
+
     fn check_parts_kept(&mut self, span: Span, witnesses: &[Ty])
         requires { HasTys self.old.cx witnesses.now }
         ensures { Grows self.old.cx self.new.cx }

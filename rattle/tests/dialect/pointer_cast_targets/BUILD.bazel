@@ -1,0 +1,12 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# Its raw pointers owe goals, so it has no theorem.
+program_test(
+    name = "pointer_cast_targets",
+    output = "expected.txt",
+    proved = False,
+    deps = ["//library/std"],
+)

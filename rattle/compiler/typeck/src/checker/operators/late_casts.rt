@@ -20,6 +20,7 @@ impl Checker<'_> {
         match self.head_so_far(from) {
             Head::Error => false,
             _ if self.is_open(from) || self.is_open(to) => true,
+            Head::Pointer { .. } if self.has_open_pointee(from, to) => true,
             Head::Reference(_) if self.cx.as_pointer(to).is_some() => {
                 self.holds_unknown(to) && self.refers_to_array(from)
             }
@@ -29,6 +30,14 @@ impl Checker<'_> {
             }
             _ => false,
         }
+    }
+
+    /// A pointer is cast to one whose target nothing has shown, as in `&raw const a as *const _`.
+    fn has_open_pointee(&self, from: Ty, to: Ty) -> bool
+        requires { HasTy self.now.cx from × HasTy self.now.cx to }
+    {
+        matches!(self.cx.head(from), Head::Pointer { .. })
+            && matches!(self.cx.as_pointer(to), Some((_, target)) if self.is_open(target))
     }
 
     fn refers_to_array(&self, ty: Ty) -> bool
@@ -53,25 +62,45 @@ impl Checker<'_> {
     }
 
     /// One that still lacks a type is reported as any unknown is.
-    pub(crate) fn settle_casts(&mut self)
+    /// With `may_guess` a cast between pointers gives its target the operand's, if nothing else has. The
+    /// numbers have their defaults by then, which is where rustc checks a cast, after its fallbacks.
+    pub(crate) fn settle_casts(&mut self, may_guess: bool)
         ensures { Grows self.old.cx self.new.cx }
     {
-        while self.settle_ready_casts() {
+        while self.settle_ready_casts(may_guess) {
             self.solve();
         }
     }
 
     /// Returns whether any was settled.
-    fn settle_ready_casts(&mut self) -> bool
+    fn settle_ready_casts(&mut self, may_guess: bool) -> bool
         ensures { Grows self.old.cx self.new.cx }
     {
         let waiting = std::mem::take(&mut self.late_casts);
         for &index in &waiting {
+            if may_guess && index < self.cx.len() {
+                self.guess_pointee(self.cx.nth(index));
+            }
             if index < self.cx.len() && !self.settle_cast(self.cx.nth(index)) {
                 self.late_casts.push(index);
             }
         }
         self.late_casts.len() < waiting.len()
+    }
+
+    /// A pointer cast to `*const _` where nothing has shown the target: the operand's pointee is it.
+    fn guess_pointee(&mut self, node: Expr)
+        requires { HasExpr self.old.cx node }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        if let ExprKind::Cast(operand) = self.cx.kind(node)
+            && let Some((_, from)) = self.cx.as_pointer(self.cx.ty(operand))
+            && let Some((_, target)) = self.cx.as_pointer(self.cx.ty(node))
+            && self.is_open(target)
+            && self.cx.may_unify(from, target)
+        {
+            self.cx.unify(from, target);
+        }
     }
 
     /// By now nothing else will decide a `&_`, so the operand does.
@@ -84,6 +113,9 @@ impl Checker<'_> {
         };
         let to = self.cx.ty(node);
         if self.is_open(self.cx.ty(operand)) || self.is_open(to) {
+            return false;
+        }
+        if self.has_open_pointee(self.cx.ty(operand), to) {
             return false;
         }
         let value = self.cast_operand(self.cx.span(node), operand, to);

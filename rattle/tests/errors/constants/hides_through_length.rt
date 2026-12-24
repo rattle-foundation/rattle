@@ -1,0 +1,25 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A length that comes from a failed constant gives no error of its own in a type or in a body.
+
+const LEN: usize = 1 / 0;
+
+fn takes(array: [u8; LEN]) -> u8 {
+    array[0]
+}
+
+fn gives() -> [u8; LEN] {
+    [0; LEN]
+}
+
+fn fills() {
+    let array: [u8; LEN] = [1; LEN];
+    let _byte: u8 = array[0];
+}
+
+fn wrong() -> u8 {
+    true
+}
+
+fn main() {}

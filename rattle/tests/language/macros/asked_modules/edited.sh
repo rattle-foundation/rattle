@@ -16,7 +16,7 @@ mkdir -p "$work/top"
 
 # step STEP ARGUMENT...
 step() {
-  "$RATTLE" "$1" --crate-name app --library-crates app --threads 8 --output "$work/app.$1" "${@:2}"
+  "$RATTLE" "$1" $([ "$1" = theorem ] && echo --then-typing) --crate-name app --library-crates app --threads 8 --output "$work/app.$1" "${@:2}"
 }
 
 proving_step() {

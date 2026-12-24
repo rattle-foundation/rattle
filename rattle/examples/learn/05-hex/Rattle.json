@@ -1,0 +1,12 @@
+{
+  "name": "hex",
+  "version": "0.1.0",
+  "crates": {
+    "hex": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

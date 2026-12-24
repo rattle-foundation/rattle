@@ -143,3 +143,30 @@ fn a_listener_that_std_made_accepts_without_blocking() {
     late.join().unwrap();
     drop(std_listener);
 }
+
+/// Two runtimes share a listener by a clone each, and one connection comes: one takes it, and the other must go on
+/// waiting without holding its thread, so its timer still runs. (On Windows `accept` held it in some of the rounds.)
+#[test]
+fn a_connection_that_another_thread_takes_does_not_block_the_runtime() {
+    for round in 0..300 {
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = std::net::TcpStream::connect(first.local_addr().unwrap()).unwrap();
+        let second = first.try_clone().unwrap();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (done, ended) = std::sync::mpsc::channel();
+        for listener in [first, second] {
+            let (start, done) = (start.clone(), done.clone());
+            std::thread::spawn(move || {
+                start.wait();
+                crate::block_on(async {
+                    let listener = crate::net::TcpListener::from_std(listener).unwrap();
+                    let _ = crate::timeout(Duration::from_millis(1), listener.accept()).await;
+                });
+                let _ = done.send(());
+            });
+        }
+        for _ in 0..2 {
+            assert!(ended.recv_timeout(Duration::from_secs(5)).is_ok(), "round {round}: accept holds its thread");
+        }
+    }
+}

@@ -1,0 +1,14 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+# The model half of the comparison with a processor, compare.py. See README.md.
+name = "x86-oracle"
+defaultTargets = ["x86-oracle"]
+leanOptions = { autoImplicit = false }
+
+[[require]]
+name = "x86"
+path = "../x86/lean"
+
+[[lean_exe]]
+name = "x86-oracle"
+root = "Main"

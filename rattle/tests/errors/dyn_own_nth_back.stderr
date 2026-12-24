@@ -1,0 +1,7 @@
+error: `Span` can't become a `dyn DoubleEndedIterator`: it is, or wraps, a type with its own `nth_back`, and its own `nth_back` would not be called through `dyn DoubleEndedIterator`; write the type that is needed, or a generic parameter
+  --> dyn_own_nth_back.rs:39:61
+   |
+39 |     let dynamic: &mut dyn DoubleEndedIterator<Item = u32> = &mut span;
+   |                                                             ^^^^^^^^^
+
+found 1 error

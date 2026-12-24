@@ -9,7 +9,7 @@ mkdir -p "$work"/{first,second,third}
 
 # step BUILD STEP CRATE ARGUMENT...
 step() {
-  "$RATTLE" "$2" --crate-name "$3" --library-crates lib --threads 8 --output "$work/$1/$3.$2" "${@:4}"
+  "$RATTLE" "$2" $([ "$2" = theorem ] && echo --then-typing) --crate-name "$3" --library-crates lib --threads 8 --output "$work/$1/$3.$2" "${@:4}"
 }
 
 proving_step() {

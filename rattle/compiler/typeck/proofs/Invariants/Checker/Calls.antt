@@ -51,3 +51,10 @@ checker-calls-impl-Checker-src-signature_by_bound = record {
   loop-kind =
       λ now. Grows now.self-initial.old.cx now.self.old.cx × All NamesTrait now.kind-iterator;
 }
+
+abbrev pub checker-calls-impl-Checker-src-call_pointer :
+    goal.checker-calls-impl-Checker-src-call_pointer-given {0}
+checker-calls-impl-Checker-src-call_pointer = record {
+  loop-part = λ now. loops.Counted now.part-iterator-initial now.part-iterator
+      λ part-index. HasAnyTy now.self.old.cx now.site.expected;
+}

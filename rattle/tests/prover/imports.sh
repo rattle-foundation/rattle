@@ -6,7 +6,7 @@
 source "$(dirname "$0")/steps.sh"
 
 step() {
-  "$RATTLE" "$1" --crate-name app --library-crates app --threads 8 --output "$work/$1" "${logic[@]}" --untracked "${@:2}"
+  "$RATTLE" "$1" $([ "$1" = theorem ] && echo --then-typing) --crate-name app --library-crates app --threads 8 --output "$work/$1" "${logic[@]}" --untracked "${@:2}"
 }
 
 # Takes each module of proofs/ and its text.

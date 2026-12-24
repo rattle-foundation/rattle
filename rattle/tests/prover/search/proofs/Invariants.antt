@@ -1,0 +1,14 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌≤◌
+from Rattle.search.crate.given use search-find_cover-given
+from RattleGenerated.Prelude use length
+
+abbrev pub search-find_cover {𝓁} : search-find_cover-given {𝓁, _}
+search-find_cover = record {
+  loop-j = λ now. now.j ≤ length now.nodes.now;
+}

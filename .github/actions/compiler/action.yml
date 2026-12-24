@@ -1,0 +1,111 @@
+# Builds the Rattle compiler from the tree, with the pinned seed compiler (rattle/bootstrap.sh given a compiler:
+# rattle/README.md, "Building from source"). Stages 4 and 5 are compared byte for byte by the script itself.
+#
+# What this trusts: the compiler that builds the tree is the one that the last run on main stored (see below), else the
+# seed (a release asset, checked by its sha256 from tools/ci/compiler.json); and the tree. The
+# result is a compiler that no theorem covers, like every build of it. A run on main (`save: true`) also stores it in the
+# cache, under a key that holds the hash of the trees it was built from (tools/ci/compiler.py key), where pull requests
+# read it by that exact key and no pull request can write it.
+name: compiler
+description: Builds rattle/build/rattle from the tree with the pinned seed and uploads it for the later jobs of the run.
+inputs:
+  tools:
+    description: A checkout of the BASE of the change, for the pin and its script.
+    default: trusted
+  save:
+    description: "'true' stores the compiler in the cache. It has an effect only on a run on main."
+    default: "false"
+  artifact:
+    description: The name of the artifact the compiler is uploaded as.
+    default: rattle-compiler
+runs:
+  using: composite
+  steps:
+    - name: Which copy of the CI tools to trust
+      id: pick
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        # The base of the change has them, except for the one change that brings them: then its own copy is used.
+        if [ -f "$TOOLS/tools/ci/compiler.py" ]; then
+          echo "dir=$TOOLS" >> "$GITHUB_OUTPUT"
+        else
+          echo "dir=." >> "$GITHUB_OUTPUT"
+          echo "The base has no tools/ci/compiler.py: this change's own copy is used (once)." >> "$GITHUB_STEP_SUMMARY"
+        fi
+    - uses: ./.github/actions/setup
+      with:
+        rust-key: rattle-compiler
+    - name: Which seed is pinned
+      id: pin
+      shell: bash
+      env:
+        TOOLS: ${{ steps.pick.outputs.dir }}
+      run: echo "sha256=$(python3 -B "$TOOLS/tools/ci/compiler.py" sha256)" >> "$GITHUB_OUTPUT"
+    - name: The newest compiler that main built (it knows the newest language of the tree)
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # the very path that the save step below stores: a cache entry is found only under the path it was saved from
+        path: ${{ runner.temp }}/compiler
+        key: rattle-compiler-${{ steps.pin.outputs.sha256 }}-none
+        restore-keys: rattle-compiler-${{ steps.pin.outputs.sha256 }}-
+    - name: The seed, kept without its archive (643 MB) by a run on main
+      id: seedcache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/seedkept
+        key: rattle-seed-${{ steps.pin.outputs.sha256 }}
+    - name: The seed compiler, checked by its sha256
+      shell: bash
+      env:
+        TOOLS: ${{ steps.pick.outputs.dir }}
+      run: python3 -B "$TOOLS/tools/ci/compiler.py" fetch --out "$RUNNER_TEMP/seed/rattle" --cache "$RUNNER_TEMP/seedkept"
+    - name: Stage 0 needs the musl target, which antt/rust-toolchain.toml names
+      shell: bash
+      working-directory: antt
+      run: rustup target add x86_64-unknown-linux-musl
+    - name: Build the compiler (stages 1 to 5, stages 4 and 5 must be equal)
+      shell: bash
+      working-directory: rattle
+      run: |
+        # A compiler can build only a tree whose language it knows. The compiler that main built last is the nearest
+        # one; the seed is older and is the fallback. If both fail, the change needs a newer seed (docs/ci.md).
+        candidates=()
+        [ -f "$RUNNER_TEMP/compiler/rattle" ] && candidates+=("$RUNNER_TEMP/compiler/rattle")
+        candidates+=("$RUNNER_TEMP/seed/rattle")
+        built=no
+        for given in "${candidates[@]}"; do
+          df -h / | sed 's/^/start: /'
+          echo "Building with $given (sha256 $(sha256sum "$given" | cut -d' ' -f1))"
+          if ./bootstrap.sh "$given"; then built=$given; break; fi
+          echo "::warning::bootstrap with $given failed"
+        done
+        if [ "$built" = no ]; then echo "::error::no given compiler could build this tree"; exit 1; fi
+        df -h / | sed 's/^/end:   /'
+        mkdir -p "$RUNNER_TEMP/compiler"
+        install -m 755 build/rattle "$RUNNER_TEMP/compiler/rattle"
+        echo "Built compiler sha256 $(sha256sum build/rattle | cut -d' ' -f1), given: $built" | tee -a "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/compiler/rattle
+        retention-days: 1
+        if-no-files-found: error
+    - name: The key of this compiler, made of the trees it was built from (the one a pull request asks for)
+      id: key
+      if: ${{ inputs.save == 'true' && github.ref == 'refs/heads/main' }}
+      shell: bash
+      env:
+        TOOLS: ${{ steps.pick.outputs.dir }}
+      run: echo "key=$(python3 -B "$TOOLS/tools/ci/compiler.py" key --rev HEAD --root .)" >> "$GITHUB_OUTPUT"
+    - if: ${{ inputs.save == 'true' && github.ref == 'refs/heads/main' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/compiler
+        key: ${{ steps.key.outputs.key }}
+    - if: ${{ inputs.save == 'true' && github.ref == 'refs/heads/main' && steps.seedcache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/seedkept
+        key: rattle-seed-${{ steps.pin.outputs.sha256 }}

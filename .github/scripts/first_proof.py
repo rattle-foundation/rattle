@@ -113,8 +113,14 @@ def problems(antt):
 
 
 def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
     if len(argv) != 1:
-        print(__doc__, file=sys.stderr)
+        print("usage: first_proof.py ANTT_BINARY", file=sys.stderr)
+        return 2
+    if not Path(argv[0]).is_file():
+        print(f"first_proof.py: not a file: {argv[0]}", file=sys.stderr)
         return 2
     bad = problems(str(Path(argv[0]).resolve()))
     for msg in bad:

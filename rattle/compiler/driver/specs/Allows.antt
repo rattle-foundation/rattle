@@ -91,6 +91,7 @@ allowances = [
   ("modules::findings::Findings::impl-Drop::drop", fallible_allocations),
   ("modules::impl-Session::load", unrestricted),
   ("modules::paths::Around::impl-Drop::drop", fallible_allocations),
+  ("outputs::bodies_after_constants", unrestricted),
   ("outputs::build_neighbors", unrestricted),
   ("outputs::built_in_ids", unrestricted),
   ("outputs::check", unrestricted),

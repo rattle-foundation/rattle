@@ -51,7 +51,7 @@ def frame : State :=
 
 theorem stackFrame :
     check (runN 5 frame) (fun s => s.sp == 0x1000 && readReg s 2 == 0xABCD
-      && s.mem 0xFF0 == some 0xABCD && s.mem 0xFF8 == some 0 && s.pc == 20) = true := by decide
+      && memIs s 0xFF0 0xABCD && memIs s 0xFF8 0 && s.pc == 20) = true := by decide
 
 -- MOV SP, X1 then MOV X3, SP: both go through SP, not XZR.
 theorem movThroughSp :

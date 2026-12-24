@@ -1,0 +1,33 @@
+ghost { from native.List use get_elem? };
+
+/// The reading at `index`, or `None` when there is none.
+#[total]
+fn reading(readings: &[u32], index: usize) -> Option<u32>
+    ensures { result ≡ get_elem? readings.now index }
+{
+    if index < readings.len() {
+        Some(readings[index])
+    } else {
+        None
+    }
+}
+
+/// The reading at `index`, or `default` when there is none.
+#[total]
+fn reading_or(readings: &[u32], index: usize, default: u32) -> u32
+    ensures present { (v : ℕ) → get_elem? readings.now index ≡ Some v → result ≡ v }
+    ensures absent { get_elem? readings.now index ≡ None → result ≡ default }
+{
+    if index < readings.len() {
+        readings[index]
+    } else {
+        default
+    }
+}
+
+#[unconfined]
+fn main() {
+    let readings = [20, 21, 19];
+    println!("{:?}", reading(&readings, 1));
+    println!("{:?}", reading(&readings, 3));
+}

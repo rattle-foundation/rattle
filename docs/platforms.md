@@ -23,7 +23,7 @@ Borrowed from Rust's target tiers: a tier is a promise about what CI checks.
 
 | Tier | Promise | Today |
 |---|---|---|
-| 1 | Every PR runs the full gate on it; a red result blocks the merge | None. The Linux landing gate runs whole on a free runner, in its own workflow that starts after the tests passed. It cannot block a merge yet ([#23](https://github.com/rattle-foundation/rattle/issues/23)) |
+| 1 | Every PR runs the full gate on it; a red result blocks the merge | None. The Linux landing gate is a job for a merge queue, which this project does not use yet, so a maintainer runs it by hand ([#23](https://github.com/rattle-foundation/rattle/issues/23)) |
 | 2 | Every PR that changes `antt/` builds it first; tests may lag | macOS arm64 (AnTT release build) and Linux ARM64 (AnTT build, not required) |
 | 3 | Someone is working on it; CI may not build it | Everything else below |
 

@@ -22,3 +22,6 @@ abbrev pub build-impl-Build-add_in_turn : goal.build-impl-Build-add_in_turn-give
 build-impl-Build-add_in_turn = record {
   loop-it = λ now. loops.Counted now.it-iterator-initial now.it-iterator λ it-index. Unit;
 }
+
+abbrev pub build-note_unproved : goal.build-note_unproved-given {0}
+build-note_unproved = record { loop-krate = λ now. Unit }

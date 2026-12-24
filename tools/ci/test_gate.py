@@ -10,8 +10,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate as G  # noqa: E402
 
 
+def full_plan(required, **more):
+    plan = {"required": required, "not_run": [], "ci": False, "full": False, "event": "pull_request", "draft": False, "lean": [],
+            "x86run": False, "antt": {k: False for k in G.PLAN_KEYS["antt"]}, "stack": {k: False for k in G.PLAN_KEYS["stack"]},
+            "bazel": {k: False for k in G.PLAN_KEYS["bazel"]}}
+    plan.update(more)
+    return plan
+
+
 def needs(required, results, plan_result="success", **extra):
-    out = {"plan": {"result": plan_result, "outputs": {"plan": json.dumps({"required": required})}}}
+    out = {"plan": {"result": plan_result, "outputs": {"plan": json.dumps(full_plan(required))}}}
     out.update({job: {"result": r, "outputs": {}} for job, r in results.items()})
     out.update(extra)
     return out
@@ -29,6 +37,51 @@ class Gate(unittest.TestCase):
         plan["ci"] = False
         n["plan"]["outputs"]["plan"] = json.dumps(plan)
         self.assertNotIn("by hand", G.render(n, []))
+
+    def test_a_green_run_still_says_what_it_did_not_check(self):
+        plan = full_plan(REQUIRED, not_run=["Rattle's own tests and proofs: no compiler is pinned yet"])
+        n = needs(REQUIRED, {"stage1-repo": "success", "stack-tests": "success"})
+        n["plan"]["outputs"]["plan"] = json.dumps(plan)
+        self.assertEqual(G.judge(n), [])
+        self.assertIn("Not checked by this run:** Rattle's own tests and proofs", G.render(n, []))
+
+    def test_a_plan_with_no_list_of_unchecked_things_prints_none(self):
+        n = needs(REQUIRED, {"stage1-repo": "success", "stack-tests": "success"})
+        self.assertNotIn("Not checked", G.render(n, []))
+
+    def test_targets_that_did_not_fit_the_shards_make_it_red(self):
+        n = needs(REQUIRED + ["rattle-select"], {"stage1-repo": "success", "stack-tests": "success"})
+        n["rattle-select"] = {"result": "success", "outputs": {"not_run": "1694"}}
+        problems = G.judge(n)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("1694", problems[0])
+        n["rattle-select"]["outputs"]["not_run"] = "0"
+        self.assertEqual(G.judge(n), [])
+
+    def test_a_select_job_that_does_not_say_how_many_were_left_out_is_red(self):
+        req = REQUIRED + ["rattle-select"]
+        for outputs in ({}, {"not_run": ""}, {"not_run": "many"}):
+            n = needs(req, {"stage1-repo": "success", "stack-tests": "success", "rattle-select": "success"})
+            n["rattle-select"]["outputs"] = outputs
+            problems = G.judge(n)
+            self.assertEqual(len(problems), 1, outputs)
+            self.assertIn("not_run", problems[0])
+        n["rattle-select"]["outputs"] = {"not_run": "0"}
+        self.assertEqual(G.judge(n), [])
+
+    def test_a_plan_that_lacks_a_key_the_gate_knows_is_red_not_nothing_to_do(self):
+        for key in list(G.PLAN_KEYS) + ["bazel.enabled", "antt.lib"]:
+            plan = full_plan(REQUIRED)
+            if "." in key:
+                a, b = key.split(".")
+                del plan[a][b]
+            else:
+                del plan[key]
+            n = needs(REQUIRED, {"stage1-repo": "success", "stack-tests": "success"})
+            n["plan"]["outputs"]["plan"] = json.dumps(plan)
+            problems = G.judge(n)
+            self.assertEqual(len(problems), 1, key)
+            self.assertIn(key, problems[0])
 
     def test_all_required_jobs_passing_is_green(self):
         self.assertEqual(G.judge(needs(REQUIRED, {"stage1-repo": "success", "stack-tests": "success"})), [])

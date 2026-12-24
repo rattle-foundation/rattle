@@ -1,0 +1,21 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// An import may give a name that has nothing to do with the test harness, and a proof run accepts it too.
+// Beside `tests/errors/dialect/reserved_test_name.rs`, which refuses a name that starts with `__test_`.
+
+mod inner {
+    pub fn answer() -> u8 {
+        42
+    }
+}
+
+use inner::answer as the_answer;
+pub use inner::answer as test_name;
+pub use inner::answer as tested;
+
+fn main() {
+    println!("{} {} {}", the_answer(), test_name(), tested());
+}

@@ -56,3 +56,21 @@ For recovery, each time and window is worked out by hand from RFC 9002, with the
 For QPACK, the whole conversation of RFC 9204 Appendix B comes out the same byte for byte on both sides, and two peers whose streams arrive late and in any order must agree on every section. For HTTP/3, each frame is tried on each stream from each side, streams are cut at every byte, and lists of malformed requests, responses and fields are refused. One request goes through every layer, into a sealed packet and back.
 
 `stack/controls.py http3` plants a bug for each main rule and checks that these tests catch it.
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh frame 1200   # or qpack, packet
+```
+
+libFuzzer targets, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `frame` | any bytes as the frames of a stream | a stream cut into any pieces gives the same frames and the same end |
+| `qpack` | any bytes as QPACK; fields made from them | what is written with the dynamic table reads back |
+| `packet` | any bytes as QUIC frames | each frame written and read again is the same |
+
+On Linux (2 vCPUs of an Intel Xeon at 2.20 GHz, rustc 1.90.0, clang 18.1.3), each target ran 5 minutes under libFuzzer (`frame` 4.8 million inputs, `qpack` 0.39 million, `packet` 5.8 million), and nothing was found.
+rustc 1.100.1 crashes with the coverage flags of
+`run.sh`; `RUSTUP_TOOLCHAIN=1.90.0` works.

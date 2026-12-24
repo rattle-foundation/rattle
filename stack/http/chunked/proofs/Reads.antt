@@ -1,0 +1,472 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A new decoder reads every chunked body of `specs/Grammar.antt` that is within the limits, whatever follows it.
+-- `Reads d text new` says that `d` takes all of `text` and is `new` then, before any other bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.chunked.crate.proofs.Runs use copied, more-more, more-zero, run-byte, run-copies, run-done
+from Rattle.chunked.crate.proofs.Trailers use raw-of-line
+from Rattle.chunked.specs use
+    after_size, and_then, byte, frame, is_control, is_done, is_token_byte, line_end, more, run, start
+from Rattle.chunked.specs.Grammar use
+    Body, Chunk, ChunksFit, Each, Fits, IsBody, IsChunk, IsSize, IsSkipped, body_text, chunk_text, chunks_text,
+    contents, is_text, line_length, size_from
+from Rattle.chunked.types use
+    Blanks, Data, DataCr, DataLf, Decoder, Done, EndLf, Extension, Limits, Size, SizeLf, State, TrailerLf,
+    TrailerName, TrailerStart, TrailerValue
+from Rattle.core.specs.Text.Char use digit_value, is_ascii_hexdigit
+from Rattle.head.specs.Grammar use
+    All, AreFieldLines, Field, IsToken, colon, crlf, is_alpha, is_between, is_blank, is_digit, is_field_byte,
+    is_field_vchar, is_one_of, is_tchar, is_vchar, joined
+from RattleGenerated.Prelude use Err, Ok
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Reads : Decoder → List ℕ → Decoder → Type 0
+Reads d text new = (rest : List ℕ) → run d (text ++ rest) ≡ more (length text) (run new rest)
+
+reads-none : (d : Decoder) → Reads d [] d
+reads-none d rest = sym (more-zero (run d rest))
+
+reads-byte : (d next new : Decoder) (b : ℕ) (text : List ℕ)
+    → is_done d.state ≡ false → byte d b ≡ Ok next → Reads next text new → Reads d (b ∷ text) new
+reads-byte d next new b text going stepped later rest =
+    run-byte d b (text ++ rest) going
+    ∙ ap (λ s. and_then s λ d. more 1 (run d (text ++ rest))) stepped
+    ∙ ap (more 1) (later rest)
+    ∙ more-more 1 (length text) (run new rest)
+    ∙ ap (λ n. more n (run new rest)) omega
+
+reads-one : (d next : Decoder) (b : ℕ) → is_done d.state ≡ false → byte d b ≡ Ok next → Reads d [ b ] next
+reads-one d next b going stepped = reads-byte d next next b [] going stepped (reads-none next)
+
+reads-then : (d mid new : Decoder) (xs ys : List ℕ) → Reads d xs mid → Reads mid ys new → Reads d (xs ++ ys) new
+reads-then d mid new xs ys first second rest =
+    ap (run d) (append_assoc xs ys rest) ∙ first (ys ++ rest) ∙ ap (more (length xs)) (second rest)
+    ∙ more-more (length xs) (length ys) (run new rest)
+    ∙ ap (λ n. more n (run new rest)) (sym (length-append xs ys))
+
+reads-as : (d new other : Decoder) (text : List ℕ) → new ≡ other → Reads d text new → Reads d text other
+reads-as d new other text same reads = subst (Reads d text) same reads
+
+-- ---- A size line
+
+same-line : (d : Decoder) (m n : ℕ) → m ≡ n → record d { line = m; state = SizeLf } ≡ record d { line = n; state = SizeLf }
+same-line d m n same = ap (λ n. record d { line = n; state = SizeLf }) same
+
+grows : (n : ℕ) (digits : List ℕ) → n ≤ size_from n digits
+grows n [] = omega
+grows n (d ∷ ds) = omega (grows (n * 16 + digit_value d) ds)
+
+digit-step : (d : Decoder) (b : ℕ) → d.state ≡ Size → is_ascii_hexdigit b ≡ true → d.line + 1 ≤ d.limits.max_line
+    → length d.body + (d.size * 16 + digit_value b) ≤ d.limits.max_body
+    → byte d b ≡ Ok (record d { line = d.line + 1; size = d.size * 16 + digit_value b; digits = d.digits + 1; state = Size })
+digit-step d b state hex fits room =
+    let line : ltb d.limits.max_line (d.line + 1) ≡ false = grind only (fits) in
+    let size : ltb (d.limits.max_body - length d.body) (d.size * 16 + digit_value b) ≡ false = grind only (room) in
+    rw (state, line, hex, size) refl
+
+reads-digits : (d : Decoder) (ds : List ℕ) → d.state ≡ Size → All is_ascii_hexdigit ds
+    → d.line + length ds ≤ d.limits.max_line → length d.body + size_from d.size ds ≤ d.limits.max_body
+    → Reads d ds (record d {
+        state = Size; line = d.line + length ds; size = size_from d.size ds; digits = d.digits + length ds })
+reads-digits d [] state _ _ _ = reads-as d d _ [] (grind (state)) (reads-none d)
+reads-digits d (b ∷ ds) state all fits room =
+    let next = record d { line = d.line + 1; size = d.size * 16 + digit_value b; digits = d.digits + 1; state = Size } in
+    let more_size = grows (d.size * 16 + digit_value b) ds in
+    let stepped : byte d b ≡ Ok next = digit-step d b state all.0 (omega (fits)) (omega (room, more_size)) in
+    reads-as d _ _ (b ∷ ds)
+      (ap (λ n. record next { line = n; size = size_from next.size ds; digits = next.digits + length ds })
+          {x = next.line + length ds} {y = d.line + length (b ∷ ds)} omega
+        ∙ ap (λ n. record next { line = d.line + length (b ∷ ds); size = size_from next.size ds; digits = n })
+          {x = next.digits + length ds} {y = d.digits + length (b ∷ ds)} omega)
+      (reads-byte d next _ b ds (rw state refl) stepped (reads-digits next ds refl all.1 (omega (fits)) room))
+
+positive : (n : ℕ) → 0 < n → ltb 0 n ≡ true
+positive n some_ = grind only (some_)
+
+-- Where the decoder is after the digits, and after each blank that follows them.
+abbrev AfterDigits : Decoder → Type 0
+AfterDigits d = (0 < d.digits) × ((d.state ≡ Size) ⊎ (d.state ≡ Blanks))
+
+after-step : (d : Decoder) (b : ℕ) → AfterDigits d → is_ascii_hexdigit b ≡ false → d.line + 1 ≤ d.limits.max_line
+    → byte d b ≡ after_size (record d { line = d.line + 1 }) b
+after-step d b (_, inl state) other fits =
+    let line : ltb d.limits.max_line (d.line + 1) ≡ false = grind only (fits) in rw (state, line, other) refl
+after-step d b (_, inr state) other fits =
+    let line : ltb d.limits.max_line (d.line + 1) ≡ false = grind only (fits) in rw (state, line) refl
+
+going-after : (d : Decoder) → AfterDigits d → is_done d.state ≡ false
+going-after d (_, inl state) = rw state refl
+going-after d (_, inr state) = rw state refl
+
+blank-not-digit : (b : ℕ) → is_blank b ≡ true → is_ascii_hexdigit b ≡ false
+unfolding is_blank
+blank-not-digit b blank = grind only (blank)
+
+blank-step : (d : Decoder) (b : ℕ) → AfterDigits d → is_blank b ≡ true → d.line + 1 ≤ d.limits.max_line
+    → byte d b ≡ Ok (record d { line = d.line + 1; state = Blanks })
+unfolding is_blank
+blank-step d b after blank fits =
+    after-step d b after (blank-not-digit b blank) fits
+    ∙ rw (blank, positive d.digits after.0) refl
+
+extension-step : (d : Decoder) (b : ℕ) → d.state ≡ Extension → is_text b ≡ true → d.line + 1 ≤ d.limits.max_line
+    → byte d b ≡ Ok (record d { line = d.line + 1; state = Extension })
+extension-step d b state skip fits = grind
+
+extension-end : (d : Decoder) → d.state ≡ Extension → 0 < d.digits → d.line + 1 ≤ d.limits.max_line
+    → byte d 13 ≡ Ok (record d { line = d.line + 1; state = SizeLf })
+extension-end d state some_ fits = grind
+
+reads-extension : (d : Decoder) (xs : List ℕ) → d.state ≡ Extension → 0 < d.digits → All is_text xs
+    → d.line + length xs + 1 ≤ d.limits.max_line
+    → Reads d (xs ++ [ 13 ]) (record d { line = d.line + length xs + 1; state = SizeLf })
+reads-extension d [] state some_ _ fits =
+    reads-as d _ _ [ 13 ] (same-line d (d.line + 1) (d.line + zero + 1) omega)
+      (reads-one d _ 13 (rw state refl) (extension-end d state some_ (omega (fits))))
+reads-extension d (b ∷ xs) state some_ all fits =
+    let next = record d { line = d.line + 1; state = Extension } in
+    reads-as d _ _ (b ∷ (xs ++ [ 13 ])) (same-line d (d.line + 1 + length xs + 1) (d.line + length (b ∷ xs) + 1) omega)
+      (reads-byte d next _ b (xs ++ [ 13 ]) (rw state refl) (extension-step d b state all.0 (omega (fits)))
+        (reads-extension next xs refl some_ all.1 (omega (fits))))
+
+reads-skipped : (d : Decoder) (blanks rest : List ℕ) → AfterDigits d → All is_blank blanks
+    → ((rest ≡ []) ⊎ ((skipped : List ℕ) × (rest ≡ 59 ∷ skipped) × All is_text skipped))
+    → d.line + length (blanks ++ rest) + 1 ≤ d.limits.max_line
+    → Reads d ((blanks ++ rest) ++ [ 13 ]) (record d { line = d.line + length (blanks ++ rest) + 1; state = SizeLf })
+reads-skipped d [] rest after _ (inl empty) fits =
+    subst (λ r. Reads d (r ++ [ 13 ]) (record d { line = d.line + length r + 1; state = SizeLf })) (sym empty)
+      (reads-as d _ _ [ 13 ] (same-line d (d.line + 1) (d.line + zero + 1) omega)
+        (reads-one d _ 13 (going-after d after)
+          (after-step d 13 after refl (omega (fits)) ∙ rw (positive d.digits after.0) refl)))
+reads-skipped d [] rest after _ (inr (skipped, is, all)) fits =
+    let next = record d { line = d.line + 1; state = Extension } in
+    let size : length rest ≡ suc (length skipped) = ap length is in
+    subst (λ r. Reads d (r ++ [ 13 ]) (record d { line = d.line + length r + 1; state = SizeLf })) (sym is)
+      (reads-as d _ _ (59 ∷ (skipped ++ [ 13 ])) (same-line d (d.line + 1 + length skipped + 1) (d.line + length (59 ∷ skipped) + 1) omega)
+        (reads-byte d next _ 59 (skipped ++ [ 13 ]) (going-after d after)
+          (after-step d 59 after refl (omega (fits)) ∙ rw (positive d.digits after.0) refl)
+          (reads-extension next skipped refl after.0 all (omega (fits, size)))))
+reads-skipped d (b ∷ blanks) rest after all skips fits =
+    let next = record d { line = d.line + 1; state = Blanks } in
+    reads-as d _ _ (b ∷ ((blanks ++ rest) ++ [ 13 ])) (same-line d (d.line + 1 + length (blanks ++ rest) + 1) (d.line + length (b ∷ (blanks ++ rest)) + 1) omega)
+      (reads-byte d next _ b ((blanks ++ rest) ++ [ 13 ]) (going-after d after)
+        (blank-step d b after all.0 (omega (fits)))
+        (reads-skipped next blanks rest (after.0, inr refl) all.1 skips (omega (fits))))
+
+-- The digits, what follows them and the CR.
+reads-line : (d : Decoder) (digits skipped : List ℕ) → d.state ≡ Size → d.size ≡ 0 → d.digits ≡ 0 → d.line ≡ 0
+    → digits ≢ [] → All is_ascii_hexdigit digits → IsSkipped skipped
+    → line_length digits skipped ≤ d.limits.max_line → length d.body + size_from 0 digits ≤ d.limits.max_body
+    → Reads d (digits ++ (skipped ++ [ 13 ]))
+        (record d {
+          state = SizeLf; line = length digits + length skipped + 1; size = size_from 0 digits; digits = length digits })
+reads-line d digits skipped state no_size no_digits no_line some_ hexes (blanks, rest, is, blank, skips) fits room =
+    let mid = record d { state = Size; line = length digits; size = size_from 0 digits; digits = length digits } in
+    let long : 0 < length digits = longer digits some_ in
+    let size : length skipped ≡ length (blanks ++ rest) = ap length is in
+    let first : Reads d digits mid =
+        reads-as d (record d {
+              state = Size; line = d.line + length digits; size = size_from d.size digits;
+              digits = d.digits + length digits })
+          mid digits
+          (ap (λ n. record d { state = Size; line = n; size = size_from d.size digits; digits = d.digits + length digits })
+              {x = d.line + length digits} {y = length digits} (omega (no_line))
+            ∙ ap (λ n. record d { state = Size; line = length digits; size = size_from n digits; digits = d.digits + length digits })
+                no_size
+            ∙ ap (λ n. record d { state = Size; line = length digits; size = size_from 0 digits; digits = n })
+                {x = d.digits + length digits} {y = length digits} (omega (no_digits)))
+          (reads-digits d digits state hexes (omega (fits, no_line))
+            (subst (λ n. length d.body + size_from n digits ≤ d.limits.max_body) (sym no_size) room)) in
+    let second = reads-skipped mid blanks rest (long, inl refl) blank skips (omega (fits, size)) in
+    reads-then d mid _ digits (skipped ++ [ 13 ]) first
+      (subst (λ s. Reads mid (s ++ [ 13 ]) (record mid { line = length digits + length s + 1; state = SizeLf })) (sym is) second)
+  where
+    longer : (xs : List ℕ) → xs ≢ [] → 0 < length xs
+    longer [] some_ = absurd (some_ refl)
+    longer (x ∷ xs) _ = omega
+
+-- ---- A chunk
+
+-- At the start of a size line.
+abbrev Fresh : Decoder → Type 0
+Fresh d = (d.state ≡ Size) × (d.size ≡ 0) × (d.digits ≡ 0) × (d.line ≡ 0)
+
+line-to-data : (d : Decoder) → d.state ≡ SizeLf → 0 < d.size → d.line + 1 ≤ d.limits.max_line
+    → (d.excess + (d.line + 1)) - (d.size * 2 + 16) ≤ 16384
+    → byte d 10 ≡ Ok (record d {
+        excess = (d.excess + (d.line + 1)) - (d.size * 2 + 16); line = 0; state = Data d.size })
+line-to-data d state some_ fits fair =
+    let line : ltb d.limits.max_line (d.line + 1) ≡ false = grind only (fits) in
+    let nonzero : ltb 0 d.size ≡ true = positive d.size some_ in
+    let small : ltb 16384 ((d.excess + (d.line + 1)) - (d.size * 2 + 16)) ≡ false = grind only (fair) in
+    rw (state, line, nonzero, small) refl
+
+line-to-trailers : (d : Decoder) → d.state ≡ SizeLf → d.size ≡ 0 → d.line + 1 ≤ d.limits.max_line
+    → byte d 10 ≡ Ok (record d { line = d.line + 1; state = TrailerStart })
+line-to-trailers d state none fits =
+    let line : ltb d.limits.max_line (d.line + 1) ≡ false = grind only (fits) in
+    let nonzero : ltb 0 d.size ≡ false = grind only (none) in
+    rw (state, line, nonzero) refl
+
+data-end-cr : (d : Decoder) → d.state ≡ DataCr → d.line + 1 ≤ d.limits.max_line
+    → byte d 13 ≡ Ok (record d { line = d.line + 1; state = DataLf })
+data-end-cr d state fits =
+    let line : ltb d.limits.max_line (d.line + 1) ≡ false = grind only (fits) in rw (state, line) refl
+
+data-end-lf : (d : Decoder) → d.state ≡ DataLf → d.line + 1 ≤ d.limits.max_line
+    → byte d 10 ≡ Ok (record d { size = 0; digits = 0; line = 0; state = Size })
+data-end-lf d state fits =
+    let line : ltb d.limits.max_line (d.line + 1) ≡ false = grind only (fits) in rw (state, line) refl
+
+reads-content : (d : Decoder) (content : List ℕ) → d.state ≡ Data (length content) → 0 < length content
+    → Reads d content (record d { state = DataCr; body = d.body ++ content })
+reads-content d content state some_ =
+    let whole : eqb (length content) (length content) ≡ true = grind in
+    reads-as d (copied d (length content) content) _ content
+      (ap (λ b. record d {
+          state = cond b DataCr (Data (length content - length content)); body = d.body ++ content }) whole)
+      λ rest. run-copies d (length content) content rest state some_ omega
+
+reads-chunk : (d : Decoder) (c : Chunk) → Fresh d → IsChunk IsSkipped c
+    → line_length c.digits c.extensions ≤ d.limits.max_line
+    → (d.excess + line_length c.digits c.extensions) - (length c.content * 2 + 16) ≤ 16384
+    → length d.body + length c.content ≤ d.limits.max_body
+    → Reads d (chunk_text c) (record d {
+        state = Size; size = 0; digits = 0; line = 0;
+        excess = (d.excess + line_length c.digits c.extensions) - (length c.content * 2 + 16);
+        body = d.body ++ c.content })
+reads-chunk d c fresh is fits fair room =
+    let n = length c.content in
+    let a : Decoder = record d {
+        state = SizeLf; line = length c.digits + length c.extensions + 1; size = n; digits = length c.digits } in
+    let next = (d.excess + line_length c.digits c.extensions) - (n * 2 + 16) in
+    let b : Decoder = record a { excess = next; line = 0; state = Data n } in
+    let e : Decoder = record b { state = DataCr; body = d.body ++ c.content } in
+    let f : Decoder = record e { line = 1; state = DataLf } in
+    let new : Decoder = record f { size = 0; digits = 0; line = 0; state = Size } in
+    let line : Reads d (c.digits ++ (c.extensions ++ [ 13 ])) a =
+        reads-as d _ a _
+          (ap (λ n. record d {
+              state = SizeLf; line = length c.digits + length c.extensions + 1; size = n; digits = length c.digits }) is.0.2)
+          (reads-line d c.digits c.extensions fresh.0 fresh.1 fresh.2 fresh.3 is.0.0 is.0.1 is.2 fits
+            (subst (λ n. length d.body + n ≤ d.limits.max_body) (sym is.0.2) room)) in
+    let same : (d.excess + (a.line + 1)) - (n * 2 + 16) ≡ next = omega in
+    let feed : byte a 10 ≡ Ok b =
+        line-to-data a refl is.1 (omega (fits)) (omega (fair))
+        ∙ ap (λ e. Ok (record a { excess = e; line = 0; state = Data n })) same in
+    let tail : Reads b (c.content ++ [ 13, 10 ]) new =
+        reads-then b e new c.content [ 13, 10 ] (reads-content b c.content refl is.1)
+          (reads-byte e f new 13 [ 10 ] refl (data-end-cr e refl (omega (fits)))
+            (reads-one f new 10 refl (data-end-lf f refl (omega (fits))))) in
+    let whole = reads-then d a new (c.digits ++ (c.extensions ++ [ 13 ])) (10 ∷ (c.content ++ [ 13, 10 ])) line
+        (reads-byte a b new 10 (c.content ++ [ 13, 10 ]) refl feed tail) in
+    subst (λ t. Reads d t new) (simp (append_assoc)) whole
+
+reads-chunks : (d : Decoder) (cs : List Chunk) → Fresh d → Each (IsChunk IsSkipped) cs
+    → ChunksFit d.limits d.excess cs → length d.body + length (contents cs) ≤ d.limits.max_body
+    → (new : Decoder) × Reads d (chunks_text cs) new × Fresh new × (new.limits ≡ d.limits)
+      × (new.trailer_bytes ≡ d.trailer_bytes) × (new.trailers ≡ d.trailers) × (new.body ≡ d.body ++ contents cs)
+reads-chunks d [] fresh _ _ _ = (d, reads-none d, fresh, refl, refl, refl, sym (append-nil d.body))
+reads-chunks d (c ∷ cs) fresh each fits room =
+    let both = length-append c.content (contents cs) in
+    let next : Decoder = record d {
+        state = Size; size = 0; digits = 0; line = 0;
+        excess = (d.excess + line_length c.digits c.extensions) - (length c.content * 2 + 16);
+        body = d.body ++ c.content } in
+    let first = reads-chunk d c fresh each.0 fits.0 fits.1 (omega (room, both)) in
+    let r = reads-chunks next cs (refl, refl, refl, refl) each.1 fits.2
+        (omega (room, both, length-append d.body c.content)) in
+    (r.0, reads-then d next r.0 (chunk_text c) (chunks_text cs) first r.1, r.2, r.3, r.4, r.5,
+      r.6 ∙ append_assoc d.body c.content (contents cs))
+
+-- ---- The trailers
+
+tchar-is-token : (b : ℕ) → is_tchar b ≡ true → is_token_byte b ≡ true
+unfolding is_tchar
+tchar-is-token b is = grind only (is)
+
+token-is-not-cr : (b : ℕ) → is_token_byte b ≡ true → eqb b 13 ≡ false
+token-is-not-cr b is = grind only (is)
+
+field-byte-is-text : (b : ℕ) → is_field_byte b ≡ true → (is_control b ≡ false) × (eqb b 13 ≡ false)
+unfolding is_field_byte is_field_vchar is_blank
+field-byte-is-text b is = (grind only (is), grind only (is))
+
+counted : (d : Decoder) → d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes
+    → ltb d.limits.max_trailer_bytes (d.trailer_bytes + 1) ≡ false
+counted d fits = grind only (fits)
+
+name-start : (d : Decoder) (b : ℕ) → d.state ≡ TrailerStart → is_tchar b ≡ true
+    → d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes → d.trailers + 1 ≤ d.limits.max_trailers
+    → byte d b ≡ Ok (record d { trailer_bytes = d.trailer_bytes + 1; trailers = d.trailers + 1; state = TrailerName })
+name-start d b state is fits many =
+    let token = tchar-is-token b is in
+    let few : ltb d.limits.max_trailers (d.trailers + 1) ≡ false = grind only (many) in
+    rw (state, counted d fits, token-is-not-cr b token, token, few) refl
+
+name-step : (d : Decoder) (b : ℕ) → d.state ≡ TrailerName → is_tchar b ≡ true
+    → d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes
+    → byte d b ≡ Ok (record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerName })
+name-step d b state is fits = rw (state, counted d fits, tchar-is-token b is) refl
+
+name-end : (d : Decoder) → d.state ≡ TrailerName → d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes
+    → byte d 58 ≡ Ok (record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerValue })
+name-end d state fits = rw (state, counted d fits) refl
+
+value-step : (d : Decoder) (b : ℕ) → d.state ≡ TrailerValue → is_field_byte b ≡ true
+    → d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes
+    → byte d b ≡ Ok (record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerValue })
+value-step d b state is fits =
+    let text = field-byte-is-text b is in rw (state, counted d fits, text.1, text.0) refl
+
+-- After `n` more bytes of the trailer section.
+abbrev along : Decoder → State → ℕ → Decoder
+along d state n = record d { trailer_bytes = d.trailer_bytes + n; state = state }
+
+along-more : (d : Decoder) (first state : State) (m n k : ℕ) → m + n ≡ k → along (along d first m) state n ≡ along d state k
+along-more d first state m n k same =
+    ap (λ n. record d { trailer_bytes = n; state = state }) {x = d.trailer_bytes + m + n} {y = d.trailer_bytes + k}
+      (omega (same))
+
+reads-name : (d : Decoder) (name : List ℕ) → d.state ≡ TrailerName → All is_tchar name
+    → d.trailer_bytes + length name ≤ d.limits.max_trailer_bytes → Reads d name (along d TrailerName (length name))
+reads-name d [] state _ _ = reads-as d d _ [] (grind (state)) (reads-none d)
+reads-name d (b ∷ name) state all fits =
+    let next = along d TrailerName 1 in
+    reads-as d _ _ (b ∷ name) (along-more d TrailerName TrailerName 1 (length name) (length (b ∷ name)) omega)
+      (reads-byte d next _ b name (rw state refl) (name-step d b state all.0 (omega (fits)))
+        (reads-name next name refl all.1 (omega (fits))))
+
+reads-value : (d : Decoder) (raw : List ℕ) → d.state ≡ TrailerValue → All is_field_byte raw
+    → d.trailer_bytes + length raw ≤ d.limits.max_trailer_bytes → Reads d raw (along d TrailerValue (length raw))
+reads-value d [] state _ _ = reads-as d d _ [] (grind (state)) (reads-none d)
+reads-value d (b ∷ raw) state all fits =
+    let next = along d TrailerValue 1 in
+    reads-as d _ _ (b ∷ raw) (along-more d TrailerValue TrailerValue 1 (length raw) (length (b ∷ raw)) omega)
+      (reads-byte d next _ b raw (rw state refl) (value-step d b state all.0 (omega (fits)))
+        (reads-value next raw refl all.1 (omega (fits))))
+
+value-cr : (d : Decoder) → d.state ≡ TrailerValue → d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes
+    → byte d 13 ≡ Ok (record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerLf })
+value-cr d state fits = rw (state, counted d fits) refl
+
+value-lf : (d : Decoder) → d.state ≡ TrailerLf → d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes
+    → byte d 10 ≡ Ok (record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerStart })
+value-lf d state fits = rw (state, counted d fits) refl
+
+last-cr : (d : Decoder) → d.state ≡ TrailerStart → d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes
+    → byte d 13 ≡ Ok (record d { trailer_bytes = d.trailer_bytes + 1; state = EndLf })
+last-cr d state fits = rw (state, counted d fits) refl
+
+last-lf : (d : Decoder) → d.state ≡ EndLf → d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes
+    → byte d 10 ≡ Ok (record d { trailer_bytes = d.trailer_bytes + 1; state = Done })
+last-lf d state fits = rw (state, counted d fits) refl
+
+reads-raw : (d : Decoder) (name raw : List ℕ) → d.state ≡ TrailerStart → IsToken name → All is_field_byte raw
+    → d.trailer_bytes + (length name + length raw + 3) ≤ d.limits.max_trailer_bytes
+    → d.trailers + 1 ≤ d.limits.max_trailers
+    → Reads d ((name ++ (colon ∷ raw)) ++ crlf)
+        (along (record d { trailers = d.trailers + 1 }) TrailerStart (length name + length raw + 3))
+reads-raw d [] raw _ token _ _ _ = absurd (token.0 refl)
+reads-raw d (b ∷ name) raw state token bytes fits many =
+    let one : Decoder = record d { trailers = d.trailers + 1 } in
+    let k = length name in
+    let r = length raw in
+    let a = along one TrailerName 1 in
+    let c = along a TrailerName k in
+    let v = along c TrailerValue 1 in
+    let w = along v TrailerValue r in
+    let x = along w TrailerLf 1 in
+    let y = along x TrailerStart 1 in
+    let end : Reads w [ 13, 10 ] y =
+        reads-byte w x y 13 [ 10 ] refl (value-cr w refl (omega (fits)))
+          (reads-one x y 10 refl (value-lf x refl (omega (fits)))) in
+    let after_name : Reads c (58 ∷ (raw ++ [ 13, 10 ])) y =
+        reads-byte c v y 58 (raw ++ [ 13, 10 ]) refl (name-end c refl (omega (fits)))
+          (reads-then v w y raw [ 13, 10 ] (reads-value v raw refl bytes (omega (fits))) end) in
+    let whole : Reads d (b ∷ (name ++ (58 ∷ (raw ++ [ 13, 10 ])))) y =
+        reads-byte d a y b (name ++ (58 ∷ (raw ++ [ 13, 10 ]))) (rw state refl)
+          (name-start d b state token.1.0 (omega (fits)) many)
+          (reads-then a c y name (58 ∷ (raw ++ [ 13, 10 ])) (reads-name a name refl token.1.1 (omega (fits))) after_name) in
+    let same : y ≡ along one TrailerStart (length (b ∷ name) + length raw + 3) =
+        ap (λ n. record one { trailer_bytes = n; state = TrailerStart })
+          {x = d.trailer_bytes + 1 + k + 1 + r + 1 + 1} {y = d.trailer_bytes + (length (b ∷ name) + length raw + 3)} omega in
+    let text : b ∷ (name ++ (58 ∷ (raw ++ [ 13, 10 ]))) ≡ ((b ∷ name) ++ (58 ∷ raw)) ++ [ 13, 10 ] =
+        simp (append_assoc) in
+    reads-as d y (along one TrailerStart (length (b ∷ name) + length raw + 3)) (((b ∷ name) ++ (58 ∷ raw)) ++ [ 13, 10 ]) same
+      (subst (λ t. Reads d t y) text whole)
+
+reads-fields : (d : Decoder) (text : List ℕ) (fields : List Field) → d.state ≡ TrailerStart → AreFieldLines text fields
+    → d.trailer_bytes + length text + 2 ≤ d.limits.max_trailer_bytes
+    → d.trailers + length fields ≤ d.limits.max_trailers
+    → (new : Decoder) × Reads d (text ++ crlf) new × (new.state ≡ Done) × (new.body ≡ d.body)
+reads-fields d text [] state empty fits _ =
+    let a = along d EndLf 1 in
+    let b = along a Done 1 in
+    (b,
+      subst (λ t. Reads d (t ++ crlf) b) (sym empty)
+        (reads-byte d a b 13 [ 10 ] (rw state refl) (last-cr d state (omega (fits)))
+          (reads-one a b 10 refl (last-lf a refl (omega (fits, ap length empty))))),
+      refl, refl)
+reads-fields d text (field ∷ fields) state (line, rest, is, field_line, are) fits many =
+    let r = raw-of-line line field field_line in
+    let raw = r.0 in
+    let size : length text ≡ (length field.name + length raw + 3) + length rest = omega (
+        ap length is, length-append line (crlf ++ rest), ap length r.1, length-append field.name (colon ∷ raw)) in
+    let next = along (record d { trailers = d.trailers + 1 }) TrailerStart (length field.name + length raw + 3) in
+    let first : Reads d (line ++ crlf) next =
+        subst (λ l. Reads d (l ++ crlf) next) (sym r.1)
+          (reads-raw d field.name raw state r.2 r.3 (omega (fits, size)) (omega (many))) in
+    let later = reads-fields next rest fields refl are (omega (fits, size)) (omega (many)) in
+    (later.0,
+      subst (λ t. Reads d t later.0)
+        (append_assoc line crlf (rest ++ crlf) ∙ sym (append_assoc line (crlf ++ rest) crlf) ∙ ap (λ t. t ++ crlf) (sym is))
+        (reads-then d next later.0 (line ++ crlf) (rest ++ crlf) first later.1),
+      later.2, later.3)
+
+-- ---- All of it
+
+pub reads : (limits : Limits) (text after : List ℕ) (b : Body)
+    → IsBody IsSkipped text b
+    → Fits limits b
+    → (new : Decoder) × (run (start limits) (text ++ after) ≡ Ok (new, length text))
+      × (is_done new.state ≡ true) × (new.body ≡ contents b.chunks)
+reads limits text after b (is, each, last, skips, are) (chunks_fit, data_fits, line_fits, bytes, many) =
+    let front = reads-chunks (start limits) b.chunks (refl, refl, refl, refl) each chunks_fit (omega (data_fits)) in
+    let mid = front.0 in
+    let l : mid.limits ≡ limits = front.3 in
+    let a : Decoder = record mid {
+        state = SizeLf; line = length b.last_digits + length b.last_extensions + 1; size = size_from 0 b.last_digits;
+        digits = length b.last_digits } in
+    let e : Decoder = record a { line = a.line + 1; state = TrailerStart } in
+    let max_line : mid.limits.max_line ≡ limits.max_line = ap (λ l. l.max_line) l in
+    let max_body : mid.limits.max_body ≡ limits.max_body = ap (λ l. l.max_body) l in
+    let max_bytes : mid.limits.max_trailer_bytes ≡ limits.max_trailer_bytes = ap (λ l. l.max_trailer_bytes) l in
+    let max_fields : mid.limits.max_trailers ≡ limits.max_trailers = ap (λ l. l.max_trailers) l in
+    let line : Reads mid (b.last_digits ++ (b.last_extensions ++ [ 13 ])) a =
+        reads-line mid b.last_digits b.last_extensions front.2.0 front.2.1 front.2.2 front.2.3 last.0 last.1 skips
+          (omega (line_fits, max_line)) (omega (last.2, max_body, data_fits, ap length front.6)) in
+    let feed : byte a 10 ≡ Ok e = line-to-trailers a refl last.2 (omega (line_fits, max_line)) in
+    let end = reads-fields e b.trailers b.fields refl are
+        (omega (bytes, max_bytes, front.4)) (omega (many, max_fields, front.5)) in
+    let new = end.0 in
+    let tail : Reads mid ((b.last_digits ++ (b.last_extensions ++ [ 13 ])) ++ (10 ∷ (b.trailers ++ crlf))) new =
+        reads-then mid a new (b.last_digits ++ (b.last_extensions ++ [ 13 ])) (10 ∷ (b.trailers ++ crlf)) line
+          (reads-byte a e new 10 (b.trailers ++ crlf) refl feed end.1) in
+    let text : (b.last_digits ++ (b.last_extensions ++ [ 13 ])) ++ (10 ∷ (b.trailers ++ crlf))
+          ≡ b.last_digits ++ (b.last_extensions ++ (crlf ++ (b.trailers ++ crlf))) = simp (append_assoc) in
+    let whole : Reads (start limits) (body_text b) new =
+        reads-then (start limits) mid new (chunks_text b.chunks) _ front.1
+          (subst (λ t. Reads mid t new) text tail) in
+    let done : is_done new.state ≡ true = rw end.2 refl in
+    (new,
+      ap (λ t. run (start limits) (t ++ after)) is ∙ whole after
+      ∙ ap (more (length (body_text b))) (run-done new after done)
+      ∙ ap (λ n. Ok (new, n)) (omega (ap length is)),
+      done, end.3 ∙ front.6)

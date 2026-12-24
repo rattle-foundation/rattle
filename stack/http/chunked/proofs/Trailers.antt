@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A trailer line as the decoder reads it, a name, a colon and any field bytes, is a field line of the grammar, and the
+-- other way round.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.head.specs.Grammar use
+    All, Field, IsFieldLine, IsFieldValue, IsToken, Stops, colon, is_blank, is_field_byte, is_field_vchar, joined
+from Rattle.head.specs.Reading use left, taken
+from Rattle.head.specs.Runs use
+    all_append, all_of_append, all_reverse, all_taken, left_stops, stops_at_front, taken_left
+from std.Bool use Bool, true
+from std.List use List, [], append_assoc, reverse, reverse-append, reverse-reverse, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+blanks_are_field_bytes : (xs : List ℕ) → All is_blank xs → All is_field_byte xs
+unfolding is_field_byte
+blanks_are_field_bytes [] all = tt
+blanks_are_field_bytes (x ∷ xs) all = (grind only all.0, blanks_are_field_bytes xs all.1)
+
+-- Field bytes are blanks, a field value and blanks.
+value_in : (raw : List ℕ) → All is_field_byte raw
+    → (before value after : List ℕ) × (raw ≡ before ++ (value ++ after))
+      × All is_blank before × All is_blank after × IsFieldValue value
+value_in raw all =
+    let rest = left is_blank raw in
+    let back = reverse rest in
+    let after = reverse (taken is_blank back) in
+    let value = reverse (left is_blank back) in
+    let inner : rest ≡ value ++ after = sym (
+      rw (sym (reverse-append (taken is_blank back) (left is_blank back)), taken_left is_blank back)
+        (reverse-reverse rest)) in
+    let whole : raw ≡ taken is_blank raw ++ (value ++ after) = rw inner at (sym (taken_left is_blank raw)) in
+    let starts : Stops is_blank (value ++ after) = rw inner at (left_stops is_blank raw) in
+    let bytes = all_of_append is_field_byte (taken is_blank raw) (value ++ after) (rw whole at all) in
+    (taken is_blank raw, value, after, whole, all_taken is_blank raw,
+      all_reverse is_blank (taken is_blank back) (all_taken is_blank back),
+      ((all_of_append is_field_byte value after bytes.1).0, stops_at_front is_blank value after starts,
+        rw (reverse-reverse (left is_blank back)) (left_stops is_blank back)))
+
+pub line-of-raw : (name raw : List ℕ) → IsToken name → All is_field_byte raw
+    → (field : Field) × IsFieldLine (name ++ (colon ∷ raw)) field
+line-of-raw name raw token all =
+    let v = value_in raw all in
+    (record { name = name; value = v.1 },
+      (v.0, v.2, ap (λ r. name ++ (colon ∷ r)) v.3, token, v.6, v.4, v.5))
+
+pub raw-of-line : (line : List ℕ) (field : Field) → IsFieldLine line field
+    → (raw : List ℕ) × (line ≡ field.name ++ (colon ∷ raw)) × IsToken field.name × All is_field_byte raw
+raw-of-line line field is =
+    (is.0 ++ (field.value ++ is.1), is.2, is.3,
+      all_append is_field_byte is.0 (field.value ++ is.1) (blanks_are_field_bytes is.0 is.5)
+        (all_append is_field_byte field.value is.1 is.4.0 (blanks_are_field_bytes is.1 is.6)))

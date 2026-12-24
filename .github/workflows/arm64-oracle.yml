@@ -1,0 +1,82 @@
+# The A64 model against a real processor (#136). On a runner with an ARM64 chip, oracle/cpu.c runs
+# random instructions of every form in the model, oracle/compare.py asks the Lean model about the
+# same cases, and the two are compared. A planted bug in the model must be found (plant.py).
+# The Linux lane runs on ubuntu-24.04-arm; macOS runs cpu.c as roscopeco wrote it, on macos-15.
+# MAP_JIT works on macos-15 (three green runs of this workflow), so both lanes fail the run when a case differs.
+name: arm64-oracle
+
+on:
+  push:
+    branches: [main]
+    paths: ["arm64-model/**", ".github/workflows/arm64-oracle.yml"]
+  pull_request:
+    paths: ["arm64-model/**", ".github/workflows/arm64-oracle.yml"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: arm64-oracle-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  processor:
+    name: model against a processor (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { name: Linux arm64, os: ubuntu-24.04-arm, planted: true, lean: linux_aarch64, sha256: f7353a8b2a8741c84558523e450556f9a1c45e3cafcf54399ce68c6a24c55f07 }
+          - { name: macOS arm64, os: macos-15, planted: false, lean: darwin_aarch64, sha256: 88c45aad985b5d2a8d925fe10bd1296bd35f66f408480ab182d3facccd065a9d }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same steps as .github/actions/lean (#185), which has the x86-64 Linux archive only. Once that
+      # is merged and has these two archives, this step and the next can use it.
+      # Only GitHub's own actions are allowed here, so no `lean-action` and no elan: the release archive,
+      # checked by its sha256 (the digests on the release page of leanprover/lean4 v4.33.1). macos-15 has zstd.
+      - name: Install Lean, checked by its sha256
+        env:
+          VERSION: 4.33.1
+          LEAN: ${{ matrix.lean }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          want=$(cat arm64-model/lean-toolchain)
+          if [ "$want" != "leanprover/lean4:v$VERSION" ]; then
+            echo "::error::arm64-model asks for '$want', this step installs v$VERSION: change both, with the new sha256"
+            exit 1
+          fi
+          f="lean-$VERSION-$LEAN.tar.zst"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/leanprover/lean4/releases/download/v$VERSION/$f"
+          echo "$SHA256  $RUNNER_TEMP/$f" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/lean"
+          zstd -dc "$RUNNER_TEMP/$f" | tar -x -C "$RUNNER_TEMP/lean" --strip-components=1
+          rm "$RUNNER_TEMP/$f"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+      - name: Build the model, its tests and the oracle
+        working-directory: arm64-model
+        run: |
+          lean --version
+          lake build A64 A64Test a64-oracle a64-functions
+      - name: Tests of the harness itself
+        run: python3 -I arm64-model/oracle/test_compare.py
+      - name: Compare linked functions and nested calls with the processor
+        run: |
+          python3 -I arm64-model/oracle/test_functions.py
+          python3 -I arm64-model/oracle/functions.py
+      - name: Compare the model with the processor, three seeds
+        run: |
+          for seed in 1 2 3; do
+            python3 -I arm64-model/oracle/compare.py --seed "$seed" --count 500
+          done
+      - name: Plant bugs in the model, each must be found
+        if: matrix.planted
+        run: |
+          python3 -I arm64-model/oracle/plant.py
+          python3 -I arm64-model/oracle/test_functions.py --plant

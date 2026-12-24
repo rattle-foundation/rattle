@@ -1,0 +1,10 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.door.crate.given use run-given
+from RattleGenerated.Prelude use true, false, ◌≡◌
+
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-event = λ now. now.door.open ≡ true → now.door.locked ≡ false;
+}

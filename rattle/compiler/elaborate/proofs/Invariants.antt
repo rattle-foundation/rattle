@@ -267,13 +267,14 @@ pub from Rattle.elaborate.crate.invariants.Walk.Lets {𝓁} use
     walk-lets-impl-Walk-a-has_ref_behind_default, walk-lets-impl-Walk-a-has_written_ref,
     walk-lets-impl-Walk-a-mark_unassigned
 pub from Rattle.elaborate.crate.invariants.Walk.Matches {𝓁} use
-    walk-matches-impl-Walk-a-any_lends_one_of_several, walk-matches-impl-Walk-a-arm_body,
-    walk-matches-impl-Walk-a-as_one_switch, walk-matches-impl-Walk-a-behind_references,
-    walk-matches-impl-Walk-a-first_use, walk-matches-impl-Walk-a-has_only_keys,
-    walk-matches-impl-Walk-a-has_test, walk-matches-impl-Walk-a-has_variants,
+    walk-matches-impl-Walk-a-any_hides_a_test, walk-matches-impl-Walk-a-any_lends_one_of_several,
+    walk-matches-impl-Walk-a-arm_body, walk-matches-impl-Walk-a-as_one_switch,
+    walk-matches-impl-Walk-a-behind_references, walk-matches-impl-Walk-a-first_use,
+    walk-matches-impl-Walk-a-has_only_keys, walk-matches-impl-Walk-a-has_test,
+    walk-matches-impl-Walk-a-has_variants, walk-matches-impl-Walk-a-hides_a_test,
     walk-matches-impl-Walk-a-is_known_valid, walk-matches-impl-Walk-a-keys_of,
     walk-matches-impl-Walk-a-match_arms, walk-matches-impl-Walk-a-subject,
-    walk-matches-impl-Walk-a-unguarded
+    walk-matches-impl-Walk-a-tests_after_all_match, walk-matches-impl-Walk-a-unguarded
 pub from Rattle.elaborate.crate.invariants.Walk.Nested {𝓁} use
     walk-nested-add_other, walk-nested-add_test, walk-nested-impl-Walk-a-along_route,
     walk-nested-impl-Walk-a-binds_in_alternatives, walk-nested-impl-Walk-a-can_follow,
@@ -288,7 +289,8 @@ pub from Rattle.elaborate.crate.invariants.Walk.Orderings {𝓁} use
     walk-orderings-impl-Walk-a-wrong_ordering
 pub from Rattle.elaborate.crate.invariants.Walk.Paths {𝓁} use walk-paths-impl-Walk-is_short_path
 pub from Rattle.elaborate.crate.invariants.Walk.Patterns.Constants {𝓁} use
-    walk-patterns-constants-impl-Walk-a-has_written_impl
+    walk-patterns-constants-impl-Walk-a-has_written_impl,
+    walk-patterns-constants-impl-Walk-a-has_written_part
 pub from Rattle.elaborate.crate.invariants.Walk.Patterns {𝓁} use
     walk-patterns-impl-Walk-a-ascribe_unbound, walk-patterns-impl-Walk-a-ascribe_variable,
     walk-patterns-impl-Walk-a-bind_each_field, walk-patterns-impl-Walk-a-collect_bindings,

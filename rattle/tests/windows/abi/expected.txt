@@ -1,0 +1,84 @@
+== callee baseline
+registers kept in every call: yes
+results right: yes
+calls out seen by the hook: yes
+calls out misaligned: 0
+calls out misaligned inside the functions: 0
+exit=0
+== callout baseline
+calls out from the program's functions: many
+answers right: yes
+calls seen by the hook: yes
+calls misaligned: 0
+exit=0
+== planted baseline
+clean callee: nothing reported
+planted rbx: found
+planted rbp: found
+planted rdi: found
+planted rsi: found
+planted r12: found
+planted r13: found
+planted r14: found
+planted r15: found
+planted xmm6: found
+planted xmm7: found
+planted xmm8: found
+planted xmm9: found
+planted xmm10: found
+planted xmm11: found
+planted xmm12: found
+planted xmm13: found
+planted xmm14: found
+planted xmm15: found
+planted xmm6 upper half: found
+planted direction flag: found
+planted rsp: found
+planted mxcsr: found
+planted call out, stack aligned: counted, not reported: yes
+planted call out, stack 8 off: reported: yes
+fifth argument with shadow space: found
+planted missing shadow space: found
+exit=0
+== callee O3
+registers kept in every call: yes
+results right: yes
+calls out seen by the hook: yes
+calls out misaligned: 0
+calls out misaligned inside the functions: 0
+exit=0
+== callout O3
+calls out from the program's functions: many
+answers right: yes
+calls seen by the hook: yes
+calls misaligned: 0
+exit=0
+== planted O3
+clean callee: nothing reported
+planted rbx: found
+planted rbp: found
+planted rdi: found
+planted rsi: found
+planted r12: found
+planted r13: found
+planted r14: found
+planted r15: found
+planted xmm6: found
+planted xmm7: found
+planted xmm8: found
+planted xmm9: found
+planted xmm10: found
+planted xmm11: found
+planted xmm12: found
+planted xmm13: found
+planted xmm14: found
+planted xmm15: found
+planted xmm6 upper half: found
+planted direction flag: found
+planted rsp: found
+planted mxcsr: found
+planted call out, stack aligned: counted, not reported: yes
+planted call out, stack 8 off: reported: yes
+fifth argument with shadow space: found
+planted missing shadow space: found
+exit=0

@@ -14,7 +14,7 @@ note: the borrow is at canceled.rt:40:24
 40 |     let _guard = Guard(&future);
    |                        ^^^^^^^
 
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
   --> canceled.rt:47:5
    |
 47 |     pause().await;

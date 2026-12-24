@@ -10,7 +10,7 @@ error: this needs an `unsafe` block
 20 |     risky();
    |     ^^^^^^^
 
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
   --> uses.rt:23:26
    |
 23 | fn leaks(_value: Linear) {}

@@ -203,7 +203,9 @@ impl<'a> Walk<'a> {
     {
         let may_write = self.writes_between_tests(arms);
         let reads_once = may_write && self.has_only_keys(arms);
-        let plan = if reads_once || !needs_no_test(&self.cx, self.tree, arms.last()?.pattern()) {
+        let last = arms.last()?.pattern();
+        let plan = if reads_once
+            || !(needs_no_test(&self.cx, self.tree, last) || !may_write && self.any_hides_a_test(arms)) {
             match self.plan_for(arms, true) {
                 None => self.plan_for(arms, false),
                 found => found,
@@ -217,6 +219,54 @@ impl<'a> Walk<'a> {
             self.cx.report(span, Error::GuardMayWriteSubject);
         }
         plan
+    }
+
+    /// A plan leaves out an alternative that an earlier one hides. A closure still captures what that one
+    /// tests, as in `_ | None`.
+    fn any_hides_a_test(&self, arms: &[Arm]) -> bool
+        requires known { IsReady self.now × All (HasArm self.now) arms.now }
+    {
+        for arm in arms {
+            if self.hides_a_test(arm.pattern()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn hides_a_test(&self, pattern: Pattern) -> bool
+        requires known { IsReady self.now × HasPattern self.now pattern }
+    {
+        let mut walk = Patterns::new(self.tree, pattern);
+        while let Some((_, kind)) = walk.next() {
+            match kind {
+                PatternKind::Or(all) if self.tests_after_all_match(all) => return true,
+                PatternKind::Or(all)
+                | PatternKind::Construct(_, all)
+                | PatternKind::Slice(all, ..) => walk.enter(all),
+                PatternKind::Binding(_, _, Some(inner)) | PatternKind::Deref(inner) => {
+                    walk.push(inner)
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn tests_after_all_match(&self, alternatives: Run) -> bool
+        requires known {
+            IsReady self.now × HasRun self.now.tree.now Column.subpatterns alternatives
+        }
+    {
+        let mut is_sure = false;
+        for &(_, alternative) in self.tree.subpatterns(alternatives) {
+            if !self.has_test(alternative) {
+                is_sure = true;
+            } else if is_sure {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether each arm has keys, apart from wildcards at the end.

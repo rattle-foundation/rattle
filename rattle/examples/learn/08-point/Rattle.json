@@ -1,0 +1,12 @@
+{
+  "name": "point",
+  "version": "0.1.0",
+  "crates": {
+    "point": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

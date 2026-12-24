@@ -3,11 +3,15 @@
 
 //! Whole programs, and the ways to build them.
 
+use base::ItemId;
+use codegen::{BuildError, Linked, Piece};
 use limits::CompilationConfig;
 use mir_optimizer::Budget;
 use o3_worker::Worker;
+use object::Definition;
 use backend::{Config, DEFAULT_FUEL, Scope, compile_crate, executable_from, rewrite_crate};
 use pool::Pool;
+use runtime::{Calls, RuntimeConfig};
 use test_programs::FIRST_O3_SEED;
 use whole_programs::generated;
 pub use whole_programs::{
@@ -72,7 +76,7 @@ fn separately(program: &Program, workers: &mut Vec<Worker>, pool: &Pool) -> Opti
         rewrites.push(rewrite);
     }
 
-    let linked = codegen::link_pieces(
+    let linked = link_pieces(
         pieces,
         program.main,
         CompilationConfig::default(),
@@ -91,6 +95,29 @@ fn separately(program: &Program, workers: &mut Vec<Worker>, pool: &Pool) -> Opti
         .ok()?
         .to_vec(),
     )
+}
+
+/// The routines of the calls that only a build with no theorem links. A test that links all of `std`, reached
+/// or not, has `std::process`, whose calls need them, so they go beside the pieces, as a build with no theorem
+/// passes them.
+pub fn unproved_routines() -> Vec<Definition> {
+    let object = runtime::unproved_routines(&Calls::all());
+    let mut all = Vec::new();
+    for batch in object.batches() {
+        all.extend_from_slice(batch.definitions());
+    }
+    all
+}
+
+/// `codegen::link_pieces`, with those routines.
+pub fn link_pieces(
+    pieces: Vec<Piece>,
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    pool: &Pool,
+) -> Result<Linked, BuildError> {
+    codegen::link_with(pieces, unproved_routines(), &[], main, limits, config, pool)
 }
 
 pub fn budget() -> Budget {

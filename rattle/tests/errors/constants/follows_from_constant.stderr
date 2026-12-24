@@ -1,0 +1,13 @@
+error: computing this constant faulted: DivisionByZero
+ --> follows_from_constant.rt:7:1
+  |
+7 | const BAD: u8 = 1 / 0;
+  | ^
+
+error: expected `u8`, found `bool`
+  --> follows_from_constant.rt:16:5
+   |
+16 |     true
+   |     ^^^^
+
+found 2 errors

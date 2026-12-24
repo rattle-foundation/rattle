@@ -1,0 +1,324 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Windows calls functions of the program, and each must give back what Microsoft's x64 convention says it must: RBX, RBP, RDI,
+// RSI, R12 to R15, XMM6 to XMM15 and RSP, with the direction flag clear. `abi_call` (abi_harness.dll) fills all of them with
+// known values, calls the function with the stack aligned and 32 bytes of shadow space, as Windows does, and reports which
+// register came back different. The functions have many locals, floats, a call to Windows, a call back from Windows, six
+// arguments, and a frame of over 5,000 bytes, and each also calls out to the DLL with the stack aligned as it must be (the
+// import table is hooked, so that each call out is counted and its alignment checked).
+use std::hint::black_box;
+
+unsafe extern "C" {
+    fn abi_call(target: usize, args: *const u64, report: *mut u64) -> u64;
+    fn abi_hook_install() -> u64;
+    fn abi_hook_report(out: *mut u64);
+    fn probe_align() -> u64;
+    fn probe_regs(out: *mut u64);
+}
+
+unsafe extern "win64" {
+    safe fn GetCurrentProcessId() -> u32;
+    fn EnumSystemLocalesEx(
+        procedure: extern "win64" fn(*mut u16, u32, isize) -> i32,
+        flags: u32,
+        parameter: isize,
+        reserved: *mut u8,
+    ) -> i32;
+}
+
+static mut MISALIGNED_INSIDE: u64 = 0;
+/// How many calls out the functions made, for the hook's count to be compared with.
+static mut OUTS: u64 = 0;
+/// While `abi_call` has filled the registers: which of them the program's own code has changed by the time it calls out.
+static mut ACTIVE: bool = false;
+static mut CHANGED: [bool; 18] = [false; 18];
+
+/// Called from inside each function: RSP must be 8 more than a multiple of 16 when a function of the DLL is entered.
+fn call_out() {
+    unsafe { OUTS += 1 };
+    if unsafe { probe_align() } != 8 {
+        unsafe { MISALIGNED_INSIDE += 1 };
+    }
+    if unsafe { ACTIVE } {
+        let mut now = [0u64; 18];
+        unsafe { probe_regs(now.as_mut_ptr()) };
+        for i in 0..18usize {
+            let filled = if i < 8 { 0x1111_1111_1111_1111 * (i as u64 + 1) } else { 0xA0A0_A0A0_A0A0_A0A6 + (i as u64 - 8) };
+            if now[i] != filled {
+                unsafe { CHANGED[i] = true };
+            }
+        }
+    }
+}
+
+// ---- The bodies. Each is an ordinary function, so that the answer can be had without Windows.
+
+fn leaf_body(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    a + 2 * b + 3 * c + 4 * d
+}
+
+fn locals_body(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    let v0 = black_box(a + 1);
+    let v1 = black_box(b + 2);
+    let v2 = black_box(c + 3);
+    let v3 = black_box(d + 4);
+    let v4 = black_box(v0 ^ v1);
+    let v5 = black_box(v1 ^ v2);
+    let v6 = black_box(v2 ^ v3);
+    let v7 = black_box(v3 ^ v0);
+    let v8 = black_box(v4 + v5);
+    let v9 = black_box(v5 + v6);
+    let v10 = black_box(v6 + v7);
+    let v11 = black_box(v7 + v4);
+    call_out();
+    let v12 = black_box(v8 ^ v9);
+    let v13 = black_box(v9 ^ v10);
+    let v14 = black_box(v10 ^ v11);
+    let v15 = black_box(v11 ^ v8);
+    let v16 = black_box(v12 + v13 + v14 + v15);
+    call_out();
+    v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15 + v16
+}
+
+fn floats_body(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    let f0 = black_box(a * 1.5);
+    let f1 = black_box(b * 2.5);
+    let f2 = black_box(c * 3.5);
+    let f3 = black_box(d * 4.5);
+    let f4 = black_box(f0 + f1);
+    let f5 = black_box(f1 + f2);
+    let f6 = black_box(f2 + f3);
+    let f7 = black_box(f3 + f0);
+    let f8 = black_box(f4 * f5);
+    let f9 = black_box(f6 * f7);
+    let f10 = black_box(f4 - f6);
+    let f11 = black_box(f5 - f7);
+    call_out();
+    let f12 = black_box(f8 + f9);
+    let f13 = black_box(f10 * f11);
+    let f14 = black_box(f0 + f1 + f2 + f3);
+    let f15 = black_box(f12 - f13 + f14);
+    call_out();
+    f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15
+}
+
+fn mixed_body(a: u64, b: f64, c: u64, d: f64, e: u64, f: f64) -> f64 {
+    call_out();
+    (a + c + e) as f64 + b * 2.0 + d * 3.0 + f * 4.0
+}
+
+fn six_body(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {
+    call_out();
+    a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f
+}
+
+/// Calls Windows (twice, with values live across the calls) and uses what it returned.
+fn windows_body(a: u64, b: u64) -> u64 {
+    let before = black_box(a * 3);
+    let first = GetCurrentProcessId();
+    let middle = black_box(b * 5);
+    call_out();
+    let second = GetCurrentProcessId();
+    before + middle + (second - first) as u64
+}
+
+static VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Windows calls this back, from inside `EnumSystemLocalesEx`, so that Windows calls the program while the program is inside Windows.
+extern "win64" fn visit(_name: *mut u16, _flags: u32, parameter: isize) -> i32 {
+    // Windows has been running since `abi_call` filled the registers, and may have used them and put them back: not counted here.
+    let active = unsafe { ACTIVE };
+    unsafe { ACTIVE = false };
+    call_out();
+    unsafe { ACTIVE = active };
+    VISITED.fetch_add(parameter as u64, std::sync::atomic::Ordering::SeqCst);
+    0
+}
+
+fn back_body(a: u64, b: u64) -> u64 {
+    VISITED.store(0, std::sync::atomic::Ordering::SeqCst);
+    let kept = black_box(a + b);
+    unsafe { EnumSystemLocalesEx(visit, 1, 10, core::ptr::null_mut()) };
+    kept + VISITED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn big_body(a: u64, b: u64) -> u64 {
+    let mut big = [0u64; 700];
+    for i in 0..700usize {
+        big[i] = a + b * i as u64;
+    }
+    call_out();
+    let mut sum = 0u64;
+    for i in 0..700usize {
+        sum += big[i];
+    }
+    black_box(&big);
+    sum
+}
+
+/// A result of 16 bytes comes back through a pointer that the caller passes in RCX (the other arguments move up), and an argument of 16 bytes
+/// is passed as a pointer to a copy: neither is in a register.
+#[repr(C)]
+#[derive(Drop)]
+struct Pair {
+    x: u64,
+    y: u64,
+}
+
+fn pair_body(a: u64, b: u64) -> Pair {
+    call_out();
+    Pair { x: a + b, y: a * b }
+}
+
+fn take_body(p: Pair, k: u64) -> u64 {
+    call_out();
+    p.x * 3 + p.y * 5 + k
+}
+
+// ---- What Windows calls.
+
+extern "win64" fn pair(a: u64, b: u64) -> Pair {
+    pair_body(a, b)
+}
+extern "win64" fn take(p: Pair, k: u64) -> u64 {
+    take_body(p, k)
+}
+
+extern "win64" fn leaf(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    leaf_body(a, b, c, d)
+}
+extern "win64" fn locals(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    locals_body(a, b, c, d)
+}
+extern "win64" fn floats(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    floats_body(a, b, c, d)
+}
+extern "win64" fn mixed(a: u64, b: f64, c: u64, d: f64, e: u64, f: f64) -> f64 {
+    mixed_body(a, b, c, d, e, f)
+}
+extern "win64" fn six(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {
+    six_body(a, b, c, d, e, f)
+}
+extern "win64" fn windows(a: u64, b: u64) -> u64 {
+    windows_body(a, b)
+}
+extern "win64" fn back(a: u64, b: u64) -> u64 {
+    back_body(a, b)
+}
+extern "win64" fn big(a: u64, b: u64) -> u64 {
+    big_body(a, b)
+}
+
+// ---- The checks.
+
+const GPR: [&str; 11] = ["rbx", "rbp", "rdi", "rsi", "r12", "r13", "r14", "r15", "rsp", "direction-flag", "mxcsr"];
+
+/// Calls `target` through `abi_call` with `args`. Returns what it returned, and counts and names each change.
+fn through(name: &str, target: usize, args: [u64; 6], bad: &mut u64) -> (u64, u64) {
+    let mut report = [0u64; 3];
+    unsafe { ACTIVE = true };
+    let got = unsafe { abi_call(target, args.as_ptr(), report.as_mut_ptr()) };
+    unsafe { ACTIVE = false };
+    if report[0] != 0 || report[1] != 0 {
+        *bad += 1;
+        for i in 0..11usize {
+            if report[0] >> i & 1 != 0 {
+                println!("{}: CHANGED {}", name, GPR[i]);
+            }
+        }
+        for i in 0..10usize {
+            if report[1] >> i & 1 != 0 {
+                println!("{}: CHANGED xmm{}", name, 6 + i);
+            }
+        }
+    }
+    (got, report[2])
+}
+
+fn set(round: u64) -> [u64; 6] {
+    [round * 3 + 1, round * 5 + 2, round * 7 + 3, round * 11 + 4, round * 13 + 5, round * 17 + 6]
+}
+
+fn bits(x: f64) -> u64 {
+    x.to_bits()
+}
+
+fn addr4(f: extern "win64" fn(u64, u64, u64, u64) -> u64) -> usize {
+    unsafe { core::mem::transmute::<_, usize>(f) }
+}
+fn addr6(f: extern "win64" fn(u64, u64, u64, u64, u64, u64) -> u64) -> usize {
+    unsafe { core::mem::transmute::<_, usize>(f) }
+}
+fn addr2(f: extern "win64" fn(u64, u64) -> u64) -> usize {
+    unsafe { core::mem::transmute::<_, usize>(f) }
+}
+fn addrf(f: extern "win64" fn(f64, f64, f64, f64) -> f64) -> usize {
+    unsafe { core::mem::transmute::<_, usize>(f) }
+}
+fn addrm(f: extern "win64" fn(u64, f64, u64, f64, u64, f64) -> f64) -> usize {
+    unsafe { core::mem::transmute::<_, usize>(f) }
+}
+
+fn addrp(f: extern "win64" fn(u64, u64) -> Pair) -> usize {
+    unsafe { core::mem::transmute::<_, usize>(f) }
+}
+fn addrt(f: extern "win64" fn(Pair, u64) -> u64) -> usize {
+    unsafe { core::mem::transmute::<_, usize>(f) }
+}
+
+fn main() -> u8 {
+    let slots = unsafe { abi_hook_install() };
+    let mut bad = 0u64;
+    let mut wrong = 0u64;
+    for round in 0..200u64 {
+        let a = set(round);
+        let (x, _) = through("leaf", addr4(leaf), a, &mut bad);
+        wrong += (x != leaf_body(a[0], a[1], a[2], a[3])) as u64;
+        let (x, _) = through("locals", addr4(locals), a, &mut bad);
+        wrong += (x != locals_body(a[0], a[1], a[2], a[3])) as u64;
+        let (x, _) = through("six", addr6(six), a, &mut bad);
+        wrong += (x != six_body(a[0], a[1], a[2], a[3], a[4], a[5])) as u64;
+        let (x, _) = through("windows", addr2(windows), a, &mut bad);
+        wrong += (x != windows_body(a[0], a[1])) as u64;
+        let (x, _) = through("back", addr2(back), a, &mut bad);
+        wrong += (x != back_body(a[0], a[1])) as u64;
+        let (x, _) = through("big", addr2(big), a, &mut bad);
+        wrong += (x != big_body(a[0], a[1])) as u64;
+        let mut out = Pair { x: 0, y: 0 };
+        let (x, _) = through("pair", addrp(pair), [&mut out as *mut Pair as u64, a[0], a[1], 0, 0, 0], &mut bad);
+        let want = pair_body(a[0], a[1]);
+        wrong += (x != &mut out as *mut Pair as u64 || out.x != want.x || out.y != want.y) as u64;
+        let copy = Pair { x: a[2], y: a[3] };
+        let (x, _) = through("take", addrt(take), [&copy as *const Pair as u64, a[4], 0, 0, 0, 0], &mut bad);
+        wrong += (x != take_body(Pair { x: a[2], y: a[3] }, a[4])) as u64;
+        let r = round as f64;
+        let f = [bits(r + 0.5), bits(r * 2.0 + 0.25), bits(r * 3.0 + 0.125), bits(r * 4.0 + 1.0), bits(r + 7.0), bits(r + 9.0)];
+        let (_, y) = through("floats", addrf(floats), f, &mut bad);
+        let want = floats_body(r + 0.5, r * 2.0 + 0.25, r * 3.0 + 0.125, r * 4.0 + 1.0);
+        wrong += (y != bits(want)) as u64;
+        let m = [round + 1, bits(r + 0.5), round * 2 + 3, bits(r * 3.0 + 0.25), round * 5 + 7, bits(r + 11.0)];
+        let (_, y) = through("mixed", addrm(mixed), m, &mut bad);
+        let want = mixed_body(round + 1, r + 0.5, round * 2 + 3, r * 3.0 + 0.25, round * 5 + 7, r + 11.0);
+        wrong += (y != bits(want)) as u64;
+    }
+    let mut hook = [0u64; 4];
+    unsafe { abi_hook_report(hook.as_mut_ptr()) };
+    println!("registers kept in every call: {}", if bad == 0 { "yes" } else { "NO" });
+    println!("results right: {}", if wrong == 0 { "yes" } else { "NO" });
+    println!("calls out seen by the hook: {}", if slots > 0 && hook[1] > unsafe { OUTS } { "yes" } else { "NO" });
+    println!("calls out misaligned: {}", hook[2]);
+    println!("calls out misaligned inside the functions: {}", unsafe { MISALIGNED_INSIDE });
+    if std::env::args().count() > 1 {
+        // `callee.exe used`: which of the registers the functions' own code changed by the time it called out. It differs between
+        // the code generators, so it is not part of the expected output.
+        print!("changed by the program's code:");
+        for i in 0..18usize {
+            if unsafe { CHANGED[i] } {
+                if i < 8 { print!(" {}", GPR[i]); } else { print!(" xmm{}", i - 2); }
+            }
+        }
+        println!();
+    }
+    (bad + wrong + hook[2] + unsafe { MISALIGNED_INSIDE } + (slots == 0) as u64) as u8
+}

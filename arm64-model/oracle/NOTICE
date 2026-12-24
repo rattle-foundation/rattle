@@ -1,0 +1,17 @@
+cpu.c is by roscopeco (https://github.com/roscopeco), unchanged, from
+rattle/compiler/backend/arm64/model/tests/cpu.c on the branch arm64-verified
+of https://github.com/roscopeco/rattle (commit da0d20e, Apache License 2.0,
+the license of that repository). roscopeco allowed its use here, with their
+own name as the author, on issue #136. The first commit that added this folder
+carries that name.
+
+compare.py began as roscopeco's compare.py from the same folder and keeps its
+edge values, its layout of a case for cpu.c and its idea: run each case on a
+processor, then on a model. The model it asks is the Lean model of the parent
+folder, not the AnTT one of that version, which is in the history, in the commit
+that has roscopeco's name. richer.py of the same folder (the instructions that
+only the AnTT backend's optimizer uses) is not ported: the Lean model has none
+of them.
+
+linux/libkern/OSCacheControl.h, Main.lean and plant.py were written for this
+repository, under the same license.

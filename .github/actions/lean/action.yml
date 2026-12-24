@@ -1,0 +1,30 @@
+# Lean 4 for the models (x86-model, arm64-model, ptx-model, win-model), as the release archive of the version that
+# every model's lean-toolchain names, checked by its sha256. elan is not used: its installer is a script from the
+# internet, and these models need no package (their lake-manifest.json files list none).
+name: lean
+description: Installs the pinned Lean release and checks that a model asks for the same version.
+inputs:
+  model:
+    description: The folder of the model whose lean-toolchain must name this version.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Lean, checked by its sha256
+      shell: bash
+      env:
+        VERSION: 4.33.1
+        SHA256: 890afd185370f85666025b883914ab4f4b339136f8c96167b69cfb62aecaf235
+        MODEL: ${{ inputs.model }}
+      run: |
+        want=$(find "$MODEL" -name lean-toolchain -not -path '*/.lake/*' -print0 | xargs -0 cat | sort -u)
+        if [ "$want" != "leanprover/lean4:v$VERSION" ]; then
+          echo "::error::$MODEL asks for '$want', .github/actions/lean installs v$VERSION: change both, with the new release's sha256"
+          exit 1
+        fi
+        f="lean-$VERSION-linux.tar.zst"
+        curl --proto '=https' --tlsv1.2 -fsSL -o "$f" "https://github.com/leanprover/lean4/releases/download/v$VERSION/$f"
+        echo "$SHA256  $f" | sha256sum -c -
+        sudo mkdir -p /opt/lean && sudo tar --zstd -xf "$f" -C /opt/lean --strip-components=1 && rm "$f"
+        for tool in lean lake leanc; do sudo ln -sf "/opt/lean/bin/$tool" "/usr/local/bin/$tool"; done
+        lean --version

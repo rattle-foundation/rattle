@@ -156,18 +156,34 @@ fn assume_for_all<'a>(
 }
 
 /// A bound may fix a projection, as `Item = Vec<U::Item>` does. Then this takes those in its value.
+/// A value with none, and no lifetime, has the trait or not, as rustc asks it of the projection and gets
+/// the same. A number or a character has every derivable trait, and a bound that says so only hides the
+/// real `==` and `<` from a proof.
 fn push_open_parts(items: &Items, types: &Inference, ty: Ty, found: &mut Vec<Ty>)
     requires ty { Has types.now.table ty }
     requires found { HasAll types.now.table found.old }
     ensures { HasAll types.now.table found.new }
 {
     let mut walk = Preorder::new(ty);
+    let mut has_part = false;
+    let mut has_lifetime = false;
     while let Some(part) = walk.next() {
+        has_lifetime = has_lifetime || !types.lifetimes(part).is_empty();
         if !matches!(types.head(part), Head::Part(_)) {
             walk.enter(without_witnesses(items, types, part));
-        } else if !has_same(types, found, part) {
-            found.push(part);
+        } else {
+            has_part = true;
+            if !has_same(types, found, part) {
+                found.push(part);
+            }
         }
+    }
+    if !has_part
+        && !has_lifetime
+        && !matches!(types.head(ty), Head::Scalar(_))
+        && !has_same(types, found, ty)
+    {
+        found.push(ty);
     }
 }
 

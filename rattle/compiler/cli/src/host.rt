@@ -5,6 +5,11 @@
 //! when the compiler is built with `--target x86_64-windows`. This is not the target that the compiler
 //! compiles for: a compiler on Linux that compiles for Windows still gets Linux paths.
 
+/// The target that this program runs on, as `--target` spells it.
+pub fn target() -> &'static str {
+    "x86_64-linux"
+}
+
 /// Whether this program can write a program for Windows: only a compiler built for Windows has its linker.
 pub fn links_windows() -> bool {
     false
@@ -13,4 +18,9 @@ pub fn links_windows() -> bool {
 /// Whether `\` ends a folder in the paths that the program gets.
 pub fn splits_at_backslash() -> bool {
     false
+}
+
+/// What a user can do when the system refuses the memory that the compiler asks for.
+pub fn how_to_get_memory() -> &'static str {
+    "raise the limit on it (ulimit -v), or let the system overcommit memory"
 }

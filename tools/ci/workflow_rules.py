@@ -49,17 +49,37 @@ PERMISSIONS_INLINE = re.compile(r"^\s*permissions:[ \t]*(\S[^#\n]*?)[ \t]*(#.*)?
 NO_TOKEN = re.compile(r"persist-credentials:\s*false")
 UNTRUSTED = re.compile(r"\$\{\{\s*(github\.event\.|github\.head_ref)")
 # In a composite action's script: an input, however it is spelled, and format(), which can carry one in.
-INPUT_IN_SCRIPT = re.compile(r"\$\{\{[^}]*(\binputs\s*[.\[]|\bformat\s*\()")
+INPUT_IN_SCRIPT = re.compile(r"\$\{\{(?:(?!\}\}).)*?(\binputs\b|\bformat\s*\()")
+
+
+def balanced(text):
+    """Every bracket closes, in order, outside of quoted text."""
+    stack = []
+    for ch in re.sub(r"'[^']*'", "''", text):
+        if ch in "([":
+            stack.append(ch)
+        elif ch in ")]":
+            if not stack or stack.pop() != {")": "(", "]": "["}[ch]:
+                return False
+    return not stack
 
 
 def guarded(condition):
     """True if this `if:` text holds an exact guard against pull requests and nothing that could undo it:
     no `||`, no `!(`, no comment, and the guard is one whole `&&` term."""
     text = " ".join(condition.split())
-    text = re.sub(r"^\$\{\{\s*|\s*\}\}$", "", text)
-    if "||" in text or "!(" in text or "#" in text:
+    whole = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", text)
+    if whole:
+        text = whole.group(1)
+    # text around `${{ }}` makes the whole condition a non-empty string, which is true: nothing of it may be left
+    if "${{" in text or "}}" in text:
         return False
-    return any(term.strip() in GUARDS for term in text.split("&&"))
+    if "||" in text or re.search(r"!\s*\(", text) or "#" in text:
+        return False
+    terms = [term.strip() for term in text.split("&&")]
+    if not all(balanced(term) for term in terms):
+        return False
+    return any(term in GUARDS for term in terms)
 
 
 def top_level(text):
@@ -221,12 +241,22 @@ def action_problems(name, text):
             end += 1
         if not re.search(r"^\s*(?:-\s+)?shell:\s*\S", "\n".join(lines[start:end]), re.M):
             out.append(f"{name}:{n}: a run step of a composite action has no shell:")
+    for n, line in enumerate(text.splitlines(), 1):
+        if re.search(r"\[\s+-x\s", line):
+            out.append(f"{name}:{n}: tests a file with -x; an artifact does not keep the executable bit, ask with -f and use install -m 755")
     if "using: composite" not in text:
         out.append(f"{name}: not a composite action")
     return out
 
 
 def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    for name in argv:
+        if not Path(name).is_file():
+            print(f"workflow_rules.py: not a file: {name}", file=sys.stderr)
+            return 2
     files = [Path(a) for a in argv] or sorted((ROOT / ".github/workflows").glob("*.yml"))
     actions = [] if argv else sorted((ROOT / ".github/actions").glob("*/action.yml"))
     bad = []

@@ -11,29 +11,43 @@ Each command and each output below was run on a clean Ubuntu 24.04 with no netwo
 ## What you need
 
 - Linux on x86-64 with AVX2, Bash and Python 3.11 or later. Ubuntu 24.04 has all three.
-- 4 GB of free disk: 0.7 GB to download and 3.2 GB unpacked. The one option that checks everything again, `--recheck` in the section [What a yes says](#what-a-yes-says), needs 10 GB more.
+- 4 GB of free disk: 0.3 GB to download and 3.4 GB unpacked. The one option that checks everything again, `--recheck` in the section [What a yes says](#what-a-yes-says), needs 10 GB more.
 - No Rust, no Cargo and no other tool. If you have Cargo, `cargo rattle` works as written below. If you do not, write `cargo-rattle` for it. It is the same program.
 
 Windows can compile and run Rattle, but it cannot prove yet. [The last section](#on-windows) says what to do there.
 
-## 1. Unpack the download
+## 1. Install Rattle
 
-Download `rattle-x86_64-linux.tar.gz` from the [release page](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.1) of the preview, together with `SHA256SUMS`. That file lists the sha256 checksum of the archive. Compute yours and compare the two:
+The quick way is one line. It downloads the release, checks its sha256, unpacks it in `~/.rattle` and puts it on your `PATH` in new terminals. It needs no root. Run the second line in the terminal that you have open, so that it finds Rattle too:
 
 ```console
-$ sha256sum rattle-x86_64-linux.tar.gz
-<sha256>  rattle-x86_64-linux.tar.gz
+$ curl -fsSL https://rattle-foundation.github.io/install.sh | sh
+$ . ~/.rattle/env
+$ cargo-rattle --version
 ```
 
-If the numbers differ, stop and download again. Unpack the archive. It is 3.2 GB when unpacked, so unpacking and checking take a few minutes, and the check prints nothing until it is done. It holds the compiler, the standard library and the proof kit, which are the proofs that the compiler's own library needs. A second file inside, `SHA256SUMS`, lists the checksum of every file. Check them, then put the folder on your `PATH`:
+If it stops with a message about Python, install Python 3.11 or later (on Ubuntu 24.04, `sudo apt install python3`) and run it again. With that done, go on at [section 2](#2-make-a-program-and-run-it). The rest of this section does by hand what the script does, and you can skip it.
+
+### By hand
+
+Download `rattle-x86_64-linux.tar.xz` from the [release page](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.2) of the preview, together with `SHA256SUMS`. That file lists the sha256 checksum of the archive. Compute yours and compare the two:
 
 ```console
-$ tar xzf rattle-x86_64-linux.tar.gz
+$ sha256sum rattle-x86_64-linux.tar.xz
+<sha256>  rattle-x86_64-linux.tar.xz
+```
+
+If the numbers differ, stop and download again. Unpack the archive. It is 3.4 GB when unpacked, so unpacking and checking take a few minutes, and the check prints nothing until it is done. It holds the compiler, the standard library and the proof kit, which are the proofs that the compiler's own library needs. A second file inside, `SHA256SUMS`, lists the checksum of every file. Check them, then put the folder on your `PATH`:
+
+```console
+$ tar -xf rattle-x86_64-linux.tar.xz
 $ cd rattle-x86_64-linux
 $ sha256sum --check --quiet SHA256SUMS
 $ export PATH="$PWD:$PATH"
 $ cd ..
 ```
+
+If `tar` says that it cannot run `xz`, install `xz-utils` (on Fedora, `xz`) and run the first line again, or unpack with `python3 -m tarfile -e rattle-x86_64-linux.tar.xz .` instead.
 
 The check prints nothing when every file is whole. That check shows that you got the files that were published. It does not show who made them. Trust the release page for that.
 
@@ -41,7 +55,7 @@ The folder holds the compiler `rattle`, its standard library `std/`, the proof k
 
 ## 2. Make a program and run it
 
-Without Cargo, leave out the space: where this page says `cargo rattle new hello`, type `cargo-rattle new hello`. It is the same program, in every command.
+Without Cargo, leave out the space: where this page says `cargo rattle new hello`, type `cargo-rattle new hello`. It is the same program, in every command. The installer does not install Cargo, so after it you most likely have to type `cargo-rattle`: `cargo rattle` answers `cargo: command not found`.
 
 ```console
 $ cargo rattle new hello
@@ -499,8 +513,10 @@ double.exe
 
 ## Where to go next
 
+- [Ten small proofs](../examples/learn/README.md) are the next ten steps: each is a package that proves, with one idea, one change that makes it fail, and one exercise.
 - [The guide](GUIDE.md) explains contracts, models, proofs and the language, in order.
 - [The reference](REFERENCE.md) has the full rules, including [a loop](REFERENCE.md#a-loop) like section 5.
+- [Lesson 4 of Justin Leitgeb’s independent book *Proofs All the Way Down*](https://proofsallthewaydown.com/lesson04.html) builds on section 5. Try writing the loop invariant yourself, then compare your work with the solution.
 - [The `rattle` skill](../../skills/rattle/SKILL.md) is a dense guide to writing proofs, for you and for a coding assistant.
 - [What a verdict claims](THREAT_MODEL.md) says what a proof of a whole program rests on.
 - [The `cargo rattle` README](../../stack/cargo-rattle/README.md) lists every command.

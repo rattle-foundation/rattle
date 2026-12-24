@@ -273,6 +273,10 @@ pub fmt-append-fmt-outcome-allowed :
     needs.fmt-append-fmt-outcome-allowed-goal
 fmt-append-fmt-outcome-allowed _ _ cause = (_, (_, cause))
 
+pub fmt-append_noting-fmt-outcome-allowed :
+    needs.fmt-append_noting-fmt-outcome-allowed-goal
+fmt-append_noting-fmt-outcome-allowed _ _ cause = (_, (_, cause))
+
 pub io-read-append_rest_as_text-read_to_end-answer-allowed :
     needs.io-read-append_rest_as_text-read_to_end-answer-allowed-goal
 io-read-append_rest_as_text-read_to_end-answer-allowed _ _ cause = (_, (_, cause))

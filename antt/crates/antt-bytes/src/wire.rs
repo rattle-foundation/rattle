@@ -68,7 +68,8 @@ impl<'a> Bytes<'a> {
             let b = self.byte()?;
             n |= u128::from(b & 0x7f).checked_shl(shift)?;
             if b < 0x80 {
-                return T::try_from(n).ok();
+                // (the nineteenth byte holds bits 126 and 127 alone: more is a number past `u128::MAX`, which the shift has cut short)
+                return T::try_from(n).ok().filter(|_| shift < 126 || b < 4);
             }
         }
         None
@@ -148,4 +149,40 @@ pub fn skim(
         bound(None);
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bytes, put};
+
+    fn read<T: TryFrom<u128>>(bytes: &[u8]) -> Option<T> {
+        Bytes(bytes).number()
+    }
+
+    /// The numbers that `put` writes come back: among them the largest of eighteen bytes, whose last byte is 7f, and `u128::MAX` in its nineteen.
+    #[test]
+    fn a_number_comes_back_from_its_bytes() {
+        for n in [0, 127, 128, 1 << 64, (1 << 126) - 1, 1 << 127, u128::MAX] {
+            let mut out = Vec::new();
+            put(&mut out, n);
+            assert_eq!(read(&out), Some(n), "{n}");
+        }
+    }
+
+    /// Nineteen bytes whose last holds more than bits 126 and 127 are a number past `u128::MAX`: they are refused, not read as what is left of it.
+    #[test]
+    fn a_number_past_u128_max_is_refused() {
+        let past = |last: u8| [&[0x80; 18][..], &[last]].concat();
+        for last in 0..=u8::MAX {
+            let fits = (last < 4).then(|| u128::from(last) << 126);
+            assert_eq!(read(&past(last)), fits, "{last:#04x}");
+        }
+        // (2^128 would read as 0, to a reader of fewer bits too, and 2^133 - 1 as `u128::MAX`)
+        assert_eq!(read::<u64>(&past(0x04)), None);
+        assert_eq!(Bytes(&past(0x04)).small(), None);
+        let most = |last: u8| [&[0xff; 18][..], &[last]].concat();
+        assert_eq!(read::<u128>(&most(0x7f)), None);
+        assert_eq!(read(&most(0x03)), Some(u128::MAX));
+        assert_eq!(read::<u128>(&[0x80; 20]), None);
+    }
 }

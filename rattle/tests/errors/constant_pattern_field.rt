@@ -1,0 +1,71 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// A pattern compares a constant field by field, so every type inside it needs a derived `PartialEq`.
+// A hand-written `==` in a field makes the constant unusable as a pattern, as in rustc.
+
+#[derive(Clone, Copy)]
+struct Written(u8);
+
+impl PartialEq for Written {
+    fn eq(&self, _: &Written) -> bool {
+        true
+    }
+}
+
+#[derive(PartialEq, Clone, Copy)]
+struct Holds(Written);
+
+#[derive(PartialEq, Clone, Copy)]
+enum Either {
+    Plain(u8),
+    Nested((u8, Holds)),
+}
+
+#[derive(PartialEq, Clone, Copy)]
+struct Derived(u8, bool);
+
+const HOLDS: Holds = Holds(Written(1));
+const EITHER: Either = Either::Plain(1);
+const DERIVED: Derived = Derived(1, true);
+
+fn bad_struct(value: Holds) -> bool {
+    matches!(value, HOLDS)
+}
+
+fn bad_enum(value: Either) -> bool {
+    matches!(value, EITHER)
+}
+
+fn fine(value: Derived) -> bool {
+    matches!(value, DERIVED)
+}
+
+#[derive(PartialEq, Clone, Copy)]
+struct Generic<T>(T);
+
+const PAIR: (u8, &str) = (1, "a");
+const NOTHING: Option<&str> = None;
+const ORDER: std::cmp::Ordering = std::cmp::Ordering::Less;
+const ARRAY: [u8; 2] = [1, 2];
+const GENERIC: Generic<f64> = Generic(1.5);
+
+fn fine_pair(value: (u8, &str)) -> bool {
+    matches!(value, PAIR)
+}
+
+fn fine_option(value: Option<&str>) -> bool {
+    matches!(value, NOTHING)
+}
+
+fn fine_order(value: std::cmp::Ordering) -> bool {
+    matches!(value, ORDER)
+}
+
+fn fine_array(value: [u8; 2]) -> bool {
+    matches!(value, ARRAY)
+}
+
+fn fine_generic(value: Generic<f64>) -> bool {
+    matches!(value, GENERIC)
+}

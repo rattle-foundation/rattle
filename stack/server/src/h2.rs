@@ -37,10 +37,12 @@
 //! connection goes on.
 //!
 //! A connection ends with GOAWAY when the client breaks the protocol, when
-//! the server stops, and after `life.timeout` with no request in progress. A
-//! request that is not complete within `life.timeout` of its first frame is
-//! reset with CANCEL, and a client that leaves a response waiting that long
-//! for window ends the connection.
+//! the server stops, after `life.timeout` with no request in progress, and
+//! after twice that with none complete. A request that is not complete within
+//! `life.timeout` of its first frame is reset with CANCEL. A client that takes
+//! less than `MIN_RATE` bytes a second of an answer on average, once it has
+//! kept the server waiting for `life.timeout`, ends the connection, however
+//! often it takes a little and however many pieces the answer has.
 
 use crate::{before_read, pull, put, Call, Handler, Life, IDLE_TICK, MAX_BODY};
 use http::request::{Request, MAX_HEADERS};
@@ -54,12 +56,18 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How many streams a client may have open on one connection. Each may hold a
 /// body of up to `MAX_BODY`, so this bounds what one connection can make the
 /// server keep.
 pub const MAX_STREAMS: u32 = 16;
+
+/// The most of a body that is written before the time it took is looked at.
+const PART: usize = 64 * 1024;
+
+/// How many bytes are parsed before what they say is looked at.
+const PIECE: usize = 1024;
 
 /// What the first bytes of a connection say.
 #[derive(Debug, PartialEq, Eq)]
@@ -159,14 +167,14 @@ struct Session<'a, S> {
     stream: &'a mut S,
     router: &'a Router<Handler>,
     life: &'a Life<'a>,
-    /// What the client did, not yet looked at.
-    inbox: VecDeque<Event>,
     open: BTreeMap<u32, Open>,
     todo: VecDeque<Task>,
     /// The client sent GOAWAY: no new request will come.
     peer_gone: bool,
     eof: bool,
-    /// The last time a request began or an answer ended.
+    /// The last time an answer ended. (A request that is malformed or never
+    /// complete does not count: sent now and then, it would hold the
+    /// connection for ever.)
     active: Instant,
 }
 
@@ -182,7 +190,6 @@ pub(crate) fn serve(stream: &mut (impl Read + Write), router: &Router<Handler>, 
         stream,
         router,
         life,
-        inbox: VecDeque::new(),
         open: BTreeMap::new(),
         todo: VecDeque::new(),
         peer_gone: false,
@@ -198,12 +205,8 @@ fn broken(e: FrameError) -> io::Error {
 
 impl<S: Read + Write> Session<'_, S> {
     fn run(&mut self, early: Vec<u8>) -> io::Result<()> {
-        let events = self.conn.recv(&early);
-        self.inbox.extend(events);
+        self.receive(&early)?;
         loop {
-            while let Some(event) = self.inbox.pop_front() {
-                self.take(event)?;
-            }
             self.expire();
             self.flush()?;
             if self.conn.is_closed() {
@@ -219,7 +222,10 @@ impl<S: Read + Write> Session<'_, S> {
                 return Ok(());
             }
             let stopping = self.life.stopping.load(Ordering::SeqCst);
-            if quiet && (stopping || self.active.elapsed() >= self.life.timeout) {
+            // A client that begins a request before the last one runs out of time, and completes none, is
+            // never quiet.
+            let patience = if quiet { self.life.timeout } else { self.life.timeout * 2 };
+            if (quiet && stopping) || self.active.elapsed() >= patience {
                 self.conn.go_away();
                 return self.flush();
             }
@@ -240,16 +246,25 @@ impl<S: Read + Write> Session<'_, S> {
         self.stream.flush()
     }
 
-    /// One read from the stream, its frames put in the inbox. A wait that
-    /// ran out of time with nothing read is not an error here.
+    /// Takes what the client sent, a piece at a time, and looks at each thing it did at once. Nothing waits in a
+    /// queue, not even while a response waits for window: a request of a few bytes can stand for 64 KB of fields
+    /// (HPACK), and one that is reset gives its place to the next, so a queue would have no bound.
+    fn receive(&mut self, bytes: &[u8]) -> io::Result<()> {
+        for piece in bytes.chunks(PIECE) {
+            for event in self.conn.recv(piece) {
+                self.take(event)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One read from the stream, its frames looked at. A wait that ran out of
+    /// time with nothing read is not an error here.
     fn read(&mut self) -> io::Result<()> {
         let mut chunk = [0u8; 16 * 1024];
         match self.stream.read(&mut chunk) {
             Ok(0) => self.eof = true,
-            Ok(n) => {
-                let events = self.conn.recv(&chunk[..n]);
-                self.inbox.extend(events);
-            }
+            Ok(n) => self.receive(&chunk[..n])?,
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
             Err(e) => return Err(e),
         }
@@ -268,25 +283,22 @@ impl<S: Read + Write> Session<'_, S> {
     /// Looks at one thing the client did.
     fn take(&mut self, event: Event) -> io::Result<()> {
         match event {
-            Event::Request { stream, headers, end_stream } => {
-                self.active = Instant::now();
-                match request_of(headers) {
-                    Err(Bad::Malformed) => self.conn.reset(stream, ErrorCode::PROTOCOL_ERROR),
-                    Err(Bad::Answer(response)) => self.todo.push_back(Task::Send { stream, response, head: false, stop_body: !end_stream }),
-                    Ok((_, declared)) if declared.is_some_and(|n| n > MAX_BODY) => {
-                        let response = Response::text(413, "body too large");
-                        self.todo.push_back(Task::Send { stream, response, head: false, stop_body: !end_stream });
-                    }
-                    Ok((request, declared)) => {
-                        let open = Open { request, declared, body: Vec::new(), since: Instant::now() };
-                        if end_stream {
-                            self.finish(stream, open);
-                        } else {
-                            self.open.insert(stream, open);
-                        }
+            Event::Request { stream, headers, end_stream } => match request_of(headers) {
+                Err(Bad::Malformed) => self.conn.reset(stream, ErrorCode::PROTOCOL_ERROR),
+                Err(Bad::Answer(response)) => self.todo.push_back(Task::Send { stream, response, head: false, stop_body: !end_stream }),
+                Ok((_, declared)) if declared.is_some_and(|n| n > MAX_BODY) => {
+                    let response = Response::text(413, "body too large");
+                    self.todo.push_back(Task::Send { stream, response, head: false, stop_body: !end_stream });
+                }
+                Ok((request, declared)) => {
+                    let open = Open { request, declared, body: Vec::new(), since: Instant::now() };
+                    if end_stream {
+                        self.finish(stream, open);
+                    } else {
+                        self.open.insert(stream, open);
                     }
                 }
-            }
+            },
             Event::Data { stream, data, end_stream } => {
                 // The bytes are taken now, so the client may send more.
                 self.conn.release(stream, data.len() as u32).map_err(broken)?;
@@ -394,8 +406,9 @@ impl<S: Read + Write> Session<'_, S> {
         if bodyless {
             return self.flush();
         }
+        let mut pace = Pace::default();
         if !streamed {
-            self.send_body(stream, &response.body, true)?;
+            self.send_body(stream, &response.body, true, &mut pace)?;
             return Ok(());
         }
         let promised = response.promised_length();
@@ -407,12 +420,12 @@ impl<S: Read + Write> Session<'_, S> {
                     if promised.is_some_and(|promised| sent > promised) {
                         break;
                     }
-                    if !piece.is_empty() && !self.send_body(stream, &piece, false)? {
+                    if !piece.is_empty() && !self.send_body(stream, &piece, false, &mut pace)? {
                         return Ok(());
                     }
                 }
                 None if !promised.is_some_and(|promised| sent != promised) => {
-                    self.send_body(stream, &[], true)?;
+                    self.send_body(stream, &[], true, &mut pace)?;
                     return Ok(());
                 }
                 // A body that fails or is not as long as promised is cut.
@@ -431,33 +444,67 @@ impl<S: Read + Write> Session<'_, S> {
     }
 
     /// Sends `data` on `stream`, waiting for the client's windows as long as
-    /// they are short, but not past `life.timeout` for one wait. False when
-    /// the stream or the connection ended before all of it went.
-    fn send_body(&mut self, stream: u32, data: &[u8], end: bool) -> io::Result<bool> {
+    /// they are short and `pace`, which is the whole answer's, allows it. False
+    /// when the stream or the connection ended before all of it went.
+    fn send_body(&mut self, stream: u32, data: &[u8], end: bool, pace: &mut Pace) -> io::Result<bool> {
         let mut sent = 0;
-        let mut waiting = Instant::now();
         loop {
             if !self.live(stream) || self.conn.is_closed() {
                 return Ok(false);
             }
-            let n = self.conn.send_data(stream, &data[sent..], end).map_err(broken)?;
+            let part = &data[sent..data.len().min(sent + PART)];
+            let is_last = sent + part.len() == data.len();
+            let n = self.conn.send_data(stream, part, end && is_last).map_err(broken)?;
             sent += n;
+            pace.sent(n);
+            // (each part has `life.timeout` to go out, as `put` has it)
             self.flush()?;
-            if sent == data.len() {
-                return Ok(true);
+            if n == part.len() {
+                if is_last {
+                    return Ok(true);
+                }
+                continue;
             }
-            if n > 0 {
-                waiting = Instant::now();
-            }
-            let deadline = waiting.checked_add(self.life.timeout);
-            before_read(self.life, deadline)?;
+            let since = Instant::now();
+            before_read(self.life, since.checked_add(pace.left(self.life)?))?;
             self.read()?;
+            pace.waited += since.elapsed();
             if self.eof {
                 return Err(ErrorKind::UnexpectedEof.into());
             }
         }
     }
 }
+
+/// How fast a client takes one answer. What the handler takes to make it does
+/// not count.
+#[derive(Default)]
+struct Pace {
+    /// How long the server has waited for the client's windows.
+    waited: Duration,
+    /// The bytes that they had room for since the first wait. What they had
+    /// room for before it says nothing of how fast the client reads.
+    taken: usize,
+}
+
+impl Pace {
+    fn sent(&mut self, bytes: usize) {
+        if !self.waited.is_zero() {
+            self.taken += bytes;
+        }
+    }
+
+    /// How much longer the client may take, or `TimedOut` if it is too slow.
+    fn left(&self, life: &Life) -> io::Result<Duration> {
+        let patience = life.timeout + Duration::from_secs_f64(self.taken as f64 / MIN_RATE);
+        patience.checked_sub(self.waited).filter(|left| !left.is_zero()).ok_or_else(|| ErrorKind::TimedOut.into())
+    }
+}
+
+/// The bytes a second that a client has to take of an answer, on average. A
+/// phone on a bad line is faster, and a client that opens its window a byte at
+/// a time, to hold a connection, is not.
+const MIN_RATE: f64 = 4096.0;
 
 /// Fields that HTTP/2 does not carry (section 8.2.2).
 const CONNECTION_FIELDS: [&str; 5] = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"];

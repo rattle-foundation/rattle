@@ -161,6 +161,53 @@ impl<'a> Solver<'a> {
         met
     }
 
+    /// The first impl of `Iterator` or `DoubleEndedIterator` among these witnesses, or in what the library's
+    /// impls are built on, that has its own `nth` or `nth_back`. The library's adapters pass those methods
+    /// on to what they wrap, and an impl of the user's that has none stops the search.
+    pub fn own_skipped_within(&self, inference: &mut Inference, witnesses: &[Ty]) -> Option<bool>
+        requires ready { IsReady self.now inference.old }
+        requires witnesses { HasAll inference.old.table witnesses.now }
+        ensures { Continues self.now inference.old inference.new }
+    {
+        let (mut walk, mut seen) = (Preorder::over(witnesses), Seen::new());
+        while let Some(witness) = walk.next() {
+            if let Head::Impl(id) = inference.head(witness)
+                && seen.is_new(inference.resolve(witness))
+            {
+                if self.items().find_known(id)?.is_in_library() {
+                    walk.enter(inference.children(witness));
+                } else if let Some(is_back) = self.own_skipped(inference, witness) {
+                    return Some(is_back);
+                }
+            }
+        }
+        None
+    }
+
+    /// A user's impl of `Iterator` or `DoubleEndedIterator` that has its own `nth` or `nth_back`, which
+    /// is `Some(true)` for `nth_back`. A `dyn` of the trait has only `next`, so it would skip that method.
+    pub fn own_skipped(&self, inference: &Inference, witness: Ty) -> Option<bool>
+        requires has { Has inference.now.table witness }
+    {
+        let Head::Impl(id) = inference.head(witness) else {
+            return None;
+        };
+        let items = self.items();
+        if items.find_known(id)?.is_in_library() {
+            return None;
+        }
+        let trait_item = items.find_known(trait_of_impl(items, id)?)?;
+        let is_back = trait_item.name() == "DoubleEndedIterator";
+        if !is_back && trait_item.lang() != Some(LangItem::Iterator) {
+            return None;
+        }
+        let name = if is_back { "nth_back" } else { "nth" };
+        let method = items.find_known(id.child(name))?;
+        // A proof run adds a header for each default that the impl leaves out, under the impl's id. That one is
+        // no `nth` that the impl wrote. A member that the compiler wrote to call a default is no `nth` either.
+        (method.is_child(id, name) && items.inherited_default(method.id()).is_none()).then_some(is_back)
+    }
+
     /// A `dyn`, a returned `impl Trait` and a `for` loop search for the witnesses that this one has as parts.
     pub fn replaced_part(&self, inference: &mut Inference, witness: Ty) -> Option<Mixing>
         requires ready { IsReady self.now inference.old }

@@ -1,0 +1,141 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// The program calls out, to the DLL and to Windows, from functions with frames of every shape, and the import table is hooked, so
+// that each call is counted and checked for the stack's alignment (RSP 8 more than a multiple of 16 on entry to the callee). A callee
+// of the DLL sees how it was called: with four, five, seven, eight and nine integer arguments (an odd number of arguments on the stack
+// makes the caller pad), with floats in XMM0 and XMM1, with the registers that Windows lets a callee change all changed, and with
+// the stack arguments above 32 bytes of shadow space, which the weighted sums would not come out right without.
+use std::hint::black_box;
+
+unsafe extern "C" {
+    fn abi_hook_install() -> u64;
+    fn abi_hook_report(out: *mut u64);
+    fn probe_align() -> u64;
+    fn probe_stack5(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64;
+    fn probe_seven(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) -> u64;
+    fn probe_eight(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> u64;
+    fn probe_nine(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64) -> u64;
+    fn probe_float(x: f64, y: f64) -> f64;
+    fn probe_trash() -> u64;
+}
+
+unsafe extern "win64" {
+    safe fn GetCurrentProcessId() -> u32;
+    fn QueryPerformanceCounter(count: *mut i64) -> i32;
+}
+
+static mut WRONG: u64 = 0;
+static mut OUTS: u64 = 0;
+
+fn expect(ok: bool) {
+    unsafe {
+        OUTS += 1;
+        if !ok {
+            WRONG += 1;
+        }
+    }
+}
+
+/// Every kind of call out, with the answer checked. The caller's frame is whatever shape the caller has.
+fn out(seed: u64) {
+    let x = black_box(seed + 1);
+    expect(unsafe { probe_align() } == 8);
+    expect(unsafe { probe_stack5(1, 2, 3, 4, 5) } == 5);
+    expect(unsafe { probe_seven(1, 2, 3, 4, 5, 6, 7) } == 7_654_321);
+    expect(unsafe { probe_eight(1, 2, 3, 4, 5, 6, 7, 8) } == 87_654_321);
+    expect(unsafe { probe_nine(1, 2, 3, 4, 5, 6, 7, 8, 9) } == 987_654_321);
+    expect(unsafe { probe_float(1.5, 0.25) } == 3.25);
+    unsafe { probe_trash() };
+    let mut counter = 0i64;
+    expect(unsafe { QueryPerformanceCounter(&mut counter) } != 0 && counter > 0);
+    let id = GetCurrentProcessId();
+    expect(id == GetCurrentProcessId());
+    expect(x == seed + 1);
+}
+
+// Frames of different sizes, which call each other: an odd and an even number of words, with arrays of odd length.
+fn frame_a(n: u64) -> u64 {
+    let pad = [n as u8; 1];
+    out(n);
+    let r = if n == 0 { 0 } else { frame_b(n - 1) };
+    black_box(&pad);
+    r + pad[0] as u64
+}
+fn frame_b(n: u64) -> u64 {
+    let pad = [n as u8; 9];
+    let k0 = black_box(n * 3);
+    out(n);
+    let r = if n == 0 { 0 } else { frame_c(n - 1) };
+    black_box(&pad);
+    r + pad[0] as u64 + k0
+}
+fn frame_c(n: u64) -> u64 {
+    let pad = [n as u8; 24];
+    let (k0, k1, k2) = (black_box(n), black_box(n + 1), black_box(n + 2));
+    out(n);
+    let r = if n == 0 { 0 } else { frame_d(n - 1) };
+    black_box(&pad);
+    r + pad[0] as u64 + k0 + k1 + k2
+}
+fn frame_d(n: u64) -> u64 {
+    let pad = [n as u8; 40];
+    let (k0, k1) = (black_box(n), black_box(n + 1));
+    out(n);
+    let r = if n == 0 { 0 } else { frame_e(n - 1) };
+    black_box(&pad);
+    r + pad[0] as u64 + k0 + k1
+}
+fn frame_e(n: u64) -> u64 {
+    let pad = [n as u8; 17];
+    let (k0, k1, k2, k3, k4) = (black_box(n), black_box(n + 1), black_box(n + 2), black_box(n + 3), black_box(n + 4));
+    out(n);
+    let r = if n == 0 { 0 } else { frame_a(n - 1) };
+    black_box(&pad);
+    r + pad[0] as u64 + k0 + k1 + k2 + k3 + k4
+}
+
+/// Floats live across calls out, which may change every register that they could be in.
+fn live_floats(n: u64) -> f64 {
+    let f0 = black_box(n as f64 + 0.5);
+    let f1 = black_box(n as f64 * 2.0);
+    let f2 = black_box(f0 + f1);
+    let f3 = black_box(f0 * f1);
+    let f4 = black_box(f2 - f3);
+    let f5 = black_box(f4 * 0.5);
+    out(n);
+    let g = f0 + f1 + f2 + f3 + f4 + f5;
+    out(n + 1);
+    g
+}
+
+fn main() -> u8 {
+    let slots = unsafe { abi_hook_install() };
+    let mut total = 0u64;
+    let mut floats = 0.0f64;
+    for n in 0..60u64 {
+        total += frame_a(n);
+        floats += live_floats(n);
+    }
+    // On a thread of the runtime, whose stack is not the first thread's.
+    let worker = std::thread::spawn(|| {
+        let mut t = 0u64;
+        for n in 0..30u64 {
+            t += frame_c(n);
+        }
+        t
+    });
+    let from_thread = worker.join();
+    // What the functions kept across their calls out: fixed sums, so a value lost in a register that a call changes shows here.
+    expect(total == 131_190);
+    expect(floats == -52_405.0);
+    expect(from_thread == 17_706);
+    let mut hook = [0u64; 4];
+    unsafe { abi_hook_report(hook.as_mut_ptr()) };
+    let wrong = unsafe { WRONG };
+    println!("calls out from the program's functions: {}", if unsafe { OUTS } > 1000 { "many" } else { "FEW" });
+    println!("answers right: {}", if wrong == 0 { "yes" } else { "NO" });
+    println!("calls seen by the hook: {}", if slots > 0 && hook[1] > unsafe { OUTS } { "yes" } else { "NO" });
+    println!("calls misaligned: {}", hook[2]);
+    (wrong + hook[2] + (slots == 0) as u64) as u8
+}

@@ -12,6 +12,7 @@ Run: python3 -m unittest discover -s tests -v
 
 import json
 import os
+import shutil
 import signal
 import stat
 import tempfile
@@ -110,6 +111,35 @@ class Target(Base):
             code, _, err = self.build(folder)
         self.assertEqual(code, 0, err)
 
+    def test_a_program_that_came_with_the_project_does_not_pass_for_a_build(self):
+        """The key is right, as whoever has the same compiler can make it, and the program is another."""
+        folder = self.built()
+        write(folder / "target/debug/hello", "#!/bin/sh\necho another program\n")
+        clone = self.work / "clone"
+        shutil.copytree(folder, clone)  # with the files' times, which an archive keeps too
+        before = len(self.fake.calls)
+        code, _, err = self.build(clone)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.fake.calls), before + 1, "the compiler was not started")
+        self.assertNotIn("another program", (clone / "target/debug/hello").read_text())
+        self.assertEqual(self.build(clone)[0], 0)
+        self.assertEqual(len(self.fake.calls), before + 1, "a build of nothing new started the compiler")
+
+    def test_no_file_of_a_library_that_came_with_the_project_is_kept(self):
+        folder = self.project("tiny", extra={})
+        write(folder / "Rattle.json", json.dumps({"name": "tiny", "version": "0.1.0",
+                                                   "crates": {"tiny": {"path": ".", "deps": ["std"]}}}))
+        (folder / "src/main.rt").unlink()
+        write(folder / "src/lib.rt", "pub fn f() {}\n")
+        self.assertEqual(self.build(folder)[0], 0)
+        for ext in (".rti", ".rtc", ".rtb", ".rtg", ".rto"):  # another crate or the linker reads each of these
+            with self.subTest(ext):
+                file = folder / "target/debug" / ("tiny" + ext)
+                write(file.with_suffix(".new"), "another crate's")
+                os.replace(file.with_suffix(".new"), file)
+                self.assertEqual(self.build(folder)[0], 0)
+                self.assertEqual(file.read_bytes(), b"out")
+
     def with_package(self):
         source = self.work / "extra-src"
         write(source / "Rattle.json", json.dumps({"name": "extra", "version": "1.2.3", "crates": {
@@ -137,7 +167,6 @@ class Target(Base):
             self.assertEqual(code, 0, err)
             self.assertTrue(stat.S_ISREG(os.lstat(archive).st_mode))
             self.assertTrue((folder / "target/packages/extra-1.2.3/src/lib.rt").is_file())
-            import shutil
             shutil.rmtree(folder)
 
     def test_an_archive_that_is_not_a_file_of_a_url_is_refused_and_not_read(self):

@@ -189,4 +189,6 @@ allowances = [
   ("testing::has_test_code", unrestricted),
   ("testing::list", unrestricted),
   ("testing::with_mir", unrestricted),
+  ("unedited",
+      calls_named [ "close", "fstat", "newfstatat", "openat", "read", "statx", "unlinkat" ]),
 ]

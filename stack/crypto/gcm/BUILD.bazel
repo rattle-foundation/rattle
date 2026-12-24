@@ -4,7 +4,9 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 # here, which is FIPS 197 and SP 800-38D. A crate's proofs are its package's proofs/, so it has this folder of its own.
 rattle_library(
     name = "gcm",
-    srcs = ["src/gcm.rt"],
-    root = "src/gcm.rt",
-    deps = ["@rattle//library/std"],
+    srcs = glob(["src/**/*.rt"]),
+    deps = [
+        "//aead",
+        "@rattle//library/std",
+    ],
 )

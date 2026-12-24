@@ -1,0 +1,16 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! An error in a constant does not hide the errors in the bodies of functions.
+
+fn first() -> u8 {
+    true
+}
+
+const BAD: u8 = 1 / 0;
+
+fn second() -> bool {
+    1u8
+}
+
+fn main() {}

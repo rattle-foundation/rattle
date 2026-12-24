@@ -24,6 +24,9 @@ TACTIC = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic"
 NO_TACTIC = ("error: `double` has goals that proofs/ doesn't answer\n"
              "    to have the default tactic try every goal, put this line in proofs/Lib.antt:\n"
              "      " + TACTIC + "\n")
+NO_SPEC = ("error: `specs.twice`: module `Rattle.d.specs` has no `twice` that can be named from here\n"
+           " --> src/main.rt:6:24\n\n"
+           "error: `specs.twice`: module `Rattle.d.specs` has no `twice` that can be named from here\n")
 PRINTS = ("error: the function around this uses `std::fmt::printing::output::impl-Arguments::begin`, "
           "which may do any IO\n    mark the function `#[unconfined]`\n")
 
@@ -115,8 +118,26 @@ class Hints(ProveBase):
         self.assertIn("help: make proofs/Lib.antt", err)
         self.assertIn("help: put `#[unconfined]`", err)
 
-    def test_another_failure_gets_no_help_line(self):
+    def test_another_failure_gets_no_help_line_of_the_three_reasons(self):
         _, _, err = self.fails_with("error: `double` has goals that its tactic doesn't prove\n")
+        for word in ("make proofs/", "put `#[unconfined]`", "define `"):
+            self.assertNotIn("help: " + word, err)
+
+    def test_a_spec_that_is_not_defined_is_said_once_with_where_to_write_it(self):
+        status, _, err = self.fails_with(NO_SPEC)
+        self.assertNotEqual(status, 0)
+        self.assertEqual(err.count("help: define `twice` in specs/Lib.antt"), 1, err)
+
+    def test_a_failed_step_ends_with_what_to_do_next(self):
+        _, _, err = self.fails_with("error: `double` has goals that its tactic doesn't prove\n")
+        lines = err.strip().splitlines()
+        self.assertTrue(lines[-2].endswith("so nothing is proved"), err)
+        self.assertEqual(lines[-1], "help: change the code, its contract or proofs/, then run "
+                                    "`cargo rattle prove` again")
+
+    def test_a_refusal_before_any_step_has_no_next_step_line(self):
+        status, _, err = self.prove(self.package(self.work / "q", {"app": ("bin", ["std"], {})}), "--release")
+        self.assertNotEqual(status, 0)
         self.assertNotIn("help:", err)
 
     def test_json_output_stays_json(self):

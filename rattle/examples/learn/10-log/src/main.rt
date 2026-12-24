@@ -1,0 +1,26 @@
+/// Adds `time` to the end of the log, if that keeps the log in order.
+#[total]
+fn record(log: &mut Vec<u32>, time: u32) -> bool
+    requires { specs.Sorted log.old }
+    ensures { specs.Sorted log.new }
+    ensures added { result ≡ true → log.new ≡ log.old ++ [ time ] }
+    ensures refused { result ≡ false → log.new ≡ log.old }
+{
+    let in_order = match log.last() {
+        Some(&last) => last <= time,
+        None => true,
+    };
+    if in_order {
+        log.push(time);
+    }
+    in_order
+}
+
+#[unconfined]
+fn main() {
+    let mut log = Vec::new();
+    println!("{}", record(&mut log, 5));
+    println!("{}", record(&mut log, 8));
+    println!("{}", record(&mut log, 3));
+    println!("{:?}", log);
+}

@@ -12,8 +12,8 @@ namespace A64
 
 /-! Execution: one instruction applied to the state.
 
-Choices of this cut, all deliberate: an LDR from an unmapped address reads
-as zero, and a STR always writes its map, because no faults are modelled
+Choices of this cut, all deliberate: a load reads an unmapped byte
+as zero, and a store always writes its map, because no faults are modelled
 yet; `step` yields `none` when the fetch misses or the word does not
 decode. Register 31 is XZR or SP by field (see `State`): SP is the base of
 LDR, STR, LDP and STP, `rd` of AND, ORR and EOR immediate, `rd` and `rn` of ADD and
@@ -115,9 +115,7 @@ def exec (s : State) (i : Instr) : State :=
     writeReg (nextPc s) rd ((readReg s rd &&& ~~~msk) ||| ins)
   | .ldr rt rn imm =>
     let addr := readRegSP s rn + BitVec.ofNat 64 (imm * 8)
-    writeReg (nextPc s) rt (match s.mem addr.toNat with
-      | some w => w
-      | none => 0)
+    writeReg (nextPc s) rt (readMem s addr)
   | .addsImm rd rn imm =>
     let a := readRegSP s rn
     let b := BitVec.ofNat 64 imm
@@ -174,19 +172,16 @@ def exec (s : State) (i : Instr) : State :=
   | .stp rt rt2 rn idx imm =>
     let base := readRegSP s rn
     let addr := if idx.val == 1 then base else base + pairOffset imm
-    let s' := { nextPc s with mem := fun a =>
-      if a == addr.toNat then some (readReg s rt)
-      else if a == (addr + 8).toNat then some (readReg s rt2) else s.mem a }
+    let s' := writeMem (writeMem (nextPc s) addr (readReg s rt)) (addr + 8) (readReg s rt2)
     if idx.val == 2 then s' else writeRegSP s' rn (base + pairOffset imm)
   | .ldp rt rt2 rn idx imm =>
     let base := readRegSP s rn
     let addr := if idx.val == 1 then base else base + pairOffset imm
-    let rd := fun (a : Word) => match s.mem a.toNat with | some w => w | none => 0
-    let s' := writeReg (writeReg (nextPc s) rt (rd addr)) rt2 (rd (addr + 8))
+    let s' := writeReg (writeReg (nextPc s) rt (readMem s addr)) rt2 (readMem s (addr + 8))
     if idx.val == 2 then s' else writeRegSP s' rn (base + pairOffset imm)
   | .str rt rn imm =>
     let addr := readRegSP s rn + BitVec.ofNat 64 (imm * 8)
-    { nextPc s with mem := fun a => if a == addr.toNat then some (readReg s rt) else s.mem a }
+    writeMem (nextPc s) addr (readReg s rt)
 
 /-- Fetch, decode and run the instruction at the PC. `none` means the fetch
 missed or the word does not decode in this cut. -/

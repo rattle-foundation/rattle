@@ -1,0 +1,13 @@
+error: a constant in a pattern needs a type that derives `PartialEq`
+  --> constant_pattern_field.rt:33:21
+   |
+33 |     matches!(value, HOLDS)
+   |                     ^^^^^
+
+error: a constant in a pattern needs a type that derives `PartialEq`
+  --> constant_pattern_field.rt:37:21
+   |
+37 |     matches!(value, EITHER)
+   |                     ^^^^^^
+
+found 2 errors

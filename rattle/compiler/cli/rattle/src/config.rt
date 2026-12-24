@@ -6,6 +6,7 @@
 use backend::{Config, DEFAULT_FUEL, Generator, Scope};
 use cli::arguments::{Arguments, Level};
 use cli::disk;
+use cli::host;
 use limits::MAX_LIBRARY_WORKERS;
 use o3_worker::Worker;
 use pool::Pool;
@@ -49,9 +50,9 @@ pub fn workers(
     let count = pool.threads();
     let mut workers = Worker::several_for(count, arguments.is_windows);
     if workers.is_empty() {
-        return Err(String::from(
-            "error: O3 needs 9 GiB of address space for its tables, of which it touches little; \
-             raise the limit on it (ulimit -v), or let the system overcommit memory",
+        return Err(format!(
+            "error: O3 needs 9 GiB of address space for its tables, of which it touches little; {}",
+            host::how_to_get_memory()
         ));
     }
     if workers.len() < count {

@@ -19,6 +19,7 @@
 #![dialect(Rust)]
 
 mod cover;
+mod forms;
 mod generate;
 mod known;
 mod names;
@@ -116,6 +117,9 @@ fn main() {
     }
 
     let mut found: Vec<String> = Vec::new();
+    if is_default {
+        found.extend(forms::problems());
+    }
     let (mut parsed, mut unparsed, mut mutated, mut kept, mut written) = (0, 0, 0, 0, 0);
     let mut small: Vec<(String, String)> = Vec::new();
     for path in &files {

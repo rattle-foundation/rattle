@@ -589,6 +589,15 @@ impl Project {
         self.earlier_moves.push((library, moved));
     }
 
+    /// Sets the step budget for each AnTT task in this project.
+    pub fn set_step_limit<level l>(&mut self, steps: u64)
+        logic l
+        ensures { (libraries_of {l}) self.new ≡ (libraries_of {l}) self.old }
+        panics_only_if { AnttMayPanic }
+    {
+        facade::set_step_limit(&mut self.raw, steps);
+    }
+
     /// Checks every file and generated module. It refuses any hole and any axiom that wasn't accepted, and
     /// fails if antt catches a fault of its own. Outside a folder, it also refuses antt's warnings about a
     /// pattern's variable, but no other warning.

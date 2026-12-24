@@ -145,7 +145,12 @@ pub(super) fn prelude_over(
     // (Whatever this check writes into its cache directory, the parts that an earlier check left there were made from what lay there
     // before. So they go first, and a check that carries writes them anew at its end: no new file ever lies beside an old part.)
     if let Some(cache) = &opts.cache {
-        let _ = below::remove_the_parts(&cache.dir);
+        below::remove_the_parts(&cache.dir).map_err(|e| {
+            SessionRefused::NotApart(format!(
+                "cannot move away the parts that an earlier check left in {}: {e}. A check above would read them beside this check's new files. Give this check an empty cache directory, or remove that folder",
+                cache.dir.join(below::CARRIED).display()
+            ))
+        })?;
     }
     if let Some(why) = tree::Tree::new(opts.limits.stack).a_mount_is_refused(resolve) {
         let why = found::said_by_the_loader(&why);

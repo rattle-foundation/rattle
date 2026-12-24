@@ -13,3 +13,4 @@
 | To report a security hole | [SECURITY](../SECURITY.md) |
 | How the project runs: rules, checks, past mistakes | [Project notes](project/README.md) |
 | How we merge from other trees | [SYNC](project/SYNC.md) |
+| What partner projects build with the preview | [Partners](partners.md) |

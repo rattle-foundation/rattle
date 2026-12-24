@@ -1,0 +1,24 @@
+ghost { from native.List use get_elem? };
+
+/// The place of the first `needle` in `data`, or `None` if there is none.
+#[total]
+fn first_byte(data: &[u8], needle: u8) -> Option<usize>
+    ensures found { (i : ℕ) → result ≡ Some i → get_elem? data.now i ≡ Some needle }
+    ensures first { (i j : ℕ) → result ≡ Some i → j < i → get_elem? data.now j ≢ Some needle }
+    ensures none { result ≡ None → (j : ℕ) → get_elem? data.now j ≢ Some needle }
+{
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[unconfined]
+fn main() {
+    println!("{:?}", first_byte(b"GET /\nHost: x\n", b'\n'));
+    println!("{:?}", first_byte(b"a=b;c=d", b';'));
+}

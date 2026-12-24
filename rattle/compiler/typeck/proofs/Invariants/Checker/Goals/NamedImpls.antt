@@ -18,6 +18,14 @@ checker-goals-named_impls-impl-Checker-src-bypasses_import = record {
         λ operand-index. HasTys now.self.old.cx now.scalars × HasTys now.self.old.cx now.written;
 }
 
+abbrev pub checker-goals-named_impls-impl-Checker-src-check_dyn_tables :
+    goal.checker-goals-named_impls-impl-Checker-src-check_dyn_tables-given {0}
+checker-goals-named_impls-impl-Checker-src-check_dyn_tables = record {
+  loop-index = λ now.
+      loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
+        now.index λ index-at. Grows now.self-initial.old.cx now.self.old.cx;
+}
+
 abbrev pub checker-goals-named_impls-impl-Checker-src-check_named_impls :
     goal.checker-goals-named_impls-impl-Checker-src-check_named_impls-given {0}
 checker-goals-named_impls-impl-Checker-src-check_named_impls = record {

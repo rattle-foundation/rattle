@@ -1,0 +1,3 @@
+# The compiler that runs the proofs: a file of the cache volume (/compilers/NAME) and its sha256. A run whose compiler
+# has another sum is not judged. It is NOT built from the tree under test; see README.md. Change it with a pull request.
+c5-comp e72b18444211e6270ee902becc952cdf707e13767c9eed6f11204cc4622834e3

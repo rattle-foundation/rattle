@@ -1,40 +1,40 @@
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
   --> linear.rt:19:9
    |
 19 |         return;
    |         ^^^^^^
 
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
   --> linear.rt:24:39
    |
 24 | fn bad_assigned_field(mut open: Open) {
    |                                       ^
 
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
   --> linear.rt:29:5
    |
 29 |     open = other;
    |     ^^^^^^^^^^^^
 
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
   --> linear.rt:33:43
    |
 33 | fn bad_put_together_again(mut open: Open) {
    |                                           ^
 
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
   --> linear.rt:80:5
    |
 80 |     number?;
    |     ^^^^^^^
 
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
   --> linear.rt:88:13
    |
 88 |             break;
    |             ^^^^^
 
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
    --> linear.rt:102:47
     |
 102 | fn bad_guarded_arm(open: Open, is_done: bool) {

@@ -198,7 +198,7 @@ fn by_steps(
     }
 
     let config = codegen::runtime_config();
-    let Ok(linked) = codegen::link_pieces(
+    let Ok(linked) = program_corpus::link_pieces(
         pieces,
         program.main,
         CompilationConfig::default(),

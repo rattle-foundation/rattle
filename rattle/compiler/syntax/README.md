@@ -11,6 +11,19 @@ This crate parses Rattle source, and is proved to agree with the grammar in `spe
 5. **Nothing recurses.** A rule that nests leaves tasks on a stack in the heap, and one loop runs them. So code can nest to any depth.
 6. **Macros work on tokens.** A macro's rules and arguments are skipped, and `compiler/syntax/expand` reads them as tokens. It hands back a `TokenBuf`: its tokens, between stretches of the source. The grammar takes each token by its kind, scans only the source, and never sees a mark. A `.rs` file is read as one too if it has an invisible character, or an `ensures`, a `ghost` or a `requires`, which become tokens of the kind `Identifier`.
 
+## Making a faulty program small
+
+`reduce CHECK FILE.rt` deletes items, statements and branches for as long as the script `CHECK` still sees the fault. `CHECK` is given the path of a `.rt` file and exits with 0 if the file shows the fault, so a script for a wrong result also has to fail on a program that does not build. From `rattle/`:
+
+```sh
+bazel build //compiler/syntax/reduce
+bazel-bin/compiler/syntax/reduce/reduce ./check.sh program.rt
+```
+
+A `CHECK` that hangs stops everything, so where the fault is a hang it has to bring its own limit, as `timeout 10 ./program` does (`timeout` exits with 124: test for that).
+
+The result is in `program.reduced.rt`. [The program](reduce/src/main.rt) says what it tries.
+
 ## Reading order
 
 | File in `specs/` | What it defines |

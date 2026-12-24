@@ -101,6 +101,28 @@ fn restate(claims: &[u8], theorem: &[u8]) -> Result<Vec<u8>, Error> {
 const BY_OMEGA: &str = "pub proof : claim\nproof = omega";
 
 #[test]
+fn a_step_limit_bounds_the_project_check() {
+    let project = || {
+        let names = path(&["Sample", "proofs"]);
+        let mut files = Files::default();
+        files.add(
+            "Lib.antt",
+            "pub id : (A : Type 0) → A → A\nid A a = a\n",
+            PROOF_FILE,
+        );
+        let mut project = Project::default();
+        project.add_files(&names, files);
+        project.export(&names);
+        project
+    };
+    check(project(), "normal-steps").unwrap();
+    let mut bounded = project();
+    bounded.set_step_limit(1);
+    let error = check(bounded, "one-step").unwrap_err();
+    assert!(error.message().contains("step limit"), "{}", error.message());
+}
+
+#[test]
 fn accepts_a_true_claim() {
     let claims = state("n ≤ n + 1").unwrap();
     let theorem = prove("First", &claims, BY_OMEGA).unwrap();
@@ -290,14 +312,23 @@ pub few : Few\nfew = both none (some 7)";
         check_beside(specs, &text)
     };
 
-    let names = ["n", "_", "N", "Limit", "limit_2", "n1", "_LIMIT", "0<n", "1≤n", "2n", "3rd", "n'"];
+    let names = [
+        "n", "_", "N", "Limit", "limit_2", "n1", "_LIMIT", "0<n", "1≤n", "2n", "3rd", "n'", "N'", "N₂", "is-even",
+        "n-is-2nd",
+    ];
     for name in names {
         matching(&format!("specs.some {name}")).unwrap();
         matching(&format!("specs.both _ (specs.some {name})")).unwrap();
     }
-    let constants = ["LIMIT", "«LIMIT»", "MAX_2", "-LIMIT", "u8::MAX", "types::LIMIT", "Color::Red"];
-    let literals = ["1u8", "-1", "-1i8", "2f64", "1e5", "'a'"];
-    for name in constants.into_iter().chain(literals) {
+    let constants = [
+        "LIMIT", "«LIMIT»", "MAX_2", "-LIMIT", "LIMIT'", "LIMIT₂", "ÉTAT", "MAX-LEN", "u8::MAX", "types::LIMIT",
+        "Color::Red",
+    ];
+    let literals = [
+        "1u8", "-1", "-1i8", "2f64", "1e5", "'a'", "-0x80", "-0xFF", "-0b101", "-0o17", "-b'a'", "-1_000",
+    ];
+    let operations = ["n+1", "n-1", "n*2", "x∷rest"];
+    for name in constants.into_iter().chain(literals).chain(operations) {
         for pattern in [
             format!("specs.some {name}"),
             format!("specs.both _ (specs.some {name})"),
@@ -307,10 +338,64 @@ pub few : Few\nfew = both none (some 7)";
         }
     }
 
+    // A constructor's own field can be named beside its induction hypothesis.
+    let counting = |field: &str, hypothesis: &str| {
+        let text = format!("elim specs.LIMIT [ specs.ℕ.zero ↦ 0 | specs.ℕ.suc ({field} → {hypothesis}) ↦ 1 ]");
+        check_beside(specs, &text)
+    };
+    counting("n", "IH").unwrap();
+    let error = counting("LIMIT", "h").unwrap_err();
+    assert!(error.message().contains("match anything"), "{error:?}");
+
     // Outside a pattern they are what they seem, or antt refuses them.
     check_beside(specs, "elim specs.few [ specs.some n ↦ specs.LIMIT | _ ↦ 1 ]").unwrap();
-    let error = matching("specs.some 7").unwrap_err();
-    assert!(!error.message().contains("match anything"), "{error:?}");
+    for numeral in ["7", "0xFF", "b'a'"] {
+        let error = matching(&format!("specs.some {numeral}")).unwrap_err();
+        assert!(!error.message().contains("match anything"), "{error:?}");
+    }
+}
+
+#[test]
+fn rejects_a_value_that_a_let_would_bind() {
+    let specs = "pub LIMIT : ℕ\nLIMIT = 2\n
+pub record Pair : Type 0 where\n  pub first : ℕ\n  pub second : ℕ\n
+pub pair : Pair\npair = record { first = 1 ; second = 2 }";
+    let taking = |pattern: &str| {
+        let text = format!("let record {{ first = {pattern} ; second = n }} = specs.pair in specs.LIMIT");
+        check_beside(specs, &text)
+    };
+
+    for name in ["m", "_", "M", "Limit", "0<n", "n'"] {
+        taking(name).unwrap();
+    }
+    for name in ["LIMIT", "Hue::Warm", "1u8", "-1", "'a'", "n+1"] {
+        let error = taking(name).unwrap_err();
+        assert!(error.message().contains("match anything"), "{error:?}");
+    }
+
+    // The same patterns after a `λ` and before a `←`, and a macro's `$name`.
+    let specs = &format!("{specs}\n
+pub on : (Pair → ℕ) → ℕ\non f = f pair\n
+pub bind : Pair → (Pair → ℕ) → ℕ\nbind p f = f p");
+    for (name, is_good) in [("m", true), ("LIMIT", false), ("n+1", false), ("1u8", false)] {
+        let pattern = format!("record {{ first = {name} ; second = n }}");
+        for text in [
+            format!("specs.on (λ {pattern}. 1)"),
+            format!("specs.on (λ ({pattern} : specs.Pair). 1)"),
+            format!("let ◌>>=◌ : specs.Pair → (specs.Pair → specs.ℕ) → specs.ℕ = specs.bind in do {pattern} ← specs.pair ; 1"),
+        ] {
+            match check_beside(specs, &text) {
+                Ok(_) => assert!(is_good, "{text}"),
+                Err(error) => assert!(!is_good && error.message().contains("match anything"), "{text}: {error:?}"),
+            }
+        }
+    }
+    let error = taking("$it").unwrap_err();
+    assert!(error.message().contains("match anything"), "{error:?}");
+    check_beside(specs, "let $it : specs.ℕ = 1 in $it").unwrap();
+
+    // A name after `let` is no pattern, even in capitals, and nor is a field's.
+    check_beside(specs, "let LIMIT = specs.LIMIT in LIMIT").unwrap();
 }
 
 fn check_cases(is_open: bool, imported: &str, cases: &str) -> Result<Vec<u8>, Error> {

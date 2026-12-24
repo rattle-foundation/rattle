@@ -19,7 +19,15 @@ if [ $# -ge 1 ] && [[ $1 != -* ]]; then output=$(realpath -m "$1"); shift; fi
 std=${RATTLE_STD:-$here/std}
 [ -f "$std/std.rti" ] || { echo "build.sh: no standard library in $std (make-std.sh builds one)" >&2; exit 2; }
 libraries=core,os,access,heap,global,alloc,std
+# The crate's name comes from the file's, as rustc does it: a `-` or any other character that a name can't
+# have becomes `_`. Unlike rustc, Rattle refuses a name that starts with a digit (as does Cargo, for a
+# package), and `crate`, `self`, `Self`, `super` and `extern` too, so those get a `_` in front, and a name
+# that is only `_` is called `app`. The program's own file name is unchanged.
 name=$(basename "${program%.rt}" | tr -c 'a-zA-Z0-9_\n' '_')
+case $name in
+  [0-9]*|crate|self|Self|super|extern) name=_$name ;;
+  _) name=app ;;
+esac
 built=()
 for library in ${libraries//,/ }; do built+=("$library=$std/$library.rti"); done
 "$here/rattle" build --unproved --crate-name "$name" --output "$output" --library-crates "$libraries" "$@" "${built[@]}" "$name=$program,core,std"

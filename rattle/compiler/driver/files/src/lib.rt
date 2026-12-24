@@ -14,7 +14,7 @@ ghost { from RattleLemmas.Results use IsOkAnd };
 mod disk;
 mod memory;
 
-pub use disk::Disk;
+pub use disk::{edited, forget, Disk};
 pub use memory::Memory;
 use std::io;
 

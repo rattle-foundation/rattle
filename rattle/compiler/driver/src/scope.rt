@@ -15,12 +15,14 @@ ghost { from Rattle.driver.specs.Inputs use HasBatch };
 ghost { from RattleLemmas.Quantifiers use All };
 
 use crate::batch::{Batches, Groups, Kind, Member};
-use crate::constants::{Computing, Found, find_computable, resolve_and_compute};
+use crate::constants::{
+    Computing, Found, Stopped, Unfinished, failed_names, find_computable, resolve_and_compute,
+};
 use crate::error::{Diagnostic, Error, Failure, Rule};
 use crate::imports::Imported;
 use crate::known::known;
 use crate::macros;
-use crate::outputs::errors_of;
+use crate::outputs::{bodies_after_constants, errors_of, in_source_order};
 use crate::passes::locations::AllLines;
 use crate::query::{Key, Value};
 use crate::session::Session;
@@ -133,7 +135,16 @@ impl Session {
             self.are_outputs_kept = false;
             self.note_new_imports();
             self.record_impls_asked();
-            let (scope, members) = resolve_and_compute(self, pool, whole_pool)?;
+            let (scope, members) = match resolve_and_compute(self, pool, whole_pool) {
+                Ok(resolved) => resolved,
+                Err(Stopped::Errors(errors)) => return Err(errors),
+                Err(Stopped::Unfinished(stopped)) => {
+                    // The crate stays unresolved, so nothing is made from it. Its bodies are checked
+                    // for their own errors, which a failed constant doesn't hide.
+                    let Unfinished { scope, members, errors } = *stopped;
+                    return Err(self.errors_with_bodies(scope, &members, errors, pool));
+                }
+            };
             check_library(self, &scope.definitions)?;
             replace_scope(self, scope, &members, pool)?;
         }
@@ -155,6 +166,33 @@ impl Session {
             self.engine.set(Key::Generators, Value::Ids(generators));
         }
         Ok(())
+    }
+
+    /// The crate has failed constants. A body doesn't need a constant's value to be checked, so the bodies
+    /// are, and their errors go with the constants' in source order. The crate stays unresolved, and its
+    /// next call resolves it again, so that no output is ever made from it.
+    fn errors_with_bodies(
+        &mut self,
+        scope: Scope,
+        members: &[FileMembers],
+        mut errors: Vec<Diagnostic>,
+        pool: &Pool,
+    ) -> Vec<Diagnostic> {
+        let names = failed_names(&scope, &scope.computing.failed);
+        match replace_scope(self, scope, members, pool) {
+            Ok(()) => {
+                // A constant's own error comes from its round, and again from its body.
+                for error in bodies_after_constants(self, &names, pool) {
+                    if !errors.iter().any(|it| is_at_same_place(it, &error)) {
+                        errors.push(error);
+                    }
+                }
+            }
+            Err(mut more) => errors.append(&mut more),
+        }
+        self.edited = None;
+        self.are_outputs_kept = false;
+        in_source_order(self, errors)
     }
 
     /// Call this before the scope changes.
@@ -240,6 +278,12 @@ pub fn are_shared(these: &[Interface], those: &[Interface]) -> bool {
             .iter()
             .zip(those.iter())
             .all(|(a, b)| a.is_shared_with(b))
+}
+
+fn is_at_same_place(first: &Diagnostic, second: &Diagnostic) -> bool {
+    first.module() == second.module()
+        && first.span().start() == second.span().start()
+        && first.span().len() == second.span().len()
 }
 
 fn check_library(session: &Session, definitions: &Definitions) -> Result<(), Vec<Diagnostic>> {

@@ -978,6 +978,26 @@ fn ping_settings_reset_and_goaway_from_the_client_are_answered() {
 }
 
 #[test]
+fn a_client_cannot_make_the_table_of_sent_fields_larger_than_ours() {
+    // The client allows a table of 1 GiB; what we keep for it stays at 4096 octets.
+    let mut conn = ready(Config::default(), vec![(setting::HEADER_TABLE_SIZE, 1 << 30)]);
+    let mut dec = Decoder::new(1 << 30, 1 << 20);
+    for i in 0..1000_u32 {
+        let stream = 2 * i + 1;
+        conn.recv(&enc(&[get(stream)]));
+        let value = format!("{i:01000}");
+        conn.send_headers(stream, &heads(&[(":status", "200"), ("x-one", &value)]), true).unwrap();
+        for f in frames_of(&conn.take_output()) {
+            if let Frame::Headers { block, .. } = f {
+                assert_eq!(dec.decode(&block).unwrap()[1].value, value.as_bytes());
+            }
+        }
+    }
+    // The client's table is a copy of ours (RFC 7541 section 2.2).
+    assert!(dec.table().size() <= 4096, "{} octets are kept", dec.table().size());
+}
+
+#[test]
 fn a_refused_stream_still_keeps_the_header_tables_in_step() {
     let mut client = Client::new();
     let mut conn = ready(Config { max_concurrent_streams: 1, ..Config::default() }, vec![]);

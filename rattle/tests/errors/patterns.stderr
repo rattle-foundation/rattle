@@ -1,4 +1,4 @@
-error: this `match` has no arm for some values
+error[missing-arm]: this `match` has no arm for some values
  --> patterns.rt:7:11
   |
 7 |     match slice {
@@ -90,7 +90,7 @@ error: a constant in a pattern needs a type that derives `PartialEq`
 101 |     if let ONE = *value {}
     |            ^^^
 
-error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+error[lost-value]: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does
    --> patterns.rt:104:49
     |
 104 | fn loses_an_element(array: [Alike; 2]) -> Alike {

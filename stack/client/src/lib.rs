@@ -151,6 +151,8 @@ pub enum Error {
     /// The TLS handshake or channel failed: a certificate that was refused (the text says which: not for the
     /// name, expired, no path to a trusted root, ...), an alert, or the connection ended without `close_notify`.
     Tls(tls::stream::Error),
+    /// A proxy answered `CONNECT` with this status, not a 2xx one: there is no tunnel.
+    Tunnel(u16),
 }
 
 /// Sends `request` and reads the final answer.
@@ -159,14 +161,14 @@ pub fn send(request: &Request, options: &Options) -> Result<Response, Error> {
 }
 
 /// `send` through `proxy`, when there is one: connects to the proxy and
-/// writes the target in absolute-form.
+/// writes the target in absolute-form; for `https://`, a tunnel is opened with `CONNECT` and TLS runs inside it.
 pub fn send_via(request: &Request, proxy: Option<&Proxy>, options: &Options) -> Result<Response, Error> {
     let deadline = Instant::now().checked_add(options.timeout).ok_or(Error::BadRequest("the timeout is too long"))?;
     let mut conn = dial_via(request.url(), proxy, options, deadline)?;
     // A server may answer, with 413 say, and close before it has read the
     // whole body. The writing fails then, but the answer is there to read.
     // (a secure connection says goodbye with a `close_notify` when it is dropped here)
-    let (written, answer, _) = converse(&mut conn, request, proxy, options, deadline, false);
+    let (written, answer, _) = converse(&mut conn, request, forwarding(request.url(), proxy), options, deadline, false);
     match answer {
         Ok(answered) => Ok(answered.response),
         Err(error) => written.and(Err(error)),
@@ -200,11 +202,11 @@ pub(crate) fn converse<L: Link>(link: &mut L, request: &Request, proxy: Option<&
     if !(request.expects_continue() && !request.body_bytes().is_empty()) {
         // A server may answer, with 413 say, and close before it has read the
         // whole body. The writing fails then, but the answer is there to read.
-        let bytes = if keep_alive { request.to_bytes_keep_alive() } else { request.write_to(proxy) };
+        let bytes = request.write(proxy, !keep_alive);
         let written = link.write_all(&bytes).map_err(|e| link.explain(e));
         return (written, receive_framed(link, method, options), false);
     }
-    let head = if keep_alive { request.head_bytes_keep_alive() } else { request.head_bytes_to(proxy) };
+    let head = request.write_head(proxy, !keep_alive);
     let head_written = link.write_all(&head).map_err(|e| link.explain(e));
     // Wait for the interim answer with a short deadline, never past the
     // overall one. Other 1xx answers are skipped on the way.
@@ -270,17 +272,41 @@ impl Write for Conn {
     }
 }
 
-/// The connection for `url`: to `proxy` when there is one (a plain connection, since only `http://` goes
-/// through a proxy), else as `dial`.
-fn dial_via(url: &Url, proxy: Option<&Proxy>, options: &Options, deadline: Instant) -> Result<Conn, Error> {
+/// The proxy that reads the request itself, so that it is written in absolute-form with
+/// `Proxy-Authorization`: the proxy of an `http://` URL. Inside the tunnel of an `https://` URL the server
+/// reads the request, and nothing of the proxy is written there.
+pub(crate) fn forwarding<'a>(url: &Url, proxy: Option<&'a Proxy>) -> Option<&'a Proxy> {
+    proxy.filter(|_| !url.secure)
+}
+
+/// The connection for `url`: through `proxy` when there is one, else as `dial`.
+pub(crate) fn dial_via(url: &Url, proxy: Option<&Proxy>, options: &Options, deadline: Instant) -> Result<Conn, Error> {
     match proxy {
-        // Only `http://` goes through a proxy: for `https://` the request would have to be
-        // tunnelled with `CONNECT`, which is not here yet. Refused before anything is connected,
-        // so a secure request is never written to the proxy in clear text.
-        Some(_) if url.secure => Err(Error::BadUrl("an https:// URL through a proxy needs CONNECT, which is not here yet")),
+        Some(p) if url.secure => {
+            // As in `dial`: without roots nothing is connected, not even to the proxy.
+            let secure = secure_config(url, options)?;
+            let stream = tunnel(url, p, options, deadline)?;
+            TlsStream::connect(stream, secure, Some(deadline)).map(Conn::Tls).map_err(connect_failure)
+        }
         Some(p) => Ok(Conn::Plain(Within { stream: connect_to(p.host(), p.port(), deadline)?, deadline })),
         None => dial(url, options, deadline),
     }
+}
+
+/// Asks `proxy` for a tunnel to the host of `url` (`CONNECT`, RFC 9110 section 9.3.6) and gives the connection
+/// that leads to it. The body of a refusal is not read: it is the proxy's, not the target's.
+fn tunnel(url: &Url, proxy: &Proxy, options: &Options, deadline: Instant) -> Result<TcpStream, Error> {
+    let mut link = Within { stream: connect_to(proxy.host(), proxy.port(), deadline)?, deadline };
+    link.write_all(&request::connect_bytes(url, proxy)).map_err(failure)?;
+    let (head, _, early) = read_head(&mut link, options)?;
+    if !(200..300).contains(&head.status) {
+        return Err(Error::Tunnel(head.status));
+    }
+    // The server says nothing before the client does, so these can't be its bytes.
+    if !early.is_empty() {
+        return Err(Error::Malformed("bytes after the answer to CONNECT, before the TLS handshake"));
+    }
+    Ok(link.stream)
 }
 
 /// Connects to the host of `url` by `deadline` and, for `https`, runs the TLS handshake in the time that is
@@ -393,7 +419,7 @@ pub fn open(request: &Request, options: &Options) -> Result<Opened, Error> {
 pub fn open_via(request: &Request, proxy: Option<&Proxy>, options: &Options) -> Result<Opened, Error> {
     let deadline = Instant::now().checked_add(options.timeout).ok_or(Error::BadRequest("the timeout is too long"))?;
     let mut conn = dial_via(request.url(), proxy, options, deadline)?;
-    conn.write_all(&request.write_to(proxy)).map_err(|e| conn.explain(e))?;
+    conn.write_all(&request.write_to(forwarding(request.url(), proxy))).map_err(|e| conn.explain(e))?;
     let (head, _, early) = read_head(&mut conn, options)?;
     let (stream, left) = match framing(request.method(), &head, options)? {
         Framing::None => (None, Some(0)),

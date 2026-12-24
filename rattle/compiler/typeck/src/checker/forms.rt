@@ -13,7 +13,7 @@ ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Results use IfOk };
 
 use super::Checker;
-use super::calls::Site;
+use super::calls::{Arguments, Site};
 use super::derefs::Derefs;
 use super::steps::{Rest, Step, done};
 use crate::{Error, Expr};
@@ -64,7 +64,7 @@ impl<'src> Checker<'src> {
                 {
                     return Some(self.call_in_form(site, path, origin, None));
                 }
-                self.hint_for_argument(it, site.expected)
+                self.hint_for_argument(it, site.expected, site.arguments)
             }
             Ok(_) => return None,
             Err(_) => None,
@@ -84,13 +84,20 @@ impl<'src> Checker<'src> {
     }
 
     /// What the origin's function would expect of its first argument.
-    fn hint_for_argument(&mut self, sketch: Sketch, expected: Option<Ty>) -> Option<Ty>
+    fn hint_for_argument(
+        &mut self,
+        sketch: Sketch,
+        expected: Option<Ty>,
+        arguments: Arguments<'src>,
+    ) -> Option<Ty>
         requires { HasSketch self.old.cx sketch × HasAnyTy self.old.cx expected }
         ensures { Grows self.old.cx self.new.cx × HasAnyTy self.new.cx result }
     {
-        self.anticipate(sketch.result, expected);
+        let signature = SmallVec::from_slice(self.cx.children(sketch.signature));
+        if !signature.is_empty() {
+            self.anticipate_call(sketch.result, expected, &signature.as_slice()[1..], arguments);
+        }
         if let Some(wanted) = expected {
-            let signature = SmallVec::from_slice(self.cx.children(sketch.signature));
             self.pass_to_parameters(signature.as_slice(), 1, sketch.result, wanted);
         }
         sketch.first_parameter

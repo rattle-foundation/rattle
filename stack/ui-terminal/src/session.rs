@@ -240,7 +240,7 @@ impl<A: App> Session<A> {
 
     fn hit(&mut self, x: usize, y: usize) -> Option<Path> {
         self.arrange();
-        self.page.as_ref()?.at(x, y + self.scroll).cloned()
+        self.page.as_ref()?.at(x, y.saturating_add(self.scroll)).cloned()
     }
 
     fn scroll_by(&mut self, rows: usize, down: bool) {

@@ -16,6 +16,15 @@ pub fn exit_now(code: u8) -> ! {
     unsafe { libc::_exit(i32::from(code)) }
 }
 
+/// This process's id, for the names of the temporary files it makes. WebAssembly (WASI) has no
+/// processes, and `std::process::id` panics there: the module is always process 1.
+pub fn id() -> u32 {
+    #[cfg(target_family = "wasm")]
+    return 1;
+    #[cfg(not(target_family = "wasm"))]
+    return std::process::id();
+}
+
 /// Install `handler` for `sig` (SIG_IGN, SIG_DFL or a function), asserting in debug builds that the
 /// kernel accepted it.
 #[cfg(unix)]
@@ -52,8 +61,94 @@ fn set_signal(sig: libc::c_int, handler: libc::sighandler_t) {
 pub fn exit_where_memory_ran_out(code: u8, says: &'static str) {
     #[cfg(unix)]
     on_unix(code, says);
-    #[cfg(not(unix))]
+    #[cfg(target_family = "wasm")]
+    let _ = wasm_memory::ENDS.set((code, says));
+    #[cfg(not(any(unix, target_family = "wasm")))]
     let _ = (code, says);
+}
+
+/// WebAssembly has no signals and no second thread to watch from, and a module's memory is fixed by its link (`--max-memory`): where it is used up, the allocator
+/// refuses, and Rust aborts, which a page sees as a crash. [`Watch`] is the global allocator of the module, which looks at the module's memory before it
+/// takes more of it and, past what it may hold, writes what [`exit_where_memory_ran_out`] was given and ends the module with that status, as the other systems do.
+#[cfg(target_family = "wasm")]
+pub mod wasm_memory {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::OnceLock;
+
+    /// What `exit_where_memory_ran_out` was given.
+    pub(super) static ENDS: OnceLock<(u8, &'static str)> = OnceLock::new();
+
+    /// The most the module's memory may come to, in bytes: what the link allows (1 GiB, `tools/cfg/wasm.toml`), less 24 MiB for what is not asked of this allocator (the stack of
+    /// the engine's own, tables).
+    pub const MOST: usize = (1 << 30) - (24 << 20);
+
+    /// The system allocator, watched.
+    pub struct Watch;
+
+    fn held() -> usize {
+        core::arch::wasm32::memory_size::<0>() * 65536
+    }
+
+    #[cold]
+    fn over(asked: usize) -> ! {
+        // The host ends the module by unwinding it, and what is cleaned up on the way may ask for memory again: that is not said twice, and not answered.
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            core::arch::wasm32::unreachable()
+        }
+        if let Some((code, says)) = ENDS.get() {
+            use std::io::Write as _;
+            let mut err = std::io::stderr();
+            // how much was asked for, written without asking for memory
+            let mut digits = [0u8; 20];
+            let mut at = digits.len();
+            let mut n = asked;
+            loop {
+                at -= 1;
+                digits[at] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            let _ = err.write_all(b"antt: the last request was for ");
+            let _ = err.write_all(&digits[at..]);
+            let _ = err.write_all(b" bytes\n");
+            let _ = err.write_all(says.as_bytes());
+            let _ = err.flush();
+            crate::exit_now(*code)
+        }
+        std::process::abort()
+    }
+
+    // SAFETY: every call goes to the system allocator with the arguments it was given, after a look at a number.
+    unsafe impl GlobalAlloc for Watch {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if held() + layout.size() > MOST {
+                over(layout.size());
+            }
+            // SAFETY: the caller's.
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            if held() + layout.size() > MOST {
+                over(layout.size());
+            }
+            // SAFETY: the caller's.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: the caller's.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            if new_size > layout.size() && held() + (new_size - layout.size()) > MOST {
+                over(new_size);
+            }
+            // SAFETY: the caller's.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -124,6 +219,12 @@ pub fn pid_alive(pid: u32) -> bool {
     // SAFETY: kill with signal 0 performs only the existence and permission check.
     let r = unsafe { libc::kill(pid, 0) };
     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// WebAssembly has no other process to ask about: none exists.
+#[cfg(not(any(unix, windows)))]
+pub fn pid_alive(_pid: u32) -> bool {
+    false
 }
 
 /// Whether a process with this id exists and has not exited. A process the caller may not open

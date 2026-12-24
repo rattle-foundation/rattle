@@ -11,6 +11,9 @@ if [ -n "${SUDO_USER:-}" ] && [ "$(stat -c %u .)" != "$(id -u)" ]; then echo "Ru
 lake build --wfail
 if grep -nwE "sorry|axiom|native_decide|unsafe|_unsafe_rec|implemented_by" -r X86Run X86Run.lean; then exit 1; fi
 if grep -nwE "extern|csimp" -r X86Run/Boot X86Run/Fast; then exit 1; fi
+# The signals that a guest may send (confine.c alone, with a plain C compiler).
+cc -O2 -Wall -Wextra -Werror -o .lake/confine_signals confine.c confine_signals.c -lpthread
+.lake/confine_signals
 [ -z "$BUILD_ONLY" ] || exit 0
 runner=$PWD/.lake/build/bin/x86-run examples=$PWD/../x86-user/examples
 

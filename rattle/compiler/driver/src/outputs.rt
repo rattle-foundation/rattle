@@ -19,8 +19,9 @@ use crate::back::pieces::Prepared;
 use crate::back::used::Used;
 use crate::batch::Kind;
 use crate::callees::{self, Callees};
-use crate::checked::Checked;
+use crate::checked::{Checked, name_of};
 use crate::codegen_interface::Exported;
+use crate::constants::has_stand_in;
 use crate::error::{Diagnostic, Error, Failure};
 use crate::imports::imports;
 use crate::macros::Placer;
@@ -341,6 +342,57 @@ pub fn report_all(
         ));
     }
     fail_on(errors)
+}
+
+/// The errors of the bodies of a crate in which the constants that `names` has failed. A body that only
+/// needs the value of one of them doesn't say so again.
+pub(crate) fn bodies_after_constants(
+    session: &mut Session,
+    names: &HashSet<String>,
+    pool: &Pool,
+) -> Errors {
+    if let Err(errors) = check_library(session) {
+        return errors;
+    }
+    reveal(session, pool);
+    let batches = session.all_batches();
+    let checked = match results::mir(session, &batches, pool) {
+        Ok(checked) => checked,
+        Err(errors) => return errors,
+    };
+    let mut errors = Vec::new();
+    for batch in &checked {
+        let kept = without_follow_ons(session, &batch.failures, names);
+        report(session, &kept, &mut errors);
+    }
+    let kept = without_follow_ons(session, &unreported(session, &checked), names);
+    report(session, &kept, &mut errors);
+    errors
+}
+
+fn without_follow_ons(
+    session: &Session,
+    failures: &[Failure],
+    names: &HashSet<String>,
+) -> Vec<Failure> {
+    let mut kept = Vec::new();
+    for failure in failures {
+        let has_stand_in = session.items().find(failure.item).is_some_and(|it| has_stand_in(it));
+        if let Some(rest) = failure.without_follow_ons(names, has_stand_in) {
+            kept.push(rest);
+        }
+    }
+    kept
+}
+
+/// Leaves out an error that is only a flaw of an earlier pass if there is another, and puts them in the
+/// order of the files and of the places in them.
+pub(crate) fn in_source_order(session: &Session, mut errors: Errors) -> Errors {
+    if errors.iter().any(|it| !it.error().is_internal()) {
+        errors.retain(|it| !it.error().is_internal());
+    }
+    errors.sort_by_key(|it| (file_position(session, it.module()), it.span().start()));
+    errors
 }
 
 /// What failed as the real types were found, unless the items' own batches say so.

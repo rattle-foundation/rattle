@@ -1,0 +1,12 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleGenerated.Prelude use Option, Some, None
+from native.Bool use ltb
+from std.Bool use cond
+
+-- The ASCII code of the hex digit for `n`: `0` to `9`, then `a` to `f`.
+abbrev pub hex_char : ℕ → ℕ
+hex_char n = cond (ltb n 10) (48 + n) (87 + n)
+
+-- The number that an ASCII code stands for, if it is a hex digit.
+abbrev pub hex_value : ℕ → Option ℕ
+hex_value c = cond (ltb c 48) None (cond (ltb c 58) (Some (c - 48)) (cond (ltb c 65) None (cond (ltb c 71) (Some (c - 55)) (cond (ltb c 97) None (cond (ltb c 103) (Some (c - 87)) None)))))

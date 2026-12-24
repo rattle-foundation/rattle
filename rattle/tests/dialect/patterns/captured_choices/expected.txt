@@ -1,0 +1,41 @@
+-- whole
+closure ends
+drop v
+main ends
+-- one field
+closure ends
+drop a
+main ends
+drop b
+-- two fields
+closure ends
+drop a
+drop b
+main ends
+-- tuple
+closure ends
+drop y
+main ends
+drop x
+-- inside a variant
+closure ends
+drop x
+main ends
+-- array
+closure ends
+drop x
+drop y
+main ends
+-- later arm
+closure ends
+drop v
+main ends
+-- wildcards
+closure ends
+main ends
+drop v
+-- no choice
+closure ends
+main ends
+drop a
+drop b

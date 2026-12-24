@@ -116,7 +116,7 @@ impl Error {
             Error::UseOfMoved { .. } => "this value may have been moved",
             Error::AssignedTwice { .. } => "a variable that isn't `mut` is assigned twice",
             Error::NotConsumed { .. } =>
-                "a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound",
+                "a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound; in ported Rust code, `#![dialect(Rust)]` drops values as Rust does",
             Error::MovesPinned { .. } => "a pinned value can't be moved or borrowed as `&mut`",
             Error::WritesImmutable { .. } => "this place isn't mutable",
             Error::BorrowsImmutable { .. } => "this place can't be borrowed as mutable",

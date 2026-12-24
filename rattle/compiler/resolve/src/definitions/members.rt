@@ -37,12 +37,15 @@ pub struct Method<'a> {
 
 impl<'a> Scope<'a> {
     /// Looks among the type's own members, then in the traits that bound it, and then in the traits
-    /// that are in scope.
+    /// that are in scope. With `traits_only` it leaves out the type's own, as `<&str>::name` does for
+    /// the members of `str`: a path with a reference in front finds a trait's function for that
+    /// reference, and the target's members only when no trait has one.
     pub(crate) fn find_member(
         &mut self,
         types: &Inference,
         ty: Ty,
         name: &str,
+        traits_only: bool,
     ) -> Result<Option<(ItemId, ItemId)>, Error>
         requires ready { IsReady self.old types.now }
         requires closed { IsClosed (items_of self.old) × Knows (items_of self.old) types.now.table }
@@ -57,7 +60,8 @@ impl<'a> Scope<'a> {
         self.note_members(head, name);
         let impls = definitions.impls_with(head, name);
         for &id in impls.as_slice() {
-            if self.has_member(id, name)
+            if !traits_only
+                && self.has_member(id, name)
                 && !self.is_ruled_out(id)
                 && self.impl_may_apply(types, id, ty)
                 && self.is_in_use(head, self.items().present(id), name, impls.as_slice())

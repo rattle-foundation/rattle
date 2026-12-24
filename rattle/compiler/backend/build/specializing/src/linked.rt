@@ -134,7 +134,7 @@ where
 }
 
 /// The same, with the code of functions that have no MIR.
-pub(crate) fn link_beside<level l>(
+pub fn link_beside<level l>(
     parts: Vec<Part>,
     mut more: Vec<Definition>,
     main: ItemId,

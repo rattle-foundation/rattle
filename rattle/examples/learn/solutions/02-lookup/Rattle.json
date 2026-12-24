@@ -1,0 +1,12 @@
+{
+  "name": "lookup",
+  "version": "0.1.0",
+  "crates": {
+    "lookup": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

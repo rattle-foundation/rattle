@@ -1,11 +1,12 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Which mappings rule out huge pages. The compiler's theorem allows either choice.
+//! Which mappings rule out huge pages, which the compiler's theorem allows either choice of, and what `_overflow`
+//! is in a proved runtime and in an unproved one.
 
 use crate::declare;
 use object::{Contents, Runtime, Symbol};
-use runtime::{Calls, RuntimeConfig};
+use runtime::{Calls, RuntimeConfig, Starter};
 
 /// Whether the routine's code has these flags as an immediate.
 fn has_flags(routine: Runtime, flags: u32) -> bool {
@@ -43,4 +44,68 @@ fn a_stack_has_no_huge_pages() {
 #[test]
 fn the_heap_may_have_them() {
     assert!(has_flags(Runtime::MapPages, 0x22));
+}
+
+/// The routine that every overflow jumps to, and how many definitions the object has.
+fn overflow_of(object: &object::Object) -> (Vec<u8>, usize) {
+    let mut code = Vec::new();
+    let mut count = 0;
+    for batch in object.batches() {
+        for definition in batch.definitions() {
+            count += 1;
+            if definition.symbol() != Symbol::Runtime(Runtime::Overflow) {
+                continue;
+            }
+            if let Contents::Code(found) = definition.contents() {
+                code = found.bytes().to_vec();
+            }
+        }
+    }
+    (code, count)
+}
+
+fn proved() -> object::Object {
+    runtime::object(
+        declare("main"),
+        &Calls::all(),
+        &runtime::Fills::new(),
+        RuntimeConfig::new(0),
+        0,
+    )
+}
+
+fn unproved(starter: Starter) -> object::Object {
+    runtime::unproved_object(
+        declare("main"),
+        starter,
+        &Calls::all(),
+        &runtime::Fills::new(),
+        RuntimeConfig::new(0),
+        0,
+    )
+}
+
+fn contains(bytes: &[u8], text: &[u8]) -> bool {
+    bytes.windows(text.len()).any(|window| window == text)
+}
+
+/// What the theorem names: `int3`, then `ud2`. A proved executable says nothing when it overflows.
+#[test]
+fn a_proved_overflow_is_a_breakpoint() {
+    let (code, _) = overflow_of(&proved());
+    assert_eq!(code, vec![0xcc, 0x0f, 0x0b]);
+}
+
+/// An unproved executable names the thread and the stack, then ends as before, with the same `int3; ud2`.
+#[test]
+fn an_unproved_overflow_reports_the_stack() {
+    let (proved_code, proved_count) = overflow_of(&proved());
+    for starter in [Starter::Linux, Starter::Libc] {
+        let (code, count) = overflow_of(&unproved(starter));
+        assert_eq!(count, proved_count);
+        assert_ne!(code, proved_code);
+        assert!(contains(&code, &[0xcc, 0x0f, 0x0b]));
+        assert!(contains(&code, b"thread 'main' has overflowed its stack\nfatal runtime error: stack overflow\n"));
+        assert!(contains(&code, b"thread '<unknown>' has overflowed its stack\nfatal runtime error: stack overflow\n"));
+    }
 }

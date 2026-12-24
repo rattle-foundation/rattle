@@ -15,8 +15,9 @@ on:
 
 permissions: {}
 
+# one group for each way of starting: a hand start must not cancel the night, or the night reads as red
 concurrency:
-  group: stack-cloud-${{ github.ref }}
+  group: stack-cloud-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:

@@ -5,13 +5,16 @@ from RattleGenerated.Prelude use ThisTarget
 mod Matches {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌, ◌≤◌
 from Rattle.elaborate.crate.given {𝓁} use
+    walk-matches-impl-Walk-a-any_hides_a_test-given,
     walk-matches-impl-Walk-a-any_lends_one_of_several-given,
     walk-matches-impl-Walk-a-arm_body-given, walk-matches-impl-Walk-a-as_one_switch-given,
     walk-matches-impl-Walk-a-behind_references-given, walk-matches-impl-Walk-a-first_use-given,
     walk-matches-impl-Walk-a-has_only_keys-given, walk-matches-impl-Walk-a-has_test-given,
-    walk-matches-impl-Walk-a-has_variants-given, walk-matches-impl-Walk-a-is_known_valid-given,
+    walk-matches-impl-Walk-a-has_variants-given, walk-matches-impl-Walk-a-hides_a_test-given,
+    walk-matches-impl-Walk-a-is_known_valid-given,
     walk-matches-impl-Walk-a-keys_of-given, walk-matches-impl-Walk-a-match_arms-given,
-    walk-matches-impl-Walk-a-subject-given, walk-matches-impl-Walk-a-unguarded-given
+    walk-matches-impl-Walk-a-subject-given, walk-matches-impl-Walk-a-tests_after_all_match-given,
+    walk-matches-impl-Walk-a-unguarded-given
 from Rattle.elaborate.specs.Internal.Walking use Has, HasArm, HasExpr, HasPattern, HasTy, Keeps
 use Rattle.goal_lemmas.specs.Loops as loops
 from RattleLemmas.Quantifiers use All
@@ -89,4 +92,23 @@ walk-matches-impl-Walk-a-unguarded = record {
   loop-arm = λ now.
       loops.Counted now.arm-iterator-initial now.arm-iterator
         λ arm-index. All (HasPattern now.self.now) now.patterns;
+}
+
+abbrev pub walk-matches-impl-Walk-a-any_hides_a_test :
+    walk-matches-impl-Walk-a-any_hides_a_test-given {0}
+walk-matches-impl-Walk-a-any_hides_a_test = record {
+  loop-arm = λ now. loops.Counted now.arm-iterator-initial now.arm-iterator λ arm-index. Unit;
+}
+
+abbrev pub walk-matches-impl-Walk-a-hides_a_test : walk-matches-impl-Walk-a-hides_a_test-given {0}
+walk-matches-impl-Walk-a-hides_a_test = record {
+  loop-walk = λ now. now.walk ≡ now.self.now.tree.now;
+}
+
+abbrev pub walk-matches-impl-Walk-a-tests_after_all_match :
+    walk-matches-impl-Walk-a-tests_after_all_match-given {0}
+walk-matches-impl-Walk-a-tests_after_all_match = record {
+  loop-alternative = λ now.
+      loops.Counted now.alternative-iterator-initial now.alternative-iterator
+        λ alternative-index. Unit;
 }

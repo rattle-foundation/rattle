@@ -8,6 +8,8 @@ controls: python3 -B tools/ci/controls.py plants a bug per rule and needs its na
 first_stage: python3 tools/check.py (tools/ci/steps.py is the list; CI runs the same steps).
 language_reference: "python3 -B rattle/docs/language/check.py fails when a statement of the language reference has no test, or a test names a statement that is gone (its own tests: python3 -B -m unittest discover -s rattle/docs/language)."
 scripts:
+  antt_macos_package.py: Lays out and packs the AnTT package for macOS, with the licenses of what it links.
+  antt_macos_test.sh: Does what the README of that package says, in an empty folder with no Rust on the path.
   codeowners.py: Checks CODEOWNERS owners against MAINTAINERS.
   contract_survey.py: Counts what the contracts of the library say about each function. It only prints; no run fails by it.
   contracts.py: Shows what a change took from our own proofs (a clause, a spec, an axiom, a proof switch) and fails when the pull request does not name it in `## Contracts`.
@@ -25,6 +27,7 @@ scripts:
   project_dir.py: The one place that names docs/project, where the checks find the project notes; test_project_dir.py fails a check script that spells it out.
   project_yaml.py: Keeps the project YAML templates, their samples and antt's copy in step.
   redtest_checklist.py: Writes or checks REDTEST-CHECKLIST.yaml.
+  repo_layout.py: Fails when an unlisted root entry or stack/ crate is tracked, or when LAYOUT.yaml has a stale entry.
   skill_models.py: Checks that the shipped skills keep their specialist step.
   tracked_binaries.py: Refuses an executable build output or a file over 8 MB in the index.
   trusted_base.py: Fails a trusted-base change with no soundness section.

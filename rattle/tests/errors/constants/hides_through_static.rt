@@ -1,0 +1,14 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A static that reads a failed constant gives no error of its own.
+
+const BAD: u8 = 1 / 0;
+
+static COPY: u8 = BAD;
+
+fn wrong() -> u8 {
+    true
+}
+
+fn main() {}

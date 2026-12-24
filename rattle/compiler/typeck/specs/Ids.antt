@@ -89,6 +89,8 @@ abbrev pub error_needs : Error → ℕ
 error_needs (Error.MismatchedTypes a b) = max a.index b.index + 1
 error_needs (Error.UnsatisfiedBound ty) = ty.index + 1
 error_needs (Error.LiteralOutOfRange ty) = ty.index + 1
+error_needs (Error.DynSkipsNth ty) = ty.index + 1
+error_needs (Error.DynSkipsNthBack ty) = ty.index + 1
 error_needs (Error.WrongOperand ty) = ty.index + 1
 error_needs (Error.InvalidCast a b) = max a.index b.index + 1
 error_needs (Error.CannotDereference ty) = ty.index + 1

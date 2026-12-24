@@ -11,7 +11,7 @@ They are welcome whatever their experience, and a mistake is fine: reviewers and
 | Folder | Build and test |
 |---|---|
 | Repository scripts | `python3 tools/check.py` |
-| `antt/` | `cd antt && ./devloop.sh` (`--landing` is what CI runs, over an hour); `cargo test -p CRATE`; `antt check lib` |
+| `antt/` | `cd antt && ./devloop.sh` (`--landing` leaves out the longest tests and still takes over an hour; CI does not run it on a pull request); `cargo test -p CRATE`; `antt check lib` |
 | `rattle/` | [Building from source](rattle/README.md#building-from-source) (hours; look for `rattle/build/rattle` first) |
 | `stack/` | `stack/test.sh`, then `python3 stack/controls.py` |
 | `x86-model/` | `lake build` in the folder |

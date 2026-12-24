@@ -12,7 +12,8 @@ Rattle package was a `.tar.gz` with the same files.) The release page is
 | `rattle-x86_64-windows.zip` | Rattle, without proofs | zip |
 | `antt-x86_64-linux.tar.gz` | AnTT alone | tar in gzip |
 | `antt-x86_64-windows.zip` | AnTT alone | zip |
-| `SHA256SUMS` | the four files above | `sha256sum` format: 64 hex digits, a space, `*`, the file name |
+| `antt-aarch64-macos.tar.gz` | AnTT alone, for Macs with Apple silicon | tar in gzip |
+| `SHA256SUMS` | every package above that the release holds | `sha256sum` format: 64 hex digits, a space, `*`, the file name |
 
 The name of a file never changes, only the tag does. The sums on the release page (GitHub shows them) and `SHA256SUMS` agree.
 
@@ -28,6 +29,7 @@ The archives keep which files are executable. There are no hard links, no absolu
 |---|---|
 | `rattle` | the compiler (an x86-64 Linux executable) |
 | `cargo-rattle` | the tool for projects: `new`, `build`, `run`, `prove`, ...; a Python 3.11 script |
+| `antt`, `antt-core`, `lib/` | AnTT: the checker, its second kernel and the library that it checks, the same files as in `antt-x86_64-linux.tar.gz` of the release, with `NOTICE-antt.md`. Only in the Linux package |
 | `std/` | the standard library as the compiler reads it: `NAME.rtb .rtc .rtg .rti .rto .rts` for each of `access alloc core global heap os std` |
 | `prove/source/` | the sources that the proofs of the standard library read |
 | `prove/prebuilt/` | the checked proofs of the standard library and the logic: `library/`, `checked_logic/`, `checked_linux_logic/` |
@@ -42,14 +44,19 @@ The archives keep which files are executable. There are no hard links, no absolu
 path), `cargo-rattle` and `cargo-rattle.cmd`, `build.cmd`, and **no `prove/`**: nothing is proved on Windows, and `cargo-rattle prove` says so and exits with 1.
 A tool must not expect `prove/` there.
 
-**`antt-x86_64-linux`, `antt-x86_64-windows`:** `antt` or `antt.exe` (the checker), `antt-core` or `antt-core.exe` (the second, slow kernel), `lib/` (the
+**`antt-x86_64-linux`, `antt-x86_64-windows`, `antt-aarch64-macos`:** `antt` or `antt.exe` (the checker), `antt-core` or `antt-core.exe` (the second, slow kernel), `lib/` (the
 library, with its `antt-project.json`), `examples/`, `licenses/`, `LICENSE`, `NOTICE` and the four text files.
+
+The macOS package is made on GitHub's runner, not on the machines of the other packages: its `BUILD-INFO.md` names the run. Its programs are built for macOS 11
+and later and tested on macOS 15 only. They carry the signature that the linker writes, and Apple has not notarized them. After a download with a browser (not
+with `curl`), `xattr -dr com.apple.quarantine antt-aarch64-macos` takes the mark away that stops the first start
+(from the notes of Apple and others, not tried on a Mac yet). There is no Rattle package for macOS yet.
 
 ## Version and integrity
 
 - `VERSION` is a text file of three lines: `version 0.1.0-preview.N`, `commit <40 hex>`, `repository https://github.com/rattle-foundation/rattle`.
   Its first line is the version of the package. `cargo-rattle --version` prints `cargo rattle 0.1.0-preview.N+<12 hex of the commit>`,
-  `antt --version` prints `antt 0.1.0-preview.N+<12 hex>` and then build data. `rattle` has no `--version`.
+  `antt --version` prints `antt 0.1.0-preview.N+<12 hex>` and then build data. `rattle --version` prints the version, the commit and the target.
 - `SHA256SUMS` inside a package lists every file of the package but itself, in `sha256sum` format with paths below the package folder. `BUILD-INFO.md` says how the
   package was made.
 - The Linux Rattle package asks for a CPU with AVX2, Bash for `build.sh`, and Python 3.11 or newer (as `python3`) for `cargo-rattle`.
@@ -65,6 +72,6 @@ Blocks are cut at file borders where a file is larger than 8 MB.
 
 ## What will not change
 
-The file names above, the folder at the top, the paths `rattle`, `cargo-rattle`, `std/`, `prove/source`, `prove/prebuilt`, `prove/KIT.json`, `VERSION` and its three lines,
+The file names above, the folder at the top, the paths `rattle`, `cargo-rattle`, `antt`, `antt-core`, `lib/`, `std/`, `prove/source`, `prove/prebuilt`, `prove/KIT.json`, `VERSION` and its three lines,
 the `SHA256SUMS` format, and the rule that Windows has no `prove/`. New files may be added anywhere; a tool should ignore what it does not know. The
 `std/` files may get a crate more. The archive format of a file may change only with a new file name.

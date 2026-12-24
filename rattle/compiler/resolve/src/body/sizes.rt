@@ -17,7 +17,7 @@ use crate::scope::{is_self, last_segment, no_arguments};
 use crate::terms::trait_of;
 use crate::{Error, Feature, Method};
 use base::{ItemId, Span};
-use syntax::{Path, Segment};
+use syntax::{Path, Segment, TypeKind};
 use types::proved::Inference;
 use types::{Access, Goal, Head, Item, Lifetime, Sort, Ty};
 
@@ -100,6 +100,16 @@ impl<'a> BodyScope<'a> {
                 .find_unsized_in_scope(types, self.own_trait, shared, name),
         )?;
         let (ty, by_reference) = self.member_by_reference(types, span, shared, name)?;
+        // `<&str>::name` has the traits' functions for the reference, and not the members of `str`, which
+        // only `<str>::name` has. A trait of the user's that is in scope, with an impl for it, is that
+        // function.
+        if let Some(it) = path.qualifier()
+            && matches!(it.ty().kind(), TypeKind::Reference { .. })
+            && let Ok(Some(found)) = self.scope.find_member(types, shared, name, true)
+            && !is_in_library(self.items().find(found.0))
+        {
+            return self.member_in(types, goals, shared, found, segment);
+        }
         if let Some(found) = by_reference {
             // Some library traits stand for inherent methods, and others are the reference's own.
             if by_impl.is_some() && !self.items().has(found.0, Sort::Impl) {
@@ -112,7 +122,7 @@ impl<'a> BodyScope<'a> {
         }
         if let Some(object) = first_child(types, shared)
             && types.head(object) == Head::Dyn
-            && let Some(found) = at(span, self.scope.find_member(types, object, name))?
+            && let Some(found) = at(span, self.scope.find_member(types, object, name, false))?
             && self.dyn_has(types, object, found.0)
         {
             return self.member_in(types, goals, object, found, segment);
@@ -227,7 +237,7 @@ impl<'a> BodyScope<'a> {
         ensures keeps { self.new ≡ self.old }
         ensures found { IfOk result (HasMember self.old.items) }
     {
-        match self.scope.find_member(types, shared, name)? {
+        match self.scope.find_member(types, shared, name, false)? {
             Some(member) if is_in_library(self.items().find(member.0)) => Ok(member),
             Some(_) => Err(Error::Unsupported(Feature::UnsizedArgument)),
             None => Err(Error::UnknownMember),

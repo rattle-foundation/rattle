@@ -1,0 +1,141 @@
+# Bazel and the Rattle compiler, ready for `bazel test`. Used by every job that checks Rattle's own proofs.
+#
+# Bazel is the release binary, checked against the sha256 written below (the version is the one that
+# rattle/.bazelversion names; the two must agree or the step stops). The compiler is one of:
+#   artifact  built earlier in this very run (the job `rattle-compiler`), downloaded;
+#   cache     the newest compiler that a run on main built and stored; else the pinned seed;
+# and the seed is the release asset named in tools/ci/compiler.json, checked by its sha256.
+# A pull request can read the cache but never write it (see docs/ci.md, "The compiler").
+name: bazel
+description: Installs the pinned Bazel and puts a compiler at rattle/build/rattle.
+inputs:
+  compiler:
+    description: "'artifact', 'cache' or 'seed': where the compiler comes from."
+    default: cache
+  tools:
+    description: The folder (a checkout of the BASE of the change) whose tools/ci says which compiler is pinned.
+    default: trusted
+  root:
+    description: The checkout whose rattle/ folder is tested.
+    default: .
+  artifact:
+    description: The name of the artifact that holds the compiler, for the artifact source.
+    default: rattle-compiler
+  compiler-key:
+    description: >-
+      For the cache source: the exact key of the compiler of main that was built from the tree this run judges against
+      (tools/ci/compiler.py key). Nothing else is taken, and no entry under that key stops the job. Empty: the newest
+      compiler of main, which is only good for a job that asks Bazel questions and runs no test.
+    default: ""
+outputs:
+  tools:
+    description: The folder whose tools/ci is to be used by later steps (the base's copy, or the change's own when the base has none).
+    value: ${{ steps.pick.outputs.dir }}
+  compiler-source:
+    description: Which of the three the compiler came from.
+    value: ${{ steps.place.outputs.source }}
+  compiler-sha256:
+    description: The sha256 of the compiler that is in place.
+    value: ${{ steps.place.outputs.sha256 }}
+runs:
+  using: composite
+  steps:
+    - name: Which copy of the CI tools to trust
+      id: pick
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        # The base of the change has them, except for the one change that brings them: then its own copy is used.
+        if [ -f "$TOOLS/tools/ci/compiler.py" ]; then
+          echo "dir=$TOOLS" >> "$GITHUB_OUTPUT"
+        else
+          echo "dir=." >> "$GITHUB_OUTPUT"
+          echo "The base has no tools/ci/compiler.py: this change's own copy is used (once)." >> "$GITHUB_STEP_SUMMARY"
+        fi
+    - name: Free disk space, which a runner has little of
+      shell: bash
+      run: |
+        df -h / | sed 's/^/before: /'
+        # Large tools that no job here uses: about 25 GB on the Ubuntu image.
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        df -h / | sed 's/^/after:  /'
+        # Ubuntu 24.04 refuses the user namespaces of Bazel's linux-sandbox; this runner is thrown away after the job.
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+    - name: Install Bazel, checked by its sha256
+      shell: bash
+      env:
+        VERSION: 9.3.1
+        SHA256: 7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c
+        ROOT: ${{ inputs.root }}
+      run: |
+        if [ "$(tr -d '[:space:]' < "$ROOT/rattle/.bazelversion")" != "$VERSION" ]; then
+          echo "::error::rattle/.bazelversion names another Bazel than the one pinned in .github/actions/bazel: change both, with the new release's sha256"
+          exit 1
+        fi
+        curl --proto '=https' --tlsv1.2 -fsSL -o bazel "https://github.com/bazelbuild/bazel/releases/download/${VERSION}/bazel-${VERSION}-linux-x86_64"
+        echo "$SHA256  bazel" | sha256sum -c -
+        sudo install -m 755 bazel /usr/local/bin/bazel && rm bazel
+        bazel --version
+    - name: Which seed is pinned
+      id: pin
+      shell: bash
+      env:
+        TOOLS: ${{ steps.pick.outputs.dir }}
+      run: echo "sha256=$(python3 -B "$TOOLS/tools/ci/compiler.py" sha256)" >> "$GITHUB_OUTPUT"
+    - name: The compiler of this run
+      if: ${{ inputs.compiler == 'artifact' }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/compiler
+    - name: The newest compiler that main built
+      id: restore
+      if: ${{ inputs.compiler == 'cache' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/compiler
+        # With a compiler-key that exact entry is the only one that is taken. Without one nothing has the key `-none`, so
+        # the newest entry of the prefix is taken (for a job that only queries); only a run on main stores one.
+        key: ${{ inputs.compiler-key || format('rattle-compiler-{0}-none', steps.pin.outputs.sha256) }}
+        restore-keys: ${{ inputs.compiler-key == '' && format('rattle-compiler-{0}-', steps.pin.outputs.sha256) || '' }}
+    - name: A compiler that is not the one of main's tree judges nothing
+      if: ${{ inputs.compiler == 'cache' && inputs.compiler-key != '' && steps.restore.outputs.cache-hit != 'true' }}
+      shell: bash
+      env:
+        KEY: ${{ inputs.compiler-key }}
+      run: |
+        echo "::error::no compiler of main was stored under $KEY: the one that exists was built from other trees (or is the seed), and tests run against it would judge nothing"
+        exit 1
+    - name: The seed, kept without its archive (643 MB) by a run on main
+      id: seedcache
+      if: ${{ inputs.compiler != 'artifact' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # the very path that .github/actions/compiler saves: a cache entry is found only under the path it was saved from
+        path: ${{ runner.temp }}/seedkept
+        key: rattle-seed-${{ steps.pin.outputs.sha256 }}
+    - name: Put the compiler in place
+      id: place
+      shell: bash
+      env:
+        TOOLS: ${{ steps.pick.outputs.dir }}
+        ROOT: ${{ inputs.root }}
+        MODE: ${{ inputs.compiler }}
+      run: |
+        out="$ROOT/rattle/build/rattle"
+        mkdir -p "$(dirname "$out")"
+        ls -l "$RUNNER_TEMP/compiler" || true
+        # -f, not -x: an artifact does not keep the executable bit; install sets it
+        if [ -f "$RUNNER_TEMP/compiler/rattle" ]; then
+          install -m 755 "$RUNNER_TEMP/compiler/rattle" "$out"
+          source=$MODE
+        else
+          if [ "$MODE" = artifact ]; then echo "::error::the compiler of this run is missing"; exit 1; fi
+          python3 -B "$TOOLS/tools/ci/compiler.py" fetch --out "$out" --cache "$RUNNER_TEMP/seedkept"
+          source=seed
+        fi
+        sum=$(sha256sum "$out" | cut -d' ' -f1)
+        echo "source=$source" >> "$GITHUB_OUTPUT"
+        echo "sha256=$sum" >> "$GITHUB_OUTPUT"
+        echo "Compiler: $source, sha256 $sum" | tee -a "$GITHUB_STEP_SUMMARY"

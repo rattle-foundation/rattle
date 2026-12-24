@@ -1,0 +1,7 @@
+shift: 8 1223344556677880
+shift through a deref: 8 11223344
+shift assigned: fffffffffffffff0
+bound: u64 1122334455667788
+later use: 88
+same: 1122334455667788
+cast again: 5

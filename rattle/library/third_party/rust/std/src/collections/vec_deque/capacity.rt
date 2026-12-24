@@ -31,6 +31,7 @@ impl<T> VecDeque<T> {
 
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError>
         ensures { self.new ≡ self.old }
+        ensures fits { result ≡ Ok tt → length self.old + additional < 2 ^ usize_bits }
     {
         let (len, capacity) = (self.len(), self.capacity());
         if additional <= capacity - len {
@@ -42,6 +43,7 @@ impl<T> VecDeque<T> {
 
     pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), AllocError>
         ensures { self.new ≡ self.old }
+        ensures fits { result ≡ Ok tt → length self.old + additional < 2 ^ usize_bits }
     {
         let len = self.len();
         if additional <= self.capacity() - len {

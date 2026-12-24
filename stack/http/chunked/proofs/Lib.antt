@@ -4,6 +4,12 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Runs
 pub mod Feed
 pub mod Split
+pub mod Trailers
+pub mod Accepts
+pub mod Reads
+pub mod Unique
+pub mod Conforms
+pub mod Witnesses
 
 from Rattle.core.specs.Lemmas.Auto use auto
 

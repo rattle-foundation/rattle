@@ -23,6 +23,10 @@ pub enum Error {
     UnsizedArgument,
 
     Mixed(Mixing),
+    /// A type that has its own `nth` becomes a `dyn Iterator`, which has none.
+    DynSkipsNth(Ty),
+    /// A type that has its own `nth_back` becomes a `dyn DoubleEndedIterator`, which has none.
+    DynSkipsNthBack(Ty),
     /// A type holds one impl, and a bound or a `dyn` leads to another.
     OtherImpl,
     /// `self.method()` in a named impl, for a method of that name's.

@@ -1,0 +1,92 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// A type without its own `nth` can be a `dyn Iterator`, and `nth` on the `dyn` steps through `next`, which is what
+// the default `nth` does. So can a type with an own `size_hint`, and a `dyn DoubleEndedIterator` has the default
+// `nth_back`. A proof run adds a header for each default that an impl leaves out; none of them may count as an own `nth`.
+
+struct Plain(u32);
+
+impl Iterator for Plain {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        self.0 = self.0.wrapping_add(1);
+        println!("next {}", self.0);
+        Some(self.0)
+    }
+}
+
+struct Wrap<I>(I);
+
+impl<I: Iterator> Iterator for Wrap<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<I::Item> {
+        self.0.next()
+    }
+}
+
+struct Hinted(u32);
+
+impl Iterator for Hinted {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        self.0 = self.0.wrapping_add(1);
+        Some(self.0)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (3, Some(5))
+    }
+}
+
+struct Span(u32, u32);
+
+impl Iterator for Span {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        if self.0 < self.1 {
+            self.0 = self.0.wrapping_add(1);
+            Some(self.0.wrapping_sub(1))
+        } else {
+            None
+        }
+    }
+}
+
+impl DoubleEndedIterator for Span {
+    fn next_back(&mut self) -> Option<u32> {
+        if self.0 < self.1 {
+            self.1 = self.1.wrapping_sub(1);
+            Some(self.1)
+        } else {
+            None
+        }
+    }
+}
+
+fn main() {
+    let mut plain = Plain(0);
+    let dynamic: &mut dyn Iterator<Item = u32> = &mut plain;
+    println!("{:?}", dynamic.nth(2));
+
+    let mut boxed: Box<dyn Iterator<Item = u32>> = Box::new(0..10);
+    println!("{:?}", boxed.nth(3));
+
+    let mut taken: Box<dyn Iterator<Item = u32>> = Box::new(Plain(10).take(9));
+    println!("{:?}", taken.nth(1));
+
+    let mut wrapped: Box<dyn Iterator<Item = u32>> = Box::new(Wrap(Plain(20)));
+    println!("{:?}", wrapped.nth(1));
+
+    let mut hinted: Box<dyn Iterator<Item = u32>> = Box::new(Hinted(0));
+    println!("{:?} {:?}", hinted.size_hint(), hinted.nth(1));
+
+    let mut span: Box<dyn DoubleEndedIterator<Item = u32>> = Box::new(Span(0, 10));
+    println!("{:?} {:?}", span.nth_back(2), span.next());
+}

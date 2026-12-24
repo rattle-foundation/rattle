@@ -1,0 +1,8 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+fn main() -> u8 {
+    let first = high::apply(high::Operation::Add(6), low::weigh(low::VALUES[0]));
+    let second = high::apply(high::Operation::Keep, low::weigh(low::VALUES[2]));
+    if first == 9 && second == 7 { 0 } else { 1 }
+}

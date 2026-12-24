@@ -1,4 +1,4 @@
-# zizmor's configuration. One finding is accepted, on purpose:
+# zizmor's configuration. Two findings are accepted, on purpose:
 #
 # tasks.yml listens to `issue_comment`, which zizmor calls a dangerous trigger because such a
 # workflow can run with a write token on text that a stranger wrote. This one is safe by
@@ -7,7 +7,13 @@
 # bots are ignored, and the token is the workflow's own, with issues write and nothing else
 # (see the header of the workflow, and the test in tools/tasks that reads it). The line below
 # names the trigger itself, so a second dangerous trigger anywhere else is still a finding.
+#
+# `self-repository` asks for a newer spelling of `./.github/actions/NAME`; the local composite
+# actions here are used from a checkout at the workspace root on purpose (the jobs that check out
+# two trees say so).
 rules:
   dangerous-triggers:
     ignore:
       - tasks.yml:15
+  self-repository:
+    disable: true

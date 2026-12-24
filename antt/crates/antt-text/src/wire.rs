@@ -30,6 +30,10 @@ pub struct Out {
     bytes: Vec<u8>,
     /// the shared values written so far, each with its number: by address and type, since empty lists of several types may lie at one address
     shared: Map<(usize, std::any::TypeId), u64>,
+    /// one holder of each shared value, kept until the writing is done: a value
+    /// written from a temporary would otherwise be freed, and a different value
+    /// of the same type could take its address and be read as the first
+    kept: Vec<Box<dyn std::any::Any>>,
     /// shared texts go by what they say, so that the bytes do not show which holders happened to share one
     texts: TextMap<Arc<str>, usize>,
     depth: u32,
@@ -100,12 +104,14 @@ impl Out {
     fn shared<T: ?Sized + 'static>(
         &mut self,
         address: usize,
+        keep: Box<dyn std::any::Any>,
         put: impl FnOnce(&mut Out) -> Option<()>,
     ) -> Option<()> {
         let address = (address, std::any::TypeId::of::<T>());
         if let Some(&number) = self.shared.get(&address) {
             return number.put(self);
         }
+        self.kept.push(keep);
         0u64.put(self)?;
         put(self)?;
         self.shared.insert(address, self.shared.len() as u64 + 1);
@@ -234,7 +240,7 @@ impl Wire for Arc<str> {
     fn put(&self, to: &mut Out) -> Option<()> {
         let address = Arc::as_ptr(self).cast::<u8>().addr();
         let first = *to.texts.entry(Arc::clone(self)).or_insert(address);
-        to.shared::<str>(first, |to| to.text(self))
+        to.shared::<str>(first, Box::new(Arc::clone(self)), |to| to.text(self))
     }
 
     fn take(from: &mut In<'_>) -> Option<Arc<str>> {
@@ -254,7 +260,11 @@ impl Wire for antt_bytes::reads::ReadKind {
 
 impl<T: Wire + 'static> Wire for Arc<[T]> {
     fn put(&self, to: &mut Out) -> Option<()> {
-        to.shared::<[T]>(Arc::as_ptr(self).cast::<u8>().addr(), |to| to.list(self))
+        to.shared::<[T]>(
+            Arc::as_ptr(self).cast::<u8>().addr(),
+            Box::new(Arc::clone(self)),
+            |to| to.list(self),
+        )
     }
 
     fn take(from: &mut In<'_>) -> Option<Arc<[T]>> {
@@ -264,7 +274,7 @@ impl<T: Wire + 'static> Wire for Arc<[T]> {
 
 impl<T: Wire + 'static> Wire for Arc<T> {
     fn put(&self, to: &mut Out) -> Option<()> {
-        to.shared::<T>(Arc::as_ptr(self).addr(), |to| {
+        to.shared::<T>(Arc::as_ptr(self).addr(), Box::new(Arc::clone(self)), |to| {
             to.one_deeper(|to| T::put(self, to))
         })
     }
@@ -506,5 +516,49 @@ mod tests {
         assert!(bytes_of(&deep(DEEPEST - 1)).is_some() && bytes_of(&deep(DEEPEST)).is_none());
         // (a list that claims more than the bytes hold takes no more room than they could fill)
         assert!(value_of::<Vec<u64>>(&bytes_of(&(u64::MAX >> 1)).expect("a number")).is_none());
+    }
+    #[test]
+    fn a_freed_temporary_does_not_alias_the_next_shared_value() {
+        // Each temporary is dropped as soon as it is written. The second may
+        // land at the first one's address; it must still be written in full.
+        struct TwoTemporaries;
+        impl Wire for TwoTemporaries {
+            fn put(&self, to: &mut Out) -> Option<()> {
+                Arc::<[u64]>::from([111; 4]).put(to)?;
+                Arc::<[u64]>::from([222; 4]).put(to)
+            }
+            fn take(from: &mut In<'_>) -> Option<Self> {
+                let _ = <(Arc<[u64]>, Arc<[u64]>)>::take(from)?;
+                Some(TwoTemporaries)
+            }
+        }
+        let bytes = bytes_of(&TwoTemporaries).expect("carried");
+        let (first, second): (Arc<[u64]>, Arc<[u64]>) = value_of(&bytes).expect("read back");
+        assert_eq!(&*first, [111; 4]);
+        assert_eq!(&*second, [222; 4]);
+    }
+
+    #[test]
+    fn a_shared_value_is_held_until_the_writing_is_done() {
+        // The test above reads back a wrong value only if the allocator hands the
+        // freed address out again. This one asks whether it was freed at all.
+        struct Temporaries;
+        impl Wire for Temporaries {
+            fn put(&self, to: &mut Out) -> Option<()> {
+                let list = Arc::<[u64]>::from([111; 4]);
+                let one = Arc::new(222u64);
+                let held = (Arc::downgrade(&list), Arc::downgrade(&one));
+                list.put(to)?;
+                one.put(to)?;
+                drop((list, one));
+                assert!(held.0.upgrade().is_some(), "the list was freed");
+                assert!(held.1.upgrade().is_some(), "the number was freed");
+                Some(())
+            }
+            fn take(_: &mut In<'_>) -> Option<Self> {
+                None
+            }
+        }
+        bytes_of(&Temporaries).expect("carried");
     }
 }

@@ -39,3 +39,27 @@ fn a_setting_that_is_off_is_left_out() {
         assert!(!settings.contains(&String::from(off)));
     }
 }
+
+#[test]
+fn a_crate_for_windows_has_windows_values() {
+    let mut configuration = Configuration::without_features(Tests::Erased);
+    configuration.is_windows = true;
+    let settings = configuration.settings();
+    for on in [
+        "windows",
+        "target_os=\"windows\"",
+        "target_family=\"windows\"",
+        "target_vendor=\"pc\"",
+        "target_env=\"msvc\"",
+    ] {
+        assert!(holds(&configuration, on));
+        assert!(settings.contains(&String::from(on)));
+    }
+    for off in ["unix", "target_os=\"linux\"", "target_family=\"unix\"", "target_vendor=\"unknown\""] {
+        assert!(!holds(&configuration, off));
+        assert!(!settings.contains(&String::from(off)));
+    }
+    for setting in &settings {
+        assert!(holds(&configuration, setting.as_str()));
+    }
+}

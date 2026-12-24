@@ -1,0 +1,58 @@
+# The Python example with a library that the Rattle compiler built: //examples/python:shared goes into the
+# wheel, which is installed and then tested with NumPy (rattle/examples/python/test_wheel.py).
+name: python-wheel
+
+on:
+  push:
+    branches: [main]
+    paths: ["rattle/examples/python/**", ".github/workflows/python-wheel.yml"]
+  pull_request:
+    paths: ["rattle/examples/python/**", ".github/workflows/python-wheel.yml"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: python-wheel-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  wheel:
+    name: Python wheel and NumPy, Rattle-built library
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tools that say which compiler is trusted come from the tip of the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref || github.sha }}
+          path: trusted
+          sparse-checkout: |
+            tools/ci
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/bazel
+        with:
+          compiler: cache
+      - name: Build the kernel library with the Rattle compiler
+        working-directory: rattle
+        run: |
+          bazel build //examples/python:shared
+          file=$(bazel cquery //examples/python:shared --output=files)
+          library="$(bazel info execution_root)/$file"
+          test -f "$library"
+          sha256sum "$library"
+          echo "RATTLE_PY_LIBRARY=$library" >> "$GITHUB_ENV"
+      - name: Build the wheel around that library, install it, test it with NumPy
+        run: |
+          python -m pip install --require-hashes -r rattle/examples/python/requirements-test.txt
+          # without it, rustc would build the library and the test would still pass
+          test -n "$RATTLE_PY_LIBRARY"
+          python rattle/examples/python/test_wheel.py -v

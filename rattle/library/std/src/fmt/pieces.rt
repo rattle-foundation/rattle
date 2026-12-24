@@ -155,21 +155,29 @@ impl<'a, P, W: Takes<P>> Takes<&'a Arguments<P>> for W {
     }
 }
 
-impl<P> Display for Arguments<P>
+impl<P: Pieces> Display for Arguments<P>
 where
     String: Takes<P>,
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        <String as Takes<P>>::write_pieces(&self.pieces, f)
+        // A text with no hole is written whole, even if it is empty, as Rust does.
+        match self.pieces.as_literal() {
+            Some(text) => f.write_str(text),
+            None => <String as Takes<P>>::write_pieces(&self.pieces, f),
+        }
     }
 }
 
-impl<P> Debug for Arguments<P>
+impl<P: Pieces> Debug for Arguments<P>
 where
     String: Takes<P>,
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        <String as Takes<P>>::write_pieces(&self.pieces, f)
+        // A text with no hole is written whole, even if it is empty, as Rust does.
+        match self.pieces.as_literal() {
+            Some(text) => f.write_str(text),
+            None => <String as Takes<P>>::write_pieces(&self.pieces, f),
+        }
     }
 }
 
@@ -223,14 +231,22 @@ impl<'a, W: Write> Takes<&'a dyn AnyArguments> for W {
 impl Display for &dyn AnyArguments {
     #[partial]
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        self.write_all_pieces(f)
+        // A text with no hole is written whole, even if it is empty, as Rust does.
+        match self.as_str() {
+            Some(text) => f.write_str(text),
+            None => self.write_all_pieces(f),
+        }
     }
 }
 
 impl Debug for &dyn AnyArguments {
     #[partial]
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        self.write_all_pieces(f)
+        // A text with no hole is written whole, even if it is empty, as Rust does.
+        match self.as_str() {
+            Some(text) => f.write_str(text),
+            None => self.write_all_pieces(f),
+        }
     }
 }
 

@@ -62,3 +62,9 @@ alias(
     name = "gcm",
     actual = "//gcm",
 )
+
+# The bit-sliced AES (FIPS 197), proved against the specification of //gcm. Its crate is in aes/, for the same reason.
+alias(
+    name = "aes",
+    actual = "//aes",
+)

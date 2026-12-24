@@ -442,7 +442,7 @@ fn build_stamp() -> &'static (String, Option<String>) {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_nanos());
-                let this = format!("unidentified-{}-{now}", std::process::id());
+                let this = format!("unidentified-{}-{now}", process_id());
                 (format!("src-{sources}.{this}"), Some(why))
             }
         }
@@ -453,7 +453,7 @@ fn build_stamp() -> &'static (String, Option<String>) {
 /// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
 /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
 /// there is none to read, and what to do about it.
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_family = "wasm")))]
 fn linker_build_id() -> Result<String, String> {
     let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
         format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")
@@ -461,6 +461,13 @@ fn linker_build_id() -> Result<String, String> {
     build_id_of(&mut exe).ok_or_else(|| {
         "its executable has no build id that antt can read, which is the one a linker writes into a 64-bit little-endian ELF file. antt's cargo build asks for one on Linux (crates/antt/build.rs); under another build system, pass -Wl,--build-id to the compiler driver that links".to_string()
     })
+}
+
+/// WebAssembly (WASI): a module cannot read its own bytes, so the build id is the name of the target. The sources' stamp ([`SOURCE_STAMP`]) is in the stamp too, and the cache that a
+/// module reads is made by this same module, so two modules built from the same sources by other flags must not share a cache folder: whoever builds one makes its cache with it.
+#[cfg(target_family = "wasm")]
+fn linker_build_id() -> Result<String, String> {
+    Ok("wasm32-wasip1".to_string())
 }
 
 /// The running executable's build id on macOS, in hex: the UUID that the linker writes
@@ -565,7 +572,7 @@ fn repro_hash_of(image: impl Fn(u32, usize) -> Option<Vec<u8>>) -> Option<String
 /// linked without a build id, and for one whose headers do not hold together. It is the note
 /// named `GNU` of type 3 in a `PT_NOTE` segment. Three reads where the first such segment holds it:
 /// the file header, the table of program headers, the segment.
-#[cfg(any(not(any(target_os = "macos", windows)), test))]
+#[cfg(any(not(any(target_os = "macos", windows, target_family = "wasm")), test))]
 fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String> {
     use std::io::SeekFrom;
     let u16_at =
@@ -620,7 +627,7 @@ fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String
 
 /// The build id among `notes`. Each note has the lengths of its name and its contents and its type, four bytes each,
 /// then the name and the contents, each followed by padding up to an offset that is a multiple of `to`.
-#[cfg(any(not(any(target_os = "macos", windows)), test))]
+#[cfg(any(not(any(target_os = "macos", windows, target_family = "wasm")), test))]
 fn build_id_among(notes: &[u8], to: usize) -> Option<String> {
     const NT_GNU_BUILD_ID: usize = 3;
     let u32_at =
@@ -637,6 +644,14 @@ fn build_id_among(notes: &[u8], to: usize) -> Option<String> {
         }
         p = pad(contents + len)?;
     }
+}
+
+/// This process's id, for the names of temporary files. WebAssembly (WASI) has no processes, and `std::process::id` panics there: the module is always process 1.
+pub(crate) fn process_id() -> u32 {
+    #[cfg(target_family = "wasm")]
+    return 1;
+    #[cfg(not(target_family = "wasm"))]
+    return std::process::id();
 }
 
 /// Whether this process could tell which build it is ([`build_stamp`]). When it could not,

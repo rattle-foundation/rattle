@@ -1,0 +1,35 @@
+{
+  "release": "Preview 3",
+  "date": "2026-12-26",
+  "theorems": {
+    "passed": null,
+    "total": null
+  },
+  "test_programs": {
+    "passed": null,
+    "total": null
+  },
+  "vs_rust": {
+    "binary_trees": null,
+    "wordcount": null,
+    "sha256": null,
+    "numbers": null,
+    "sieve": null,
+    "nbody": null,
+    "sort": null,
+    "matmul": null
+  },
+  "packages_of_others": {
+    "build": null,
+    "prove": null,
+    "total": null
+  },
+  "download_mb": null,
+  "seconds_to_first_proof": null,
+  "hello_build_seconds": {
+    "linux_dev": null,
+    "linux_release": null,
+    "windows_dev": null,
+    "windows_release": null
+  }
+}

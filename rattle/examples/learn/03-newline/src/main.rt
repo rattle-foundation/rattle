@@ -1,0 +1,24 @@
+ghost { from native.List use get_elem? };
+
+/// The place of the first newline in `data`, or `None` if there is none.
+#[total]
+fn first_newline(data: &[u8]) -> Option<usize>
+    ensures found { (i : ℕ) → result ≡ Some i → get_elem? data.now i ≡ Some 10 }
+    ensures first { (i j : ℕ) → result ≡ Some i → j < i → get_elem? data.now j ≢ Some 10 }
+    ensures none { result ≡ None → (j : ℕ) → get_elem? data.now j ≢ Some 10 }
+{
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] == b'\n' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[unconfined]
+fn main() {
+    println!("{:?}", first_newline(b"GET /\nHost: x\n"));
+    println!("{:?}", first_newline(b"no line end"));
+}

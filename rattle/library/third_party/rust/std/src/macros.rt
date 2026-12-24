@@ -198,20 +198,21 @@ macro_rules! debug_assert_ne {
     ($($input:tt)*) => { $crate::if_debug_assertions!({ $crate::assert_ne!($($input)*) }) };
 }
 
-/// The `match` is a statement, so that its temporaries end here in every edition.
+/// The `match` is a statement, so that its temporaries end here in every edition. Its names are Rust's: a constant
+/// of the caller's with one of them would be the pattern, in both.
 #[macro_export]
 macro_rules! assert_comparison {
     ($operator:tt $text:tt, $left:expr, $right:expr, $note:expr) => {{
         match (&$left, &$right) {
-            (left, right) => if *left $operator *right {} else {
-                $crate::rt::comparison_failed($text, &left, &right, $note)
+            (left_val, right_val) => if *left_val $operator *right_val {} else {
+                $crate::rt::comparison_failed($text, &left_val, &right_val, $note)
             },
         };
     }};
     ($operator:tt $text:tt, $left:expr, $right:expr) => {{
         match (&$left, &$right) {
-            (left, right) => if *left $operator *right {} else {
-                $crate::rt::plain_comparison_failed($text, &left, &right)
+            (left_val, right_val) => if *left_val $operator *right_val {} else {
+                $crate::rt::plain_comparison_failed($text, &left_val, &right_val)
             },
         };
     }};

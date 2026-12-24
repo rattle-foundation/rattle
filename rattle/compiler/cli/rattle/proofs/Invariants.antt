@@ -18,7 +18,7 @@ pub from Rattle.rattle.crate.invariants.Build.Crates {𝓁} use
 pub from Rattle.rattle.crate.invariants.Build.Executable {𝓁} use
     build-executable-impl-Executable-patch, build-executable-impl-Executable-take_patchable
 pub from Rattle.rattle.crate.invariants.Build {𝓁} use
-    build-impl-Build-add_at_once, build-impl-Build-add_in_turn
+    build-impl-Build-add_at_once, build-impl-Build-add_in_turn, build-note_unproved
 pub from Rattle.rattle.crate.invariants.Build.Incremental {𝓁} use build-incremental-impl-Build-serve
 pub from Rattle.rattle.crate.invariants.Build.Jobs {𝓁} use build-jobs-run_all
 pub from Rattle.rattle.crate.invariants.Build.Round {𝓁} use

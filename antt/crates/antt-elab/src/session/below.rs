@@ -295,6 +295,12 @@ fn hold_open(path: &std::path::Path) -> Option<std::fs::File> {
     std::fs::File::open(path).ok()
 }
 
+/// On WebAssembly (WASI) no folder is held: the files do not change while a check runs, and a folder has no id to tell it by.
+#[cfg(target_family = "wasm")]
+fn hold_open(_: &std::path::Path) -> Option<std::fs::File> {
+    None
+}
+
 #[cfg(windows)]
 fn hold_open(path: &std::path::Path) -> Option<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
@@ -407,6 +413,8 @@ impl Lower {
         };
         // (both handles are open when the ids are asked for, and a file that has a handle open keeps its id: so equal ids are one folder.
         // The folder that is held may be renamed and removed meanwhile ([`hold_open`]).)
+        #[cfg(target_family = "wasm")]
+        let stayed = |_: &Below, _: &std::fs::File| true;
         #[cfg(windows)]
         let stayed = |b: &Below, open: &std::fs::File| {
             let id = |it: &std::fs::File| antt_process_sys::file_id(it);
@@ -772,16 +780,33 @@ pub(crate) const CARRIED: &str = "carried";
 fn beside_the_parts(dir: &std::path::Path, which: &str) -> std::path::PathBuf {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.map_or(0, |since| since.as_nanos());
-    dir.join(format!("{CARRIED}.{which}.{}.{now:x}", std::process::id()))
+    dir.join(format!(
+        "{CARRIED}.{which}.{}.{now:x}",
+        crate::artifact::process_id()
+    ))
 }
 
-/// Takes the folder of parts out of `dir` by one rename, so that its sum never lies over only some of its files.
+/// Takes the folder of parts out of `dir` by one rename, so that its sum never lies over only some of its files. An error means that it lies there still:
+/// what can't be removed under its new name is left, since nothing reads it.
 pub(crate) fn remove_the_parts(dir: &std::path::Path) -> std::io::Result<()> {
     let old = beside_the_parts(dir, "old");
     match std::fs::rename(dir.join(CARRIED), &old) {
-        Ok(()) => std::fs::remove_dir_all(old),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+        Ok(()) => {
+            let _ = std::fs::remove_dir_all(old);
+            Ok(())
+        }
+        // (`dir` may be a file, and then nothing lies in it. The error's kind doesn't tell, since a file in the way of the new name gives the same.)
+        Err(e) => match std::fs::symlink_metadata(dir.join(CARRIED)) {
+            Err(gone)
+                if matches!(
+                    gone.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(())
+            }
+            _ => Err(e),
+        },
     }
 }
 

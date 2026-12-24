@@ -1,0 +1,28 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The twin of `spawn.rt` for `--target x86_64-windows`. Windows starts a program with `CreateProcessW`, which is
+//! not written yet, so every start is refused, with a message that says so. Nothing is started and nothing is
+//! done by halves.
+
+use crate::io::{self, Error, message};
+use crate::process::child::Child;
+use crate::process::command::Command;
+
+/// Refuses: this build of `std` can't start a program on Windows yet.
+#[partial]
+#[unconfined]
+pub(crate) fn start(_command: &Command, _capture: bool) -> io::Result<Child> {
+    Err(unsupported())
+}
+
+#[partial]
+#[unconfined]
+pub(crate) fn wait_for(_pid: i32, _options: u32) -> io::Result<Option<i32>> {
+    Err(unsupported())
+}
+
+#[partial]
+fn unsupported() -> Error {
+    Error::with_message(message!(Unsupported, "starting a process is not supported on Windows yet"))
+}

@@ -3,6 +3,8 @@
 -- A chunked body (RFC 9112 section 7.1) read one byte at a time, with the decoder's limits. `run` is the whole
 -- specification: `Decoder::feed` copies data in blocks, and its contract says that it does what `run` does.
 
+pub mod Grammar
+
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.chunked.types use
     Blanks, BodyTooLarge, Data, DataCr, DataLf, Decoder, Done, EndLf, Error, Extension, Limits, LineTooLong,

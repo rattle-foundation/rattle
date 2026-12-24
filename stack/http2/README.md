@@ -50,3 +50,22 @@ stack/test.sh http2
 ```
 
 They check RFC 7541 Appendix C.1 integer vectors, the C.3, C.4 and C.5 header blocks byte for byte, a 50-block round trip with the tables kept equal, and overflow handling, all 256 byte values through Huffman encode/decode, invalid Huffman padding and explicit EOS rejection, and static/dynamic table indexing and eviction rules. For frames: every type round-trips byte for byte, a cut frame waits, and each refusal named above returns its error code. For streams: requests walk the states, identifier, concurrency and closed-stream rules, both receive windows, released bytes, send capacity and a shrinking initial window. For a connection: a GET from preface to response, bad prefaces, CONTINUATION rules, PING/SETTINGS/RST/GOAWAY handling, a refused stream that keeps the tables in step, broken header blocks, request-body windows and padding, and responses cut to the client's frame size and windows.
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh frame 1200   # or block, encode, primitives; from this folder
+```
+
+Four libFuzzer targets, built with rustc and linked with the libFuzzer of clang (no crate). Each checks more than the absence of a panic:
+
+| Target | Reads | Checks |
+|---|---|---|
+| `frame` | any bytes as frames | the same frames and error when the bytes come in pieces; each frame written and read again is the same |
+| `block` | any bytes as header blocks, one after another | the dynamic table stays within its limits and the list within its size limit; each list written and read again is the same |
+| `encode` | header lists and table size changes | each block reads back as its list, with equal tables on both sides; blocks joined read as the lists joined |
+| `primitives` | any bytes as Huffman strings and integers | what is coded comes back; the Huffman reader takes only the coding its writer makes |
+
+**None of the four has run yet**, or been linked: they only type-check.
+
+rustc 1.100.1 crashes with the coverage flags of `run.sh`; `RUSTUP_TOOLCHAIN=1.90.0` works.

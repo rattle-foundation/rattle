@@ -1,0 +1,8 @@
+{
+ "about": "Seconds that one Bazel target takes on a GitHub runner (4 CPUs, 16 GB), scaled from the time of whole shards, because GitHub gives no time per target. A proof: about 120 s in a shard of 19 (14 shards of pull request 240, run 51236800267: 25 to 66 min for 19 or 20 targets), 56 to 114 s in a shard of 77 to 102 (night run 51218570719: 72, 134, 146 min); a test: 8 to 12 s in a shard of 156 (run 51223177244), 5 to 6.6 s in a shard of 552 (night run 51218570719). The defaults are scaled to the sizes that a pull request cuts. Proofs that need the whole compiler's proofs are found in the dependency graph and get a shard of their own (bazel_select.py). A package prefix under 'packages' overrides the default. See docs/ci.md.",
+ "defaults": {
+  "tests": 7,
+  "proofs": 100
+ },
+ "packages": {}
+}

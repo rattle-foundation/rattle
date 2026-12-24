@@ -1,0 +1,7 @@
+error: `Counter` can't become a `dyn Iterator`: it is, or wraps, a type with its own `nth`, and its own `nth` would not be called through `dyn Iterator`; write the type that is needed, or a generic parameter
+  --> dyn_own_nth.rs:27:50
+   |
+27 |     let dynamic: &mut dyn Iterator<Item = u32> = &mut counter;
+   |                                                  ^^^^^^^^^^^^
+
+found 1 error

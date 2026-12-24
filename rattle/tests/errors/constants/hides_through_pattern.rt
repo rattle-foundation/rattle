@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A pattern that names a failed constant gives no error of its own.
+
+const LIMIT: u8 = 1 / 0;
+
+fn classify(value: u8) -> u8 {
+    match value {
+        LIMIT => 1,
+        _ => 2,
+    }
+}
+
+fn wrong() -> u8 {
+    true
+}
+
+fn main() {}

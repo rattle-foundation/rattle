@@ -5,6 +5,7 @@
 //! build accepts.
 
 use cli::render::printable;
+use object::Rope;
 use prover::Import;
 
 const HEADING: &str =
@@ -82,4 +83,45 @@ fn describe(import: &Import, text: &mut String) {
         text.push_str(&format!("    {}\n", printable(line)));
     }
     text.push('\n');
+}
+
+const PRIME_1: u64 = 0x0000_0100_0000_01b3;
+const PRIME_2: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// The list, with a first line that names the executable that it is about: its length and two 64-bit hashes
+/// of its bytes (FNV-1a with two multipliers), so that a list beside another executable can be told, whatever
+/// else wrote it. `cargo rattle` checks the SHA-256 of the executable on top. The hash is of the bytes alone,
+/// so a hole counts as the zeros that it holds.
+#[never_panics]
+pub fn of_executable(bytes: &Rope, list: &str) -> String {
+    let (mut first, mut second) = (0xcbf2_9ce4_8422_2325_u64, 0x8422_2325_cbf2_9ce4_u64);
+    for run in bytes.runs() {
+        let (data, zeros) = run.parts();
+        for byte in data {
+            first = (first ^ u64::from(*byte)).wrapping_mul(PRIME_1);
+            second = (second ^ u64::from(*byte)).wrapping_mul(PRIME_2);
+        }
+        // A zero byte only multiplies.
+        let zeros = u64::try_from(zeros).unwrap_or(u64::MAX);
+        first = first.wrapping_mul(power(PRIME_1, zeros));
+        second = second.wrapping_mul(power(PRIME_2, zeros));
+    }
+    format!(
+        "executable: {} bytes, hash {first:016x}{second:016x}\n{list}",
+        bytes.len()
+    )
+}
+
+/// `base` to the `count`, modulo 2^64.
+#[never_panics]
+fn power(base: u64, count: u64) -> u64 {
+    let (mut result, mut square, mut left) = (1_u64, base, count);
+    while left > 0 {
+        if left & 1 == 1 {
+            result = result.wrapping_mul(square);
+        }
+        square = square.wrapping_mul(square);
+        left >>= 1;
+    }
+    result
 }

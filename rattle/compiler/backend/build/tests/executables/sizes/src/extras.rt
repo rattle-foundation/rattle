@@ -5,12 +5,14 @@
 
 use crate::LEVELS;
 use crate::samples::Use::{Call, CallMethodOf, CallThroughPointer, PointTo};
-use crate::samples::{FLOAT, Use, WIDE, WORD, empty_enum, id, impl_for, program, static_pointer};
-use crate::steps::{Level, O3, defines, finish, pieces};
+use crate::samples::{
+    FLOAT, Use, WIDE, WORD, empty_enum, forking, id, impl_for, program, static_pointer,
+};
+use crate::steps::{Level, O3, defines, finish, finish_beside, pieces};
 use base::ItemId;
 use codegen::{BuildError, Unit};
 use mir::Ty;
-use object::Symbol;
+use object::{Runtime, Symbol};
 use pool::Pool;
 
 const FUNCTIONS: [(&str, Ty); 7] = [
@@ -43,6 +45,7 @@ pub fn check(pool: &Pool) {
             show_without(name, needed, level, &mut backend, pool);
         }
         show_wide(name, level, &mut backend, pool);
+        show_fork(name, level, &mut backend, pool);
     }
 }
 
@@ -131,6 +134,30 @@ fn show_wide(name: &str, level: Level, backend: &mut O3, pool: &Pool) {
             name, case, thunk, descriptor, found
         );
     }
+}
+
+/// A call that no proof covers: the link that a theorem covers refuses it and names the call, and the same
+/// link with the routines beside the code builds it.
+fn show_fork(name: &str, level: Level, backend: &mut O3, pool: &Pool) {
+    let whole = forking();
+    let Ok(code) = pieces(&whole, &whole, level, backend, pool) else {
+        return;
+    };
+    let refused = match finish(forking(), code, pool) {
+        Err(BuildError::Link(link::Error::UnknownTarget(
+            _,
+            Symbol::Runtime(Runtime::SystemCall(call)),
+        ))) => match runtime::unproved_call_named(call.to_bits()) {
+            Some(call) => format!("refused, names `{}`", call),
+            None => String::from("refused, names a call that a theorem covers"),
+        },
+        other => outcome(other),
+    };
+    let Ok(code) = pieces(&whole, &whole, level, backend, pool) else {
+        return;
+    };
+    let found = outcome(finish_beside(whole, code, pool));
+    println!("{} fork: {}; with the routines beside it: {}", name, refused, found);
 }
 
 fn outcome(verdict: Result<(), BuildError>) -> String {

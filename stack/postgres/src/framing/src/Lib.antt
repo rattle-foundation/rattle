@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where the first PostgreSQL message in a buffer ends, and which headers are refused.
+--
+-- Read `Says` in `Frame`, and then the statements of `step_says`, `says_step` and `step_message`.
+
+pub mod Frame
+pub mod Cases

@@ -4,7 +4,7 @@
 //! A function's name has a type of its own, which takes no space: that of a closure that calls it.
 //!
 //! A call of such a value, or a pointer made from it, names the function itself. A name stays a pointer
-//! in a constant, behind a `dyn`, and if its function is `async` or `unsafe` or has a `pin` parameter.
+//! behind a `dyn`, and if its function is `async` or `unsafe` or has a `pin` parameter.
 
 ghost { from Rattle.typeck.specs.Ids use Builds, Grows, HasAnyTy, HasExpr, HasTy };
 ghost { from RattleLemmas.Options use IfSome };
@@ -110,10 +110,6 @@ impl Checker<'_> {
         requires { HasExpr self.old.cx name }
         ensures { Builds self.old.cx self.new.cx result }
     {
-        // A constant's type is written, and so can't be this one.
-        if self.is_constant {
-            return name;
-        }
         for index in 0..self.named_functions.len() {
             if let Some(same) = self.as_earlier_name(name, index) {
                 return same;

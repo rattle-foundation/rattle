@@ -1,0 +1,166 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Runs single x86-64 instructions on this processor, for compare.py. An input line is `CODE FLAGS R0 .. R15 M0 .. M3`
+// in hexadecimal: the bytes of one instruction, RFLAGS, the registers in the order of their numbers, and the 32
+// bytes of memory at WINDOW as four little-endian numbers. The output line is `EXCEPTION FLAGS R0 .. M3` after it,
+// where EXCEPTION is `none` or the vector in decimal. The first line of output names the processor.
+//
+// RSP (R4) stays the processor's own and is printed as 0, so no case may use it.
+#define _GNU_SOURCE  // for the registers in ucontext_t
+#include <cpuid.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <signal.h>
+#include <sys/mman.h>
+#include <ucontext.h>
+#include <unistd.h>
+#endif
+
+enum { STATUS = 0x8D5 };  // CF, PF, AF, ZF, SF and OF
+
+// The same addresses as in Main.lean and compare.py. The window is 16 bytes at the end of one page and 16 at the
+// start of the next, and nothing else in the two pages may change.
+enum { CODE = 0x20000000, DATA = 0x20010000, PAGE = 4096, WINDOW = PAGE - 16, WORDS = 4, NUMBERS = 17 + WORDS };
+
+struct state {
+  uint64_t r[16];
+  uint64_t flags;   // at 128
+  uint64_t rsp;     // at 136: the stack of `enter`
+  uint8_t *target;  // at 144
+} state __asm__("oracle_state");
+
+void enter(void) __asm__("oracle_enter");
+extern char leave[] __asm__("oracle_leave");
+
+#define EACH(DO) \
+  DO(0, rax) DO(8, rcx) DO(16, rdx) DO(24, rbx) DO(40, rbp) DO(48, rsi) DO(56, rdi) DO(64, r8) DO(72, r9) \
+  DO(80, r10) DO(88, r11) DO(96, r12) DO(104, r13) DO(112, r14) DO(120, r15)
+#define LOAD(at, reg) "movq oracle_state+" #at "(%rip), %" #reg "\n"
+#define SAVE(at, reg) "movq %" #reg ", oracle_state+" #at "(%rip)\n"
+
+// MOV, PUSH and JMP change no flags, so between POPFQ and PUSHFQ only the instruction does.
+__asm__(
+  ".text\n.globl oracle_enter\n.globl oracle_leave\n"
+  "oracle_enter:\n"
+  "pushq %rbx\npushq %rbp\npushq %rsi\npushq %rdi\npushq %r12\npushq %r13\npushq %r14\npushq %r15\n"
+  "movq %rsp, oracle_state+136(%rip)\n"
+  "pushq oracle_state+128(%rip)\npopfq\n"
+  EACH(LOAD)
+  "jmpq *oracle_state+144(%rip)\n"
+  "oracle_leave:\n"
+  EACH(SAVE)
+  "pushfq\npopq oracle_state+128(%rip)\n"
+  "movq oracle_state+136(%rip), %rsp\n"
+  "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rdi\npopq %rsi\npopq %rbp\npopq %rbx\n"
+  "ret\n");
+
+// The vector of the exception that the instruction raised, or -1.
+static volatile int exception;
+
+// The system gives a handler the registers as they were at the fault. The program goes on from them at `leave`,
+// which saves them like those after any other instruction. A fault of anything else ends the program.
+#ifdef _WIN32
+static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e) {
+  DWORD code = e->ExceptionRecord->ExceptionCode;  // Windows has two codes for vector 0
+  if (code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_INT_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
+  if (e->ContextRecord->Rip != CODE) return EXCEPTION_CONTINUE_SEARCH;
+  exception = 0;
+  e->ContextRecord->Rip = (uintptr_t)leave;
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+static void catch_faults(void) { AddVectoredExceptionHandler(1, on_fault); }
+#else
+static void on_fault(int number, siginfo_t *info, void *context) {
+  (void)info;
+  greg_t *r = ((ucontext_t *)context)->uc_mcontext.gregs;
+  if (r[REG_RIP] != CODE) _exit(128 + number);
+  exception = r[REG_TRAPNO];
+  r[REG_RIP] = (uintptr_t)leave;
+}
+static void catch_faults(void) {
+  struct sigaction a = {.sa_sigaction = on_fault, .sa_flags = SA_SIGINFO};
+  if (sigaction(SIGFPE, &a, 0)) { perror("sigaction"); exit(1); }
+}
+#endif
+
+static void name_processor(void) {
+  uint32_t a, b, c, d, brand[13] = {0};
+  char vendor[13] = {0};
+  __cpuid(0, a, b, c, d);
+  memcpy(vendor, &b, 4);
+  memcpy(vendor + 4, &d, 4);
+  memcpy(vendor + 8, &c, 4);
+  __cpuid(0x80000000, a, b, c, d);
+  if (a >= 0x80000004)
+    for (uint32_t i = 0; i < 3; i++)
+      __cpuid(0x80000002 + i, brand[4 * i], brand[4 * i + 1], brand[4 * i + 2], brand[4 * i + 3]);
+  __cpuid(1, a, b, c, d);
+  printf("%s, %s, signature %x%s\n", vendor, (char *)brand, a, c >> 31 ? ", under a hypervisor" : "");
+}
+
+// Memory at exactly this address, or the end of the program.
+static uint8_t *pages(uintptr_t address, size_t size, int executable) {
+  void *want = (void *)address;
+#ifdef _WIN32
+  void *got = VirtualAlloc(want, size, MEM_COMMIT | MEM_RESERVE, executable ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE);
+#else
+  void *got = mmap(want, size, PROT_READ | PROT_WRITE | (executable ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
+  if (got != want) { fprintf(stderr, "no memory at %#llx\n", (unsigned long long)address); exit(1); }
+  return got;
+}
+
+int main(void) {
+  uint8_t *page = pages(CODE, PAGE, 1), *data = pages(DATA, 2 * PAGE, 0);
+  static uint8_t before[2 * PAGE];
+  name_processor();
+  catch_faults();
+  char line[1024];
+  while (fgets(line, sizeof line, stdin)) {
+    char *code = strtok(line, " \r\n");
+    size_t length = code ? strlen(code) / 2 : 0;
+    if (length < 1 || length > 15) { fprintf(stderr, "not an instruction\n"); return 1; }
+    memset(page, 0xCC, 64);  // INT3
+    for (size_t i = 0; i < length; i++) {
+      unsigned byte;
+      if (sscanf(code + 2 * i, "%2x", &byte) != 1) { fprintf(stderr, "not hexadecimal\n"); return 1; }
+      page[i] = byte;
+    }
+    // jmp *0(%rip), then the address of `leave`
+    char *to = leave;
+    memcpy(page + length, "\xFF\x25\0\0\0\0", 6);
+    memcpy(page + length + 6, &to, 8);
+    uint64_t number[NUMBERS];
+    for (int i = 0; i < NUMBERS; i++) {
+      char *t = strtok(0, " \r\n");
+      if (!t) { fprintf(stderr, "not %d numbers\n", NUMBERS); return 1; }
+      number[i] = strtoull(t, 0, 16);
+    }
+    memcpy(state.r, number + 1, sizeof state.r);
+    state.flags = (number[0] & STATUS) | 0x202;
+    state.target = page;
+    memset(before, 0xA5, sizeof before);
+    memcpy(data, before, sizeof before);
+    memcpy(data + WINDOW, number + 17, 8 * WORDS);
+    fflush(stdout);  // so that compare.py can tell which case stopped the processor
+    exception = -1;
+    enter();
+    state.r[4] = 0;
+    uint64_t words[WORDS];
+    memcpy(words, data + WINDOW, sizeof words);
+    memcpy(data + WINDOW, before + WINDOW, sizeof words);
+    if (memcmp(data, before, sizeof before)) { fprintf(stderr, "it wrote outside the window\n"); return 1; }
+    if (exception < 0) printf("none"); else printf("%d", exception);
+    printf(" %llx", (unsigned long long)(state.flags & STATUS));
+    for (int i = 0; i < 16; i++) printf(" %llx", (unsigned long long)state.r[i]);
+    for (int i = 0; i < WORDS; i++) printf(" %llx", (unsigned long long)words[i]);
+    printf("\n");
+  }
+  return 0;
+}

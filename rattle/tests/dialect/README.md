@@ -30,7 +30,7 @@ There are no lints, so in any file `allow`, `deny`, `forbid` and the like are er
 
 ## Older editions
 
-A `.rs` file gets the rules of 2024, unless `--edition` or a rule's `crate_edition` names 2015, 2018 or 2021. Then the temporaries of a block's last expression are dropped after the block's variables, and an `if let`'s after its `else`, also in what any macro writes there. A `.rt` file in the dialect keeps the rules of 2024. **Name an older crate's edition,** or a lock whose guard is such a temporary is silently released earlier.
+A `.rs` file gets the rules of 2024, unless `--edition` or a rule's `crate_edition` names 2015, 2018 or 2021. Then the temporaries of a block's last expression are dropped after the block's variables, and an `if let`'s after its `else`, also in what any macro writes there. A `.rt` file in the dialect keeps the rules of 2024. **Name an older crate's edition,** or a lock whose guard is such a temporary is released earlier. `rattle build` prints a note for a crate that names none if its root is a `.rs` file. For the `.rs` modules of a `.rt` crate and for a crate that was built before it prints none, and neither do Bazel's rules.
 
 Nothing else changes with it, not even the paths of 2015, and some of the rest differs silently. A closure still captures only the fields that it uses, so the others are dropped at another time than it is. An array's or a boxed slice's `into_iter()` gives its values, an `$e:expr` matches `_` and `const { .. }`, and `panic!` always takes a format string. A closure that only panics returns `!`. `$e:expr_2021` is refused. An `async` block captures as a closure does, a `$p:pat` takes a `|`, and `c"a"` is one token. All of 2024's prelude is in scope, such as `TryInto` and `IntoFuture`, so their methods can run in place of your trait's.
 
@@ -78,7 +78,7 @@ Rattle's `PartialEq`, `Eq`, `PartialOrd`, `Ord` and `Hash` have laws. In the dia
 - **Collecting into a `BTreeMap` or a `BTreeSet` drops duplicates by `cmp`,** and never asks `==`.
 - **A derived `partial_cmp` calls `cmp`,** if the type derives both and has no type parameter. If `PartialOrd` is in an earlier `#[derive]` than `Ord`, it is refused, since rustc's then compares field by field.
 - **A derived `Hash` tells variants apart by their position, as a `usize`,** whatever the enum's `repr` and discriminants.
-- **A `Discriminant` prints as an `i64`,** so one of 2^63 or more shows as negative.
+- **A `Discriminant` prints as an `i64`,** so one of 2^63 or more shows as negative. ([`discriminant_above_i64`](discriminant_above_i64/src/main.rt))
 - **Function pointers compare by address,** and so are only loose. Two mentions of one constructor, such as `Some`, have different addresses. A constant is accepted as a pattern even if a derived `==` reaches one, so `const K: W = W(Some)` doesn't match `W(Some)`.
 - **To tighten a type,** import the traits from `std::lang::rust::native`. Its derives and impls are then the lawful ones. An operator still goes through the loose trait, so call `Ord::cmp` where a proof needs the answer.
 
@@ -96,36 +96,35 @@ In either dialect, a call takes the first method that fits, by Rattle's types an
 
 - **The library's extra methods come before your trait's,** as `try_push` on a `Vec` and `close` on a `File` do. One of a library trait, such as `call`, can make yours ambiguous. So can `is` and the three downcasts on a `dyn Error`, and `error_outline` on any error. On a `Box<dyn Error>`, `downcast_mut` comes before a `&self` method of that name from your impl for any `T: Error + ?Sized`. A few, such as `destroy_empty`, have a `requires`, which only a proof checks.
 - **A reference is `Drop`,** so calling your own `fn drop(self)` through one finds `Drop::drop`, and is refused.
-- **Where the library lacks a usual method,** your trait's method of that name runs.
+- **Where the library lacks a rare method,** your trait's method of that name runs. ([`missing_method_lookup`](missing_method_lookup/src/main.rt))
 - **Where it lacks a usual impl,** lookup passes over an impl that needs it. For example, a `String` isn't `Deref` or `Index<RangeFull>`.
-- **Importing `Deref` doesn't bring `DerefStr` or `DerefSlice`.** So if `S`'s target is text or a slice, `deref` on a `&S` gives that `&S`.
+- **Importing `Deref` doesn't bring `DerefStr` or `DerefSlice`.** So if `S`'s target is text or a slice, `deref` on a `&S` gives that `&S`. ([`deref_str_lookup`](deref_str_lookup/src/main.rt))
 - **A literal takes its type from the impls that fit here,** even in a call through the trait. So where a blanket impl is passed over, the literal may get another impl's type and not `i32`.
 - **`clone` and `to_owned` copy a reference** to a library type that lacks `Clone`.
 - **A tuple of 13 or more fields has `Debug`, `Hash` and the comparisons,** so lookup takes an impl that needs one of them.
-- **Lookup passes over a type that isn't `Any`,** such as one that holds a function pointer, so `type_id` can give the id of its `Deref` target.
+- **Lookup passes over a type that isn't `Any`,** so `type_id` can give the id of its `Deref` target.
 - **It also passes over a type that lacks `Send`, `Sync` or `Unpin`** only since a field is an associated type, and a pointer to a plain Rattle `dyn` that lacks `Debug` or the like.
-- **`type_id` on a `&str`, a `&[T]`, a `&Path` or a `&dyn` without `Any`,** or on a slice such as `ARRAY[..]`, gives the reference's id.
-- **`<&str>::len` and `<&[T]>::len` name the library's method,** even if your trait has one for the reference.
+- **`type_id` on a `&str`, a `&[T]`, a `&Path` or a `&dyn` without `Any`,** or on a slice such as `ARRAY[..]`, gives the reference's id. ([`type_id_of_a_reference`](type_id_of_a_reference/src/main.rt))
 - **An impl for `Box<P>`, `Rc<P>`, `&P`, `&mut P` or a guard such as `RefMut<P>` doesn't cover a pointer to a `dyn`, text or a slice,** even with `P: ?Sized`. So another trait's method of the same name can run in its place. One for `P` itself takes the reference as `P`.
 - **`Cow<'_, P>` at a parameter is a `&P` or a `P`,** so it needs `P: Clone`, where `ToOwned` isn't enough, and it doesn't cover `Cow<'_, str>`.
 - **An impl without `?Sized` still applies** to a `?Sized` parameter, to a trait's `Self`, and to an associated type, such as a `Target`.
-- **On a slice, a method that takes `&mut [T]` comes before the library's trait methods,** such as `cmp`. On text, one that takes `&mut str` is never found.
+- **On a slice, a method that takes `&mut [T]` comes before the library's trait methods,** such as `cmp`. On text, one that takes `&mut str` is never found. ([`mut_slice_lookup`](mut_slice_lookup/src/main.rt))
 - **In a provided method of `trait K<T: Iterator>`, lookup passes over `impl<I: Iterator> A for S<I>` at `S<T>`,** since nothing says there that `T::Item` can be dropped. A method of what `S` dereferences to can run in its place. The same goes for other library traits with an associated type. A path, as `A::f(&s)`, is refused instead.
 - **Some bounds on a nested associated type aren't assumed,** so `clone` on a reference to it copies the reference. Under `trait Show: Iterator<Item: Clone>` and `trait Sub: Show`, that goes for `T: Sub<Item = U>` and `type Row: Iterator + Sub`. It also goes for a trait's `where <Self::Row as Iterator>::Item: Clone`. Repeat the bound on the function.
 - **Two routes to an impl that a type holds make two types.** With `struct S<T: IntoIterator>(T::Item)`, lookup passes over `impl<I: Iterator> S<I>` inside `impl<T: IntoIterator> S<T>`, even under `where T: Iterator`. A bound on a concrete type, such as `where u8: Copy`, is a second route to that trait, and can be one to `Drop`.
-- **Lookup ignores lifetimes,** so on an `S<fn(&u8)>` it takes the method of `impl<T> S<fn(T)>`, and the call is then refused. So it is with a `dyn Fn`.
+- **Lookup ignores lifetimes,** so on an `S<fn(&u8)>` it takes the method of `impl<T> S<fn(T)>`, and the call is then refused. So it is with a `dyn Fn`. ([`lifetime_lookup`](lifetime_lookup/src/main.rt)) Today such a call is refused.
 - **A `dyn A` in a bound on `A`'s own associated type or parameter is another type,** if `A` has a supertrait, which that one lacks. So under `trait A: N { type K: Takes<Box<dyn A<K = u8>>>; }` its `TypeId` differs, a trait's method can run in place of an inherent one, and an impl of `Takes` for that box is refused.
-- **A `dyn` that repeats its trait's binding is another type.** Under `trait Bytes: Iterator<Item = u8>`, an impl for `Box<dyn Bytes>` doesn't cover a `Box<dyn Bytes<Item = u8>>`.
-- **A `*mut T` doesn't find a method of `*const T`.**
+- **A `dyn` that repeats its trait's binding is another type.** Under `trait Bytes: Iterator<Item = u8>`, an impl for `Box<dyn Bytes>` doesn't cover a `Box<dyn Bytes<Item = u8>>`. ([`dyn_binding_lookup`](dyn_binding_lookup/src/main.rt)) Today such a call is refused.
+- **A `*mut T` doesn't find a method of `*const T`.** ([`mut_ptr_lookup`](mut_ptr_lookup/src/main.rt))
 - **An impl for a function pointer applies to some functions' names,** such as an `unsafe fn`'s.
 - **A constructor has a new type each time that it is used as a value.** So on `P(Some::<u8>, Some::<u8>)`, lookup passes over `impl<T> P<T, T>`.
-- **A pinned pointer's `as_mut`, `as_ref` and `set` come before your trait's,** unless that takes the pointer by value.
+- **A pinned pointer's `as_mut`, `as_ref` and `set` come before your trait's,** unless that takes the pointer by value. ([`pin_set_lookup`](pin_set_lookup/src/main.rt)) Today such a call is refused.
 - **A method that takes `self: Pin<&mut Self>` or `Pin<&Self>` is found on a value that is `Unpin`.** So on a `Box<F>`, `Future::poll` comes before `F`'s own `poll`. Behind a `&mut`, the pin is reborrowed for such a call, and not moved out.
 - **A `Vec`, `VecDeque`, `BinaryHeap`, `HashMap` or `HashSet` is `Unpin` for any element,** and so is its `into_iter`. So lookup takes an impl that needs that. A `LinkedList` and its `into_iter` are `Unpin` only if the element is, so lookup passes over such an impl.
-- **`as_ref` and `as_mut` on a `Box`, and `as_ref` on an `Rc` or an `Arc`, are the library's own methods.** So your `impl AsRef<B> for Box<A>` is passed over, and the result can be coerced by `Deref`.
+- **`as_ref` and `as_mut` on a `Box`, and `as_ref` on an `Rc` or an `Arc`, are the library's own methods.** So your `impl AsRef<B> for Box<A>` is passed over, and the result can be coerced by `Deref`. ([`box_as_ref_lookup`](box_as_ref_lookup/src/main.rt))
 - **A `where` clause hides an impl that a type holds.** Under `where W<T>: Iterator`, an `impl<T> Holder<W<T>>` without that clause is passed over.
 - **A bound doesn't hide an impl that compares two types.** Under `where A<T>: PartialOrd`, `&a < &b` calls your `impl PartialOrd<B<T>> for A<T>`, even if `b` dereferences to an `A<T>`. The same goes for `==`. And under `where A<T>: PartialOrd<T>`, `&a < &a2` takes `A`'s derive, and doesn't coerce `a2` to use the bound.
-- **Two references compare by their targets if those can,** so an `impl PartialOrd<&mut A> for &A` is passed over. So is an `impl PartialOrd<&A<i32>> for &A<u8>`, in `&A(1u8) < &A(2)`.
+- **Two references compare by their targets if those can,** so an `impl PartialOrd<&mut A> for &A` is passed over. So is an `impl PartialOrd<&A<i32>> for &A<u8>`, in `&A(1u8) < &A(2)`. ([`ref_target_lookup`](ref_target_lookup/src/main.rt)) Today such a comparison is refused.
 - **If only later code shows an operand's type, it gets the other's.** So in `let f = |x, y| x < y; f(&a, &b)`, `b` can be coerced by `Deref`, which passes over your impl for the two types. The same goes for `==`. Write that operand's type.
 - **An order can coerce its right operand in place of calling your impl,** if that impl's type differs from the left's only by a second route or a `dyn`'s binding, as above. And a `&dyn Tr` that has its own order coerces a `&S` to the `dyn`, even if `Tr: PartialOrd<S>`.
 - **A generic call in an operator's operand can run at another type,** since a `Deref` coercion may apply to its result in place of its argument, or the reverse. One example is `&5u8 < max(&a, &b)`. In `a < &f(b)`, a number's method in `b` can also be a trait's. A call of a closure with an untyped parameter has this in a typed `let` too. Write the call's type argument, or that parameter's type.
@@ -136,7 +135,7 @@ In either dialect, a call takes the first method that fits, by Rattle's types an
 - **A recursive call's `impl Trait` result stays hidden,** so an inherent method that needs its real type is passed over.
 - **`#![no_std]` hides nothing,** so `sort` and `sqrt` still come first, and your trait's `to_string` can be ambiguous.
 - **A `&mut dyn Fn(..)` that binds lifetimes is `Fn`,** so a blanket impl over `Fn` can come before your impl for it, or for a `&` or a `Box` of it. A wrapper's method that asks for `Fn` likewise comes before a trait's. On a `&mut`, a `Box` or a guard of a `dyn Fn` or `dyn FnMut` that binds lifetimes, a blanket impl over any of the call traits also comes before an `impl<T: ?Sized>` for that pointer, or your impl for a `&` of the `dyn`.
-- **`std::io` has a `read` and a `write`,** so those names are ambiguous under globs of both `io` and `fs`.
+- **`std::io` has a `read` and a `write`,** so those names are ambiguous under globs of both `io` and `fs`. ([`io_fs_lookup`](io_fs_lookup/src/main.rt))
 - **`std::vec` has unchecked functions, such as `at` and `extend_from_own`.** `use std::vec::*` in a function hides your own of those names, so an unproved build can read out of bounds. So can a glob of `alloc::vec`, `core::slot`, `core::slice`, `std::alloc`, `std::io` or `std::os::linux`, which have such functions too. With `SliceIndex` in scope, by name or by a glob, its `index` and `get` come before your trait's, and `index` checks no bound.
 
 ## Macros
@@ -203,7 +202,6 @@ Besides [what both dialects lack](../../docs/REFERENCE.md#what-is-missing), it r
 - **`ref all` on a `str` place.** Text has no pattern that takes its parts.
 - **A guard that lends a `ref mut` variable itself,** as `b.as_ref()` does, if that is a slice, a `rest @ ..` or a `&pin mut`, if its pattern binds more of the same array or slice, or if the guard's `let` keeps the borrow for the arm. In a slice or before an `@`, it compiles but may get no proof. `(*b).as_ref()` avoids both.
 - **A trait's method of `str` or `[T]` as a function pointer,** such as `str::eq`. A closure avoids it.
-- **`<&str>::cmp` as the reference's own order,** as in `sort_by(<&str>::cmp)`, since it names the method that compares two `&str`. Write `Ord::cmp`.
 - **An associated type that holds its own impl,** as `type Receipt = Holds<Self>` does in an impl of `A`, or `trait A: B<Receipt = Holds<Self>>`, if `Holds` is bounded by `A`.
 - **An associated type that names one of its own impl at other arguments,** as `type A = <S<(X, X)> as T>::B` does in `impl<X> T for S<X>`, or two impls whose types name each other's.
 - **A bound that takes a default such as `O = <Self as A>::T`,** as `X: M` does under `trait M<O = <Self as A>::T>: A`. Write `X: A + M`.
@@ -309,6 +307,13 @@ It also accepts these:
 - **`$s;` for a `$s:stmt` of any type.** It drops the value.
 - **A `$s:stmt` where an expression stands,** if it is an expression, as in `$s.f()` on a block. It may also be a module's item or a guard's `let`, and a matcher may have a `$b:tt` right after it.
 - **A vector's `extract`, or a `simd_swizzle!`, that names lanes past the end.** It panics when it runs.
+- **`let _ = t.0;` in a closure, after `t.0` was moved.** It reads nothing.
+- **A `let`'s `A | B` with no parentheses.**
+- **An open range in a slice pattern with no parentheses,** as in `[3.., _]`.
+- **`$a == $b` where a passed `$a:expr` is a comparison itself.** Each fragment stays whole.
+- **A matcher with any token after a fragment,** as in `$a:expr ~`.
+- **A `macro_rules!` that is used above its definition.**
+- **A lifetime argument after a type argument,** as in `S<u8, 'static>`.
 - **What the borrow checker is [lenient about](../../compiler/borrowck/README.md#corner-cases).**
 - **An impl's method that elides a lifetime which its body needs tied to the trait's,** if it returns an `impl Trait` or implements an operator. An example is `y: &str` for the trait's `y: &'a str`, with `y` returned for `'a`. A caller is held to the trait's signature.
 - **A generic associated type at an argument that borrows,** in a signature, where only a trait such as `Any` asks that it be `'static`.

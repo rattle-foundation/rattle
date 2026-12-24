@@ -313,6 +313,7 @@ fn unproved_runtime(
         runtime::unproved_object(main, starter, calls, fills, config, reserve),
         tables::object(limits),
         byte_routines(),
+        runtime::unproved_routines(calls),
     ]
 }
 

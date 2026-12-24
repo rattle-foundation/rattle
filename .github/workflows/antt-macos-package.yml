@@ -1,0 +1,209 @@
+# The AnTT package for macOS on Apple silicon (antt-aarch64-macos.tar.gz), built on a GitHub-hosted runner, because the project has no Mac.
+# Started by hand with a commit and a version; it changes nothing in the repository and publishes nothing: the result is an artifact of
+# the run, which a maintainer downloads and puts on the release page after the run is read. It lays out the folder like the Linux package
+# (.github/scripts/antt_macos_package.py) and tests it in an empty folder with no Rust on the path (.github/scripts/antt_macos_test.sh).
+name: antt-macos-package
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "The commit to build: the full 40 hex digits"
+        required: true
+        type: string
+      version:
+        description: "The version of the package, like 0.1.0-preview.3"
+        required: true
+        type: string
+
+permissions: {}
+
+# Named, bash runs with pipefail: a check that fails in the middle of a pipeline fails its step.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: antt-macos-package
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: antt-aarch64-macos
+    # The runner is named, not "latest", so that the macOS of a package does not change under it. macos-15 is an arm64 machine.
+    runs-on: macos-15
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      # The oldest macOS the programs are built to start on (Apple silicon began with 11). It is passed to the compiler, the linker and the
+      # C compiler (mimalloc), and the job reads it back from the programs.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      CARGO_INCREMENTAL: "0"
+      INPUT_COMMIT: ${{ inputs.commit }}
+      INPUT_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the inputs
+        run: |
+          grep -Eq '^[0-9a-f]{40}$' <<< "$INPUT_COMMIT" || { echo "commit must be 40 lower-case hex digits"; exit 1; }
+          grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' <<< "$INPUT_VERSION" || { echo "version is not like 0.1.0-preview.3"; exit 1; }
+      # A commit of a fork can be reached through this repository too. Only what a maintainer has put on main or on a release branch is built.
+      - name: The commit is on main or on a release branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for tip in $(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha; gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/release/" --jq '.[].object.sha'); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tip...$INPUT_COMMIT" --jq .status) || continue
+            case "$state" in identical|behind) echo "it is on the branch that ends at $tip"; exit 0 ;; esac
+          done
+          echo "commit $INPUT_COMMIT is neither on main nor on a release branch of $GITHUB_REPOSITORY"; exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: The commit is the one that was asked for
+        run: |
+          [ "$(git rev-parse HEAD)" = "$INPUT_COMMIT" ] || { echo "checked out $(git rev-parse HEAD)"; exit 1; }
+          echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      # The scripts and the README of the package come from the branch that this workflow runs on, so that a release can be built that is
+      # older than they are. Everything else comes from the commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .package-tools
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Where the packing takes the sources from
+        run: echo "SOURCE_ROOT=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+      - name: Install the pinned toolchain
+        working-directory: antt
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc -Vv | tee "$RUNNER_TEMP/rustc.txt"
+      - name: Put the version into the package build
+        run: python3 .package-tools/.github/scripts/antt_macos_package.py patch antt "$INPUT_VERSION+${INPUT_COMMIT:0:12}"
+      # The same build twice, one after the other in the same folders (the paths that a program remembers are then the same),
+      # to see whether the same bytes come out. The first build is the one that ships.
+      # mimalloc, the allocator, writes the time of its build into the program (`__DATE__`, `__TIME__`). SOURCE_DATE_EPOCH makes that the
+      # time of the commit, and without it 84 bytes differed in each program.
+      - name: Build, first time
+        working-directory: antt
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME/.rustup=/rustup"
+          export SOURCE_DATE_EPOCH="$epoch"
+          cargo build --release --locked -p antt -p antt-core
+          mkdir -p "$RUNNER_TEMP/build1" && cp target/release/antt target/release/antt-core "$RUNNER_TEMP/build1/"
+      - name: Build, second time
+        working-directory: antt
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME/.rustup=/rustup"
+          rm -rf target
+          export SOURCE_DATE_EPOCH="$epoch"
+          cargo build --release --locked -p antt -p antt-core
+          mkdir -p "$RUNNER_TEMP/build2" && cp target/release/antt target/release/antt-core "$RUNNER_TEMP/build2/"
+      - name: Are the two builds the same bytes
+        id: repro
+        run: |
+          b1="$RUNNER_TEMP/build1"; b2="$RUNNER_TEMP/build2"
+          : > "$RUNNER_TEMP/repro.txt"
+          same=yes
+          for p in antt antt-core; do
+            if cmp -s "$b1/$p" "$b2/$p"; then
+              echo "$p: the same bytes ($(shasum -a 256 "$b1/$p" | cut -d' ' -f1))" | tee -a "$RUNNER_TEMP/repro.txt"
+            else
+              same=no
+              {
+                echo "$p: DIFFERENT. $({ cmp -l "$b1/$p" "$b2/$p" || true; } | wc -l | tr -d ' ') byte(s) differ, of $(wc -c < "$b1/$p" | tr -d ' ')"
+                echo "first differing offsets (1-based, then the two byte values in octal):"
+                cmp -l "$b1/$p" "$b2/$p" | head -n 40 || true
+                echo "load commands, build 1 against build 2:"
+                diff <(otool -l "$b1/$p") <(otool -l "$b2/$p") | head -n 80 || true
+                echo "linker UUID: $(dwarfdump --uuid "$b1/$p") against $(dwarfdump --uuid "$b2/$p")"
+                echo "signature: $(codesign -dvvv "$b1/$p" 2>&1 | grep -E 'CDHash|Identifier') against $(codesign -dvvv "$b2/$p" 2>&1 | grep -E 'CDHash|Identifier')"
+              } | tee -a "$RUNNER_TEMP/repro.txt"
+            fi
+          done
+          echo "same=$same" >> "$GITHUB_OUTPUT"
+      - name: What the programs are (system, oldest macOS, libraries, signature)
+        run: |
+          b="$RUNNER_TEMP/build1"
+          : > "$RUNNER_TEMP/binary.txt"
+          for p in antt antt-core; do
+            file "$b/$p" | tee -a "$RUNNER_TEMP/binary.txt"
+            file "$b/$p" > "$RUNNER_TEMP/file.txt"; grep -q 'Mach-O 64-bit executable arm64' "$RUNNER_TEMP/file.txt" || { echo "$p is not an arm64 Mach-O executable"; exit 1; }
+            otool -l "$b/$p" > "$RUNNER_TEMP/load.txt"
+            minos=$(awk '/LC_BUILD_VERSION/ {found=1} found && /minos/ && !done {print $2; done=1}' "$RUNNER_TEMP/load.txt")
+            echo "$p: oldest macOS (minos) $minos" | tee -a "$RUNNER_TEMP/binary.txt"
+            [ "$minos" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "$p asks for macOS $minos, not $MACOSX_DEPLOYMENT_TARGET"; exit 1; }
+            # nothing but Apple's own libraries: no Homebrew, no Xcode path
+            otool -L "$b/$p" > "$RUNNER_TEMP/libs.txt"
+            tail -n +2 "$RUNNER_TEMP/libs.txt" | awk '{print $1}' > "$RUNNER_TEMP/libs-only.txt"
+            [ -s "$RUNNER_TEMP/libs-only.txt" ] || { echo "otool named no library of $p"; exit 1; }
+            cat "$RUNNER_TEMP/libs-only.txt" | tee -a "$RUNNER_TEMP/binary.txt"
+            if grep -Ev '^(/usr/lib/|/System/Library/)' "$RUNNER_TEMP/libs-only.txt"; then echo "$p links a library that a Mac may not have"; exit 1; fi
+            codesign --verify --verbose=2 "$b/$p" 2>&1 | tee -a "$RUNNER_TEMP/binary.txt"
+            codesign -dvv "$b/$p" 2>&1 | grep -E 'Signature|flags|Identifier' | tee -a "$RUNNER_TEMP/binary.txt"
+            codesign -dvv "$b/$p" > "$RUNNER_TEMP/sig.txt" 2>&1; grep -q 'Signature=adhoc' "$RUNNER_TEMP/sig.txt" || { echo "$p has no ad hoc signature"; exit 1; }
+          done
+      - name: Pack
+        env:
+          SAME: ${{ steps.repro.outputs.same }}
+        run: |
+          b="$RUNNER_TEMP/build1"
+          export COMMIT="$INPUT_COMMIT" VERSION="$INPUT_VERSION" SOURCE_DATE_EPOCH="$epoch"
+          "$b/antt" --version > "$RUNNER_TEMP/version.txt"
+          VERSION_LINE="$(sed -n 1p "$RUNNER_TEMP/version.txt")"
+          export VERSION_LINE
+          if [ "$SAME" = yes ]; then again="Built twice in a row on the same runner with the same folders: the two builds are the same bytes."
+          else again="Built twice in a row on the same runner with the same folders: the two builds are NOT the same bytes. The first is in this package. How they differ is in the run's log and in repro.txt of the artifact."; fi
+          {
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Made on | **GitHub's runner**, not on a Mac of the project: \`macos-15\` (arm64), image \`${ImageOS:-?} ${ImageVersion:-?}\` |"
+            echo "| Run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (attempt $GITHUB_RUN_ATTEMPT), workflow \`antt-macos-package\` |"
+            echo "| Packed by | \`.github/scripts/antt_macos_package.py\` of commit \`$GITHUB_SHA\` |"
+            echo "| Build command | \`cargo build --release --locked -p antt -p antt-core\` in \`antt/\`, with \`MACOSX_DEPLOYMENT_TARGET=11.0\`, \`SOURCE_DATE_EPOCH=$epoch\` (the time of the commit) and \`RUSTFLAGS\` that only remap the paths of the source, \`~/.cargo\` and \`~/.rustup\` |"
+            echo "| Oldest macOS | the programs ask for macOS **11.0** (\`minos\` in their load commands); the package was tested only on the macOS of the runner |"
+            echo "| Signature | the ad hoc signature that Apple's linker writes (\`Signature=adhoc\`); not signed by a developer, not notarized |"
+            echo "| Libraries | only Apple's own (\`/usr/lib\`, \`/System/Library\`) |"
+            echo "| Twice | $again |"
+            echo
+            echo "Toolchain (\`rustc -Vv\`):"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/rustc.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/notes.txt"
+          export NOTES="$RUNNER_TEMP/notes.txt"
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 .package-tools/.github/scripts/antt_macos_package.py pack "$b" "$RUNNER_TEMP/out"
+      - name: Test it, unpacked in an empty folder with no Rust on the path
+        run: |
+          bash .package-tools/.github/scripts/antt_macos_test.sh "$RUNNER_TEMP/out/antt-aarch64-macos.tar.gz" "$INPUT_VERSION" "${INPUT_COMMIT:0:12}" 2>&1 | tee "$RUNNER_TEMP/out/test.log"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## antt-aarch64-macos.tar.gz"
+            echo
+            echo "commit \`$INPUT_COMMIT\`, version \`$INPUT_VERSION\`"
+            echo
+            [ -f "$RUNNER_TEMP/out/antt-aarch64-macos.tar.gz.sha256" ] && { echo '```'; cat "$RUNNER_TEMP/out/antt-aarch64-macos.tar.gz.sha256"; echo '```'; }
+            echo
+            echo "### Two builds"
+            echo '```'; cat "$RUNNER_TEMP/repro.txt" 2>/dev/null || true; echo '```'
+            echo "### The programs"
+            echo '```'; cat "$RUNNER_TEMP/binary.txt" 2>/dev/null || true; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/repro.txt" "$RUNNER_TEMP/binary.txt" "$RUNNER_TEMP/out/" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: antt-aarch64-macos
+          path: |
+            ${{ runner.temp }}/out/antt-aarch64-macos.tar.gz
+            ${{ runner.temp }}/out/antt-aarch64-macos.tar.gz.sha256
+            ${{ runner.temp }}/out/test.log
+            ${{ runner.temp }}/out/repro.txt
+            ${{ runner.temp }}/out/binary.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

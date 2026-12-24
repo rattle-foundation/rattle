@@ -42,6 +42,9 @@ jobs:
     permissions:
       contents: read
     outputs:
+      # The commit of the tools, resolved once: every later job and the gate check out exactly this, so a push to the base
+      # branch during the run cannot give the plan and the gate two different states of the rules.
+      tools_sha: ${{ steps.tip.outputs.tools_sha }}
       plan: ${{ steps.plan.outputs.plan }}
       antt_shards: ${{ steps.plan.outputs.antt_shards }}
       stack_parts: ${{ steps.plan.outputs.stack_parts }}
@@ -50,10 +53,15 @@ jobs:
       # the rule that says what it must pass. The change itself is only read as data.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          ref: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_sha || github.sha }}
           path: trusted
           sparse-checkout: tools/ci
           persist-credentials: false
+      - id: tip
+        run: |
+          sha=$(git -C trusted rev-parse HEAD)
+          [ -n "$sha" ] || { echo "the commit of the tools is unknown"; exit 1; }
+          echo "tools_sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: subject
@@ -99,9 +107,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
+          python: "true"
       - name: Names, links, paths, secrets, floor documents
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
@@ -122,9 +130,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
+          python: "true"
       - name: Install actionlint and zizmor, both pinned
         env:
           VERSION: 1.7.12
@@ -155,9 +163,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
+          python: "true"
       - name: Unit tests of the repository checks and of the CI tools
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
@@ -177,9 +185,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
+          python: "true"
       - name: Each planted bug must fail exactly its tests
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
@@ -199,18 +207,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-      - name: Install the pinned toolchain
-        working-directory: antt
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: antt
-          shared-key: antt-check
-          # Only main writes the cache; a pull request, a fork's too, only reads it.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          python: "true"
+          rust-key: antt-check
       - name: cargo fmt, cargo clippy
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
@@ -230,17 +230,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-      - name: Install the pinned toolchain
-        working-directory: antt
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: antt
-          shared-key: antt-test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          python: "true"
+          rust-key: antt-test
       - name: Tests of the affected crates that take little time
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
@@ -260,9 +253,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
+          python: "true"
       - name: The affected crates, built with rustc alone
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
@@ -289,17 +282,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-      - name: Install the pinned toolchain
-        working-directory: antt
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: antt
-          shared-key: antt-test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          python: "true"
+          rust-key: antt-test
       - name: This shard's test programs
         env:
           CRATES: ${{ join(fromJSON(needs.plan.outputs.plan).antt.slow, ',') }}
@@ -322,16 +308,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-      - name: Install the pinned toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: antt
-          shared-key: antt-release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          python: "true"
+          rust-key: antt-release
       - name: Build
         run: cargo build --locked --release -p antt -p antt-core
       - name: Check the standard library
@@ -340,6 +320,8 @@ jobs:
         run: bash ../rattle/reference/mounts/generate.sh --check
       - name: The generated syntax types check
         run: ./target/release/antt check --no-cache ../rattle/reference/mounts/syntax_types/src
+      - name: The proof about the first PostgreSQL message checks
+        run: ./target/release/antt check --no-cache ../stack/postgres/src/framing/src
       - name: Check it again from the cache
         run: |
           ./target/release/antt check lib > out.txt 2>&1
@@ -382,9 +364,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
+          python: "true"
       # Each control plants one realistic bug in a copy of stack/ and must make exactly its named
       # test fail. A pull request runs the controls of the crates it reaches; the merge queue, all.
       - name: Negative controls
@@ -438,6 +420,245 @@ jobs:
           cc -std=gnu11 -Wall -Wextra -Werror -pthread -o "$RUNNER_TEMP/send_zero_addr" tests/send_zero_addr.c confine.c
           "$RUNNER_TEMP/send_zero_addr"
 
+  # ---- Rattle's own tests and proofs. They need a compiler: tools/ci/compiler.json names the one release asset that
+  # CI starts from. While it is empty the plan does not require these jobs and says so (docs/ci.md, "The compiler").
+
+  rattle-select:
+    name: Rattle, the targets this change reaches
+    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, stage1-rust, antt-fast, stack-tests, ci-controls]
+    if: ${{ !cancelled() && !failure() && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).bazel.enabled && fromJSON(needs.plan.outputs.plan).bazel.run && !fromJSON(needs.plan.outputs.plan).draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      tests: ${{ steps.select.outputs.tests }}
+      proofs: ${{ steps.select.outputs.proofs }}
+      not_run: ${{ steps.select.outputs.not_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      # The tools that decide what runs and which compiler is trusted come from the base of the change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.tools_sha }}
+          path: trusted
+          sparse-checkout: |
+            tools/ci
+            tools/proofs
+          persist-credentials: false
+      - id: bazel
+        uses: ./.github/actions/bazel
+        with:
+          compiler: cache
+      - id: select
+        name: Ask Bazel which tests and proofs the change reaches (nothing is built)
+        env:
+          EVENT: ${{ github.event_name }}
+          TOOLS: ${{ steps.bazel.outputs.tools }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/shards"
+          # The base is the first parent of the merge commit that GitHub checks out, not the base.sha of the event: that one
+          # is the tip of the base branch when the pull request was opened, and main has moved since. A run that was
+          # started by hand has no base: it checks everything.
+          if [ "$EVENT" = pull_request ]; then range=(--base "$(git rev-parse HEAD^1)" --head HEAD); else range=(--all); fi
+          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . "${range[@]}" --budget 2700 --max-shards 16 \
+            --out "$RUNNER_TEMP/shards" \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rattle-shards
+          path: ${{ runner.temp }}/shards/shards.json
+          retention-days: 1
+          if-no-files-found: error
+
+  # Does main hold a compiler built from the very trees that this run judges against (the base's tip)? One question, no build.
+  # If it does, the tests use it; if not, rattle-compiler builds one in this run. The newest one of main is never taken.
+  rattle-stamp:
+    name: Rattle, is main's compiler the one of this tree
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).bazel.enabled && fromJSON(needs.plan.outputs.plan).bazel.run && !fromJSON(needs.plan.outputs.plan).draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      fresh: ${{ steps.look.outputs.cache-hit }}
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.tools_sha }}
+          path: trusted
+          sparse-checkout: |
+            tools/ci
+          persist-credentials: false
+      - id: key
+        shell: bash
+        run: |
+          # The base's tools when it has them (the stamp is read from the base's tree either way)
+          if [ -f trusted/tools/ci/compiler.py ] && python3 -B trusted/tools/ci/compiler.py key --root trusted >/dev/null 2>&1; then tools=trusted; else tools=.; fi
+          key=$(python3 -B "$tools/tools/ci/compiler.py" key --rev HEAD --root trusted)
+          [ -n "$key" ] || { echo "::error::no key"; exit 1; }
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - id: look
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/compiler
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Say which
+        shell: bash
+        env:
+          FRESH: ${{ steps.look.outputs.cache-hit }}
+          KEY: ${{ steps.key.outputs.key }}
+          BUILDS: ${{ fromJSON(needs.plan.outputs.plan).bazel.compiler }}
+        run: |
+          if [ "$FRESH" = true ]; then
+            echo "Compiler: main's, built from the same trees as this base ($KEY)." | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$BUILDS" = true ] && echo "This change touches those trees, so rattle-compiler builds its own anyway." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Compiler: NOT main's. No compiler of main was built from the trees of this base ($KEY), so this run builds one and tests against that." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
+
+  rattle-compiler:
+    name: Rattle, the compiler built from the change
+    needs: [plan, rattle-stamp, stage1-repo, stage1-workflows, stage1-scripts, stage1-rust, antt-fast, stack-tests, ci-controls]
+    if: ${{ !cancelled() && !failure() && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).bazel.enabled && (fromJSON(needs.plan.outputs.plan).bazel.compiler || (fromJSON(needs.plan.outputs.plan).bazel.run && needs.rattle-stamp.outputs.fresh != 'true')) && !fromJSON(needs.plan.outputs.plan).draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tools that decide what runs and which compiler is trusted come from the base of the change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.tools_sha }}
+          path: trusted
+          sparse-checkout: |
+            tools/ci
+            tools/proofs
+          persist-credentials: false
+      - uses: ./.github/actions/compiler
+
+  rattle-tests:
+    name: Rattle tests, shard ${{ matrix.index }} of ${{ matrix.of }}
+    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]
+    if: ${{ !cancelled() && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.limit }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.rattle-select.outputs.tests) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tools that decide what runs and which compiler is trusted come from the base of the change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.tools_sha }}
+          path: trusted
+          sparse-checkout: |
+            tools/ci
+            tools/proofs
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattle-shards
+          path: ${{ runner.temp }}/shards
+      - id: bazel
+        uses: ./.github/actions/bazel
+        with:
+          compiler: ${{ needs.rattle-compiler.result == 'success' && 'artifact' || 'cache' }}
+          compiler-key: ${{ needs.rattle-stamp.outputs.key }}
+      - name: This shard's tests
+        env:
+          TOOLS: ${{ steps.bazel.outputs.tools }}
+          INDEX: ${{ matrix.index }}
+          LIMIT: ${{ matrix.limit }}
+        run: python3 -B "$TOOLS/tools/ci/bazel_select.py" run --shards "$RUNNER_TEMP/shards/shards.json" --kind tests --index "$INDEX" --root . --limit-minutes "$LIMIT" --summary "$GITHUB_STEP_SUMMARY"
+
+  rattle-proofs:
+    name: Rattle proofs, shard ${{ matrix.index }} of ${{ matrix.of }}
+    # Not after the tests: the proofs that need the whole compiler's proofs take hours, and red tests must not hide them either.
+    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]
+    if: ${{ !cancelled() && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.limit }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.rattle-select.outputs.proofs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tools that decide what runs and which compiler is trusted come from the base of the change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.tools_sha }}
+          path: trusted
+          sparse-checkout: |
+            tools/ci
+            tools/proofs
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattle-shards
+          path: ${{ runner.temp }}/shards
+      - id: bazel
+        uses: ./.github/actions/bazel
+        with:
+          compiler: ${{ needs.rattle-compiler.result == 'success' && 'artifact' || 'cache' }}
+          compiler-key: ${{ needs.rattle-stamp.outputs.key }}
+      - name: This shard's proofs
+        env:
+          TOOLS: ${{ steps.bazel.outputs.tools }}
+          INDEX: ${{ matrix.index }}
+          LIMIT: ${{ matrix.limit }}
+        run: python3 -B "$TOOLS/tools/ci/bazel_select.py" run --shards "$RUNNER_TEMP/shards/shards.json" --kind proofs --index "$INDEX" --root . --limit-minutes "$LIMIT" --summary "$GITHUB_STEP_SUMMARY"
+
+  lean:
+    name: Lean model ${{ matrix.model }}
+    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, stage1-rust, antt-fast, stack-tests, ci-controls]
+    if: ${{ !cancelled() && !failure() && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).lean[0] != null && !fromJSON(needs.plan.outputs.plan).draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(needs.plan.outputs.plan).lean }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: "true"
+      - uses: ./.github/actions/lean
+        with:
+          model: ${{ matrix.model }}
+      - name: lake build
+        env:
+          MODEL: ${{ matrix.model }}
+        run: python3 -B tools/ci/lean.py "$MODEL"
+
   # ---- the merge queue only: the long gate runs once for a whole group, never on a push.
 
   landing:
@@ -457,17 +678,12 @@ jobs:
           persist-credentials: false
       # The gate checks its table of invisible characters against Python's Unicode data, which
       # must be 15.1.0: CPython 3.13 has it, the runner's own 3.14 has 16.0.0.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-      - name: Install the pinned toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
+          python: "true"
+          rust-key: antt-landing
           # devloop builds in DEVLOOP_TARGET_DIR, not in antt/target
-          workspaces: antt -> target/devloop/target
-          shared-key: antt-landing
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          rust-workspaces: antt -> target/devloop/target
       - name: Gate
         env:
           FMT_CHECK: "1"
@@ -495,13 +711,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/setup
         with:
-          workspaces: antt
-          shared-key: antt-macos
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          rust-key: antt-macos
       - name: Build and check the standard library
         run: |
           cargo build --locked --release -p antt -p antt-core
@@ -513,7 +725,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: ${{ always() }}
-    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, stack-controls, x86-run, landing, macos]
+    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, stack-controls, x86-run, rattle-select, rattle-stamp, rattle-compiler, rattle-tests, rattle-proofs, lean, landing, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -521,7 +733,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          ref: ${{ needs.plan.outputs.tools_sha || github.event.pull_request.base.ref || github.event.merge_group.base_sha || github.sha }}
           path: trusted
           sparse-checkout: tools/ci
           persist-credentials: false

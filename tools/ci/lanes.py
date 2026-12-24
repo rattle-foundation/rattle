@@ -4,10 +4,16 @@
 """The two small jobs that every nightly lane needs: "did anything change since the last green run?" and "tell people it is red".
 
     python3 tools/ci/lanes.py changed --repo OWNER/REPO --workflow platforms.yml --sha SHA [--github-output FILE]
+    python3 tools/ci/lanes.py busy --repo OWNER/REPO --workflow ci.yml --prefix rattle/ --prefix antt/ [--github-output FILE]
     python3 tools/ci/lanes.py report --repo OWNER/REPO --title TEXT --state red|green --url RUN_URL --sha SHA
 
 `changed` prints `changed=true` unless the newest successful run of the workflow on `main` was made for exactly this commit.
 A lane that was never green, or a question GitHub cannot answer, counts as changed: the lane then runs, never the other way.
+
+`busy` prints `busy=true` when a pull request has an unfinished run of the workflow and changes a file under one of the
+prefixes, or a run names no pull request (a branch of this repository without one, or a fork): a night by hand that took its
+8 runners then would make that pull request wait for slots, since the plan has 20 at once. A question GitHub cannot answer
+(the token may not read the files of a pull request) counts as busy and is said: a night must not guess that nobody is running.
 
 `report` keeps ONE issue per lane, found by its exact title and the label `ci-red`. Red: it opens the issue, or
 adds a comment to the one that is open. Green: it comments and closes it. It never opens a second issue, never
@@ -47,6 +53,34 @@ def last_green_sha(repo, workflow, runner=subprocess.run):
 
 def changed(repo, workflow, sha, runner=subprocess.run):
     return last_green_sha(repo, workflow, runner) != sha
+
+
+def busy(repo, workflow, prefixes, runner=subprocess.run):
+    """Numbers of the pull requests that wait for or use runners and touch `prefixes`. 0 stands for a run that names no pull
+    request, -1 for a question that GitHub did not answer."""
+    waiting = []
+    for status in ("queued", "in_progress", "waiting"):
+        code, out, _ = gh("api", f"repos/{repo}/actions/workflows/{workflow}/runs?event=pull_request&status={status}&per_page=100",
+                          "--jq", "[.workflow_runs[] | [.pull_requests[].number]]", runner=runner)
+        if code != 0:
+            waiting.append(-1)
+            continue
+        try:
+            for numbers in json.loads(out or "[]"):
+                waiting += numbers or [0]
+        except ValueError:
+            waiting.append(-1)
+    found = []
+    for number in sorted(set(waiting)):
+        if number <= 0:
+            found.append(number)
+            continue
+        code, out, _ = gh("api", f"repos/{repo}/pulls/{number}/files?per_page=100", "--paginate", "--jq", ".[].filename", runner=runner)
+        if code != 0:
+            found.append(-1)
+        elif any(name.startswith(tuple(prefixes)) for name in out.split()):
+            found.append(number)
+    return found
 
 
 def find_issue(repo, title, runner=subprocess.run):
@@ -92,6 +126,11 @@ def main(argv):
     c.add_argument("--workflow", required=True)
     c.add_argument("--sha", required=True)
     c.add_argument("--github-output")
+    b = sub.add_parser("busy")
+    b.add_argument("--repo", required=True)
+    b.add_argument("--workflow", required=True)
+    b.add_argument("--prefix", action="append", required=True)
+    b.add_argument("--github-output")
     r = sub.add_parser("report")
     r.add_argument("--repo", required=True)
     r.add_argument("--title", required=True)
@@ -103,6 +142,15 @@ def main(argv):
         yes = changed(a.repo, a.workflow, a.sha)
         line = f"changed={'true' if yes else 'false'}"
         print(line + ("" if yes else " (the last green run was for this very commit)"))
+        if a.github_output:
+            with open(a.github_output, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        return 0
+    if a.cmd == "busy":
+        found = busy(a.repo, a.workflow, a.prefix)
+        line = f"busy={'true' if found else 'false'}"
+        names = {0: "a run that names no pull request", -1: "a question that GitHub did not answer"}
+        print(line + (" (" + ", ".join(f"pull request #{n}" if n > 0 else names[n] for n in found) + ")" if found else ""))
         if a.github_output:
             with open(a.github_output, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")

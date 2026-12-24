@@ -1,0 +1,262 @@
+# What is too long for a pull request, once a night on main: the compiler built from the tree, every test and proof of
+# Rattle that fits a free runner, and every Lean model. It runs only if main changed since the last green run (or by hand).
+#
+# A red night opens, or updates, ONE issue (tools/ci/lanes.py); the run that is green again closes it. The summary
+# of each run says which proofs did not run and why: a run that checked nothing is never reported as a success.
+#
+# Needs a pinned compiler (tools/ci/compiler.json). Until one is pinned the Rattle jobs are skipped, the summary says so
+# on its first line, and only the Lean models run.
+name: nightly
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# one group for each way of starting: a hand start must not cancel the night, or the night reads as red
+concurrency:
+  group: nightly-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  # Only main is judged: a run on another branch stores no cache and opens no issue (those jobs check the ref themselves).
+  changed:
+    name: has main changed since the last green night
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      changed: ${{ steps.ask.outputs.changed }}
+      pinned: ${{ steps.pin.outputs.pinned }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/ci
+          persist-credentials: false
+      # The scheduled night always runs. It takes at most 8 of the 20 jobs of the plan (max-parallel 4 for the tests and 4 for the
+      # proofs below), so pull requests keep at least 12. A night started by hand first looks whether a pull request that
+      # touches rattle/ or antt/ is running (or whether GitHub cannot say), and then ENDS RED instead of starting: a green run
+      # would count as "checked" for this commit, and the scheduled night would skip it. It comes BEFORE `ask`: a step that stops the job
+      # leaves no `changed` output, and `report` starts only on `changed == 'true'` (the output of a failed job is still read).
+      - id: busy
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          said=$(python3 -B tools/ci/lanes.py busy --repo "$REPO" --workflow ci.yml --prefix rattle/ --prefix antt/ --github-output "$GITHUB_OUTPUT")
+          echo "$said"
+          case "$said" in
+            busy=true*)
+              echo "**The night did not start** ($said). The run is red on purpose; start it again when the pull requests are through." >> "$GITHUB_STEP_SUMMARY"
+              exit 1;;
+          esac
+      - id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # A manual run always runs; the night asks.
+          if [ "$EVENT" = schedule ]; then
+            python3 -B tools/ci/lanes.py changed --repo "$REPO" --workflow nightly.yml --sha "$SHA" --github-output "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - id: pin
+        run: |
+          if python3 -B tools/ci/compiler.py status; then
+            echo "pinned=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pinned=false" >> "$GITHUB_OUTPUT"
+            echo "**NOT RUN: Rattle's tests and proofs.** No compiler is pinned yet (tools/ci/compiler.json), so only the Lean models run tonight." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  compiler:
+    name: the compiler, built from main
+    needs: changed
+    if: ${{ needs.changed.outputs.changed == 'true' && needs.changed.outputs.pinned == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # main's own tools: there is no change to distrust, and the cache this run writes is read by pull requests
+      - uses: ./.github/actions/compiler
+        with:
+          tools: .
+          save: "true"
+
+  select:
+    name: the targets of the night
+    needs: [changed, compiler]
+    if: ${{ needs.compiler.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      tests: ${{ steps.select.outputs.tests }}
+      proofs: ${{ steps.select.outputs.proofs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: bazel
+        uses: ./.github/actions/bazel
+        with:
+          compiler: artifact
+          tools: .
+          root: .
+      - id: select
+        name: Every test and proof, in shards of about four hours of work
+        env:
+          TOOLS: ${{ steps.bazel.outputs.tools }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/shards"
+          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . --all --budget 5400 --max-shards 10 --shard-limit 350 --out "$RUNNER_TEMP/shards" \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rattle-shards
+          path: ${{ runner.temp }}/shards/shards.json
+          retention-days: 1
+          if-no-files-found: error
+
+  tests:
+    name: tests, shard ${{ matrix.index }} of ${{ matrix.of }}
+    needs: select
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.limit }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.select.outputs.tests) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattle-shards
+          path: ${{ runner.temp }}/shards
+      - id: bazel
+        uses: ./.github/actions/bazel
+        with:
+          compiler: artifact
+          tools: .
+          root: .
+      - name: This shard's tests
+        env:
+          TOOLS: ${{ steps.bazel.outputs.tools }}
+          INDEX: ${{ matrix.index }}
+          LIMIT: ${{ matrix.limit }}
+        run: python3 -B "$TOOLS/tools/ci/bazel_select.py" run --shards "$RUNNER_TEMP/shards/shards.json" --kind tests --index "$INDEX" --root . --limit-minutes "$LIMIT" --summary "$GITHUB_STEP_SUMMARY"
+
+  # One full Bazel proof run writes about 81 GB and a runner has 14 GB, so a shard runs one package at a time and runs
+  # `bazel clean` when less than 6 GB are free (tools/ci/bazel_select.py). Each package prints how much it wrote.
+  proofs:
+    name: proofs, shard ${{ matrix.index }} of ${{ matrix.of }}
+    needs: select
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.limit }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.select.outputs.proofs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattle-shards
+          path: ${{ runner.temp }}/shards
+      - id: bazel
+        uses: ./.github/actions/bazel
+        with:
+          compiler: artifact
+          tools: .
+          root: .
+      - name: This shard's proofs
+        env:
+          TOOLS: ${{ steps.bazel.outputs.tools }}
+          INDEX: ${{ matrix.index }}
+          LIMIT: ${{ matrix.limit }}
+        run: python3 -B "$TOOLS/tools/ci/bazel_select.py" run --shards "$RUNNER_TEMP/shards/shards.json" --kind proofs --index "$INDEX" --root . --limit-minutes "$LIMIT" --summary "$GITHUB_STEP_SUMMARY"
+
+  lean:
+    name: Lean model ${{ matrix.model }}
+    needs: changed
+    if: ${{ needs.changed.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [x86-model, arm64-model, ptx-model, win-model]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: "true"
+      - uses: ./.github/actions/lean
+        with:
+          model: ${{ matrix.model }}
+      - name: lake build
+        env:
+          MODEL: ${{ matrix.model }}
+        run: python3 -B tools/ci/lean.py "$MODEL"
+
+  # One issue for the night: opened when it is red, commented while it stays red, closed when it is green again.
+  report:
+    name: tell people when the night is red
+    needs: [changed, compiler, select, tests, proofs, lean]
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.changed.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/ci
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
+          PINNED: ${{ needs.changed.outputs.pinned }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # red if any job failed or was cancelled, or was skipped while a compiler is pinned: a night that tested nothing is not green.
+          # With nothing pinned the Rattle jobs are skipped on purpose and the summary says so.
+          state=green
+          case " $RESULTS " in *" failure "*) state=red;; esac
+          if [ "$PINNED" = true ]; then case " $RESULTS " in *" skipped "*) state=red;; esac; fi
+          # a job that ran into its time limit is cancelled, and that is red at night; a run that a person cancelled by hand is not
+          case " $RESULTS " in *" cancelled "*) if [ "$EVENT" = schedule ]; then state=red; else echo "cancelled by hand: nothing to report"; exit 0; fi;; esac
+          python3 -B tools/ci/lanes.py report --repo "$REPO" --title "CI lane red: nightly" --state "$state" --url "$URL" --sha "$SHA"
+          # the run itself is red too: tools/ci/lanes.py changed reads the runs, and a red night is not "checked"
+          if [ "$state" = red ]; then exit 1; fi

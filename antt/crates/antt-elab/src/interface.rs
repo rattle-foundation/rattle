@@ -185,9 +185,20 @@ impl Archive for Interface {
 }
 
 /// What `std::os::unix::fs::FileExt` has, for Windows. (There a read moves the file's own place too, by which nothing goes here.)
-#[cfg(windows)]
+#[cfg(any(windows, target_family = "wasm"))]
 trait ReadAt {
     fn read_exact_at(&self, to: &mut [u8], at: u64) -> std::io::Result<()>;
+}
+
+/// The same for WebAssembly (WASI), by a seek and a read: its `FileExt` is unstable. A module has one thread, so the file's own place is nobody else's.
+#[cfg(target_family = "wasm")]
+impl ReadAt for std::fs::File {
+    fn read_exact_at(&self, to: &mut [u8], at: u64) -> std::io::Result<()> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let mut file = self;
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(to)
+    }
 }
 
 #[cfg(windows)]

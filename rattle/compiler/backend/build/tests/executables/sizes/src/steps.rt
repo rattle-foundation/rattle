@@ -7,7 +7,7 @@ use crate::samples::id;
 use base::ItemId;
 use codegen::{
     BuildError, Declarations, Draft, Header, Neighbors, NoBackend, Piece, ProvedBackend, Scratch,
-    Unit, Wanted, draft_piece, executable_for, link_pieces,
+    Unit, Wanted, draft_piece, executable_for, link_pieces, link_with,
 };
 use layout::Layouts;
 use limits::CompilationConfig;
@@ -111,6 +111,26 @@ fn reached(drafts: &[Draft]) -> Wanted {
 pub fn finish(program: Unit, pieces: Vec<Piece>, pool: &Pool) -> Result<(), BuildError> {
     let linked = link_pieces(
         pieces,
+        id("main"),
+        CompilationConfig::default(),
+        codegen::runtime_config(),
+        pool,
+    )?;
+    executable_for(
+        &[program],
+        id("main"),
+        CompilationConfig::default(),
+        &linked,
+    )?;
+    Ok(())
+}
+
+/// The same, with the routines of the calls that no proof covers beside the code.
+pub fn finish_beside(program: Unit, pieces: Vec<Piece>, pool: &Pool) -> Result<(), BuildError> {
+    let linked = link_with(
+        pieces,
+        program_corpus::unproved_routines(),
+        &[],
         id("main"),
         CompilationConfig::default(),
         codegen::runtime_config(),

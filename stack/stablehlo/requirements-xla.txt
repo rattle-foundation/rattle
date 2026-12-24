@@ -1,0 +1,13 @@
+# XLA for run.py in .github/workflows/stablehlo-xla.yml (CPython 3.12, Linux x86-64), by hash.
+jax==0.12.2 \
+    --hash=sha256:5c9eb73a69fc0a5df30f81fa9f1b53e8299148a2fb47ccb22447554097951d1f
+jaxlib==0.12.2 \
+    --hash=sha256:02954632e47ea21f273ce14dede115f6fdf98917612369aaa0c029c23c601468
+ml_dtypes==0.7.0 \
+    --hash=sha256:3c4e47f553a04d33886160a9600e2313e5bee8c1c3da997baa23c8fecbfab189
+numpy==2.5.5 \
+    --hash=sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507
+opt_einsum==3.4.0 \
+    --hash=sha256:69bb92469f86a1565195ece4ac0323943e83477171b91d24c35afe028a90d7cd
+scipy==1.18.1 \
+    --hash=sha256:f55fa87b6c612ecd6b058f167c53231b1d14e412efe361d3d6e38b3631c73218

@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A lifetime that is only in a named impl's arguments, as in `Set<ByAge<'a>>`, decides no function pointer's result
+//! either. The other half is `named_lifetimes.rt`, which has the associated types.
+
+trait Key { fn key(&self) -> u64; }
+
+#[derive(Clone, Copy)]
+struct Point;
+
+#[keyed_by(Key)]
+struct Set<T: Key>(T);
+
+impl<'a> Key for Point as ByAge { fn key(&self) -> u64 { 1 } }
+
+fn takes(_: for<'a> fn(Set<ByAge<'a>>) -> &'a u8) {}
+
+fn main() {}

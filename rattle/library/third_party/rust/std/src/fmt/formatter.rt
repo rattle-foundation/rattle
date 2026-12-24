@@ -63,12 +63,14 @@ pub struct Formatter<'a, W = String> {
     /// How many values that `{:#?}` shows are open.
     pub(super) depth: usize,
     pub(super) is_at_line_start: bool,
+    /// Whether `write_str` was called, even with no text, so a writer that sees it can fail on it.
+    pub(super) has_written: bool,
 }
 
 impl<'a, W> Model for Formatter<'a, W> {
     ghost Value = { specs.fmt.Formatter W };
     ghost Formatter = {
-        λ out options depth _. record {
+        λ out options depth _ _. record {
           out = out;
           is_plain = eqb depth 0
               && specs.fmt.has_no_options options.width options.precision options.debug_radix
@@ -86,7 +88,7 @@ impl<'a, W> Formatter<'a, W> {
                   (options.has_plus || options.is_alternate)
         }
     {
-        Formatter { out, options, depth: 0, is_at_line_start: false }
+        Formatter { out, options, depth: 0, is_at_line_start: false, has_written: false }
     }
 
     pub(crate) fn plain(out: &'a mut W) -> Self {
@@ -228,6 +230,7 @@ impl<W: Write> Formatter<'_, W> {
     pub fn write_str(&mut self, text: &str) -> Result
         ensures { specs.fmt.Writes W-Write.written W-Write.failed text.now self.old self.new result }
     {
+        self.has_written = true;
         if self.depth == 0 {
             return self.out.write_str(text);
         }
@@ -243,7 +246,7 @@ impl<W: Write> Formatter<'_, W> {
     {
         let (options, depth, is_at_line_start) = (self.options, self.depth, self.is_at_line_start);
         if let Some(out) = self.out.string_for_fmt() {
-            let mut f = Formatter { out, options, depth, is_at_line_start };
+            let mut f = Formatter { out, options, depth, is_at_line_start, has_written: false };
             let outcome = T::fmt(value, &mut f);
             self.is_at_line_start = f.is_at_line_start;
             f.close();
@@ -251,8 +254,9 @@ impl<W: Write> Formatter<'_, W> {
         }
 
         let mut gathered = String::with_capacity(GATHERED_BYTES);
-        let outcome = super::append(value, options, &mut gathered);
-        self.write_any(gathered.as_str())?;
+        let mut was_written = false;
+        let outcome = super::append_noting(value, options, &mut gathered, &mut was_written);
+        self.write_gathered(gathered.as_str(), was_written)?;
         outcome
     }
 
@@ -262,6 +266,18 @@ impl<W: Write> Formatter<'_, W> {
         ensures { specs.fmt.Writes W-Write.written W-Write.failed text.now self.old self.new result }
     {
         if text.is_empty() {
+            return Ok(());
+        }
+        self.write_str(text)
+    }
+
+    /// The text that a `Display` impl gave, which the writer sees even if it is empty, as long as the impl
+    /// wrote it. An impl that wrote nothing at all leaves the writer alone.
+    #[inline]
+    pub(super) fn write_gathered(&mut self, text: &str, was_written: bool) -> Result
+        ensures { specs.fmt.Writes W-Write.written W-Write.failed text.now self.old self.new result }
+    {
+        if text.is_empty() && !was_written {
             return Ok(());
         }
         self.write_str(text)

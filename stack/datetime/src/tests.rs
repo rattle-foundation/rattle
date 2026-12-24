@@ -218,6 +218,35 @@ fn a_zone_file_and_its_rule_give_the_offset_at_each_instant() {
 }
 
 #[test]
+fn a_rule_reads_julian_and_counted_days() {
+    // The rule, then the instants of 2023 and 2024 at which daylight time starts and ends.
+    let cases: [(&str, [(i64, i64); 2]); 3] = [
+        ("EST5EDT,J60,J300", [(1_677_654_000, 1_698_386_400), (1_709_276_400, 1_730_008_800)]),
+        ("EST5EDT,59,299", [(1_677_654_000, 1_698_386_400), (1_709_190_000, 1_729_922_400)]),
+        // The start and the end may use different forms.
+        ("EST5EDT,M3.2.0,J300/2", [(1_678_604_400, 1_698_386_400), (1_710_054_000, 1_730_008_800)]),
+    ];
+    for (rule, years) in cases {
+        let zone = Zone::posix(rule).unwrap();
+        for (starts, ends) in years {
+            for (t, offset) in [(starts - 1, -18_000), (starts, -14_400), (ends - 1, -14_400), (ends, -18_000)] {
+                assert_eq!(zone.offset(t).seconds(), offset, "{rule} at {t}");
+            }
+        }
+    }
+    // Day 0 to day 365 with 25 hours is daylight time all year (RFC 8536, section 3.3.1).
+    let always = Zone::posix("EST5EDT,0/0,J365/25").unwrap();
+    for t in [1_672_549_199, 1_672_549_200, 1_704_085_199, 1_704_085_200, 1_720_094_400] {
+        assert_eq!(always.offset(t).seconds(), -14_400, "{t}");
+    }
+    for day in ["J0", "J366", "366", "J", ""] {
+        for rule in [format!("EST5EDT,{day},J300"), format!("EST5EDT,J60,{day}")] {
+            assert_eq!(Zone::posix(&rule), Err(ZoneError::BadRule), "{rule}");
+        }
+    }
+}
+
+#[test]
 fn a_zone_file_that_is_wrong_anywhere_is_refused() {
     let good = york();
     for cut in [0, 3, 20, 44, 60, good.len() - 30, good.len() - 1] {
@@ -238,7 +267,7 @@ fn a_zone_file_that_is_wrong_anywhere_is_refused() {
     assert_eq!(Zone::tzif(&leaps), Err(ZoneError::LeapSeconds));
     let rule = tzif(&[], &YORK_TYPES, YORK_CHARS, 0, "EST5EDT,M3.2.0");
     assert_eq!(Zone::tzif(&rule), Err(ZoneError::BadRule));
-    for text in ["", "E5", "EST", "EST5EDT,M13.2.0,M11.1.0", "EST5EDT,M3.0.0,M11.1.0", "EST5EDT,M3.2.7,M11.1.0", "EST5EDT,J60,M11.1.0", "EST5x"] {
+    for text in ["", "E5", "EST", "EST5EDT,M13.2.0,M11.1.0", "EST5EDT,M3.0.0,M11.1.0", "EST5EDT,M3.2.7,M11.1.0", "EST5EDT,J0,M11.1.0", "EST5x"] {
         assert_eq!(Zone::posix(text), Err(ZoneError::BadRule), "{text:?}");
     }
     // An empty footer leaves the last listed type in force.

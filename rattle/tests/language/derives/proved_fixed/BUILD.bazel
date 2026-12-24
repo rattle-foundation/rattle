@@ -1,0 +1,11 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# The proof run of derived impls whose type has an associated type that a bound fixes: to a number, and to a
+# struct. A bound `u8: PartialEq` that the derive added had hidden the real `==` from the proof.
+program_test(
+    name = "fixed_projection",
+    deps = ["//library/std"],
+)

@@ -77,7 +77,7 @@ proving contracts low low.rt
 proving theorem low low.rt --antt Lib.antt=Lib.antt --contracts out/low.contracts
 run interface dep --interface out/low.interface dep/lib.rt
 proving contracts dep --interface out/low.interface --contracts out/low.contracts dep/lib.rt
-proving theorem dep dep/lib.rt --antt Lib.antt=Lib.antt --interface out/low.interface --contracts out/low.contracts --contracts out/dep.contracts
+proving theorem dep dep/lib.rt --then-typing --antt Lib.antt=Lib.antt --interface out/low.interface --contracts out/low.contracts --contracts out/dep.contracts
 proving theorem app app.rt --antt Lib.antt=Lib.antt --interface out/low.interface --contracts out/low.contracts --interface out/dep.interface --contracts out/dep.contracts
 run verdict app out/low.theorem out/dep.theorem out/app.theorem "${logic[@]}" --checked-logic low.logic
 sha256sum out/app.verdict | sed 's| .*||' > "$out/verdict.sha256"

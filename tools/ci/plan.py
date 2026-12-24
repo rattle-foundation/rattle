@@ -28,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+import compiler  # noqa: E402
 import stack_scope  # noqa: E402
 import shards  # noqa: E402
 
@@ -50,7 +51,17 @@ BAZEL_BUILD = re.compile(r"^rattle/(MODULE\.bazel(\.lock)?|\.bazelrc|\.bazelvers
 # Rattle sources that the AnTT job also checks: the reference mounts are generated from the compiler's
 # source, and `antt check` reads them.
 ANTT_MOUNTS = re.compile(r"^rattle/(reference/mounts/|compiler/[^/]+/(.*/)?src/)")
+# The PostgreSQL crate: the AnTT job also checks its proof about the first message in a buffer (src/framing), which is written
+# after the decoder by hand, so a change to either selects it. Prose does not.
+ANTT_POSTGRES = re.compile(r"^stack/postgres/(?!.*\.md$)")
+# Paths that reach proofs (tools/proofs/reach.py: antt builds the checker that every proof runs, the models are read by a
+# repository rule, and every file of a stack workspace belongs to one of its Bazel packages, whose proofs are then reached)
+# and for which no Bazel job is selected: said in `not_run`. test_plan.py compares this with reach.py on the files of the tree.
+LEFT_OUT = re.compile(r"^(antt/|x86-model/|stack/(http|crypto)/)")
 RATTLE_DOCS = re.compile(r"^rattle/(docs/|[^/]*\.md$|LICENSE|NOTICE)")
+# What the compiler's executable is made of is decided by compiler.is_input (the same rule stamps main's compiler): a change
+# to it needs a compiler built from the change (job `rattle-compiler`, 35 to 48 minutes on a runner, beside the shards),
+# because the one that main built would be of other sources. That includes antt/ except what no Cargo target compiles.
 
 
 def load_graph(antt_dir):
@@ -113,18 +124,21 @@ def bazel_package(path, root=ROOT):
 class Plan:
     """Collects what the changed paths select."""
 
-    def __init__(self, graph, stack_graph, per_crate, timings, root=ROOT):
+    def __init__(self, graph, stack_graph, per_crate, timings, root=ROOT, pinned=False):
         self.graph, self.stack_graph, self.per_crate = graph, stack_graph, per_crate
-        self.timings, self.root = timings, root
+        self.timings, self.root, self.pinned = timings, root, pinned
         self.full = []                 # reasons that select everything
         self.antt_changed = set()
         self.antt_all = False
         self.antt_lib = False          # `antt check lib` and the tutorial must run
+        self.left_out = []             # changed paths whose Rattle proofs no job here runs
         self.mounts = False            # the reference mounts, and what they are generated from, changed
+        self.postgres = False          # the PostgreSQL crate, and so its framing proof, changed
         self.antt_any = False
         self.stack_files = []
         self.bazel_pkgs = set()
         self.bazel_all = False
+        self.compiler_inputs = False
         self.lean = set()
         self.x86run = False
         self.scripts = False
@@ -139,6 +153,10 @@ class Plan:
     def add(self, path):
         if INERT.match(path):
             return self.note(path, "inert")
+        if compiler.is_input(path):
+            self.compiler_inputs = True
+        if LEFT_OUT.match(path) and not ANTT_DOCS.match(path):
+            self.left_out.append(path)
         if path.startswith(".github/") or path.startswith("tools/ci/") or path == "tools/check.py":
             self.ci = self.scripts = True
             if path.startswith("tools/ci/stack_scope.py") or path == ".github/workflows/ci.yml":
@@ -151,8 +169,13 @@ class Plan:
             return self.add_antt(path)
         if path.startswith("stack/"):
             self.stack_files.append(path)
+            if ANTT_POSTGRES.match(path):
+                self.postgres = True
             return self.note(path, "stack")
         if path.startswith("rattle/"):
+            # its unit tests are in the scripts job (`tests-winget`)
+            if path.startswith("rattle/bootstrap/release/") and path.endswith("winget.py"):
+                self.scripts = True
             return self.add_rattle(path)
         for m in MODELS:
             if path.startswith(m + "/"):
@@ -227,7 +250,7 @@ class Plan:
         slow = [c for c in crates if c not in fast]
         run = bool(crates) or self.antt_any or self.antt_lib or bool(self.full)
         return {"run": run, "all": bool(self.antt_all or self.full), "crates": crates, "fast": sorted(fast), "slow": sorted(slow),
-                "lib": bool(self.antt_lib or self.mounts or self.full), "seconds": round(sum(sec(c) for c in crates))}
+                "lib": bool(self.antt_lib or self.mounts or self.postgres or self.full), "seconds": round(sum(sec(c) for c in crates))}
 
     def stack(self, everything):
         """Which stack crates to test, whether controls run, on how many parts."""
@@ -252,7 +275,8 @@ class Plan:
             "antt": self.antt(),
             "stack": stack,
             "bazel": {"run": bool(self.bazel_pkgs or self.bazel_all or everything), "all": bool(self.bazel_all or everything),
-                      "packages": sorted(self.bazel_pkgs)},
+                      "packages": sorted(self.bazel_pkgs), "enabled": self.pinned, "compiler": bool(self.compiler_inputs or everything),
+                      "left_out": sorted(self.left_out)},
             "lean": sorted(set(MODELS) if everything else self.lean),
             "x86run": bool(self.x86run or everything),
             "scripts": bool(self.scripts or everything),
@@ -271,7 +295,7 @@ ALWAYS = ["plan", "stage1-repo", "stage1-workflows", "stage1-scripts"]
 
 
 # Needed only once a pull request is ready for review: a draft cannot be merged anyway.
-HEAVY = {"antt-shards", "antt-proofs", "stack-controls", "x86-run"}
+HEAVY = {"antt-shards", "antt-proofs", "stack-controls", "x86-run", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs", "lean"}
 
 
 def required_jobs(plan, event, draft=False):
@@ -294,13 +318,35 @@ def required_jobs(plan, event, draft=False):
         jobs += ["x86-run"]
     if plan["ci"]:
         jobs += ["ci-controls"]
+    # Rattle's own tests and proofs need a compiler. Until one is pinned (tools/ci/compiler.json) these jobs are not
+    # required, and the plan says so in `not_run`, which the summary and ci-ok print: a job is never green for doing nothing.
+    if plan["bazel"]["run"] and plan["bazel"]["enabled"] and event != "merge_group":
+        jobs += ["rattle-select", "rattle-tests", "rattle-proofs"]
+    if plan["bazel"]["compiler"] and plan["bazel"]["enabled"] and event != "merge_group":
+        jobs += ["rattle-compiler"]    # also for a change that selects no Bazel target: antt/ is linked into the compiler
+    if plan["lean"] and event != "merge_group":
+        jobs += ["lean"]
     if event == "merge_group":
         if a["run"]:
             jobs += ["landing", "macos"]
     return [j for j in jobs if not (draft and j in HEAVY)]
 
 
-def build(files, event, graph, root=ROOT, timings=None, draft=False):
+def not_run(plan, event):
+    """What the change reaches and this run does not check, in plain words. Printed by the plan and by ci-ok."""
+    out = []
+    b = plan["bazel"]
+    if b["run"] and not b["enabled"]:
+        out.append("Rattle's own tests and proofs: no compiler is pinned yet (tools/ci/compiler.json), so no job can run them")
+    if b.get("left_out"):
+        out.append(f"Rattle's proofs that {b['left_out'][0]}" + (f" and {len(b['left_out']) - 1} more path(s)" if len(b["left_out"]) > 1 else "")
+                   + " reach (antt/ and x86-model/ reach all of them, a file of stack/http or stack/crypto the proofs of its workspace) are left to the nightly run")
+    if (b["run"] or plan["lean"]) and event == "merge_group":
+        out.append("Rattle's tests and proofs and the Lean models are not run in the merge queue; the pull request and the nightly run do")
+    return out
+
+
+def build(files, event, graph, root=ROOT, timings=None, draft=False, pinned=None):
     """The whole plan for the changed `files`."""
     timings = timings if timings is not None else shards.load_timings(HERE / "timings.json")
     test_sh = (root / "stack/test.sh")
@@ -308,7 +354,9 @@ def build(files, event, graph, root=ROOT, timings=None, draft=False):
     if test_sh.is_file():
         stack_graph = stack_scope.crates(test_sh.read_text(encoding="utf-8"))
         per_crate = stack_scope.counts(stack_scope.load_controls(root / "stack/controls.py"))
-    p = Plan(graph, stack_graph, per_crate, timings, root)
+    if pinned is None:
+        pinned = compiler.pinned(compiler.load(HERE / "compiler.json"))
+    p = Plan(graph, stack_graph, per_crate, timings, root, pinned)
     if graph is None:
         p.full.append("the antt dependency graph could not be read")
     for f in sorted(set(files)):
@@ -318,6 +366,7 @@ def build(files, event, graph, root=ROOT, timings=None, draft=False):
         out["antt"]["all"] = True
     out["draft"] = draft
     out["required"] = required_jobs(out, event, draft)
+    out["not_run"] = not_run(out, event)
     out["areas"] = p.areas
     return out
 
@@ -329,8 +378,13 @@ def render_summary(plan):
             ("stack", "everything" if s["all"] else (", ".join(s["tests"]) or "nothing") if s["run"] else "nothing"),
             ("stack controls", f"{'yes' if s['controls'] else 'no'}, {len(s['parts'])} part(s)"),
             ("Bazel proofs", ("everything" if plan["bazel"]["all"] else ", ".join(plan["bazel"]["packages"]) or "nothing")
-             + " (not run in CI yet)"),
-            ("Lean models", (", ".join(plan["lean"]) or "nothing") + " (not run in CI yet)")]
+             + ("" if not plan["bazel"]["run"] else " (checked by rattle-tests and rattle-proofs)" if plan["bazel"]["enabled"]
+                else " (**NOT RUN**: no compiler is pinned yet)")
+             + (", with a compiler built from the change" if plan["bazel"]["run"] and plan["bazel"]["compiler"] and plan["bazel"]["enabled"] else "")),
+            ("Compiler", ("built from this change (`rattle-compiler`, 35 to 48 minutes beside the shards, once per push): it touches what "
+                          "the compiler is made of" if plan["bazel"]["compiler"] else "main's, if it was built from the same trees as the base "
+                          "(`rattle-stamp` says which); otherwise built in this run") if plan["bazel"]["enabled"] and (plan["bazel"]["run"] or plan["bazel"]["compiler"]) else "not needed"),
+            ("Lean models", (", ".join(plan["lean"]) or "nothing") + (" (checked by lean)" if plan["lean"] else ""))]
     out = ["## What this change selects", "", "| | |", "|---|---|", *[f"| {k} | {v} |" for k, v in rows], ""]
     if plan["full"]:
         out += ["**Everything is selected**, because:", "", *[f"- {r}" for r in plan["reasons"][:10]], ""]

@@ -3,6 +3,11 @@
 
 //! The Windows twin of `host.rt`, which Windows reads in its place.
 
+/// The target that this program runs on, as `--target` spells it.
+pub fn target() -> &'static str {
+    "x86_64-windows"
+}
+
 /// Whether this program can write a program for Windows: only a compiler built for Windows has its linker.
 pub fn links_windows() -> bool {
     true
@@ -11,4 +16,9 @@ pub fn links_windows() -> bool {
 /// Whether `\` ends a folder in the paths that the program gets.
 pub fn splits_at_backslash() -> bool {
     true
+}
+
+/// What a user can do when the system refuses the memory that the compiler asks for.
+pub fn how_to_get_memory() -> &'static str {
+    "close programs that use much memory, or make the page file larger"
 }

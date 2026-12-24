@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """workflow_rules.py: one planted fault for each rule, and the real workflows pass."""
 import sys
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -153,8 +154,13 @@ class Actions(unittest.TestCase):
         self.assertTrue(any("env:" in p for p in action_problems(ACTION.replace('echo "$A"', "echo ${{ inputs.a }}"))))
 
     def test_an_input_spelled_with_brackets_or_through_format_is_refused(self):
-        for text in ("${{ inputs['a'] }}", "${{ format('{0}', inputs.a) }}", "${{ format('x') }}"):
+        for text in ("${{ inputs['a'] }}", "${{ format('{0}', inputs.a) }}", "${{ format('x') }}", "${{ toJSON(inputs) }}", "${{ fromJSON('{}').a || inputs.a }}"):
             self.assertTrue(any("env:" in p for p in action_problems(ACTION.replace('echo "$A"', "echo " + text))), text)
+
+    def test_a_test_for_the_executable_bit_is_refused(self):
+        bad = ACTION.replace('echo "$A"', 'if [ -x "$RUNNER_TEMP/compiler/rattle" ]; then echo "$A"; fi')
+        self.assertTrue(any("-x" in p for p in action_problems(bad)))
+        self.assertEqual(action_problems(ACTION.replace('echo "$A"', 'if [ -f "$RUNNER_TEMP/compiler/rattle" ]; then echo "$A"; fi')), [])
 
     def test_a_checkout_that_keeps_the_token_is_refused(self):
         bad = ACTION.replace("    - uses: actions/setup-python", f"    - uses: actions/checkout@{SHA} # v7.0.1\n    - uses: actions/setup-python")
@@ -170,12 +176,136 @@ class Actions(unittest.TestCase):
         for d in used:
             self.assertTrue((ROOT / d / "action.yml").is_file(), d)
 
+    def test_the_proofs_do_not_wait_for_the_tests_and_every_shard_has_its_own_limit(self):
+        """Red tests must not hide the proofs, and the proofs that need the whole compiler take hours: they start at once, and the
+        limit of a shard is the one that `select` wrote for it."""
+        for name in ("ci.yml", "nightly.yml"):
+            text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+            if "bazel_select.py" not in text:
+                self.skipTest("this tree has no Bazel jobs")
+            first, second = ("rattle-tests", "rattle-proofs") if name == "ci.yml" else ("tests", "proofs")
+            for which in (first, second):
+                job = text[text.index(f"\n  {which}:\n"):]
+                job = job[:job.index("\n\n", 5)] if "\n\n" in job[5:] else job
+                head = job[:job.index("steps:")]
+                self.assertIn("timeout-minutes: ${{ matrix.limit }}", head, f"{name} {which}")
+                self.assertIn("LIMIT: ${{ matrix.limit }}", job, f"{name} {which}")
+                self.assertIn('--limit-minutes "$LIMIT"', job, f"{name} {which}")
+            job = text[text.index(f"\n  {second}:\n"):]
+            self.assertNotIn(first, job[:job.index("steps:")].split("needs:")[1].split("\n")[0], name)
+
+    def test_tests_run_only_against_the_compiler_of_the_tree_they_judge(self):
+        """Fresh: main's compiler of the base's trees, by its exact key. Stale or seed only: no such entry, so the run builds one.
+        Never the newest entry of main's, which is how a pull request was once judged by a compiler of other sources."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        if "rattle-stamp:" not in text:
+            self.skipTest("this tree has no stamp job")
+        for name in ("rattle-tests", "rattle-proofs"):
+            job = text[text.index(f"\n  {name}:\n"):]
+            job = job[:job.index("\n\n", 5)] if "\n\n" in job[5:] else job
+            self.assertIn("compiler-key: ${{ needs.rattle-stamp.outputs.key }}", job, name)
+            self.assertIn("rattle-stamp", job[:job.index("steps:")], name)
+            self.assertIn("needs.rattle-stamp.result == 'success'", job[:job.index("steps:")], name)
+        stamp = text[text.index("\n  rattle-stamp:\n"):]
+        stamp = stamp[:stamp.index("\n  rattle-compiler:")]
+        self.assertIn("lookup-only: true", stamp)
+        self.assertIn("compiler.py key", stamp)
+        self.assertNotIn("restore-keys", stamp)
+        build = text[text.index("\n  rattle-compiler:\n"):]
+        cond = build[build.index("    if:"):build.index("runs-on")]
+        self.assertIn("needs.rattle-stamp.outputs.fresh != 'true'", cond)
+        action = (ROOT / ".github/actions/bazel/action.yml").read_text(encoding="utf-8")
+        self.assertIn("inputs.compiler-key == ''", action.split("restore-keys:")[1].split("\n")[0])
+        self.assertIn("steps.restore.outputs.cache-hit != 'true'", action)
+        self.assertIn("exit 1", action.split("steps.restore.outputs.cache-hit != 'true'")[1].split("- name:")[0])
+
+    def test_main_stores_the_compiler_under_the_key_of_its_trees(self):
+        text = (ROOT / ".github/workflows/compiler.yml").read_text(encoding="utf-8")
+        self.assertIn("branches: [main]", text)
+        self.assertIn("compiler.py key", text)
+        self.assertIn("save: \"true\"", text)
+        action = (ROOT / ".github/actions/compiler/action.yml").read_text(encoding="utf-8")
+        self.assertIn("compiler.py\" key --rev HEAD", action)
+        self.assertIn("key: ${{ steps.key.outputs.key }}", action)
+        self.assertNotIn("github.sha }}\n", action.split("actions/cache/save")[1].split("key:")[1][:80] + "\n")
+
+    def test_neither_rattle_job_waits_for_the_other_kind_to_have_targets(self):
+        """A change that selects only proofs (or only tests) must not skip the other job: it starts with one empty shard and passes."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        if "rattle-proofs:" not in text:
+            self.skipTest("this tree has no Bazel jobs")
+        for name in ("rattle-tests", "rattle-proofs"):
+            job = text[text.index(f"\n  {name}:\n"):]
+            head = job[:job.index("steps:")]
+            cond = head[head.index("    if:"):head.index("runs-on")]
+            self.assertNotIn("outputs.tests", cond, name)
+            self.assertNotIn("outputs.proofs", cond, name)
+            self.assertNotIn("not_run", cond, name)
+
+    def test_the_bazel_action_looks_for_the_checkout_at_the_root_unless_told_otherwise(self):
+        """Every job of ci.yml checks the change out at the workspace root; `subject/` exists nowhere."""
+        path = ROOT / ".github/actions/bazel/action.yml"
+        if not path.is_file():
+            self.skipTest("this tree has no bazel action")
+        import re
+        text = path.read_text(encoding="utf-8")
+        default = re.search(r"\n  root:\n(?:    [^\n]*\n)*?    default:\s*(\S+)", text)
+        self.assertIsNotNone(default)
+        self.assertEqual(default.group(1), ".")
+
+    def test_a_run_of_ci_started_by_hand_selects_everything_because_it_has_no_base(self):
+        path = ROOT / ".github/workflows/ci.yml"
+        text = path.read_text(encoding="utf-8")
+        if "bazel_select.py" not in text:
+            self.skipTest("this tree has no Bazel jobs")
+        self.assertIn('if [ "$EVENT" = pull_request ]; then range=(--base "$(git rev-parse HEAD^1)" --head HEAD); else range=(--all); fi', text)
+        self.assertNotIn("pull_request.base.sha }}\n          TOOLS", text)
+
+    def test_every_cache_entry_is_restored_from_the_path_it_is_saved_from(self):
+        """actions/cache makes the path a part of the version of an entry: another path is always a miss."""
+        import re
+        saved, restored = set(), {}
+        files = sorted((ROOT / ".github/actions").glob("*/action.yml")) + sorted((ROOT / ".github/workflows").glob("*.yml"))
+        for f in files:
+            text = f.read_text(encoding="utf-8")
+            for kind, path in re.findall(r"actions/cache/(save|restore)@\S+[^\n]*\n(?:[^\n]*\n)*?\s+path:\s*([^\n]+)", text):
+                path = path.strip()
+                (saved.add(path) if kind == "save" else restored.setdefault(path, f.name))
+        if not saved:
+            self.skipTest("this tree stores no cache entry")
+        for path, name in restored.items():
+            self.assertIn(path, saved, f"{name} restores {path}, which nothing saves")
+
     def test_the_real_actions_pass(self):
         files = sorted((ROOT / ".github/actions").glob("*/action.yml"))
         if not files:
             self.skipTest("this tree has no composite action yet")
         for f in files:
             self.assertEqual(W.action_problems(f.parent.name, f.read_text(encoding="utf-8")), [], f.name)
+
+
+class CommandLine(unittest.TestCase):
+    def run_script(self, *args):
+        return subprocess.run(
+            [sys.executable, "-B", str(Path(W.__file__).resolve()), *args],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_help_options_print_usage_and_exit_successfully(self):
+        for option in ("--help", "-h"):
+            with self.subTest(option=option):
+                result = self.run_script(option)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("workflow_rules.py", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_missing_file_is_a_one_line_usage_error(self):
+        result = self.run_script("missing-workflow-for-cli-test.yml")
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertEqual(len((result.stdout + result.stderr).splitlines()), 1)
 
 
 class WritePermission(unittest.TestCase):
@@ -206,10 +336,21 @@ class WritePermission(unittest.TestCase):
         self.assertTrue(self.refused("${{ true # github.event_name != 'pull_request' }}"))
 
     def test_a_guard_that_is_part_of_another_term_is_refused(self):
-        self.assertTrue(self.refused("${{ (github.event_name != 'pull_request') == false }}"))
+        self.assertTrue(self.refused("${{ github.event_name != 'pull_request' == false }}"))
 
     def test_a_guard_beside_other_terms_with_and_is_fine(self):
         self.assertFalse(self.refused("${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}"))
+
+    def test_the_five_forms_that_the_review_found_are_refused(self):
+        guard = "github.event_name != 'pull_request'"
+        for condition in (f"${{{{ (always() && {guard} && always()) == false }}}}", f"${{{{ ! (always() && {guard} && always()) }}}}",
+                          f"${{{{ always() }}}} && {guard}", f"x ${{{{ always() && {guard} && always() }}}}",
+                          f"|\n      ${{{{ always() && {guard} && always() }}}}"):
+            self.assertTrue(self.refused(condition), condition)
+
+    def test_brackets_that_do_not_balance_are_refused_and_balanced_ones_are_fine(self):
+        self.assertTrue(self.refused("${{ (always() && github.event_name != 'pull_request' }}"))
+        self.assertFalse(self.refused("${{ always() && github.event_name != 'pull_request' && contains(fromJSON('[\"a\", \"b\"]'), needs.x.result) }}"))
 
     def test_write_all_and_an_inline_map_are_refused(self):
         for value in ("write-all", "{ issues: write }", "'write-all'"):

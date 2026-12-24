@@ -1,11 +1,15 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
 # The decoder of a chunked body, with contracts: `feed` is a byte at a time, however the bytes arrive. `bazel build
-# //:chunked` in stack/http proves it against specs/Lib.antt here. A crate's proofs are its package's proofs/, and
+# //:chunked` in stack/http proves it against specs/Lib.antt here, and that against RFC 9112 in specs/Grammar.antt, whose
+# trailers are the field lines of the crate `head`. A crate's proofs are its package's proofs/, and
 # stack/http's are the request head's, so it has this folder of its own.
 rattle_library(
     name = "chunked",
     srcs = ["src/chunked.rt"],
     root = "src/chunked.rt",
-    deps = ["@rattle//library/std"],
+    deps = [
+        "//:head",
+        "@rattle//library/std",
+    ],
 )

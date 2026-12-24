@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `step` answers for some buffers. The test `the_decoder_answers_the_cases_of_the_proof` in
+-- `stack/postgres/src/frame_tests.rs` reads this file and holds `Decoder` to the same answers, so keep each case on
+-- one line of at most 100 columns, as `NAME : step LIMIT BYTES ≡ ANSWER`. Type 100 is CopyData, whose body the decoder gives back as it is.
+
+from PostgresFraming.Frame use after_header, message, more, step, too_large, under_four
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+nothing : step 64 [] ≡ more
+unfolding step after_header
+nothing = refl
+
+four_bytes : step 64 [ 100, 0, 0, 0 ] ≡ more
+unfolding step after_header
+four_bytes = refl
+
+four_bytes_of_a_bad_length : step 64 [ 100, 255, 255, 255 ] ≡ more
+unfolding step after_header
+four_bytes_of_a_bad_length = refl
+
+empty_body : step 64 [ 100, 0, 0, 0, 4 ] ≡ message 100 [] []
+unfolding step after_header
+empty_body = refl
+
+empty_body_at_limit_0 : step 0 [ 100, 0, 0, 0, 4, 9 ] ≡ message 100 [] [ 9 ]
+unfolding step after_header
+empty_body_at_limit_0 = refl
+
+length_0 : step 64 [ 100, 0, 0, 0, 0 ] ≡ under_four
+unfolding step after_header
+length_0 = refl
+
+length_3 : step 64 [ 100, 0, 0, 0, 3, 1, 2, 3 ] ≡ under_four
+unfolding step after_header
+length_3 = refl
+
+length_minus_1 : step 64 [ 100, 255, 255, 255, 255 ] ≡ under_four
+unfolding step after_header
+length_minus_1 = refl
+
+smallest_length : step 64 [ 100, 128, 0, 0, 0 ] ≡ under_four
+unfolding step after_header
+smallest_length = refl
+
+largest_length : step 64 [ 100, 127, 255, 255, 255 ] ≡ too_large
+unfolding step after_header
+largest_length = refl
+
+one_over_the_limit : step 0 [ 100, 0, 0, 0, 5 ] ≡ too_large
+unfolding step after_header
+one_over_the_limit = refl
+
+one_over_the_limit_with_its_body : step 0 [ 100, 0, 0, 0, 5, 7 ] ≡ too_large
+unfolding step after_header
+one_over_the_limit_with_its_body = refl
+
+at_the_limit : step 3 [ 100, 0, 0, 0, 7, 1, 2, 3 ] ≡ message 100 [ 1, 2, 3 ] []
+unfolding step after_header
+at_the_limit = refl
+
+no_body_yet : step 3 [ 100, 0, 0, 0, 7 ] ≡ more
+unfolding step after_header
+no_body_yet = refl
+
+one_byte_missing : step 3 [ 100, 0, 0, 0, 7, 1, 2 ] ≡ more
+unfolding step after_header
+one_byte_missing = refl
+
+one_byte_after : step 3 [ 100, 0, 0, 0, 7, 1, 2, 3, 4 ] ≡ message 100 [ 1, 2, 3 ] [ 4 ]
+unfolding step after_header
+one_byte_after = refl
+
+then_empty : step 3 [ 100, 0, 0, 0, 5, 1, 100, 0, 0, 0, 4 ] ≡ message 100 [ 1 ] [ 100, 0, 0, 0, 4 ]
+unfolding step after_header
+then_empty = refl
+
+then_bad : step 3 [ 100, 0, 0, 0, 5, 1, 100, 0, 0, 0, 3 ] ≡ message 100 [ 1 ] [ 100, 0, 0, 0, 3 ]
+unfolding step after_header
+then_bad = refl
+
+second_length_byte : step 70000 [ 100, 0, 1, 0, 4, 1 ] ≡ more
+unfolding step after_header
+second_length_byte = refl
+
+third_length_byte : step 300 [ 100, 0, 0, 1, 4, 1 ] ≡ more
+unfolding step after_header
+third_length_byte = refl

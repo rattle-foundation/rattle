@@ -88,9 +88,24 @@ The decoder of a chunked body is proved too: [`chunked/src/chunked.rt`](chunked/
 cd stack/http && bazel build //:chunked
 ```
 
-The decoder accepts size lines such as `5 \r\n` and `5;;;=\r\n`. After a semicolon it skips extension text without checking names and values. [RFC 9112 §7.1.1](https://www.rfc-editor.org/rfc/rfc9112#section-7.1.1) requires an extension name and permits blanks after the size only before a semicolon. A stricter proxy may refuse these lines.
+What a decoder reads to its end is a chunked body of RFC 9112 section 7.1, except for what may follow a chunk size. [`chunked/specs/Grammar.antt`](chunked/specs/Grammar.antt) writes the RFC's grammar down; its trailers are the field lines of the request head's grammar. For a new decoder and bytes (numbers below 256) in any pieces, as above ([`Conforms.antt`](chunked/proofs/Conforms.antt)):
 
-What that does not cover: that the bytes read are a chunked body of RFC 9112 (the specification is the decoder's own rules, a byte at a time, and not the RFC's grammar), a `feed` after one that returned an error (both `server` and `client` stop at the first error), limits so large that a counter could pass a `usize` (`Countable`: `max_line` within 16 KiB of the largest `usize`, or the largest one for either limit of the trailers), and what the server does with an error or a connection that ends early, which its tests check.
+- `reads-rfc`: every chunked body of the RFC that is within the limits is read to its last byte, whatever follows it, and the data is the content of its chunks.
+- `reads-skipped`: the same for the bodies with anything of `IsSkipped`, below, after a size.
+- `ends-in-body`: if the body ends, the bytes taken are a chunked body within the limits, and the data is the content of its chunks. The body is the RFC's in everything but what follows a chunk size.
+- `one-body` ([`Unique.antt`](chunked/proofs/Unique.antt)): no input starts with two different bodies, and a body has one reading. So the decoder never comes to the end of a body beyond the limits (`ends-only-within`).
+
+After a chunk size the decoder skips blanks, and after a semicolon any bytes but control characters other than HTAB (`IsSkipped`). Every extension that the RFC allows is among that (`extensions-are-skipped`), and so are size lines that it does not allow, such as `5 \r\n` and `5;;;=\r\n` ([RFC 9112 section 7.1.1](https://www.rfc-editor.org/rfc/rfc9112#section-7.1.1) requires a name after the semicolon, and permits blanks after the size only before a semicolon). A stricter proxy may refuse these lines.
+
+Ignoring unrecognized extensions is required. Accepting malformed ones is a compatibility choice limited to this decoder, within the line and body limits above. The writer emits lowercase hexadecimal sizes and CRLF, ending with `0\r\n\r\n`, and never copies skipped extensions. Revisit this choice if two readers accept the same message but disagree about where it ends. The proof covers this decoder's endpoint and cannot establish agreement with another implementation.
+
+A trailer folded over two lines is refused, also in a response, where [RFC 9112 section 5.2](https://www.rfc-editor.org/rfc/rfc9112#section-5.2) has a user agent replace the fold with spaces.
+
+The limits are `Fits` in the grammar's file: the data within `max_body`, each size line and the trailers within theirs, and a running excess of the size lines, but for the last chunk's, within 16 KiB. Each line adds its length to it and takes off twice its chunk's size and 16 bytes, down to 0.
+
+`feed-ends-in-body` says `ends-in-body` of the first `feed` of a new decoder, from its contract. For several, the step from the calls to `run_pieces` is made by reading, not by a proof.
+
+What that does not cover: that `Grammar.antt` says what the RFC does (people compare the two), when and with which error bytes that are no body are refused (the theorems say only that they never end one; the decoder's contract says which error each byte gives), a `feed` after one that returned an error (both `server` and `client` stop at the first error), limits so large that a counter could pass a `usize` (`Countable`: `max_line` within 16 KiB of the largest `usize`, or the largest one for either limit of the trailers), and what the server does with an error or a connection that ends early, which its tests check. The test `a_decoder_ends_exactly_the_bodies_of_the_grammar` compares the decoder with a reader by lines on 60,000 generated inputs, half of them with a byte changed.
 
 The parser is also held to the grammar by one list, [`heads.txt`](src/heads.txt): for each head, whether the grammar reads it and whether the parser does. The tests check the parser's column, AnTT proves the grammar's (`Cases.antt`, written by `heads.py --write`), and a test compares `parse` with `parse_by_lines` on every head in it, one-byte changes of each, and 200,000 generated ones. After adding a head, run both sides:
 
@@ -98,6 +113,8 @@ The parser is also held to the grammar by one list, [`heads.txt`](src/heads.txt)
 stack/test.sh http
 python3 stack/http/heads.py --write    # then: antt check examples/http/grammar/src, from rattle/
 ```
+
+`stack/rattle.sh` runs the same tests with the Rattle compiler, from the root [`test_root.rs`](test_root.rs). Rattle's `include_str!` reads nothing outside the folder of the crate's root, and the texts in `chunked/` and `framing/` are outside `src/`. So a new module goes in both `src/lib.rs` and `test_root.rs`; the test `the_two_roots_have_the_same_modules` fails if they differ.
 
 ## Request framing
 
@@ -114,3 +131,20 @@ python3 stack/http/heads.py --write    # then: antt check examples/http/grammar/
 For example, `Request::framing` still answers `Unsupported` (501) for `Transfer-Encoding: gzip` alone. [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3) calls for 400 and closing the connection when a request's final coding is not chunked. This change deliberately preserves the existing behavior. For an otherwise valid HTTP/1.1 request with gzip alone, `parse` falls back to `parse_by_lines`, which calls `framing` and returns `Unsupported`.
 
 No request is in two of these classes ([`Classes.antt`](framing/proofs/Classes.antt)), so the contract leaves one answer to each. [`Agreement.antt`](framing/proofs/Agreement.antt) ties the contract to `Framed`: a reading whose length fits in a `usize` is the answer of `Request::framing`, for any request. The other way round, `Length(n)` is a reading for any request, and `Chunked` is one if the version is 1.0 or 1.1 and the fields are field lines of the grammar. `parse` makes only such requests, but that is plain Rust, which copies what `read` found, and not part of the proof. [`Outside.antt`](framing/proofs/Outside.antt) has requests for which the two differ: `Framed` has no upper bound on a length, and a request made by hand can be chunked with ` chunked` (a blank in front) or in a version such as 2.0. Which status a server sends for a refusal (400 or 501) is code of [`server`](../server/README.md), not proved. `header` is proved to give the value of the first field with that name, or `None` if there is none.
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh request 1200   # or chunked; from this folder
+```
+
+Two libFuzzer targets, built with rustc and linked with the libFuzzer of clang (no crate). Each checks more than
+the absence of a panic: what is read, written and read again is the same, and a chunked body cut into any pieces
+reads as it does in one.
+
+| Target | Run |
+|---|---|
+| `request` | 20 minutes, 41 million inputs, nothing found (Colab, 2 vCPUs of an Intel Xeon at 2.20 GHz) |
+| `chunked` | **no complete run yet**: a run cut short on the same kind of machine had read 11 million inputs without a crash |
+
+rustc 1.100.1 crashes with the coverage flags of `run.sh`; `RUSTUP_TOOLCHAIN=1.90.0` works.

@@ -150,9 +150,12 @@ pub fn decode(bytes: &[u8]) -> Result<Tables, String> {
             }
             columns.push(ColumnDef { name: column, ty, primary_key: flags & 1 != 0, not_null: flags & 2 != 0 });
         }
+        if columns.is_empty() {
+            return Err(format!("table {name} has no columns"));
+        }
         let mut rows = Vec::new();
         let width = columns.len();
-        for _ in 0..reader.len(width.max(1))? {
+        for _ in 0..reader.len(width)? {
             let mut row = Vec::with_capacity(width);
             for _ in 0..width {
                 row.push(match reader.byte()? {

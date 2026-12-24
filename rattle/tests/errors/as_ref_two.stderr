@@ -1,0 +1,7 @@
+error: `as_ref` could mean more than one thing
+  --> as_ref_two.rs:25:30
+   |
+25 |     println!("{:?}", s.cmp(w.as_ref()));
+   |                              ^^^^^^
+
+found 1 error

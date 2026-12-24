@@ -14,3 +14,16 @@ globs = ["A64.*"]
 name = "A64Test"
 srcDir = "test"
 globs = ["A64Test.+"]
+
+# The model half of the comparison with a processor, oracle/compare.py.
+# It is not a default target: `lake build a64-oracle`.
+[[lean_exe]]
+name = "a64-oracle"
+srcDir = "oracle"
+root = "Main"
+
+# Whole, linked functions on an AArch64 host.
+[[lean_exe]]
+name = "a64-functions"
+srcDir = "oracle"
+root = "Functions"

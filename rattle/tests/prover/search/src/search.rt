@@ -1,0 +1,25 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+ghost { from std.Option use some };
+
+use crate::node::{Node, covers};
+
+pub fn find_cover(nodes: &[Node], target: &Node) -> bool
+    ensures sem {
+        result ≡ true
+        → (j : ℕ) × (w : types.node-Node)
+          × (get_elem? nodes.now j ≡ some w)
+          × ((r : types.node-Rule) → specs.Holds r w target.now)
+    }
+{
+    let mut j: usize = 0;
+    while j < nodes.len() {
+        if covers(&nodes[j], target) {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}

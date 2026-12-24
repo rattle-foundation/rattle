@@ -22,7 +22,10 @@ class TestWheel(unittest.TestCase):
             dist_dir = tmp_path / "dist"
             install_dir = tmp_path / "site"
 
-            whl = build_wheel(dist_dir, source_root=here)
+            # RATTLE_PY_LIBRARY: the library that the Rattle compiler built (//examples/python:shared).
+            # Without it, rustc builds the same source.
+            library = os.environ.get("RATTLE_PY_LIBRARY")
+            whl = build_wheel(dist_dir, source_root=here, library=library)
             self.assertTrue(whl.is_file())
             self.assertIn("-cp311-abi3-", whl.name)
             self.assertTrue(whl.name.endswith(".whl"))
@@ -43,6 +46,14 @@ class TestWheel(unittest.TestCase):
 
                 self.assertEqual(set(recorded.keys()), set(names))
                 self.assertEqual(recorded[record_name], ("", ""))
+
+                if library:
+                    # The library in the wheel is the one that was given, not one that rustc built.
+                    packed = zf.read(f"rattle_py/{_kernel_lib_name()}")
+                    self.assertEqual(
+                        hashlib.sha256(packed).hexdigest(),
+                        hashlib.sha256(Path(library).read_bytes()).hexdigest(),
+                    )
 
                 for name in names:
                     if name == record_name:

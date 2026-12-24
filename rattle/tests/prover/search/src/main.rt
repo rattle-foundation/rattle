@@ -1,0 +1,32 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A search through a list of large records. Its contract asks for four things at once: where the element lies, the
+//! element, the equation that says so, and a statement about the element that holds for every rule. The element is
+//! found in the list by that equation. The prover has to take it from there, and not build a record of its own.
+
+mod node;
+mod search;
+
+use node::{Byte, Cost, Exec, Machine, Node, Regs, Watch};
+
+fn byte() -> Byte {
+    Byte { val: 0, mask: 0, known: false }
+}
+
+fn node_at(pc: u16) -> Node {
+    let regs = Regs { a: byte(), x: byte(), y: byte(), s: byte(), p: byte() };
+    let state = Machine { regs, pc, stop: 0, started: 0, nmi_enabled: 0, vblank: 0, strobe: 0 };
+    let cost = Cost { low: 0, high: 0, has_low: false, has_high: false };
+    Node {
+        exec: Exec { state, cost, has_nmi: false, latched: false, leaf: 0 },
+        watch: Watch { active: false, lo: 0, hi: 0 },
+    }
+}
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    let nodes = [node_at(1), node_at(2), node_at(3)];
+    if search::find_cover(&nodes, &node_at(2)) { 7 } else { 7 }
+}

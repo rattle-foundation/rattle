@@ -4,11 +4,29 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Constants {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌
-from Rattle.elaborate.crate.given {𝓁} use walk-patterns-constants-impl-Walk-a-has_written_impl-given
+from Prim.Native.Nat use ◌≤◌
+from Rattle.elaborate.crate.given {𝓁} use
+    walk-patterns-constants-impl-Walk-a-has_written_impl-given,
+    walk-patterns-constants-impl-Walk-a-has_written_part-given
 from Rattle.elaborate.specs.Internal.Typing use HasTys
+from Rattle.elaborate.specs.Internal.Walking use HasTy, IsReady, Keeps
+use Rattle.goal_lemmas.specs.Loops as loops
+from RattleLemmas.Quantifiers use All
 
 abbrev pub walk-patterns-constants-impl-Walk-a-has_written_impl :
     walk-patterns-constants-impl-Walk-a-has_written_impl-given {0}
 walk-patterns-constants-impl-Walk-a-has_written_impl = record {
   loop-walk = λ now. HasTys now.self.now.cx.types now.walk;
+}
+
+abbrev pub walk-patterns-constants-impl-Walk-a-has_written_part :
+    walk-patterns-constants-impl-Walk-a-has_written_part-given {0}
+walk-patterns-constants-impl-Walk-a-has_written_part = record {
+  loop-walk = λ now.
+      Keeps now.self-initial.old now.self.old × IsReady now.self.old × All (HasTy now.self.old) now.walk;
+  loop-variant = λ now.
+      loops.Ranged now.variant-initial (λ at. now.variant-initial ≤ now.variant-end → at ≤ now.variant-end)
+        now.variant λ variant-at.
+          Keeps now.self-initial.old now.self.old × IsReady now.self.old × HasTy now.self.old now.part
+          × All (HasTy now.self.old) now.walk;
 }

@@ -1,0 +1,27 @@
+write ""
+Err(Error)
+Ok(())
+call ""
+Ok(())
+Ok(())
+call ""
+Ok(())
+call ""
+Ok(())
+call "a"
+call ""
+call "b"
+Ok(())
+call "a"
+call "b"
+Ok(())
+call "ab"
+Ok(())
+call ""
+Ok(())
+call ""
+Ok(())
+call ""
+Ok(())
+write ""
+Err(Error)

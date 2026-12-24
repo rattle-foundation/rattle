@@ -54,6 +54,14 @@ impl Error {
             Error::UnsatisfiedBound(bound) =>
                 format!("{}{}", names.unsatisfied(bound), names.reason(cause)),
             Error::Mixed(mixing) => mixed(names.items, mixing),
+            Error::DynSkipsNth(ty) => format!(
+                "`{}` can't become a `dyn Iterator`: it is, or wraps, a type with its own `nth`, and its own `nth` would not be called through `dyn Iterator`; write the type that is needed, or a generic parameter",
+                names.of(ty)
+            ),
+            Error::DynSkipsNthBack(ty) => format!(
+                "`{}` can't become a `dyn DoubleEndedIterator`: it is, or wraps, a type with its own `nth_back`, and its own `nth_back` would not be called through `dyn DoubleEndedIterator`; write the type that is needed, or a generic parameter",
+                names.of(ty)
+            ),
             Error::LiteralOutOfRange(ty) =>
                 format!("this number doesn't fit in `{}`", names.of(ty)),
             Error::WrongOperand(ty) => format!("this operator doesn't apply to `{}`", names.of(ty)),

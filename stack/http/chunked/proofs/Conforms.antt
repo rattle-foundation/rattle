@@ -1,0 +1,174 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod Conforms ⦃this_target : ThisTarget⦄ where
+
+-- What a new decoder does with the chunked bodies of RFC 9112 section 7.1, from bytes in any pieces: `reads-rfc` and
+-- `ends-in-body`. The two differ in what may follow a chunk size, as `takes-blank` and `takes-semicolon`
+-- in Witnesses.antt show.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.chunked.crate.proofs.Accepts use accepts, is_byte
+from Rattle.chunked.crate.proofs.Reads use reads
+from Rattle.chunked.crate.proofs.Runs use run-split
+from Rattle.chunked.crate.proofs.Unique use one-body
+from Rattle.chunked.specs use Feeds, is_control, is_done, run, run_pieces, start
+from Rattle.chunked.specs.Grammar use
+    Body, Chunk, ChunksFit, Each, Fits, IsBody, IsChunk, IsExtension, IsExtensionValue, IsExtensions, IsQuotedPart,
+    IsQuotedString, IsSize, IsSkipped, body_text, contents, is_escaped, is_qdtext, is_text, line_length
+from Rattle.chunked.types use Decoder, Error, Limits
+from Rattle.head.specs.Grammar use
+    All, AreFieldLines, IsToken, is_alpha, is_between, is_blank, is_digit, is_field_byte, is_field_vchar, is_one_of,
+    is_tchar, is_vchar
+from Rattle.head.specs.Runs use all_append
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use drop, length, take, take-append-drop
+from std.Bool use Bool, false, true
+from std.List use List, [], append_assoc, flatten, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- An extension of the RFC is among what the decoder skips
+
+all-of : (p q : ℕ → Bool) → ((b : ℕ) → p b ≡ true → q b ≡ true) → (xs : List ℕ) → All p xs → All q xs
+all-of p q step [] _ = tt
+all-of p q step (x ∷ xs) all = (step x all.0, all-of p q step xs all.1)
+
+blank-is-text : (b : ℕ) → is_blank b ≡ true → is_text b ≡ true
+unfolding is_blank
+blank-is-text b is = grind only (is)
+
+tchar-is-text : (b : ℕ) → is_tchar b ≡ true → is_text b ≡ true
+unfolding is_tchar
+tchar-is-text b is = grind only (is)
+
+qdtext-is-text : (b : ℕ) → is_qdtext b ≡ true → is_text b ≡ true
+qdtext-is-text b is = grind only (is)
+
+escaped-is-text : (b : ℕ) → is_escaped b ≡ true → is_text b ≡ true
+escaped-is-text b is = grind only (is)
+
+parts-are-text : (parts : List (List ℕ)) → Each IsQuotedPart parts → All is_text (flatten parts)
+unfolding flatten
+parts-are-text [] _ = tt
+parts-are-text (part ∷ parts) (one, later) =
+    all_append is_text part (flatten parts) (first one) (parts-are-text parts later)
+  where
+    first : IsQuotedPart part → All is_text part
+    first (inl (b, is, good)) = subst (All is_text) (sym is) (qdtext-is-text b good, tt)
+    first (inr (b, is, good)) = subst (All is_text) (sym is) (refl, (escaped-is-text b good, tt))
+
+value-is-text : (text : List ℕ) → IsExtensionValue text → All is_text text
+value-is-text text (inl empty) = subst (All is_text) (sym empty) tt
+value-is-text text (inr (before, after, value, is, blank, blanks, good)) =
+    subst (All is_text) (sym is)
+      (all_append is_text before (61 ∷ (after ++ value)) (all-of is_blank is_text blank-is-text before blank)
+        (refl, all_append is_text after value (all-of is_blank is_text blank-is-text after blanks) (word good)))
+  where
+    word : IsToken value ⊎ IsQuotedString value → All is_text value
+    word (inl token) = all-of is_tchar is_text tchar-is-text value token.1
+    word (inr (parts, quoted, each)) =
+        subst (All is_text) (sym quoted)
+          (refl, all_append is_text (flatten parts) [ 34 ] (parts-are-text parts each) (refl, tt))
+
+-- An extension without the blanks before its semicolon.
+after-semicolon : (after name value : List ℕ) → All is_blank after → IsToken name → IsExtensionValue value
+    → All is_text (after ++ (name ++ value))
+after-semicolon after name value blanks token good =
+    all_append is_text after (name ++ value) (all-of is_blank is_text blank-is-text after blanks)
+      (all_append is_text name value (all-of is_tchar is_text tchar-is-text name token.1) (value-is-text value good))
+
+extensions-are-text : (each : List (List ℕ)) → Each IsExtension each → All is_text (flatten each)
+unfolding flatten
+extensions-are-text [] _ = tt
+extensions-are-text (one ∷ later) ((before, after, name, value, is, blank, blanks, token, good), others) =
+    all_append is_text one (flatten later)
+      (subst (All is_text) (sym is)
+        (all_append is_text before (59 ∷ (after ++ (name ++ value))) (all-of is_blank is_text blank-is-text before blank)
+          (refl, after-semicolon after name value blanks token good)))
+      (extensions-are-text later others)
+
+pub extensions-are-skipped : (text : List ℕ) → IsExtensions text → IsSkipped text
+unfolding flatten
+extensions-are-skipped text ([], is, _) = ([], [], is, tt, inl refl)
+extensions-are-skipped text (one ∷ later, is, ((before, after, name, value, one_is, blank, blanks, token, good), others)) =
+    let rest = after ++ (name ++ value) in
+    (before, 59 ∷ (rest ++ flatten later),
+      is ∙ ap (λ t. t ++ flatten later) one_is ∙ append_assoc before (59 ∷ rest) (flatten later), blank,
+      inr (rest ++ flatten later, refl,
+        all_append is_text rest (flatten later) (after-semicolon after name value blanks token good)
+          (extensions-are-text later others)))
+
+chunks-are-skipped : (chunks : List Chunk) → Each (IsChunk IsExtensions) chunks → Each (IsChunk IsSkipped) chunks
+chunks-are-skipped [] _ = tt
+chunks-are-skipped (c ∷ cs) ((size, some_, good), each) =
+    ((size, some_, extensions-are-skipped c.extensions good), chunks-are-skipped cs each)
+
+pub rfc-body : (text : List ℕ) (b : Body) → IsBody IsExtensions text b → IsBody IsSkipped text b
+rfc-body text b (is, each, last, good, are) =
+    (is, chunks-are-skipped b.chunks each, last, extensions-are-skipped b.last_extensions good, are)
+
+-- ---- The theorems, for bytes in any pieces
+
+-- Every body that is the RFC's but for what follows a size, which is any of `IsSkipped`, and that is within the limits is
+-- read to its last byte, whatever follows it.
+pub reads-skipped : (limits : Limits) (pieces : List (List ℕ)) (text after : List ℕ) (b : Body)
+    → flatten pieces ≡ text ++ after
+    → IsBody IsSkipped text b
+    → Fits limits b
+    → (new : Decoder) × (run_pieces (start limits) pieces ≡ Ok (new, length text))
+      × (is_done new.state ≡ true) × (new.body ≡ contents b.chunks)
+reads-skipped limits pieces text after b is good fits =
+    let r = reads limits text after b good fits in
+    (r.0, run-split (start limits) pieces ∙ ap (run (start limits)) is ∙ r.1, r.2, r.3)
+
+-- Every chunked body of the RFC that is within the limits is read to its last byte, whatever follows it, and its data is
+-- what the RFC says: the content of the chunks.
+pub reads-rfc : (limits : Limits) (pieces : List (List ℕ)) (text after : List ℕ) (b : Body)
+    → flatten pieces ≡ text ++ after
+    → IsBody IsExtensions text b
+    → Fits limits b
+    → (new : Decoder) × (run_pieces (start limits) pieces ≡ Ok (new, length text))
+      × (is_done new.state ≡ true) × (new.body ≡ contents b.chunks)
+reads-rfc limits pieces text after b is good fits = reads-skipped limits pieces text after b is (rfc-body text b good) fits
+
+-- And if a body ends, the bytes that were taken are a chunked body within the limits, with that data. It is the RFC's
+-- but for what follows a size, which is any of `IsSkipped`.
+pub ends-in-body : (limits : Limits) (pieces : List (List ℕ)) (new : Decoder) (used : ℕ)
+    → All is_byte (flatten pieces)
+    → run_pieces (start limits) pieces ≡ Ok (new, used)
+    → is_done new.state ≡ true
+    → (b : Body) × IsBody IsSkipped (take used (flatten pieces)) b × Fits limits b × (new.body ≡ contents b.chunks)
+ends-in-body limits pieces new used bytes ran done =
+    accepts limits (flatten pieces) new used bytes (sym (run-split (start limits) pieces) ∙ ran) done
+
+-- The same from the contract of one call of `feed` on a new decoder.
+pub feed-ends-in-body : (limits : Limits) (input : List ℕ) (new : Decoder) (used : ℕ)
+    → All is_byte input
+    → Feeds (run (start limits) input) (Ok used) new
+    → is_done new.state ≡ true
+    → (b : Body) × IsBody IsSkipped (take used input) b × Fits limits b × (new.body ≡ contents b.chunks)
+feed-ends-in-body limits input new used bytes fed done = go (run (start limits) input) refl fed
+  where
+    go : (r : Result (Decoder × ℕ) Error) → run (start limits) input ≡ r → Feeds r (Ok used) new
+        → (b : Body) × IsBody IsSkipped (take used input) b × Fits limits b × (new.body ≡ contents b.chunks)
+    go (Ok (d, n)) ran (count, same) =
+        accepts limits input new used bytes
+          (ran ∙ ap (λ d. Ok (d, n)) (sym same) ∙ ap (λ n. Ok (new, n)) (sym (grind_qf only (count)))) done
+    go (Err e) _ failed = absurd (grind_qf only (failed))
+
+-- A body beyond the limits never ends: if bytes that start with one do end a body, it is that one, and it was within them.
+pub ends-only-within : (limits : Limits) (pieces : List (List ℕ)) (text after : List ℕ) (b : Body) (new : Decoder) (used : ℕ)
+    → All is_byte (flatten pieces)
+    → flatten pieces ≡ text ++ after
+    → IsBody IsSkipped text b
+    → run_pieces (start limits) pieces ≡ Ok (new, used)
+    → is_done new.state ≡ true
+    → Fits limits b × (used ≡ length text) × (new.body ≡ contents b.chunks)
+ends-only-within limits pieces text after b new used bytes is good ran done =
+    let r = ends-in-body limits pieces new used bytes ran done in
+    let one = one-body (take used (flatten pieces)) (drop used (flatten pieces)) text after r.0 b
+        (take-append-drop used (flatten pieces) ∙ is) r.1 good in
+    let fits : Fits limits b = subst (Fits limits) one.1 r.2 in
+    let read = reads-skipped limits pieces text after b is good fits in
+    let same : Ok (new, used) ≡ Ok (read.0, length text) = sym ran ∙ read.1 in
+    (fits, grind_qf only (same), r.3 ∙ ap (λ b. contents b.chunks) one.1)

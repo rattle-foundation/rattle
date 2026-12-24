@@ -1,0 +1,57 @@
+# The compiler of main, built whenever main changes what a compiler is made of, and stored for the pull requests.
+#
+# A pull request's tests run against the compiler that main built from the same trees as the pull request's base
+# (tools/ci/compiler.py key: the hash of every file for which is_input there is true, that is what the bootstrap
+# reads: the folders of rattle/, third_party, x86-model and antt/, except what no Cargo target compiles).
+# This workflow is what stores it. It runs on every push to main and does nothing when that tree already has its
+# compiler: the question is one cache lookup, not a list of paths that could drift from the one in plan.py.
+name: compiler
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+# One build at a time; a push that comes meanwhile waits (GitHub keeps only the newest waiting one).
+concurrency:
+  group: compiler-of-main
+  cancel-in-progress: false
+
+jobs:
+  store:
+    name: the compiler of main's tree
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        shell: bash
+        run: |
+          if python3 -B tools/ci/compiler.py status; then
+            echo "key=$(python3 -B tools/ci/compiler.py key --rev HEAD --root .)" >> "$GITHUB_OUTPUT"
+          else
+            echo "No compiler is pinned (tools/ci/compiler.json): nothing is built." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - id: have
+        if: ${{ steps.pin.outputs.key != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/compiler
+          key: ${{ steps.pin.outputs.key }}
+          lookup-only: true
+      - name: Already stored
+        if: ${{ steps.have.outputs.cache-hit == 'true' }}
+        run: echo "The compiler of this tree is stored already (${{ steps.pin.outputs.key }})." >> "$GITHUB_STEP_SUMMARY"
+      - name: Build and store it
+        if: ${{ steps.pin.outputs.key != '' && steps.have.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/compiler
+        with:
+          tools: .
+          save: "true"

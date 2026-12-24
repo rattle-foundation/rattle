@@ -710,6 +710,157 @@ fn any_division_of_the_bytes_gives_the_same_body_end_and_first_error() {
     assert!(ends > 30 && waits > 30 && errors.iter().all(|&n| n > 30), "{ends} {waits} {errors:?}");
 }
 
+/// RFC 9112 section 7.1.1: `*( BWS ";" BWS name [ BWS "=" BWS ( token / quoted-string ) ] )`.
+fn is_chunk_ext(mut text: &[u8]) -> bool {
+    fn unled(text: &[u8]) -> &[u8] {
+        &text[text.iter().take_while(|b| matches!(b, b' ' | b'\t')).count()..]
+    }
+    fn after_token(text: &[u8]) -> Option<&[u8]> {
+        let n = text.iter().take_while(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b)).count();
+        (n > 0).then(|| &text[n..])
+    }
+    fn after_quoted(text: &[u8]) -> Option<&[u8]> {
+        let mut text = text.strip_prefix(b"\"")?;
+        loop {
+            text = match text {
+                [b'"', rest @ ..] => return Some(rest),
+                [b'\\', b, rest @ ..] | [b, rest @ ..] if *b == b'\t' || (*b >= b' ' && *b != 0x7f) => rest,
+                _ => return None,
+            };
+        }
+    }
+    while !text.is_empty() {
+        let Some(rest) = unled(text).strip_prefix(b";").and_then(|t| after_token(unled(t))) else { return false };
+        text = match unled(rest).strip_prefix(b"=").map(unled) {
+            Some(value) => match after_token(value).or_else(|| after_quoted(value)) {
+                Some(rest) => rest,
+                None => return false,
+            },
+            None => rest,
+        };
+    }
+    true
+}
+
+/// The chunked body at the start of `input` read by lines, as RFC 9112 section 7.1 writes it: its data, its length, and
+/// whether what follows each size is the RFC's too, and not only blanks or a semicolon and any bytes but controls.
+fn body_by_lines(input: &[u8]) -> Option<(Vec<u8>, usize, bool)> {
+    let is_text = |b: &u8| *b == b'\t' || (*b >= b' ' && *b != 0x7f);
+    let (mut at, mut data, mut strict) = (0, Vec::new(), true);
+    let line = |at: usize| {
+        let n = input[at..].windows(2).position(|w| w == b"\r\n")?;
+        Some((&input[at..at + n], at + n + 2))
+    };
+    loop {
+        let (size_line, next) = line(at)?;
+        let digits = size_line.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+        let (digits, rest) = size_line.split_at(digits);
+        let size = usize::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+        let after_blanks = rest.iter().position(|b| !matches!(b, b' ' | b'\t')).map_or(&b""[..], |n| &rest[n..]);
+        if !(after_blanks.is_empty() || after_blanks[0] == b';' && after_blanks.iter().all(is_text)) {
+            return None;
+        }
+        strict &= is_chunk_ext(rest);
+        at = next;
+        if size == 0 {
+            break;
+        }
+        data.extend_from_slice(input.get(at..at.checked_add(size)?)?);
+        at += size;
+        at = if input[at..].starts_with(b"\r\n") { at + 2 } else { return None };
+    }
+    loop {
+        let (field, next) = line(at)?;
+        at = next;
+        if field.is_empty() {
+            return Some((data, at, strict));
+        }
+        let colon = field.iter().position(|&b| b == b':')?;
+        let is_name = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
+        if colon == 0 || !field[..colon].iter().all(is_name) || !field[colon..].iter().all(is_text) {
+            return None;
+        }
+    }
+}
+
+#[test]
+fn a_decoder_ends_exactly_the_bodies_of_the_grammar() {
+    let parts: [&[u8]; 26] = [
+        b"1\r\nx\r\n", b"3\r\n\r\n\r\r\n", b"0A;a=b\r\n0123456789\r\n", b"2 ; a = \"q\\\"\t;\" ;b\r\nhi\r\n", b"1;a=\"\xff\"\r\nx\r\n",
+        b"1 \r\nx\r\n", b"1;\r\nx\r\n", b"1;;;=\r\nx\r\n", b"1;a=\"\r\nx\r\n", b"1;a b\r\nx\r\n", b"1\t;a=\r\nx\r\n",
+        b"0\r\n", b"000;last\r\n", b"0 \r\n", b"A: 1\r\n", b"b:\r\n", b"!~:\t \xff \r\n", b"\r\n", b"0\r\n\r\n",
+        b"A : 1\r\n", b": 1\r\n", b" folded\r\n", b"1\r\n", b"x", b"GET / HTTP/1.1\r\n", b"5",
+    ];
+    for (text, is) in [
+        ("", true), (";a", true), (" ;\ta = b;c=\"\\\"\"", true), (" ", false), (";", false), (";a=", false), (";a=\"", false), (";a b", false), (";a ", false),
+    ] {
+        assert_eq!(is_chunk_ext(text.as_bytes()), is, "{text:?}");
+    }
+    let wide = Limits { max_body: 1 << 20, max_line: 1 << 10, max_trailer_bytes: 1 << 10, max_trailers: 100 };
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut below = |most: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % most as u64) as usize
+    };
+    let (mut rfc, mut lenient, mut others) = (0, 0, 0);
+    for round in 0..60_000 {
+        let mut input: Vec<u8> = (0..below(4)).flat_map(|_| parts[below(11)]).copied().collect();
+        input.extend_from_slice(parts[11 + below(3)]);
+        (0..below(3)).for_each(|_| input.extend_from_slice(parts[[14, 15, 16, 14, 15, 16, 14, 15, 16, 19, 20, 21][below(12)]]));
+        input.extend_from_slice(b"\r\n");
+        (0..below(2)).for_each(|_| input.extend_from_slice(parts[below(parts.len())]));
+        // Half of them with one byte changed, left out or put in.
+        if round % 2 == 1 {
+            let at = below(input.len());
+            let b = [b'\r', b'\n', b' ', b'\t', b';', b'=', b'"', b'\\', b':', b'0', b'1', b'a', b'g', 0, 0x7f, 0x80][below(16)];
+            match below(3) {
+                0 => input[at] = b,
+                1 => drop(input.remove(at)),
+                _ => input.insert(at, b),
+            }
+        }
+        let want = body_by_lines(&input);
+        match &want {
+            Some((_, _, true)) => rfc += 1,
+            Some(_) => lenient += 1,
+            None => others += 1,
+        }
+        let ended = |pieces: Result<(Vec<u8>, usize, bool), _>| match pieces {
+            Ok((body, used, true)) => Some((body, used)),
+            Ok(_) | Err(_) => None::<(Vec<u8>, usize)>,
+        };
+        let want = want.map(|(data, used, _)| (data, used));
+        assert_eq!(ended(feed_pieces(wide, [&input[..]].into_iter())), want, "{:?}", String::from_utf8_lossy(&input));
+        assert_eq!(ended(feed_pieces(wide, input.chunks(1 + below(7)))), want, "{:?}", String::from_utf8_lossy(&input));
+    }
+    assert!(rfc > 5_000 && lenient > 5_000 && others > 5_000, "{rfc} {lenient} {others}");
+}
+
+#[test]
+fn skipped_extensions_leave_the_next_message_intact() {
+    let next = "GET /next HTTP/1.1\r\nHost: example.org\r\n\r\n";
+    for (suffix, valid) in [
+        ("", true), (";foo", true), (";foo=bar", true), (";foo=\"a b\"", true),
+        (" ; foo = bar", true), (" ", false), (";", false), (";;;=", false),
+    ] {
+        for (data, last) in [(suffix, ""), ("", suffix)] {
+            let wire = format!("A{data}\r\n0123456789\r\n0{last}\r\n\r\n");
+            let input = format!("{wire}{next}");
+            let (reference, end, strict) = body_by_lines(input.as_bytes()).unwrap();
+            assert_eq!(strict, valid, "{wire:?}");
+            let (decoded, used, complete) = at_every_division(limits(), &input).unwrap();
+            assert!(complete);
+            for (body, consumed) in [(reference, end), (decoded, used)] {
+                assert_eq!(body, b"0123456789", "{wire:?}");
+                assert_eq!(consumed, wire.len(), "{wire:?}");
+                assert_eq!(&input[consumed..], next, "{wire:?}");
+            }
+        }
+    }
+}
+
 /// What all of `input` at once does to a decoder, which has to be what it does in two pieces and a byte at a time.
 fn at_every_division(limits: Limits, input: &str) -> Result<(Vec<u8>, usize, bool), Error> {
     let input = input.as_bytes();
@@ -768,6 +919,7 @@ fn streamed_responses_are_chunked_or_until_close_and_never_have_a_length() {
     out.extend_from_slice(LAST_CHUNK);
     assert_eq!(out, b"2\r\nab\r\n1\r\nc\r\n0\r\n\r\n");
     assert!(streamed.next_piece().is_none());
+    assert_eq!(chunk(b"0123456789"), b"a\r\n0123456789\r\n");
     assert!(chunk(&[7; 17]).starts_with(b"11\r\n"));
     // What the writer produces, the decoder reads back.
     assert_eq!(decode(&out, limits()).map(|r| r.0), Ok(b"abc".to_vec()));
@@ -892,4 +1044,24 @@ fn a_body_has_one_reading_or_the_head_is_refused() {
         assert_eq!(framing(&head), Err(Refused::Unsupported), "{head:?}");
     }
     assert_eq!(framing("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n"), Err(Refused::Malformed));
+}
+
+/// `../test_root.rs` is the crate's root for the tests under Rattle, and says why. A module that it lacks would lose its
+/// tests there without a word, so it has to have those of `lib.rs`, with the same attributes and in the same order.
+#[test]
+fn the_two_roots_have_the_same_modules() {
+    fn code(text: &str) -> Vec<&str> {
+        text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect()
+    }
+    let lib = include_str!("lib.rs");
+    let mut wanted = Vec::new();
+    for line in code(lib).into_iter().filter(|l| *l != "#[path = \"head.rs\"]") {
+        if let Some((_, name)) = line.trim_end_matches(';').split_once("mod ") {
+            wanted.push(format!("#[path = \"src/{name}.rs\"]"));
+        }
+        wanted.push(line.to_string());
+    }
+    assert_eq!(code(include_str!("../test_root.rs")), wanted);
+    // Rattle refuses `mod head;` alone, since there is a `head.rt` too. rustc would not notice.
+    assert!(code(lib).windows(2).any(|l| l == ["#[path = \"head.rs\"]", "mod head;"]), "lib.rs has to name head.rs");
 }

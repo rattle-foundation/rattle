@@ -18,6 +18,7 @@ printing_test(
         "//compiler/backend/codegen/optimizing/worker:o3_worker",
         "//compiler/backend/link",
         "//compiler/backend/object",
+        "//compiler/backend/runtime",
         "//compiler/base",
         "//compiler/limits",
         "//compiler/mir",

@@ -34,9 +34,12 @@ use std::io::Read;
 use std::path::Path;
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+#[cfg_attr(target_family = "wasm", allow(unused_imports))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::{Builder, JoinHandle, Thread};
+use std::thread::Builder;
+#[cfg(not(target_family = "wasm"))]
+use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 /// The least that a watcher rests between two looks. What the process comes to hold past its limit
@@ -226,6 +229,12 @@ fn said(file: &File, text: &mut [u8]) -> Option<usize> {
     // (the files are Linux's, so none opens on Windows; this only keeps the crate building there)
     #[cfg(windows)]
     return std::os::windows::fs::FileExt::seek_read(file, text, 0).ok();
+    // (WebAssembly has no control groups either)
+    #[cfg(not(any(unix, windows)))]
+    return {
+        let _ = (file, text);
+        None
+    };
 }
 
 fn number(file: &File) -> Option<u64> {
@@ -338,8 +347,10 @@ fn opened(named: &str, root: &Path) -> Arc<[Group]> {
 /// Tells the thread that waits in [`run`] that the work has ended, however it ended, and wakes it.
 /// (`JoinHandle::is_finished` would not do: it turns true only after this has been dropped, so the
 /// waiter, woken, would find it false and rest again.)
+#[cfg(not(target_family = "wasm"))]
 struct Wake(Thread, Arc<AtomicBool>);
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for Wake {
     fn drop(&mut self) {
         self.1.store(true, Ordering::Release);
@@ -352,6 +363,21 @@ impl Drop for Wake {
 /// is to end the process. (If `over` returns, the work is waited for and nothing more is looked at.)
 ///
 /// Until then this thread allocates nothing and takes no lock, so a host's work may `fork`.
+#[cfg(target_family = "wasm")]
+pub fn run<T: Send + 'static>(
+    _thread: Builder,
+    _limit: u64,
+    _over: impl FnOnce(u64),
+    work: impl FnOnce(Hold) -> T + Send + 'static,
+) -> std::io::Result<std::thread::Result<T>> {
+    // WebAssembly has no second thread to watch from, and no resident size to watch: the work
+    // runs here, and what it may hold is bounded by the memory the module may grow by.
+    Ok(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || work(Hold::default()),
+    )))
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub fn run<T: Send + 'static>(
     thread: Builder,
     limit: u64,

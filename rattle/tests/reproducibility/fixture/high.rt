@@ -1,0 +1,14 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+pub enum Operation {
+    Add(u8),
+    Keep,
+}
+
+pub fn apply(operation: Operation, value: u8) -> u8 {
+    match operation {
+        Operation::Add(extra) => value + extra,
+        Operation::Keep => value,
+    }
+}

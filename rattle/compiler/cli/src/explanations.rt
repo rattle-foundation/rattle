@@ -100,6 +100,9 @@ Unlike in Rust, a value isn't dropped at the end of its scope unless its type im
 `Drop`. Any other value has to be passed on, returned or taken apart on every path, so that
 none is forgotten. A generic parameter needs the bound `T: Drop` for the same reason.
 
+Ported Rust code can ask for Rust's rule instead: `#![dialect(Rust)]` at the top of its module drops
+every value that has no `Drop` of its own, with no derive. Rattle's own linear types stay linear there.
+
 This gives the error:
 
     struct Ticket(u8);
@@ -335,6 +338,64 @@ This doesn't:
 
     impl<T> Lend for Wrap<T> {
         type Item<'a> = &'a T where Self: 'a;
+    }
+",
+    ),
+    (
+        "chained-comparison",
+        "\
+Comparison operators such as `<`, `<=`, `==`, `!=`, `>=` and `>` don't chain. Combine
+two comparisons with `&&` instead, or add parentheses when comparing a comparison's result,
+such as `(a < b) == c`.
+
+This gives the error:
+
+    fn between(a: u8, b: u8, c: u8) -> bool {
+        a < b < c
+    }
+
+This doesn't:
+
+    fn between(a: u8, b: u8, c: u8) -> bool {
+        a < b && b < c
+    }
+",
+    ),
+    (
+        "missing-arm",
+        "\
+A `match` has to have an arm for each value that it may get, so that it always has a result.
+Add the arms that are missing, or a last arm `_` for all the other values. An arm with a guard,
+such as `n if n > 0`, doesn't count, since the guard may be false.
+
+This gives the error:
+
+    enum Light {
+        Red,
+        Yellow,
+        Green,
+    }
+
+    fn may_go(light: Light) -> bool {
+        match light {
+            Light::Red => false,
+            Light::Green => true,
+        }
+    }
+
+This doesn't:
+
+    enum Light {
+        Red,
+        Yellow,
+        Green,
+    }
+
+    fn may_go(light: Light) -> bool {
+        match light {
+            Light::Red | Light::Yellow => false,
+            Light::Green => true,
+        }
     }
 ",
     ),

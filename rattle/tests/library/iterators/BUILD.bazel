@@ -16,6 +16,7 @@ load("//tests:defs.bzl", "program_test")
         "chunk_jumps",
         "comparing",
         "counting",
+        "dyn_defaults",
         "hints",
         "impls",
         "inclusive",

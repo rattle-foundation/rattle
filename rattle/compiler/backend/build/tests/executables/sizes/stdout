@@ -29,6 +29,7 @@ one pass without Type: does not link
 one pass wide called: thunk false, descriptor false, built
 one pass wide pointed to: thunk true, descriptor true, built
 one pass wide in a static: thunk true, descriptor true, built
+one pass fork: refused, names `fork`; with the routines beside it: built
 O3 called: thunk false, descriptor false
 O3 own_thunk: thunk true, descriptor false
 O3 pointed: thunk true, descriptor true
@@ -50,3 +51,4 @@ O3 without Type: does not link
 O3 wide called: thunk false, descriptor false, built
 O3 wide pointed to: thunk true, descriptor true, built
 O3 wide in a static: thunk true, descriptor true, built
+O3 fork: refused, names `fork`; with the routines beside it: built

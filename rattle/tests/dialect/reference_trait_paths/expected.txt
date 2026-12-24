@@ -1,0 +1,16 @@
+1000
+1000
+the trait's is_empty
+false
+the trait's is_absolute
+true
+3
+3
+3
+true
+false
+false
+["a", "b", "c"]
+1000
+the trait's is_empty
+false

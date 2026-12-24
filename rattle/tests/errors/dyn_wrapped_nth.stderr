@@ -1,0 +1,7 @@
+error: `Take<Counter>` can't become a `dyn Iterator`: it is, or wraps, a type with its own `nth`, and its own `nth` would not be called through `dyn Iterator`; write the type that is needed, or a generic parameter
+  --> dyn_wrapped_nth.rs:26:52
+   |
+26 |     let mut boxed: Box<dyn Iterator<Item = u32>> = Box::new(Counter(0).take(9));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+found 1 error

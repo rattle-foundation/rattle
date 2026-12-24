@@ -1,0 +1,347 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `reduce CHECK FILE.rt` makes a program that shows a fault small.
+//!
+//! CHECK is a program, such as a shell script, that is given the path of a `.rt` file and exits with 0
+//! if the file still shows the fault. A CHECK for a hang has to stop the compiler itself, as with
+//! `timeout`. The path is that of a copy, which has FILE's name, in a folder of its own.
+//!
+//! The parser finds what can go: items, statements and match arms, alone or in runs of neighbours; an
+//! `if`, a `match` or a loop, which one of its branches can replace; and the braces of a block inside a
+//! block. A change is kept if the text is shorter, still parses, and CHECK still sees the fault. This
+//! goes on until no change is kept. The result so far is always in `FILE.reduced.rt`, beside FILE.
+//!
+//! Only FILE is read: a fault that needs several files has to be put into one first.
+
+#![dialect(Rust)]
+
+use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use syntax::{AnyNode, Form, Input, Nonterminal, Scratch};
+
+/// How deep bodies and items in bodies may nest.
+const MAX_NESTING: usize = 64;
+
+/// Puts `with` where the bytes from `start` to `end` are.
+struct Edit {
+    start: usize,
+    end: usize,
+    with: String,
+}
+
+impl Edit {
+    fn apply(&self, text: &str) -> String {
+        format!("{}{}{}", &text[..self.start], self.with, &text[self.end..])
+    }
+
+    fn removes(&self) -> usize {
+        (self.end - self.start).saturating_sub(self.with.len())
+    }
+}
+
+/// Every change to try, the one that removes the most first. It is `None` if the text does not parse.
+fn edits(text: &str) -> Option<Vec<Edit>> {
+    let file = syntax::parse_file(text);
+    if !file.errors().is_empty() {
+        return None;
+    }
+    let mut found = Vec::new();
+    if !walk(file.root(), 0, text, 0, &mut found) {
+        return None;
+    }
+    found.sort_by_key(|edit| usize::MAX - edit.removes());
+    Some(found)
+}
+
+fn range(node: AnyNode<'_>, base: usize) -> (usize, usize) {
+    let span = node.span();
+    let start = base + span.start() as usize;
+    (start, start + span.len() as usize)
+}
+
+/// Adds the changes to the tree below `root`, whose offsets start at `base` in `text`. It is false if
+/// a body or an item in a body does not parse.
+fn walk(root: AnyNode<'_>, base: usize, text: &str, nesting: usize, found: &mut Vec<Edit>) -> bool {
+    if nesting > MAX_NESTING {
+        return true;
+    }
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        let form = node.form();
+        let children = node.children();
+        let mut parts = Vec::new();
+        for index in 0..children.len() {
+            parts.push(children.element(index));
+        }
+        let (start, end) = range(node, base);
+
+        if form == Form::Function
+            && let Some(body) = node.function_body()
+        {
+            let at = base + body.span().start() as usize;
+            let mut scratch = Scratch::new();
+            let Ok(parsed) = syntax::parse_body_text(body, &mut scratch) else {
+                return false;
+            };
+            let top = parsed.root();
+            if top.form() != Form::Block {
+                let list = top.children();
+                let mut statements = Vec::new();
+                for index in 0..list.len() {
+                    statements.push(range(list.element(index), at));
+                }
+                runs(&statements, text, found);
+            }
+            if !walk(top, at, text, nesting + 1, found) {
+                return false;
+            }
+        }
+        if form == Form::ItemStatement {
+            let written = &text[start..end];
+            let Ok(piece) = syntax::parse_piece(Nonterminal::Item, Input::source(written)) else {
+                return false;
+            };
+            if !walk(piece.root(), start, text, nesting + 1, found) {
+                return false;
+            }
+        }
+
+        // The statements of a block, and the items or arms of a list, whose attributes stay.
+        if form == Form::Block || form == Form::List {
+            let ranges: Vec<(usize, usize)> = parts
+                .iter()
+                .filter(|it| form == Form::Block || it.form() == Form::Item || it.form() == Form::Arm)
+                .map(|it| range(*it, base))
+                .collect();
+            runs(&ranges, text, found);
+        }
+        if form == Form::Block {
+            for child in &parts {
+                if child.form() == Form::Block {
+                    let (from, to) = range(*child, base);
+                    if to >= from + 2 && text[from..to].starts_with('{') && text[from..to].ends_with('}') {
+                        found.push(Edit { start: from, end: to, with: text[from + 1..to - 1].to_string() });
+                    }
+                }
+            }
+        }
+        branches(form, &parts, base, (start, end), text, found);
+
+        for child in parts {
+            pending.push(child);
+        }
+    }
+    true
+}
+
+/// Removes all of the neighbours, then each half, and so on down to each one.
+fn runs(ranges: &[(usize, usize)], text: &str, found: &mut Vec<Edit>) {
+    let count = ranges.len();
+    let mut size = count;
+    while size > 0 {
+        let mut first = 0;
+        while first < count {
+            let last = (first + size).min(count) - 1;
+            let (start, mut end) = (ranges[first].0, ranges[last].1);
+            // An arm's comma goes with it.
+            let rest = text[end..].trim_start();
+            if rest.starts_with(',') {
+                end = text.len() - rest.len() + 1;
+            }
+            if start < end {
+                found.push(Edit { start, end, with: String::new() });
+            }
+            first += size;
+        }
+        size = if size == 1 { 0 } else { size.div_ceil(2) };
+    }
+}
+
+/// Puts one of its branches in the place of an `if`, a `match` or a loop.
+fn branches(
+    form: Form,
+    parts: &[AnyNode<'_>],
+    base: usize,
+    whole: (usize, usize),
+    text: &str,
+    found: &mut Vec<Edit>,
+) {
+    let (start, end) = whole;
+    let mut replace = |with: (usize, usize)| {
+        if with.0 < with.1 {
+            found.push(Edit { start, end, with: text[with.0..with.1].to_string() });
+        }
+    };
+    match form {
+        // condition, block, otherwise?
+        Form::If if parts.len() == 3 => {
+            replace(range(parts[1], base));
+            if parts[2].form() != Form::Absent {
+                replace(range(parts[2], base));
+                replace((start, range(parts[1], base).1));
+            }
+        }
+        // scrutinee, arms; an arm is pattern, guard?, body
+        Form::Match if parts.len() == 2 => {
+            let arms = parts[1].children();
+            for index in 0..arms.len() {
+                let arm = arms.element(index).children();
+                if arm.len() == 3 {
+                    replace(range(arm.element(2), base));
+                }
+            }
+        }
+        // The body of a loop is its last child.
+        Form::Loop | Form::While | Form::For => {
+            if let Some(body) = parts.last() {
+                replace(range(*body, base));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Without blank lines and lines that are only a comment.
+fn tidy(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let line = line.trim_end();
+        let start = line.trim_start();
+        if !start.is_empty() && !start.starts_with("//") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+struct Check {
+    program: PathBuf,
+    candidate: PathBuf,
+    runs: usize,
+}
+
+impl Check {
+    fn sees_fault(&mut self, text: &str) -> bool {
+        self.runs += 1;
+        if let Err(error) = std::fs::write(&self.candidate, text) {
+            stop(&format!("cannot write {}: {error}", self.candidate.display()));
+        }
+        let status = Command::new(&self.program)
+            .arg(&self.candidate)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match status {
+            Ok(status) => status.success(),
+            Err(error) => stop(&format!("cannot run {}: {error}", self.program.display())),
+        }
+    }
+}
+
+fn stop(why: &str) -> ! {
+    eprintln!("reduce: {why}");
+    std::process::exit(1)
+}
+
+/// A folder in the temporary directory that was not there before. One that is could be another user's, with
+/// a link in it that a write would follow, so `create_dir`, which fails on a name that exists, makes it.
+fn new_folder() -> PathBuf {
+    let base = std::env::temp_dir();
+    let mut tries = 0;
+    loop {
+        let folder = base.join(format!("reduce-{}-{tries}", std::process::id()));
+        match std::fs::create_dir(&folder) {
+            Ok(()) => return folder,
+            Err(error) if tries == 100 => stop(&format!("cannot make {}: {error}", folder.display())),
+            Err(_) => tries += 1,
+        }
+    }
+}
+
+fn save(path: &Path, text: &str) {
+    if let Err(error) = std::fs::write(path, text) {
+        stop(&format!("cannot write {}: {error}", path.display()));
+    }
+}
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.len() != 2 || !arguments[1].ends_with(".rt") {
+        stop("usage: reduce CHECK FILE.rt, where CHECK exits with 0 if the file it is given shows the fault");
+    }
+    // A bare name is a file here, not a command to look for.
+    let program = if arguments[0].contains('/') {
+        PathBuf::from(&arguments[0])
+    } else {
+        Path::new(".").join(&arguments[0])
+    };
+    let file = Path::new(&arguments[1]);
+    let mut current = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) => stop(&format!("cannot read {}: {error}", arguments[1])),
+    };
+    if edits(&current).is_none() {
+        stop("FILE does not parse, so there is nothing to delete");
+    }
+    let Some(name) = file.file_name() else {
+        stop("FILE has no name")
+    };
+    let folder = new_folder();
+    let result = file.with_extension("reduced.rt");
+    let mut check = Check { program, candidate: folder.join(name), runs: 0 };
+    if !check.sees_fault(&current) {
+        stop("CHECK does not see the fault in FILE");
+    }
+    let before = current.lines().count();
+    save(&result, &current);
+
+    let tidied = tidy(&current);
+    let tidies = edits(&tidied).is_some() && check.sees_fault(&tidied);
+    if tidies {
+        current = tidied;
+        save(&result, &current);
+    }
+
+    let mut rejected: HashSet<u64> = HashSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut list = edits(&current).unwrap_or_default();
+        let mut index = 0;
+        while index < list.len() {
+            let mut candidate = list[index].apply(&current);
+            if tidies {
+                candidate = tidy(&candidate);
+            }
+            if candidate.len() < current.len()
+                && rejected.insert(hash(&candidate))
+                && let Some(next) = edits(&candidate)
+                && check.sees_fault(&candidate)
+            {
+                current = candidate;
+                save(&result, &current);
+                list = next;
+                changed = true;
+            } else {
+                index += 1;
+            }
+        }
+        eprintln!("reduce: {} lines after {} runs of CHECK", current.lines().count(), check.runs);
+    }
+    // Only a copy of the text is in the folder.
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{} lines from {before}: {}", current.lines().count(), result.display());
+}

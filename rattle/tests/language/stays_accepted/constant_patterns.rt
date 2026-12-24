@@ -1,0 +1,32 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// A constant whose types all derive `PartialEq` is a pattern, and a proof run accepts it too. Beside
+// `tests/errors/constant_pattern_field.rt`, which refuses a hand-written `==` inside a constant.
+
+#[derive(PartialEq, Clone, Copy)]
+struct Derived(u8, bool);
+
+#[derive(PartialEq, Clone, Copy)]
+struct Generic<T>(T);
+
+const DERIVED: Derived = Derived(1, true);
+const PAIR: (u8, &str) = (1, "a");
+const NOTHING: Option<&str> = None;
+const ORDER: std::cmp::Ordering = std::cmp::Ordering::Less;
+const ARRAY: [u8; 2] = [1, 2];
+const GENERIC: Generic<f64> = Generic(1.5);
+
+fn main() {
+    println!(
+        "{} {} {} {} {} {}",
+        matches!(Derived(1, true), DERIVED),
+        matches!((1u8, "a"), PAIR),
+        matches!(None::<&str>, NOTHING),
+        matches!(1u8.cmp(&2), ORDER),
+        matches!([1u8, 2], ARRAY),
+        matches!(Generic(1.5f64), GENERIC),
+    );
+}

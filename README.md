@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/images/mark.svg" height="36" align="absmiddle" alt="">&nbsp;&nbsp;Rattle</h1>
+<h1 align="center"><a href="https://rattle-foundation.github.io/"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg"><img src="docs/images/logo.svg" width="260" alt="Rattle"></picture></a></h1>
 
 <p align="center">Write it like Rust. Prove that it works.</p>
 
@@ -11,7 +11,7 @@
   <a href="https://discord.gg/AAUDYuWYb2"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-discord-dark.svg"><img src="docs/images/readme/button-discord-light.svg" height="36" alt="Discord"></picture></a>
 </p>
 
-Rattle is a language that looks like Rust and lets you prove what a function promises, for every input. This project is a group of volunteers, not a registered foundation, and everyone can contribute.
+Rattle is a language that looks like Rust and lets you prove what a function promises, for every input. This project is a group of volunteers, not a registered foundation, and everyone can contribute. New here? [The website](https://rattle-foundation.github.io/) shows in a minute what it is about.
 
 > **Where this comes from.** Anthropic created [Rattle](https://github.com/anthropics/rattle) and released it under Apache 2.0. This project continues it with a direction of its own: the core first. It carries on work from [Open Rattle](https://github.com/openrattleorg/rattle), a community fork where [@AlxcBTW](https://github.com/AlxcBTW), who leads this project, was the second most active contributor, with 233 merged pull requests. Thank you to everyone whose work is in this history. Neither Anthropic nor Open Rattle is affiliated with this project or endorses it. There is no token and no coin.
 
@@ -42,26 +42,41 @@ Rattle is a language that looks like Rust and lets you prove what a function pro
 On Linux with an x86-64 processor (AVX2) and Python 3.11 or newer:
 
 ```sh
-curl -LO https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.1/rattle-x86_64-linux.tar.gz
-tar xzf rattle-x86_64-linux.tar.gz && export PATH="$PWD/rattle-x86_64-linux:$PATH"
-cargo-rattle new hello && cd hello && cargo-rattle run
+curl -fsSL https://rattle-foundation.github.io/install.sh | sh
+. ~/.rattle/env
+cargo-rattle new hello && cd hello && cargo-rattle run && cargo-rattle prove
 ```
 
-Then write [your first proof](rattle/docs/FIRST-PROOF.md). The preview is early and has known security bugs, so use it only on code that you trust.
+The script checks the SHA-256 of the download and unpacks it in your home folder, without root. [By hand](https://rattle-foundation.github.io/install/#by-hand) works too, and so do [Homebrew](https://brew.sh) and Docker:
+
+```sh
+brew install rattle-foundation/tap/rattle
+docker run --rm ghcr.io/rattle-foundation/rattle:light cargo-rattle --version
+```
+
+[How to use the images](https://github.com/rattle-foundation/containers) shows the way to a proof in a container and in GitHub Actions.
+
+Then write [your first proof](rattle/docs/FIRST-PROOF.md). The preview is early and nobody has audited it, so use it only on code that you trust.
+
+For more practice, [Proofs All the Way Down](https://proofsallthewaydown.com/) by Justin Leitgeb is an independent book with exercises, solutions and proofs you can try in your browser.
 
 <details>
 <summary><b>Windows</b></summary>
 
 <br>
 
-In PowerShell. Programs build and run on Windows, but nothing is proved there yet.
+In PowerShell, with Python 3.11 or newer. Programs build and run on Windows, but nothing is proved there yet.
 
 ```powershell
-curl.exe -LO https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.1/rattle-x86_64-windows.zip
-Expand-Archive rattle-x86_64-windows.zip -DestinationPath .
-cd rattle-x86_64-windows
-.\build.cmd hello.rt hello.exe
-.\hello.exe
+irm https://rattle-foundation.github.io/install.ps1 | iex
+cargo-rattle new hello; cd hello; cargo-rattle run
+```
+
+Or with [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add rattle https://github.com/rattle-foundation/scoop-bucket
+scoop install rattle
 ```
 
 Windows may warn that the programs are not signed. Choose "More info", then "Run anyway".
@@ -73,7 +88,7 @@ Windows may warn that the programs are not signed. Choose "More info", then "Run
 
 <br>
 
-There is no download for the Mac yet. It is being built in this repository, and [#192](https://github.com/rattle-foundation/rattle/issues/192) looks for maintainers. Until then, the compiler runs in [a Linux VM](antt/docs/building-on-macos.md).
+AnTT, the proof checker, runs on Apple silicon: `brew install rattle-foundation/tap/antt`, or take [the package](https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.2/antt-aarch64-macos.tar.gz). The compiler is being built in this repository, and [#192](https://github.com/rattle-foundation/rattle/issues/192) says who does what. Until then, it runs in [a Linux VM](antt/docs/building-on-macos.md).
 
 </details>
 
@@ -82,7 +97,7 @@ There is no download for the Mac yet. It is being built in this repository, and 
 
 <br>
 
-Each release has a file [`SHA256SUMS`](https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.1/SHA256SUMS). Put it beside the archive.
+Each release has a file [`SHA256SUMS`](https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.2/SHA256SUMS). Put it beside the archive.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
@@ -104,7 +119,7 @@ Nothing is signed, so the checksums show that a file is the one published, not w
 
 <br>
 
-Download `antt-x86_64-linux.tar.gz` or `antt-x86_64-windows.zip` from [the release page](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.1), unpack it, run `./antt check lib` (`.\antt.exe check lib` on Windows), and write [your first proof in AnTT](antt/docs/first-proof.md).
+Download `antt-x86_64-linux.tar.gz`, `antt-x86_64-windows.zip` or, for Apple silicon, `antt-aarch64-macos.tar.gz` from [the release page](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.2), unpack it, run `./antt check lib` (`.\antt.exe check lib` on Windows), and write [your first proof in AnTT](antt/docs/first-proof.md).
 
 To build it yourself on Linux or a Mac, you need git, a C compiler and [rustup](https://rustup.rs). It takes about 15 minutes and 9 GiB of memory.
 
@@ -148,9 +163,9 @@ Numbers count finished features. Click a symbol to follow the work or join it. "
 <tr><td nowrap>AMD</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/42">#42</a></td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/41">#41</a></td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; rocBLAS</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/41">#41</a></td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/41">#41</a></td></tr>
 <tr><td nowrap>Vulkan,&nbsp;OpenCL</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/progress.svg" width="16" height="16" align="absmiddle" alt="In progress"></a>&nbsp; SPIR-V</td><td nowrap><img src="docs/images/readme/works.svg" width="16" height="16" align="absmiddle" alt="Works">&nbsp; example&nbsp;runs</td><td nowrap>–</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/41">#41</a></td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/41">#41</a></td></tr>
 <tr><td nowrap>Apple&nbsp;Metal</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; translated</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/41">#41</a></td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; MPS</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/41">#41</a></td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/41"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/41">#41</a></td></tr>
-<tr><td nowrap>Google&nbsp;TPU</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/progress.svg" width="16" height="16" align="absmiddle" alt="In progress"></a>&nbsp; StableHLO</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/42">#42</a></td><td nowrap>–</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/42">#42</a></td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/42">#42</a></td></tr>
+<tr><td nowrap>Google&nbsp;TPU</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/progress.svg" width="16" height="16" align="absmiddle" alt="In progress"></a>&nbsp; StableHLO</td><td nowrap><img src="docs/images/readme/works.svg" width="16" height="16" align="absmiddle" alt="Works">&nbsp; through&nbsp;JAX</td><td nowrap>–</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/42">#42</a></td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/42">#42</a></td></tr>
 <tr><td nowrap>AWS&nbsp;Trainium</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/progress.svg" width="16" height="16" align="absmiddle" alt="In progress"></a>&nbsp; StableHLO</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/42">#42</a></td><td nowrap>–</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/42">#42</a></td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/42"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; <a href="https://github.com/rattle-foundation/rattle/issues/42">#42</a></td></tr>
-<tr><td nowrap>Python</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/43"><img src="docs/images/readme/progress.svg" width="16" height="16" align="absmiddle" alt="In progress"></a>&nbsp; wheels</td><td nowrap>–</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/43"><img src="docs/images/readme/progress.svg" width="16" height="16" align="absmiddle" alt="In progress"></a>&nbsp; NumPy</td><td nowrap>–</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/43"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; the&nbsp;code</td></tr>
+<tr><td nowrap>Python</td><td nowrap><img src="docs/images/readme/works.svg" width="16" height="16" align="absmiddle" alt="Works">&nbsp; wheels</td><td nowrap>–</td><td nowrap><img src="docs/images/readme/works.svg" width="16" height="16" align="absmiddle" alt="Works">&nbsp; NumPy</td><td nowrap>–</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/43"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; the&nbsp;code</td></tr>
 <tr><td nowrap>PyTorch</td><td nowrap><img src="docs/images/readme/works.svg" width="16" height="16" align="absmiddle" alt="Works">&nbsp; operators</td><td nowrap>–</td><td nowrap><img src="docs/images/readme/works.svg" width="16" height="16" align="absmiddle" alt="Works">&nbsp; DLPack</td><td nowrap>–</td><td nowrap><a href="https://github.com/rattle-foundation/rattle/issues/43"><img src="docs/images/readme/planned.svg" width="16" height="16" align="absmiddle" alt="Planned"></a>&nbsp; the&nbsp;operator</td></tr>
 </table>
 
@@ -227,6 +242,19 @@ The core comes first: language, library, compiler and proofs, then the tools. Fr
 <a href="antt/mathlib/README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/card-mathlib-dark.svg"><img src="docs/images/readme/card-mathlib-light.svg" width="416" alt="Mathlib: more than 230,000 theorems from Lean, checked by AnTT."></picture></a>
 <a href="stack/README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/card-stack-dark.svg"><img src="docs/images/readme/card-stack-light.svg" width="416" alt="The web stack: interfaces, servers, TLS and a database. Tested; only parts of crypto and the HTTP head reader are proved."></picture></a>
 </p>
+
+## Working with
+
+Projects by other people that we build with, test for, or learn from. Each keeps its own home and its own maintainer.
+
+| Project | What it is | What we are working on together |
+|---|---|---|
+| [Bob](https://github.com/Bndrwe/bob) | A 3D renderer in 1.16 MB, with every index and cast proved safe | Building and proving it with each preview before that preview goes out |
+| [maraca](https://github.com/apenugon/maraca) | A package manager and [registry](https://maraca.dev) with more than 600 packages | One package format, so that `cargo rattle` can use its packages |
+| [Couplet](https://github.com/notrabbits/rattle-couplet) | Finds contracts that say too little, and shows two answers that both pass | Trying it on the contracts of our library |
+| [roscopeco's ARM64 backend](https://github.com/roscopeco/rattle) | Native ARM64 for the Mac, aiming at a full proof | Using its hardware tests to check our ARM64 model against a real processor |
+
+You build something with Rattle, or for it? [Open an issue](https://github.com/rattle-foundation/rattle/issues/new) or say hello on [Discord](https://discord.gg/AAUDYuWYb2).
 
 ## Contributing
 

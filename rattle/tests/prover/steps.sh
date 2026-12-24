@@ -16,7 +16,10 @@ mkdir -p "$work"
 
 # step STEP CRATE ARGUMENT..., where $library names the crates that count as the library's.
 step() {
-  "$RATTLE" "$1" --crate-name "$2" --library-crates "$library" --threads 8 --output "$work/$2.$1" "${@:3}"
+  # A library's theorem is refused without --then-typing, which a script says by taking the step as its own.
+  local more=()
+  [ "$1" = theorem ] && more=(--then-typing)
+  "$RATTLE" "$1" --crate-name "$2" --library-crates "$library" --threads 8 --output "$work/$2.$1" "${more[@]}" "${@:3}"
 }
 
 # fails COMMAND...: it has to exit with 1, and not for a fault of the compiler's. Its errors go to $work/errors.

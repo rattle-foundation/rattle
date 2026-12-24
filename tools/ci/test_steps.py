@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """steps.py and check.py: the first stage is written once, and the jobs of ci.yml run exactly its groups."""
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -34,6 +35,31 @@ class Steps(unittest.TestCase):
             for part in s.cmd:
                 if part.startswith((".github/scripts/", "tools/ci/")) and part.endswith(".py"):
                     self.assertTrue((ROOT / part).is_file(), f"{s.id}: {part}")
+
+    def test_a_folder_of_tests_that_nobody_runs_is_found(self):
+        commands = [["python3", "-m", "unittest", "discover", "-s", "a/tests", "-p", "test_*.py"]]
+        paths = ["a/tests/test_x.py", "b/test_y.py", "c/test_z.py", "c-more/test_z.py", "d/helper.py", "stack/ui-web/test_lazy.py"]
+        self.assertEqual(S.forgotten_tests(paths, commands, "run: python3 c/test_z.py"), ["b", "c-more"])
+
+    def test_a_workflow_that_only_names_the_folder_does_not_run_its_tests(self):
+        # tools/proofs stood in a sparse checkout, and its 43 tests ran nowhere.
+        checkout = "sparse-checkout: |\n  tools/ci\n  tools/proofs\n# see tools/proofs/README.md\npaths: [tools/proofs/**]\n"
+        self.assertEqual(S.forgotten_tests(["tools/proofs/test_a.py"], [], checkout), ["tools/proofs"])
+        self.assertEqual(S.forgotten_tests(["tools/proofs/test_a.py"], [], checkout + "run: python3 -B tools/proofs/test_a.py"), [])
+        # a longer path excuses no parent folder, and a test at the root is seen too
+        longer = "run: python3 tools/proofs/test_a.py"
+        self.assertEqual(S.forgotten_tests(["tools/test_b.py", "proofs/test_a.py", "test_c.py"], [], longer), ["", "proofs", "tools"])
+
+    @unittest.skipUnless((ROOT / ".git").exists(), "the files that Git tracks are needed")
+    def test_every_folder_of_python_tests_is_run_or_says_why_not(self):
+        out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
+        paths = out.decode("utf-8").split("\0")
+        commands = [s.cmd for s in S.all_steps(PLAN, "BASE", "UP")]
+        workflows = "\n".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / ".github/workflows").glob("*.yml")))
+        self.assertEqual(S.forgotten_tests(paths, commands, workflows), [],
+                         "add a step to tools/ci/steps.py, or a line to BY_HAND there that says what the tests need")
+        gone = [f for f in S.BY_HAND if not any(re.fullmatch(re.escape(f) + r"/test_[^/]*\.py", p) for p in paths)]
+        self.assertEqual(gone, [], "no test is left in these folders: take them out of BY_HAND")
 
     def test_the_quick_set_needs_no_build(self):
         for s in S.all_steps(PLAN, "BASE", "UP"):

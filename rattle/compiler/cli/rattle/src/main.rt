@@ -98,7 +98,7 @@ fn run() -> Result<(), String>
     let started = Started::new();
     let pool = Pool::noting(first, &started);
 
-    match arguments.step {
+    let outcome = match arguments.step {
         Step::Expand => expand::run(&arguments, &pool),
         Step::Lint => lint::run(&arguments, &pool),
         Step::Logic => proofs::logic(&arguments),
@@ -128,7 +128,28 @@ fn run() -> Result<(), String>
         | Step::Imports
         | Step::Link => { cli::compile(&arguments, &pool) }
         Step::TestList => testing::list(&arguments, &pool),
+    };
+    unedited(&arguments, outcome)
+}
+
+/// A step has no answer if a file that it read has changed. A step that stays up (`--incremental`, `--watch`)
+/// reads files again on purpose, so it is left alone.
+#[unconfined]
+fn unedited(arguments: &Arguments<'_>, outcome: Result<(), String>) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
+    outcome?;
+    if arguments.is_incremental {
+        return Ok(());
     }
+    let Some(path) = files::edited() else {
+        return Ok(());
+    };
+    let _ = disk::remove_old_output(arguments.output);
+    Err(format!(
+        "{}{path} changed while this step ran, so there is no answer; run it again",
+        cli::EDITED_DURING
+    ))
 }
 
 /// A later word may be an option's value.

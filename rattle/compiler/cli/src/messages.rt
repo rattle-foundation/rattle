@@ -10,7 +10,7 @@ use codegen::{BuildError, Refusal};
 pub use compile::{compile_error, error_about};
 use driver::LoadError;
 use limits::CompilationConfig;
-use object::Symbol;
+use object::{Runtime, Symbol};
 
 pub fn limits(limits: CompilationConfig) -> String {
     format!("`--max-type-depth {}`", limits.max_type_depth())
@@ -90,6 +90,14 @@ pub fn windows_link_error(error: &link::Error, main: &str) -> String {
     }
 }
 
+/// What the message of a link says of a call that only a build with no theorem may make.
+const NO_PROOF_COVERS: &str = "which no proof covers, so only a build with `--unproved` may make it";
+
+/// Whether this message is the refusal of such a call.
+pub fn is_unproved_call(message: &str) -> bool {
+    message.contains(NO_PROOF_COVERS)
+}
+
 pub fn link_error(error: &link::Error, main: &str) -> String {
     use link::Error;
 
@@ -105,6 +113,15 @@ pub fn link_error(error: &link::Error, main: &str) -> String {
             "`{}` has changed since a crate that uses it was compiled",
             name.as_str()
         ),
+        Error::UnknownTarget(name, Symbol::Runtime(Runtime::SystemCall(id)))
+            if runtime::unproved_call_named(id.to_bits()).is_some() =>
+        {
+            let call = runtime::unproved_call_named(id.to_bits()).unwrap_or("");
+            format!(
+                "`{}` makes the system call `{call}`, {NO_PROOF_COVERS}",
+                name.as_str()
+            )
+        }
         Error::UnknownTarget(name, symbol) => format!(
             "`{}` refers to {symbol:?}, which its object doesn't declare",
             name.as_str()

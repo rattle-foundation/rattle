@@ -69,6 +69,21 @@ fn layout(file: &[u8]) -> (u8, u8) {
 }
 
 #[test]
+fn a_file_with_more_than_one_icc_profile_is_invalid() {
+    // Each profile is 16 MiB of zeros in about 16 KB, and would be inflated only to be replaced by the next.
+    let mut iccp = b"big\0\0".to_vec();
+    iccp.extend_from_slice(&compress::zlib(&vec![0; 16 << 20]));
+    let mut chunks: Vec<(&[u8; 4], Vec<u8>)> = vec![(b"IHDR", ihdr(1, 1, 8, 0))];
+    for _ in 0..8 {
+        chunks.push((b"iCCP", iccp.clone()));
+    }
+    chunks.push((b"IDAT", compress::zlib(&[0, 0])));
+    chunks.push((b"IEND", Vec::new()));
+    let file = file(&chunks);
+    assert_eq!(decode(&file).map(drop), Err(Error::Invalid("a second iCCP chunk")));
+}
+
+#[test]
 fn what_is_written_reads_back_as_the_same_pixels() {
     let random = noise(37 * 23 * 4, 1);
     let pictures = [

@@ -9,9 +9,33 @@ use limits::CompilationConfig;
 use pool::Pool;
 use specializer::{Library, Shelf};
 use specializer_programs::Program;
+use object::Definition;
+use runtime::{Calls, RuntimeConfig};
 use specializing::{
-    Linked, Part, compile_crate, compile_rest, executable_for, link_parts, shelf_of,
+    Linked, Part, compile_crate, compile_rest, executable_for, link_beside, shelf_of,
 };
+
+/// The routines of the calls that only a build with no theorem links. The parts have all of `std`, reached or
+/// not, so `std::process` needs them, and they go beside the parts, as a build with no theorem passes them.
+fn unproved_routines() -> Vec<Definition> {
+    let object = runtime::unproved_routines(&Calls::all());
+    let mut all = Vec::new();
+    for batch in object.batches() {
+        all.extend_from_slice(batch.definitions());
+    }
+    all
+}
+
+/// `specializing::link_parts`, with those routines.
+pub fn link_parts(
+    parts: Vec<Part>,
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    pool: &Pool,
+) -> Result<Linked, BuildError> {
+    link_beside(parts, unproved_routines(), main, limits, config, pool)
+}
 
 /// One for each crate, in their order, and then the rest.
 pub fn parts_of(program: &Program, fuel: u32, pool: &Pool) -> Result<Vec<Part>, BuildError> {

@@ -11,11 +11,11 @@
 -- what is computed, the tests at the end evaluate them on the published examples, and the contracts in src/ say
 -- that the code computes these functions.
 
-from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
-from RattleGenerated.Prelude use Option, None, Some
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from RattleGenerated.Prelude use Option, None, Some, Result, Ok, Err
 from native.Bool use eqb, ltb
 from native.List use drop, get_or, length, take
-from std.Bool use cond
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use refl, ◌≡◌
 
@@ -171,6 +171,31 @@ aes_encrypt key input =
 
 -- ---- SP 800-38D: GCM
 
+-- The `n` low bits of `x` in the opposite order: bit i of x becomes bit n - 1 - i. A block of GHASH is read this way
+-- (6.3: bit 0 is the left bit), so that the bit of x^i is bit i.
+abbrev pub reverse_low : (n x : ℕ) → ℕ
+reverse_low zero _ = 0
+reverse_low (suc n) x = bit_or (x % 2 * 2 ^ n) (reverse_low n (x / 2))
+
+-- A 64-bit word with its bits in the opposite order.
+abbrev pub reverse64 : ℕ → ℕ
+reverse64 x = reverse_low 64 x
+
+-- The carry-less product of the low `n` bits of `x` and `y`: `y` moved up by the place of each bit that is set in `x`, all
+-- of them XORed instead of added. It is the product of the polynomials over GF(2) that the numbers stand for. With
+-- x = x0 + 2 x', the product is x0 y XOR 2 (x' y).
+abbrev pub clm : (x y n : ℕ) → ℕ
+clm _ _ zero = 0
+clm x y (suc n) = bit_xor (cond (eqb (x % 2) 1) y 0) (clm (x / 2) y n * 2)
+
+-- The low 64 bits of the carry-less product of two 64-bit words.
+abbrev pub clm_low : (x y : ℕ) → ℕ
+clm_low x y = clm x y 64 % 2 ^ 64
+
+-- The high 64 bits of that product: bits 64 to 127, of which bit 127 is 0.
+abbrev pub clm_high : (x y : ℕ) → ℕ
+clm_high x y = clm x y 64 / 2 ^ 64
+
 -- 6.3, Algorithm 1: the product of two blocks in GF(2^128) with the polynomial 1 + x + x^2 + x^7 + x^128. Bit 0 is the
 -- left bit of the block, so a block is the number whose big-endian bytes it is and bit i is bit 127 - i of the number.
 -- Z starts at 0 and V at Y; for each bit i of X from the left, Z gets V if that bit is 1, and V moves one place to the
@@ -184,11 +209,35 @@ mul_from x z v (suc n) =
 abbrev pub mulh : ℕ → ℕ → ℕ
 mulh x y = mul_from x 0 y 128
 
+-- A block of GHASH, as a number whose bit 127 - i is bit i of the block, in the two words that `mul` of ghash.rs takes: the
+-- first holds bits 0 to 63, with bit i of the block as its bit i, and the second bits 64 to 127.
+abbrev pub words_of_block : ℕ → List ℕ
+words_of_block n = reverse64 (n / 2 ^ 64) ∷ reverse64 (n % 2 ^ 64) ∷ []
+
+-- The block that two such words stand for.
+abbrev pub block_of_words : List ℕ → ℕ
+block_of_words w = reverse64 (get_or w 0 0) * 2 ^ 64 + reverse64 (get_or w 1 0)
+
 -- 6.4: the first i blocks of GHASH_H(X) for the key H and X a string of whole blocks: Y_0 = 0 and
 -- Y_i = (Y_(i-1) xor X_i) • H.
 abbrev pub ghash_blocks : (h : ℕ) (x : List ℕ) → ℕ → ℕ
 ghash_blocks h x zero = 0
 ghash_blocks h x (suc i) = mulh (bit_xor (ghash_blocks h x i) (be_num (block x i))) h
+
+-- One step of that: the state `y` after some blocks and the next block `x`, for the key `h`.
+abbrev pub ghash_step : (h y x : ℕ) → ℕ
+ghash_step h y x = mulh (bit_xor y x) h
+
+-- The state after the first i blocks of `x`, which has whole blocks, when the state before them is `y`: the steps of 6.4 from
+-- Y_0 = y.
+abbrev pub ghash_run : (h y : ℕ) (x : List ℕ) → ℕ → ℕ
+ghash_run h y x zero = y
+ghash_run h y x (suc i) = ghash_step h (ghash_run h y x i) (be_num (block x i))
+
+-- The first `n` blocks of `x`, each encrypted by itself under `key`: what a block cipher does to blocks that are side by side.
+abbrev pub ecb : (key x : List ℕ) → ℕ → List ℕ
+ecb key x zero = []
+ecb key x (suc j) = ecb key x j ++ aes_encrypt key (block x j)
 
 -- `count` bytes of 0.
 abbrev pub zeros : ℕ → List ℕ
@@ -232,6 +281,10 @@ gctr key nonce i x = gctr_blocks key nonce i x ((length x + 15) / 16)
 abbrev pub hash_key : List ℕ → List ℕ
 hash_key key = aes_encrypt key (zeros 16)
 
+-- The hash key that a `Gcm` holds is that of its key: what its type invariant says.
+abbrev pub hashed : (key h : List ℕ) → Type 0
+hashed key h = h ≡ hash_key key
+
 -- 7.1, steps 5 and 6: the tag T = GCTR_K(J0, GHASH_H(A, C)) with J0 = nonce || 0^31 || 1, which is the
 -- encryption of J0 XORed with the hash.
 abbrev pub gcm_tag : (key nonce aad ciphertext : List ℕ) → List ℕ
@@ -244,14 +297,40 @@ gcm_seal key nonce aad plaintext =
     let c : List ℕ = gctr key nonce 2 plaintext in
     c ++ gcm_tag key nonce aad c
 
+-- Whether two lists of bytes are the same, byte by byte: the comparison of the tag in 7.2.
+abbrev pub bytes_eq : List ℕ → List ℕ → Bool
+bytes_eq [] [] = true
+bytes_eq [] (_ ∷ _) = false
+bytes_eq (_ ∷ _) [] = false
+bytes_eq (a ∷ x) (b ∷ y) = cond (eqb a b) (bytes_eq x y) false
+
 -- 7.2, GCM-AD_K(IV, C, A, T): "FAIL" if the tag is not the one that 7.1 gives for C and A, else P = GCTR_K(inc_32(J0), C).
 -- The argument is C || T. A string shorter than the tag is a failure too.
 abbrev pub gcm_open : (key nonce aad sealed : List ℕ) → Option (List ℕ)
 gcm_open key nonce aad sealed =
     let c : List ℕ = take (length sealed - 16) sealed in
     cond (ltb (length sealed) 16) None
-      (cond (eqb (be_num (drop (length sealed - 16) sealed)) (be_num (gcm_tag key nonce aad c)))
+      (cond (bytes_eq (drop (length sealed - 16) sealed) (gcm_tag key nonce aad c))
         (Some (gctr key nonce 2 c)) None)
+
+-- ---- What the code takes and gives
+
+-- The longest message in bytes: 2^36 - 32 (section 5.2.1.1), so that the counter blocks stay below 2^32.
+abbrev pub max_plaintext : ℕ
+max_plaintext = 2 ^ 36 - 32
+
+-- The longest additional data in bytes: below 2^64 bits (section 5.2.1.1).
+abbrev pub max_aad : ℕ
+max_aad = 2 ^ 61 - 1
+
+-- The two key sizes of AES that GCM is used with here: 16 and 32 bytes, AES-128 and AES-256.
+abbrev pub key_ok : List ℕ → Bool
+key_ok key = cond (eqb (length key) 16) true (eqb (length key) 32)
+
+-- Whether a `Result` is an `Ok`.
+abbrev pub is_ok : {A B : Type 0} → Result A B → Bool
+is_ok (Ok _) = true
+is_ok (Err _) = false
 
 -- ---- The published examples. AnTT checks each by computing both sides.
 
@@ -340,6 +419,12 @@ pub gcm-3-ghash :
   ≡ be_bytes 16 0x7f1b32b81b820d02614f8895ac1d4eac
 gcm-3-ghash = refl
 
+pub gcm-4-ghash :
+  ghash (be_bytes 16 0xb83b533708bf535d0aa6e52980d53b78) (be_bytes 20 0xfeedfacedeadbeeffeedfacedeadbeefabaddad2)
+    (be_bytes 60 0x42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091)
+  ≡ be_bytes 16 0x698e57f70e6ecc7fd9463b7260a9ae5f
+gcm-4-ghash = refl
+
 -- Case 1: no data, the tag is the encryption of J0.
 pub gcm-1 : gcm_seal (be_bytes 16 0x0) (be_bytes 12 0x0) [] [] ≡ be_bytes 16 0x58e2fccefa7e3061367f1d57a4e7455a
 gcm-1 = refl
@@ -410,3 +495,40 @@ gcm-4-open-bad-text = refl
 
 pub gcm-open-short : gcm_open (be_bytes 16 0x0) (be_bytes 12 0x0) [] (be_bytes 15 0x0) ≡ None
 gcm-open-short = refl
+
+pub reverse64-0 : reverse64 0 ≡ 0
+reverse64-0 = refl
+
+pub reverse64-1 : reverse64 1 ≡ 0x8000000000000000
+reverse64-1 = refl
+
+pub reverse64-2 : reverse64 0x0123456789abcdef ≡ 0xf7b3d591e6a2c480
+reverse64-2 = refl
+
+-- A block whose first 64 bits are 1 and the last 64 are 0 has the words 2^64 - 1 and 0; a block with bits that differ from
+-- those of its mirror image shows the order inside each word, and the two functions undo each other.
+pub words_of_block-halves : words_of_block 0xffffffffffffffff0000000000000000 ≡ 0xffffffffffffffff ∷ 0 ∷ []
+words_of_block-halves = refl
+
+pub words_of_block-mixed : words_of_block 0x0123456789abcdef0011223344556677 ≡ 0xf7b3d591e6a2c480 ∷ 0xee66aa22cc448800 ∷ []
+words_of_block-mixed = refl
+
+pub block_of_words-mixed : block_of_words (0xf7b3d591e6a2c480 ∷ 0xee66aa22cc448800 ∷ []) ≡ 0x0123456789abcdef0011223344556677
+block_of_words-mixed = refl
+
+-- (1 + x)(1 + x) = 1 + x^2 in GF(2)[x], and (1 + x + ... + x^7)^2 = 1 + x^2 + ... + x^14.
+pub clm-3-3 : clm 3 3 64 ≡ 5
+clm-3-3 = refl
+
+pub clm-ff-ff : clm 0xff 0xff 64 ≡ 0x5555
+clm-ff-ff = refl
+
+-- (1 + x^63)^2 = 1 + x^126: the low half is 1.
+pub clm_low-top : clm_low 0x8000000000000001 0x8000000000000001 ≡ 1
+clm_low-top = refl
+
+pub clm-top : clm 0x8000000000000001 0x8000000000000001 64 ≡ 0x40000000000000000000000000000001
+clm-top = refl
+
+pub clm_high-top : clm_high 0x8000000000000001 0x8000000000000001 ≡ 0x4000000000000000
+clm_high-top = refl

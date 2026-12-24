@@ -556,8 +556,22 @@ impl<'src> Checker<'src> {
             },
             expected,
         };
+        self.keep_name_as_pointer(source, to);
         let is_closure = matches!(source.kind(), syntax::ExprKind::Closure(_));
         self.expr(source, is_closure.then_some(to), Rest::Cast(cast))
+    }
+
+    /// In a constant, the `f` of `&f as &dyn Fn()` stays a pointer, since only that can be promoted.
+    fn keep_name_as_pointer(&mut self, source: Source<'src>, to: Ty)
+        requires { HasTy self.old.cx to }
+        ensures { self.new.cx ≡ self.old.cx }
+    {
+        if self.is_constant
+            && let syntax::ExprKind::Borrow { place, .. } = source.kind()
+            && matches!(place.kind(), syntax::ExprKind::Path(..))
+        {
+            self.cx.set_becomes_dyn(Some((self.at(place.span()), to)));
+        }
     }
 
     pub(super) fn cast_after_operand(&mut self, cast: Cast, operand: Expr) -> Expr

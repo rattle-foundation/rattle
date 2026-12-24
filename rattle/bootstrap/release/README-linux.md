@@ -12,7 +12,7 @@ The Rattle compiler from [rattle-foundation/rattle](https://github.com/rattle-fo
 
 It prints `Hello from Rattle (15 letters)`.
 
-`./build.sh PROGRAM.rt [OUTPUT] [OPTION]...` compiles one file that uses the standard library. `-O3` runs every optimization pass, and `--watch` builds again whenever the file changes. `./rattle --help` lists the steps and options.
+`./build.sh PROGRAM.rt [OUTPUT] [OPTION]...` compiles one file that uses the standard library. The program's crate is named after the file, as rustc does it, with a `_` in front if the name starts with a digit (`01_fizzbuzz.rt` is the crate `_01_fizzbuzz`, and the program is still `01_fizzbuzz`). `./rattle --version` says which commit the compiler was built from. `-O3` runs every optimization pass, and `--watch` builds again whenever the file changes. `./rattle --help` lists the steps and options.
 
 You need Linux on x86-64 with AVX2, as the project's README asks, and Bash. It was run on bare Ubuntu 24.04, Debian 12 and Fedora 41 images with no compiler, Python or Rust installed: `hello.rt` and three more programs (file read and write, four threads, a TCP echo on 127.0.0.1) built and ran. Nothing is fetched from the network.
 
@@ -30,6 +30,7 @@ You need Linux on x86-64 with AVX2, as the project's README asks, and Bash. It w
 | File | What it is |
 |---|---|
 | `rattle` | the compiler |
+| `rattle_format` | lays out Rattle source: `rattle_format FILE..` rewrites each file in place. It reads only files, prints `error: FILE: ...` for one that it refuses and leaves that file as it is. `cargo rattle fmt` runs it on a package and keeps CRLF line ends |
 | `std/` | the standard library's seven crates (`core`, `os`, `access`, `heap`, `global`, `alloc`, `std`), compiled at `-O3` by `make-std.sh` |
 | `build.sh` | compiles one program |
 | `make-std.sh` | builds `std/` again from a checkout: `./make-std.sh PATH/TO/rattle` |

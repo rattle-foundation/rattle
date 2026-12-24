@@ -14,8 +14,9 @@ on:
 
 permissions: {}
 
+# one group for each way of starting: a hand start must not cancel the night, or the night reads as red
 concurrency:
-  group: platforms-${{ github.ref }}
+  group: platforms-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:

@@ -33,8 +33,9 @@ register, and `Rd` of AND, ORR and EOR immediate) it is `sp`
 
 `code` and `mem` are partial maps: `none` is an unmapped location. `code`
 is keyed by 4-aligned instruction addresses and holds 32-bit instruction
-words; `mem` is keyed by byte addresses and holds 64-bit words. Code and
-data are separate maps in this cut; one address space comes later.
+words; `mem` holds one byte per address, and a doubleword is eight of them
+(`readMem`, `writeMem`). Code and data are separate maps in this cut; one
+address space comes later.
 
 `flags` is NZCV; it starts clear when a literal leaves it out. -/
 structure State where
@@ -42,7 +43,7 @@ structure State where
   sp : Word
   pc : Word
   code : Nat → Option (BitVec 32)
-  mem : Nat → Option Word
+  mem : Nat → Option (BitVec 8)
   flags : Flags := {}
 
 /-- Read a register. Index 31 is XZR: it reads as zero. -/
@@ -60,6 +61,26 @@ def readRegSP (s : State) (r : Fin 32) : Word :=
 /-- Write a register in a field where index 31 is SP. -/
 def writeRegSP (s : State) (r : Fin 32) (w : Word) : State :=
   if r.val == 31 then { s with sp := w } else writeReg s r w
+
+/-- Read the byte at an address. An unmapped byte reads as zero. -/
+def readByte (s : State) (addr : Word) : BitVec 8 :=
+  match s.mem addr.toNat with
+  | some b => b
+  | none => 0
+
+/-- Read the doubleword at an address, aligned or not: eight bytes, the
+lowest address in the lowest bits (little-endian). Addresses wrap at 2^64. -/
+def readMem (s : State) (addr : Word) : Word :=
+  readByte s (addr + 7) ++ readByte s (addr + 6) ++ readByte s (addr + 5) ++
+    readByte s (addr + 4) ++ readByte s (addr + 3) ++ readByte s (addr + 2) ++
+    readByte s (addr + 1) ++ readByte s addr
+
+/-- Write the doubleword at an address, aligned or not: byte `i` of `w` goes
+to `addr + i`, for the eight addresses that `readMem` reads. -/
+def writeMem (s : State) (addr w : Word) : State :=
+  { s with mem := fun a =>
+      let i := (BitVec.ofNat 64 a - addr).toNat
+      if a < 2 ^ 64 ∧ i < 8 then some (w.extractLsb' (8 * i) 8) else s.mem a }
 
 end A64
 

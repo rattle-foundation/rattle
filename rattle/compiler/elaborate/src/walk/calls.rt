@@ -59,6 +59,7 @@ impl<'a> Walk<'a> {
         let target = match callee {
             typeck::Callee::Item(id, types) => {
                 self.check_orderings(id, arguments);
+                self.check_transmute(to.expr, id, types);
                 if !arguments.is_empty()
                     && self.known_indices(to.expr).is_some()
                     && let Some(callee) = self.shuffle_callee(to.expr, arguments[0])

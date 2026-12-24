@@ -7,8 +7,8 @@ use base::{ItemId, Name};
 use codegen::{Named, Unit};
 use mir::{
     BodyBuf, Constant, Declaration, Entry, Format, Function, FunctionRef, GenericArg, Generics,
-    Impl, IntTy, List, Method, MethodBuf, Operand, PackedDeclaration, PackedFunction, Repr, Rvalue,
-    Statement, Static, Term, TermBuf, Ty, TypeDefinition,
+    Impl, IntTy, Intrinsic, List, Method, MethodBuf, Operand, PackedDeclaration, PackedFunction,
+    Repr, Rvalue, Statement, Static, SystemCall, Term, TermBuf, Ty, TypeDefinition,
 };
 
 const BYTE: Ty = Ty::Int(IntTy::U8);
@@ -24,6 +24,8 @@ pub const WIDE: Ty = Ty::Int(IntTy::U128);
 const RESULT: u32 = 0;
 
 const POINTER: u32 = 1;
+
+const FORKED: u32 = 2;
 
 /// What `main` does with a function, which has one parameter.
 #[derive(Clone, Copy)]
@@ -50,6 +52,19 @@ pub fn program(
         all.push(leaf(name, parameter));
     }
     Unit::new(all, declarations)
+}
+
+/// Its `main` makes the system call `fork`, which no proof covers.
+pub fn forking() -> Unit {
+    let mut body = BodyBuf::new();
+    let call = Intrinsic::SystemCall(SystemCall::new(b"fork"));
+    body.push(&Statement::Assign(
+        FORKED,
+        Rvalue::Intrinsic(call, List::empty()),
+    ));
+    body.push(&Statement::Return(Operand::Constant(BYTE, 0)));
+    let main = function("main", &TermBuf::new(), &[], &[BYTE, Ty::NonNull, Ty::Isize], &body);
+    Unit::new(vec![main], Vec::new())
 }
 
 fn main_function(uses: &[Use]) -> Named<PackedFunction> {

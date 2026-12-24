@@ -1,0 +1,482 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a run reads to its end is a chunked body of `specs/Grammar.antt`, within the limits. `Rest state d text out` says
+-- what may still come after `d` in that state, so that the data ends as `out`. It holds of nothing at the end, and it
+-- goes back over each byte that the decoder takes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.chunked.crate.proofs.Split use run-cases, run-takes, start-within
+from Rattle.chunked.crate.proofs.Runs use byte-within, run-none
+from Rattle.chunked.crate.proofs.Trailers use line-of-raw
+from Rattle.chunked.specs use
+    WithinLimits, after_size, and_then, byte, data_byte, digit, in_line, in_trailers, is_control, is_done, is_token_byte, run, start
+from Rattle.chunked.specs.Grammar use
+    Body, Chunk, ChunksFit, Each, Fits, IsBody, IsChunk, IsSize, IsSkipped, body_text, chunk_text, chunks_text,
+    contents, is_text, line_length, size_from
+from Rattle.chunked.types use
+    Blanks, Data, DataCr, DataLf, Decoder, Done, EndLf, Extension, Limits, Size, SizeLf, State, TrailerLf,
+    TrailerName, TrailerStart, TrailerValue
+from Rattle.core.specs.Text.Char use digit_value, is_ascii_hexdigit
+from Rattle.head.specs.Grammar use
+    All, AreFieldLines, Field, IsFieldLine, IsToken, colon, crlf, is_alpha, is_between, is_blank, is_digit,
+    is_field_byte, is_field_vchar, is_one_of, is_tchar, is_vchar, joined
+from RattleGenerated.Prelude use Err, Ok
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append, take
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub is_byte : ℕ → Bool
+is_byte b = ltb b 256
+
+-- ---- What may still come
+
+-- From the start of a trailer line, after `bytes` bytes and `count` fields of the trailer section.
+abbrev Trailers : Limits → (bytes count : ℕ) → List ℕ → Type 0
+Trailers l bytes count text =
+    (lines : List ℕ) × (fields : List Field) × (text ≡ lines ++ crlf) × AreFieldLines lines fields
+    × (bytes + length lines + 2 ≤ l.max_trailer_bytes) × (count + length fields ≤ l.max_trailers)
+
+-- From the start of a size line, with `got` data so far. No trailer is read yet, so `bytes` and `count` are 0.
+abbrev Chunks : Limits → (bytes count excess : ℕ) → (got text out : List ℕ) → Type 0
+Chunks l bytes count excess got text out =
+    (b : Body) × (text ≡ body_text b)
+    × Each (IsChunk IsSkipped) b.chunks × IsSize b.last_digits 0 × IsSkipped b.last_extensions
+    × AreFieldLines b.trailers b.fields
+    × ChunksFit l excess b.chunks × (length got + length (contents b.chunks) ≤ l.max_body)
+    × (line_length b.last_digits b.last_extensions ≤ l.max_line)
+    × (bytes + length b.trailers + 2 ≤ l.max_trailer_bytes) × (count + length b.fields ≤ l.max_trailers)
+    × (out ≡ got ++ contents b.chunks)
+
+-- After the CRLF of a size line of `line` bytes for the size `n`.
+abbrev AfterLine : Limits → (bytes count excess : ℕ) → (got : List ℕ) (n line : ℕ) (text out : List ℕ) → Type 0
+AfterLine l bytes count excess got n line text out =
+    ((n ≡ 0) × Trailers l bytes count text × (out ≡ got))
+    ⊎ ((content rest : List ℕ) × (text ≡ content ++ (crlf ++ rest)) × (length content ≡ n) × (0 < n)
+      × ((excess + line) - (n * 2 + 16) ≤ 16384)
+      × Chunks l bytes count ((excess + line) - (n * 2 + 16)) (got ++ content) rest out)
+
+-- After `line` bytes of a size line, of which the size is read: `skipped` is still to come.
+abbrev Line : (Skips : List ℕ → Type 0) → Decoder → (text out : List ℕ) → Type 0
+Line Skips d text out =
+    (skipped rest : List ℕ) × (text ≡ skipped ++ (crlf ++ rest)) × Skips skipped
+    × (d.line + length skipped + 2 ≤ d.limits.max_line)
+    × AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body d.size (d.line + length skipped + 2) rest out
+
+abbrev Rest : State → Decoder → (text out : List ℕ) → Type 0
+Rest state d text out = elim state [
+  | Size ↦
+      (digits skipped rest : List ℕ) × (text ≡ digits ++ (skipped ++ (crlf ++ rest)))
+      × All is_ascii_hexdigit digits × (0 < d.digits + length digits) × IsSkipped skipped
+      × (length d.body + size_from d.size digits ≤ d.limits.max_body)
+      × (d.line + length digits + length skipped + 2 ≤ d.limits.max_line)
+      × AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body (size_from d.size digits) (d.line + length digits + length skipped + 2) rest out
+  | Blanks ↦ Line IsSkipped d text out
+  | Extension ↦ Line (All is_text) d text out
+  | SizeLf ↦
+      (rest : List ℕ) × (text ≡ 10 ∷ rest) × (d.line + 1 ≤ d.limits.max_line)
+      × AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body d.size (d.line + 1) rest out
+  | Data left ↦
+      (content rest : List ℕ) × (text ≡ content ++ (crlf ++ rest)) × (length content ≡ left)
+      × Chunks d.limits d.trailer_bytes d.trailers d.excess (d.body ++ content) rest out
+  | DataCr ↦ (rest : List ℕ) × (text ≡ 13 ∷ 10 ∷ rest) × Chunks d.limits d.trailer_bytes d.trailers d.excess d.body rest out
+  | DataLf ↦ (rest : List ℕ) × (text ≡ 10 ∷ rest) × Chunks d.limits d.trailer_bytes d.trailers d.excess d.body rest out
+  | TrailerStart ↦ Trailers d.limits d.trailer_bytes d.trailers text × (out ≡ d.body)
+  | TrailerName ↦
+      (name raw rest : List ℕ) × (text ≡ name ++ (colon ∷ (raw ++ (crlf ++ rest))))
+      × All is_tchar name × All is_field_byte raw
+      × Trailers d.limits (d.trailer_bytes + length name + length raw + 3) d.trailers rest × (out ≡ d.body)
+  | TrailerValue ↦
+      (raw rest : List ℕ) × (text ≡ raw ++ (crlf ++ rest)) × All is_field_byte raw
+      × Trailers d.limits (d.trailer_bytes + length raw + 2) d.trailers rest × (out ≡ d.body)
+  | TrailerLf ↦
+      (rest : List ℕ) × (text ≡ 10 ∷ rest) × Trailers d.limits (d.trailer_bytes + 1) d.trailers rest × (out ≡ d.body)
+  | EndLf ↦ (text ≡ [ 10 ]) × (d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes) × (out ≡ d.body)
+  | Done ↦ (text ≡ []) × (out ≡ d.body)
+]
+
+-- ---- Bytes
+
+hexdigit_or : (b : ℕ) → (is_ascii_hexdigit b ≡ true) ⊎ (is_ascii_hexdigit b ≡ false)
+hexdigit_or b = go (is_ascii_hexdigit b) refl
+  where
+    go : (c : Bool) → is_ascii_hexdigit b ≡ c → (is_ascii_hexdigit b ≡ true) ⊎ (is_ascii_hexdigit b ≡ false)
+    go true is = inl is
+    go false is = inr is
+
+token_is_tchar : (b : ℕ) → is_token_byte b ≡ true → is_tchar b ≡ true
+unfolding is_tchar
+token_is_tchar b is = grind only (is)
+
+text_is_field_byte : (b : ℕ) → b < 256 → is_control b ≡ false → is_field_byte b ≡ true
+unfolding is_field_byte is_field_vchar is_blank
+text_is_field_byte b small is = grind only (small, is)
+
+-- ---- Back over one byte, by the state before it
+
+-- The byte after the digits, or after a blank that follows them.
+after-cases : (d next : Decoder) (b : ℕ) → after_size (record d { line = d.line + 1 }) b ≡ Ok next
+    → (0 < d.digits)
+      × (((is_blank b ≡ true) × (next ≡ record d { line = d.line + 1; state = Blanks }))
+        ⊎ ((b ≡ 59) × (next ≡ record d { line = d.line + 1; state = Extension }))
+        ⊎ ((b ≡ 13) × (next ≡ record d { line = d.line + 1; state = SizeLf })))
+unfolding is_blank
+after-cases d next b stepped = grind
+
+back-after : (d next : Decoder) (b : ℕ) (text out : List ℕ)
+    → after_size (record d { line = d.line + 1 }) b ≡ Ok next
+    → Rest next.state next text out
+    → (0 < d.digits) × Line IsSkipped d (b ∷ text) out
+back-after d next b text out stepped later =
+    let c = after-cases d next b stepped in
+    (c.0, elim c.1 [
+      | inl (blank, is) ↦ after_blank blank (subst (λ n. Rest n.state n text out) is later)
+      | inr (inl (semicolon, is)) ↦ after_semicolon semicolon (subst (λ n. Rest n.state n text out) is later)
+      | inr (inr (cr, is)) ↦ after_cr cr (subst (λ n. Rest n.state n text out) is later)
+    ])
+  where
+    after_blank : is_blank b ≡ true → Rest Blanks (record d { line = d.line + 1; state = Blanks }) text out
+        → Line IsSkipped d (b ∷ text) out
+    after_blank blank (skipped, rest, is, skips, fits, after) =
+        (b ∷ skipped, rest, ap (λ t. b ∷ t) is,
+          (b ∷ skips.0, skips.1, ap (λ t. b ∷ t) skips.2, (blank, skips.3), skips.4),
+          omega (fits),
+          subst (λ k. AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body d.size k rest out) omega after)
+    after_semicolon : b ≡ 59 → Rest Extension (record d { line = d.line + 1; state = Extension }) text out
+        → Line IsSkipped d (b ∷ text) out
+    after_semicolon semicolon (skipped, rest, is, skips, fits, after) =
+        (b ∷ skipped, rest, ap (λ t. b ∷ t) is,
+          ([], b ∷ skipped, refl, tt, inr (skipped, ap (λ b. b ∷ skipped) semicolon, skips)),
+          omega (fits),
+          subst (λ k. AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body d.size k rest out) omega after)
+    after_cr : b ≡ 13 → Rest SizeLf (record d { line = d.line + 1; state = SizeLf }) text out
+        → Line IsSkipped d (b ∷ text) out
+    after_cr cr (rest, is, fits, after) =
+        ([], rest, ap (λ b. b ∷ text) cr ∙ ap (λ t. 13 ∷ t) is, ([], [], refl, tt, inl refl),
+          omega (fits),
+          subst (λ k. AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body d.size k rest out) omega after)
+
+-- A digit of the size, or what may follow the digits.
+size-cases : (d next : Decoder) (b : ℕ) → d.state ≡ Size → byte d b ≡ Ok next
+    → ((is_ascii_hexdigit b ≡ true)
+        × (next ≡ record d { line = d.line + 1; size = d.size * 16 + digit_value b; digits = d.digits + 1; state = Size }))
+      ⊎ (after_size (record d { line = d.line + 1 }) b ≡ Ok next)
+size-cases d next b state stepped = elim (hexdigit_or b) [
+  | inl hex ↦ inl (hex, grind_qf (state, stepped, hex))
+  | inr other ↦ inr (grind_qf (state, stepped, other))
+]
+
+back-size : (d next : Decoder) (b : ℕ) (text out : List ℕ) → WithinLimits d → d.state ≡ Size
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest Size d (b ∷ text) out
+back-size d next b text out within state stepped later = elim (size-cases d next b state stepped) [
+  | inl (hex, is) ↦ digit_first hex (subst (λ n. Rest n.state n text out) is later)
+  | inr after ↦
+      let line = back-after d next b text out after later in
+      let room : length d.body + d.size ≤ d.limits.max_body = grind_qf (within, state) in
+      ([], line.1.0, line.1.1, line.1.2, tt, omega (line.0), line.1.3, room, omega (line.1.4),
+        subst (λ k. AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body d.size k line.1.1 out) omega line.1.5)
+]
+  where
+    digit_first : is_ascii_hexdigit b ≡ true
+        → Rest Size (record d { line = d.line + 1; size = d.size * 16 + digit_value b; digits = d.digits + 1; state = Size })
+            text out
+        → Rest Size d (b ∷ text) out
+    digit_first hex (digits, skipped, rest, is, hexes, _, skips, room, fits, after) =
+        (b ∷ digits, skipped, rest, ap (λ t. b ∷ t) is, (hex, hexes), omega, skips, room, omega (fits),
+          subst (λ k. AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body
+              (size_from (d.size * 16 + digit_value b) digits) k rest out) omega after)
+
+back-blanks : (d next : Decoder) (b : ℕ) (text out : List ℕ) → d.state ≡ Blanks
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest Blanks d (b ∷ text) out
+back-blanks d next b text out state stepped later =
+    (back-after d next b text out (grind_qf (state, stepped)) later).1
+
+extension-cases : (d next : Decoder) (b : ℕ) → d.state ≡ Extension → byte d b ≡ Ok next
+    → ((is_text b ≡ true) × (next ≡ record d { line = d.line + 1; state = Extension }))
+      ⊎ ((b ≡ 13) × (next ≡ record d { line = d.line + 1; state = SizeLf }))
+extension-cases d next b state stepped = grind
+
+back-extension : (d next : Decoder) (b : ℕ) (text out : List ℕ) → d.state ≡ Extension
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest Extension d (b ∷ text) out
+back-extension d next b text out state stepped later = elim (extension-cases d next b state stepped) [
+  | inl (skip, is) ↦ one_more skip (subst (λ n. Rest n.state n text out) is later)
+  | inr (cr, is) ↦ after_cr cr (subst (λ n. Rest n.state n text out) is later)
+]
+  where
+    one_more : is_text b ≡ true → Rest Extension (record d { line = d.line + 1; state = Extension }) text out
+        → Line (All is_text) d (b ∷ text) out
+    one_more skip (skipped, rest, is, skips, fits, after) =
+        (b ∷ skipped, rest, ap (λ t. b ∷ t) is, (skip, skips), omega (fits),
+          subst (λ k. AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body d.size k rest out) omega after)
+    after_cr : b ≡ 13 → Rest SizeLf (record d { line = d.line + 1; state = SizeLf }) text out
+        → Line (All is_text) d (b ∷ text) out
+    after_cr cr (rest, is, fits, after) =
+        ([], rest, ap (λ b. b ∷ text) cr ∙ ap (λ t. 13 ∷ t) is, tt, omega (fits),
+          subst (λ k. AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body d.size k rest out) omega after)
+
+-- The line feed of a size line: data follows, or the trailers.
+line-cases : (d next : Decoder) (b : ℕ) → d.state ≡ SizeLf → byte d b ≡ Ok next
+    → (b ≡ 10) × (d.line + 1 ≤ d.limits.max_line)
+      × (((d.size ≡ 0) × (next ≡ record d { line = d.line + 1; state = TrailerStart }))
+        ⊎ ((0 < d.size) × ((d.excess + (d.line + 1)) - (d.size * 2 + 16) ≤ 16384)
+          × (next ≡ record d {
+              excess = (d.excess + (d.line + 1)) - (d.size * 2 + 16); line = 0; state = Data d.size })))
+line-cases d next b state stepped = grind
+
+back-size-lf : (d next : Decoder) (b : ℕ) (text out : List ℕ) → d.state ≡ SizeLf
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest SizeLf d (b ∷ text) out
+back-size-lf d next b text out state stepped later =
+    let c = line-cases d next b state stepped in
+    (text, ap (λ b. b ∷ text) c.0, c.1, elim c.2 [
+      | inl (none, is) ↦
+          let r = subst (λ n. Rest n.state n text out) is later in
+          inl (none, r.0, r.1)
+      | inr (some_data, fair, is) ↦
+          let r = subst (λ n. Rest n.state n text out) is later in
+          inr (r.0, r.1, r.2, r.3, some_data, fair, r.4)
+    ])
+
+data-cases : (d next : Decoder) (b left : ℕ) → d.state ≡ Data left → byte d b ≡ Ok next
+    → ((left ≡ 1) × (next ≡ record d { state = DataCr; body = d.body ++ [ b ] }))
+      ⊎ ((left ≢ 1) × (next ≡ record d { state = Data (left - 1); body = d.body ++ [ b ] }))
+data-cases d next b left state stepped = go (eqb left 1) refl
+  where
+    go : (one : Bool) → eqb left 1 ≡ one
+        → ((left ≡ 1) × (next ≡ record d { state = DataCr; body = d.body ++ [ b ] }))
+          ⊎ ((left ≢ 1) × (next ≡ record d { state = Data (left - 1); body = d.body ++ [ b ] }))
+    go true is = inl (grind only (is), grind_qf (state, stepped, is))
+    go false is = inr (λ one. absurd (grind only (is, one)), grind_qf (state, stepped, is))
+
+back-data : (d next : Decoder) (b left : ℕ) (text out : List ℕ) → 0 < left → d.state ≡ Data left
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest (Data left) d (b ∷ text) out
+back-data d next b left text out some_left state stepped later = elim (data-cases d next b left state stepped) [
+  | inl (one, is) ↦
+      let r = subst (λ n. Rest n.state n text out) is later in
+      ([ b ], r.0, ap (λ t. b ∷ t) r.1, sym one, r.2)
+  | inr (_, is) ↦
+      let r = subst (λ n. Rest n.state n text out) is later in
+      (b ∷ r.0, r.1, ap (λ t. b ∷ t) r.2, omega (r.3, some_left),
+        subst (λ got. Chunks d.limits d.trailer_bytes d.trailers d.excess got r.1 out)
+          (append_assoc d.body [ b ] r.0) r.4)
+]
+
+data-cr-cases : (d next : Decoder) (b : ℕ) → d.state ≡ DataCr → byte d b ≡ Ok next
+    → (b ≡ 13) × (next ≡ record d { line = d.line + 1; state = DataLf })
+data-cr-cases d next b state stepped = grind
+
+back-data-cr : (d next : Decoder) (b : ℕ) (text out : List ℕ) → d.state ≡ DataCr
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest DataCr d (b ∷ text) out
+back-data-cr d next b text out state stepped later =
+    let c = data-cr-cases d next b state stepped in
+    let r = subst (λ n. Rest n.state n text out) c.1 later in
+    (r.0, ap (λ b. b ∷ text) c.0 ∙ ap (λ t. 13 ∷ t) r.1, r.2)
+
+data-lf-cases : (d next : Decoder) (b : ℕ) → d.state ≡ DataLf → byte d b ≡ Ok next
+    → (b ≡ 10) × (next ≡ record d { size = 0; digits = 0; line = 0; state = Size })
+data-lf-cases d next b state stepped = grind
+
+-- ---- A size line and what follows it is a chunk and more chunks, or the last chunk and the trailers
+
+some_of_length : (xs : List ℕ) → 0 < length xs → xs ≢ []
+some_of_length xs some_ empty = absurd (omega (some_, ap length empty))
+
+chunk-front : (digits skipped content rest : List ℕ)
+    → digits ++ (skipped ++ (crlf ++ (content ++ (crlf ++ rest))))
+      ≡ (digits ++ (skipped ++ (crlf ++ (content ++ crlf)))) ++ rest
+chunk-front digits skipped content rest = simp (append_assoc)
+
+chunks-of-size : (l : Limits) (tb count excess : ℕ) (got text out digits skipped rest : List ℕ)
+    → text ≡ digits ++ (skipped ++ (crlf ++ rest))
+    → All is_ascii_hexdigit digits → 0 < length digits → IsSkipped skipped
+    → line_length digits skipped ≤ l.max_line
+    → length got + size_from 0 digits ≤ l.max_body
+    → AfterLine l tb count excess got (size_from 0 digits) (line_length digits skipped) rest out
+    → Chunks l tb count excess got text out
+chunks-of-size l tb count excess got text out digits skipped rest is hexes some_ skips fits room
+    (inl (zero_size, (lines, fields, rest_is, are, bytes, many), out_is)) =
+    (record { chunks = []; last_digits = digits; last_extensions = skipped; trailers = lines; fields = fields },
+      is ∙ ap (λ r. digits ++ (skipped ++ (crlf ++ r))) rest_is,
+      tt, (some_of_length digits some_, hexes, zero_size), skips, are, tt, omega (room), fits, bytes, many,
+      out_is ∙ sym (append-nil got))
+chunks-of-size l tb count excess got text out digits skipped rest is hexes some_ skips fits room
+    (inr (content, more, rest_is, size, some_data, fair,
+      (b, more_is, each, last, last_skips, are, others, data_fits, last_fits, bytes, many, out_is))) =
+    let c : Chunk = record { digits = digits; extensions = skipped; content = content } in
+    (record b { chunks = c ∷ b.chunks },
+      is ∙ ap (λ r. digits ++ (skipped ++ (crlf ++ r))) rest_is
+      ∙ chunk-front digits skipped content more
+      ∙ ap (λ m. chunk_text c ++ m) more_is
+      ∙ sym (append_assoc (chunk_text c) (chunks_text b.chunks)
+          (joined [ b.last_digits, b.last_extensions, crlf, b.trailers, crlf ])),
+      (((some_of_length digits some_, hexes, sym size), subst (λ n. 0 < n) (sym size) some_data, skips), each),
+      last, last_skips, are,
+      subst (λ n. (line_length digits skipped ≤ l.max_line) × ((excess + line_length digits skipped) - (n * 2 + 16) ≤ 16384)
+          × ChunksFit l ((excess + line_length digits skipped) - (n * 2 + 16)) b.chunks) (sym size) (fits, fair, others),
+      omega (data_fits, length-append got content, length-append content (contents b.chunks)),
+      last_fits, bytes, many,
+      out_is ∙ append_assoc got content (contents b.chunks))
+
+back-data-lf : (d next : Decoder) (b : ℕ) (text out : List ℕ) → d.state ≡ DataLf
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest DataLf d (b ∷ text) out
+back-data-lf d next b text out state stepped later =
+    let c = data-lf-cases d next b state stepped in
+    let r = subst (λ n. Rest n.state n text out) c.1 later in
+    (text, ap (λ b. b ∷ text) c.0,
+      chunks-of-size d.limits d.trailer_bytes d.trailers d.excess d.body text out r.0 r.1 r.2 r.3 r.4 (omega (r.5)) r.6
+        (omega (r.8)) r.7
+        (subst (λ k. AfterLine d.limits d.trailer_bytes d.trailers d.excess d.body (size_from 0 r.0) k r.2 out) omega r.9))
+
+-- ---- The trailers
+
+trailer-cases : (d next : Decoder) (b : ℕ) → d.state ≡ TrailerStart → byte d b ≡ Ok next
+    → ((b ≡ 13) × (next ≡ record d { trailer_bytes = d.trailer_bytes + 1; state = EndLf }))
+      ⊎ ((is_token_byte b ≡ true)
+        × (next ≡ record d { trailer_bytes = d.trailer_bytes + 1; trailers = d.trailers + 1; state = TrailerName }))
+trailer-cases d next b state stepped = grind
+
+back-trailer-start : (d next : Decoder) (b : ℕ) (text out : List ℕ) → d.trailers ≤ d.limits.max_trailers → d.state ≡ TrailerStart
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest TrailerStart d (b ∷ text) out
+back-trailer-start d next b text out so_many state stepped later = elim (trailer-cases d next b state stepped) [
+  | inl (cr, is) ↦ at_end cr (subst (λ n. Rest n.state n text out) is later)
+  | inr (token, is) ↦ at_name token (subst (λ n. Rest n.state n text out) is later)
+]
+  where
+    at_end : b ≡ 13 → Rest EndLf (record d { trailer_bytes = d.trailer_bytes + 1; state = EndLf }) text out
+        → Rest TrailerStart d (b ∷ text) out
+    at_end cr (is, fits, out_is) =
+        (([], [], ap (λ b. b ∷ text) cr ∙ ap (λ t. 13 ∷ t) is, refl, omega (fits), omega (so_many)), out_is)
+    at_name : is_token_byte b ≡ true
+        → Rest TrailerName
+            (record d { trailer_bytes = d.trailer_bytes + 1; trailers = d.trailers + 1; state = TrailerName }) text out
+        → Rest TrailerStart d (b ∷ text) out
+    at_name token (name, raw, rest, is, tokens, bytes, (lines, fields, rest_is, are, size, many), out_is) =
+        let line = (b ∷ name) ++ (colon ∷ raw) in
+        let field = line-of-raw (b ∷ name) raw (λ empty. absurd (cc only empty), (token_is_tchar b token, tokens)) bytes in
+        ((line ++ (crlf ++ lines), field.0 ∷ fields,
+            ap (λ t. b ∷ t) (is ∙ ap (λ r. name ++ (colon ∷ (raw ++ (crlf ++ r)))) rest_is) ∙ simp (append_assoc),
+            (line, lines, refl, field.1, are),
+            omega (size, length-append line (crlf ++ lines), length-append (b ∷ name) (colon ∷ raw)),
+            omega (many)),
+          out_is)
+
+name-cases : (d next : Decoder) (b : ℕ) → d.state ≡ TrailerName → byte d b ≡ Ok next
+    → ((is_token_byte b ≡ true) × (next ≡ record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerName }))
+      ⊎ ((b ≡ 58) × (next ≡ record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerValue }))
+name-cases d next b state stepped = grind
+
+-- The same trailers after, counted another way.
+trailers-at : (l : Limits) (m n count : ℕ) (text : List ℕ) → m ≡ n → Trailers l m count text → Trailers l n count text
+trailers-at l m n count text same t = subst (λ k. Trailers l k count text) same t
+
+back-trailer-name : (d next : Decoder) (b : ℕ) (text out : List ℕ) → d.state ≡ TrailerName
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest TrailerName d (b ∷ text) out
+back-trailer-name d next b text out state stepped later = elim (name-cases d next b state stepped) [
+  | inl (token, is) ↦
+      let r = subst (λ n. Rest n.state n text out) is later in
+      (b ∷ r.0, r.1, r.2, ap (λ t. b ∷ t) r.3, (token_is_tchar b token, r.4), r.5,
+        trailers-at d.limits _ _ d.trailers r.2 omega r.6, r.7)
+  | inr (is_colon, is) ↦
+      let r = subst (λ n. Rest n.state n text out) is later in
+      ([], r.0, r.1, ap (λ b. b ∷ text) is_colon ∙ ap (λ t. 58 ∷ t) r.2, tt, r.3,
+        trailers-at d.limits _ _ d.trailers r.1 omega r.4, r.5)
+]
+
+value-cases : (d next : Decoder) (b : ℕ) → d.state ≡ TrailerValue → byte d b ≡ Ok next
+    → ((b ≡ 13) × (next ≡ record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerLf }))
+      ⊎ ((is_control b ≡ false) × (next ≡ record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerValue }))
+value-cases d next b state stepped = grind
+
+back-trailer-value : (d next : Decoder) (b : ℕ) (text out : List ℕ) → b < 256 → d.state ≡ TrailerValue
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest TrailerValue d (b ∷ text) out
+back-trailer-value d next b text out small state stepped later = elim (value-cases d next b state stepped) [
+  | inl (cr, is) ↦
+      let r = subst (λ n. Rest n.state n text out) is later in
+      ([], r.0, ap (λ b. b ∷ text) cr ∙ ap (λ t. 13 ∷ t) r.1, tt,
+        trailers-at d.limits _ _ d.trailers r.0 omega r.2, r.3)
+  | inr (no_control, is) ↦
+      let r = subst (λ n. Rest n.state n text out) is later in
+      (b ∷ r.0, r.1, ap (λ t. b ∷ t) r.2, (text_is_field_byte b small no_control, r.3),
+        trailers-at d.limits _ _ d.trailers r.1 omega r.4, r.5)
+]
+
+trailer-lf-cases : (d next : Decoder) (b : ℕ) → d.state ≡ TrailerLf → byte d b ≡ Ok next
+    → (b ≡ 10) × (next ≡ record d { trailer_bytes = d.trailer_bytes + 1; state = TrailerStart })
+trailer-lf-cases d next b state stepped = grind
+
+back-trailer-lf : (d next : Decoder) (b : ℕ) (text out : List ℕ) → d.state ≡ TrailerLf
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest TrailerLf d (b ∷ text) out
+back-trailer-lf d next b text out state stepped later =
+    let c = trailer-lf-cases d next b state stepped in
+    let r = subst (λ n. Rest n.state n text out) c.1 later in
+    (text, ap (λ b. b ∷ text) c.0, r.0, r.1)
+
+end-cases : (d next : Decoder) (b : ℕ) → d.state ≡ EndLf → byte d b ≡ Ok next
+    → (b ≡ 10) × (d.trailer_bytes + 1 ≤ d.limits.max_trailer_bytes)
+      × (next ≡ record d { trailer_bytes = d.trailer_bytes + 1; state = Done })
+end-cases d next b state stepped = grind
+
+back-end : (d next : Decoder) (b : ℕ) (text out : List ℕ) → d.state ≡ EndLf
+    → byte d b ≡ Ok next → Rest next.state next text out → Rest EndLf d (b ∷ text) out
+back-end d next b text out state stepped later =
+    let c = end-cases d next b state stepped in
+    let r = subst (λ n. Rest n.state n text out) c.2 later in
+    (ap (λ b. b ∷ text) c.0 ∙ ap (λ t. 10 ∷ t) r.0, c.1, r.1)
+
+-- Any byte that the decoder takes.
+back-byte : (state : State) (d next : Decoder) (b : ℕ) (text out : List ℕ) → b < 256 → WithinLimits d
+    → d.state ≡ state → is_done state ≡ false → byte d b ≡ Ok next
+    → Rest next.state next text out → Rest state d (b ∷ text) out
+back-byte Size d next b text out _ within is _ stepped later = back-size d next b text out within is stepped later
+back-byte Blanks d next b text out _ _ is _ stepped later = back-blanks d next b text out is stepped later
+back-byte Extension d next b text out _ _ is _ stepped later = back-extension d next b text out is stepped later
+back-byte SizeLf d next b text out _ _ is _ stepped later = back-size-lf d next b text out is stepped later
+back-byte (Data left) d next b text out _ within is _ stepped later =
+    back-data d next b left text out (grind_qf (within, is)) is stepped later
+back-byte DataCr d next b text out _ _ is _ stepped later = back-data-cr d next b text out is stepped later
+back-byte DataLf d next b text out _ _ is _ stepped later = back-data-lf d next b text out is stepped later
+back-byte TrailerStart d next b text out _ within is _ stepped later =
+    back-trailer-start d next b text out within.4 is stepped later
+back-byte TrailerName d next b text out _ _ is _ stepped later = back-trailer-name d next b text out is stepped later
+back-byte TrailerValue d next b text out small _ is _ stepped later =
+    back-trailer-value d next b text out small is stepped later
+back-byte TrailerLf d next b text out _ _ is _ stepped later = back-trailer-lf d next b text out is stepped later
+back-byte EndLf d next b text out _ _ is _ stepped later = back-end d next b text out is stepped later
+back-byte Done d next b text out _ _ _ going _ _ = absurd (cc only going)
+
+ended : (d new : Decoder) (bs : List ℕ) (used : ℕ) → used ≡ 0 → new ≡ d → is_done new.state ≡ true
+    → Rest d.state d (take used bs) new.body
+ended d new bs used none same done =
+    let over : d.state ≡ Done = grind_qf (same, done) in
+    subst (λ s. Rest s d (take used bs) new.body) (sym over) (ap (λ n. take n bs) none, ap (λ d. d.body) same)
+
+-- A run that ends the body took what could come.
+run-rest : (d : Decoder) (bs : List ℕ) (new : Decoder) (used : ℕ)
+    → All is_byte bs → WithinLimits d → run d bs ≡ Ok (new, used) → is_done new.state ≡ true
+    → Rest d.state d (take used bs) new.body
+run-rest d [] new used bytes within ran done =
+    let same : new ≡ d = grind_qf only (sym (run-none d) ∙ ran) in
+    ended d new [] used (omega only (run-takes d [] new used ran).0) same done
+run-rest d (b ∷ bs) new used bytes within ran done = elim (run-cases d b bs new used ran) [
+  | inl (_, same, none) ↦ ended d new (b ∷ bs) used none same done
+  | inr (next, rest, going, stepped, after, one) ↦
+      let later = run-rest next bs new rest bytes.1 (byte-within d next b within stepped).0 after done in
+      subst (λ n. Rest d.state d (take n (b ∷ bs)) new.body) (sym one)
+        (back-byte d.state d next b (take rest bs) new.body (grind only (bytes.0)) within refl going stepped later)
+]
+
+-- ---- All of it
+
+-- If a new decoder reads some of `bs` as a body, the bytes that it took are a chunked body, within the limits, and its
+-- data is the content of the chunks.
+pub accepts : (limits : Limits) (bs : List ℕ) (new : Decoder) (used : ℕ)
+    → All is_byte bs
+    → run (start limits) bs ≡ Ok (new, used)
+    → is_done new.state ≡ true
+    → (b : Body) × IsBody IsSkipped (take used bs) b × Fits limits b × (new.body ≡ contents b.chunks)
+accepts limits bs new used bytes ran done =
+    let r = run-rest (start limits) bs new used bytes (start-within limits) ran done in
+    let c = chunks-of-size limits 0 0 0 [] (take used bs) new.body r.0 r.1 r.2 r.3 r.4 (omega (r.5)) r.6 (omega (r.8))
+        r.7 (subst (λ k. AfterLine limits 0 0 0 [] (size_from 0 r.0) k r.2 new.body) omega r.9) in
+    (c.0, (c.1, c.2, c.3, c.4, c.5), (c.6, omega (c.7), c.8, omega (c.9), omega (c.10)), c.11)

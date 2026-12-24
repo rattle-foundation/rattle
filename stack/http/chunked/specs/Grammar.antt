@@ -1,0 +1,145 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A chunked body, as RFC 9112 section 7.1 writes it. Texts are lists of bytes, and the field lines of the trailers are
+-- those of the request head's grammar, in the crate `head`.
+--
+--     chunked-body = *chunk last-chunk trailer-section CRLF
+--     chunk        = chunk-size [ chunk-ext ] CRLF chunk-data CRLF
+--     chunk-size   = 1*HEXDIG
+--     last-chunk   = 1*"0" [ chunk-ext ] CRLF
+--     chunk-ext    = *( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )
+--
+-- A chunk here has data: the RFC decodes chunks while the size is above 0, so a size of 0 is the last chunk's. The rule
+-- for what follows the size in its line is an argument of `IsBody`: `IsExtensions` is the RFC's, and `IsSkipped` is what
+-- the decoder skips, which is more.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.chunked.types use Limits
+from Rattle.core.specs.Text.Char use digit_value, is_ascii_hexdigit
+from Rattle.head.specs.Grammar use All, AreFieldLines, Field, IsToken, crlf, is_between, is_blank, is_vchar, joined
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], flatten, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub Each : {A : Type 0} (P : A → Type 0) (items : List A) → Type 0
+Each P [] = Unit
+Each P (x ∷ xs) = P x × Each P xs
+
+-- ---- Extensions, by the RFC
+
+-- RFC 9110 section 5.6.4: qdtext = HTAB / SP / %x21 / %x23-5B / %x5D-7E / obs-text
+abbrev pub is_qdtext : ℕ → Bool
+is_qdtext b = eqb b 9 || eqb b 32 || eqb b 33 || is_between 35 91 b || is_between 93 126 b || is_between 128 255 b
+
+-- quoted-pair = "\" ( HTAB / SP / VCHAR / obs-text )
+abbrev pub is_escaped : ℕ → Bool
+is_escaped b = eqb b 9 || eqb b 32 || is_vchar b || is_between 128 255 b
+
+abbrev pub IsQuotedPart : List ℕ → Type 0
+IsQuotedPart part =
+    ((b : ℕ) × (part ≡ [ b ]) × (is_qdtext b ≡ true)) ⊎ ((b : ℕ) × (part ≡ [ 92, b ]) × (is_escaped b ≡ true))
+
+abbrev pub IsQuotedString : List ℕ → Type 0
+IsQuotedString text =
+    (parts : List (List ℕ)) × (text ≡ joined [ [ 34 ], flatten parts, [ 34 ] ]) × Each IsQuotedPart parts
+
+-- [ BWS "=" BWS chunk-ext-val ], chunk-ext-val = token / quoted-string
+abbrev pub IsExtensionValue : List ℕ → Type 0
+IsExtensionValue text =
+    (text ≡ [])
+    ⊎ ((before after value : List ℕ) × (text ≡ joined [ before, [ 61 ], after, value ])
+      × All is_blank before × All is_blank after × (IsToken value ⊎ IsQuotedString value))
+
+abbrev pub IsExtension : List ℕ → Type 0
+IsExtension text =
+    (before after name value : List ℕ) × (text ≡ joined [ before, [ 59 ], after, name, value ])
+    × All is_blank before × All is_blank after × IsToken name × IsExtensionValue value
+
+abbrev pub IsExtensions : List ℕ → Type 0
+IsExtensions text = (each : List (List ℕ)) × (text ≡ flatten each) × Each IsExtension each
+
+-- ---- What the decoder skips after a size: blanks, then nothing or a semicolon and any bytes but controls
+
+abbrev pub is_text : ℕ → Bool
+is_text b = not ((ltb b 32 && not (eqb b 9)) || eqb b 127)
+
+abbrev pub IsSkipped : List ℕ → Type 0
+IsSkipped text =
+    (blanks rest : List ℕ) × (text ≡ blanks ++ rest) × All is_blank blanks
+    × ((rest ≡ []) ⊎ ((skipped : List ℕ) × (rest ≡ 59 ∷ skipped) × All is_text skipped))
+
+-- ---- The body
+
+-- The number that hexadecimal digits write, after others that wrote `n`.
+abbrev pub size_from : (n : ℕ) (digits : List ℕ) → ℕ
+size_from n [] = n
+size_from n (d ∷ ds) = size_from (n * 16 + digit_value d) ds
+
+pub record Chunk : Type 0 where
+  pub digits : List ℕ
+  -- the rest of the size line
+  pub extensions : List ℕ
+  pub content : List ℕ
+
+pub record Body : Type 0 where
+  pub chunks : List Chunk
+  pub last_digits : List ℕ
+  pub last_extensions : List ℕ
+  -- the text of the trailer section, and the fields in it
+  pub trailers : List ℕ
+  pub fields : List Field
+
+abbrev pub chunk_text : Chunk → List ℕ
+chunk_text c = joined [ c.digits, c.extensions, crlf, c.content, crlf ]
+
+abbrev pub chunks_text : List Chunk → List ℕ
+chunks_text [] = []
+chunks_text (c ∷ cs) = chunk_text c ++ chunks_text cs
+
+abbrev pub contents : List Chunk → List ℕ
+contents [] = []
+contents (c ∷ cs) = c.content ++ contents cs
+
+abbrev pub body_text : Body → List ℕ
+body_text b = chunks_text b.chunks ++ joined [ b.last_digits, b.last_extensions, crlf, b.trailers, crlf ]
+
+abbrev pub IsSize : (digits : List ℕ) (n : ℕ) → Type 0
+IsSize digits n = digits ≢ [] × All is_ascii_hexdigit digits × (size_from 0 digits ≡ n)
+
+abbrev pub IsChunk : (Extensions : List ℕ → Type 0) → Chunk → Type 0
+IsChunk Extensions c = IsSize c.digits (length c.content) × (0 < length c.content) × Extensions c.extensions
+
+-- `b` is a reading of `text` as a chunked body. Its content is `contents b.chunks`.
+abbrev pub IsBody : (Extensions : List ℕ → Type 0) (text : List ℕ) → Body → Type 0
+IsBody Extensions text b =
+    (text ≡ body_text b)
+    × Each (IsChunk Extensions) b.chunks
+    × IsSize b.last_digits 0
+    × Extensions b.last_extensions
+    × AreFieldLines b.trailers b.fields
+
+-- ---- The decoder's limits, on a reading
+
+-- The bytes of a size line, its CRLF included.
+abbrev pub line_length : (digits extensions : List ℕ) → ℕ
+line_length digits extensions = length digits + length extensions + 2
+
+-- A size line may have twice its chunk's data and 16 bytes. What a line has beyond that is added to `excess`, what it has
+-- less is taken from it, down to 0, and it never passes 16 KiB.
+abbrev pub ChunksFit : Limits → (excess : ℕ) → List Chunk → Type 0
+ChunksFit limits excess [] = Unit
+ChunksFit limits excess (c ∷ cs) =
+    let line = line_length c.digits c.extensions in
+    let next = (excess + line) - (length c.content * 2 + 16) in
+    (line ≤ limits.max_line) × (next ≤ 16384) × ChunksFit limits next cs
+
+abbrev pub Fits : Limits → Body → Type 0
+Fits limits b =
+    ChunksFit limits 0 b.chunks
+    × (length (contents b.chunks) ≤ limits.max_body)
+    × (line_length b.last_digits b.last_extensions ≤ limits.max_line)
+    × (length b.trailers + 2 ≤ limits.max_trailer_bytes)
+    × (length b.fields ≤ limits.max_trailers)

@@ -27,6 +27,24 @@ PASSED = "success"
 FINE_WHEN_NOT_REQUIRED = {"success", "skipped"}
 KNOWN = {"success", "failure", "cancelled", "skipped"}
 
+# Every key of the plan that a job of ci.yml reads, and the sub-keys of the ones that are objects. A plan that lacks one comes
+# from a planner older or newer than this gate; "nothing is required" would be a guess, so it is red (test_plan keeps this
+# list equal to what the planner writes and to what the workflow reads).
+PLAN_KEYS = {"required": None, "not_run": None, "ci": None, "full": None, "event": None, "draft": None, "lean": None, "x86run": None,
+             "antt": ("all", "crates", "fast", "lib", "run", "seconds", "slow"),
+             "stack": ("all", "controls", "crates", "parts", "run", "tests"),
+             "bazel": ("all", "compiler", "enabled", "left_out", "packages", "run")}
+
+
+def missing_keys(plan):
+    out = []
+    for key, sub in PLAN_KEYS.items():
+        if key not in plan:
+            out.append(key)
+        elif sub and (not isinstance(plan[key], dict) or any(k not in plan[key] for k in sub)):
+            out += [f"{key}.{k}" for k in sub if not isinstance(plan[key], dict) or k not in plan[key]]
+    return out
+
 
 def judge(needs):
     """Returns the list of problems; empty means the gate passes."""
@@ -43,6 +61,9 @@ def judge(needs):
             raise ValueError("required is not a list of names")
     except (KeyError, TypeError, ValueError) as e:
         return [f"the plan has no usable list of required jobs ({e})"]
+    lacks = missing_keys(plan)
+    if lacks:
+        return [f"the plan lacks {', '.join(lacks)}: it was made by another version of the planner than this gate, so what had to run is unknown"]
     for job in required:
         if job not in needs:
             problems.append(f"{job}: required by the plan, but the gate does not wait for it")
@@ -54,6 +75,15 @@ def judge(needs):
             problems.append(f"{job}: had to run and its result is {result}")
         elif job not in required and result not in FINE_WHEN_NOT_REQUIRED:
             problems.append(f"{job}: {result}")
+    # Targets that the pull request reaches and no shard holds were not checked: that is not a green ci-ok, and it is said.
+    # A missing or unreadable number is not "0": the job that should have counted them did not say.
+    if "rattle-select" in required:
+        left = str(((needs.get("rattle-select") or {}).get("outputs") or {}).get("not_run", "")).strip()
+        if not left.isdigit():
+            problems.append(f"rattle-select: it did not say how many targets were left out (not_run is {left!r}), so nothing can be called complete")
+        elif int(left) > 0:
+            problems.append(f"rattle-select: {int(left)} Bazel target(s) that this change reaches did not fit the shards of a pull request "
+                            "and were not run; start nightly.yml on the branch, or split the change")
     return problems
 
 
@@ -64,6 +94,15 @@ def edits_ci(needs):
         return bool(plan["ci"]) and not plan["full"] and plan.get("event") == "pull_request"
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def not_run(needs):
+    """What the plan says this run does not check: ci-ok may be green and must still say it."""
+    try:
+        listed = json.loads(needs["plan"]["outputs"]["plan"]).get("not_run", [])
+        return [t for t in listed if isinstance(t, str)]
+    except (KeyError, TypeError, ValueError):
+        return []
 
 
 def render(needs, problems):
@@ -77,6 +116,8 @@ def render(needs, problems):
         lines += ["", "This change edits the CI itself. The plan and this gate above ran from the base, "
                   "so they have not judged the new version: run `ci.yml` by hand on the branch "
                   "(Actions, ci, Run workflow) to test it."]
+    for text in not_run(needs):
+        lines += ["", f"**Not checked by this run:** {text}."]
     lines += ["", "| job | result |", "|---|---|"]
     lines += [f"| {job} | {(info or {}).get('result')} |" for job, info in sorted((needs or {}).items())]
     return "\n".join(lines) + "\n"

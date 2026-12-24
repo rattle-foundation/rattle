@@ -9,8 +9,14 @@ publish.workspace = true
 
 [dependencies]
 antt-cli = { path = "../antt-cli" }
-# the process allocator
+
+# the process allocator (WebAssembly keeps the allocator of its C library: mimalloc is C code)
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 mimalloc.workspace = true
+
+# the allocator of the WebAssembly module, which watches the module's memory
+[target.'cfg(target_family = "wasm")'.dependencies]
+antt-process-sys = { path = "../antt-process-sys" }
 
 [dev-dependencies]
 antt-elab = { path = "../antt-elab" }

@@ -114,11 +114,11 @@ Proofs are checked by AnTT, so a generated proof that passes is fine. A generate
 
 ## Checks to run before a PR
 
-A pull request has one required check, `ci-ok`, and the description check. `ci-ok` is green only when every job that had to run did run and passed. First comes a stage of about six minutes: the repository's scripts and their tests, links, names, Windows paths, formatting, workflow lint, and the tests of the crates your change can reach. `python3 tools/check.py` runs that stage on your machine. Only then do the heavy jobs start, and only for the paths you touched: AnTT's release build and the proofs of its standard library, AnTT's test shards, `stack/` and its planted bugs. The longest AnTT tests and the landing gate run in the merge queue. The Rattle compiler, its library and their proofs do not run in CI yet: what you changed there you run yourself, as in the table, and you say in the PR what you ran and what you did not.
+A pull request has one required check, `ci-ok`, and the description check. `ci-ok` is green only when every job that had to run did run and passed. First comes a stage of about six minutes: the repository's scripts and their tests, links, names, Windows paths, formatting, workflow lint, and the tests of the crates your change can reach. `python3 tools/check.py` runs that stage on your machine. Only then do the heavy jobs start, and only for the paths you touched: AnTT's release build and the proofs of its standard library, AnTT's test shards, `stack/` and its planted bugs. The longest AnTT tests and the landing gate (`devloop.sh --landing`) do not run on a pull request: if you changed AnTT, say in the PR whether you ran the gate, and if you did not, a maintainer runs it before the merge. The Rattle compiler, its library and their proofs do not run in CI yet: what you changed there you run yourself, as in the table, and you say in the PR what you ran and what you did not.
 
 | Change | Run |
 |---|---|
-| AnTT | `cd antt && ./devloop.sh --landing` (what CI runs, over an hour); plain `./devloop.sh` for the full gate |
+| AnTT | `cd antt && ./devloop.sh --landing` (over an hour, and CI does not run it on a pull request); plain `./devloop.sh` for the full gate, with the longest tests |
 | AnTT proofs or the standard library | `antt check` on the library you changed |
 | Rattle compiler (built on x86-64 Linux; takes hours) | see [rattle/README.md](rattle/README.md#building-from-source) |
 | Docs | Every command and output you show must come from a real run |

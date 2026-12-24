@@ -1,0 +1,60 @@
+use std::marker::Model;
+
+/// The bytes from `start` up to, but not including, `end`.
+#[derive(Drop)]
+pub struct Span {
+    start: u32,
+    end: u32,
+    ghost ordered: { start ≤ end },
+}
+
+impl Model for Span {
+    ghost Value = { ℕ × ℕ };
+    ghost Span = { λ start end. (start, end) };
+}
+
+impl Span {
+    #[total]
+    pub fn new(start: u32, end: u32) -> Option<Span>
+        ensures made { start ≤ end → result ≡ Some (start , end) }
+        ensures refused { end < start → result ≡ None }
+    {
+        if start <= end { Some(Span { start, end }) } else { None }
+    }
+
+    /// The number of bytes. It cannot underflow, because the invariant says `start ≤ end`.
+    #[total]
+    pub fn len(&self) -> u32
+        ensures { result ≡ self.now.1 - self.now.0 }
+    {
+        self.end - self.start
+    }
+
+    #[total]
+    pub fn shrink(&mut self, by: u32)
+        requires { by ≤ self.old.1 - self.old.0 }
+        ensures { self.new ≡ (self.old.0 , self.old.1 - by) }
+    {
+        self.end -= by;
+    }
+
+    #[total]
+    pub fn grow(&mut self, by: u32)
+        requires { self.old.1 + by ≤ 4_294_967_295 }
+        ensures { self.new ≡ (self.old.0 , self.old.1 + by) }
+    {
+        self.end += by;
+    }
+}
+
+#[unconfined]
+fn main() {
+    if let Some(mut span) = Span::new(10, 25) {
+        println!("{}", span.len());
+        if span.len() >= 5 {
+            span.shrink(5);
+            println!("{}", span.len());
+        }
+    }
+    println!("{}", Span::new(25, 10).is_none());
+}

@@ -18,6 +18,7 @@ ghost { from Rattle.types.specs.Table use Has };
 ghost { from RattleLemmas.Options use IfSome };
 
 use super::Checker;
+use super::closures::has_closure;
 use super::derefs::Derefs;
 use super::methods::dyn_form;
 use super::slices::Unsized;
@@ -470,6 +471,14 @@ impl<'src> Checker<'src> {
                 _ => None,
             };
             if let Some((target, signature)) = found {
+                // A call of a closure or of a bound's `call` takes no hint from the expected type, as in rustc.
+                let site = match target {
+                    Callee::Value(_) => Site {
+                        expected: None,
+                        ..site
+                    },
+                    _ => site,
+                };
                 return self.apply_type(site, target, signature, None);
             }
 
@@ -498,6 +507,13 @@ impl<'src> Checker<'src> {
             self.require_unsafe(span);
         }
         let signature = self.cx.pointer_parts(ty);
+        // A pointer whose types aren't known yet, as `fn(_) -> _` is, gets no hint from the expected type.
+        let mut site = site;
+        for &part in signature.as_slice() {
+            if self.cx.has_unknown(part) {
+                site.expected = None;
+            }
+        }
         self.apply(site, Callee::Pointer(pointer), signature.as_slice(), None)
     }
 
@@ -621,6 +637,30 @@ impl<'src> Checker<'src> {
         }
     }
 
+    /// `anticipate` for a call. With a closure among the arguments, only a result whose unknowns all stand in
+    /// a parameter takes the expected type early: what the closure's body returns decides the rest, as it
+    /// does in rustc. A result that holds a parameter's own type, as `LazyLock<T, F>` holds `F`, takes it
+    /// too, for that type is where the closure is coerced to a pointer.
+    pub(super) fn anticipate_call(
+        &mut self,
+        found: Ty,
+        expected: Option<Ty>,
+        parameters: &[Ty],
+        arguments: Arguments<'src>,
+    )
+        requires {
+            HasTy self.old.cx found × HasAnyTy self.old.cx expected × HasTys self.old.cx parameters.now
+        }
+        ensures { self.new.cx ≡ self.old.cx }
+    {
+        if !has_closure(arguments)
+            || self.is_decided_by_parameters(parameters, found)
+            || self.holds_a_parameter(parameters, found)
+        {
+            self.anticipate(found, expected);
+        }
+    }
+
     /// The expected type decides a parameter that the result shares, before any argument does.
     /// A receiver doesn't count, so the parameters start at `first`.
     pub(super) fn pass_to_parameters(
@@ -643,6 +683,22 @@ impl<'src> Checker<'src> {
         {
             self.cx.unify(output, wanted);
         }
+    }
+
+    /// Whether some unknown in a type is also in a parameter's.
+    fn holds_a_parameter(&self, parameters: &[Ty], ty: Ty) -> bool
+        requires { HasTys self.now.cx parameters.now × HasTy self.now.cx ty }
+    {
+        self.cx.any_part(
+            &[ty],
+            |part: Ty|
+                requires { HasTys self.now.cx parameters.now × HasTy self.now.cx part }
+            {
+                let head = self.cx.head(part);
+                matches!(head, Head::Unknown(_))
+                    && self.cx.any_part(parameters, |it| self.cx.head(it) == head)
+            },
+        )
     }
 
     /// Whether each unknown in a type is also in a parameter's.

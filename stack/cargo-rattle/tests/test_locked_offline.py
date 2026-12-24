@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Tests for `--locked` and `--offline` across every lock-reading command:
-`build`, `check`, `run`, `test`, `tree`, `metadata`, `bench`, `install`, `lock`, and `vendor`.
+`build`, `check`, `run`, `prove`, `test`, `tree`, `metadata`, `bench`, `install`, `lock`, and
+`vendor`.
 
 No test opens a network connection or runs the real compiler or Bazel.
 
@@ -21,6 +22,7 @@ from unittest import mock
 from test_build import Fake as FakeCompiler, POSIX, make_compiler
 from test_cargo_rattle import _cwd, cargo_rattle, run_cargo_rattle
 from test_metadata import no_network, write_program
+from test_prove import ProveBase
 from test_test_command import FakeBazel, TARGETS, log_text
 from test_vendor import make_archive
 
@@ -212,6 +214,72 @@ class BuildCheckRunTests(unittest.TestCase):
         # Even without --offline, --locked must fail before attempting any download.
         _, err = self.run_cmd("build", "--compiler", str(self.compiler), "--locked", code=1)
         self.assertIn("--locked needs Rattle.lock.json", err)
+
+
+class ProveTests(ProveBase):
+    def setUp(self):
+        super().setUp()
+        self.cache = self.tmp / "cache"
+        self.cache.mkdir()
+        self.pkg = self.package(self.work / "app", {"app": ("lib", ["std", "dep"], {})})
+        self.archive, digest = make_archive(self.cache, "dep", "0.1.0")
+        self.file_dep = {"version": "0.1.0", "url": self.archive.as_uri(), "sha256": digest}
+        self.https_dep = dict(self.file_dep, url="https://example.org/dep-0.1.0.zip")
+
+    def write_packages(self, packages):
+        manifest = json.loads((self.pkg / "Rattle.json").read_text(encoding="utf-8"))
+        manifest["packages"] = packages
+        (self.pkg / "Rattle.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    def run_cmd(self, *argv, code=0):
+        p1, p2, p3 = _no_network_patches()
+        with p1, p2, p3:
+            got, out, err = self.run_in(self.pkg, *argv)
+        self.assertEqual(got, code, err)
+        return out, err
+
+    def prove_cmd(self, *argv, code=0):
+        return self.run_cmd("prove", "--compiler", str(self.compiler), *argv, code=code)
+
+    def refused_as_build_is(self, text):
+        """`prove --locked` stops with the message of `build --locked`, and has done nothing."""
+        _, build = self.run_cmd("build", "--compiler", str(self.compiler), "--locked", code=1)
+        _, prove = self.prove_cmd("--locked", code=1)
+        self.assertIn(text, prove)
+        self.assertEqual(prove, build)
+        self.assertEqual(self.exec.calls, [])
+        self.assertFalse((self.pkg / "target").exists())
+
+    def test_prove_locked_refuses_missing_and_stale_lock_as_build_does(self):
+        self.write_packages({"dep": self.file_dep})
+        self.refused_as_build_is("--locked needs Rattle.lock.json")
+
+        self.run_cmd("lock")
+        other, digest = make_archive(self.cache, "other", "0.1.0")
+        self.write_packages({"dep": self.file_dep, "other": {
+            "version": "0.1.0", "url": other.as_uri(), "sha256": digest}})
+        self.refused_as_build_is("other is in Rattle.json and not in the lock")
+
+        self.write_packages({"dep": self.file_dep})
+        _, err = self.prove_cmd("--locked", "--offline")
+        self.assertIn("Proved `dep`, `app`", err)
+
+    def test_prove_offline_fails_instead_of_downloading(self):
+        self.write_packages({"dep": self.https_dep})
+        _, err = self.prove_cmd("--offline", code=1)
+        self.assertIn("--offline allows no download", err)
+        self.assertEqual(self.exec.calls, [])
+        # Without the flag the same package is fetched, so it is the flag that stops it.
+        with self.assertRaisesRegex(AssertionError, "opened a connection"):
+            self.prove_cmd()
+
+    def test_prove_offline_takes_the_archive_that_an_earlier_command_fetched(self):
+        self.write_packages({"dep": self.https_dep})
+        kept = self.pkg / "target" / "packages" / "dep-0.1.0.zip"
+        kept.parent.mkdir(parents=True)
+        kept.write_bytes(self.archive.read_bytes())
+        _, err = self.prove_cmd("--offline")
+        self.assertIn("Proved `dep`, `app`", err)
 
 
 class TestCommandTests(unittest.TestCase):

@@ -1,0 +1,159 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod Witnesses ⦃this_target : ThisTarget⦄ where
+
+-- Bodies that the theorems of Conforms.antt are about, so that none of them is about nothing, and the two ways in which
+-- the decoder takes more than the RFC's grammar after a size.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.chunked.crate.proofs.Conforms use rfc-body
+from Rattle.chunked.crate.proofs.Unique use one-body
+from Rattle.chunked.specs use is_control, is_done, run, start
+from Rattle.chunked.specs.Grammar use
+    Body, ChunksFit, Each, Fits, IsBody, IsExtension, IsExtensionValue, IsExtensions, IsQuotedPart, IsQuotedString, IsSize,
+    IsSkipped, body_text, contents, is_text
+from Rattle.chunked.types use BodyTooLarge, Decoder, Limits, Malformed
+from Rattle.head.specs.Grammar use
+    All, AreFieldLines, IsToken, is_alpha, is_between, is_blank, is_digit, is_field_byte, is_field_vchar, is_one_of,
+    is_tchar, is_vchar
+from RattleGenerated.Prelude use Err, Ok
+from native.List use length, length-append
+from std.Bool use false, true
+from std.List use List, [], flatten, reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, ◌≡◌
+
+not-empty : (x : ℕ) (xs : List ℕ) → (x ∷ xs) ≢ []
+not-empty x xs empty = absurd (cc only (empty))
+
+-- `3 ; a="\""` CRLF, `abc` CRLF, `0;b` CRLF, `T: v` CRLF, CRLF.
+unfoldable pub example-text : List ℕ
+example-text =
+    [ 51, 32, 59, 32, 97, 61, 34, 92, 34, 34, 13, 10, 97, 98, 99, 13, 10, 48, 59, 98, 13, 10, 84, 58, 32, 118, 13, 10, 13, 10 ]
+
+unfoldable pub example : Body
+example = record {
+  chunks = [ record { digits = [ 51 ]; extensions = [ 32, 59, 32, 97, 61, 34, 92, 34, 34 ]; content = [ 97, 98, 99 ] } ];
+  last_digits = [ 48 ];
+  last_extensions = [ 59, 98 ];
+  trailers = [ 84, 58, 32, 118, 13, 10 ];
+  fields = [ record { name = [ 84 ]; value = [ 118 ] } ];
+}
+
+unfoldable pub example-limits : Limits
+example-limits = record { max_body = 3; max_line = 12; max_trailer_bytes = 8; max_trailers = 1 }
+
+pub example-is-body : IsBody IsExtensions example-text example
+unfolding example example-text flatten is_tchar is_alpha is_digit is_field_byte is_field_vchar is_vchar is_blank reverse
+example-is-body =
+    (refl,
+      (((not-empty 51 [], (refl, tt), refl), omega,
+          ([ [ 32, 59, 32, 97, 61, 34, 92, 34, 34 ] ], refl,
+            (([ 32 ], [ 32 ], [ 97 ], [ 61, 34, 92, 34, 34 ], refl, (refl, tt), (refl, tt), (not-empty 97 [], (refl, tt)),
+                inr ([], [], [ 34, 92, 34, 34 ], refl, tt, tt, inr ([ [ 92, 34 ] ], refl, (inr (34, refl, refl), tt)))),
+              tt))),
+        tt),
+      (not-empty 48 [], (refl, tt), refl),
+      ([ [ 59, 98 ] ], refl, (([], [], [ 98 ], [], refl, tt, tt, (not-empty 98 [], (refl, tt)), inl refl), tt)),
+      ([ 84, 58, 32, 118 ], [], refl,
+        ([ 32 ], [], refl, (not-empty 84 [], (refl, tt)), ((refl, tt), refl, refl), (refl, tt), tt), refl))
+
+-- Each of the four limits is met exactly.
+pub example-fits : Fits example-limits example
+unfolding example example-limits
+example-fits = ((omega, omega, tt), omega, omega, omega, omega)
+
+-- And the decoder reads it, but not what is after it.
+pub example-reads : (new : Decoder)
+    × (run (start example-limits) (example-text ++ [ 71 ]) ≡ Ok (new, 30)) × (is_done new.state ≡ true)
+    × (new.body ≡ [ 97, 98, 99 ])
+unfolding run example-text example-limits
+example-reads = (_, refl, refl, refl)
+
+-- With one byte less room for the data, the decoder refuses it.
+pub example-too-large : run (start (record example-limits { max_body = 2 })) example-text ≡ Err BodyTooLarge
+unfolding run example-text example-limits
+example-too-large = refl
+
+-- A size line of 19 bytes for one byte of data, which accounts for 18: the excess is 1 after it.
+pub long-line : ChunksFit (record example-limits { max_line = 19 }) 0
+        [ record { digits = [ 49 ]; extensions = [ 59, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97 ]; content = [ 97 ] } ]
+    × ((new : Decoder)
+      × (run (start (record example-limits { max_line = 19 }))
+          [ 49, 59, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 13, 10 ] ≡ Ok (new, 19))
+      × (new.excess ≡ 1))
+unfolding run example-limits
+long-line = ((omega, omega, tt), (_, refl, refl))
+
+-- ---- What the decoder takes and the RFC does not
+
+-- An extension has a semicolon and a name.
+extension-long : (text : List ℕ) → IsExtension text → 2 ≤ length text
+extension-long text (before, after, name, value, is, _, _, token, _) = go name token.0 before after is
+  where
+    go : (name : List ℕ) → name ≢ [] → (before after : List ℕ)
+        → text ≡ before ++ (59 ∷ (after ++ (name ++ value))) → 2 ≤ length text
+    go [] some_ _ _ _ = absurd (some_ refl)
+    go (x ∷ name) _ before after is = omega (
+        ap length is, length-append before (59 ∷ (after ++ ((x ∷ name) ++ value))),
+        length-append after ((x ∷ name) ++ value))
+
+one-byte : (x : ℕ) → IsExtensions [ x ] → ⊥
+unfolding flatten
+one-byte x ([], is, _) = absurd (cc only (is))
+one-byte x (one ∷ later, is, (first, _)) =
+    absurd (omega (extension-long one first, ap length is, length-append one (flatten later)))
+
+-- A blank before the CRLF: `5 CRLF`.
+pub lenient-blank : IsSkipped [ 32 ] × (IsExtensions [ 32 ] → ⊥)
+unfolding is_blank
+lenient-blank = (([ 32 ], [], refl, (refl, tt), inl refl), one-byte 32)
+
+-- A semicolon with no name after it: `5;CRLF`.
+pub lenient-semicolon : IsSkipped [ 59 ] × (IsExtensions [ 59 ] → ⊥)
+lenient-semicolon = (([], [ 59 ], refl, tt, inr ([], refl, tt)), one-byte 59)
+
+-- One chunk `a`, whose size line has `extensions` after the size.
+unfoldable pub lenient : List ℕ → Body
+lenient extensions = record {
+  chunks = [ record { digits = [ 49 ]; extensions = extensions; content = [ 97 ] } ];
+  last_digits = [ 48 ];
+  last_extensions = [];
+  trailers = [];
+  fields = [];
+}
+
+lenient-is-body : (extensions : List ℕ) → IsSkipped extensions → IsBody IsSkipped (body_text (lenient extensions)) (lenient extensions)
+unfolding lenient
+lenient-is-body extensions skips =
+    (refl, (((not-empty 49 [], (refl, tt), refl), omega, skips), tt), (not-empty 48 [], (refl, tt), refl),
+      ([], [], refl, tt, inl refl), refl)
+
+-- Such a body has no other reading, so if the RFC does not have the extensions, it does not have the body.
+no-rfc-reading : (extensions : List ℕ) → IsSkipped extensions → (IsExtensions extensions → ⊥)
+    → (b : Body) → IsBody IsExtensions (body_text (lenient extensions)) b → ⊥
+unfolding lenient
+no-rfc-reading extensions skips not_rfc b good =
+    let text = body_text (lenient extensions) in
+    let same : b ≡ lenient extensions =
+        (one-body text [] text [] b (lenient extensions) refl (rfc-body text b good) (lenient-is-body extensions skips)).1 in
+    let good' : IsBody IsExtensions text (lenient extensions) = subst (IsBody IsExtensions text) same good in
+    not_rfc good'.1.0.2
+
+-- The decoder reads these two to the end, and neither is a body of the RFC.
+pub takes-blank : ((new : Decoder)
+    × (run (start example-limits) (body_text (lenient [ 32 ])) ≡ Ok (new, 12)) × (is_done new.state ≡ true))
+    × ((b : Body) → IsBody IsExtensions (body_text (lenient [ 32 ])) b → ⊥)
+unfolding run example-limits lenient
+takes-blank = ((_, refl, refl), no-rfc-reading [ 32 ] lenient-blank.0 lenient-blank.1)
+
+pub takes-semicolon : ((new : Decoder)
+    × (run (start example-limits) (body_text (lenient [ 59 ])) ≡ Ok (new, 12)) × (is_done new.state ≡ true))
+    × ((b : Body) → IsBody IsExtensions (body_text (lenient [ 59 ])) b → ⊥)
+unfolding run example-limits lenient
+takes-semicolon = ((_, refl, refl), no-rfc-reading [ 59 ] lenient-semicolon.0 lenient-semicolon.1)
+
+-- A control byte after a semicolon is refused, by both.
+refuses-control : run (start example-limits) [ 49, 59, 0 ] ≡ Err Malformed
+unfolding run example-limits
+refuses-control = refl

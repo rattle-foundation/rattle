@@ -1954,17 +1954,14 @@ fn a_false_goal_is_refuted_at_values_that_the_kernel_has_checked() {
     let goals = [
         (
             "(a : ℕ) → a ≤ 4 → a ≤ 3",
-            "fails, where it asks for `a ≤ 3`, at `a` = `4`",
+            "Take `a` = `4`: the hypotheses hold, and the goal fails, since `a ≤ 3` does not hold",
         ),
         ("(c : Color) → code c < 2", "`c` = `blue`"),
         ("(c : Below) → c.n ≤ 3", "`c.n` = `4`"),
-        (
-            "(f : ℕ → ℕ) (a b : ℕ) → f a ≡ f b → a ≡ b",
-            "a b`, at `a` = ",
-        ),
+        ("(f : ℕ → ℕ) (a b : ℕ) → f a ≡ f b → a ≡ b", "Take `a` = "),
         (
             "(x y : ℕ) → evenb x ≡ evenb y",
-            "asks for `evenb x ≡ evenb y`",
+            "since `evenb x ≡ evenb y` does not hold",
         ),
         ("(l : List ℕ) → len l ≤ 2", "`l` = `0 ∷ 0 ∷ 0 ∷ []`"),
         // (the search's values take the call or the product for an unknown, so others are tried)
@@ -1983,7 +1980,7 @@ fn a_false_goal_is_refuted_at_values_that_the_kernel_has_checked() {
     for ((goal, (_, code, words)), (_, at)) in said.iter().zip(goals) {
         assert_eq!(code, "grind-goal-fails", "{goal}: {words}");
         assert!(
-            words.contains("`grind`: the goal does not follow. The hypotheses hold, and "),
+            words.contains("`grind`: the goal does not follow. Take `"),
             "{words}"
         );
         assert!(words.contains(at), "{goal}: {words}");
@@ -2094,7 +2091,7 @@ u : (f : ℕ → ℕ) ({names} : ℕ) → 5 ≤ x13 → f ({sum}) + x0 ≡ {sum}
     assert!(words.contains("more terms") && words.len() < 700, "{words}");
     let words = &said["u"].2;
     assert!(
-        words.contains(" at `f (") && words.contains("`x13` = `"),
+        words.contains("Take `f (") && words.contains("`x13` = `"),
         "{words}"
     );
 }
@@ -3875,7 +3872,10 @@ long {name} k = grind_qf arith
     assert_eq!((left("tried"), left("asked")), (None, None));
     // (a print that is cut is still shown computed in the message)
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains(&format!("asks for `k ≤ {name} k`")), "{said}");
+    assert!(
+        said.contains(&format!("since `k ≤ {name} k` does not hold")),
+        "{said}"
+    );
 }
 
 /// To compare the 24 functions takes 100,000 steps. `needed` rests on a pair that is far from the goal.
@@ -7338,7 +7338,7 @@ no-kit c d e = search len-put
         assert_eq!(said[name].0, "admitted", "{name}: {}", said[name].2);
     }
     assert_eq!(said["fails"].1, "search-no-proof", "{}", said["fails"].2);
-    let fails = "`search`: no proof of `a ≤ 3` was found. `grind`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `a ≤ 3`, at `a` = `4`";
+    let fails = "`search`: no proof of `a ≤ 3` was found. `grind`: the goal does not follow. Take `a` = `4`: the hypotheses hold, and the goal fails, since `a ≤ 3` does not hold";
     assert!(said["fails"].2.contains(fails), "{}", said["fails"].2);
     let asked = "`grind` was asked too, since the list holds `arith`. In its own words: `grind` found no proof";
     assert!(said["left"].2.contains(asked), "{}", said["left"].2);

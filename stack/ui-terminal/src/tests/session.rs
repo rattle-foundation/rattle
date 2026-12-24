@@ -213,6 +213,17 @@ fn a_disabled_control_takes_nothing() {
 }
 
 #[test]
+fn a_mouse_report_far_off_the_page_is_ignored() {
+    let lines = (0..9).map(|line| el("p", &[], vec![t(&line.to_string())])).collect();
+    let mut session = one(lines);
+    press(&mut session, &["ArrowDown"]);
+    let shown = text(&mut session);
+    // The numbers come from the terminal, which may say anything.
+    click(&mut session, usize::MAX, usize::MAX);
+    assert_eq!(text(&mut session), shown);
+}
+
+#[test]
 fn a_click_lands_on_the_cell_that_was_pressed() {
     let button = |name: &str| el("button", &[("data-on-click", name)], vec![t(name)]);
     let mut session = one(vec![button("a"), t(" "), button("b")]);

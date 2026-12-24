@@ -1102,8 +1102,11 @@ pub struct MayDo {
 }
 
 // Parts are built in stack frames before they go into a list. A variant that needs more than a string is boxed.
+// (on a 32-bit target, WebAssembly, a part is not smaller than on 64 bits, and a `usize` is half as wide)
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Part>() <= 4 * size_of::<usize>());
 // (what a message holds beside what was found lies behind one pointer)
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Message>() <= 4 * size_of::<usize>());
 
 impl Part {

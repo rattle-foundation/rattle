@@ -4,9 +4,34 @@ Rattle should feel familiar if you know Rust. Each value has a single owner, who
 
 The main difference is that Rattle asks for a proof wherever the type system can't show that code is safe. You can then use the same machinery to prove that your code is correct. Contracts and proofs are written in AnTT, a proof assistant similar to Agda or Lean, and we explain its syntax as we go. This guide covers the basics, and [the reference](REFERENCE.md) has the detailed rules and edge cases. To go from the download to your first proved function in fifteen minutes, read [Your first proof](FIRST-PROOF.md).
 
+## Coming from Rust
+
+`cargo-rattle new` and `cargo-rattle init` make a package that `cargo-rattle build`, `run`, `check`, `fmt` and `prove` work on. These are the places where a Rust programmer is surprised in the first hour:
+
+| In Rust | In Rattle |
+|---|---|
+| `Cargo.toml` | `Rattle.json`. `cargo-rattle init` in a Cargo package adds one around your files, named after the folder. It does not read `Cargo.toml`, so the edition and the dependencies are not taken over. |
+| A crate from crates.io | None can be used yet. Packages written in Rattle can: `cargo-rattle search NAME --index https://maraca.dev/rattle-index/` looks through those of [maraca](https://maraca.dev), a registry that other people run, and `cargo-rattle add NAME` with the same `--index` takes one. For a package in a folder there is `cargo-rattle add --path DIR`. |
+| `cargo test` | `cargo-rattle test` runs only the tests of a Bazel module. In a package from `new`, `prove` proves your `#[test]` functions like all others, and nothing runs them. Call your examples from `main`, and use `run`. |
+| Overflow and a bad index panic in a debug build | Only in the Rust dialect (`#![dialect(Rust)]` at the top of the file, or a `.rs` file). In plain Rattle, which `new` writes, a build with no proof lets a sum wrap around and reads memory past the end of a vector. `prove` asks you to show that neither can happen. |
+| A panic prints `thread 'main' panicked at file:line` and exits with 101 | The program ends with `SIGILL`. In the Rust dialect the message has the file, line and column. In plain Rattle the library's panics print their text only, and `panic!` prints nothing. |
+| `==`, `&&`, `||`, `!`, `==>` in a contract | A contract is written in AnTT: `a ≡ b`, `×` for "and", `⊎` for "or", `¬` for "not", `→` for "implies". |
+
+`v[i]` in a contract is `get_elem? v.now i ≡ Some x`, after `ghost { from native.List use get_elem? };` at the top of the file. `length v.now` is its length. For example, a binary search that promises that a position it returns holds the target:
+
+```rattle
+ghost { from native.List use get_elem? };
+
+#[total]
+fn binary_search(v: &[u32], target: u32) -> Option<usize>
+    ensures found { (i : ℕ) → result ≡ Some i → (i < length v.now) × (get_elem? v.now i ≡ Some target) }
+```
+
+Its loop needs an invariant and a measure in `proofs/Invariants.antt`, which [your first proof](FIRST-PROOF.md#5-a-loop-and-its-invariant) shows for another loop.
+
 ## Setting up a crate
 
-A crate keeps its code, specifications and proofs in separate folders. To learn what a crate promises, you only need to read its contracts, its `specs/`, the definitions that they import, and its Bazel file, since AnTT checks the proofs for you.
+`cargo-rattle new NAME` writes a package with a `Rattle.json`, a `src/` and a `proofs/`. This section describes the other way, a crate in a Bazel module, which the rest of this guide and the test programs use. A crate keeps its code, specifications and proofs in separate folders. To learn what a crate promises, you only need to read its contracts, its `specs/`, the definitions that they import, and its Bazel file, since AnTT checks the proofs for you.
 
 | Path | Contents |
 |---|---|

@@ -1,0 +1,45 @@
+/// The hex digit for `n`, as an ASCII code.
+#[total]
+fn to_hex(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.hex_char n }
+{
+    if n < 10 { b'0' + n } else { b'a' + (n - 10) }
+}
+
+/// The number that an ASCII code stands for, if it is a hex digit.
+#[total]
+fn from_hex(c: u8) -> Option<u8>
+    ensures { result ≡ specs.hex_value c }
+{
+    if c < b'0' {
+        None
+    } else if c <= b'9' {
+        Some(c - b'0')
+    } else if c < b'a' {
+        None
+    } else if c <= b'f' {
+        Some(c - b'a' + 10)
+    } else {
+        None
+    }
+}
+
+/// Writes `byte` as two hex digits and reads them back.
+#[total]
+fn round_trip(byte: u8) -> u8
+    ensures { result ≡ byte }
+{
+    let high = to_hex(byte / 16);
+    let low = to_hex(byte % 16);
+    match (from_hex(high), from_hex(low)) {
+        (Some(h), Some(l)) => h * 16 + l,
+        _ => 0,
+    }
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", round_trip(0xA7));
+    println!("{}", round_trip(255));
+}

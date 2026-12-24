@@ -15,7 +15,8 @@ use pool::Pool;
 use samples::{Numbers, USUAL};
 use specializer::{DEFAULT_FUEL, Policy};
 use specializer_programs::{Program, written};
-use specializing::{executable_for, link_parts};
+use specializing::executable_for;
+use steps::link_parts;
 
 /// For each amount of fuel, how many functions of `tests/programs` are compiled directly.
 const LEAST_DIRECT: [(u32, usize); 2] = [(DEFAULT_FUEL, 5700), (4, 5600)];

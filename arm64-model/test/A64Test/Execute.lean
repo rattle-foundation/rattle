@@ -12,7 +12,7 @@ semantics in `A64/Exec.lean`; see the comments on each program. -/
 open A64
 
 def noCode : Nat → Option (BitVec 32) := fun _ => none
-def noMem : Nat → Option Word := fun _ => none
+def noMem : Nat → Option (BitVec 8) := fun _ => none
 
 def initSt (pc : Nat) : State :=
   { regs := fun _ => 0, sp := 0, pc := BitVec.ofNat 64 pc, code := noCode, mem := noMem }
@@ -22,9 +22,17 @@ def initSt (pc : Nat) : State :=
 def withCode (addr : Nat) (w : BitVec 32) (s : State) : State :=
   { s with code := fun a => if a == addr then some w else s.code a }
 
-/-- Place a word at a data address. -/
+/-- Place a doubleword at a data address, lowest byte first. Written out
+here, not with `writeMem`, so that the tests don't lean on what they test. -/
 def withMem (addr : Nat) (w : Word) (s : State) : State :=
-  { s with mem := fun a => if a == addr then some w else s.mem a }
+  { s with mem := fun a =>
+      if addr ≤ a ∧ a < addr + 8 then some (BitVec.ofNat 8 (w.toNat >>> (8 * (a - addr))))
+      else s.mem a }
+
+/-- Whether the eight bytes at a data address are mapped and hold `w`,
+lowest byte first. Also written out, without `readMem`. -/
+def memIs (s : State) (addr : Nat) (w : Word) : Bool :=
+  (List.range 8).all fun i => s.mem (addr + i) == some (BitVec.ofNat 8 (w.toNat >>> (8 * i)))
 
 /-- Run `n` steps; `false` if any step yields `none` (fetch miss or
 undecodable word). -/
@@ -83,7 +91,7 @@ def s4 : State :=
 theorem ldrThenStr :
     check (runN 3 s4)
       (fun s => (readReg s 0 == 0xDEADBEEFCAFEBABE)
-        && (s.mem 0x20 == some 0xDEADBEEFCAFEBABE) && (s.pc == 12)) = true := by decide
+        && memIs s 0x20 0xDEADBEEFCAFEBABE && (s.pc == 12)) = true := by decide
 
 -- LDR X2, [X1, #800] from an unmapped address reads as zero (this cut's
 -- stated choice; no faults are modelled yet).

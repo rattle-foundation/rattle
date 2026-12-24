@@ -1,0 +1,34 @@
+ghost { from native.List use get_elem? };
+ghost { from std.List use Perm };
+
+/// Swaps the readings at `low` and `high` if they are out of order.
+#[total]
+fn order(readings: &mut [u32], low: usize, high: usize)
+    requires { low < high }
+    requires { high < length readings.old }
+    ensures same { Perm readings.new readings.old }
+    ensures ordered { (a b : ℕ) → get_elem? readings.new low ≡ Some a → get_elem? readings.new high ≡ Some b → a ≤ b }
+{
+    if readings[low] > readings[high] {
+        readings.swap(low, high);
+    }
+}
+
+/// Swaps the first and the last reading.
+#[total]
+fn swap_ends(readings: &mut [u32])
+    requires { 2 ≤ length readings.old }
+    ensures { Perm readings.new readings.old }
+{
+    let last = readings.len() - 1;
+    readings.swap(0, last);
+}
+
+#[unconfined]
+fn main() {
+    let mut readings = [9, 4, 7, 1];
+    order(&mut readings, 0, 3);
+    println!("{:?}", readings);
+    order(&mut readings, 1, 2);
+    println!("{:?}", readings);
+}

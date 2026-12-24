@@ -9,8 +9,11 @@
 
 /// `rt` without what rustc can't read: its header (comments that start `//!`, and blank lines), the
 /// dialect and target lines, `ghost` imports, `#[total]` and `#[never_panics]`, loop labels, and each
-/// `requires` or `ensures` clause, to the line where its braces close. A `{` that is alone on its line
-/// goes back to the line before.
+/// `requires` or `ensures` clause, to the line where its braces close. It also leaves out each
+/// `impl Model for` or `impl<C: BlockCipher> Model for` block with its doc comment, and each `ghost NAME: TYPE;`
+/// line (the `ghost key` of a trait, or a ghost field of a struct that ends in a comma). When a clause of a trait function closes with `};`, the `;` of the
+/// function is put back on the line before, since the clause was what ended it. A `{` that is alone on its
+/// line goes back to the line before.
 fn without_clauses(rt: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut depth = 0i64;
@@ -20,10 +23,28 @@ fn without_clauses(rt: &str) -> Vec<String> {
         let braces = line.matches('{').count() as i64 - line.matches('}').count() as i64;
         if depth > 0 {
             depth += braces;
+            if depth == 0 && text.ends_with("};") {
+                out.last_mut().unwrap().push(';');
+            }
             continue;
         }
         if text.starts_with("requires ") || text.starts_with("ensures ") {
             depth = braces;
+            if depth == 0 && text.ends_with("};") {
+                out.last_mut().unwrap().push(';');
+            }
+            continue;
+        }
+        if text.starts_with("ghost ") && (text.ends_with("};") || text.ends_with("},")) && !text.starts_with("ghost {") {
+            after_attribute = true;
+            continue;
+        }
+        if text.starts_with("impl<C: BlockCipher> Model for ") || text.starts_with("impl Model for ") {
+            while out.last().is_some_and(|l| l.trim_start().starts_with("///")) {
+                out.pop();
+            }
+            depth = braces;
+            after_attribute = true;
             continue;
         }
         if text.starts_with("#![dialect(") || text.starts_with("#![targets(") || text.starts_with("ghost {") {
@@ -31,7 +52,7 @@ fn without_clauses(rt: &str) -> Vec<String> {
             after_attribute = true;
             continue;
         }
-        if text == "#[total]" || text == "#[never_panics]" {
+        if text == "#[total]" || text == "#[never_panics]" || text.starts_with("#[keyed_by(") {
             continue;
         }
         if after_attribute && line.is_empty() {
@@ -39,7 +60,7 @@ fn without_clauses(rt: &str) -> Vec<String> {
             continue;
         }
         after_attribute = false;
-        if line == "{" && !out.is_empty() {
+        if line.trim() == "{" && !out.is_empty() {
             out.last_mut().unwrap().push_str(" {");
             continue;
         }

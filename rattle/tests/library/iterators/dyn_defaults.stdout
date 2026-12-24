@@ -1,0 +1,13 @@
+next 1
+next 2
+next 3
+Some(3)
+Some(3)
+next 11
+next 12
+Some(12)
+next 21
+next 22
+Some(22)
+(3, Some(5)) Some(2)
+Some(7) Some(0)

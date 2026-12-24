@@ -55,30 +55,29 @@ echo 'pub fn get() -> u8 { 7 }' > "$work/part.rt"
 ! during part.rt 'pub fn get() -> u8 ensures { result ≡ 3 } { 9 }' theorem app "$work/app.rt"
 says 'part.rt changed while this step ran'
 
+# A step that has no answer, because its file changed, leaves no contracts.
+echo 'pub fn get() -> u8 { 7 }' > "$work/lib.rt"
+rm -f "$work/lib.contracts"
+! during lib.rt 'pub fn get() -> u8 ensures { result ≡ 3 } { 9 }' contracts lib "$work/lib.rt"
+says 'lib.rt changed while this step ran'
+[ ! -e "$work/lib.contracts" ]
+
 # Contracts record the text that they were made from.
 echo 'pub fn get() -> u8 { 7 }' > "$work/lib.rt"
-during lib.rt 'pub fn get() -> u8 ensures { result ≡ 3 } { 9 }' contracts lib "$work/lib.rt"
+prove contracts lib "$work/lib.rt"
+echo 'pub fn get() -> u8 ensures { result ≡ 3 } { 9 }' > "$work/lib.rt"
 fails prove theorem lib --contracts "$work/lib.contracts" "$work/lib.rt"
 says 'out of date, since .*lib.rt'
 
 # The same holds for an interface.
 echo 'pub fn get() -> u8 { 7 }' > "$work/lib.rt"
 step interface lib "$work/lib.rt"
-prove contracts lib "$work/lib.rt"
 echo 'pub fn get() -> u8 { 7 } pub fn more() {}' > "$work/newer.rt"
 "$RATTLE" interface --crate-name lib --library-crates core --output "$work/newer.interface" "$work/newer.rt"
 echo 'pub fn again() -> u8 { lib::get() }' > "$work/above.rt"
 below=(--interface "$work/lib.interface" --contracts "$work/lib.contracts")
-
-rm "$work/Lib.antt"
-mkfifo "$work/Lib.antt"
-prove contracts above "${below[@]}" "$work/above.rt" --antt "Lib.antt=$work/Lib.antt" &
-exec 3> "$work/Lib.antt"
+prove contracts lib "$work/lib.rt"
+prove contracts above "${below[@]}" "$work/above.rt"
 mv "$work/newer.interface" "$work/lib.interface"
-echo '-- none' > "$work/saved"
-mv "$work/saved" "$work/Lib.antt"
-echo '-- none' >&3
-exec 3>&-
-wait $!
 fails prove theorem above "${below[@]}" --contracts "$work/above.contracts" "$work/above.rt"
 says 'out of date, since .*lib.interface'

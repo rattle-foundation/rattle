@@ -1,0 +1,31 @@
+# The three steps that most jobs of ci.yml repeated: Python, the pinned Rust toolchain, the build cache.
+# A job asks only for what it uses. Only a run on main writes the cache; a pull request, a fork's too, only reads it.
+name: setup
+description: Python 3.13, and the Rust toolchain that antt/rust-toolchain.toml pins, with a build cache that only main writes.
+inputs:
+  python:
+    description: "'true' installs Python 3.13 (the landing gate's Unicode table needs exactly its version)."
+    default: "false"
+  rust-key:
+    description: The cache key of a Rust build. Empty means this job builds no Rust and needs no toolchain.
+    default: ""
+  rust-workspaces:
+    description: Where the Rust workspace and its target folder are, in the form rust-cache takes.
+    default: antt
+runs:
+  using: composite
+  steps:
+    - if: ${{ inputs.python == 'true' }}
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.13"
+    - if: ${{ inputs.rust-key != '' }}
+      shell: bash
+      working-directory: antt
+      run: rustup show active-toolchain || rustup toolchain install
+    - if: ${{ inputs.rust-key != '' }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: ${{ inputs.rust-workspaces }}
+        shared-key: ${{ inputs.rust-key }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}

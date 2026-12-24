@@ -8,7 +8,7 @@ size=260
 
 # step STEP CRATE ARGUMENT...
 step() {
-  "$RATTLE" "$1" --crate-name "$2" --library-crates lib --threads 8 --output "$work/$2.$1" \
+  "$RATTLE" "$1" $([ "$1" = theorem ] && echo --then-typing) --crate-name "$2" --library-crates lib --threads 8 --output "$work/$2.$1" \
     --max-type-depth $((size + 2)) "${@:3}"
 }
 

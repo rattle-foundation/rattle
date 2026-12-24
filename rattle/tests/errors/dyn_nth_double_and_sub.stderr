@@ -1,0 +1,13 @@
+error: `Both` can't become a `dyn Iterator`: it is, or wraps, a type with its own `nth`, and its own `nth` would not be called through `dyn Iterator`; write the type that is needed, or a generic parameter
+  --> dyn_nth_double_and_sub.rs:34:64
+   |
+34 |     let mut double: Box<dyn DoubleEndedIterator<Item = u32>> = Box::new(Both(0));
+   |                                                                ^^^^^^^^^^^^^^^^^
+
+error: `Both` can't become a `dyn Iterator`: it is, or wraps, a type with its own `nth`, and its own `nth` would not be called through `dyn Iterator`; write the type that is needed, or a generic parameter
+  --> dyn_nth_double_and_sub.rs:36:33
+   |
+36 |     let mut sub: Box<dyn Sub> = Box::new(Both(0));
+   |                                 ^^^^^^^^^^^^^^^^^
+
+found 2 errors

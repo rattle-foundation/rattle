@@ -15,6 +15,17 @@ floating-point error bounds, following
 | `eval` | `eval_module`: `f64`/`i64` host evaluator for every op in the subset (see limitations below). |
 | `bounds` | Order-independent error bounds (`unit_roundoff`, `underflow_unit`, `gamma`, `dot_error_bound`, `dot_error_bound_with_underflow`, `within_bound`). |
 
+## Checking the text with XLA
+
+The program (`src/main.rs`) writes a few modules with the values of the reference evaluator, and `run.py`
+compiles each with XLA and compares (needs `jax`; the CI job `stablehlo-xla` does this on a CPU):
+
+```sh
+STACK_OUT=/tmp/stack stack/test.sh stablehlo
+/tmp/stack/stablehlo /tmp/cases
+python stack/stablehlo/run.py /tmp/cases cpu   # or: tpu
+```
+
 ## Scope and limitations
 
 - Runs on CPU with `rustc` alone (no Cargo or external dependencies).
@@ -29,9 +40,9 @@ floating-point error bounds, following
   `dot_error_bound_with_underflow` when operands or products may underflow
   (`gamma_n * sum_abs_products + 2 * n * eta`). Also, `precision = DEFAULT` on
   a TPU may round `f32` inputs to `bf16`, which invalidates `u = 2^-24`.
-- Emitted MLIR text has not yet been validated against OpenXLA's
-  `stablehlo-translate` / `stablehlo-opt` / XLA compiler or executed on Google
-  TPU or AWS Trainium hardware.
+- The six modules of `src/main.rs` were compiled and run through JAX 0.11.2 on a Google TPU v5e (Colab), and
+  agree with the evaluator: within `1e-5` (relative), or `1e-4` where `exp`, `log` or `tanh` is used. Other
+  modules and types (`f16`, `bf16`, `i32`) have not been run, and nothing has run on AWS Trainium.
 - Nothing here is proved (level A1 at best, once connected to a compiler
   backend and formal model).
 

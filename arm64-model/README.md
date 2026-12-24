@@ -29,9 +29,11 @@ has no dependencies beyond Lean core. Tracking issue: [#31](https://github.com/r
   left by 0 to 4 (so `add x0, x1, w2, sxtw #3` and `add sp, sp, x1`)
 
 State: NZCV, 31 general-purpose registers, SP, PC, and two partial maps:
-`code`, keyed by 4-aligned instruction addresses, and `mem`, keyed by byte
-addresses. `step` yields `none` on a fetch miss or an undecodable word; no
-faults are modelled. An LDR from an unmapped address reads as zero.
+`code`, keyed by 4-aligned instruction addresses, and `mem`, one byte per
+address. A load or store of 64 bits reads or writes eight bytes,
+little-endian, at any address, so accesses that overlap see each other.
+`step` yields `none` on a fetch miss or an undecodable word; no faults are
+modelled. A load reads an unmapped byte as zero.
 
 Register 31 means what real A64 says for each field. It is SP as the base
 of `LDR`/`STR`/`LDP`/`STP`, as `Rd` or `Rn` of `ADD`/`SUB` immediate or extended
@@ -66,5 +68,12 @@ when `A64Test` builds, in the style of x86-model's example library.
 
 ## Co-simulation
 
-Not done yet: the model has not been run against ARM64 hardware or Sail-arm.
-Tracked in #7.
+`oracle/` runs random instructions of every form above on a processor and
+asks the model about the same cases: `lake build a64-oracle`, then
+`python3 oracle/compare.py` on an ARM64 machine (see `oracle/README.md`).
+`.github/workflows/arm64-oracle.yml` does this on `ubuntu-24.04-arm` and
+`macos-15` for every change to this folder. The single-step check covers one instruction
+at a time. The [whole-function check](oracle/README.md#whole-functions)
+also tests SP-relative stack frames, nested calls and returns. Neither
+check covers 32-bit forms or compares against Sail-arm. Tracked in #7
+and #136.

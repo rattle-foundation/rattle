@@ -1,0 +1,4 @@
+next 1
+next 2
+next 3
+generic: Some(3)

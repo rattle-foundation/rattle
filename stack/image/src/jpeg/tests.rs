@@ -763,3 +763,42 @@ const SMALL_ORIENTED: [(u32, u32, &str); 8] = [
     (3, 4, "b400c3b56473b3c8237800d679638779c8373c00eb3c659b3cc84b0100fe0064af00c85e"),
 ];
 // END GENERATED FIXTURES
+
+/// A grey progressive file of `width` by `height` pixels: a quantization table of ones, an AC table with two
+/// codes (`00` for one new coefficient, `01` for the end of a run of blocks `run` long), and then `scans`, each
+/// a band, its bit positions and its data.
+fn progressive(width: u16, height: u16, run: u8, scans: &[(u8, u8, u8, &[u8])]) -> Vec<u8> {
+    let mut file = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+    file.extend([1; 64]);
+    file.extend([0xFF, 0xC4, 0, 21, 0x10, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, run << 4]);
+    let ([h1, h0], [w1, w0]) = (height.to_be_bytes(), width.to_be_bytes());
+    file.extend([0xFF, 0xC2, 0, 11, 8, h1, h0, w1, w0, 1, 1, 0x11, 0]);
+    for (start, end, bits, data) in scans {
+        file.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, *start, *end, *bits]);
+        file.extend(*data);
+    }
+    file.extend([0xFF, 0xD9]);
+    file
+}
+
+#[test]
+fn a_coefficient_refined_past_what_a_block_may_hold_is_invalid() {
+    // One coefficient of -2^13, then one more bit of it at a time, in an order that no writer uses.
+    let new: &[u8] = &[0b0001_1111];
+    let more: &[u8] = &[0b0111_1111];
+    let scan = |shift: u8, data| (1, 1, (shift + 1) << 4 | shift, data);
+    let file = progressive(8, 8, 0, &[scan(13, new), scan(12, more), scan(13, more), scan(11, more), scan(12, more), scan(13, more)]);
+    assert_eq!(decode(&file).map(drop), Err(Error::Invalid("coefficient out of range")));
+}
+
+#[test]
+fn a_small_file_cannot_make_the_reader_pass_over_a_large_picture_again_and_again() {
+    // Runs of 2^15 - 1 empty blocks, 33 of them for the 2^20 blocks of the picture: 66 bytes a scan.
+    let data = [0b0111_1111, 0xFF, 0x00].repeat(33);
+    let file = progressive(8192, 8192, 14, &vec![(1, 63, 0, &data[..]); 100]);
+    assert!(file.len() < 12_000, "{}", file.len());
+    assert_eq!(decode(&file).map(drop), Err(Error::Invalid("too many scans")));
+    // Scans that refine look at 63 coefficients of each block, so fewer of them are too many.
+    let file = progressive(8192, 8192, 14, &vec![(1, 63, 0x10, &data[..]); 9]);
+    assert_eq!(decode(&file).map(drop), Err(Error::Invalid("too many scans")));
+}

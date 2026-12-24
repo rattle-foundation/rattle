@@ -67,14 +67,14 @@ def frame2 : State :=
 
 theorem prologueEpilogue :
     check (runN 4 frame2) (fun s => s.sp == 0x1000 && readReg s 29 == 0xAA
-      && readReg s 30 == 0xBB && s.mem 0xFF0 == some 0xAA && s.mem 0xFF8 == some 0xBB) = true :=
+      && readReg s 30 == 0xBB && memIs s 0xFF0 0xAA && memIs s 0xFF8 0xBB) = true :=
   by decide
 
 -- Signed offset leaves the base alone: STP X1, X2, [SP, #16] with SP = 0x100.
 theorem stpOffsetNoWriteback :
     check (runN 1 (spSt 0x100 |> withReg 1 7 |> withReg 2 9
         |> withCode 0 (encode (.stp 1 2 31 2 2))))
-      (fun s => s.sp == 0x100 && s.mem 0x110 == some 7 && s.mem 0x118 == some 9) = true := by
+      (fun s => s.sp == 0x100 && memIs s 0x110 7 && memIs s 0x118 9) = true := by
   decide
 
 -- Post-index loads from the old base: LDP X1, X2, [X3], #-16 with X3 = 0x40.
@@ -87,7 +87,7 @@ theorem ldpPostUsesOldBase :
 theorem stpXzrStoresZero :
     check (runN 1 (spSt 0x200 |> withMem 0x1E0 1 |> withMem 0x1E8 1
         |> withCode 0 (encode (.stp 31 31 31 3 0x7C))))
-      (fun s => s.sp == 0x1E0 && s.mem 0x1E0 == some 0 && s.mem 0x1E8 == some 0) = true := by
+      (fun s => s.sp == 0x1E0 && memIs s 0x1E0 0 && memIs s 0x1E8 0) = true := by
   decide
 
 end A64Test

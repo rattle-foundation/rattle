@@ -130,7 +130,7 @@ impl Request {
         self.write(None, false)
     }
 
-    fn write_head(&self, proxy: Option<&Proxy>, close: bool) -> Vec<u8> {
+    pub(crate) fn write_head(&self, proxy: Option<&Proxy>, close: bool) -> Vec<u8> {
         let target = match proxy {
             Some(_) => format!("http://{}{}", self.url.authority(), self.url.target),
             None => self.url.target.clone(),
@@ -157,11 +157,26 @@ impl Request {
         out.into_bytes()
     }
 
-    fn write(&self, proxy: Option<&Proxy>, close: bool) -> Vec<u8> {
+    pub(crate) fn write(&self, proxy: Option<&Proxy>, close: bool) -> Vec<u8> {
         let mut bytes = self.write_head(proxy, close);
         bytes.extend_from_slice(&self.body);
         bytes
     }
+}
+
+/// The `CONNECT` request that asks `proxy` for a tunnel to the host of `url`. The port is always written
+/// (RFC 9112 section 3.2.3), and only the proxy reads this.
+pub(crate) fn connect_bytes(url: &Url, proxy: &Proxy) -> Vec<u8> {
+    let authority = match url.host.contains(':') {
+        true => format!("[{}]:{}", url.host, url.port),
+        false => format!("{}:{}", url.host, url.port),
+    };
+    let mut out = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
+    if let Some(authorization) = proxy.authorization() {
+        out.push_str(&format!("Proxy-Authorization: {authorization}\r\n"));
+    }
+    out.push_str("\r\n");
+    out.into_bytes()
 }
 
 /// RFC 9110 `token` characters, used by methods and field names.

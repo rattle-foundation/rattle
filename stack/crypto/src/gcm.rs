@@ -28,7 +28,7 @@
 
 use crate::aes::Aes;
 use crate::ct;
-use crate::ghash::GHash;
+use crate::ghash::ghash_of;
 
 pub use crate::aead::Error;
 
@@ -37,23 +37,71 @@ pub use crate::aead::Error;
 pub const NONCE_LEN: usize = 12;
 /// Bytes in the tag that `seal` appends.
 pub const TAG_LEN: usize = 16;
-// END gcm/src/gcm.rt
 /// The longest message in bytes: 2^36 - 32 (SP 800-38D section 5.2.1.1).
 pub const MAX_PLAINTEXT: u64 = (1 << 36) - 32;
 /// The longest additional data in bytes: below 2^64 bits.
 pub const MAX_AAD: u64 = (1 << 61) - 1;
 
+/// A block cipher of 16-byte blocks, as `Gcm` needs it. `key` is the key that its blocks are encrypted under.
+/// It is `pub` only so that the crate `aes` can implement it. What is proved of `Gcm` holds for a type that keeps
+/// this contract, so `Gcm` has to stay private: only `Aes` is shown to keep it.
+pub trait BlockCipher {
+    /// One block.
+    fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16];
+
+    /// A copy of the cipher that has the same key.
+    fn duplicate(&self) -> Self;
+
+    /// Four blocks, one after the other.
+    fn encrypt_blocks(&self, input: &[u8; 64]) -> [u8; 64];
+}
+
 /// The cipher key and `H`, the encryption of the zero block.
-#[derive(Clone)]
-struct Gcm {
-    aes: Aes,
+struct Gcm<C: BlockCipher> {
+    aes: C,
     h: [u8; 16],
 }
 
-impl Gcm {
-    fn new(aes: Aes) -> Gcm {
+impl<C: BlockCipher> Clone for Gcm<C> {
+    fn clone(&self) -> Gcm<C> {
+        Gcm { aes: self.aes.duplicate(), h: self.h }
+    }
+}
+
+impl<C: BlockCipher> Gcm<C> {
+    fn new(aes: C) -> Gcm<C> {
         let h = aes.encrypt_block(&[0u8; 16]);
         Gcm { aes, h }
+    }
+
+    /// XORs the keystream `E(nonce || 2), E(nonce || 3), ...` into `data`, 4 blocks at a time.
+    fn apply_keystream(&self, nonce: &[u8; NONCE_LEN], data: &mut [u8]) {
+        let mut counter = 2u32;
+        let mut i = 0usize;
+        while i < data.len() {
+            let blocks = counter_blocks(nonce, counter);
+            let stream = self.aes.encrypt_blocks(&blocks);
+            let mut k = 0usize;
+            while k < 64 && i + k < data.len() {
+                data[i + k] ^= stream[k];
+                k += 1;
+            }
+            counter = counter.wrapping_add(4);
+            i += 64;
+        }
+    }
+
+    /// The tag over the additional data and the ciphertext (section 7.1).
+    fn tag(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], ciphertext: &[u8]) -> [u8; TAG_LEN] {
+        let mut tag = ghash_of(&self.h, aad, ciphertext);
+        let j0 = counter_block(nonce, 1);
+        let mask = self.aes.encrypt_block(&j0);
+        let mut j = 0usize;
+        while j < 16 {
+            tag[j] ^= mask[j];
+            j += 1;
+        }
+        tag
     }
 
     fn check_lengths(aad: &[u8], text: u64) -> Result<(), Error> {
@@ -63,70 +111,67 @@ impl Gcm {
         Ok(())
     }
 
-    /// XORs the keystream `E(nonce || 2), E(nonce || 3), ...` into `data`, 4 blocks at a time.
-    fn apply_keystream(&self, nonce: &[u8; NONCE_LEN], data: &mut [u8]) {
-        let mut counter = 2u32;
-        for chunk in data.chunks_mut(64) {
-            let mut blocks = [0u8; 64];
-            for slot in 0..4 {
-                let block = &mut blocks[16 * slot..16 * slot + 16];
-                block[..NONCE_LEN].copy_from_slice(nonce);
-                block[NONCE_LEN..].copy_from_slice(&counter.to_be_bytes());
-                counter = counter.wrapping_add(1);
-            }
-            let stream = self.aes.encrypt_blocks(&blocks);
-            for (d, s) in chunk.iter_mut().zip(stream.iter()) {
-                *d ^= s;
-            }
-        }
-    }
-
-    /// The tag over the additional data and the ciphertext (section 7.1).
-    fn tag(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], ciphertext: &[u8]) -> [u8; TAG_LEN] {
-        let mut hash = GHash::new(&self.h);
-        hash.update_padded(aad);
-        hash.update_padded(ciphertext);
-        let mut tag = hash.finish(aad.len() as u64, ciphertext.len() as u64);
-        let mut j0 = [0u8; 16];
-        j0[..NONCE_LEN].copy_from_slice(nonce);
-        j0[15] = 1;
-        let mask = self.aes.encrypt_block(&j0);
-        for (t, m) in tag.iter_mut().zip(mask.iter()) {
-            *t ^= m;
-        }
-        tag
-    }
-
+    /// Encrypts the message in `buf` and appends the tag: `buf` becomes `ciphertext || tag`, 16 bytes longer.
+    /// On an error `buf` is not changed.
     fn seal_in_place(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], buf: &mut Vec<u8>) -> Result<(), Error> {
-        Gcm::check_lengths(aad, buf.len() as u64)?;
-        self.apply_keystream(nonce, buf);
-        let t = self.tag(nonce, aad, buf);
+        match Self::check_lengths(aad, buf.len() as u64) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        self.apply_keystream(nonce, buf.as_mut_slice());
+        let t = self.tag(nonce, aad, buf.as_slice());
         buf.extend_from_slice(&t);
         Ok(())
     }
 
+    /// Checks the tag of the `ciphertext || tag` in `buf`; only if it is right, decrypts, removes the tag and
+    /// leaves the plaintext in `buf`. On any error `buf` is exactly as it was: nothing is decrypted before the tag
+    /// has been compared.
     fn open_in_place(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], buf: &mut Vec<u8>) -> Result<(), Error> {
-        let Some(text_len) = buf.len().checked_sub(TAG_LEN) else {
-            return Err(Error::TooShort);
+        let text_len = match buf.len().checked_sub(TAG_LEN) {
+            Some(n) => n,
+            None => return Err(Error::TooShort),
         };
-        Gcm::check_lengths(aad, text_len as u64)?;
-        let (ciphertext, given) = buf.split_at(text_len);
+        match Self::check_lengths(aad, text_len as u64) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let (ciphertext, given) = buf.as_slice().split_at(text_len);
         let expected = self.tag(nonce, aad, ciphertext);
         if !ct::eq(&expected, given) {
             return Err(Error::Forged);
         }
         buf.truncate(text_len);
-        self.apply_keystream(nonce, buf);
+        self.apply_keystream(nonce, buf.as_mut_slice());
         Ok(())
     }
 }
+
+/// The counter block of the nonce and a counter: `nonce || counter`, the counter as 4 big-endian bytes.
+fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; 16] {
+    let mut block = [0u8; 16];
+    block[..NONCE_LEN].copy_from_slice(nonce);
+    block[NONCE_LEN..].copy_from_slice(&counter.to_be_bytes());
+    block
+}
+
+/// The counter blocks of four counters in a row, which wrap at 2^32 (`inc32`, section 6.2).
+fn counter_blocks(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; 64] {
+    let mut blocks = [0u8; 64];
+    blocks[..16].copy_from_slice(&counter_block(nonce, counter));
+    blocks[16..32].copy_from_slice(&counter_block(nonce, counter.wrapping_add(1)));
+    blocks[32..48].copy_from_slice(&counter_block(nonce, counter.wrapping_add(2)));
+    blocks[48..].copy_from_slice(&counter_block(nonce, counter.wrapping_add(3)));
+    blocks
+}
+// END gcm/src/gcm.rt
 
 macro_rules! gcm_type {
     ($(#[$doc:meta])* $name:ident, $key_len:expr, $new:ident) => {
         $(#[$doc])*
         #[derive(Clone)]
         pub struct $name {
-            gcm: Gcm,
+            gcm: Gcm<Aes>,
         }
 
         impl $name {
@@ -478,8 +523,8 @@ mod tests {
     fn the_length_limits_are_the_standards() {
         assert_eq!(MAX_PLAINTEXT, 68_719_476_704);
         assert_eq!(MAX_PLAINTEXT / 16, (1 << 32) - 2);
-        assert_eq!(Gcm::check_lengths(b"", MAX_PLAINTEXT), Ok(()));
-        assert_eq!(Gcm::check_lengths(b"", MAX_PLAINTEXT + 1), Err(Error::TooLong));
+        assert_eq!(Gcm::<Aes>::check_lengths(b"", MAX_PLAINTEXT), Ok(()));
+        assert_eq!(Gcm::<Aes>::check_lengths(b"", MAX_PLAINTEXT + 1), Err(Error::TooLong));
         // Counter blocks 2 to 2^32 - 1 are the data blocks; the last one just fits.
         assert_eq!(2 + MAX_PLAINTEXT / 16 - 1, (1 << 32) - 1);
     }

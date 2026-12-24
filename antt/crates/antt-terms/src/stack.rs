@@ -52,7 +52,12 @@ impl StackBudget {
     /// Kept free below the floor: room for the deepest stretch of recursion between two probe
     /// sites, for raising and unwinding the panic, and for the distance between the first frame's
     /// address and the mapping's true top. Generous on purpose; it is taken from a 1 GiB reservation.
+    #[cfg(not(target_family = "wasm"))]
     pub const MARGIN: usize = 1 << 20;
+    /// On WebAssembly the stack that runs out first is the engine's own, about 1 MB in a browser, which the recursion uses beside the module's memory:
+    /// the budget is small, and so is what is kept below it.
+    #[cfg(target_family = "wasm")]
+    pub const MARGIN: usize = 128 << 10;
 
     /// The budget of the CURRENT thread, whose stack is `stack_bytes` long, measured from here:
     /// call it in the thread's first frame (as [`crate::with_large_stack`] does) — called deeper,
@@ -66,6 +71,14 @@ impl StackBudget {
             stack_bytes >= 2 * Self::MARGIN,
             "a {stack_bytes}-byte stack leaves nothing after the probe's margin"
         );
+        // (WebAssembly: the host may say how much of the engine's stack the recursion may take, in KiB, by the variable ANTT_STACK_KIB: the engines differ)
+        #[cfg(target_family = "wasm")]
+        let stack_bytes = std::env::var("ANTT_STACK_KIB")
+            .ok()
+            .and_then(|kib| kib.parse::<usize>().ok())
+            .map_or(stack_bytes, |kib| {
+                kib.saturating_mul(1024).max(2 * Self::MARGIN)
+            });
         let here = stack_address();
         StackBudget {
             floor: here

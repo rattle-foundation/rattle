@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A constant that fails only because it reads one that failed is not reported again, and nor is a
+//! function that reads either.
+
+const BAD: u8 = 1 / 0;
+const NEXT: u8 = BAD + 1;
+const LAST: [u8; 2] = [NEXT, 0];
+
+fn reads() -> u8 {
+    BAD + NEXT + LAST[0]
+}
+
+fn wrong() -> u8 {
+    true
+}
+
+fn main() {}

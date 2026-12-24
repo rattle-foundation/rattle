@@ -170,6 +170,10 @@ pub mixing-impl-Solver-a-mixing_within-loop-walk-preserved :
     goal.mixing-impl-Solver-a-mixing_within-loop-walk-preserved-goal
 mixing-impl-Solver-a-mixing_within-loop-walk-preserved known = grind (usual, common_steps)
 
+pub mixing-impl-Solver-a-own_skipped_within-loop-walk-preserved :
+    goal.mixing-impl-Solver-a-own_skipped_within-loop-walk-preserved-goal
+mixing-impl-Solver-a-own_skipped_within-loop-walk-preserved known = grind (usual, common_steps)
+
 pub mixing-impl-Solver-a-name_for_fixed_type-loop-bound-preserved :
     goal.mixing-impl-Solver-a-name_for_fixed_type-loop-bound-preserved-goal
 mixing-impl-Solver-a-name_for_fixed_type-loop-bound-preserved known =

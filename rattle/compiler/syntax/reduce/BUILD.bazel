@@ -1,0 +1,37 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:rules.bzl", "rattle_binary")
+
+# Not proved. It runs the script it is given on each shorter program.
+rattle_binary(
+    name = "reduce",
+    const_eval = True,
+    proved = False,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//compiler/base",
+        "//compiler/syntax",
+        "//library/std",
+    ],
+)
+
+sh_test(
+    name = "reduce_test",
+    size = "small",
+    srcs = ["tests/run.sh"],
+    args = [
+        "$(rootpath :reduce)",
+        "$(rootpath tests/check.sh)",
+        "$(rootpath tests/long.rt)",
+        "$(rootpath tests/expected.rt)",
+    ],
+    data = [
+        "tests/check.sh",
+        "tests/expected.rt",
+        "tests/long.rt",
+        ":reduce",
+    ],
+    tags = ["runs_program"],
+)

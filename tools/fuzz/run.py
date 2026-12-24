@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Build random programs with rustc and with Rattle, run both, and report where they differ.
+
+    python3 tools/fuzz/run.py --rattle PACKAGE/build.sh                    on Linux
+    python tools\\fuzz\\run.py --rattle %USERPROFILE%\\.rattle\\current\\build.cmd   on Windows
+    ... --start 100 --seeds 50 --o3-every 10 --out fuzz-out
+
+One build at a time. A program that differs, that Rattle refuses, or that crashes the compiler is kept in OUT/seed-N/.
+Exit status: 0 no difference, 1 a difference or a compiler crash, 2 the run cannot be trusted (rustc refused a generated
+program, a build took too long, or nothing was compared).
+"""
+import argparse
+import collections
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import generate  # noqa: E402
+
+EXE = ".exe" if os.name == "nt" else ""
+DIALECT = "#![dialect(Rust)]\n"
+RUSTC_FLAGS = ["--edition", "2021", "-C", "overflow-checks=on", "-A", "warnings", "-A", "arithmetic_overflow",
+               "-A", "unconditional_panic"]
+# How a panic ends a Rattle program: rattle/docs/REFERENCE.md, "A panic aborts". rustc's ends with 101.
+RATTLE_PANIC = (0xC000001D,) if os.name == "nt" else (-4, 132)
+
+Result = collections.namedtuple("Result", "status out err")
+
+
+def limited(command, cwd, seconds):
+    """Run a command; on a timeout kill it with its children and return status None."""
+    group = {} if os.name == "nt" else {"start_new_session": True}
+    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group) as process:
+        try:
+            out, err = process.communicate(timeout=seconds)
+            return Result(process.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+            out, err = process.communicate()
+            return Result(None, out, err)
+
+
+def panic_of(err):
+    """(line, message) of a panic's report, or None. The column is left out: the two compilers may count it differently."""
+    found = re.search(r"panicked at [^\n]*?:(\d+):\d+:\r?\n(.*?)(?:\r?\nnote: |\Z)", err.decode("utf-8", "replace"), re.S)
+    return (int(found.group(1)), found.group(2).strip()) if found else None
+
+
+def difference(reference, got):
+    """What differs between rustc's run and Rattle's, beyond what is documented; None if nothing does."""
+    if got.status is None:
+        return "Rattle's program did not end in time"
+    panicked = reference.status == 101 and panic_of(reference.err) is not None
+    if panicked:
+        if got.status not in RATTLE_PANIC:
+            return f"exit status: rustc's program panicked, Rattle's ended with {got.status}"
+        if panic_of(got.err) != panic_of(reference.err):
+            return f"panic: rustc's {panic_of(reference.err)}, Rattle's {panic_of(got.err)}"
+    elif got.status != reference.status:
+        return f"exit status: rustc's {reference.status}, Rattle's {got.status}"
+    if got.out != reference.out:
+        ours, theirs = got.out.splitlines(), reference.out.splitlines()
+        line = next((i for i, (a, b) in enumerate(zip(ours, theirs)) if a != b), min(len(ours), len(theirs)))
+        return (f"output, first at line {line + 1}: rustc's {theirs[line] if line < len(theirs) else '(ended)'!r}, "
+                f"Rattle's {ours[line] if line < len(ours) else '(ended)'!r}")
+    return None
+
+
+def refusal(built):
+    """True for a compiler that says no; False for one that fails in another way."""
+    text = built.out + built.err
+    return built.status == 1 and b"error" in text and b"panicked at" not in text and b"internal compiler error" not in text
+
+
+def first_error(built):
+    lines = (built.err + b"\n" + built.out).decode("utf-8", "replace").splitlines()
+    return next((line.strip() for line in lines if line.startswith("error")), f"status {built.status}")
+
+
+def keep(out, seed, source, notes):
+    folder = out / f"seed-{seed}"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "p.rs").write_text("\n" + source, encoding="utf-8", newline="\n")
+    (folder / "p.rt").write_text(DIALECT + source, encoding="utf-8", newline="\n")
+    (folder / "report.txt").write_text("\n".join(notes) + "\n", encoding="utf-8")
+
+
+def run_seed(seed, options, levels):
+    """[(kind, level, detail)] for one seed. `kind`: same, differs, crashed, refused, slow, or generator."""
+    source = generate.generate(seed)
+    results, notes = [], [f"seed {seed}"]
+    with tempfile.TemporaryDirectory(prefix="rattle-fuzz-", ignore_cleanup_errors=True) as work:
+        # Relative names: build.cmd refuses a path with a comma, and a panic's report names the file.
+        # The empty first line of p.rs gives both files the same line numbers.
+        Path(work, "p.rs").write_text("\n" + source, encoding="utf-8", newline="\n")
+        Path(work, "p.rt").write_text(DIALECT + source, encoding="utf-8", newline="\n")
+        built = limited([options.rustc, *RUSTC_FLAGS, "p.rs", "-o", "reference" + EXE], work, options.build_timeout)
+        reference = None
+        if built.status == 0:
+            reference = limited([str(Path(work, "reference" + EXE))], work, options.run_timeout)
+        if reference is None or reference.status not in (0, 101):
+            detail = built.err if reference is None else f"status {reference.status}".encode()
+            keep(options.out, seed, source, notes + ["rustc's side failed:", detail.decode("utf-8", "replace")])
+            return [("generator", "rustc", first_error(built))], False
+        for level in levels:
+            program = f"rattle{level}{EXE}"
+            command = [str(options.rattle), "p.rt", program] + (["-O3"] if level == "-O3" else [])
+            built = limited(command, work, options.build_timeout)
+            if built.status is None:
+                results.append(("slow", level, "the build did not end in time"))
+            elif built.status != 0 or not Path(work, program).exists():
+                kind = "refused" if refusal(built) else "crashed"
+                results.append((kind, level, first_error(built)))
+                notes.append((built.out + built.err).decode("utf-8", "replace"))
+            else:
+                got = limited([str(Path(work, program))], work, options.run_timeout)
+                found = difference(reference, got)
+                results.append(("differs" if found else "same", level, found or ""))
+                if found:
+                    for who, ran in (("rustc", reference), ("rattle " + level, got)):
+                        notes.append(f"--- {who}: status {ran.status}\n" + (ran.out + ran.err).decode("utf-8", "replace"))
+    if any(kind != "same" for kind, _, _ in results):
+        keep(options.out, seed, source, [f"{kind} {level}: {detail}" for kind, level, detail in results] + notes)
+    return results, reference.status == 101
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--rattle", required=True, type=Path, help="the build script of a Rattle package: build.sh or build.cmd")
+    parser.add_argument("--rustc", default="rustc")
+    parser.add_argument("--start", type=int, default=0, help="the first seed (default 0)")
+    parser.add_argument("--seeds", type=int, default=50, help="how many seeds (default 50)")
+    parser.add_argument("--o3-every", type=int, default=0, metavar="N", help="also build every Nth seed with -O3 (default: none)")
+    parser.add_argument("--out", type=Path, default=Path("fuzz-out"), help="where programs are kept (default fuzz-out)")
+    parser.add_argument("--build-timeout", type=float, default=900, metavar="SECONDS")
+    parser.add_argument("--run-timeout", type=float, default=30, metavar="SECONDS")
+    options = parser.parse_args(argv)
+    if not options.rattle.is_file():
+        parser.error(f"--rattle: no file {options.rattle}")
+    options.rattle = options.rattle.resolve()
+    return options
+
+
+def main(argv=None):
+    options = parse(argv)
+    count, errors, panics = collections.Counter(), collections.Counter(), 0
+    for seed in range(options.start, options.start + options.seeds):
+        o3 = options.o3_every > 0 and (seed - options.start) % options.o3_every == 0
+        results, panicked = run_seed(seed, options, ["baseline", "-O3"] if o3 else ["baseline"])
+        panics += panicked
+        for kind, level, detail in results:
+            count[kind, level] += 1
+            if kind == "refused":
+                errors[detail] += 1
+        print(f"seed {seed}: " + "; ".join(f"{level} {kind} {detail}".rstrip() for kind, level, detail in results), flush=True)
+    total = collections.Counter()
+    for (kind, _), n in count.items():
+        total[kind] += n
+    print(f"\nseeds {options.start}..{options.start + options.seeds - 1}; {panics} of the programs panic under rustc")
+    for (kind, level), n in sorted(count.items()):
+        print(f"  {level:8} {kind:9} {n}")
+    for message, n in errors.most_common():
+        print(f"  refused {n} times: {message}")
+    if total["differs"] or total["crashed"]:
+        print(f"kept in {options.out}")
+        return 1
+    return 2 if total["generator"] or total["slow"] or not total["same"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

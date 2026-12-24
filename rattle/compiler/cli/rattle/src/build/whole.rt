@@ -11,7 +11,9 @@ use cli::{disk, messages, steps};
 use codegen::{Named, Unit};
 use link::elf::lines::Position;
 use mir_library::Bodies;
+use object::Definition;
 use pool::Pool;
+use runtime::Calls;
 
 const FOR_FOREIGN_CODE: &str =
     "note: to call foreign code, link what `object -O3 --whole-program` writes";
@@ -43,7 +45,22 @@ pub fn write_executable(
         limits: arguments.limits,
         runtime: arguments.runtime(),
     };
-    let message = match proved::build(arguments, program, config::of(arguments), pool) {
+    let first = proved::build(arguments, program, config::of(arguments), pool);
+    let outcome = match first {
+        // `std::process` makes calls that no proof covers, so the first link is the proved one and refuses.
+        // This build has no theorem, so it links their routines as code beside the crates, and a program
+        // that makes none of those calls is built once, as before.
+        Err(message) if messages::is_unproved_call(&message) => {
+            let routines = unproved_routines();
+            let program = Program {
+                assembly: routines.as_slice(),
+                ..program
+            };
+            proved::build(arguments, program, config::of(arguments), pool)
+        }
+        other => other,
+    };
+    let message = match outcome {
         Ok(built) => {
             let Built { bytes, .. } = built;
             let bytes = steps::with_debug_info(arguments, bytes, positions)?;
@@ -60,6 +77,18 @@ pub fn write_executable(
         return Err(message);
     }
     Err(format!("{message}\n{FOR_FOREIGN_CODE}"))
+}
+
+/// The routines of the calls that only a build with no theorem may make. All of them go in, since `std::process`
+/// makes them together. The link keeps each, called or not, so only a program that needs them gets them.
+#[never_panics]
+fn unproved_routines() -> Vec<Definition> {
+    let object = runtime::unproved_routines(&Calls::all());
+    let mut routines = Vec::new();
+    'batches: for batch in object.batches() {
+        routines.append(&mut batch.definitions().to_vec());
+    }
+    routines
 }
 
 #[never_panics]

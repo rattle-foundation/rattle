@@ -704,6 +704,35 @@ fn what_is_handed_back_is_what_would_have_been_written() {
     assert!(all == but_the_sum.collect::<Vec<_>>());
 }
 
+/// Where the parts of an earlier run can't be moved away, new files would lie beside them, and a check above would read both. So the session doesn't open (row C125 of `docs/soundness-record.md`).
+#[cfg(unix)]
+#[test]
+fn a_step_whose_old_parts_cannot_be_moved_away_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let room = Room::new("held-fast");
+    lower_steps(&room, AA_NAT);
+    let dir = room.0.join("Bb");
+    let before = files(&dir);
+    let set = |mode| std::fs::set_permissions(&dir, PermissionsExt::from_mode(mode));
+    set(0o555).expect("closed to writing");
+    // (nothing is closed to a user who may do all)
+    let is_closed = std::fs::create_dir(dir.join("probe")).is_err();
+    let again = || {
+        let handed = vec![("Aa", aa(AA_NAT)), ("Bb", vec![("Bb.Top", BB.to_string())])];
+        step_if_it_opens(&room, ("Bb", &["Bb.Top"]), handed, &["Aa"], true)
+    };
+    let refused = again().map(|it| brief(&it));
+    set(0o755).expect("open again");
+    if !is_closed {
+        return;
+    }
+    let why = refused.expect_err("the old parts lie there still");
+    assert!(why.contains("cannot move away the parts"), "{why}");
+    assert!(files(&dir) == before);
+    let opened = again().expect("the parts can be moved now");
+    assert!(opened.accepted(), "{}", brief(&opened));
+}
+
 /// There are enough modules for five helpers to be started.
 #[test]
 fn what_is_carried_is_the_same_with_any_number_of_helpers() {

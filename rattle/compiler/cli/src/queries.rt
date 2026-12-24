@@ -1,7 +1,7 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! What `rattle --print` and `rattle --explain` tell about the compiler itself. They run no step.
+//! What `rattle --version`, `rattle --print` and `rattle --explain` tell about the compiler itself. They run no step.
 
 use crate::arguments::{TARGETS, parse_feature, parse_name};
 use crate::explanations::EXPLANATIONS;
@@ -11,6 +11,7 @@ use driver::{Configuration, Tests};
 #[unconfined]
 pub fn answer(words: &[String]) -> Option<Result<String, String>> {
     match words.first()?.as_str() {
+        "--version" | "-V" => return Some(version(words.get(1..).unwrap_or(&[]))),
         "--print" => {}
         "--explain" => return Some(explanation(words.get(1..).unwrap_or(&[]))),
         _ => return None,
@@ -27,6 +28,18 @@ pub fn answer(words: &[String]) -> Option<Result<String, String>> {
             "error: `--print` needs `target-list`, `cfg` or `compiler-path`",
         )),
     })
+}
+
+/// The version and the commit are what the build of the compiler was told (`--env cli/RATTLE_VERSION=..` and
+/// `cli/RATTLE_COMMIT=..`, which `bootstrap/steps.sh` passes when `RATTLE_VERSION` and `RATTLE_COMMIT` are set).
+/// A compiler built without them says so, and does not guess.
+fn version(options: &[String]) -> Result<String, String> {
+    if let Some(word) = options.first() {
+        return Err(format!("error: `--version` doesn't take `{word}`"));
+    }
+    let version = option_env!("RATTLE_VERSION").unwrap_or("unknown version");
+    let commit = option_env!("RATTLE_COMMIT").unwrap_or("unknown");
+    Ok(format!("rattle {version} (commit {commit}, target {})\n", crate::host::target()))
 }
 
 /// With no code, it lists them.

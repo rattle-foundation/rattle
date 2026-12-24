@@ -108,7 +108,7 @@ fn build_listed<'a>(
             }
         }
     }
-    note_unproved(arguments)
+    note_unproved(arguments, listed)
 }
 
 /// The sources share their copies.
@@ -195,9 +195,19 @@ fn joined(objects: &[Object]) -> Object {
     Object::from_batches(batches, imports)
 }
 
+/// It also names the crates of the Rust dialect with no edition: the file can't say which one it was written for,
+/// and an older one drops some temporaries later.
 #[never_panics]
 #[unconfined]
-fn note_unproved(arguments: &Arguments<'_>) -> Result<(), String> {
+fn note_unproved(arguments: &Arguments<'_>, listed: &[Crate<'_>]) -> Result<(), String> {
+    for krate in listed {
+        if krate.edition.is_none() && krate.path.ends_with(".rs") {
+            let name = krate.name;
+            disk::note(&format!(
+                "`{name}` gets the rules of Rust 2024; if it was written for an older edition, name that with `--edition {name}/2021`, or its locks may be released at another time"
+            ))?;
+        }
+    }
     if arguments.is_windows {
         return disk::note("this build checks no proof, and nothing models Windows, so nothing about this program is proved");
     }

@@ -873,6 +873,8 @@ impl Drop for Transaction<'_> {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod frame_tests;
+#[cfg(test)]
 mod migrate_tests;
 #[cfg(test)]
 mod notify_tests;

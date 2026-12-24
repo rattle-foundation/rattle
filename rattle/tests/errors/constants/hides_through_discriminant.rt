@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A discriminant that comes from a failed constant gives no error of its own.
+
+const BASE: isize = 1 / 0;
+
+enum Kind {
+    First = BASE,
+    Second,
+}
+
+fn wrong() -> u8 {
+    true
+}
+
+fn main() {}

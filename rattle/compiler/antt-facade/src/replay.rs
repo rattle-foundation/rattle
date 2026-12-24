@@ -93,7 +93,7 @@ pub(crate) fn replay<'t>(
         block: None,
         signature: &NO_LEVELS,
         numbers: BTreeMap::new(),
-        texts_with_cases: Vec::new(),
+        texts_with_patterns: Vec::new(),
     };
 
     if module.has_level && !module.has_no_line {
@@ -163,8 +163,8 @@ struct Replay<'m, 'e, 's, 't> {
     signature: &'m Signature,
     /// The variables for its levels' numbers, which no index counts.
     numbers: BTreeMap<u32, Var<'t>>,
-    /// Where the authors' text with cases lies that the group has so far.
-    texts_with_cases: Vec<Span>,
+    /// Where the authors' text lies that may have a pattern, of what the group has so far.
+    texts_with_patterns: Vec<Span>,
 }
 
 impl<'m, 't> Replay<'m, '_, '_, 't> {
@@ -218,9 +218,9 @@ impl<'m, 't> Replay<'m, '_, '_, 't> {
             .map(|names| (names.own.0, names.name()))
             .collect();
 
-        self.texts_with_cases.clear();
+        self.texts_with_patterns.clear();
         let block = self.block(cycle, &declared).and_then(|built| {
-            self.check_matches(&built, &self.texts_with_cases)?;
+            self.check_matches(&built, &self.texts_with_patterns)?;
             Ok(built)
         });
         let minted = match block {

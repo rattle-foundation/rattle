@@ -643,7 +643,8 @@ fn fmt(
                 refused = true;
                 continue;
             }
-            Ok(Err(e)) => {
+            Ok(Err(mut e)) => {
+                antt_elab::project::quote_nothing_through_a_link(&mut e.message, Some(path));
                 say(format_args!("{file}:{}", e.render(&src)));
                 match e.kind {
                     antt_elab::error::SyntaxErrorKind::ResourceLimit => at_a_limit = true,
@@ -718,7 +719,7 @@ fn create_temp_beside(
     path: &std::path::Path,
 ) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
     let parent = path.parent().unwrap_or(std::path::Path::new("."));
-    let pid = std::process::id();
+    let pid = antt_process_sys::id();
     let now = std::time::UNIX_EPOCH
         .elapsed()
         .map_or(0, |it| it.as_nanos());
@@ -2149,7 +2150,7 @@ fn interface(dir: &str, to: &str, opts: CheckOptions, jobs: &Jobs) -> ExitCode {
     let record = antt_elab::interface::record(&root, &bytes, met);
     // (Each is written beside its place, and both are moved there at the end. A check that has the old file open goes on reading that. And a link in either place is replaced, not written through.)
     let beside = |at: &str, bytes: &[u8]| {
-        let new = format!("{at}.{}.new", std::process::id());
+        let new = format!("{at}.{}.new", antt_process_sys::id());
         // (a run that was killed may have left it)
         let _ = std::fs::remove_file(&new);
         let mut file = std::fs::File::create_new(&new)?;
@@ -6147,6 +6148,12 @@ pub fn run(kernel: Option<kernel::Given>) -> ExitCode {
     antt_process_sys::no_huge_pages();
     // Where memory is refused to code that cannot go on without it, Rust says how much was asked for and aborts. antt
     // then exits 3, "could not tell", instead of dying of the signal.
+    #[cfg(target_family = "wasm")]
+    antt_process_sys::exit_where_memory_ran_out(
+        COULD_NOT_TELL,
+        "antt: out of memory: a web page may give this checker about 1 GiB, and this text needs more. This run stopped here, and reported and saved nothing more. That says nothing about whether your text is correct: antt could not tell (exit status 3). A shorter text may fit; the native `antt` has no such limit.\n",
+    );
+    #[cfg(not(target_family = "wasm"))]
     antt_process_sys::exit_where_memory_ran_out(
         COULD_NOT_TELL,
         "antt: out of memory: the system refused this process more memory (the line above says how much). The usual cause is an address-space limit (ulimit -v): raise it and run again. This process stopped here, and reported and saved nothing more. That says nothing about whether your files are correct: antt could not tell (exit status 3).\n",

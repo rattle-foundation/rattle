@@ -1,0 +1,902 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Warns of a contract that says less than it seems to. A proof of such a contract is worth little, and
+//! each warning leaves what is proved as it was.
+//!
+//! The checks read only the text of a clause, so each fires only where the text shows the fault. A kind that
+//! would need types, or a guess, is left out (see "Contracts that mislead" in `rattle/docs/THREAT_MODEL_DETAILS.md`).
+//!
+//! | Lint | Fires on |
+//! |---|---|
+//! | `always_true` | an `ensures` that is `⊤`, has the same text on both sides of `≡` or `↔`, or compares two numerals truly |
+//! | `unmet_requires` | a `requires` with a conjunct that is `⊥`, compares a term with itself by `≢`, `<` or `>`, or compares two numerals falsely |
+//! | `shadowed_constant` | an `elim` arm whose pattern names a `const` of the crate, so it binds a new variable |
+//! | `unqualified_constructor` | an `elim` arm whose pattern holds a bare name like `Green`, which binds a variable and tests nothing |
+//! | `io_without_always` | a function that has an `io` clause and no `always io`, which then allows any IO |
+//! | `blind_equality` | an `ensures` that says two values equal whose type is a cell, a lock, an atomic, a waker or a C function pointer: any two are equal |
+//! | `unmentioned_result` | a function with `ensures` clauses, none of which says a word of `result` (only with `--lint-contracts-more`) |
+//! | `unmentioned_new` | a `&mut` parameter whose `.old` an `ensures` clause names but whose `.new` none does (only with `--lint-contracts-more`) |
+//!
+//! `#[allow(NAME, reason = "WHY")]` on the function, or on the impl, trait or module around it, silences one lint.
+//! `weak_contract` names all eight. Without a reason, it silences nothing.
+
+use crate::render;
+use base::{SourceFile, Span};
+use driver::Session;
+use std::collections::BTreeSet;
+use syntax::{Function, Item, ItemKind, List, Parameter, ParsedFile, TypeKind};
+
+const ALWAYS_TRUE: u8 = 1;
+const UNMET_REQUIRES: u8 = 2;
+const SHADOWED_CONSTANT: u8 = 4;
+const UNMENTIONED_RESULT: u8 = 8;
+const UNQUALIFIED_CONSTRUCTOR: u8 = 16;
+const UNMENTIONED_NEW: u8 = 32;
+const IO_WITHOUT_ALWAYS: u8 = 64;
+const BLIND_EQUALITY: u8 = 128;
+
+/// The types that a clause cannot look into: the heads of their paths. Any two values of one are equal there.
+const BLIND_TYPES: [&str; 11] = [
+    "Cell", "RefCell", "OnceCell", "Mutex", "RwLock", "OnceLock", "LazyCell", "LazyLock", "TakeOnce", "Waker",
+    "extern",
+];
+
+/// The names that a clause may use bare as constructors.
+const PRELUDE_CONSTRUCTORS: [&str; 4] = ["Some", "None", "Ok", "Err"];
+
+/// The relations that the text of a clause may be built of, and so decide.
+const RELATIONS: [&str; 7] = ["≡", "≢", "<", ">", "≤", "≥", "↔"];
+
+/// A word at the top level that means the text is more than one relation.
+const LOOSE: [&str; 7] = ["→", "×", "⊎", "λ", "↦", ":", "."];
+
+#[derive(Drop)]
+pub struct Warning {
+    pub span: Span,
+    pub message: String,
+}
+
+/// Prints a warning for each weak contract of the crate's own modules. It is for the `theorem` step.
+#[unconfined]
+pub fn report(session: &Session, is_more: bool) -> Result<(), String> {
+    let mut constants = BTreeSet::new();
+    for (position, module) in session.modules().iter().enumerate() {
+        if session.is_declared(position) {
+            constants_of(module.file(), &mut constants);
+        }
+    }
+
+    let mut count = 0usize;
+    for (position, module) in session.modules().iter().enumerate() {
+        if !session.is_declared(position) {
+            continue;
+        }
+        let mut found = warnings_in(
+            module.file(),
+            module.source(),
+            module.text_as_read(),
+            &constants,
+            is_more,
+        );
+        found.sort_by_key(|it| it.span.start());
+        for warning in &found {
+            count = count.saturating_add(1);
+            let shown = render::excerpt(module.path(), module.source(), warning.span, None);
+            crate::disk::warn(&format!("{}\n{shown}", warning.message))?;
+        }
+    }
+    if count == 0 {
+        crate::disk::note("--lint-contracts found nothing to warn of")?;
+    } else {
+        let noun = if count == 1 { "warning" } else { "warnings" };
+        crate::disk::warn(&format!(
+            "{count} contract {noun}. They change nothing that is proved. To silence one: \
+             #[allow(NAME, reason = \"WHY\")] on the function"
+        ))?;
+    }
+    Ok(())
+}
+
+/// The names of the `const`s that a crate's modules declare outside impls and traits.
+pub fn constants_of(file: &ParsedFile, names: &mut BTreeSet<String>) {
+    let mut pending: Vec<Item<'_>> = Vec::new();
+    push_all(&mut pending, file.file().items());
+    while let Some(item) = pending.pop() {
+        match item.kind() {
+            ItemKind::Const { name, .. } => {
+                names.insert(String::from(name.bare()));
+            }
+            ItemKind::Module { items: Some(items), .. } => push_all(&mut pending, items),
+            _ => {}
+        }
+    }
+}
+
+fn push_all<'a>(pending: &mut Vec<Item<'a>>, items: List<'a, Item<'a>>) {
+    for index in 0..items.len() {
+        pending.push(items.element(index));
+    }
+}
+
+#[derive(Drop)]
+struct Pending<'a> {
+    item: Item<'a>,
+    silenced: u8,
+}
+
+/// The warnings of one file, in no order.
+pub fn warnings_in(
+    file: &ParsedFile,
+    source: &SourceFile,
+    original: &str,
+    constants: &BTreeSet<String>,
+    is_more: bool,
+) -> Vec<Warning> {
+    let mut found = Vec::new();
+    let imported = imported_names(original);
+    let mut pending: Vec<Pending<'_>> = Vec::new();
+    let items = file.file().items();
+    for index in 0..items.len() {
+        pending.push(Pending { item: items.element(index), silenced: 0 });
+    }
+
+    while let Some(next) = pending.pop() {
+        let start = next.item.span().start() as usize;
+        let silenced = next.silenced
+            | if original.len() == source.as_str().len() { silenced_by(original, start) } else { 0 };
+        let members = match next.item.kind() {
+            ItemKind::Function(function) => {
+                if !next.item.is_async() {
+                    check_function(function, source, constants, &imported, is_more, silenced, &mut found);
+                }
+                None
+            }
+            ItemKind::Impl(it) => Some(it.members()),
+            ItemKind::Trait(it) => Some(it.members()),
+            ItemKind::Module { items, .. } => items,
+            _ => None,
+        };
+        if let Some(members) = members {
+            for index in 0..members.len() {
+                pending.push(Pending { item: members.element(index), silenced });
+            }
+        }
+    }
+    found
+}
+
+fn check_function(
+    function: Function<'_>,
+    source: &SourceFile,
+    constants: &BTreeSet<String>,
+    imported: &BTreeSet<String>,
+    is_more: bool,
+    silenced: u8,
+    found: &mut Vec<Warning>,
+) {
+    let name = function.name().bare();
+    let clauses = function.clauses();
+    let (mut first_ensures, mut has_ensures, mut mentions_result) = (None, false, false);
+    let (mut has_star, mut ensures_text) = (false, Vec::new());
+    let (mut first_io, mut has_always) = (None, false);
+    let blind = blind_names(function, source);
+    for index in 0..clauses.len() {
+        let clause = clauses.element(index);
+        let (keyword, text) = (clause.keyword().as_str(), clause.text());
+        let is_plain = !clause.has_star() && clause.name().map_or(true, |it| it.as_str() != "io");
+        let words = words_of(text.as_str());
+        has_star = has_star || clause.has_star();
+        if clause.name().is_some_and(|it| it.as_str() == "io") {
+            if keyword == "always" {
+                has_always = true;
+            } else if first_io.is_none() {
+                first_io = Some(text.span());
+            }
+        }
+        if keyword == "ensures" && !clause.has_star() {
+            ensures_text.extend(words.iter().cloned());
+        }
+        if keyword == "ensures" {
+            has_ensures = true;
+            if first_ensures.is_none() {
+                first_ensures = Some(text.span());
+            }
+            mentions_result = mentions_result || speaks_of_result(&words);
+        }
+        if is_plain && keyword == "ensures" && silenced & ALWAYS_TRUE == 0 {
+            if let Some(why) = always_true(&words) {
+                found.push(Warning {
+                    span: text.span(),
+                    message: format!(
+                        "warning[always_true]: this `ensures` clause of `{name}` is true whatever `{name}` does, \
+                         so it promises nothing: it {why}\nnote: say what `{name}` gives a caller, \
+                         for example {}; or remove the clause"
+                    , stronger_ensures(function, source)),
+                });
+            }
+        }
+        if is_plain
+            && keyword == "requires"
+            && silenced & UNMET_REQUIRES == 0
+            && !returns_never(function)
+        {
+            if let Some(why) = never_true(&words) {
+                found.push(Warning {
+                    span: text.span(),
+                    message: format!(
+                        "warning[unmet_requires]: this `requires` clause of `{name}` can never be met, so no call \
+                         is allowed and anything is provable of `{name}`: it {why}\nnote: a stronger clause is one that some call \
+                         meets, such as a bound on {}; a function that must never be called has the \
+                         result type `!`"
+                    , stronger_requires(function, source)),
+                });
+            }
+        }
+        if silenced & SHADOWED_CONSTANT == 0 {
+            for shadowed in shadowed_constants(&words, constants) {
+                found.push(Warning {
+                    span: text.span(),
+                    message: format!(
+                        "warning[shadowed_constant]: in this clause of `{name}`, `{shadowed}` in a pattern binds a \
+                         new variable, so the arm matches any value; it is not the constant `{shadowed}`\n\
+                         note: rename the variable, or compare with the constant outside the pattern, \
+                         as in `result ≡ Some types.{shadowed}`"
+                    ),
+                });
+            }
+        }
+        if is_plain && keyword == "ensures" && silenced & BLIND_EQUALITY == 0 {
+            for pair in blind_equalities(&words, &blind) {
+                found.push(Warning {
+                    span: text.span(),
+                    message: format!(
+                        "warning[blind_equality]: this `ensures` clause of `{name}` says {pair} are equal, but a clause \
+                         cannot look into that type, so any two of them are equal and it says nothing\n\
+                         note: say what you know of them another way, for example by what `{name}` did to them"
+                    ),
+                });
+            }
+        }
+        if silenced & UNQUALIFIED_CONSTRUCTOR == 0 {
+            for bare in bare_constructors(&words, imported) {
+                found.push(Warning {
+                    span: text.span(),
+                    message: format!(
+                        "warning[unqualified_constructor]: in this clause of `{name}`, `{bare}` in a pattern is no \
+                         constructor here, so it binds a new variable and the arm matches any value\n\
+                         note: write `types.{bare}` for a variant of this crate, or start the name with a \
+                         lower-case letter if it is a variable"
+                    ),
+                });
+            }
+        }
+    }
+
+    if silenced & IO_WITHOUT_ALWAYS == 0
+        && !has_always
+        && name != "main"
+        && let Some(span) = first_io
+    {
+        found.push(Warning {
+            span,
+            message: format!(
+                "warning[io_without_always]: `{name}` has an `io` clause but no `always io`, so it may do any IO \
+                 at all\nnote: add `always io {{ … }}` saying which IO it may do, for example `always io {{ io.log ≡ io.old }}` \
+                 for none"
+            ),
+        });
+    }
+
+    if is_more
+        && silenced & UNMENTIONED_NEW == 0
+        && !has_star
+        && !returns_a_borrow(function, source)
+        && let Some(span) = first_ensures
+    {
+        for changed in changed_parameters(function, source) {
+            if names_word(&ensures_text, &changed, "old") && !names_word(&ensures_text, &changed, "new") {
+                found.push(Warning {
+                    span,
+                    message: format!(
+                        "warning[unmentioned_new]: the `ensures` clauses of `{name}` speak of `{changed}.old` but none says \
+                         what `{changed}` becomes, so a caller learns nothing of it afterwards\nnote: say it, for example \
+                         `{changed}.new ≡ …`; or silence this where the new value does not matter"
+                    ),
+                });
+            }
+        }
+    }
+
+    if is_more
+        && silenced & UNMENTIONED_RESULT == 0
+        && has_ensures
+        && !mentions_result
+        && has_result(function)
+        && let Some(span) = first_ensures
+    {
+        found.push(Warning {
+            span,
+            message: format!(
+                "warning[unmentioned_result]: no `ensures` clause of `{name}` says anything of `result`, so \
+                 any value that it returns meets the contract\nnote: say what `result` is, for example {}; \
+                 or silence this where the value does not matter"
+            , stronger_ensures(function, source)),
+        });
+    }
+}
+
+/// The names of the parameters and of the result whose type a clause cannot look into.
+fn blind_names(function: Function<'_>, source: &SourceFile) -> Vec<String> {
+    let mut blind = Vec::new();
+    let (parameters, names) = (function.parameters(), parameter_names(function, source));
+    for index in 0..parameters.len() {
+        if let Parameter::Pattern { ty: Some(ty), .. } = parameters.element(index)
+            && is_blind(source.find_snippet(0, ty.span()).unwrap_or(""))
+            && let Some(name) = names.get(index)
+        {
+            blind.push(name.clone());
+        }
+    }
+    if let Some(ty) = function.result()
+        && is_blind(source.find_snippet(0, ty.span()).unwrap_or(""))
+    {
+        blind.push(String::from("result"));
+    }
+    blind
+}
+
+/// Whether a type, past its references, has one of the blind heads.
+fn is_blind(ty: &str) -> bool {
+    let mut rest = ty.trim();
+    while let Some(after) = rest.strip_prefix('&') {
+        rest = after.trim_start();
+        if rest.starts_with('\'') {
+            rest = rest.find(char::is_whitespace).and_then(|at| rest.get(at..)).unwrap_or("").trim_start();
+        }
+        rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
+    }
+    let head: String = rest.chars().take_while(|it| it.is_ascii_alphanumeric() || *it == '_').collect();
+    BLIND_TYPES.contains(&head.as_str()) || head.starts_with("Atomic")
+}
+
+/// The conjuncts `A ≡ B` of a clause where both are names of blind values, as `` `a` and `b` ``.
+fn blind_equalities(words: &[String], blind: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for part in split_at_top(unwrapped(words), "×") {
+        let part = unwrapped(part);
+        if part.len() == 3
+            && part.get(1).is_some_and(|it| it == "≡" || it == "↔")
+            && let (Some(left), Some(right)) = (part.first(), part.get(2))
+        {
+            let (left, right) = (value_name(left.as_str()), value_name(right.as_str()));
+            if left != right && blind.iter().any(|it| it.as_str() == left) && blind.iter().any(|it| it.as_str() == right) {
+                found.push(format!("`{left}` and `{right}`"));
+            }
+        }
+    }
+    found
+}
+
+/// A word without its `.old`, `.new` or `.now`.
+fn value_name(word: &str) -> &str {
+    for suffix in [".old", ".new", ".now"] {
+        if let Some(bare) = word.strip_suffix(suffix) {
+            return bare;
+        }
+    }
+    word
+}
+
+/// The names of the parameters, as written.
+fn parameter_names(function: Function<'_>, source: &SourceFile) -> Vec<String> {
+    let mut names = Vec::new();
+    let parameters = function.parameters();
+    for index in 0..parameters.len() {
+        match parameters.element(index) {
+            Parameter::Receiver { name, .. } => names.push(String::from(name.as_str())),
+            Parameter::Pattern { pattern, .. } => {
+                let text = source.find_snippet(0, pattern.span()).unwrap_or("").trim();
+                names.push(String::from(text.strip_prefix("mut ").unwrap_or(text).trim()));
+            }
+            Parameter::Variadic => {}
+        }
+    }
+    names
+}
+
+/// The parameters that the function may change, which a clause should say the new value of.
+fn changed_parameters(function: Function<'_>, source: &SourceFile) -> Vec<String> {
+    let mut changed = Vec::new();
+    let (parameters, names) = (function.parameters(), parameter_names(function, source));
+    for index in 0..parameters.len() {
+        let is_changed = match parameters.element(index) {
+            Parameter::Receiver { access, .. } => access.is_mutable(),
+            Parameter::Pattern { ty: Some(ty), .. } => {
+                matches!(ty.kind(), TypeKind::Reference { access, .. } if access.is_mutable())
+            }
+            _ => false,
+        };
+        if is_changed && let Some(name) = names.get(index) {
+            changed.push(name.clone());
+        }
+    }
+    changed
+}
+
+/// What a clause that says more would be about, for this function.
+fn stronger_ensures(function: Function<'_>, source: &SourceFile) -> String {
+    let mut parts = Vec::new();
+    if has_result(function) {
+        parts.push(String::from("`result ≡ …` for what it returns"));
+    }
+    for name in changed_parameters(function, source) {
+        parts.push(format!("`{name}.new ≡ …` for what becomes of `{name}`"));
+    }
+    if parts.is_empty() {
+        String::from("a clause about what it has done that a caller can use")
+    } else {
+        parts.join(" and ")
+    }
+}
+
+fn stronger_requires(function: Function<'_>, source: &SourceFile) -> String {
+    let names = parameter_names(function, source);
+    if names.is_empty() {
+        String::from("what the function reads")
+    } else {
+        format!("`{}`", names.join("`, `"))
+    }
+}
+
+/// The lints that `#[allow(NAME, reason = "WHY")]` before the item at `start` silences. The parsed file has
+/// the attribute blanked out, so this reads the text as it was written.
+fn silenced_by(original: &str, start: usize) -> u8 {
+    silenced_before(original.get(..start).unwrap_or("")) | silenced_after(original.get(start..).unwrap_or(""))
+}
+
+/// The attributes that stand right before the item: the span of an item may start after them.
+fn silenced_before(text: &str) -> u8 {
+    let (mut silenced, mut before) = (0u8, text.trim_end());
+    while before.ends_with(']') {
+        let Some(open) = before.rfind("#[") else {
+            break;
+        };
+        let inner = before.get(open.saturating_add(2)..).unwrap_or("");
+        if closing_bracket(inner).map(|end| end.saturating_add(1)) != Some(inner.len()) {
+            break;
+        }
+        silenced |= silenced_by_attribute(inner.get(..inner.len().saturating_sub(1)).unwrap_or(""));
+        before = before.get(..open).unwrap_or("").trim_end();
+    }
+    silenced
+}
+
+/// The attributes that the item's own span starts with.
+fn silenced_after(text: &str) -> u8 {
+    let (mut silenced, mut rest) = (0u8, text);
+    loop {
+        rest = rest.trim_start();
+        if rest.starts_with("//") {
+            rest = rest.find('\n').and_then(|at| rest.get(at..)).unwrap_or("");
+            continue;
+        }
+        let Some(inner) = rest.strip_prefix("#[") else {
+            break;
+        };
+        let Some(end) = closing_bracket(inner) else {
+            break;
+        };
+        silenced |= silenced_by_attribute(inner.get(..end).unwrap_or(""));
+        rest = inner.get(end.saturating_add(1)..).unwrap_or("");
+    }
+    silenced
+}
+
+/// The position of the `]` that ends an attribute, whose `#[` has been read. Brackets in a string don't count.
+fn closing_bracket(text: &str) -> Option<usize> {
+    let (mut depth, mut is_in_string, mut is_escaped) = (1usize, false, false);
+    for (at, it) in text.char_indices() {
+        if is_in_string {
+            let was_escaped = is_escaped;
+            is_escaped = it == '\\' && !is_escaped;
+            if it == '"' && !was_escaped {
+                is_in_string = false;
+            }
+            continue;
+        }
+        match it {
+            '"' => is_in_string = true,
+            '[' => depth = depth.saturating_add(1),
+            ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What an attribute like `allow(always_true, reason = "a test")` silences. Without a reason, nothing.
+fn silenced_by_attribute(attribute: &str) -> u8 {
+    let Some(rest) = attribute.trim().strip_prefix("allow") else {
+        return 0;
+    };
+    let Some(list) = rest.trim().strip_prefix('(').and_then(|it| it.trim_end().strip_suffix(')')) else {
+        return 0;
+    };
+    let (mut named, mut has_reason) = (0u8, false);
+    for argument in split_arguments(list) {
+        match argument.trim() {
+            "always_true" => named |= ALWAYS_TRUE,
+            "unmet_requires" => named |= UNMET_REQUIRES,
+            "shadowed_constant" => named |= SHADOWED_CONSTANT,
+            "unmentioned_result" => named |= UNMENTIONED_RESULT,
+            "unqualified_constructor" => named |= UNQUALIFIED_CONSTRUCTOR,
+            "unmentioned_new" => named |= UNMENTIONED_NEW,
+            "io_without_always" => named |= IO_WITHOUT_ALWAYS,
+            "blind_equality" => named |= BLIND_EQUALITY,
+            "weak_contract" => named |= 255,
+            other => {
+                if let Some(value) = other.strip_prefix("reason") {
+                    let value = value.trim_start();
+                    has_reason = has_reason
+                        || value.strip_prefix('=').is_some_and(|it| it.trim().len() > 2);
+                }
+            }
+        }
+    }
+    if has_reason { named } else { 0 }
+}
+
+/// The parts between the commas that are outside strings.
+fn split_arguments(list: &str) -> Vec<&str> {
+    let (mut parts, mut start, mut is_in_string, mut is_escaped) = (Vec::new(), 0usize, false, false);
+    for (at, it) in list.char_indices() {
+        if is_in_string {
+            let was_escaped = is_escaped;
+            is_escaped = it == '\\' && !is_escaped;
+            if it == '"' && !was_escaped {
+                is_in_string = false;
+            }
+        } else if it == '"' {
+            is_in_string = true;
+        } else if it == ',' {
+            parts.push(list.get(start..at).unwrap_or(""));
+            start = at.saturating_add(1);
+        }
+    }
+    parts.push(list.get(start..).unwrap_or(""));
+    parts
+}
+
+fn returns_never(function: Function<'_>) -> bool {
+    matches!(function.result().map(|it| it.kind()), Some(TypeKind::Never))
+}
+
+/// Whether the function returns something that a clause could speak of.
+fn has_result(function: Function<'_>) -> bool {
+    match function.result().map(|it| it.kind()) {
+        None | Some(TypeKind::Never) => false,
+        Some(TypeKind::Tuple(parts)) => parts.len() > 0,
+        Some(_) => true,
+    }
+}
+
+// What follows reads the words of a clause's antt text. A word is a run of characters that are neither
+// white space nor a bracket, a `;` or a `,`; each of those is a word of its own; and `--` starts a comment.
+
+fn is_separator(it: char) -> bool {
+    matches!(it, '(' | ')' | '[' | ']' | '{' | '}' | ';' | ',')
+}
+
+pub fn words_of(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for line in text.lines() {
+        let line = match line.find("--") {
+            Some(at) => line.get(..at).unwrap_or(line),
+            None => line,
+        };
+        let mut current = String::new();
+        for it in line.chars() {
+            if it.is_whitespace() || is_separator(it) {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+                if is_separator(it) {
+                    words.push(it.to_string());
+                }
+            } else {
+                current.push(it);
+            }
+        }
+        if !current.is_empty() {
+            words.push(current);
+        }
+    }
+    words
+}
+
+fn is_open(word: &str) -> bool {
+    matches!(word, "(" | "[" | "{")
+}
+
+fn is_close(word: &str) -> bool {
+    matches!(word, ")" | "]" | "}")
+}
+
+/// The position of the bracket that closes the one at `open`.
+fn close_of(words: &[String], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, word) in words.iter().enumerate().skip(open) {
+        if is_open(word) {
+            depth = depth.saturating_add(1);
+        } else if is_close(word) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// Without the parentheses that surround all of it.
+fn unwrapped(words: &[String]) -> &[String] {
+    let mut words = words;
+    while let Some((first, rest)) = words.split_first()
+        && first == "("
+        && close_of(words, 0) == Some(words.len().saturating_sub(1))
+    {
+        words = rest.get(..rest.len().saturating_sub(1)).unwrap_or(&[]);
+    }
+    words
+}
+
+/// The positions of the words that are outside every bracket.
+fn top_level(words: &[String]) -> Vec<usize> {
+    let (mut depth, mut found) = (0usize, Vec::new());
+    for (at, word) in words.iter().enumerate() {
+        if is_open(word) {
+            depth = depth.saturating_add(1);
+        } else if is_close(word) {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 {
+            found.push(at);
+        }
+    }
+    found
+}
+
+/// The parts between the top-level occurrences of `symbol`.
+fn split_at_top<'a>(words: &'a [String], symbol: &str) -> Vec<&'a [String]> {
+    let (mut parts, mut start) = (Vec::new(), 0usize);
+    for at in top_level(words) {
+        if words.get(at).is_some_and(|it| it == symbol) {
+            parts.push(words.get(start..at).unwrap_or(&[]));
+            start = at.saturating_add(1);
+        }
+    }
+    parts.push(words.get(start..).unwrap_or(&[]));
+    parts
+}
+
+#[derive(Drop)]
+struct Relation<'a> {
+    left: &'a [String],
+    symbol: &'a str,
+    right: &'a [String],
+}
+
+/// If all of the words are one relation between two terms.
+fn relation(words: &[String]) -> Option<Relation<'_>> {
+    let top = top_level(words);
+    let mut found = None;
+    for &at in &top {
+        let word = words.get(at)?.as_str();
+        if LOOSE.contains(&word) {
+            return None;
+        }
+        if RELATIONS.contains(&word) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some((at, word));
+        }
+    }
+    let (at, symbol) = found?;
+    let (left, right) = (unwrapped(words.get(..at)?), unwrapped(words.get(at.saturating_add(1)..)?));
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    Some(Relation { left, symbol, right })
+}
+
+/// A numeral that fits, such as `7`.
+fn numeral(words: &[String]) -> Option<u64> {
+    let word = match words.len() {
+        1 => words.first()?,
+        _ => return None,
+    };
+    if word.is_empty() || word.len() > 18 || !word.bytes().all(|it| it.is_ascii_digit()) {
+        return None;
+    }
+    word.parse().ok()
+}
+
+/// Whether two numerals stand in a relation, if the symbol is one of those that decide it.
+fn decide(symbol: &str, left: u64, right: u64) -> Option<bool> {
+    match symbol {
+        "≡" => Some(left == right),
+        "≢" => Some(left != right),
+        "<" => Some(left < right),
+        ">" => Some(left > right),
+        "≤" => Some(left <= right),
+        "≥" => Some(left >= right),
+        _ => None,
+    }
+}
+
+/// Why an `ensures` clause holds of every result, if its text shows it.
+pub fn always_true(words: &[String]) -> Option<&'static str> {
+    let words = unwrapped(words);
+    if words.len() == 1 && words.first().is_some_and(|it| it == "⊤") {
+        return Some("is just `⊤`");
+    }
+    let found = relation(words)?;
+    if (found.symbol == "≡" || found.symbol == "↔") && found.left == found.right {
+        return Some("has the same text on both sides, so it is true of anything");
+    }
+    let (left, right) = (numeral(found.left)?, numeral(found.right)?);
+    if decide(found.symbol, left, right) == Some(true) {
+        return Some("compares two numbers, and is true");
+    }
+    None
+}
+
+/// Why a `requires` clause fails for every call, if its text shows it.
+pub fn never_true(words: &[String]) -> Option<&'static str> {
+    for part in split_at_top(unwrapped(words), "×") {
+        let part = unwrapped(part);
+        if part.len() == 1 && part.first().is_some_and(|it| it == "⊥") {
+            return Some("has the conjunct `⊥`, which nothing meets");
+        }
+        let Some(found) = relation(part) else {
+            continue;
+        };
+        if matches!(found.symbol, "≢" | "<" | ">") && found.left == found.right {
+            return Some("has a conjunct that is false of a term and itself");
+        }
+        if let (Some(left), Some(right)) = (numeral(found.left), numeral(found.right))
+            && decide(found.symbol, left, right) == Some(false)
+        {
+            return Some("compares two numbers, and is false");
+        }
+    }
+    None
+}
+
+/// The names of crate constants that an `elim` arm's pattern uses. Each is a new variable there.
+pub fn shadowed_constants(words: &[String], constants: &BTreeSet<String>) -> Vec<String> {
+    let mut found = Vec::new();
+    for pattern in patterns_of(words) {
+        for word in pattern {
+            if constants.contains(word) && !found.contains(word) {
+                found.push(word.clone());
+            }
+        }
+    }
+    found
+}
+
+/// The bare names in patterns that start with a capital and are no constant: a constructor of the prelude
+/// or one that the file imports is no fault, anything else binds a variable.
+pub fn bare_constructors(words: &[String], imported: &BTreeSet<String>) -> Vec<String> {
+    let mut found = Vec::new();
+    for pattern in patterns_of(words) {
+        for word in pattern {
+            if is_bare_constructor(word)
+                && !PRELUDE_CONSTRUCTORS.contains(&word.as_str())
+                && !imported.contains(word)
+                && !found.contains(word)
+            {
+                found.push(word.clone());
+            }
+        }
+    }
+    found
+}
+
+fn is_bare_constructor(word: &str) -> bool {
+    word.chars().next().is_some_and(|it| it.is_ascii_uppercase())
+        && word.chars().all(|it| it.is_ascii_alphanumeric() || it == '_')
+        && word.chars().any(|it| it.is_ascii_lowercase())
+}
+
+/// The names that the file's `use` lines bring in.
+fn imported_names(text: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("use ") || line.contains(" use ") {
+            for word in line.split(|it: char| !(it.is_ascii_alphanumeric() || it == '_')) {
+                if is_bare_constructor(word) {
+                    names.insert(String::from(word));
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Whether the words hold `NAME.SUFFIX`, with anything after it.
+fn names_word(words: &[String], name: &str, suffix: &str) -> bool {
+    let wanted = format!("{name}.{suffix}");
+    words.iter().any(|it| it == &wanted || it.starts_with(&format!("{wanted}.")))
+}
+
+/// Whether the result's type holds a reference, a lifetime or a handle that carries the borrow on: then the
+/// parameter's new state is the result's to say.
+fn returns_a_borrow(function: Function<'_>, source: &SourceFile) -> bool {
+    let Some(ty) = function.result() else {
+        return false;
+    };
+    let text = source.find_snippet(0, ty.span()).unwrap_or("");
+    text.contains('&')
+        || text.contains('\'')
+        || ["Iter", "Entry", "Drain", "Guard", "Mut", "Cursor", "Splice", "Lend", "impl", "dyn"]
+            .iter()
+            .any(|it| text.contains(it))
+}
+
+/// The left sides of the arms of each `elim` in the words.
+fn patterns_of(words: &[String]) -> Vec<&[String]> {
+    let mut found = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        if word != "elim" {
+            continue;
+        }
+        let Some(open) = bracket_after(words, at) else {
+            continue;
+        };
+        let Some(close) = close_of(words, open) else {
+            continue;
+        };
+        let body = words.get(open.saturating_add(1)..close).unwrap_or(&[]);
+        for arm in split_at_top(body, "|") {
+            let Some(arrow) = top_level(arm).into_iter().find(|it| arm.get(*it).is_some_and(|w| w == "↦")) else {
+                continue;
+            };
+            found.push(arm.get(..arrow).unwrap_or(&[]));
+        }
+    }
+    found
+}
+
+/// The `[` that opens the arms of the `elim` at `at`.
+fn bracket_after(words: &[String], at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (next, word) in words.iter().enumerate().skip(at.saturating_add(1)) {
+        if is_open(word) {
+            if depth == 0 && word == "[" {
+                return Some(next);
+            }
+            depth = depth.saturating_add(1);
+        } else if is_close(word) {
+            if depth == 0 {
+                return None;
+            }
+            depth -= 1;
+        }
+    }
+    None
+}
+
+/// Whether a word is `result`, or a part or a model of it, such as `result.0` or `result-model`.
+fn speaks_of_result(words: &[String]) -> bool {
+    words.iter().any(|it| {
+        it == "result" || it.starts_with("result.") || it.starts_with("result-")
+    })
+}

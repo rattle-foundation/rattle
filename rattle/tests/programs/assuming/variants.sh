@@ -9,7 +9,7 @@ check_assuming() {
 
     # A verdict with axioms refuses core's pointers to C functions, so it needs a slice of core.
     proving_step theorem core --sliced "$here/core/src/lib.rt" \
-        --contracts "$out/core.contracts" $(antt_files core/proofs --antt)
+        --contracts "$out/core.contracts" --then-typing $(antt_files core/proofs --antt)
     cp "$out/core.theorem" "$out/core.typing"
 
     edit $source 'second(7, 84)' 'second(8, 85)'
