@@ -50,7 +50,7 @@ pub fn workers(
     };
 
     let count = pool.threads().min(most).max(1);
-    let mut workers = Worker::several_for(count, arguments.is_windows);
+    let mut workers = Worker::several_for(count, arguments.platform.is_windows());
     if workers.is_empty() {
         return Err(format!(
             "error: O3 needs 9 GiB of address space for its tables, of which it touches little; {}",
