@@ -1645,3 +1645,7 @@ files:
   - {"path": "rattle/compiler/backend/codegen/quick/tests/fetches/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
   - {"path": "antt/mathlib/tools/check.py", "change": "edited", "why": "Tell the workers the library names (#616); Run on macOS without `JOBS` (#616)"}
   - {"path": "antt/mathlib/tools/find.py", "change": "edited", "why": "Run on macOS, which has no `sched_getaffinity` (#616)"}
+  - {"path": "rattle/library/std/src/panic/location.rt", "change": "edited", "why": "`Location::caller` gives a `&'static Location<'static>`, as Rust's does, so the crate `log` builds"}
+  - {"path": "rattle/library/std/src/panic.rt", "change": "edited", "why": "A panic's own location stays a value, made without a lock or memory"}
+  - {"path": "rattle/library/std/src/rt.rt", "change": "edited", "why": "A panic's own location stays a value, made without a lock or memory"}
+  - {"path": "rattle/library/std/README.md", "change": "edited", "why": "What `Location::caller` takes at its first run, and that it is no `const fn`"}

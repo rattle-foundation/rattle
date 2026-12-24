@@ -32,7 +32,7 @@ pub fn panic(message: Arguments<'_>) -> !
     ensures { ⊥ }
 {
     let text = message.finish().0;
-    crate::panic::report(&text, Some(text.as_str()), Location::caller());
+    crate::panic::report(&text, Some(text.as_str()), Location::of_caller());
     end_in_panic()
 }
 
