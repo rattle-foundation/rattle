@@ -16,7 +16,7 @@ use crate::encode::{encode_path, encode_query, encode_segment, Param};
 use crate::error::{Error, ServerError};
 use crate::sigv4::{self, Credentials, Date, Header};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread::JoinHandle;
 
 // ---- helpers ----
@@ -524,9 +524,11 @@ fn access_denied_reads_the_xml_code() {
 
 #[test]
 fn connection_failure_is_a_client_error() {
-    // Connect to a port that is not listening.
-    let (listener, address) = bind();
-    drop(listener); // close it so nothing is listening
+    // Connect to a port that is not listening: the local port of a connection held open, so no other
+    // test is given it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let address = held.local_addr().unwrap();
     let store = Store::new(test_config(format!("127.0.0.1:{}", address.port())));
     let d = example_date();
     let result = store.get("key", &d);
