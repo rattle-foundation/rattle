@@ -1,0 +1,21 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A derived impl on a type whose associated type a bound fixes has a proof.
+
+pub trait Source {
+    type Out;
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+pub struct Key(u8);
+
+/// Fixed to a number.
+#[derive(Clone, Drop, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Number<S: Source<Out = u8>>(S, S::Out);
+
+/// Fixed to a struct.
+#[derive(Clone, Drop, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Keyed<S: Source<Out = Key>>(S, S::Out);
+
+fn main() {}

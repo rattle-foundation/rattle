@@ -36,3 +36,11 @@ logic_test(
     ],
     program = "deep.sh",
 )
+
+logic_test(
+    name = "same_bytes_test",
+    size = "medium",
+    compiler = "//bazel:rattle",
+    data = ["//library/core:core_files"],
+    program = "same_bytes.sh",
+)

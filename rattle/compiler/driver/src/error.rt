@@ -7,6 +7,7 @@ use crate::checked::name_of;
 use crate::macros::ExpandedBody;
 use base::{ItemId, Name, Span};
 use limits::Limit;
+use std::collections::HashSet;
 use std::sync::Arc;
 use types::Items;
 
@@ -149,6 +150,21 @@ impl Error {
         self.with_span(moved(self.span(), from, to))
     }
 
+    /// Whether this only says that a constant failed, which is that constant's own error: a value that
+    /// was to be computed from the constants that `failed` names, a number or a type that is not known
+    /// because a constant gave none. In an item whose header holds such a number, no value can be
+    /// shown to be lost, since its type may or may not have a destructor.
+    pub(crate) fn follows(&self, failed: &HashSet<String>, has_stand_in: bool) -> bool {
+        match self {
+            Error::Computing(_, calls) => calls.iter().any(|name| failed.contains(name)),
+            Error::Resolve(resolve::Error::Uncomputed)
+            | Error::Lower(lower::Error::Uncomputed)
+            | Error::RealTypeUnknown => true,
+            Error::Borrows(borrowck::Error::NotConsumed { .. }) => has_stand_in,
+            _ => false,
+        }
+    }
+
     /// Whether an earlier pass is at fault, unless the program has another error that explains it.
     pub(crate) fn is_internal(&self) -> bool {
         matches!(
@@ -175,6 +191,8 @@ impl Error {
             Error::Borrows(error) => error.code(),
             Error::Elaborate(elaborate::Error::LosesLinear, _) => Some("lost-value"),
             Error::Syntax(syntax::Error::ChainedComparison) => Some("chained-comparison"),
+            Error::Elaborate(elaborate::Error::NotExhaustive, _) | Error::MissingVariants { .. } =>
+                Some("missing-arm"),
             _ => None,
         }
     }
@@ -361,6 +379,29 @@ impl Failure {
         self.errors
             .iter()
             .any(|it| matches!(it.1, Error::RealTypeUnknown))
+    }
+
+    /// What is left of it when the errors that follow from a failed constant are taken away. It is
+    /// `None` if nothing is.
+    pub(crate) fn without_follow_ons(
+        &self,
+        failed: &HashSet<String>,
+        has_stand_in: bool,
+    ) -> Option<Failure> {
+        let mut errors = Vec::new();
+        for (span, error) in &self.errors {
+            if !error.follows(failed, has_stand_in) {
+                errors.push((*span, error.clone()));
+            }
+        }
+        if errors.is_empty() {
+            return None;
+        }
+        Some(Failure {
+            item: self.item,
+            errors,
+            bodies: self.bodies.clone(),
+        })
     }
 
     pub fn is_unexpanded(&self) -> bool {

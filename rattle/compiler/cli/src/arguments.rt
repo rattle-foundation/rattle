@@ -94,9 +94,14 @@ options:
                             --no-debug-assertions, --edition and --env too
   --sliced                  let a verdict take only what it reaches; the crates below need it too.
                             The typing step then writes only that it passed
+  --then-typing             let a library's theorem be made, and promise to run the typing step on it;
+                            without this word, a theorem that is given its own contracts, and has a
+                            `lib.rt` or `lib.rs` as its root, is refused, since it isn't proved until
+                            then. A program's verdict does the typing itself.
   --mir                     make a verdict write the MIR that it verified, in place of an executable;
                             `verified compile` reads that file
   --checked-logic FOLDER    the output of the logic step
+  --step-limit COUNT       AnTT steps allowed per proof task (default: 50000000)
   --contracts FILE          the contracts of a crate below; given its own, a theorem reuses them
   --antt NAME=FILE          a file of specs/ or proofs/, like Lib.antt=specs/Lib.antt;
                             proofs/Impls.antt goes with the specs, as ../proofs/Impls.antt
@@ -256,6 +261,7 @@ pub struct Arguments<'a> {
     pub has_debug_info: bool,
     pub is_untracked: bool,
     pub is_sliced: bool,
+    pub then_typing: bool,
     pub is_trial: bool,
     pub skips_callees: bool,
     pub lints_contracts: bool,
@@ -264,6 +270,7 @@ pub struct Arguments<'a> {
     pub refuses_fallback: bool,
     asks_for_notes: bool,
     pub checked_logic: Option<&'a str>,
+    pub proof_step_limit: Option<u64>,
     pub profile: Option<&'a str>,
     pub contracts: Vec<&'a str>,
     pub antt_files: Vec<&'a str>,
@@ -325,6 +332,7 @@ impl<'a> Arguments<'a> {
             watches: false,
             is_untracked: false,
             is_sliced: false,
+            then_typing: false,
             profile: None,
             is_trial: false,
             skips_callees: false,
@@ -334,6 +342,7 @@ impl<'a> Arguments<'a> {
             refuses_fallback: false,
             asks_for_notes: false,
             checked_logic: None,
+            proof_step_limit: None,
             contracts: Vec::new(),
             antt_files: Vec::new(),
             spec_files: Vec::new(),
@@ -382,6 +391,8 @@ impl<'a> Arguments<'a> {
                 arguments.tests = Tests::Kept;
             } else if word.as_str() == "--sliced" {
                 arguments.is_sliced = true;
+            } else if word.as_str() == "--then-typing" {
+                arguments.then_typing = true;
             } else if word.as_str() == "--mir" {
                 arguments.writes_mir = true;
             } else if word.as_str() == "--whole-program" {
@@ -412,12 +423,14 @@ impl<'a> Arguments<'a> {
             return Err(String::from("error: only -O3 takes a `--profile`"));
         }
         check_unproved(arguments.step, allows_unproved)?;
-        if !arguments.lossy_casts.is_empty()
-            && matches!(
-                arguments.step,
-                Step::Logic | Step::Contracts | Step::Theorem | Step::Typing | Step::Verdict
-            )
-        {
+        let checks_proofs = matches!(
+            arguments.step,
+            Step::Logic | Step::Contracts | Step::Theorem | Step::Typing | Step::Verdict
+        );
+        if arguments.proof_step_limit.is_some() && !checks_proofs {
+            return Err(String::from("error: only proof steps take `--step-limit`"));
+        }
+        if !arguments.lossy_casts.is_empty() && checks_proofs {
             return Err(String::from(
                 "error: this step makes or checks a proof, so it takes no `--lossy-casts`",
             ));
@@ -478,6 +491,7 @@ impl<'a> Arguments<'a> {
             ("--checked-logic", self.checked_logic.is_some()),
             ("--untracked", self.is_untracked),
             ("--sliced", self.is_sliced),
+            ("--then-typing", self.then_typing),
             ("--contracts", !self.contracts.is_empty()),
             ("--antt", !self.antt_files.is_empty()),
             ("--spec", !self.spec_files.is_empty()),
@@ -865,6 +879,13 @@ impl<'a> Arguments<'a> {
             "--logic" => self.logic.push(value),
             "--logic-hashes" => self.logic_hashes = Some(value),
             "--checked-logic" => self.checked_logic = Some(value),
+            "--step-limit" => {
+                let steps = parse_amount(value)?;
+                if steps == 0 {
+                    return Err(String::from("error: `--step-limit` must be positive"));
+                }
+                self.proof_step_limit = Some(steps);
+            }
             "--contracts" => self.contracts.push(value),
             "--antt" => self.antt_files.push(value),
             "--records" => self.records.push(value),

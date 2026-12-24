@@ -53,6 +53,22 @@ pub fn compile(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     }
 }
 
+/// What a report starts with if a file changed while the step ran. Its exit code is `EDITED_STATUS`: 1 is a
+/// refusal, 3 is for a limit, and a crash has its own.
+pub const EDITED_DURING: &str = "error: edited during the step: ";
+
+pub const EDITED_STATUS: u8 = 4;
+
+/// What a step ends with if it met a limit that an option sets, as AnTT does. Each such report names the
+/// option and says what it allows ("more deeply than `--max-macro-depth` allows"), or that it is too large for
+/// `--search-depth`.
+pub const LIMIT_STATUS: u8 = 3;
+
+#[never_panics]
+fn is_limit(report: &str) -> bool {
+    (report.contains("`--max-") && report.contains("` allows")) || report.contains("for `--search-depth`")
+}
+
 #[unconfined]
 pub fn finish(outcome: Result<(), String>) -> ExitCode {
     match outcome {
@@ -60,6 +76,12 @@ pub fn finish(outcome: Result<(), String>) -> ExitCode {
         Err(report) => {
             // If the report can't be printed, the status is all that is left to say so.
             let _ = std::io::stderr().write_all(format!("{report}\n").as_bytes());
+            if report.starts_with(EDITED_DURING) {
+                return ExitCode::from(EDITED_STATUS);
+            }
+            if is_limit(&report) {
+                return ExitCode::from(LIMIT_STATUS);
+            }
             ExitCode::FAILURE
         }
     }

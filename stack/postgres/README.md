@@ -240,6 +240,25 @@ A `COPY TO STDOUT` is bounded by `max_result_bytes` and `max_rows` (rows counted
 
 Looking up a host name has no deadline (`std` cannot bound it); an address needs none.
 
+## Where a message ends
+
+[`src/framing/`](src/framing/src/Frame.antt) has a proof in AnTT about the first message in a buffer: `Says` lists what a buffer can say (more bytes are needed, a length under 4 as a signed Int32, a body over the limit, or a whole message with its type, its body and the bytes after it), and `step` is the function that answers.
+
+- `step_says` and `says_step`: `step` gives the answer that `Says` allows, for every buffer and limit, and no other. So a length is refused from the five header bytes, whatever part of the body is there, and a body of exactly the limit passes.
+- `step_message`: a message written with its length and followed by any bytes is cut out exactly, and those bytes are left as they are.
+- `message_stays`, `under_four_stays`, `too_large_stays`: bytes that come later change no message and no refusal.
+
+This is a proof about a function in AnTT, written by hand after `Decoder::step`, and not about the Rust code. Only the 20 cases of [`Cases.antt`](src/framing/src/Cases.antt) tie the two together: AnTT computes them, and a test in `src/frame_tests.rs` reads them and holds `Decoder` to the same answers. The 20,000 generated buffers there compare `Decoder` with a second copy of `step` written in Rust, not with AnTT. Outside the proof are what a body means (`decode_body`), how the decoder keeps its buffer, that it stays failed after an error, memory, and that `Says` is what the PostgreSQL docs say (people compare the two).
+
+The second stage of CI runs the first command below for changes to PostgreSQL code or proofs. Draft pull requests skip that stage. Run it locally when changing a case or the decoder.
+
+```sh
+antt check --no-cache stack/postgres/src/framing/src
+stack/test.sh postgres
+```
+
+It is adapted from `split` in Cascabel's PostgreSQL framing (jsl/cascabel, commit 407ad5c4, MIT OR Apache-2.0).
+
 ## Not here yet
 
 Channel binding, a client certificate (`sslcert`, `sslkey`), a certificate revocation list, the system's root store, the `TLS_AES_256_GCM_SHA384` suite, `sslmode=require`/`prefer`/`verify-ca` (see above), binary formats (including binary COPY), parameters in COPY statements, `COPY BOTH` (streaming replication), cancelling a statement, prepared statements that live beyond one call, `Parse` with parameter types, sending several statements in one call, the other authentication methods (Kerberos, GSS, SSPI, clear-text, MD5).

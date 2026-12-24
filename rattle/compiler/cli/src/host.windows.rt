@@ -17,3 +17,8 @@ pub fn links_windows() -> bool {
 pub fn splits_at_backslash() -> bool {
     true
 }
+
+/// What a user can do when the system refuses the memory that the compiler asks for.
+pub fn how_to_get_memory() -> &'static str {
+    "close programs that use much memory, or make the page file larger"
+}

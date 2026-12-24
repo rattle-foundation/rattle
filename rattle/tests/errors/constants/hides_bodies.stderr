@@ -1,0 +1,19 @@
+error: expected `u8`, found `bool`
+ --> hides_bodies.rt:7:5
+  |
+7 |     true
+  |     ^^^^
+
+error: computing this constant faulted: DivisionByZero
+  --> hides_bodies.rt:10:1
+   |
+10 | const BAD: u8 = 1 / 0;
+   | ^
+
+error: expected `bool`, found `u8`
+  --> hides_bodies.rt:13:5
+   |
+13 |     1u8
+   |     ^^^
+
+found 3 errors

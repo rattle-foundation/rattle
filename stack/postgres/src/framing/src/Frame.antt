@@ -1,0 +1,230 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The frame of a PostgreSQL message (protocol 3.0, "Message Formats"): a type byte, a big-endian Int32 length that counts
+-- itself but not the type byte, then the body. Texts are lists of bytes.
+--
+-- `step` makes the same tests as `Decoder::step` in `stack/postgres/src/message.rs`, in the same order, up to the call of
+-- `decode_body`. It is written by hand after that function: nothing here is a proof about the Rust text.
+--
+-- Adapted from `split` and its contract in Cascabel (jsl/cascabel, commit 407ad5c4, MIT OR Apache-2.0).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb
+from native.Decide use dec_lt
+from native.List use
+    drop, drop_left, length, length-append, length-take_of_le, take, take-append-drop, take_left
+from std.Bool use cond, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- what a buffer can say
+
+pub data Step : Type 0 where
+  -- `Ok(None)`
+  more : Step
+  -- `Err(Protocol("a message length under 4"))`
+  under_four : Step
+  -- `Err(TooLarge(..))`
+  too_large : Step
+  -- the arguments of `decode_body`, and what stays in the buffer after them
+  message : (type : ℕ) (body rest : List ℕ) → Step
+
+-- Four bytes as an unsigned number. As an Int32 it is negative from 2147483648 on.
+abbrev pub be32 : (a b c d : ℕ) → ℕ
+be32 a b c d = a * 16777216 + b * 65536 + c * 256 + d
+
+-- `Says max bytes s`: with bodies of at most `max` bytes, `s` is what `bytes` says. This is the claim to read.
+pub data Says (max : ℕ) : List ℕ → Step → Type 0 where
+  short_header : (bytes : List ℕ) → length bytes < 5 → Says max bytes more
+  short_body : (type a b c d : ℕ) (have : List ℕ)
+      → 4 ≤ be32 a b c d
+      → be32 a b c d < 2147483648
+      → be32 a b c d ≤ max + 4
+      → length have + 4 < be32 a b c d
+      → Says max (type ∷ a ∷ b ∷ c ∷ d ∷ have) more
+  bad_length : (type a b c d : ℕ) (have : List ℕ)
+      → (be32 a b c d < 4) ⊎ (2147483648 ≤ be32 a b c d)
+      → Says max (type ∷ a ∷ b ∷ c ∷ d ∷ have) under_four
+  -- whatever part of the body is there
+  over_limit : (type a b c d : ℕ) (have : List ℕ)
+      → be32 a b c d < 2147483648
+      → max + 4 < be32 a b c d
+      → Says max (type ∷ a ∷ b ∷ c ∷ d ∷ have) too_large
+  whole : (type a b c d : ℕ) (body rest : List ℕ)
+      → be32 a b c d ≡ length body + 4
+      → be32 a b c d < 2147483648
+      → length body ≤ max
+      → Says max (type ∷ a ∷ b ∷ c ∷ d ∷ (body ++ rest)) (message type body rest)
+
+-- ---- the function
+
+unfoldable pub after_header : (max type size : ℕ) (have : List ℕ) → Step
+after_header max type size have = cond (ltb size 4 || leb 2147483648 size) under_four (
+    cond (ltb max (size - 4)) too_large (
+      cond (ltb (length have) (size - 4)) more
+        (message type (take (size - 4) have) (drop (size - 4) have))))
+
+unfoldable pub step : (max : ℕ) (bytes : List ℕ) → Step
+step max [] = more
+step max [ _ ] = more
+step max [ _, _ ] = more
+step max [ _, _, _ ] = more
+step max [ _, _, _, _ ] = more
+step max (type ∷ a ∷ b ∷ c ∷ d ∷ have) = after_header max type (be32 a b c d) have
+
+-- ---- it says what the bytes say
+
+under_four_is : (max type size : ℕ) (have : List ℕ)
+    → (size < 4) ⊎ (2147483648 ≤ size)
+    → after_header max type size have ≡ under_four
+unfolding after_header
+under_four_is max type size have bad = grind
+
+too_large_is : (max type size : ℕ) (have : List ℕ)
+    → size < 2147483648
+    → max + 4 < size
+    → after_header max type size have ≡ too_large
+unfolding after_header
+too_large_is max type size have small over = grind
+
+more_is : (max type size : ℕ) (have : List ℕ)
+    → 4 ≤ size
+    → size < 2147483648
+    → size ≤ max + 4
+    → length have + 4 < size
+    → after_header max type size have ≡ more
+unfolding after_header
+more_is max type size have low small fits short = grind
+
+message_is : (max type size : ℕ) (body rest : List ℕ)
+    → size ≡ length body + 4
+    → size < 2147483648
+    → length body ≤ max
+    → after_header max type size (body ++ rest) ≡ message type body rest
+unfolding after_header
+message_is max type size body rest is small fits =
+    let n : size - 4 ≡ length body = omega in
+    rw n (grind (length-append body rest, take_left body rest, drop_left body rest))
+
+says_header : (max type a b c d : ℕ) (have : List ℕ)
+    → Says max (type ∷ a ∷ b ∷ c ∷ d ∷ have) (after_header max type (be32 a b c d) have)
+says_header max type a b c d have = low (dec_lt (be32 a b c d) 4)
+  where
+    Goal : Type 0
+    Goal = Says max (type ∷ a ∷ b ∷ c ∷ d ∷ have) (after_header max type (be32 a b c d) have)
+
+    cut : (body rest : List ℕ)
+        → have ≡ body ++ rest
+        → be32 a b c d ≡ length body + 4
+        → be32 a b c d < 2147483648
+        → length body ≤ max
+        → Goal
+    cut body rest e is small fits =
+        rw (e, message_is max type (be32 a b c d) body rest is small fits)
+          (whole type a b c d body rest is small fits)
+
+    there :
+        4 ≤ be32 a b c d
+        → be32 a b c d < 2147483648
+        → be32 a b c d ≤ max + 4
+        → Dec (length have + 4 < be32 a b c d)
+        → Goal
+    there l s f (yes short) =
+        rw (more_is max type (be32 a b c d) have l s f short)
+          (short_body type a b c d have l s f short)
+    there l s f (no long) =
+        let n = length-take_of_le (be32 a b c d - 4) have omega in
+        cut (take (be32 a b c d - 4) have) (drop (be32 a b c d - 4) have)
+          (sym (take-append-drop (be32 a b c d - 4) have)) (omega n) s (omega n)
+
+    fits : 4 ≤ be32 a b c d → be32 a b c d < 2147483648 → Dec (max + 4 < be32 a b c d) → Goal
+    fits l s (yes over) =
+        rw (too_large_is max type (be32 a b c d) have s over) (over_limit type a b c d have s over)
+    fits l s (no f) = there l s omega (dec_lt (length have + 4) (be32 a b c d))
+
+    high : 4 ≤ be32 a b c d → Dec (be32 a b c d < 2147483648) → Goal
+    high l (yes s) = fits l s (dec_lt (max + 4) (be32 a b c d))
+    high l (no s) =
+        let bad = inr omega in
+        rw (under_four_is max type (be32 a b c d) have bad) (bad_length type a b c d have bad)
+
+    low : Dec (be32 a b c d < 4) → Goal
+    low (yes l) =
+        rw (under_four_is max type (be32 a b c d) have (inl l))
+          (bad_length type a b c d have (inl l))
+    low (no l) = high omega (dec_lt (be32 a b c d) 2147483648)
+
+-- `step` answers every buffer rightly.
+pub step_says : (max : ℕ) (bytes : List ℕ) → Says max bytes (step max bytes)
+unfolding step
+step_says max [] = short_header _ omega
+step_says max [ x ] = short_header _ omega
+step_says max [ x, y ] = short_header _ omega
+step_says max [ x, y, z ] = short_header _ omega
+step_says max [ x, y, z, w ] = short_header _ omega
+step_says max (type ∷ a ∷ b ∷ c ∷ d ∷ have) = says_header max type a b c d have
+
+-- Nothing else is right: any `s` that the bytes say is the answer of `step`.
+pub says_step : (max : ℕ) (bytes : List ℕ) (s : Step) → Says max bytes s → step max bytes ≡ s
+unfolding step
+says_step max _ _ (short_header [] _) = refl
+says_step max _ _ (short_header [ _ ] _) = refl
+says_step max _ _ (short_header [ _, _ ] _) = refl
+says_step max _ _ (short_header [ _, _, _ ] _) = refl
+says_step max _ _ (short_header [ _, _, _, _ ] _) = refl
+says_step max _ _ (short_header (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) few) = absurd omega
+says_step max _ _ (short_body type a b c d have low small fits short) =
+    more_is max type (be32 a b c d) have low small fits short
+says_step max _ _ (bad_length type a b c d have bad) =
+    under_four_is max type (be32 a b c d) have bad
+says_step max _ _ (over_limit type a b c d have small over) =
+    too_large_is max type (be32 a b c d) have small over
+says_step max _ _ (whole type a b c d body rest is small fits) =
+    message_is max type (be32 a b c d) body rest is small fits
+
+-- So two readers that keep to `Says` agree on every buffer, also on where the first message ends.
+pub one_answer :
+    (max : ℕ) (bytes : List ℕ) (s t : Step) → Says max bytes s → Says max bytes t → s ≡ t
+one_answer max bytes s t p q = sym (says_step max bytes s p) ∙ says_step max bytes t q
+
+-- ---- a message as a server writes it
+
+abbrev pub written : (type : ℕ) (body : List ℕ) → List ℕ
+written type body =
+    let size = length body + 4 in
+    type ∷ (size / 16777216) ∷ (size / 65536 % 256) ∷ (size / 256 % 256) ∷ (size % 256) ∷ body
+
+be32_digits : (n : ℕ) → be32 (n / 16777216) (n / 65536 % 256) (n / 256 % 256) (n % 256) ≡ n
+be32_digits n = grind
+
+-- A message that fits is cut out exactly, and the bytes after it are left as they are.
+pub step_message : (max type : ℕ) (body rest : List ℕ)
+    → length body ≤ max
+    → length body + 4 < 2147483648
+    → step max (written type body ++ rest) ≡ message type body rest
+step_message max type body rest fits small =
+    let is = be32_digits (length body + 4) in
+    says_step max _ _ (whole type _ _ _ _ body rest is (omega is) fits)
+
+-- ---- bytes that come later
+
+-- They change no message, only what is left after it,
+pub message_stays : (max : ℕ) (bytes later : List ℕ) (type : ℕ) (body rest : List ℕ)
+    → Says max bytes (message type body rest)
+    → Says max (bytes ++ later) (message type body (rest ++ later))
+message_stays max _ later _ _ _ (whole type a b c d body rest is small fits) =
+    rw (append_assoc body rest later) (whole type a b c d body (rest ++ later) is small fits)
+
+-- and no refusal.
+pub under_four_stays : (max : ℕ) (bytes later : List ℕ)
+    → Says max bytes under_four
+    → Says max (bytes ++ later) under_four
+under_four_stays max _ later (bad_length type a b c d have bad) =
+    bad_length type a b c d (have ++ later) bad
+
+pub too_large_stays : (max : ℕ) (bytes later : List ℕ)
+    → Says max bytes too_large
+    → Says max (bytes ++ later) too_large
+too_large_stays max _ later (over_limit type a b c d have small over) =
+    over_limit type a b c d (have ++ later) small over

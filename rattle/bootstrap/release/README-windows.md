@@ -26,6 +26,7 @@ After unpacking, `SHA256SUMS` in the folder lists the sha256 of every other file
 ## What does not work yet
 
 - **No proofs.** `prove`, `theorem` and `verdict` refuse the Windows target, since nothing models Windows yet. A program made here has no verdict.
+- **A plain `.rt` file has no bounds or overflow check.** An index out of bounds does not stop the program, and an addition that overflows wraps. To have the checks, start the file with `#![dialect(Rust)]`, as `hello.rt` does, or name it `.rs`: there a bad index or an overflow panics. A `.rt` module that a `.rs` file declares is plain again unless it has the attribute.
 - **`--baseline` or `-O3` is required.** A build with neither, with `--incremental` or with `--watch` is refused for Windows. `-O3` reads `std\*.rtb` in place of `std\*.rto`; its code is made with no cache, so a build takes seconds longer than one with `--baseline`.
 - **Every build compiles the source again.** There is no cache. With `--baseline` the standard library is not compiled again; with `-O3` it is, and that is most of the time that the build takes.
 - **A program that is still running can't be built over.** The build stops with `can't remove OUT: Permission denied (os error 13)` before it reads anything. Close the program first.
@@ -43,6 +44,7 @@ On Windows Server 2025 Datacenter, version 10.0.26100, 64-bit, without administr
 | File | What it is |
 |---|---|
 | `rattle.exe` | the compiler for Windows |
+| `rattle_format.exe` | lays out Rattle source: `rattle_format FILE..` rewrites each file in place. It reads only files, prints `error: FILE: ...` for one that it refuses and leaves that file as it is. `cargo rattle fmt` runs it on a package and keeps CRLF line ends |
 | `rattle_host.dll` | the compiler's Rust half (AnTT and its facade), which `rattle.exe` loads. It contains the Microsoft C runtime, linked in statically (`+crt-static`, built with the Visual Studio build tools), so it needs only the Windows system DLLs. The runtime code is Microsoft's, under the terms of the Visual Studio build tools that built it, and is not covered by Apache 2.0 |
 | `std\` | the seven crates of the standard library (`core`, `os`, `access`, `heap`, `global`, `alloc`, `std`), compiled for Windows, as `.rti`, `.rtc`, `.rto` (for `--baseline`) and `.rtb` (for `-O3`) |
 | `build.cmd`, `hello.rt`, `examples\` | the command and the programs |

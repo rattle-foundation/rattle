@@ -1,0 +1,13 @@
+error: computing this constant faulted: DivisionByZero
+ --> hides_through_length.rt:6:1
+  |
+6 | const LEN: usize = 1 / 0;
+  | ^
+
+error: expected `u8`, found `bool`
+  --> hides_through_length.rt:22:5
+   |
+22 |     true
+   |     ^^^^
+
+found 2 errors

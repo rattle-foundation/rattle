@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const HEAD: &str = r#"from Prim.Native.Nat use ℕ, ◌≤◌
+from native.List use get_elem?
+from std.List use List, length
+from std.Logic use ◌≢◌
+from std.Option use some
 from std.Path use ◌≡◌
 from std.Bool use Bool, true, false, not, ◌&&◌
 
@@ -186,5 +190,59 @@ fn nested_record_fields() {
     refuses(
         "nested-unsat-bool",
         "record Outer : Type 0 where\n  inner : R1\n\ng : (o : Outer) × (o.inner.flag ≡ true × o.inner.flag ≡ false)\ng = grind\n",
+    );
+}
+
+/// A search through a list of nested records. The goal asks for an index, the element, the equation that puts it there and a
+/// statement about it; the context has all four. `grind` has to take the element from the equation, not build a record.
+const SEARCH: &str = r#"record Byte : Type 0 where
+  val : ℕ
+  mask : ℕ
+  known : Bool
+
+record Regs : Type 0 where
+  a : Byte
+  x : Byte
+  y : Byte
+
+record Machine : Type 0 where
+  regs : Regs
+  ram : List ℕ
+  pc : ℕ
+
+record Exec : Type 0 where
+  state : Machine
+  has_nmi : Bool
+
+record Watch : Type 0 where
+  active : Bool
+  lo : ℕ
+
+record Node : Type 0 where
+  exec : Exec
+  watch : Watch
+
+record Rule : Type 0 where
+  dir : ℕ
+  lo : ℕ
+
+abbrev Says : Rule → Node → ℕ → Type 0
+Says r n at = (n.exec.state.pc ≡ at) × (r.dir ≢ 0 → (n.watch.active ≡ true) × (n.watch.lo ≡ r.lo))
+
+abbrev Holds : Rule → Node → Node → Type 0
+Holds r sup sub = (at : ℕ) → Says r sub at → Says r sup at
+"#;
+
+#[test]
+fn a_found_element_is_taken_from_its_equation() {
+    admits(
+        "found-element",
+        &format!(
+            "{SEARCH}\nfound : (nodes : List Node) (target : Node) (j0 : ℕ) (w0 : Node)\n  \
+             → get_elem? nodes j0 ≡ some w0\n  → length w0.exec.state.ram ≡ 2048\n  \
+             → ((r : Rule) → Holds r w0 target)\n  \
+             → (j : ℕ) × (w : Node) × (get_elem? nodes j ≡ some w) × ((r : Rule) → Holds r w target)\n\
+             found nodes target j0 w0 e n h = grind\n"
+        ),
     );
 }

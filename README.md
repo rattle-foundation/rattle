@@ -47,9 +47,18 @@ curl -fsSL https://rattle-foundation.github.io/install.sh | sh
 cargo-rattle new hello && cd hello && cargo-rattle run && cargo-rattle prove
 ```
 
-The script checks the SHA-256 of the download and unpacks it in your home folder, without root. [By hand](https://rattle-foundation.github.io/install/#by-hand) works too.
+The script checks the SHA-256 of the download and unpacks it in your home folder, without root. [By hand](https://rattle-foundation.github.io/install/#by-hand) works too, and so do [Homebrew](https://brew.sh) and Docker:
+
+```sh
+brew install rattle-foundation/tap/rattle
+docker run --rm ghcr.io/rattle-foundation/rattle:light cargo-rattle --version
+```
+
+[How to use the images](https://github.com/rattle-foundation/containers) shows the way to a proof in a container and in GitHub Actions.
 
 Then write [your first proof](rattle/docs/FIRST-PROOF.md). The preview is early and nobody has audited it, so use it only on code that you trust.
+
+For more practice, [Proofs All the Way Down](https://proofsallthewaydown.com/) by Justin Leitgeb is an independent book with exercises, solutions and proofs you can try in your browser.
 
 <details>
 <summary><b>Windows</b></summary>
@@ -79,7 +88,7 @@ Windows may warn that the programs are not signed. Choose "More info", then "Run
 
 <br>
 
-AnTT, the proof checker, has [a package for Apple silicon](https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.2/antt-aarch64-macos.tar.gz). The compiler is being built in this repository, and [#192](https://github.com/rattle-foundation/rattle/issues/192) says who does what. Until then, it runs in [a Linux VM](antt/docs/building-on-macos.md).
+AnTT, the proof checker, runs on Apple silicon: `brew install rattle-foundation/tap/antt`, or take [the package](https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.2/antt-aarch64-macos.tar.gz). The compiler is being built in this repository, and [#192](https://github.com/rattle-foundation/rattle/issues/192) says who does what. Until then, it runs in [a Linux VM](antt/docs/building-on-macos.md).
 
 </details>
 

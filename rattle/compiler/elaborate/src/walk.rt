@@ -41,6 +41,7 @@ mod slices;
 mod splits;
 mod task;
 mod tasks;
+mod transmutes;
 mod turns;
 mod variants;
 

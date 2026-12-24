@@ -320,6 +320,8 @@ jobs:
         run: bash ../rattle/reference/mounts/generate.sh --check
       - name: The generated syntax types check
         run: ./target/release/antt check --no-cache ../rattle/reference/mounts/syntax_types/src
+      - name: The proof about the first PostgreSQL message checks
+        run: ./target/release/antt check --no-cache ../stack/postgres/src/framing/src
       - name: Check it again from the cache
         run: |
           ./target/release/antt check lib > out.txt 2>&1

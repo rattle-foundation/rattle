@@ -1,0 +1,29 @@
+ghost { from native.List use get_elem? };
+
+/// A packet is a version byte, a length in two bytes (high byte first), and then that many bytes.
+/// This reads the length, and says `None` if the packet is too short for what the length claims.
+#[total]
+fn payload_length(packet: &[u8]) -> Option<usize>
+    ensures fits { (n : ℕ) → result ≡ Some n → 3 + n ≤ length packet.now }
+    ensures value {
+        (n a b : ℕ) → result ≡ Some n → get_elem? packet.now 1 ≡ Some a → get_elem? packet.now 2 ≡ Some b
+            → n ≡ a * 256 + b
+    }
+    ensures short { length packet.now < 3 → result ≡ None }
+{
+    if packet.len() < 3 {
+        return None;
+    }
+    let length = packet[1] as usize * 256 + packet[2] as usize;
+    if 3 + length > packet.len() {
+        return None;
+    }
+    Some(length)
+}
+
+#[unconfined]
+fn main() {
+    println!("{:?}", payload_length(&[1, 0, 2, 7, 7]));
+    println!("{:?}", payload_length(&[1, 0, 9, 7, 7]));
+    println!("{:?}", payload_length(&[1]));
+}

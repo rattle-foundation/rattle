@@ -11,7 +11,7 @@
 /// dialect and target lines, `ghost` imports, `#[total]` and `#[never_panics]`, loop labels, and each
 /// `requires` or `ensures` clause, to the line where its braces close. It also leaves out each
 /// `impl Model for` or `impl<C: BlockCipher> Model for` block with its doc comment, and each `ghost NAME: TYPE;`
-/// line (the `ghost key` of a trait). When a clause of a trait function closes with `};`, the `;` of the
+/// line (the `ghost key` of a trait, or a ghost field of a struct that ends in a comma). When a clause of a trait function closes with `};`, the `;` of the
 /// function is put back on the line before, since the clause was what ended it. A `{` that is alone on its
 /// line goes back to the line before.
 fn without_clauses(rt: &str) -> Vec<String> {
@@ -35,7 +35,7 @@ fn without_clauses(rt: &str) -> Vec<String> {
             }
             continue;
         }
-        if text.starts_with("ghost ") && text.ends_with("};") && !text.starts_with("ghost {") {
+        if text.starts_with("ghost ") && (text.ends_with("};") || text.ends_with("},")) && !text.starts_with("ghost {") {
             after_attribute = true;
             continue;
         }
@@ -52,7 +52,7 @@ fn without_clauses(rt: &str) -> Vec<String> {
             after_attribute = true;
             continue;
         }
-        if text == "#[total]" || text == "#[never_panics]" {
+        if text == "#[total]" || text == "#[never_panics]" || text.starts_with("#[keyed_by(") {
             continue;
         }
         if after_attribute && line.is_empty() {

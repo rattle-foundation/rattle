@@ -281,6 +281,10 @@ gctr key nonce i x = gctr_blocks key nonce i x ((length x + 15) / 16)
 abbrev pub hash_key : List ℕ → List ℕ
 hash_key key = aes_encrypt key (zeros 16)
 
+-- The hash key that a `Gcm` holds is that of its key: what its type invariant says.
+abbrev pub hashed : (key h : List ℕ) → Type 0
+hashed key h = h ≡ hash_key key
+
 -- 7.1, steps 5 and 6: the tag T = GCTR_K(J0, GHASH_H(A, C)) with J0 = nonce || 0^31 || 1, which is the
 -- encryption of J0 XORed with the hash.
 abbrev pub gcm_tag : (key nonce aad ciphertext : List ℕ) → List ℕ

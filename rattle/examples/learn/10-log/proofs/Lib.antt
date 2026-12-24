@@ -1,0 +1,23 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, has_some
+from Rattle.log.specs use Sorted
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌++◌, Some, ◌≡◌, ◌⊎◌, inl, inr
+from native.List use elements, get_elem?, length, length-append
+
+pub sorted-push : (xs : List ℕ) (t : ℕ) → Sorted xs → ((l : ℕ) → get_elem? xs (length xs - 1) ≡ Some l → l ≤ t) → Sorted (xs ++ [ t ])
+sorted-push xs t sorted tail i j a b lt ga gb =
+  let inside : j < length xs + 1 = grind only (at_bound (xs ++ [ t ]) j gb, length-append xs [ t ]) in
+  let cases : (j < length xs) ⊎ (j ≡ length xs) = omega in
+  elim cases [
+    inl below ↦ sorted i j a b lt (grind only (ga, at_front xs [ t ] i (omega))) (grind only (gb, at_front xs [ t ] j below))
+  | inr end ↦
+      let ga2 : get_elem? xs i ≡ Some a = grind only (ga, at_front xs [ t ] i (omega)) in
+      let bt : b ≡ t = grind only (gb, at_back xs [ t ] j 0 (omega)) in
+      let last = has_some xs (length xs - 1) (omega) in
+      let before : (i < length xs - 1) ⊎ (i ≡ length xs - 1) = omega in
+      elim before [
+        inl lo ↦ omega only (sorted i (length xs - 1) a last.0 lo ga2 last.1, tail last.0 last.1, bt)
+      | inr eq ↦ omega only (tail a (grind only (ga2, eq)), bt) ] ]
+
+pub ruleset default_tactic = (auto, elements, sorted-push)

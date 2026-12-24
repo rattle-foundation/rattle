@@ -43,19 +43,29 @@ pub const MAX_PLAINTEXT: u64 = (1 << 36) - 32;
 pub const MAX_AAD: u64 = (1 << 61) - 1;
 
 /// A block cipher of 16-byte blocks, as `Gcm` needs it. `key` is the key that its blocks are encrypted under.
-trait BlockCipher {
+/// It is `pub` only so that the crate `aes` can implement it. What is proved of `Gcm` holds for a type that keeps
+/// this contract, so `Gcm` has to stay private: only `Aes` is shown to keep it.
+pub trait BlockCipher {
     /// One block.
     fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16];
+
+    /// A copy of the cipher that has the same key.
+    fn duplicate(&self) -> Self;
 
     /// Four blocks, one after the other.
     fn encrypt_blocks(&self, input: &[u8; 64]) -> [u8; 64];
 }
 
 /// The cipher key and `H`, the encryption of the zero block.
-#[derive(Clone)]
 struct Gcm<C: BlockCipher> {
     aes: C,
     h: [u8; 16],
+}
+
+impl<C: BlockCipher> Clone for Gcm<C> {
+    fn clone(&self) -> Gcm<C> {
+        Gcm { aes: self.aes.duplicate(), h: self.h }
+    }
 }
 
 impl<C: BlockCipher> Gcm<C> {
@@ -155,16 +165,6 @@ fn counter_blocks(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; 64] {
     blocks
 }
 // END gcm/src/gcm.rt
-
-impl BlockCipher for Aes {
-    fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
-        Aes::encrypt_block(self, block)
-    }
-
-    fn encrypt_blocks(&self, input: &[u8; 64]) -> [u8; 64] {
-        Aes::encrypt_blocks(self, input)
-    }
-}
 
 macro_rules! gcm_type {
     ($(#[$doc:meta])* $name:ident, $key_len:expr, $new:ident) => {

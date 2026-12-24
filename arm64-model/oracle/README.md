@@ -23,7 +23,7 @@ qemu-aarch64-static` runs `cpu.c` under `qemu-user`. **That is an emulator. It
 shows that the harness works and that the model agrees with qemu's reading of
 the manual; it is no evidence about a processor.**
 
-## What is compared
+## What the single-step test compares
 
 The 22 mnemonics of the model in 38 forms, 64-bit, each with its own edge
 values (0, 1, all ones, the sign bit, carry and overflow boundaries, shift
@@ -54,6 +54,76 @@ seen as copies of the sign: a bug in a high bit of one of these fields,
 which shows only for a far branch, is not found here. (Found in review by
 PrivacyOnion.)
 
-Not compared: 32-bit forms, shifts other than LSL, the inverted logical forms,
+Outside the single-step test: 32-bit forms, shifts other than LSL, the inverted logical forms,
 other loads and stores, vectors, floating point, and sequences of more than
 one instruction. The model decodes none of them, apart from the sequences.
+
+## Whole functions
+
+A single BL can land at the right address and still save the wrong return
+address. The single-step harness cannot see this because it uses X30 itself.
+Here a callee must return to an addition, and the caller must recover its own
+FP and LR from the stack before returning. Each call uses a 16-byte frame.
+
+Run from `arm64-model/` on Apple silicon or AArch64 Linux with Lean and `cc`.
+
+    lake build A64 A64Test a64-oracle a64-functions
+    python3 -I oracle/test_functions.py
+    python3 -I oracle/functions.py
+    python3 -I oracle/test_functions.py --plant
+
+The default run uses 64 functions and 128 pairs of inputs per function.
+For a longer run use `python3 -I oracle/functions.py --functions 512 --count 256 --seed 23`.
+The seed, function count and input count reproduce the sequence. The
+first 36 inputs per function include every pair from six edge values.
+The fixed functions include an empty body and 32 nested calls.
+
+[Functions.lean](../test/A64Test/Functions.lean) defines the input language.
+Each function takes unsigned 64-bit x and y. Operations change x, with
+arithmetic wrapping at 64 bits. The letters in a diagnostic mean
+
+| Letter | Operation |
+| --- | --- |
+| a, s, x | Add y, subtract y, or XOR with y |
+| f | XOR x with x shifted left 13 |
+| t | Multiply x by five |
+| m | Subtract y shifted left seven |
+| c | Call the rest of the program, then add y to the result |
+| - | Return x unchanged (empty program) |
+
+For example, `cta` with x = 3 and y = 7 calls a leaf that returns 3 × 5 + 7.
+The caller adds 7, restores the frame and returns 29. This is a test in
+[test_functions.py](test_functions.py).
+
+### What Lean proves
+
+[Calls.lean](../test/A64Test/Calls.lean) proves `A64Test.Functions.correct`
+by induction on the operations. Given the emitted words at the program
+counter and enough space below SP, fetching and decoding them with
+`A64.step` returns the specified result in X0 at the original return address.
+All other registers, SP, flags, code and memory outside the frames are
+preserved. `loadedImage` proves the array lookup used by the harness meets
+the load condition for every aligned base at which the words fit.
+
+### What the chip tests
+
+[functions.py](functions.py) emits assembly from a fixed vocabulary and
+links it with [observe.S](observe.S) and [functions.c](functions.c). The
+processor runs only these statically linked functions. The runner reads
+the words back from the executable. The driver checks the function name,
+case count, input pair and initial flags of each observation against the
+request, so a repeated result cannot stand in for a different case.
+[The checker](Functions.lean) rejects
+any difference from the Lean encoder before replaying the linked words at
+their actual addresses. It compares the result, X1, SP, FP, LR, flags and
+return destination to the model and the source calculation. Returning
+to the observation site is how the runner observes the final PC. It does
+not sample intermediate states or read memory below SP after a return.
+
+The test with `--plant` changes only the Lean model in temporary copies.
+It requires a mismatch for each change to BL, post-index LDP, STP and
+shifted ADD. A build failure does not count.
+
+The theorem covers this integer generator under the A64 model.
+Hardware agreement is sampled. The comparison does not establish the
+correctness of Rattle's MIR lowering, the system linker, or the processor.

@@ -1,0 +1,15 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.point.crate.given use insertion_point-given
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Some, ◌≡◌
+from native.List use get_elem?, length
+
+abbrev pub insertion_point {𝓁} : insertion_point-given {𝓁, _}
+insertion_point = record {
+  loop-low = λ now. (now.low ≤ now.high) × (now.high ≤ length now.items.now)
+    × ((j v : ℕ) → j < now.low → get_elem? now.items.now j ≡ Some v → v < now.key)
+    × ((v : ℕ) → get_elem? now.items.now now.high ≡ Some v → now.key ≤ v);
+  loop-low-measure = λ now. now.high - now.low;
+}

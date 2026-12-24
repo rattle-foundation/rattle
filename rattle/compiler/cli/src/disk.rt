@@ -335,6 +335,7 @@ fn append_from(path: &str, start: u64, bytes: &mut Vec<u8>) -> io::Result<usize>
 
 #[unconfined]
 pub fn write(path: &str, bytes: &[u8]) -> Result<(), String> {
+    files::forget(path);
     fs::write(path, bytes).map_err(|error| cannot("write", path, &error))
 }
 
@@ -351,6 +352,7 @@ pub fn remove_old(path: &str) -> Result<(), String> {
             "error: writing {path} would overwrite a source file"
         ));
     }
+    files::forget(path);
     match fs::remove_file(path) {
         // Another build may have removed it.
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(cannot("remove", path, &error)),
@@ -422,6 +424,7 @@ pub fn end_executable(
     outcome: Result<(), String>,
 ) -> Result<(), String> {
     drop(file);
+    files::forget(path);
     let outcome = outcome.and_then(|()| fs::rename(partial, path).map_err(|error| cannot(
         "write", path, &error,
     )));
@@ -465,6 +468,7 @@ fn write_each_and_tail(path: &str, head: &[Vec<u8>], tail: &[u8]) -> io::Result<
 
 #[unconfined]
 fn create(path: &str) -> io::Result<File> {
+    files::forget(path);
     OpenOptions::new()
         .write(true)
         .create(true)

@@ -147,7 +147,7 @@ fn extern_blocks() {
     );
     check(
         "extern {} extern \"C\" { fn f(); }",
-        "Broken [extern {}];Extern [\"C\"] [fn f();]; Expected(Quoted) at {",
+        "Broken [extern {}];Extern [\"C\"] [fn f();]; Unsupported(ExternAbi) at {",
     );
 }
 
@@ -236,8 +236,29 @@ fn abi_of<'a>(text: &'a str, item: Item<'_>) -> &'a str {
 
 #[test]
 fn an_extern_function_names_its_abi() {
-    check_error("extern fn f() {}", Error::Expected(TokenKind::Quoted));
-    check_error("type F = extern fn();", Error::Expected(TokenKind::Quoted));
+    let no_abi = Error::Unsupported(Feature::ExternAbi);
+    check_error("extern fn f() {}", no_abi);
+    check_error("pub unsafe extern fn f() {}", no_abi);
+    check_error("type F = extern fn();", no_abi);
+    check_error("extern { fn f(); }", no_abi);
+    check_error("#[link(name = \"c\")] unsafe extern { fn f(); }", no_abi);
+}
+
+#[test]
+fn an_attribute_with_a_path_is_an_attribute_macro() {
+    let refused = Error::Unsupported(Feature::AttributeMacro);
+    check_error("#[tokio::main] async fn main() {}", refused);
+    check_error("#[a::b::c] fn f() {}", refused);
+    check_error("#[tokio::test(flavor = \"x\")] async fn t() {}", refused);
+    check_error("#[ tokio :: test ] fn t() {}", refused);
+    check_error("#![tokio::main] fn t() {}", refused);
+    check_error("struct S { #[serde::skip] a: u8 }", refused);
+    // The tool paths that an attribute may have are not macros.
+    for text in ["#[clippy::pedantic] fn f() {}", "#[diagnostic::on_unimplemented(note = \"x\")] trait T {}"] {
+        assert!(syntax::parse_file(text).errors().is_empty(), "{text}");
+    }
+    // Anything else after the name is still a missing `]`.
+    check_error("#[a b] fn f() {}", Error::Expected(TokenKind::CloseBracket));
 }
 
 #[test]

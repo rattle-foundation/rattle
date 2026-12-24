@@ -260,9 +260,11 @@ def prove_crate(ctx, interfaces, codegen_interfaces, is_shared):
 
         # A harness reads the contracts, so its verdict needs a theorem that has their records.
         if ctx.attr.keeps_tests:
-            linked = _run_crate_step(ctx, "theorem", interfaces, codegen_interfaces, direct + [contracts], options, passed + [passed_on, records] + proofs, extension = "linked-theorem")
+            linked = _run_crate_step(ctx, "theorem", interfaces, codegen_interfaces, direct + [contracts], options + ["--then-typing"], passed + [passed_on, records] + proofs, extension = "linked-theorem")
     else:
+        # The typing step follows.
         options += ["--sliced"] if ctx.attr.sliced else []
+        options += ["--then-typing"]
         untyped = _run_crate_step(ctx, "theorem", interfaces, codegen_interfaces, direct + [contracts], options, passed + [passed_on, records] + proofs)
         arguments = ctx.actions.args().add_all(below, before_each = "--contracts").add(untyped)
         arguments.add_all(["--sliced"] if ctx.attr.sliced else [])

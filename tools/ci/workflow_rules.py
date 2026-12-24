@@ -250,6 +250,13 @@ def action_problems(name, text):
 
 
 def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    for name in argv:
+        if not Path(name).is_file():
+            print(f"workflow_rules.py: not a file: {name}", file=sys.stderr)
+            return 2
     files = [Path(a) for a in argv] or sorted((ROOT / ".github/workflows").glob("*.yml"))
     actions = [] if argv else sorted((ROOT / ".github/actions").glob("*/action.yml"))
     bad = []

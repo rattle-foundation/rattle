@@ -6,7 +6,7 @@
 //! The layout rules have no spec. Instead, [`format`] compares their output with its input, and
 //! that comparison is proved against `specs/Formatting.antt`.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "x86_64-windows")]
 
 ghost { from Rattle.format.specs.Formatting use IsReformatted };
 ghost { from RattleLemmas.Results use IfOk };

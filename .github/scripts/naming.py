@@ -24,6 +24,10 @@ ROOT = Path(__file__).resolve().parents[2]
 # What the license asks us to keep: the copyright line and the "Modified by" line.
 LICENSE_LINE = re.compile(r"Copyright \d{4}(?:-\d{4})? Open Rattle contributors|Modified by the Open Rattle contributors",
                           re.IGNORECASE)
+# In every text LICENSE_LINE matches, in lower case.
+LICENSE_WORDS = b"open rattle contributors"
+# The only characters outside ASCII that `re.IGNORECASE` takes for an ASCII letter (i, i, s and k), in UTF-8.
+ASCII_LOOKALIKES = tuple(c.encode() for c in "\u0130\u0131\u017f\u212a")
 
 
 def entries(text, key):
@@ -59,6 +63,33 @@ def names_to_check(files):
             yield path, parts[2][:-4]
 
 
+def quick_words(names):
+    """The lower-case bytes one of which is in each file that can hold a name, or None if bytes cannot tell.
+
+    LICENSE_WORDS is one of them, since taking a license line out can join the text around it into a name.
+    """
+    if all(name.isascii() and name.isprintable() for name in names):
+        return [LICENSE_WORDS, *(name.lower().encode() for name in names)]
+    return None
+
+
+def may_hold_a_name(raw, words):
+    """Whether a file's bytes need the exact search. False only if that search would find nothing."""
+    if words is None or (not raw.isascii() and any(c in raw for c in ASCII_LOOKALIKES)):
+        return True
+    lowered = raw.lower()
+    return any(word in lowered for word in words)
+
+
+def searched_text(raw):
+    """The text in which a name counts: none if it is not UTF-8, and without the license lines."""
+    try:
+        body = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    return LICENSE_LINE.sub("", body.replace("\r\n", "\n").replace("\r", "\n"))
+
+
 def check(root, files):
     text = (root / PROJECT / "NAMING.yaml").read_text(encoding="utf-8")
     words = {entry["word"] for entry in entries(text, "words")}
@@ -71,15 +102,19 @@ def check(root, files):
     retired = entries(text, "retired")
     rules = [(re.compile(re.escape(entry["name"]), re.IGNORECASE), set(entry["kept_only_in"]))
              for entry in retired]
+    any_name = re.compile("|".join(re.escape(entry["name"]) for entry in retired), re.IGNORECASE)
+    quick = quick_words([entry["name"] for entry in retired])
     matches = [[] for _ in rules]
     for path in files:
         if path == f"{PROJECT}/NAMING.yaml" or all(path in kept for _, kept in rules):
             continue
         try:
-            body = (root / path).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
-            body = ""
-        body = LICENSE_LINE.sub("", body)
+            raw = (root / path).read_bytes()
+        except (FileNotFoundError, IsADirectoryError):
+            raw = b""
+        body = searched_text(raw) if may_hold_a_name(raw, quick) else ""
+        if not (any_name.search(path) or any_name.search(body)):
+            continue
         for (pattern, kept), found in zip(rules, matches):
             if path not in kept and (pattern.search(path) or pattern.search(body)):
                 found.append(path)

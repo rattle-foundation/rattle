@@ -47,17 +47,24 @@ pub enum Feature {
     /// `r#` before a word that needs none, or that can't be a name.
     RawName,
     Union,
+    /// `#[tokio::main]`: an attribute with a path would be an attribute macro, and there are none.
+    AttributeMacro,
+    /// `extern fn` and `extern { .. }`, where rustc takes the ABI `"C"`.
+    ExternAbi,
+    /// A letter that is not ASCII, in a name.
+    NonAsciiName,
 }
 
 impl Error {
     /// Some tokens are wrong wherever they stand, which says more than what was expected.
     /// `before` ends with the previous token, and `rest` starts with this one.
     pub(crate) fn at_token(self, found: TokenKind, before: &[u8], rest: &[u8]) -> Error {
-        use TokenKind::{Dot, DotDot, Reserved, SlashStar, Unknown};
+        use TokenKind::{ColonColon, Dot, DotDot, Reserved, SlashStar, Unknown};
 
         Error::Unsupported(match (self, found) {
             (_, Reserved) => Feature::Keyword,
             (_, SlashStar) => return Error::UnclosedComment,
+            (_, Unknown) if starts_with_letter(rest) => Feature::NonAsciiName,
             (_, Unknown) => return Error::UnknownCharacter,
 
             _ if self.takes_name() && found.is_contract_word() => {
@@ -73,6 +80,9 @@ impl Error {
                 Feature::Union,
             (Error::ExpectedItem, _) if rest.starts_with(b"union ") => Feature::Union,
             (_, TokenKind::Pound) if before.ends_with(b"r") => Feature::RawName,
+            (Error::Expected(TokenKind::CloseBracket), ColonColon) if ends_with_attribute_name(before) =>
+                Feature::AttributeMacro,
+            (Error::Expected(TokenKind::Quoted), _) if ends_with_extern(before) => Feature::ExternAbi,
 
             _ => return self,
         })
@@ -93,6 +103,51 @@ fn ends_with_union(text: &[u8]) -> bool {
     match text.strip_suffix(b"union") {
         Some([.., last]) => last.is_ascii_whitespace()
             || matches!(*last, b'{' | b'}' | b';' | b']'),
+        Some([]) => true,
+        None => false,
+    }
+}
+
+/// Whether the text starts with a letter that is not ASCII, such as `é`. Nothing else starts a name there.
+fn starts_with_letter(rest: &[u8]) -> bool {
+    let length = match rest.first() {
+        Some(first) if *first >= 0xF0 => 4,
+        Some(first) if *first >= 0xE0 => 3,
+        Some(first) if *first >= 0xC0 => 2,
+        _ => return false,
+    };
+    let Some(bytes) = rest.get(..length) else {
+        return false;
+    };
+    match std::str::from_utf8(bytes) {
+        Ok(text) => match text.chars().next() {
+            Some(letter) => letter.is_alphabetic(),
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// Whether the text ends in `#[` or `#![`, and then the first word of a name, as in `#[tokio`.
+fn ends_with_attribute_name(before: &[u8]) -> bool {
+    let mut text = before;
+    for _ in 0..before.len() {
+        match text.split_last() {
+            Some((last, head)) if last.is_ascii_alphanumeric() || *last == b'_' => text = head,
+            _ => break,
+        }
+    }
+    let Some(text) = text.trim_ascii_end().strip_suffix(b"[") else {
+        return false;
+    };
+    let text = text.trim_ascii_end();
+    text.strip_suffix(b"!").unwrap_or(text).trim_ascii_end().ends_with(b"#")
+}
+
+/// Whether the text ends in the word `extern`.
+fn ends_with_extern(before: &[u8]) -> bool {
+    match before.strip_suffix(b"extern") {
+        Some([.., last]) => !(last.is_ascii_alphanumeric() || *last == b'_'),
         Some([]) => true,
         None => false,
     }

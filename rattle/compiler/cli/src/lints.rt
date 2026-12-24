@@ -12,10 +12,14 @@
 //! | `always_true` | an `ensures` that is `⊤`, has the same text on both sides of `≡` or `↔`, or compares two numerals truly |
 //! | `unmet_requires` | a `requires` with a conjunct that is `⊥`, compares a term with itself by `≢`, `<` or `>`, or compares two numerals falsely |
 //! | `shadowed_constant` | an `elim` arm whose pattern names a `const` of the crate, so it binds a new variable |
+//! | `unqualified_constructor` | an `elim` arm whose pattern holds a bare name like `Green`, which binds a variable and tests nothing |
+//! | `io_without_always` | a function that has an `io` clause and no `always io`, which then allows any IO |
+//! | `blind_equality` | an `ensures` that says two values equal whose type is a cell, a lock, an atomic, a waker or a C function pointer: any two are equal |
 //! | `unmentioned_result` | a function with `ensures` clauses, none of which says a word of `result` (only with `--lint-contracts-more`) |
+//! | `unmentioned_new` | a `&mut` parameter whose `.old` an `ensures` clause names but whose `.new` none does (only with `--lint-contracts-more`) |
 //!
 //! `#[allow(NAME, reason = "WHY")]` on the function, or on the impl, trait or module around it, silences one lint.
-//! `weak_contract` names all four. Without a reason, it silences nothing.
+//! `weak_contract` names all eight. Without a reason, it silences nothing.
 
 use crate::render;
 use base::{SourceFile, Span};
@@ -27,6 +31,19 @@ const ALWAYS_TRUE: u8 = 1;
 const UNMET_REQUIRES: u8 = 2;
 const SHADOWED_CONSTANT: u8 = 4;
 const UNMENTIONED_RESULT: u8 = 8;
+const UNQUALIFIED_CONSTRUCTOR: u8 = 16;
+const UNMENTIONED_NEW: u8 = 32;
+const IO_WITHOUT_ALWAYS: u8 = 64;
+const BLIND_EQUALITY: u8 = 128;
+
+/// The types that a clause cannot look into: the heads of their paths. Any two values of one are equal there.
+const BLIND_TYPES: [&str; 11] = [
+    "Cell", "RefCell", "OnceCell", "Mutex", "RwLock", "OnceLock", "LazyCell", "LazyLock", "TakeOnce", "Waker",
+    "extern",
+];
+
+/// The names that a clause may use bare as constructors.
+const PRELUDE_CONSTRUCTORS: [&str; 4] = ["Some", "None", "Ok", "Err"];
 
 /// The relations that the text of a clause may be built of, and so decide.
 const RELATIONS: [&str; 7] = ["≡", "≢", "<", ">", "≤", "≥", "↔"];
@@ -117,6 +134,7 @@ pub fn warnings_in(
     is_more: bool,
 ) -> Vec<Warning> {
     let mut found = Vec::new();
+    let imported = imported_names(original);
     let mut pending: Vec<Pending<'_>> = Vec::new();
     let items = file.file().items();
     for index in 0..items.len() {
@@ -130,7 +148,7 @@ pub fn warnings_in(
         let members = match next.item.kind() {
             ItemKind::Function(function) => {
                 if !next.item.is_async() {
-                    check_function(function, source, constants, is_more, silenced, &mut found);
+                    check_function(function, source, constants, &imported, is_more, silenced, &mut found);
                 }
                 None
             }
@@ -152,6 +170,7 @@ fn check_function(
     function: Function<'_>,
     source: &SourceFile,
     constants: &BTreeSet<String>,
+    imported: &BTreeSet<String>,
     is_more: bool,
     silenced: u8,
     found: &mut Vec<Warning>,
@@ -159,11 +178,25 @@ fn check_function(
     let name = function.name().bare();
     let clauses = function.clauses();
     let (mut first_ensures, mut has_ensures, mut mentions_result) = (None, false, false);
+    let (mut has_star, mut ensures_text) = (false, Vec::new());
+    let (mut first_io, mut has_always) = (None, false);
+    let blind = blind_names(function, source);
     for index in 0..clauses.len() {
         let clause = clauses.element(index);
         let (keyword, text) = (clause.keyword().as_str(), clause.text());
         let is_plain = !clause.has_star() && clause.name().map_or(true, |it| it.as_str() != "io");
         let words = words_of(text.as_str());
+        has_star = has_star || clause.has_star();
+        if clause.name().is_some_and(|it| it.as_str() == "io") {
+            if keyword == "always" {
+                has_always = true;
+            } else if first_io.is_none() {
+                first_io = Some(text.span());
+            }
+        }
+        if keyword == "ensures" && !clause.has_star() {
+            ensures_text.extend(words.iter().cloned());
+        }
         if keyword == "ensures" {
             has_ensures = true;
             if first_ensures.is_none() {
@@ -213,6 +246,66 @@ fn check_function(
                 });
             }
         }
+        if is_plain && keyword == "ensures" && silenced & BLIND_EQUALITY == 0 {
+            for pair in blind_equalities(&words, &blind) {
+                found.push(Warning {
+                    span: text.span(),
+                    message: format!(
+                        "warning[blind_equality]: this `ensures` clause of `{name}` says {pair} are equal, but a clause \
+                         cannot look into that type, so any two of them are equal and it says nothing\n\
+                         note: say what you know of them another way, for example by what `{name}` did to them"
+                    ),
+                });
+            }
+        }
+        if silenced & UNQUALIFIED_CONSTRUCTOR == 0 {
+            for bare in bare_constructors(&words, imported) {
+                found.push(Warning {
+                    span: text.span(),
+                    message: format!(
+                        "warning[unqualified_constructor]: in this clause of `{name}`, `{bare}` in a pattern is no \
+                         constructor here, so it binds a new variable and the arm matches any value\n\
+                         note: write `types.{bare}` for a variant of this crate, or start the name with a \
+                         lower-case letter if it is a variable"
+                    ),
+                });
+            }
+        }
+    }
+
+    if silenced & IO_WITHOUT_ALWAYS == 0
+        && !has_always
+        && name != "main"
+        && let Some(span) = first_io
+    {
+        found.push(Warning {
+            span,
+            message: format!(
+                "warning[io_without_always]: `{name}` has an `io` clause but no `always io`, so it may do any IO \
+                 at all\nnote: add `always io {{ … }}` saying which IO it may do, for example `always io {{ io.log ≡ io.old }}` \
+                 for none"
+            ),
+        });
+    }
+
+    if is_more
+        && silenced & UNMENTIONED_NEW == 0
+        && !has_star
+        && !returns_a_borrow(function, source)
+        && let Some(span) = first_ensures
+    {
+        for changed in changed_parameters(function, source) {
+            if names_word(&ensures_text, &changed, "old") && !names_word(&ensures_text, &changed, "new") {
+                found.push(Warning {
+                    span,
+                    message: format!(
+                        "warning[unmentioned_new]: the `ensures` clauses of `{name}` speak of `{changed}.old` but none says \
+                         what `{changed}` becomes, so a caller learns nothing of it afterwards\nnote: say it, for example \
+                         `{changed}.new ≡ …`; or silence this where the new value does not matter"
+                    ),
+                });
+            }
+        }
     }
 
     if is_more
@@ -231,6 +324,68 @@ fn check_function(
             , stronger_ensures(function, source)),
         });
     }
+}
+
+/// The names of the parameters and of the result whose type a clause cannot look into.
+fn blind_names(function: Function<'_>, source: &SourceFile) -> Vec<String> {
+    let mut blind = Vec::new();
+    let (parameters, names) = (function.parameters(), parameter_names(function, source));
+    for index in 0..parameters.len() {
+        if let Parameter::Pattern { ty: Some(ty), .. } = parameters.element(index)
+            && is_blind(source.find_snippet(0, ty.span()).unwrap_or(""))
+            && let Some(name) = names.get(index)
+        {
+            blind.push(name.clone());
+        }
+    }
+    if let Some(ty) = function.result()
+        && is_blind(source.find_snippet(0, ty.span()).unwrap_or(""))
+    {
+        blind.push(String::from("result"));
+    }
+    blind
+}
+
+/// Whether a type, past its references, has one of the blind heads.
+fn is_blind(ty: &str) -> bool {
+    let mut rest = ty.trim();
+    while let Some(after) = rest.strip_prefix('&') {
+        rest = after.trim_start();
+        if rest.starts_with('\'') {
+            rest = rest.find(char::is_whitespace).and_then(|at| rest.get(at..)).unwrap_or("").trim_start();
+        }
+        rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
+    }
+    let head: String = rest.chars().take_while(|it| it.is_ascii_alphanumeric() || *it == '_').collect();
+    BLIND_TYPES.contains(&head.as_str()) || head.starts_with("Atomic")
+}
+
+/// The conjuncts `A ≡ B` of a clause where both are names of blind values, as `` `a` and `b` ``.
+fn blind_equalities(words: &[String], blind: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for part in split_at_top(unwrapped(words), "×") {
+        let part = unwrapped(part);
+        if part.len() == 3
+            && part.get(1).is_some_and(|it| it == "≡" || it == "↔")
+            && let (Some(left), Some(right)) = (part.first(), part.get(2))
+        {
+            let (left, right) = (value_name(left.as_str()), value_name(right.as_str()));
+            if left != right && blind.iter().any(|it| it.as_str() == left) && blind.iter().any(|it| it.as_str() == right) {
+                found.push(format!("`{left}` and `{right}`"));
+            }
+        }
+    }
+    found
+}
+
+/// A word without its `.old`, `.new` or `.now`.
+fn value_name(word: &str) -> &str {
+    for suffix in [".old", ".new", ".now"] {
+        if let Some(bare) = word.strip_suffix(suffix) {
+            return bare;
+        }
+    }
+    word
 }
 
 /// The names of the parameters, as written.
@@ -380,7 +535,11 @@ fn silenced_by_attribute(attribute: &str) -> u8 {
             "unmet_requires" => named |= UNMET_REQUIRES,
             "shadowed_constant" => named |= SHADOWED_CONSTANT,
             "unmentioned_result" => named |= UNMENTIONED_RESULT,
-            "weak_contract" => named |= 15,
+            "unqualified_constructor" => named |= UNQUALIFIED_CONSTRUCTOR,
+            "unmentioned_new" => named |= UNMENTIONED_NEW,
+            "io_without_always" => named |= IO_WITHOUT_ALWAYS,
+            "blind_equality" => named |= BLIND_EQUALITY,
+            "weak_contract" => named |= 255,
             other => {
                 if let Some(value) = other.strip_prefix("reason") {
                     let value = value.trim_start();
@@ -623,6 +782,78 @@ pub fn never_true(words: &[String]) -> Option<&'static str> {
 /// The names of crate constants that an `elim` arm's pattern uses. Each is a new variable there.
 pub fn shadowed_constants(words: &[String], constants: &BTreeSet<String>) -> Vec<String> {
     let mut found = Vec::new();
+    for pattern in patterns_of(words) {
+        for word in pattern {
+            if constants.contains(word) && !found.contains(word) {
+                found.push(word.clone());
+            }
+        }
+    }
+    found
+}
+
+/// The bare names in patterns that start with a capital and are no constant: a constructor of the prelude
+/// or one that the file imports is no fault, anything else binds a variable.
+pub fn bare_constructors(words: &[String], imported: &BTreeSet<String>) -> Vec<String> {
+    let mut found = Vec::new();
+    for pattern in patterns_of(words) {
+        for word in pattern {
+            if is_bare_constructor(word)
+                && !PRELUDE_CONSTRUCTORS.contains(&word.as_str())
+                && !imported.contains(word)
+                && !found.contains(word)
+            {
+                found.push(word.clone());
+            }
+        }
+    }
+    found
+}
+
+fn is_bare_constructor(word: &str) -> bool {
+    word.chars().next().is_some_and(|it| it.is_ascii_uppercase())
+        && word.chars().all(|it| it.is_ascii_alphanumeric() || it == '_')
+        && word.chars().any(|it| it.is_ascii_lowercase())
+}
+
+/// The names that the file's `use` lines bring in.
+fn imported_names(text: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("use ") || line.contains(" use ") {
+            for word in line.split(|it: char| !(it.is_ascii_alphanumeric() || it == '_')) {
+                if is_bare_constructor(word) {
+                    names.insert(String::from(word));
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Whether the words hold `NAME.SUFFIX`, with anything after it.
+fn names_word(words: &[String], name: &str, suffix: &str) -> bool {
+    let wanted = format!("{name}.{suffix}");
+    words.iter().any(|it| it == &wanted || it.starts_with(&format!("{wanted}.")))
+}
+
+/// Whether the result's type holds a reference, a lifetime or a handle that carries the borrow on: then the
+/// parameter's new state is the result's to say.
+fn returns_a_borrow(function: Function<'_>, source: &SourceFile) -> bool {
+    let Some(ty) = function.result() else {
+        return false;
+    };
+    let text = source.find_snippet(0, ty.span()).unwrap_or("");
+    text.contains('&')
+        || text.contains('\'')
+        || ["Iter", "Entry", "Drain", "Guard", "Mut", "Cursor", "Splice", "Lend", "impl", "dyn"]
+            .iter()
+            .any(|it| text.contains(it))
+}
+
+/// The left sides of the arms of each `elim` in the words.
+fn patterns_of(words: &[String]) -> Vec<&[String]> {
+    let mut found = Vec::new();
     for (at, word) in words.iter().enumerate() {
         if word != "elim" {
             continue;
@@ -638,11 +869,7 @@ pub fn shadowed_constants(words: &[String], constants: &BTreeSet<String>) -> Vec
             let Some(arrow) = top_level(arm).into_iter().find(|it| arm.get(*it).is_some_and(|w| w == "↦")) else {
                 continue;
             };
-            for word in arm.get(..arrow).unwrap_or(&[]) {
-                if constants.contains(word) && !found.contains(word) {
-                    found.push(word.clone());
-                }
-            }
+            found.push(arm.get(..arrow).unwrap_or(&[]));
         }
     }
     found

@@ -5,6 +5,7 @@
 
 use super::Progress;
 use crate::Error;
+use crate::collect::tests::PREFIX;
 use crate::error::Outcome;
 use crate::macros::is_built_in;
 use crate::names::Target;
@@ -19,6 +20,12 @@ pub(super) fn check_alias(items: &Items, progress: &Progress<'_, '_>) -> Outcome
         && (progress.as_macro.is_some() || may_be_derivable(items, progress.as_type))
     {
         return Err((alias.span(), Error::DuplicateName));
+    }
+    if let Some(alias) = progress.import.name
+        && alias.as_str().starts_with(PREFIX)
+        && alias.as_str() != progress.import.last_name()
+    {
+        return Err((alias.span(), Error::ReservedName));
     }
     Ok(())
 }

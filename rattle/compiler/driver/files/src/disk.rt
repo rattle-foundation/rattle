@@ -2,8 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::Files;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::sync::Mutex;
+
+/// What each path held when it was first read (`None` if it wasn't there), as two 64-bit hashes and the length.
+static READ: Mutex<BTreeMap<String, Option<(u64, u64, usize)>>> = Mutex::new(BTreeMap::new());
+
+/// A path that two reads saw differently.
+static CHANGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The operating system's files. A proof knows nothing about what they hold.
 #[derive(Clone, Copy)]
@@ -17,8 +25,72 @@ impl Files for Disk {
     #[partial]
     #[unconfined]
     fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        fs::read(path).map_err(simplify)
+        let outcome = fs::read(path).map_err(simplify);
+        note(path, &outcome);
+        outcome
     }
+}
+
+#[unconfined]
+fn sums(bytes: &[u8]) -> (u64, u64, usize) {
+    // FNV-1a from two starting points: this catches an edit, and doesn't stand against a forger.
+    let (mut first, mut second) = (0xcbf2_9ce4_8422_2325_u64, 0x8422_2325_cbf2_9ce4_u64);
+    for byte in bytes {
+        first = (first ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        second = (second ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
+    }
+    (first, second, bytes.len())
+}
+
+#[partial]
+#[unconfined]
+fn note(path: &str, outcome: &io::Result<Vec<u8>>) {
+    let seen = match outcome {
+        Ok(bytes) => Some(sums(bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(_) => return,
+    };
+    let (mut all, mut changed) = (READ.lock(), CHANGED.lock());
+    match all.get(path) {
+        Some(earlier) if *earlier != seen => changed.push(String::from(path)),
+        Some(_) => {}
+        None => {
+            all.insert(String::from(path), seen);
+        }
+    }
+}
+
+/// A step that writes or removes a path itself, such as its own output, is not edited by another.
+#[partial]
+#[unconfined]
+pub fn forget(path: &str) {
+    let (mut all, mut changed) = (READ.lock(), CHANGED.lock());
+    all.remove(path);
+    changed.retain(|it| it.as_str() != path);
+}
+
+/// A file that a read saw, and that is another now, or that two reads saw differently. Call it just before
+/// a step answers.
+#[partial]
+#[unconfined]
+pub fn edited() -> Option<String> {
+    let (all, changed) = (READ.lock(), CHANGED.lock());
+    if let Some(path) = changed.first() {
+        return Some(path.clone());
+    }
+    for (path, seen) in all.iter() {
+        let now = fs::read(path.as_str()).map_err(simplify);
+        let same = match (&now, seen) {
+            (Ok(bytes), Some(sum)) => sums(bytes) == *sum,
+            (Err(error), None) => error.kind() == ErrorKind::NotFound,
+            // A file that can't be read now, as a folder or by its mode, was another one then.
+            _ => false,
+        };
+        if !same {
+            return Some(path.clone());
+        }
+    }
+    None
 }
 
 /// A directory where a file is wanted, or the reverse, counts as not found.

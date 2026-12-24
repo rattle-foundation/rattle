@@ -1,0 +1,12 @@
+{
+  "name": "door",
+  "version": "0.1.0",
+  "crates": {
+    "door": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

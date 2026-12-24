@@ -6,7 +6,7 @@ Calendar dates, UTC offsets, time zones, RFC 3339 and HTTP dates in plain Rust, 
 |---|---|---|
 | `calendar` | `Date`, `Weekday`, `is_leap`, `days_in_month`, `days_from_civil`, `civil_from_days` | The proleptic Gregorian calendar; `Date::new` refuses days that do not exist; `nth_weekday` finds "the second Sunday of March" (5 means the last) |
 | `duration` | `Duration` | ISO 8601 durations `PnYnMnDTnHnMnS` (and `PnW` alone): parse and format, seconds only without years and months, added to a date with the month's end clamped |
-| `zone` | `Offset`, `Zone`, `Local`, `ZoneError` | `Zone::tzif` reads a compiled zone file (version 1 to 4); `Zone::posix` reads a rule such as `EST5EDT,M3.2.0,M11.1.0`; `Zone::fixed` is one offset |
+| `zone` | `Offset`, `Zone`, `Local`, `ZoneError` | `Zone::tzif` reads a compiled zone file (version 1 to 4); `Zone::posix` reads a rule such as `EST5EDT,M3.2.0,M11.1.0`, its days written `Mm.w.d`, `Jn` or `n`; `Zone::fixed` is one offset |
 | `http` | `format`, `parse` | HTTP dates (RFC 9110 section 5.6.7), all three formats read, one written. Moved here from `files`, which re-exports it |
 | `pattern` | `format`, `parse` | A `DateTime` written by a pattern of strftime-like fields; unknown fields, out-of-range values and trailing text are refused |
 | (root) | `DateTime` | An instant with its offset: `from_unix`, `in_zone`, `new`, `unix`, `date`, `time`, `rfc3339`, `parse_rfc3339` |
@@ -101,7 +101,6 @@ in an `i64`.
 - **Leap seconds.** A zone file that lists them is refused, as with Unix time.
 - **Years before 0000 or after 9999** in `DateTime`: RFC 3339 has four digits for the year. `Date` itself has no limit.
 - **Month and weekday names in other languages** (only English names are known).
-- **Julian-day rules** (`Jn` and `n` in a POSIX rule): `zic` writes `Mm.w.d` for every zone in the database.
 
 ## Tests
 

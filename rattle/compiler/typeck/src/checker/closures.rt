@@ -668,6 +668,16 @@ pub(super) fn is_checked_late(arguments: Arguments<'_>, index: usize) -> bool {
     false
 }
 
+/// Whether a closure is written among the arguments.
+pub(super) fn has_closure(arguments: Arguments<'_>) -> bool {
+    for index in 0..arguments.len() {
+        if is_closure(arguments.element(index)) {
+            return true;
+        }
+    }
+    false
+}
+
 #[inline]
 fn has_closure_at(arguments: Arguments<'_>, index: usize) -> bool {
     index < arguments.len() && is_closure(arguments.element(index))

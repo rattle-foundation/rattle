@@ -1,0 +1,100 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A constant that fails doesn't hide the errors of the bodies, and nothing is made from its crate.
+
+use crate::edits::build;
+use driver::Session;
+use engine::Mode;
+use files::Memory;
+use limits::{CompilationConfig, EffortConfig};
+use pool::Pool;
+
+const ROOT: &str = "src/lib.rt";
+
+fn open(mode: Mode) -> Session {
+    Session::new(
+        mode,
+        "std",
+        CompilationConfig::default(),
+        EffortConfig::default(),
+        Vec::new(),
+        &[],
+    )
+}
+
+/// Where each error starts, as the crate gives them. Nothing may be made from the crate, however it is asked.
+fn starts_of(text: &str) -> Vec<u32> {
+    let (mut files, pool) = (Memory::new(), Pool::new(1));
+    files.insert(ROOT, text.as_bytes().to_vec());
+    let mut session = open(Mode::OneShot);
+    session.load(&files, ROOT, &pool).expect("it loads");
+    let Err(errors) = session.check(&pool) else {
+        panic!("it compiles");
+    };
+    assert!(session.check(&pool).is_err());
+    assert!(session.check_declarations(&pool).is_err());
+    assert!(session.interface(&pool).is_err());
+    assert!(session.codegen_interface(&pool).is_err());
+    assert!(session.bodies(&pool).is_err());
+    assert!(session.object(&pool).is_err());
+    errors.iter().map(|it| it.span().start()).collect()
+}
+
+fn at(text: &str, part: &str) -> u32 {
+    u32::try_from(text.find(part).expect("the text has it")).expect("it is small")
+}
+
+#[test]
+fn a_failed_constant_leaves_the_bodies_checked() {
+    let text = "
+fn first() -> u8 { true }
+const BAD: u8 = 1 / 0;
+fn second() -> bool { 1u8 }
+";
+    let starts = starts_of(text);
+    assert_eq!(starts.len(), 3);
+    assert!(starts[0] > at(text, "fn first") && starts[0] < at(text, "const BAD"));
+    assert_eq!(starts[1], at(text, "const BAD"));
+    assert!(starts[2] > at(text, "fn second"));
+}
+
+#[test]
+fn a_constant_that_reads_a_failed_one_is_not_told_again() {
+    let text = "
+const BAD: u8 = 1 / 0;
+const NEXT: u8 = BAD + 1;
+const LAST: u8 = NEXT;
+fn reads() -> u8 { BAD + NEXT + LAST }
+";
+    assert_eq!(starts_of(text), vec![at(text, "const BAD")]);
+}
+
+#[test]
+fn a_body_that_needs_a_failed_length_gives_no_error_of_its_own() {
+    let text = "
+const LEN: usize = 1 / 0;
+fn takes(array: [u8; LEN]) -> u8 { array[0] }
+fn gives() -> [u8; LEN] { [0; LEN] }
+fn wrong() -> u8 { true }
+";
+    let starts = starts_of(text);
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[0], at(text, "const LEN"));
+    assert!(starts[1] > at(text, "fn wrong"));
+}
+
+#[test]
+fn a_session_resolves_once_the_constant_is_mended() {
+    let (mut files, mut session) = (Memory::new(), open(Mode::Incremental));
+    let bad = "const BAD: u8 = 1 / 0;\nfn wrong() -> u8 { true }\n";
+    files.insert(ROOT, bad.as_bytes().to_vec());
+    assert!(build(&mut session, &files).is_err());
+    assert!(build(&mut session, &files).is_err());
+
+    let good = "const BAD: u8 = 1;\nfn right() -> u8 { BAD }\n";
+    files.insert(ROOT, good.as_bytes().to_vec());
+    let clean = build(&mut open(Mode::OneShot), &files);
+    assert!(clean.is_ok());
+    assert_eq!(build(&mut session, &files), clean);
+}

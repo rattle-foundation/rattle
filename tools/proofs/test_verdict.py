@@ -79,6 +79,16 @@ class Judge(unittest.TestCase):
         self.assertEqual(v, "FAIL")
         self.assertEqual(targets["antt check reference"]["status"], "fail")
 
+    def test_antt_checks_that_did_not_run_are_incomplete_never_pass(self):
+        start = {"name": "antt", "status": "start", "note": "", "t": 0}
+        fail = {"name": "antt", "status": "fail", "note": "bazel build @antt_src//:antt failed", "t": 1}
+        for phases in ([start, fail], [start]):       # the build failed; the driver died inside the checks
+            for targets in ({"//:a": t("pass")}, {}):
+                col = collected(targets, selected=len(targets), allt=1, phases=phases)
+                self.assertEqual(self.judge(col)[0], "INCOMPLETE")
+        ran = collected({"//:a": t("pass")}, phases=[start, {"name": "antt", "status": "ok", "note": "", "t": 1}])
+        self.assertEqual(self.judge(ran)[0], "PASS-FULL")
+
 
 class State(unittest.TestCase):
     def test_main_keeps_what_a_scoped_run_did_not_run(self):

@@ -271,6 +271,10 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
             }
             b"iCCP" => {
                 before_idat("an iCCP chunk after IDAT")?;
+                // Refused before it is inflated: a small chunk can hold 16 MiB, and a file any number of chunks.
+                if colour.icc.is_some() {
+                    return Err(Error::Invalid("a second iCCP chunk"));
+                }
                 colour.icc = Some(profile(data)?);
             }
             b"sRGB" => colour.srgb = true,

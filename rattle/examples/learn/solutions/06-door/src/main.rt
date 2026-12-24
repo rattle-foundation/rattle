@@ -1,0 +1,47 @@
+#[derive(Clone, Copy)]
+enum Event {
+    Open,
+    Close,
+    Lock,
+    Unlock,
+    Toggle,
+}
+
+#[derive(Clone, Copy)]
+struct Door {
+    open: bool,
+    locked: bool,
+}
+
+/// The bad state is a door that is open and locked at once.
+#[total]
+fn step(door: Door, event: Event) -> Door
+    requires { door.open ≡ true → door.locked ≡ false }
+    ensures { result.open ≡ true → result.locked ≡ false }
+{
+    match event {
+        Event::Open => if door.locked { door } else { Door { open: true, ..door } },
+        Event::Close => Door { open: false, ..door },
+        Event::Lock => if door.open { door } else { Door { locked: true, ..door } },
+        Event::Unlock => Door { locked: false, ..door },
+        Event::Toggle => if door.open { Door { open: false, ..door } } else if door.locked { door } else { Door { open: true, ..door } },
+    }
+}
+
+/// Whatever the events are, and in whatever order, the door never ends up open and locked.
+#[total]
+fn run(events: &[Event]) -> Door
+    ensures { result.open ≡ true → result.locked ≡ false }
+{
+    let mut door = Door { open: false, locked: false };
+    for &event in events {
+        door = step(door, event);
+    }
+    door
+}
+
+#[unconfined]
+fn main() {
+    let door = run(&[Event::Open, Event::Lock, Event::Close, Event::Lock, Event::Open]);
+    println!("open: {}, locked: {}", door.open, door.locked);
+}

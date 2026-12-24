@@ -32,6 +32,7 @@ pub struct Logic {
     folders: Vec<(String, String, String, Vec<u8>)>,
     axioms: Vec<String>,
     checked: Option<String>,
+    step_limit: Option<u64>,
 }
 
 impl Logic {
@@ -42,7 +43,13 @@ impl Logic {
             folders: Vec::new(),
             axioms: Vec::new(),
             checked: checked.map(|path| String::from(path)),
+            step_limit: None,
         }
+    }
+
+    #[never_panics]
+    pub fn set_step_limit(&mut self, steps: u64) {
+        self.step_limit = Some(steps);
     }
 
     /// A library may import those that were added before it. See [`Project::hold_folder`] for its files.
@@ -117,6 +124,9 @@ impl Prover {
         panics_only_if { AnttMayPanic }
     {
         let mut project = Project::new();
+        if let Some(steps) = self.logic.step_limit {
+            project.set_step_limit(steps);
+        }
         for (library, folder, paths, bytes) in &self.logic.folders {
             project.add_folder(library, folder);
             project.hold_folder(library, paths, bytes);

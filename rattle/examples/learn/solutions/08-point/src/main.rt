@@ -1,0 +1,41 @@
+ghost { from native.List use get_elem? };
+
+/// The place where `key` goes to keep `items` in order: the first item that is not below it.
+#[total]
+fn insertion_point(items: &[u32], key: u32) -> usize
+    requires { specs.Sorted items.now }
+    ensures bound { result ≤ length items.now }
+    ensures before { (j v : ℕ) → j < result → get_elem? items.now j ≡ Some v → v < key }
+    ensures here { (v : ℕ) → get_elem? items.now result ≡ Some v → key ≤ v }
+{
+    let mut low = 0;
+    let mut high = items.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if items[mid] < key {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// Whether `key` is in `items`.
+#[total]
+fn contains(items: &[u32], key: u32) -> bool
+    requires { specs.Sorted items.now }
+    ensures yes { result ≡ true → (i : ℕ) × (get_elem? items.now i ≡ Some key) }
+    ensures no { result ≡ false → (i : ℕ) → get_elem? items.now i ≢ Some key }
+{
+    let at = insertion_point(items, key);
+    at < items.len() && items[at] == key
+}
+
+#[unconfined]
+fn main() {
+    let items = [2, 3, 5, 7, 11, 13];
+    println!("{}", insertion_point(&items, 7));
+    println!("{}", insertion_point(&items, 8));
+    println!("{}", insertion_point(&items, 99));
+}

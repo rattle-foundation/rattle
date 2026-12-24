@@ -1,0 +1,12 @@
+{
+  "name": "order",
+  "version": "0.1.0",
+  "crates": {
+    "order": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

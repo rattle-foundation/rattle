@@ -19,3 +19,8 @@ pub fn links_windows() -> bool {
 pub fn splits_at_backslash() -> bool {
     false
 }
+
+/// What a user can do when the system refuses the memory that the compiler asks for.
+pub fn how_to_get_memory() -> &'static str {
+    "raise the limit on it (ulimit -v), or let the system overcommit memory"
+}

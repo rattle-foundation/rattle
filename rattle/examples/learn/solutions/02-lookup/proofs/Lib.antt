@@ -1,0 +1,5 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use elements
+
+-- `elements` knows that a list has nothing at a place past its end.
+pub ruleset default_tactic = (auto, elements)

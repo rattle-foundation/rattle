@@ -87,6 +87,8 @@ pub enum Error {
 
     UnknownAttribute,
     ReservedHelper,
+    /// An import gives a name that the test harness reads as its own.
+    ReservedName,
     MalformedAttribute,
     RepeatedDialect,
     MisplacedAttribute,
@@ -351,6 +353,7 @@ impl Error {
             Error::UnknownAttribute => "unknown attribute",
             Error::ReservedHelper =>
                 "a derive's helper can't have the name of a built-in attribute",
+            Error::ReservedName => "a name that starts with `__test_` is the test harness's, so an import can't give it",
             Error::MalformedAttribute => "this attribute has the wrong form",
             Error::RepeatedDialect => "this module already has a dialect",
             Error::MisplacedAttribute => "this attribute can't go here",

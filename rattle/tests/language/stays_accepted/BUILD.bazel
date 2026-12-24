@@ -1,0 +1,33 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# What the refusals of `tests/errors` must leave alone, with a theorem and a verdict. Don't regenerate an
+# output with the compiler that it tests.
+[
+    program_test(
+        name = name,
+        srcs = [name + ".rt"],
+        output = name + ".stdout",
+        root = name + ".rt",
+        deps = ["//library/std"],
+    )
+    for name in [
+        "constant_patterns",
+        "imports",
+    ]
+]
+
+# `transmute` owes its ghost goals in every proof (`transmute-*-ghosts`), on the release as well, so this
+# program has no theorem; and the interpreter doesn't run a transmuted function pointer. The refusal of
+# the elaborator is checked all the same: the casts get through it.
+program_test(
+    name = "fn_pointer_casts",
+    srcs = ["fn_pointer_casts.rt"],
+    interpret = False,
+    output = "fn_pointer_casts.stdout",
+    proved = False,
+    root = "fn_pointer_casts.rt",
+    deps = ["//library/std"],
+)

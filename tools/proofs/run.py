@@ -84,9 +84,10 @@ def log(*a):
 
 # ---- the plan: git only ----------------------------------------------------------------------------------------------
 def make_plan(base, head, everything):
-    tree_paths = git("ls-tree", "-r", "--name-only", head).splitlines()
+    tree_paths = [p for p in git("ls-tree", "-r", "-z", "--name-only", head).split("\0") if p]
     build_dirs = {p.rsplit("/", 1)[0] if "/" in p else "" for p in tree_paths if p.rsplit("/", 1)[-1] in ("BUILD.bazel", "BUILD")}
-    changed = [] if everything else git("diff", "--name-only", base, head).splitlines()
+    # -z: git quotes a non-ASCII path otherwise; --no-renames: a file moved away must still reach its package
+    changed = [] if everything else [p for p in git("diff", "-z", "--name-only", "--no-renames", base, head).split("\0") if p]
     plan = reach.make_plan(changed, tree_paths, lambda d: d in build_dirs, "everything requested (--all)" if everything else None)
     return plan, changed, tree_paths
 

@@ -8,6 +8,19 @@ to name what moved by more than a limit.
     python3 tools/bench/compare.py results/BASE.json results/HEAD.json --limit 2.0
     python3 -m unittest discover -s tools/bench -p 'test_*.py'
 
+## Each night
+
+On Linux, with the compiler in `rattle/build/rattle`:
+
+    (cd rattle && bazel build --output_groups=code //library/{core,os,access,heap,global,alloc,std})
+    python3 tools/bench/nightly.py --results DIR
+
+This measures `suite.json` (six programs: their builds at `-O3` without proofs, and their runs), compares with the
+last night that passed, and ends in `PASS` or `FAIL`. Keep `DIR` from one night to the next. A night fails when
+something is more than 2% slower, fails or is gone; after a failure, delete `DIR/baseline.json` to accept the new
+numbers. The baseline moves with each night that passes, so several changes below 2% can add up unnoticed.
+The suite has no proofs yet.
+
 ## Suite file format
 
 A JSON object with optional `builds`, `programs`, and `proofs` maps. Each entry is a command list, a shell

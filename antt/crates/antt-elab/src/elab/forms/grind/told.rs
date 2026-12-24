@@ -205,6 +205,38 @@ impl Worded for FailsAt {
     }
 }
 
+/// The values at which the goal fails, as an instruction that a reader can follow: take these, and look.
+struct Counterexample<'a>(&'a FailsAt);
+
+impl Worded for Counterexample<'_> {
+    fn word(&self, to: &mut Wording) {
+        let at = self.0;
+        if at.values.is_empty() {
+            to.words("The hypotheses hold, and ").clause(at);
+            return;
+        }
+        for (i, TermAt { term, value }) in at.values.iter().enumerate() {
+            to.words(if i == 0 { "Take `" } else { ", `" })
+                .term(term)
+                .words("` = `")
+                .term(value)
+                .words("`");
+        }
+        if at.more > 0 {
+            to.words(", and ")
+                .number(at.more as u64)
+                .words(" more terms");
+        }
+        to.words(": the hypotheses hold, and the goal fails");
+        if let Some(part) = &at.part {
+            to.words(", since `").term(part).words("` does not hold");
+        }
+        if let Some(shut) = &at.shut {
+            to.clause(shut);
+        }
+    }
+}
+
 impl Count {
     pub(crate) fn word<'w>(
         &self,
@@ -291,7 +323,7 @@ impl Worded for Finding {
                     });
                     to.term(term).words("`");
                 }
-                to.words(". The hypotheses hold, and ").clause(&**at);
+                to.words(". ").clause(&Counterexample(at));
                 to.advice().words(match at.values.is_empty() {
                     true => "change the statement, or bring in a hypothesis that makes it hold",
                     false => "change the statement, or bring in a hypothesis that rules out the values shown",

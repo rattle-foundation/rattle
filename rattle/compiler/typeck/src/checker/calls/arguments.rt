@@ -100,7 +100,7 @@ impl<'src> Checker<'src> {
         }
 
         let result = signature[0];
-        self.anticipate(result, site.expected);
+        self.anticipate_call(result, site.expected, &signature[first..], site.arguments);
         if let Some(wanted) = site.expected {
             self.pass_to_parameters(signature, first, result, wanted);
         }

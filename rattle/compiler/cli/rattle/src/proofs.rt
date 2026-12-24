@@ -306,6 +306,15 @@ fn read_whole(
     Ok((inputs, contracts, interface))
 }
 
+/// Whether the crate's root is a `lib.rt` or `lib.rs`.
+#[never_panics]
+fn is_library_root(arguments: &Arguments<'_>) -> bool {
+    arguments.inputs.first().is_some_and(|path| {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        name == "lib.rt" || name == "lib.rs"
+    })
+}
+
 #[never_panics]
 fn given_twice(krate: &str) -> String {
     format!("error: there are two contracts files for `{krate}`")
@@ -358,6 +367,19 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     {
         return Err(String::from(
             "error: give the crate's own contracts or its specs, and not both",
+        ));
+    }
+    // A library's theorem rests on how its statics start, which only `typing` checks. A program's verdict does.
+    if !arguments.then_typing
+        && is_library_root(arguments)
+        && contracts.iter().any(
+            |it|
+                panics_only_if { ⊥ }
+            { it.krate() == arguments.crate_name },
+        )
+    {
+        return Err(String::from(
+            "error: a library's theorem isn't proved until its statics are typed: run the `typing` step on it, and give this step `--then-typing` to say so",
         ));
     }
     inputs.add_own_interfaces(arguments, pool)?;
@@ -542,11 +564,11 @@ pub fn verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
         note_space(config)?;
     }
 
-    list_axioms(arguments.output, &described)?;
     let written = if arguments.writes_mir {
+        list_axioms(arguments.output, &described)?;
         crate::proved::write_mir(arguments, verdict, ids)
     } else {
-        crate::proved::write_executable(arguments, &verdict, ids, config, pool)
+        crate::proved::write_executable(arguments, &verdict, ids, config, &described, pool)
     };
     if let Err(message) = written {
         disk::remove_old(&disk::axioms_beside(arguments.output))?;
@@ -732,6 +754,9 @@ fn logic_of(arguments: &Arguments<'_>, files: Vec<Files>) -> Result<Logic, Strin
     panics_only_if { AnttMayPanic }
 {
     let mut logic = Logic::new(arguments.checked_logic);
+    if let Some(steps) = arguments.proof_step_limit {
+        logic.set_step_limit(steps);
+    }
     for (word, Files { paths, bytes }) in arguments.logic.iter().zip(files) {
         let (library, folder) = name_and_path(word)?;
         logic.add(library, folder, paths, bytes);

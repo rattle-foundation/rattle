@@ -76,6 +76,7 @@ pub(crate) const DAMAGED: &str = "an interface is damaged";
 
 #[derive(Default)]
 pub struct Project {
+    pub(crate) step_limit: Option<u64>,
     pub(crate) folders: Vec<(String, PathBuf)>,
     pub(crate) hashed: Hashed,
     /// The folders' modules that are checked even if nothing imports them.
@@ -114,6 +115,11 @@ pub struct Project {
 }
 
 impl Project {
+    /// Sets the maximum number of AnTT steps for each task in this project.
+    pub fn set_step_limit(&mut self, steps: u64) {
+        self.step_limit = Some(steps);
+    }
+
     /// Adds a library that is read from disk, and checked only as far as it is imported.
     pub fn add_folder(&mut self, name: &str, folder: &str) {
         self.folders.push((name.to_string(), folder.into()));
@@ -322,6 +328,7 @@ impl Project {
     /// A copy with no file, generated module or interface.
     pub(crate) fn folders_alone(&self) -> Project {
         let mut project = Project {
+            step_limit: self.step_limit,
             folders: self.folders.clone(),
             hashed: self.hashed.clone(),
             axioms: self.axioms.clone(),

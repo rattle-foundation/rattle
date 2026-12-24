@@ -34,8 +34,14 @@ ORDER_BAD = "      - id: ask\n        env:\n          GH_TOKEN: ${{ github.token
 
 CONTROLS = [
     # --- plan.py: the mounts' source must select the AnTT proofs job
-    (CI + "plan.py", '"lib": bool(self.antt_lib or self.mounts or self.full),', '"lib": bool(self.antt_lib or self.full),',
+    (CI + "plan.py", '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.full),', '"lib": bool(self.antt_lib or self.postgres or self.full),',
      "test_plan", "test_the_reference_mounts_and_their_source_select_the_library_check_only"),
+    # --- plan.py: the PostgreSQL crate must select it too, for the framing proof, and the job must check that proof
+    (CI + "plan.py", '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.full),', '"lib": bool(self.antt_lib or self.mounts or self.full),',
+     "test_plan", ("test_the_postgres_crate_selects_the_library_check_and_no_antt_test",
+                   "test_a_green_ci_ok_needs_the_framing_proof_checked_never_a_silent_skip")),
+    (WF, '      - name: The proof about the first PostgreSQL message checks\n        run: ./target/release/antt check --no-cache ../stack/postgres/src/framing/src\n', "",
+     "test_plan", "test_the_antt_job_checks_the_framing_proof_with_the_checker_it_built"),
     # --- check.py: a failing step must not fill the summary past what GitHub takes
     ("tools/check.py", 'kept = [r if len(r) <= width else r[:width] + f" ... ({len(r) - width} more characters)" for r in rows[-lines:]]',
      "kept = list(rows[-lines:])", "test_steps", "test_one_huge_line_or_many_lines_stay_far_below_the_size_github_takes"),
@@ -43,7 +49,9 @@ CONTROLS = [
      "test_steps", "test_one_huge_line_or_many_lines_stay_far_below_the_size_github_takes"),
     # --- steps.py: a folder of tests that no job runs is not noticed, as those of cargo-rattle were not
     (CI + "steps.py", "    left = folders - run - set(BY_HAND)\n", "    left = set()\n",
-     "test_steps", "test_a_folder_of_tests_that_nobody_runs_is_found"),
+     "test_steps", ("test_a_folder_of_tests_that_nobody_runs_is_found", "test_a_workflow_that_only_names_the_folder_does_not_run_its_tests")),
+    (CI + "steps.py", 'r"test_[\\w-]*\\.py", workflows)', 'r"", workflows)',
+     "test_steps", "test_a_workflow_that_only_names_the_folder_does_not_run_its_tests"),
     # --- gate.py: the one required check
     # A required job that was skipped passes.
     (CI + "gate.py", "        elif job in required and result != PASSED:", "        elif job in required and result == \"failure\":",
@@ -436,6 +444,9 @@ CONTROLS = [
     # A share of almost nothing: every verdict is heavy.
     (CI + "bazel_select.py", "HEAVY_SHARE = 1 / 3\n", "HEAVY_SHARE = 0.05\n",
      "test_bazel_select", "test_a_verdict_that_reaches_less_than_a_third_of_the_packages_is_not_heavy"),
+    # A large workspace takes every shard, and the targets of the small ones are left out.
+    (CI + "bazel_select.py", "min(room - later, math.ceil(total / budget))", "min(room, math.ceil(total / budget))",
+     "test_bazel_select", "test_a_large_workspace_leaves_a_shard_for_each_small_one"),
     # The heavy shard is not counted in the cap of the shards.
     (CI + "bazel_select.py", "max(0, cap_kind - len(first))", "cap_kind",
      "test_bazel_select", "test_the_heavy_ones_are_one_shard_of_their_own_with_a_limit_of_their_own_and_it_comes_first"),
@@ -515,7 +526,8 @@ CONTROLS = [
     # A skipped compiler job is fine for ci-ok.
     (CI + "gate.py", '        elif job in required and result != PASSED:', '        elif job in required and result not in (PASSED, "skipped"):',
      "test_plan", ("test_a_green_ci_ok_needs_the_compiler_built_from_a_change_to_the_core_never_a_silent_skip",
-                  "test_a_skipped_tests_or_proofs_job_is_red_also_when_the_other_kind_is_all_there_is")),
+                  "test_a_skipped_tests_or_proofs_job_is_red_also_when_the_other_kind_is_all_there_is",
+                  "test_a_green_ci_ok_needs_the_framing_proof_checked_never_a_silent_skip")),
     # The Lean models are never required.
     (CI + "plan.py", '    if plan["lean"] and event != "merge_group":', '    if False:',
      "test_plan", "test_a_model_change_requires_the_lean_job"),
@@ -538,7 +550,8 @@ CONTROLS = [
     # A target that was never timed is free, so one shard takes everything.
     (CI + "bazel_select.py", '    return float(timings.get("defaults", {}).get(kind, DEFAULT_SECONDS[kind]))', "    return 0.0",
      "test_bazel_select", ("test_a_target_that_was_never_timed_is_not_free", "test_the_longest_measured_prefix_wins",
-                           "test_what_does_not_fit_is_left_out_and_never_dropped_silently", "test_the_summary_names_what_was_left_out")),
+                           "test_what_does_not_fit_is_left_out_and_never_dropped_silently", "test_the_summary_names_what_was_left_out",
+                           "test_a_large_workspace_leaves_a_shard_for_each_small_one")),
     # The proofs of the compiler are run as plain tests.
     (CI + "bazel_select.py", "                tests += [(ws, l) for l in labels if l not in proved]", "                tests += [(ws, l) for l in labels]",
      "test_bazel_select", ("test_the_members_of_the_proved_set_are_proofs_not_tests", "test_a_change_to_a_build_input_selects_everything",
@@ -571,6 +584,11 @@ CONTROLS = [
                             "test_brackets_that_do_not_balance_are_refused_and_balanced_ones_are_fine")),
     (CI + "workflow_rules.py", '        if not re.search(r"^\\s*(?:-\\s+)?shell:', '        if False and not re.search(r"^\\s*(?:-\\s+)?shell:',
      "test_workflow_rules", "test_a_run_step_without_a_shell_is_refused"),
+    # --- the walk over the crates in rattle/bootstrap/steps.sh
+    ("rattle/bootstrap/steps.sh", "for (i = n; i; --i)", "for (i = n; i > 1; --i)",
+     "test_bootstrap_crates", "test_a_small_graph_with_a_cycle_a_named_target_and_shared_crates"),
+    ("rattle/bootstrap/steps.sh", "count = split(line, words)", "count = 1; words[1] = line",
+     "test_bootstrap_crates", "test_a_small_graph_with_a_cycle_a_named_target_and_shared_crates"),
 ]
 
 COPY = [CI.rstrip("/"), "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh"]

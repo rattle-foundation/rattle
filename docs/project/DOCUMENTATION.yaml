@@ -29,4 +29,4 @@ body:
     docs/project/REDTEST-CHECKLIST.yaml: Every check and the planted bug that proves it can fail; written by .github/scripts/redtest_checklist.py, never by hand.
     docs/project/OWNERSHIP.yaml: Who may merge what; rules bound to the CODEOWNERS and trusted-base checks.
     docs/project/DEVELOPMENT-CHECKS.yaml: Every check script and what it does; floor_docs.py keeps the list equal to the folder.
-    tools/: Local guards for MISTAKES.yaml; tools/hooks/ is the git hooks folder (git config core.hooksPath tools/hooks).
+    tools/: Local guards for MISTAKES.yaml; tools/hooks/ is the git hooks folder (tools/hooks/install.sh copies them into .git/hooks).

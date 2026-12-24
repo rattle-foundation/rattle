@@ -21,3 +21,9 @@ globs = ["A64Test.+"]
 name = "a64-oracle"
 srcDir = "oracle"
 root = "Main"
+
+# Whole, linked functions on an AArch64 host.
+[[lean_exe]]
+name = "a64-functions"
+srcDir = "oracle"
+root = "Functions"

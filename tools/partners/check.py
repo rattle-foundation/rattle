@@ -75,12 +75,12 @@ mkdir -p /o/home
 ( m=0; while sleep 2; do s=$(ps -eo rss= | awk '{s+=$1} END{print s+0}'); [ "$s" -gt "$m" ] && { m=$s; echo $m > /tmp/peak; }; done ) &
 sp=$!
 t0=$(date +%s.%N)
-bazel --output_user_root=/o/$ROOT build $LABELS --repository_cache=/c/repo --jobs=$JOBS --local_resources=cpu=$JOBS --local_resources=memory=$MEM --noshow_progress > /tmp/log 2>&1
+bazel --output_user_root=/o/$ROOT build $MODULE_FLAG $LABELS --repository_cache=/c/repo --jobs=$JOBS --local_resources=cpu=$JOBS --local_resources=memory=$MEM --noshow_progress > /tmp/log 2>&1
 rc=$?
 t1=$(date +%s.%N); kill $sp 2>/dev/null
 if [ $rc = 0 ]; then
-  f=$(bazel --output_user_root=/o/$ROOT cquery "$FIRST" --repository_cache=/c/repo --output=files 2>/dev/null | head -1)
-  ex=$(bazel --output_user_root=/o/$ROOT info execution_root --repository_cache=/c/repo 2>/dev/null)
+  f=$(bazel --output_user_root=/o/$ROOT cquery $MODULE_FLAG "$FIRST" --repository_cache=/c/repo --output=files 2>/dev/null | head -1)
+  ex=$(bazel --output_user_root=/o/$ROOT info $MODULE_FLAG execution_root --repository_cache=/c/repo 2>/dev/null)
   [ -n "$f" ] && [ -f "$ex/$f" ] && cp "$ex/$f" /p/product
 fi
 echo "@@RUN@@ rc=$rc t0=$t0 t1=$t1 peak=$(cat /tmp/peak 2>/dev/null || echo 0)"
@@ -122,6 +122,11 @@ def parse_cmp(output):
     return int(m.group(1)), output.split("@@FIRST@@\n", 1)[1].splitlines()
 
 
+def module_flag(project):
+    """Use the package we mounted at /t, even if MODULE.bazel pins another compiler."""
+    return "--override_module=rattle=/t/rattle" if project["layout"] == "module" else ""
+
+
 def validate(doc):
     """Returns the projects of a parsed projects.json, or raises ValueError that says what is wrong."""
     names = set()
@@ -138,8 +143,8 @@ def validate(doc):
             raise ValueError(f"{p['name']}: address must be a plain https address of a repository")
         if not p["targets"]:
             raise ValueError(f"{p['name']}: targets is empty, so nothing would be built")
-        if p["layout"] not in ("third_party", "sibling"):
-            raise ValueError(f"{p['name']}: layout is third_party or sibling")
+        if p["layout"] not in ("third_party", "sibling", "module"):
+            raise ValueError(f"{p['name']}: layout is third_party, sibling or module")
         for target in p["targets"]:
             if not isinstance(target, list) or not target or not all(re.fullmatch(r"//[A-Za-z0-9_/.-]*:?[A-Za-z0-9_.+-]*", t) for t in target):
                 raise ValueError(f"{p['name']}: {target} has to be a list of Bazel labels")
@@ -372,10 +377,12 @@ def main(argv):
                                   f"cp /d/bazel /b/bazel && cd /w/{n} && /b/bazel --version", network=True, env=BAZEL_ENV | {"HOME": "/tmp"})
                         mounts = [(vol[i]["w"], "/w", False), (shared["tree"], "/t", True), (v["b"], "/b", True), (vol[i]["c"], "/c", False),
                                   (vol[i]["o"], "/o", False), (vol[i]["p"], "/p", False)]
-                        env = BAZEL_ENV | {"NAME": n, "ROOT": "run", "LABELS": " ".join(target), "FIRST": target[0], "JOBS": a.cpus,
+                        env = BAZEL_ENV | {"MODULE_FLAG": module_flag(p), "NAME": n, "ROOT": "run",
+                                           "LABELS": " ".join(target), "FIRST": target[0], "JOBS": a.cpus,
                                            "MEM": int(float(a.memory.rstrip("g")) * 1000 * 0.9)}
                         # network on: evaluates the project's MODULE.bazel and repository rules, which can run programs (see the top)
-                        d.box(mounts, f'mkdir -p /o/home && cd /w/{n} && bazel --output_user_root=/o/run fetch {" ".join(target)} '
+                        args = " ".join(filter(None, [module_flag(p), *target]))
+                        d.box(mounts, f'mkdir -p /o/home && cd /w/{n} && bazel --output_user_root=/o/run fetch {args} '
                                       "--repository_cache=/c/repo 2>&1 | tail -3", network=True, env=BAZEL_ENV, check=False)
                         run = run_line(d.box(mounts, BUILD, env=env, limits=True, check=False))
                         files, bazel = hashes(d.box([(vol[i]["p"], "/p", True), (v["b"], "/b", True)], HASH, argv=["product"], check=False))

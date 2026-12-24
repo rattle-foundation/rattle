@@ -16,7 +16,7 @@ mod layers;
 mod worker;
 
 use crate::batch::{Member, is_computable};
-use crate::checked::Gathering;
+use crate::checked::{Gathering, name_of};
 use crate::error::{Diagnostic, Error, Failure, Rule};
 use crate::evaluate::Loaded;
 use crate::imports::Imported;
@@ -82,6 +82,8 @@ pub struct Computing {
     pub(crate) reads: Vec<ItemId>,
     /// The ids of the parts that were made up for them.
     pub(crate) claims: Vec<Claim>,
+    /// The constants that failed, or that only failed because another did, if the crate has errors.
+    pub(crate) failed: HashSet<ItemId>,
 }
 
 /// Where an item is written.
@@ -131,6 +133,17 @@ pub fn find_computable(items: &Items, locations: &[Location<'_>]) -> Result<Vec<
     Ok(found)
 }
 
+/// Whether the item's header holds a number that no round has computed.
+pub(crate) fn has_stand_in(item: &Item) -> bool {
+    let table = item.table();
+    for index in 0..table.len() {
+        if matches!(table.head_at(Ty::from_index(index)), Head::Uncomputed(..)) {
+            return true;
+        }
+    }
+    false
+}
+
 fn add_stand_ins(item: &Item, out: &mut Vec<Found>) {
     let table = item.table();
     for index in 0..table.len() {
@@ -164,6 +177,7 @@ impl Computing {
             files: HashSet::new(),
             reads: Vec::new(),
             claims: Vec::new(),
+            failed: HashSet::new(),
         }
     }
 
@@ -301,11 +315,28 @@ pub fn awaited(scope: &Scope, id: ItemId, reads: &Option<Vec<ItemId>>) -> Option
     None
 }
 
+/// Why the crate did not resolve.
+#[derive(Drop)]
+pub enum Stopped {
+    /// The errors, and nothing is known beyond them.
+    Errors(Vec<Diagnostic>),
+    /// The headers resolved, but some constants failed. The scope is as far as it got.
+    Unfinished(Box<Unfinished>),
+}
+
+#[derive(Drop)]
+pub struct Unfinished {
+    pub(crate) scope: Scope,
+    pub(crate) members: Members,
+    /// The errors of the constants, in source order.
+    pub(crate) errors: Vec<Diagnostic>,
+}
+
 pub fn resolve_and_compute(
     session: &Session,
     for_headers: &Pool,
     for_constants: &Pool,
-) -> Result<(Scope, Members), Vec<Diagnostic>> {
+) -> Result<(Scope, Members), Stopped> {
     let (mut computed, mut wanted) = (HashMap::new(), Vec::new());
     let (mut guessing, mut written) = (Guessing::Allowed, None);
     let (mut fresh, mut last, mut short_rounds) = (None, None, 0);
@@ -331,7 +362,7 @@ pub fn resolve_and_compute(
             (computed, guessing) = (HashMap::new(), Guessing::Refused);
             continue;
         }
-        let (mut scope, members) = resolved?;
+        let (mut scope, members) = resolved.map_err(Stopped::Errors)?;
         let constants = scope.computing.written.clone();
         if computed.is_empty() {
             wanted = scope.computing.stand_ins.clone();
@@ -341,11 +372,11 @@ pub fn resolve_and_compute(
         }
         let has_all = computed.len() == wanted.len() && guessing != Guessing::Done;
         if has_all && !scope.computing.unmet.is_empty() {
-            return Err(macros::Placer::new(
+            return Err(Stopped::Errors(macros::Placer::new(
                 session,
                 &scope.expansions,
                 &scope.definitions,
-            ).place_all(&scope.computing.unmet));
+            ).place_all(&scope.computing.unmet)));
         }
         if constants.is_empty() && wanted.is_empty() {
             return Ok((scope, members));
@@ -371,17 +402,21 @@ pub fn resolve_and_compute(
         }
         if computed.len() == earlier {
             if !scope.computing.unmet.is_empty() {
-                return Err(macros::Placer::new(
+                return Err(Stopped::Errors(macros::Placer::new(
                     session,
                     &scope.expansions,
                     &scope.definitions,
-                ).place_all(&scope.computing.unmet));
+                ).place_all(&scope.computing.unmet)));
             }
             let errors = round.finish(session, &mut scope, &wanted);
             return if errors.is_empty() {
                 Ok((scope, members))
             } else {
-                Err(errors)
+                Err(Stopped::Unfinished(Box::new(Unfinished {
+                    scope,
+                    members,
+                    errors,
+                })))
             };
         }
 
@@ -480,13 +515,39 @@ impl<'a> Round<'a> {
         scope.computing.add_reads(&self.scratch.evaluation_reads);
         scope.computing.stand_ins = wanted.to_vec();
         scope.computing.claims = self.scratch.claims.clone();
+        scope.computing.failed = self.failed.clone();
+
+        // A constant that only failed because it needs another's value is not told again, unless
+        // that leaves nothing to tell.
+        let names = failed_names(scope, &self.failed);
+        let mut shown = Vec::new();
+        for (file, start, failure) in &self.errors {
+            if let Some(rest) = failure.without_follow_ons(&names, false) {
+                shown.push((*file, *start, rest));
+            }
+        }
+        if shown.is_empty() {
+            shown = self.errors.clone();
+        }
 
         let (placer, mut placed) = (
             macros::Placer::new(session, &scope.expansions, &scope.definitions),
             Vec::new(),
         );
-        for (file, start, failure) in &self.errors {
+        for (file, start, failure) in &shown {
             placer.add_failure(*file, *start, failure, &mut placed);
+        }
+        // A failed constant always leaves an error, so that nothing is made from the crate.
+        let mut failed: Vec<ItemId> = self.failed.iter().copied().collect();
+        failed.sort_unstable();
+        if placed.is_empty()
+            && let Some(&id) = failed.first()
+        {
+            let (module, start) = match scope.computing.sites.get(&id) {
+                Some(site) => (site.module, site.start()),
+                None => (ItemId::root(scope.definitions.krate()), 0),
+            };
+            placer.add_failure(module, start, &uncomputed(id, Span::new(0, 0)), &mut placed);
         }
         placed
     }
@@ -690,6 +751,16 @@ impl<'a> Round<'a> {
             self.errors.push((module, start, failure.clone()));
         }
     }
+}
+
+/// The names that an error says a constant failed in.
+pub(crate) fn failed_names(scope: &Scope, failed: &HashSet<ItemId>) -> HashSet<String> {
+    let items = scope.definitions.items();
+    let mut names = HashSet::new();
+    for &id in failed {
+        names.insert(String::from(name_of(items, &[], id).as_str()));
+    }
+    names
 }
 
 impl Site {

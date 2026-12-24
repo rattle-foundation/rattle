@@ -1435,7 +1435,10 @@ fn write_parts(
         rested_on: &|session, own, passed_on| resting.of_a_module(session, own, passed_on),
         name: &|k| names[k].to_string(),
         content: &|k| {
-            let rests_on = reports.get(names[k]).map_or(&[][..], |m| &m.rests_on);
+            // (as the file states it: what a module passes on whole is added to the list that is read, and the hash does not move for it)
+            let rests_on = reports.get(names[k]).map_or(&[][..], |m| {
+                m.rests_on_as_written.as_deref().unwrap_or(&m.rests_on)
+            });
             below::Stated::tie(contents[k].as_deref().unwrap_or_default(), rests_on)
         },
         encode: opts.item_encoder,
@@ -2198,6 +2201,18 @@ pub(crate) fn check_with_fault(
     check_faulted(src, module, resolve, opts, fault, Road::Alone).unwrap_or_else(|r| r.panic())
 }
 
+/// `e`, a refusal of the text of the root module `module`, which quotes nothing of it where its file is a symbolic link.
+fn root_text_refused(
+    e: crate::error::SyntaxError,
+    module: &str,
+    resolve: &mut Resolve<'_>,
+) -> ElabError {
+    let mut e = ElabError::from(e);
+    let path = resolve.read(module).ok().and_then(|it| it.path);
+    crate::project::quote_nothing_through_a_link(&mut e.message, path.as_deref());
+    e
+}
+
 fn check_faulted(
     src: &str,
     module: &str,
@@ -2220,7 +2235,8 @@ fn check_faulted(
                 .then(|| token::lex_with(src, token::Guests::none_on(stack)).ok())
                 .flatten();
             let comment_spans = colored.as_ref().map_or(Vec::new(), comments);
-            return stopped_at(e.into(), colored, None, comment_spans);
+            let e = root_text_refused(e, module, resolve);
+            return stopped_at(e, colored, None, comment_spans);
         }
     };
     let comment_spans = comments(&raw);
@@ -2230,7 +2246,7 @@ fn check_faulted(
         // again to keep the file colored in the editor
         Err(e) => {
             return stopped_at(
-                e.into(),
+                root_text_refused(e, module, resolve),
                 (opts.record_info)
                     .then(|| token::lex_with(src, guests).ok())
                     .flatten(),
@@ -2243,7 +2259,7 @@ fn check_faulted(
         Ok(c) => c,
         Err(e) => {
             return stopped_at(
-                e.into(),
+                root_text_refused(e, module, resolve),
                 opts.record_info.then_some(toks),
                 None,
                 comment_spans,
@@ -2811,6 +2827,9 @@ pub(crate) fn check_entry_file(
     };
     admit.settle_depends_on_holes(0, None);
     let rests_on = admit.axioms_under_its_own(from, &|of| of == module, &passed_on);
+    // (what it passes on whole is not among its items: C104)
+    let passes_whole: Vec<String> = modules_passed_on.iter().map(|(_, m)| m.clone()).collect();
+    let rests_on = rests::with_what_is_passed_on_whole(&modules, module, rests_on, &passes_whole);
     #[cfg(test)]
     {
         let spoiled = admit.cx().faulted(FaultAt::PackNotReadBack, module);

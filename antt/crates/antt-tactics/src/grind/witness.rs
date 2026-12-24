@@ -21,6 +21,9 @@ use std::rc::Rc;
 
 /// The steps for values before lemmas are taken, before the first split, and for the rest after a constant such as `0` or `[]`.
 const SHARES: [u64; 3] = [40_000, 300_000, 3_000];
+/// The steps that building a record field by field may take where nothing else was found. A record that can't be built then fails
+/// at once, and the candidates after it are still tried.
+const RECORD: u64 = 10_000;
 /// How many candidates are taken from what is in sight, and how many constructors a type may have whose constants are tried.
 const CANDIDATES: usize = 6;
 /// No greater numeral is tried; under a bound up to `FEW` each number is.
@@ -402,20 +405,28 @@ impl Search<'_, '_, '_> {
                         Err(Stop::Count(count)) if count != Count::Instances => {
                             return Err(Stop::Count(count));
                         }
-                        Err(_) => match at {
+                        Err(failed) => match at {
                             None => return Ok(Err(done)),
                             Some(at) => {
                                 let r_head = self.former(field);
                                 let r_holes = self.record_holes(r_head);
-                                return self
-                                    .fill_record(
+                                let built = self.a_try(RECORD, |s| {
+                                    s.fill_record(
                                         (it, &done),
                                         field,
                                         &r_holes,
                                         Filled::default(),
                                         at,
                                     )
-                                    .map(Ok);
+                                });
+                                return match built {
+                                    Ok(p) => Ok(Ok(p)),
+                                    Err(Stop::Count(count)) if count != Count::Instances => {
+                                        self.has_steps()?;
+                                        Err(failed)
+                                    }
+                                    Err(other) => Err(other),
+                                };
                             }
                         },
                     }
@@ -712,11 +723,12 @@ impl Search<'_, '_, '_> {
         if !self.witnesses.brief.0 && hole.is_some() && self.is_open_record(field) {
             let r_head = self.former(field);
             let r_holes = self.record_holes(r_head);
-            match self.fill_record((it, &done), field, &r_holes, Filled::default(), at) {
+            let built = self.a_try(RECORD, |s| {
+                s.fill_record((it, &done), field, &r_holes, Filled::default(), at)
+            });
+            match built {
                 Ok(p) => return Ok(p),
-                Err(Stop::Count(count)) if count != Count::Instances => {
-                    return Err(Stop::Count(count));
-                }
+                Err(Stop::Count(count)) if count != Count::Instances => self.has_steps()?,
                 _ => {}
             }
         }

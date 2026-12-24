@@ -108,7 +108,7 @@ class Base(unittest.TestCase):
         env = mock.patch.dict(os.environ, {}, clear=False)
         env.start()
         self.addCleanup(env.stop)
-        for name in ("RATTLE_COMPILER", "RATTLE_STD"):
+        for name in ("RATTLE_COMPILER", "RATTLE_STD", "CARGO_RATTLE_HOME", "XDG_CACHE_HOME", "LOCALAPPDATA"):
             os.environ.pop(name, None)
         path = mock.patch.dict(os.environ, {"PATH": str(self.tmp / "empty")})
         path.start()

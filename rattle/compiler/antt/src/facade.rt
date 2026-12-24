@@ -469,6 +469,11 @@ unsafe extern "Rust" {
         total_if { ⊤ }
         panics_only_if { AnttMayPanic };
 
+    #[rust_name = "Project::set_step_limit"]
+    pub safe fn set_step_limit(project: &mut Project, steps: u64)
+        total_if { ⊤ }
+        panics_only_if { AnttMayPanic };
+
     pub safe fn check(project: Project, cache: &str, threads: usize) -> Report
         total_if { ⊤ }
         panics_only_if { AnttMayPanic };

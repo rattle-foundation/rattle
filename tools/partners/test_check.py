@@ -28,6 +28,13 @@ class Tests(unittest.TestCase):
             projects = check.validate(json.load(f))
         self.assertEqual(projects[0]["name"], "bob")
 
+    def test_only_module_projects_override_the_compiler_pin(self):
+        for layout in ("third_party", "sibling", "module"):
+            project = dict(GOOD["projects"][0], layout=layout)
+            check.validate({"projects": [project]})
+            expected = "--override_module=rattle=/t/rattle" if layout == "module" else ""
+            self.assertEqual(check.module_flag(project), expected)
+
     def test_a_branch_instead_of_a_commit_is_refused(self):
         bad = json.loads(json.dumps(GOOD))
         bad["projects"][0]["commit"] = "main"
@@ -178,14 +185,15 @@ elif "@@FILE@@" in script:
 class TwoBuilds(unittest.TestCase):
     """Runs main() against a fake docker that only records its arguments: what do the two builds share?"""
 
-    def run_main(self, keep=False):
+    def run_main(self, keep=False, layout="third_party"):
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
             (t / "fake.py").write_text(FAKE, encoding="utf-8")
             members = [("rattle-x86_64-linux", "dir", None), ("rattle-x86_64-linux/rattle", "file", b"x")]
             pkg = t / "p.tar.gz"
             pkg.write_bytes(archive("w:gz", members))
-            (t / "list.json").write_text(json.dumps(GOOD), encoding="utf-8")
+            project = dict(GOOD["projects"][0], layout=layout)
+            (t / "list.json").write_text(json.dumps({"projects": [project]}), encoding="utf-8")
             log = t / "log.jsonl"
             import os
             os.environ["FAKE_LOG"] = str(log)
@@ -213,6 +221,18 @@ class TwoBuilds(unittest.TestCase):
                 one = [a for a in first if a.endswith(":" + path)]
                 two = [a for a in second if a.endswith(":" + path)]
                 self.assertTrue(one and two and one != two, path)
+
+    def test_module_projects_use_the_release_checkout_through_product_lookup(self):
+        status, calls, _ = self.run_main(layout="module")
+        self.assertEqual(status, 0)
+        flag = "--override_module=rattle=/t/rattle"
+        fetches = [c for c in calls if any(f" fetch {flag} //" in a for a in c)]
+        builds = [c for c in calls if check.BUILD in c]
+        self.assertEqual((len(fetches), len(builds)), (4, 4))
+        for call in builds:
+            self.assertIn("MODULE_FLAG=" + flag, call)
+        for command in ("build", "cquery", "info"):
+            self.assertIn(f" {command} $MODULE_FLAG ", check.BUILD)
 
     def test_the_fetch_containers_do_not_share_a_writable_volume_either(self):
         _, calls, _ = self.run_main()

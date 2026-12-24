@@ -36,6 +36,8 @@ pub struct Configuration {
     /// Whether `as` keeps a number's low bits in every file, as it does in a `.rs` file, when the number doesn't
     /// fit. Only a build that proves nothing says so.
     pub has_lossy_casts: bool,
+    /// Whether the crate is for Windows, so that `cfg` finds Windows' values of `target_os` and the rest.
+    pub is_windows: bool,
     /// The year of the edition that its `.rs` files are written for.
     pub edition: u16,
     /// What `env!` finds: each name, with its value.
@@ -52,6 +54,7 @@ impl Configuration {
             features: Vec::new(),
             has_debug_assertions: true,
             has_lossy_casts: false,
+            is_windows: false,
             edition: Configuration::NEWEST_EDITION,
             variables: Vec::new(),
             tests_below: Vec::new(),
@@ -60,7 +63,8 @@ impl Configuration {
 
     /// The conditions that hold in a file that can have any, as `cfg` takes them, in order.
     pub fn settings(&self) -> Vec<String> {
-        let mut settings = vec![String::from("unix")];
+        let family = if self.is_windows { "windows" } else { "unix" };
+        let mut settings = vec![String::from(family)];
         if self.has_debug_assertions {
             settings.push(String::from("debug_assertions"));
         }
@@ -70,7 +74,7 @@ impl Configuration {
         for feature in &self.features {
             settings.push(format!("feature=\"{feature}\""));
         }
-        for &(name, value) in TARGET_VALUES {
+        for &(name, value) in SHARED_VALUES.iter().chain(self.os_values()) {
             settings.push(format!("{name}=\"{value}\""));
         }
         settings.sort();
@@ -92,6 +96,11 @@ impl Configuration {
             }
         }
         found
+    }
+
+    /// The values that depend on the operating system.
+    fn os_values(&self) -> &'static [(&'static str, &'static str)] {
+        if self.is_windows { WINDOWS_VALUES } else { LINUX_VALUES }
     }
 
     fn has_feature(&self, name: &str) -> bool {
@@ -158,35 +167,49 @@ impl Conditions<'_> {
         Ok(match name {
             "test" => self.configuration.tests == Tests::Kept,
             "debug_assertions" => self.has_debug_assertions(),
-            "true" | "unix" => true,
+            "true" => true,
+            "unix" => !self.configuration.is_windows,
+            "windows" => self.configuration.is_windows,
             _ => false,
         })
     }
 }
 
-/// Each name with a value that holds in every crate. A name may have several.
-const TARGET_VALUES: &[(&str, &str)] = &[
+/// Each name with a value that holds in every crate, whatever its target. A name may have several.
+const SHARED_VALUES: &[(&str, &str)] = &[
     ("panic", "abort"),
     ("target_abi", ""),
     ("target_arch", "x86_64"),
     ("target_endian", "little"),
-    ("target_env", ""),
-    ("target_family", "unix"),
     ("target_has_atomic", "16"),
     ("target_has_atomic", "32"),
     ("target_has_atomic", "64"),
     ("target_has_atomic", "8"),
     ("target_has_atomic", "ptr"),
-    ("target_os", "linux"),
     ("target_pointer_width", "64"),
+];
+
+/// Those of `x86_64-linux`, which are `x86_64-unknown-linux-gnu`'s but for `target_env`.
+const LINUX_VALUES: &[(&str, &str)] = &[
+    ("target_env", ""),
+    ("target_family", "unix"),
+    ("target_os", "linux"),
     ("target_vendor", "unknown"),
+];
+
+/// Those of `x86_64-windows`, which are `x86_64-pc-windows-msvc`'s, since the Windows work targets MSVC first.
+const WINDOWS_VALUES: &[(&str, &str)] = &[
+    ("target_env", "msvc"),
+    ("target_family", "windows"),
+    ("target_os", "windows"),
+    ("target_vendor", "pc"),
 ];
 
 fn has_value(configuration: &Configuration, name: &str, value: &str) -> bool {
     if name == "feature" {
         return configuration.has_feature(value);
     }
-    for &(known, held) in TARGET_VALUES {
+    for &(known, held) in SHARED_VALUES.iter().chain(configuration.os_values()) {
         if known == name && held == value {
             return true;
         }

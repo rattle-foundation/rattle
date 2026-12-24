@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """workflow_rules.py: one planted fault for each rule, and the real workflows pass."""
 import sys
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -281,6 +282,30 @@ class Actions(unittest.TestCase):
             self.skipTest("this tree has no composite action yet")
         for f in files:
             self.assertEqual(W.action_problems(f.parent.name, f.read_text(encoding="utf-8")), [], f.name)
+
+
+class CommandLine(unittest.TestCase):
+    def run_script(self, *args):
+        return subprocess.run(
+            [sys.executable, "-B", str(Path(W.__file__).resolve()), *args],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_help_options_print_usage_and_exit_successfully(self):
+        for option in ("--help", "-h"):
+            with self.subTest(option=option):
+                result = self.run_script(option)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("workflow_rules.py", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_missing_file_is_a_one_line_usage_error(self):
+        result = self.run_script("missing-workflow-for-cli-test.yml")
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertEqual(len((result.stdout + result.stderr).splitlines()), 1)
 
 
 class WritePermission(unittest.TestCase):

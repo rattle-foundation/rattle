@@ -1,0 +1,12 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.search.crate.needs use node-covers-returns-clause-sem-goal
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub node-covers-returns-clause-sem {𝓁} : node-covers-returns-clause-sem-goal {𝓁}
+node-covers-returns-clause-sem known hres r w0 started st cost (hpc, hlo, hmeta) = grind

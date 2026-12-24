@@ -19,10 +19,11 @@ use crate::walk::places::Need;
 use crate::walk::task::Task;
 use crate::walk::tasks::{Tasks, then};
 use base::Span;
+use base::checked::to_u32;
 use body::BinaryOp;
 use typeck::Expr;
 use types::{Access, Head, LangItem, Origin, Ty};
-use walk::Preorder;
+use walk::{Preorder, Seen};
 
 impl<'a> Walk<'a> {
     pub(crate) fn compare(
@@ -56,12 +57,43 @@ impl<'a> Walk<'a> {
         ensures has { IfSome result (HasCallee self.new) }
     {
         let boolean = self.cx.types.boolean();
+        if self.has_written_part(ty) {
+            self.cx.report(span, Error::UnmatchableConstant);
+            return None;
+        }
         if self.cx.witness(LangItem::PartialEq, ty).is_some() {
             let (_, lawful) = self.find_method(span, LangItem::PartialEq, ty, None, boolean)?;
             return self.unless_written(span, lawful);
         }
         let (_, loose) = self.find_method(span, LangItem::LoosePartialEq, ty, Some(ty), boolean)?;
         self.unless_written(span, loose)
+    }
+
+    /// Whether a type that the constant holds, however deep in its fields, has an `==` that was written by hand.
+    /// A pattern compares field by field, so rustc refuses such a constant, and a derived `==` on the whole is no help.
+    fn has_written_part(&mut self, ty: Ty) -> bool
+        requires known { IsReady self.old × HasTy self.old ty }
+        ensures keeps { Keeps self.old self.new }
+    {
+        let (mut walk, mut seen) = (Preorder::new(ty), Seen::new());
+        while let Some(part) = walk.next() {
+            if !seen.is_new(part) {
+                continue;
+            }
+            if let Some(witness) = self.cx.witness(LangItem::PartialEq, part)
+                && self.has_written_impl(&[witness])
+            {
+                return true;
+            }
+            let variants = match self.cx.definition(part) {
+                Some(it) => it.variants().len(),
+                None => 1,
+            };
+            for variant in 0..variants {
+                walk.enter(self.cx.fields(part, to_u32(variant)).as_slice());
+            }
+        }
+        false
     }
 
     fn unless_written(&mut self, span: Span, equals: Callee) -> Option<Callee>

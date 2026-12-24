@@ -27,7 +27,8 @@ pub from Rattle.typeck.crate.invariants.Checker.Calls.FunctionValues {𝓁} use
     checker-calls-function_values-impl-Checker-takes_in_place,
     checker-calls-function_values-impl-Checker-unnamed_parameters
 pub from Rattle.typeck.crate.invariants.Checker.Calls {𝓁} use
-    checker-calls-impl-Checker-src-add_signature, checker-calls-impl-Checker-src-call_value,
+    checker-calls-impl-Checker-src-add_signature, checker-calls-impl-Checker-src-call_pointer,
+    checker-calls-impl-Checker-src-call_value,
     checker-calls-impl-Checker-src-signature_as, checker-calls-impl-Checker-src-signature_by_bound
 pub from Rattle.typeck.crate.invariants.Checker.Calls.Queries {𝓁} use
     checker-calls-queries-impl-Checker-query_and_key

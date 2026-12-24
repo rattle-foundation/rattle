@@ -123,6 +123,8 @@ pub enum Error {
     StoreAcquires,
     LoadReleases,
     RelaxedFence,
+    /// A `transmute` of a function pointer changes how an argument or the result is passed.
+    TransmutesSignature,
 }
 
 impl Error {

@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A const argument that comes from a failed constant gives no error of its own.
+
+const COUNT: usize = 1 / 0;
+
+struct Buffer<const N: usize>;
+
+fn takes(_buffer: Buffer<COUNT>) {}
+
+fn gives() -> Buffer<{ COUNT }> {
+    Buffer
+}
+
+fn wrong() -> u8 {
+    true
+}
+
+fn main() {}

@@ -188,6 +188,12 @@ fn syntax_error(error: syntax::Error) -> String {
         Error::Unsupported(Feature::RawName) =>
             "`r#` can't come before this word; it is for keywords such as `type`",
         Error::Unsupported(Feature::Union) => "unions aren't supported yet",
+        Error::Unsupported(Feature::AttributeMacro) =>
+            "attribute macros aren't supported; write the code that this one would make",
+        Error::Unsupported(Feature::ExternAbi) =>
+            "`extern` needs its ABI in quotes here; write `extern \"C\"`",
+        Error::Unsupported(Feature::NonAsciiName) =>
+            "a name can only have ASCII letters, digits and `_`",
     })
 }
 
@@ -326,6 +332,8 @@ fn elaborate_error(error: elaborate::Error) -> &'static str {
         Error::StoreAcquires => "a store can't acquire; use `Release` or `SeqCst`, or call `swap`",
         Error::LoadReleases => "this orders a load, which can't release; use `Acquire` or `SeqCst`",
         Error::RelaxedFence => "a fence can't be `Relaxed`",
+        Error::TransmutesSignature =>
+            "this changes how a call passes a struct, a tuple or an enum; transmute the arguments, not the function pointer",
         Error::LibraryLacksDialect => "`core` lacks an item that the Rust dialect needs for this",
         Error::EmptyRange => "this range is empty",
         Error::Refutable => "this pattern may not match",

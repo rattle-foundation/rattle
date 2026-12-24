@@ -1,0 +1,15 @@
+/// The total of an order in cents.
+#[total]
+fn total_cents(price: u32, quantity: u32) -> u32
+    requires { price ≤ 1_000_000 }
+    requires { quantity ≤ 4_294 }
+    ensures { result ≡ price * quantity }
+{
+    price * quantity
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", total_cents(1999, 3));
+    println!("{}", total_cents(1_000_000, 1_000));
+}

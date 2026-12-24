@@ -92,8 +92,8 @@
 //! Status: plain Rust, tested against records made by OpenSSL (both sides of two sessions, byte for byte) and
 //! the cases in the tests below. For ChaCha20-Poly1305 the nonce, the header, the counter, `seal`, `open` (a record
 //! opens to what was sealed, and nothing opens that was not) and `rekey` are proved (`stack/crypto/tls/src/record.rt`,
-//! README of `stack/crypto`). **AES-128-GCM is not proved:** `GcmSealer` and `GcmOpener` below the proved text repeat
-//! its checks around `crypto::gcm`, whose public functions have no contract yet, and use the proved `nonce`, `header`,
+//! README of `stack/crypto`). **AES-128-GCM of TLS is not proved:** the AES under it and the core of `Gcm` are, but `GcmSealer` and
+//! `GcmOpener` below the proved text repeat its checks around `crypto::gcm`, whose public functions have no contract yet, and use the proved `nonce`, `header`,
 //! `after`, `inner_plaintext` and `split_inner`. `SuiteSealer` and `SuiteOpener` pick one of the two.
 
 use crate::error::AlertDescription;
@@ -457,7 +457,7 @@ impl Opener {
 /// [`GcmSealer`] refuses the record with this sequence number and every one after it, as when the numbers are used up.
 pub const AES_GCM_RECORDS: u64 = 1 << 24;
 
-/// The writing half of a direction under `TLS_AES_128_GCM_SHA256`. Not proved (see the module doc).
+/// The writing half of a direction under `TLS_AES_128_GCM_SHA256`. Tested, not proved: the AES under it is proved, this is not (see the module doc).
 pub struct GcmSealer {
     cipher: Aes128Gcm,
     iv: [u8; IV_LEN],
@@ -510,7 +510,7 @@ impl GcmSealer {
     }
 }
 
-/// The reading half of a direction under `TLS_AES_128_GCM_SHA256`. Not proved (see the module doc).
+/// The reading half of a direction under `TLS_AES_128_GCM_SHA256`. Tested, not proved: the AES under it is proved, this is not (see the module doc).
 pub struct GcmOpener {
     cipher: Aes128Gcm,
     iv: [u8; IV_LEN],

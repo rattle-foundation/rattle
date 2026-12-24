@@ -41,7 +41,10 @@ interpret() {
 
 # refuses STEP NAMED OPTION...
 refuses() {
-    ! "$1" refused "${@:3}" 2> errors && grep -qF -- "\`$2\`" errors ||
+    local status=0
+    "$1" refused "${@:3}" 2> errors || status=$?
+    # A step that meets a limit ends with 3, and not with 1, which is a refusal of the program.
+    [ $status != 0 ] && { [ "$1" != mir ] || [ $status = 3 ]; } && grep -qF -- "\`$2\`" errors ||
         { echo "$1 ${*:3} should name $2"; cut -c -200 errors; exit 1; }
 }
 

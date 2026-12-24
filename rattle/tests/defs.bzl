@@ -196,7 +196,11 @@ def _errors_test_impl(ctx):
 root=$PWD
 cd "$(dirname {source})"
 {command} "$(basename {source})" 2> $TEST_TMPDIR/errors
-[ $? = 1 ] && diff -u $root/{expected} $TEST_TMPDIR/errors
+status=$?
+want=1
+# A limit that an option sets ends a step with 3 and not with 1, which is a refusal.
+{{ grep -q '`--max-' $root/{expected} && grep -q '` allows' $root/{expected}; }} || grep -q 'for `--search-depth`' $root/{expected} && want=3
+[ $status = $want ] && diff -u $root/{expected} $TEST_TMPDIR/errors
 """.format(command = " ".join(words), source = source.short_path, expected = expected.short_path)
     return _script(ctx, text, [rattle, source, expected] + interfaces + layouts)
 

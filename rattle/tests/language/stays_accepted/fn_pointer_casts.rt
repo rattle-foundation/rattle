@@ -1,0 +1,32 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// A cast of a function pointer that changes nothing about how its arguments are passed is accepted, in a
+// proof run too. Beside `tests/errors/dialect/transmute_signature.rs`, which refuses the ones that change it.
+
+use std::mem::transmute;
+
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+struct Wrapped(u64);
+
+fn give() -> Wrapped {
+    Wrapped(1)
+}
+
+fn number(a: u64) -> u64 {
+    a
+}
+
+fn signed(a: u64) -> i64 {
+    a as i64
+}
+
+fn main() {
+    let numbers = unsafe { transmute::<fn(u64) -> u64, fn(u64) -> i64>(number) };
+    let same = unsafe { transmute::<fn(u64) -> i64, fn(u64) -> i64>(signed) };
+    let value = unsafe { transmute::<Wrapped, u64>(give()) };
+    println!("{} {} {}", numbers(5), same(6), value);
+}

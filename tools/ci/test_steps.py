@@ -41,6 +41,15 @@ class Steps(unittest.TestCase):
         paths = ["a/tests/test_x.py", "b/test_y.py", "c/test_z.py", "c-more/test_z.py", "d/helper.py", "stack/ui-web/test_lazy.py"]
         self.assertEqual(S.forgotten_tests(paths, commands, "run: python3 c/test_z.py"), ["b", "c-more"])
 
+    def test_a_workflow_that_only_names_the_folder_does_not_run_its_tests(self):
+        # tools/proofs stood in a sparse checkout, and its 43 tests ran nowhere.
+        checkout = "sparse-checkout: |\n  tools/ci\n  tools/proofs\n# see tools/proofs/README.md\npaths: [tools/proofs/**]\n"
+        self.assertEqual(S.forgotten_tests(["tools/proofs/test_a.py"], [], checkout), ["tools/proofs"])
+        self.assertEqual(S.forgotten_tests(["tools/proofs/test_a.py"], [], checkout + "run: python3 -B tools/proofs/test_a.py"), [])
+        # a longer path excuses no parent folder, and a test at the root is seen too
+        longer = "run: python3 tools/proofs/test_a.py"
+        self.assertEqual(S.forgotten_tests(["tools/test_b.py", "proofs/test_a.py", "test_c.py"], [], longer), ["", "proofs", "tools"])
+
     @unittest.skipUnless((ROOT / ".git").exists(), "the files that Git tracks are needed")
     def test_every_folder_of_python_tests_is_run_or_says_why_not(self):
         out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout

@@ -90,12 +90,19 @@ def script_steps():
     add("tests-tasks", "scripts", "unit tests of the task bot", PY + ["-m", "unittest", "discover", "-s", "tools/tasks", "-p", "test_*.py"])
     add("tests-bench", "scripts", "unit tests of the benchmark scripts", PY + ["-m", "unittest", "discover", "-s", "tools/bench", "-p", "test_*.py"])
     add("tests-partners", "scripts", "unit tests of the partner check", PY + ["-m", "unittest", "discover", "-s", "tools/partners", "-p", "test_*.py"])
+    add("tests-release", "scripts", "unit tests of the release scoreboard", PY + ["-m", "unittest", "discover", "-s", "tools/release", "-p", "test_*.py"])
+    add("tests-proofs", "scripts", "unit tests of the proof tools", PY + ["-m", "unittest", "discover", "-s", "tools/proofs", "-p", "test_*.py"])
+    add("tests-fuzz", "scripts", "unit tests of the random program fuzzer", PY + ["-m", "unittest", "discover", "-s", "tools/fuzz", "-p", "test_*.py"])
     add("tests-cargo-rattle", "scripts", "unit tests of cargo-rattle",
         PY + ["-m", "unittest", "discover", "-s", "stack/cargo-rattle/tests", "-p", "test_*.py"])
+    add("tests-learn", "scripts", "ten small proofs: the pages are true (and the proofs too, with a compiler)",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/examples/learn", "-p", "test_*.py"])
     add("tests-antt-bench", "scripts", "unit tests of AnTT's proof benchmark",
         PY + ["-m", "unittest", "discover", "-s", "antt/bench/proofs", "-p", "test_*.py"])
     add("tests-windows-std", "scripts", "unit tests of the comparison with Rust on Windows",
         PY + ["-m", "unittest", "discover", "-s", "rattle/tests/windows/std", "-p", "test_*.py"])
+    add("tests-winget", "scripts", "unit tests of the winget manifest writer",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_winget.py"])
     add("tasks-controls", "scripts", "planted bugs in the task bot are caught", PY + ["tools/tasks/controls.py"])
     return s
 
@@ -110,11 +117,13 @@ BY_HAND = {
 
 
 def forgotten_tests(paths, commands, workflows=""):
-    """The folders with a test_*.py that no step discovers, no workflow names and BY_HAND doesn't excuse."""
+    """The folders with a test_*.py that no step discovers, BY_HAND doesn't excuse, and of which no workflow names a test file. That a
+    workflow names the folder is not enough: it may only check it out, or start when something in it changes."""
     folders = {p.rpartition("/")[0] for p in paths if re.fullmatch(r"test_.*\.py", p.rpartition("/")[2])}
     run = {cmd[i + 1] for cmd in commands for i, part in enumerate(cmd[:-1]) if part == "-s"}
     left = folders - run - set(BY_HAND)
-    return sorted(f for f in left if not re.search(re.escape(f) + r"(?![\w-])", workflows))
+    names = lambda f: re.search(r"(?<![\w./-])" + re.escape(f + "/" if f else "") + r"test_[\w-]*\.py", workflows)  # noqa: E731
+    return sorted(f for f in left if not names(f))
 
 
 def ci_control_steps():

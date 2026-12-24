@@ -1,0 +1,13 @@
+error: computing this constant faulted: DivisionByZero
+ --> hides_through_discriminant.rt:6:1
+  |
+6 | const BASE: isize = 1 / 0;
+  | ^
+
+error: expected `u8`, found `bool`
+  --> hides_through_discriminant.rt:14:5
+   |
+14 |     true
+   |     ^^^^
+
+found 2 errors

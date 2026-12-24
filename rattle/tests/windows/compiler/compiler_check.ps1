@@ -135,7 +135,7 @@ Step 4 'proving chain: logic, then interface, contracts and theorem of low, dep 
         { Prove 'theorem' 'low' @('low.rt', '--antt', 'Lib.antt=Lib.antt', '--contracts', 'out/low.contracts') $true },
         { Prove 'interface' 'dep' @('--interface', 'out/low.interface', 'dep/lib.rt') $false },
         { Prove 'contracts' 'dep' @('--interface', 'out/low.interface', '--contracts', 'out/low.contracts', 'dep/lib.rt') $true },
-        { Prove 'theorem' 'dep' @('dep/lib.rt', '--antt', 'Lib.antt=Lib.antt', '--interface', 'out/low.interface', '--contracts', 'out/low.contracts', '--contracts', 'out/dep.contracts') $true },
+        { Prove 'theorem' 'dep' @('dep/lib.rt', '--then-typing', '--antt', 'Lib.antt=Lib.antt', '--interface', 'out/low.interface', '--contracts', 'out/low.contracts', '--contracts', 'out/dep.contracts') $true },
         { Prove 'theorem' 'app' @('app.rt', '--antt', 'Lib.antt=Lib.antt', '--interface', 'out/low.interface', '--contracts', 'out/low.contracts', '--interface', 'out/dep.interface', '--contracts', 'out/dep.contracts') $true }
     )
     foreach ($s in $steps) {

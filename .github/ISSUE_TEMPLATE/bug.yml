@@ -7,6 +7,9 @@ body:
       value: >
         This report will be public. Rough notes are fine: fill in what you can. If a false proof passes or you suspect a
         security problem, [report it privately instead](https://github.com/rattle-foundation/rattle/security/advisories/new).
+
+        If a program makes the compiler misbehave, `reduce CHECK FILE.rt` can make it small: see
+        [syntax/reduce](https://github.com/rattle-foundation/rattle/blob/main/rattle/compiler/syntax/README.md#making-a-faulty-program-small).
   - type: textarea
     id: steps
     attributes:

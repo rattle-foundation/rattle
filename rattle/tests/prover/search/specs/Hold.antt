@@ -1,0 +1,20 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ
+from Rattle.search.types use node-Node as RtNode, node-Rule as RtRule
+from RattleGenerated.Prelude use Bool, true, ◌≡◌, ◌≢◌
+
+-- What a node says of a rule, a start value, a flag, a machine number and a cost.
+abbrev pub Says : RtRule → RtNode → ℕ → Bool → ℕ → ℕ → Type 0
+Says r n w0 started st cost =
+  (n.exec.state.pc ≡ st)
+  × (n.watch.lo ≡ w0)
+  × (r.dir ≢ 0 → (n.watch.active ≡ true) × (n.watch.lo ≡ r.lo) × (n.watch.hi ≡ r.hi))
+
+-- Whatever the lower node says, the upper node says too.
+abbrev pub Holds : RtRule → RtNode → RtNode → Type 0
+Holds r sup sub =
+  (w0 : ℕ) (started : Bool) (st : ℕ) (cost : ℕ)
+  → Says r sub w0 started st cost
+  → Says r sup w0 started st cost

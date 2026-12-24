@@ -403,6 +403,21 @@ fn a_crafted_file_with_a_good_sum_is_still_checked() {
     assert!(file::decode(b"SQLite format 3\0").is_err());
 }
 
+/// A row of no columns takes no bytes, so the bytes that are left would not
+/// bound the count of rows, and the same tables written again could not be read.
+#[test]
+fn a_crafted_table_without_columns_is_refused() {
+    let mut body = file::MAGIC.to_vec();
+    body.extend_from_slice(&1u64.to_le_bytes());
+    body.extend_from_slice(&1u64.to_le_bytes());
+    body.push(b'a');
+    body.extend_from_slice(&0u64.to_le_bytes());
+    body.extend_from_slice(&1u64.to_le_bytes());
+    body.extend_from_slice(&0u64.to_le_bytes());
+    let why = file::decode(&resum(body)).unwrap_err();
+    assert!(why.contains("table a has no columns"), "{why}");
+}
+
 #[test]
 fn a_file_with_the_old_first_bytes_is_refused_with_its_reason_and_left_alone() {
     let mut old = file::encode(&shop());

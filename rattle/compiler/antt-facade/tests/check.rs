@@ -101,6 +101,28 @@ fn restate(claims: &[u8], theorem: &[u8]) -> Result<Vec<u8>, Error> {
 const BY_OMEGA: &str = "pub proof : claim\nproof = omega";
 
 #[test]
+fn a_step_limit_bounds_the_project_check() {
+    let project = || {
+        let names = path(&["Sample", "proofs"]);
+        let mut files = Files::default();
+        files.add(
+            "Lib.antt",
+            "pub id : (A : Type 0) → A → A\nid A a = a\n",
+            PROOF_FILE,
+        );
+        let mut project = Project::default();
+        project.add_files(&names, files);
+        project.export(&names);
+        project
+    };
+    check(project(), "normal-steps").unwrap();
+    let mut bounded = project();
+    bounded.set_step_limit(1);
+    let error = check(bounded, "one-step").unwrap_err();
+    assert!(error.message().contains("step limit"), "{}", error.message());
+}
+
+#[test]
 fn accepts_a_true_claim() {
     let claims = state("n ≤ n + 1").unwrap();
     let theorem = prove("First", &claims, BY_OMEGA).unwrap();

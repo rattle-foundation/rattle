@@ -344,10 +344,11 @@ impl Session {
         self.configuration.variables = variables;
     }
 
-    /// Makes the crate one for Windows, so that [`file_for`] prefers a `.windows.rt` file. Call this before the
-    /// first [`Self::load`].
+    /// Makes the crate one for Windows, so that [`file_for`] prefers a `.windows.rt` file and `cfg` finds
+    /// Windows' values. Call this before the first [`Self::load`].
     pub fn set_windows(&mut self, is_windows: bool) {
         self.is_windows = is_windows;
+        self.configuration.is_windows = is_windows;
     }
 
     /// Reads the root and every file that it leads to. An error comes with its file's path, and leaves

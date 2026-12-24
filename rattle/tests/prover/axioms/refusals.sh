@@ -67,6 +67,22 @@ refused 'rests on the axiom `Added.postulate`' step logic lib "${logic[@]}" "${l
 refused 'rests on the axiom `Prim.Axiom.lem`' step logic lib "${logic[@]}" "${postulate[@]}"
 step logic lib "${logic[@]}" "${lem[@]}" "${postulate[@]}"
 
+# names FILE: the first line of FILE.axioms says how long FILE is and what hashes its bytes have (FNV-1a, with
+# the multipliers that the compiler uses), so that the list can't be taken for another executable's.
+names() {
+  python3 -I - "$1" << 'PYTHON'
+import sys
+path = sys.argv[1]
+data = open(path, "rb").read()
+a, b, mask = 0xcbf29ce484222325, 0x84222325cbf29ce4, (1 << 64) - 1
+for x in data:
+    a = ((a ^ x) * 0x100000001b3) & mask
+    b = ((b ^ x) * 0x9e3779b97f4a7c15) & mask
+want = "executable: %d bytes, hash %016x%016x" % (len(data), a, b)
+sys.exit(0 if open(path + ".axioms").readline().rstrip("\n") == want else 1)
+PYTHON
+}
+
 # check AXIOM PROOF STATEMENT. Each step keeps its cache, so the refusals also follow runs that had the axiom.
 check() {
   local used="rests on the axiom \`$1\`" below="was made with the axiom \`$1\`" proofs
@@ -89,6 +105,13 @@ check() {
   for list in notes app.verdict.axioms; do
     [ "$(sed -n "/^axiom $1, in /{n;p}" "$work/$list")" = "    $3" ]
   done
+
+  # Another tool that writes over the executable leaves a list that no longer fits it.
+  names "$work/app.verdict"
+  cp "$work/app.verdict" "$work/app.copy" && cp "$work/app.verdict.axioms" "$work/app.copy.axioms"
+  echo >> "$work/app.copy"
+  ! names "$work/app.copy"
+  rm "$work"/app.copy*
 
   refused "$below" verdict "${ac[@]}"
   [[ ! -e $work/app.verdict && ! -e $work/app.verdict.axioms ]]

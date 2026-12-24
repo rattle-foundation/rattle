@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, swap_permutes
+from Rattle.order.crate.needs use order-returns-clause-same-goal, swap_ends-returns-goal
+from RattleGenerated.Prelude use inl, inr
+from native.List use elements
+from std.List use Perm
+use std.List.Perm
+
+pub ruleset default_tactic = (auto, elements, at_set_same, at_set_other)
+
+-- A swap only moves elements: when the two readings were swapped, the list is a permutation of the old one.
+pub order-returns-clause-same {𝓁} : order-returns-clause-same-goal {𝓁}
+order-returns-clause-same known =
+  elim known.if-readings-readings.branch [
+    inl way ↦
+      let s = way.swap.ensures.value in
+      rw (known.end-readings, way.readings-is, s.4) (swap_permutes known.args.readings.old known.args.low known.args.high s.2 s.3)
+  | inr way ↦ rw (known.end-readings, way.readings-is) (Perm.refl _) ]
+
+pub swap_ends-returns {𝓁} : swap_ends-returns-goal {𝓁}
+swap_ends-returns known =
+  let s = known.swap.ensures.value in
+  rw (known.end-readings, s.4) (swap_permutes known.args.readings.old 0 known.last.result s.2 s.3)

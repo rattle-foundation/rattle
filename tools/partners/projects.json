@@ -1,5 +1,5 @@
 {
-  "about": "Partner projects that the check builds with a published compiler package. layout: 'third_party' puts the Rattle checkout at third_party/rattle of the project (Bob); 'sibling' puts it at ../rattle. A target is a list of Bazel labels built by one command, and its product is the first label's file. Commits are pinned: change one on purpose, in a pull request.",
+  "about": "Partner projects that the check builds with a published compiler package. layout: 'third_party' puts the Rattle checkout at third_party/rattle of the project (Bob); 'sibling' puts it at ../rattle. 'module' also overrides the Bazel module rattle with the release checkout. A target is a list of Bazel labels built by one command, and its product is the first label's file. Commits are pinned: change one on purpose, in a pull request.",
   "projects": [
     {
       "name": "bob",
@@ -9,6 +9,26 @@
       "targets": [
         ["//:bob"],
         ["//:bob_proved"]
+      ]
+    },
+    {
+      "name": "cascabel",
+      "address": "https://github.com/jsl/cascabel.git",
+      "commit": "9c306294f909b70a8d8f114bd432158e3522557f",
+      "layout": "module",
+      "targets": [
+        ["//core:cascabel_core"],
+        ["//examples/hello:hello"]
+      ]
+    },
+    {
+      "name": "merm",
+      "address": "https://github.com/apenugon/merm.git",
+      "commit": "3ea3c599021d2ae6e32ee9d5109e9f3924774c1e",
+      "layout": "module",
+      "targets": [
+        ["//crates/merm_core:merm_core"],
+        ["//:merm"]
       ]
     }
   ]

@@ -108,7 +108,7 @@ build_crate() {
         proving_step theorem $1 "${theorem_options[@]}" $source $contracts $(antt_files $1/specs --spec) $proofs
     else
         proving_step contracts $1 $source $contracts $(antt_files $1/specs --antt) $impls &&
-            proving_step theorem $1 $source $contracts --contracts "$out/$name.contracts" $proofs &&
+            proving_step theorem $1 $source $contracts --contracts "$out/$name.contracts" --then-typing $proofs &&
             proving_step typing $1 $(outputs contracts --contracts $(below $1)) "$out/$name.theorem"
     fi
 }
@@ -181,7 +181,7 @@ check_quadratic() {
 
     edit quadratic/solve/src/main.rt ' & (a != 0.0)' ''
     edit quadratic/solve/specs/Lib.antt ' && not (eq a zero)' ''
-    fails quadratic/solve 'letting a be 0' 'asks for `IsNonzero a`'
+    fails quadratic/solve 'letting a be 0' 'since `IsNonzero a` does not hold'
 
     edit quadratic/solve/src/bytes.rt 'OUTPUT: u32 = 1' 'OUTPUT: u32 = 0x1'
     proves quadratic/solve 'another spelling of its output file'

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 load("//bazel:logic.bzl", "logic_test")
+load(":many_functions_test.bzl", "many_functions_test")
 
 exports_files(
     ["steps.sh"],
@@ -25,6 +26,7 @@ _CORE = ["//library/core:core_files"]
         ("collisions", "medium", _CORE),
         ("cutoff", "large", []),
         ("doubled", "large", []),
+        ("edited", "medium", []),
         ("facts", "large", []),
         ("futures", "medium", _CORE),
         ("hidden", "large", []),
@@ -41,6 +43,16 @@ _CORE = ["//library/core:core_files"]
         ("refusals", "large", ["//bazel:hash_library.sh"]),
         ("slices", "medium", []),
         ("swapped", "medium", []),
+        ("then_typing", "medium", []),
         ("unstated", "medium", []),
     ]
 ]
+
+many_functions_test(
+    name = "many_functions_test",
+    size = "large",
+    timeout = "short",
+    compiler = "//bazel:rattle",
+    generator = "many_functions_package.py",
+    program = "many_functions.sh",
+)

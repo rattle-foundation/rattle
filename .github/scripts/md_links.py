@@ -71,6 +71,13 @@ def foreign(rel, text):
 
 
 def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    for rel in argv:
+        if not (ROOT / rel).is_file():
+            print(f"md_links.py: not a file: {rel}", file=sys.stderr)
+            return 2
     files = argv or tracked_markdown()
     bad = 0
     for rel in files:

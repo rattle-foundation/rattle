@@ -1,0 +1,13 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:logic.bzl", "logic_test")
+
+logic_test(
+    name = "reproducibility_test",
+    size = "medium",
+    compiler = "//bazel:rattle",
+    data = glob(["fixture/*.rt"]) + ["//library/core:core_files"],
+    program = "reproducibility.sh",
+    tags = ["runs_program"],
+)

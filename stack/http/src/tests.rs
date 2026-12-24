@@ -838,6 +838,29 @@ fn a_decoder_ends_exactly_the_bodies_of_the_grammar() {
     assert!(rfc > 5_000 && lenient > 5_000 && others > 5_000, "{rfc} {lenient} {others}");
 }
 
+#[test]
+fn skipped_extensions_leave_the_next_message_intact() {
+    let next = "GET /next HTTP/1.1\r\nHost: example.org\r\n\r\n";
+    for (suffix, valid) in [
+        ("", true), (";foo", true), (";foo=bar", true), (";foo=\"a b\"", true),
+        (" ; foo = bar", true), (" ", false), (";", false), (";;;=", false),
+    ] {
+        for (data, last) in [(suffix, ""), ("", suffix)] {
+            let wire = format!("A{data}\r\n0123456789\r\n0{last}\r\n\r\n");
+            let input = format!("{wire}{next}");
+            let (reference, end, strict) = body_by_lines(input.as_bytes()).unwrap();
+            assert_eq!(strict, valid, "{wire:?}");
+            let (decoded, used, complete) = at_every_division(limits(), &input).unwrap();
+            assert!(complete);
+            for (body, consumed) in [(reference, end), (decoded, used)] {
+                assert_eq!(body, b"0123456789", "{wire:?}");
+                assert_eq!(consumed, wire.len(), "{wire:?}");
+                assert_eq!(&input[consumed..], next, "{wire:?}");
+            }
+        }
+    }
+}
+
 /// What all of `input` at once does to a decoder, which has to be what it does in two pieces and a byte at a time.
 fn at_every_division(limits: Limits, input: &str) -> Result<(Vec<u8>, usize, bool), Error> {
     let input = input.as_bytes();
@@ -896,6 +919,7 @@ fn streamed_responses_are_chunked_or_until_close_and_never_have_a_length() {
     out.extend_from_slice(LAST_CHUNK);
     assert_eq!(out, b"2\r\nab\r\n1\r\nc\r\n0\r\n\r\n");
     assert!(streamed.next_piece().is_none());
+    assert_eq!(chunk(b"0123456789"), b"a\r\n0123456789\r\n");
     assert!(chunk(&[7; 17]).starts_with(b"11\r\n"));
     // What the writer produces, the decoder reads back.
     assert_eq!(decode(&out, limits()).map(|r| r.0), Ok(b"abc".to_vec()));
@@ -1020,4 +1044,24 @@ fn a_body_has_one_reading_or_the_head_is_refused() {
         assert_eq!(framing(&head), Err(Refused::Unsupported), "{head:?}");
     }
     assert_eq!(framing("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n"), Err(Refused::Malformed));
+}
+
+/// `../test_root.rs` is the crate's root for the tests under Rattle, and says why. A module that it lacks would lose its
+/// tests there without a word, so it has to have those of `lib.rs`, with the same attributes and in the same order.
+#[test]
+fn the_two_roots_have_the_same_modules() {
+    fn code(text: &str) -> Vec<&str> {
+        text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect()
+    }
+    let lib = include_str!("lib.rs");
+    let mut wanted = Vec::new();
+    for line in code(lib).into_iter().filter(|l| *l != "#[path = \"head.rs\"]") {
+        if let Some((_, name)) = line.trim_end_matches(';').split_once("mod ") {
+            wanted.push(format!("#[path = \"src/{name}.rs\"]"));
+        }
+        wanted.push(line.to_string());
+    }
+    assert_eq!(code(include_str!("../test_root.rs")), wanted);
+    // Rattle refuses `mod head;` alone, since there is a `head.rt` too. rustc would not notice.
+    assert!(code(lib).windows(2).any(|l| l == ["#[path = \"head.rs\"]", "mod head;"]), "lib.rs has to name head.rs");
 }

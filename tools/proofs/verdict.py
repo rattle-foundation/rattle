@@ -4,8 +4,8 @@
 
 Verdicts: PASS-FULL (every proof target of every workspace ran and passed), PASS-SCOPED (no failure in what ran; the text says how
 much did not), FAIL (a failure that main does not have; for main: any failure), FAIL-KNOWN (every failure is also on main),
-INCOMPLETE (a target did not run, or the run was cut short), NOTHING-RUN (no target reached; nothing is claimed), ERROR (the
-tool could not judge: no result at all). Nothing here writes PASS for a target that did not run."""
+INCOMPLETE (a target or the antt checks did not run, or the run was cut short), NOTHING-RUN (no target reached; nothing is claimed),
+ERROR (the tool could not judge: no result at all). Nothing here writes PASS for a target that did not run."""
 
 BAD = ("fail", "timeout", "build-failed")
 
@@ -63,6 +63,10 @@ def judge(collected, targets, is_main, container):
         return "INCOMPLETE", f"no failure seen, but {len(notrun)} of {len(targets)} selected target(s) did not run{cut}"
     if container.get("killed") or container.get("oom"):
         return "INCOMPLETE", "the container was cut short: " + str(container)
+    antt = [p for p in collected.get("phases", []) if p["name"] == "antt"]
+    if antt and not any(p["status"] == "ok" for p in antt):
+        note = antt[-1]["note"] or "the run ended inside them"
+        return "INCOMPLETE", "no failure seen, but the antt checks did not run: " + note
     if selected == 0 and not targets:
         return "NOTHING-RUN", "the change reaches no proof target; nothing was run, so nothing is claimed"
     if selected < everything:

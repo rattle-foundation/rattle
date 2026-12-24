@@ -91,18 +91,21 @@ def weight(label, kind, timings):
 
 def shard(items, kind, timings, budget=SHARD_SECONDS, cap=None):
     """items: [(workspace, label)]. -> (shards, left_out): shards = [{"ws", "labels", "seconds"}], left_out = [(ws, label)].
-    A shard holds one workspace. Longest first, each on the emptiest shard (a greedy split, at most 4/3 of the best)."""
+    A shard holds one workspace, and as long as the cap allows it each workspace gets one: a large one must not take them all.
+    Longest first, each on the emptiest shard (a greedy split, at most 4/3 of the best)."""
     cap = MAX_SHARDS[kind] if cap is None else cap
     by_ws = {}
     for ws, label in items:
         by_ws.setdefault(ws, []).append(label)
     out, left = [], []
     room = cap
-    for ws in sorted(by_ws, key=lambda w: (w != reach.RATTLE, w)):
+    order = sorted(by_ws, key=lambda w: (w != reach.RATTLE, w))
+    for at, ws in enumerate(order):
+        later = len(order) - at - 1         # one shard is kept for each workspace that is still to come
         labels = sorted(set(by_ws[ws]))
         w = {l: weight(l, kind, timings) for l in labels}
         total = sum(w.values())
-        n = max(1, min(room, math.ceil(total / budget))) if room > 0 else 0
+        n = max(1, min(room - later, math.ceil(total / budget))) if room > 0 else 0
         if n == 0:
             left += [(ws, l) for l in labels]
             continue

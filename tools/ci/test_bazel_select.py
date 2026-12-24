@@ -339,6 +339,20 @@ class Shards(unittest.TestCase):
         out, _ = B.shard(items, "proofs", {}, budget=10**6)
         self.assertEqual(sorted({s["ws"] for s in out}), ["rattle", "stack/http"])
 
+    def test_a_large_workspace_leaves_a_shard_for_each_small_one(self):
+        # A change that reaches everything: Rattle's own proofs would fill all 15 shards, and the targets of stack/http were
+        # left out, so that ci-ok could never be green for such a change.
+        items = self.labels(150) + self.labels(10, "stack/http") + self.labels(2, "stack/zlib")
+        out, left = B.shard(items, "proofs", {"defaults": {"proofs": 100.0}}, budget=1000, cap=15)
+        self.assertEqual(left, [])
+        self.assertEqual(len(out), 15)
+        self.assertEqual({ws: len([s for s in out if s["ws"] == ws]) for ws in ("rattle", "stack/http", "stack/zlib")},
+                         {"rattle": 13, "stack/http": 1, "stack/zlib": 1})
+        # fewer shards than workspaces: what gets none is named, not lost
+        out, left = B.shard(items, "proofs", {"defaults": {"proofs": 1.0}}, budget=1000, cap=2)
+        self.assertEqual([s["ws"] for s in out], ["rattle", "stack/http"])
+        self.assertEqual({ws for ws, _ in left}, {"stack/zlib"})
+
     def test_the_matrix_has_at_least_one_entry_per_kind(self):
         sh = B.split({"tests": [], "proofs": [], "notes": [], "errors": [], "reason": "", "full": {}}, {})
         for kind in ("tests", "proofs"):

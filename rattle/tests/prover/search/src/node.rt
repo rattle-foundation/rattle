@@ -1,0 +1,83 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Records that nest, with as many fields as the machine state of a real search has.
+
+#[derive(Copy, Clone)]
+pub struct Byte {
+    pub val: u8,
+    pub mask: u8,
+    pub known: bool,
+}
+
+#[derive(Copy, Clone)]
+pub struct Regs {
+    pub a: Byte,
+    pub x: Byte,
+    pub y: Byte,
+    pub s: Byte,
+    pub p: Byte,
+}
+
+#[derive(Copy, Clone)]
+pub struct Machine {
+    pub regs: Regs,
+    pub pc: u16,
+    pub stop: u16,
+    pub started: u8,
+    pub nmi_enabled: u8,
+    pub vblank: u8,
+    pub strobe: u8,
+}
+
+#[derive(Copy, Clone)]
+pub struct Cost {
+    pub low: u32,
+    pub high: u32,
+    pub has_low: bool,
+    pub has_high: bool,
+}
+
+#[derive(Copy, Clone)]
+pub struct Exec {
+    pub state: Machine,
+    pub cost: Cost,
+    pub has_nmi: bool,
+    pub latched: bool,
+    pub leaf: u32,
+}
+
+#[derive(Copy, Clone)]
+pub struct Watch {
+    pub active: bool,
+    pub lo: u16,
+    pub hi: u16,
+}
+
+#[derive(Copy, Clone)]
+pub struct Node {
+    pub exec: Exec,
+    pub watch: Watch,
+}
+
+#[derive(Copy, Clone)]
+pub struct Rule {
+    pub dir: u8,
+    pub lo: u16,
+    pub hi: u16,
+    pub limit: u32,
+}
+
+/// Whether `sup` says whatever `sub` says, under any rule. The tests are joined by `&`, so the proof has no branches.
+pub fn covers(sup: &Node, sub: &Node) -> bool
+    ensures sem {
+        result ≡ true
+        → (r : types.node-Rule)
+        → specs.Holds r sup.now sub.now
+    }
+{
+    (sup.exec.state.pc == sub.exec.state.pc)
+        & (sup.watch.lo == sub.watch.lo)
+        & (sup.watch.hi == sub.watch.hi)
+        & (sup.watch.active == sub.watch.active)
+}

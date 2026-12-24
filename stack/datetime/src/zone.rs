@@ -10,10 +10,12 @@
 //! part; an instant before the first change has the first local time type
 //! and one at or after the last change follows the footer's POSIX rule;
 //! a POSIX rule `STDoffset[DST[offset][,start[/time],end[/time]]]` with
-//! `Mm.w.d` days changes the clocks at the local time it names, north and
-//! south of the equator. Leap-second files (`right/`) are refused.
+//! `Mm.w.d`, `Jn` (day 1 to 365, February 29 never counted) or `n` (day 0
+//! to 365, February 29 counted) days changes the clocks at the local time
+//! it names, north and south of the equator. Leap-second files (`right/`)
+//! are refused.
 
-use crate::calendar::{Date, Weekday};
+use crate::calendar::{days_from_civil, is_leap, Date, Weekday};
 
 /// Seconds east of UTC, at most a day either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,12 +56,35 @@ pub struct Local {
     pub abbreviation: String,
 }
 
-/// The day a POSIX rule changes the clocks: the `week`th `weekday` of `month`.
+/// The day of the year a POSIX rule names, in one of its three forms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Day {
+    /// `Mm.w.d`: the `week`th `weekday` of `month`.
+    Weekday { month: u32, week: u32, weekday: Weekday },
+    /// `Jn`: day 1 to 365, February 29 never counted, so `J60` is March 1.
+    Julian(u32),
+    /// `n`: day 0 to 365, February 29 counted.
+    Counted(u32),
+}
+
+impl Day {
+    /// The days from 1970-01-01 to this day of `year`.
+    fn days(self, year: i64) -> i64 {
+        let january_1 = days_from_civil(year, 1, 1);
+        match self {
+            Day::Weekday { month, week, weekday } => {
+                Date::nth_weekday(year, month, week, weekday).expect("a checked rule").days()
+            }
+            Day::Julian(n) => january_1 + i64::from(n) - 1 + i64::from(n >= 60 && is_leap(year)),
+            Day::Counted(n) => january_1 + i64::from(n),
+        }
+    }
+}
+
+/// When a POSIX rule changes the clocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Change {
-    month: u32,
-    week: u32,
-    weekday: Weekday,
+    day: Day,
     /// Seconds after local midnight.
     at: i32,
 }
@@ -157,10 +182,7 @@ impl Rule {
         let standard = i64::from(self.standard.offset.0);
         let year = Date::from_days((t + standard).div_euclid(86_400)).year();
         // Each change is at a local time: the start in standard time, the end in daylight time.
-        let instant = |change: &Change, offset: i64| {
-            let day = Date::nth_weekday(year, change.month, change.week, change.weekday).expect("a checked rule");
-            day.days() * 86_400 + i64::from(change.at) - offset
-        };
+        let instant = |change: &Change, offset: i64| change.day.days(year) * 86_400 + i64::from(change.at) - offset;
         let starts = instant(start, standard);
         let ends = instant(end, i64::from(daylight.offset.0));
         let in_daylight = if starts < ends { starts <= t && t < ends } else { !(ends <= t && t < starts) };
@@ -220,15 +242,26 @@ impl Text<'_> {
         Some(if sign == -1 { -seconds } else { seconds })
     }
 
-    /// `Mm.w.d[/time]`.
+    /// `Mm.w.d[/time]`, `Jn[/time]` or `n[/time]`.
     fn change(&mut self) -> Option<Change> {
-        self.eat('M')?;
+        let day = if self.eat('M').is_some() {
+            self.weekday_of_month()?
+        } else if self.eat('J').is_some() {
+            Day::Julian(self.number(365).filter(|&n| n >= 1)? as u32)
+        } else {
+            Day::Counted(self.number(365)? as u32)
+        };
+        let at = if self.eat('/').is_some() { self.time()? } else { 7200 };
+        Some(Change { day, at })
+    }
+
+    /// `m.w.d`, after the `M`.
+    fn weekday_of_month(&mut self) -> Option<Day> {
         let month = self.number(12)? as u32;
         self.eat('.')?;
         let week = self.number(5)? as u32;
         self.eat('.')?;
         let weekday = self.number(6)? as usize;
-        let at = if self.eat('/').is_some() { self.time()? } else { 7200 };
         let weekday = [
             Weekday::Sunday,
             Weekday::Monday,
@@ -238,7 +271,7 @@ impl Text<'_> {
             Weekday::Friday,
             Weekday::Saturday,
         ][weekday];
-        (month >= 1 && week >= 1).then_some(Change { month, week, weekday, at })
+        (month >= 1 && week >= 1).then_some(Day::Weekday { month, week, weekday })
     }
 }
 

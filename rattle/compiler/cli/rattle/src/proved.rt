@@ -14,7 +14,7 @@ ghost { from RattleLemmas.Results use IfOk };
 ghost { from std.List use map };
 
 use crate::ids::Ids;
-use crate::{bodies, config, notes};
+use crate::{axioms, bodies, config, notes};
 use backend::{Built, Config, Program, Retry};
 use cli::arguments::Arguments;
 use cli::{disk, messages, mir_file};
@@ -33,18 +33,31 @@ pub fn write_executable(
     verdict: &Verdict,
     ids: Ids,
     config: RuntimeConfig,
+    logic_axioms: &[String],
     pool: &Pool,
 ) -> Result<(), String> {
     let bytes = executable(arguments, verdict, config, pool)?;
     ids.with_own()?;
 
+    // No executable is left without its list, and no list stays that is about another executable.
+    let beside = disk::axioms_beside(arguments.output);
+    disk::remove_old(&beside)?;
+    if !logic_axioms.is_empty() {
+        let list = axioms::list_of_logic(logic_axioms);
+        disk::write(&beside, axioms::of_executable(&bytes, &list).as_bytes())?;
+        disk::note(list.trim_end())?;
+    }
     let (mut file, partial) = disk::begin_executable(arguments.output)?;
     let outcome = write_built(&mut file, &bytes, verdict, config).map_err(|error| disk::cannot(
         "write",
         arguments.output,
         &error,
     ));
-    disk::end_executable(arguments.output, file, &partial, outcome)
+    let ended = disk::end_executable(arguments.output, file, &partial, outcome);
+    if ended.is_err() {
+        disk::remove_old(&beside)?;
+    }
+    ended
 }
 
 /// The last `requires` is for a verdict with an `asm fn`.

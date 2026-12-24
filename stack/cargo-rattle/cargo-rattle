@@ -14,8 +14,9 @@ the index, by name (`cargo rattle add http`, rfcs/0000-packages.md, step 5).
   cargo rattle init [PATH]      start a package in the folder you are in
   cargo rattle build            build the package with its dependencies (no proofs)
   cargo rattle run [-- ARGS]    build the program and run it
-  cargo rattle prove            prove the package with the compiler package's proof kit
+  cargo rattle prove            prove the package with the compiler package's proof kit (Linux only)
   cargo rattle check            check the package and make no program
+  cargo rattle fmt [PATH..]     lay out the source with rattle_format (--check lists, --stdin filters)
   cargo rattle clean            remove target/
   cargo rattle pack [FOLDER]    make NAME-VERSION.zip from a folder; print its sha256
   cargo rattle add URL          download an archive, check its sha256, read the
@@ -59,9 +60,20 @@ Installed on PATH as `cargo-rattle`, Cargo runs it for `cargo rattle ...`, as it
 does every `cargo-NAME` program, and passes `rattle` as the first argument.
 """
 
+# Before anything else that an old Python could not read or run (`tomllib` is 3.11's): which Python this is,
+# what is needed and how to start the program with another one. The words are those of cargo-rattle.cmd.
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("cargo-rattle: this needs Python 3.11 or later, and this is Python %d.%d.%d (%s). Start it with a newer "
+             "one, as `python3.12 cargo-rattle ...` (`py -3.12 cargo-rattle ...` on Windows), after installing "
+             "one" % (sys.version_info[0], sys.version_info[1], sys.version_info[2],
+                                                    sys.executable or "python"))
+
 import argparse
 import base64
 import copy as copy_module
+import difflib
 import fnmatch
 import hashlib
 import io
@@ -81,6 +93,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -128,9 +141,14 @@ _SKIP = {"build", "build.bazel", "module.bazel", "module.bazel.lock", "repo.baze
          ".git"}
 
 
+def holds_git(rel):
+    """Whether the path `rel` is `.git` or below it, in any case (some systems see no difference)."""
+    return any(part.lower() == ".git" for part in rel.parts)
+
+
 def _skip(path, folder):
     rel = path.relative_to(folder)
-    if ".git" in rel.parts:
+    if holds_git(rel):
         return True
     if path.suffix == ".bzl":
         return True
@@ -142,7 +160,47 @@ def _skip(path, folder):
 def file_url_path(url):
     """The local path of a file:/// URL. Percent escapes are decoded, and on
     Windows `file:///C:/x` becomes `C:\\x`, not `/C:/x` (RFC 8089, appendix E.2)."""
-    return urllib.request.url2pathname(urlsplit(url).path)
+    raw = urlsplit(url).path
+    refuse_network_path(raw)  # Python on some systems turns `//host/x` into `/host/x`: look before it does
+    path = urllib.request.url2pathname(raw)
+    refuse_network_path(path)
+    return path
+
+
+def is_other_computer(text):
+    """Whether `text`, a path or the path of a `file:` address, names a share on another computer on Windows.
+    Both kinds of slash count there, so they are made one before the look, and the long form with a question
+    mark and UNC starts with two as well."""
+    return str(text).replace("\\", "/").startswith("//")
+
+
+def refuse_network_path(text):
+    """Ends the command if `text` is a path on another computer: opening it sends the user's credentials
+    there, and a manifest from a cloned project must not lead to one."""
+    if is_other_computer(text):
+        die("%s is a path on another computer, and a package is read from this one only" % text)
+
+
+def refuse_network_paths(data):
+    """The same for every place of a manifest or a lock that holds a path: a `path` anywhere in it, and the
+    `members` and `exclude` lists of a workspace."""
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key in ("path", "members", "exclude"):
+                for text in value if isinstance(value, list) else [value]:
+                    if isinstance(text, str):
+                        refuse_network_path(text)
+            refuse_network_paths(value)
+    elif isinstance(data, list):
+        for item in data:
+            refuse_network_paths(item)
+
+
+def _manifest_json(text):
+    """The JSON of a manifest or a lock, with no path in it that leads to another computer."""
+    data = json.loads(text)
+    refuse_network_paths(data)
+    return data
 
 
 def die(msg):
@@ -172,9 +230,35 @@ def read_regular(path, most, follow=False):
     return data if len(data) <= most else None
 
 
+def write_plain(path, data):
+    """Write `data` (text or bytes) to `path`, which must be a plain file or not there yet. A folder that
+    came with a cloned project can hold a link where a command writes, and the write would then change
+    the file that it leads to, which can be any file of yours."""
+    path = Path(path)
+    if is_link(path):
+        die("%s is a link, so writing it would change the file that it leads to. Remove the link, or run "
+            "the command where the file itself is" % path)
+    if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
+        die("%s is not a plain file, so it is not written" % path)
+    path.write_bytes(data.encode("utf-8") if type(data) is str else data)
+
+
+_MANIFEST_READS = {}  # {absolute path: SHA-256 of the bytes} of the manifests that a proof's project was made from
+
+
+def _read_manifest(file):
+    """The text of a manifest. Its SHA-256 is noted, the first time since `Prove` began: the record of a proof
+    holds the sum of what was read, never of what a later look at the file finds."""
+    raw = Path(file).read_bytes()
+    _MANIFEST_READS.setdefault(str(Path(file).resolve()), hashlib.sha256(raw).hexdigest())
+    return raw.decode("utf-8")
+
+
 def read_json(path):
     with open(path, "rb") as f:
-        return json.load(f)
+        data = json.load(f)
+    refuse_network_paths(data)
+    return data
 
 
 def crate_names_from_build(root):
@@ -192,9 +276,12 @@ def package_manifest(folder):
     rattle-pm package can be packed today."""
     folder = Path(folder)
     bt = folder / MANIFEST
+    rt = folder / "rattle.toml"
+    for file in (bt, rt):
+        if file.exists() and not file.is_file():
+            die("%s is not a plain file" % file)
     if bt.exists():
         return read_json(bt), False
-    rt = folder / "rattle.toml"
     if not rt.exists():
         die("no %s and no rattle.toml in %s — write a %s (a package: its name, version and "
             "crates)" % (MANIFEST, folder, MANIFEST))
@@ -259,8 +346,19 @@ def pack_folder(folder):
     # commit and compare. A source archive is small, and the cap below is on the
     # stored size, which is what a user downloads.
     members = []
+    whole = folder.resolve()
     for path in folder.rglob("*"):
-        if path.is_dir() or _skip(path, folder) or path == folder / MANIFEST:
+        if _skip(path, folder):
+            continue
+        # Checked before anything is read: what a link leads to would be published with the package.
+        real = _resolved(path) if is_link(path) else path
+        if is_link(path) and whole not in real.parents:
+            die("%s is a link that leads out of the package, to %s, and what is there would go into the "
+                "archive. Put the file itself there, or remove the link" % (path, real))
+        if is_link(path) and holds_git(real.relative_to(whole)):
+            die("%s leads into .git, which can hold a password for the remote, and what is there would go "
+                "into the archive. Remove the link" % path)
+        if path.is_dir() or path == folder / MANIFEST:
             continue  # the manifest is written first, from what we just read
         # The archive being written, and an earlier one of this package beside it,
         # are no part of the package: packing "." in the package folder would
@@ -269,9 +367,12 @@ def pack_folder(folder):
                 path.parent == folder and path.suffix == ".zip"
                 and path.name.startswith(name + "-")):
             continue
+        if not path.is_file():
+            die("%s is not a plain file, and a package has only files and folders" % path)
         members.append((path.relative_to(folder).as_posix(), path))
     members.sort()
 
+    write_plain(out, b"")  # not through a link that has the archive's name
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
         # The manifest at the root of the one top folder, where the build reads it.
         for entry, data in ([(MANIFEST, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))]
@@ -311,8 +412,7 @@ def write_program_entry(name, entry):
             % (name, clash[0], PROGRAM_MANIFEST, clash[2]))
     old = packages.get(name)
     packages[name] = entry
-    prog.write_text(json.dumps(prog_manifest, indent=2) + "\n",
-                    encoding="utf-8", newline="\n")
+    write_plain(prog, json.dumps(prog_manifest, indent=2) + "\n")
     return old
 
 
@@ -439,7 +539,7 @@ def add_folder(given):
         print("cargo rattle: %s %s is %s already" % (name, version, path))
         return
     program["packages"][name] = new
-    prog.write_text(json.dumps(program, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_plain(prog, json.dumps(program, indent=2) + "\n")
     print("cargo rattle: added %s %s (%s)" % (name, version, path))
     if type(old) is dict:
         print("  it replaces %s %s (%s) for every package that uses it"
@@ -490,8 +590,7 @@ def cmd_add(args):
             % (name, clash[0], PROGRAM_MANIFEST, clash[2]))
     packages[name] = {
         "version": version, "url": url, "sha256": digest}
-    prog.write_text(json.dumps(prog_manifest, indent=2) + "\n",
-                    encoding="utf-8", newline="\n")
+    write_plain(prog, json.dumps(prog_manifest, indent=2) + "\n")
     print("cargo rattle: added %s %s" % (name, version))
     print("  sha256: %s" % digest)
     print("  wrote the entry into %s; Bazel fetches the archive and checks the"
@@ -593,7 +692,7 @@ def cmd_remove(args):
     if args.dry_run:
         print("cargo rattle: warning: not writing %s, because of --dry-run" % MANIFEST)
         return
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_plain(path, json.dumps(data, indent=2) + "\n")
     print("cargo rattle: wrote %s" % (path.relative_to(ws.root).as_posix() if ws else path.name))
     if gone:
         print("  take it out of `use_repo` in MODULE.bazel and out of `deps` too, if it is there")
@@ -680,7 +779,7 @@ def _read_root_manifest(folder):
     path = folder / MANIFEST
     if path.exists():
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = _manifest_json(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             die("%s is not valid JSON: %s" % (path, e))
         if type(data) is not dict:
@@ -708,19 +807,20 @@ def _package_info(manifest, where):
 
 
 def _archive_manifest(path, sha256):
-    """(manifest, status, note) of a local archive whose hash has to be SHA256."""
+    """(manifest, status, note) of a local archive whose hash has to be SHA256. The names are read as
+    `read_archive` reads them, so that the manifest here is the one that every other reader sees."""
     try:
         if path.stat().st_size > MOST_BYTES:
             return None, "unreadable", "the archive is over %d bytes" % MOST_BYTES
-        if sha256_file(path) != sha256:
+        data = read_regular(path, MOST_BYTES, follow=True)
+        if data is None:
+            return None, "unreadable", "%s is not a plain file that can be read" % path.name
+        if hashlib.sha256(data).hexdigest() != sha256:
             return None, "sha256-mismatch", "%s has another sha256" % path.name
-        with zipfile.ZipFile(path) as z:
-            inner = [i for i in z.infolist()
-                     if re.fullmatch(r"[^/]+/" + re.escape(MANIFEST), i.filename)]
-            if len(inner) != 1 or inner[0].file_size > MOST_MANIFEST:
-                return None, "unreadable", "no one %s in the top folder" % MANIFEST
-            manifest = json.loads(z.read(inner[0]))
-    except (OSError, ValueError, zipfile.BadZipFile) as e:
+        manifest = read_archive_manifest(data)
+    except Refusal as e:
+        return None, "unreadable", "%s: %s" % (path.name, e.detail)
+    except (OSError, ValueError, EOFError, RuntimeError, zlib.error, zipfile.BadZipFile) as e:
         return None, "unreadable", "%s: %s" % (path.name, e)
     if type(manifest) is not dict:
         return None, "unreadable", "the %s is not a JSON object" % MANIFEST
@@ -734,10 +834,11 @@ def _load_dependency(name, entry, base, archives, problems):
     info = {"name": name, "version": entry["version"], "source": None,
             "status": "not-fetched", "local_path": None, "manifest": None}
     if "path" in entry:
+        refuse_network_path(entry["path"])
         folder = (base / str(entry["path"])).resolve()
         info["source"] = {"kind": "path", "path": entry["path"]}
         try:
-            manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+            manifest = _manifest_json((folder / MANIFEST).read_text(encoding="utf-8"))
             if type(manifest) is not dict:
                 raise ValueError("not a JSON object")
             info.update(status="path", local_path=folder.as_posix(), manifest=manifest)
@@ -749,9 +850,10 @@ def _load_dependency(name, entry, base, archives, problems):
         url = entry["url"]
         info["source"] = {"kind": "url", "url": url, "sha256": entry["sha256"]}
         if url.startswith("file:///"):
-            candidate = Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path))
+            candidate = Path(file_url_path(url))
         elif archives is not None:
-            candidate = archives / ("%s-%s.zip" % (name, entry["version"]))
+            spelled = archive_name(name, entry["version"])
+            candidate = archives / spelled if spelled is not None else None
         else:
             candidate = None
         if candidate is not None and candidate.is_file():
@@ -826,7 +928,7 @@ class Workspace:
 
 def _json_object(path):
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _manifest_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         die("%s is not valid JSON: %s" % (path, e))
     if type(data) is not dict:
@@ -960,7 +1062,7 @@ def find_workspace_root(folder):
         if not path.is_file():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = _manifest_json(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if type(data) is dict and "workspace" in data:
@@ -1382,7 +1484,7 @@ def _read_lock(path):
     if not path.is_file():
         return None
     try:
-        lock = json.loads(path.read_text(encoding="utf-8"))
+        lock = _manifest_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         die("%s is not valid JSON: %s; run `cargo rattle lock` to write it again"
             % (path, e))
@@ -1460,8 +1562,7 @@ def _fresh_lock(folder, archives, offline, fetch, known, comparing=False):
                     if not (offline and known is not None):
                         problems.append("%s: %s" % (node["name"], why))
                     continue
-                (Path(tmp) / ("%s-%s.zip" % (node["name"], node["version"]))
-                 ).write_bytes(body)
+                (Path(tmp) / archive_name(node["name"], node["version"])).write_bytes(body)
                 staged = True
             if staged:
                 graph = read_graph(folder, Path(tmp))
@@ -1524,7 +1625,7 @@ def cmd_lock(args):
     if path.is_file() and path.read_text(encoding="utf-8") == text:
         print("cargo rattle: %s is unchanged (%d package(s))" % (path.name, len(lock["packages"])))
         return
-    path.write_text(text, encoding="utf-8", newline="\n")
+    write_plain(path, text)
     print("cargo rattle: wrote %s (%d package(s))" % (path.name, len(lock["packages"])))
 
 
@@ -1543,15 +1644,27 @@ VENDOR_FOLDER = "vendor"
 CHECKSUM_FILE = ".cargo-checksum.json"
 
 
+def archive_name(name, version):
+    """The file name NAME-VERSION.zip of an archive, or None if the two, which a manifest gives as any
+    text, are not a package name and a version: a `/` in one of them would make the name a path."""
+    if type(name) is not str or type(version) is not str or not _NAME_OK.fullmatch(name) \
+            or not _VERS.fullmatch(version):
+        return None
+    return "%s-%s.zip" % (name, version)
+
+
 def _vendor_fetch(name, entry, archives, offline, tmp):
     """(bytes, None) of the archive that an entry names, or (None, why). The
     archive is taken from a `file:///` url, then from NAME-VERSION.zip in the
     `archives` folder, then downloaded (unless `offline`). Its sha256 has to be
     the entry's."""
     url = entry["url"]
-    spelled = "%s-%s.zip" % (name, entry["version"])
+    spelled = archive_name(name, entry["version"])
+    if spelled is None:
+        return None, ("a package name has only lowercase letters and digits, and a version three "
+                      "numbers, like 0.1.0, not %s and %s" % (q(name), q(entry["version"])))
     if url.startswith("file:///"):
-        source = Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path))
+        source = Path(file_url_path(url))
     elif archives is not None and (archives / spelled).is_file():
         source = archives / spelled
     elif offline:
@@ -1581,20 +1694,23 @@ def _vendor_unpack(data, name, version, stage):
     names, no link, a manifest that says the same name and version) and write
     the files below that folder into `stage`. None, or why not."""
     try:
-        manifest = read_archive_manifest(data)
+        manifest, files = read_archive(data)
     except Refusal as refusal:
         return "the archive is refused (%s): %s" % (refusal.code, refusal.detail)
     if manifest.get("name") != name or manifest.get("version") != version:
         return ("its manifest says %s %s, but the entry names %s %s"
                 % (q(manifest.get("name")), q(manifest.get("version")), name, version))
-    prefix = "%s-%s/" % (name, version)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        for info in z.infolist():
-            if info.filename.endswith("/"):
-                continue
-            target = stage / info.filename[len(prefix):]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(z.read(info))
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for rel, info in files:
+                target = stage.joinpath(*rel.split("/"))
+                if ".." in target.parts or stage not in target.parents:  # the names are checked: never so
+                    return "the entry %s leaves the folder of the package" % q(rel)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with open(target, "xb") as out:
+                    out.write(entry_bytes(z, info))
+    except (zipfile.BadZipFile, zlib.error, EOFError) as e:
+        return "the archive cannot be read: %s" % e
     return None
 
 
@@ -1644,7 +1760,11 @@ def cmd_vendor(args):
             die("`packages` of %s has to be an object" % manifest_file)
         own = data.get("name")
         _refuse_one_crate_twice(packages, manifest_file, own if type(own) is str else None)
-    out = Path(args.path or VENDOR_FOLDER).resolve()
+    out = Path(os.path.abspath(args.path or VENDOR_FOLDER))
+    for inside in (base, Path.cwd()):  # below the project no link leads the copies somewhere else
+        if inside in out.parents:
+            refuse_links(inside, out, "give `vendor` the folder that you mean")
+    out = out.resolve()
     archives = Path(args.archives) if args.archives else None
     offline = args.offline or args.frozen
     if args.locked or args.frozen:
@@ -1659,6 +1779,7 @@ def cmd_vendor(args):
         elif type(entry) is not dict or type(entry.get("version")) is not str:
             problems.append((name, "the entry needs a `version` text"))
         elif "path" in entry:
+            refuse_network_path(entry["path"])
             folder = (root / str(entry["path"])).resolve()
             kept.append((name, entry, folder))
         elif type(entry.get("url")) is str and type(entry.get("sha256")) is str:
@@ -2117,6 +2238,10 @@ def read_manifest(text):
         raise Refusal(refusal.code, "the manifest: " + refusal.detail) from None
     if type(value) is not dict:
         raise Refusal("manifest-form", "the manifest is not a JSON object")
+    try:
+        refuse_network_paths(value)
+    except SystemExit as stop:
+        raise Refusal("manifest-form", str(stop)) from None
     return value
 
 
@@ -2268,6 +2393,10 @@ def check_archive_names(infos, name, vers):
                     or part.split(".")[0].rstrip(" ").lower() in _WINDOWS_FILE_DEVICES):
                 raise Refusal("zip-name-windows", "the entry %s has the part %s, which "
                               "Windows cannot have in a name" % (q(text), q(part)))
+            if part.lower() in (".git", ".gitmodules") or part.lower().startswith("git~"):
+                raise Refusal("zip-name-git", "the entry %s has the part %s: a folder `.git` makes Git run "
+                              "a program of the archive when it is looked at, and no package has one"
+                              % (q(text), q(part)))
             if part.lower() in _BAZEL_FILES or part.lower().endswith(".bzl"):
                 raise Refusal("zip-name-bazel", "the entry %s has the part %s, a name that "
                               "Bazel reads as a build file" % (q(text), q(part)))
@@ -2281,6 +2410,15 @@ def check_archive_names(infos, name, vers):
             raise Refusal("zip-name-duplicate", "the entries %s and %s have one name if "
                           "case is ignored" % (q(text), q(seen[key])))
         seen[key] = text
+    # A folder that is a bare repository without being called `.git`: Git run inside it takes it as one, and
+    # runs what its configuration names (a pager, a hook) unless `safe.bareRepository` is `explicit`.
+    for key, text in seen.items():
+        if key.endswith("/head") and not text.endswith("/"):
+            home = key[:-len("head")]
+            if (any(other.startswith(home + "objects/") for other in seen)
+                    and any(other.startswith(home + "refs/") for other in seen)):
+                raise Refusal("zip-name-git", "the entry %s is the HEAD of a bare Git repository, and Git "
+                              "run in its folder would take it as one and run what its configuration names" % q(text))
     for key, text in seen.items():
         if not text.endswith("/") and any(other.startswith(key + "/") for other in seen):
             raise Refusal("zip-name-conflict", "the entry %s is a file, and also the folder "
@@ -2306,16 +2444,62 @@ def central_names(data):
     return names
 
 
+def _has_unicode_path(extra):
+    """Whether an entry's extra field has a Unicode path (0x7075), a second name that some readers
+    take in place of the first (Python does, from 3.13 on). The index refuses it as well."""
+    at = 0
+    while at + 4 <= len(extra):
+        ident, length = struct.unpack_from("<HH", extra, at)
+        if ident == 0x7075:
+            return True
+        at += 4 + length
+    return False
+
+
+def _check_local_header(data, info):
+    """The local header of an entry has the name that the directory gives, and no second name. A reader that
+    takes the name from the local header would otherwise write an entry that was not checked."""
+    at = info.header_offset
+    if data[at:at + 4] != b"PK\x03\x04" or len(data) < at + 30:
+        raise Refusal("zip-structure", "the entry %s has no local header where the directory says"
+                      % q(info.filename))
+    size, extra = struct.unpack("<HH", data[at + 26:at + 30])
+    name = data[at + 30:at + 30 + size].decode("latin-1")
+    if name != info.filename or _has_unicode_path(data[at + 30 + size:at + 30 + size + extra]):
+        raise Refusal("zip-feature", "the entry %s has another name in its own header, %s: readers differ on "
+                      "which one they take" % (q(info.filename), q(name)))
+
+
+def entry_bytes(z, info):
+    """The bytes of one entry, read up to the size that the directory gives and one more: a deflate
+    stream can hold a thousand times what its entry says, and `ZipFile.read` would make all of it."""
+    with z.open(info) as f:
+        data = f.read(info.file_size + 1)
+    if len(data) != info.file_size:
+        raise zipfile.BadZipFile("the entry %s has another size than the archive says" % q(info.filename))
+    return data
+
+
 def read_archive_manifest(data):
-    """The manifest of an archive's bytes: the file `NAME-VERSION/Rattle.json` of its
-    one top folder. The names in the archive are checked too."""
+    """The manifest of an archive's bytes (see `read_archive`)."""
+    return read_archive(data)[0]
+
+
+def read_archive(data):
+    """(manifest, files) of an archive's bytes: the manifest is `NAME-VERSION/Rattle.json` of its one top
+    folder, and `files` has every file by its path below that folder, as (path, entry). These are the
+    names that were checked. Whoever writes or compares files takes them from here, and never from
+    `infolist()`, which can give an entry another name than the one that was checked."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             infos = z.infolist()
             names = central_names(data)
-            if names is not None and len(names) == len(infos):
-                for info, name in zip(infos, names):
-                    info.filename = name
+            if names is None or len(names) != len(infos):
+                raise Refusal("zip-structure", "the names in the archive's directory cannot be read "
+                              "in one way only")
+            read_as = [info.filename for info in infos]
+            for info, name in zip(infos, names):
+                info.filename = name
             inner = [i for i in infos if i.filename.count("/") == 1
                      and i.filename.endswith("/" + MANIFEST)]
             if len(inner) != 1:
@@ -2326,9 +2510,13 @@ def read_archive_manifest(data):
             if info.file_size > MOST_MANIFEST:
                 raise Refusal("manifest-form", "the manifest has more than %d bytes"
                               % MOST_MANIFEST)
-            raw = z.read(info)
-    except zipfile.BadZipFile:
-        raise Refusal("zip-bad", "the file is not a zip archive") from None
+            for it in infos:
+                if it.flag_bits & 0x61 or it.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise Refusal("zip-feature", "the entry %s is encrypted, a patch, or packed in another way "
+                                  "than stored or deflate" % q(it.filename))
+            raw = entry_bytes(z, info)
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, ValueError):
+        raise Refusal("zip-bad", "the file is not a zip archive that can be read") from None
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -2339,7 +2527,14 @@ def read_archive_manifest(data):
         raise Refusal("manifest-identity", "the folder is %s, and the manifest is for %s "
                       "%s" % (q(top), q(name), q(vers)))
     check_archive_names(infos, name, vers)
-    return manifest
+    for info in infos:
+        _check_local_header(data, info)
+    for info, other in zip(infos, read_as):
+        if _has_unicode_path(info.extra) or other.replace("\\", "/") != info.filename:
+            raise Refusal("zip-feature", "the entry %s has a second name, %s: readers differ on which "
+                          "one they take" % (q(info.filename), q(other)))
+    return manifest, [(info.filename[len(top) + 1:], info) for info in infos
+                      if not info.filename.endswith("/")]
 
 
 # --- Reading the index, and the network.
@@ -2624,8 +2819,12 @@ def expand_alias(argv, commands, aliases):
 def run_gh(args, stdin=None):
     """Run `gh` (the user's own login) and return its output. Only `--submit` and
     the question who you are call it."""
+    program = find_program("gh")  # never the current folder: a cloned project could supply it
+    if program is None:
+        raise Refusal("gh-missing", "the GitHub command line, `gh`, is not on PATH; "
+                      "install it and sign in with `gh auth login`")
     try:
-        done = subprocess.run(["gh"] + list(args), input=stdin, capture_output=True,
+        done = subprocess.run([str(program)] + list(args), input=stdin, capture_output=True,
                               text=True, encoding="utf-8", timeout=120)
     except FileNotFoundError:
         raise Refusal("gh-missing", "the GitHub command line, `gh`, is not on PATH; "
@@ -3054,8 +3253,11 @@ def run_bazel(args, cwd, capture=False):
     Output goes to the terminal unless `capture` is set. Bazelisk installed as `bazel` is the
     way that rattle/README.md asks for."""
     program = os.environ.get("BAZEL", "bazel")
+    found = find_program(program)
     try:
-        done = subprocess.run([program] + list(args), cwd=str(cwd), check=False,
+        if found is None:
+            raise FileNotFoundError(program)
+        done = subprocess.run([str(found)] + list(args), cwd=str(cwd), check=False,
                               stdout=subprocess.PIPE if capture else None,
                               stderr=subprocess.PIPE if capture else None,
                               text=True, encoding="utf-8", errors="replace")
@@ -3484,6 +3686,7 @@ def doc_crates(package):
         root = next((folder / "src" / ("lib" + ext) for ext in (".rt", ".rs")
                      if (folder / "src" / ("lib" + ext)).is_file()), None)
         if root is not None:
+            plain_sources(package, root.parent)  # what reads or compiles the crate reads these
             deps = [d for d in entry.get("deps", []) if type(d) is str]
             found.append((name, root, deps))
     return found
@@ -3702,6 +3905,7 @@ def bench_targets(package):
     folder = package / "benches"
     if not folder.is_dir():
         return []
+    plain_sources(package, folder)
     found = {}
     for entry in sorted(folder.iterdir()):
         if entry.is_file() and entry.suffix in (".rt", ".rs"):
@@ -3881,7 +4085,7 @@ def write_saved_samples(path, name, samples):
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {"format": _BENCH_FORMAT, "bench": name, "unit": "ns",
               "samples_ns": [max(1, round(x)) for x in samples]}
-    path.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8", newline="\n")
+    write_plain(path, json.dumps(record, indent=1) + "\n")
 
 
 def _run_once(program, folder):
@@ -3971,6 +4175,7 @@ def cmd_bench(args):
     folder = package.joinpath(*_BENCH_FOLDER)
     refuse_links(package, folder)
     folder.mkdir(parents=True, exist_ok=True)
+    drop_links_in(folder)
     encoding = getattr(sys.stdout, "encoding", None)
     micro = "\u00b5" if _printable("\u00b5", encoding) == "\u00b5" else "u"
     failed = []
@@ -4033,6 +4238,7 @@ def fuzz_targets(package):
     folder = package.joinpath(*_FUZZ_TARGETS)
     if not folder.is_dir():
         return []
+    plain_sources(package, folder)
     found = {}
     for entry in sorted(folder.iterdir()):
         if entry.is_file() and entry.suffix in (".rt", ".rs"):
@@ -4276,6 +4482,9 @@ def _fuzz_build(package, name, file, args):
     work = package.joinpath(*_FUZZ_WORK, name)
     refuse_links(package, work)
     work.mkdir(parents=True, exist_ok=True)
+    drop_links_in(work)
+    for kept in ("corpus", "artifacts"):
+        refuse_links(package, package / "fuzz" / kept / name)
     program = work / "target.bin"
     command = app_command(compiler, crates, sorted(crates), file, program)
     try:
@@ -4299,7 +4508,7 @@ def _fuzz_read_dir(folder, max_len):
 def _fuzz_save(folder, prefix, data):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (prefix + hashlib.sha1(data).hexdigest())
-    path.write_bytes(data)
+    write_plain(path, data)
     return path
 
 
@@ -4411,7 +4620,7 @@ def cmd_fuzz_tmin(args):
     folder = package / "fuzz" / "artifacts" / args.target
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / ("minimized-from-" + hashlib.sha1(data).hexdigest())
-    path.write_bytes(small)
+    write_plain(path, small)
     shown = path.relative_to(package).as_posix()
     print("Minimized from %d to %d bytes (%s):\n\n\t%s\n" % (len(data), len(small), wanted, shown))
     print("Reproduce with:\n\n\tcargo rattle fuzz run %s %s\n" % (args.target, shown))
@@ -4816,14 +5025,14 @@ def cmd_update(args):
               % (MANIFEST, LOCK_FILE))
         return
     for file, data in writes:
-        file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+        write_plain(file, json.dumps(data, indent=2) + "\n")
         print("cargo rattle: wrote %s" % file.relative_to(lock_folder(folder)).as_posix())
     path = lock_folder(folder) / LOCK_FILE
     text = _lock_text(lock)
     if path.is_file() and path.read_text(encoding="utf-8") == text:
         print("cargo rattle: %s is unchanged (%d package(s))" % (LOCK_FILE, len(lock["packages"])))
     else:
-        path.write_text(text, encoding="utf-8", newline="\n")
+        write_plain(path, text)
         print("cargo rattle: wrote %s (%d package(s))" % (LOCK_FILE, len(lock["packages"])))
 
 
@@ -5329,6 +5538,27 @@ def which_on_path(name):
     return None
 
 
+def find_program(name):
+    """The program `name` as an absolute path, or None. Every program that this script starts by
+    a name is found here and started by that path: a bare name is looked for by the system in
+    the current folder first on Windows, and in a relative entry of PATH on every system, and
+    the current folder can be a project that was cloned. A name with a folder in it (`$BAZEL` set
+    to a path) is the person's own choice: that file, seen from the folder where the command was
+    typed, since `Path("./bazel")` alone would lose its `./` and be searched in PATH. Only the
+    absolute folders of PATH are searched, and on Windows with the endings of PATHEXT."""
+    if os.path.dirname(name):
+        path = Path(os.path.abspath(name))
+        return path if path.is_file() else None
+    endings = [""]
+    if IS_WINDOWS and not Path(name).suffix:
+        endings = [e.lower() for e in os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(";") if e]
+    for ending in endings:
+        found = which_on_path(name + ending)
+        if found is not None and (IS_WINDOWS or os.access(found, os.X_OK)):
+            return found
+    return None
+
+
 def find_c_compiler():
     """The C compiler that links a program with libc: `cc`, `gcc` or `clang` in an absolute folder of
     PATH (the same search as the Rattle compiler's, so that a project cannot supply it), or None."""
@@ -5451,14 +5681,14 @@ def _read_crates(project, package, manifest, manifest_file):
 def _holds_archive(folder, data):
     """Whether `folder` holds the files of the archive `data` and nothing else, none of them by a link."""
     try:
+        files = read_archive(data)[1]
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            want = {i.filename.partition("/")[2]: z.read(i) for i in z.infolist()
-                    if not i.filename.endswith("/")}
+            want = {rel: entry_bytes(z, info) for rel, info in files}
         have = {p.relative_to(folder).as_posix(): p for p in folder.rglob("*")
                 if p.is_symlink() or not p.is_dir()}
         return not folder.is_symlink() and have.keys() == want.keys() \
             and all(not p.is_symlink() and p.read_bytes() == want[k] for k, p in have.items())
-    except (OSError, ValueError, zipfile.BadZipFile):
+    except (OSError, ValueError, EOFError, zlib.error, zipfile.BadZipFile, Refusal):
         return False
 
 
@@ -5526,7 +5756,7 @@ def _package_entry(project, name, entry, args):
         die("the entry for `%s` in `packages` needs a `path`, or a `url` with its `sha256`" % name)
     file = folder / MANIFEST
     try:
-        manifest = json.loads(file.read_text(encoding="utf-8"))
+        manifest = _manifest_json(_read_manifest(file))
     except (OSError, ValueError) as e:
         die("the package `%s`: %s is not readable: %s" % (name, file, e))
     if type(manifest) is not dict or manifest.get("name") != name \
@@ -5564,7 +5794,7 @@ def is_link(path):
     return False
 
 
-def refuse_links(base, path):
+def refuse_links(base, path, instead="name another folder with --target-dir"):
     """Stops when a link is anywhere on `path` below the folder `base`: a command that writes or
     deletes there would do it where the link leads, and a project that is cloned can bring a
     `target` that leads to a folder of yours. The links of `base` and above are the user's own."""
@@ -5573,7 +5803,7 @@ def refuse_links(base, path):
         here = here / part
         if is_link(here):
             die("%s is a link, and this command writes and deletes below it, so it would do that "
-                "where the link leads. Remove the link, or name another folder with --target-dir" % here)
+                "where the link leads. Remove the link, or %s" % (here, instead))
 
 
 def guard(project, path):
@@ -5594,6 +5824,18 @@ def remove_link(path):
         os.rmdir(path)
     else:
         os.unlink(path)
+
+
+def drop_links_in(folder):
+    """Remove what is directly in `folder` and is not a plain file or folder: a link (itself, never what
+    it leads to), a pipe, a device. For a folder below `target` in which a command writes to names that
+    are known in advance."""
+    for path in Path(folder).iterdir():
+        mode = os.lstat(path).st_mode
+        if is_link(path):
+            remove_link(path)
+        elif not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            path.unlink()
 
 
 def drop_links_below(root):
@@ -5623,7 +5865,7 @@ def target_dir(project, args, check=True):
 def load_project(args):
     file = find_manifest(getattr(args, "manifest_path", None))
     try:
-        manifest = json.loads(file.read_text(encoding="utf-8"))
+        manifest = _manifest_json(_read_manifest(file))
     except (OSError, ValueError) as e:
         die("%s is not readable: %s" % (file, e))
     if type(manifest) is not dict:
@@ -5681,16 +5923,65 @@ def crate_order(project, wanted):
     return order
 
 
+def _resolved(path):
+    """`path` with its links followed, or an end of the command that says so: a pair of links that lead to
+    each other is a loop, and Python 3.11 and 3.12 raise an error for it instead of a word."""
+    try:
+        return Path(path).resolve()
+    except (RuntimeError, OSError) as e:
+        die("%s cannot be followed to a file (%s). Remove the link" % (path, e))
+
+
+def plain_sources(package, folder):
+    """What a compiler can read below `folder`, a folder of the package `package`, as sorted pairs of the
+    path below `folder` and the file. Links inside the package are followed, as the compiler does. One
+    that leads out of the package stops the command: a cloned project could otherwise bring any file of
+    yours into a program or a message. So does one into `.git`, which can hold a password for the
+    remote, and a pipe or a device, which has no end.
+    A folder is entered once. At every other path that leads to it the pair has the folder itself: a few
+    folders that link to each other have more paths than anybody can walk."""
+    whole = _resolved(Path(package))
+    entered = {}
+    found = []
+    waiting = [(Path(folder), "")]
+    while waiting:
+        at, rel = waiting.pop(0)
+        real = _resolved(at)
+        if real != whole and whole not in real.parents:
+            die("%s leads out of the package, to %s, and a build reads only the package's own files. "
+                "Put the file itself there, or remove the link" % (at, real))
+        if holds_git(real.relative_to(whole)):
+            die("%s leads into .git, which holds no source. Remove the link" % at)
+        try:
+            mode = os.stat(at).st_mode
+        except OSError:
+            continue  # a link to nothing: the compiler finds no file there either
+        if stat.S_ISREG(mode):
+            found.append((rel, at))
+        elif not stat.S_ISDIR(mode):
+            die("%s is not a plain file, and a build reads only files and folders" % at)
+        elif real in entered:
+            found.append((rel, real))
+        else:
+            entered[real] = rel
+            waiting += [(at / name, rel + "/" + name if rel else name) for name in sorted(os.listdir(at))]
+    return sorted(found)
+
+
 def source_digest(project, order):
-    """One hash of the sources of these crates: every file below each crate's `src/`."""
+    """One hash of the sources of these crates: every file below each crate's `src/`. Each build asks for it
+    before the compiler starts, so it is also where a source that `plain_sources` refuses stops one."""
     h = hashlib.sha256()
     for name in order:
         crate = project.crates[name]
         h.update(("crate %s %s\n" % (name, crate.kind)).encode("utf-8"))
-        src = crate.folder / "src"
-        for path in sorted(p for p in src.rglob("*") if p.is_file()):
-            h.update(path.relative_to(src).as_posix().encode("utf-8") + b"\0")
-            h.update(sha256_file(path).encode("ascii"))
+        for rel, path in plain_sources(crate.package.folder, crate.folder / "src"):
+            # Where it really is too: a folder with two paths has its files in the hash at one of them only.
+            inside = path.resolve().relative_to(Path(crate.package.folder).resolve()).as_posix()
+            for name in (rel, inside):  # each with its length, so that no two lists of records read alike
+                name = name.encode("utf-8", "surrogateescape")
+                h.update(b"%d:" % len(name) + name + b"\0")
+            h.update(b"folder" if path.is_dir() else sha256_file(path).encode("ascii"))
     return h.hexdigest()
 
 
@@ -5703,7 +5994,7 @@ def say(verb, text, quiet=False):
 
 
 def _safe_streams():
-    """Text that the console's code page cannot show (a path in Chinese) must not stop a build."""
+    """Text that the console's code page cannot show (a path in Chinese) must not stop a command."""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
@@ -5770,14 +6061,8 @@ class Build:
         what is not a plain file or folder in the folders that a build uses is removed (the link itself,
         and never what it leads to)."""
         for folder in (self.out, self.out / ".fingerprint"):
-            if not folder.is_dir():
-                continue
-            for path in folder.iterdir():
-                mode = os.lstat(path).st_mode
-                if is_link(path):
-                    remove_link(path)
-                elif not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                    path.unlink()
+            if folder.is_dir():
+                drop_links_in(folder)
 
     # the options that every step of one build shares
     def libraries(self):
@@ -5825,14 +6110,31 @@ class Build:
     def key_file(self, name):
         return self.out / ".fingerprint" / name
 
+    @staticmethod
+    def made(key, outputs):
+        """What a fingerprint holds: the key, and which files the build left. `target` can come with a
+        cloned project, with a right key beside another program. So the files count only while they are
+        the very ones that a build here wrote: a copy, a checkout or a later write gives a file another
+        number or time of change, and nobody can choose these for a file on your disk."""
+        lines = [key]
+        for path in outputs:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError("%s is not a plain file" % path)
+            lines.append("%s %d %d %d %d" % (path.name, info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns))
+        return "\n".join(lines).encode("utf-8")
+
     def is_fresh(self, name, key, outputs):
         kept = read_regular(self.key_file(name), 4096)
-        return kept is not None and kept == key.encode("utf-8") and all(p.is_file() for p in outputs)
+        try:
+            return kept is not None and kept == self.made(key, outputs)
+        except OSError:
+            return False
 
-    def remember(self, name, key):
+    def remember(self, name, key, outputs):
         file = self.key_file(name)
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(key, encoding="utf-8", newline="\n")
+        file.write_bytes(self.made(key, outputs))
 
     def key(self, order, extra):
         h = hashlib.sha256()
@@ -5882,6 +6184,7 @@ class Build:
                 if found is None:  # the usual way: nothing changes for a program with no foreign code
                     self.show_output(out, err)
                     if status != 0:
+                        explain_missing_main(self.project, out + err, only=crate.name)
                         self.fail(crate)
                         return None
                 else:
@@ -5898,7 +6201,7 @@ class Build:
         finally:
             if part.exists():
                 part.unlink()  # a stopped or failed build leaves no half of a program
-        self.remember(crate.name, key)
+        self.remember(crate.name, key, [final])
         return final
 
     # a program that calls the C library
@@ -5912,7 +6215,7 @@ class Build:
         if kept is None:
             return None
         first, _, function = kept.decode("utf-8", "replace").partition("\n")
-        return function if first == key else None
+        return function if first == key and re.fullmatch(r"\w{1,200}", function) else None
 
     def mark_foreign(self, crate, key, function):
         file = self.foreign_marker(crate)
@@ -5992,7 +6295,7 @@ class Build:
             below = [n for n in crate_order(self.project, [name]) if n != name]
             outs = {ext: self.out / (name + ext) for ext in (".rti", ".rtc", ".rtb", ".rtg", ".rto")}
             key = self.key(below + [name], [upto, "steps"])
-            wanted = [outs[".rti"], outs[".rtg"]] + ([outs[".rto"]] if upto == "object" else [])
+            wanted = [path for ext, path in outs.items() if ext != ".rto" or upto == "object"]
             if self.is_fresh(name, key, wanted):
                 continue
             self.announce([name])
@@ -6026,7 +6329,7 @@ class Build:
                 if not self.compile(command):
                     self.fail(crate)
                     return False
-            self.remember(name, key)
+            self.remember(name, key, wanted)
         return True
 
     def announce(self, names):
@@ -6078,11 +6381,12 @@ class Build:
 # (the crate's `macros` count says that macros are there).
 #
 # A verdict counts by contents, never by file times (`cp -p`, `tar x`, `git stash`, a clock that went
-# back and an edit in the same tick all make times lie). `prove` writes target/prove/record.json after
-# the verdicts exist: the SHA-256 of each verdict, of every file that the proof read, of the compiler
-# and of the proof kit's KIT.json. `status` says `proved` only if the record is whole and every sum
-# agrees now; the first thing that differs is named. A missing or damaged record counts for nothing.
-# It guards against a stale answer; it is not a signature: whoever can write target/ can write a record.
+# back and an edit in the same tick all make times lie). `prove` keeps a record in the user's own folder
+# (_record_folder) after the verdicts exist: the SHA-256 of each verdict, of every file that the proof
+# read, of the compiler and of the proof kit's KIT.json. `status` says `proved` only if that record is
+# whole, is this project's (its absolute path) and every sum agrees now; the first thing that differs is
+# named. A missing or damaged record counts for nothing. What a project brings (target/prove/record.json,
+# a copy to read) never counts: a project must not be able to say that it is proved.
 #
 # `proved` also comes only from what the proof names. A function under a `cfg` that is off (a `.rs`
 # file may have one; a `.rt` file takes only `cfg(test)`) is in the source and not in the compiler's.
@@ -6512,6 +6816,113 @@ def _under(file, folder):
 
 RECORD_FORMAT = 1
 RECORD_FILE = "record.json"  # in target/prove
+RECORD_HOME_ENV = "CARGO_RATTLE_HOME"
+NOT_PROVED_HERE = "not proved here: run `cargo rattle prove`"
+NO_HOME = "there is no home folder to keep proofs in: set CARGO_RATTLE_HOME to a folder of yours"
+
+
+def _project_key(folder, normcase=os.path.normcase):
+    """The absolute path of a project folder as one string, the name that its record is kept under
+    (where the system ignores case, the case is ignored too)."""
+    return normcase(str(Path(folder).resolve()))
+
+
+def _record_name(key):
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:40] + ".json"
+
+
+def _seal_of(key, record):
+    """The SHA-256 of a record together with the project path that it belongs to."""
+    text = json.dumps([key, record], sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _own_folder_problem(path, what, kind):
+    """Why PATH (a folder or a file of the user's records) cannot be trusted, or None: a link, not the
+    user's, or open to writes by others. Checked on the entry itself, with no link followed."""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return "%s %s cannot be read: %s" % (what, path, e.strerror or e)
+    if is_link(path) or not (stat.S_ISDIR if kind == "dir" else stat.S_ISREG)(st.st_mode):
+        return "%s %s is a link or not a plain %s" % (what, path, "folder" if kind == "dir" else "file")
+    if hasattr(os, "geteuid"):
+        if st.st_uid != os.geteuid():
+            return "%s %s belongs to another user" % (what, path)
+        if st.st_mode & 0o022:
+            return "%s %s can be written by others" % (what, path)
+    return None
+
+
+def _record_folder(project, make=False):
+    """(folder, None) of the user's folder for the records of proofs, or (None, why not). It is
+    $CARGO_RATTLE_HOME/proved, else $XDG_CACHE_HOME/cargo-rattle/proved, else (on Windows)
+    %LOCALAPPDATA%\\cargo-rattle\\proved, else ~/.cache/cargo-rattle/proved. A project cannot bring such a
+    folder along, and none that leads into the project is used. MAKE creates it (mode 0700)."""
+    env = os.environ
+    try:
+        if env.get(RECORD_HOME_ENV):
+            base, name = Path(env[RECORD_HOME_ENV]), "$" + RECORD_HOME_ENV
+        elif IS_WINDOWS:
+            base, name = Path(env.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "cargo-rattle", "%LOCALAPPDATA%"
+        elif env.get("XDG_CACHE_HOME"):
+            base, name = Path(env["XDG_CACHE_HOME"]) / "cargo-rattle", "$XDG_CACHE_HOME"
+        else:
+            base, name = Path.home() / ".cache" / "cargo-rattle", "~/.cache"
+    except (RuntimeError, KeyError, OSError):  # no HOME and no passwd entry, as in a container run with --user 4242
+        return None, NO_HOME
+    if not base.is_absolute():
+        return None, "the folder of records (%s) is not an absolute path" % name
+    folder = base / "proved"
+    try:
+        if _under(folder.resolve(), Path(project.folder).resolve()):
+            return None, "the folder of records (%s) leads into the project" % name
+        if not os.path.lexists(folder):
+            if not make:
+                return None, NOT_PROVED_HERE
+            folder.mkdir(parents=True, mode=0o700)
+            if hasattr(os, "geteuid"):
+                os.chmod(folder, 0o700)  # the umask must not leave it open
+    except OSError as e:
+        return None, "the folder of records (%s) cannot be made: %s" % (name, e.strerror or e)
+    why = _own_folder_problem(folder, "the folder of records", "dir")
+    return (None, why) if why else (folder, None)
+
+
+def _keep_record(project, record):
+    """Keeps RECORD in the user's folder, sealed with the project's path. None, or why it could not be."""
+    folder, why = _record_folder(project, make=True)
+    if folder is None:
+        return why
+    key = _project_key(project.folder)
+    file = folder / _record_name(key)
+    tmp = folder / (file.name + ".tmp")
+    try:
+        if os.path.lexists(tmp):
+            tmp.unlink()
+        if is_link(file):
+            file.unlink()  # a link of the user's own folder is replaced, never written through
+        text = json.dumps({"project": key, "sha256": _seal_of(key, record), "record": record},
+                          indent=1, sort_keys=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, file)
+    except OSError as e:
+        return "the record cannot be kept in %s: %s" % (folder, e.strerror or e)
+    return None
+
+
+def _forget_record(project):
+    """Removes the kept record of PROJECT, when a proof starts: a proof that stops half way leaves none."""
+    folder, _ = _record_folder(project, make=False)
+    if folder is not None:
+        try:
+            file = folder / _record_name(_project_key(project.folder))
+            if os.path.lexists(file):
+                file.unlink()
+        except OSError:
+            pass
 _SUM = re.compile(r"[0-9a-f]{64}")
 
 
@@ -6572,14 +6983,24 @@ def _wording(slot):
     return "`%s`" % rel if where == "manifest" else "`%s` of the crate `%s`" % (rel, where)
 
 
-def _load_record(target):
-    """(record, None), or (None, why not): the record that `prove` left, if it is whole."""
-    file = target / "prove" / RECORD_FILE
-    if file.is_symlink() or not file.exists():
-        return None, "no proof has left a record in %s" % _shown(file, target.parent)
+def _load_record(project, target):
+    """(record, None), or (None, why not): the record that `prove` kept in the user's folder, if it is
+    whole and is this project's. What a project brings (target/prove/record.json) never counts."""
+    folder, why = _record_folder(project)
+    if folder is None:
+        return None, (NOT_PROVED_HERE + " (%s)" % why) if why == NO_HOME else why
+    file = folder / _record_name(_project_key(project.folder))
+    if not os.path.lexists(file):
+        return None, NOT_PROVED_HERE
+    why = _own_folder_problem(file, "the kept record", "file")
+    if why:
+        return None, why
     try:
-        data = json.loads(read_regular(file, _PROVE_KIT_TEXT).decode("utf-8"))
-        ok = (type(data) is dict and data["format"] == RECORD_FORMAT and type(data["programs"]) is dict
+        wrapper = json.loads(read_regular(file, _PROVE_KIT_TEXT).decode("utf-8"))
+        key = _project_key(project.folder)
+        data = wrapper["record"]
+        ok = (type(wrapper) is dict and wrapper["project"] == key and wrapper["sha256"] == _seal_of(key, data)
+              and type(data) is dict and data["format"] == RECORD_FORMAT and type(data["programs"]) is dict
               and all(type(data[k]) is str and _SUM.fullmatch(data[k]) for k in ("compiler_sha256", "kit_sha256")))
         for entry in (data["programs"].values() if ok else ()):
             ok = ok and type(entry) is dict and type(entry["verdict"]) is str and _SUM.fullmatch(entry["verdict"]) \
@@ -6590,10 +7011,10 @@ def _load_record(target):
             named = entry["named"] if ok else None  # null: the compiler gave no list, and nothing is taken from one
             ok = ok and (named is None or (type(named) is dict and all(
                 type(k) is str and type(v) is list and all(type(x) is str for x in v) for k, v in named.items())))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         ok = False
     if not ok:
-        return None, "the record of the last proof (%s) is damaged or cut short" % _shown(file, target.parent)
+        return None, "the record of the last proof (%s) is damaged, cut short or not this project's" % file
     return data, None
 
 
@@ -6655,7 +7076,7 @@ def status_report(project, target, everything=False, compiler=None):
     def problem_of(name):
         """Why no verdict of program NAME counts now, or None. By contents, never by file times."""
         if "record" not in shared:
-            shared["record"] = _load_record(target)
+            shared["record"] = _load_record(project, target)
         record, why = shared["record"]
         if record is None:
             return why
@@ -6707,7 +7128,9 @@ def status_report(project, target, everything=False, compiler=None):
             continue
         below = closure(name)
         needs = [a for a in assumptions if a["crate"] in below]
-        if blocked(name):
+        if IS_WINDOWS:  # `prove` refuses here, so no reason may send the reader to it
+            state, why = "unproved", "not proved here: proofs need Linux (nothing models Windows)"
+        elif blocked(name):
             state, why = "unproved", blocked(name)
         elif name in covered:
             why = "covered by the verdict of %s" % ", ".join("`%s`" % p for p in sorted(covered[name]))
@@ -6876,6 +7299,38 @@ def pick_targets(project, args, mode):
     return bins + libs
 
 
+_FN_MAIN = re.compile(r"\bfn\s+main\b")
+# What the compiler says when a program has no `main`: `build` and `run`, and `prove` at its verdict.
+_NO_MAIN_SAID = re.compile(r"must be defined in the crate's root|doesn't export `main-claim`")
+
+
+def explain_missing_main(project, said, only=None):
+    """Two lines below the compiler's own sentence that a program has no `main`: that it is missing, and what
+    to do. Only for a program of this package whose root file has no `fn main` anywhere in its text: where a
+    macro or an `include!` writes the `main`, the compiler decides and this adds nothing. Nothing is refused
+    here. `only` is the one crate to look at; without it, those that the compiler's text names."""
+    if not _NO_MAIN_SAID.search(said):
+        return
+    for name, crate in sorted(project.crates.items()):
+        if crate.kind != "bin":
+            continue
+        if only is not None and name != only:
+            continue
+        if only is None and ("Rattle.%s." % name) not in said and ("`%s::" % name) not in said:
+            continue
+        try:
+            text = Path(crate.root).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _FN_MAIN.search(text):
+            continue
+        root = _rel(crate.root, project.folder)
+        library = Path(root).with_name("lib" + Path(root).suffix).as_posix()
+        print("error: `%s` is a program (%s) but has no `fn main()`" % (name, root), file=sys.stderr)
+        print("help: add `fn main() { ... }` to %s, or make it a library: rename %s to %s"
+              % (root, root, library), file=sys.stderr)
+
+
 def run_build(args, mode):
     """The part of build, run and check that they share. Returns (Build, programs built)."""
     _safe_streams()
@@ -6928,6 +7383,10 @@ KIT_FOLDER = "prove"
 # What the compiler says when a package has no default tactic, and when a function prints with no mark.
 _NEEDS_TACTIC = re.compile(r"put this line in proofs/Lib\.antt")
 _NEEDS_UNCONFINED = re.compile(r"mark the function `#\[unconfined\]`")
+# A contract that names `specs.NAME` where specs/ does not define it: the compiler says only that the module has no NAME.
+_NO_SPEC = re.compile(r"module `Rattle\.[^`\n]*\.specs` has no `([^`\n]+)` that can be named from here")
+# What the compiler says of a program that starts another program (its own sentence, about `Command`).
+_STARTS_PROGRAM = re.compile(r"`Command` starts another program, which no proof covers yet")
 KIT_FORMAT = 1
 _PROVE_SETTINGS_IGNORED = ("large", "threads", "proof_megabytes")  # they change time and memory only
 _PROVE_SOURCES = (".antt", ".rs", ".rt")  # the files of a package that crates.bzl takes
@@ -6943,7 +7402,10 @@ _PROVE_KIT_TEXT = 64 << 20  # the most that KIT.json or recipe.json may be: a ki
 def _kit_path_ok(rel):
     """Whether `rel`, a path that a kit names, stays inside the folder that it is read from."""
     return (type(rel) is str and rel != "" and "\\" not in rel and "\0" not in rel
-            and not rel.startswith("/") and ".." not in rel.split("/"))
+            and not rel.startswith("/") and ".." not in rel.split("/")
+            and not _WINDOWS_CHARACTERS.search(rel) and not os.path.splitdrive(rel)[0]
+            and all(part != "" and part[-1] not in ". " and part[0] != " " and not _windows_device(part)
+                    for part in rel.split("/")))
 _PROVE_TUNING = "glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000"
 
 
@@ -7118,13 +7580,14 @@ class ProveCrate:
 
 class Prove:
     def __init__(self, args):
+        if IS_WINDOWS:  # first, so that no one is asked for a package or a compiler to no end
+            die("`prove` is for Linux only: nothing models Windows, so nothing there is proved")
         self.args = args
         self.quiet = getattr(args, "quiet", False)
         self.verbose = getattr(args, "verbose", False)
+        _MANIFEST_READS.clear()
         self.project = load_project(args)
         self.compiler = compiler_or_die(getattr(args, "compiler", None))
-        if self.compiler.windows:
-            die("`prove` is for Linux only: nothing models Windows, so nothing there is proved")
         if getattr(args, "release", False):
             die("--release makes no difference to a proof; leave it out")
         say("Checking", "the proof kit of %s" % self.compiler.exe.parent, self.quiet)
@@ -7143,9 +7606,13 @@ class Prove:
         self.unsnapped = []
         self.lock = None
         self.json = None
+        self.step_failed = False  # a step ran and said no: the message above it is the compiler's
         if getattr(args, "message_format", "human") == "json":
             self.json = JsonReport(self.source_line, self.shown)
         self.lines = {}
+        # the hash of each source file as the steps read it (of its copy), and the crates' folders
+        self.read_sums = {}
+        self.read_folders = []
 
     # --- running the compiler
     def say(self, verb, text):
@@ -7159,6 +7626,9 @@ class Prove:
     def run_step(self, argv, cwd, what, outputs):
         """Run one step. It has to end with status 0 and leave each of `outputs`, or this stops."""
         self.planned += 1
+        step_limit = getattr(self.args, "step_limit", None)
+        if step_limit is not None and argv[0] in ("logic", "contracts", "theorem", "typing", "verdict"):
+            argv = argv + ["--step-limit", step_limit]
         command = [str(self.compiler.exe)] + [str(a) for a in argv]
         if self.verbose:
             print("     Running `%s`" % " ".join(command), file=sys.stderr)
@@ -7166,7 +7636,17 @@ class Prove:
         text = out_text, err_text
         if status != 0:
             self.print_text(text)
+            if status == _STEP_LIMIT:
+                raise Refused("the %s met one of the compiler's limits (see what it says above, which names "
+                              "the limit and what to change)" % what, _EXIT_LIMIT)
+            if status == _STEP_EDITED:
+                raise Refused("the %s found a file that changed while it ran" % what, _EXIT_EDITED)
+            if status < 0 or status >= 128:
+                raise Refused("the %s crashed (%s): that is a fault of the compiler, or it ran out of stack "
+                              "or memory, and it is no refusal of your code. Report it with the crate that "
+                              "does it" % (what, exit_text(status)), _EXIT_CRASHED)
             self.hint(text)
+            self.step_failed = True
             raise Refused("the %s failed" % what)
         if any(_COMPILER_NOTE.match(ln) for t in text for ln in t.splitlines()):
             raise Refused("the %s said that it checks no proof" % what)
@@ -7194,9 +7674,17 @@ class Prove:
         joined = "\n".join(text)
         if _NEEDS_TACTIC.search(joined):
             print("help: make proofs/Lib.antt with the line `%s`" % DEFAULT_TACTIC, file=sys.stderr)
+        if _STARTS_PROGRAM.search(joined):
+            print("help: `cargo-rattle run` and `cargo-rattle build` work; `prove` can't cover it yet",
+                  file=sys.stderr)
+        explain_missing_main(self.project, joined)
         if _NEEDS_UNCONFINED.search(joined):
             print("help: put `#[unconfined]` above the function that the error names (a package from "
                   "`cargo rattle new` marks `main` so): it may then print, and no contract speaks for it",
+                  file=sys.stderr)
+        for name in dict.fromkeys(_NO_SPEC.findall(joined)):
+            print("help: define `%s` in specs/Lib.antt (make the folder specs/ if it is not there), as `above` "
+                  "is defined in the section \"A loop and its invariant\" of rattle/docs/FIRST-PROOF.md" % name,
                   file=sys.stderr)
 
     def source_line(self, path, number):
@@ -7323,6 +7811,8 @@ class Prove:
                     copy = target / path.relative_to(crate.folder)
                     copy.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(path, copy)
+                    self.read_sums[str(path)] = sha256_file(copy)
+        self.read_folders.append(crate.folder)
         view = copy_module.copy(crate)
         view.folder = target
         view.root = target / crate.root.relative_to(crate.folder)
@@ -7332,6 +7822,22 @@ class Prove:
         self.unsnapped.append((mine + "/", ("%s/" % self.path(crate.folder)) if self.path(crate.folder)
                                not in ("", ".") else ""))
         return view
+
+    def check_unedited(self):
+        """The steps read copies. If a file of a crate is another now (or is new, or gone), the verdict
+        would be about text that is no longer there, so there is none."""
+        now = {}
+        for crate_folder in self.read_folders:
+            for folder in ("specs", "lemmas", "proofs", "src"):
+                for dirpath, _, names in os.walk(crate_folder / folder):
+                    for name in names:
+                        path = Path(dirpath) / name
+                        if name.endswith(_PROVE_SOURCES) and path.is_file() and not path.is_symlink():
+                            now[str(path)] = sha256_file(path)
+        for path in sorted(set(now) | set(self.read_sums)):
+            if now.get(path) != self.read_sums.get(path):
+                raise Refused("%s changed while the proof ran (the steps read its earlier text)"
+                              % self.path(Path(path)), _EXIT_EDITED)
 
     def shown(self, text):
         """What a step printed, with the paths of the copies as the crate's own."""
@@ -7497,7 +8003,7 @@ class Prove:
                       [pc.contracts, Path(str(pc.contracts) + ".below"), Path(str(pc.contracts) + ".layouts"),
                        Path(str(pc.contracts) + ".records")])
         own = contract_words + ["--contracts", pc.contracts]
-        self.run_step(["theorem", "--crate-name", name, "--output", pc.theorem]
+        self.run_step(["theorem", "--crate-name", name, "--then-typing", "--output", pc.theorem]
                       + self.common(item) + iface + own + proof_words + ["--untracked", root],
                       self.project.folder, "theorem of `%s`" % name, [pc.theorem])
         below = []
@@ -7580,10 +8086,14 @@ class Prove:
             self.out.unlink()  # the link, never what it leads to
         elif self.out.exists():
             shutil.rmtree(self.out)  # antt trusts a cache that is beside an output, so none is left
+        _forget_record(self.project)
         self.out.mkdir(parents=True)
         # the manifests as the proof reads them, before anything else is done (they are not copied)
-        self.manifest_sums = {k: _hash_file(p) for k, p in
-                              _manifest_files(self.project, list(self.project.crates)).items()}
+        # (the sums of the bytes that were read when the project was loaded; a manifest that was not read by
+        # then has none, and `status` takes it for one that was added)
+        self.manifest_sums = {k: _MANIFEST_READS[str(Path(p).resolve())] for k, p in
+                              _manifest_files(self.project, list(self.project.crates)).items()
+                              if str(Path(p).resolve()) in _MANIFEST_READS}
         if getattr(self.args, "recheck", False):
             self.recheck_library()
         for name in order:
@@ -7601,14 +8111,16 @@ class Prove:
             results.append(self.verdict(self.items[name]))
         if self.planned != self.ran or self.ran == 0:
             raise Refused("a step did not run")
+        self.check_unedited()
         self.write_record(programs, results)
         return order, results
 
     def write_record(self, programs, results):
-        """target/prove/record.json, only now that every verdict exists: the SHA-256 of each verdict and
+        """The record, kept in the user's folder (and copied to target/prove/record.json to read), only now
+        that every verdict exists: the SHA-256 of each verdict and
         of each file that its proof read, as the copies in target/prove/in held them, and of the compiler
         and the proof kit. `status` trusts a verdict only while all of them are as they were."""
-        entries = {}
+        entries = {}  # the files are hashed where the steps read them: in the copies that `snapshot` made
         for (name, _), verdict in zip(programs, results):
             closure = [c for c in self.postorder(name) if c in self.items]
             files = {}
@@ -7626,6 +8138,10 @@ class Prove:
         tmp = self.out / (RECORD_FILE + ".tmp")
         tmp.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
         os.replace(tmp, self.out / RECORD_FILE)
+        why = _keep_record(self.project, record)  # this one counts for `status`; the copy above is to read
+        if why:
+            say("Note", ("`cargo rattle status` has no place to remember this proof: " + why) if why == NO_HOME
+                else "`cargo rattle status` will not count this proof: %s" % why, self.quiet)
 
     def finish(self, order, results):
         what = "rechecked from its texts" if self.recheck_dir else "taken from the proof kit, which was checked when it was made"
@@ -7642,8 +8158,16 @@ class Prove:
                   "library's contracts through a program that is proved.", file=sys.stderr)
 
 
+# What a step of the compiler ends with: 1 is a refusal, 3 a limit that it met, 4 a file that changed while it
+# ran; a signal, or a status of 128 and more, is a crash. `prove` ends with a status of its own for each.
+_STEP_LIMIT, _STEP_EDITED = 3, 4
+_EXIT_LIMIT, _EXIT_EDITED, _EXIT_CRASHED = 3, 4, 102
+
+
 class Refused(Exception):
-    pass
+    def __init__(self, why, code=None):
+        super().__init__(why)
+        self.code = FAILED if code is None else code
 
 
 class StepTimedOut(Exception):
@@ -7842,7 +8366,12 @@ def _prove_json_end(job, wants_json, verdict, exit_status, message=None):
 
 def cmd_prove(args):
     _safe_streams()
+    step_limit = getattr(args, "step_limit", None)
+    if step_limit is not None and not 0 < step_limit < 2**64:
+        die("--step-limit must be a positive number below 2^64")
     if getattr(args, "check_kit", False):
+        if step_limit is not None:
+            die("--check-kit does not take --step-limit")
         compiler = compiler_or_die(getattr(args, "compiler", None))
         kit = Kit.load(compiler)
         say("Checked", "the proof kit in %s (%d files)" % (kit.folder, len(kit.data["files"])), False)
@@ -7858,8 +8387,11 @@ def cmd_prove(args):
         sys.exit(_BUILD_INTERRUPTED)
     except Refused as why:
         print("error: %s, so nothing is proved" % why, file=sys.stderr)
-        _prove_json_end(job, wants_json, "refused", FAILED)
-        sys.exit(FAILED)
+        if job is not None and job.step_failed and job.json is None:
+            print("help: change the code, its contract or proofs/, then run `cargo rattle prove` again",
+                  file=sys.stderr)
+        _prove_json_end(job, wants_json, "refused", why.code)
+        sys.exit(why.code)
     except StepTimedOut as why:
         _prove_json_end(job, wants_json, "timed_out", 1, str(why))
         die(str(why))
@@ -7910,6 +8442,283 @@ def cmd_run(args):
 
 def _same_drive(path):
     return not IS_WINDOWS or os.path.splitdrive(path)[0].lower() == os.path.splitdrive(os.getcwd())[0].lower()
+
+
+# --- fmt -------------------------------------------------------------------
+#
+# `cargo rattle fmt` lays out source with `rattle_format`, which rewrites the files that it is given in
+# place, reads no standard input and, for a file with CRLF line ends, gives back LF with a carriage return
+# left in each comment. So it is never run on a file of the project: it is run on copies, in a scratch
+# folder, and what it makes of a copy is put beside the original and moved over it.
+
+FORMATTER = "rattle_format"
+_FMT_FOLDERS = ("src", "tests", "examples", "benches")  # what a build or a test reads, and the other targets
+_FMT_SKIP = {"target", "vendor", ".git"}  # a build's output, vendored packages and the repository
+_FMT_SUFFIXES = (".rt", ".rs")
+_FMT_BATCH = 200  # files for one run of the formatter, and so for one command line
+
+
+def formatter_name():
+    return FORMATTER + (".exe" if IS_WINDOWS else "")
+
+
+def find_formatter(option):
+    """The path of `rattle_format`: beside the compiler of the package, else where a build in a checkout
+    puts it (rattle/bazel-bin/tools/format/cli), else the end of the command with a sentence that says
+    what to do."""
+    name = formatter_name()
+    compiler = locate_compiler(option)
+    if compiler is not None and (compiler.exe.parent / name).is_file():
+        return compiler.exe.parent / name
+    for root in list(Path(__file__).resolve().parents)[:4]:  # stack/cargo-rattle/ is two below a checkout
+        built = root / "rattle" / "bazel-bin" / "tools" / "format" / "cli" / name
+        if built.is_file():
+            return built
+    if compiler is None:
+        compiler_or_die(option)  # says that there is no compiler, and where to get one
+    die("the compiler package in %s has no `%s`: it comes with the packages from preview 2 on (preview 1 "
+        "does not have it). Use a later package, or build `//tools/format/cli:rattle_format` in a checkout "
+        "of the repository with `bazel build`" % (compiler.exe.parent, name))
+
+
+def line_ends(data):
+    """How the lines of `data` end: "lf" (also when there is no line end), "crlf" when every one does, or
+    "mixed" with a count of each kind, when the file has both or a carriage return that is no line end."""
+    crlf = data.count(b"\r\n")
+    plain = data.count(b"\n") - crlf
+    lone = data.count(b"\r") - crlf
+    if crlf == 0 and lone == 0:
+        return "lf", ""
+    if plain == 0 and lone == 0:
+        return "crlf", ""
+    parts = [(crlf, "CRLF"), (plain, "LF"), (lone, "carriage return without a line feed")]
+    return "mixed", ", ".join("%d %s" % (n, what) for n, what in parts if n)
+
+
+def _fmt_shown(path):
+    """`path` as it is named in a message: from the folder that the command runs in when it is below it."""
+    path = Path(path)
+    if not path.is_absolute():
+        return path.as_posix()
+    try:
+        return path.relative_to(Path.cwd()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _fmt_walk(folder, boundary, found, skipped, seen):
+    """Add the source files below `folder` to `found`, in name order. A link that leads out of `boundary`
+    is not followed, and is named in `skipped`; a folder is entered once."""
+    real = _resolved(folder)
+    if real in seen:
+        return
+    seen.add(real)
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError as e:
+        skipped.append((folder, "it cannot be read (%s)" % (e.strerror or e)))
+        return
+    for name in names:
+        path = Path(folder) / name
+        try:
+            target = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            if is_link(path):
+                skipped.append((path, "it is a link that leads nowhere"))
+            continue
+        if target != boundary and boundary not in target.parents:
+            skipped.append((path, "it is a link that leads out of %s" % _fmt_shown(boundary)))
+            continue
+        if path.is_dir():
+            if name not in _FMT_SKIP:
+                _fmt_walk(path, boundary, found, skipped, seen)
+        elif path.suffix in _FMT_SUFFIXES and target.is_file():
+            found.append((path, target))
+
+
+def fmt_files(args):
+    """([(shown name, real path)], [(path, why)]): the files of the package, or those that were named."""
+    found, skipped, seen, wrong = [], [], set(), []
+    if args.paths:
+        for text in args.paths:
+            path = Path(text)
+            if path.is_dir():
+                _fmt_walk(path, _resolved(path), found, skipped, seen)
+            elif path.is_file():
+                found.append((path, _resolved(path)))
+            else:
+                wrong.append((path, "no such file or folder"))
+    else:
+        manifest = find_manifest(getattr(args, "manifest_path", None))
+        data = _manifest_json(_read_manifest(manifest))
+        crates = data.get("crates") if type(data) is dict else None
+        if type(crates) is not dict or not crates:
+            die("%s has no `crates`: `cargo rattle fmt` formats a package (name files or a folder to format "
+                "anything else)" % manifest)
+        package = manifest.parent
+        for name in sorted(crates):
+            entry = crates[name] if type(crates[name]) is dict else {}
+            folder = _crate_path(package, entry.get("path", "."), "the crate `%s` of %s" % (name, manifest))
+            for sub in _FMT_FOLDERS:
+                if (folder / sub).is_dir():
+                    _fmt_walk(folder / sub, _resolved(package), found, skipped, seen)
+    files, again = [], set()
+    for path, real in found:
+        if real not in again:
+            again.add(real)
+            files.append((_fmt_shown(path), real))
+    return files, skipped, wrong
+
+
+def _fmt_run(formatter, texts):
+    """Run `rattle_format` on copies of `texts`, a list of (name, bytes) that have LF line ends. A list of
+    ("ok", bytes) or ("error", words) of the same length: the formatter's own words, with the name that is
+    shown to people in place of the copy's."""
+    results = [("error", "not formatted") for _ in texts]
+    with tempfile.TemporaryDirectory(prefix="cargo-rattle-fmt-") as scratch:
+        scratch = Path(scratch)
+        for start in range(0, len(texts), _FMT_BATCH):
+            batch = list(range(start, min(start + _FMT_BATCH, len(texts))))
+            copies = {}
+            for i in batch:
+                copy = scratch / ("%d%s" % (i, Path(texts[i][0]).suffix if Path(texts[i][0]).suffix in
+                                            _FMT_SUFFIXES else ".rt"))
+                copy.write_bytes(texts[i][1])
+                copies[i] = copy
+            status, out, err = run_compiler([str(formatter)] + [str(copies[i]) for i in batch], scratch)
+            refused, other = {}, []
+            for line in err.splitlines():
+                for i in batch:
+                    prefix = "error: %s: " % copies[i]
+                    if line.startswith(prefix):
+                        refused[i] = line[len(prefix):]
+                        break
+                else:
+                    if line.strip():
+                        other.append(line)
+            if status != 0 and (other or not refused):
+                # it did not say which file it is about, so none of these can be trusted
+                why = "; ".join(other) or "it ended with status %d and said nothing" % status
+                for i in batch:
+                    results[i] = ("error", "%s failed: %s" % (FORMATTER, why))
+                continue
+            for i in batch:
+                if i in refused:
+                    results[i] = ("error", refused[i])
+                else:
+                    results[i] = ("ok", copies[i].read_bytes())
+    return results
+
+
+def _fmt_decide(data):
+    """(LF text for the formatter, how to give the line ends back) or (None, why) for a file that is left as it is."""
+    kind, counts = line_ends(data)
+    if kind == "mixed":
+        return None, "its line ends are mixed (%s), so it is left as it is: make them all LF or all CRLF to format it" % counts
+    return (data.replace(b"\r\n", b"\n") if kind == "crlf" else data), kind
+
+
+def _fmt_restore(text, kind):
+    return text.replace(b"\n", b"\r\n") if kind == "crlf" else text
+
+
+def _fmt_put(path, data):
+    """Write `data` beside `path` and move it over `path`, so that a file is the old or the new one, never half."""
+    fd, temp = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".fmt", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        shutil.copymode(path, temp)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _fmt_format(formatter, items):
+    """For each (name, data): ("same"|"changed", new data), or ("error", words). `data` is the file's bytes."""
+    out = [None] * len(items)
+    todo = []
+    for n, (name, data) in enumerate(items):
+        text, kind = _fmt_decide(data)
+        if text is None:
+            out[n] = ("error", kind)
+        else:
+            todo.append((n, kind, text))
+    for (n, kind, text), (how, got) in zip(todo, _fmt_run(formatter, [(items[n][0], t) for n, _, t in todo])):
+        if how == "error":
+            out[n] = ("error", got)
+        elif b"\r" in got:
+            out[n] = ("error", "the formatter gave back a carriage return, so the file is left as it is")
+        else:
+            new = _fmt_restore(got, kind)
+            out[n] = ("same" if new == items[n][1] else "changed", new)
+    return out
+
+
+def cmd_fmt(args):
+    _safe_streams()
+    if args.stdin and args.paths:
+        die("--stdin reads the text to format from standard input and takes no file")
+    formatter = find_formatter(getattr(args, "compiler", None))
+    if args.stdin:
+        data = getattr(sys.stdin, "buffer", sys.stdin).read()  # bytes: a text stream would turn the line ends
+        data = data if isinstance(data, bytes) else data.encode("utf-8")
+        [(how, got)] = _fmt_format(formatter, [("<stdin>", data)])
+        if how == "error":
+            print("error: <stdin>: %s" % got, file=sys.stderr)
+            sys.exit(1)
+        if args.check:
+            sys.exit(1 if how == "changed" else 0)
+        if hasattr(sys.stdout, "buffer"):
+            sys.stdout.buffer.write(got)
+            sys.stdout.buffer.flush()
+        else:
+            sys.stdout.write(got.decode("utf-8", "replace"))
+        return
+    files, skipped, wrong = fmt_files(args)
+    failed = bool(wrong)
+    for path, why in wrong:
+        print("error: %s: %s" % (_fmt_shown(path), why), file=sys.stderr)
+    for path, why in skipped:
+        print("warning: %s is not formatted: %s" % (_fmt_shown(path), why), file=sys.stderr)
+    items = []
+    for shown, real in files:
+        try:
+            items.append((shown, real.read_bytes(), real))
+        except OSError as e:
+            print("error: %s: %s" % (shown, e.strerror or e), file=sys.stderr)
+            failed = True
+    changes = 0
+    for (shown, data, real), (how, got) in zip(items, _fmt_format(formatter, [(n, d) for n, d, _ in items])):
+        if how == "error":
+            print("error: %s: %s" % (shown, got), file=sys.stderr)
+            failed = True
+        elif how == "changed":
+            if args.check:
+                changes += 1
+                print(shown)
+                continue
+            try:
+                if real.read_bytes() != data:
+                    raise OSError("it changed while it was formatted")
+                _fmt_put(real, got)
+            except OSError as e:
+                print("error: %s: not written, and left as it is: %s" % (shown, e.strerror or e),
+                      file=sys.stderr)
+                failed = True
+                continue
+            say("Formatted", shown)
+    if args.check and changes:
+        print("%d file(s) would change" % changes, file=sys.stderr)
+    if not files and not failed:
+        print("nothing to format: no .rt or .rs file here", file=sys.stderr)
+    sys.exit(1 if failed or (args.check and changes) else 0)
 
 
 def cmd_clean(args):
@@ -7997,6 +8806,18 @@ PROOFS_LIB = ("-- Turns on the default tactic, which tries to prove every goal t
 GITIGNORE = "/target\n"
 
 
+_SPELLED_OUT = {"\u00df": "ss", "\u00e6": "ae", "\u00c6": "ae", "\u0153": "oe", "\u0152": "oe", "\u00f8": "o",
+                "\u00d8": "o", "\u0111": "d", "\u0110": "d", "\u0142": "l", "\u0141": "l", "\u00fe": "th",
+                "\u00de": "th"}
+
+
+def _name_guess(name):
+    """`name` as a package name that keeps its letters: u for \u00fc, e for \u00e9, ss for \u00df, dashes for spaces."""
+    text = "".join(_SPELLED_OUT.get(c, c) for c in name)
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9_-]", "", text.lower().replace(" ", "-"))
+
+
 def package_name_problem(name):
     """Why `name` is not a package name, or None."""
     cname = crate_name_for(name)
@@ -8006,7 +8827,7 @@ def package_name_problem(name):
         return None
     if cname in _DOC_LIBRARIES:
         return "`%s` is a crate of the standard library" % name
-    guess = re.sub(r"[^a-z0-9_-]", "", name.lower().replace(" ", "-"))
+    guess = _name_guess(name)
     hint = (" (try `%s`)" % guess
             if _NAME_OK.match(guess) and crate_name_for(guess) not in _DOC_LIBRARIES else "")
     return ("`%s` is not a package name: use lowercase letters, digits, underscores and "
@@ -8023,9 +8844,16 @@ def _write_new(folder, name, library):
     for file in (other, other.with_suffix(".rs")):
         if file.exists():
             die("%s is there already, so this cannot be a %s" % (file, "library" if library else "program"))
+    ignore = folder / ".gitignore"
+    try:  # before anything is written
+        ignored = ignore.read_text(encoding="utf-8") if ignore.exists() else None
+    except UnicodeDecodeError:
+        die("%s is not UTF-8 text (the `>` of Windows PowerShell writes UTF-16): save it as UTF-8, "
+            "then run this again" % ignore)
     crate = crate_name_for(name)
     text = json.dumps({"name": name, "version": "0.1.0",
                        "crates": {crate: {"path": ".", "deps": ["std"]}}}, indent=2) + "\n"
+    refuse_links(folder, folder / "src", "make the package in another folder")
     (folder / "src").mkdir(parents=True, exist_ok=True)
     files = [(manifest, text)]
     if not source.exists() and not source.with_suffix(".rs").exists():
@@ -8033,21 +8861,24 @@ def _write_new(folder, name, library):
         # The proofs of the template: only with the template, so that code that is there keeps its own.
         if not (folder / "proofs").exists():
             files.append((folder / "proofs" / "Lib.antt", PROOFS_LIB))
-    ignore = folder / ".gitignore"
-    if not ignore.exists():
+    if ignored is None:
         files.append((ignore, GITIGNORE))
-    elif GITIGNORE.strip() not in ignore.read_text(encoding="utf-8").split():
-        old = ignore.read_text(encoding="utf-8")
-        files.append((ignore, old + ("" if old.endswith("\n") or not old else "\n") + GITIGNORE))
+    elif GITIGNORE.strip() not in ignored.split():
+        files.append((ignore, ignored + ("" if ignored.endswith("\n") or not ignored else "\n") + GITIGNORE))
     for file, content in files:  # LF on every system: the same bytes everywhere
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(content.encode("utf-8"))
+        write_plain(file, content)
     say("Created", "%s `%s` package" % ("library" if library else "binary (application)", name), False)
 
 
 def cmd_new(args):
     folder = Path(args.path)
     if folder.exists():
+        if (folder / MANIFEST).exists():
+            die("`%s` is a package already (it has a %s): choose another name for the new one, or work in "
+                "this one" % (folder, MANIFEST))
+        if not folder.is_dir():
+            die("`%s` is a file, so no package can be made there: choose another name" % folder)
         die("destination `%s` already exists: use `cargo rattle init` to make a package in it"
             % folder)
     name = args.name or folder.resolve().name
@@ -8275,9 +9106,29 @@ def _toolchain_download(url, file):
 
 
 def _toolchain_path_ok(name):
-    return (name and len(name) <= 1024 and not _WINDOWS_CHARACTERS.search(name)
-            and "\\" not in name and name.isprintable()
-            and all(part not in ("", ".", "..") for part in name.split("/")))
+    return bool(name and len(name) <= 1024 and name.isprintable()
+                and not name.startswith("/")
+                and all(_toolchain_part_ok(part) for part in name.split("/")))
+
+
+def _toolchain_part_ok(part):
+    """A part of an entry's path that every system writes as one plain entry: not empty, `.` or
+    `..`; no drive, stream, backslash or character that Windows refuses; no dot or space at its end and
+    no device name, which Windows would write as another entry or not at all. The rules hold on every
+    system, so that a toolchain that is taken here can be taken anywhere. A toolchain has Unicode names, so
+    the zip's rule of ASCII does not apply."""
+    if part in ("", ".", "..") or "\\" in part or _WINDOWS_CHARACTERS.search(part):
+        return False
+    if part[-1] in ". " or part[0] == " " or _windows_device(part):
+        return False
+    return True
+
+
+def _windows_device(part):
+    """Whether Windows reads `part` as a device (`nul`, `con.txt`, `COM1`, and `COM` with a superscript
+    digit too)."""
+    return part.split(".")[0].rstrip(" ").lower() in _WINDOWS_FILE_DEVICES or bool(
+        re.match(r"(com|lpt)[\u00b9\u00b2\u00b3]", part.split(".")[0].rstrip(" ").lower()))
 
 
 def unpack_toolchain(archive, stage):
@@ -8464,8 +9315,25 @@ def cmd_toolchain_which(_args):
     print(_active_or_die()[1].resolve() / "rattle")
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse with one more line for a command that does not exist: the nearest one, before the usage
+    and the list of all of them."""
+
+    def error(self, message):
+        found = re.match(r"argument cmd: invalid choice: '([^']*)'", message)
+        if found and self._subparsers is not None and "maybe you meant" not in message:
+            names = [n for a in self._subparsers._group_actions for n in a.choices]
+            near = difflib.get_close_matches(found.group(1), names, n=1, cutoff=0.6)
+            if near:
+                print("cargo rattle: no command `%s`; did you mean `%s`?" % (found.group(1), near[0]),
+                      file=sys.stderr)
+            else:
+                print("cargo rattle: no command `%s`" % found.group(1), file=sys.stderr)
+        super().error(message)
+
+
 def main():
-    ap = argparse.ArgumentParser(prog="cargo rattle", description=__doc__.split("\n")[0])
+    ap = _Parser(prog="cargo rattle", description=__doc__.split("\n")[0])
     ap.add_argument("--version", action="version", version="cargo rattle " + VERSION)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -8674,6 +9542,25 @@ def main():
     p.set_defaults(fn=cmd_bench)
 
     p = sub.add_parser(
+        "fmt", help="lay out the .rt and .rs files of the package, as `cargo fmt` does",
+        description="Format the source files of the package (src, tests, examples and benches of each "
+                    "crate; not target or vendored packages) with rattle_format, which comes beside the "
+                    "compiler. With PATH, format those files, or the files below those folders. A file "
+                    "keeps its line ends (all LF or all CRLF); a file with mixed ones, or one that does "
+                    "not parse, is left as it is, named, and the exit status is 1. Files are replaced "
+                    "whole, never half.")
+    p.add_argument("paths", nargs="*", metavar="PATH", help="files or folders (default: the package)")
+    p.add_argument("--check", action="store_true", help="change nothing; list the files that would change "
+                   "and exit with 1 if there is one")
+    p.add_argument("--stdin", action="store_true", help="format the text on standard input and print it "
+                   "(for an editor); with --check, print nothing and exit 1 if it would change")
+    p.add_argument("--manifest-path", metavar="FILE", help="the Rattle.json to read "
+                   "(default: the nearest one, here or above)")
+    p.add_argument("--compiler", metavar="PATH", help="the folder of a compiler package (`rattle_format` "
+                   "is beside `rattle`; default as for `build`)")
+    p.set_defaults(fn=cmd_fmt)
+
+    p = sub.add_parser(
         "fuzz", help="feed the fuzz targets generated inputs, as `cargo fuzz` does",
         description="Fuzz the programs in fuzz/fuzz_targets/ of the package that you are in. "
                     "Each reads one input from the file named by its first argument. The fuzzer "
@@ -8849,7 +9736,7 @@ def main():
     p.set_defaults(fn=cmd_check)
 
     p = sub.add_parser(
-        "prove", help="prove the package: its contracts, with the compiler package's proof kit",
+        "prove", help="prove the package: its contracts, with the compiler package's proof kit (Linux only)",
         description="Check the contracts and proofs of the package and of the crates it needs, in "
                     "the right order, with the steps that the Bazel rules run, and the standard "
                     "library's results from the proof kit (the `prove/` folder of the compiler "
@@ -8862,6 +9749,8 @@ def main():
                    "(takes minutes, and gigabytes of disk in target)")
     p.add_argument("--check-kit", action="store_true", help="only check the files of the kit "
                    "against its KIT.json")
+    p.add_argument("--step-limit", type=int, metavar="COUNT",
+                   help="allow COUNT AnTT steps per task while proving the package")
     p.add_argument("--message-format", choices=("human", "json"), default="human",
                    help="json: one JSON object per line on standard output, a line for each open goal "
                    "and a last one for the end (stack/cargo-rattle/PROVE-JSON.md); the status lines stay on stderr")
@@ -8942,4 +9831,5 @@ def main():
 
 
 if __name__ == "__main__":
+    _safe_streams()
     main()

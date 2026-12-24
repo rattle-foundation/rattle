@@ -86,6 +86,43 @@ warns shadowed_constant "const N: u8 = 7; fn f(x: Option<u8>) -> u8
 quiet "const N: u8 = 7; fn f(x: Option<u8>) -> u8
   ensures { elim x [ Some n ↦ result ≡ 1 | _ ↦ result ≡ 0 ] } { match x { Some(_) => 1, None => 0 } } $main"
 
+# A name with a capital that is no constructor in scope binds a variable: `Red` under a reference matches any `Some`.
+# (The compiler itself refuses `Red` or a near misspelling of it where the value is a `Color`.)
+color="#[derive(Drop)] enum Color { Red, Green }"
+warns unqualified_constructor "$color fn f(x: Option<&Color>) -> u8
+  ensures { elim x [ Some Red ↦ ⊤ | _ ↦ ⊤ ] } { match x { Some(Color::Red) => 1, _ => 0 } } $main"
+quiet "$color fn f(x: Option<&Color>) -> u8
+  ensures { elim x [ Some red ↦ ⊤ | _ ↦ ⊤ ] } { match x { Some(Color::Red) => 1, _ => 0 } } $main"
+quiet "$color fn f(x: Option<Color>) -> u8
+  ensures { elim x [ Some types.Red ↦ result ≡ 1 | _ ↦ result ≡ 0 ] } { match x { Some(Color::Red) => 1, _ => 0 } } $main"
+quiet "fn f(x: Option<u8>) -> u8
+  ensures { elim x [ Some n ↦ result ≡ 1 | None ↦ result ≡ 0 ] } { match x { Some(_) => 1, None => 0 } } $main"
+quiet "$color #[allow(unqualified_constructor, reason = \"a test\")] fn f(x: Option<&Color>) -> u8
+  ensures { elim x [ Some Red ↦ ⊤ | _ ↦ ⊤ ] } { match x { Some(Color::Red) => 1, _ => 0 } } $main"
+
+# A `&mut` whose old value a clause names and whose new value none does is often a forgotten clause, but not always, so it takes the second option.
+cleared="fn f(v: &mut [u8]) -> usize ensures { result ≡ length v.old } { v.fill(0); v.len() } $main"
+attempt "$cleared" --lint-contracts
+! grep -q 'warning' "$work/errors" || { echo "unmentioned_new without its option"; exit 1; }
+attempt "$cleared" --lint-contracts --lint-contracts-more
+grep -q 'warning\[unmentioned_new\]' "$work/errors" || { echo "expected warning[unmentioned_new]"; cat "$work/errors"; exit 1; }
+grep -q '`v.new ≡ …`' "$work/errors" || { echo "expected the note to name v.new"; cat "$work/errors"; exit 1; }
+quiet "fn f(v: &mut [u8]) -> usize ensures { (result ≡ length v.old) × (length v.new ≡ length v.old) } { v.fill(0); v.len() } $main" --lint-contracts-more
+quiet "fn f(v: &mut [u8]) -> &mut [u8] ensures { length result.old ≡ length v.old } { v } $main" --lint-contracts-more
+quiet "#[allow(unmentioned_new, reason = \"a test\")] $cleared" --lint-contracts-more
+
+# A function with an `io` clause and no `always io` may do any IO at all.
+warns io_without_always "fn f() -> u8 ensures io { result ≡ 1 } { 1 } $main"
+quiet "fn f() -> u8 ensures io { result ≡ 1 } always io { ⊤ } { 1 } $main"
+quiet "fn f() -> u8 ensures { result ≡ 1 } { 1 } $main"
+
+# A clause cannot look into a cell, so it cannot tell two of them apart.
+warns blind_equality "use core::cell::Cell; fn f<'a>(a: &'a Cell<u8>, b: &'a Cell<u8>) -> &'a Cell<u8>
+  ensures { result ≡ b } { a } $main"
+quiet "use core::cell::Cell; fn f(a: &Cell<u8>, n: u8) -> u8 ensures { result ≡ n } { n } $main"
+quiet "use core::cell::Cell; #[allow(blind_equality, reason = \"a test\")] fn f<'a>(a: &'a Cell<u8>, b: &'a Cell<u8>) -> &'a Cell<u8>
+  ensures { result ≡ b } { a } $main"
+
 # The note says what a stronger clause would be about, for this function.
 attempt "fn f(x: &mut u8) -> u8 ensures { ⊤ } { 7 } $main" --lint-contracts
 grep -q 'result ≡ …` for what it returns and `x.new ≡ …` for what becomes of `x`' "$work/errors" || {

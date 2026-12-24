@@ -17,6 +17,7 @@ from Rattle.resolve.crate.needs {𝓁} use
     steps-derive-projects-loop-argument-preserved-goal,
     steps-derive-projects-matches!head_at-requires-goal,
     steps-derive-push_open_parts-loop-walk-preserved-goal,
+    steps-derive-push_open_parts-returns-goal,
     steps-derive-push_projections-loop-index-preserved-goal,
     steps-derive-type_parameters-loop-index-preserved-goal,
     steps-derive-unwritten_impl_at-loop-id-preserved-goal,
@@ -152,6 +153,12 @@ steps-derive-projects-loop-argument-preserved known =
 pub steps-derive-push_open_parts-loop-walk-preserved :
     steps-derive-push_open_parts-loop-walk-preserved-goal
 steps-derive-push_open_parts-loop-walk-preserved known =
+    first_of
+      (grind_qf, grind usual, search bounds, grind (usual, common_steps), grind (usual, elements))
+
+pub steps-derive-push_open_parts-returns :
+    steps-derive-push_open_parts-returns-goal
+steps-derive-push_open_parts-returns known =
     first_of
       (grind_qf, grind usual, search bounds, grind (usual, common_steps), grind (usual, elements))
 

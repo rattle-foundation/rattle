@@ -4,7 +4,7 @@
 
 use crate::decode;
 use crate::encode;
-use crate::patch::{apply, operations, Operation, PatchError, MAX_BYTES, MAX_SIZE};
+use crate::patch::{apply, operations, Operation, PatchError, MAX_BYTES, MAX_SIZE, MAX_WORK};
 use crate::Value;
 use crate::MAX_DEPTH;
 
@@ -813,4 +813,78 @@ fn a_copy_is_measured_before_anything_else_of_it_is_done() {
     assert_eq!(apply(&doc, &patch), Err(PatchError { at: 0, why: "document is too large" }));
     let small = [Operation::Copy { from: "/n".into(), path: "/n/x".into() }];
     assert_eq!(apply(&doc, &small), Err(PatchError { at: 0, why: "cannot add a child to a scalar" }));
+}
+
+// The size of the document bounds what one operation costs, and `MAX_WORK`
+// what all of them cost together.
+
+/// The operation at which `patch` is refused for its work.
+fn refused_for_work(document: &Value, patch: &[Operation]) -> usize {
+    let refused = apply(document, patch).err().expect("too much work");
+    assert_eq!(refused.why, "the patch takes too much work");
+    refused.at
+}
+
+#[test]
+fn small_operations_that_move_a_large_value_again_and_again_are_refused() {
+    let nodes = MAX_SIZE / 100;
+    let document = obj(vec![("a", Value::Array(vec![Value::Null; nodes])), ("b", Value::Null)]);
+    let times = 2 * MAX_WORK / nodes;
+    let copy = Operation::Copy { from: "/a".into(), path: "/b".into() };
+    assert!(refused_for_work(&document, &vec![copy; times]) <= MAX_WORK / nodes);
+    let there = Operation::Move { from: "/a".into(), path: "/c".into() };
+    let back = Operation::Move { from: "/c".into(), path: "/a".into() };
+    assert!(refused_for_work(&document, &vec![[there, back]; times].concat()) <= MAX_WORK / nodes);
+}
+
+#[test]
+fn small_operations_that_copy_a_long_string_again_and_again_are_refused() {
+    let document = obj(vec![("a", big_string(MAX_BYTES / 4)), ("b", Value::Null)]);
+    let copy = Operation::Copy { from: "/a".into(), path: "/b".into() };
+    let most = MAX_WORK / (MAX_BYTES / 4 / 64);
+    assert!(refused_for_work(&document, &vec![copy; most + 1]) <= most);
+}
+
+#[test]
+fn small_operations_that_search_or_shift_many_entries_are_refused() {
+    let entries = MAX_SIZE / 4;
+    let most = MAX_WORK / (entries / 16);
+    let array = obj(vec![("a", Value::Array(vec![Value::Null; entries]))]);
+    let first = Operation::Add { path: "/a/0".into(), value: Value::Null };
+    assert!(refused_for_work(&array, &vec![first; most + 1]) <= most);
+    let object = Value::Object((0..entries).map(|n| (n.to_string(), Value::Null)).collect());
+    let last = Operation::Test { path: format!("/{}", entries - 1), value: Value::Null };
+    assert!(refused_for_work(&object, &vec![last; most + 1]) <= most);
+}
+
+#[test]
+fn a_long_patch_of_small_changes_is_not_too_much_work() {
+    let document = obj(vec![("a", Value::Array(vec![Value::Null; 1000])), ("b", Value::Null)]);
+    let add = Operation::Add { path: "/a/0".into(), value: Value::Null };
+    let result = apply(&document, &vec![add; 10_000]).expect("fits");
+    assert_eq!(result.get("a"), Some(&Value::Array(vec![Value::Null; 11_000])));
+}
+
+#[test]
+fn small_operations_that_compare_long_keys_again_and_again_are_refused() {
+    // The keys differ only at their end, so finding the last one reads them all.
+    let (entries, length) = (MAX_BYTES / 4 / 256, 256);
+    let key = |n: usize| format!("{}{n:09}", "k".repeat(length - 9));
+    let object = Value::Object((0..entries).map(|n| (key(n), Value::Null)).collect());
+    let last = Operation::Replace { path: format!("/{}", key(entries - 1)), value: Value::Null };
+    let most = MAX_WORK / (entries * length / 64);
+    assert!(refused_for_work(&object, &vec![last; most + 1]) <= most);
+}
+
+#[test]
+fn a_long_patch_at_the_end_of_a_large_array_is_not_too_much_work() {
+    let rows = 100_000;
+    let document = obj(vec![("a", Value::Array(vec![Value::Null; rows]))]);
+    let append = Operation::Add { path: "/a/-".into(), value: Value::Bool(true) };
+    let replace = |n| Operation::Replace { path: format!("/a/{n}"), value: Value::Bool(true) };
+    let patch: Vec<Operation> = (0..10_000).flat_map(|n| [append.clone(), replace(n)]).collect();
+    let result = apply(&document, &patch).expect("fits");
+    let Some(Value::Array(items)) = result.get("a") else { panic!("an array") };
+    assert_eq!(items.len(), rows + 10_000);
+    assert_eq!(items.iter().filter(|item| **item == Value::Bool(true)).count(), 20_000);
 }

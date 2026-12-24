@@ -1,8 +1,9 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Tests of tools/bench/measure.py and compare.py (no perf required):
+"""Tests of the scripts and the suite of tools/bench (no perf required):
     python3 -m unittest discover -s tools/bench -p 'test_*.py'
 """
+import contextlib
 import io
 import json
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compare as C  # noqa: E402
 import measure as M  # noqa: E402
+import nightly as N  # noqa: E402
 
 
 class ParsePerf(unittest.TestCase):
@@ -249,6 +251,60 @@ class Gone(unittest.TestCase):
             head.write_text(json.dumps({"builds": {}}), encoding="utf-8")
             self.assertEqual(C.main([str(base), str(head)], out=io.StringIO()), 1)
             self.assertEqual(C.main([str(base), str(head), "--allow-removed"], out=io.StringIO()), 0)
+
+
+class Nightly(unittest.TestCase):
+    def night(self, folder, commit, count, code=0):
+        def fake_runner(cmd, cwd, env):
+            perf_says(cmd, f"{count},,instructions:u,1,100.00,,\n")
+            return code, "", "", 0.1
+
+        suite = Path(folder) / "suite.json"
+        suite.write_text(json.dumps({"programs": {"p": ["run"]}}), encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = N.main(["--results", folder, "--suite", str(suite), "--commit", commit],
+                        out=out, runner=fake_runner, which=lambda _: "perf")
+        return rc, out.getvalue().splitlines()[-1]
+
+    def baseline(self, folder):
+        return json.loads((Path(folder) / "baseline.json").read_text(encoding="utf-8"))["commit"]
+
+    def test_a_slower_night_fails_until_the_cause_is_gone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.night(folder, "a", 1000), (0, "PASS"))
+            self.assertEqual(self.night(folder, "b", 1100), (1, "FAIL"))
+            self.assertEqual(self.night(folder, "c", 1100), (1, "FAIL"))
+            self.assertEqual(self.baseline(folder), "a")
+            self.assertEqual(self.night(folder, "d", 900), (0, "PASS"))
+            self.assertEqual(self.baseline(folder), "d")
+            self.assertTrue((Path(folder) / "b.json").is_file())
+
+    def test_a_failed_first_night_is_no_baseline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.night(folder, "a", 1000, code=1), (1, "FAIL"))
+            self.assertFalse((Path(folder) / "baseline.json").exists())
+
+    def test_a_baseline_that_cannot_be_read_gives_no_verdict_and_is_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "baseline.json").write_text("cut off {", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                rc = N.main(["--results", folder, "--commit", "a"], out=io.StringIO(),
+                            runner=lambda *a, **k: (1, "", "", 0.0), which=lambda _: "perf")
+            self.assertEqual(rc, 2)
+            self.assertEqual((Path(folder) / "baseline.json").read_text(encoding="utf-8"), "cut off {")
+
+
+class Suite(unittest.TestCase):
+    def test_six_builds_and_the_six_programs_they_write_from_sources_that_exist(self):
+        suite = M.load_suite(N.SUITE)
+        self.assertEqual(len(suite["builds"]), 6)
+        self.assertEqual(set(suite["builds"]), set(suite["programs"]))
+        for name, build in suite["builds"].items():
+            cmd = build["cmd"]
+            self.assertEqual(cmd[cmd.index("--output") + 1], suite["programs"][name]["cmd"][0])
+            source = cmd[-1].split("=", 1)[1].split(",")[0]
+            self.assertTrue((M.ROOT / build["cwd"] / source).is_file(), source)
 
 
 if __name__ == "__main__":

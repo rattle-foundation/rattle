@@ -95,7 +95,11 @@ What a decoder reads to its end is a chunked body of RFC 9112 section 7.1, excep
 - `ends-in-body`: if the body ends, the bytes taken are a chunked body within the limits, and the data is the content of its chunks. The body is the RFC's in everything but what follows a chunk size.
 - `one-body` ([`Unique.antt`](chunked/proofs/Unique.antt)): no input starts with two different bodies, and a body has one reading. So the decoder never comes to the end of a body beyond the limits (`ends-only-within`).
 
-After a chunk size the decoder skips blanks, and after a semicolon any bytes but control characters other than HTAB (`IsSkipped`). Every extension that the RFC allows is among that (`extensions-are-skipped`), and so are size lines that it does not allow, such as `5 \r\n` and `5;;;=\r\n` ([RFC 9112 section 7.1.1](https://www.rfc-editor.org/rfc/rfc9112#section-7.1.1) requires a name after the semicolon, and permits blanks after the size only before a semicolon). A stricter proxy may refuse these lines. A trailer folded over two lines is refused, also in a response, where [RFC 9112 section 5.2](https://www.rfc-editor.org/rfc/rfc9112#section-5.2) has a user agent replace the fold with spaces.
+After a chunk size the decoder skips blanks, and after a semicolon any bytes but control characters other than HTAB (`IsSkipped`). Every extension that the RFC allows is among that (`extensions-are-skipped`), and so are size lines that it does not allow, such as `5 \r\n` and `5;;;=\r\n` ([RFC 9112 section 7.1.1](https://www.rfc-editor.org/rfc/rfc9112#section-7.1.1) requires a name after the semicolon, and permits blanks after the size only before a semicolon). A stricter proxy may refuse these lines.
+
+Ignoring unrecognized extensions is required. Accepting malformed ones is a compatibility choice limited to this decoder, within the line and body limits above. The writer emits lowercase hexadecimal sizes and CRLF, ending with `0\r\n\r\n`, and never copies skipped extensions. Revisit this choice if two readers accept the same message but disagree about where it ends. The proof covers this decoder's endpoint and cannot establish agreement with another implementation.
+
+A trailer folded over two lines is refused, also in a response, where [RFC 9112 section 5.2](https://www.rfc-editor.org/rfc/rfc9112#section-5.2) has a user agent replace the fold with spaces.
 
 The limits are `Fits` in the grammar's file: the data within `max_body`, each size line and the trailers within theirs, and a running excess of the size lines, but for the last chunk's, within 16 KiB. Each line adds its length to it and takes off twice its chunk's size and 16 bytes, down to 0.
 
@@ -109,6 +113,8 @@ The parser is also held to the grammar by one list, [`heads.txt`](src/heads.txt)
 stack/test.sh http
 python3 stack/http/heads.py --write    # then: antt check examples/http/grammar/src, from rattle/
 ```
+
+`stack/rattle.sh` runs the same tests with the Rattle compiler, from the root [`test_root.rs`](test_root.rs). Rattle's `include_str!` reads nothing outside the folder of the crate's root, and the texts in `chunked/` and `framing/` are outside `src/`. So a new module goes in both `src/lib.rs` and `test_root.rs`; the test `the_two_roots_have_the_same_modules` fails if they differ.
 
 ## Request framing
 

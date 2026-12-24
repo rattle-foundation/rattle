@@ -1,0 +1,4 @@
+#![dialect(Rust)]
+fn main() {
+                    fault(total);
+}

@@ -8,8 +8,10 @@ from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.typeck.crate.needs {𝓁} as goal
 from RattleLemmas.Proofs.Rules use common_steps
+from RattleLemmas.Proofs.Quantifiers use All-drop
 from std.List use ◌∷◌
-from std.Path use ◌≡◌
+from Rattle.typeck.specs.Ids use HasTy, HasTys
+from std.Path use sym, ◌≡◌
 
 pub checker-forms-impl-Checker-src-may_call_any_form-loop-form-preserved :
     goal.checker-forms-impl-Checker-src-may_call_any_form-loop-form-preserved-goal
@@ -37,3 +39,12 @@ checker-forms-impl-Checker-src-may_mean_other_trait-unknown_kind-requires known 
 pub checker-forms-impl-Checker-src-owner_bound-bound-requires :
     goal.checker-forms-impl-Checker-src-owner_bound-bound-requires-goal
 checker-forms-impl-Checker-src-owner_bound-bound-requires known = grind (usual, common_steps)
+
+pub checker-forms-impl-Checker-src-hint_for_argument-anticipate_call-requires :
+    goal.checker-forms-impl-Checker-src-hint_for_argument-anticipate_call-requires-goal
+checker-forms-impl-Checker-src-hint_for_argument-anticipate_call-requires known =
+    let same : known.as_slice.result.now ≡ known.children.result.now =
+      rw known.from_slice-signature.ensures.value at known.as_slice.ensures.value in
+    let parts : HasTys known.args.self.old.cx known.index.result.now =
+      rw known.index.ensures.value (All-drop (HasTy known.args.self.old.cx) 1 known.as_slice.result.now (rw same known.children.ensures.value)) in
+    (grind usual, grind usual, parts)

@@ -35,6 +35,19 @@ class Plan(unittest.TestCase):
                         "stack/http/MODULE.bazel": "", "stack/http/BUILD.bazel": "", "stack/http/src/head.rt": "1", "docs/x.md": "1"}, "a")
         cls.b = commit({"stack/http/src/head.rt": "2"}, "b")
         cls.c = commit({"rattle/library/std/a.rt": "2", "docs/x.md": "2"}, "c")
+        git("mv", "rattle/library/std/a.rt", "docs/a.rt")
+        cls.d = commit({}, "d")
+        cls.e = commit({"rattle/library/std/é.rt": "1"}, "e")
+
+    def test_a_file_moved_out_of_a_package_still_reaches_it(self):
+        plan, changed, _ = run.make_plan(self.c, self.d, False)
+        self.assertEqual(sorted(changed), ["docs/a.rt", "rattle/library/std/a.rt"])
+        self.assertEqual(plan.rattle_packages, {"library/std"})
+
+    def test_a_path_that_is_not_ascii_reaches_its_package(self):
+        plan, changed, _ = run.make_plan(self.d, self.e, False)
+        self.assertEqual(changed, ["rattle/library/std/é.rt"])
+        self.assertEqual(plan.rattle_packages, {"library/std"})
 
     def test_a_stack_change_reaches_only_its_workspace(self):
         plan, changed, tree = run.make_plan(self.a, self.b, False)

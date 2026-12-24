@@ -67,6 +67,15 @@ crate::upload_fn! {
     }
 }
 
+crate::upload_fn! {
+    fn slow(upload: Upload) -> Result<u64, String> {
+        // Takes no part until long after the test has asked for another upload.
+        std::thread::sleep(IDLE * 2);
+        let mut out = Vec::new();
+        upload.read_to_end(&mut out).map(|n| n as u64).map_err(|e| e.to_string())
+    }
+}
+
 /// A file that is not in memory: bytes made as they are read.
 struct Made {
     left: usize,
@@ -92,7 +101,7 @@ fn serving(run: impl FnOnce(&HttpTransport)) {
     let address = listener.local_addr().unwrap();
     let server = server::Server::new(listener).unwrap();
     let stopper = server.stopper();
-    let routes = vec![checksum::route(), text::route(), limited::route(), quiet::route()];
+    let routes = vec![checksum::route(), text::route(), limited::route(), quiet::route(), slow::route()];
     let serving = std::thread::spawn(move || server.serve(mount(Router::new(), routes)));
     run(&HttpTransport::new(&format!("http://{address}")));
     stopper.stop(Duration::from_secs(5));
@@ -187,5 +196,29 @@ fn a_quiet_client_makes_the_body_read_fail() {
         assert_eq!(QUIET.lock().unwrap().as_deref(), Some("TimedOut"));
         let end = post(t, "quiet", "application/octet-stream", b"", &[("rpc-upload", &id), ("rpc-end", "3")]);
         assert_eq!(crate::read_answer::<u64, String>(crate::Format::Json, &end.body), Err(Error::Failed("no part came in time".to_string())));
+    });
+}
+
+/// A part that waits for a slow body holds its own upload and no other.
+#[test]
+fn a_part_that_waits_does_not_stop_other_uploads() {
+    serving(|t| {
+        let bytes = "application/octet-stream";
+        let start = || {
+            let reply = post(t, "slow", "application/json", b"[]", &[("rpc-upload", "start")]);
+            crate::read_answer::<String, String>(crate::Format::Json, &reply.body).unwrap()
+        };
+        let id = start();
+        assert_eq!(post(t, "slow", bytes, b"a", &[("rpc-upload", &id), ("rpc-offset", "0")]).status, 200);
+        std::thread::scope(|scope| {
+            // One part is held already, so this one waits up to `IDLE` and is refused.
+            let waits = scope.spawn(|| post(t, "slow", bytes, b"b", &[("rpc-upload", &id), ("rpc-offset", "1")]).status);
+            std::thread::sleep(IDLE / 6);
+            let asked = std::time::Instant::now();
+            start();
+            let took = asked.elapsed();
+            assert_eq!(waits.join().unwrap(), 503);
+            assert!(took < IDLE / 2, "another upload waited {took:?} for its start");
+        });
     });
 }

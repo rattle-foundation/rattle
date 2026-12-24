@@ -1,0 +1,89 @@
+{
+  "release": "Preview 2",
+  "date": "2026-12-23",
+  "theorems": {
+    "passed": {
+      "value": 1088,
+      "source": "release notes of preview 2: compiler and library targets with all theorems"
+    },
+    "total": {
+      "value": 1090,
+      "source": "release notes of preview 2"
+    }
+  },
+  "test_programs": {
+    "passed": {
+      "value": 3591,
+      "source": "release notes of preview 2: the compiler's test programs"
+    },
+    "total": {
+      "value": 3591,
+      "source": "release notes of preview 2"
+    }
+  },
+  "vs_rust": {
+    "binary_trees": {
+      "value": 0.57,
+      "source": "benchmark page, 20 runs on a cloud server, 23 December 2026, ratio against Rust built for the same work"
+    },
+    "wordcount": {
+      "value": 0.75,
+      "source": "benchmark page, 20 runs on a cloud server, 23 December 2026, ratio against Rust built for the same work"
+    },
+    "sha256": {
+      "value": 0.88,
+      "source": "benchmark page, 20 runs on a cloud server, 23 December 2026, ratio against Rust built for the same work"
+    },
+    "numbers": {
+      "value": 0.96,
+      "source": "benchmark page, 20 runs on a cloud server, 23 December 2026, ratio against Rust built for the same work"
+    },
+    "sieve": {
+      "value": 0.98,
+      "source": "benchmark page, 20 runs on a cloud server, 23 December 2026, ratio against Rust built for the same work"
+    },
+    "nbody": {
+      "value": 1.04,
+      "source": "benchmark page, 20 runs on a cloud server, 23 December 2026, ratio against Rust built for the same work"
+    },
+    "sort": {
+      "value": 1.05,
+      "source": "benchmark page, 20 runs on a cloud server, 23 December 2026, ratio against Rust built for the same work"
+    },
+    "matmul": {
+      "value": 2.38,
+      "source": "benchmark page, 20 runs on a cloud server, 23 December 2026, ratio against Rust built for the same work"
+    }
+  },
+  "packages_of_others": {
+    "build": null,
+    "prove": null,
+    "total": null
+  },
+  "download_mb": {
+    "value": 311.381,
+    "source": "release notes of preview 2: rattle-x86_64-linux.tar.xz, 311,381,280 bytes, in millions of bytes"
+  },
+  "seconds_to_first_proof": {
+    "value": 4.1,
+    "source": "benchmark page, 20 runs on a cloud server, 23 December 2026: proof of hello on 4 processors, median of 3"
+  },
+  "hello_build_seconds": {
+    "linux_dev": {
+      "value": 0.2,
+      "source": "install check of preview 2, build of a new hello package on Linux"
+    },
+    "linux_release": {
+      "value": 0.8,
+      "source": "measurement of 23 December for issue 310, build --release of hello on Linux"
+    },
+    "windows_dev": {
+      "value": 0.6,
+      "source": "measurement of 23 December for issue 310, build of hello on Windows"
+    },
+    "windows_release": {
+      "value": 16.8,
+      "source": "measurement of 23 December for issue 310, build --release of hello on Windows"
+    }
+  }
+}

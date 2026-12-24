@@ -63,14 +63,20 @@ jobs:
         working-directory: arm64-model
         run: |
           lean --version
-          lake build A64 A64Test a64-oracle
+          lake build A64 A64Test a64-oracle a64-functions
       - name: Tests of the harness itself
         run: python3 -I arm64-model/oracle/test_compare.py
+      - name: Compare linked functions and nested calls with the processor
+        run: |
+          python3 -I arm64-model/oracle/test_functions.py
+          python3 -I arm64-model/oracle/functions.py
       - name: Compare the model with the processor, three seeds
         run: |
           for seed in 1 2 3; do
             python3 -I arm64-model/oracle/compare.py --seed "$seed" --count 500
           done
-      - name: Plant four bugs in the model, each must be found
+      - name: Plant bugs in the model, each must be found
         if: matrix.planted
-        run: python3 -I arm64-model/oracle/plant.py
+        run: |
+          python3 -I arm64-model/oracle/plant.py
+          python3 -I arm64-model/oracle/test_functions.py --plant

@@ -51,6 +51,9 @@ BAZEL_BUILD = re.compile(r"^rattle/(MODULE\.bazel(\.lock)?|\.bazelrc|\.bazelvers
 # Rattle sources that the AnTT job also checks: the reference mounts are generated from the compiler's
 # source, and `antt check` reads them.
 ANTT_MOUNTS = re.compile(r"^rattle/(reference/mounts/|compiler/[^/]+/(.*/)?src/)")
+# The PostgreSQL crate: the AnTT job also checks its proof about the first message in a buffer (src/framing), which is written
+# after the decoder by hand, so a change to either selects it. Prose does not.
+ANTT_POSTGRES = re.compile(r"^stack/postgres/(?!.*\.md$)")
 # Paths that reach proofs (tools/proofs/reach.py: antt builds the checker that every proof runs, the models are read by a
 # repository rule, and every file of a stack workspace belongs to one of its Bazel packages, whose proofs are then reached)
 # and for which no Bazel job is selected: said in `not_run`. test_plan.py compares this with reach.py on the files of the tree.
@@ -130,6 +133,7 @@ class Plan:
         self.antt_lib = False          # `antt check lib` and the tutorial must run
         self.left_out = []             # changed paths whose Rattle proofs no job here runs
         self.mounts = False            # the reference mounts, and what they are generated from, changed
+        self.postgres = False          # the PostgreSQL crate, and so its framing proof, changed
         self.antt_any = False
         self.stack_files = []
         self.bazel_pkgs = set()
@@ -165,8 +169,13 @@ class Plan:
             return self.add_antt(path)
         if path.startswith("stack/"):
             self.stack_files.append(path)
+            if ANTT_POSTGRES.match(path):
+                self.postgres = True
             return self.note(path, "stack")
         if path.startswith("rattle/"):
+            # its unit tests are in the scripts job (`tests-winget`)
+            if path.startswith("rattle/bootstrap/release/") and path.endswith("winget.py"):
+                self.scripts = True
             return self.add_rattle(path)
         for m in MODELS:
             if path.startswith(m + "/"):
@@ -241,7 +250,7 @@ class Plan:
         slow = [c for c in crates if c not in fast]
         run = bool(crates) or self.antt_any or self.antt_lib or bool(self.full)
         return {"run": run, "all": bool(self.antt_all or self.full), "crates": crates, "fast": sorted(fast), "slow": sorted(slow),
-                "lib": bool(self.antt_lib or self.mounts or self.full), "seconds": round(sum(sec(c) for c in crates))}
+                "lib": bool(self.antt_lib or self.mounts or self.postgres or self.full), "seconds": round(sum(sec(c) for c in crates))}
 
     def stack(self, everything):
         """Which stack crates to test, whether controls run, on how many parts."""

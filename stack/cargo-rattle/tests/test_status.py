@@ -18,7 +18,8 @@ import unittest
 from pathlib import Path
 
 from test_cargo_rattle import cargo_rattle, run_cargo_rattle
-from test_prove import Exec, ProveBase, seal
+from test_build import make_compiler
+from test_prove import Exec, ProveBase, make_kit, seal
 from unittest import mock
 
 # One function of each kind: it states a contract, it states none, it is foreign. A test, a
@@ -111,6 +112,29 @@ class StatusTests(ProveBase):
         self.addCleanup(patcher.stop)
         self.dir = self.work / "pkg"
         self.dir.mkdir()
+
+    def stored(self):
+        """The record that `status` believes: in the user's folder, sealed with the project's path."""
+        folder, _ = cargo_rattle._record_folder(self.project_of(self.dir))
+        return folder and folder / cargo_rattle._record_name(cargo_rattle._project_key(self.dir))
+
+    def project_of(self, folder):
+        return mock.Mock(folder=Path(folder))
+
+    def stored_record(self):
+        return json.loads(self.stored().read_text(encoding="utf-8"))["record"]
+
+    @staticmethod
+    def put(file, data):
+        """Bytes into a kept record by hand, in the mode that `prove` gives it (a umask must not matter)."""
+        Path(file).write_bytes(data)
+        if hasattr(os, "chmod"):
+            os.chmod(file, 0o600)
+
+    def keep(self, record, folder=None):
+        """Writes RECORD as a whole kept record of the project (so only its contents are in question)."""
+        folder = folder or self.dir
+        self.assertIsNone(cargo_rattle._keep_record(self.project_of(folder), record))
 
     def status(self, *argv):
         code, out, err = run_cargo_rattle("status", "--manifest-path", str(self.dir / "Rattle.json"),
@@ -299,9 +323,33 @@ class StatusTests(ProveBase):
         self.assertIn(why, "\n".join(c["why"] for c in report["crates"]))
         return report
 
+    def assert_needs_linux(self):
+        with mock.patch.object(cargo_rattle, "IS_WINDOWS", True):
+            report, text = self.report(), self.status()
+        self.assertEqual(report["summary"]["proved"] + report["summary"]["proved-up-to"], 0, report)
+        for crate in report["crates"]:
+            self.assertEqual(crate["state"], "unproved", crate)
+            self.assertIn("proofs need Linux", crate["why"])
+        self.assertNotIn("cargo rattle prove", text)
+        self.assertNotIn("record", text)
+
+    def test_on_windows_each_crate_says_that_proofs_need_linux(self):
+        write_package(self.dir, {
+            "app": {"path": ".", "deps": ["std"]},
+            "base": {"path": "base", "deps": ["std"]},
+            "odd": {"path": "odd", "deps": ["std"], "axioms": True}}, {
+            "src/main.rt": "fn main() {}", "base/src/lib.rt": "pub fn f() {}",
+            "odd/src/lib.rt": "pub fn g() {}"})
+        self.assert_needs_linux()
+
+    def test_on_windows_a_verdict_brought_from_linux_does_not_count(self):
+        self.stand()
+        self.assert_needs_linux()
+
     def test_prove_records_the_sum_of_what_it_read_and_of_its_tools(self):
         self.stand()
-        record = json.loads((self.dir / "target/prove/record.json").read_text(encoding="utf-8"))
+        record = self.stored_record()
+        self.assertEqual(json.loads((self.dir / "target/prove/record.json").read_text(encoding="utf-8")), record)
         entry = record["programs"]["app"]
         self.assertEqual(sorted(entry["files"]), ["app:specs/Lib.antt", "app:src/main.rt",
                                                   "base:src/lib.rt"])
@@ -322,6 +370,7 @@ class StatusTests(ProveBase):
         code, _, _ = self.prove(self.dir)
         self.assertNotEqual(code, 0)
         self.assertFalse((self.dir / "target/prove/record.json").exists())
+        self.assertFalse(self.stored() and self.stored().exists())
         seen = []
         self.exec.fail_on = None
         self.exec.after = lambda n: seen.append((self.dir / "target/prove/record.json").exists())
@@ -368,12 +417,14 @@ class StatusTests(ProveBase):
         os.utime(self.dir / "Rattle.json", ns=(before.st_atime_ns, before.st_mtime_ns))
         self.assert_unproved("`Rattle.json` changed after the proof")
 
-    def test_an_edit_while_prove_runs_is_unproved_because_the_proof_read_the_copy(self):
+    def test_an_edit_while_prove_runs_gives_no_verdict_and_stays_unproved(self):
         write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rt": "#[total]\nfn main() {}\n"})
         self.exec.after = lambda n: n == 2 and (self.dir / "src/main.rt").write_text(
             "#[total]\nfn main() { loop {} }\n", encoding="utf-8")
-        self.verdict()  # its file is older than the verdict, and still not what was proved
-        self.assert_unproved("`src/main.rt` of the crate `app` changed after the proof")
+        code, _, err = self.prove(self.dir)  # the proof read a copy: it would speak of text that is gone
+        self.assertEqual(code, 4, err)
+        self.assertIn("src/main.rt changed while the proof ran", err)
+        self.assertNotIn("proved", self.states().values())
 
     def test_touching_or_copying_with_other_times_changes_nothing(self):
         self.stand()
@@ -381,12 +432,6 @@ class StatusTests(ProveBase):
         for rel in ("src/main.rt", "specs/Lib.antt", "base/src/lib.rt", "Rattle.json"):
             os.utime(self.dir / rel, (future, future))
         self.assertEqual(self.states()["app::main"], "proved")
-        copy = self.work / "copy"
-        shutil.copytree(self.dir, copy)  # new times on every file
-        code, out, err = run_cargo_rattle("status", "--json", "--manifest-path", str(copy / "Rattle.json"),
-                                          "--compiler", str(self.compiler))
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["summary"]["proved"], 2)
 
     def test_a_compiler_replaced_after_the_proof_is_unproved(self):
         self.stand()
@@ -416,24 +461,241 @@ class StatusTests(ProveBase):
 
     def test_a_record_cut_short_or_damaged_or_missing_is_unproved(self):
         self.stand()
-        file = self.dir / "target/prove/record.json"
+        file = self.stored()
         whole = file.read_bytes()
         for broken in (whole[:len(whole) // 2], b"", b"[]", b"{}", whole.replace(b'"format": 1', b'"format": 2'),
                        whole.replace(b'"verdict"', b'"verdit"'), b"\xff\xfe"):
-            file.write_bytes(broken)
-            self.assert_unproved("damaged or cut short")
+            self.put(file, broken)
+            self.assert_unproved("damaged, cut short")
         file.unlink()
-        self.assert_unproved("left a record")
-        file.write_bytes(whole)
+        self.assert_unproved("not proved here: run `cargo rattle prove`")
+        self.put(file, whole)
         self.assertEqual(self.states()["app::main"], "proved")
 
     def test_a_record_with_a_sum_cut_short_is_damaged(self):
         self.stand()
-        file = self.dir / "target/prove/record.json"
-        record = json.loads(file.read_text(encoding="utf-8"))
+        record = self.stored_record()
         record["programs"]["app"]["files"]["app:src/main.rt"] = record["programs"]["app"]["files"]["app:src/main.rt"][:30]
+        self.keep(record)
+        self.assert_unproved("damaged, cut short")
+
+    # --- what `status` believes is kept in the user's folder, never in the project
+
+    def forge_clone(self):
+        """The attack: a proof of one text, then a copy of the project with its `target/` whose source says
+        something else and whose record has the right sums of its own files. Returns the clone's folder."""
+        self.stand()
+        clone = self.work / "clone"
+        shutil.copytree(self.dir, clone)
+        text = "#[total]\nfn main() { loop {} }\nfn quiet() {}\n"
+        (clone / "src/main.rt").write_bytes(text.encode())
+        file = clone / "target/prove/record.json"
+        record = json.loads(file.read_text(encoding="utf-8"))
+        record["programs"]["app"]["files"]["app:src/main.rt"] = hashlib.sha256(text.encode()).hexdigest()
         file.write_text(json.dumps(record), encoding="utf-8")
-        self.assert_unproved("damaged or cut short")
+        return clone
+
+    def status_of(self, folder, *argv):
+        code, out, err = run_cargo_rattle("status", "--json", "--manifest-path", str(Path(folder) / "Rattle.json"),
+                                          "--compiler", str(self.compiler), *argv)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def says_not_proved_here(self, folder):
+        report = self.status_of(folder)
+        self.assertEqual(report["summary"]["proved"] + report["summary"]["proved-up-to"], 0, report)
+        self.assertIn(cargo_rattle.NOT_PROVED_HERE, "\n".join(c["why"] for c in report["crates"]))
+
+    def test_a_record_that_the_project_brings_never_counts(self):
+        clone = self.forge_clone()
+        self.says_not_proved_here(clone)
+
+    def test_a_copy_of_the_project_with_its_record_is_not_proved_here(self):
+        self.stand()
+        clone = self.work / "copy"
+        shutil.copytree(self.dir, clone)
+        self.says_not_proved_here(clone)
+        self.assertEqual(self.states()["app::main"], "proved")  # the original still stands
+
+    def test_a_project_moved_to_another_path_is_not_proved_here(self):
+        self.stand()
+        moved = self.work / "moved"
+        self.dir.rename(moved)
+        self.says_not_proved_here(moved)
+
+    def test_a_kept_record_copied_from_another_project_is_refused(self):
+        self.stand()
+        clone = self.work / "clone"
+        shutil.copytree(self.dir, clone)
+        folder, _ = cargo_rattle._record_folder(self.project_of(self.dir))
+        theirs = folder / cargo_rattle._record_name(cargo_rattle._project_key(clone))
+        self.put(theirs, self.stored().read_bytes())
+        report = self.status_of(clone)
+        self.assertEqual(report["summary"]["proved"], 0, report)
+        self.assertIn("not this project's", "\n".join(c["why"] for c in report["crates"]))
+
+    def test_a_kept_record_edited_by_hand_is_refused(self):
+        self.stand()
+        file = self.stored()
+        data = json.loads(file.read_text(encoding="utf-8"))
+        data["record"]["programs"]["app"]["files"]["app:src/main.rt"] = "0" * 64
+        self.put(file, json.dumps(data).encode())
+        self.assert_unproved("not this project's")
+
+    def test_the_kept_record_is_private_to_the_user(self):
+        self.stand()
+        if hasattr(os, "geteuid"):
+            self.assertEqual(self.stored().parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(self.stored().stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.stored().parent.name, "proved")
+
+    def test_a_link_in_the_users_folder_is_refused(self):
+        self.stand()
+        file = self.stored()
+        copy = file.with_name("elsewhere")
+        self.put(copy, file.read_bytes())
+        file.unlink()
+        try:
+            file.symlink_to(copy)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symbolic links here")
+        self.assert_unproved("is a link or not a plain file")
+        file.unlink()
+        copy.rename(file)
+        self.assertEqual(self.states()["app::main"], "proved")
+        folder = file.parent
+        real = folder.with_name("real")
+        folder.rename(real)
+        folder.symlink_to(real, target_is_directory=True)
+        self.assert_unproved("is a link or not a plain folder")
+
+    @unittest.skipUnless(hasattr(os, "geteuid"), "owners and modes are those of POSIX")
+    def test_a_record_of_another_user_or_open_to_writes_is_refused(self):
+        self.stand()
+        file = self.stored()
+        with mock.patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            self.assert_unproved("belongs to another user")
+        os.chmod(file, 0o666)
+        self.assert_unproved("can be written by others")
+        os.chmod(file, 0o600)
+        os.chmod(file.parent, 0o777)
+        self.assert_unproved("can be written by others")
+        os.chmod(file.parent, 0o700)
+        self.assertEqual(self.states()["app::main"], "proved")
+
+    def test_a_folder_of_records_that_leads_into_the_project_is_never_used(self):
+        self.stand()
+        inside = self.dir / "target" / "home"
+        with mock.patch.dict(os.environ, {"CARGO_RATTLE_HOME": str(inside)}):
+            code, _, err = self.prove(self.dir)
+            self.assertEqual(code, 0, err)
+            self.assertIn("leads into the project", err)
+            self.assertFalse(inside.exists())
+            self.assert_unproved("leads into the project")
+        with mock.patch.dict(os.environ, {"CARGO_RATTLE_HOME": "relative/home"}):
+            self.assert_unproved("not an absolute path")
+
+    def test_a_named_folder_keeps_the_proof_across_jobs(self):
+        home = self.tmp / "ci-home"
+        with mock.patch.dict(os.environ, {"CARGO_RATTLE_HOME": str(home)}):
+            self.stand()
+            self.assertTrue((home / "proved").is_dir())
+            self.assertEqual(self.states()["app::main"], "proved")
+        self.assert_unproved(cargo_rattle.NOT_PROVED_HERE)  # the default folder holds no record of it
+
+    def test_a_proof_that_stops_leaves_no_old_record_standing(self):
+        self.stand()
+        self.edit("src/main.rt", "#[total]\nfn main() {}\nfn quiet() {}\n// more\n", keep_time=False)
+        self.exec.fail_on = "verdict"
+        code, _, _ = self.prove(self.dir)
+        self.assertNotEqual(code, 0)
+        self.assertFalse(self.stored().exists())
+        self.assert_unproved(cargo_rattle.NOT_PROVED_HERE)
+
+    def test_the_folder_is_taken_from_the_system_and_windows_paths_are_one_key(self):
+        import ntpath
+        folder = self.tmp / "Proj"
+        self.assertEqual(cargo_rattle._project_key(folder, ntpath.normcase),
+                         cargo_rattle._project_key(Path(str(folder).upper()), ntpath.normcase))
+        self.assertNotEqual(cargo_rattle._project_key(folder), cargo_rattle._project_key(self.tmp / "Proj2"))
+        env = {"XDG_CACHE_HOME": str(self.tmp / "xdg"), "LOCALAPPDATA": str(self.tmp / "local")}
+        project = self.project_of(self.work / "p")
+        with mock.patch.dict(os.environ, env):
+            with mock.patch.object(cargo_rattle, "IS_WINDOWS", True):
+                self.assertIsNone(cargo_rattle._keep_record(project, {}))
+                self.assertTrue((self.tmp / "local" / "cargo-rattle" / "proved").is_dir())
+            with mock.patch.object(cargo_rattle, "IS_WINDOWS", False):
+                self.assertIsNone(cargo_rattle._keep_record(project, {}))
+                self.assertTrue((self.tmp / "xdg" / "cargo-rattle" / "proved").is_dir())
+        self.assertEqual(cargo_rattle._record_folder(project), (None, cargo_rattle.NOT_PROVED_HERE))
+
+    def test_a_compiler_that_the_project_names_is_not_taken_for_the_one_that_proved(self):
+        self.stand()
+        other = make_compiler(self.tmp / "other-compiler")
+        exe = other / cargo_rattle.compiler_names()[0]
+        exe.write_bytes(exe.read_bytes() + b"\n# another compiler\n")
+        make_kit(other)
+        with mock.patch.dict(os.environ, {"RATTLE_COMPILER": str(other)}):
+            code, out, err = run_cargo_rattle("status", "--json", "--manifest-path", str(self.dir / "Rattle.json"))
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["proved"], 0, report)
+        self.assertIn("is not the one that proved it", "\n".join(c["why"] for c in report["crates"]))
+
+    def test_a_source_saved_while_the_proof_runs_is_refused_and_nothing_is_recorded_as_proved(self):
+        old = b"#[total]\nfn main() {}\n"
+        for step in (1, 2, 4):  # from the first step to the last one
+            with self.subTest(step=step):
+                shutil.rmtree(self.dir, ignore_errors=True)
+                self.dir.mkdir()
+                self.exec.calls.clear()
+                write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rt": old.decode()})
+                (self.dir / "src/main.rt").write_bytes(old)
+                self.exec.after = lambda n: n == step and (self.dir / "src/main.rt").write_bytes(
+                    b"#[total]\nfn main() { loop {} }\n")
+                code, _, err = self.prove(self.dir)
+                self.exec.after = None
+                self.assertNotEqual((self.dir / "src/main.rt").read_bytes(), old)  # it was saved in the proof
+                self.assertEqual(code, 4, err)  # the proof refuses: a file changed while it ran
+                self.assertIn("changed while the proof ran", err)
+                stored = self.stored()
+                self.assertFalse(stored and stored.exists())  # nothing is kept as proved
+                self.assert_unproved(cargo_rattle.NOT_PROVED_HERE)
+
+    def test_a_manifest_saved_after_it_was_read_is_recorded_as_it_was_read(self):
+        self.stand()
+        manifest = self.dir / "Rattle.json"
+        read = manifest.read_bytes()
+        saved = []
+
+        def save(project):  # the proof has read the manifest; now it is saved again, with another text
+            manifest.write_bytes(read + b"\n\n")
+            saved.append(True)
+
+        with mock.patch.object(cargo_rattle, "_forget_record", save):
+            self.verdict()
+        self.assertTrue(saved)
+        sums = self.stored_record()["programs"]["app"]["manifests"]
+        self.assertEqual(sums["manifest:Rattle.json"], hashlib.sha256(read).hexdigest())
+        self.assert_unproved("`Rattle.json` changed after the proof")
+
+    def test_without_a_home_folder_the_proof_stands_and_status_says_why(self):
+        with mock.patch.object(Path, "home", side_effect=RuntimeError("Could not determine home directory.")):
+            write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rt": "#[total]\nfn main() {}\n"})
+            code, out, err = self.prove(self.dir)
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("Traceback", err)
+            self.assertIn("has no place to remember this proof", err)
+            self.assertIn("CARGO_RATTLE_HOME", err)
+            self.assertTrue((self.dir / "target/prove/bin/app").is_file())
+            report = self.status_of(self.dir)
+            self.assertEqual(report["summary"]["proved"], 0, report)
+            why = "\n".join(c["why"] for c in report["crates"])
+            self.assertIn("not proved here", why)
+            self.assertIn("no home folder", why)
+        with mock.patch.dict(os.environ, {"CARGO_RATTLE_HOME": str(self.tmp / "named")}):
+            self.assertEqual(self.prove(self.dir)[0], 0)  # one folder named by the user is enough
+            self.assertEqual(self.states()["app::main"], "proved")
 
     def test_a_verdict_file_replaced_is_unproved(self):
         self.stand()
@@ -442,10 +704,9 @@ class StatusTests(ProveBase):
 
     def test_a_record_of_another_program_does_not_cover_this_one(self):
         self.stand()
-        file = self.dir / "target/prove/record.json"
-        record = json.loads(file.read_text(encoding="utf-8"))
+        record = self.stored_record()
         record["programs"]["other"] = record["programs"].pop("app")
-        file.write_text(json.dumps(record), encoding="utf-8")
+        self.keep(record)
         self.assert_unproved("made no verdict of this program")
 
     def test_the_build_summary_counts_what_the_record_vouches_for(self):
@@ -514,7 +775,7 @@ class StatusTests(ProveBase):
                             "src/m.rs": "#[cfg(any())]\npub fn off() {}\n"}, None)
         self.assertEqual(states["app::good"], "proved")
         self.assertEqual(states["app::m::off"], "no-contract")
-        record = json.loads((self.dir / "target/prove/record.json").read_text(encoding="utf-8"))
+        record = self.stored_record()
         self.assertIsNone(record["programs"]["app"]["named"])
 
     def test_a_path_attribute_is_never_taken_even_when_the_name_is_listed(self):
@@ -560,16 +821,15 @@ class StatusTests(ProveBase):
 
     def test_the_names_that_the_proof_gave_are_part_of_the_record_and_a_bad_list_is_damage(self):
         self.stand()
-        file = self.dir / "target/prove/record.json"
-        record = json.loads(file.read_text(encoding="utf-8"))
+        record = self.stored_record()
         self.assertEqual(sorted(record["programs"]["app"]["named"]), ["app", "base"])
         for bad in ("x", {"app": "x"}, {"app": [1]}):
             record["programs"]["app"]["named"] = bad
-            file.write_text(json.dumps(record), encoding="utf-8")
-            self.assert_unproved("damaged or cut short")
+            self.keep(record)
+            self.assert_unproved("damaged, cut short")
         del record["programs"]["app"]["named"]
-        file.write_text(json.dumps(record), encoding="utf-8")
-        self.assert_unproved("damaged or cut short")
+        self.keep(record)
+        self.assert_unproved("damaged, cut short")
 
     def test_the_compiler_names_what_the_scan_cannot_so_a_listed_name_changes_nothing_else(self):
         # the proof names `ghost`; the scan has no such function: it is never listed as proved

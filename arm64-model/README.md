@@ -72,6 +72,8 @@ when `A64Test` builds, in the style of x86-model's example library.
 asks the model about the same cases: `lake build a64-oracle`, then
 `python3 oracle/compare.py` on an ARM64 machine (see `oracle/README.md`).
 `.github/workflows/arm64-oracle.yml` does this on `ubuntu-24.04-arm` and
-`macos-15` for every change to this folder. It covers one instruction at a
-time; sequences, 32-bit forms, SP as a store base and Sail-arm are not
-compared. Tracked in #7 and #136.
+`macos-15` for every change to this folder. The single-step check covers one instruction
+at a time. The [whole-function check](oracle/README.md#whole-functions)
+also tests SP-relative stack frames, nested calls and returns. Neither
+check covers 32-bit forms or compares against Sail-arm. Tracked in #7
+and #136.

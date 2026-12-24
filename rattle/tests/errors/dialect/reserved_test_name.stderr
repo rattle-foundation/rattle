@@ -1,0 +1,7 @@
+error: a name that starts with `__test_` is the test harness's, so an import can't give it
+ --> reserved_test_name.rs:9:23
+  |
+9 | pub use not_a_test as __test_13050125535549838608;
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+found 1 error

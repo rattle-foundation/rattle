@@ -1,0 +1,91 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Refuses a `transmute` that gives a function pointer other arguments than it was made for.
+//!
+//! A call passes a struct, a tuple or an enum by the rules of its own type, which are not those of
+//! the type that it wraps: a `repr(transparent)` struct, or an `Option` of a reference, goes where
+//! its field goes in rustc and not here. So a pointer that is called as another signature would
+//! read its arguments from the wrong places. A scalar, a pointer and a reference pass alike under
+//! any name, so changing those is left alone.
+
+ghost {
+  from Rattle.elaborate.specs.Internal.Walking use HasExpr, HasTy, IsReady, Keeps
+};
+ghost { from Rattle.typeck.specs.Ids use Column, HasRun };
+
+use crate::Error;
+use crate::walk::Walk;
+use base::ItemId;
+use typeck::{Expr, Run};
+use types::{Head, Ty};
+
+/// The two functions that `core` has for it.
+const TRANSMUTES: [&str; 2] = ["core::mem::bytes::transmute", "core::intrinsics::transmute"];
+
+impl<'a> Walk<'a> {
+    pub(crate) fn check_transmute(&mut self, call: Expr, function: ItemId, types: Run)
+        requires known {
+            IsReady self.old × HasExpr self.old call × HasRun self.old.tree.now Column.types types
+        }
+        ensures { Keeps self.old self.new }
+    {
+        let given = self.tree.types(types);
+        if given.len() == 2
+            && matches!(self.cx.types.find(function), Some(item) if TRANSMUTES.contains(&item.path().as_str()))
+            && self.passes_differently(given[0], given[1])
+        {
+            self.cx.report(self.tree.span(call), Error::TransmutesSignature);
+        }
+    }
+
+    /// Whether both are function pointers, and an argument or the result is another type that is not
+    /// passed alike by every name.
+    fn passes_differently(&mut self, from: Ty, to: Ty) -> bool
+        requires known { IsReady self.old × HasTy self.old from × HasTy self.old to }
+        ensures { Keeps self.old self.new }
+    {
+        if !matches!(self.cx.types.head(from), Head::Function { .. })
+            || !matches!(self.cx.types.head(to), Head::Function { .. })
+        {
+            return false;
+        }
+        let ((result, arguments), (other_result, other_arguments)) =
+            (self.cx.split_signature(from), self.cx.split_signature(to));
+        if arguments.len() != other_arguments.len() {
+            return false;
+        }
+        if self.differs_in_form(result, other_result) {
+            return true;
+        }
+        let (arguments, other_arguments) = (arguments.as_slice(), other_arguments.as_slice());
+        for index in 0..arguments.len() {
+            if self.differs_in_form(arguments[index], other_arguments[index]) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn differs_in_form(&self, left: Ty, right: Ty) -> bool
+        requires known { IsReady self.now × HasTy self.now left × HasTy self.now right }
+    {
+        left != right && (self.has_own_form(left) || self.has_own_form(right))
+    }
+
+    /// Whether a type is passed by rules of its own, and not as a number or an address.
+    fn has_own_form(&self, ty: Ty) -> bool
+        requires known { IsReady self.now × HasTy self.now ty }
+    {
+        ty != self.cx.types.unit()
+            && !matches!(
+                self.cx.types.head(ty),
+                Head::Scalar(_)
+                    | Head::Never
+                    | Head::Reference(_)
+                    | Head::Pointer { .. }
+                    | Head::Function { .. }
+                    | Head::Parameter(_)
+            )
+    }
+}
