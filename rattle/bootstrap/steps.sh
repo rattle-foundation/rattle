@@ -29,11 +29,18 @@ root() {
 crate_dep_prefix='^ *(deps = \[)?"//'
 
 # TARGET=x86_64-windows (windows.sh) adds what a crate lists in `windows.deps` beside its BUILD.bazel: one crate a line.
-# Bazel does not read the file, and a Linux build never sets TARGET.
+# TARGET=wasm32-unknown-unknown (../tests/wasm/run.sh) adds `wasm.deps` in the same way.
+# Bazel does not read the files, and a Linux build never sets TARGET.
 dependencies() {
+  local list
   [ "$1" = library/core ] || echo library/core
   sed -En "s|${crate_dep_prefix}([^\"]*).*|\\2|p" "${1%:*}/BUILD.bazel"
-  if [ "${TARGET:-}" = x86_64-windows ] && [ -f "${1%:*}/windows.deps" ]; then cat "${1%:*}/windows.deps"; fi
+  case "${TARGET:-}" in
+    x86_64-windows) list=windows.deps ;;
+    wasm32-unknown-unknown) list=wasm.deps ;;
+    *) return 0 ;;
+  esac
+  if [ -f "${1%:*}/$list" ]; then cat "${1%:*}/$list"; fi
 }
 
 # Lists a crate and all those below it, each after its dependencies.
@@ -187,9 +194,9 @@ require_plain_files() {
   done
 }
 
-# step COMPILER FOLDER CRATE STEP ARGUMENT..
+# step COMPILER FOLDER CRATE STEP ARGUMENT.. It is for $TARGET, if that is set.
 step() {
-  ${RUN_UNDER:-} "$1" "$4" --library-crates core,os,access,heap,global,alloc,std \
+  ${RUN_UNDER:-} "$1" "$4" ${TARGET:+--target "$TARGET"} --library-crates core,os,access,heap,global,alloc,std \
     --crate-name "$(name "$3")" --output "$2/$(name "$3").$4" "${@:5}"
 }
 

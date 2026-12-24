@@ -28,6 +28,7 @@ const CASES: [(&str, fn(u64) -> u64); 18] = [
     ("sorting", library::sorting),
     ("maps", library::maps),
     ("text", library::text),
+    ("blocks", library::blocks),
 ];
 
 pub fn count() -> u32 {
