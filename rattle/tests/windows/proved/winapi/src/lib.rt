@@ -1,0 +1,62 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Four functions of `kernel32.dll` with contracts. Each contract is an axiom of a program that calls the function, and
+//! the program's verdict prints it. `CONTRACTS.md` names the source of each clause and what no page says.
+//!
+//! No clause says what a file holds, or that a call succeeds. A handle is a number, and `specs.open_file` is the right to
+//! use it, which only `CreateFileW` gives. `specs/Handles.antt` says why a proof can't make one.
+//!
+//! The contracts assume this of the process and of Windows:
+//!
+//! - The functions are those of Windows, with no hook, and no other software runs code in the process.
+//! - The kernel and its drivers write only where a call asks them to.
+//! - Nothing else in the process closes, replaces or protects a handle that the program opened. That includes other
+//!   foreign functions that the program declares.
+
+#![targets("x86_64-windows")]
+
+ghost { from native.List use get_elem? };
+
+/// What `CreateFileW` gives if it fails (`INVALID_HANDLE_VALUE`).
+pub const INVALID_HANDLE: usize = 0xffff_ffff_ffff_ffff;
+
+/// The most bytes that one `ReadFile` is asked for.
+pub const BLOCK: usize = 4096;
+
+unsafe extern "win64" {
+    /// win32/api/fileapi/nf-fileapi-createfilew. `name` is UTF-16 and ends at its first zero. `security` and `template`
+    /// are null. `flags` leaves out the two highest flags, `FILE_FLAG_WRITE_THROUGH` and `FILE_FLAG_OVERLAPPED`: Windows
+    /// may still write to a buffer after a read of an overlapped handle has returned. The caller gets the right to use
+    /// the handle, unless the result is `INVALID_HANDLE`.
+    pub fn CreateFileW(
+        name: &[u16; 16],
+        access: u32,
+        share: u32,
+        security: usize,
+        disposition: u32,
+        flags: u32,
+        template: usize,
+    ) -> usize
+        requires {
+            (get_elem? name.now 15 ≡ Some 0) × (share ≤ 7) × (security ≡ 0) × (1 ≤ disposition) × (disposition ≤ 5)
+            × (flags < 0x4000_0000) × (template ≡ 0)
+        }
+        ensures* { specs.open_file_unless types.INVALID_HANDLE result };
+
+    /// win32/api/fileapi/nf-fileapi-readfile. Zero is a failure. After a success, `read` has the number of bytes that
+    /// `buffer` got. For a file, 0 is its end. The caller needs the right to use `file`, and keeps it.
+    pub fn ReadFile(file: usize, buffer: &mut [u8; 4096], count: u32, read: &mut u32, overlapped: usize) -> i32
+        requires { (count ≤ 4096) × (overlapped ≡ 0) }
+        requires* { specs.open_file file }
+        ensures { ¬ (result ≡ pos 0) → read.new ≤ count }
+        ensures* { specs.open_file file };
+
+    /// win32/api/handleapi/nf-handleapi-closehandle. Zero is a failure. It takes the right to use `object`, even if it
+    /// fails.
+    pub fn CloseHandle(object: usize) -> i32
+        requires* { specs.open_file object };
+
+    /// win32/api/errhandlingapi/nf-errhandlingapi-getlasterror. The calling thread's last error.
+    pub safe fn GetLastError() -> u32;
+}

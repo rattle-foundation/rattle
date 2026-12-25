@@ -1,0 +1,141 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How the right to use the file goes from `CreateFileW` through each read to `CloseHandle`.
+from RattleGenerated.Prelude use ThisTarget
+mod Handles {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.sum.crate.needs {𝓁} as needs
+from Rattle.winapi.specs use open_file, open_file_unless
+from Rattle.winapi.types use INVALID_HANDLE
+from RattleAssertions.Assertion {𝓁} use Resources, emp
+from RattleOwnership.Builtin {𝓁} use HasBuiltins
+from RattleOwnership.Formula {𝓁} use ftrue
+from RattleOwnership.Meaning {𝓁} use mean
+from RattleOwnership.Model use left_of, nil, number_of
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSep.Obtaining use learn
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use along, itself, mono
+from RattleSpecs.Proofs.SepQuantifiers use choosing
+from RattleSpecs.Proofs.SepScript {𝓁} use begin, by, finish, have, ◌>>=◌, ◌>>◌
+from RattleTypes.Observing use observed_mono, observed_possible
+from RattleTyping.Entry {𝓁} use Entry
+from native.Bool use eqb
+from std.Bool use cond, false
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+opened : {handle : ℕ} → ¬ (handle ≡ INVALID_HANDLE)
+    → open_file_unless {𝓁} INVALID_HANDLE handle ≡ open_file handle
+opened {handle} is_open =
+    let is_false : eqb handle INVALID_HANDLE ≡ false = grind in
+    ap (λ failed. cond failed ftrue (open_file handle)) is_false
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ where
+  pub main-CreateFileW-file* : (e : Entry needs.main-subject) → needs.main-CreateFileW-file*-goal e
+  main-CreateFileW-file* e _ _ _ _ _ _ = record {
+    kept = emp;
+    gives = λ _ _. by do
+      begin [ "alive", "known", "rest" ]
+      have [] [ "kept" ] itself
+      finish [ "alive", "rest", "kept" ] itself;
+    takes = λ result _ _ _. by do
+      begin [ "alive", "known", "file", "kept" ]
+      finish [ "alive", "known", "file" ]
+          (mono itself (choosing _ result (mono (observed_mono λ _ _. (refl, tt)) itself)));
+  }
+
+  pub main-read_all-status* : (e : Entry needs.main-subject) → needs.main-read_all-status*-goal e
+  main-read_all-status* e _ _ _ old passed _ = record {
+    kept = emp;
+    gives = λ _ _. by do
+      begin [ "alive", "known", "file" ]
+      known ← learn [ "known" ] (observed_possible _)
+      let (facts, ties) = known.1
+      let is_result : number_of old ≡ number_of (left_of passed) =
+          ap number_of ties.rest ∙ facts.CreateFileW-file.ensures* ∙ sym ties.argument-0
+      let is_open : ¬ (number_of old ≡ INVALID_HANDLE) =
+          λ is. facts.if-file-eq18446744073709551615.is
+            (sym facts.CreateFileW-file.ensures* ∙ sym (ap number_of ties.rest) ∙ is)
+      have [ "file" ] [ "file" ] (along mean (opened is_open ∙ ap open_file is_result))
+      have [] [ "kept" ] itself
+      finish [ "alive", "file", "kept" ] itself;
+    takes = λ _ _ _ _. by do
+      begin [ "alive", "known", "file", "kept" ]
+      finish [ "alive", "known", "file" ]
+          (mono itself (choosing _ (left_of passed) (mono (observed_mono λ _ _. (refl, tt)) itself)));
+  }
+
+  pub main-CloseHandle-_closed* : (e : Entry needs.main-subject) → needs.main-CloseHandle-_closed*-goal e
+  main-CloseHandle-_closed* e _ _ _ old passed _ = record {
+    kept = emp;
+    gives = λ _ _. by do
+      begin [ "alive", "known", "file" ]
+      known ← learn [ "known" ] (observed_possible _)
+      let (facts, ties) = known.1
+      let is_file : number_of old ≡ number_of (left_of passed) =
+          ap number_of ties.rest ∙ facts.read_all-status.ensures* ∙ sym ties.argument-0
+      have [ "file" ] [ "file" ] (along mean (ap open_file is_file))
+      have [] [ "kept" ] itself
+      finish [ "alive", "file", "kept" ] itself;
+    takes = λ _ _ _ _. by do
+      begin [ "alive", "known", "rest", "kept" ]
+      finish [ "alive", "known", "rest" ] (mono itself (choosing _ nil (mono (observed_mono λ _ _. (tt, tt)) itself)));
+  }
+
+  pub read_all-ReadFile* : (e : Entry needs.read_all-subject) → needs.read_all-ReadFile*-goal e
+  read_all-ReadFile* e _ _ _ old passed _ = record {
+    kept = emp;
+    gives = λ _ _. by do
+      begin [ "alive", "known", "file" ]
+      known ← learn [ "known" ] (observed_possible _)
+      let (facts, ties) = known.1
+      have [ "file" ] [ "file" ] (along mean (ap open_file (ties.args-file ∙ sym ties.argument-0)))
+      have [] [ "kept" ] itself
+      finish [ "alive", "file", "kept" ] itself;
+    takes = λ _ _ _ _. by do
+      begin [ "alive", "known", "file", "kept" ]
+      known ← learn [ "known" ] (observed_possible _)
+      let ties = ((known.1).0).1
+      have [ "file" ] [ "file" ] (along mean (ap open_file (ties.argument-0 ∙ sym ties.args-file)))
+      finish [ "alive", "known", "file" ]
+          (mono itself (choosing _ old (mono (observed_mono λ _ _. (tt, record { lower = refl })) itself)));
+  }
+
+  pub read_all-returns-then-ReadFile-eq0* : (e : Entry needs.read_all-subject)
+      → needs.read_all-returns-then-ReadFile-eq0*-goal e
+  read_all-returns-then-ReadFile-eq0* e _ h = record {
+    same_locals = refl;
+    steps = by do
+      begin [ "alive", "all" ]
+      finish [ "alive", "all" ] (
+          mono itself (
+            choosing _ (needs.read_all-returns-then-ReadFile-eq0*-after e h (record {})).0
+              (mono (observed_mono λ _ _. (refl, tt)) itself)));
+  }
+
+  pub read_all-returns-then-count-eq0* : (e : Entry needs.read_all-subject)
+      → needs.read_all-returns-then-count-eq0*-goal e
+  read_all-returns-then-count-eq0* e _ h = record {
+    same_locals = refl;
+    steps = by do
+      begin [ "alive", "all" ]
+      finish [ "alive", "all" ] (
+          mono itself (
+            choosing _ (needs.read_all-returns-then-count-eq0*-after e h (record {})).0
+              (mono (observed_mono λ _ _. (refl, tt)) itself)));
+  }
+
+  pub read_all-returns-in-None* : (e : Entry needs.read_all-subject) → needs.read_all-returns-in-None*-goal e
+  read_all-returns-in-None* e _ h = record {
+    same_locals = refl;
+    steps = by do
+      begin [ "alive", "all" ]
+      finish [ "alive", "all" ] (
+          mono itself (
+            choosing _ (needs.read_all-returns-in-None*-after e h (record {})).0
+              (mono (observed_mono λ _ _. (refl, tt)) itself)));
+  }

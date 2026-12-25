@@ -1,0 +1,6 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+pub mod Handles
+
+pub from Rattle.winapi.specs.Handles use open_file, open_file_unless

@@ -1,0 +1,87 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Adds up the bytes of the file `input.bin`. The contracts of the crate `winapi` are axioms of its verdict.
+//!
+//! No contract here says that the status belongs to the file, since a verdict doesn't see what Windows reads.
+
+#![targets("x86_64-windows")]
+
+ghost { from Rattle.winapi.specs use open_file };
+
+use winapi::{CloseHandle, CreateFileW, INVALID_HANDLE, ReadFile};
+
+/// `GENERIC_READ`.
+const READ: u32 = 0x8000_0000;
+/// `FILE_SHARE_READ`.
+const SHARE_READ: u32 = 1;
+/// `OPEN_EXISTING`.
+const EXISTING: u32 = 3;
+/// `FILE_ATTRIBUTE_NORMAL`.
+const NORMAL: u32 = 0x80;
+
+/// `total` and the sum of the bytes, or `None` if that doesn't fit.
+#[total]
+fn add_all(total: u64, bytes: &[u8]) -> Option<u64>
+    ensures fits { (sum : ℕ) → result ≡ Some sum → sum ≡ total + specs.sum bytes.now }
+    ensures too_big { result ≡ None → 2 ^ 64 ≤ total + specs.sum bytes.now }
+{
+    let mut sum = total;
+    for &byte in bytes {
+        if u64::MAX - sum < byte as u64 {
+            return None;
+        }
+        sum += byte as u64;
+    }
+    Some(sum)
+}
+
+/// The exit status for the sum of the bytes that were read, or for a sum that didn't fit.
+#[total]
+fn status(sum: Option<u64>) -> u8
+    ensures fits { (n : ℕ) → sum ≡ Some n → result ≡ n % 251 }
+    ensures too_big { sum ≡ None → result ≡ 251 }
+{
+    match sum {
+        Some(n) => (n % 251) as u8,
+        None => 251,
+    }
+}
+
+/// Reads until a read gives no bytes. A read may wait for ever, so this may never return.
+fn read_all(file: usize) -> u8
+    requires* { open_file file }
+    ensures { (result ≤ 251) ⊎ (result ≡ 253) }
+    ensures* { open_file file }
+{
+    let mut buffer = [0; 4096];
+    let mut total = 0;
+    'blocks: loop {
+        let mut count = 0;
+        if unsafe { ReadFile(file, &mut buffer, 4096, &mut count, 0) } == 0 {
+            return 253;
+        }
+        if count == 0 {
+            return status(Some(total));
+        }
+        match add_all(total, buffer.split_at(count as usize).0) {
+            Some(sum) => total = sum,
+            None => return status(None),
+        }
+    }
+}
+
+fn main() -> u8
+    ensures { (result ≤ 250) ⊎ (result ≡ 251) ⊎ (result ≡ 253) ⊎ (result ≡ 254) }
+{
+    // "input.bin" in UTF-16, and zeros.
+    let name = [105, 110, 112, 117, 116, 46, 98, 105, 110, 0, 0, 0, 0, 0, 0, 0];
+    let file = unsafe { CreateFileW(&name, READ, SHARE_READ, 0, EXISTING, NORMAL, 0) };
+    if file == INVALID_HANDLE {
+        return 254;
+    }
+    let status = read_all(file);
+    // The file was only read, so a failure to close it loses nothing.
+    let _closed = unsafe { CloseHandle(file) };
+    status
+}

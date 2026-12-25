@@ -1,0 +1,14 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+
+exports_files(["variants.sh"])
+
+# The program's crate, with no executable and no verdict. `manual` for the reason in ../winapi/BUILD.bazel.
+rattle_library(
+    name = "sum",
+    root = "src/main.rt",
+    tags = ["manual"],
+    deps = ["//tests/windows/proved/winapi"],
+)
