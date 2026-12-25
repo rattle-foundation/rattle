@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A builder of hashers for WebAssembly. There is no system to ask for random numbers, so the keys are two
-//! addresses, as in Rust's `std` for `wasm64-unknown-unknown`. They can be guessed: a map with these keys has no
-//! protection against keys that someone chose to collide.
+//! addresses, as in Rust's `std` for `wasm64-unknown-unknown`. A module's addresses don't depend
+//! on anything random, so the keys can be guessed: a map with these keys has no protection against
+//! keys that someone chose to collide.
 
 use crate::fmt::{self, Debug, Formatter};
 use crate::boxed::Box;
 use crate::intrinsics;
 use core::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, FoldState};
 
-/// Has the interface of `RandomState`, but its keys are not random.
+/// Has the interface of `RandomState`, but its keys are not random: a module that does the same
+/// things gets the same keys each time, and whoever has the module can work them out. `HashMap` and
+/// `HashSet` use it unless they get another hasher. For keys that someone else picks, use
+/// `BTreeMap`, or a `BuildHasher` of your own that takes its keys from the host (in a browser, from
+/// `crypto.getRandomValues`).
 #[derive(Clone, Drop)]
 pub struct RandomState {
     key0: u64,

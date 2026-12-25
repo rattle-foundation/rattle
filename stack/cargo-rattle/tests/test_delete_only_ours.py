@@ -133,6 +133,35 @@ class Only(test_prove.ProveBase):
         self.assertEqual(status, 1, out + err)
         self.assertTrue((self.mine / "release/.cargo-lock").exists(), err)
 
+    def test_a_folder_that_cargo_made_for_webassembly_is_not_deleted(self):
+        self.only_ours()
+        wasm = self.mine / "wasm64-unknown-unknown"
+        for profile in ("debug", "release"):
+            with self.subTest(profile):
+                write(wasm / profile / ".fingerprint/demo-0123/lib-demo", "1")
+                write(wasm / profile / ".cargo-lock", "")
+                status, out, err = self.run_in(self.folder, "clean", "--target-dir", str(self.mine))
+                self.assertEqual(status, 1, out + err)
+                self.assertTrue((wasm / profile / ".cargo-lock").exists(), err)
+                shutil.rmtree(wasm)
+
+    def test_a_folder_for_webassembly_that_cargo_rattle_made_is_cleaned(self):
+        self.only_ours()
+        write(self.mine / "wasm64-unknown-unknown/debug/.fingerprint/x", "1")
+        write(self.mine / "wasm64-unknown-unknown/debug/demo.wasm", "1")
+        (self.mine / "wasm64-unknown-unknown/release").mkdir()
+        status, out, err = self.run_in(self.folder, "clean", "--target-dir", str(self.mine))
+        self.assertEqual(status, 0, out + err)
+        self.assertFalse(self.mine.exists())
+
+    def test_anything_else_in_a_folder_for_webassembly_stays(self):
+        self.only_ours()
+        write(self.mine / "wasm64-unknown-unknown/debug/.fingerprint/x", "1")
+        write(self.mine / "wasm64-unknown-unknown/mine.txt", "mine")
+        status, out, err = self.run_in(self.folder, "clean", "--target-dir", str(self.mine))
+        self.assertEqual(status, 1, out + err)
+        self.assertEqual((self.mine / "wasm64-unknown-unknown/mine.txt").read_text(), "mine", err)
+
 
 if __name__ == "__main__":
     unittest.main()

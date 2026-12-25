@@ -6713,7 +6713,7 @@ def target_dir(project, args, check=True):
 # (preview 1 to 3 alike): `.fingerprint` for a build or a check, `record.json`, `crates`, `in` or `recheck` for a proof.
 # Cargo's own build folders have a `.fingerprint` too, and its `.cargo-lock` beside it.
 _TARGET_SIGNS = {"check": (".fingerprint",), "debug": (".fingerprint",), "release": (".fingerprint",),
-                 "wasm64-unknown-unknown": ("debug", "release"),
+                 "wasm64-unknown-unknown": (),  # a folder of profiles: `refuse_foreign_target` looks into each
                  "prove": ("record.json", "crates", "in", "recheck")}
 # Two folders of ours have no sign, but nothing in them has a name of another kind: the packages of an index that a build
 # unpacked (`http-1.2.0` and `http-1.2.0.zip`), and the copies that `try` made (`01-NAME-lib-NAME`).
@@ -6721,6 +6721,17 @@ _TARGET_NAMES = {"packages": re.compile(r"[a-z][a-z0-9_-]*-\d+\.\d+\.\d+(?:\.zip
                  "rattle-try": re.compile(r"\d{2,}-[A-Za-z0-9_-]*-(?:lib|bin)-\w+")}
 _TARGET_FILES = frozenset(("prove.lock", "watch.lock"))
 _PROVE_FOLDER_NAMES = frozenset(("bin", "crates", "in", "recheck", "record.json", "record.json.tmp"))
+
+
+def _made_by_us(folder, signs):
+    """Whether FOLDER may be deleted as one of ours: a link (only itself goes), an empty folder, or a folder with
+    one of SIGNS in it and no `.cargo-lock`, which Cargo writes beside its own `.fingerprint`."""
+    if is_link(folder):
+        return True
+    if not os.path.isdir(folder):
+        return False
+    inside = os.listdir(folder)
+    return not inside or (any(sign in inside for sign in signs) and ".cargo-lock" not in inside)
 
 
 def refuse_foreign_target(folder, what, only=None):
@@ -6741,9 +6752,12 @@ def refuse_foreign_target(folder, what, only=None):
             ours = name in _TARGET_SIGNS or name in _TARGET_NAMES
         elif name in _TARGET_FILES:
             ours = os.path.isfile(path)
+        elif name == WASM_TARGET and os.path.isdir(path):
+            # Cargo's folder of this name too: what tells them apart is in the folder of each profile.
+            ours = all(entry in ("debug", "release") and _made_by_us(os.path.join(path, entry), (".fingerprint",))
+                       for entry in os.listdir(path))
         elif name in _TARGET_SIGNS and os.path.isdir(path):
-            inside = os.listdir(path)
-            ours = not inside or (any(sign in inside for sign in _TARGET_SIGNS[name]) and ".cargo-lock" not in inside)
+            ours = _made_by_us(path, _TARGET_SIGNS[name])
         elif name in _TARGET_NAMES and os.path.isdir(path):
             ours = all(_TARGET_NAMES[name].fullmatch(entry) for entry in os.listdir(path))
         if not ours:

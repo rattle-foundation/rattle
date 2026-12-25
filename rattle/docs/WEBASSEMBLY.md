@@ -134,7 +134,7 @@ Nothing for x86-64 Linux or Windows changes: their steps, outputs and tests are 
 
 ## `std` without an operating system
 
-The target has none, and `std` does there what Rust's does on `wasm64-unknown-unknown`, which [`tests/wasm/std`](../tests/wasm/std) checks case by case: files, processes and the network give `ErrorKind::Unsupported`; the clock, `sleep`, a new thread and `process::id` panic; `process::exit` stops the module; standard output is lost and standard input is at its end; `HashMap`'s keys are two addresses, so they can be guessed, and a map has no protection against chosen keys. A WebAssembly build needs `--unproved`: nothing is proved on this target, and nobody has checked the contracts of `std` there.
+The target has none, and `std` does there what Rust's does on `wasm64-unknown-unknown`, which [`tests/wasm/std`](../tests/wasm/std) checks case by case: files, processes and the network give `ErrorKind::Unsupported`; the clock, `sleep`, a new thread and `process::id` panic; `process::exit` stops the module; standard output is lost and standard input is at its end; `RandomState`, which `HashMap` and `HashSet` use, takes two addresses as its keys, as Rust's does there: they are not random and can be worked out from the module, so a map has no protection against chosen keys. For keys that someone else picks, use `BTreeMap`, or a `BuildHasher` of your own with random keys from the host. A WebAssembly build needs `--unproved`: nothing is proved on this target, and nobody has checked the contracts of `std` there.
 
 **Open, to be matched to Rust before the target counts as supported:**
 
