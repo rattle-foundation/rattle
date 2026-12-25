@@ -62,8 +62,8 @@ crates() {
       }
       close(file)
       if (rc < 0) print "cannot read " file > "/dev/stderr"
-      if (windows) {
-        file = folder "/windows.deps"
+      if (list != "") {
+        file = folder "/" list
         # Split at blanks, as the shell does with what the function prints.
         while ((getline line < file) > 0) {
           count = split(line, words)
@@ -75,7 +75,7 @@ crates() {
     }
     BEGIN {
       prefix = ENVIRON["CRATE_DEP_PREFIX"]
-      windows = ENVIRON["CRATE_TARGET"] == "x86_64-windows"
+      list = ENVIRON["CRATE_TARGET"] == "x86_64-windows" ? "windows.deps" : ENVIRON["CRATE_TARGET"] == "wasm32-unknown-unknown" ? "wasm.deps" : ""
       stack[top = 1] = root
       while (top) {
         node = stack[top]
