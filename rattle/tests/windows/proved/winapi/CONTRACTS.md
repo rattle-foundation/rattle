@@ -42,14 +42,14 @@ A comment in `src/lib.rt` says that for a file, 0 bytes are its end. No clause s
 
 `specs.open_file handle` stands for this: this process opened the handle by `CreateFileW`, for synchronous use, nobody has closed it, and nobody else uses it. A proof gets it only from `CreateFileW`, `ReadFile` needs it and gives it back, and `CloseHandle` takes it. So a proved program can't read or close a number that it made up, use a handle after it is closed, or close one twice.
 
-The logic can't state that meaning, since it has no word for what Windows keeps of a handle. [`specs/Handles.antt`](specs/Handles.antt) defines `open_file` as a formula that owns nothing, and seals it: the definition is neither `abbrev` nor `unfoldable`, so AnTT refuses to open it in any module but its own, and that module has no lemma about it. A proof can then only pass on an `open_file` that a contract gave it, or drop it. Such a proof doesn't depend on the definition, so it would hold as well with the real meaning in its place.
+The logic can't state that meaning, since it has no word for what Windows keeps of a handle. [`specs/Handles.antt`](specs/Handles.antt) defines `open_file` as a formula that owns nothing, and seals it: the definition is neither `abbrev` nor `unfoldable`, so AnTT opens it only in its own module and in modules below that one. There are none below it, and it has no lemma about `open_file`. A proof can then only pass on an `open_file` that a contract gave it, or drop it. Such a proof doesn't depend on the definition, so it would hold as well with the real meaning in its place.
 
 This is what a reader has to trust:
 
 - **The argument is ours, and AnTT doesn't check it.** What AnTT checks has the definition that owns nothing. Read with that one, `ReadFile`'s axiom covers any number, and is false. The verdict means what we say only with the other reading.
 - **The seal is part of the trusted text.** A line `unfolding open_file`, a mark on the definition, or a lemma in its module that says what it is would break it. `check_seal` in [`variants.sh`](../sum/variants.sh) looks for the first two.
 - **The verdict doesn't show it.** It prints `specs.open_file file`, and not the definition. So read `specs/Handles.antt` with the axioms.
-- **Another import could give it.** An axiom of another crate with `ensures* { specs.open_file .. }` would make one. The verdict lists each axiom.
+- **Another import could give it.** An axiom of another crate with `ensures* { specs.open_file .. }` would make one. And one that says nothing of `open_file`, such as a second declaration of `CloseHandle`, or `DuplicateHandle` or `SetHandleInformation`, could close, replace or protect a handle whose right is still held, since a handle is a plain number. The verdict lists each axiom, so look for both.
 
 ## What no page says
 
@@ -57,6 +57,8 @@ The contracts rest on these too:
 
 - **No other part of the process breaks the program's handles.** Another part of the process, such as a DLL, may have opened a handle with `FILE_FLAG_OVERLAPPED`, for which Windows may still write to the buffer after `ReadFile` has returned. A proof can't pass such a handle, since `open_file` comes only from `CreateFileW` here, whose `flags` leave that one out. But if somebody else closes the program's handle, its number may come to name theirs. The contracts assume that nobody does.
 - **Closing a handle that belongs to somebody else in the process.** No page says what that breaks in other code. A proof can't do it, for the same reason and under the same assumption.
+- **Bits that no page defines do no harm.** `access` has no clause, and `flags` leaves out only its two highest bits. The contracts assume that the undefined ones make a call fail or do nothing, and don't turn on overlapped reads or callbacks.
+- **No handle is protected from closing.** `SetHandleInformation` can do that, and then `CloseHandle` fails, and raises an exception under a debugger.
 - **A call uses no other memory of the program.** Each call is assumed to read and write only what its references point to. The pages name the buffers, but none says that nothing else is touched. `CLAIM.md` assumes the same, also of the kernel's drivers.
 - **The functions are those of Windows.** Other software in the process could have changed them.
 - **A failed read keeps to the buffer as well.** No page says what a failed `ReadFile` leaves in `buffer`. The contract promises nothing about the bytes, but it does assume that they are all within the array.

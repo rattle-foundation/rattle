@@ -6,7 +6,7 @@
 -- The logic has no word for what Windows keeps of a handle, so `open_file` can't be defined as what it stands for:
 -- "this process opened this handle by `CreateFileW`, for synchronous use, nobody has closed it, and nobody else uses
 -- it". It is defined as a formula that owns nothing. But that definition is sealed: it is neither `abbrev` nor
--- `unfoldable`, so AnTT opens it for no module but this one, and this one has no lemma about it.
+-- `unfoldable`, so AnTT opens it only here and in modules below this one, of which there are none, and there is no lemma about it.
 --
 -- So a proof elsewhere can't make an `open_file`, copy one, or turn one handle's into another's. It can only pass on what
 -- a contract gave it, or drop that. Such a proof would hold as well with any other formula in this place, and so with the

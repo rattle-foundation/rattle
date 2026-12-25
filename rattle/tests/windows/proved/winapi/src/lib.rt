@@ -11,7 +11,8 @@
 //!
 //! - The functions are those of Windows, with no hook, and no other software runs code in the process.
 //! - The kernel and its drivers write only where a call asks them to.
-//! - Nobody else in the process closes or replaces a handle that the program opened.
+//! - Nothing else in the process closes, replaces or protects a handle that the program opened. That includes other
+//!   foreign functions that the program declares.
 
 #![targets("x86_64-windows")]
 
