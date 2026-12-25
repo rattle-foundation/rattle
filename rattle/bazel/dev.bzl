@@ -9,6 +9,7 @@ It is a trial, so it doesn't link the proofs, check the starts of statics or ass
 Its arguments go to the theorem step, such as `--only PREFIX`.
 """
 
+load(":limits.bzl", "target_words")
 load(":proofs.bzl", "ProofInfo", "antt_name", "axiom_words", "contracts_below", "crate_name", "crate_words", "limits_for", "logic_for", "read_by_contracts", "selection")
 
 # The state lies beside the script, so `bazel clean` removes it. Only one check may use a cache at a time.
@@ -45,7 +46,7 @@ def dev_script(ctx, interfaces, codegen_interfaces):
     records = depset(transitive = [dep[ProofInfo].all_records for dep in ctx.attr.deps]).to_list()
     logic = logic_for(ctx, "theorem")
 
-    common = ["--trial"] + crate_words(ctx) + limits_for(ctx, "theorem") + axiom_words(ctx)
+    common = ["--trial"] + crate_words(ctx) + limits_for(ctx, "theorem") + target_words(ctx) + axiom_words(ctx)
     common += _each("--logic-hashes", [logic.hashes]) + _each("--checked-logic", [logic.checked])
     for name, root in logic.roots.items():
         common += ["--logic", "%s=%s" % (name, root.short_path.rpartition("/")[0])]

@@ -1501,3 +1501,14 @@ files:
   - {"path": "rattle/bazel/proofs.bzl", "change": "edited", "why": "A verdict about a Windows program can be given `checked_windows_logic`"}
   - {"path": "rattle/compiler/cli/rattle/src/proofs/beside.rt", "change": "edited", "why": "The files beside contracts record their target too, which an `--untracked` step would not see otherwise"}
   - {"path": "rattle/compiler/antt/src/module.rt", "change": "edited", "why": "A test reads what a verdict's module unfolds"}
+  - {"path": "rattle/compiler/cli/src/arguments.rt", "change": "edited", "why": "Proof steps take the Windows target, for a verdict about MIR alone"}
+  - {"path": "rattle/compiler/cli/rattle/src/main.rt", "change": "edited", "why": "The verdict for Windows"}
+  - {"path": "rattle/compiler/cli/rattle/src/proofs.rt", "change": "edited", "why": "The verdict for Windows writes a text and no executable"}
+  - {"path": "rattle/compiler/cli/rattle/src/axioms.rt", "change": "edited", "why": "What a verdict for Windows assumes, and what it doesn't prove"}
+  - {"path": "rattle/compiler/proving/prover/src/verdict/assuming.rt", "change": "edited", "why": "A Windows program with no import gets the error that says so"}
+  - {"path": "rattle/bazel/limits.bzl", "change": "edited", "why": "A flag for the target of the whole build"}
+  - {"path": "rattle/bazel/BUILD.bazel", "change": "edited", "why": "The flag `//bazel:target`"}
+  - {"path": "rattle/bazel/proofs.bzl", "change": "edited", "why": "The proof steps get the build's target"}
+  - {"path": "rattle/bazel/rules.bzl", "change": "edited", "why": "The steps that read source get the build's target, and a program for Windows gives its verdict"}
+  - {"path": "rattle/bazel/dev.bzl", "change": "edited", "why": "`.dev` checks for the build's target"}
+  - {"path": "rattle/docs/REFERENCE.md", "change": "edited", "why": "A verdict for Windows"}
