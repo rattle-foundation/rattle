@@ -16,7 +16,7 @@
 
 use crate::arm64::{b_rel, bl_rel, movk, movz};
 use crate::buf::*;
-use crate::darwin::{DylibImport, LIBSYSTEM_IMPORTS};
+use crate::darwin::{DylibImport, LIBSYSTEM_IMPORTS, LIMIT_IMPORTS};
 use crate::data::{self, EncodedData, Interner};
 use crate::emit;
 use crate::linux_elf;
@@ -543,7 +543,7 @@ pub struct Arm64Incremental {
     cpu: Arm64Cpu,
     limits: CompilationConfig,
     generation: u64,
-    short_branches: bool,
+    pub(crate) short_branches: bool,
     needs_full_sync: bool,
     crates: Vec<CrateSnapshot>,
     type_impl_map: ItemMap,
@@ -627,14 +627,14 @@ fn ensure_opt_slot<T: Drop>(v: &mut Vec<Option<T>>, idx: usize) {
     }
 }
 
-/// Convert a hand-written runtime `CodeBuf` (which references only `KIND_RUNTIME` and
-/// optionally one function, `function_ccid`) into a `CachedCode`.
+/// Convert a hand-written runtime `CodeBuf` (which references only `KIND_RUNTIME`, optionally one function,
+/// `function_ccid`, and an adapter itself) into a `CachedCode`.
 #[partial]
 pub(crate) fn encode_runtime_buf(buf: &CodeBuf, function_ccid: u32) -> Result<CachedCode, String> {
     encode_buf(buf, CanonTarget::Function(function_ccid))
 }
 
-/// The same, with any target for `KIND_FUNCTION`.
+/// The same, with any target for `KIND_FUNCTION`. The `id` of an adapter has all its bits here, and is no index.
 #[partial]
 fn encode_buf(buf: &CodeBuf, function: CanonTarget) -> Result<CachedCode, String> {
     // A routine whose branches did not resolve is no code to link, whichever way it is built.
@@ -648,8 +648,12 @@ fn encode_buf(buf: &CodeBuf, function: CanonTarget) -> Result<CachedCode, String
         if let Some(fix) = buf.fixups.get(i).copied() {
             let target = if fix.target.kind == KIND_FUNCTION {
                 function
-            } else {
+            } else if fix.target.kind == KIND_FOREIGN_ADAPTER && fix.target.extra == 0 {
+                CanonTarget::ForeignAdapter(fix.target.id)
+            } else if fix.target.kind == KIND_RUNTIME {
                 CanonTarget::Runtime(fix.target.id)
+            } else {
+                return Err(format!("arm64: a routine names an item of kind {}", fix.target.kind));
             };
             fixups.push(CanonFixup {
                 byte_off: (fix.word_idx as u32).wrapping_mul(4),
@@ -678,6 +682,9 @@ pub(crate) fn encode_plain_stub(buf: &CodeBuf) -> Result<CachedCode, String> {
     let mut i: usize = 0;
     while i < buf.fixups.len() {
         if let Some(fix) = buf.fixups.get(i).copied() {
+            if fix.target.kind != KIND_RUNTIME {
+                return Err(format!("arm64: a routine names an item of kind {}", fix.target.kind));
+            }
             fixups.push(CanonFixup {
                 byte_off: (fix.word_idx as u32).wrapping_mul(4),
                 target: CanonTarget::Runtime(fix.target.id),
@@ -1881,7 +1888,14 @@ impl Arm64Incremental {
                         ephemeral_code.push(encode_runtime_buf(&buf, destroy_ccid)?);
                         code_items.push((target, CodeSource::Ephemeral(eidx)));
                     } else if rt_id == RT_LOCALS_KEY {
-                        bss_items.push((target, 8, 8));
+                        bss_items.push((target, runtime::bytes_of_keys(is_linux), 8));
+                    } else if rt_id == RT_LIMIT {
+                        let eidx = ephemeral_code.len();
+                        ephemeral_code.push(encode_plain_stub(&runtime::emit_limit(imports.len() as u32))?);
+                        code_items.push((target, CodeSource::Ephemeral(eidx)));
+                        for symbol in LIMIT_IMPORTS {
+                            imports.push(DylibImport { symbol: String::from(symbol), ordinal: 1 });
+                        }
                     }
                 }
                 CanonTarget::Syscall(csid) => {
@@ -1920,8 +1934,9 @@ impl Arm64Incremental {
                         let ccid = self.canon_callees.intern(function, Vec::new());
                         let cache_key = (adapter_bits, NO_GOT_SLOT);
                         if !self.adapter_cache.contains_key(&cache_key) {
+                            let own = ItemKey { kind: KIND_FOREIGN_ADAPTER, id: adapter_bits, extra: 0 };
                             let buf = runtime::emit_export_trampoline(
-                                crossing, dummy_main_key, &mut types, is_linux, short_branches,
+                                crossing, own, dummy_main_key, &mut types, is_linux, short_branches,
                             )?;
                             self.adapter_cache.insert(cache_key, encode_runtime_buf(&buf, ccid)?);
                         }
@@ -1929,6 +1944,9 @@ impl Arm64Incremental {
                         work.enqueue(CanonTarget::Runtime(RT_ENTER));
                         work.enqueue(CanonTarget::Runtime(RT_THREAD_END));
                         work.enqueue(CanonTarget::Runtime(RT_LOCALS_KEY));
+                        if !is_linux {
+                            work.enqueue(CanonTarget::Runtime(RT_LIMIT));
+                        }
                         code_items.push((target, CodeSource::CachedAdapter(adapter_bits, NO_GOT_SLOT)));
                         continue;
                     }
@@ -2043,8 +2061,8 @@ impl Arm64Incremental {
             }
         }
 
-        if !is_linux && imports.len() > 2048 {
-            return Err(String::from("arm64: more than 2048 dynamic imports in GOT page"));
+        if !is_linux {
+            macho::refuse_imports(&imports)?;
         }
 
         // 5. Compute section-relative offsets
@@ -2199,6 +2217,7 @@ impl Arm64Incremental {
                 data_size,
                 bss_size,
                 locals_size,
+                imports.len(),
             )
         };
 

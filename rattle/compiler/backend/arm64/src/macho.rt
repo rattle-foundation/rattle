@@ -71,24 +71,57 @@ fn pad_to(out: &mut Vec<u8>, target: usize) {
     }
 }
 
-/// Build the `__DATA __got` page (16 KiB) with `DYLD_CHAINED_PTR_64_BIND` entries for every import.
+const IMPORTS_PER_PAGE: usize = 2048;
+/// The most imports that a program can have, two pages of them.
+const MOST_IMPORTS: usize = 4096;
+
+/// Where the last name may begin that an import's word can lead to, which has 23 bits for it.
+const LAST_NAME: usize = (1 << 23) - 1;
+
+/// Refuses imports that the tables for dyld have no room for.
 #[partial]
-fn build_imports_page(import_count: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PAGE_SIZE as usize);
+pub(crate) fn refuse_imports(imports: &[DylibImport]) -> Result<(), String> {
+    if imports.len() > MOST_IMPORTS {
+        return Err(format!("arm64: more than {MOST_IMPORTS} dynamic imports"));
+    }
+    // As `build_fixups` writes them, with a NUL before the first and after each.
+    let mut name: usize = 1;
+    for import in imports {
+        if name > LAST_NAME {
+            return Err(String::from(
+                "arm64: the names of the dynamic imports are too long: each has to begin in the first 8 MiB of them",
+            ));
+        }
+        name = name.saturating_add(import.symbol.len()).saturating_add(1);
+    }
+    Ok(())
+}
+
+fn import_bytes(import_count: usize) -> u64 {
+    align_page((import_count as u64).wrapping_mul(8))
+}
+
+/// Build the `__DATA __got` pages (16 KiB each) with `DYLD_CHAINED_PTR_64_BIND` entries for every import. Each page has
+/// a chain of its own, since a link can't lead to another page.
+#[partial]
+pub(crate) fn build_import_pages(import_count: usize) -> Vec<u8> {
+    let size = import_bytes(import_count) as usize;
+    let mut out = Vec::with_capacity(size);
     let mut i: usize = 0;
     while i < import_count {
-        let next: u64 = if i.wrapping_add(1) < import_count { 2 } else { 0 };
+        let after = i.wrapping_add(1);
+        let next: u64 = if after < import_count && after % IMPORTS_PER_PAGE != 0 { 2 } else { 0 };
         let entry: u64 = (1u64 << 63) | (next << 51) | (i as u64);
         push_u64(&mut out, entry);
         i = i.wrapping_add(1);
     }
-    pad_to(&mut out, PAGE_SIZE as usize);
+    pad_to(&mut out, size);
     out
 }
 
 /// Build the `LC_DYLD_CHAINED_FIXUPS` blob binding all imports across `libSystem` (ord 1) and optional foreign dylib (ord 2).
 #[partial]
-fn build_fixups(imports: &[DylibImport], data_seg_off: u64) -> Vec<u8> {
+pub(crate) fn build_fixups(imports: &[DylibImport], data_seg_off: u64) -> Vec<u8> {
     // Build symbol string table (starts with NUL byte so symbol 0 starts at offset 1)
     let mut symtab = Vec::new();
     let mut offsets: Vec<u32> = Vec::with_capacity(imports.len());
@@ -103,10 +136,11 @@ fn build_fixups(imports: &[DylibImport], data_seg_off: u64) -> Vec<u8> {
         i = i.wrapping_add(1);
     }
 
-    // starts_in_image (40 bytes):
+    // starts_in_image (20 bytes), and then the one record of a segment that it leads to, padded to 4 bytes:
     //   seg_count = 4 (__PAGEZERO, __TEXT, __DATA, __LINKEDIT)
     //   seg_info_offset[4] = [0, 0, 20, 0]
-    //   starts_in_segment (24 bytes at offset 20): size=24, page_size=16384, ptr_format=2, seg_offset=data_seg_off, max_valid=0, page_count=1, page_start[0]=0
+    //   starts_in_segment (at offset 20; 22 bytes and 2 for each page): size, page_size=16384, ptr_format=6, seg_offset=data_seg_off, max_valid=0, page_count, page_start[..]=0
+    let page_count = import_bytes(imports.len()) / PAGE_SIZE;
     let mut starts = Vec::new();
     push_u32(&mut starts, 4);
     push_u32(&mut starts, 0);
@@ -114,13 +148,20 @@ fn build_fixups(imports: &[DylibImport], data_seg_off: u64) -> Vec<u8> {
     push_u32(&mut starts, 20);
     push_u32(&mut starts, 0);
     // starts_in_segment:
-    push_u32(&mut starts, 24);
+    push_u32(&mut starts, 22u32.wrapping_add((page_count as u32).wrapping_mul(2)));
     push_u16(&mut starts, PAGE_SIZE as u16);
     push_u16(&mut starts, 6); // DYLD_CHAINED_PTR_64_OFFSET
     push_u64(&mut starts, data_seg_off);
     push_u32(&mut starts, 0);
-    push_u16(&mut starts, 1); // page_count = 1
-    push_u16(&mut starts, 0); // page_start[0] = 0
+    push_u16(&mut starts, page_count as u16);
+    let mut page: u64 = 0;
+    while page < page_count {
+        push_u16(&mut starts, 0); // page_start[page] = 0
+        page = page.wrapping_add(1);
+    }
+    while starts.len() % 4 != 0 {
+        starts.push(0);
+    }
 
     let hdr_size: u32 = 32; // 28-byte header + 4-byte pad for 8-byte alignment
     let starts_off: u32 = hdr_size;
@@ -356,13 +397,14 @@ impl LayoutOffsets {
         data_bytes: u64,
         bss_bytes: u64,
         locals_bytes: u64,
+        import_count: usize,
     ) -> Self {
         let pointers_start = PAGE_SIZE;
         let pointers_end = pointers_start.wrapping_add(pointers_bytes);
         let rodata_start = pointers_start.wrapping_add(align_page(pointers_bytes));
         let text_start = rodata_start.wrapping_add(align_page(rodata_bytes));
         let imports_start = text_start.wrapping_add(align_page(text_bytes));
-        let data_start = imports_start.wrapping_add(PAGE_SIZE);
+        let data_start = imports_start.wrapping_add(import_bytes(import_count));
         let bss_start = data_start.wrapping_add(align_page(data_bytes));
         let tables_start = bss_start.wrapping_add(align_page(bss_bytes));
         let locals_start = tables_start.wrapping_add(PAGE_SIZE);
@@ -394,7 +436,7 @@ pub fn emit_executable(
     imports: &[DylibImport],
     foreign_dylib: Option<&str>,
 ) -> Vec<u8> {
-    let imports_page = build_imports_page(imports.len());
+    let import_pages = build_import_pages(imports.len());
     let fixups = build_fixups(imports, layout.imports_start);
     let exports_bytes: [u8; 8] = [0; 8];
     let strtab_bytes: [u8; 8] = [0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
@@ -514,8 +556,8 @@ pub fn emit_executable(
     out.extend_from_slice(text);
     pad_to(&mut out, layout.imports_start as usize);
 
-    // Imports page (__DATA __got, 16 KiB)
-    out.extend_from_slice(&imports_page);
+    // Import pages (__DATA __got, 16 KiB each)
+    out.extend_from_slice(&import_pages);
 
     // Data section (padded to bss_start = linkedit_fileoff)
     out.extend_from_slice(data);

@@ -1,0 +1,13 @@
+//! `border` of callers.c in a program without thread locals, whose callbacks have less to do on a thread's first call.
+
+unsafe extern "C" {
+    safe fn border(function: extern "C" fn(u64) -> u64, has_locals: u64) -> u64;
+}
+
+extern "C" fn nothing(it: u64) -> u64 {
+    it
+}
+
+fn main() -> u8 {
+    border(nothing, 0) as u8
+}

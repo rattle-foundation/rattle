@@ -9,20 +9,27 @@ use crate::arm64::Width;
 use crate::data::{Interner, only_function};
 use crate::emit::{Home, atomic_width, compile_function, place_homes, read_variant, refuse_missing};
 use crate::arm64::{
-    BASE_REG, Cond, FP, LIMIT_REG, LR, NOP, SP, X0, X1, X2, X4, X6, X9, X10, X11, X12, X15, X16, X17, X19, add_reg, adr,
-    b_cond, b_rel, blr, br, cmn_imm, cmp_imm, cmp_reg, csel, ldr_uoff, ldur, lsr_imm, mov_sp, movk, movz, str_uoff, stp_pre, sub_imm,
-    sub_sp_reg,
-    sxt, uxt,
+    BASE_REG, Cond, FP, LIMIT_REG, LR, NOP, RET, SP, X0, X1, X2, X4, X6, X9, X10, X11, X12, X13, X15, X16, X17, X19, X20,
+    XZR, add_imm, add_reg, adr, b_cond, b_rel, bl_rel, blr, br, brk, cbz, cmn_imm, cmp_imm, cmp_reg, csel, ldp_off,
+    ldr_uoff, ldur, lsr_imm, mov_reg, mov_sp, movk, movz, orr_reg, stp_off, stp_pre, str_uoff, sub_imm, sub_reg,
+    sub_sp_reg, sxt, uxt,
 };
-use crate::buf::{CodeBuf, FixupKind, IMPORT_POINTER, ItemKey, KIND_FOREIGN_ADAPTER, KIND_RUNTIME, MARKER_IMPORTS_START};
+use crate::buf::{
+    CodeBuf, FixupKind, IMPORT_POINTER, ItemKey, KIND_FOREIGN_ADAPTER, KIND_FUNCTION, KIND_RUNTIME, KIND_STATIC,
+    MARKER_IMPORTS_START, MAX_FRAME, RT_ENTER, RT_LOCALS_KEY, RT_OVERFLOW, RT_PANIC, RT_THREAD_END,
+};
 use crate::darwin::{
-    darwin_value, lookup_syscall, CallKind, Translated, IMP_EXIT, IMP_EXIT_AT_ONCE, LIBSYSTEM_IMPORTS, MOST_BUFFERS, MOST_BYTES,
-    NO_SUCH_NUMBER,
+    darwin_value, lookup_syscall, CallKind, DylibImport, Translated, IMP_EXIT, IMP_EXIT_AT_ONCE, IMP_PTHREAD_GETSPECIFIC,
+    IMP_PTHREAD_KEY_CREATE, IMP_PTHREAD_SETSPECIFIC, LIBSYSTEM_IMPORTS, MOST_BUFFERS, MOST_BYTES, NO_SUCH_NUMBER,
 };
 use crate::linux_runtime::emit_spawn_dynamic;
-use crate::runtime::{emit_create_locals_key, emit_foreign_adapter, emit_forget_locals, emit_import_pointer, emit_syscall};
-use crate::incremental::{encode_plain_stub, encode_runtime_buf};
-use crate::{called_by_runtime, thread_end_callee};
+use crate::runtime::{
+    emit_create_locals_key, emit_export_trampoline, emit_foreign_adapter, emit_forget_locals, emit_import_pointer,
+    emit_limit, emit_limit_in_stack, emit_offer_limit, emit_syscall, emit_take_limit, foreign_adapter_frame, MOVED_BYTES,
+};
+use crate::incremental::{Arm64Incremental, encode_plain_stub, encode_runtime_buf};
+use crate::macho::{build_fixups, build_import_pages, refuse_imports};
+use crate::{Arm64Os, called_by_runtime, emit_program, thread_end_callee};
 use base::{IdVec, ItemId, Name};
 use codegen::{Named, Unit};
 use foreign::Crossing;
@@ -33,6 +40,10 @@ use mir::{
     IntTy, List, Local, Operand, PackedDeclaration, PackedFunction, Statement, Static, Term, TermBuf, Ty,
 };
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 #[test]
 fn the_three_bit_operations_are_refused() {
@@ -154,6 +165,20 @@ fn has_word(b: &CodeBuf, word: u32) -> bool {
         i += 1;
     }
     false
+}
+
+fn routine(id: u64) -> ItemKey {
+    ItemKey { kind: KIND_RUNTIME, id, extra: 0 }
+}
+
+/// Which offset the two words before `at` load into `to`: that of an item, and how much more.
+fn loaded(b: &CodeBuf, at: usize, to: u32) -> Option<(ItemKey, u64)> {
+    for fixup in &b.fixups {
+        if fixup.word_idx + 2 == at && let FixupKind::U32Offset { rd, addend } = fixup.kind && rd == to {
+            return Some((fixup.target, addend));
+        }
+    }
+    None
 }
 
 /// How many results of imports are zero-extended into `to` right after the call, before the branch that tests `to`.
@@ -327,7 +352,7 @@ fn a_call_that_returns_an_id_is_zero_extended() {
 }
 
 /// AAPCS64, which Linux follows, leaves the upper half of an `int` result open too. Each result of libc's that the
-/// runtime tests is zero-extended first: two in X0 and `pthread_create`'s in X19, then those of the thread key.
+/// runtime tests is zero-extended first: two in X0 and `pthread_create`'s in X19, then those of the thread keys.
 #[test]
 fn an_int_of_libc_is_tested_by_its_low_half_on_linux_too() {
     let spawn = emit_spawn_dynamic(false);
@@ -338,7 +363,7 @@ fn an_int_of_libc_is_tested_by_its_low_half_on_linux_too() {
         let mut create = CodeBuf::new();
         emit_create_locals_key(&mut create, is_linux); // sets the key as well
         create.resolve_labels();
-        assert_eq!(narrowed_results(&create, X0), 2);
+        assert_eq!(narrowed_results(&create, X0), if is_linux { 2 } else { 4 });
         let mut forget = CodeBuf::new();
         emit_forget_locals(&mut forget, is_linux);
         forget.resolve_labels();
@@ -472,11 +497,15 @@ const DOUBLE: Ty = Ty::Float(Format::Binary64);
 
 /// An import of `f`. `marks` has a byte for each parameter, which is 2 for one that C reads with `va_arg`.
 fn import(parameters: &[Ty], marks: &[u8]) -> Option<Crossing> {
+    import_with(&[], parameters, marks)
+}
+
+fn import_with(terms: &[Term<'_>], parameters: &[Ty], marks: &[u8]) -> Option<Crossing> {
     let body = BodyBuf::new();
     let header = PackedFunction::new(&Function {
         generics: Generics {
             parameter_count: 0,
-            terms: List::empty(),
+            terms: List::new(terms),
         },
         parameters: List::new(parameters),
         result: INT,
@@ -529,8 +558,8 @@ fn a_crossing_with_another_mark_is_none() {
     assert!(import(&[INT], &[4]).is_none());
 }
 
-/// Runs the few instructions that a stack check and `read_variant` are made of, up to the first that is another one
-/// or the end of the code.
+/// Runs the few instructions that a stack check, a stack limit, its offer and `read_variant` are made of, up to the first
+/// that is another one or the end of the code.
 /// `x` holds the registers, and SP is the last. Gives where it stopped.
 fn run(words: &[u32], x: &mut [u64; 32]) -> usize {
     let mut pc = 0;
@@ -549,16 +578,45 @@ fn run(words: &[u32], x: &mut [u64; 32]) -> usize {
             x[d] = x[n].wrapping_sub(twelve << ((word >> 22 & 1) * 12));
         } else if word & 0xffe0_fc00 == sub_sp_reg(0, 0, 0) {
             x[d] = x[n].wrapping_sub(x[m]);
+        } else if word & 0xffe0_fc00 == add_reg(0, 0, 0) && n != BASE_REG as usize {
+            // One that adds to `BASE_REG` makes the address of another routine, so the run ends there. In this form, 31
+            // is zero and not SP.
+            assert!(d != 31 && n != 31 && m != 31);
+            x[d] = x[n].wrapping_add(x[m]);
+        } else if word & 0xffe0_fc00 == sub_reg(0, 0, 0) {
+            assert!(d != 31 && n != 31 && m != 31);
+            x[d] = x[n].wrapping_sub(x[m]);
+        } else if word & 0xffe0_ffe0 == mov_reg(0, 0) {
+            assert!(d != 31 && m != 31);
+            x[d] = x[m];
+        } else if word & 0xffe0_fc00 == orr_reg(0, 0, 0) {
+            assert!(d != 31 && n != 31 && m != 31);
+            x[d] = x[n] | x[m];
+        } else if word & 0xffff_fc00 == lsr_imm(0, 0, 2) {
+            x[d] = x[n] >> 2;
+        } else if word & 0xffc0_0000 == add_imm(0, 0, 0) {
+            // `mov_sp` too.
+            x[d] = x[n].wrapping_add(twelve);
+        } else if word & 0xffe0_fc00 == csel(0, 0, 0, Cond::Hi) {
+            x[d] = if left > right { x[n] } else if m as u32 == XZR { 0 } else { x[m] };
+        } else if word & 0xffe0_fc00 == csel(0, 0, 0, Cond::Gt) {
+            assert!(m as u32 != XZR);
+            x[d] = if left.cast_signed() > right.cast_signed() { x[n] } else { x[m] };
         } else if word & 0xffe0_fc1f == cmp_reg(0, 0) {
             (left, right) = (x[n], x[m]);
         } else if word & 0xff00_0000 == b_cond(Cond::Eq, 0) {
             let is_taken = match word & 15 {
                 1 => left != right,
                 2 => left >= right,
+                3 => left < right,
                 10 => left.cast_signed() >= right.cast_signed(),
                 _ => panic!("another condition"),
             };
             if is_taken {
+                pc += (word >> 5 & 0x3ffff) as usize - 1;
+            }
+        } else if word & 0xfe00_0000 == cbz(0, 0) {
+            if (x[d] == 0) == (word & 0xff00_0000 == cbz(0, 0)) {
                 pc += (word >> 5 & 0x3ffff) as usize - 1;
             }
         } else if word & 0xfc00_0000 == b_rel(0) {
@@ -570,17 +628,564 @@ fn run(words: &[u32], x: &mut [u64; 32]) -> usize {
     pc
 }
 
-/// Whether the function goes on past its stack check. If not, it goes to `RT_OVERFLOW`.
-fn enters(code: &CodeBuf, sp: u64, limit: u64) -> bool {
+/// Whether the code jumps to `RT_OVERFLOW` here, where it adds to `BASE_REG`.
+fn overflows(code: &CodeBuf, at: usize) -> bool {
+    code.words[at..].starts_with(&[add_reg(X16, BASE_REG, X16), br(X16)])
+        && loaded(code, at, X16) == Some((routine(RT_OVERFLOW), 0))
+}
+
+/// Whether the function goes on past its stack check. If not, it goes to `RT_OVERFLOW`, and nothing if to neither.
+fn checked(code: &CodeBuf, sp: u64, limit: u64) -> Option<bool> {
     let mut x = [0; 32];
     x[SP as usize] = sp;
     x[LIMIT_REG as usize] = limit;
     let at = run(&code.words, &mut x);
     if code.words[at] == stp_pre(FP, LR, SP, -2) {
-        return true;
+        return Some(true);
     }
-    assert_eq!(code.words[at], add_reg(X16, BASE_REG, X16));
-    false
+    if overflows(code, at) { Some(false) } else { None }
+}
+
+fn enters(code: &CodeBuf, sp: u64, limit: u64) -> bool {
+    checked(code, sp, limit).unwrap()
+}
+
+/// A check that ends elsewhere, or that only calls `RT_OVERFLOW`, is none.
+#[test]
+fn a_stack_check_has_to_jump_to_the_right_routine() {
+    let mut code = adapter_of_arrays(4080, 1, false);
+    assert_eq!(checked(&code, 4096, 0), Some(false));
+    let at = code.fixups[0].word_idx + 2;
+    assert!(overflows(&code, at));
+    code.fixups[0].target = routine(RT_PANIC);
+    assert_eq!(checked(&code, 4096, 0), None);
+    code.fixups[0].target = routine(RT_OVERFLOW);
+    code.words[at + 1] = blr(X16);
+    assert_eq!(checked(&code, 4096, 0), None);
+    // Where there is room, that code isn't reached.
+    assert_eq!(checked(&code, 1 << 20, 0), Some(true));
+}
+
+/// The adapter of a C function that takes `count` arrays of `size` bytes by value.
+fn adapter_of_arrays(size: u64, count: usize, is_linux: bool) -> CodeBuf {
+    let terms = [Term::FixedArray(Ty::Int(IntTy::U8), size)];
+    let mut parameters = Vec::new();
+    for _ in 0..count {
+        parameters.push(Ty::Term(0));
+    }
+    let crossing = import_with(&terms, &parameters, &vec![0; count]).unwrap();
+    let items = ItemMap::new(CompilationConfig::default());
+    emit_foreign_adapter(&crossing, &mut Types::new(&items), 0, is_linux).unwrap()
+}
+
+/// The adapter keeps 64 bytes and the copies below the two registers that it saves first.
+#[test]
+fn the_copies_of_arguments_for_c_may_end_at_the_limit_and_no_lower() {
+    for is_linux in [false, true] {
+        for (size, count) in [(17, 1), (4080, 1), (2000, 3), (65536, 8), (64, 11), (1 << 20, 1), (100_000, 10)] {
+            let code = adapter_of_arrays(size, count, is_linux);
+            // From the ninth on, the addresses of the copies are on the stack.
+            let addresses = (count as u64).saturating_sub(8) * 8;
+            let frame = 64 + size.div_ceil(16) * 16 * count as u64 + addresses.div_ceil(16) * 16;
+            for limit in [0, 0x1_6d00_0000] {
+                let least = limit + frame + 16;
+                assert!(enters(&code, least, limit));
+                assert!(!enters(&code, least - 16, limit));
+            }
+        }
+    }
+}
+
+/// So does an adapter with nothing to copy.
+#[test]
+fn each_call_of_c_checks_the_stack() {
+    for role in [IMPORT, CALL_OF_POINTER] {
+        let code = adapter_of(role, &[WORD]).unwrap();
+        for limit in [0, 0x1_6d00_0000] {
+            assert!(enters(&code, limit + 80, limit));
+            assert!(!enters(&code, limit + 64, limit));
+        }
+    }
+}
+
+/// Fails if `work` takes more than ten seconds.
+fn in_time(work: fn()) {
+    static IS_DONE: AtomicBool = AtomicBool::new(false);
+    thread::spawn_detached(move || {
+        work();
+        IS_DONE.store(true, Ordering::SeqCst);
+    });
+    for _ in 0..1000 {
+        if IS_DONE.load(Ordering::SeqCst) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("it takes too long");
+}
+
+/// Two of the largest types add up to nearly 2^64 bytes, and three to more. Code that copied them would never end.
+#[test]
+fn copies_that_no_stack_has_room_for_do_not_fit() {
+    in_time(refuse_large_copies);
+}
+
+fn refuse_large_copies() {
+    for is_linux in [false, true] {
+        // The first of these fills 2^62 bytes together with the adapter's own 80.
+        for size in [(1 << 62) - 80, (1 << 62) - 64, 1 << 62, MAX_TYPE_BYTES] {
+            for count in [1, 2, 3, 9] {
+                assert!(!enters(&adapter_of_arrays(size, count, is_linux), (1 << 52) - 16, 0));
+            }
+        }
+        // Each of these is small enough by itself.
+        assert!(!enters(&adapter_of_arrays(1 << 61, 2, is_linux), (1 << 52) - 16, 0));
+    }
+}
+
+/// The largest frame that isn't refused has 16 bytes less than `MAX_FRAME`, all of it counted. An adapter with such
+/// copies has too much code for a test.
+#[test]
+fn an_adapters_whole_frame_is_below_the_largest() {
+    let most = MAX_FRAME - 16;
+    assert_eq!(foreign_adapter_frame(0, 0), Some(80));
+    assert_eq!(foreign_adapter_frame(0, most - 80), Some(most));
+    assert_eq!(foreign_adapter_frame(16, most - 96), Some(most));
+    for (addresses, copies) in [
+        (0, most - 64), (0, most - 48), (16, most - 80), (most, 0), (0, MAX_FRAME), (0, u64::MAX - 15),
+        (u64::MAX - 15, u64::MAX - 15),
+    ] {
+        assert_eq!(foreign_adapter_frame(addresses, copies), None);
+    }
+}
+
+/// `LIMIT_REG` in a callback with these values of FP and SP, on a thread whose stack has `size` bytes from `end`.
+fn limit_in_stack(end: u64, size: u64, fp: u64, sp: u64) -> u64 {
+    let mut code = CodeBuf::new();
+    emit_limit_in_stack(&mut code);
+    code.resolve_labels();
+    assert!(code.failure().is_none());
+    let mut x = [0; 32];
+    x[X0 as usize] = size;
+    x[X13 as usize] = end.wrapping_add(size);
+    x[FP as usize] = fp;
+    x[SP as usize] = sp;
+    assert_eq!(run(&code.words, &mut x), code.words.len());
+    x[LIMIT_REG as usize]
+}
+
+/// A callback asks for the limit if SP, the offer or `LIMIT_REG` isn't as it was when the offer was made.
+#[test]
+fn an_offer_of_the_limit_holds_only_for_that_limit_and_that_sp() {
+    let (mut offer, mut take) = (CodeBuf::new(), CodeBuf::new());
+    emit_offer_limit(&mut offer);
+    emit_take_limit(&mut take);
+    let (sp, limit) = (0x1_6d10_0000, 0x1_6d02_0000);
+    let is_taken = |changed: u32, by: u64| {
+        let mut x = [0; 32];
+        x[SP as usize] = sp;
+        x[LIMIT_REG as usize] = limit;
+        assert_eq!(run(&offer.words, &mut x), offer.words.len());
+        x[changed as usize] = x[changed as usize].wrapping_add(by);
+        assert_eq!(run(&take.words, &mut x), take.words.len());
+        x[X9 as usize] == 0
+    };
+    assert!(is_taken(X0, 1));
+    for register in [SP, LIMIT_REG, X16, X17] {
+        for by in [1, 16, 1 << 32, 1 << 63, limit.wrapping_neg(), sp.wrapping_neg()] {
+            assert!(!is_taken(register, by));
+        }
+    }
+}
+
+/// The limit has a bound that doesn't depend on what libpthread says: it is never lower than 384 KiB below SP. 16 KiB is
+/// the smallest stack that `pthread_attr_setstack` takes on macOS, and the main thread has 32 MiB.
+#[test]
+fn a_threads_stack_makes_the_limit_of_a_callback_only_higher() {
+    let end = 0x1_6d00_0000u64;
+    for size in [0, 16 << 10, 64 << 10, (512 << 10) - 16, 512 << 10, 528 << 10, 1 << 20, 8 << 20, 32 << 20] {
+        let room = (size / 4).min(128 << 10);
+        let places = [
+            // Outside, around both ends, around the room for C, and around where the two bounds are the same.
+            16, 384 << 10, end - (1 << 30), end - 16, end, end + 16, end + room, end + room + 16, end + (512 << 10) - 16,
+            end + (512 << 10), end + (512 << 10) + 16, end + (512 << 10) + 48, end + size / 2, end + size - 16, end + size,
+            end + (1 << 30), (1 << 47) - 16,
+        ];
+        for fp in places {
+            for frame in [0, 16, 48, 4096, 1 << 20] {
+                let sp = fp.saturating_sub(frame);
+                let limit = limit_in_stack(end, size, fp, sp);
+                let below_sp = sp.saturating_sub(384 << 10);
+                assert!(limit >= below_sp);
+                let is_inside = fp >= end && fp < end + size;
+                assert_eq!(limit, if is_inside { below_sp.max(end + room) } else { below_sp });
+            }
+        }
+    }
+}
+
+/// Whatever size and address libpthread gives, no check allows more than with 384 KiB below SP. `check_stack` compares
+/// signed numbers.
+#[test]
+fn no_size_or_address_of_a_stack_makes_the_limit_of_a_callback_lower() {
+    let sp = 0x1_6d10_0000u64;
+    let below_sp = sp - (384 << 10);
+    let numbers = [
+        0, 1, 16, 64 << 10, sp - 16, sp, sp + 16, sp + (32 << 20), 1 << 47, 1 << 62, (1 << 63) - (128 << 10), (1 << 63) - 1,
+        1 << 63, (1 << 63) + 1, (1 << 63) + sp, u64::MAX - (128 << 10), u64::MAX - 15, u64::MAX,
+    ];
+    let mut inside = 0;
+    for address in numbers {
+        for size in numbers {
+            let end = address.wrapping_sub(size);
+            let limit = limit_in_stack(end, size, sp + 16, sp);
+            assert!(limit.cast_signed() >= below_sp.cast_signed());
+            if (sp + 16).wrapping_sub(end) < size {
+                inside += 1;
+                let above_end = end.wrapping_add((size / 4).min(128 << 10));
+                assert_eq!(limit.cast_signed(), above_end.cast_signed().max(below_sp.cast_signed()));
+            } else {
+                assert_eq!(limit, below_sp);
+            }
+        }
+    }
+    assert!(inside > 50);
+}
+
+/// What `RT_LIMIT` did in one callback.
+#[derive(Clone, Copy)]
+struct Asked {
+    limit: u64,
+    /// The thread's two values afterwards.
+    noted: [u64; 2],
+    looked_up: bool,
+}
+
+/// Runs `RT_LIMIT` in a program with these two keys on a thread with these two values, and plays libpthread, whose
+/// functions change the memory below SP and the registers that C may change. A signal handler that calls back can write
+/// both values too, before the call of libpthread with the number `interrupted`. libpthread can't note the `refused` ones.
+fn ask_limit(
+    keys: [u64; 2], noted: [u64; 2], stack: [u64; 2], fp: u64, sp: u64, interrupted: usize, refused: [bool; 2],
+) -> Asked {
+    let first_import = 200;
+    let code = emit_limit(first_import);
+    assert!(code.failure().is_none());
+    let mut x = [0; 32];
+    for i in 0..32 {
+        x[i] = 0xAB00 + i as u64;
+    }
+    (x[SP as usize], x[FP as usize]) = (sp, fp);
+    let before = x;
+    // The lowest words of the caller's frame, and the lowest SP at which something is called.
+    let mut frame = [31u64, 32, 33, 34, 35, 36];
+    let (mut noted, mut looked_up, mut calls) = (noted, false, 0);
+    let mut at = 0;
+    loop {
+        at += run(&code.words[at..], &mut x);
+        let word = code.words[at];
+        if word == RET {
+            break;
+        }
+        let pair = (word >> 15 & 0x7f) as usize;
+        let (first, second) = ((word & 31) as usize, (word >> 10 & 31) as usize);
+        if word & 0xffc0_03e0 == ldp_off(0, 0, SP, 0) {
+            assert_eq!(x[SP as usize], sp);
+            (x[first], x[second]) = (frame[pair], frame[pair + 1]);
+            at += 1;
+            continue;
+        }
+        if word & 0xffc0_03e0 == stp_off(0, 0, SP, 0) {
+            assert_eq!(x[SP as usize], sp);
+            (frame[pair], frame[pair + 1]) = (x[first], x[second]);
+            at += 1;
+            continue;
+        }
+        if word == add_reg(X9, BASE_REG, X9) {
+            let (item, offset) = loaded(&code, at, X9).unwrap();
+            assert_eq!(item, routine(RT_LOCALS_KEY));
+            assert_eq!(code.words[at + 1], ldr_uoff(Width::B64, X0, X9, 0));
+            x[X0 as usize] = keys[offset as usize / 8 - 1];
+            at += 2;
+            continue;
+        }
+        assert_eq!(word, add_reg(X16, BASE_REG, X16));
+        let (item, offset) = loaded(&code, at, X16).unwrap();
+        assert_eq!(item, routine(MARKER_IMPORTS_START));
+        assert_eq!(&code.words[at + 1..at + 3], &[ldr_uoff(Width::B64, X16, X16, 0), blr(X16)]);
+        at += 3;
+        if calls == interrupted {
+            noted = stack;
+        }
+        calls += 1;
+        let slot = (offset / 8) as u32;
+        let argument = x[X0 as usize];
+        let result = if slot == IMP_PTHREAD_GETSPECIFIC {
+            // The number zero is the system's own, and gives a value too.
+            if argument == 0 { 0xBAD } else { noted[keys.iter().position(|key| *key == argument).unwrap()] }
+        } else if slot == IMP_PTHREAD_SETSPECIFIC {
+            assert!(argument != 0);
+            let which = keys.iter().position(|key| *key == argument).unwrap();
+            if refused[which] {
+                12
+            } else {
+                noted[which] = x[X1 as usize];
+                0
+            }
+        } else {
+            // These need more room than the others. So they get the lowest words of the caller's frame.
+            looked_up = true;
+            assert_eq!(x[SP as usize], sp + MOVED_BYTES as u64);
+            assert_eq!(MOVED_BYTES as usize, 8 * frame.len());
+            // With the 64 bytes that they use they go no lower than the 16 of `RT_ENTER` did.
+            assert!(x[SP as usize] - 64 >= sp - 16);
+            frame = [0; 6];
+            if slot == first_import {
+                77
+            } else {
+                assert_eq!(argument, 77);
+                stack[(slot - first_import) as usize - 1]
+            }
+        };
+        assert!(x[SP as usize] >= sp);
+        for i in 1..18 {
+            x[i] = 0xDEAD;
+        }
+        x[LR as usize] = 0xDEAD;
+        x[X0 as usize] = result;
+    }
+    assert_eq!(frame, [31, 32, 33, 34, 35, 36]);
+    for i in [SP, FP, LR, 26, BASE_REG] {
+        assert_eq!(x[i as usize], before[i as usize]);
+    }
+    Asked { limit: x[LIMIT_REG as usize], noted, looked_up }
+}
+
+/// A thread looks its stack up once. One value alone doesn't count, whatever it is, and each callback has the same limit.
+#[test]
+fn a_thread_looks_its_stack_up_until_both_values_are_there() {
+    let (end, size) = (0x1_6d00_0000u64, 512u64 << 10);
+    let stack = [end + size, size];
+    for (fp, sp) in [(end + 4096, end + 4000), (end + size - 64, end + size - 304), (0x1_0000_0000, 0x1_0000_0000 - 240)] {
+        let limit = limit_in_stack(end, size, fp, sp);
+        for noted in [[0, 0], [stack[0], 0], [0, stack[1]], stack] {
+            for interrupted in 0..12 {
+                let asked = ask_limit([260, 261], noted, stack, fp, sp, interrupted, [false; 2]);
+                assert_eq!(asked.limit, limit);
+                assert_eq!(asked.noted, stack);
+                assert!(asked.looked_up || noted == stack || interrupted < 2);
+                assert!(!asked.looked_up || noted != stack);
+            }
+        }
+        // libpthread had only one more key, or none. Then each callback looks the stack up, and the limit is the same.
+        for keys in [[260, 0], [0, 261], [0, 0]] {
+            let mut noted = [0, 0];
+            for _ in 0..3 {
+                let asked = ask_limit(keys, noted, stack, fp, sp, 99, [false; 2]);
+                assert_eq!(asked.limit, limit);
+                assert!(asked.looked_up);
+                noted = asked.noted;
+                assert_eq!(noted, [if keys[0] == 0 { 0 } else { stack[0] }, if keys[1] == 0 { 0 } else { stack[1] }]);
+            }
+        }
+        // It has both keys, but can't note one value, or either. The same holds.
+        for refused in [[true, false], [false, true], [true, true]] {
+            let mut noted = [0, 0];
+            for _ in 0..3 {
+                let asked = ask_limit([260, 261], noted, stack, fp, sp, 99, refused);
+                assert_eq!(asked.limit, limit);
+                assert!(asked.looked_up);
+                noted = asked.noted;
+                assert_eq!(noted, [if refused[0] { 0 } else { stack[0] }, if refused[1] { 0 } else { stack[1] }]);
+            }
+        }
+        // The end of a thread doesn't look the stack up. With one value, or none, it has the guess.
+        for [address, size] in [[0, 0], [stack[0], 0], [0, stack[1]]] {
+            assert_eq!(limit_in_stack(address.wrapping_sub(size), size, fp, sp), sp - (384 << 10));
+        }
+    }
+}
+
+/// The two keys come after the one whose destructor is `RT_THREAD_END`, since libpthread clears the values in that order.
+#[test]
+fn the_keys_for_the_stack_are_made_after_the_one_for_the_locals() {
+    for is_linux in [false, true] {
+        let mut code = CodeBuf::new();
+        emit_create_locals_key(&mut code, is_linux);
+        let mut keys = Vec::new();
+        let mut made = 0;
+        for fixup in &code.fixups {
+            if let FixupKind::U32Offset { rd, addend } = fixup.kind {
+                if rd == X0 && fixup.target == routine(RT_LOCALS_KEY) {
+                    keys.push(addend);
+                } else if rd == X16 && fixup.target == routine(MARKER_IMPORTS_START)
+                    && !is_linux && addend == IMP_PTHREAD_KEY_CREATE as u64 * 8 {
+                    made += 1;
+                }
+            }
+        }
+        assert_eq!(keys, if is_linux { vec![0] } else { vec![0, 8, 16] });
+        assert_eq!(made, if is_linux { 0 } else { 3 });
+        // Without a key for the locals, or if they can't be noted, the program stops. The other two it can do without.
+        assert_eq!(code.words.iter().filter(|word| **word == brk(2)).count(), 2);
+    }
+}
+
+/// Runs what makes the keys, and plays libpthread, whose `pthread_key_create` writes the number of a key and returns an
+/// `int`, each as given. Gives the three words of `RT_LOCALS_KEY`, or nothing if the program stops.
+fn make_keys(created: [(u64, u32); 3]) -> Option<[u64; 3]> {
+    let mut code = CodeBuf::new();
+    emit_create_locals_key(&mut code, false);
+    code.resolve_labels();
+    assert!(code.failure().is_none());
+    let mut x = [0; 32];
+    let (mut keys, mut made) = ([0; 3], 0);
+    let mut at = 0;
+    loop {
+        at += run(&code.words[at..], &mut x);
+        if at == code.words.len() {
+            assert_eq!(made, 3);
+            return Some(keys);
+        }
+        let word = code.words[at];
+        at += 1;
+        if word == brk(2) {
+            return None;
+        } else if word == uxt(Width::B32, X0, X0) {
+            x[X0 as usize] &= 0xffff_ffff;
+        } else if word == str_uoff(Width::B64, XZR, X9, 0) {
+            keys[x[X9 as usize] as usize / 8] = 0;
+        } else if word == ldr_uoff(Width::B64, X0, X9, 0) {
+            x[X0 as usize] = keys[x[X9 as usize] as usize / 8];
+        } else {
+            // The address of one of the words, as its offset from the first, or of `RT_THREAD_END`, or an import.
+            let to = word & 31;
+            assert_eq!(word, add_reg(to, BASE_REG, to));
+            let (item, offset) = loaded(&code, at - 1, to).unwrap();
+            // The second argument of `pthread_key_create` is the destructor.
+            let expected = if to == X16 { MARKER_IMPORTS_START } else if to == X1 { RT_THREAD_END } else { RT_LOCALS_KEY };
+            assert_eq!(item, routine(expected));
+            x[to as usize] = offset;
+            if to != X16 {
+                continue;
+            }
+            assert_eq!(&code.words[at..at + 2], &[ldr_uoff(Width::B64, X16, X16, 0), blr(X16)]);
+            at += 2;
+            let result = if x[X16 as usize] == IMP_PTHREAD_KEY_CREATE as u64 * 8 {
+                assert_eq!(x[X0 as usize], 8 * made as u64);
+                assert_eq!(x[X1 as usize], 0);
+                let (key, result) = created[made];
+                keys[made] = key;
+                made += 1;
+                result
+            } else {
+                assert_eq!(x[X16 as usize], IMP_PTHREAD_SETSPECIFIC as u64 * 8);
+                assert_eq!(x[X0 as usize], keys[0]);
+                0
+            };
+            for i in 1..18 {
+                x[i] = 0xDEAD;
+            }
+            // The upper half can have anything.
+            x[X0 as usize] = 0xDEAD << 32 | result as u64;
+        }
+    }
+}
+
+/// If libpthread fails to make one of the two keys for the stack, or both, their words are zero whatever it wrote there,
+/// and a callback looks its stack up. The program doesn't use another's key.
+#[test]
+fn a_key_that_libpthread_did_not_make_counts_as_none() {
+    let (end, size) = (0x1_6d00_0000u64, 512u64 << 10);
+    let (fp, sp) = (end + 4096, end + 4000);
+    assert_eq!(make_keys([(259, 0), (260, 0), (261, 0)]), Some([259, 260, 261]));
+    for written in [0, 5, 259, 270, u64::MAX] {
+        for error in [12, 35, 1 << 31] {
+            assert_eq!(make_keys([(written, error), (260, 0), (261, 0)]), None);
+            let (failed, first, second) = ((written, error), (260, 0), (261, 0));
+            for (created, expected) in [
+                ([failed, second], [0, 261]), ([first, failed], [260, 0]), ([failed, failed], [0, 0]),
+            ] {
+                let keys = make_keys([(259, 0), created[0], created[1]]).unwrap();
+                assert_eq!(keys, [259, expected[0], expected[1]]);
+                let asked = ask_limit(expected, [0, 0], [end + size, size], fp, sp, 99, [false; 2]);
+                assert!(asked.looked_up);
+                assert_eq!(asked.limit, limit_in_stack(end, size, fp, sp));
+            }
+        }
+    }
+}
+
+fn number_at(bytes: &[u8], at: usize, size: usize) -> u64 {
+    let mut number = 0;
+    for i in 0..size {
+        number |= (bytes[at + i] as u64) << (8 * i);
+    }
+    number
+}
+
+/// dyld starts at the first slot of each page that the table of pages has, and follows the links from there.
+#[test]
+fn dyld_finds_each_import_on_each_page() {
+    for (count, pages) in [(1, 1), (2047, 1), (2048, 1), (2049, 2), (4095, 2), (4096, 2)] {
+        let mut imports = Vec::new();
+        for i in 0..count {
+            imports.push(DylibImport { symbol: format!("_f{i}"), ordinal: 1 });
+        }
+        let slots = build_import_pages(count);
+        assert_eq!(slots.len(), pages * 16384);
+        let fixups = build_fixups(&imports, 0x8000);
+        let starts = number_at(&fixups, 4, 4) as usize + 20;
+        assert_eq!(number_at(&fixups, starts, 4) as usize, 22 + 2 * pages);
+        assert_eq!(number_at(&fixups, starts + 20, 2) as usize, pages);
+        let mut found = 0;
+        for page in 0..pages {
+            let mut at = page * 16384 + number_at(&fixups, starts + 22 + 2 * page, 2) as usize;
+            loop {
+                let slot = number_at(&slots, at, 8);
+                assert_eq!(at / 16384, page);
+                assert_eq!(at, 8 * found);
+                assert_eq!(slot & 0xff_ffff, found as u64);
+                found += 1;
+                let link = (slot >> 51 & 0xfff) as usize;
+                if link == 0 {
+                    break;
+                }
+                at += 4 * link;
+            }
+        }
+        assert_eq!(found, count);
+        // The names come after the table of pages, which can end between two words.
+        let names = number_at(&fixups, 8, 4) as usize;
+        assert_eq!(names % 4, 0);
+        assert!(names >= starts + 22 + 2 * pages);
+        assert_eq!(number_at(&fixups, 12, 4) as usize, names + 4 * count);
+        assert_eq!(number_at(&fixups, 16, 4) as usize, count);
+    }
+}
+
+/// The word of an import has 23 bits for where its name begins.
+#[test]
+fn an_import_whose_name_begins_too_far_is_refused() {
+    for (last, fits) in [((1 << 23) - 1, true), (1 << 23, false), ((1 << 23) + 1, false)] {
+        for count in [2, 3, 4096] {
+            let mut imports = Vec::new();
+            for _ in 1..count {
+                imports.push(DylibImport { symbol: String::from("_f"), ordinal: 1 });
+            }
+            // One long name makes the last begin at `last`. There is a NUL before the first and after each.
+            let long = last - 1 - 3 * (count - 2) - 1;
+            imports[0].symbol = String::from_utf8(vec![b'f'; long]).unwrap();
+            imports.push(DylibImport { symbol: String::from("_last"), ordinal: 2 });
+            assert_eq!(refuse_imports(&imports).is_ok(), fits);
+            if fits {
+                let fixups = build_fixups(&imports, 0x8000);
+                let word = number_at(&fixups, number_at(&fixups, 8, 4) as usize + 4 * (count - 1), 4) as usize;
+                let name = number_at(&fixups, 12, 4) as usize + (word >> 9);
+                assert_eq!((word & 0xff, word >> 9), (2, last));
+                assert_eq!(&fixups[name..name + 6], b"_last\0");
+            }
+        }
+    }
 }
 
 /// A function with `count` arrays of `size` bytes, as variables or in storage inside one another.
@@ -876,7 +1481,9 @@ fn a_frame_has_room_for_the_locals_of_openings() {
 fn homes_of_more_than_64_bits_together_get_no_frame() {
     for count in 1..6 {
         for optimizes in [false, true] {
-            assert_eq!(with_arrays(MAX_TYPE_BYTES, count, false, optimizes).frame, 0);
+            let code = with_arrays(MAX_TYPE_BYTES, count, false, optimizes);
+            assert_eq!(code.frame, 0);
+            assert!(code.words.len() == 4 && overflows(&code, 2));
         }
     }
 }
@@ -962,13 +1569,148 @@ fn names_imports(b: &CodeBuf) -> bool {
 
 const WORD: Ty = Ty::Int(IntTy::U64);
 
+const OWN: ItemKey = ItemKey { kind: KIND_FOREIGN_ADAPTER, id: 3, extra: 0 };
+
+/// What C calls for a function without parameters.
+fn entry_adapter(is_linux: bool, short_branches: bool) -> CodeBuf {
+    let items = ItemMap::new(CompilationConfig::new(128));
+    let mut types = Types::new(&items);
+    let crossing = Crossing::from_bytes(&crossing_bytes(ItemId::from_bits(1), ENTRY, &[])).unwrap();
+    let target = ItemKey { kind: KIND_FUNCTION, id: 0, extra: 0 };
+    emit_export_trampoline(&crossing, OWN, target, &mut types, is_linux, short_branches).unwrap()
+}
+
+/// The instructions that find the image come after those that take the offer of the limit out of X16 and X17, and only
+/// where the calls are long.
+#[test]
+fn an_adapter_finds_the_image_before_its_first_long_call() {
+    for is_linux in [false, true] {
+        let short = entry_adapter(is_linux, true);
+        let call = short.fixups[0].word_idx;
+        assert!(matches!(short.fixups[0].kind, FixupKind::Branch { link: true }));
+        assert_eq!(short.fixups[0].target, routine(RT_ENTER));
+        assert!(!has_word(&short, adr(X16, 0)));
+        let long = entry_adapter(is_linux, false);
+        assert_eq!(&long.words[..call], &short.words[..call]);
+        let found = [adr(X16, 0), movz(X17, 0, 0), movk(X17, 0, 1), sub_reg(BASE_REG, X16, X17)];
+        assert_eq!(&long.words[call..call + 4], &found);
+        assert_eq!(loaded(&long, call + 3, X17), Some((OWN, 4 * call as u64)));
+        // The first call.
+        assert_eq!(loaded(&long, call + 6, X16), Some((routine(RT_ENTER), 0)));
+        assert_eq!(&long.words[call + 6..call + 8], &[add_reg(X16, BASE_REG, X16), blr(X16)]);
+    }
+}
+
+/// A program with one function that C calls. `main` calls its adapter `calls` times.
+fn program_that_c_calls(calls: u32) -> Unit {
+    let entry = unit_with(&[ENTRY]);
+    let adapter = object::foreign_id(foreign::adapter_name("f").as_str());
+    let mut functions = Vec::new();
+    for (id, calls) in [(ItemId::root("app").child("main"), calls), (ItemId::from_bits(ENTRY as u64), 0)] {
+        let mut body = BodyBuf::new();
+        for _ in 0..calls {
+            body.push(&Statement::Call(0, FunctionRef::Function(adapter, List::empty()), List::empty()));
+        }
+        functions.push(Named::new(id, Name::new("function"), PackedFunction::new(&Function {
+            generics: Generics { parameter_count: 0, terms: List::empty() },
+            parameters: List::empty(),
+            result: Ty::Unit,
+            variables: List::new(&[Ty::Unit]),
+            entry: Entry::Start,
+            body: body.as_body(),
+        })));
+    }
+    let mut declarations = Vec::new();
+    for it in entry.declarations() {
+        declarations.push(Named::new(it.id(), it.name().clone(), it.item().clone()));
+    }
+    Unit::new(functions, declarations)
+}
+
+/// Where the adapter of `program_that_c_calls` lies in the linked file, as an index of words. C calls it with a value of
+/// its own in `BASE_REG`, and the first call has to reach `RT_ENTER`.
+fn reaches_enter(file: &[u8]) -> usize {
+    let mut words = Vec::new();
+    for i in 0..file.len() / 4 {
+        words.push(number_at(file, 4 * i, 4) as u32);
+    }
+    // The adapter saves C's registers just before.
+    let saved = stp_off(BASE_REG, LIMIT_REG, FP, -10);
+    let adapter = words.iter().position(|word| *word == saved).unwrap();
+    assert!(!words[adapter + 1..].contains(&saved));
+    let mut x = [0xDEAD_0000u64; 32];
+    let mut at = adapter;
+    let target = loop {
+        at += 1;
+        let word = words[at];
+        let (d, n, m) = ((word & 31) as usize, (word >> 5 & 31) as usize, (word >> 16 & 31) as usize);
+        let wide = (word >> 5 & 0xffff) as u64;
+        if word & !31 == adr(0, 0) {
+            x[d] = 4 * at as u64;
+        } else if word & 0xffe0_0000 == movz(0, 0, 0) {
+            x[d] = wide;
+        } else if word & 0xffe0_0000 == movk(0, 0, 1) {
+            x[d] = x[d] & 0xffff | wide << 16;
+        } else if word & 0xffe0_fc00 == add_reg(0, 0, 0) {
+            x[d] = x[n].wrapping_add(x[m]);
+        } else if word & 0xffe0_fc00 == sub_reg(0, 0, 0) {
+            x[d] = x[n].wrapping_sub(x[m]);
+        } else if word & 0xfc00_0000 == bl_rel(0) {
+            let distance = ((word << 6).cast_signed() >> 6) as i64;
+            break at.wrapping_add_signed(distance as isize);
+        } else if word & 0xffff_fc1f == blr(0) {
+            assert_eq!(x[n] % 4, 0);
+            break x[n] as usize / 4;
+        }
+    };
+    assert_eq!(words.get(target), Some(&adr(BASE_REG, 0)));
+    assert_eq!(words[target + 4], stp_pre(FP, LR, SP, -2));
+    adapter
+}
+
+/// With more than 128 MiB of code all calls are long. This makes them long in a small program, by both ways to link.
+#[test]
+fn c_reaches_a_function_with_its_own_value_in_the_base_register() {
+    for os in [Arm64Os::Macos, Arm64Os::Linux] {
+        for short_branches in [true, false] {
+            let limits = CompilationConfig::default();
+            let mut session = Arm64Incremental::new(os, os.default_cpu(), limits);
+            session.short_branches = short_branches;
+            let mut places = Vec::new();
+            // The second round moves the adapter and keeps its code.
+            for calls in [1, 50] {
+                let program = [program_that_c_calls(calls)];
+                let whole = emit_program(
+                    os, os.default_cpu(), &program, &program, &[], "app", None, None, limits, short_branches, false,
+                ).unwrap();
+                reaches_enter(&whole);
+                let units = [Arc::new(program_that_c_calls(calls))];
+                places.push(reaches_enter(&session.compile(&units, "app", None, None).unwrap()));
+            }
+            assert!(places[0] != places[1]);
+        }
+    }
+}
+
+/// An index among the adapters could be the number of a routine.
+#[test]
+fn an_incremental_routine_can_not_name_every_item() {
+    for (kind, extra, by_any) in [(KIND_STATIC, 0, false), (KIND_FOREIGN_ADAPTER, IMPORT_POINTER, false),
+                                  (KIND_FOREIGN_ADAPTER, 0, true), (KIND_RUNTIME, 0, true)] {
+        let mut b = CodeBuf::new();
+        b.load_item_offset(X0, ItemKey { kind, id: RT_ENTER, extra }, 0);
+        assert_eq!(encode_runtime_buf(&b, 0).is_ok(), by_any);
+        assert_eq!(encode_plain_stub(&b).is_ok(), kind == KIND_RUNTIME);
+    }
+}
+
 #[test]
 fn a_call_of_a_pointer_calls_its_first_argument() {
     let b = adapter_of(CALL_OF_POINTER, &[WORD, WORD]).unwrap();
     assert!(!has_word(&b, blr(X16)) && !names_imports(&b));
     // The callee finds the offer of the limit just before the call, and it is gone after it.
-    let around = [mov_sp(X17, SP), blr(X9), movz(X17, 0, 0)];
-    assert!(b.words.windows(3).any(|words| words == around));
+    let around = [add_reg(X16, X16, LIMIT_REG), mov_sp(X17, SP), blr(X9), movz(X17, 0, 0)];
+    assert!(b.words.windows(4).any(|words| words == around));
     let import = adapter_of(IMPORT, &[WORD]).unwrap();
     assert!(has_word(&import, blr(X16)) && names_imports(&import));
 }
@@ -984,6 +1726,8 @@ fn a_pointer_to_an_import_finds_the_image_by_itself() {
     let b = emit_import_pointer(5, own);
     assert!(b.words.first() == Some(&adr(X17, 0)) && b.words.last() == Some(&br(X16)));
     assert!(names_imports(&b) && !has_word(&b, blr(X16)));
+    assert_eq!(loaded(&b, 3, X16), Some((own, 0)));
+    assert_eq!(loaded(&b, 6, X16), Some((routine(MARKER_IMPORTS_START), 5 * 8)));
 }
 
 #[test]

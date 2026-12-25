@@ -1,0 +1,369 @@
+#![targets("x86_64-linux")]
+
+//! The stack limit in functions that C calls, and in calls of C with large arguments. Code that needs more stack than
+//! there is has to end the program as any stack overflow does, and must not write below the stack, where something else
+//! can be. The first argument says what to do, and the second on which stack. A third is how many KiB of it are left
+//! then, or how many it has. The exit code is 42 if all is well. C looks at the memory below a stack of its own, also when
+//! the program is stopped, and makes the exit code 43 if that has changed.
+
+use std::cell::Cell;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+type Word = extern "C" fn(u64) -> u64;
+
+type Eight = extern "C" fn(f64, f64, f64, f64, f64, f64, f64, f64) -> u64;
+
+type Caller = extern "C" fn(Word, u64) -> u64;
+
+unsafe extern "C" {
+    safe fn call_here(function: Word, argument: u64) -> u64;
+    safe fn jump_to(function: Word, argument: u64) -> u64;
+    safe fn pointer_to_jump_to() -> Caller;
+    safe fn pointer_to_call_and_exit() -> Caller;
+    safe fn stack_left() -> u64;
+    safe fn limit() -> u64;
+    safe fn is_right(limit: u64) -> u64;
+    safe fn on_thread(size: u64, function: Word, argument: u64) -> u64;
+    safe fn in_coroutine(size: u64, function: Word, argument: u64) -> u64;
+    safe fn in_carved_coroutine(function: Word, argument: u64) -> u64;
+    safe fn border(function: Word, has_locals: u64) -> u64;
+    safe fn eight_on_thread(function: Eight) -> u64;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Large([u8; 300 << 10]);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Part([u8; 64 << 10]);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Huge([u8; 4 << 20]);
+
+unsafe extern "C" {
+    safe fn take_one(it: Large) -> u64;
+    safe fn take_above_limit(it: Large) -> u64;
+    safe fn take_part(it: Part) -> u64;
+    safe fn take_huge(it: Huge) -> u64;
+    safe fn take_eight(a: Part, b: Part, c: Part, d: Part, e: Part, f: Part, g: Part, h: Part) -> u64;
+    safe fn take_last(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, it: Large, last: u64) -> u64;
+}
+
+static LARGE: Large = Large([3; 300 << 10]);
+
+static PART: Part = Part([3; 64 << 10]);
+
+static HUGE: Huge = Huge([3; 4 << 20]);
+
+const KIB: u64 = 1 << 10;
+
+#[inline(never)]
+fn call(function: Word, argument: u64) -> u64 {
+    function(argument)
+}
+
+#[inline(never)]
+fn through(caller: Caller, function: Word) -> u64 {
+    caller(function, 0)
+}
+
+/// Writes 64 bytes of its own, just below its caller's frame.
+#[inline(never)]
+fn mark() -> u64 {
+    let mut own = [0xa5u8; 64];
+    std::hint::black_box(&mut own);
+    own[5] as u64
+}
+
+static NONE: AtomicU64 = AtomicU64::new(0);
+
+#[inline(never)]
+fn fill(buffer: &mut [u8]) {
+    for byte in buffer {
+        *byte = 1;
+    }
+}
+
+/// Its frame has more than `N` bytes, or `2 * N`, as the compiler keeps the array that it assigns too. It writes to none
+/// of them, so it can pass a guard page without a fault. The cases hold with one array in the frame and with two.
+#[inline(never)]
+fn wide<const N: usize>() -> u64 {
+    let mut buffer: [u8; N];
+    if NONE.load(Ordering::SeqCst) == 1 {
+        buffer = [2; N];
+        fill(&mut buffer);
+    }
+    mark()
+}
+
+extern "C" fn nothing(it: u64) -> u64 {
+    it
+}
+
+/// Its arguments are in the frame of the code that C calls, while that finds the limit. Each is one digit here.
+extern "C" fn digits(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64) -> u64 {
+    let mut number = 0;
+    for digit in [a, b, c, d, e, f, g, h] {
+        number = number * 10 + digit as u64;
+    }
+    number
+}
+
+extern "C" fn small(it: u64) -> u64 {
+    mark();
+    it
+}
+
+extern "C" fn large(it: u64) -> u64 {
+    wide::<{ 170 << 10 }>();
+    it
+}
+
+/// Its frame has more than 384 KiB.
+extern "C" fn larger(it: u64) -> u64 {
+    wide::<{ 400 << 10 }>();
+    it
+}
+
+/// Three callbacks inside it, each inside the one before.
+extern "C" fn nested(it: u64) -> u64 {
+    if nest(3) == 0 { it } else { 100 }
+}
+
+extern "C" fn nest(depth: u64) -> u64 {
+    wide::<{ 40 << 10 }>();
+    if depth == 0 { 0 } else { call_here(nest, depth - 1) - 1 }
+}
+
+#[inline(never)]
+fn sink(depth: u64) -> u64 {
+    std::hint::black_box(sink(depth + 1)) + mark()
+}
+
+/// Calls itself without an end, and not through C.
+extern "C" fn endless(it: u64) -> u64 {
+    sink(it)
+}
+
+/// C calls it, and it calls C, without an end.
+extern "C" fn again(it: u64) -> u64 {
+    call_here(again, it + 1) + mark()
+}
+
+extern "C" fn again_wide(it: u64) -> u64 {
+    if it > 0 {
+        wide::<{ 150 << 10 }>();
+    }
+    call_here(again_wide, it + 1) + mark()
+}
+
+extern "C" fn pass_one(it: u64) -> u64 {
+    if take_one(LARGE) == 6 { it } else { 100 }
+}
+
+/// Passes the struct to C at each depth, without an end. Its own frame has one copy, and so has that of the function that
+/// a dev build puts between it and C. So the stack fills by one copy at a time, and one for C is the first that doesn't
+/// fit, whatever the size of the stack, if it has room for a few.
+#[inline(never)]
+fn pass_on(it: &Large) -> u64 {
+    let own = take_above_limit(*it);
+    // Without `black_box`, -O3 makes a loop of this.
+    std::hint::black_box(pass_on(it)) + own
+}
+
+extern "C" fn pass_again(_: u64) -> u64 {
+    pass_on(&LARGE)
+}
+
+extern "C" fn pass_part(it: u64) -> u64 {
+    if take_part(PART) == 6 { it } else { 100 }
+}
+
+extern "C" fn pass_huge(it: u64) -> u64 {
+    if take_huge(HUGE) == 6 { it } else { 100 }
+}
+
+extern "C" fn pass_eight(it: u64) -> u64 {
+    if take_eight(PART, PART, PART, PART, PART, PART, PART, PART) == 48 { it } else { 100 }
+}
+
+extern "C" fn pass_last(it: u64) -> u64 {
+    if take_last(1, 2, 3, 4, 5, 6, 7, 8, LARGE, 9) == 51 { it } else { 100 }
+}
+
+/// Gives 0 if the limit is the one that C expects, in callbacks inside others too, and in calls through a pointer.
+extern "C" fn check_limit(depth: u64) -> u64 {
+    if is_right(limit()) != 1 {
+        return 100;
+    }
+    if depth == 0 { 0 } else { call(check_limit, depth - 1) + call_here(check_limit, depth - 1) - 1 }
+}
+
+extern "C" fn has_limit(it: u64) -> u64 {
+    if is_right(limit()) == 1 { it } else { 100 }
+}
+
+extern "C" fn limit_here(_: u64) -> u64 {
+    limit()
+}
+
+struct Wide;
+
+impl Drop for Wide {
+    fn drop(&mut self) {
+        wide::<{ 150 << 10 }>();
+    }
+}
+
+/// Asks C to call back as the thread ends, and notes what the callback found.
+struct Asks;
+
+impl Drop for Asks {
+    fn drop(&mut self) {
+        FOUND.store(call_here(own, 0), Ordering::SeqCst);
+    }
+}
+
+static FOUND: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static WIDE: Wide = Wide;
+    static ASKS: Asks = Asks;
+    static OWN: Cell<u64> = Cell::new(0);
+}
+
+extern "C" fn own(_: u64) -> u64 {
+    OWN.with(|it| it.get())
+}
+
+extern "C" fn use_own(it: u64) -> u64 {
+    ASKS.with(|_| OWN.with(|own| own.set(it)));
+    it
+}
+
+extern "C" fn use_local(it: u64) -> u64 {
+    WIDE.with(|_| mark());
+    it
+}
+
+/// Calls C at each depth, down to the first that has less than `left` bytes of the stack left.
+#[inline(never)]
+fn descend(left: u64, function: Word) -> u64 {
+    if stack_left() < left { call_here(function, 41) } else { std::hint::black_box(descend(left, function)) }
+}
+
+/// Calls C at each depth too, and then the function with the limit of this thread.
+#[inline(never)]
+fn descend_and_call(left: u64, function: Word) -> u64 {
+    if stack_left() < left { call(function, 42) } else { std::hint::black_box(descend_and_call(left, function)) }
+}
+
+static PASSES: [Word; 5] = [pass_one, pass_eight, pass_last, pass_huge, pass_part];
+
+/// Calls the `PASSES` of this number when so many bytes of the stack are left, or fewer. On a thread of C's the stack has
+/// this size.
+fn pass(chosen: u64, place: &str, bytes: u64) -> u64 {
+    let function = PASSES[chosen as usize];
+    match place {
+        "main" => descend_and_call(bytes, function),
+        "thread" => thread::spawn(move || descend_and_call(bytes, function)).join(),
+        "of_c" => on_thread(bytes, function, 42),
+        _ => 2,
+    }
+}
+
+fn check_limits() -> u64 {
+    for size in [16, 32, 64, 512, 528, 1024, 8192] {
+        if on_thread(size * KIB, check_limit, 3) != 0 {
+            return size;
+        }
+    }
+    if call_here(check_limit, 3) != 1 || thread::spawn(|| call_here(check_limit, 3)).join() != 1 {
+        return 1;
+    }
+    // Near the end of a stack, that end is what counts. A stack of C's own may be part of the thread's.
+    if thread::spawn(|| descend(300 * KIB, has_limit)).join() != 42 || in_coroutine(1024 * KIB, check_limit, 3) != 0
+        || in_carved_coroutine(check_limit, 3) != 0 || thread::spawn(|| in_carved_coroutine(check_limit, 3)).join() != 0
+    {
+        return 5;
+    }
+    // Our own call through a pointer keeps the limit of the caller, which is another one. `call_here` adds one.
+    if call(limit_here, 0) != limit() || call_here(limit_here, 0) - 1 == limit() {
+        return 2;
+    }
+    if thread::spawn(|| call(limit_here, 0) != limit()).join() {
+        return 3;
+    }
+    // It keeps it through C that jumps to it.
+    if through(pointer_to_jump_to(), limit_here) != limit() {
+        return 7;
+    }
+    // A direct call of the same C function gives C no limit to pass on, and the program's own pointer to it loses the
+    // limit on the way. The function asks for it then.
+    if jump_to(check_limit, 0) != 0 || jump_to(limit_here, 0) == limit()
+        || through(call_here, limit_here) - 1 == limit() || through(jump_to, has_limit) != 0
+    {
+        return 4;
+    }
+    // What a thread's end calls has the thread's own locals, in a callback too.
+    if on_thread(512 * KIB, use_own, 41) != 41 || FOUND.load(Ordering::SeqCst) != 42 {
+        return 6;
+    }
+    if eight_on_thread(digits) != 12_345_678_012_345_678 {
+        return 8;
+    }
+    42
+}
+
+#[unconfined]
+fn main() -> ExitCode {
+    let mut arguments = std::env::args().skip(1);
+    let Some(what) = arguments.next() else {
+        return ExitCode::from(check_limits() as u8);
+    };
+    if what == "exits" {
+        pointer_to_call_and_exit()(has_limit, 42);
+    }
+    if what == "border" {
+        let on_main = border(nothing, 1);
+        let on_thread = thread::spawn(|| border(nothing, 1)).join();
+        return ExitCode::from(if on_main == 42 { on_thread } else { on_main } as u8);
+    }
+    let place = arguments.next().unwrap();
+    if let Some(left) = arguments.next() {
+        return ExitCode::from(pass(what.parse().unwrap(), &place, left.parse::<u64>().unwrap() * KIB) as u8);
+    }
+    let function: Word = match what.as_str() {
+        "small" => small,
+        "large" => large,
+        "larger" => larger,
+        "nested" => nested,
+        "endless" => endless,
+        "again" => again,
+        "again_wide" => again_wide,
+        "local" => use_local,
+        "pass_part" => pass_part,
+        "pass_again" => pass_again,
+        _ => return ExitCode::from(1),
+    };
+    let result = match place.as_str() {
+        // The recursion of this one is the thread's own, so all of the stack is for it.
+        "main" if what == "pass_again" => function(42),
+        "thread" if what == "pass_again" => thread::spawn(move || function(42)).join(),
+        "main" => call_here(function, 41),
+        "thread" => thread::spawn(move || call_here(function, 41)).join(),
+        // On a thread of ours, 256 KiB and a little more below the limit are for C.
+        "deep" => thread::spawn(move || descend(280 * KIB, function)).join(),
+        "of_c" => on_thread(64 * KIB, function, 42),
+        "default" => on_thread(512 * KIB, function, 42),
+        "coroutine" => in_coroutine(1024 * KIB, function, 42),
+        "carved" => in_carved_coroutine(function, 42),
+        "carved_on_thread" => thread::spawn(move || in_carved_coroutine(function, 42)).join(),
+        _ => 2,
+    };
+    ExitCode::from(result as u8)
+}

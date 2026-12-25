@@ -2303,10 +2303,11 @@ enum CArgAction {
     CopyPtrToStack { off: u64, copy_off: u64, r_idx: usize, size: u64 },
 }
 
+/// Stops short of 2^64 instead of wrapping: a type can have 2^63 - 1 bytes, so two arguments can pass it.
 fn align_up_u64(v: u64, align: u64) -> u64 {
     let a = align.max(1);
     let mask = a.wrapping_sub(1);
-    v.wrapping_add(mask) & !mask
+    v.saturating_add(mask) & !mask
 }
 
 fn scalar_float_format(types: &Types<'_>, c: Concrete) -> Option<bool> {
@@ -2534,6 +2535,13 @@ fn emit_load_word_src(b: &mut CodeBuf, src: WordSrc, dst: u32) {
             emit_load_nbytes(b, dst, X9, offset, size);
         }
     }
+}
+
+/// All that the adapter of a C function takes of the stack: FP and LR, 64 bytes of its own, the arguments that C reads
+/// there, and the copies of large ones. None from `MAX_FRAME` on.
+pub(crate) fn foreign_adapter_frame(c_stack_frame: u64, copy_frame: u64) -> Option<u64> {
+    let whole = 80u64.saturating_add(c_stack_frame).saturating_add(copy_frame);
+    if whole < MAX_FRAME { Some(whole) } else { None }
 }
 
 /// Emit an ARM64 AAPCS64 adapter bridging Rattle's internal ABI to an `extern "C"` / `extern "Rust"`
@@ -2782,7 +2790,7 @@ pub fn emit_foreign_adapter(
             let copy_align = nat_align.max(16);
             copy_area_off = align_up_u64(copy_area_off, copy_align);
             let this_copy = copy_area_off;
-            copy_area_off = copy_area_off.wrapping_add(align_up_u64(sz, 16));
+            copy_area_off = copy_area_off.saturating_add(align_up_u64(sz, 16));
             if ngrn < 8 {
                 actions.push(CArgAction::CopyPtrToReg {
                     dst_x: ngrn,
@@ -2824,17 +2832,20 @@ pub fn emit_foreign_adapter(
 
     let c_stack_frame = align_up_u64(nsaa, 16);
     let copy_frame = align_up_u64(copy_area_off, 16);
-    let total_frame = 64u64.wrapping_add(c_stack_frame).wrapping_add(copy_frame);
 
     let mut b = CodeBuf::new();
+    let Some(whole_frame) = foreign_adapter_frame(c_stack_frame, copy_frame) else {
+        // No stack has room for this, so there is nothing to copy either.
+        b.jump_item(rt_key(RT_OVERFLOW));
+        b.resolve_labels();
+        return Ok(b);
+    };
+    // The copies of large arguments need stack as a function's frame does, and what is below the limit is for C.
+    b.check_stack(whole_frame);
     // Prologue: save FP/LR, spill X8 (RES_REG) at [FP-8], incoming X0..X5 at [FP-16..-56]
     b.emit(stp_pre(FP, LR, SP, -2));
     b.emit(mov_sp(FP, SP));
-    if calls_pointer {
-        // Safe code gets here, and the copies of large arguments need stack as a function's frame does.
-        b.check_stack(total_frame);
-    }
-    b.sub_const(SP, SP, total_frame);
+    b.sub_const(SP, SP, whole_frame.wrapping_sub(16));
     b.store_at(Width::B64, RES_REG, FP, -8);
     b.store_at(Width::B64, X0, FP, -16);
     b.store_at(Width::B64, X1, FP, -24);
@@ -2966,6 +2977,9 @@ pub fn emit_foreign_adapter(
 ///
 /// So C sees another address than its own `&function`, unlike on x86-64. All pointers made from one declaration of the
 /// import are the same, but each other declaration of the same C function has code of its own here, at another address.
+///
+/// An offer of the stack limit (`emit_offer_limit`) ends here. X17 is then an address in the image and not SP, so a
+/// function of the program that C jumps to doesn't take it, and finds the limit as in any call from C.
 pub fn emit_import_pointer(got_slot: u32, own: ItemKey) -> CodeBuf {
     let mut b = CodeBuf::new();
     // This has to be the first instruction.
@@ -2987,6 +3001,21 @@ pub fn emit_import_pointer(got_slot: u32, own: ItemKey) -> CodeBuf {
 const LOCALS_NOTED: u32 = 1;
 /// C started the thread, so `RT_THREAD_END` has to drop its locals.
 const LOCALS_BORROWED: u32 = 2;
+
+/// The keys at these offsets from `RT_LOCALS_KEY` are for the thread's stack, as libpthread gives it: the address after
+/// its last byte, and its size. They are only there on macOS. A thread has zero there until its first callback, and again
+/// once libpthread has cleared its values at its end.
+///
+/// The word of a key that libpthread didn't make is zero, whatever libpthread left there: `emit_create_locals_key` sees to
+/// it. Zero is never the number of one that it gives out: the low numbers are the system's own, and `pthread_getspecific`
+/// would read a value of the system's there.
+const STACK_ADDRESS_KEY: u64 = 8;
+const STACK_SIZE_KEY: u64 = 16;
+
+/// The size of `RT_LOCALS_KEY`.
+pub fn bytes_of_keys(is_linux: bool) -> u64 {
+    if is_linux { 8 } else { 24 }
+}
 
 /// `X0 = pthread_getspecific(key)`, which is zero on a thread that C started, at its first call.
 fn emit_get_locals(b: &mut CodeBuf, is_linux: bool) {
@@ -3032,40 +3061,167 @@ pub fn emit_create_locals_key(b: &mut CodeBuf, is_linux: bool) {
     b.cbz(X0, ok);
     b.emit(brk(2));
     b.bind(ok);
+    if !is_linux {
+        // libpthread clears a thread's values in the order of the keys. So these come after the first one, whose
+        // destructor, `RT_THREAD_END`, still finds their values. The program can do without them, if there are none left.
+        // POSIX doesn't say what a failed call leaves in the word, so set that to zero.
+        for key in [STACK_ADDRESS_KEY, STACK_SIZE_KEY] {
+            b.load_item_addr(X0, rt_key(RT_LOCALS_KEY), key);
+            b.emit(movz(X1, 0, 0));
+            b.call_import(IMP_PTHREAD_KEY_CREATE);
+            let made = b.new_label();
+            b.emit(uxt(Width::B32, X0, X0));
+            b.cbz(X0, made);
+            b.load_item_addr(X9, rt_key(RT_LOCALS_KEY), key);
+            b.emit(str_uoff(Width::B64, XZR, X9, 0));
+            b.bind(made);
+        }
+    }
     emit_note_locals(b, is_linux);
 }
 
-/// What X16 holds in a call through an `extern "C" fn` pointer that Rattle makes. It is no address.
+/// X16 holds this plus `LIMIT_REG` in a call through an `extern "C" fn` pointer that Rattle makes.
 const LIMIT_OFFERED: u64 = 0xB5C3_94D2_6E1F_A87B;
 
-/// Says that `LIMIT_REG` is this thread's stack limit, just before a call through a pointer: X16 has the constant, and
-/// X17 has SP. If the pointer is to one of the program's own functions, `emit_take_limit` finds them there.
+/// Says that `LIMIT_REG` is this thread's stack limit, just before a call through a pointer: X16 has it, with the constant
+/// added, and X17 has SP. If the pointer is to one of the program's own functions, `emit_take_limit` finds them there.
 ///
-/// It can't take C's call for one of these. C that called us from here would have a lower SP, since it needs to keep its
-/// return address. If it jumps to us instead, as its last act, it has given `LIMIT_REG` back first.
-fn emit_offer_limit(b: &mut CodeBuf) {
+/// C can also call us with both of these still there. The numbers of SP and of `LIMIT_REG` are then those of the offer,
+/// or the offer isn't taken. That the memory at SP is still the same stack doesn't follow from this.
+pub(crate) fn emit_offer_limit(b: &mut CodeBuf) {
     b.load_imm(X16, LIMIT_OFFERED);
+    b.emit(add_reg(X16, X16, LIMIT_REG));
     b.emit(mov_sp(X17, SP));
 }
 
 /// Sets X9 to zero if the caller has offered its limit. It has to be first, and changes only X9 and X10.
-fn emit_take_limit(b: &mut CodeBuf) {
+pub(crate) fn emit_take_limit(b: &mut CodeBuf) {
     b.emit(mov_sp(X9, SP));
     b.emit(sub_reg(X9, X9, X17));
     b.load_imm(X10, LIMIT_OFFERED);
+    b.emit(add_reg(X10, X10, LIMIT_REG));
     b.emit(sub_reg(X10, X10, X16));
     b.emit(orr_reg(X9, X9, X10));
 }
 
-/// `LIMIT_REG = saturating_sub(SP, 384 KiB)`: C may call on a thread whose stack has only 512 KiB.
+/// `LIMIT_REG = saturating_sub(X9, 384 KiB)`, where X9 has SP as it is after the prologue of the code that C calls: C may
+/// call on a thread whose stack has only 512 KiB.
 ///
-/// A callback runs on the stack that C gives it. x86-64 borrows a whole one for it, which this backend does not
-/// do yet, so a deep callback on a small stack ends in a fault instead.
-fn emit_limit_below_sp(b: &mut CodeBuf) {
-    b.emit(mov_sp(X9, SP));
+/// This is a guess, for a stack whose end isn't known, such as one that C made for a coroutine or a signal handler. On a
+/// smaller stack, or in a callback inside other callbacks, code can pass the stack's end. x86-64 borrows a whole stack
+/// instead, which this backend does not do yet.
+fn emit_limit_below(b: &mut CodeBuf) {
     b.sub_const(X10, X9, 0x6_0000);
     b.emit(cmp_reg(X9, X10));
     b.emit(csel(LIMIT_REG, X10, XZR, Cond::Hi));
+}
+
+/// The most that a callback leaves of a thread's stack, below its limit, for the C functions that it calls.
+const ROOM_FOR_C: u64 = 128 << 10;
+
+/// `X0 = pthread_getspecific` of one of the two keys for the thread's stack, or zero without that key.
+fn emit_get_stack(b: &mut CodeBuf, key: u64) {
+    let no_key = b.new_label();
+    b.load_item_addr(X9, rt_key(RT_LOCALS_KEY), key);
+    b.emit(ldr_uoff(Width::B64, X0, X9, 0));
+    b.cbz(X0, no_key);
+    b.call_import(IMP_PTHREAD_GETSPECIFIC);
+    b.bind(no_key);
+}
+
+/// `pthread_setspecific(key, value)` for one of them. If it can't, the value stays as it was: zero, or the same number.
+/// With a zero there the next callback looks the stack up again. So what it returns doesn't matter.
+fn emit_note_stack(b: &mut CodeBuf, key: u64, value: u32) {
+    let no_key = b.new_label();
+    b.load_item_addr(X9, rt_key(RT_LOCALS_KEY), key);
+    b.emit(ldr_uoff(Width::B64, X0, X9, 0));
+    b.cbz(X0, no_key);
+    b.emit(mov_reg(X1, value));
+    b.call_import(IMP_PTHREAD_SETSPECIFIC);
+    b.bind(no_key);
+}
+
+/// The registers that `emit_limit` keeps its caller's lowest words in while it looks the stack up.
+const MOVED: [(u32, u32); 3] = [(X20, X21), (X22, X23), (X24, X25)];
+/// The bytes of those words.
+pub(crate) const MOVED_BYTES: u32 = 16 * MOVED.len() as u32;
+
+/// Sets `LIMIT_REG` from SP and from the thread's stack. `first_import` is the slot of the first of `LIMIT_IMPORTS`.
+/// It needs `BASE_REG`, and changes what a C function may, and X19 to X25, which the caller has saved.
+///
+/// C can call on a stack with little room, so this must not reach lower than `RT_ENTER`, which saves 16 bytes and calls
+/// `pthread_getspecific`. It has no frame of its own: X19 has LR. libpthread's functions that look the stack up use up to
+/// 64 bytes, as measured on macOS 27.0.1. So the thread looks it up once, and meanwhile the lowest `MOVED_BYTES` of the
+/// caller's frame are in registers and those functions use their place. The caller must have that many.
+/// `pthread_setspecific` notes the values from the usual SP. It used nothing there.
+///
+/// A signal handler can come between any two instructions here, and call back too. On one thread the values are always the
+/// same, so whoever writes one writes what is there or will be. The stack counts as known only if both are there.
+pub fn emit_limit(first_import: u32) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let look_up = b.new_label();
+    let known = b.new_label();
+
+    b.emit(mov_reg(X19, LR));
+    emit_get_stack(&mut b, STACK_ADDRESS_KEY);
+    b.cbz(X0, look_up);
+    b.emit(mov_reg(X20, X0));
+    emit_get_stack(&mut b, STACK_SIZE_KEY);
+    b.cbnz(X0, known);
+
+    b.bind(look_up);
+    for (i, (first, second)) in MOVED.into_iter().enumerate() {
+        b.emit(ldp_off(first, second, SP, 2 * i as i64));
+    }
+    b.emit(add_imm(SP, SP, MOVED_BYTES));
+    b.call_import(first_import);
+    b.call_import(first_import.wrapping_add(1));
+    b.emit(mov_reg(LIMIT_REG, X0));
+    b.call_import(first_import);
+    b.call_import(first_import.wrapping_add(2));
+    b.emit(sub_imm(SP, SP, MOVED_BYTES));
+    for (i, (first, second)) in MOVED.into_iter().enumerate() {
+        b.emit(stp_off(first, second, SP, 2 * i as i64));
+    }
+    b.emit(mov_reg(X20, LIMIT_REG));
+    b.emit(mov_reg(X21, X0));
+    emit_note_stack(&mut b, STACK_ADDRESS_KEY, X20);
+    emit_note_stack(&mut b, STACK_SIZE_KEY, X21);
+    b.emit(mov_reg(X0, X21));
+
+    b.bind(known);
+    b.emit(mov_reg(X13, X20));
+    emit_limit_in_stack(&mut b);
+    b.emit(mov_reg(LR, X19));
+    b.emit(RET);
+    b.resolve_labels();
+    b
+}
+
+/// `LIMIT_REG` as `emit_limit_below` sets it for SP. If FP is in the thread's stack, of `X0` bytes below address `X13`, and
+/// `ROOM_FOR_C` above that stack's end is higher, then it is that. With zeros for the stack, FP is not in it.
+///
+/// The thread's stack only ever makes the limit higher. That FP is in it doesn't say that the rest of it is free: C can
+/// have carved a coroutine's stack from it, as a local array. The two limits are compared as signed numbers, as
+/// `check_stack` compares: so no size or address that libpthread gives can make the limit lower for a check.
+///
+/// FP is where the code that C calls saved two registers, so that address is on the stack in use.
+pub(crate) fn emit_limit_in_stack(b: &mut CodeBuf) {
+    let done = b.new_label();
+    b.emit(mov_sp(X9, SP));
+    emit_limit_below(b);
+    b.emit(sub_reg(X10, X13, X0));
+    b.emit(sub_reg(X9, FP, X10));
+    b.emit(cmp_reg(X9, X0));
+    b.b_cond(Cond::Hs, done);
+    b.emit(lsr_imm(X11, X0, 2));
+    b.load_imm(X12, ROOM_FOR_C);
+    b.emit(cmp_reg(X11, X12));
+    b.emit(csel(X11, X12, X11, Cond::Hi));
+    b.emit(add_reg(X10, X10, X11));
+    b.emit(cmp_reg(X10, LIMIT_REG));
+    b.emit(csel(LIMIT_REG, X10, LIMIT_REG, Cond::Gt));
+    b.bind(done);
 }
 
 /// Set `BASE_REG`, and `TLS_REG` to the current thread's locals. A thread that C started gets its own at
@@ -3139,7 +3295,18 @@ pub fn emit_thread_end(destroy_locals: Option<ItemKey>, is_linux: bool) -> CodeB
     b.emit(mov_reg(X19, X0));
     b.emit(lsr_imm(TLS_REG, X0, 2));
     b.emit(lsl_imm(TLS_REG, TLS_REG, 2));
-    emit_limit_below_sp(&mut b);
+    if is_linux {
+        b.emit(mov_sp(X9, SP));
+        emit_limit_below(&mut b);
+    } else {
+        // The callback that made the locals has noted the stack, or never could without the two keys. If it isn't there,
+        // this doesn't look it up, which needs more room, and the limit is the guess.
+        emit_get_stack(&mut b, STACK_ADDRESS_KEY);
+        b.emit(mov_reg(LIMIT_REG, X0));
+        emit_get_stack(&mut b, STACK_SIZE_KEY);
+        b.emit(mov_reg(X13, LIMIT_REG));
+        emit_limit_in_stack(&mut b);
+    }
 
     // libc has cleared the value. A destructor may call C, which may call back.
     b.emit(mov_reg(X1, X19));
@@ -3256,13 +3423,16 @@ fn entry_action_r_idx(act: EntryParamAction) -> usize {
 /// Emit the AAPCS64 trampoline that C calls for an `extern "C" fn`.
 ///
 /// Preserves all AAPCS64 callee-saved registers (`FP`, `LR`, `X19..X28`), finds the thread's
-/// `BASE_REG` and `TLS_REG` (by `RT_ENTER`), sets `LIMIT_REG` safely below `SP`, marshals C arguments (`X0..X7`, `V0..V7`, stack, `X8` indirect return) into Rattle's
+/// `BASE_REG` and `TLS_REG` (by `RT_ENTER`), sets `LIMIT_REG` (on macOS by `RT_LIMIT`), marshals C arguments (`X0..X7`, `V0..V7`, stack, `X8` indirect return) into Rattle's
 /// calling convention, invokes `target_key`, and marshals the return value back to C.
 ///
 /// The program calls it too, through a pointer. The stack's limit is then the caller's, as in any other call.
+///
+/// `own` is its own key.
 #[partial]
 pub fn emit_export_trampoline(
     crossing: &Crossing,
+    own: ItemKey,
     target_key: ItemKey,
     types: &mut Types<'_>,
     is_linux: bool,
@@ -3533,10 +3703,23 @@ pub fn emit_export_trampoline(
     }
 
     // 2. Initialize Rattle runtime registers (`BASE_REG`, `TLS_REG`, `LIMIT_REG`)
+    if !short_branches {
+        // A long call takes its target from `BASE_REG`, which `RT_ENTER` sets, and which still has a value of C's here.
+        let here = b.byte_len();
+        b.emit(adr(X16, 0));
+        b.load_item_offset(X17, own, here);
+        b.emit(sub_reg(BASE_REG, X16, X17));
+    }
     b.call_item(rt_key(RT_ENTER));
     let has_limit = b.new_label();
     b.cbz(X19, has_limit);
-    emit_limit_below_sp(&mut b);
+    if is_linux {
+        // glibc's `pthread_getattr_np` allocates, and reads a file on the main thread: too much for each callback.
+        b.emit(mov_sp(X9, SP));
+        emit_limit_below(&mut b);
+    } else {
+        b.call_item(rt_key(RT_LIMIT));
+    }
     b.bind(has_limit);
 
     // 3. Materialize local parameter buffers & outgoing Rattle stack args (r_idx >= 6)

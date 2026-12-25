@@ -69,6 +69,36 @@ Use the whole-program `build` command above for ARM64. The low-level
 revision they can accept an ARM64 target and emit the wrong format. A separate
 driver change rejects those requests and checks the target of `arm64-link`.
 
+## The stack of a function that C calls
+
+An `extern "C" fn` that C calls runs on the stack that C gives it. Its limit is the higher of two addresses:
+
+- 384 KiB below the stack pointer, once the frame that takes C's arguments is there. So this is the most that a function
+  and the functions that it calls can use before the next call from C, copies of large arguments for C included.
+- 128 KiB above the end of the thread's stack, or a quarter of the stack if that is less, if the call is on that stack.
+  C functions that it calls can count on nearly that much room.
+
+A function that needs more ends the program as a stack overflow does. Nothing checks what runs before the function
+begins: the frame that takes C's arguments, and the calls that find the thread's locals and its stack. With thousands of
+parameters that frame can pass the end of a small stack.
+
+libpthread knows only the thread's own stack. Nothing says where one ends that C made, for a coroutine or a signal
+handler: the second address is the thread's if C carved it from the thread's stack, as a local array, and otherwise there
+is none. So code can write to the memory below such a stack if less than 384 KiB of it are left, and each callback inside
+another one starts to count anew. On ARM64 Linux this holds on every stack.
+
+A thread's first call from C looks its stack up, and notes it in two thread-specific values. The later ones read them, as
+they read where the thread's locals are. Both must be there: if the program got no key for one of these, or can't note a
+value, each callback looks the stack up, and the destructors of thread locals on C's threads have only the first
+address, as before. libpthread doesn't promise that any of this is safe in a signal handler.
+
+As measured on macOS 27.0.1, a callback writes no lower than it did before it looked at the thread's stack. No rule says
+so: it holds while libpthread's functions that find the stack use at most 64 bytes of it. The unit tests of the backend
+take that number, compare the limit exactly, and check the stack pointer at each call that finds it, in an interpreter
+of these instructions. The check `callback_stack` measures the limit from a C function that the callback calls, and so
+allows a few KiB. It compares the bytes that a callback writes with a bound that it measures on the running macOS, so it
+allows what that system's `pthread_getspecific`, `pthread_setspecific` and `mmap` use.
+
 ## Numbers that Linux and Darwin give differently
 
 A program for this port is written for Linux: it calls `std::os::linux`, with Linux's numbers, structures and error

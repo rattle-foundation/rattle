@@ -46,6 +46,8 @@ pub const RT_ENTER: u64 = 13;
 pub const RT_THREAD_END: u64 = 14;
 /// The `pthread_key_t` under which each thread keeps where its locals are.
 pub const RT_LOCALS_KEY: u64 = 15;
+/// Sets `LIMIT_REG` for a call from C, on macOS.
+pub const RT_LIMIT: u64 = 16;
 
 /// The largest frame that `check_stack` compares with the limit. SP is far below 2^62, so SP less this much is
 /// above -2^63, and doesn't wrap.

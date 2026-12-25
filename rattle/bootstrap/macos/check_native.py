@@ -2,12 +2,18 @@
 """Run ARM64 engine regressions through the installed Rattle driver, without a network."""
 from pathlib import Path
 import argparse
+import os
+import re
 import shutil
 import signal
 import subprocess as sp
 import tempfile
 
 TESTS = Path(__file__).resolve().parent / 'tests'
+
+# How a program ends that runs out of stack.
+OVERFLOWED = -signal.SIGTRAP
+
 
 def private_io_test(source):
     # Use a private file. The bundled test writes to a fixed name under /tmp.
@@ -303,17 +309,18 @@ def check_casts(compiler, folder, args):
         print(f'casts {source} {args[0]} OK', flush=True)
 
 
-def build_with_library(compiler, folder, args, name, *options):
-    """Builds the program in the folder `name` with the real library."""
+def build_with_library(compiler, folder, args, name, *options, stderr=None):
+    """Builds the program in the folder `name`, or in the file with that path, with the real library."""
     lib = TESTS.parents[2] / 'library'
     crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
               'alloc': ',core,global', 'heap': ',core,os,access,alloc',
               'std': ',core,os,access,heap,global,alloc'}
-    binary = folder / Path(name).name
+    main = name if isinstance(name, Path) else TESTS / name / 'src/main.rt'
+    binary = folder / Path(name).stem
     sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args, *options,
             '--crate-name', 'app', '--output', binary, '--library-crates', ','.join(crates),
             *(f'{crate}={lib}/{crate}/src/lib.rt{uses}' for crate, uses in crates.items()),
-            f'app={TESTS}/{name}/src/main.rt,core,os,std'], cwd=folder, stdin=sp.DEVNULL, check=True, timeout=90)
+            f'app={main},core,os,std'], cwd=folder, stdin=sp.DEVNULL, stderr=stderr, check=True, timeout=90)
     return binary
 
 
@@ -464,6 +471,113 @@ def check_c_pointers(compiler, folder, args):
     print(f'c_pointers {args[0]} OK', flush=True)
 
 
+def check_callback_stack(compiler, folder, args):
+    """The stack limit of a function that C calls, on each kind of stack."""
+    # callers.c reads KEYS_LEFT, so only the runs below that are about it may have it.
+    environment = {name: value for name, value in os.environ.items() if name != 'KEYS_LEFT'}
+    callers = folder / 'libcallers.dylib'
+    sp.run(['cc', '-O1', '-dynamiclib', '-install_name', callers, '-o', callers, TESTS / 'callback_stack/callers.c'],
+           check=True, timeout=60)
+    binary = build_with_library(compiler, folder, args, 'callback_stack', '--image', callers)
+    # C that calls back and never returns can have changed the limit's register.
+    cases = [([], 42), (['exits'], 42), (['border'], 42)]
+    cases += [(['large', place], 42) for place in ('main', 'thread', 'default')]
+    # A callback has 384 KiB at most, copies of arguments for C included.
+    cases += [(['larger', place], OVERFLOWED) for place in ('main', 'thread')]
+    cases += [(['pass_part', place], 42) for place in ('main', 'thread', 'default')]
+    # Each copy for C needs its own check. Without it, one of these begins below the limit.
+    cases += [(['pass_again', place], OVERFLOWED) for place in ('main', 'thread')]
+    cases += [(['small', place], 42) for place in ('deep', 'of_c')]
+    cases += [(['large', place], OVERFLOWED) for place in ('deep', 'of_c')]
+    cases += [([how, place], OVERFLOWED) for how in ('again', 'again_wide', 'endless')
+              for place in ('main', 'thread', 'of_c', 'default')]
+    cases += [(['nested', place], 42) for place in ('main', 'thread', 'default')]
+    # A stack of 1 MiB that C made, by itself or as a local array of the thread's stack. What fits has to run, and what
+    # doesn't has to stop before it changes the memory below.
+    for place in ('coroutine', 'carved', 'carved_on_thread'):
+        cases += [([what, place], 42) for what in ('small', 'large', 'nested', 'pass_part')]
+        cases += [([what, place], OVERFLOWED) for what in ('larger', 'endless')]
+    # A thread's end drops its locals on the same stack.
+    cases += [(['local', 'default'], 42), (['local', 'of_c'], OVERFLOWED)]
+    for case, expected in cases:
+        run = sp.run([binary, *case], cwd=folder, env=environment, capture_output=True, timeout=30)
+        if run.returncode != expected:
+            raise SystemExit(f'callback_stack {args} {case}: exit={run.returncode} and not {expected}, {run.stderr!r}')
+    # libpthread has only so many thread-specific keys left. The program needs one, and does without the other two.
+    for left in range(4):
+        for case in [], ['border']:
+            run = sp.run([binary, *case], cwd=folder, env={**environment, 'KEYS_LEFT': str(left)},
+                         capture_output=True, timeout=30)
+            if run.returncode != (42 if left else -signal.SIGTRAP):
+                raise SystemExit(f'callback_stack {args} {case}, {left} keys: exit={run.returncode}, {run.stderr!r}')
+    # Structs of 300 KiB, eight of 64 KiB, and 4 MiB by value, with less and less of the stack left, and one of 64 KiB on
+    # smaller and smaller threads of C's. The function that makes the call fits before the copies do, so some of these
+    # have room for only the function.
+    for which, place, sizes in [*((which, 'thread', range(1900, 200, -100)) for which in (0, 1, 2)),
+                                (3, 'main', range(20000, 2000, -1000)), (4, 'of_c', range(512, 48, -16))]:
+        codes = [sp.run([binary, str(which), place, str(left)], cwd=folder, env=environment, capture_output=True,
+                        timeout=30).returncode for left in sizes]
+        fitting = codes.count(42)
+        if codes != [42] * fitting + [OVERFLOWED] * (len(codes) - fitting) or fitting in (0, len(codes)):
+            raise SystemExit(f'callback_stack {args} {which} {place}: exit codes {codes}')
+    # What a callback itself needs, in a program without thread locals. Each program with the real `std` has some, so
+    # this one has that of `smoke`, and `border` above is with them.
+    binary = folder / 'no_locals'
+    sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args, '--image', callers,
+            '--crate-name', 'app', '--output', binary, '--library-crates', 'core,std',
+            f'core={TESTS.parents[2]}/library/core/src/lib.rt', f'std={TESTS}/smoke/std/src/lib.rt,core',
+            f'app={TESTS}/callback_stack/src/no_locals.rt,core,std'], cwd=folder, stdin=sp.DEVNULL, check=True,
+           timeout=90)
+    run = sp.run([binary], cwd=folder, env=environment, capture_output=True, timeout=30)
+    if run.returncode != 42:
+        raise SystemExit(f'callback_stack {args} no_locals: exit={run.returncode}, {run.stderr!r}')
+    print(f'callback_stack {args[0]} OK', flush=True)
+
+
+def check_many_imports(compiler, folder, args):
+    """Programs whose imports fill a page of slots, or two, with a function that C calls."""
+    source = (TESTS.parents[2] / 'compiler/backend/arm64/src/darwin.rt').read_text()
+    always = int(re.search(r'LIBSYSTEM_IMPORTS: \[&str; (\d+)\]', source)[1])
+    library = folder / 'libmany.dylib'
+    # The library has a `pthread_self` of its own, which the search for the thread's stack must not take.
+    (folder / 'many.c').write_text(
+        'unsigned long pthread_self(void) { return 7; }\n'
+        'unsigned long call(unsigned long (*function)(unsigned long)) { return function(41); }\n'
+        + ''.join(f'unsigned long f{i}(void) {{ return {i}; }}\n' for i in range(4096)))
+    sp.run(['cc', '-O1', '-w', '-fno-builtin', '-dynamiclib', '-install_name', library, '-o', library, folder / 'many.c'],
+           check=True, timeout=60)
+    # `call` and `pthread_self` take two slots, and what a function that C calls needs takes three.
+    for slots in (2048, 2049, 4096, 4097):
+        count = slots - always - 5
+        main = folder / 'many.rt'
+        main.write_text(
+            '#![targets("x86_64-linux")]\nunsafe extern "C" {\n    safe fn pthread_self() -> u64;\n'
+            '    safe fn call(function: extern "C" fn(u64) -> u64) -> u64;\n'
+            + ''.join(f'    safe fn f{i}() -> u64;\n' for i in range(count))
+            + '}\nextern "C" fn next(it: u64) -> u64 { it + 1 }\n'
+            'fn is_wrong(found: u64, wanted: u64) -> u64 { if found == wanted { 0 } else { 1 } }\n'
+            # Parts keep each function small.
+            + ''.join(f'#[inline(never)]\nfn part{part}() -> u64 {{\n    let mut wrong = 0;\n'
+                      + ''.join(f'    wrong += is_wrong(f{i}(), {i});\n' for i in range(part, min(part + 100, count)))
+                      + '    wrong\n}\n' for part in range(0, count, 100))
+            + 'fn main() -> std::process::ExitCode {\n    let mut wrong = is_wrong(pthread_self(), 7);\n'
+            + ''.join(f'    wrong += part{part}();\n' for part in range(0, count, 100))
+            + '    std::process::ExitCode::from(if wrong == 0 { call(next) as u8 } else { 1 })\n}\n')
+        if slots > 4096:
+            try:
+                build_with_library(compiler, folder, args, main, '--image', library, stderr=sp.PIPE)
+            except sp.CalledProcessError as error:
+                if b'more than 4096 dynamic imports' in error.stderr:
+                    continue
+                raise SystemExit(f'many_imports {args} {slots}: {error.stderr!r}')
+            raise SystemExit(f'many_imports {args} {slots}: it linked')
+        binary = build_with_library(compiler, folder, args, main, '--image', library)
+        run = sp.run([binary], cwd=folder, capture_output=True, timeout=30)
+        if run.returncode != 42:
+            raise SystemExit(f'many_imports {args} {slots}: exit={run.returncode}, {run.stderr!r}')
+    print(f'many_imports {args[0]} OK', flush=True)
+
+
 def check_debug_info(compiler, folder):
     """The ARM64 backend writes no line tables, so `-g` has to fail and not be ignored."""
     source = folder / 'debug_info.rt'
@@ -513,6 +627,10 @@ def main():
             check_foreign_thread(compiler, Path(temp), args)
             check_c_enums(compiler, Path(temp), args)
             check_c_pointers(compiler, Path(temp), args)
+            check_callback_stack(compiler, Path(temp), args)
+            check_many_imports(compiler, Path(temp), args)
+        # A plain dev build, which no other check has, puts a function's locals in other places.
+        check_callback_stack(compiler, Path(temp), ['--threads', '1'])
 
 
 if __name__ == '__main__':

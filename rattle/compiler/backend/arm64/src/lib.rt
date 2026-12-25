@@ -59,10 +59,10 @@ impl Arm64Os {
 
 use crate::arm64::{b_rel, bl_rel, movk, movz};
 use crate::buf::*;
-use crate::darwin::{DylibImport, LIBSYSTEM_IMPORTS};
+use crate::darwin::{DylibImport, LIBSYSTEM_IMPORTS, LIMIT_IMPORTS};
 use crate::data::{EncodedData, Interner};
 use crate::linux_runtime::linux_base_imports;
-use crate::macho::LayoutOffsets;
+use crate::macho::{LayoutOffsets, refuse_imports};
 use crate::runtime::rt_key;
 use base::ItemId;
 use codegen::Unit;
@@ -713,7 +713,12 @@ fn emit_program(
                 }
                 code_items.push((key, runtime::emit_thread_end(destroy, is_linux)));
             } else if key.id == RT_LOCALS_KEY {
-                bss_items.push((key, 8, 8));
+                bss_items.push((key, runtime::bytes_of_keys(is_linux), 8));
+            } else if key.id == RT_LIMIT {
+                code_items.push((key, runtime::emit_limit(imports.len() as u32)));
+                for symbol in LIMIT_IMPORTS {
+                    imports.push(DylibImport { symbol: String::from(symbol), ordinal: 1 });
+                }
             }
         } else if key.kind == KIND_SYSCALL {
             let Some(name) = interner.syscalls.get(key.id as usize) else {
@@ -748,8 +753,11 @@ fn emit_program(
                 interner.enqueue(rt_key(RT_ENTER));
                 interner.enqueue(rt_key(RT_THREAD_END));
                 interner.enqueue(rt_key(RT_LOCALS_KEY));
+                if !is_linux {
+                    interner.enqueue(rt_key(RT_LIMIT));
+                }
                 let buf = runtime::emit_export_trampoline(
-                    crossing, target, &mut types, is_linux, short_branches,
+                    crossing, key, target, &mut types, is_linux, short_branches,
                 )?;
                 code_items.push((key, buf));
                 continue;
@@ -845,8 +853,8 @@ fn emit_program(
         }
     }
 
-    if !is_linux && imports.len() > 2048 {
-        return Err(String::from("arm64: more than 2048 dynamic imports in GOT page"));
+    if !is_linux {
+        refuse_imports(&imports)?;
     }
 
     // 5. Compute section-relative offsets
@@ -978,6 +986,7 @@ fn emit_program(
             data_size,
             bss_size,
             locals_size,
+            imports.len(),
         )
     };
 
