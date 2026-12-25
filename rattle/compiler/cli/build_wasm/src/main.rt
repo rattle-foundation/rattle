@@ -127,7 +127,7 @@ fn build(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         }
         add_imports(&bodies, &mut imports);
         crates.push(bodies);
-        done.push(Compiled { name: String::from(name), types, layouts });
+        done.push(Compiled { name: String::from(symbol), types, layouts });
     }
     if !has_root {
         let name = arguments.crate_name;
@@ -213,8 +213,8 @@ fn check_no_main(bodies: &Bodies, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The functions of the host that a crate declares in its `extern "C"` blocks. One named `__wasi_NAME`, as in
-/// wasi-libc, is `NAME` of WASI Preview 1; any other is in the module `env`, under its own name.
+/// The functions of the host that a crate declares in its `extern "C"` blocks: each in the module `env`, under its own
+/// name, as Rust has it without `wasm_import_module`.
 fn add_imports(bodies: &Bodies, imports: &mut Vec<Import>) {
     for declared in bodies.declarations() {
         let Some(crossing) = crossing_of(declared) else {
@@ -224,15 +224,11 @@ fn add_imports(bodies: &Bodies, imports: &mut Vec<Import>) {
             continue;
         };
         let symbol = symbol.as_str();
-        let (module, name) = match symbol.strip_prefix("__wasi_") {
-            Some(name) => ("wasi_snapshot_preview1", name),
-            None => ("env", symbol),
-        };
         let adapter = object::foreign_id(foreign::adapter_name(crossing.name().as_str()).as_str());
         imports.push(Import {
             adapter,
-            module: String::from(module),
-            name: String::from(name),
+            module: String::from("env"),
+            name: String::from(symbol),
             header: crossing.header().clone(),
         });
     }
