@@ -5,7 +5,7 @@
 
 use crate::arguments::{TARGETS, parse_feature, parse_name};
 use crate::explanations::EXPLANATIONS;
-use driver::{Configuration, Tests};
+use driver::{Configuration, Platform, Tests};
 
 /// The answer, if that is what the command line asks for. A later word may be an option's value.
 #[unconfined]
@@ -72,11 +72,11 @@ fn alone(options: &[String], answer: Result<String, String>) -> Result<String, S
     }
 }
 
-/// Whether the target of this name, as `--target` spells it, is Windows.
-fn is_windows(target: &str) -> Result<bool, String> {
-    for &(name, is_windows) in TARGETS {
+/// The platform of the target that `--target` spells like this.
+fn platform_named(target: &str) -> Result<Platform, String> {
+    for &(name, platform) in TARGETS {
         if name == target {
-            return Ok(is_windows);
+            return Ok(platform);
         }
     }
     Err(format!("error: unknown target `{target}`"))
@@ -138,7 +138,9 @@ fn conditions(options: &[String]) -> Result<String, String> {
         }
     }
     configuration.has_debug_assertions = !without_debug_assertions.contains(&krate);
-    configuration.is_windows = is_windows(target)?;
+    let platform = platform_named(target)?;
+    configuration.is_windows = platform.is_windows();
+    configuration.is_web = matches!(platform, Platform::Web);
 
     let mut text = String::new();
     for setting in configuration.settings() {

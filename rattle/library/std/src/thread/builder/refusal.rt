@@ -1,0 +1,8 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The error number of a thread that could not be started. `refusal.wasm.rt` stands in for this file for
+//! WebAssembly.
+
+/// Linux's `EAGAIN`.
+pub(super) const REFUSED: i32 = 11;

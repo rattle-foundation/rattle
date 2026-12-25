@@ -63,3 +63,40 @@ fn a_crate_for_windows_has_windows_values() {
         assert!(holds(&configuration, setting.as_str()));
     }
 }
+
+/// Those of rustc's `wasm64-unknown-unknown`, which has no operating system.
+#[test]
+fn a_crate_for_webassembly_has_the_values_of_rustcs_target() {
+    let mut configuration = Configuration::without_features(Tests::Erased);
+    configuration.has_debug_assertions = false;
+    configuration.is_web = true;
+    let settings = configuration.settings();
+    assert_eq!(settings.len(), 19);
+    for on in [
+        "target_arch=\"wasm64\"",
+        "target_os=\"unknown\"",
+        "target_family=\"wasm\"",
+        "target_vendor=\"unknown\"",
+        "target_env=\"\"",
+        "target_pointer_width=\"64\"",
+        "target_endian=\"little\"",
+        "target_feature=\"bulk-memory\"",
+        "target_has_atomic=\"64\"",
+        "panic=\"abort\"",
+    ] {
+        assert!(holds(&configuration, on));
+        assert!(settings.contains(&String::from(on)));
+    }
+    for off in [
+        "unix",
+        "windows",
+        "target_arch=\"wasm32\"",
+        "target_arch=\"x86_64\"",
+        "target_os=\"linux\"",
+        "target_family=\"unix\"",
+        "target_feature=\"simd128\"",
+    ] {
+        assert!(!holds(&configuration, off));
+        assert!(!settings.contains(&String::from(off)));
+    }
+}

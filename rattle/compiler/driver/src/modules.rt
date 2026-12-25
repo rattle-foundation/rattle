@@ -355,6 +355,7 @@ impl Session {
     pub fn set_platform(&mut self, platform: Platform) {
         self.platform = platform;
         self.configuration.is_windows = platform.is_windows();
+        self.configuration.is_web = matches!(platform, Platform::Web);
     }
 
     /// Reads the root and every file that it leads to. An error comes with its file's path, and leaves

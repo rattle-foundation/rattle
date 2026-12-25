@@ -38,6 +38,9 @@ pub struct Configuration {
     pub has_lossy_casts: bool,
     /// Whether the crate is for Windows, so that `cfg` finds Windows' values of `target_os` and the rest.
     pub is_windows: bool,
+    /// Whether the crate is for WebAssembly, so that `cfg` finds the values of rustc's `wasm64-unknown-unknown`, a
+    /// target with no operating system. Not together with `is_windows`.
+    pub is_web: bool,
     /// Whether the crate's operators, indices and casts check at run time, as they do in the Rust dialect, and its
     /// panics print their message and place. Only a build that proves nothing says so.
     pub has_checks: bool,
@@ -58,6 +61,7 @@ impl Configuration {
             has_debug_assertions: true,
             has_lossy_casts: false,
             is_windows: false,
+            is_web: false,
             has_checks: false,
             edition: Configuration::NEWEST_EDITION,
             variables: Vec::new(),
@@ -67,8 +71,13 @@ impl Configuration {
 
     /// The conditions that hold in a file that can have any, as `cfg` takes them, in order.
     pub fn settings(&self) -> Vec<String> {
-        let family = if self.is_windows { "windows" } else { "unix" };
-        let mut settings = vec![String::from(family)];
+        let mut settings = Vec::new();
+        // WebAssembly's family has no word of its own, as in rustc.
+        if self.is_windows {
+            settings.push(String::from("windows"));
+        } else if !self.is_web {
+            settings.push(String::from("unix"));
+        }
         if self.has_debug_assertions {
             settings.push(String::from("debug_assertions"));
         }
@@ -104,7 +113,13 @@ impl Configuration {
 
     /// The values that depend on the operating system.
     fn os_values(&self) -> &'static [(&'static str, &'static str)] {
-        if self.is_windows { WINDOWS_VALUES } else { LINUX_VALUES }
+        if self.is_windows {
+            WINDOWS_VALUES
+        } else if self.is_web {
+            WEB_VALUES
+        } else {
+            LINUX_VALUES
+        }
     }
 
     fn has_feature(&self, name: &str) -> bool {
@@ -172,7 +187,7 @@ impl Conditions<'_> {
             "test" => self.configuration.tests == Tests::Kept,
             "debug_assertions" => self.has_debug_assertions(),
             "true" => true,
-            "unix" => !self.configuration.is_windows,
+            "unix" => !self.configuration.is_windows && !self.configuration.is_web,
             "windows" => self.configuration.is_windows,
             _ => false,
         })
@@ -183,7 +198,6 @@ impl Conditions<'_> {
 const SHARED_VALUES: &[(&str, &str)] = &[
     ("panic", "abort"),
     ("target_abi", ""),
-    ("target_arch", "x86_64"),
     ("target_endian", "little"),
     ("target_has_atomic", "16"),
     ("target_has_atomic", "32"),
@@ -195,6 +209,7 @@ const SHARED_VALUES: &[(&str, &str)] = &[
 
 /// Those of `x86_64-linux`, which are `x86_64-unknown-linux-gnu`'s but for `target_env`.
 const LINUX_VALUES: &[(&str, &str)] = &[
+    ("target_arch", "x86_64"),
     ("target_env", ""),
     ("target_family", "unix"),
     ("target_os", "linux"),
@@ -203,10 +218,30 @@ const LINUX_VALUES: &[(&str, &str)] = &[
 
 /// Those of `x86_64-windows`, which are `x86_64-pc-windows-msvc`'s, since the Windows work targets MSVC first.
 const WINDOWS_VALUES: &[(&str, &str)] = &[
+    ("target_arch", "x86_64"),
     ("target_env", "msvc"),
     ("target_family", "windows"),
     ("target_os", "windows"),
     ("target_vendor", "pc"),
+];
+
+/// The architecture of the WebAssembly target.
+const WEB_ARCH: &str = "wasm64";
+
+/// Those of WebAssembly, which are what `rustc --print cfg --target wasm64-unknown-unknown` says (rustc 1.100), but
+/// for the unstable `target_has_atomic_primitive_alignment`.
+const WEB_VALUES: &[(&str, &str)] = &[
+    ("target_arch", WEB_ARCH),
+    ("target_env", ""),
+    ("target_family", "wasm"),
+    ("target_feature", "bulk-memory"),
+    ("target_feature", "multivalue"),
+    ("target_feature", "mutable-globals"),
+    ("target_feature", "nontrapping-fptoint"),
+    ("target_feature", "reference-types"),
+    ("target_feature", "sign-ext"),
+    ("target_os", "unknown"),
+    ("target_vendor", "unknown"),
 ];
 
 fn has_value(configuration: &Configuration, name: &str, value: &str) -> bool {

@@ -1,0 +1,8 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A module has one thread. Rust's `std` answers `ErrorKind::Unsupported` there, which is what this number decodes
+//! to.
+
+/// Linux's `ENOSYS`.
+pub(super) const REFUSED: i32 = 38;
