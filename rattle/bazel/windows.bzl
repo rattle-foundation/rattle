@@ -9,7 +9,6 @@ that linker has no proofs, so it is a program of its own (`//compiler/cli/link_w
 
 load(":limits.bzl", "LIMIT_ATTRIBUTES", "is_for_windows")
 load(":malloc.bzl", "MALLOC_TUNING")
-load(":proofs.bzl", "crate_name")
 load(":rules.bzl", "CrateInfo")
 
 # The linker runs here, so it is built for Linux whatever the program is for.
@@ -22,12 +21,14 @@ _for_this_machine = transition(
 def _windows_executable_impl(ctx):
     if not is_for_windows(ctx):
         fail("%s needs `--//bazel:target=x86_64-windows`" % ctx.label)
+    # PROGRAM.crate is the crate `PROGRAM`.
+    name = ctx.attr.crate.label.name.partition(".")[0]
     objects, output = ctx.attr.crate[CrateInfo].unoptimized_objects, ctx.actions.declare_file(ctx.label.name + ".exe")
     ctx.actions.run(
         executable = ctx.executable._link_windows,
         arguments = [
             ctx.actions.args()
-                .add_all(["link", "--unproved", "--target", "x86_64-windows", "--crate-name", crate_name(ctx), "--output", output])
+                .add_all(["link", "--unproved", "--target", "x86_64-windows", "--crate-name", name, "--output", output])
                 .add_all(objects),
         ],
         inputs = objects,

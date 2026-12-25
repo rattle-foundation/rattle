@@ -1,0 +1,20 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:logic.bzl", "logic_test")
+
+# It gives `rattle` the target itself, so it runs in a build for Linux.
+logic_test(
+    name = "verdict_test",
+    size = "large",
+    compiler = "//bazel:rattle",
+    data = [
+        "sum.verdict.txt",
+        "//library/core:core_files",
+        "//tests/windows/proved/sum:sum_files",
+        "//tests/windows/proved/sum:variants.sh",
+        "//tests/windows/proved/winapi:winapi_files",
+    ],
+    logic = "//bazel:windows_logic",
+    program = "verdict.sh",
+)

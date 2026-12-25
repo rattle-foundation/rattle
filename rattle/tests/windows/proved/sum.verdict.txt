@@ -1,0 +1,46 @@
+this verdict is for x86_64-windows, and only for the MIR of `sum`: the MIR keeps `main`'s contract if each assumption below holds
+
+assumed, and not proved: the contract of each Windows function that the program calls
+
+axiom winapi::CreateFileW, of the symbol `CreateFileW`
+    // Its type is `fn(&'0 [u16; 16], u32, u32, usize, u32, u32, usize) -> usize`.
+    // It is called by Microsoft's x64 convention.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub fn CreateFileW(
+        name: &[u16; 16],
+        access: u32,
+        share: u32,
+        security: usize,
+        disposition: u32,
+        flags: u32,
+        template: usize,
+    ) -> usize
+        requires {
+            (get_elem? name.now 15 ≡ Some 0) × (share ≤ 7) × (security ≡ 0) × (1 ≤ disposition) × (disposition ≤ 5)
+            × (flags < 0x4000_0000) × (template ≡ 0)
+        }
+        ensures* { specs.open_file_unless types.INVALID_HANDLE result };
+
+axiom winapi::ReadFile, of the symbol `ReadFile`
+    // Its type is `fn(usize, &'0 mut [u8; 4096], u32, &'1 mut u32, usize) -> i32`.
+    // It is called by Microsoft's x64 convention.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub fn ReadFile(file: usize, buffer: &mut [u8; 4096], count: u32, read: &mut u32, overlapped: usize) -> i32
+        requires { (count ≤ 4096) × (overlapped ≡ 0) }
+        requires* { specs.open_file file }
+        ensures { ¬ (result ≡ pos 0) → read.new ≤ count }
+        ensures* { specs.open_file file };
+
+axiom winapi::CloseHandle, of the symbol `CloseHandle`
+    // Its type is `fn(usize) -> i32`.
+    // It is called by Microsoft's x64 convention.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub fn CloseHandle(object: usize) -> i32
+        requires* { specs.open_file object };
+
+Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+If one of them is false, this verdict says nothing.
+
+not proved: the backend, the linker, the runtime, Windows, and the bytes of any `sum.exe`, also of one that was made from the same source
+
+not said: anything about the command line or the environment. Where `main`'s contract speaks of its inputs, it speaks of empty ones.

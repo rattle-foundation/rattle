@@ -73,16 +73,16 @@ logic = rule(
 )
 
 def _logic_test_impl(ctx):
-    hashes = ctx.attr._logic[LogicInfo].hashes
+    hashes = ctx.attr.logic[LogicInfo].hashes
     words = ["LOGIC_HASHES=" + hashes.short_path, ctx.executable.program.short_path, '"$TEST_TMPDIR/cache"']
-    for name, root in ctx.attr._logic[LogicInfo].roots.items():
+    for name, root in ctx.attr.logic[LogicInfo].roots.items():
         words += [name, root.short_path.rpartition("/")[0]]
 
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     tools = [ctx.executable.compiler] if ctx.attr.compiler else []
     words = ["RATTLE=" + tool.short_path for tool in tools] + words
     ctx.actions.write(script, "#!/bin/sh\nexec env %s\n" % " ".join(words + ['"$@"']), is_executable = True)
-    return [DefaultInfo(executable = script, runfiles = ctx.runfiles([ctx.executable.program, hashes] + tools + ctx.files.data + ctx.files._logic))]
+    return [DefaultInfo(executable = script, runfiles = ctx.runfiles([ctx.executable.program, hashes] + tools + ctx.files.data + ctx.files.logic))]
 
 logic_test = rule(
     doc = "Runs a program on a folder for antt's cache, each library's name and folder, and then the test's args. Their list is in $LOGIC_HASHES.",
@@ -92,6 +92,6 @@ logic_test = rule(
         "compiler": attr.label(doc = "The program finds it in $RATTLE.", executable = True, cfg = "target"),
         "data": attr.label_list(allow_files = True),
         "program": attr.label(allow_files = True, executable = True, cfg = "target"),
-        "_logic": attr.label(default = "//bazel:linux_logic"),
+        "logic": attr.label(doc = "`//bazel:windows_logic` for a test of proofs for Windows.", default = "//bazel:linux_logic"),
     },
 )
