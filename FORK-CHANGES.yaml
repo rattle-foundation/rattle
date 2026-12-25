@@ -1597,3 +1597,4 @@ files:
   - {"path": "antt/docs/soundness-record.md", "change": "edited", "why": "Row E269 is shut: what it was, which releases, how it was found, which tests hold it"}
   - {"path": "rattle/tests/ffi/called/BUILD.bazel", "change": "edited", "why": "The status of a pass is 100, not 0, which a broken adapter can give by chance"}
   - {"path": "rattle/tests/ffi/called/callers.c", "change": "edited", "why": "A failed check ends the program from C, so no adapter can turn its number into a pass"}
+  - {"path": "rattle/bootstrap/notices.sh", "change": "edited", "why": "Keep each discovered notice path intact when copying it into the release tree"}
