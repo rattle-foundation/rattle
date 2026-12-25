@@ -510,9 +510,9 @@ impl Code {
     pub fn encode(&self, bytes: &mut Vec<u8>, links: &[u64], signatures: &[u32]) {
         for step in &self.steps {
             if step.op == ADDRESS {
-                bytes.push(CONSTANT_32 as u8);
+                bytes.push(CONSTANT_64 as u8);
                 let address = links[step.index as usize].wrapping_add(step.value);
-                signed_half(bytes, address);
+                signed(bytes, address.cast_signed());
                 continue;
             }
             if step.op >= VECTOR {

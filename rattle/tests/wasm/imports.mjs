@@ -1,23 +1,23 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// node imports.mjs MODULE: runs the module of imports/src/lib.rs under Node's WASI. It writes `Hello, world!`.
+// node imports.mjs MODULE: runs the module of imports/src/lib.rs, which calls two functions of JavaScript.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { WASI } from "node:wasi";
 
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 const imports = WebAssembly.Module.imports(module).map((it) => `${it.module}.${it.name}`);
-assert.deepEqual(imports.sort(), ["env.host_double", "wasi_snapshot_preview1.fd_write"]);
+assert.deepEqual(imports.sort(), ["env.host_double", "env.host_sum"]);
 
-const wasi = new WASI({ version: "preview1" });
-let asked = 0;
-const host_double = (number) => {
-  asked += 1;
-  return number * 2;
+let memory;
+const env = {
+  host_double: (number) => number * 2,
+  // A pointer and a `usize` arrive as `BigInt`.
+  host_sum: (at, count) =>
+    new Uint32Array(memory.buffer, Number(at), Number(count)).reduce((sum, it) => sum + BigInt(it), 0n),
 };
-const instance = new WebAssembly.Instance(module, { ...wasi.getImportObject(), env: { host_double } });
-wasi.start(instance);
-assert.equal(instance.exports.doubled_and_one(20), 41);
-assert.equal(asked, 1);
+const { exports } = new WebAssembly.Instance(module, { env });
+memory = exports.memory;
+assert.equal(exports.doubled_and_one(20), 41);
+assert.equal(exports.summed_by_the_host(), 15n);
 console.log("imports: ok");

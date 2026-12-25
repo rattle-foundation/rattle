@@ -102,11 +102,11 @@ pub fn write(
         }
     }
     let frame = parameters + locals.len() as u32;
-    locals.push(Kind::I32);
+    locals.push(Kind::I64);
     let code = Code::new();
     let mut writer = Writer { f, callees, symbols, facts, folds, homes, frame, code, refusal: None };
     if f.area > 0 {
-        writer.code.i32(f.area);
+        writer.code.i64(f.area.into());
         writer.code.help(Helper::Enter);
         writer.code.set(frame);
     }

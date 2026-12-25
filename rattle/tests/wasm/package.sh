@@ -2,9 +2,9 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 
-# package.sh COMPILER OUT: a compiler folder with which `cargo rattle build --target wasm32-unknown-unknown` writes
+# package.sh COMPILER OUT: a compiler folder with which `cargo rattle build --target wasm64-unknown-unknown` writes
 # modules: `rattle`, `build_wasm`, the standard library in `std/` and, built for WebAssembly, in
-# `std/wasm32-unknown-unknown/`. It is for trying the target out; it is not a release package, and nothing in it has a
+# `std/wasm64-unknown-unknown/`. It is for trying the target out; it is not a release package, and nothing in it has a
 # proof. COMPILER has to be of exactly these sources. It needs Cargo for antt, but no Bazel.
 set -euo pipefail
 
@@ -21,7 +21,7 @@ generate_sources
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/writer" "$work/native" "$work/web" "$out/std/wasm32-unknown-unknown"
+mkdir -p "$work/writer" "$work/native" "$work/web" "$out/std/wasm64-unknown-unknown"
 
 compile "$compiler" "$work/writer" compiler/cli/build_wasm
 link "$compiler" "$work/writer" build_wasm
@@ -41,6 +41,6 @@ keep() {
 
 compile "$compiler" "$work/native" library/std bodies
 keep "$work/native" "$out/std"
-TARGET=wasm32-unknown-unknown compile "$compiler" "$work/web" library/std bodies
-TARGET=wasm32-unknown-unknown keep "$work/web" "$out/std/wasm32-unknown-unknown"
+TARGET=wasm64-unknown-unknown compile "$compiler" "$work/web" library/std bodies
+TARGET=wasm64-unknown-unknown keep "$work/web" "$out/std/wasm64-unknown-unknown"
 echo "package: $out"

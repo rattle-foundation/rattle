@@ -149,8 +149,8 @@ impl Writer<'_> {
                 self.push_words(row, values);
                 if self.f.area > 0 {
                     self.code.get(self.frame);
-                    self.code.i32(self.f.area);
-                    self.code.op(ADD);
+                    self.code.i64(self.f.area.into());
+                    self.code.math(Kind::I64, ADD);
                     self.code.with(SET_GLOBAL, STACK_TOP);
                 }
                 self.code.give();

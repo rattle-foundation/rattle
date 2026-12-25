@@ -83,8 +83,16 @@ impl Statics {
         id: ItemId,
     ) -> Result<u64, String> {
         if id == ItemId::input_bounds() {
-            // No argument and no variable of the environment reaches the program yet.
-            return Ok(module.reserve(48, 8));
+            // No argument and no variable of the environment reaches the program: the bounds of the strings are empty,
+            // and `argv` and `envp` are each one null.
+            let at = module.reserve(64, 8);
+            let (strings, envp) = (at + 48, at + 56);
+            let mut bounds: Vec<u8> = Vec::new();
+            for bound in [strings, strings, strings, strings, envp, envp + 8] {
+                bounds.extend_from_slice(&bound.to_le_bytes());
+            }
+            module.put(at, bounds);
+            return Ok(at);
         }
         let missing = || String::from("a static that can't be found, or whose type can't");
         match tables.types.declaration(id) {

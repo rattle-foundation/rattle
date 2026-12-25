@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The host's functions, which the program declares in `extern "C"` blocks. The program's words are `i64`, and the
-//! host has numbers of each type, with pointers and `usize` of 32 bits: between the two is a function that converts.
-//! An address that doesn't fit in 32 bits stops the program before the host sees it.
+//! host has numbers of each type: between the two is a function that converts.
 
 use crate::Import;
 use crate::exports::{give, kind_of, number_of, take};

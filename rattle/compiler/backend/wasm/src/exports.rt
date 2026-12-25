@@ -3,13 +3,12 @@
 
 //! The functions that JavaScript calls. Each takes and gives what JavaScript has, and calls one of the program's.
 //!
-//! An address, a `usize` and an `isize` have 32 bits here. One that doesn't fit stops the program.
+//! An address, a `usize` and an `isize` have 64 bits, as the module's memory does: JavaScript has a `BigInt`.
 
 use crate::source::Source;
 use base::ItemId;
 use layout::{Kind as Form, Layouts};
-use mid_wasm::code::{Code, Kind, Name, Signature, Written, AND, EXTEND_16, EXTEND_8, EXTEND_S, NE};
-use mid_wasm::helpers::Helper;
+use mid_wasm::code::{Code, Kind, Name, Signature, Written, AND, EXTEND_16, EXTEND_8, NE};
 use mir::{Format, IntTy, Ty};
 use object::Symbol;
 
@@ -56,9 +55,6 @@ pub(crate) fn number_of(layouts: &Layouts<'_>, ty: Ty) -> Result<Option<Ty>, Str
         return Ok(None);
     }
     match layouts.kind(shape) {
-        Form::Scalar(Ty::Int(IntTy::U64 | IntTy::I64)) => {
-            Err(String::from("an export with a type around a number, which may be a `usize` or have 64 bits"))
-        }
         Form::Scalar(number) => Ok(Some(number)),
         _ => Err(String::from("an export that takes or gives something else than a number")),
     }
@@ -67,7 +63,7 @@ pub(crate) fn number_of(layouts: &Layouts<'_>, ty: Ty) -> Result<Option<Ty>, Str
 /// How JavaScript has a number of this type.
 pub(crate) fn kind_of(number: Ty) -> Result<Kind, String> {
     match number {
-        Ty::Int(IntTy::U64 | IntTy::I64) => Ok(Kind::I64),
+        Ty::Int(IntTy::U64 | IntTy::I64) | Ty::Usize | Ty::Isize | Ty::RawPointer | Ty::NonNull => Ok(Kind::I64),
         Ty::Int(IntTy::U128 | IntTy::I128) => Err(String::from("an export that takes or gives a number of 128 bits")),
         Ty::Float(Format::Binary32) | Ty::MaybeNan(Format::Binary32) => Ok(Kind::F32),
         Ty::Float(Format::Binary64) | Ty::MaybeNan(Format::Binary64) => Ok(Kind::F64),
@@ -78,10 +74,6 @@ pub(crate) fn kind_of(number: Ty) -> Result<Kind, String> {
 /// Makes the program's word of what JavaScript gave, which may have more bits than the type.
 pub(crate) fn take(code: &mut Code, number: Ty, kind: Kind) {
     match number {
-        Ty::Isize => {
-            code.op(EXTEND_S);
-            return;
-        }
         Ty::Bool => {
             code.i32(0);
             code.op(NE);
@@ -102,8 +94,6 @@ pub(crate) fn take(code: &mut Code, number: Ty, kind: Kind) {
 /// The other way.
 pub(crate) fn give(code: &mut Code, number: Ty, kind: Kind) {
     match number {
-        Ty::Usize | Ty::RawPointer | Ty::NonNull => code.help(Helper::Narrow),
-        Ty::Isize => code.help(Helper::NarrowSigned),
         Ty::Int(IntTy::I8) => {
             code.convert(W, kind);
             code.op(EXTEND_8);

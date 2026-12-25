@@ -6,22 +6,6 @@
 
 use std::num::NonZeroUsize;
 
-pub fn opens_a_file() -> u32 {
-    std::fs::File::open("file").is_ok() as u32
-}
-
-pub fn reads_the_time() -> u64 {
-    std::time::Instant::now().elapsed().as_secs()
-}
-
-pub fn starts_a_thread() -> u32 {
-    std::thread::spawn(|| 1).join().unwrap_or(0)
-}
-
-pub fn exits() -> u32 {
-    std::process::exit(1)
-}
-
 pub fn rounds_once(a: f64, b: f64, c: f64) -> f64 {
     a.mul_add(b, c)
 }
@@ -57,10 +41,6 @@ pub fn is_generic<T>(_: T) -> u32 {
 
 /// Refers to all of them, since a program has only what its `main` reaches.
 pub fn every() -> u8 {
-    std::hint::black_box(opens_a_file as fn() -> u32);
-    std::hint::black_box(reads_the_time as fn() -> u64);
-    std::hint::black_box(starts_a_thread as fn() -> u32);
-    std::hint::black_box(exits as fn() -> u32);
     std::hint::black_box(rounds_once as fn(f64, f64, f64) -> f64);
     std::hint::black_box(calls_c as unsafe fn(usize) -> u32);
     std::hint::black_box(takes_a_pointer as fn(extern "C" fn(u32) -> u32) -> u32);

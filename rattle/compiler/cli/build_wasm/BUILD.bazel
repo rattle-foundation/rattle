@@ -3,7 +3,7 @@
 
 load("//bazel:rules.bzl", "rattle_binary")
 
-# `build --unproved --target wasm32-unknown-unknown`. It has no proofs and no verdict, and the programs that have
+# `build --unproved --target wasm64-unknown-unknown`. It has no proofs and no verdict, and the programs that have
 # a verdict (`rattle`, `bootstrap`, `verified`) don't reach `//compiler/backend/wasm`.
 rattle_binary(
     name = "build_wasm",

@@ -199,7 +199,7 @@ mir, bodies, expand, test-list, contract-list, and object with --baseline or -O3
                     convention. The other programs refuse the target. For object -O3 it only makes
                     the optimizing generator keep nothing below the stack pointer, since Windows
                     has no red zone; the bodies it reads are those of `bodies --target x86_64-windows`.
-                    For wasm32-unknown-unknown, a file NAME.wasm.rt takes the place of NAME.rt. `build`
+                    For wasm64-unknown-unknown, a file NAME.wasm.rt takes the place of NAME.rt. `build`
                     writes a WebAssembly module of a library (with --unproved, and only in the program
                     `build_wasm`, compiler/cli/build_wasm), which no theorem covers; `rattle` refuses it
 
@@ -704,13 +704,13 @@ impl<'a> Arguments<'a> {
             Platform::Web => {
                 if matches!(self.step, Step::Object | Step::Link) {
                     return Err(String::from(
-                        "error: this step writes x86-64 code, so it takes no `--target wasm32-unknown-unknown`; a WebAssembly module is written by `build`",
+                        "error: this step writes x86-64 code, so it takes no `--target wasm64-unknown-unknown`; a WebAssembly module is written by `build`",
                     ));
                 }
                 if matches!(self.step, Step::Build) {
                     self.check_web_build()?;
                 }
-                "wasm32-unknown-unknown"
+                "wasm64-unknown-unknown"
             }
         };
         match self.step {
@@ -786,7 +786,7 @@ impl<'a> Arguments<'a> {
         } else {
             return Ok(());
         };
-        Err(format!("error: `build --target wasm32-unknown-unknown` writes a WebAssembly module, so it takes no `{unused}`"))
+        Err(format!("error: `build --target wasm64-unknown-unknown` writes a WebAssembly module, so it takes no `{unused}`"))
     }
 
     fn check_processor(&self) -> Result<(), String> {
@@ -1238,7 +1238,7 @@ fn parse_processor(word: &str) -> Result<bool, String> {
 pub(crate) const TARGETS: &[(&str, Platform)] = &[
     ("x86_64-linux", Platform::Linux),
     ("x86_64-windows", Platform::Windows),
-    ("wasm32-unknown-unknown", Platform::Web),
+    ("wasm64-unknown-unknown", Platform::Web),
 ];
 
 fn parse_target(word: &str) -> Result<Platform, String> {
@@ -1246,6 +1246,11 @@ fn parse_target(word: &str) -> Result<Platform, String> {
         if name == word {
             return Ok(platform);
         }
+    }
+    if word == "wasm32-unknown-unknown" {
+        return Err(String::from(
+            "error: `wasm32-unknown-unknown` isn't built yet, since the library is proved for a `usize` of 64 bits; use `wasm64-unknown-unknown`",
+        ));
     }
     Err(format!("error: unknown target `{word}`"))
 }

@@ -4,7 +4,7 @@
 //! The file: its functions and their numbers, the bytes in memory, the exports.
 
 use base::ItemId;
-use mid_wasm::code::{signed_half, unsigned, Code, Kind, Signature, Step, Written, ADDRESS, CALL, REPORTED};
+use mid_wasm::code::{signed, unsigned, Code, Kind, Signature, Step, Written, ADDRESS, CALL, REPORTED};
 use mid_wasm::helpers::Helper;
 use object::{Runtime, Symbol};
 use std::collections::HashMap;
@@ -259,7 +259,8 @@ impl Module {
         let top = floor.saturating_add(STACK);
         // The heap asks for its own pages, so memory ends with the stack.
         let pages = top.saturating_add(65535) >> 16;
-        if pages > 65536 {
+        // The most that a browser gives a memory of 64 bits: 16 GiB.
+        if pages > 1 << 18 {
             return Err(String::from("error: the program's data doesn't fit in the memory of WebAssembly"));
         }
 
@@ -313,14 +314,15 @@ impl Module {
             add(&mut file, 4, &table);
         }
 
-        let mut memory: Vec<u8> = vec![1, 0];
+        // One memory, with addresses of 64 bits and no greatest size.
+        let mut memory: Vec<u8> = vec![1, 0x04];
         unsigned(&mut memory, pages);
         add(&mut file, 5, &memory);
 
         // The stack's top, how much of the report is written, and where it is. Only the last one is a constant.
         let mut globals: Vec<u8> = vec![3];
         for (value, can_change) in [(top, 1), (0, 1), (LOWEST, 0)] {
-            globals.push(0x7f);
+            globals.push(0x7e);
             globals.push(can_change);
             add_address(&mut globals, value);
         }
@@ -342,7 +344,8 @@ impl Module {
 
         if !self.pointed.is_empty() {
             let mut elements: Vec<u8> = vec![1, 0];
-            add_address(&mut elements, 1);
+            // The table's indices have 32 bits: `i32.const 1`.
+            elements.extend_from_slice(&[0x41, 1, 0x0b]);
             unsigned(&mut elements, self.pointed.len() as u64);
             for row in &self.pointed {
                 unsigned(&mut elements, numbers[*row as usize] as u64);
@@ -516,8 +519,8 @@ fn add_locals(body: &mut Vec<u8>, locals: &[Kind]) {
 
 /// Writes an address as the expression that a section wants.
 fn add_address(section: &mut Vec<u8>, at: u64) {
-    section.push(0x41);
-    signed_half(section, at);
+    section.push(0x42);
+    signed(section, at.cast_signed());
     section.push(0x0b);
 }
 

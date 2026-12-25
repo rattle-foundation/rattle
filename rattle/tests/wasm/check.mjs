@@ -10,8 +10,6 @@ import { readFileSync } from "node:fs";
 
 const [modulePath, expectedPath] = process.argv.slice(2);
 const module = new WebAssembly.Module(readFileSync(modulePath));
-const PAGE = 65536;
-const END = 1n << 32n;
 let failures = 0;
 let checks = 0;
 
@@ -37,7 +35,8 @@ function ends(action) {
 }
 
 function report(exports) {
-    const bytes = new Uint8Array(exports.memory.buffer, exports.report.value, exports.report_bytes.value);
+    const at = Number(exports.report.value);
+    const bytes = new Uint8Array(exports.memory.buffer, at, Number(exports.report_bytes.value));
     return new TextDecoder().decode(bytes);
 }
 
@@ -76,7 +75,7 @@ function reports() {
     check("nothing to report at the start", report(exports), "");
     check("printing", ends(() => exports.stops(4)), "returns");
     check("only standard error is reported", report(exports), "a warning");
-    exports.report_bytes.value = 0;
+    exports.report_bytes.value = 0n;
     exports.stops(4);
     check("the page can empty the report", report(exports), "a warning");
 
@@ -84,44 +83,45 @@ function reports() {
     check("a wait that nothing ends", ends(() => start().stops(5)), "stops");
 }
 
-// The memory has its greatest size, so that the last address is 2^32 - 1.
+// Addresses have 64 bits. What is beyond the memory stops the program, and never wraps into it.
 function addresses() {
     const exports = start();
-    exports.memory.grow(PAGE - exports.memory.buffer.byteLength / PAGE);
-    check("size of the memory", BigInt(exports.memory.buffer.byteLength), END);
+    exports.memory.grow(1n);
+    const END = BigInt(exports.memory.buffer.byteLength);
     const view = new DataView(exports.memory.buffer);
-    const last = Number(END) - 8;
-    view.setBigUint64(last, 77n, true);
+    view.setBigUint64(Number(END) - 8, 77n, true);
     const reads = (name, at, index, expected) => {
         let actual;
         const end = ends(() => (actual = exports.read(at, index)));
         check(`read ${name}`, end === "stops" ? end : actual, expected);
     };
     // `read` takes the 8 bytes at `at` + 16 * `index` + 8.
-    reads("with its end at 2^32", END - 16n, 0n, 77n);
-    reads("with its end at 2^32, by the index", END - 48n, 2n, 77n);
+    reads("the last word", END - 16n, 0n, 77n);
+    reads("the last word, by the index", END - 48n, 2n, 77n);
     reads("one byte beyond the end", END - 15n, 0n, "stops");
-    reads("from 2^32 on, by the offset", END - 8n, 0n, "stops");
-    reads("from 2^32 on, by the index", END - 16n, 1n, "stops");
-    reads("above 2^32", END + 65536n, 0n, "stops");
-    reads("far above 2^32", (1n << 40n) + 65536n, 0n, "stops");
+    reads("from the end on, by the offset", END - 8n, 0n, "stops");
+    reads("from the end on, by the index", END - 16n, 1n, "stops");
+    reads("2^32 above the last word", END - 16n + (1n << 32n), 0n, "stops");
+    reads("far above", 1n << 40n, 0n, "stops");
     reads("where 64 bits end", (1n << 64n) - 16n, 0n, "stops");
     reads("where the offset passes 64 bits", (1n << 64n) - 8n, 0n, "stops");
 
-    const source = PAGE + 4096;
+    // The report's buffer: nothing uses it here.
+    const source = Number(exports.report.value);
     const bytes = new Uint8Array(exports.memory.buffer);
+    bytes.set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], source);
     const copies = (name, from, to, size, expected) =>
         check(`copy ${name}`, ends(() => exports.copy(from, to, size)), expected);
     const text = bytes.slice(source, source + 16).join();
-    copies("with its end at 2^32", BigInt(source), END - 16n, 16n, "returns");
+    copies("to the end of the memory", BigInt(source), END - 16n, 16n, "returns");
     check("copied bytes", bytes.slice(Number(END) - 16).join(), text);
     copies("from the end of the memory", END - 16n, END - 32n, 16n, "returns");
     copies("one byte too long", BigInt(source), END - 16n, 17n, "stops");
-    copies("of nothing to 2^32", BigInt(source), END, 0n, "returns");
-    copies("of nothing from 2^32", END, BigInt(source), 0n, "returns");
-    copies("to 2^32", BigInt(source), END, 1n, "stops");
-    copies("above 2^32", BigInt(source), END + 65536n, 8n, "stops");
-    copies("of 2^32 bytes and 8", BigInt(source), BigInt(source), END + 8n, "stops");
+    copies("of nothing to the end", BigInt(source), END, 0n, "returns");
+    copies("of nothing from the end", END, BigInt(source), 0n, "returns");
+    copies("to the end", BigInt(source), END, 1n, "stops");
+    copies("2^32 too high", BigInt(source), END - 16n + (1n << 32n), 8n, "stops");
+    copies("of more than the memory", BigInt(source), BigInt(source), END + 8n, "stops");
 }
 
 // The backend places each thread local once, and `std`'s allocator has its lists there. So no other thread may run in

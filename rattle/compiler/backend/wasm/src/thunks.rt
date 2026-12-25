@@ -8,7 +8,6 @@ use crate::source::Source;
 use base::ItemId;
 use layout::{Kind as Form, Layouts};
 use mid_wasm::code::{Code, Kind, Name, Signature, Written, ADD, OR, SHL};
-use mid_wasm::helpers::Helper;
 use mir::{IntTy, Ty};
 use object::Symbol;
 use x64_backend::Passing;
@@ -82,7 +81,6 @@ fn add_word(code: &mut Code, address: u32, offset: u32, size: u32) {
             code.i64((offset + done) as u64);
             code.math(W, ADD);
         }
-        code.help(Helper::Narrow);
         code.load(8 * part, W, 0);
         if done > 0 {
             code.i64(8 * done as u64);

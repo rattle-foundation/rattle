@@ -181,7 +181,7 @@ impl Writer<'_> {
             Inst::Address { at, .. } => {
                 let name = if at == 0 { Name::Pool } else { Name::Item(self.symbols[(at - 1) as usize]) };
                 self.code.address(name, 0);
-                Kind::I32
+                Kind::I64
             }
             Inst::Three { op, a, b, c, .. } => self.compute_three(row, op, a, b, c),
             Inst::Lanes { op, w, lhs, rhs, .. } => self.compute_lanes(row, op, w, lhs, rhs),

@@ -6,7 +6,7 @@
 
 use crate::code::{
     STACK_TOP,
-    Code, Kind, Name, Signature, Written, ADD, AND, COPY, DIV_U, EQ, EQZ, EXTEND_S, EXTEND_U, FLOAT_ADD, FLOAT_COPYSIGN,
+    Code, Kind, Name, Signature, Written, ADD, AND, COPY, DIV_U, EQ, EQZ, EXTEND_U, FLOAT_ADD, FLOAT_COPYSIGN,
     FLOAT_LT, FLOAT_TRUNC, GET_GLOBAL, GE_U, IF, LOOP, LT_U, MUL, NE, OR, REM_U, ROTL, SELECT, SET_GLOBAL, SHL, SHR_S,
     SHR_U, SUB, TRUNC_SAT, WRAP, XOR,
 };
@@ -18,10 +18,6 @@ use mid::{Cond, VectorOp};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Helper {
-    /// Makes an address one of 32 bits, or stops the program if it doesn't fit.
-    Narrow,
-    /// The same for a signed number.
-    NarrowSigned,
     /// Reserves a frame of this many bytes, or stops the program if the stack has no room.
     Enter,
     MulHigh,
@@ -66,7 +62,6 @@ impl Helper {
         let float = |f: Float| if let Float::F32 = f { 0u32 } else { 1u32 };
         let size = |s: Size| if let Size::S32 = s { 0u32 } else { 1u32 };
         match self {
-            Helper::Narrow => 0,
             Helper::Enter => 1,
             Helper::MulHigh => 2,
             Helper::MulHighSigned => 3,
@@ -79,7 +74,6 @@ impl Helper {
             Helper::Rest => 10,
             Helper::CopyBytes => 11,
             Helper::Reciprocal(s) => 12 + size(s),
-            Helper::NarrowSigned => 20,
             Helper::Round(f) => 14 + float(f),
             Helper::ToInteger(f, s) => 16 + 2 * float(f) + size(s),
             Helper::ShiftLanes(op, w) => {
@@ -100,8 +94,7 @@ impl Helper {
 
     pub fn signature(self) -> Signature {
         match self {
-            Helper::Narrow | Helper::NarrowSigned => Signature::new(&[W], &[Kind::I32]),
-            Helper::Enter => Signature::new(&[Kind::I32], &[Kind::I32]),
+            Helper::Enter => Signature::new(&[W], &[W]),
             Helper::MulHigh
             | Helper::MulHighSigned
             | Helper::Deposit
@@ -129,19 +122,6 @@ impl Helper {
         let mut code = Code::new();
         let mut locals: Vec<Kind> = Vec::new();
         match self {
-            Helper::Narrow => write_narrow(&mut code),
-            Helper::NarrowSigned => {
-                code.get(0);
-                code.get(0);
-                code.op(WRAP);
-                code.op(EXTEND_S);
-                code.test(W, NE);
-                let _ = code.open(IF);
-                code.trap();
-                code.close();
-                code.get(0);
-                code.op(WRAP);
-            }
             Helper::Enter => write_enter(&mut code),
             Helper::MulHigh => write_mul_high(&mut code, &mut locals),
             Helper::MulHighSigned => write_mul_high_signed(&mut code),
@@ -189,11 +169,10 @@ impl Helper {
             Helper::Choose(cond) => lanes::write_choose(&mut code, cond),
             Helper::CopyWords(count) => write_copy_words(&mut code, &mut locals, count),
             Helper::CopyBytes => {
-                for at in 0..2 {
-                    code.get(at);
-                    code.help(Helper::Narrow);
-                }
+                code.get(0);
+                code.get(1);
                 code.get(2);
+                code.op(EXTEND_U);
                 code.with(COPY, 0);
             }
         }
@@ -201,32 +180,19 @@ impl Helper {
     }
 }
 
-fn write_narrow(code: &mut Code) {
-    code.get(0);
-    code.i64(32);
-    code.math(W, SHR_U);
-    code.i64(0);
-    code.test(W, NE);
-    code.open(IF);
-    code.trap();
-    code.close();
-    code.get(0);
-    code.op(WRAP);
-}
-
 fn write_enter(code: &mut Code) {
     // The room is the top's distance from the lowest address, which is never negative.
     code.with(GET_GLOBAL, STACK_TOP);
     code.address(Name::StackEnd, 0);
-    code.op(SUB);
+    code.math(W, SUB);
     code.get(0);
-    code.op(LT_U);
+    code.test(W, LT_U);
     code.open(IF);
     code.trap();
     code.close();
     code.with(GET_GLOBAL, STACK_TOP);
     code.get(0);
-    code.op(SUB);
+    code.math(W, SUB);
     code.tee(0);
     code.with(SET_GLOBAL, STACK_TOP);
     code.get(0);
@@ -494,10 +460,9 @@ fn write_atomic(code: &mut Code, locals: &mut Vec<Kind>, helper: Helper, w: Widt
     let (bits, kind) = (width_bits(w), word_kind(w));
     let count: u32 = if let Helper::AtomicCompareSwap(_) = helper { 3 } else { 2 };
     let (place, old) = (count, count + 1);
-    locals.push(Kind::I32);
+    locals.push(W);
     locals.push(kind);
     code.get(0);
-    code.help(Helper::Narrow);
     code.tee(place);
     code.load(bits, kind, 0);
     code.set(old);
@@ -528,11 +493,10 @@ fn write_atomic(code: &mut Code, locals: &mut Vec<Kind>, helper: Helper, w: Widt
 
 fn write_copy_words(code: &mut Code, locals: &mut Vec<Kind>, count: u32) {
     let (to, from, first) = (2u32, 3u32, 4u32);
-    locals.push(Kind::I32);
-    locals.push(Kind::I32);
+    locals.push(W);
+    locals.push(W);
     for (address, place) in [(0u32, to), (1u32, from)] {
         code.get(address);
-        code.help(Helper::Narrow);
         code.set(place);
     }
     for at in 0..count {

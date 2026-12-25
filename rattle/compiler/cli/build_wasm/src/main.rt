@@ -1,12 +1,12 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `build_wasm`: `build --unproved --target wasm32-unknown-unknown`, which writes a WebAssembly module of a library.
+//! `build_wasm`: `build --unproved --target wasm64-unknown-unknown`, which writes a WebAssembly module of a library.
 //! **Nothing here is proved**, and the compiler's programs that have a verdict (`rattle`, `bootstrap`, `verified`)
 //! don't reach the code that this calls (`compiler/backend/wasm`): they refuse to build for the target and name this
 //! program.
 //!
-//!     build_wasm build --unproved --target wasm32-unknown-unknown --crate-name app --output app.wasm
+//!     build_wasm build --unproved --target wasm64-unknown-unknown --crate-name app --output app.wasm
 //!         --library-crates core,os,access,heap,global,alloc,free_lists,std core=... std=...,core,... app=src/lib.rs,std
 //!
 //! It takes the words of `rattle build`: each NAME=ROOT[,DEPENDENCY]..., dependencies first, where ROOT may be the
@@ -64,7 +64,7 @@ fn run() -> Result<(), String> {
     let arguments = Arguments::parse(&words)?;
     if !matches!(arguments.step, Step::Build) || !matches!(arguments.platform, Platform::Web) {
         return Err(String::from(
-            "error: this program does one step, `build --unproved --target wasm32-unknown-unknown`",
+            "error: this program does one step, `build --unproved --target wasm64-unknown-unknown`",
         ));
     }
     disk::remove_old_output(arguments.output)?;
