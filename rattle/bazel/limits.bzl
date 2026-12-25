@@ -37,9 +37,31 @@ LIMITS = [
     "search_depth",
 ]
 
+_TargetInfo = provider(doc = "What a build is for.", fields = ["is_windows"])
+
+def _target_impl(ctx):
+    value = ctx.build_setting_value
+    if value not in ["x86_64-linux", "x86_64-windows"]:
+        fail("%s has to be x86_64-linux or x86_64-windows" % ctx.label)
+    return _TargetInfo(is_windows = value == "x86_64-windows")
+
+target = rule(
+    doc = "What every crate of the build is for. For Windows a proved program gets a verdict about its MIR, and no executable.",
+    implementation = _target_impl,
+    build_setting = config.string(flag = True),
+)
+
 LIMIT_ATTRIBUTES = {
     "_limits": attr.label_list(default = ["//bazel:" + name for name in LIMITS]),
+    "_target": attr.label(default = "//bazel:target"),
 }
+
+def is_for_windows(ctx):
+    return ctx.attr._target[_TargetInfo].is_windows
+
+def target_words(ctx):
+    """Nothing for Linux, so that its builds are what they were."""
+    return ["--target", "x86_64-windows"] if is_for_windows(ctx) else []
 
 def limit_words(ctx, max_type_depth = -1):
     """A `max_type_depth` that isn't negative takes the place of the build's."""

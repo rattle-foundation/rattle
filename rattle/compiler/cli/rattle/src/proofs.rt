@@ -626,6 +626,30 @@ pub fn conditional_verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(),
     crate::hosted::write_executable(arguments, &verdict, ids, &described, pool)
 }
 
+/// For a program that calls Windows. No executable comes of it, since no theorem would cover one: the output is the
+/// text that says what is assumed, and what is not proved.
+#[unconfined]
+pub fn windows_verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
+    let (prover, known) = start(arguments)?;
+    let (theorems, proved, ids) = read_theorems(arguments, &known, pool)?;
+
+    let verdict = prover
+        .check_assuming(theorems, &proved, arguments.crate_name, arguments.limits)
+        .map_err(without_sources)?;
+    axioms::check(&arguments.axioms, verdict.imports())?;
+    let described = prover
+        .describe_axioms(verdict.axioms())
+        .map_err(without_sources)?;
+    ids.with_own()?;
+    note_limits(verdict.limits())?;
+
+    let text = axioms::for_windows(arguments.crate_name, verdict.imports(), &described);
+    disk::note(text.trim_end())?;
+    disk::write(arguments.output, text.as_bytes())
+}
+
 /// This and the notes come before the executable, so that none is left without them.
 #[never_panics]
 #[unconfined]

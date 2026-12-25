@@ -217,7 +217,8 @@ fn find_imports(theorems: &[Theorem], is_windows: bool) -> Result<Vec<Import>, V
         }
     }
     if errors.is_empty() && imports.is_empty() {
-        Err(vec![Error::NoImports])
+        // On Linux the other verdict is for such a program. Windows has none.
+        Err(vec![if is_windows { Error::LinuxOnly } else { Error::NoImports }])
     } else if errors.is_empty() {
         Ok(imports)
     } else {

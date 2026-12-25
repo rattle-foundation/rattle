@@ -10,7 +10,7 @@ changes which thread locals a function needs.
 """
 
 load(":checked.bzl", "CHECKED_ATTRIBUTES", "actions_for")
-load(":limits.bzl", "limit_words")
+load(":limits.bzl", "is_for_windows", "limit_words", "target_words")
 load(":logic.bzl", "LogicInfo", unchecked_logic = "logic")
 load(":malloc.bzl", "MALLOC_TUNING")
 
@@ -155,18 +155,24 @@ def _checked(target):
         fail("%s isn't checked; declare it with rattle_logic" % target.label)
     return target[LogicInfo]
 
-def logic_for(ctx, step, windows = False):
+def logic_for(ctx, step):
     """A verdict always has our Linux, so it takes the program's logic only if that adds to ours.
 
-    A verdict about a Windows program takes the proofs about Windows in that place. No rule asks for one yet.
+    A verdict about a Windows program takes the proofs about Windows in that place. A logic with more libraries
+    adds to our Linux, so it would lose them there.
     """
+    windows = is_for_windows(ctx)
     own, platform = _checked(ctx.attr.logic), _checked(ctx.attr._windows_logic if windows else ctx.attr._linux_logic)
-    return platform if step == "verdict" and platform.hashes not in own.bases else own
+    if step != "verdict" or platform.hashes in own.bases:
+        return own
+    if windows and _checked(ctx.attr._linux_logic).hashes in own.bases:
+        fail("%s has a `logic` of its own, which no verdict for Windows takes yet" % ctx.label)
+    return platform
 
-def _run_step(ctx, step, arguments, inputs, other_outputs = [], extension = None, windows = False):
+def _run_step(ctx, step, arguments, inputs, other_outputs = [], extension = None):
     output = ctx.actions.declare_file("%s.%s" % (ctx.label.name, extension or step))
-    logic = logic_for(ctx, step, windows)
-    arguments = ["--checked-logic", logic.checked.path] + limits_for(ctx, step) + arguments
+    logic = logic_for(ctx, step)
+    arguments = ["--checked-logic", logic.checked.path] + limits_for(ctx, step) + target_words(ctx) + arguments
 
     # antt trusts the cache beside a step's output. Declaring it has Bazel empty it first.
     cache = ctx.actions.declare_directory(output.basename + ".cache")
@@ -292,11 +298,11 @@ def prove_crate(ctx, interfaces, codegen_interfaces, is_shared):
         theorems = depset([linked], transitive = [dep.theorems for dep in deps], order = "postorder"),
     )
 
-def prove_and_compile(ctx, proof, options, bodies, other_inputs = [], other_outputs = [], windows = False):
+def prove_and_compile(ctx, proof, options, bodies, other_inputs = [], other_outputs = []):
     """Checks `main`'s contract of the whole program, and compiles the proved MIR. `bodies` only guide the optimizer. Returns the executable's File."""
     theorems = proof.theorems.to_list()
     hints = [word for file in bodies for word in ["--bodies", file.path]]
-    return _run_step(ctx, "verdict", options + _processor(ctx) + hints + [file.path for file in theorems], bodies + theorems + other_inputs, other_outputs, windows = windows)
+    return _run_step(ctx, "verdict", options + _processor(ctx) + hints + [file.path for file in theorems], bodies + theorems + other_inputs, other_outputs)
 
 PROOF_ATTRIBUTES = CHECKED_ATTRIBUTES | {
     "axioms": attr.string_list(doc = "The axioms that its specs and proofs may use: `Prim.Axiom.lem`, `Prim.Axiom.ac` or those of its logic's libraries. It needs all that its dependencies list."),

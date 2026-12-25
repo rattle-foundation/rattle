@@ -63,13 +63,9 @@ for level in "" --baseline -O3 "--incremental"; do
     [[ ! -e app.build ]]
 done
 
-# A step that makes or checks a proof refuses it, and says why.
-for proof in contracts theorem; do
-    refuses 'makes or checks a proof' $proof --target x86_64-windows twin/app.rt
-done
-for proof in typing verdict logic; do
-    refuses 'makes or checks a proof' $proof --target x86_64-windows
-done
+# A proof's steps take it, but a verdict for it makes no executable. The logic has no target.
+refuses 'about the program' verdict --target x86_64-windows --mir plain.linux
+refuses 'the same for each target' logic --target x86_64-windows
 # So does a step that reads no source.
 refuses 'reads no source' export --target x86_64-windows plain.linux
 # `object` takes it only with a back end that makes Windows code, and says so.

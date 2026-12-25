@@ -65,6 +65,26 @@ pub fn list(imports: &[Import], of_logic: &[String]) -> String {
     text
 }
 
+/// The whole text of a verdict for Windows, which has no executable to stand beside.
+#[never_panics]
+pub fn for_windows(krate: &str, imports: &[Import], of_logic: &[String]) -> String {
+    let mut text = format!(
+        "this verdict is for x86_64-windows, and only for the MIR of `{krate}`: the MIR keeps `main`'s contract if each assumption below holds\n\nassumed, and not proved: the contract of each Windows function that the program calls\n\n"
+    );
+    for import in imports {
+        describe(import, &mut text);
+    }
+    text.push_str("Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.\nIf one of them is false, this verdict says nothing.\n\n");
+    text.push_str(&format!(
+        "not proved: the backend, the linker, the runtime, Windows, and the bytes of any `{krate}.exe`, also of one that was made from the same source\n\nnot said: anything about the command line or the environment. Where `main`'s contract speaks of its inputs, it speaks of empty ones.\n"
+    ));
+    if !of_logic.is_empty() {
+        text.push('\n');
+        text.push_str(&list_of_logic(of_logic));
+    }
+    text
+}
+
 #[never_panics]
 pub fn list_of_logic(descriptions: &[String]) -> String {
     let mut text = format!("{LOGIC_HEADING}\n");

@@ -3,7 +3,7 @@
 
 //! `build --target x86_64-windows` is done only by a `rattle` that runs on Windows, with `--unproved` and either
 //! `--baseline` or `-O3`. Every other program refuses it, and names `link_windows` (which links) and `object`
-//! (which compiles a crate).
+//! (which compiles a crate). The steps of a proof take the target for a verdict about MIR alone.
 
 use cli::arguments::Arguments;
 
@@ -97,6 +97,74 @@ fn the_steps_that_read_source_still_take_the_windows_target() {
         let all = words(&[step, "--crate-name", "app", "--output", "o", "--target", "x86_64-windows", "main.rt"]);
         assert_eq!(is_windows(&all, false), Ok(true), "{step}");
     }
+}
+
+fn proof_with(step: &str, more: &[&str]) -> Vec<String> {
+    let mut all = words(&[step, "--crate-name", "app", "--output", "app.out"]);
+    all.extend(words(&WINDOWS));
+    all.append(&mut words(more));
+    all.push(String::from("app.theorem"));
+    all
+}
+
+fn refusal(all: &[String], links_windows: bool) -> String {
+    match is_windows(all, links_windows) {
+        Err(message) => message,
+        Ok(_) => panic!("took {all:?}"),
+    }
+}
+
+#[test]
+fn the_steps_of_a_proof_take_the_windows_target() {
+    for step in ["contracts", "theorem", "typing", "verdict"] {
+        assert_eq!(is_windows(&proof_with(step, &[]), false), Ok(true), "{step}");
+    }
+    assert_eq!(is_windows(&proof_with("verdict", &["--axiom", "winapi"]), false), Ok(true));
+}
+
+#[test]
+fn a_rattle_that_runs_on_windows_makes_no_proof() {
+    for step in ["contracts", "theorem", "typing", "verdict"] {
+        let message = refusal(&proof_with(step, &[]), true);
+        assert!(message.contains("makes and checks no proof yet"), "{step}: {message}");
+    }
+}
+
+#[test]
+fn the_logic_has_no_target() {
+    assert!(refusal(&proof_with("logic", &[]), false).contains("the same for each target"));
+}
+
+#[test]
+fn a_verdict_for_windows_takes_nothing_about_an_executable() {
+    for options in [
+        vec!["--image", "app.dll"],
+        vec!["--mir"],
+        vec!["--bodies", "app.bodies"],
+        vec!["-O3"],
+        vec!["--baseline"],
+        vec!["--fuel", "3"],
+        vec!["--no-fallback"],
+        vec!["--stack-size", "4194304"],
+        vec!["--table-space", "4194304"],
+    ] {
+        let message = refusal(&proof_with("verdict", &options), false);
+        assert!(message.contains("about the program's MIR alone"), "{options:?}: {message}");
+    }
+}
+
+#[test]
+fn a_proof_for_windows_takes_no_processor() {
+    for step in ["theorem", "verdict"] {
+        let message = refusal(&proof_with(step, &["--processor", "x86-64-v4+vbmi2+vnni+vpopcntdq"]), false);
+        assert!(message.contains("takes no `--processor` yet"), "{step}: {message}");
+    }
+}
+
+#[test]
+fn a_foreign_axiom_still_needs_an_image_on_linux() {
+    let all = words(&["verdict", "--crate-name", "app", "--output", "app", "--axiom", "winapi", "app.theorem"]);
+    assert!(refusal(&all, false).contains("only a verdict with an `--image`, or for Windows"));
 }
 
 fn object_with(more: &[&str]) -> Vec<String> {

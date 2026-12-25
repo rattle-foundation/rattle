@@ -1,7 +1,7 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
 
-load(":limits.bzl", "LIMITS", "limit")
+load(":limits.bzl", "LIMITS", "limit", "target")
 load(":logic.bzl", "logic")
 load(":proofs.bzl", "checked_logic")
 
@@ -21,6 +21,12 @@ label_flag(
     )
     for name in LIMITS
 ]
+
+target(
+    name = "target",
+    build_setting_default = "x86_64-linux",
+    visibility = ["//visibility:public"],
+)
 
 exports_files([
     "antt.BUILD.bazel",
@@ -116,7 +122,7 @@ logic(
     visibility = ["//visibility:public"],
 )
 
-# The same for a Windows program: the proofs about it. No rule asks for a verdict about one yet.
+# The same for a Windows program: the proofs about it. A build with `--//bazel:target=x86_64-windows` asks for it.
 logic(
     name = "windows_logic",
     base = ":logic",

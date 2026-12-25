@@ -21,7 +21,7 @@ TODO(crate-ids): give each crate an id apart from its name.
 
 load(":dev.bzl", "dev_script")
 load(":foreign.bzl", "FOREIGN_ATTRIBUTES", "ForeignInfo", "compile_shims", "foreign_info", "image_library", "link_image")
-load(":limits.bzl", "LIMIT_ATTRIBUTES", "limit_words")
+load(":limits.bzl", "LIMIT_ATTRIBUTES", "is_for_windows", "limit_words", "target_words")
 load(":malloc.bzl", "MALLOC_TUNING")
 load(":proofs.bzl", "PROOF_ATTRIBUTES", "ProofInfo", "crate_name", "crate_words", "if_io_tests", "is_io_harness", "is_library", "prove_and_compile", "prove_crate")
 
@@ -77,7 +77,7 @@ def _run_step(ctx, step, extension, arguments, inputs, other_outputs = [], least
 def _run_source_step(ctx, step, extension, codegen_interfaces = [], other_outputs = {}, options = []):
     interfaces = [dep[CrateInfo].interface for dep in ctx.attr.deps]
 
-    arguments = ctx.actions.args().add_all(options)
+    arguments = ctx.actions.args().add_all(options + target_words(ctx))
     arguments.add_all(interfaces, before_each = "--interface")
     arguments.add_all(codegen_interfaces, before_each = "--codegen-interface")
     for option, file in other_outputs.items():
@@ -90,7 +90,7 @@ def _for_constants(ctx):
     return [dep[CrateInfo].codegen_interface for dep in ctx.attr.deps] if ctx.attr.const_eval else []
 
 def _optimize(ctx, extension, options, bodies, below, least_threads = 1):
-    arguments = ctx.actions.args().add(bodies).add_all(below).add_all(options)
+    arguments = ctx.actions.args().add(bodies).add_all(below).add_all(options + target_words(ctx))
     return _run_step(ctx, "object", extension, arguments, depset([bodies], transitive = [below]), least_threads = least_threads)
 
 def _fuel_options(ctx):
@@ -281,8 +281,18 @@ def _check_axioms(ctx):
         if name not in listed:
             fail("the crate `%s` adds foreign code to this program, so `axioms` needs a path in it" % name)
 
+def _windows_verdict(ctx):
+    """No theorem covers a Windows executable, so there is only the verdict's text. NAME says so if it is run."""
+    crate, proof = ctx.attr.crate[CrateInfo], ctx.attr.crate[ProofInfo]
+    verdict = prove_and_compile(ctx, proof, [], [])
+    script = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(script, "#!/bin/sh\necho '%s is for Windows. Its verdict is %s, and makes no executable.' >&2\nexit 1\n" % (ctx.label.name, verdict.basename), is_executable = True)
+    return [crate, DefaultInfo(executable = script, files = depset([verdict])), OutputGroupInfo(_validation = proof.checks)]
+
 def _conditional_binary_impl(ctx):
     _check_axioms(ctx)
+    if is_for_windows(ctx):
+        return _windows_verdict(ctx)
     crate, proof, image = ctx.attr.crate[CrateInfo], ctx.attr.crate[ProofInfo], ctx.executable.image
     options = ["--image", image.path] + _level_options(ctx) + _runtime_options(ctx)
 

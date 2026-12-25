@@ -106,6 +106,7 @@ fn run() -> Result<(), String>
         Step::Contracts => proofs::contracts(&arguments, &pool),
         Step::Theorem => proofs::theorem(&arguments, &pool),
         Step::Typing => proofs::typing(&arguments),
+        Step::Verdict if arguments.is_windows => proofs::windows_verdict(&arguments, &pool),
         Step::Verdict if arguments.image.is_some() => {
             proofs::conditional_verdict(&arguments, &pool)
         }
