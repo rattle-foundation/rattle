@@ -4,17 +4,38 @@ Rattle can write a program as a WebAssembly module that a web page or Node loads
 
 The target comes from [Open Rattle](https://github.com/openrattleorg/rattle) (Apache-2.0), pull requests 1652, 1693 and 1694, and is brought here with the authors' commits.
 
-**A module has no proof.** Rattle's proofs can say that a program's source meets its contracts. Nothing proves that the WebAssembly made from that source does what the source says. The section below says it in detail.
+**A module has no proof.** What this page says works is tested, not proved. Rattle's proofs can say that a program's source meets its contracts. Nothing proves that the WebAssembly made from that source does what the source says. The section below says it in detail.
 
 ## What it costs
 
 The target is `wasm64-unknown-unknown`: the module's memory has addresses of 64 bits ([memory64](https://github.com/WebAssembly/memory64), part of WebAssembly 3.0), as Rattle's `usize` does.
 
-- **It needs a new engine:** Chrome 133, Firefox 134, Safari 27.3, Node 24 or Wasmtime 30, or later. Safari 27.3 came out on 14 December 2026, so many iPhones and Macs don't have it yet.
+- **It needs a new engine** ([which ones](#which-engines-run-a-module)). Safari has it since 27.3, of 14 December 2026, so many iPhones and Macs don't yet.
 - **No WASI.** WASI Preview 1 has pointers of 32 bits, and neither it nor the component model has a finished form for 64.
-- **It can be slower than `wasm32`.** The engine checks each access to the memory against its size. [SpiderMonkey measured](https://spidermonkey.dev/blog/2025/01/15/is-memory64-actually-worth-using.html) 10% to over 100% for that, depending on the program. What it costs a Rattle program has not been measured.
+- **It can be slower than `wasm32`.** The engine checks each access to the memory against its size. [SpiderMonkey measured](https://spidermonkey.dev/blog/2025/01/15/is-memory64-actually-worth-using.html) 10% to over 100% for that, depending on the program. The [measurement below](#how-big-and-how-fast) does not single that cost out.
 
 `wasm32-unknown-unknown` is refused: the library is proved for a `usize` of 64 bits. It stays a goal of the RFC, after proofs of the library for 32 bits, and WASI after that. There is no date.
+
+## Which engines run a module
+
+| Engine | From version | Source | A module was run here |
+|---|---|---|---|
+| Chrome, also on Android | 133 | [release notes](https://developer.chrome.com/release-notes/133) | in Chromium 161.0, and the demo in Chrome 159 on Windows |
+| Edge | 133 | [web features](https://web-platform-dx.github.io/web-features-explorer/features/wasm-memory64) | no |
+| Firefox, also on Android | 134 | [SpiderMonkey](https://spidermonkey.dev/blog/2024/11/27/newsletter-firefox-132-134.html), [MDN's data](https://github.com/mdn/browser-compat-data/blob/main/webassembly/memory64.json) | in Firefox 162.0 |
+| Safari, on macOS and iOS | 27.3 | [Apple's release notes](https://developer.apple.com/documentation/safari-release-notes/safari-27_3-release-notes) | **not tested** |
+| Node.js | 24.0.0 | [release notes](https://nodejs.org/en/blog/release/v24.0.0) | in Node 24.19.0 |
+| Deno | 2.2 | [webassembly.org](https://webassembly.org/features/) | no |
+| Wasmtime | 30 | [webassembly.org](https://webassembly.org/features/) | in Wasmtime 52.0.1 |
+
+Chromium and Firefox here are the builds that Playwright 1.66.1 ships, not the released browsers. Its WebKit 27.2 ran the module too, but it is not Safari.
+
+An earlier version does not run a module at all: it refuses to compile it, with a `WebAssembly.CompileError`. A page should ask first and say so, as [the demo](../examples/wasm_ink/index.html) does:
+
+```js
+// A module of one empty memory with 64-bit addresses.
+const memory64 = WebAssembly.validate(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 0));
+```
 
 ## What is proved, and what isn't
 
@@ -79,7 +100,19 @@ The module imports each such function that it calls, from the module `env` under
 
 ## How big and how fast
 
-Not measured since the target has 64-bit addresses.
+Measured on 25 December 2026, in one session, on a shared 64-core Linux machine under load (about 100), with four cores, Node 24.19.0 and Wasmtime 52.0.1. So a single time is rough. Before is the backend as it was for `wasm32`, after is the `wasm64` one, on the same programs.
+
+Three programs built with `cargo rattle build --release`, the best of 9 runs:
+
+| Program | Module, bytes | Node, ms | Wasmtime, ms (with its start) |
+|---|---|---|---|
+| `fib(35)` | 3792 → 3535 | 32.8 → 26.6 | 48.6 → 55.1 |
+| `collatz(3000000)` | 3961 → 3706 | 613 → 585 | 672 → 683 |
+| `sieve(20000000)` | 7072 → 6557 | 104 → 61 | 245 → 105 |
+
+And the 19 cases of [`tests/wasm`](../tests/wasm), after divided by before, as the geometric mean: 0.84 in Node (from 0.26 to 1.22, the best of 7) and 0.77 in Wasmtime (from 0.37 to 1.17, the best of 5).
+
+So `wasm64` was not slower here. This doesn't show that 64-bit addresses cost nothing: the `wasm32` state cut every address of 64 bits down to 32 before it used it, which is likely why it lost (not checked), and a `wasm32` made for a 32-bit `usize` would not do that.
 
 ## Try it
 
@@ -92,7 +125,7 @@ examples/wasm_ink/build.sh build/rattle out/ink
 python3 -m http.server -d out/ink            # then open http://localhost:8000/
 ```
 
-`examples/wasm_ink` is a small picture in the browser, written in Rattle: two chemicals that feed and eat each other, 14.1 KB of module and 6 KB of page. Its page needs a browser with 128-bit vectors.
+`examples/wasm_ink` is a small picture in the browser, written in Rattle: two chemicals that feed and eat each other, 13.0 KB of module (5.8 KB with gzip) and 6 KB of page.
 
 A compiler of other sources does not do: the program that writes the module reads the compiler's files.
 

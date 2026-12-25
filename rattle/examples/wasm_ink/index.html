@@ -81,8 +81,10 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
   button:hover { background: oklch(1 0 0 / 0.06); }
   .looks label:hover { color: var(--text); }
 }
-small[hidden] { display: none; }
+[hidden] { display: none !important; }
 small { color: var(--quiet); font-size: 0.8125rem; line-height: 1.5; }
+/* The error takes the place of the picture, so it reads as body text. */
+#error { color: var(--text); font-size: 1rem; text-wrap: pretty; }
 @media (prefers-reduced-motion: reduce) { button { transition: background-color 150ms ease; } button:active { transform: none; } }
 </style>
 </head>
@@ -139,18 +141,29 @@ const at = (e) => { const r = canvas.getBoundingClientRect(); return [Math.floor
 canvas.onpointerdown = (e) => { canvas.setPointerCapture(e.pointerId); ink.touch(...at(e)); draw(); };
 canvas.onpointermove = (e) => { if (e.buttons) { ink.touch(...at(e)); draw(); } };
 
-fetch("ink.wasm").then((r) => r.arrayBuffer()).then((buffer) => {
-  bytes = buffer.byteLength;
-  return WebAssembly.instantiate(buffer, {});
-}).then(({ instance }) => {
-  ink = instance.exports;
-  label(); begin(); say(); requestAnimationFrame(frame);
-}).catch(() => {
+const fail = (why) => {
+  canvas.hidden = true;
+  // The description speaks of the picture, which is not there.
+  document.querySelector("header p").hidden = true;
+  document.querySelector(".controls").hidden = true;
   note.hidden = true;
   const error = document.getElementById("error");
   error.hidden = false;
-  error.textContent = "The module could not start. Reload the page, or use a current browser.";
-});
+  error.textContent = why;
+};
+// A module of one empty memory with 64-bit addresses: a browser without memory64 says no to it.
+const memory64 = WebAssembly.validate(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 0));
+if (!memory64) {
+  fail("This browser can\u2019t run the module, which needs 64-bit WebAssembly memory (memory64). Use Chrome 133, Firefox 134 or Safari 27.3, or later.");
+} else {
+  fetch("ink.wasm").then((r) => r.arrayBuffer()).then((buffer) => {
+    bytes = buffer.byteLength;
+    return WebAssembly.instantiate(buffer, {});
+  }).then(({ instance }) => {
+    ink = instance.exports;
+    label(); begin(); say(); requestAnimationFrame(frame);
+  }).catch(() => fail("The module could not start. Reload the page, or use a current browser."));
+}
 </script>
 </body>
 </html>
