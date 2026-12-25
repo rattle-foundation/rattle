@@ -764,25 +764,29 @@ impl<'a> Arguments<'a> {
     /// A module is written one way, after O3's passes, so `build` takes `-O3` and `--whole-program`, which say what it
     /// does anyway, and nothing that chooses another way or says something of an x86-64 program.
     fn check_web_build(&self) -> Result<(), String> {
-        let unused = [
-            ("--baseline", matches!(self.level, Some(Level::Baseline))),
-            ("--fuel", self.fuel.is_some()),
-            ("--profile", self.profile.is_some()),
-            ("--no-fallback", self.refuses_fallback),
-            ("--notes", self.asks_for_notes),
-            ("-g", self.has_debug_info),
-            ("--incremental", self.is_incremental),
-            ("--stack-size", self.stack_size != limits::DEFAULT_STACK_BYTES),
-            ("--table-space", self.table_space != limits::DEFAULT_TABLE_SPACE_BYTES),
-        ];
-        for &(option, is_given) in &unused {
-            if is_given {
-                return Err(format!(
-                    "error: `build --target wasm32-unknown-unknown` writes a WebAssembly module, so it takes no `{option}`"
-                ));
-            }
-        }
-        Ok(())
+        // A chain and not a loop, which would ask for an invariant.
+        let unused = if matches!(self.level, Some(Level::Baseline)) {
+            "--baseline"
+        } else if self.fuel.is_some() {
+            "--fuel"
+        } else if self.profile.is_some() {
+            "--profile"
+        } else if self.refuses_fallback {
+            "--no-fallback"
+        } else if self.asks_for_notes {
+            "--notes"
+        } else if self.has_debug_info {
+            "-g"
+        } else if self.is_incremental {
+            "--incremental"
+        } else if self.stack_size != limits::DEFAULT_STACK_BYTES {
+            "--stack-size"
+        } else if self.table_space != limits::DEFAULT_TABLE_SPACE_BYTES {
+            "--table-space"
+        } else {
+            return Ok(());
+        };
+        Err(format!("error: `build --target wasm32-unknown-unknown` writes a WebAssembly module, so it takes no `{unused}`"))
     }
 
     fn check_processor(&self) -> Result<(), String> {

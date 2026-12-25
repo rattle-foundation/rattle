@@ -47,12 +47,9 @@ const PROGRAM: &str = "__module";
 #[unconfined]
 fn main() -> ExitCode {
     // The optimizer's functions call themselves for each level of nesting.
-    let Ok(thread) = Builder::new().stack_size(1 << 30).spawn(run) else {
-        return cli::finish(Err(String::from("error: can't start a thread")));
-    };
-    match thread.join() {
-        Ok(outcome) => cli::finish(outcome),
-        Err(_) => ExitCode::from(101),
+    match Builder::new().stack_size(1 << 30).spawn(|| cli::finish(run())) {
+        Ok(thread) => thread.join(),
+        Err(_) => cli::finish(Err(String::from("error: can't start a thread"))),
     }
 }
 
@@ -186,8 +183,17 @@ fn new_session(arguments: &Arguments<'_>, name: &str, below: &[&Compiled]) -> Se
 
 #[unconfined]
 fn compiled(session: &mut Session, pool: &Pool) -> Result<(Interface, Layouts, Bodies), String> {
-    match session.bodies_and_interfaces(pool) {
-        Ok((bodies, types, layouts)) => Ok((types, Layouts::Made(layouts), bodies)),
+    let bodies = match session.bodies(pool) {
+        Ok(bodies) => bodies,
+        Err(errors) => return Err(render::errors(session, &errors)),
+    };
+    // What dependents are checked against, which is more than what `bodies` reads of it.
+    let types = match session.interface(pool) {
+        Ok(types) => types,
+        Err(errors) => return Err(render::errors(session, &errors)),
+    };
+    match session.codegen_interface(pool) {
+        Ok(layouts) => Ok((types, Layouts::Made(layouts), bodies)),
         Err(errors) => Err(render::errors(session, &errors)),
     }
 }

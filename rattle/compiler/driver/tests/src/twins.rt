@@ -205,8 +205,8 @@ fn cfg_follows_the_target() {
         ("src/a.rs", ""),
         ("src/b.rs", ""),
     ]);
-    for (is_windows, kept) in [(false, "src/b.rs"), (true, "src/a.rs")] {
-        let mut session = open(is_windows);
+    for (platform, kept) in [(Platform::Linux, "src/b.rs"), (Platform::Windows, "src/a.rs")] {
+        let mut session = open(platform);
         assert!(session.load(&files, root, &Pool::new(1)).is_ok());
         let paths: Vec<&str> = session.modules().iter().map(|it| it.path()).collect();
         assert_eq!(paths, [root, kept]);
