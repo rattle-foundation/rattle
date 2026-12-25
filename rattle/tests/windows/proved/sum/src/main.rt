@@ -7,6 +7,8 @@
 
 #![targets("x86_64-windows")]
 
+ghost { from Rattle.winapi.specs use open_file };
+
 use winapi::{CloseHandle, CreateFileW, INVALID_HANDLE, ReadFile};
 
 /// `GENERIC_READ`.
@@ -48,11 +50,13 @@ fn status(sum: Option<u64>) -> u8
 
 /// Reads until a read gives no bytes. A read may wait for ever, so this may never return.
 fn read_all(file: usize) -> u8
+    requires* { open_file file }
     ensures { (result ≤ 251) ⊎ (result ≡ 253) }
+    ensures* { open_file file }
 {
     let mut buffer = [0; 4096];
     let mut total = 0;
-    loop {
+    'blocks: loop {
         let mut count = 0;
         if unsafe { ReadFile(file, &mut buffer, 4096, &mut count, 0) } == 0 {
             return 253;
@@ -73,8 +77,7 @@ fn main() -> u8
     // "input.bin" in UTF-16, and zeros.
     let name = [105, 110, 112, 117, 116, 46, 98, 105, 110, 0, 0, 0, 0, 0, 0, 0];
     let file = unsafe { CreateFileW(&name, READ, SHARE_READ, 0, EXISTING, NORMAL, 0) };
-    // `CloseHandle` may not get 0, and no page says that a file's handle is never 0.
-    if file == INVALID_HANDLE || file == 0 {
+    if file == INVALID_HANDLE {
         return 254;
     }
     let status = read_all(file);

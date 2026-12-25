@@ -5,11 +5,45 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ◌+◌
-from Rattle.sum.crate.given use add_all-given
+from Rattle.sum.contracts use main-contract
+from Rattle.sum.crate.given use add_all-given, main-given, read_all-given
 from Rattle.sum.specs use sum
+from Rattle.winapi.specs use open_file, open_file_unless
+from Rattle.winapi.types use INVALID_HANDLE
+from RattleChecker.Starred use RestAfterCall
+from RattleGenerated.Prelude use ⊤
+from RattleLanguage.Types use Declarations
+from RattleOwnership.Formula use ftrue
+from RattleOwnership.Model use number_of
 from std.Path use ◌≡◌
 
 abbrev pub add_all {𝓁} : add_all-given {𝓁, _}
 add_all = record {
   loop-byte = λ now. now.sum + sum now.byte-iterator ≡ now.args.total + sum now.bytes.now;
 }
+
+abbrev pub read_all {𝓁} : read_all-given {𝓁, _}
+read_all = record {
+  blocks = λ _. ⊤;
+  ReadFile*-ensures = λ _. ⊤;
+  returns-then-ReadFile-eq0*-requires = λ _. ⊤;
+  returns-then-count-eq0*-requires = λ _. ⊤;
+  returns-in-None*-requires = λ _. ⊤;
+}
+
+-- What `main` holds after each call: the right to use the file, whose handle is the number `rest`.
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  CreateFileW-file*-ensures = λ now. number_of now.rest ≡ now.result;
+  read_all-status*-ensures = λ now. number_of now.rest ≡ now.argument-0;
+  CloseHandle-_closed*-ensures = λ _. ⊤;
+}
+
+abbrev pub main-CreateFileW-file*-rest {𝓁} : ⦃D : Declarations⦄ → RestAfterCall (main-contract {𝓁})
+main-CreateFileW-file*-rest _ _ rest = open_file_unless INVALID_HANDLE (number_of rest)
+
+abbrev pub main-read_all-status*-rest {𝓁} : ⦃D : Declarations⦄ → RestAfterCall (main-contract {𝓁})
+main-read_all-status*-rest _ _ rest = open_file (number_of rest)
+
+abbrev pub main-CloseHandle-_closed*-rest {𝓁} : ⦃D : Declarations⦄ → RestAfterCall (main-contract {𝓁})
+main-CloseHandle-_closed*-rest _ _ _ = ftrue
