@@ -1,0 +1,37 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The code's `Dll` and `Section` as the specification's. It is a file of its own because it needs the types that the
+-- compiler generates: `check/check.sh` reads the other files without them.
+
+from Prim.Native.Nat use ℕ
+from Rattle.mapped_image.specs.Imports use Dll
+from Rattle.mapped_image.specs.Mapped use Section
+from Rattle.mapped_image.types use Dll as CodeDll, mapped-Section as CodeSection
+from RattleOwnership.References use RefValue
+from std.List use List, [], ◌∷◌
+
+abbrev pub names : List (RefValue (List ℕ)) → List (List ℕ)
+names [] = []
+names (name ∷ rest) = name.now ∷ names rest
+
+abbrev pub dll : CodeDll → Dll
+dll it = record { name = it.name.now; functions = names it.functions.now }
+
+abbrev pub dlls : List CodeDll → List Dll
+dlls [] = []
+dlls (it ∷ rest) = dll it ∷ dlls rest
+
+abbrev pub section : CodeSection → Section
+section it = record {
+  name = it.name;
+  rva = it.rva;
+  memory = it.memory;
+  offset = it.offset;
+  raw = it.raw;
+  flags = it.flags;
+}
+
+abbrev pub sections : List CodeSection → List Section
+sections [] = []
+sections (it ∷ rest) = section it ∷ sections rest

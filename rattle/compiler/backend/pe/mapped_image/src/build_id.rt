@@ -1,0 +1,87 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The build id: a hash of the whole file, which the debug directory's entry of type `IMAGE_DEBUG_TYPE_REPRO` holds.
+//!
+//! It is the SHA-256 of the file, taken with the hash's own 32 bytes read as zeros. The same file gives the same hash, and
+//! nobody knows two files that have the same one.
+//!
+//! antt, in a program that this writer wrote, names the build by it (`repro_hash_of` in `antt-elab`; the DLL that holds
+//! antt adds its own), and trusts what a build of the same name has checked. So every byte has to count, whatever the file
+//! holds. `FoldHasher` doesn't give that: where eight bytes at a certain place are the hasher's own multiplier, it forgets
+//! all that it has read before, and that number is in every program that uses it.
+
+use crate::format::*;
+use pe_hash::put_own_hash;
+
+ghost { from Rattle.mapped_image.specs.Seal use IsSealed, place, read_u16, read_u32 };
+
+fn u16_at(file: &[u8], at: usize) -> usize
+    requires { at + 2 ≤ length file.now }
+    ensures value { result ≡ read_u16 file.now at }
+    ensures small { result < 65536 }
+{
+    file[at] as usize + 256 * file[at + 1] as usize
+}
+
+fn u32_at(file: &[u8], at: usize) -> usize
+    requires { at + 4 ≤ length file.now }
+    ensures value { result ≡ read_u32 file.now at }
+    ensures small { result < 2 ^ 32 }
+{
+    u16_at(file, at) + 65536 * u16_at(file, at + 2)
+}
+
+/// Where in the file the byte at address `rva` of the image is: the section that holds it says. The loader and a
+/// reader of the file (`dumpbin`) both want the debug data to be in a section. The section table starts at `table` and has
+/// `count` headers.
+fn file_offset(file: &[u8], table: usize, count: usize, rva: usize) -> Option<usize>
+    requires { table + 40 * count ≤ length file.now }
+    ensures value { result ≡ place file.now rva table count }
+    ensures small { (at : ℕ) → result ≡ Some at → at < 2 ^ 33 }
+{
+    let mut header = table;
+    for _index in 0..count {
+        let address = u32_at(file, header + 12);
+        if address <= rva && rva - address < u32_at(file, header + 16) {
+            return Some(u32_at(file, header + 20) + (rva - address));
+        }
+        header += SECTION_HEADER_BYTES as usize;
+    }
+    None
+}
+
+/// Fills in the build id of a finished file whose data directory 6 names a debug directory of one entry, as
+/// `parts::write_debug_directory` wrote it. It sets the entry's `PointerToRawData` (the place of its data in the
+/// file, which only the section table says), then the hash's 32 bytes to zero, hashes the file, and puts the hash
+/// there. Call it once, on the whole file, after every other byte is final: it can be called again, and gives the same
+/// bytes.
+///
+/// It panics if the file is not such an image: the tables have to be inside the file, and the debug directory and its data
+/// in a section. If it returns, it has changed nothing but those 4 and 32 bytes.
+#[partial]
+pub fn seal(file: &mut [u8])
+    ensures { IsSealed file.old file.new }
+{
+    assert!(file.len() >= 0x40);
+    let signature = u32_at(file, 0x3c);
+    let table = signature + 4 + COFF_HEADER_BYTES as usize + OPTIONAL_HEADER_BYTES as usize;
+    assert!(table <= file.len());
+    let count = u16_at(file, signature + 6);
+    assert!(table + SECTION_HEADER_BYTES as usize * count <= file.len());
+
+    let directory = signature + 4 + COFF_HEADER_BYTES as usize + 112 + 8 * DIRECTORY_DEBUG;
+    assert!(u32_at(file, directory + 4) == DEBUG_ENTRY_BYTES as usize);
+    let Some(entry) = file_offset(file, table, count, u32_at(file, directory)) else {
+        panic!("the debug directory is in no section");
+    };
+    assert!(entry + DEBUG_ENTRY_BYTES as usize <= file.len());
+    let Some(data) = file_offset(file, table, count, u32_at(file, entry + 20)) else {
+        panic!("the build id is in no section");
+    };
+    // The file is at most 4 GiB (every size and offset of a PE is 32 bits), so `data` is four bytes.
+    assert!(data <= 0xffff_ffff);
+    assert!(data + DEBUG_DATA_BYTES as usize <= file.len());
+    file[entry + 24..entry + 28].copy_from_slice(&(data as u32).to_le_bytes());
+    put_own_hash(file, data + 4);
+}

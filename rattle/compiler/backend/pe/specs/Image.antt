@@ -7,9 +7,10 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from native.List use length, replicate
 from std.List use List, ◌++◌
+from Rattle.mapped_image.specs use debug_block
 from Rattle.pe.specs use
-    Sizes, debug_block, debug_file_offset, debug_offset, headers, raw_size, relocation_table, rva
-from Rattle.pe.specs.Imports use Dll, address_tables_at, directory_bytes, idata, table_bytes, thunk_bytes
+    Sizes, debug_file_offset, debug_offset, headers, raw_size, relocation_table, rva
+from Rattle.mapped_image.specs.Imports use Dll, address_tables_at, directory_bytes, idata, table_bytes, thunk_bytes
 
 -- Zeros after `bytes`, up to `size` bytes.
 abbrev pub fill : ℕ → List ℕ → List ℕ

@@ -1,0 +1,27 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The part of the PE writer that `link_windows` uses: the headers and tables of an image whose file is its memory
+//! (`mapped`), and the build id (`build_id`). See `../README.md`.
+//!
+//! antt proves each contract here. `specs/` says what the bytes are, in the terms of Microsoft's "PE Format"
+//! specification. It is a crate of its own so that it can be built with its proofs: the rest of `pe`, which only an
+//! example and the tests use, has none.
+
+#![total]
+#![targets("x86_64-linux", "x86_64-windows")]
+
+mod build_id;
+pub mod format;
+pub mod mapped;
+pub mod parts;
+
+pub use build_id::seal;
+pub use mapped::{Section, FLAGS_CODE, FLAGS_CONSTANTS, FLAGS_VARIABLES};
+
+/// A DLL and the functions to import from it, by name. Names are ASCII.
+#[derive(Clone, Copy)]
+pub struct Dll<'a> {
+    pub name: &'a str,
+    pub functions: &'a [&'a str],
+}

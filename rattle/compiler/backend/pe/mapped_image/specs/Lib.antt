@@ -1,0 +1,71 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The bytes of a Windows program's headers and tables, as functions. Each number is one in Microsoft's "PE Format"
+-- specification, whose section is named beside it. Here: numbers as bytes, the DOS stub and the debug directory.
+-- `Imports` has the import tables, `Mapped` the headers and tables of an image whose file is its memory, `Seal` what
+-- `seal` changes in a finished file, and `Views` how the code's types are read.
+--
+-- The contracts in `src/` say that the code writes these bytes, and `proofs/` proves it.
+
+pub mod Imports
+pub mod Mapped
+pub mod Seal
+pub mod Views
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.List use replicate
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- `width` bytes of `n`, least significant first.
+abbrev pub le : ℕ → ℕ → List ℕ
+le zero n = []
+le (suc width) n = n % 256 ∷ le width (n / 256)
+
+abbrev pub u16 : ℕ → List ℕ
+u16 n = le 2 n
+
+abbrev pub u32 : ℕ → List ℕ
+u32 n = le 4 n
+
+abbrev pub u64 : ℕ → List ℕ
+u64 n = le 8 n
+
+-- Numbers one after the other.
+abbrev pub u16s : List ℕ → List ℕ
+u16s [] = []
+u16s (n ∷ ns) = u16 n ++ u16s ns
+
+abbrev pub u32s : List ℕ → List ℕ
+u32s [] = []
+u32s (n ∷ ns) = u32 n ++ u32s ns
+
+abbrev pub u64s : List ℕ → List ℕ
+u64s [] = []
+u64s (n ∷ ns) = u64 n ++ u64s ns
+
+-- The least multiple of `alignment` that is at least `value`.
+abbrev pub align_up : ℕ → ℕ → ℕ
+align_up value alignment = (value + alignment - 1) / alignment * alignment
+
+-- "MS-DOS Stub (Image Only)": the 64-byte header that Microsoft's linker writes, e_lfanew = 0x80, and the program that
+-- prints "This program cannot be run in DOS mode.", padded to 0x80 bytes.
+abbrev pub dos_stub : List ℕ
+dos_stub =
+  u16 23117 ++ u16 144 ++ u16 3 ++ u16 0 ++ u16 4 ++ u16 0 ++ u16 65535 ++ u16 0 ++ u16 184 ++ u16 0 ++ u16 0 ++ u16 0
+  ++ u16 64 ++ u16 0 ++ replicate 32 0 ++ u32 128
+  ++ (14 ∷ 31 ∷ 186 ∷ 14 ∷ 0 ∷ 180 ∷ 9 ∷ 205 ∷ 33 ∷ 184 ∷ 1 ∷ 76 ∷ 205 ∷ 33 ∷ [])
+  ++ (84 ∷ 104 ∷ 105 ∷ 115 ∷ 32 ∷ 112 ∷ 114 ∷ 111 ∷ 103 ∷ 114 ∷ 97 ∷ 109 ∷ 32 ∷ 99 ∷ 97 ∷ 110 ∷ 110 ∷ 111 ∷ 116 ∷ 32
+      ∷ 98 ∷ 101 ∷ 32 ∷ 114 ∷ 117 ∷ 110 ∷ 32 ∷ 105 ∷ 110 ∷ 32 ∷ 68 ∷ 79 ∷ 83 ∷ 32 ∷ 109 ∷ 111 ∷ 100 ∷ 101 ∷ 46 ∷ 13 ∷ 13 ∷ 10 ∷ 36 ∷ [])
+  ++ replicate 7 0
+
+abbrev pub directory : ℕ → ℕ → List ℕ
+directory address size = u32 address ++ u32 size
+
+-- "Debug Directory (Image Only)": the entry (Characteristics 0, TimeDateStamp 0, versions 0, Type 16 =
+-- IMAGE_DEBUG_TYPE_REPRO, SizeOfData 36, AddressOfRawData the data's address, which is right after the entry,
+-- PointerToRawData its place in the file), and the data: the hash's length, 32, and the hash.
+abbrev pub debug_block : ℕ → ℕ → List ℕ → List ℕ
+debug_block data_address data_pointer hash =
+  u32 0 ++ u32 0 ++ u16 0 ++ u16 0 ++ u32 16 ++ u32 36 ++ u32 data_address ++ u32 data_pointer
+  ++ u32 32 ++ hash

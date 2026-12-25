@@ -1,0 +1,147 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌
+from Rattle.mapped_image.crate.given use
+    build_id-file_offset-given, format-put_u16s-given, format-put_u32s-given, format-put_u64s-given,
+    mapped-all_hint_names_bytes-given, mapped-code_size-given, mapped-code_start-given,
+    mapped-dll_names_bytes-given, mapped-hint_names_bytes-given, mapped-initialized_size-given,
+    mapped-put_all_hint_names-given, mapped-put_directories-given, mapped-put_dll_names-given,
+    mapped-put_hint_names-given, mapped-put_import_directory-given, mapped-put_lookup_table-given,
+    mapped-put_lookup_tables-given, mapped-put_sections-given, mapped-slots_bytes-given,
+    mapped-uninitialized_size-given
+from Rattle.mapped_image.specs use u16s, u32s, u64s
+from Rattle.mapped_image.specs.Imports use
+    all_hint_names, dll_names, hint_names, import_directory, lookup_table, lookup_tables, thunk_bytes
+from Rattle.mapped_image.specs.Mapped use
+    AllFit, base_of_code, code_size, initialized_size, pairs, section_entries, uninitialized_size
+from Rattle.mapped_image.specs.Seal use place
+from Rattle.mapped_image.specs.Views use dlls, names, sections
+from native.List use length
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub format-put_u16s {𝓁} : format-put_u16s-given {𝓁, _}
+format-put_u16s = record {
+  loop-value = λ now. now.out.old ++ u16s now.value-iterator ≡ now.args.out.old ++ u16s now.values.now;
+}
+
+abbrev pub format-put_u32s {𝓁} : format-put_u32s-given {𝓁, _}
+format-put_u32s = record {
+  loop-value = λ now. now.out.old ++ u32s now.value-iterator ≡ now.args.out.old ++ u32s now.values.now;
+}
+
+abbrev pub format-put_u64s {𝓁} : format-put_u64s-given {𝓁, _}
+format-put_u64s = record {
+  loop-value = λ now. now.out.old ++ u64s now.value-iterator ≡ now.args.out.old ++ u64s now.values.now;
+}
+
+abbrev pub mapped-slots_bytes {𝓁} : mapped-slots_bytes-given {𝓁, _}
+mapped-slots_bytes = record {
+  loop-dll = λ now. now.total + thunk_bytes (dlls now.dll-iterator) ≡ thunk_bytes (dlls now.imports.now);
+}
+
+abbrev pub mapped-hint_names_bytes {𝓁} : mapped-hint_names_bytes-given {𝓁, _}
+mapped-hint_names_bytes = record {
+  loop-function = λ now. now.total + length (hint_names (names now.function-iterator)) ≡ length (hint_names (names now.functions.now));
+}
+
+abbrev pub mapped-all_hint_names_bytes {𝓁} : mapped-all_hint_names_bytes-given {𝓁, _}
+mapped-all_hint_names_bytes = record {
+  loop-dll = λ now. now.total + length (all_hint_names (dlls now.dll-iterator)) ≡ length (all_hint_names (dlls now.imports.now));
+}
+
+abbrev pub mapped-dll_names_bytes {𝓁} : mapped-dll_names_bytes-given {𝓁, _}
+mapped-dll_names_bytes = record {
+  loop-dll = λ now. now.total + length (dll_names (dlls now.dll-iterator)) ≡ length (dll_names (dlls now.imports.now));
+}
+
+abbrev pub mapped-put_lookup_table {𝓁} : mapped-put_lookup_table-given {𝓁, _}
+mapped-put_lookup_table = record {
+  loop-function = λ now. 
+    (now.out.old ++ lookup_table now.entry (names now.function-iterator)
+      ≡ now.args.out.old ++ lookup_table now.at (names now.functions.now))
+    × (now.entry + length (hint_names (names now.function-iterator))
+      ≡ now.at + length (hint_names (names now.functions.now)));
+}
+
+abbrev pub mapped-put_lookup_tables {𝓁} : mapped-put_lookup_tables-given {𝓁, _}
+mapped-put_lookup_tables = record {
+  loop-dll = λ now. 
+    (now.out.old ++ lookup_tables now.entry (dlls now.dll-iterator)
+      ≡ now.args.out.old ++ lookup_tables now.at (dlls now.imports.now))
+    × (now.entry + length (all_hint_names (dlls now.dll-iterator))
+      ≡ now.at + length (all_hint_names (dlls now.imports.now)));
+}
+
+abbrev pub mapped-put_import_directory {𝓁} : mapped-put_import_directory-given {𝓁, _}
+mapped-put_import_directory = record {
+  loop-dll = λ now. 
+    (now.out.old ++ import_directory now.lookup now.name now.address (dlls now.dll-iterator)
+      ≡ now.args.out.old ++ import_directory now.lookups now.first_name now.addresses (dlls now.imports.now))
+    × (now.lookup + thunk_bytes (dlls now.dll-iterator) ≡ now.lookups + thunk_bytes (dlls now.imports.now))
+    × (now.name + length (dll_names (dlls now.dll-iterator))
+      ≡ now.first_name + length (dll_names (dlls now.imports.now)))
+    × (now.address + thunk_bytes (dlls now.dll-iterator) ≡ now.addresses + thunk_bytes (dlls now.imports.now));
+}
+
+abbrev pub mapped-put_hint_names {𝓁} : mapped-put_hint_names-given {𝓁, _}
+mapped-put_hint_names = record {
+  loop-function = λ now. now.out.old ++ hint_names (names now.function-iterator) ≡ now.args.out.old ++ hint_names (names now.functions.now);
+}
+
+abbrev pub mapped-put_all_hint_names {𝓁} : mapped-put_all_hint_names-given {𝓁, _}
+mapped-put_all_hint_names = record {
+  loop-dll = λ now. now.out.old ++ all_hint_names (dlls now.dll-iterator) ≡ now.args.out.old ++ all_hint_names (dlls now.imports.now);
+}
+
+abbrev pub mapped-put_dll_names {𝓁} : mapped-put_dll_names-given {𝓁, _}
+mapped-put_dll_names = record {
+  loop-dll = λ now. now.out.old ++ dll_names (dlls now.dll-iterator) ≡ now.args.out.old ++ dll_names (dlls now.imports.now);
+}
+
+abbrev pub mapped-code_size {𝓁} : mapped-code_size-given {𝓁, _}
+mapped-code_size = record {
+  loop-section = λ now. now.total + code_size (sections now.section-iterator) ≡ code_size (sections now.sections.now);
+}
+
+abbrev pub mapped-initialized_size {𝓁} : mapped-initialized_size-given {𝓁, _}
+mapped-initialized_size = record {
+  loop-section = λ now. now.total + initialized_size (sections now.section-iterator) ≡ initialized_size (sections now.sections.now);
+}
+
+abbrev pub mapped-uninitialized_size {𝓁} : mapped-uninitialized_size-given {𝓁, _}
+mapped-uninitialized_size = record {
+  loop-section = λ now. now.total + uninitialized_size (sections now.section-iterator) ≡ uninitialized_size (sections now.sections.now);
+}
+
+abbrev pub mapped-code_start {𝓁} : mapped-code_start-given {𝓁, _}
+mapped-code_start = record {
+  loop-section = λ now. base_of_code now.start (sections now.section-iterator) ≡ base_of_code 0 (sections now.sections.now);
+}
+
+abbrev pub mapped-put_sections {𝓁} : mapped-put_sections-given {𝓁, _}
+mapped-put_sections = record {
+  loop-section = λ now. 
+    (now.out.old ++ section_entries (sections now.section-iterator)
+      ≡ now.args.out.old ++ section_entries (sections now.sections.now))
+    × (length now.out.old + 40 * length now.section-iterator
+      ≡ length now.args.out.old + 40 * length now.sections.now)
+    × AllFit (sections now.section-iterator);
+}
+
+abbrev pub mapped-put_directories {𝓁} : mapped-put_directories-given {𝓁, _}
+mapped-put_directories = record {
+  each = λ now. now.out.old ++ pairs now.each-iterator ≡ now.args.out.old ++ pairs now.directories.now;
+}
+
+abbrev pub build_id-file_offset {𝓁} : build_id-file_offset-given {𝓁, _}
+build_id-file_offset = record {
+  loop-_index = λ now. 
+    (now.header ≡ now.table + 40 * now._index)
+    × (place now.file.now now.rva now.header (now.count - now._index)
+      ≡ place now.file.now now.rva now.table now.count);
+}

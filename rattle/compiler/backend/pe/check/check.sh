@@ -51,17 +51,23 @@ build() {
 compare_spec() (
   set -e
   antt=$1 crate=$2 lib=$3 out=$4
-# The modules have the names that a build of the crate gives them: Rattle.pe.specs and its children.
-project=$out/spec; mkdir -p "$project/src/pe/specs"; cd "$project"
+# The modules have the names that a build of the crates gives them: Rattle.pe.specs and Rattle.mapped_image.specs, with
+# their children. Two are left out, which only the proofs use, and which only a build can check: Views needs the types
+# that the compiler generates, and Seal the core library.
+project=$out/spec; rm -rf "$project"; mkdir -p "$project"/src/{pe,mapped_image}/specs; cd "$project"
 cat > antt-project.json <<J
 {"name": "Rattle", "mounts": {"std": "$lib/lib", "native": "$lib/lib/native"}, "native-extensions": ["nat"]}
 J
-echo "pub mod pe" > src/Lib.antt
-echo "pub mod specs" > src/pe.antt
-printf 'pub mod Sample\n' | cat - "$crate/specs/Lib.antt" > src/pe/specs.antt
-for module in "$crate"/specs/*.antt; do
-  [ "${module##*/}" = Lib.antt ] || cp "$module" src/pe/specs/
+printf 'pub mod %s\n' mapped_image pe > src/Lib.antt
+for name in pe mapped_image; do
+  folder=$crate/$name; [ $name != pe ] || folder=$crate
+  echo "pub mod specs" > src/$name.antt
+  grep -vE '^pub mod (Seal|Views)$' "$folder/specs/Lib.antt" > src/$name/specs.antt
+  for module in "$folder"/specs/*.antt; do
+    case ${module##*/} in Lib.antt | Seal.antt | Views.antt) ;; *) cp "$module" src/$name/specs/ ;; esac
+  done
 done
+sed -i '1i pub mod Sample' src/pe/specs.antt
 # hello.exe: .text 102 bytes, .rdata 45 (and then its debug directory), .idata 159, .data 8, no zeros after it, a
 # relocation table of 24 bytes. The spec's debug directory has a hash of zeros: the file's build id is checked by the
 # reader (check_image.py), so it is zeroed here.
@@ -77,11 +83,12 @@ def section(label, rva, memory, flags):
     return ("record { name = %s; rva = %d; memory = %d; offset = %d; raw = 4096; flags = %d }"
             % (name(label.ljust(8, "\0")), rva, memory, rva, flags))
 print("""from Prim.Native.Nat use ℕ, ◌+◌
-from Rattle.pe.specs use Sizes, debug_block, debug_file_offset, debug_offset, headers, relocation_table, rva
+from Rattle.mapped_image.specs use debug_block
+from Rattle.pe.specs use Sizes, debug_file_offset, debug_offset, headers, relocation_table, rva
 from Rattle.pe.specs.Image use image
-from Rattle.pe.specs.Imports use
+from Rattle.mapped_image.specs.Imports use
     Dll, address_offset, address_tables_at, directory_bytes, idata, slot, table_bytes, thunk_bytes
-from Rattle.pe.specs.Mapped use
+from Rattle.mapped_image.specs.Mapped use
     Section, debug_at, relocations_at, slots_bytes, tables, headers as mapped-headers
 from std.List use List, [], ◌∷◌
 from native.List use replicate
@@ -200,14 +207,15 @@ else
   fail "standard library did not build ($out/std.log)"; tail -5 "$out/std.log" >&2; exit 1
 fi
 
-# 2. The crate with the one below it (the hash), and the program that writes hello.exe.
+# 2. The crate with the two below it (the hash, and the headers and tables that link_windows uses), and the program that writes hello.exe.
 if build "$out/pe" pe_hash "$crate/pe_hash/src/lib.rt" > "$out/pe.log" 2>&1 &&
-   build "$out/pe" pe "$crate/src/lib.rt" "$out/pe/pe_hash" >> "$out/pe.log" 2>&1 &&
+   build "$out/pe" mapped_image "$crate/mapped_image/src/lib.rt" "$out/pe/pe_hash" >> "$out/pe.log" 2>&1 &&
+   build "$out/pe" pe "$crate/src/lib.rt" "$out/pe/pe_hash" "$out/pe/mapped_image" >> "$out/pe.log" 2>&1 &&
    build "$out/pe" pe_hello "$crate/hello/src/main.rt" "$out/pe/pe" >> "$out/pe.log" 2>&1 &&
    build "$out/sample" pe_sample "$crate/sample/src/main.rt" "$out/pe/pe" >> "$out/pe.log" 2>&1 &&
    # Each crate's object, and the standard library's.
    "$compiler" link --unproved --library-crates "$libs" --crate-name pe_hello --output "$out/write_hello" "$out"/pe/*.object "$out"/std/*.object >> "$out/pe.log" 2>&1 &&
-   "$compiler" link --unproved --library-crates "$libs" --crate-name pe_sample --output "$out/write_sample" "$out/pe/pe.object" "$out/pe/pe_hash.object" "$out"/sample/*.object "$out"/std/*.object >> "$out/pe.log" 2>&1; then
+   "$compiler" link --unproved --library-crates "$libs" --crate-name pe_sample --output "$out/write_sample" "$out/pe/pe.object" "$out/pe/mapped_image.object" "$out/pe/pe_hash.object" "$out"/sample/*.object "$out"/std/*.object >> "$out/pe.log" 2>&1; then
   pass "pe, the hello writer and the sample writer built"
 else
   fail "pe or a writer did not build ($out/pe.log)"; tail -5 "$out/pe.log" >&2; exit 1
@@ -216,10 +224,10 @@ fi
 # 3. The crate's #[test]s, each in a process of its own, as rattle_test runs them.
 harness="$out/tests/harness-src"
 mkdir -p "$harness"; cp "$rattle/bazel/harness/plain.rt" "$rattle/bazel/harness/protocol.rt" "$harness/"
-if build "$out/tests" pe "$crate/src/lib.rt" --tests "$out/pe/pe_hash" > "$out/tests.log" 2>&1 &&
-   "$compiler" test-list --tests --library-crates "$libs" --crate-name pe --output "$out/tests/pe.tests" "${std_options[@]}" --interface "$out/pe/pe_hash.interface" "$crate/src/lib.rt" >> "$out/tests.log" 2>&1 &&
+if build "$out/tests" pe "$crate/src/lib.rt" --tests "$out/pe/pe_hash" "$out/pe/mapped_image" > "$out/tests.log" 2>&1 &&
+   "$compiler" test-list --tests --library-crates "$libs" --crate-name pe --output "$out/tests/pe.tests" "${std_options[@]}" --interface "$out/pe/pe_hash.interface" --interface "$out/pe/mapped_image.interface" "$crate/src/lib.rt" >> "$out/tests.log" 2>&1 &&
    build "$out/tests" pe_harness "$harness/plain.rt" "$out/tests/pe" >> "$out/tests.log" 2>&1 &&
-   "$compiler" link --unproved --library-crates "$libs" --crate-name pe_harness --output "$out/tests/harness" "$out"/tests/*.object "$out/pe/pe_hash.object" "$out"/std/*.object >> "$out/tests.log" 2>&1; then
+   "$compiler" link --unproved --library-crates "$libs" --crate-name pe_harness --output "$out/tests/harness" "$out"/tests/*.object "$out/pe/pe_hash.object" "$out/pe/mapped_image.object" "$out"/std/*.object >> "$out/tests.log" 2>&1; then
   total=0; bad=()
   while read -r id name; do
     total=$((total + 1))

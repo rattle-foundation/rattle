@@ -12,7 +12,7 @@
 //! When the loader puts the image at another address than `IMAGE_BASE`, it adds the difference to the 64-bit
 //! number at each place. So the image holds `IMAGE_BASE + target` there.
 
-use crate::format::*;
+use mapped_image::format::*;
 
 const PAGE: u64 = 4096;
 
