@@ -13,7 +13,8 @@ from Rattle.tables.specs.Listings use AreListed, IsListed, listed
 from Rattle.tables.specs.Object use HasRoutine, IsListingAt, IsRoutine
 from RattleLanguage.Limits use CompilationConfig
 from RattleTableAssembly.Assembly use Code
-from RattleTableAssembly.Listings use listings
+from RattleTableAssembly.Frame use RedZone, no_red_zone, red_zone
+from RattleTableAssembly.Listings use listings, listings_for, windows_listings
 from native.Decide use dec_lt
 from native.List use get_elem?, length
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -55,25 +56,25 @@ pub still_has_routine :
     → HasRoutine limits (old ++ more) index lines
 still_has_routine old more has = (has.0, in_first has.0 old more has.1, has.2)
 
-abbrev pub HasFirst : CompilationConfig → (count : ℕ) → List Definition → Type 0
-HasFirst limits count definitions =
+abbrev pub HasFirst : RedZone → CompilationConfig → (count : ℕ) → List Definition → Type 0
+HasFirst zone limits count definitions =
     (index : ℕ) (code : Code)
     → index < count
-    → get_elem? listings index ≡ some code
+    → get_elem? (listings_for zone) index ≡ some code
     → HasRoutine limits definitions index (listed code [])
 
 pub one_more_procedure :
-    {limits : CompilationConfig} (count : ℕ) (old : List Definition) (last : Definition)
-    → HasFirst limits count old
-    → ((lines : List Line) × IsListingAt count lines × IsRoutine limits last count lines)
-    → HasFirst limits (count + 1) (old ++ [ last ])
-one_more_procedure {limits} count old last has (lines, is_listing, is_routine) index code inside
+    {zone : RedZone} {limits : CompilationConfig} (count : ℕ) (old : List Definition) (last : Definition)
+    → HasFirst zone limits count old
+    → ((lines : List Line) × IsListingAt zone count lines × IsRoutine limits last count lines)
+    → HasFirst zone limits (count + 1) (old ++ [ last ])
+one_more_procedure {zone} {limits} count old last has (lines, is_listing, is_routine) index code inside
       found =
     elim (dec_lt index count) [
       | yes earlier ↦ still_has_routine old [ last ] (has index code earlier found)
       | no later ↦
           let same : index ≡ count = omega only (inside, later) in
-          let is_lines = is_listing.same code (ap (get_elem? listings) (sym same) ∙ found) in
+          let is_lines = is_listing.same code (ap (get_elem? (listings_for zone)) (sym same) ∙ found) in
           (last, in_second last old [ last ] (inl refl),
             subst⁻¹ (λ n. IsRoutine limits last n (listed code [])) same
               (subst (IsRoutine limits last count) is_lines is_routine))
@@ -83,3 +84,9 @@ one_more_procedure {limits} count old last has (lines, is_listing, is_routine) i
 pub listings_fit : length listings ≤ 128
 unfolding listings
 listings_fit = omega
+
+-- Windows has the same procedures.
+pub same_count : (zone : RedZone) → length (listings_for zone) ≡ length listings
+unfolding listings windows_listings
+same_count red_zone = refl
+same_count no_red_zone = refl

@@ -6,8 +6,8 @@
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleTableAssembly.Assembly use Offset, Register, handler, r11, rax, rsp, temporary
 from RattleTableAssembly.Compile use
-    Stride, by_entries, by_slots, by_words, exponent_below, frame_bytes, max_variables, offset_of,
-    power_of_two
+    Stride, by_entries, by_slots, by_words, exponent_below, offset_of, power_of_two
+from RattleTableAssembly.Frame use RedZone, frame_bytes, max_variables, sunk
 from RattleTableAssembly.Machine use
     Activation, IsFrame, Points, Registers, Stack, bottom, changed, scratch_at
 from RattleTableRuntime.Language use
@@ -33,9 +33,10 @@ pub changed-other :
 unfolding changed
 changed-other old at n other differs = grind_qf
 
-mod _ (it : Activation) (frame : ℕ) where
+mod _ ⦃zone : RedZone⦄ (it : Activation) (frame : ℕ) where
   abbrev pub HasValues : Registers → List ℕ → Type 0
-  HasValues now [] = (now rsp ≡ frame) × (now r11 ≡ scratch_at it) × (now handler ≡ it.handler)
+  HasValues now [] =
+      (now rsp + sunk ≡ frame) × (now r11 ≡ scratch_at it) × (now handler ≡ it.handler)
   HasValues now (n ∷ rest) = (now (temporary (length rest)) ≡ n) × HasValues now rest
 
   -- The temporaries have these values, deepest first.
@@ -49,9 +50,10 @@ mod _ (it : Activation) (frame : ℕ) where
       → IsFree name (length values)
       → HasValues now values
       → HasValues (changed now name n) values
-  values_kept now name n [] free has = (changed-other now name n rsp (omega only free) ∙ has.0,
-      changed-other now name n r11 (omega only free) ∙ has.1,
-      changed-other now name n handler (omega only free) ∙ has.2)
+  values_kept now name n [] free has =
+      (ap (◌+ sunk) (changed-other now name n rsp (omega only free)) ∙ has.0,
+        changed-other now name n r11 (omega only free) ∙ has.1,
+        changed-other now name n handler (omega only free) ∙ has.2)
   values_kept now name n (_ ∷ rest) free has =
       (changed-other now name n (temporary (length rest)) (omega only free) ∙ has.0,
         values_kept now name n rest (omega only free) has.1)
@@ -72,7 +74,7 @@ mod _ (it : Activation) (frame : ℕ) where
         → stack (word_at (scratch_at it) index) ≡ scratch_word index
     pub fits : bottom it + frame_bytes ≤ frame × IsFrame it frame × count ≤ max_variables
 
-mod _ {it : Activation} {frame : ℕ} {now : Registers} {values : List ℕ} where
+mod _ ⦃zone : RedZone⦄ {it : Activation} {frame : ℕ} {now : Registers} {values : List ℕ} where
   pub keeping :
       Has it frame now values
       → (name n : ℕ) → IsFree it frame name (length values)
@@ -100,13 +102,15 @@ mod _ {it : Activation} {frame : ℕ} {now : Registers} {values : List ℕ} wher
       let pushed = pushing (popping has) n in
       record { each = (pushed.each.0 ∙ same, pushed.each.1) }
 
-pub lowering : (it : Activation) (frame : ℕ) (now : Registers) (values : List ℕ) (bytes : ℕ)
+pub lowering : ⦃zone : RedZone⦄ (it : Activation) (frame : ℕ) (now : Registers) (values : List ℕ) (bytes : ℕ)
+    → bytes ≤ now rsp
     → HasValues it frame now values
     → HasValues it (frame - bytes) (changed now rsp (now rsp - bytes)) values
-lowering it frame now [] bytes has = (changed-same _ _ _ _ refl ∙ ap (λ n. n - bytes) has.0,
-    changed-other _ _ _ _ (omega only) ∙ has.1, changed-other _ _ _ _ (omega only) ∙ has.2)
-lowering it frame now (_ ∷ rest) bytes has =
-    (changed-other _ _ _ _ (omega only) ∙ has.0, lowering it frame now rest bytes has.1)
+lowering it frame now [] bytes fits has =
+    (omega only (changed-same now rsp (now rsp - bytes) rsp refl, fits, has.0),
+      changed-other _ _ _ _ (omega only) ∙ has.1, changed-other _ _ _ _ (omega only) ∙ has.2)
+lowering it frame now (_ ∷ rest) bytes fits has =
+    (changed-other _ _ _ _ (omega only) ∙ has.0, lowering it frame now rest bytes fits has.1)
 
 -- An expression's value fits a word, unless it is a sum or a product.
 abbrev pub IsSmall : Expression → ℕ → Type 0
@@ -124,7 +128,7 @@ fitting (operation times _ _) _ _ holds _ = holds
 fitting (past _ _) _ _ holds _ = holds
 fitting _ _ _ holds small = (small, holds)
 
-is_exponent : (limit n bits : ℕ) → exponent_below limit n ≡ some bits → n ≡ 2 ^ bits
+is_exponent : ⦃zone : RedZone⦄ (limit n bits : ℕ) → exponent_below limit n ≡ some bits → n ≡ 2 ^ bits
 is_exponent zero n bits found = cc
 is_exponent (suc limit) n bits found =
     either (eqb n (2 ^ limit)) refl (is_exponent limit n bits) found
@@ -139,28 +143,28 @@ is_exponent (suc limit) n bits found =
         let same : limit ≡ bits = cc only holds in
         let power : n ≡ 2 ^ limit = grind_qf only is_power in power ∙ ap (2 ^◌) same
 
-pub is_power_of_two : (limit : ℕ) (expression : Expression) (bits : ℕ)
+pub is_power_of_two : ⦃zone : RedZone⦄ (limit : ℕ) (expression : Expression) (bits : ℕ)
     → power_of_two limit expression ≡ some bits
     → expression ≡ literal (2 ^ bits)
 unfolding power_of_two
 is_power_of_two limit (literal n) bits found = ap literal (is_exponent limit n bits found)
 is_power_of_two _ _ bits found = absurd (none-ne-some bits found)
 
-abbrev pub stepped : Stride → (base index : ℕ) → ℕ
+abbrev pub stepped : ⦃zone : RedZone⦄ → Stride → (base index : ℕ) → ℕ
 stepped by_words = word_at
 stepped by_slots = slot_at
 stepped by_entries = λ base index. base + 2 * index
 
 -- Only a slot's address is a difference, which stops at zero.
-abbrev pub IsAboveZero : Stride → (address : ℕ) → Type 0
+abbrev pub IsAboveZero : ⦃zone : RedZone⦄ → Stride → (address : ℕ) → Type 0
 IsAboveZero by_slots address = 0 < address
 IsAboveZero _ _ = Unit
 
-pub above_zero : (stride : Stride) (address : ℕ) → 0 < address → IsAboveZero stride address
+pub above_zero : ⦃zone : RedZone⦄ (stride : Stride) (address : ℕ) → 0 < address → IsAboveZero stride address
 above_zero by_slots _ positive = positive
 above_zero _ _ _ = tt
 
-pub offset_points : (stride : Stride) (base index : ℕ)
+pub offset_points : ⦃zone : RedZone⦄ (stride : Stride) (base index : ℕ)
     → IsAboveZero stride (stepped stride base index)
     → Points base (offset_of stride index) (stepped stride base index)
 offset_points by_slots base index positive = omega

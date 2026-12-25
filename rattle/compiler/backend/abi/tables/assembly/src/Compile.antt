@@ -3,11 +3,14 @@
 
 -- Compiles the runtime's language to assembly.
 --
--- Every frame has the same size, and lies just below `rsp`, so a procedure has no prologue. A signal's
--- handler spares only the 128 bytes there. So the scratch words lie above the frames, and a caller
--- lowers `rsp` before it writes its callee's arguments. `r11` holds the address of the scratch words,
--- and the result is in `rax`.
+-- Every frame has the same size, and a caller lowers `rsp` before it writes its callee's arguments,
+-- so a procedure has no prologue. With a red zone a frame lies just below `rsp`. A signal's handler
+-- spares only the 128 bytes there, so the scratch words lie above the frames. Without a red zone a
+-- frame lies just above `rsp`, with the return address below its variables. `r11` holds the address
+-- of the scratch words, and the result is in `rax`.
 
+from RattleTableAssembly.Frame use RedZone
+mod Compile ⦃zone : RedZone⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from RattleLanguage.Options use only_if
 from RattleTableAssembly.Assembly use
@@ -17,30 +20,23 @@ from RattleTableAssembly.Assembly use
     load_limit, load_overflow, load_shared, load_target, mask, memory_at, move, move_large,
     multiply, nothing, out_of_room, r11, rax, rcx, rdi, rdx, register, ret, rsi, rsp, scramble,
     shift_right, store, subtract, temporary, up, ◌▸◌
+from RattleTableAssembly.Frame use frame_bytes, no_red_zone, red_zone, scratch_bytes, sunk
 from RattleTableRuntime.Language use
     Condition, Direction, Expression, Name, Operator, Statement, Variable, assign, atomic_exchange,
     atomic_read, attempt, below, built_in, cache_size, cache_start, compare, configured, count_to,
     entry, equal, fixed, if_else, invoke, literal, masked, maximum, minus, mixed, no_room, no_value,
     operation, overflow, past, plus, quotient, remainder, return, scratch, set_scratch, skip, slots,
     target, times, variable, words, ◌⨾◌
-from RattleTableRuntime.Scratch use scratch_words
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
-abbrev pub max_variables : ℕ
-max_variables = 13
-
--- With the return address.
-abbrev pub frame_bytes : ℕ
-frame_bytes = 8 * (max_variables + 1)
-
-abbrev pub scratch_bytes : ℕ
-scratch_bytes = 8 * scratch_words
-
 abbrev pub home : Variable → Offset
-home number = down (8 * (number + 1))
+home = elim zone [
+  | red_zone ↦ λ number. down (8 * (number + 1))
+  | no_red_zone ↦ λ number. up (frame_bytes - 8 * (number + 1))
+]
 
 -- ## Expressions
 
@@ -176,7 +172,8 @@ test (compare comparison left right) otherwise =
     ▸ with_source (simple right) 1 (compute right 1)
         λ source. jump_unless comparison rcx source otherwise
 
--- It holds the arguments in temporaries, and leaves `rsp` just above the callee's frame.
+-- It holds the arguments in temporaries, and leaves `rsp` just above where the callee's return
+-- address goes.
 abbrev pub pass : List Expression → (first : Variable) → Code
 pass [] _ = emit (arithmetic subtract rsp (immediate (frame_bytes - 8)))
 pass (argument ∷ rest) first =
@@ -245,7 +242,7 @@ compile (invoke to name arguments) _ =
     ▸ emit (store rsp (home to) rax)
 compile (attempt to name arguments) _ =
     pass arguments 0
-    ▸ emit (store rsp (up (frame_bytes - 8 * (to + 2))) handler)
+    ▸ emit (store rsp (up (sunk + frame_bytes - 8 * (to + 2))) handler)
     ▸ emit (move handler (register rsp))
     ▸ emit (arithmetic subtract handler (immediate 8))
     ▸ emit (call_procedure name)
@@ -260,16 +257,23 @@ compile no_value next =
     ▸ unwind
 compile no_room _ = emit out_of_room
 
+-- `rsp` is just above where the first procedure's return address goes.
+abbrev pub find_scratch : Code
+find_scratch = elim zone [
+  | red_zone ↦ emit (move r11 (register rsp))
+  | no_red_zone ↦ emit (move r11 (register rsp)) ▸ emit (arithmetic add r11 (immediate frame_bytes))
+]
+
 -- Where compiled code enters a procedure, with up to four arguments in System V's registers.
 abbrev pub entrance : Name → Code
 entrance name =
-    emit (arithmetic subtract rsp (immediate scratch_bytes))
+    emit (arithmetic subtract rsp (immediate (scratch_bytes + sunk)))
     ▸ emit (store rsp (home 1) rdi)
     ▸ emit (store rsp (home 2) rsi)
     ▸ emit (store rsp (home 3) rdx)
     ▸ emit (store rsp (home 4) rcx)
-    ▸ emit (move r11 (register rsp))
+    ▸ find_scratch
     ▸ emit (move handler (immediate 0))
     ▸ emit (call_procedure name)
-    ▸ emit (arithmetic add rsp (immediate scratch_bytes))
+    ▸ emit (arithmetic add rsp (immediate (scratch_bytes + sunk)))
     ▸ emit ret

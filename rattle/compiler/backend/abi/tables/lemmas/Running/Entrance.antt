@@ -23,7 +23,9 @@ from RattleFunction.Cache use no_updates
 from RattleLanguage.Limits use CompilationConfig
 from RattleTableAssembly.Assembly use Code, Label, emit, nothing, rax, rsp, ◌▸◌
 from RattleTableAssembly.Compile use compile, entrance
-from RattleTableAssembly.Listings use bodies, entered, listings, number_of, with_entrances
+from RattleTableAssembly.Frame use RedZone, no_red_zone, red_zone
+from RattleTableAssembly.Listings use
+    bodies, entered, listings, listings_for, number_of, windows_listings, with_entrances
 from RattleTableAssembly.Machine use Registers, Spans, Stack
 from RattleTableAssembly.Proofs.Procedures use HasCode as HasLines, entrance_is_safe
 from RattleTableAssembly.Proofs.Registers use both_true
@@ -39,14 +41,16 @@ from std.Logic use ◌⊎◌
 from std.Option use none-ne-some, some
 from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
-procedure_is_listed : (name : Name)
-    → let code = compile (procedure_named name).body 0 in
-      (get_elem? listings (number_of name) ≡ some code) × (is_code code ≡ true)
-unfolding listings number_of RattleTableAssembly.Compile.power_of_two
-procedure_is_listed Name.intern = (refl, refl)
-procedure_is_listed _ = (refl, refl)
+procedure_is_listed : (zone : RedZone) (name : Name)
+    → let code = compile ⦃zone = zone⦄ (procedure_named name).body 0 in
+      (get_elem? (listings_for zone) (number_of name) ≡ some code) × (is_code code ≡ true)
+unfolding listings number_of windows_listings RattleTableAssembly.Compile.power_of_two
+procedure_is_listed red_zone Name.intern = (refl, refl)
+procedure_is_listed red_zone _ = (refl, refl)
+procedure_is_listed no_red_zone Name.intern = (refl, refl)
+procedure_is_listed no_red_zone _ = (refl, refl)
 
-comes_first : (first : List Name) (rest : List Code) (index : ℕ) (name : Name)
+comes_first : ⦃zone : RedZone⦄ (first : List Name) (rest : List Code) (index : ℕ) (name : Name)
     → get_elem? first index ≡ some name
     → get_elem? (with_entrances first rest) index ≡ some (entrance name)
 comes_first [] _ _ name found = absurd (none-ne-some name found)
@@ -54,11 +58,16 @@ comes_first (own ∷ _) _ zero name found =
     let same : own ≡ name = cc only found in ap (λ n. some (entrance n)) same
 comes_first (_ ∷ others) rest (suc index) name found = comes_first others rest index name found
 
-entrance_is_listed : (index : ℕ) (name : Name)
+entrance_is_listed : (zone : RedZone) (index : ℕ) (name : Name)
     → get_elem? entered index ≡ some name
-    → get_elem? listings index ≡ some (entrance name)
-unfolding listings
-entrance_is_listed = comes_first entered (bodies names)
+    → (get_elem? (listings_for zone) index ≡ some (entrance ⦃zone = zone⦄ name))
+      × (is_code (entrance ⦃zone = zone⦄ name) ≡ true)
+unfolding listings windows_listings
+entrance_is_listed red_zone index name found =
+    (comes_first ⦃zone = red_zone⦄ entered (bodies ⦃zone = red_zone⦄ names) index name found, refl)
+entrance_is_listed no_red_zone index name found =
+    (comes_first ⦃zone = no_red_zone⦄ entered (bodies ⦃zone = no_red_zone⦄ names) index name found,
+      refl)
 
 mod _ (limits : CompilationConfig) (bound : Label → Bound) (at : Placement) where
   stays_low : (line : Listed) (from to : ℕ)
@@ -95,7 +104,7 @@ mod _ (it : Entry) where
           from to
       → IsUserAddress from
       → (middle : ℕ) × Spans
-          (IsLineAt it λ name. label_address (placement_of it site) (bound name))
+          (IsLineAt ⦃zone = it.host.zone⦄ it λ name. label_address (placement_of it site) (bound name))
           code from middle
         × IsUserAddress middle
         × AreListed (limits_of it.caller.executable) bound rest (placement_of it site) middle to
@@ -123,8 +132,8 @@ mod _ (it : Entry) where
       (middle, (between, one, two), still_low, late)
 
   has_lines : (index : ℕ) (code : Code)
-      → (get_elem? listings index ≡ some code) × (is_code code ≡ true)
-      → HasLines (activation it) (x86_rules it) code (it.linked.address (Runtime (Table index)))
+      → (get_elem? (listings_for it.host.zone) index ≡ some code) × (is_code code ≡ true)
+      → HasLines ⦃zone = it.host.zone⦄ (activation it) (x86_rules ⦃zone = it.host.zone⦄ it) code (it.linked.address (Runtime (Table index)))
   has_lines index code facts =
       let found = it.host.has_runtime.has_listing index code facts.0 in
       let site : Site it = record {
@@ -172,14 +181,16 @@ mod _ (it : Entry) where
       assume_words λ words.
         let now : Registers = λ own. it.start.register (physical own) in
         let stack : Stack = λ address. load 8 address it.start.bytes in
+        let zone = it.host.zone in
         let has_top = it.may_call.has_top in
         let lands : stack (high it) ≡ back = ap stack (sym has_top) ∙ is_back in
         let goes =
-          entrance_is_safe (activation it) (x86_rules it)
-            (λ own. has_lines (number_of own) _ (procedure_is_listed own)) name
+          entrance_is_safe ⦃zone = zone⦄ (activation it) (x86_rules ⦃zone = zone⦄ it)
+            (λ own. has_lines (number_of own) _ (procedure_is_listed zone own)) name
             (it.linked.address (Runtime (Table index))) room arguments Return now stack
             it.world.tables
-            (has_lines index (entrance name) (entrance_is_listed index name is_entered, refl))
+            (has_lines index (entrance ⦃zone = zone⦄ name)
+              (entrance_is_listed zone index name is_entered))
             (limits.0, limits.1, has_top, omega only (low_is_positive it), refl)
             (λ own. words.register (physical own)) passed called
             λ after later _ returned facts. record {

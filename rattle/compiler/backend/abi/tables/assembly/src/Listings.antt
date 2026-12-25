@@ -6,9 +6,11 @@
 from Prim.Native.Nat use suc, ℕ, ◌+◌
 from RattleTableAssembly.Assembly use Code
 from RattleTableAssembly.Compile use compile, entrance
+from RattleTableAssembly.Frame use RedZone, no_red_zone, red_zone
 from RattleTableRuntime.Language use Name, constant, enter_scope, find_variant, method, start
 from RattleTableRuntime.Procedures use names, procedure_named
 from native.List use length
+from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 
 -- The procedures that compiled code calls, in the order of the crate's `Routine`.
@@ -28,13 +30,25 @@ position name (first ∷ rest) = elim (compare_names name first) [
 unfoldable pub number_of : Name → ℕ
 number_of name = length entered + position name names
 
-abbrev pub bodies : List Name → List Code
+abbrev pub bodies : ⦃zone : RedZone⦄ → List Name → List Code
 bodies [] = []
 bodies (name ∷ rest) = let code = compile (procedure_named name).body 0 in code ∷ bodies rest
 
-abbrev pub with_entrances : List Name → List Code → List Code
+abbrev pub with_entrances : ⦃zone : RedZone⦄ → List Name → List Code → List Code
 with_entrances [] rest = rest
 with_entrances (name ∷ others) rest = entrance name ∷ with_entrances others rest
 
 unfoldable pub listings : List Code
-listings = with_entrances entered (bodies names)
+listings = with_entrances ⦃zone = red_zone⦄ entered (bodies ⦃zone = red_zone⦄ names)
+
+-- The same procedures for Windows, in the same order.
+unfoldable pub windows_listings : List Code
+windows_listings = with_entrances ⦃zone = no_red_zone⦄ entered (bodies ⦃zone = no_red_zone⦄ names)
+
+abbrev pub listings_for : RedZone → List Code
+listings_for red_zone = listings
+listings_for no_red_zone = windows_listings
+
+abbrev pub zone_for : (has_red_zone : Bool) → RedZone
+zone_for true = red_zone
+zone_for false = no_red_zone

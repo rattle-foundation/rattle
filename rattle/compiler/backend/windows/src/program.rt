@@ -225,7 +225,7 @@ fn link_with(
     fills::check_short(&fills)?;
     let calls = system_calls::in_objects(&objects, pool);
     objects.push(routines::object(main, &calls, &fills, config, reserve, callbacks));
-    objects.push(tables::object(limits));
+    objects.push(tables::windows_object(limits));
     objects.push(byte_routines());
 
     let mut names: Vec<Vec<&str>> = Vec::new();

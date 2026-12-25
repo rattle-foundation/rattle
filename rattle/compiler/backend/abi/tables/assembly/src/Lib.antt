@@ -4,6 +4,7 @@
 -- The table runtime as x86-64 assembly.
 
 pub mod Assembly
+pub mod Frame
 pub mod Compile
 pub mod Reserve
 pub mod Machine

@@ -1,0 +1,37 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where a procedure's frame is, with and without a red zone.
+--
+-- A frame has the same 112 bytes either way: the return address and 13 variables. With a red zone the
+-- return address is on top and `rsp` points at it, so the variables are below `rsp`. Without one the
+-- return address is just below the variables, so nothing of the frame is below `rsp`. The proofs
+-- count from the same place in both: the frame is the address just above the first variable.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from RattleTableRuntime.Scratch use scratch_words
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+-- Whether the system leaves the 128 bytes below `rsp` alone. Linux does, and Windows doesn't.
+pub data RedZone : Type 0 where
+  red_zone no_red_zone : RedZone
+
+abbrev pub max_variables : ℕ
+max_variables = 13
+
+-- With the return address.
+abbrev pub frame_bytes : ℕ
+frame_bytes = 8 * (max_variables + 1)
+
+abbrev pub scratch_bytes : ℕ
+scratch_bytes = 8 * scratch_words
+
+-- How far `rsp` is below the frame. The return address is there.
+abbrev pub sunk : ⦃zone : RedZone⦄ → ℕ
+sunk ⦃zone = red_zone⦄ = 0
+sunk ⦃zone = no_red_zone⦄ = frame_bytes
+
+pub sunk_is : ⦃zone : RedZone⦄ → (sunk ≡ 0) ⊎ (sunk ≡ frame_bytes)
+sunk_is ⦃zone = red_zone⦄ = inl refl
+sunk_is ⦃zone = no_red_zone⦄ = inr refl

@@ -1,0 +1,47 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- No line of the listings for Windows reads or writes below `rsp`.
+--
+-- The rules of `Machine` don't say that the system may write there, so correctness doesn't show this.
+-- Only `call` stores there, and it lowers `rsp` as it does so. The other registers never hold an
+-- address below `rsp` that a line uses: `r11` is above it, and the handler is a return address that the
+-- next `call` writes.
+
+from RattleLanguage.Options use all
+from RattleTableAssembly.Assembly use
+    Code, Line, Offset, Register, Source, arithmetic, compare_swap, down, emit, jump_unless,
+    load_entry, load_shared, load_target, memory_at, move, nothing, rsp, store, up, ◌▸◌
+from RattleTableAssembly.Compile use power_of_two
+from RattleTableAssembly.Listings use number_of, windows_listings
+from native.Bool use eqb
+from std.Bool use Bool, not, true, ◌&&◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub is_above : Register → Offset → Bool
+is_above _ (up _) = true
+is_above base (down _) = not (eqb base rsp)
+
+abbrev pub reads_above : Source → Bool
+reads_above (memory_at base offset) = is_above base offset
+reads_above _ = true
+
+abbrev pub stays_above : Line → Bool
+stays_above (move _ source) = reads_above source
+stays_above (store base offset _) = is_above base offset
+stays_above (arithmetic _ _ source) = reads_above source
+stays_above (load_entry base offset) = is_above base offset
+stays_above (load_target base offset) = is_above base offset
+stays_above (load_shared base offset) = is_above base offset
+stays_above (compare_swap base offset _) = is_above base offset
+stays_above (jump_unless _ _ source _) = reads_above source
+stays_above _ = true
+
+abbrev pub all_above : Code → Bool
+all_above nothing = true
+all_above (emit line) = stays_above line
+all_above (first ▸ second) = all_above first && all_above second
+
+pub windows_stays_above : all all_above windows_listings ≡ true
+unfolding number_of power_of_two windows_listings
+windows_stays_above = refl

@@ -4,7 +4,7 @@
 -- How much stack the runtime needs.
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
-from RattleTableAssembly.Compile use frame_bytes, scratch_bytes
+from RattleTableAssembly.Frame use frame_bytes, scratch_bytes
 from RattleTableRuntime.Procedures use max_calls
 
 -- The entrance's call, and a frame for each procedure. There is one more frame, since every procedure

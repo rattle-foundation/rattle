@@ -10,16 +10,19 @@ from Rattle.object.specs.Object use Definition
 from Rattle.table_listings.types use Line
 use Rattle.tables.crate.needs {𝓁} as goal
 from Rattle.tables.specs.Lemmas.Labels use listing_is_labeled
-from Rattle.tables.specs.Lemmas.Listings use listings_fit, one_more_procedure, still_has_routine
+from Rattle.tables.specs.Lemmas.Listings use
+    listings_fit, one_more_procedure, same_count, still_has_routine
 from Rattle.tables.specs.Lemmas.Lists use in_second, is_inside, regroup, same_length
 from Rattle.tables.specs.Listings use listed
-from Rattle.tables.specs.Object use DefinesRuntime, HasProcedures, IsBuiltIn, IsRoutine
+from Rattle.tables.specs.Object use DefinesRuntimeFor, HasProceduresFor, IsBuiltIn, IsRoutine
 from Rattle.tables.specs.Stubs use read_variant_lines, write_tag_lines
 from RattleLanguage.Limits use CompilationConfig
 from RattleOwnership.References use RefValue as Bor
 from RattleTableAssembly.Assembly use Code
 from RattleTableAssembly.Compile use power_of_two
-from RattleTableAssembly.Listings use listings, number_of
+from RattleTableAssembly.Frame use RedZone
+from RattleTableAssembly.Listings use
+    listings, listings_for, number_of, windows_listings, zone_for
 from RattleTables.BuiltIn use built_in_bytes
 from native.List use drop, get_elem?, get_or, length, length-drop, length-take, take
 from std.List use List, [], map, ◌++◌, ◌∷◌
@@ -46,6 +49,22 @@ routine-group_2-returns known = record { same = refl }
 pub routine-group_3-returns : goal.routine-group_3-returns-goal
 unfolding listings number_of power_of_two
 routine-group_3-returns known = record { same = refl }
+
+pub routine-windows_group_0-returns : goal.routine-windows_group_0-returns-goal
+unfolding windows_listings number_of power_of_two
+routine-windows_group_0-returns known = record { same = refl }
+
+pub routine-windows_group_1-returns : goal.routine-windows_group_1-returns-goal
+unfolding windows_listings number_of power_of_two
+routine-windows_group_1-returns known = record { same = refl }
+
+pub routine-windows_group_2-returns : goal.routine-windows_group_2-returns-goal
+unfolding windows_listings number_of power_of_two
+routine-windows_group_2-returns known = record { same = refl }
+
+pub routine-windows_group_3-returns : goal.routine-windows_group_3-returns-goal
+unfolding windows_listings number_of power_of_two
+routine-windows_group_3-returns known = record { same = refl }
 
 abbrev but_first : {A : Type 0} → List A → List A
 but_first [] = []
@@ -76,37 +95,41 @@ in_group (_ ∷ rest) (suc first) (suc count) position (suc index) facts =
     in_group rest first (suc count) position index (omega only facts)
 in_group _ _ _ _ _ facts = absurd (omega only facts)
 
-pub routine-listing-group-all-requires : goal.routine-listing-group-all-requires-goal
-routine-listing-group-all-requires known = omega (known.requires, listings_fit)
+pub routine-listing-group_for-all-requires : goal.routine-listing-group_for-all-requires-goal
+routine-listing-group_for-all-requires known =
+    omega (known.requires, listings_fit, same_count (zone_for known.args.has_red_zone))
 
 pub routine-listing-in_bounds-all : goal.routine-listing-in_bounds-all-goal
 routine-listing-in_bounds-all known =
-    let rest = drop (32 * (known.args.index / 32)) listings in
-    omega (known.requires, ap length known.group-all.ensures.value.same,
-      same_length (λ (it : Bor (List Line)). it.now) known.group-all.result.now,
+    let all = listings_for (zone_for known.args.has_red_zone) in
+    let rest = drop (32 * (known.args.index / 32)) all in
+    omega (known.requires, ap length known.group_for-all.ensures.value.same,
+      same_length (λ (it : Bor (List Line)). it.now) known.group_for-all.result.now,
       same_length (λ code. listed code []) (take 32 rest), length-take 32 rest,
-      length-drop (32 * (known.args.index / 32)) listings)
+      length-drop (32 * (known.args.index / 32)) all)
 
 pub routine-listing-returns : goal.routine-listing-returns-goal
 routine-listing-returns known =
-    let all = known.group-all.result.now in
+    let all = known.group_for-all.result.now in
     let index = known.args.index in
     let it = known.element-all.value in
     rw (← bridge.element_is all (index % 32) it it known.element-all.is) (record {
       same = λ code found.
           same_at (λ (it : Bor (List Line)). it.now) all _ (index % 32) it code
-            known.group-all.ensures.value.same
-            (in_group listings (32 * (index / 32)) 32 (index % 32) index omega ∙ found);
+            known.group_for-all.ensures.value.same
+            (in_group (listings_for (zone_for known.args.has_red_zone)) (32 * (index / 32)) 32
+                (index % 32) index omega
+              ∙ found);
     })
 
 defines_runtime :
-    {limits : CompilationConfig} (procedures : List Definition)
+    {zone : RedZone} {limits : CompilationConfig} (procedures : List Definition)
     (built_in reader writer : Definition)
-    → HasProcedures limits procedures
+    → HasProceduresFor limits procedures zone
     → IsBuiltIn built_in
     → IsRoutine limits reader 254 read_variant_lines
     → IsRoutine limits writer 255 write_tag_lines
-    → DefinesRuntime limits (procedures ++ [ built_in, reader, writer ])
+    → DefinesRuntimeFor limits (procedures ++ [ built_in, reader, writer ]) zone
 defines_runtime procedures built_in reader writer has is_built_in is_reader is_writer =
     let rest = [ built_in, reader, writer ] in
     record {
@@ -118,8 +141,8 @@ defines_runtime procedures built_in reader writer has is_built_in is_reader is_w
       write_tag = (writer, in_second writer procedures rest (inr (inr (inl refl))), is_writer);
     }
 
-pub routine-object-returns-clause-defines : goal.routine-object-returns-clause-defines-goal
-routine-object-returns-clause-defines known =
+pub routine-object_for-returns-clause-defines : goal.routine-object_for-returns-clause-defines-goal
+routine-object_for-returns-clause-defines known =
     rw (known.new-2.ensures.value, known.push-3.ensures.value, known.push-2.ensures.value,
         known.push.ensures.value, regroup, regroup)
       (defines_runtime _ _ _ _ known.procedures-definitions.ensures.value
@@ -127,11 +150,12 @@ routine-object-returns-clause-defines known =
 
 pub routine-procedure-routine-requires : goal.routine-procedure-routine-requires-goal
 routine-procedure-routine-requires known =
-    listing_is_labeled known.args.index _ known.requires known.listing.ensures.value
+    listing_is_labeled _ known.args.index _ known.requires known.listing.ensures.value
 
 pub routine-procedures-procedure-requires : goal.routine-procedures-procedure-requires-goal
 unfolding listings
-routine-procedures-procedure-requires known = omega
+routine-procedures-procedure-requires known =
+    omega (same_count (zone_for known.args.has_red_zone))
 
 pub routine-procedures-loop-index-preserved : goal.routine-procedures-loop-index-preserved-goal
 routine-procedures-loop-index-preserved known =
@@ -152,5 +176,8 @@ routine-procedures-returns known =
     let index-holds = index-loop.holds in
     record {
       each = λ index code found.
-          index-holds index code (omega (is_inside listings index code found)) found;
+              index-holds index code
+                (omega (is_inside (listings_for (zone_for known.args.has_red_zone)) index code found,
+                  same_count (zone_for known.args.has_red_zone)))
+                found;
     }

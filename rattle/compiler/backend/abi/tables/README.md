@@ -11,6 +11,7 @@ Generic code is compiled once, and reads sizes, offsets and methods from tables.
 - **A type is named first and laid out later.** So one that contains itself through a `Box` doesn't loop.
 - **Nobody blocks, and a race wastes no room.** Any thread can finish what another began, though it first pauses briefly. There are no system calls.
 - **Nothing recurses.** The runtime goes down to what is missing, and keeps only the end of its path. Finished work is in the tables, so it can always start again from the top. It needs one page of stack, and keeps nothing more than 128 bytes below `rsp`, so C's signal handlers may interrupt it.
+- **Windows has a second listing of the same procedures.** It may overwrite what is below `rsp` at any moment. So there `rsp` lies below the whole frame, with the return address under the variables. `assembly/src/Frame.antt` has the two layouts, and the proofs hold for both. No theorem covers a Windows program, though: what is proved of its listing ends at the call of a routine, as the crate's `calls_runtime` states it.
 
 ## Reading order
 

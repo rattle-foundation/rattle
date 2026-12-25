@@ -3,9 +3,12 @@
 
 -- How a frame changes, and what a procedure owes its caller.
 
+from RattleTableAssembly.Frame use RedZone
+mod Frames ⦃zone : RedZone⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleTableAssembly.Assembly use handler, r11, rax, rsp
-from RattleTableAssembly.Compile use frame_bytes, is_skip, max_variables
+from RattleTableAssembly.Compile use is_skip
+from RattleTableAssembly.Frame use frame_bytes, max_variables, sunk, sunk_is
 from RattleTableAssembly.Machine use
     Activation, IsCallers, IsWellFormed, Registers, Rules, Stack, bottom, changed, scratch_at
 from RattleTableAssembly.Proofs.Registers use HasFrame, changed-other, is_scoped
@@ -63,6 +66,7 @@ mod _ (it : Activation) (frame : ℕ) (base : Stack) where
       : Type 0 where
     pub has_frame : HasFrame it frame count variables scratch_word stack
     pub keeps_callers : KeepsCallers stack
+    pub keeps_return : stack (frame - sunk) ≡ base (frame - sunk)
 
   -- It is safe to return with this true.
   abbrev pub ComesBack : Postcondition → Type 0
@@ -70,12 +74,12 @@ mod _ (it : Activation) (frame : ℕ) (base : Stack) where
       (memory : Memory) (now : Registers) (stack : Stack)
       → Return (now rax) memory
       → now rax < 2 ^ 64
-        × (now rsp ≡ frame + 8)
+        × (now rsp + sunk ≡ frame + 8)
         × (now r11 ≡ scratch_at it)
         × (now handler ≡ it.handler)
       → HasScratch memory.scratch_word stack
       → KeepsCallers stack
-      → it.IsSafe (base frame) now stack memory.tables
+      → it.IsSafe (base (frame - sunk)) now stack memory.tables
 
 mod _ {it : Activation} {frame count : ℕ} {base stack : Stack} {variables : Variables}
     {scratch_word : ℕ → ℕ} (before : InFrame it frame base count variables scratch_word stack) where
@@ -103,6 +107,9 @@ mod _ {it : Activation} {frame count : ℕ} {base stack : Stack} {variables : Va
         keeps_callers = λ other above.
             changed-other stack address stored other (omega only (at, above))
             ∙ before.keeps_callers other above;
+        keeps_return =
+            changed-other stack address stored _ (omega only (sunk_is, fits, at, inside))
+            ∙ before.keeps_return;
       }
 
   pub setting_scratch : (to address stored n : ℕ)
@@ -128,16 +135,20 @@ mod _ {it : Activation} {frame count : ℕ} {base stack : Stack} {variables : Va
         keeps_callers = λ other above.
             changed-other stack address stored other (omega only (fits, at, inside, above))
             ∙ before.keeps_callers other above;
+        keeps_return =
+            changed-other stack address stored _ (omega only (fits, at, inside))
+            ∙ before.keeps_return;
       }
 
-  -- Anything may happen below the frame, and to the scratch words.
+  -- Anything may happen below the frame but to the return address, and to the scratch words.
   pub below_frame : (after : Stack) (new_words : ℕ → ℕ)
       → HasScratch it frame base new_words after
       → ((address : ℕ)
           → IsCallers it (frame + 1 - frame_bytes) address
           → after address ≡ stack address)
+      → after (frame - sunk) ≡ stack (frame - sunk)
       → InFrame it frame base count variables new_words after
-  below_frame after new_words has_scratch same =
+  below_frame after new_words has_scratch same same_return =
       let fits = before.has_frame.fits in
       record {
         has_frame = record {
@@ -149,17 +160,19 @@ mod _ {it : Activation} {frame count : ℕ} {base stack : Stack} {variables : Va
         };
         keeps_callers =
             λ other above. same other (omega only (fits, above)) ∙ before.keeps_callers other above;
+        keeps_return = same_return ∙ before.keeps_return;
       }
 
   pub setting_below : (address n : ℕ)
-      → bottom it ≤ address × address + frame_bytes ≤ frame
+      → bottom it ≤ address × address + frame_bytes ≤ frame × address < frame - sunk
       → InFrame it frame base count variables scratch_word (changed stack address n)
   setting_below address n between =
       below_frame _ _
         (λ index within.
           changed-other stack address n _ (omega only (between, within, before.has_frame.fits))
           ∙ before.has_frame.has_scratch index within)
-        λ other above. changed-other stack address n other (omega only (between, above))
+        (λ other above. changed-other stack address n other (omega only (between, above)))
+        (changed-other stack address n _ (omega only between))
 
 pub with_value-twice :
     (to a b : ℕ) (now : Variables) → with_value to b (with_value to a now) ≡ with_value to b now

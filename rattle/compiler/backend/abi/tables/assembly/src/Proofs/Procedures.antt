@@ -3,12 +3,18 @@
 
 -- Calling a procedure's assembly does what `Calls` says.
 
+from RattleTableAssembly.Frame use RedZone
+mod Procedures ⦃zone : RedZone⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleTableAssembly.Assembly use Code, Label, Register, rax, rcx, rdi, rdx, rsi, rsp
-from RattleTableAssembly.Compile use compile, entrance, frame_bytes, max_variables, scratch_bytes
+from RattleTableAssembly.Assembly use Code, Label, Register, r11, rax, rcx, rdi, rdx, rsi, rsp
+from RattleTableAssembly.Compile use compile, entrance, find_scratch, home
+from RattleTableAssembly.Frame use
+    frame_bytes, max_variables, no_red_zone, red_zone, scratch_bytes, sunk, sunk_is
 from RattleTableAssembly.Machine use
-    Activation, IsFrame, Registers, Rules, Spans, Stack, bottom, ceiling, changed, scratch_at, top
+    Activation, IsFrame, IsWritable, Performs, Points, Predicate, Registers, Rules, Spans, Stack,
+    bottom, ceiling, changed, scratch_at, top
 from RattleTableAssembly.Proofs.Attempts use inner, inner_rules
+from RattleTableAssembly.Proofs.Expressions use home_points
 from RattleTableAssembly.Proofs.Frames use ComesBack, HasScratch, is_well_scoped
 from RattleTableAssembly.Proofs.Registers use Has, changed-other, changed-same
 from RattleTableAssembly.Proofs.Statements use CanAttempt, IsCallable, compiles, performs
@@ -124,12 +130,13 @@ mod _ (it : Activation) (rules : Rules it) where
             fits = omega only (bounds, few);
           };
           keeps_callers = λ _ _. refl;
+          keeps_return = refl;
         })
 
 are_callable : (room : ℕ) (it : Activation) (rules : Rules it)
     → HasProcedures it rules
     → it.handler ≤ top it
-    → (frame : ℕ) → bottom it + frame_bytes * (room + 1) ≤ frame × IsFrame it frame
+    → (frame : ℕ) → bottom it + frame_bytes * (room + 1) ≤ frame × IsFrame it frame × 0 < bottom it
     → IsCallable it frame (Calls it.caller room)
 unfolding Nested
 are_callable zero _ _ _ _ _ _ = λ _ _ _ _ _ _ called. absurd called.runs
@@ -142,7 +149,8 @@ are_callable (suc room) it rules loaded handler_fits frame bounds =
         (are_callable room it rules loaded handler_fits below (omega only bounds))
         (λ callee values before Then registers base tried has passed has_scratch comes_back.
           are_callable room (inner it tried.may_fail below base before.tables)
-            (inner_rules it tried.may_fail below base before.tables (omega only bounds) rules Then
+            (inner_rules it tried.may_fail below base before.tables (omega only (bounds, sunk_is))
+              rules Then
               (λ fails after is_cache extends same.
                 tried.recovers fails after is_cache extends
                   λ index within. same index within ∙ has_scratch index (omega only within))
@@ -154,10 +162,47 @@ are_callable (suc room) it rules loaded handler_fits frame bounds =
             (record {
               keeps = λ _ _. refl;
               keeps_frame = λ _ _. refl;
+              keeps_return = refl;
               is_cache = tried.is_cache;
               extends = same_view before.tables.view;
             }))
         handler_fits called.runs
+
+-- It leaves every register but `r11`.
+pub record HasFound (now later : Registers) (scratch : ℕ) : Type 0 where
+  pub is_scratch : later r11 ≡ scratch
+  pub same : (name : Register) → ¬ (name ≡ r11) → later name ≡ now name
+
+finds_scratch :
+    (it : Activation) (labels : Label → ℕ) (Next : Predicate) (now : Registers) (stack : Stack)
+    (tables : Tables) (scratch : ℕ)
+    → now rsp + sunk ≡ scratch
+    → ((later : Registers) → HasFound now later scratch → Next later stack tables)
+    → Performs it labels find_scratch Next now stack tables
+finds_scratch =
+    elim zone
+      as (λ own.
+        (it : Activation) (labels : Label → ℕ) (Next : Predicate) (now : Registers) (stack : Stack)
+        (tables : Tables) (scratch : ℕ)
+        → now rsp + sunk ⦃zone = own⦄ ≡ scratch
+        → ((later : Registers) → HasFound now later scratch → Next later stack tables)
+        → Performs it labels ⦃zone = own⦄ (find_scratch ⦃zone = own⦄) Next now stack tables) [
+          | red_zone ↦ λ it labels Next now stack tables scratch at goes_on. goes_on _ (record {
+            is_scratch = omega only (changed-same now r11 (now rsp) r11 refl, at);
+            same = λ name differs. changed-other now r11 (now rsp) name differs;
+          })
+          | no_red_zone ↦ λ it labels Next now stack tables scratch at goes_on.
+              let first = changed now r11 (now rsp) in
+              let is_first = changed-same now r11 (now rsp) r11 refl in
+              goes_on _ (record {
+                is_scratch =
+                    omega only
+                      (changed-same first r11 (first r11 + frame_bytes) r11 refl, is_first, at);
+                same = λ name differs.
+                    changed-other first r11 (first r11 + frame_bytes) name differs
+                    ∙ changed-other now r11 (now rsp) name differs;
+              })
+        ]
 
 mod _ (it : Activation) (rules : Rules it) where
   -- A call from compiled code returns to it as the procedure's contract says, or aborts as it
@@ -189,39 +234,63 @@ mod _ (it : Activation) (rules : Rules it) where
   entrance_is_safe loaded name from room arguments Return now stack tables code facts fits passed
         called returns =
       performs it rules code.0 (entrance name) from code.1 (λ _ _ _. ⊥) code.2
-        (λ _ _ _ never. absurd never) now stack tables (omega only facts, (top it - 8,
-          omega only (facts, fits rdi), (top it - 16, omega only (facts, fits rsi), (top it - 24,
-          omega only (facts, fits rdx), (top it - 32, omega only (facts, fits rcx), (top it,
-          omega only facts,
-          λ back _ returning.
-            let pushed = changed saved (top it) back in
-            are_callable room it rules loaded (omega only facts) (top it) (omega only facts) name
-              arguments
-              (record {
-                tables = tables;
-                scratch_word = λ index. pushed (word_at (scratch_at it) index);
-              })
-              Return _ pushed (called _) (record { each = (refl, omega only facts, sym facts.4) })
-              (λ number address inside at.
-                changed-other saved (top it) back address (omega only at)
-                ∙ is_saved number address (omega only (inside, facts)) at
-                ∙ passed number inside)
-              (λ _ _. refl)
-              λ memory later after returned result _ kept.
-                let is_up : later rsp + scratch_bytes ≡ ceiling it = omega only (result.1, facts) in
-                let last =
-                  changed (changed later rsp (later rsp + scratch_bytes)) rsp
-                    (later rsp + scratch_bytes + 8) in
-                subst⁻¹ (λ at. it.IsSafe at later after memory.tables)
-                  (changed-same saved (top it) back (top it) refl)
-                  (returning later after memory.tables (omega only (is_up, facts),
-                    subst⁻¹ (λ at. it.IsSafe at last after memory.tables)
-                      (ap after is_up
-                        ∙ kept (ceiling it) (omega only facts)
-                        ∙ changed-other saved (top it) back (ceiling it) (omega only facts)
-                        ∙ is_kept (ceiling it) (omega only facts))
-                      (returns memory last after returned (result.0, ap (λ n. n + 8) is_up))))))))))
+        (λ _ _ _ never. absurd never) now stack tables (omega only (facts, sunk_is), (top it - 8,
+          stores 1 _ omega rdi, (top it - 16, stores 2 _ omega rsi, (top it - 24,
+          stores 3 _ omega rdx, (top it - 32, stores 4 _ omega rcx,
+          finds_scratch it code.0 _ lowered saved tables (scratch_at it) is_lowered λ found has.
+            let is_rsp = has.same rsp omega in
+            (low, omega only (is_rsp, is_lowered, facts, sunk_is),
+              λ back _ returning.
+                let pushed = changed saved low back in
+                are_callable room it rules loaded (omega only facts) (top it) (omega only facts)
+                  name arguments
+                  (record {
+                    tables = tables;
+                    scratch_word = λ index. pushed (word_at (scratch_at it) index);
+                  })
+                  Return _ pushed (called _)
+                  (record { each = (omega only (facts, sunk_is), has.is_scratch, sym facts.4) })
+                  (λ number address inside at.
+                    changed-other saved low back address (omega only (at, inside, facts, sunk_is))
+                    ∙ is_saved number address (omega only (inside, facts)) at
+                    ∙ passed number inside)
+                  (λ _ _. refl)
+                  λ memory later after returned result _ kept.
+                    let up = later rsp + (scratch_bytes + sunk) in
+                    let is_up : up ≡ ceiling it = omega only (result.1, facts) in
+                    let last = changed (changed later rsp up) rsp (up + 8) in
+                    subst⁻¹ (λ at. it.IsSafe at later after memory.tables)
+                      (changed-same saved low back low refl)
+                      (returning later after memory.tables (omega only (is_up, facts),
+                        subst⁻¹ (λ at. it.IsSafe at last after memory.tables)
+                          (ap after is_up
+                            ∙ kept (ceiling it) (omega only facts)
+                            ∙ changed-other saved low back (ceiling it) (omega only facts)
+                            ∙ is_kept (ceiling it) (omega only facts))
+                          (returns memory last after returned
+                            (result.0, ap (λ n. n + 8) is_up))))))))))
     where
+      -- The first procedure's return address goes here.
+      low : ℕ
+      low = top it - sunk
+
+      lowered : Registers
+      lowered = changed now rsp (now rsp - (scratch_bytes + sunk))
+
+      is_lowered : lowered rsp + sunk ≡ scratch_at it
+      is_lowered =
+          omega only
+            (changed-same now rsp (now rsp - (scratch_bytes + sunk)) rsp refl, facts, sunk_is)
+
+      stores : (number address : ℕ)
+          → address + 8 * number ≡ top it × 0 < number × number ≤ 4
+          → (from : Register)
+          → Points (lowered rsp) (home number) address × IsWritable it address × now from < 2 ^ 64
+      stores number address place from =
+          (home_points _ (scratch_at it) number _ is_lowered (omega only place)
+              (omega only (place, facts)),
+            omega only (place, facts), fits from)
+
       saved : Stack
       saved =
           changed

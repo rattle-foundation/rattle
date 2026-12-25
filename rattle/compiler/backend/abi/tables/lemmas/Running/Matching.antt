@@ -14,7 +14,7 @@ from Rattle.assembler.specs.Machine use Core, load, stored
 from Rattle.assembler.types use Rsp
 from Rattle.object.types use Runtime, Table
 from Rattle.tables.specs.Lemmas.Running.Words use HasRegisters, is_place, load_digits, unwrapped
-from Rattle.tables.specs.Linking use HasConstant, HasRuntime
+from Rattle.tables.specs.Linking use HasConstant, HasRuntimeFor
 from RattleFunction.Agreement use is_private
 from RattleFunction.Cache use Cache, Updates, no_updates, then_update
 from RattleFunction.Frames use call_frame
@@ -25,6 +25,7 @@ from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use stack_overflow, table_overflow
 from RattleLanguage.Value use Provenance, Value
 from RattleMachine.Machine use runs_out
+from RattleTableAssembly.Frame use RedZone
 from RattleTableAssembly.Listings use number_of
 from RattleTableAssembly.Machine use
     Activation, IsFixed, IsWellFormed as IsSound, Registers, Stack, changed
@@ -66,7 +67,8 @@ pub record Host (linked : Linked) (caller : Caller) : Type 1 where
   pub IsConstant : Provenance → Type 0
   pub setting : Setting
   pub has_code : HasCode setting.image linked
-  pub has_runtime : HasRuntime caller.executable linked setting
+  pub zone : RedZone
+  pub has_runtime : HasRuntimeFor zone caller.executable linked setting
 
 mod _ {linked : Linked} {caller : Caller} (host : Host linked caller) where
   abbrev pub our_cache : Cache Tables

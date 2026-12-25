@@ -19,7 +19,8 @@ from RattleLists.Cases use both_true
 from RattleLists.Elements use at_below, at_other, at_set, or_is, passes_at
 from RattleLists.Ends use same_ends
 from RattleTableAssembly.Compile use power_of_two
-from RattleTableAssembly.Listings use listings, number_of
+from RattleTableAssembly.Frame use RedZone, no_red_zone, red_zone
+from RattleTableAssembly.Listings use listings, listings_for, number_of, windows_listings
 from native.Bool use ltb
 from native.Decide use ℕ_discrete
 from native.List use drop, get_or, length, set
@@ -30,18 +31,22 @@ from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## The listings
 
-all_are_labeled : all (λ code. is_labeled (listed code [])) listings ≡ true
-unfolding listings number_of power_of_two
-all_are_labeled = refl
+all_are_labeled :
+    (zone : RedZone) → all (λ code. is_labeled (listed code [])) (listings_for zone) ≡ true
+unfolding listings number_of power_of_two windows_listings
+all_are_labeled red_zone = refl
+all_are_labeled no_red_zone = refl
 
-pub listing_is_labeled : (index : ℕ) (lines : List Line)
-    → index < length listings
-    → IsListingAt index lines
+pub listing_is_labeled : (zone : RedZone) (index : ℕ) (lines : List Line)
+    → index < length (listings_for zone)
+    → IsListingAt zone index lines
     → IsLabeled lines
-listing_is_labeled index lines inside is_listing =
-    let (code, found) = at_below listings index inside in
+listing_is_labeled zone index lines inside is_listing =
+    let (code, found) = at_below (listings_for zone) index inside in
     subst⁻¹ IsLabeled (is_listing.same code found) (record {
-      holds = passes_at (λ it. is_labeled (listed it [])) listings index all_are_labeled found;
+      holds =
+          passes_at (λ it. is_labeled (listed it [])) (listings_for zone) index
+            (all_are_labeled zone) found;
     })
 
 mod _ {lines : List Line} (labeled : IsLabeled lines) where

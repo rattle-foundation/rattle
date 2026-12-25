@@ -16,7 +16,8 @@ from Rattle.tables.specs.Stubs use read_variant_lines, write_tag_lines
 from Rattle.tables.types use routine-Routine as Routine
 from RattleLanguage.Limits use CompilationConfig
 from RattleTableAssembly.Assembly use Code
-from RattleTableAssembly.Listings use listings
+from RattleTableAssembly.Frame use RedZone, red_zone
+from RattleTableAssembly.Listings use listings_for
 from RattleTables.BuiltIn use built_in_bytes
 from RattleTables.Table use IsIn
 from native.List use drop, get_elem?, take
@@ -49,19 +50,25 @@ mod _ (limits : CompilationConfig) (definitions : List Definition) where
   abbrev pub HasRoutine : (index : ℕ) → List Line → Type 0
   HasRoutine index lines = (it : Definition) × IsIn it definitions × IsRoutine limits it index lines
 
-  pub record HasProcedures : Type 0 where
+  pub record HasProceduresFor (zone : RedZone) : Type 0 where
     pub each : (index : ℕ) (code : Code)
-        → get_elem? listings index ≡ some code
+        → get_elem? (listings_for zone) index ≡ some code
         → HasRoutine index (listed code [])
 
-  pub record DefinesRuntime : Type 0 where
-    pub procedures : HasProcedures
+  pub record DefinesRuntimeFor (zone : RedZone) : Type 0 where
+    pub procedures : HasProceduresFor zone
     pub built_in : (it : Definition) × IsIn it definitions × IsBuiltIn it
     pub read_variant : HasRoutine 254 read_variant_lines
     pub write_tag : HasRoutine 255 write_tag_lines
 
-pub record IsListingAt (index : ℕ) (lines : List Line) : Type 0 where
-  pub same : (code : Code) → get_elem? listings index ≡ some code → lines ≡ listed code []
+  -- Linux's runtime, which proved programs have.
+  abbrev pub DefinesRuntime : Type 0
+  DefinesRuntime = DefinesRuntimeFor red_zone
 
-pub record IsGroup (number : ℕ) (constants : List (List Line)) : Type 0 where
-  pub same : constants ≡ map (λ code. listed code []) (take 32 (drop (32 * number) listings))
+pub record IsListingAt (zone : RedZone) (index : ℕ) (lines : List Line) : Type 0 where
+  pub same : (code : Code) → get_elem? (listings_for zone) index ≡ some code → lines ≡ listed code []
+
+pub record IsGroup (zone : RedZone) (number : ℕ) (constants : List (List Line)) : Type 0 where
+  pub same :
+      constants
+      ≡ map (λ code. listed code []) (take 32 (drop (32 * number) (listings_for zone)))

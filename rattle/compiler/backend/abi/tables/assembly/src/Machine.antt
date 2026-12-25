@@ -14,6 +14,7 @@ from RattleTableAssembly.Assembly use
     keep_low, label, load_built_in, load_cache, load_cache_size, load_entry, load_limit,
     load_overflow, load_shared, load_target, mask, memory_at, move, move_large, multiply, nothing,
     out_of_room, r11, rax, rdx, register, ret, rsp, scramble, shift_right, store, subtract, up, ◌▸◌
+from RattleTableAssembly.Frame use RedZone, frame_bytes, sunk
 from RattleTableAssembly.Reserve use frames_bytes, stack_bytes
 from RattleTableRuntime.Language use Name
 from RattleTableRuntime.Meaning use
@@ -49,7 +50,7 @@ pub record Activation : Type 1 where
   pub caller : Caller
   pub address_of : Name → ℕ
   pub first_frame : ℕ
-  pub handler : ℕ  -- that frame in an `attempt`, and otherwise 0
+  pub handler : ℕ  -- where that frame's return address is in an `attempt`, and otherwise 0
   -- From this address and state, the code goes on as it should.
   pub IsSafe : (address : ℕ) → Predicate
 
@@ -64,13 +65,13 @@ mod _ (it : Activation) where
   abbrev pub ceiling : ℕ
   ceiling = bottom + stack_bytes
 
-  -- The first procedure's return address is here.
+  -- The first procedure's frame.
   abbrev pub top : ℕ
   top = it.first_frame
 
   abbrev pub IsFrame : (frame : ℕ) → Type 0
   IsFrame frame =
-      frame ≤ top
+      ((frame ≡ top) ⊎ (frame + frame_bytes ≤ top))
       × (frame % 8 ≡ bottom % 8)
       × top + 8 ≤ scratch_at
       × (scratch_at ≡ bottom + frames_bytes)
@@ -82,14 +83,15 @@ mod _ (it : Activation) where
   abbrev pub IsReadable : (address : ℕ) → Type 0
   IsReadable address = bottom ≤ address × address ≤ ceiling × (address % 8 ≡ bottom % 8)
 
-  -- An attempt leaves its callers' frames and the function's frame alone.
-  abbrev pub IsWritable : (address : ℕ) → Type 0
+  -- An attempt leaves its callers' frames and the function's frame alone, and its own return
+  -- address.
+  abbrev pub IsWritable : ⦃zone : RedZone⦄ (address : ℕ) → Type 0
   IsWritable address =
       bottom ≤ address
       × address < ceiling
       × (address % 8 ≡ bottom % 8)
       × ((it.handler ≡ 0)
-          ⊎ (address < top)
+          ⊎ (address < top × ¬ (address + sunk ≡ top))
           ⊎ (scratch_at ≤ address × address < scratch_at + 8 * function_frame)
           ⊎ (scratch_at + 8 * item_frame ≤ address))
 
@@ -120,7 +122,7 @@ mod _ (it : Activation) where
   with_tables tables = record { tables = tables; scratch_word = λ _. 0 }
 
   mod _ (labels : Label → ℕ) where
-    abbrev pub Executes : Line → (Next : Predicate) → Predicate
+    abbrev pub Executes : ⦃zone : RedZone⦄ → Line → (Next : Predicate) → Predicate
     Executes (move to source) Next now stack tables =
         Supplies source (λ n. Next (changed now to n) stack tables) now stack tables
     Executes (move_large to n) Next now stack tables =
@@ -197,13 +199,13 @@ mod _ (it : Activation) where
     Executes jump_to_abort _ _ _ _ = (it.handler ≡ 0) × it.caller.MayAbort
     Executes out_of_room _ _ _ _ = it.caller.MayRunOut
 
-    abbrev pub Performs : Code → (Next : Predicate) → Predicate
+    abbrev pub Performs : ⦃zone : RedZone⦄ → Code → (Next : Predicate) → Predicate
     Performs nothing Next = Next
     Performs (emit line) Next = Executes line Next
     Performs (first ▸ second) Next = Performs first (Performs second Next)
 
   -- A processor that has the lines in memory, and follows these rules.
-  pub record Rules : Type 1 where
+  pub record Rules ⦃zone : RedZone⦄ : Type 1 where
     pub IsAt : (labels : Label → ℕ) → Line → (from to : ℕ) → Type 0
     pub binds : (labels : Label → ℕ) (name : Label) (from to : ℕ)
         → IsAt labels (label name) from to
@@ -220,10 +222,13 @@ mod _ (it : Activation) where
     pub recovers :
         ¬ (it.handler ≡ 0)
         → it.caller.MayAbort
-        → ((it.handler ≡ top) × (top % 8 ≡ bottom % 8))
+        → ((it.handler + sunk ≡ top) × (top % 8 ≡ bottom % 8))
           × ((now : Registers) (stack : Stack) (tables : Tables)
-              → (now rax ≡ 0) × (now rsp ≡ top + 8) × (now r11 ≡ scratch_at) × (now rdx ≡ top)
-              → it.IsSafe (stack top) now stack tables)
+              → (now rax ≡ 0)
+                × (now rsp ≡ it.handler + 8)
+                × (now r11 ≡ scratch_at)
+                × (now rdx ≡ it.handler)
+              → it.IsSafe (stack it.handler) now stack tables)
     pub assumes : (from : ℕ) (now : Registers) (stack : Stack) (tables : Tables)
         → (IsWellFormed stack tables → it.IsSafe from now stack tables)
         → it.IsSafe from now stack tables

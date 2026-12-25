@@ -7,10 +7,12 @@ from Prim.Native.Nat use ◌-◌, ◌≤◌
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.tables.crate.given {𝓁} as goal
 from Rattle.tables.specs.Lemmas.Listings use HasFirst
+from RattleTableAssembly.Listings use zone_for
 
 abbrev pub routine-procedures : goal.routine-procedures-given {0}
 routine-procedures = record {
   loop-index = λ now.
       loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
-        now.index λ index-at. HasFirst now.config index-at now.definitions;
+        now.index
+        λ index-at. HasFirst (zone_for now.has_red_zone) now.config index-at now.definitions;
 }

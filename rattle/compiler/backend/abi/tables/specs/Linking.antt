@@ -14,7 +14,8 @@ from Rattle.tables.specs.Stubs use read_variant_lines, write_tag_lines
 from RattleFunction.Processor use Image, Setting, overflow
 from RattleLanguage.Options use is_some
 from RattleTableAssembly.Assembly use Code
-from RattleTableAssembly.Listings use listings
+from RattleTableAssembly.Frame use RedZone, red_zone
+from RattleTableAssembly.Listings use listings_for
 from RattleTableRuntime.Meaning use limits_of
 from RattleTables.Encoding use IsLinked
 from RattleTables.Executable use Executable
@@ -43,7 +44,8 @@ HasListing executable linked index lines =
     HasFragment linked (linked.address (Runtime (Table index)))
       (IsListing (limits_of executable) lines)
 
-pub record HasRuntime (executable : Executable) (linked : Linked) (setting : Setting) : Type 0 where
+pub record HasRuntimeFor (zone : RedZone) (executable : Executable) (linked : Linked)
+    (setting : Setting) : Type 0 where
   pub is_linked : IsLinked executable
   pub program : executable.program ≡ setting.program
   pub cache : setting.image.table_space ≡ executable.cache
@@ -51,7 +53,7 @@ pub record HasRuntime (executable : Executable) (linked : Linked) (setting : Set
   pub has_settings : HasSettings setting.image linked
   pub has_overflow : setting.image.entry overflow ≡ some (linked.address (Runtime Overflow))
   pub has_listing : (index : ℕ) (code : Code)
-      → get_elem? listings index ≡ some code
+      → get_elem? (listings_for zone) index ≡ some code
       → HasListing executable linked index (listed code [])
   pub has_read_variant : HasListing executable linked 254 read_variant_lines
   pub has_write_tag : HasListing executable linked 255 write_tag_lines
@@ -60,3 +62,7 @@ pub record HasRuntime (executable : Executable) (linked : Linked) (setting : Set
   pub byte : (address n : ℕ)
       → executable.byte address ≡ some n
       → (setting.image.bytes address ≡ some n) × IsUserAddress (address + 1)
+
+-- With Linux's listings, which proved programs have.
+abbrev pub HasRuntime : Executable → Linked → Setting → Type 0
+HasRuntime = HasRuntimeFor red_zone

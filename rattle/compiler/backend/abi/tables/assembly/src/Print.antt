@@ -12,7 +12,7 @@ from RattleTableAssembly.Assembly use
     load_built_in, load_cache, load_cache_size, load_entry, load_limit, load_overflow, load_shared,
     load_target, mask, memory_at, move, move_large, multiply, nothing, out_of_room, rdx, register,
     ret, scramble, shift_right, store, subtract, up, ◌▸◌
-from RattleTableAssembly.Listings use listings, number_of
+from RattleTableAssembly.Listings use listings, number_of, windows_listings
 from RattleTableRuntime.Language use Comparison, at_most, below, equal, type_depth, unequal
 from RattleTables.BuiltIn use built_in_bytes
 from native.Bool use ltb
@@ -113,11 +113,19 @@ printed_all [] = ""
 printed_all (code ∷ rest) = "&[" ++ (printed_code code ++ ("], " ++ printed_all rest))
 
 -- One constant for all would be too large for Rattle's check.
-printed_group : (number : ℕ) → String
-printed_group number =
-    "pub const GROUP_"
-    ++ (decimal number
-        ++ (": &[&[Line]] = &[" ++ (printed_all (take 32 (drop (32 * number) listings)) ++ "]; ")))
+printed_group : (prefix : String) (all : List Code) (number : ℕ) → String
+printed_group prefix all number =
+    "pub const "
+    ++ (prefix
+        ++ ("GROUP_"
+            ++ (decimal number
+                ++ (": &[&[Line]] = &["
+                    ++ (printed_all (take 32 (drop (32 * number) all)) ++ "]; ")))))
+
+printed_groups : (prefix : String) (all : List Code) → String
+printed_groups prefix all =
+    printed_group prefix all 0
+    ++ (printed_group prefix all 1 ++ (printed_group prefix all 2 ++ printed_group prefix all 3))
 
 pub text : String
 text =
@@ -127,5 +135,5 @@ text =
             ++ ("pub const BUILT_IN_BYTES: &[u8] = &["
                 ++ (joined (map decimal built_in_bytes)
                     ++ ("]; "
-                        ++ (printed_group 0
-                            ++ (printed_group 1 ++ (printed_group 2 ++ printed_group 3))))))))
+                        ++ (printed_groups "" listings
+                            ++ printed_groups "WINDOWS_" windows_listings))))))

@@ -3,6 +3,8 @@
 
 -- The processor does what `Executes` says of each line.
 
+from RattleTableAssembly.Frame use RedZone
+mod Lines ⦃zone : RedZone⦄ where
 from Prim.Native.Nat use bit_and, max, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.assembler.specs.Assembler use Label as Bound, label_address
 from Rattle.assembler.specs.Follows use AllPass, Allows

@@ -42,6 +42,7 @@ from RattleLanguage.Options use any, bind, is_some
 from RattleLanguage.Proofs.Options use bind_found
 from RattleMachine.Thread use Thread
 from RattleMemory.Memory use Block, Memory
+from RattleTableAssembly.Frame use red_zone
 use RattleTableAssembly.Listings
 from RattleTableAssembly.Reserve use frames_bytes, stack_bytes
 from RattleTableCache.Instance use byte_of, is_filled, is_table_word, stays_filled, word_around
@@ -279,6 +280,7 @@ mod _ (linked : Linked) (chip : Chip) (follows : Follows chip) (given_linking : 
           IsConstant = linking.IsConstant;
           setting = setting;
           has_code = has_code;
+          zone = red_zone;
           has_runtime = runtime;
         };
         goal = goal;

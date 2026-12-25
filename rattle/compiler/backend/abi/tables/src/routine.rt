@@ -8,9 +8,10 @@ ghost { from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as
 ghost { from Rattle.tables.specs.Labels use IsLabeled };
 ghost {
   from Rattle.tables.specs.Object use
-    DefinesRuntime, HasProcedures, IsBuiltIn, IsGroup, IsListingAt, IsRoutine, routine_index
+    DefinesRuntime, DefinesRuntimeFor, HasProceduresFor, IsBuiltIn, IsGroup, IsListingAt, IsRoutine, routine_index
 };
-ghost { from RattleTableAssembly.Listings use listings };
+ghost { from RattleTableAssembly.Frame use no_red_zone, red_zone };
+ghost { from RattleTableAssembly.Listings use listings_for, zone_for };
 ghost { use RattleTables.BuiltIn as spec };
 ghost { from std.List use map };
 
@@ -19,7 +20,10 @@ use crate::stubs;
 use base::Name;
 use limits::CompilationConfig;
 use object::{Contents, Data, Declaration, Definition, Object, Runtime, Symbol};
-use table_listings::{BUILT_IN, BUILT_IN_BYTES, COUNT, GROUP_0, GROUP_1, GROUP_2, GROUP_3, Line};
+use table_listings::{
+    BUILT_IN, BUILT_IN_BYTES, COUNT, GROUP_0, GROUP_1, GROUP_2, GROUP_3, Line, WINDOWS_GROUP_0,
+    WINDOWS_GROUP_1, WINDOWS_GROUP_2, WINDOWS_GROUP_3,
+};
 
 /// What compiled code calls. A routine takes `rdi`, `rsi`, `rdx` and `rcx` and gives `rax`. It may
 /// change those, `r8` to `r11` and the flags.
@@ -55,7 +59,23 @@ pub fn object(config: CompilationConfig) -> Object
     ensures defines { DefinesRuntime config result.definitions }
     ensures imports { result.imports ≡ [] }
 {
-    let mut definitions = procedures(config);
+    object_for(true, config)
+}
+
+/// The same for a Windows program, whose routines keep nothing below `rsp`: Windows may overwrite it
+/// at any moment.
+pub fn windows_object(config: CompilationConfig) -> Object
+    ensures defines { DefinesRuntimeFor config result.definitions no_red_zone }
+    ensures imports { result.imports ≡ [] }
+{
+    object_for(false, config)
+}
+
+fn object_for(has_red_zone: bool, config: CompilationConfig) -> Object
+    ensures defines { DefinesRuntimeFor config result.definitions (zone_for has_red_zone) }
+    ensures imports { result.imports ≡ [] }
+{
+    let mut definitions = procedures(has_red_zone, config);
     definitions.push(built_in());
     definitions.push(routine(
         Routine::ReadVariant as u8,
@@ -89,38 +109,52 @@ fn built_in_bytes() -> &'static [u8]
     BUILT_IN_BYTES
 }
 
-fn procedures(config: CompilationConfig) -> Vec<Definition>
-    ensures { HasProcedures config result }
+fn procedures(has_red_zone: bool, config: CompilationConfig) -> Vec<Definition>
+    ensures { HasProceduresFor config result (zone_for has_red_zone) }
 {
     let mut definitions = Vec::new();
     for index in 0..COUNT {
-        definitions.push(procedure(index, config));
+        definitions.push(procedure(has_red_zone, index, config));
     }
     definitions
 }
 
-fn procedure(index: u8, config: CompilationConfig) -> Definition
-    requires { index < length listings }
-    ensures { (lines : _) × IsListingAt index lines × IsRoutine config result index lines }
+fn procedure(has_red_zone: bool, index: u8, config: CompilationConfig) -> Definition
+    requires { index < length (listings_for (zone_for has_red_zone)) }
+    ensures {
+        (lines : _) × IsListingAt (zone_for has_red_zone) index lines
+        × IsRoutine config result index lines
+    }
 {
-    routine(index, &name_of(index), listing(index), config)
+    routine(index, &name_of(index), listing(has_red_zone, index), config)
 }
 
 fn name_of(index: u8) -> String {
     format!("_table_{index}")
 }
 
-fn listing(index: u8) -> &'static [Line]
-    requires { index < length listings }
-    ensures { IsListingAt index result.now }
+fn listing(has_red_zone: bool, index: u8) -> &'static [Line]
+    requires { index < length (listings_for (zone_for has_red_zone)) }
+    ensures { IsListingAt (zone_for has_red_zone) index result.now }
 {
-    let all = group(index / 32);
+    let all = group_for(has_red_zone, index / 32);
     all[index as usize % 32]
+}
+
+fn group_for(has_red_zone: bool, number: u8) -> &'static [&'static [Line]]
+    requires { number < 4 }
+    ensures { IsGroup (zone_for has_red_zone) number (map (λ it. it.now) result.now) }
+{
+    if has_red_zone {
+        group(number)
+    } else {
+        windows_group(number)
+    }
 }
 
 fn group(number: u8) -> &'static [&'static [Line]]
     requires { number < 4 }
-    ensures { IsGroup number (map (λ it. it.now) result.now) }
+    ensures { IsGroup red_zone number (map (λ it. it.now) result.now) }
 {
     match number {
         0 => group_0(),
@@ -131,27 +165,63 @@ fn group(number: u8) -> &'static [&'static [Line]]
 }
 
 fn group_0() -> &'static [&'static [Line]]
-    ensures { IsGroup 0 (map (λ it. it.now) result.now) }
+    ensures { IsGroup red_zone 0 (map (λ it. it.now) result.now) }
 {
     GROUP_0
 }
 
 fn group_1() -> &'static [&'static [Line]]
-    ensures { IsGroup 1 (map (λ it. it.now) result.now) }
+    ensures { IsGroup red_zone 1 (map (λ it. it.now) result.now) }
 {
     GROUP_1
 }
 
 fn group_2() -> &'static [&'static [Line]]
-    ensures { IsGroup 2 (map (λ it. it.now) result.now) }
+    ensures { IsGroup red_zone 2 (map (λ it. it.now) result.now) }
 {
     GROUP_2
 }
 
 fn group_3() -> &'static [&'static [Line]]
-    ensures { IsGroup 3 (map (λ it. it.now) result.now) }
+    ensures { IsGroup red_zone 3 (map (λ it. it.now) result.now) }
 {
     GROUP_3
+}
+
+fn windows_group(number: u8) -> &'static [&'static [Line]]
+    requires { number < 4 }
+    ensures { IsGroup no_red_zone number (map (λ it. it.now) result.now) }
+{
+    match number {
+        0 => windows_group_0(),
+        1 => windows_group_1(),
+        2 => windows_group_2(),
+        _ => windows_group_3(),
+    }
+}
+
+fn windows_group_0() -> &'static [&'static [Line]]
+    ensures { IsGroup no_red_zone 0 (map (λ it. it.now) result.now) }
+{
+    WINDOWS_GROUP_0
+}
+
+fn windows_group_1() -> &'static [&'static [Line]]
+    ensures { IsGroup no_red_zone 1 (map (λ it. it.now) result.now) }
+{
+    WINDOWS_GROUP_1
+}
+
+fn windows_group_2() -> &'static [&'static [Line]]
+    ensures { IsGroup no_red_zone 2 (map (λ it. it.now) result.now) }
+{
+    WINDOWS_GROUP_2
+}
+
+fn windows_group_3() -> &'static [&'static [Line]]
+    ensures { IsGroup no_red_zone 3 (map (λ it. it.now) result.now) }
+{
+    WINDOWS_GROUP_3
 }
 
 fn routine(index: u8, name: &str, lines: &[Line], config: CompilationConfig) -> Definition

@@ -3,6 +3,8 @@
 
 -- The code for an expression computes its value.
 
+from RattleTableAssembly.Frame use RedZone
+mod Expressions ⦃zone : RedZone⦄ where
 from Prim.Native.Nat use bit_and, max, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleLanguage.Options use only_if
 from RattleTableAssembly.Assembly use
@@ -12,6 +14,7 @@ from RattleTableAssembly.Assembly use
 from RattleTableAssembly.Compile use
     Stride, add_index, by_entries, by_slots, by_words, compute, division, home, left_over,
     power_of_two, simple, small_literal, with_source
+from RattleTableAssembly.Frame use max_variables, no_red_zone, red_zone, sunk
 from RattleTableAssembly.Machine use
     Activation, Calculates, IsFixed, IsReadable, IsWellFormed, Performs, Points, Predicate,
     Registers, Stack, Supplies, changed
@@ -47,6 +50,24 @@ after_division : (now : Registers) (depth result quotient remainder n : ℕ)
       divided result ≡ n → changed restored own (restored rax) ≡ changed (changed now rax n) own n
 unfolding changed
 after_division now depth result q r n is_n = fun_ext λ name. grind_qf only is_n
+
+-- A variable's home, wherever `rsp` is below the frame.
+pub home_points : (base frame number address : ℕ)
+    → base + sunk ≡ frame
+    → number < max_variables + 1
+    → address + 8 * (number + 1) ≡ frame
+    → Points base (home number) address
+home_points =
+    elim zone
+      as (λ own.
+        (base frame number address : ℕ)
+        → base + sunk ⦃zone = own⦄ ≡ frame
+        → number < max_variables + 1
+        → address + 8 * (number + 1) ≡ frame
+        → Points base (home ⦃zone = own⦄ number) address) [
+          | red_zone ↦ λ base frame number address is_frame inside at. omega
+          | no_red_zone ↦ λ base frame number address is_frame inside at. omega
+        ]
 
 mod _ (it : Activation) (labels : Label → ℕ) (frame count : ℕ) (variables : Variables)
     (memory : Memory) (stack : Stack)
@@ -87,7 +108,9 @@ mod _ (it : Activation) (labels : Label → ℕ) (frame count : ℕ) (variables 
   variable_source number inside has Then holds =
       let fits = has_frame.fits in
       let is_frame = (clearing has).each.0 in
-      (frame - 8 * (number + 1), value_of number variables, omega only (fits, inside, is_frame),
+      (frame - 8 * (number + 1), value_of number variables,
+        home_points _ frame number _ is_frame (omega only (fits, inside))
+          (omega only (fits, inside)),
         inl (omega only (fits, inside),
           has_frame.has_variable number _ inside (omega only (fits, inside))),
         holds)
