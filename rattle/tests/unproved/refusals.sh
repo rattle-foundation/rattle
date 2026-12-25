@@ -87,6 +87,26 @@ test
 unix
 END
 "$rattle" --print cfg | grep -qx debug_assertions
+diff <("$rattle" --print cfg) <("$rattle" --print cfg --target x86_64-linux)
+says cfg --target x86_64-windows << 'END'
+debug_assertions
+panic="abort"
+target_abi=""
+target_arch="x86_64"
+target_endian="little"
+target_env="msvc"
+target_family="windows"
+target_has_atomic="16"
+target_has_atomic="32"
+target_has_atomic="64"
+target_has_atomic="8"
+target_has_atomic="ptr"
+target_os="windows"
+target_pointer_width="64"
+target_vendor="pc"
+windows
+END
+says cfg --target plan9 <<< "error: unknown target \`plan9\`"
 says sysroot <<< "error: \`--print\` takes \`target-list\`, \`cfg\` or \`compiler-path\`, and not \`sysroot\`"
 says target-list --tests <<< "error: this \`--print\` doesn't take \`--tests\`"
 says cfg --feature app/fast <<< "error: this option names a crate, so it needs \`--crate-name\`"

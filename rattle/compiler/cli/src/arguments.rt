@@ -25,7 +25,7 @@ lists their codes.
   target-list      each name that --target takes, with the default first
   compiler-path    the file that this compiler runs from
   cfg              each condition that holds in a crate's `.rs` files, as `cfg(..)` takes it; it
-                   reads --feature, --no-debug-assertions and --tests as a step does
+                   reads --target, --feature, --no-debug-assertions and --tests as a step does
 
 steps:
   build NAME=ROOT[,DEPENDENCY]...

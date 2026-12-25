@@ -72,6 +72,16 @@ fn alone(options: &[String], answer: Result<String, String>) -> Result<String, S
     }
 }
 
+/// Whether the target of this name, as `--target` spells it, is Windows.
+fn is_windows(target: &str) -> Result<bool, String> {
+    for &(name, is_windows) in TARGETS {
+        if name == target {
+            return Ok(is_windows);
+        }
+    }
+    Err(format!("error: unknown target `{target}`"))
+}
+
 fn targets() -> Result<String, String> {
     let mut text = String::new();
     for &(name, _) in TARGETS {
@@ -96,7 +106,7 @@ fn compiler_path() -> Result<String, String> {
 
 /// A line for each condition that holds in the crate's `.rs` files.
 fn conditions(options: &[String]) -> Result<String, String> {
-    let (mut krate, mut tests) = ("", Tests::Erased);
+    let (mut krate, mut tests, mut target) = ("", Tests::Erased, "x86_64-linux");
     let (mut features, mut without_debug_assertions) = (Vec::new(), Vec::new());
     let mut words = options.iter();
     while let Some(word) = words.next() {
@@ -104,7 +114,7 @@ fn conditions(options: &[String]) -> Result<String, String> {
             tests = Tests::Kept;
             continue;
         }
-        if !matches!(word.as_str(), "--crate-name" | "--feature" | "--no-debug-assertions") {
+        if !matches!(word.as_str(), "--crate-name" | "--feature" | "--no-debug-assertions" | "--target") {
             return Err(format!("error: `--print cfg` doesn't take `{word}`"));
         }
         let Some(value) = words.next() else {
@@ -113,6 +123,7 @@ fn conditions(options: &[String]) -> Result<String, String> {
         match word.as_str() {
             "--crate-name" => krate = parse_name(value.as_str())?,
             "--feature" => features.push(parse_feature(value.as_str())?),
+            "--target" => target = value.as_str(),
             _ => without_debug_assertions.push(parse_name(value.as_str())?),
         }
     }
@@ -127,6 +138,7 @@ fn conditions(options: &[String]) -> Result<String, String> {
         }
     }
     configuration.has_debug_assertions = !without_debug_assertions.contains(&krate);
+    configuration.is_windows = is_windows(target)?;
 
     let mut text = String::new();
     for setting in configuration.settings() {

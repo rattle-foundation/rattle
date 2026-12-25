@@ -14498,6 +14498,8 @@ class _TryEnv:
         key = (crate, tuple(features))
         if key not in self.holds_cache:
             command = [str(self.compiler.exe), "--print", "cfg", "--crate-name", crate]
+            if self.compiler.windows:  # with no `--target`, the compiler answers for x86_64-linux
+                command += ["--target", self.compiler.target]
             for f in features:
                 command += ["--feature", "%s/%s" % (crate, f)]
             holds = set()
