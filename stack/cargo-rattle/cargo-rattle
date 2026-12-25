@@ -8613,6 +8613,9 @@ def wanted_wasm(args, mode, compiler):
     target = getattr(args, "target", None) if mode == "build" else None
     if target in (None, compiler.target):
         return False
+    if target == "wasm32-unknown-unknown":  # the compiler's own sentence
+        die("`wasm32-unknown-unknown` isn't built yet, since the library is proved for a `usize` of 64 bits; "
+            "use `%s`" % WASM_TARGET)
     if target != WASM_TARGET:
         die("cannot build for %s: `--target` takes %s, or %s for a WebAssembly module"
             % (q(target), compiler.target, WASM_TARGET))

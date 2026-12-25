@@ -929,7 +929,8 @@ class WebAssembly(Base):
         for folder, argv, said in ((program, self.TARGET, "built of a library"),
                                    (program, (*self.TARGET, "--bin", "hello"), "has no `main`"),
                                    (library, (*self.TARGET, "--shared"), "shared object"),
-                                   (library, ("--target", "wasm32-wasip1"), "cannot build for")):
+                                   (library, ("--target", "wasm32-wasip1"), "cannot build for"),
+                                   (library, ("--target", "wasm32-unknown-unknown"), "`usize` of 64 bits")):
             code, _, err = self.build(folder, *argv)
             self.assertEqual(code, 1, err)
             self.assertIn(said, err)
