@@ -15,6 +15,7 @@
 //! are not timed).
 
 use client::request::Request;
+use client::url::Url;
 use client::Options;
 use session::cookie::Cookies;
 use std::io::Read;
@@ -59,8 +60,9 @@ pub trait Transport {
 }
 
 /// Calls over HTTP/1.1 to `base`, such as `http://127.0.0.1:8080`.
+/// Request paths start with `/` and are appended to the base.
 pub struct HttpTransport {
-    pub base: String,
+    base: String,
     pub options: Options,
     jar: Mutex<Vec<(String, String)>>,
 }
@@ -68,6 +70,11 @@ pub struct HttpTransport {
 impl HttpTransport {
     pub fn new(base: &str) -> HttpTransport {
         HttpTransport { base: base.trim_end_matches('/').to_string(), options: Options::default(), jar: Mutex::new(Vec::new()) }
+    }
+
+    /// The base is fixed for the lifetime of this transport's cookie jar.
+    pub fn base(&self) -> &str {
+        &self.base
     }
 
     /// The cookies kept, in the order first set.
@@ -105,7 +112,16 @@ impl HttpTransport {
 impl HttpTransport {
     /// `POST path` with the cookies kept and `headers`.
     fn request(&self, path: &str, content_type: &str, body: &[u8], headers: &[(&str, &str)]) -> Result<Request, String> {
-        let mut request = Request::new("POST", &format!("{}{path}", self.base)).and_then(|r| r.header("content-type", content_type));
+        if !path.starts_with('/') {
+            return Err("the request path must start with /".to_string());
+        }
+        let base = Url::parse(&self.base).map_err(|e| format!("{e:?}"))?;
+        let request = Request::new("POST", &format!("{}{path}", self.base)).map_err(|e| format!("{e:?}"))?;
+        let url = request.url();
+        if url.secure != base.secure || !url.host.eq_ignore_ascii_case(&base.host) || url.port != base.port {
+            return Err("the request must stay on the transport's origin".to_string());
+        }
+        let mut request = request.header("content-type", content_type);
         let cookie = self.cookies().iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ");
         if !cookie.is_empty() {
             request = request.and_then(|r| r.header("cookie", &cookie));
@@ -122,6 +138,24 @@ impl HttpTransport {
                 self.keep(value);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HttpTransport;
+
+    #[test]
+    fn request_paths_start_with_a_slash() {
+        let transport = HttpTransport::new("http://example.test");
+        assert!(transport.request("relative", "application/json", b"[]", &[]).is_err());
+    }
+
+    #[test]
+    fn a_path_and_query_are_appended_to_the_base_prefix() {
+        let transport = HttpTransport::new("http://example.test:8080/prefix/");
+        let request = transport.request("/rpc/example?one=two", "application/json", b"[]", &[]).unwrap();
+        assert_eq!(request.url().target, "/prefix/rpc/example?one=two");
     }
 }
 
