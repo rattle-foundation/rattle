@@ -212,7 +212,7 @@ pub fn link_inputs(
     positions: &[Position],
     pool: &Pool,
 ) -> Result<(), String> {
-    if arguments.is_windows {
+    if arguments.platform.is_windows() {
         return windows_link::link(arguments, inputs, pool);
     }
     if let Some(path) = arguments.image {
@@ -379,7 +379,7 @@ pub fn open_objects(
 pub fn link_error(arguments: &Arguments<'_>, error: &BuildError) -> String {
     let main = format!("{}::main", arguments.crate_name);
     match error {
-        BuildError::Link(error) if arguments.is_windows => {
+        BuildError::Link(error) if arguments.platform.is_windows() => {
             format!("error: {}", messages::windows_link_error(error, &main))
         }
         BuildError::Link(error) => format!("error: {}", messages::link_error(error, &main)),
@@ -437,7 +437,7 @@ pub fn open_source(
     session.set_debug_assertions(arguments.has_debug_assertions(name));
     session.set_edition(arguments.edition_of(name));
     session.set_variables(arguments.variables_of(name));
-    session.set_windows(arguments.is_windows);
+    session.set_platform(arguments.platform);
     session.set_may_be_library(has_name(&arguments.library_crates, name));
     match session.load(&Disk, root, pool) {
         Ok(()) => Ok(session),
@@ -498,7 +498,7 @@ fn load(
     session.set_checks(arguments.has_checks(arguments.crate_name));
     session.set_edition(arguments.edition_of(arguments.crate_name));
     session.set_variables(arguments.variables_of(arguments.crate_name));
-    session.set_windows(arguments.is_windows);
+    session.set_platform(arguments.platform);
     session.set_may_be_library(has_name(&arguments.library_crates, arguments.crate_name));
     let mut outcome = session.load(&Disk, root, pool);
     if outcome.is_ok() {

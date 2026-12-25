@@ -1292,7 +1292,7 @@ files:
   - {"path": "rattle/compiler/cli/src/steps.rt", "change": "edited", "why": "A step's session takes `--checks` for its crate."}
   - {"path": "rattle/compiler/cli/rattle/src/build/crates.rt", "change": "edited", "why": "A listed crate knows whether build checks it at run time."}
   - {"path": "rattle/compiler/cli/rattle/src/build/jobs.rt", "change": "edited", "why": "A build's session turns the run-time checks on for each crate that is not a library's, unless `--unchecked`."}
-  - {"path": "rattle/compiler/cli/rattle/src/build.rt", "change": "edited", "why": "`--unchecked` makes the build say so in a note."}
+  - {"path": "rattle/compiler/cli/rattle/src/build.rt", "change": "edited", "why": "`--unchecked` makes the build say so in a note; `rattle build` refuses `--target wasm32-unknown-unknown` and names `build_wasm`, since nothing proves the code that writes a module"}
   - {"path": "rattle/compiler/cli/rattle/src/inputs.rt", "change": "edited", "why": "The checksum of a crate's options has `--checks`, so a kept session notices the change."}
   - {"path": "rattle/tests/unproved/BUILD.bazel", "change": "edited", "why": "`checks_test`: an unproved build checks at run time."}
   - {"path": "rattle/tests/unproved/pointers.sh", "change": "edited", "why": "The build says `--unchecked`: a baseline build with checks refuses the static that points to a dependency function that holds a place."}
@@ -1531,7 +1531,7 @@ files:
   - {"path": "rattle/library/std/src/lang/rust/collections/btree_set.rt", "change": "edited", "why": "The dialect's `BTreeSet` takes references in `extend`"}
   - {"path": "rattle/library/std/tests/collections/loose_collections/src/main.rt", "change": "edited", "why": "A `BTreeSet` extended from references"}
   - {"path": "rattle/compiler/cli/src/steps.rt", "change": "edited", "why": "`open_source` loads the source of another crate for the `lint` step, which takes more inputs than its root (#215)"}
-  - {"path": "rattle/compiler/cli/src/arguments.rt", "change": "edited", "why": "What the `lint` step warns about, and that it takes the sources of other crates (#215)"}
+  - {"path": "rattle/compiler/cli/src/arguments.rt", "change": "edited", "why": "What the `lint` step warns about, and that it takes the sources of other crates (#215); `build --target wasm32-unknown-unknown` parses, for `build_wasm`, and refuses the options that a module has nothing for"}
   - {"path": "rattle/docs/REFERENCE.md", "change": "edited", "why": "What the `lint` step warns about, and what it knows of other crates (#215)"}
   - {"path": "rattle/compiler/cli/tests/recursion/library.txt", "change": "edited", "why": "The lint looks a name up through globs, at most 9 levels deep"}
   - {"path": "antt/crates/antt-elab/src/session/standing.rs", "change": "edited", "why": "A module that passes a module on whole and has no stated text of its own has no line, so it is visited each time"}
@@ -1595,3 +1595,18 @@ files:
   - {"path": "antt/crates/antt-elab/src/scope/unbound.rs", "change": "edited", "why": "Update the `Begins::Modules` pattern for the co-named type field (E269)"}
   - {"path": "antt/docs/elaborator/codes/Scope-a-c.md", "change": "edited", "why": "Regenerated catalog of scope findings: `covered-module-operator` (E269)"}
   - {"path": "antt/docs/soundness-record.md", "change": "edited", "why": "Row E269 is shut: what it was, which releases, how it was found, which tests hold it"}
+  - {"path": "rattle/compiler/backend/abi/tables/recipes/src/slots.rt", "change": "edited", "why": "`Slots::asked` says what a slot holds, for a target that fills it at compile time (#20)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/passes/src/middle.rt", "change": "edited", "why": "The operations on lanes come from the caller instead of from x86's selection (#20)"}
+  - {"path": "rattle/compiler/backend/codegen/src/copies.rt", "change": "edited", "why": "`last_name` is public, for the copies that a WebAssembly module has (#20)"}
+  - {"path": "rattle/library/bump/proofs/Cell.antt", "change": "edited", "why": "Reads the cell through the shared lemma (#20)"}
+  - {"path": "rattle/library/bump/proofs/Chunks.antt", "change": "edited", "why": "Reads the cell through the shared lemma (#20)"}
+  - {"path": "rattle/library/bump/proofs/Derived.antt", "change": "edited", "why": "The type of the cell comes from the shared module (#20)"}
+  - {"path": "rattle/library/bump/specs/Lib.antt", "change": "edited", "why": "The top of the bump allocator is one use of the shared pointer cell (#20)"}
+  - {"path": "rattle/library/core/specs/Lemmas/Steps/ByHand.antt", "change": "edited", "why": "A truth value read as its number, for proofs by hand; the heap had its own copy (#20)"}
+  - {"path": "rattle/library/core/specs/Lemmas/Threads.antt", "change": "edited", "why": "Names the module about a cell of one thread that holds one pointer (#20)"}
+  - {"path": "rattle/library/core/specs/Threads.antt", "change": "edited", "why": "Names the module about a cell of one thread that holds one pointer (#20)"}
+  - {"path": "rattle/library/heap/proofs/Alloc/Extending.antt", "change": "edited", "why": "A truth value read as its number comes from the shared lemma (#20)"}
+  - {"path": "rattle/library/heap/proofs/Alloc/Functions.antt", "change": "edited", "why": "A truth value read as its number comes from the shared lemma (#20)"}
+  - {"path": "rattle/library/std/src/alloc.rt", "change": "edited", "why": "The default allocator is the target's (#20)"}
+  - {"path": "rattle/library/std/src/vec/reusing.rt", "change": "edited", "why": "A vector asks the target's allocator whether it kept a block (#20)"}
+  - {"path": "rattle/compiler/backend/build/src/config.rt", "change": "edited", "why": "A crate is built for a `Platform`, so that the WebAssembly target can be named (#20)"}

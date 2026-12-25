@@ -1,0 +1,32 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_binary")
+
+# `build --unproved --target wasm64-unknown-unknown`. It has no proofs and no verdict, and the programs that have
+# a verdict (`rattle`, `bootstrap`, `verified`) don't reach `//compiler/backend/wasm`.
+rattle_binary(
+    name = "build_wasm",
+    proved = False,
+    deps = [
+        "//compiler/backend/abi/ffi/foreign",
+        "//compiler/backend/bodies:mir_library",
+        "//compiler/backend/build:backend",
+        "//compiler/backend/codegen",
+        "//compiler/backend/link/versions:link_versions",
+        "//compiler/backend/object",
+        "//compiler/backend/passes/optimize:mir_optimizer",
+        "//compiler/backend/runtime",
+        "//compiler/backend/wasm",
+        "//compiler/base",
+        "//compiler/cli",
+        "//compiler/driver",
+        "//compiler/driver/files",
+        "//compiler/engine",
+        "//compiler/limits",
+        "//compiler/mir",
+        "//compiler/pool",
+        "//compiler/resolve",
+        "//library/std",
+    ],
+)

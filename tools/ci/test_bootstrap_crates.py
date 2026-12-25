@@ -13,6 +13,7 @@ from pathlib import Path
 
 RATTLE = Path(__file__).resolve().parents[2] / "rattle"
 WINDOWS = "x86_64-windows"
+WEB = "wasm64-unknown-unknown"
 
 
 def functions():
@@ -73,11 +74,14 @@ class Crates(unittest.TestCase):
             (Path(tmp) / "c/windows.deps").write_text("e  \n\nf\tg", encoding="utf-8")
             self.assertEqual(self.same("a", tmp, ""), ["library/core", "d:named", "c", "b", "a"])
             self.assertEqual(self.same("a", tmp, WINDOWS), ["library/core", "d:named", "e", "f", "g", "c", "b", "a"])
+            # WebAssembly reads `wasm.deps`, and not `windows.deps`.
+            (Path(tmp) / "c/wasm.deps").write_text("g", encoding="utf-8")
+            self.assertEqual(self.same("a", tmp, WEB), ["library/core", "d:named", "g", "c", "b", "a"])
 
     @unittest.skipUnless((RATTLE / "compiler/cli/rattle/BUILD.bazel").exists(), "needs the compiler's sources")
     def test_the_compiler_itself(self):
         for root in ("compiler/cli/rattle", "compiler/cli/bootstrap"):
-            for target in ("", WINDOWS):
+            for target in ("", WINDOWS, WEB):
                 with self.subTest(root=root, target=target):
                     got = self.same(root, RATTLE, target)
                     self.assertGreater(len(got), 50)

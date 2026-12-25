@@ -866,6 +866,85 @@ class Build(Base):
             shutil.rmtree(folder)
 
 
+class WebAssembly(Base):
+    """`build --target wasm64-unknown-unknown`: each library of the package as a module, by `build_wasm`."""
+
+    TARGET = ("--target", "wasm64-unknown-unknown")
+
+    def setUp(self):
+        super().setUp()
+        suffix = Path(cargo_rattle.compiler_names()[0]).suffix
+        (self.compiler / ("build_wasm" + suffix)).write_bytes(b"not a compiler")
+        std = self.compiler / "std" / "wasm64-unknown-unknown"
+        std.mkdir()
+        for lib in cargo_rattle._WASM_LIBRARIES:
+            (std / (lib + ".rti")).write_bytes(b"x")
+
+    def library(self, name="tiny"):
+        folder = self.work / name
+        code, _, err = self.run_in(self.work, "new", name, "--lib")
+        self.assertEqual(code, 0, err)
+        return folder
+
+    def test_a_library_is_built_by_build_wasm_into_a_folder_of_the_target(self):
+        folder = self.library()
+        code, _, err = self.build(folder, *self.TARGET)
+        self.assertEqual(code, 0, err)
+        [command] = self.fake.commands("build")
+        self.assertEqual(Path(command[0]).stem, "build_wasm")
+        self.assertEqual(command[1:5], ["build", "--unproved", "--target", "wasm64-unknown-unknown"])
+        self.assertNotIn("-O3", command)
+        self.assertEqual(command[-1], "tiny=src/lib.rt,core,alloc,std")
+        self.assertTrue((folder / "target/wasm64-unknown-unknown/debug/tiny.wasm").is_file())
+
+        # nothing changed, so it is not built again, and `clean` knows the folder as its own
+        code, _, err = self.build(folder, *self.TARGET)
+        self.assertEqual((code, len(self.fake.calls)), (0, 1), err)
+        code, _, err = self.run_in(folder, "clean")
+        self.assertEqual(code, 0, err)
+        self.assertFalse((folder / "target").exists())
+
+    def test_a_named_target_folder_with_a_module_is_known_as_our_own(self):
+        folder, out = self.library(), str(self.tmp / "out")
+        for argv in (("build", "--compiler", str(self.compiler), *self.TARGET), ("clean",)):
+            with mock.patch.object(cargo_rattle, "IS_WINDOWS", os.name == "nt" and argv[0] == "clean"):
+                code, _, err = self.run_in(folder, *argv, "--target-dir", out)
+            self.assertEqual(code, 0, err)
+        self.assertFalse(Path(out).exists())
+
+    def test_release_has_a_folder_of_its_own(self):
+        folder = self.library()
+        code, _, err = self.build(folder, *self.TARGET, "--release")
+        self.assertEqual(code, 0, err)
+        self.assertTrue((folder / "target/wasm64-unknown-unknown/release/tiny.wasm").is_file())
+
+    def test_the_systems_own_target_is_the_build_without_the_option(self):
+        folder = self.project()
+        code, _, err = self.build(folder, "--target", "x86_64-linux")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("--target", self.fake.commands("build")[0])
+
+    def test_what_a_module_can_not_be_is_refused_before_a_compiler_runs(self):
+        program, library = self.project(), self.library()
+        for folder, argv, said in ((program, self.TARGET, "built of a library"),
+                                   (program, (*self.TARGET, "--bin", "hello"), "has no `main`"),
+                                   (library, (*self.TARGET, "--shared"), "shared object"),
+                                   (library, ("--target", "wasm32-wasip1"), "cannot build for"),
+                                   (library, ("--target", "wasm32-unknown-unknown"), "`usize` of 64 bits")):
+            code, _, err = self.build(folder, *argv)
+            self.assertEqual(code, 1, err)
+            self.assertIn(said, err)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_a_package_without_build_wasm_says_what_it_needs(self):
+        folder = self.library()
+        shutil.rmtree(self.compiler / "std" / "wasm64-unknown-unknown")
+        code, _, err = self.build(folder, *self.TARGET)
+        self.assertEqual(code, 1, err)
+        self.assertIn("cannot write a WebAssembly module", err)
+        self.assertEqual(self.fake.calls, [])
+
+
 class Windows(Base):
     """The Windows compiler's command line is the one of its package's build.cmd."""
 

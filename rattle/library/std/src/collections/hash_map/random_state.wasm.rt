@@ -1,0 +1,76 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A builder of hashers for WebAssembly. There is no system to ask for random numbers, so the keys are two
+//! addresses, as in Rust's `std` for `wasm64-unknown-unknown`. A module's addresses don't depend
+//! on anything random, so the keys can be guessed: a map with these keys has no protection against
+//! keys that someone chose to collide.
+
+use crate::fmt::{self, Debug, Formatter};
+use crate::boxed::Box;
+use crate::intrinsics;
+use core::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, FoldState};
+
+/// Has the interface of `RandomState`, but its keys are not random: a module that does the same
+/// things gets the same keys each time, and whoever has the module can work them out. `HashMap` and
+/// `HashSet` use it unless they get another hasher. For keys that someone else picks, use
+/// `BTreeMap`, or a `BuildHasher` of your own that takes its keys from the host (in a browser, from
+/// `crypto.getRandomValues`).
+#[derive(Clone, Drop)]
+pub struct RandomState {
+    key0: u64,
+    key1: u64,
+}
+
+impl RandomState {
+    /// The keys are the addresses of a local and of a new allocation.
+    #[inline]
+    #[partial]
+    #[unconfined]
+    pub fn new() -> RandomState {
+        let local: u8 = 0;
+        let boxed = Box::new(0u8);
+        let key0 = unsafe { intrinsics::addr(&raw const local) };
+        let key1 = unsafe { intrinsics::addr(&raw const *boxed) };
+        RandomState { key0: key0 as u64, key1: key1 as u64 }
+    }
+}
+
+impl Default for RandomState {
+    #[inline]
+    #[partial]
+    #[unconfined]
+    fn default() -> RandomState {
+        RandomState::new()
+    }
+}
+
+impl BuildHasher for RandomState {
+    type Hasher = DefaultHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> DefaultHasher {
+        DefaultHasher::new_with_keys(self.key0, self.key1)
+    }
+}
+
+impl Debug for RandomState {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("RandomState { .. }")
+    }
+}
+
+impl<H> Debug for BuildHasherDefault<H> {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("BuildHasherDefault")
+    }
+}
+
+impl Debug for FoldState {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("FoldState")
+    }
+}

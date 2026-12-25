@@ -4,7 +4,7 @@
 
 # Summary
 
-WebAssembly (wasm32, with WASI) as a Rattle target, so proved code can run in browsers and wasm runtimes. On the roadmap's assurance scale this is A2 (ROADMAP.md): the module's behavior is proved against a wasm model, and calls into the host are stated assumptions. This RFC covers the pieces tracking issue #20 lists: a wasm model in Lean with an AnTT twin, tested against the official spec test suite; a WASI model in which each imported function is an assumption; the 32-bit pointer work and its relation to #1 stage S1; a new code generator, because wasm has structured control flow and a stack machine rather than registers; and single-threaded programs first, with wasm threads named as out of scope.
+WebAssembly (first `wasm64-unknown-unknown`, later wasm32 and WASI) as a Rattle target, so proved code can run in browsers and wasm runtimes. On the roadmap's assurance scale this is A2 (ROADMAP.md): the module's behavior is proved against a wasm model, and calls into the host are stated assumptions. This RFC covers the pieces tracking issue #20 lists: a wasm model in Lean with an AnTT twin, tested against the official spec test suite; a WASI model in which each imported function is an assumption; the 32-bit pointer work and its relation to #1 stage S1; the semantics and the theorem that are followed; a new code generator, because wasm has structured control flow and a stack machine rather than registers; and single-threaded programs first, with wasm threads named as out of scope.
 
 # Motivation
 
@@ -62,9 +62,23 @@ Running the result: a wasm runtime such as wasmtime runs the module directly. A 
 
 Folder names are proposals; the shape is what matters.
 
+## Two targets, one after the other
+
+A target's name says what a program may assume. `wasm32-unknown-unknown` promises a `usize` of 32 bits, and Rattle's library is proved for 64. So the first target is `wasm64-unknown-unknown`: memory64, part of WebAssembly 3.0, with a `usize` of 64 bits, as Rust has a target of that name. Chrome 133, Firefox 134, Safari 27.3, Node 24 and Wasmtime 30 run it. Its costs: it needs those versions, the engine checks every access, and there is no WASI for it. `wasm32-unknown-unknown` follows when the library is proved for 32 bits (stage S1 below), and WASI after that. Neither has a date. Where the rest of this document says wasm32 or WASI, it is about that later step.
+
+## What is followed
+
+No semantics or theorem of our own where a published one exists.
+
+- **The authority** is the [WebAssembly Core Specification 3.0](https://webassembly.github.io/spec/core/).
+- **The transcription** of the instructions that the generator emits follows [WasmCert-Coq](https://github.com/WasmCert/WasmCert-Coq) (MIT; Watt and others, FM 2021), without its `src/Parray`, which is LGPL. It is cross-checked with [SpecTec](https://github.com/Wasm-DSL/spectec) (Apache-2.0; Youn and others, PLDI 2024), and tested with `test/core` of the specification's repository.
+- **The theorem** has the shape of CertiCoq-Wasm's (Meier, Jensen, Pichon-Pharabod and Spitters, CPP 2025, MIT): if the source evaluates to a value and compiling succeeds, the module instantiates and runs to a related result, or to a marked out-of-memory outcome. The fragment that is emitted is deterministic for a given host, up to `memory.grow`, so there is no other result. Stack exhaustion is an assumption about the engine, or an early stop as in CakeML's `extend_with_resource_limit`. Each import is an assumption with a contract.
+
+No code of this exists yet.
+
 ## The wasm model
 
-The model covers the wasm32 subset the code generator emits: decoding, validation, instantiation and the small-step execution rules, single-threaded (no shared memory). Its address space is 32-bit, which matches the `Target` record's `address_space` at `bits32`: `rattle/logic/semantics/language/src/Target.antt` defines it as `256 ^ word_bytes`, so 2^32.
+The model covers the subset the code generator emits: decoding, validation, instantiation and the small-step execution rules, single-threaded (no shared memory). For the first target its memory has addresses of 64 bits.
 
 It is written in Lean with an AnTT twin, following `x86-model/`'s split. The Lean version is the executable semantics that gets tested; the AnTT version is what Rattle's proofs cite. The repo's existing posture carries over: the threat model says of x86 and Linux that "We test its Lean version and assume that the AnTT version is equivalent" (`rattle/docs/THREAT_MODEL.md`). Whether the wasm twin stays assumed-equivalent or earns a proof is an Unresolved question.
 
@@ -191,3 +205,5 @@ The A2 boundary holds: a wasm build's proof says the module does what its MIR sa
 
 - 2026-12-19: first draft.
 - 2026-12-20: which spec tests apply, WASI Preview 1 first, import memory access by contract, the two stacks separated (review notes on #76).
+- 2026-12-25: the first target is `wasm64-unknown-unknown`; the specification, transcription and theorem that are followed are named. This replaces the layout of 24 December below.
+- 2026-12-24: `usize` stays 64 bits wide in memory on wasm32, so the library and its proofs keep their layouts. The emitter then has three conditions (review on #20). An access checks its effective address and its range without overflow before it narrows the address to 32 bits, so an address that doesn't fit stops the program and never wraps. An exclusive end of exactly 2^32 is valid when the memory has its greatest size. And this layout is a temporary one of the emitter's own: it is not the ABI of WASI Preview 1, whose pointers and sizes have 32 bits, so each call of a WASI function converts them.

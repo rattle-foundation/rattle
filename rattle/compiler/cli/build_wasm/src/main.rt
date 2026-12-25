@@ -1,0 +1,378 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `build_wasm`: `build --unproved --target wasm64-unknown-unknown`, which writes a WebAssembly module of a library.
+//! **Nothing here is proved**, and the compiler's programs that have a verdict (`rattle`, `bootstrap`, `verified`)
+//! don't reach the code that this calls (`compiler/backend/wasm`): they refuse to build for the target and name this
+//! program.
+//!
+//!     build_wasm build --unproved --target wasm64-unknown-unknown --crate-name app --output app.wasm
+//!         --library-crates core,os,access,heap,global,alloc,free_lists,std core=... std=...,core,... app=src/lib.rs,std
+//!
+//! It takes the words of `rattle build`: each NAME=ROOT[,DEPENDENCY]..., dependencies first, where ROOT may be the
+//! `.rti` of a crate that was built for this target (its `.rtc` and `.rtb` are beside it).
+//!
+//! The module exports what Rust's `cdylib` does: each function with `#[unsafe(no_mangle)]` or
+//! `#[unsafe(export_name = "..")]` and `extern "C"` of the crates that aren't the library's. `--crate-name` names the
+//! library that is built, and it has no `main`.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+use backend::{Config, Program, Scope};
+use base::ItemId;
+use cli::arguments::{Arguments, Step, has_name, name_and_path, parse_name};
+use cli::header::Kind;
+use cli::{disk, messages, render, steps};
+use codegen::{Named, Unit};
+use driver::{Platform, Session};
+use engine::Mode;
+use files::{Disk, Memory};
+use foreign::{Crossing, KERNEL_PREFIX, Role};
+use link_versions::Versions;
+use mir::{
+    BodyBuf, Constant, Declaration, Function, FunctionRef, IntTy, Intrinsic, List, Operand, PackedFunction,
+    Rvalue, Statement, Ty,
+};
+use mir_library::{Bodies, Declared, Defined, Layouts, Source};
+use mir_optimizer::Budget;
+use pool::Pool;
+use resolve::Interface;
+use std::process::ExitCode;
+use std::thread::Builder;
+use wasm::Import;
+
+/// The program that the backend needs: an empty `main`, which gets the default allocator of `std` as every program's
+/// does. Its body is replaced by one that names the exports, since the optimizer keeps only what `main` reaches.
+const PROGRAM: &str = "__module";
+
+#[unconfined]
+fn main() -> ExitCode {
+    // The optimizer's functions call themselves for each level of nesting.
+    match Builder::new().stack_size(1 << 30).spawn(|| cli::finish(run())) {
+        Ok(thread) => thread.join(),
+        Err(_) => cli::finish(Err(String::from("error: can't start a thread"))),
+    }
+}
+
+#[unconfined]
+fn run() -> Result<(), String> {
+    let Ok(words) = std::env::try_args() else {
+        return Err(String::from("error: can't read the arguments as UTF-8"));
+    };
+    let words: Vec<String> = words.skip(1).collect();
+    let words = Arguments::for_this_host(words)?;
+    let arguments = Arguments::parse(&words)?;
+    if !matches!(arguments.step, Step::Build) || !matches!(arguments.platform, Platform::Web) {
+        return Err(String::from(
+            "error: this program does one step, `build --unproved --target wasm64-unknown-unknown`",
+        ));
+    }
+    disk::remove_old_output(arguments.output)?;
+    build(&arguments, &Pool::new(arguments.threads.unwrap_or(1)))
+}
+
+/// What a crate gives to its dependents.
+#[derive(Drop)]
+struct Compiled {
+    name: String,
+    types: Interface,
+    layouts: Layouts,
+}
+
+#[unconfined]
+fn build(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
+    let mut done: Vec<Compiled> = Vec::new();
+    let mut crates: Vec<Bodies> = Vec::new();
+    let mut exports: Vec<(String, ItemId)> = Vec::new();
+    let mut imports: Vec<Import> = Vec::new();
+    let mut versions: Vec<Versions> = Vec::new();
+    let mut has_root = false;
+    for word in &arguments.inputs {
+        let (name, rest) = name_and_path(word)?;
+        let name = parse_name(name)?;
+        let mut parts = rest.split(",");
+        let path = parts.next().unwrap_or(rest);
+        let mut below: Vec<&Compiled> = Vec::new();
+        for part in parts {
+            let Some(found) = done.iter().find(|it| it.name.as_str() == part) else {
+                return Err(format!("error: `{part}` has to come before `{name}`"));
+            };
+            below.push(found);
+        }
+        if name == PROGRAM || done.iter().any(|it| it.name.as_str() == name) {
+            return Err(format!("error: two crates are named `{name}`"));
+        }
+        has_root |= name == arguments.crate_name;
+
+        let (types, layouts, bodies) = if let Some(stem) = path.strip_suffix(".rti") {
+            let (of_types, types) = disk::read_interface(path)?;
+            let (of_layouts, layouts) = disk::open_layouts(&format!("{stem}.rtc"))?;
+            let (mut of_bodies, bodies) =
+                disk::read_with_limits::<Bodies>(&format!("{stem}.rtb"), Kind::Bodies, arguments.limits)?;
+            of_bodies.add_dependency(&of_types);
+            of_bodies.add_dependency(&of_layouts);
+            versions.push(of_bodies);
+            (types, layouts, bodies)
+        } else {
+            let mut session = new_session(arguments, name, &below);
+            if let Err((path, error)) = session.load(&Disk, path, pool) {
+                return Err(format!("error: {}", messages::load_error(&path, &error)));
+            }
+            compiled(&mut session, pool)?
+        };
+
+        if !has_name(&arguments.library_crates, name) {
+            check_no_main(&bodies, name)?;
+            add_exports(&bodies, &mut exports)?;
+        }
+        add_imports(&bodies, &mut imports);
+        crates.push(bodies);
+        done.push(Compiled { name: String::from(name), types, layouts });
+    }
+    if !has_root {
+        let name = arguments.crate_name;
+        return Err(format!("error: no input is the crate `{name}`, which `--crate-name` names"));
+    }
+    if exports.is_empty() {
+        let name = arguments.crate_name;
+        return Err(format!(
+            "error: `{name}` exports nothing, so its module would be empty; a module has the functions that are \
+             written `#[unsafe(no_mangle)] pub extern \"C\" fn`"
+        ));
+    }
+    steps::check_versions(&versions)?;
+
+    let below: Vec<&Compiled> = done.iter().collect();
+    let mut session = new_session(arguments, PROGRAM, &below);
+    let mut files = Memory::new();
+    files.insert("main.rt", b"fn main() {}\n".to_vec());
+    if let Err((path, error)) = session.load(&files, "main.rt", pool) {
+        return Err(format!("error: {}", messages::load_error(&path, &error)));
+    }
+    let (_, _, program) = compiled(&mut session, pool)?;
+    crates.push(naming(program, &exports)?);
+
+    write(arguments, &crates, &exports, &imports)?;
+    disk::note(
+        "this build checks no proof, and no theorem covers a WebAssembly module. `rattle`'s proof steps check a \
+         crate's contracts as for x86-64 Linux (they take no `--target`, so they don't read a `NAME.wasm.rt`), and \
+         nothing proves the step from the program to the module's bytes",
+    )
+}
+
+#[unconfined]
+fn new_session(arguments: &Arguments<'_>, name: &str, below: &[&Compiled]) -> Session {
+    let (limits, effort) = (arguments.limits, arguments.effort());
+    let mut session = Session::new(Mode::OneShot, name, limits, effort, Vec::new(), &[]);
+    session.set_may_be_library(has_name(&arguments.library_crates, name));
+    session.set_features(arguments.features_of(name));
+    session.set_debug_assertions(arguments.has_debug_assertions(name));
+    // As in `rattle build`: no proof says that the number of an `as` fits, or that an index or a sum is fine.
+    session.set_lossy_casts(true);
+    session.set_checks(name != PROGRAM && arguments.has_checks(name));
+    session.set_edition(arguments.edition_of(name));
+    session.set_variables(arguments.variables_of(name));
+    session.set_platform(Platform::Web);
+
+    let (mut types, mut layouts) = (Vec::new(), Vec::new());
+    for it in below {
+        types.push(it.types.clone());
+        layouts.push(it.layouts.clone());
+    }
+    session.set_interfaces(types);
+    session.set_layouts(&layouts);
+    session
+}
+
+#[unconfined]
+fn compiled(session: &mut Session, pool: &Pool) -> Result<(Interface, Layouts, Bodies), String> {
+    let bodies = match session.bodies(pool) {
+        Ok(bodies) => bodies,
+        Err(errors) => return Err(render::errors(session, &errors)),
+    };
+    // What dependents are checked against, which is more than what `bodies` reads of it.
+    let types = match session.interface(pool) {
+        Ok(types) => types,
+        Err(errors) => return Err(render::errors(session, &errors)),
+    };
+    match session.codegen_interface(pool) {
+        Ok(layouts) => Ok((types, Layouts::Made(layouts), bodies)),
+        Err(errors) => Err(render::errors(session, &errors)),
+    }
+}
+
+fn check_no_main(bodies: &Bodies, name: &str) -> Result<(), String> {
+    let main = ItemId::root(name).child("main");
+    if bodies.functions().iter().any(|it| it.id == main) {
+        return Err(format!(
+            "error: `{name}` has a `main`, but a WebAssembly module runs no program: a page or Node calls its \
+             exports, one at a time. Remove `main`, and write what has to be called as `#[unsafe(no_mangle)] pub \
+             extern \"C\" fn`"
+        ));
+    }
+    Ok(())
+}
+
+/// The functions of the host that a crate declares in its `extern "C"` blocks: each in the module `env`, under its own
+/// name, as Rust has it without `wasm_import_module`.
+fn add_imports(bodies: &Bodies, imports: &mut Vec<Import>) {
+    for declared in bodies.declarations() {
+        let Some(crossing) = crossing_of(declared) else {
+            continue;
+        };
+        let (Role::Import, Some(symbol)) = (crossing.role(), crossing.symbol()) else {
+            continue;
+        };
+        let symbol = symbol.as_str();
+        let adapter = object::foreign_id(foreign::adapter_name(crossing.name().as_str()).as_str());
+        imports.push(Import {
+            adapter,
+            module: String::from("env"),
+            name: String::from(symbol),
+            header: crossing.header().clone(),
+        });
+    }
+}
+
+/// What a declaration says of a function that crosses the border to the host, if it says that.
+fn crossing_of(declared: &Declared) -> Option<Crossing> {
+    let Declaration::Static(it) = declared.declaration.get() else {
+        return None;
+    };
+    let Constant::Aggregate(_, _, fields) = &it.initial else {
+        return None;
+    };
+    let bytes = fields.as_bytes()?;
+    if !Crossing::is_in(declared.id, bytes) {
+        return None;
+    }
+    Crossing::from_bytes(bytes)
+}
+
+/// The functions that the crate exports, with their names, as `emit_ptx` finds kernels.
+fn add_exports(bodies: &Bodies, exports: &mut Vec<(String, ItemId)>) -> Result<(), String> {
+    for declared in bodies.declarations() {
+        let Some(crossing) = crossing_of(declared) else {
+            continue;
+        };
+        let (Role::Entry, Some(symbol)) = (crossing.role(), crossing.symbol()) else {
+            continue;
+        };
+        let symbol = symbol.as_str();
+        if !symbol.starts_with(KERNEL_PREFIX) {
+            exports.push((String::from(symbol), crossing.function()));
+        }
+    }
+    Ok(())
+}
+
+/// The program's bodies, with a `main` that takes the address of each export through `black_box`, which an
+/// optimizer keeps.
+fn naming(program: Bodies, exports: &[(String, ItemId)]) -> Result<Bodies, String> {
+    let main = ItemId::root(PROGRAM).child("main");
+    let (mut functions, mut declarations) = (Vec::new(), Vec::new());
+    for it in program.functions() {
+        let mut it: Defined = it.clone();
+        if it.id == main {
+            let Some(source) = &it.source else {
+                return Err(String::from("error: internal: the program's `main` has no body"));
+            };
+            let hint = source.summary.hint.clone();
+            let function = with_exports(&source.function, exports);
+            it.source = Some(Source::new(function, hint));
+        }
+        functions.push(it);
+    }
+    for it in program.declarations() {
+        let it: Declared = it.clone();
+        declarations.push(it);
+    }
+    Ok(Bodies::new(functions, declarations, program.roots().to_vec()))
+}
+
+fn with_exports(main: &PackedFunction, exports: &[(String, ItemId)]) -> PackedFunction {
+    let old = main.get();
+    let mut body = BodyBuf::new();
+    let mut variables: Vec<Ty> = Vec::new();
+    for (_, id) in exports {
+        let pointer = variables.len() as u32;
+        variables.push(Ty::NonNull);
+        variables.push(Ty::NonNull);
+        let function = FunctionRef::Function(*id, List::empty());
+        body.push(&Statement::Assign(pointer, Rvalue::FunctionPointer(function)));
+        let kept = [Operand::Copy(pointer)];
+        let kept = Rvalue::Intrinsic(Intrinsic::BlackBox(Ty::NonNull), List::new(&kept));
+        body.push(&Statement::Assign(pointer + 1, kept));
+    }
+    body.push(&Statement::Return(Operand::Constant(Ty::Int(IntTy::U8), 0)));
+    PackedFunction::new(&Function {
+        generics: old.generics,
+        parameters: old.parameters,
+        result: old.result,
+        variables: List::new(&variables),
+        entry: old.entry,
+        body: body.as_body(),
+    })
+}
+
+/// A page loads a module over the network, so this looks for the smallest one: a copy for every type that a function is
+/// used with, but no function inlined unless it is tiny.
+fn small() -> Budget {
+    Budget {
+        specializing_fuel: 2_000_000,
+        free_copies: 100,
+        inlining_fuel: 0,
+        tiny_size: 8,
+        hot_size: 8,
+        ..Budget::large()
+    }
+}
+
+fn unit_of(bodies: &Bodies) -> Unit {
+    let (mut functions, mut declarations) = (Vec::new(), Vec::new());
+    for it in bodies.functions() {
+        if let Some(source) = &it.source {
+            functions.push(Named::new(it.id, it.name.clone(), source.function.clone()));
+        }
+    }
+    for it in bodies.declarations() {
+        declarations.push(Named::new(it.id, it.name.clone(), it.declaration.clone()));
+    }
+    Unit::new(functions, declarations)
+}
+
+#[unconfined]
+fn write(
+    arguments: &Arguments<'_>,
+    hints: &[Bodies],
+    exports: &[(String, ItemId)],
+    imports: &[Import],
+) -> Result<(), String> {
+    let limits = arguments.limits;
+    let crates: Vec<Unit> = hints.iter().map(unit_of).collect();
+    let program = Program {
+        crates: &crates,
+        hints,
+        assembly: &[],
+        main: ItemId::root(PROGRAM).child("main"),
+        limits,
+        runtime: runtime::RuntimeConfig::new(0),
+    };
+    let mut config = Config::o3(Scope::WholeProgram);
+    if let Some(optimizer) = config.optimizer_mut() {
+        optimizer.budget = small();
+    }
+    let pool = Pool::new(arguments.threads.unwrap_or(1));
+    let it = backend::optimized_mir(program, config, &pool)
+        .map_err(|error| format!("error: {}", messages::build_error(&error, "main")))?
+        .ok_or_else(|| String::from("error: the optimizer gave up on the program"))?;
+    let bytes = wasm::write_module(wasm::Program {
+        units: &it.units,
+        copies: &it.copies,
+        exports,
+        imports,
+        limits,
+        has_names: false,
+    })?;
+    disk::write(arguments.output, &bytes)
+}

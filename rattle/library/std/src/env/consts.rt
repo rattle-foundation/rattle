@@ -1,0 +1,14 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Those of x86-64 Linux. `consts.wasm.rt` stands in for this file for WebAssembly, and `consts.windows.rt` for
+//! Windows.
+
+pub const FAMILY: &str = "unix";
+pub const OS: &str = "linux";
+pub const DLL_EXTENSION: &str = "so";
+pub const DLL_PREFIX: &str = "lib";
+pub const DLL_SUFFIX: &str = ".so";
+pub const EXE_EXTENSION: &str = "";
+pub const EXE_SUFFIX: &str = "";
+pub const ARCH: &str = "x86_64";

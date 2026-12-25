@@ -166,7 +166,7 @@ fn crate_line(arguments: &Arguments<'_>, session: &Session, texts: &Texts<'_>) -
     }
     Object::line("crate")
         .text("crate", arguments.crate_name)
-        .text("target", if arguments.is_windows { "x86_64-windows" } else { "x86_64-linux" })
+        .text("target", if arguments.platform.is_windows() { "x86_64-windows" } else { "x86_64-linux" })
         .flag("tests", !matches!(arguments.tests, Tests::Erased))
         .texts("marks", &marks)
         .flag("unconfined", session.definitions().is_unconfined())

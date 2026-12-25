@@ -25,6 +25,7 @@ use base::ItemId;
 use cli::arguments::Arguments;
 use cli::exports::Export;
 use cli::{disk, messages, steps, stored};
+use driver::Platform;
 use crates::Crate;
 use jobs::Compiled;
 use limits::CRATES_PER_OPENING_THREAD;
@@ -48,6 +49,12 @@ pub fn build(
     started: &Started,
     most_threads: usize,
 ) -> Result<(), String> {
+    // The module's backend has no proof, and `rattle` has one, so it doesn't reach it.
+    if matches!(arguments.platform, Platform::Web) {
+        return Err(String::from(
+            "error: `rattle` writes no WebAssembly module, since nothing proves the code that writes one; run `build_wasm` (compiler/cli/build_wasm) with the same words",
+        ));
+    }
     let listed = crates::parse(&arguments.inputs, arguments)?;
     if arguments.is_incremental {
         return incremental::run(arguments, &listed, pool);
@@ -101,7 +108,7 @@ fn build_listed<'a>(
             // This compiles the built crates too, so the size of the source doesn't tell its work.
             pool.grow(most_threads, started);
             pool.set_brief(false);
-            if arguments.is_windows {
+            if arguments.platform.is_windows() {
                 link_optimized(arguments, listed, build, pool)?;
             } else {
                 whole::write_executable(arguments, &build.bodies, &build.positions, pool)?;
@@ -243,7 +250,7 @@ fn note_unproved(arguments: &Arguments<'_>, listed: &[Crate<'_>]) -> Result<(), 
             ))?;
         }
     }
-    if arguments.is_windows {
+    if arguments.platform.is_windows() {
         disk::note("this build checks no proof, and nothing models Windows, so nothing about this program is proved")?;
     } else {
         disk::note("this build checks no proof, so no theorem covers it")?;

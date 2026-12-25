@@ -6713,6 +6713,7 @@ def target_dir(project, args, check=True):
 # (preview 1 to 3 alike): `.fingerprint` for a build or a check, `record.json`, `crates`, `in` or `recheck` for a proof.
 # Cargo's own build folders have a `.fingerprint` too, and its `.cargo-lock` beside it.
 _TARGET_SIGNS = {"check": (".fingerprint",), "debug": (".fingerprint",), "release": (".fingerprint",),
+                 "wasm64-unknown-unknown": (),  # a folder of profiles: `refuse_foreign_target` looks into each
                  "prove": ("record.json", "crates", "in", "recheck")}
 # Two folders of ours have no sign, but nothing in them has a name of another kind: the packages of an index that a build
 # unpacked (`http-1.2.0` and `http-1.2.0.zip`), and the copies that `try` made (`01-NAME-lib-NAME`).
@@ -6720,6 +6721,17 @@ _TARGET_NAMES = {"packages": re.compile(r"[a-z][a-z0-9_-]*-\d+\.\d+\.\d+(?:\.zip
                  "rattle-try": re.compile(r"\d{2,}-[A-Za-z0-9_-]*-(?:lib|bin)-\w+")}
 _TARGET_FILES = frozenset(("prove.lock", "watch.lock"))
 _PROVE_FOLDER_NAMES = frozenset(("bin", "crates", "in", "recheck", "record.json", "record.json.tmp"))
+
+
+def _made_by_us(folder, signs):
+    """Whether FOLDER may be deleted as one of ours: a link (only itself goes), an empty folder, or a folder with
+    one of SIGNS in it and no `.cargo-lock`, which Cargo writes beside its own `.fingerprint`."""
+    if is_link(folder):
+        return True
+    if not os.path.isdir(folder):
+        return False
+    inside = os.listdir(folder)
+    return not inside or (any(sign in inside for sign in signs) and ".cargo-lock" not in inside)
 
 
 def refuse_foreign_target(folder, what, only=None):
@@ -6740,9 +6752,12 @@ def refuse_foreign_target(folder, what, only=None):
             ours = name in _TARGET_SIGNS or name in _TARGET_NAMES
         elif name in _TARGET_FILES:
             ours = os.path.isfile(path)
+        elif name == WASM_TARGET and os.path.isdir(path):
+            # Cargo's folder of this name too: what tells them apart is in the folder of each profile.
+            ours = all(entry in ("debug", "release") and _made_by_us(os.path.join(path, entry), (".fingerprint",))
+                       for entry in os.listdir(path))
         elif name in _TARGET_SIGNS and os.path.isdir(path):
-            inside = os.listdir(path)
-            ours = not inside or (any(sign in inside for sign in _TARGET_SIGNS[name]) and ".cargo-lock" not in inside)
+            ours = _made_by_us(path, _TARGET_SIGNS[name])
         elif name in _TARGET_NAMES and os.path.isdir(path):
             ours = all(_TARGET_NAMES[name].fullmatch(entry) for entry in os.listdir(path))
         if not ours:
@@ -7133,6 +7148,9 @@ class Build:
         self.profile = "release" if self.release else "debug"
         self.target = target_dir(self.project, args)
         self.out = self.target / ("check" if mode == "check" else self.profile)
+        self.wasm = wanted_wasm(args, mode, self.compiler)
+        if self.wasm:
+            self.out = self.target / WASM_TARGET / self.profile  # as Cargo lays it out
         guard(self.project, self.out / ".fingerprint")  # the folders that a build writes in, each part of the path
         if mode != "check":  # a check gives the compiler no such word; a build says now what it could not take
             for lib in self.libraries():
@@ -7234,6 +7252,44 @@ class Build:
                      json.dumps(self.project.feature_flags(order)), json.dumps(extra)):
             h.update(part.encode("utf-8") + b"\0")
         return h.hexdigest()
+
+    # a module of one library, in one `build_wasm build`
+    def build_module(self, crate):
+        """Build the library `crate` for wasm64-unknown-unknown into NAME.wasm, with the program `build_wasm` of the
+        compiler package and its standard library for that target. Returns the module's path, or None for a failure."""
+        order = crate_order(self.project, [crate.name])
+        program, std = wasm_compiler(self.compiler)
+        libraries = [lib for lib in _WASM_LIBRARIES if (std / (lib + ".rti")).is_file()]
+        final = self.out / (crate.name + ".wasm")
+        facts = [str((path, path.stat().st_size, path.stat().st_mtime_ns)) for path in (program, std / "std.rti")]
+        key = self.key(order, ["module", crate.name] + facts + (["unchecked"] if self.unchecked else []))
+        if self.is_fresh(crate.name, key, [final]):
+            return final
+        self.out.mkdir(parents=True, exist_ok=True)
+        part = self.out / (".%s.part.wasm" % crate.name)
+        command = [str(program), "build", "--unproved", "--target", WASM_TARGET]
+        if self.unchecked:
+            command.append("--unchecked")
+        if getattr(self.args, "jobs", None):
+            command += ["--threads", str(self.args.jobs)]
+        command += ["--crate-name", crate.name, "--output", self.path(part), "--library-crates", ",".join(libraries)]
+        command += self.project.feature_flags(order)
+        command += [compiler_word(lib, std / (lib + ".rti"), self.project.folder, []) for lib in libraries]
+        for name in order:
+            member = self.project.crates[name]
+            needs = self.visible(member) + self.own_deps(member)
+            command.append(compiler_word(name, self.path(member.root), self.project.folder, needs))
+        self.announce(order)
+        try:
+            if not self.compile(command):
+                self.fail(crate)
+                return None
+            os.replace(part, final)
+        finally:
+            if part.exists():
+                part.unlink()
+        self.remember(crate.name, key, [final])
+        return final
 
     # one program, in one `rattle build`
     def build_program(self, crate):
@@ -8559,6 +8615,50 @@ def print_status_summary(project, args):
               file=sys.stderr)
 
 
+# Rust's name of the target whose modules a web page or Node loads. A module is written of a library only.
+WASM_TARGET = "wasm64-unknown-unknown"
+# The standard library's crates for it, each after those that it needs.
+_WASM_LIBRARIES = ("core", "os", "access", "global", "alloc", "heap", "bump", "free_lists", "std")
+
+
+def wanted_wasm(args, mode, compiler):
+    """Whether `build --target` asks for a WebAssembly module. The name of the system's own target asks for what a
+    build does without the option; any other is refused."""
+    target = getattr(args, "target", None) if mode == "build" else None
+    if target in (None, compiler.target):
+        return False
+    if target == "wasm32-unknown-unknown":  # the compiler's own sentence
+        die("`wasm32-unknown-unknown` isn't built yet, since the library is proved for a `usize` of 64 bits; "
+            "use `%s`" % WASM_TARGET)
+    if target != WASM_TARGET:
+        die("cannot build for %s: `--target` takes %s, or %s for a WebAssembly module"
+            % (q(target), compiler.target, WASM_TARGET))
+    return True
+
+
+def wasm_compiler(compiler):
+    """(build_wasm, std folder) of the compiler package, for wasm64-unknown-unknown."""
+    program = compiler.exe.parent / ("build_wasm" + compiler.exe.suffix)
+    std = compiler.std / WASM_TARGET
+    if not program.is_file() or not (std / "std.rti").is_file():
+        die("this compiler cannot write a WebAssembly module: it needs %s and the standard library built for %s in "
+            "%s, which no release package has yet" % (program, WASM_TARGET, std))
+    return program, std
+
+
+def wasm_targets(project, args, wanted):
+    """The libraries among `wanted`: a module has no `main`."""
+    if getattr(args, "shared", False):
+        die("--shared makes a shared object of x86-64 code, and %s makes a module" % WASM_TARGET)
+    if getattr(args, "bin", None):
+        die("a WebAssembly module has no `main`, so --bin makes no sense with %s: build the library" % WASM_TARGET)
+    libs = [name for name in wanted if project.crates[name].kind == "lib"]
+    if not libs:
+        die("a WebAssembly module is built of a library (a crate with src/lib.rt or src/lib.rs), and this package "
+            "has none")
+    return libs
+
+
 def pick_targets(project, args, mode):
     """The crates to build: --bin NAME, --lib, or every crate of the project's own package."""
     own = [c for c in project.crates.values() if c.package is project.package]
@@ -8626,6 +8726,8 @@ def run_build(args, mode):
     _safe_streams()
     job = Build(args, mode)
     wanted = pick_targets(job.project, args, mode)
+    if job.wasm:
+        wanted = wasm_targets(job.project, args, wanted)
     if getattr(args, "shared", False) and not any(job.project.crates[n].kind == "lib" for n in wanted):
         die("--shared makes a shared object of a library, and this package has none "
             "(a crate with src/lib.rt)")
@@ -8638,7 +8740,9 @@ def run_build(args, mode):
             ok, programs = True, []
             for name in wanted:
                 crate = job.project.crates[name]
-                if crate.kind == "bin":
+                if job.wasm:
+                    ok = job.build_module(crate) is not None
+                elif crate.kind == "bin":
                     made = job.build_program(crate)
                     ok = ok and made is not None
                     programs.append(made)
@@ -14414,6 +14518,8 @@ class _TryEnv:
         key = (crate, tuple(features))
         if key not in self.holds_cache:
             command = [str(self.compiler.exe), "--print", "cfg", "--crate-name", crate]
+            if self.compiler.windows:  # with no `--target`, the compiler answers for x86_64-linux
+                command += ["--target", self.compiler.target]
             for f in features:
                 command += ["--feature", "%s/%s" % (crate, f)]
             holds = set()
@@ -17326,6 +17432,9 @@ def main():
     p.add_argument("--shared", action="store_true", help="also link each library into "
                    "target/debug/libNAME.so, a shared object that C or Rust code can load. It "
                    "needs a C compiler, and no verdict covers it")
+    p.add_argument("--target", metavar="TRIPLE", help="wasm64-unknown-unknown: write target/wasm64-unknown-unknown/"
+                   "debug/NAME.wasm of each library, with its `#[unsafe(no_mangle)] extern \"C\"` functions; no proof "
+                   "covers the step to the module's bytes")
     p.set_defaults(fn=cmd_build)
 
     p = sub.add_parser(

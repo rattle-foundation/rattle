@@ -1,0 +1,217 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a program asks its system for. A module has a memory and one thread, and no system: a call of it answers as
+//! Rust's `wasm64-unknown-unknown` does, mostly that it isn't supported.
+
+use base::ItemId;
+use mid_wasm::code::{
+    Code, Kind, Name, Signature, Written, ADD, COPY, EQ, EQZ, EXTEND_U, GET_GLOBAL, GROW, GT_U, IF, LT_U, NE, REPORTED,
+    SELECT, SET_GLOBAL, SHL, SHR_U, SUB, WRAP,
+};
+use object::Runtime;
+use crate::module::REPORT_BYTES;
+use runtime::CALLS;
+
+const W: Kind = Kind::I64;
+/// How many bytes a page has, as a power of 2.
+const PAGE_BITS: u64 = 16;
+/// The largest size that fits in the memory.
+const MOST_BYTES: u64 = 1 << 34;
+
+const STANDARD_INPUT: u32 = 0;
+const STANDARD_OUTPUT: u32 = 1;
+const STANDARD_ERROR: u32 = 2;
+/// The error numbers of Linux, which the library reads: no such file, and no such function.
+const ENOENT: i64 = 2;
+const ENOSYS: i64 = 38;
+
+/// The routine that starts a function's slots.
+const START_SLOTS: u8 = 0;
+
+/// How messages call one of the runtime's functions.
+pub fn name(it: Runtime) -> String {
+    match it {
+        Runtime::SystemCall(id) => match CALLS.iter().find(|call| ItemId::root(call.0) == id) {
+            Some(call) => format!("system call {}", call.0),
+            None => String::from("unknown system call"),
+        },
+        Runtime::Spawn => String::from("start of a thread"),
+        _ => format!("{it:?} of the runtime"),
+    }
+}
+
+/// Writes one of the runtime's functions, which takes and gives this many words.
+pub fn write(it: Runtime, takes: usize, gives: usize) -> Result<Written, String> {
+    let mut code = Code::new();
+    let mut locals: Vec<Kind> = Vec::new();
+    match it {
+        Runtime::Panic | Runtime::Overflow => code.trap(),
+        Runtime::MapPages => {
+            locals.push(W);
+            add_pages(&mut code, takes as u32);
+        }
+        // Memory never gets smaller. The heap keeps what it has.
+        Runtime::UnmapPages => add_zeros(&mut code, gives),
+        // 0 means that the pages can't grow where they are.
+        Runtime::RemapPages => add_zeros(&mut code, gives),
+        // No other thread waits.
+        Runtime::Wake => add_zeros(&mut code, gives),
+        Runtime::Wait => {
+            // With no other thread, nothing would ever end a wait without a limit.
+            code.get(0);
+            code.load(32, Kind::I32, 0);
+            code.get(1);
+            code.op(WRAP);
+            code.test(Kind::I32, EQ);
+            code.get(2);
+            code.test(W, EQZ);
+            code.op(mid_wasm::code::AND);
+            let _ = code.open(IF);
+            code.trap();
+            code.close();
+            add_zeros(&mut code, gives);
+        }
+        Runtime::Copy => {
+            code.get(2);
+            code.i64(0);
+            code.test(W, NE);
+            let _ = code.open(IF);
+            for at in 0..3 {
+                code.get(at);
+            }
+            code.with(COPY, 0);
+            code.close();
+        }
+        // The slots are in the module's data already, so this gives their address back.
+        Runtime::Table(START_SLOTS) => code.get(1),
+        Runtime::SystemCall(id) if id == ItemId::root("report") => add_report(&mut code, &mut locals, takes, 0),
+        Runtime::SystemCall(id) => add_call(&mut code, &mut locals, id, takes, gives),
+        // No thread starts, which is what the answer 0 says.
+        Runtime::Spawn => add_zeros(&mut code, gives),
+        _ => return Err(String::from("a module has no such part of the runtime")),
+    }
+    Ok(Written { signature: Signature::of_words(takes, gives), locals, code })
+}
+
+/// A call of the system, by its name in `CALLS`.
+fn add_call(code: &mut Code, locals: &mut Vec<Kind>, id: ItemId, takes: usize, gives: usize) {
+    let name = CALLS.iter().find(|call| ItemId::root(call.0) == id).map_or("", |call| call.0);
+    match name {
+        // There is no process to end or to name, so the program stops, as `process::exit` does in Rust.
+        "exit_group" | "exit_group_at_once" | "getpid" => code.trap(),
+        // Standard input is at its end.
+        "read" => {
+            if_first_is(code, STANDARD_INPUT);
+            add_first(code, 0, gives);
+            code.give();
+            code.close();
+            add_first(code, -ENOSYS, gives);
+        }
+        // What is written to standard output is lost, and counts as written.
+        "write" => {
+            if_first_is(code, STANDARD_OUTPUT);
+            code.get(2);
+            code.give();
+            code.close();
+            if_first_is(code, STANDARD_ERROR);
+            add_report(code, locals, takes, 1);
+            code.give();
+            code.close();
+            add_first(code, -ENOSYS, gives);
+        }
+        // The library then says that the number of processors can't be found.
+        "sched_getaffinity" => add_first(code, -ENOENT, gives),
+        _ => add_first(code, -ENOSYS, gives),
+    }
+}
+
+/// Opens an `if` that runs if the first argument, a `u32`, is this.
+fn if_first_is(code: &mut Code, number: u32) {
+    code.get(0);
+    code.op(WRAP);
+    code.i32(number);
+    code.op(EQ);
+    let _ = code.open(IF);
+}
+
+/// The first result is this word, and the others are 0.
+fn add_first(code: &mut Code, word: i64, gives: usize) {
+    if gives > 0 {
+        code.i64(word.cast_unsigned());
+        add_zeros(code, gives - 1);
+    }
+}
+
+fn add_zeros(code: &mut Code, count: usize) {
+    for _ in 0..count {
+        code.i64(0);
+    }
+}
+
+/// Adds text to the report, and gives its size. The parameter `text` has its address, and the one after it its size.
+/// Text that doesn't fit after what is there takes its place, so the last one, which says why a program stopped, is
+/// never missing.
+fn add_report(code: &mut Code, locals: &mut Vec<Kind>, takes: usize, text: u32) {
+    let (size, count) = (text + 1, takes as u32);
+    locals.push(W);
+    // count = min(size, REPORT_BYTES)
+    code.get(size);
+    code.i64(REPORT_BYTES as u64);
+    code.get(size);
+    code.i64(REPORT_BYTES as u64);
+    code.test(W, LT_U);
+    code.op(SELECT);
+    code.tee(count);
+    code.i64(REPORT_BYTES as u64);
+    code.with(GET_GLOBAL, REPORTED);
+    code.math(W, SUB);
+    code.test(W, GT_U);
+    let _ = code.open(IF);
+    code.i64(0);
+    code.with(SET_GLOBAL, REPORTED);
+    code.close();
+    code.address(Name::Report, 0);
+    code.with(GET_GLOBAL, REPORTED);
+    code.math(W, ADD);
+    code.get(text);
+    code.get(count);
+    code.with(COPY, 0);
+    code.with(GET_GLOBAL, REPORTED);
+    code.get(count);
+    code.math(W, ADD);
+    code.with(SET_GLOBAL, REPORTED);
+    code.get(size);
+}
+
+/// Gives the address of new pages with at least as many bytes as the first argument says, or 0.
+fn add_pages(code: &mut Code, found: u32) {
+    code.get(0);
+    code.i64(MOST_BYTES);
+    code.test(W, GT_U);
+    let _ = code.open(IF);
+    code.i64(0);
+    code.give();
+    code.close();
+    code.get(0);
+    code.i64((1 << PAGE_BITS) - 1);
+    code.math(W, ADD);
+    code.i64(PAGE_BITS);
+    code.math(W, SHR_U);
+    // At least one page, as an address of nothing would be another one's.
+    code.get(0);
+    code.test(W, EQZ);
+    code.op(EXTEND_U);
+    code.math(W, ADD);
+    code.with(GROW, 0);
+    code.tee(found);
+    code.i64(u64::MAX);
+    code.test(W, EQ);
+    let _ = code.open(IF);
+    code.i64(0);
+    code.give();
+    code.close();
+    code.get(found);
+    code.i64(PAGE_BITS);
+    code.math(W, SHL);
+}

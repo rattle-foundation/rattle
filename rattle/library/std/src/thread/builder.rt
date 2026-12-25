@@ -7,7 +7,9 @@ use crate::string::String;
 use crate::thread::scoped::{Scope, ScopedJoinHandle};
 use crate::thread::{JoinHandle, try_spawn};
 
-const TRY_AGAIN: i32 = 11;
+mod refusal;
+
+use refusal::REFUSED;
 
 /// How to start a thread. If Linux refuses it, the closure is dropped and the result is `Err`.
 #[derive(Debug, Drop)]
@@ -86,6 +88,6 @@ pub(super) fn or_error<H, F: Drop>(started: Result<H, F>) -> io::Result<H>
 {
     match started {
         Ok(handle) => Ok(handle),
-        Err(_work) => Err(io::Error::from_raw_os_error(TRY_AGAIN)),
+        Err(_work) => Err(io::Error::from_raw_os_error(REFUSED)),
     }
 }
