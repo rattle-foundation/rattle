@@ -6713,7 +6713,7 @@ def target_dir(project, args, check=True):
 # (preview 1 to 3 alike): `.fingerprint` for a build or a check, `record.json`, `crates`, `in` or `recheck` for a proof.
 # Cargo's own build folders have a `.fingerprint` too, and its `.cargo-lock` beside it.
 _TARGET_SIGNS = {"check": (".fingerprint",), "debug": (".fingerprint",), "release": (".fingerprint",),
-                 "wasm32-unknown-unknown": ("debug", "release"),
+                 "wasm64-unknown-unknown": ("debug", "release"),
                  "prove": ("record.json", "crates", "in", "recheck")}
 # Two folders of ours have no sign, but nothing in them has a name of another kind: the packages of an index that a build
 # unpacked (`http-1.2.0` and `http-1.2.0.zip`), and the copies that `try` made (`01-NAME-lib-NAME`).
@@ -7241,7 +7241,7 @@ class Build:
 
     # a module of one library, in one `build_wasm build`
     def build_module(self, crate):
-        """Build the library `crate` for wasm32-unknown-unknown into NAME.wasm, with the program `build_wasm` of the
+        """Build the library `crate` for wasm64-unknown-unknown into NAME.wasm, with the program `build_wasm` of the
         compiler package and its standard library for that target. Returns the module's path, or None for a failure."""
         order = crate_order(self.project, [crate.name])
         program, std = wasm_compiler(self.compiler)
@@ -8602,7 +8602,7 @@ def print_status_summary(project, args):
 
 
 # Rust's name of the target whose modules a web page or Node loads. A module is written of a library only.
-WASM_TARGET = "wasm32-unknown-unknown"
+WASM_TARGET = "wasm64-unknown-unknown"
 # The standard library's crates for it, each after those that it needs.
 _WASM_LIBRARIES = ("core", "os", "access", "global", "alloc", "heap", "bump", "free_lists", "std")
 
@@ -8620,7 +8620,7 @@ def wanted_wasm(args, mode, compiler):
 
 
 def wasm_compiler(compiler):
-    """(build_wasm, std folder) of the compiler package, for wasm32-unknown-unknown."""
+    """(build_wasm, std folder) of the compiler package, for wasm64-unknown-unknown."""
     program = compiler.exe.parent / ("build_wasm" + compiler.exe.suffix)
     std = compiler.std / WASM_TARGET
     if not program.is_file() or not (std / "std.rti").is_file():
@@ -17412,7 +17412,7 @@ def main():
     p.add_argument("--shared", action="store_true", help="also link each library into "
                    "target/debug/libNAME.so, a shared object that C or Rust code can load. It "
                    "needs a C compiler, and no verdict covers it")
-    p.add_argument("--target", metavar="TRIPLE", help="wasm32-unknown-unknown: write target/wasm32-unknown-unknown/"
+    p.add_argument("--target", metavar="TRIPLE", help="wasm64-unknown-unknown: write target/wasm64-unknown-unknown/"
                    "debug/NAME.wasm of each library, with its `#[unsafe(no_mangle)] extern \"C\"` functions; no proof "
                    "covers the step to the module's bytes")
     p.set_defaults(fn=cmd_build)

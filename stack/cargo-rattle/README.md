@@ -197,10 +197,10 @@ itself, and what it leads to is left alone. These are the person's own choice an
 folder named with `--target-dir` (or `vendor --out`, `new`, `init`, `pack`'s output and the `install` root), since the person
 named it. `test` and `install` have no target folder.
 
-**A WebAssembly module.** `build --target wasm32-unknown-unknown` writes
-`target/wasm32-unknown-unknown/debug/NAME.wasm` (`--release`: `release/`) of each library, with the functions
+**A WebAssembly module.** `build --target wasm64-unknown-unknown` writes
+`target/wasm64-unknown-unknown/debug/NAME.wasm` (`--release`: `release/`) of each library, with the functions
 written `#[unsafe(no_mangle)] pub extern "C"`. It runs `build_wasm`, the program beside `rattle`, over the
-standard library in `std/wasm32-unknown-unknown/`; no release package has either yet. A program (`--bin`) and
+standard library in `std/wasm64-unknown-unknown/`; no release package has either yet. A program (`--bin`) and
 `--shared` are refused. No proof covers the module's bytes ([WebAssembly](../../rattle/docs/WEBASSEMBLY.md)).
 
 **A library as a shared object.** `build --lib --shared` also links each library into `target/debug/libNAME.so`

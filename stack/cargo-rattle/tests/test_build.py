@@ -867,15 +867,15 @@ class Build(Base):
 
 
 class WebAssembly(Base):
-    """`build --target wasm32-unknown-unknown`: each library of the package as a module, by `build_wasm`."""
+    """`build --target wasm64-unknown-unknown`: each library of the package as a module, by `build_wasm`."""
 
-    TARGET = ("--target", "wasm32-unknown-unknown")
+    TARGET = ("--target", "wasm64-unknown-unknown")
 
     def setUp(self):
         super().setUp()
         suffix = Path(cargo_rattle.compiler_names()[0]).suffix
         (self.compiler / ("build_wasm" + suffix)).write_bytes(b"not a compiler")
-        std = self.compiler / "std" / "wasm32-unknown-unknown"
+        std = self.compiler / "std" / "wasm64-unknown-unknown"
         std.mkdir()
         for lib in cargo_rattle._WASM_LIBRARIES:
             (std / (lib + ".rti")).write_bytes(b"x")
@@ -892,10 +892,10 @@ class WebAssembly(Base):
         self.assertEqual(code, 0, err)
         [command] = self.fake.commands("build")
         self.assertEqual(Path(command[0]).stem, "build_wasm")
-        self.assertEqual(command[1:5], ["build", "--unproved", "--target", "wasm32-unknown-unknown"])
+        self.assertEqual(command[1:5], ["build", "--unproved", "--target", "wasm64-unknown-unknown"])
         self.assertNotIn("-O3", command)
         self.assertEqual(command[-1], "tiny=src/lib.rt,core,alloc,std")
-        self.assertTrue((folder / "target/wasm32-unknown-unknown/debug/tiny.wasm").is_file())
+        self.assertTrue((folder / "target/wasm64-unknown-unknown/debug/tiny.wasm").is_file())
 
         # nothing changed, so it is not built again, and `clean` knows the folder as its own
         code, _, err = self.build(folder, *self.TARGET)
@@ -916,7 +916,7 @@ class WebAssembly(Base):
         folder = self.library()
         code, _, err = self.build(folder, *self.TARGET, "--release")
         self.assertEqual(code, 0, err)
-        self.assertTrue((folder / "target/wasm32-unknown-unknown/release/tiny.wasm").is_file())
+        self.assertTrue((folder / "target/wasm64-unknown-unknown/release/tiny.wasm").is_file())
 
     def test_the_systems_own_target_is_the_build_without_the_option(self):
         folder = self.project()
@@ -937,7 +937,7 @@ class WebAssembly(Base):
 
     def test_a_package_without_build_wasm_says_what_it_needs(self):
         folder = self.library()
-        shutil.rmtree(self.compiler / "std" / "wasm32-unknown-unknown")
+        shutil.rmtree(self.compiler / "std" / "wasm64-unknown-unknown")
         code, _, err = self.build(folder, *self.TARGET)
         self.assertEqual(code, 1, err)
         self.assertIn("cannot write a WebAssembly module", err)

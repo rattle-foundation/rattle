@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Checks that `--target x86_64-windows` lets a file NAME.windows.rt stand in for NAME.rt, and that
-# `--target wasm32-unknown-unknown` does the same for NAME.wasm.rt. The default target has to read what it always read,
+# `--target wasm64-unknown-unknown` does the same for NAME.wasm.rt. The default target has to read what it always read,
 # and a step which makes or checks a proof has to refuse the others.
 set -euo pipefail
 
@@ -55,8 +55,8 @@ if cmp -s twin.linux twin.windows; then echo "the Windows target read the same f
 # WebAssembly has a twin of its own, which no other target reads. It reads no Windows twin.
 mir web web.linux
 mir web web.windows --target x86_64-windows
-mir web web.wasm --target wasm32-unknown-unknown
-mir twin twin.wasm --target wasm32-unknown-unknown
+mir web web.wasm --target wasm64-unknown-unknown
+mir twin twin.wasm --target wasm64-unknown-unknown
 cmp plain.linux web.linux
 cmp plain.linux web.windows
 cmp plain.linux twin.wasm
@@ -88,13 +88,13 @@ refuses 'reads no source' export --target x86_64-windows plain.linux
 refuses 'only with `--baseline` or `-O3`' object --target x86_64-windows plain.linux
 # WebAssembly is refused by what makes or checks a proof, by what writes x86-64 code, and by this `rattle`'s build,
 # which names the program that writes a module.
-refuses 'makes or checks a proof' theorem --target wasm32-unknown-unknown web/app.rt
-refuses 'writes x86-64 code' object --baseline --target wasm32-unknown-unknown plain.linux
-refuses 'run `build_wasm`' build --unproved --target wasm32-unknown-unknown "core=$core" app=web/app.rt,core
-refuses 'takes no `--baseline`' build --unproved --target wasm32-unknown-unknown --baseline "core=$core" app=web/app.rt,core
-refuses 'takes no `-g`' build --unproved --target wasm32-unknown-unknown -g "core=$core" app=web/app.rt,core
+refuses 'makes or checks a proof' theorem --target wasm64-unknown-unknown web/app.rt
+refuses 'writes x86-64 code' object --baseline --target wasm64-unknown-unknown plain.linux
+refuses 'run `build_wasm`' build --unproved --target wasm64-unknown-unknown "core=$core" app=web/app.rt,core
+refuses 'takes no `--baseline`' build --unproved --target wasm64-unknown-unknown --baseline "core=$core" app=web/app.rt,core
+refuses 'takes no `-g`' build --unproved --target wasm64-unknown-unknown -g "core=$core" app=web/app.rt,core
 [[ ! -e app.build ]]
 refuses 'unknown target `x86_64-macos`' mir --target x86_64-macos twin/app.rt
 # A module has one thread, and the allocator of `std` counts on that, so no target or option gives it more.
 refuses 'unknown target `wasm32-wasip1-threads`' mir --target wasm32-wasip1-threads web/app.rt
-refuses 'unknown option `--target-feature`' mir --target wasm32-unknown-unknown --target-feature +atomics web/app.rt
+refuses 'unknown option `--target-feature`' mir --target wasm64-unknown-unknown --target-feature +atomics web/app.rt

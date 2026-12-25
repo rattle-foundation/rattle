@@ -29,7 +29,7 @@ root() {
 crate_dep_prefix='^ *(deps = \[)?"//'
 
 # TARGET=x86_64-windows (windows.sh) adds what a crate lists in `windows.deps` beside its BUILD.bazel: one crate a line.
-# TARGET=wasm32-unknown-unknown (../tests/wasm/run.sh) adds `wasm.deps` in the same way.
+# TARGET=wasm64-unknown-unknown (../tests/wasm/run.sh) adds `wasm.deps` in the same way.
 # Bazel does not read the files, and a Linux build never sets TARGET.
 dependencies() {
   local list
@@ -37,7 +37,7 @@ dependencies() {
   sed -En "s|${crate_dep_prefix}([^\"]*).*|\\2|p" "${1%:*}/BUILD.bazel"
   case "${TARGET:-}" in
     x86_64-windows) list=windows.deps ;;
-    wasm32-unknown-unknown) list=wasm.deps ;;
+    wasm64-unknown-unknown) list=wasm.deps ;;
     *) return 0 ;;
   esac
   if [ -f "${1%:*}/$list" ]; then cat "${1%:*}/$list"; fi
@@ -75,7 +75,7 @@ crates() {
     }
     BEGIN {
       prefix = ENVIRON["CRATE_DEP_PREFIX"]
-      list = ENVIRON["CRATE_TARGET"] == "x86_64-windows" ? "windows.deps" : ENVIRON["CRATE_TARGET"] == "wasm32-unknown-unknown" ? "wasm.deps" : ""
+      list = ENVIRON["CRATE_TARGET"] == "x86_64-windows" ? "windows.deps" : ENVIRON["CRATE_TARGET"] == "wasm64-unknown-unknown" ? "wasm.deps" : ""
       stack[top = 1] = root
       while (top) {
         node = stack[top]
