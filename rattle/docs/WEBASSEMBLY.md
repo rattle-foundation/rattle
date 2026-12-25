@@ -99,3 +99,12 @@ A compiler of other sources does not do: the program that writes the module read
 ## Other targets
 
 Nothing for x86-64 Linux or Windows changes: their steps, outputs and tests are those of before. The target is a `Platform` in `driver`, which says which twin files a crate reads (`NAME.windows.rt`, `NAME.wasm.rt`) and which `#![targets]` name it counts as: WebAssembly reads as Linux, since its MIR is Linux's.
+
+## `std` without an operating system
+
+The target has none, and `std` does there what Rust's does on `wasm32-unknown-unknown`, which [`tests/wasm/std`](../tests/wasm/std) checks case by case: files, processes and the network give `ErrorKind::Unsupported`; the clock, `sleep`, a new thread and `process::id` panic; `process::exit` stops the module; standard output is lost and standard input is at its end; `HashMap`'s keys are two addresses, so they can be guessed, and a map has no protection against chosen keys. A WebAssembly build needs `--unproved`: nothing is proved on this target, and nobody has checked the contracts of `std` there.
+
+**Open, to be matched to Rust before the target counts as supported:**
+
+- `env::temp_dir` gives `/tmp`, where Rust's panics.
+- `env::vars` and `env::vars_os` give nothing, where Rust's panic.
