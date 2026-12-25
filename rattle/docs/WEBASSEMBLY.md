@@ -35,7 +35,7 @@ On 25 December, Node 24 (V8), on a shared build machine, so read them as rough:
 | sieve to 20,000,000 | 128 ms | 80 ms |
 | The three together | 10.4 KB | 218 KB (it carries WASI's start-up and Rust's panic code) |
 
-The same three programs run 1.6 to 2.5 times as long as rustc's. Binaryen's `wasm-opt -O3` helps the sieve (87 ms) and makes `fib` slower (279 ms). F32 and 64-bit arithmetic go through 128-bit lanes in places, which the page's demo shows in its code, so there is room.
+The same three programs run 1.6 to 2.5 times as long as rustc's. Binaryen's `wasm-opt -O3` helps the sieve (87 ms) and makes `fib` slower (279 ms). In the demo module, `f32` arithmetic is written as `f32x4` operations on splatted values, which is more than one instruction needs, so there is room.
 
 ## Try it
 
