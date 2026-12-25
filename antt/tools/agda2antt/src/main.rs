@@ -1390,6 +1390,11 @@ fn emit(
             "no source file under the libraries' directories for any module that {q} could belong to: {GUESSED} (pass the library that declares it with --library)\n"
         ));
     }
+    let mut output = match tree::open_output(out, false) {
+        Ok(dir) => Some(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", out.display()).into()),
+    };
     for m in modules {
         if m == o.support {
             continue;
@@ -1399,11 +1404,14 @@ fn emit(
             continue;
         }
         name_rows.append(&mut mo.names);
-        let path = names::Names::module_path(out, &m);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+        let relative = names::Names::module_path(Path::new(""), &m);
+        let path = out.join(&relative);
+        if output.is_none() {
+            output =
+                Some(tree::open_output(out, true).map_err(|e| format!("{}: {e}", out.display()))?);
         }
-        std::fs::write(&path, &mo.text)?;
+        tree::write(output.as_ref().unwrap(), &relative, &mo.text, true)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         // The emitter writes line comments only. antt reads the text from a '{-' to a later
         // '-}' as one comment, whatever stands between, so a '{-' that some printer lets
         // through (a name that begins with a hyphen directly after a brace) can make
@@ -1439,8 +1447,8 @@ fn emit(
     }
     // which file is a module antt reads off 'mod' lines: written from the files that now stand
     // under the output directory, the hand-written ones too
-    if out.is_dir() {
-        tree::lay(out)?;
+    if let Some(output) = output {
+        tree::lay_open(&output, out)?;
     }
     std::fs::create_dir_all(&o.work)?;
     std::fs::write(o.work.join("emit-summary.txt"), summary)?;

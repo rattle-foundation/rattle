@@ -24,6 +24,9 @@ publish = false
 # docs/ topic file that the dependency serves. antt-terms takes ONE dependency, the member antt-appendvec (and through it
 # libc), and devloop.sh checks that separately.
 [workspace.dependencies]
+# Only agda2antt: open output paths relative to directory handles without following links.
+cap-std = "4.0.2"
+cap-fs-ext = "4.0.2"
 # libc: mmap/mprotect/munmap for antt-appendvec's lazily committed reservations — the storage
 # under the session term arena (docs/parallelism.md).
 # antt-terms reaches libc only through that crate; antt-process-sys (the antt binary's) uses it too, and antt-judge

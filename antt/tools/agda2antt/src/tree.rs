@@ -13,8 +13,12 @@
 
 use crate::antt_library::Import;
 use crate::residue::passed_on;
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, OpenOptions};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
 
 /// The file name, without its ending, of a library's root module.
 pub const ROOT: &str = "Lib";
@@ -44,13 +48,91 @@ pub fn only_mod_lines(text: &str) -> bool {
     lines.peek().is_some() && lines.all(|l| mod_line(l).is_some())
 }
 
-fn files_under(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let p = entry?.path();
-        if p.is_dir() {
-            files_under(&p, out)?;
-        } else if p.extension().is_some_and(|x| x == "antt") {
-            out.push(p);
+/// Open the caller's project directory, then open the source directory without following a link.
+pub fn open_output(src: &Path, create: bool) -> io::Result<Dir> {
+    let (Some(parent), Some(name)) = (src.parent(), src.file_name()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an output directory",
+        ));
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let project = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
+    open_dir(&project, name, create)
+}
+
+fn open_dir(dir: &Dir, name: &OsStr, create: bool) -> io::Result<Dir> {
+    match dir.open_dir_nofollow(name) {
+        Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+            match dir.create_dir(name) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e),
+            }
+            dir.open_dir_nofollow(name)
+        }
+        result => result,
+    }
+}
+
+/// Resolve one component at a time: no-follow on a multi-component open only protects its leaf.
+fn file_parent<'p>(root: &Dir, path: &'p Path, create: bool) -> io::Result<(Dir, &'p OsStr)> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a relative module path",
+        )
+    };
+    let mut components = path.components();
+    let Some(Component::Normal(file)) = components.next_back() else {
+        return Err(invalid());
+    };
+    if !components
+        .clone()
+        .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(invalid());
+    }
+    let mut dir = root.try_clone()?;
+    for component in components {
+        dir = open_dir(&dir, component.as_os_str(), create)?;
+    }
+    Ok((dir, file))
+}
+
+pub fn write(root: &Dir, path: &Path, text: &str, create_dirs: bool) -> io::Result<()> {
+    let (dir, name) = file_parent(root, path, create_dirs)?;
+    dir.open_with(
+        name,
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .follow(FollowSymlinks::No),
+    )?
+    .write_all(text.as_bytes())
+}
+
+fn files_under(dir: &Dir, prefix: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in dir.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = prefix.join(&name);
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("symbolic link in output tree: {}", path.display()),
+            ));
+        }
+        if kind.is_dir() {
+            files_under(&dir.open_dir_nofollow(name)?, &path, out)?;
+        } else if kind.is_file() && path.extension().is_some_and(|x| x == "antt") {
+            out.push(path);
         }
     }
     Ok(())
@@ -115,22 +197,32 @@ fn with_children(module: &str, text: &str, children: &BTreeSet<String>) -> Strin
 /// where they are missing, up to the root, and every file gets exactly the lines of the
 /// children that it has.
 pub fn lay(src: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    lay_open(&open_output(src, false)?, src)
+}
+
+pub fn lay_open(root: &Dir, src: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut files = Vec::new();
-    files_under(src, &mut files)?;
+    files_under(root, Path::new(""), &mut files)?;
     files.sort();
     // the modules that say something of their own, by name ("A.B"), with their texts
     let mut modules: BTreeMap<String, (PathBuf, String)> = BTreeMap::new();
     // (a file that is made again keeps its license lines)
     let mut licenses: BTreeMap<PathBuf, String> = BTreeMap::new();
     for p in files {
-        let text = std::fs::read_to_string(&p)?;
+        let (dir, name) = file_parent(root, &p, false)?;
+        let mut text = String::new();
+        dir.open_with(
+            name,
+            OpenOptions::new().read(true).follow(FollowSymlinks::No),
+        )?
+        .read_to_string(&mut text)?;
         if only_mod_lines(&text) {
-            std::fs::remove_file(&p)?;
+            dir.remove_file(name)?;
             let license = &text[..text.len() - below_the_license(&text).len()];
             licenses.insert(p, license.to_string());
             continue;
         }
-        let rel = p.strip_prefix(src)?.with_extension("");
+        let rel = p.with_extension("");
         let parts: Vec<String> = (rel.components())
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
@@ -163,14 +255,19 @@ pub fn lay(src: &Path) -> Result<(), Box<dyn std::error::Error>> {
     for (module, (path, text)) in &modules {
         let fitted = with_children(module, text, children.get(module).unwrap_or(&none));
         if fitted != *text {
-            std::fs::write(path, fitted)?;
+            write(root, path, &fitted, false)?;
         }
     }
     for (parent, its) in &children {
         if !modules.contains_key(parent) {
-            let path = src.join(parent.replace('.', "/")).with_extension("antt");
+            let path = PathBuf::from(parent.replace('.', "/")).with_extension("antt");
             let license = licenses.remove(&path).unwrap_or_default();
-            std::fs::write(path, license + &with_children(parent, "", its))?;
+            write(
+                root,
+                &path,
+                &(license + &with_children(parent, "", its)),
+                false,
+            )?;
         }
     }
     Ok(())
@@ -179,6 +276,53 @@ pub fn lay(src: &Path) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn output_operations_refuse_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let project = std::env::temp_dir().join(format!("agda2antt-output-{}", std::process::id()));
+        std::fs::create_dir(&project).unwrap();
+        let src = project.join("src");
+        let dir = open_output(&src, true).unwrap();
+        write(
+            &dir,
+            Path::new("Real/Module.antt"),
+            "pub value : Type\n",
+            true,
+        )
+        .unwrap();
+        lay_open(&dir, &src).unwrap();
+        let original = std::fs::read_to_string(src.join("Real/Module.antt")).unwrap();
+
+        symlink("src", project.join("linked-root")).unwrap();
+        assert!(open_output(&project.join("linked-root"), true).is_err());
+        symlink("Real", src.join("Alias")).unwrap();
+        assert!(write(&dir, Path::new("Alias/Module.antt"), "", true).is_err());
+        assert!(
+            lay_open(&dir, &src)
+                .unwrap_err()
+                .to_string()
+                .contains("Alias")
+        );
+        std::fs::remove_file(src.join("Alias")).unwrap();
+
+        symlink("missing.antt", src.join("Leaf.antt")).unwrap();
+        assert!(write(&dir, Path::new("Leaf.antt"), "", true).is_err());
+        assert!(
+            lay_open(&dir, &src)
+                .unwrap_err()
+                .to_string()
+                .contains("Leaf.antt")
+        );
+        assert!(!src.join("missing.antt").exists());
+        assert_eq!(
+            std::fs::read_to_string(src.join("Real/Module.antt")).unwrap(),
+            original
+        );
+        std::fs::remove_dir_all(project).unwrap();
+    }
 
     fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|n| n.to_string()).collect()
