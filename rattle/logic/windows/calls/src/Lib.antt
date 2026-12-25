@@ -1,0 +1,10 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a verdict about a Windows program is stated with, beside the target `x86_64`: its table of
+-- system calls, its loader, and the host that has both. It cites nothing of Linux but `Inputs`, the
+-- type of the inputs that `main`'s claim is a function of.
+
+pub mod SystemCalls
+pub mod Inputs
+pub mod Host

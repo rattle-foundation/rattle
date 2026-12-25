@@ -113,6 +113,18 @@ logic(
     visibility = ["//visibility:public"],
 )
 
+# The same for a Windows program: what its verdict is stated with, and then the proofs about it. No rule reads
+# it yet. RattleWindows is what a verdict cites, so it has to move to `stated_logic` before a verdict counts.
+logic(
+    name = "windows_logic",
+    base = ":logic",
+    libraries = {
+        "//logic/windows/calls": "RattleWindows",
+        "//logic/windows/host": "RattleWindowsHost",
+    },
+    visibility = ["//visibility:public"],
+)
+
 checked_logic(
     name = "checked_logic",
     logic = ":logic",
@@ -123,5 +135,12 @@ checked_logic(
     name = "checked_linux_logic",
     base = ":checked_logic",
     logic = ":linux_logic",
+    visibility = ["//visibility:public"],
+)
+
+checked_logic(
+    name = "checked_windows_logic",
+    base = ":checked_logic",
+    logic = ":windows_logic",
     visibility = ["//visibility:public"],
 )

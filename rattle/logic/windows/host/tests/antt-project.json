@@ -1,0 +1,19 @@
+{
+  "name": "RattleWindowsHostTests",
+  "mounts": {
+    "RattleDescriptions": "../../../descriptions",
+    "RattleLanguage": "../../../semantics/language",
+    "RattleLinuxInputs": "../../../linux/inputs",
+    "RattleLinuxSignatures": "../../../linux/signatures",
+    "RattleStatements": "../../../statements",
+    "RattleWindows": "../../../windows/calls",
+    "RattleWindowsHost": "../../../windows/host",
+    "native": "../../../../antt/lib/native",
+    "std": "../../../../antt/lib"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

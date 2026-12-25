@@ -1,0 +1,13 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- x86-64 Windows, as the logic sees it. It is the same target as Linux's, with its own table.
+
+mod Host {𝓁} where
+from RattleDescriptions.Use {𝓁} use Host
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Target use x86_64
+from RattleWindows.SystemCalls use windows_calls
+
+abbrev pub windows_host : CompilationConfig → Host
+windows_host limits = record { target = x86_64; limits = limits; system_calls = windows_calls }

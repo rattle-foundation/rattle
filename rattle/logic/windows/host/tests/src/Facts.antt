@@ -1,0 +1,23 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Of the calls that a crate can ask for by name, the host offers `report`, described as crates describe
+-- it, and no other.
+
+mod Facts {𝓁} where
+from RattleDescriptions.Linking.HostFacts {𝓁} use makes_system_call
+from RattleDescriptions.Use {𝓁} use of_the_host
+from RattleLanguage.Limits use CompilationConfig
+from RattleLinuxSignatures.Signatures use named
+from RattleStatements.Linking.Programs {𝓁} use HostFact
+from RattleWindows.Host {𝓁} use windows_host
+from RattleWindowsHost.Proofs {𝓁} use known_windows
+from std.List use [], drop, map, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+only_a_report : (limits : CompilationConfig)
+    → map
+        (λ (it : HostFact (windows_host limits)). of_the_host it.id it.Holds)
+        (drop 7 (known_windows limits).facts)
+      ≡ [ makes_system_call "report" (named "report") ]
+only_a_report _ = refl

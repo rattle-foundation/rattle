@@ -1,0 +1,108 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Windows has what crates ask of a host. Of the calls by name, it has only `report`.
+
+mod Proofs {𝓁} where
+from Prim.Native.Nat use ◌<◌
+from RattleDenotation.Platform use Exchange
+from RattleDescriptions.Linking.HostFacts {𝓁} use
+    Has64BitPointers, HasSystemCall, HasTarget, Supports, SupportsAtomicPointers, SupportsMapping,
+    SupportsSystemCalls, SupportsThreads, fact_for_call
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Target use x86_64
+from RattleOwnership.Values use IsValidTarget
+from RattleSpecs.SystemCalls use
+    Argument, CallSignature, IsAnswer, MayLend, footprint_of, operands_of, parameter_of,
+    returns_count, sending, sends_bytes
+from RattleSpecs.ThisTarget use targeting
+from RattleStatements.Linking.Programs {𝓁} use KnownHost, nothing_foreign
+from RattleWindows.Host {𝓁} use windows_host
+from RattleWindows.SystemCalls use report_allows, report_operands
+from RattleWindowsHost.Loading {𝓁} use known_windows_loader
+from native.Bool use eqb, ltb
+from std.Bool use true, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- ---- The report
+
+-- A crate describes the call by this, on any platform.
+abbrev report_signature : CallSignature
+report_signature = returns_count [ sends_bytes ]
+
+sends_text : (arguments : List Argument)
+    → map parameter_of arguments ≡ [ sends_bytes ]
+    → MayLend arguments
+    → report_operands (operands_of x86_64 arguments) ≡ some (footprint_of arguments)
+sends_text [ sending p size ] _ lent =
+    let is_lent : ltb 0 size || eqb p.address 1 ≡ true = elim lent.0 [
+      | inl it ↦ grind_qf only it
+      | inr it ↦ grind_qf only it
+    ] in
+    rw is_lent refl
+sends_text _ fits _ = absurd (cc only fits)
+
+was_shown : (call : Exchange) (result : ℤ)
+    → report_allows (record call { result = result }) ≡ true
+    → IsAnswer report_signature (record call { result = result }) result
+was_shown _ (pos _) h = (grind_qf only h, tt)
+was_shown _ (negsuc _) h = grind_qf only h
+
+pub has_report :
+    (limits : CompilationConfig) → HasSystemCall "report" report_signature (windows_host limits)
+has_report _ = record {
+  row = RattleWindows.SystemCalls.report;
+  listed = refl;
+  kind = refl;
+  loads = λ _ _. (refl, refl);
+  has_footprint = λ arguments fits lent _ _ _. sends_text arguments fits lent;
+  accepts = λ _ _. refl;
+  stops = refl;
+  answers = λ _ call. was_shown call call.result;
+}
+
+-- ---- The host
+
+pub x86_64_is_valid : IsValidTarget x86_64
+x86_64_is_valid = record {
+  pointer_align = (3, refl);
+  int_max_align = (4, refl);
+  max_atomic_size = (3, refl);
+  page_size = (12, refl);
+  pointers_fit = omega;
+  has_futexes = omega;
+}
+
+pub supports_core : (limits : CompilationConfig) → Supports (windows_host limits)
+supports_core _ = record { aligns_atomics = omega; aligns_pages = refl }
+
+pub supports_atomic_pointers :
+    (limits : CompilationConfig) → SupportsAtomicPointers (windows_host limits)
+supports_atomic_pointers _ = record { aligned = refl; wide = omega; aligns_words = omega }
+
+-- `SupportsSystemCalls` is a fact about the target, which is Linux's too. Each call that a function
+-- makes is one more fact, and `report` is the only one here.
+abbrev pub known_windows : (limits : CompilationConfig) → KnownHost (windows_host limits)
+known_windows limits = record {
+  valid = x86_64_is_valid;
+  foreign = nothing_foreign;
+  loading = known_windows_loader;
+  facts = [
+    record { id = 0; Holds = Supports; proof = supports_core limits },
+    record { id = 1; Holds = SupportsAtomicPointers; proof = supports_atomic_pointers limits },
+    record { id = 2; Holds = Has64BitPointers; proof = record { size = refl } },
+    record { id = 3; Holds = HasTarget (targeting x86_64); proof = record { it = refl } },
+    record { id = 4; Holds = SupportsMapping; proof = record { it = refl } },
+    record { id = 5; Holds = SupportsThreads; proof = record { it = refl } },
+    record { id = 6; Holds = SupportsSystemCalls; proof = record { it = refl } },
+    record {
+      id = fact_for_call "report";
+      Holds = HasSystemCall "report" report_signature;
+      proof = has_report limits;
+    },
+  ];
+}

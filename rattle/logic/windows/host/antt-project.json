@@ -1,0 +1,23 @@
+{
+  "name": "RattleWindowsHost",
+  "mounts": {
+    "RattleContracts": "../../contracts",
+    "RattleDenotation": "../../semantics/denotation",
+    "RattleDescriptions": "../../descriptions",
+    "RattleGuarantees": "../../guarantees",
+    "RattleIntegers": "../../semantics/integers",
+    "RattleLanguage": "../../semantics/language",
+    "RattleLinuxInputs": "../../linux/inputs",
+    "RattleOwnership": "../../ownership",
+    "RattleSpecs": "../../specs",
+    "RattleStatements": "../../statements",
+    "RattleWindows": "../../windows/calls",
+    "native": "../../../antt/lib/native",
+    "std": "../../../antt/lib"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}
