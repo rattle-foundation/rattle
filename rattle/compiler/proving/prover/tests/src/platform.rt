@@ -8,10 +8,13 @@ use antt::{Fields, Term};
 use limits::CompilationConfig;
 use prover::program_with_no_crates;
 
-/// Each definition's name, type and body, with every global by its whole path.
+/// What the module unfolds, and each definition's name, type and body, with every global by its whole path.
 fn text_of(is_windows: bool) -> String {
     let mut module = program_with_no_crates("app", CompilationConfig::default(), is_windows);
     let mut text = String::new();
+    for (path, name) in module.unfolded() {
+        text.push_str(&format!("unfolds {path}.{}\n", name.as_str()));
+    }
     for it in module.take_definitions() {
         text.push_str(it.name.as_str());
         text.push_str(" : ");
@@ -83,8 +86,9 @@ fn write_fields(out: &mut String, mut fields: &Fields) {
 #[test]
 fn a_windows_verdict_names_nothing_of_linux() {
     let text = text_of(true);
-    assert!(!text.contains("linux_"), "{text}");
-    assert!(!text.contains("RattleLinux"), "{text}");
+    assert!(!text.contains("linux"), "{text}");
+    assert!(!text.contains("Linux"), "{text}");
+    assert!(!text.contains("unfolds"), "{text}");
     for name in [
         "RattleWindows.SystemCalls.windows_calls",
         "RattleWindows.Inputs.windows_loader",
@@ -102,6 +106,7 @@ fn a_linux_verdict_names_nothing_of_windows() {
     assert!(!text.contains("windows"), "{text}");
     assert!(!text.contains("RattleWindows"), "{text}");
     for name in [
+        "unfolds RattleLinux.Proofs.call_table",
         "RattleLinux.SystemCalls.linux_calls",
         "RattleLinuxInputs.Inputs.linux_loader",
         "RattleLinuxHost.Host.linux_host",

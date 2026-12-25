@@ -133,14 +133,14 @@ pub fn contracts(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
         )?;
     Ids::new().with_own()?;
     let passed = IdVec::<(), Contracts>::from_vec(passed);
-    beside::write(arguments, &known, beside::PASSED, &passed, &mut inputs)?;
-    beside::write(arguments, &known, beside::LAYOUTS, &layouts, &mut inputs)?;
+    beside::write(arguments, &known, beside::PASSED, passed, &mut inputs)?;
+    beside::write(arguments, &known, beside::LAYOUTS, layouts, &mut inputs)?;
 
     // antt's records of what the step read change with its dependencies' contracts, so they would carry
     // such a change to every crate above.
     let (records, rest) = Interface::split_records(interface.as_bytes());
     let records = SharedBytes::from_vec(records.to_vec());
-    beside::write(arguments, &known, beside::RECORDS, &records, &mut inputs)?;
+    beside::write(arguments, &known, beside::RECORDS, records, &mut inputs)?;
     write_before(&known, arguments.output, arguments.is_windows, inputs, contracts, rest)
 }
 
@@ -281,7 +281,7 @@ fn read_with_passed(
     records: &[&str],
 ) -> Result<(IdVec<(), Contracts>, Whole), String> {
     let whole = read_whole(arguments, known, path, Some(arguments.crate_name), records)?;
-    Ok((beside::read(known, path, beside::PASSED, &whole.0)?, whole))
+    Ok((beside::read(arguments, known, path, beside::PASSED, &whole.0)?, whole))
 }
 
 /// The crate `own` gets its records back, since its theorem takes them to the verdict.
@@ -296,11 +296,11 @@ fn read_whole(
 ) -> Result<Whole, String> {
     let (inputs, contracts, mut interface) = read_before::<Contracts>(arguments, known, path)?;
     if own == Some(contracts.krate()) {
-        let records: SharedBytes = beside::read(known, path, beside::RECORDS, &inputs)?;
+        let records: SharedBytes = beside::read(arguments, known, path, beside::RECORDS, &inputs)?;
         interface.records = records.as_slice().to_vec();
     }
     for other in other_records {
-        let records: SharedBytes = read(known, other)?;
+        let records: SharedBytes = beside::read_alone(arguments, known, other)?;
         interface.records.extend_from_slice(records.as_slice());
     }
     Ok((inputs, contracts, interface))
@@ -504,7 +504,7 @@ pub fn typing(arguments: &Arguments<'_>) -> Result<(), String>
     let mut layouts: Vec<Layouts> = Vec::new();
     for below in &arguments.contracts {
         let (made_from, whole, interface) = read_whole(arguments, &known, below, None, &[])?;
-        layouts.push(beside::read(&known, below, beside::LAYOUTS, &made_from)?);
+        layouts.push(beside::read(arguments, &known, below, beside::LAYOUTS, &made_from)?);
         if interfaces
             .insert(Name::new(whole.krate()), interface)
             .is_some()
@@ -804,14 +804,7 @@ fn read_before<T: Encode + Drop>(
     let (((is_windows, stored), value), checksum): (((bool, StoredInputs), T), IdVec<(), u8>) = decode(
         known, path, &head,
     )?;
-    // Contracts and theorems say what a crate does on one target, whose files and tables they read.
-    if is_windows != arguments.is_windows {
-        return Err(format!(
-            "error: {path} was made for {}, and this step is for {}; give each step of a build the same `--target`",
-            target_name(is_windows),
-            target_name(arguments.is_windows)
-        ));
-    }
+    require_target(arguments, path, is_windows)?;
     let inputs = Inputs::from_stored(stored);
     inputs.check(path, arguments)?;
 
@@ -823,6 +816,19 @@ fn read_before<T: Encode + Drop>(
         checksum: checksum.into_vec(),
     };
     Ok((inputs, value, interface))
+}
+
+/// Contracts and theorems say what a crate does on one target, whose files and tables they read.
+#[never_panics]
+fn require_target(arguments: &Arguments<'_>, path: &str, is_windows: bool) -> Result<(), String> {
+    if is_windows == arguments.is_windows {
+        return Ok(());
+    }
+    Err(format!(
+        "error: {path} was made for {}, and this step is for {}; give each step of a build the same `--target`",
+        target_name(is_windows),
+        target_name(arguments.is_windows)
+    ))
 }
 
 #[never_panics]
