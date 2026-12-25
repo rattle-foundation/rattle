@@ -13,6 +13,7 @@ from Rattle.x64_refinement.specs.Convention use
     result_register, returning_by_size, word_bytes
 from Rattle.x64_refinement.specs.Instructions use
     Lea, Mem, Mov, R11, Rax, Rbp, Rdx, Register, Ret, Rsp, Xmm0
+from Rattle.x64_refinement.specs.Internal.Codegen use CloseFrame
 from Rattle.x64_refinement.specs.Internal.Frame use above
 from Rattle.x64_refinement.specs.Internal.Thunk use
     GiveResult, NeedsNoTable, Returning, as_it_is, frame_word, from_float, parameter_total,
@@ -25,7 +26,7 @@ from Rattle.x64_refinement.specs.Lemmas.Calls.Returning use
     spread_by_size
 from Rattle.x64_refinement.specs.Lemmas.Control.Continuations use ending
 from Rattle.x64_refinement.specs.Lemmas.Invariant use Kept, bounds, kept, the_start
-from Rattle.x64_refinement.specs.Lemmas.Prologue.Opening use read_private
+from Rattle.x64_refinement.specs.Lemmas.Prologue.Opening use read_private, run_close
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Parameters use ◌&◌
 from Rattle.x64_refinement.specs.Lemmas.Thunks.Forwarding use byte_of_word
 from Rattle.x64_refinement.specs.Lemmas.Thunks.Saving use
@@ -202,7 +203,7 @@ mod _ (at : Placement) (this : Activation at.image) (aim : Aim this) (tree : Com
 
     pub leaves_thunk : (from to : ℕ) (s : Core)
         → Ends s
-        → (Is (Lea Rsp (above Rbp 8)) ▹ Is (Mov Rbp (Mem (above Rbp 0))) ▹ Is Ret) at from to
+        → (CloseFrame ▹ Is Ret) at from to
         → At aim tree h (load 8 ((entry_core this).register Rsp) this.start.cpu.bytes) (
             set_register Rsp ((entry_core this).register Rsp + 8) (
               set_register Rbp
@@ -221,9 +222,9 @@ mod _ (at : Placement) (this : Activation at.image) (aim : Aim this) (tree : Com
           ap (λ a. load 8 a s.bytes) is_top
           ∙ ending.has_return_address
           ∙ ap (λ a. load 8 a this.start.cpu.bytes) (bounds this).1 in
-        go code.first tt tt refl (
-          go code.rest.first tt (reads_own s ending well_formed base (omega only is_base)) refl (
-            go code.rest.rest
+        run_close at from code.middle s code.first (omega only limits)
+          (reads_own s ending well_formed base (omega only is_base)) (
+            go code.rest
               (subst⁻¹ IsUserAddress is_back this.is_entry.is_call.passes.can_return)
               (reads_own s ending well_formed top (omega only is_top)) refl
               (at_address (sym is_back) (
@@ -231,4 +232,4 @@ mod _ (at : Placement) (this : Activation at.image) (aim : Aim this) (tree : Com
                   (λ i.
                     set_register Rsp (has_rsp i + 8)
                       (set_register Rbp (has_rbp i) (set_register Rsp (has_rsp i) s)))
-                  rest))))
+                  rest)))

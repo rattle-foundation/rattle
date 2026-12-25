@@ -21,7 +21,7 @@ from Rattle.x64_refinement.specs.Convention use
     stack_slot, take_next, word_register, word_slot
 from Rattle.x64_refinement.specs.Instructions use
     Address, R10, R11, R8, R9, Rax, Rbp, Rcx, Rdi, Rdx, Register, Rsi, Rsp, Xmm
-from Rattle.x64_refinement.specs.Internal.Codegen use StoreWord
+from Rattle.x64_refinement.specs.Internal.Codegen use CloseFrame, StoreWord
 from Rattle.x64_refinement.specs.Internal.Frame use
     Plan, Repr, above, all_types, below, depth_after, home, home_size, local_repr, locals_depth,
     own_signature, plus, result_home, scalar_repr
@@ -63,7 +63,7 @@ from native.List use length
 from std.Bool use true
 from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- A function's tree starts with these, and MIR waits at them until the prologue is over.
 abbrev pub entry_reserves : Program → Callee → Function → Reserves
@@ -116,6 +116,44 @@ mod _ {linked : Linked} (this : Activation linked) where
           → is_private this.host.setting h.shared.memory a ≡ true)
       → CanWrite this h address size
   write_private h address size is_hidden a low high = rw (is_hidden a (low, high))
+
+-- `rsp` may be raised in two steps.
+raised_twice : (s : Core) (a b c : ℕ)
+    → set_register Rsp c (set_register Rbp b (set_register Rsp a s))
+      ≡ set_register Rbp b (set_register Rsp c s)
+raised_twice s a b c =
+    ap (λ (register : Register → ℕ). record s { register = register }) (fun_ext elim [
+      | Rsp ↦ refl
+      | Rbp ↦ refl
+      | _ ↦ refl
+    ])
+
+mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {tree : Computation} {h : Heap}
+    (from to : ℕ) (s : Core) where
+  -- Either way of closing a frame leaves this.
+  pub run_close :
+      CloseFrame at from to
+      → s.register Rbp + 8 < 2 ^ 64
+      → CanRead this h (effective (above Rbp 0) s) 8
+      → At aim tree h to
+          (set_register Rbp
+            (load 8 (effective (above Rbp 0) s) s.bytes)
+            (set_register Rsp (effective (above Rbp 8) s) s))
+      → At aim tree h from s
+  run_close (inl code) _ can_read rest = go code.first tt tt refl (go code.rest tt can_read refl rest)
+  run_close (inr code) fits can_read rest =
+      let base = effective (above Rbp 0) s in
+      let lifted = set_register Rsp base s in
+      let same : effective (above Rsp 0) lifted ≡ base = omega only fits in
+      let is_top : effective (above Rsp 8) lifted ≡ effective (above Rbp 8) s = omega only fits in
+      go code.first tt tt refl (
+        go code.rest.first tt (subst⁻¹ (λ a. CanRead this h a 8) same can_read) refl (
+          go code.rest.rest tt tt refl (
+            at_core
+              (sym
+                (raised_twice s base _ _
+                  ∙ λ i. set_register Rbp (load 8 (same i) s.bytes) (set_register Rsp (is_top i) s)))
+              rest)))
 
 -- The code may write any private byte that isn't a caller's.
 pub frame_after_writes :

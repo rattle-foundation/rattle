@@ -180,7 +180,7 @@ Taken from the pages named in each row. The numbers are those of the day they we
 | The standard library | Most system calls have no Windows body yet and answer `-38` (`ENOSYS`). Programs that reach one can fail to link and say which |
 | Programs | Of 441 test programs, 18 are not run on Windows (they say `#![targets("x86_64-linux")]`, or link C or Rust code, or need a signal). Of the 423 that run, 416 give the expected result and 7 are known to fail: raw socket options, `read_vectored` of a pipe, `dup2` onto descriptors 1 and 2, `TcpStream::try_clone`, `UnixStream::pair` and file attributes. Measured on `main` 54f640de4. [The list with each cause](../tests/windows/programs/README.md) |
 | Threads | Windows gives each thread its whole stack at once, 8 MiB, where Linux gives a page when it is first used. 1,000 threads that do nothing took 8.1 GB of the memory that Windows can promise (the page file counts), of which they used 29 MB. Where that is not there, `spawn` fails. `thread::Builder::stack_size` asks for less, down to 256 KiB |
-| Debugging | The code uses the red zone and has no unwind data, so a Windows exception handler cannot walk its frames. A panic ends the process with `0xC000001D`, and a stack overflow or full heap with `0x80000003` |
+| Debugging | The code has no unwind data, so a Windows exception handler cannot walk its frames. A panic ends the process with `0xC000001D`, and a stack overflow or full heap with `0x80000003` |
 | Windows ARM64 | Not built. It is part of [#30](https://github.com/rattle-foundation/rattle/issues/30) |
 | Self-rebuild | [`tests/windows/self-build`](../tests/windows/self-build/README.md) checks that the Windows compiler can rebuild itself, byte for byte. It is a test, not part of the steps above |
 

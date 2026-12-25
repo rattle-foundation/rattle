@@ -58,6 +58,13 @@ abbrev pub CheckStack : Fragment
 CheckStack =
     Is (Alu Cmp Rsp (Reg R15)) ▹ RefersToSymbol (JumpIf Less) (Symbol.Runtime Runtime.Overflow)
 
+-- The second way reads nothing below `rsp`, for a system that may write there at any moment.
+abbrev pub CloseFrame : Fragment
+CloseFrame =
+    Either
+      (Is (Lea Rsp (above Rbp 8)) ▹ Is (Mov Rbp (Mem (above Rbp 0))))
+      (Is (Lea Rsp (above Rbp 0)) ▹ Is (Mov Rbp (Mem (above Rsp 0))) ▹ Is (Lea Rsp (above Rsp 8)))
+
 -- Here `rsp` moves only after the test, so a signal's handler doesn't run off the stack. Room for a call's
 -- arguments is taken first, and then tested by `CheckStack`.
 abbrev pub LowerStack : Register → Fragment

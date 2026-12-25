@@ -40,7 +40,7 @@ use crate::call::slots::{Slot, Slots, float_register, result_register, stack_slo
 use crate::frame::{Repr, at, at_depth};
 use crate::generic;
 use crate::generic::needs;
-use crate::lowering::lower_first;
+use crate::lowering::{close_frame, lower_first};
 use crate::refusal::Refusal;
 use crate::scratch::{Buffers, Scratch};
 use crate::signature::Passing;
@@ -174,7 +174,7 @@ fn assemble(
     save_words(&mut body, function);
     find_own_table(&mut body, id, function, table, instantiates)?;
     save_table(&mut body, function);
-    call_directly(&mut body, id, function, layouts, table)?;
+    call_directly(&mut body, id, function, layouts, table, scratch.has_red_zone())?;
 
     let Ok(code) = body.finish() else {
         return Err(Refusal::LargeCode);
@@ -332,6 +332,7 @@ fn call_directly(
     function: &Function<'_>,
     layouts: &Layouts<'_>,
     table: &recipes::Slots,
+    has_red_zone: bool,
 ) -> Result<(), Refusal>
     requires { HasFewParameters function.now }
     ensures returns { OnOk result ((before : Draft) × Appends before asm.new (Is Instruction.Ret)) }
@@ -352,11 +353,11 @@ fn call_directly(
     asm.emit(Mov(R10, Mem(DESCRIPTOR)));
     asm.refer(Call, Symbol::Function(id));
 
-    leave(asm, function, way);
+    leave(asm, function, way, has_red_zone);
     Ok(())
 }
 
-fn leave(asm: &mut Assembler, function: &Function<'_>, way: Returning)
+fn leave(asm: &mut Assembler, function: &Function<'_>, way: Returning, has_red_zone: bool)
     requires { HasFewParameters function.now }
     ensures returns { (before : Draft) × Appends before asm.new (Is Instruction.Ret) }
     ensures appends {
@@ -366,20 +367,7 @@ fn leave(asm: &mut Assembler, function: &Function<'_>, way: Returning)
     ensures settles { Settles asm.old asm.new }
 {
     give_result(asm, function, way);
-    asm.emit(Lea(
-        Rsp,
-        Address {
-            base: Rbp,
-            offset: 8,
-        },
-    ));
-    asm.emit(Mov(
-        Rbp,
-        Mem(Address {
-            base: Rbp,
-            offset: 0,
-        }),
-    ));
+    close_frame(asm, has_red_zone);
     asm.emit(Ret);
 }
 

@@ -19,7 +19,7 @@ from Rattle.x64_refinement.specs.Convention use
 from Rattle.x64_refinement.specs.Instructions use
     Above, Address, Alu, Call, Cmp, Double, FromXmm, Imm, Jump, JumpIf, Lea, Mem, Mov, NotEqual,
     R10, R11, Rax, Rbp, Reg, Ret, Rsp, ToXmm, Xmm0
-from Rattle.x64_refinement.specs.Internal.Codegen use Either, StoreWord, home_in, size_in
+from Rattle.x64_refinement.specs.Internal.Codegen use CloseFrame, Either, StoreWord, home_in, size_in
 from Rattle.x64_refinement.specs.Internal.Frame use
     Plan, Repr, a_float, above, below, fixed_repr, no_repr, open_repr, passing_of, repr_of,
     scalar_repr
@@ -292,8 +292,7 @@ mod _ (plan : Plan) where
           λ index. StoreWord (frame_word (3 + index)) (word_register index)
 
   abbrev pub LeaveThunk : Fragment
-  LeaveThunk =
-      GiveResult returning ▹ Is (Lea Rsp (above Rbp 8)) ▹ Is (Mov Rbp (Mem (above Rbp 0))) ▹ Is Ret
+  LeaveThunk = GiveResult returning ▹ CloseFrame ▹ Is Ret
 
   abbrev pub CallDirectly : FunctionId → Fragment
   CallDirectly id =

@@ -19,6 +19,7 @@ use crate::call::slots::result_register;
 use crate::codegen::Codegen;
 use crate::frame::{RESULT, Repr, at, plus};
 use crate::generic::SIZE;
+use crate::lowering::close_frame;
 use crate::refusal::Refusal;
 use crate::signature::Passing;
 use assembler::Instruction::*;
@@ -150,8 +151,7 @@ impl<'a> Codegen<'a> {
     pub fn leave(&mut self)
         ensures { Adds self.old self.new spec.Leave }
     {
-        self.emit(Lea(Rsp, at(Rbp, 8)));
-        self.emit(Mov(Rbp, Mem(at(Rbp, 0))));
+        close_frame(&mut self.asm, self.has_red_zone);
         self.emit(Ret);
     }
 

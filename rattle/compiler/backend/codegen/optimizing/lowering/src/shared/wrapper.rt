@@ -40,7 +40,7 @@ use limits::{MAX_OFFSET, MAX_SHARED_BUFFERS};
 use mir::{Generics, TermIndex};
 use object::{Code, Runtime, Symbol};
 use tables::{ALIGN_LOG, FIRST_SLOT, INFO, Routine, SIZE};
-use x64_backend::lower_first;
+use x64_backend::{close_frame, lower_first};
 
 /// Where the list has the function's own table.
 pub const TABLE_OFFSET: i32 = -8;
@@ -276,7 +276,7 @@ fn assemble(it: &Wrapper, padding: usize) -> Code
 
     asm.emit(Mov(R10, Reg(Rbp)));
     asm.jump(Call, to_body);
-    close_frame(&mut asm);
+    close_frame(&mut asm, it.has_red_zone);
     asm.emit(Ret);
 
     pad(&mut asm, padding);
@@ -317,14 +317,6 @@ fn jump_when(asm: &mut Assembler, left: Register, test: Condition, right: Source
 {
     asm.emit(Alu(AluOp::Cmp, left, right));
     asm.jump(JumpIf(test), to);
-}
-
-fn close_frame(asm: &mut Assembler)
-    ensures appends { Appends asm.old asm.new spec.CloseFrame }
-    ensures settles { SettlesWithin asm.old asm.new 32 }
-{
-    asm.emit(Lea(Rsp, at(Rbp, 8)));
-    asm.emit(Mov(Rbp, Mem(at(Rbp, 0))));
 }
 
 fn list_size(it: &Wrapper) -> u32

@@ -65,6 +65,7 @@ pub struct Codegen<'a> {
     pub(crate) parameters: usize,
 
     pub(crate) asm: Assembler,
+    pub(crate) has_red_zone: bool,
 
     /// Where a coroutine resumes, for each of MIR's labels that is still to come.
     pub(crate) resume_points: Vec<Option<Unbound>>,
@@ -111,6 +112,7 @@ impl<'a> Codegen<'a> {
         signatures: &'a Signatures<'a>,
         proved_only: bool,
         asm: Assembler,
+        has_red_zone: bool,
         homes: Vec<Home>,
         way: Way<'_>,
         table: OwnTable,
@@ -160,6 +162,7 @@ impl<'a> Codegen<'a> {
             parameters: function.parameters.len(),
             proved_only,
             asm,
+            has_red_zone,
             resume_points: Vec::new(),
             depth,
             greatest_depth: depth,

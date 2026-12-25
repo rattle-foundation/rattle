@@ -196,9 +196,9 @@ mir, bodies, expand, test-list, contract-list, and object with --baseline or -O3
                     that no proof covers the program. `link` takes it only through the program
                     `link_windows` (compiler/cli/link_windows), which writes a PE executable with no
                     theorem. With an `--image` it is a DLL, whose functions the program calls in C's
-                    convention. The other programs refuse the target. For object -O3 it only makes
-                    the optimizing generator keep nothing below the stack pointer, since Windows
-                    has no red zone; the bodies it reads are those of `bodies --target x86_64-windows`
+                    convention. The other programs refuse the target. The code that object makes for it
+                    keeps nothing below the stack pointer, since Windows has no red zone. The
+                    bodies that object -O3 reads are those of `bodies --target x86_64-windows`
 
 option of theorem, and of verdict with no --image:
   --processor NAME  x86-64-v3 (default) or x86-64-v4+vbmi2+vnni+vpopcntdq, which needs VBMI

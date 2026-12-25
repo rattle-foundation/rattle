@@ -21,7 +21,7 @@ from Rattle.x64_refinement.specs.Lemmas.Calls.Returning use result_past_frame
 from Rattle.x64_refinement.specs.Lemmas.Changes use is_unreachable
 from Rattle.x64_refinement.specs.Lemmas.Invariant use Ready, Scope, bounds, kept, the_start
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Entered use after_body
-from Rattle.x64_refinement.specs.Lemmas.Prologue.Opening use read_private
+from Rattle.x64_refinement.specs.Lemmas.Prologue.Opening use read_private, run_close
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Parameters use ◌&◌
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Putting use
     HasResult, IsLeaving, fits_result, is_leaving, run_put_result
@@ -141,7 +141,7 @@ mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {h : Heap} 
           → (t : Core) → IsLeaving this h.shared (kept t)
           → HasResult this (own_signature this.plan).result h.shared value t
           → At aim (pure value) h start t
-      leave is_typed code t leaving has_result = assuming λ well_formed _.
+      leave is_typed {start} code t leaving has_result = assuming λ well_formed _.
           let limits = bounds this & leaving.has_rbp in
           let top = effective (above Rbp 8) t in
           let base = effective (above Rbp 0) t in
@@ -153,13 +153,13 @@ mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {h : Heap} 
             λ address is_in. read_private this h address 8 λ a inside.
               is_unreachable ready.frame well_formed a
                 (inl (inl (omega only (limits, is_in, inside)))) in
-          go code.first tt tt refl (
-            go code.rest.first tt (can_read base (omega only is_base)) refl
+          run_close at start code.middle t code.first (omega only limits)
+              (can_read base (omega only is_base))
               let is_back =
                   ap (λ a. load 8 a t.bytes) is_top
                   ∙ leaving.has_return_address
                   ∙ ap (λ a. load 8 a this.start.cpu.bytes) (bounds this).1 in
-                go code.rest.rest
+                go code.rest
                   (subst⁻¹ IsUserAddress is_back this.is_entry.is_call.passes.can_return)
                   (can_read top (omega only is_top)) refl
                   (is_out is_typed (load 8 top t.bytes)
@@ -173,7 +173,7 @@ mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {h : Heap} 
                       is_back = (is_back, omega only (is_top, limits));
                       keeps_registers = cc only (leaving.keeps_others,
                           ap (λ a. load 8 a t.bytes) is_base ∙ leaving.saves_rbp);
-                    })))
+                    }))
 
       by_type : (b : Bool)
           → has_type (the_context this) value this.plan.f.result ≡ b

@@ -116,7 +116,7 @@ fn write(
     open_frame(asm, function, has_red_zone);
     make_words(asm, moves);
     asm.refer(Call, Symbol::Function(id));
-    leave(asm, function, way);
+    leave(asm, function, way, has_red_zone);
 }
 
 fn needs_no_table(way: Returning) -> bool

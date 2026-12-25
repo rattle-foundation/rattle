@@ -289,6 +289,7 @@ impl<'a> Codegen<'a> {
             places: self.places,
             parameters: self.parameters,
             asm: replace(&mut self.asm, unused),
+            has_red_zone: self.has_red_zone,
             resume_points: Vec::new(),
             depth: self.depth,
             greatest_depth: self.greatest_depth,

@@ -125,6 +125,7 @@ fn compile_with<'a>(
         signatures,
         proved_only,
         body,
+        scratch.has_red_zone(),
         homes,
         way,
         table,
@@ -138,7 +139,7 @@ fn compile_with<'a>(
 
     let has_steps = codegen.has_steps();
     let body = codegen.begin_prologue(prologue, always_starts);
-    let instantiates = codegen.prologue(id, parameters, scratch.has_red_zone())?;
+    let instantiates = codegen.prologue(id, parameters)?;
 
     let Ok(code) = codegen.asm.finish_before(&body) else {
         return Err(Refusal::LargeCode);

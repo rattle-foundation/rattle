@@ -28,7 +28,7 @@ from Rattle.x64_refinement.specs.Instructions use
     JumpIf, Lea, Less, Load, LoadAddress, Mem, Mov, R10, R11, R15, R8, R9, Rax, Rbp, Rcx, Rdi, Rdx,
     Reg, Register, Ret, Rsi, Rsp, Shift, Shl, Shr, Sub, ToXmm
 from Rattle.x64_refinement.specs.Internal.Codegen use
-    CheckStack, JumpWhen, LowerStack, StoreWord, info_in, size_in, small
+    CheckStack, CloseFrame, JumpWhen, LowerStack, StoreWord, info_in, size_in, small
 from Rattle.x64_refinement.specs.Internal.Frame use above, below, deeper, minus
 from Rattle.x64_refinement.specs.Internal.Generic use CallRoutine, UnlessFilled, starting
 from Rattle.x64_refinement.specs.Internal.Prologue use LowerFirst
@@ -147,9 +147,6 @@ Restore _ (on_stack _) = Nothing
 abbrev pub EachWord : (ℕ → Place → Fragment) → (depth : ℕ) → List Place → Fragment
 EachWord _ _ [] = Nothing
 EachWord each depth (first ∷ rest) = each depth first ▹ EachWord each (depth + 8) rest
-
-abbrev pub CloseFrame : Fragment
-CloseFrame = Is (Lea Rsp (above Rbp 8)) ▹ Is (Mov Rbp (Mem (above Rbp 0)))
 
 abbrev pub MakeRoom : (words : ℕ) → Fragment
 MakeRoom words = When (ltb 0 words) (Is (Alu Sub Rsp (small (8 * words))))

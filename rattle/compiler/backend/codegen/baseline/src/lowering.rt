@@ -1,18 +1,20 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Opening a frame with nothing below `rsp`, for Windows, which may overwrite that at any moment.
+//! Opening and closing a frame with nothing below `rsp`, for Windows, which may overwrite that at any
+//! moment.
 
 ghost { from Rattle.assembler.specs.Assembler use Appends, Given };
 ghost { from Rattle.assembler.specs.Labels use SettlesWithin };
 ghost { from Rattle.limits.specs.TheConstants use MAX_OFFSET };
+ghost { from Rattle.x64_refinement.specs.Internal.Codegen use CloseFrame };
 ghost { from Rattle.x64_refinement.specs.Internal.Prologue use LowerFirst };
 
 use crate::frame::at;
 use assembler::Instruction::*;
 use assembler::Register::*;
 use assembler::RelativeOp::JumpIf;
-use assembler::Source::Reg;
+use assembler::Source::{Mem, Reg};
 use assembler::Width::Bits64;
 use assembler::{AluOp, Assembler, Condition};
 use limits::MAX_OFFSET;
@@ -31,4 +33,19 @@ pub fn lower_first(asm: &mut Assembler, size: u32)
     asm.emit(Mov(Rsp, Reg(Rax)));
     asm.emit(Store(Bits64, at(Rsp, size as i32), Rbp));
     asm.emit(Lea(Rbp, at(Rsp, size as i32)));
+}
+
+/// Gives back the caller's `rbp`, and leaves `rsp` at the return address.
+pub fn close_frame(asm: &mut Assembler, has_red_zone: bool)
+    ensures appends { Appends asm.old asm.new CloseFrame }
+    ensures settles { SettlesWithin asm.old asm.new 48 }
+{
+    if has_red_zone {
+        asm.emit(Lea(Rsp, at(Rbp, 8)));
+        asm.emit(Mov(Rbp, Mem(at(Rbp, 0))));
+    } else {
+        asm.emit(Lea(Rsp, at(Rbp, 0)));
+        asm.emit(Mov(Rbp, Mem(at(Rsp, 0))));
+        asm.emit(Lea(Rsp, at(Rsp, 8)));
+    }
 }

@@ -1,0 +1,48 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Shared code for types that only tables can measure: its wrapper sets aside their room, and its first call runs the table
+//! routines. A `dyn` keeps the copies from being made for each type.
+
+trait Shape {
+    fn doubled(&self, times: u32) -> u64;
+}
+
+#[derive(Clone, Copy)]
+struct Wide<T> {
+    first: T,
+    second: [u64; 5],
+}
+
+impl<T: Copy + Into<u64>> Shape for Wide<T> {
+    fn doubled(&self, times: u32) -> u64 {
+        if times == 0 {
+            let copy = *self;
+            return copy.first.into().wrapping_add(copy.second[4]);
+        }
+        let deeper = Wide {
+            first: *self,
+            second: self.second,
+        };
+        measured(&deeper.first, times - 1).wrapping_mul(2)
+    }
+}
+
+#[inline(never)]
+fn measured<T: Shape + Copy>(value: &T, times: u32) -> u64 {
+    let copy = *value;
+    let boxed: &dyn Shape = &copy;
+    boxed.doubled(times)
+}
+
+fn main() {
+    let small = Wide {
+        first: 3u8,
+        second: [1, 2, 3, 4, 5],
+    };
+    let large = Wide {
+        first: 7u64,
+        second: [5, 4, 3, 2, 1],
+    };
+    println!("{} {}", measured(&small, 3), measured(&large, 2));
+}

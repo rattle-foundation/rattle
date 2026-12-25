@@ -30,12 +30,13 @@ from Rattle.o3_rules.specs.Lemmas.Wrapper.Words use
     all_return, is_counted, is_not_list, still_returns
 from Rattle.o3_tracking.specs.Activation use Activation, Agrees, IsLaidOut
 from Rattle.o3_tracking.specs.Shared.Wrapper use
-    CloseFrame, HasWrapped, IsPassedOn, Wrapper, WrapperCode, buffer_depth, can_save, kept_of,
+    HasWrapped, IsPassedOn, Wrapper, WrapperCode, buffer_depth, can_save, kept_of,
     list_size, result_address, signature
 from Rattle.o3_tracking.specs.Tracks use Halts, Tracked, Tracks, no_points
 from Rattle.o3_tracking.specs.Words use Every, IsResult, Sent
 from Rattle.object.types use symbol-Symbol as Symbol
 from Rattle.wide_run.specs.Run use Bytes, Fun
+from Rattle.x64_refinement.specs.Internal.Codegen use CloseFrame
 from Rattle.x64_refinement.specs.Convention use Signature, after_arguments, callee_saved, none_taken
 from Rattle.x64_refinement.specs.Instructions use R10, Register, Ret, Rsp
 from Rattle.x64_refinement.specs.Internal.Frame use Plan, other_kind

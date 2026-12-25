@@ -24,12 +24,13 @@ from Rattle.o3_rules.specs.Lemmas.Wrapper.Storage use
     IsInScope, IsStoring, others_of, run_take_chains
 from Rattle.o3_rules.specs.Lemmas.Wrapper.Terms use IsOwnTable
 from Rattle.o3_tracking.specs.Shared.Wrapper use
-    AreAsked, AreEachAsked, Chain, CloseFrame, EachWord, OpenList, Save, TakeStorage, Wrapper,
+    AreAsked, AreEachAsked, Chain, EachWord, OpenList, Save, TakeStorage, Wrapper,
     WrapperCode, borrowed, buffers_size, can_save, chain_start, descriptor_depth, has_storage,
     list_size
 from Rattle.x64_refinement.specs.Convention use callee_saved
 from Rattle.x64_refinement.specs.Instructions use
     R10, R11, R8, R9, Rax, Rbp, Rcx, Rdi, Rdx, Ret, Rsi, Rsp
+from Rattle.x64_refinement.specs.Internal.Codegen use CloseFrame
 from Rattle.x64_refinement.specs.Internal.Frame use Plan, above
 from Rattle.x64_refinement.specs.Internal.TableRuntime use HasOwnRecipe
 from Rattle.x64_refinement.specs.Lemmas.Activation use
@@ -41,7 +42,7 @@ from Rattle.x64_refinement.specs.Lemmas.Operands use run_check_stack
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Locals use same_word_at
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Opening use
     Incoming, IsOpen, first_frame, first_heap, frame_after_writes, incoming, is_free, read_private,
-    run_lower_first, run_open_any_frame, stored_or_same
+    run_close, run_lower_first, run_open_any_frame, stored_or_same
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Parameters use ◌&◌
 from Rattle.x64_refinement.specs.Lemmas.Tables.Reading use reads_at, run_load_known
 from Rattle.x64_refinement.specs.Lemmas.Tables.Routines use IsRunning
@@ -180,18 +181,17 @@ mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {tree : Com
               ≡ map (entry_core this).register (Rsp ∷ callee_saved)
             → At aim tree h to t)
       → At aim tree h from s
-  run_close_frame _ _ s code is_hidden rbp others saved rest =
+  run_close_frame from to s code is_hidden rbp others saved rest =
       let entry = entry_core this in
       let limits = rbp & bounds this in
-      let lifted = set_register Rsp (effective (above Rbp 8) s) s in
+      let base = effective (above Rbp 0) s in
+      let is_base : base ≡ frame_base this = omega only limits in
       let is_back : effective (above Rbp 8) s ≡ entry.register Rsp = omega only limits in
-      go code.first tt tt refl (
-        run_load_known lifted (entry.register Rbp) code.rest
-          (reads_at this h lifted _ (frame_base this) _ (omega only limits)
-            (read_private this h _ 8 is_hidden) saved)
-          (rest _ _ λ i. [ is_back i, get_or (others i) 0 0, entry.register Rbp,
-            get_or (others i) 1 0, get_or (others i) 2 0, get_or (others i) 3 0,
-            get_or (others i) 4 0 ]))
+      run_close at from to s code (omega only limits)
+        (read_private this h base 8 λ a inside. is_hidden a (omega only (is_base, inside)))
+        (rest _ _ λ i. [ is_back i, get_or (others i) 0 0,
+          (ap (λ a. load 8 a s.bytes) is_base ∙ saved) i, get_or (others i) 1 0,
+          get_or (others i) 2 0, get_or (others i) 3 0, get_or (others i) 4 0 ])
 
 mod _ (at : Placement) {this : Activation at.image} {it : Wrapper} {aim : Aim this}
     {tree : Computation} (serves : Serves this it) (same_frames : aim.frames ≡ this.start.frames)

@@ -15,8 +15,8 @@ from Rattle.x64_refinement.specs.Instructions use
     Above, BelowOrEqual, Call, CallIndirect, Double, Equal, FromXmm, Lea, Mem, Mov, R10, R11, Rax,
     Rbp, Rdi, Rdx, Reg, Register, Ret, Rsp, ToXmm, Xmm0
 from Rattle.x64_refinement.specs.Internal.Codegen use
-    CheckStack, Extend, FindLocal, FindSource, IsMaybeUninit, JumpWhen, LoadScalar, LoadTable,
-    LoadWord, Never, PutAddress, Read, Spill, StoreWord, Using, Write, WriteLong, argument_repr,
+    CheckStack, CloseFrame, Extend, FindLocal, FindSource, IsMaybeUninit, JumpWhen, LoadScalar,
+    LoadTable, LoadWord, Never, PutAddress, Read, Spill, StoreWord, Using, Write, WriteLong, argument_repr,
     local_address, operand_repr, size_in, small, source_address, word_at
 from Rattle.x64_refinement.specs.Internal.Frame use
     Plan, Repr, ShapeId, above, below, deeper, fixed_repr, home, is_kept, is_lent, is_long,
@@ -71,7 +71,7 @@ abbrev pub SuitsResult : Passing → Repr → Type 0
 SuitsResult passing repr = (passing ≡ by_address) ⊎ (passing ≡ returning_of repr)
 
 abbrev pub Leave : Fragment
-Leave = Is (Lea Rsp (above Rbp 8)) ▹ Is (Mov Rbp (Mem (above Rbp 0))) ▹ Is Ret
+Leave = CloseFrame ▹ Is Ret
 
 mod _ (plan : Plan) where
   abbrev pub WordOfAs : Repr → (to : Register) → Operand → (offset : ℕ) → Fragment
