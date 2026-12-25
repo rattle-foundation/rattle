@@ -92,7 +92,7 @@ mapped-write_headers-returns-clause-bytes known =
   let directories = rw (known.slots_bytes-slots.ensures.value, known.directory_bytes.ensures.value, debug)
     at known.put_directories.ensures.value in
   let whole : out ≡ header_bytes (sections all) known.args.entry known.args.image_size
-      (dlls known.args.imports.now) at relocations =
+      (dlls known.args.imports.now) at relocations known.args.stack_bytes =
     rw (known.put_sections.ensures.bytes, directories, known.put_u32s-6.ensures.value,
         known.put_u64s-2.ensures.value, known.put_u16s-5.ensures.value, known.put_u32s-5.ensures.value,
         known.put_u16s-4.ensures.value, known.put_u32s-4.ensures.value, known.put_u64s.ensures.value, starts,

@@ -61,12 +61,11 @@ pub const FLAGS_CODE: u32 = SCN_CODE | SCN_EXECUTE | SCN_READ;
 pub const FLAGS_CONSTANTS: u32 = SCN_DATA | SCN_READ;
 pub const FLAGS_VARIABLES: u32 = SCN_DATA | SCN_READ | SCN_WRITE;
 
-/// The stack of the first thread: 8 MiB, like Linux's, all of it committed except for the two pages at the
-/// bottom that Windows keeps as guards. Rattle's code checks its stack pointer against a limit and never probes
-/// a page, so every page above that limit has to be there. Go's linker sets the same number for the same reason
-/// (`cmd/link/internal/ld/pe.go`: "account for 2 guard pages").
-pub const STACK_RESERVE_BYTES: u64 = 8 * 1024 * 1024;
-pub const STACK_COMMIT_BYTES: u64 = STACK_RESERVE_BYTES - 2 * PAGE_BYTES;
+/// The pages at the bottom of the first thread's stack that Windows keeps as guards. The rest of it is committed:
+/// Rattle's code checks its stack pointer against a limit and never probes a page, so every page above that limit has
+/// to be there. Go's linker does the same for the same reason (`cmd/link/internal/ld/pe.go`: "account for 2 guard
+/// pages").
+pub const STACK_GUARD_BYTES: u64 = 2 * PAGE_BYTES;
 
 /// Where the import address table is, relative to its start, for function number `function` of DLL number `dll`.
 /// Each DLL's entries are followed by a zero.
@@ -373,7 +372,7 @@ fn put_directories(out: &mut Vec<u8>, directories: &[(u32, u32)])
 
 /// The headers, in a page. `entry` is the first instruction's address. `tables_rva` is where [`tables`] was
 /// written. The page has room for the headers of 92 sections. All numbers but the sections' count have 32 bits in the
-/// file.
+/// file. `stack_bytes` is the size of the first thread's stack: whole pages, and more than [`STACK_GUARD_BYTES`].
 pub fn write_headers(
     sections: &[Section],
     entry: u64,
@@ -381,6 +380,7 @@ pub fn write_headers(
     imports: &[Dll],
     tables_rva: u64,
     relocations: u64,
+    stack_bytes: u64,
 ) -> Vec<u8>
     requires count { length sections.now ≤ types.mapped-MAX_SECTIONS }
     requires sections { AllFit (views sections.now) }
@@ -391,8 +391,10 @@ pub fn write_headers(
     requires image { image_size < 2 ^ 32 }
     requires imports { tables_rva + thunk_bytes (dlls imports.now) + directory_size (dlls imports.now) < 2 ^ 32 }
     requires relocations { tables_rva + relocations + 12 < 2 ^ 32 }
+    requires stack { 8192 ≤ stack_bytes }
     ensures bytes {
-        result ≡ header_page (views sections.now) entry image_size (dlls imports.now) tables_rva relocations
+        result
+          ≡ header_page (views sections.now) entry image_size (dlls imports.now) tables_rva relocations stack_bytes
     }
     ensures size { length result ≡ 4096 }
 {
@@ -413,7 +415,7 @@ pub fn write_headers(
     put_u16s(&mut out, &[MAJOR_VERSION, 0, 0, 0, MAJOR_VERSION, 0]);
     put_u32s(&mut out, &[0, image_size as u32, PAGE_BYTES as u32, 0]);
     put_u16s(&mut out, &[SUBSYSTEM_CONSOLE, DLL_CHARACTERISTICS]);
-    put_u64s(&mut out, &[STACK_RESERVE_BYTES, STACK_COMMIT_BYTES, HEAP_RESERVE, HEAP_COMMIT]);
+    put_u64s(&mut out, &[stack_bytes, stack_bytes - STACK_GUARD_BYTES, HEAP_RESERVE, HEAP_COMMIT]);
     put_u32s(&mut out, &[0, DIRECTORY_COUNT]);
 
     let slots = slots_bytes(imports);

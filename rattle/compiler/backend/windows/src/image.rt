@@ -19,7 +19,7 @@ use link::layout::Layout;
 use link::parts::Parts;
 use link::section::{self, Section, Sizes};
 use link::{Error, Rope, contents, elf, reach, stubs};
-use mapped_image::mapped::{self, AFTER_RELOCATIONS_BYTES, MAX_SECTIONS};
+use mapped_image::mapped::{self, AFTER_RELOCATIONS_BYTES, MAX_SECTIONS, STACK_GUARD_BYTES};
 use object::{Object, Runtime, Symbol};
 use pool::Pool;
 
@@ -44,19 +44,21 @@ fn widen(length: usize) -> u64 {
 
 /// Makes a Windows executable that starts at `Runtime::Start`. `imports` are the functions that the program
 /// calls through the import address table, which code finds at `Marker::LocalsEnd`: the slot of function
-/// number `i` of the first DLL is at 8 times `i`, and the next DLL's follow its list and a zero.
+/// number `i` of the first DLL is at 8 times `i`, and the next DLL's follow its list and a zero. `stack_bytes` is the
+/// size of the first thread's stack (`mapped::write_headers`).
 pub fn link_pe(
     objects: &[Object],
     imports: &[Dll],
+    stack_bytes: u64,
     pool: &Pool,
 ) -> Result<Rope, Error> {
     let layout = Layout::new_in(objects, pool)?;
     if reach::is_small(&layout) {
-        return write_pe(objects, &layout, imports, pool);
+        return write_pe(objects, &layout, imports, stack_bytes, pool);
     }
 
     let larger = stubs::added(objects, pool);
-    write_pe(&larger, &Layout::new_in(&larger, pool)?, imports, pool)
+    write_pe(&larger, &Layout::new_in(&larger, pool)?, imports, stack_bytes, pool)
 }
 
 /// A section on pages of its own. `memory` is its virtual size, which Windows rounds up to a page and takes as the
@@ -76,11 +78,13 @@ fn part(name: [u8; 8], sizes: &Sizes, which: Section, memory: u64, flags: u32) -
 
 /// What `mapped::write_headers` requires, except for the tables' addresses, which are below `image_size`: the section table
 /// fits in the page, and each number fits in the 32 bits that the header has for it. The sections lie one after the other
-/// in an image of less than 2 GiB, so this can fail only if the linker has a fault.
-fn require_headers(sections: &[mapped_image::Section], entry: u64, image_size: u64) {
+/// in an image of less than 2 GiB, and `routines::stack_bytes` is at least 256 KiB, so this can fail only if the linker has
+/// a fault.
+fn require_headers(sections: &[mapped_image::Section], entry: u64, image_size: u64, stack_bytes: u64) {
     const LARGEST: u64 = 0xffff_ffff;
     assert!(sections.len() <= MAX_SECTIONS);
     assert!(entry <= LARGEST && image_size <= LARGEST);
+    assert!(stack_bytes >= STACK_GUARD_BYTES);
     let mut raw = 0;
     let mut memory = 0;
     for section in sections {
@@ -97,6 +101,7 @@ fn write_pe(
     objects: &[Object],
     layout: &Layout<'_>,
     imports: &[Dll],
+    stack_bytes: u64,
     pool: &Pool,
 ) -> Result<Rope, Error> {
     if !layout.defines(Symbol::Runtime(Runtime::Start)) {
@@ -155,8 +160,8 @@ fn write_pe(
     if image_size >= MAX_IMAGE_BYTES {
         return Err(Error::TooLarge);
     }
-    require_headers(&sections, entry, image_size);
-    let headers = mapped::write_headers(&sections, entry, image_size, imports, tables_at, relocations);
+    require_headers(&sections, entry, image_size, stack_bytes);
+    let headers = mapped::write_headers(&sections, entry, image_size, imports, tables_at, relocations, stack_bytes);
 
     let mut file = Rope::new();
     file.push(headers);

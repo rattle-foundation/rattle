@@ -40,7 +40,7 @@ fn main() -> std::io::Result<()> {
     ];
     let tables_rva = 24576;
     let (bytes, relocations) = tables(&imports, tables_rva);
-    let mut mapped = write_headers(&sections, 4112, 28672, &imports, tables_rva, relocations);
+    let mut mapped = write_headers(&sections, 4112, 28672, &imports, tables_rva, relocations, 8 * 1024 * 1024);
     mapped.extend_from_slice(&bytes);
     std::fs::write(format!("{folder}/mapped.bin"), mapped)?;
 

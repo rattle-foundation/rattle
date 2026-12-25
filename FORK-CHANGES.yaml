@@ -944,7 +944,9 @@ files:
   - {"path": "rattle/library/core/src/ops/flow.rt", "change": "edited", "why": "`break_ok` and `continue_ok` (#881)"}
   - {"path": "rattle/library/std/src/collections/linked_list.rt", "change": "edited", "why": "`push_front_mut` and `push_back_mut` (#881)"}
   - {"path": "rattle/library/third_party/rust/core/src/num/signed/dividing.rt", "change": "edited", "why": "the wrapping, overflowing and strict Euclidean forms (#881)"}
+  - {"path": "rattle/library/third_party/rust/core/src/num/signed/powers.rt", "change": "edited", "why": "`ilog`, `ilog2` and `ilog10` panic with Rust's messages (#450)"}
   - {"path": "rattle/library/third_party/rust/core/src/num/unsigned/dividing.rt", "change": "edited", "why": "the wrapping, overflowing and strict Euclidean forms (#881)"}
+  - {"path": "rattle/library/third_party/rust/core/src/num/unsigned/powers.rt", "change": "edited", "why": "`ilog`, `ilog2` and `ilog10` panic with Rust's messages (#450)"}
   - {"path": "rattle/library/third_party/rust/core/src/time.rt", "change": "edited", "why": "`from_nanos_u128` (#881)"}
   - {"path": "rattle/library/third_party/rust/std/src/collections/binary_heap/methods.rt", "change": "edited", "why": "`try_reserve_exact` and `shrink_to` (#881)"}
   - {"path": "rattle/tests/library/collections/BUILD.bazel", "change": "edited", "why": "a test of rarer methods (#881)"}
@@ -1514,3 +1516,11 @@ files:
   - {"path": "rattle/README.md", "change": "edited", "why": "Say what --config=small-disk saves and what it breaks"}
   - {"path": "rattle/bootstrap/recheck/caches.sh", "change": "edited", "why": "Refuse, and say why, when no cache was kept"}
   - {"path": "rattle/bootstrap/recheck/README.md", "change": "edited", "why": "Build what is rechecked without --config=small-disk"}
+  - {"path": "antt/devloop.sh", "change": "edited", "why": "A lane that runs alone under `DEVLOOP_SERIAL=1` fails when a step in its middle fails: `set -e` does nothing left of `||`"}
+  - {"path": "antt/crates/antt-elab/src/matter/scope.rs", "change": "edited", "why": "Add typed `Finding::CoveredModuleOperator` for a qualified module operator that a co-named type's member covers (E269)"}
+  - {"path": "antt/crates/antt-elab/src/scope/means.rs", "change": "edited", "why": "Carry the co-named type beside a module through the walk (`At::Module`, `Step::To`, `Begins::Modules`) (E269)"}
+  - {"path": "antt/crates/antt-elab/src/scope/members.rs", "change": "edited", "why": "Update the `Begins::Modules` patterns for the co-named type field (E269)"}
+  - {"path": "antt/crates/antt-elab/src/scope/named.rs", "change": "edited", "why": "Return the co-named type beside a named block from `block_below` (E269)"}
+  - {"path": "antt/crates/antt-elab/src/scope/unbound.rs", "change": "edited", "why": "Update the `Begins::Modules` pattern for the co-named type field (E269)"}
+  - {"path": "antt/docs/elaborator/codes/Scope-a-c.md", "change": "edited", "why": "Regenerated catalog of scope findings: `covered-module-operator` (E269)"}
+  - {"path": "antt/docs/soundness-record.md", "change": "edited", "why": "Row E269 is shut: what it was, which releases, how it was found, which tests hold it"}
