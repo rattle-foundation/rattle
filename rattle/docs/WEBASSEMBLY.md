@@ -4,7 +4,20 @@ Rattle can write a program as a WebAssembly module that a web page or Node loads
 
 The target comes from [Open Rattle](https://github.com/openrattleorg/rattle) (Apache-2.0), pull requests 1652, 1693 and 1694, and is brought here with the authors' commits.
 
-**No theorem covers a module.** The module is written from the MIR after O3's passes, and nothing proves that it does what the MIR does. A proved program keeps its theorem for x86-64 only.
+**A module has no proof.** Rattle's proofs can say that a program's source meets its contracts. Nothing proves that the WebAssembly made from that source does what the source says. The section below says it in detail.
+
+## What is proved, and what isn't
+
+| | |
+|---|---|
+| Your source meets its contracts | Only if you check it with `rattle`'s proof steps. They read the crate as for x86-64 Linux: they take no `--target`. |
+| `build_wasm` checks a contract or a proof | No. It is an `--unproved` build: a crate with a false contract becomes a module too. |
+| A `NAME.wasm.rt` file is checked | No. The proof steps read `NAME.rt` in its place, so what is only in the twin file is never checked. |
+| The module does what the source says | No. Nothing proves the lowering to MIR for this target, O3's passes as they are used here, the writer of modules (`backend/wasm` and the instruction selection), the functions that the module has in place of the runtime, or the allocator that a module uses. |
+| The functions of the host (imports) | Nothing is checked about them. A `__wasi_` name says which function is asked for, not that the host behaves. |
+| Node, a browser, a WASI runtime | Trusted. |
+
+So a contract that was proved says something about the source and, by the backend's theorem, about the x86-64 program. It does not carry over to the module. The tests compare modules with native programs, which finds mistakes and proves nothing.
 
 ## What it can do
 
@@ -15,13 +28,13 @@ The target comes from [Open Rattle](https://github.com/openrattleorg/rattle) (Ap
 
 ## What it cannot do
 
-- **No system calls and no imports.** A module imports nothing. A program that opens a file, reads the clock, exits or starts a thread is refused when the module is written, and the message names the function and the way to it. So it is `wasm32-unknown-unknown`, not WASI.
+- **No system calls of the library.** A program that opens a file, reads the clock, exits or starts a thread through `std` is refused when the module is written, and the message names the function and the way to it. What `println!` writes to standard output is lost. So it is `wasm32-unknown-unknown`, not `wasm32-wasip1`. A program calls the host through functions that it declares itself (below).
 - **One thread.** A spawn is an error.
-- **No foreign calls**, and no exports that take a pointer, a struct, a slice, text or a generic.
+- **No exports that take a pointer, a struct, a slice, text or a generic.** Imports take numbers, pointers and references, and give a number or nothing.
 - **No program.** A module is written of a library. A crate with a `main` is refused, and so is a library that exports nothing.
 - **`rattle` itself writes no module.** `rattle build --target wasm32-unknown-unknown` stops and names `build_wasm` (below): the code that writes modules has no proofs, and the programs that give a verdict don't reach it. The steps that read source (`bodies`, `mir`, `expand`, ...) take the target, and `object`, `link` and every step that makes or checks a proof refuse it.
 - **No compiler package has it yet.** The release packages hold neither `build_wasm` nor the standard library for this target.
-- **No WASI.** There is no `main` that prints to a terminal under Wasmtime or WasmEdge.
+- **No WASI target.** There is no `main`, and `println!` does not reach a terminal. A program can call WASI's functions itself (below).
 - **Addresses have 64 bits, and the memory has 32.** Every access is checked in 64 bits with its whole length, and a bad one stops the program. That layout is not WASI Preview 1's.
 - **The browser must know 128-bit vectors.**
 
@@ -42,7 +55,22 @@ In a package, `cargo rattle build --target wasm32-unknown-unknown` writes `targe
 
 `build_wasm` ([`compiler/cli/build_wasm`](../compiler/cli/build_wasm)) takes the words of `rattle build`: `--unproved`, `--crate-name`, `--output`, `--library-crates`, `--unchecked`, `--threads` and the crates. `-O3` and `--whole-program` say what it does anyway. `--baseline`, `--fuel`, `--profile`, `--no-fallback`, `--notes`, `-g`, `--incremental`, `--stack-size` and `--table-space` are refused.
 
-**What is proved.** This build checks no proof. `rattle`'s proof steps check a crate's contracts as for x86-64 Linux: they take no `--target`, so they don't read a `NAME.wasm.rt`. Nothing proves the step from the program to the module's bytes.
+## Call the host
+
+A function of the host is declared as C's are:
+
+```rust
+unsafe extern "C" {
+    fn host_double(number: u32) -> u32;
+
+    #[link_name = "__wasi_fd_write"]
+    fn fd_write(file: u32, buffers: *const [u32; 2], count: usize, written: *mut u32) -> u32;
+}
+```
+
+The module imports each such function that it calls. A name `__wasi_NAME`, as wasi-libc spells it, is the function `NAME` of the module `wasi_snapshot_preview1`; any other is in the module `env`, under its own name (`#[link_name]` changes it). A `usize`, a pointer and a reference arrive as numbers of 32 bits, and an address that does not fit stops the program. A slice, text or a struct by value is refused. There is no `#[link(wasm_import_module = "..")]` yet.
+
+[`tests/wasm/imports`](../tests/wasm/imports/src/lib.rs) writes `Hello, world!` with `fd_write` under Node's `node:wasi`: the module exports `_start`, which the program writes itself as an `extern "C" fn`. The pointers in WASI's structures have 32 bits, and Rattle's have 64, so the program makes them itself, as the `[u32; 2]` above. No other WASI runtime was tried.
 
 ## How big and how fast
 
@@ -59,13 +87,13 @@ On 25 December, Node 24 (V8), best of 7, on a shared build machine under heavy l
 - **`sieve`: a call for each address.** Addresses have 64 bits, and the emitter narrows each through a function that stops the program if the address doesn't fit in 32. Node does not inline it in the sieve's loop. Writing the check out in place, by editing the module's text, took `sieve` from 87 to 113 ms down to 50 to 58 ms (unchecked), and from 91 to 109 ms down to 52 to 58 ms (checked). The same edit made the modules half as large again and the checked `fib` slower (121 ms to 139 to 174 ms), so the emitter is unchanged. Writing it out only inside loops, or once for the address of an array that doesn't change in the loop, is the next thing to try.
 - In the demo module, `f32` arithmetic is written as `f32x4` operations on splatted values, which is more than one instruction needs.
 
-## WASI: a design, nothing built
+## WASI for `std`: a design, nothing built
 
-`wasm32-wasip1` would let a program with a `main` print, read and end with a status under Wasmtime or WasmEdge.
+The imports above are what a program declares itself. For `std`'s own `println!`, files and exit status to work, `wasm32-wasip1` needs more:
 
 | Needed | System call of the library | WASI Preview 1 import |
 |---|---|---|
-| Hello world | `write` to 1 and 2 | `fd_write` |
+| `println!` | `write` to 1 and 2 | `fd_write` |
 | An exit status | the end of `main`, `exit_group` | `proc_exit` |
 | Standard input | `read` of 0 | `fd_read` |
 | Arguments, variables of the environment | from the start of the process | `args_get`, `environ_get` and their `_sizes_get` |
@@ -75,11 +103,10 @@ On 25 December, Node 24 (V8), best of 7, on a shared build machine under heavy l
 Where they plug in:
 
 1. The target's name, in `driver`'s `Platform` or beside it, with `NAME.wasm.rt` twin files as now.
-2. The module writer ([`backend/wasm`](../compiler/backend/wasm)) has no import section. Imports come first in a module's numbering of functions, so every call's number moves.
-3. `runtime.rt` answers each `Runtime::SystemCall` there: today `write` keeps standard error in the report and other calls are refused. For WASI it copies the arguments into an `iovec` in the module's memory, narrows the addresses and calls the import. It turns WASI's error numbers into Linux's, which the library reads.
-4. The export `_start`, which runs `main` and gives its result to `proc_exit`. `build_wasm` then takes a crate with a `main`.
+2. `runtime.rt` answers each `Runtime::SystemCall`: today `write` keeps standard error in the report and other calls are refused. For WASI it copies the arguments into an `iovec` in the module's memory, narrows the addresses and calls the import, which the module writer can now name. It turns WASI's error numbers into Linux's, which the library reads.
+3. The export `_start`, which runs `main` and gives its result to `proc_exit`. `build_wasm` then takes a crate with a `main`.
 
-A guess of the work: a day or two for hello world with an exit status, half a day for standard input, a week or more for files. It is not built: it changes the writer's sections and numbering, which is more than a small step. Someone who knows WASI well could take it.
+It is not built.
 
 ## Try it
 
@@ -87,6 +114,7 @@ On Linux, with a compiler built from these sources (`./bootstrap.sh`, or `./boot
 
 ```sh
 tests/wasm/run.sh build/rattle out/wasm      # the cases, natively and as a module, and `build_wasm`
+tests/wasm/package.sh build/rattle out/pkg   # a compiler folder for `cargo rattle`, not a release package
 examples/wasm_ink/build.sh build/rattle out/ink
 python3 -m http.server -d out/ink            # then open http://localhost:8000/
 ```
