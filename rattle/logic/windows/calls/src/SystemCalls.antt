@@ -1,0 +1,61 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The calls that a Windows program's MIR may make by name. There is one, `report`. A program calls
+-- Windows itself through imports, which are foreign functions, each with its contract as an axiom.
+-- So this table has no `write` or `exit_group`, though the runtime has routines for them, and it has
+-- no name of a Linux call. A program that makes a call which isn't here is undefined.
+
+from Prim.Native.String use String
+from RattleDenotation.Intrinsics use null
+from RattleDenotation.Platform use Buffer, Exchange, Footprint, SystemCall
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Options use only_if
+from RattleLanguage.Syntax use u64
+from RattleLanguage.Target use is_report
+from RattleLanguage.Value use Value, int, ptr
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl
+
+abbrev pub nothing_loaded : Buffer
+nothing_loaded = record { start = null; size = 0 }
+
+-- The text and its size. As for any call, an empty text has to start at 1.
+abbrev pub report_operands : List Value → Option Footprint
+report_operands [ ptr start, int u64 (pos size) ] =
+    only_if (ltb 0 size || eqb start.address 1) (record {
+      arguments = [ size ];
+      sent = [ record { start = start; size = size } ];
+      filled = [];
+    })
+report_operands _ = none
+
+-- It answers how much of the text was written, or a negated error number.
+abbrev pub report_allows : Exchange → Bool
+report_allows call = elim call.result [
+  | pos count ↦ leb count (length (get_or call.request.sent 0 []))
+  | negsuc error ↦ ltb error 4095
+]
+
+-- It shows a panic's text. The routine `_report` is `write(Some(STD_ERROR_HANDLE))` in
+-- compiler/backend/windows/src/routines.rt. It calls `GetStdHandle` for the standard error, and then
+-- `WriteFile` once with the text, of which it passes at most 2^31 - 1 bytes. Its answer is the number
+-- of bytes that Windows says it wrote, or -9 if there is no such handle, or -5 if `WriteFile` fails.
+-- The row allows any error number, so a proof can't tell those two from others.
+abbrev pub report : SystemCall
+report = record {
+  header = λ _. nothing_loaded;
+  list = λ _ _. nothing_loaded;
+  footprint = λ _ _. report_operands;
+  accepts = λ _. true;
+  exits = false;
+  allows = λ _. report_allows;
+  can_answer = λ _ _. (negsuc 4, refl, refl);
+}
+
+abbrev pub windows_calls : (name : String) → Option SystemCall
+windows_calls name = cond (is_report name) (some report) none

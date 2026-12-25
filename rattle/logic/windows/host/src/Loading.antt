@@ -1,0 +1,50 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The loader adds no static, so a program starts as it would on a bare machine.
+
+mod Loading {𝓁} where
+from RattleContracts.Link {𝓁} use Loads
+from RattleDescriptions.Io.Started use started_with
+from RattleGuarantees.Guarantee use main_call
+from RattleGuarantees.Verified use with_statics
+from RattleLanguage.Syntax use Static
+from RattleLinuxInputs.Inputs use Inputs
+from RattleSpecs.Proofs.SepAssertion {𝓁} use second
+from RattleSpecs.Proofs.SepScript {𝓁} use entailed
+from RattleStatements.Linking.Launching {𝓁} use KnownLoader, loads_alone, starts_somewhere
+from RattleWindows.Inputs use windows_loader
+from std.Bool use true
+from std.List use List, [], append-nil
+from std.Path use refl, subst, sym
+
+abbrev pub no_inputs : Inputs
+no_inputs = record { arguments = []; environment = [] }
+
+-- It has no `uses`, so the link refuses a crate that takes the address of the program's inputs.
+abbrev pub known_windows_loader : KnownLoader
+known_windows_loader = record {
+  launcher = record { Input = Inputs; loader = windows_loader; model = started_with };
+  sharing = record { definitions = []; entries = [] };
+  uses = [];
+  gives_no_body = λ ⦃R⦄ ⦃S⦄ _ _ _. tt;
+  fits = λ _. true;
+  loads = λ P ids _ each.
+      let own = loads_alone P ids (each []) in
+      let same =
+        subst (λ (items : List Static). Loads (record P { statics = items }))
+          (sym (append-nil P.statics)) own in
+      record {
+        are_free = tt;
+        alone = own.somewhere;
+        starts = λ main. (no_inputs,
+            record {
+              is_given = refl;
+              starts = starts_somewhere (with_statics [] P) (main_call main) same;
+            });
+        given = λ _ _ _. same;
+      };
+  starts = λ _ _ _ _ _ _. entailed (second _);
+  uses_hold = λ _ _ _ _ _. tt;
+  uses_are_listed = λ _. tt;
+}

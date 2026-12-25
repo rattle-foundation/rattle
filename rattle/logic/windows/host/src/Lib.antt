@@ -1,0 +1,7 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Windows on x86-64, as the host of a program's theorem. These are proofs, and no verdict cites them.
+
+pub mod Loading
+pub mod Proofs

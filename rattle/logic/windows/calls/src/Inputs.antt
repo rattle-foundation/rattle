@@ -1,0 +1,38 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a Windows program's MIR finds of its arguments and environment as it starts: nothing.
+--
+-- `main`'s claim is a function of `Inputs`, on any platform. Here the only one is the empty one.
+--
+-- On Linux the loader adds three statics: the strings, the pointers to them, and the bounds of both.
+-- A Windows program has neither the first nor the second. Of the third it has only the room:
+-- - `object` in compiler/backend/windows/src/routines.rt defines `inputs::bounds()`, and that is 48
+--   zero bytes (compiler/backend/runtime/src/inputs.rt).
+-- - `start` in the same file calls `record_settings` and `fill_in_pointers`, which don't write there,
+--   and never `inputs::record_bounds`, which Linux's start code calls.
+-- - `std::env` fills the room in later, by calls to Windows that the program makes itself
+--   (`ensure` in library/std/src/os/windows/env/inputs.rt).
+--
+-- So as `main` starts, the bounds are six null pointers, and not the bounds of two empty lists, which
+-- are never null. This loader therefore adds no static, and code may not name one: a program that
+-- takes the address of its inputs (`core::operations::inputs`) is not typed, and gets no verdict.
+--
+-- An empty input doesn't say that the command line was empty. A program that wants it calls
+-- `GetCommandLineW`, whose contract is an axiom, and the claim's `Inputs` say nothing about that.
+
+from Prim.Native.Nat use ℕ
+from RattleGuarantees.Verified use Loader
+from RattleLinuxInputs.Inputs use Inputs
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub has_none : (strings : List (List ℕ)) → Bool
+has_none [] = true
+has_none (_ ∷ _) = false
+
+abbrev pub is_empty : Inputs → Bool
+is_empty inputs = has_none inputs.arguments && has_none inputs.environment
+
+abbrev pub windows_loader : Loader Inputs
+windows_loader = record { may_give = is_empty; statics = λ _. []; exports = [] }

@@ -1,0 +1,20 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The table has `report`, and none of Linux's calls.
+
+from RattleWindows.SystemCalls use report, windows_calls
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+has_report : windows_calls "report" ≡ some report
+has_report = refl
+
+lacks_openat : windows_calls "openat" ≡ none
+lacks_openat = refl
+
+lacks_write : windows_calls "write" ≡ none
+lacks_write = refl
+
+lacks_exit_group : windows_calls "exit_group" ≡ none
+lacks_exit_group = refl

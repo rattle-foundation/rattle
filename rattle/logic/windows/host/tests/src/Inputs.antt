@@ -1,0 +1,20 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The loader gives the empty input, and refuses any other.
+
+from RattleWindows.Inputs use windows_loader
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+gives_the_empty_one : windows_loader.may_give (record { arguments = []; environment = [] }) ≡ true
+gives_the_empty_one = refl
+
+refuses_an_argument :
+    windows_loader.may_give (record { arguments = [ [ 97 ] ]; environment = [] }) ≡ false
+refuses_an_argument = refl
+
+refuses_a_variable :
+    windows_loader.may_give (record { arguments = []; environment = [ [ 97, 61, 98 ] ] }) ≡ false
+refuses_a_variable = refl
