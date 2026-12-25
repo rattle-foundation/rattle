@@ -1,0 +1,15 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+from Rattle.sum.crate.given use add_all-given
+from Rattle.sum.specs use sum
+from std.Path use ◌≡◌
+
+abbrev pub add_all {𝓁} : add_all-given {𝓁, _}
+add_all = record {
+  loop-byte = λ now. now.sum + sum now.byte-iterator ≡ now.args.total + sum now.bytes.now;
+}
