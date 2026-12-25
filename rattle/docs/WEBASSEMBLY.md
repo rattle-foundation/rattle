@@ -75,7 +75,7 @@ unsafe extern "C" {
 }
 ```
 
-The module imports each such function that it calls, from the module `env` under its own name (`#[link_name]` changes it). A `usize`, a pointer and a reference arrive as numbers of 64 bits. A slice, text or a struct by value is refused. There is no `#[link(wasm_import_module = "..")]` yet. [`tests/wasm/imports`](../tests/wasm/imports/src/lib.rs) and [`imports.mjs`](../tests/wasm/imports.mjs) show both sides.
+The module imports each such function that it calls, from the module `env` under its own name (`#[link_name]` changes it). A `usize`, a pointer and a reference arrive as numbers of 64 bits. A slice, text or a struct by value is refused. Imports from a named module are not possible yet: `#[link(wasm_import_module = "..")]` is refused. [`tests/wasm/imports`](../tests/wasm/imports/src/lib.rs) and [`imports.mjs`](../tests/wasm/imports.mjs) show both sides.
 
 ## How big and how fast
 
