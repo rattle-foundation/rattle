@@ -6,6 +6,8 @@ load("//bazel:rules.bzl", "rattle_binary")
 rattle_binary(
     name = "wasm_refused",
     proved = False,
+    # Its native link fails: `calls_c` calls code that is not Rattle's. `tests/wasm/run.sh` compiles the crate.
+    tags = ["manual"],
     deps = [
         "//library/std",
     ],
