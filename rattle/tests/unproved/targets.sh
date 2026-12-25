@@ -86,10 +86,13 @@ done
 refuses 'reads no source' export --target x86_64-windows plain.linux
 # `object` takes it only with a back end that makes Windows code, and says so.
 refuses 'only with `--baseline` or `-O3`' object --target x86_64-windows plain.linux
-# WebAssembly is refused by what makes or checks a proof, and by what writes x86-64 code.
+# WebAssembly is refused by what makes or checks a proof, by what writes x86-64 code, and by this `rattle`'s build,
+# which names the program that writes a module.
 refuses 'makes or checks a proof' theorem --target wasm32-unknown-unknown web/app.rt
 refuses 'writes x86-64 code' object --baseline --target wasm32-unknown-unknown plain.linux
-refuses 'writes x86-64 code' build --unproved --target wasm32-unknown-unknown "core=$core" app=web/app.rt,core
+refuses 'run `build_wasm`' build --unproved --target wasm32-unknown-unknown "core=$core" app=web/app.rt,core
+refuses 'takes no `--baseline`' build --unproved --target wasm32-unknown-unknown --baseline "core=$core" app=web/app.rt,core
+refuses 'takes no `-g`' build --unproved --target wasm32-unknown-unknown -g "core=$core" app=web/app.rt,core
 [[ ! -e app.build ]]
 refuses 'unknown target `x86_64-macos`' mir --target x86_64-macos twin/app.rt
 # A module has one thread, and the allocator of `std` counts on that, so no target or option gives it more.

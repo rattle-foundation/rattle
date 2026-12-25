@@ -199,8 +199,9 @@ mir, bodies, expand, test-list, contract-list, and object with --baseline or -O3
                     convention. The other programs refuse the target. For object -O3 it only makes
                     the optimizing generator keep nothing below the stack pointer, since Windows
                     has no red zone; the bodies it reads are those of `bodies --target x86_64-windows`.
-                    For wasm32-unknown-unknown, a file NAME.wasm.rt takes the place of NAME.rt, and no
-                    step makes machine code: compiler/backend/wasm writes a module from what bodies wrote
+                    For wasm32-unknown-unknown, a file NAME.wasm.rt takes the place of NAME.rt. `build`
+                    writes a WebAssembly module of a library (with --unproved, and only in the program
+                    `build_wasm`, compiler/cli/build_wasm), which no theorem covers; `rattle` refuses it
 
 option of theorem, and of verdict with no --image:
   --processor NAME  x86-64-v3 (default) or x86-64-v4+vbmi2+vnni+vpopcntdq, which needs VBMI
@@ -686,8 +687,8 @@ impl<'a> Arguments<'a> {
     /// A step that makes or checks a proof takes only Linux, so that no other source stands behind a verdict. A
     /// step that reads no source has nothing for the target to change, so it refuses the others too, except `link`,
     /// which is parsed so that `link_windows` can take it (the other programs refuse it when they link), with or
-    /// without an `--image`, which for Windows is a DLL. For WebAssembly there are only the steps before machine code:
-    /// the program that writes a module (`compiler/backend/wasm`) reads what `bodies` wrote.
+    /// without an `--image`, which for Windows is a DLL. For WebAssembly there are the steps before machine code, and
+    /// `build`, which is parsed so that `build_wasm` can take it (`rattle` refuses it when it builds).
     fn check_target(&self, links_windows: bool) -> Result<(), String> {
         let name = match self.platform {
             Platform::Linux => return Ok(()),
@@ -701,10 +702,13 @@ impl<'a> Arguments<'a> {
                 "x86_64-windows"
             }
             Platform::Web => {
-                if matches!(self.step, Step::Build | Step::Object | Step::Link) {
+                if matches!(self.step, Step::Object | Step::Link) {
                     return Err(String::from(
-                        "error: this step writes x86-64 code, so it takes no `--target wasm32-unknown-unknown`; the program in `compiler/backend/wasm/dev` writes a module from what `bodies` wrote",
+                        "error: this step writes x86-64 code, so it takes no `--target wasm32-unknown-unknown`; a WebAssembly module is written by `build`",
                     ));
+                }
+                if matches!(self.step, Step::Build) {
+                    self.check_web_build()?;
                 }
                 "wasm32-unknown-unknown"
             }
@@ -753,6 +757,30 @@ impl<'a> Arguments<'a> {
             return Err(String::from(
                 "error: `build --target x86_64-windows` takes neither `--incremental` nor `--watch` yet, which patch an ELF file",
             ));
+        }
+        Ok(())
+    }
+
+    /// A module is written one way, after O3's passes, so `build` takes `-O3` and `--whole-program`, which say what it
+    /// does anyway, and nothing that chooses another way or says something of an x86-64 program.
+    fn check_web_build(&self) -> Result<(), String> {
+        let unused = [
+            ("--baseline", matches!(self.level, Some(Level::Baseline))),
+            ("--fuel", self.fuel.is_some()),
+            ("--profile", self.profile.is_some()),
+            ("--no-fallback", self.refuses_fallback),
+            ("--notes", self.asks_for_notes),
+            ("-g", self.has_debug_info),
+            ("--incremental", self.is_incremental),
+            ("--stack-size", self.stack_size != limits::DEFAULT_STACK_BYTES),
+            ("--table-space", self.table_space != limits::DEFAULT_TABLE_SPACE_BYTES),
+        ];
+        for &(option, is_given) in &unused {
+            if is_given {
+                return Err(format!(
+                    "error: `build --target wasm32-unknown-unknown` writes a WebAssembly module, so it takes no `{option}`"
+                ));
+            }
         }
         Ok(())
     }

@@ -1,8 +1,8 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `--target wasm32-unknown-unknown`: the steps that read source take it, and those that write machine code or a proof
-//! refuse it. These tests read the command line only.
+//! `--target wasm32-unknown-unknown`: the steps that read source take it, `build` takes it with what writes a module,
+//! and those that write machine code or a proof refuse it. These tests read the command line only.
 
 use cli::arguments::Arguments;
 use driver::Platform;
@@ -58,7 +58,6 @@ fn a_target_with_threads_is_unknown() {
 #[test]
 fn the_steps_that_write_x86_code_refuse_it() {
     let reason = "writes x86-64 code, so it takes no `--target wasm32-unknown-unknown`";
-    is_refused(is_web("build", &["--unproved", "app=main.rt"]), reason);
     is_refused(is_web("link", &["--unproved", "a.object"]), reason);
     for level in ["--baseline", "-O3"] {
         is_refused(is_web("object", &[level, "app.bodies"]), reason);
@@ -72,5 +71,36 @@ fn the_steps_that_prove_or_read_no_source_refuse_it() {
     }
     for step in ["export", "imports", "interpret"] {
         is_refused(is_web(step, &["a"]), "reads no source");
+    }
+}
+
+/// `build_wasm` takes these words, and `rattle` refuses them when it builds.
+#[test]
+fn a_build_takes_it_with_unproved() {
+    for more in [&[][..], &["-O3"], &["-O3", "--whole-program"], &["--threads", "2"], &["--unchecked"]] {
+        let mut all = vec!["--unproved", "app=main.rt"];
+        all.extend_from_slice(more);
+        assert_eq!(is_web("build", &all), Ok(true), "{more:?}");
+    }
+    is_refused(is_web("build", &["app=main.rt"]), "needs `--unproved`");
+}
+
+#[test]
+fn a_build_takes_nothing_that_a_module_has_not() {
+    let options: [(&[&str], &str); 9] = [
+        (&["--baseline"], "--baseline"),
+        (&["--fuel", "2"], "--fuel"),
+        (&["-O3", "--profile", "p"], "--profile"),
+        (&["-O3", "--no-fallback"], "--no-fallback"),
+        (&["--notes"], "--notes"),
+        (&["-g"], "-g"),
+        (&["--incremental"], "--incremental"),
+        (&["--stack-size", "65536"], "--stack-size"),
+        (&["--table-space", "65536"], "--table-space"),
+    ];
+    for (more, option) in options {
+        let mut all = vec!["--unproved", "app=main.rt"];
+        all.extend_from_slice(more);
+        is_refused(is_web("build", &all), &format!("so it takes no `{option}`"));
     }
 }
