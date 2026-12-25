@@ -30,7 +30,7 @@ if [ ! -x "$writes/wasm_dev" ]; then
   link "$compiler" "$writes" wasm_dev
 fi
 
-browser=wasm32-unknown-unknown
+browser=wasm64-unknown-unknown
 [ -f "$web/std.bodies" ] || TARGET=$browser compile "$compiler" "$web" library/std bodies
 
 options=()

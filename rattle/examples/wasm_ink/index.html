@@ -119,7 +119,7 @@ let ink, paused = quiet.matches, bytes = 0, look = 0, seed = 1;
 const draw = () => {
   const { memory, pixels, side } = ink;
   const n = side();
-  context.putImageData(new ImageData(new Uint8ClampedArray(memory.buffer, pixels(), n * n * 4), n, n), 0, 0);
+  context.putImageData(new ImageData(new Uint8ClampedArray(memory.buffer, Number(pixels()), n * n * 4), n, n), 0, 0);
 };
 const say = () => {
   note.textContent = `The module is ${(bytes / 1024).toFixed(1)} KB and imports nothing. No theorem covers this build.`;
