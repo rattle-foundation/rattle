@@ -1,0 +1,113 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a verdict with axioms cites of its platform. These read the module that the prover would hand to antt for a
+//! program with no crate, so they check no proof.
+
+use antt::{Fields, Term};
+use limits::CompilationConfig;
+use prover::program_with_no_crates;
+
+/// Each definition's name, type and body, with every global by its whole path.
+fn text_of(is_windows: bool) -> String {
+    let mut module = program_with_no_crates("app", CompilationConfig::default(), is_windows);
+    let mut text = String::new();
+    for it in module.take_definitions() {
+        text.push_str(it.name.as_str());
+        text.push_str(" : ");
+        write(&mut text, &it.ty);
+        text.push_str(" = ");
+        write(&mut text, &it.body);
+        text.push('\n');
+    }
+    text
+}
+
+fn write(out: &mut String, term: &Term) {
+    match term {
+        Term::Global(path, name) | Term::GlobalAt(path, name, _) => {
+            out.push_str(&format!("{path}.{}", name.as_str()));
+        }
+        Term::Variable(name) => out.push_str(name.as_str()),
+        Term::Apply(a, b) => write_two(out, a, b),
+        Term::Pair(a, b) | Term::OrElse(a, b) | Term::LetInstance(a, b) => write_two(out, a, b),
+        Term::Pi(name, a, b) | Term::Let(name, a, b) | Term::InstancePi(name, a, b) => {
+            out.push_str(name.as_str());
+            write_two(out, a, b);
+        }
+        Term::Lambda(name, body) => {
+            out.push_str(name.as_str());
+            write(out, body);
+        }
+        Term::Project(of, name) => {
+            write(out, of);
+            out.push('.');
+            out.push_str(name.as_str());
+        }
+        Term::Opened(of) => write(out, of),
+        Term::Cases(path, fields) => {
+            out.push_str(&format!("{path} "));
+            write_fields(out, fields);
+        }
+        Term::Tactic(name, fields) => {
+            out.push_str(name.as_str());
+            write_fields(out, fields);
+        }
+        Term::RecordType(fields)
+        | Term::Telescope(fields)
+        | Term::Record(fields)
+        | Term::Data(fields)
+        | Term::Declared(fields) => write_fields(out, fields),
+        // None of these names a global. A verdict writes no snippet.
+        _ => out.push('_'),
+    }
+    out.push(' ');
+}
+
+fn write_two(out: &mut String, a: &Term, b: &Term) {
+    out.push('(');
+    write(out, a);
+    write(out, b);
+    out.push(')');
+}
+
+fn write_fields(out: &mut String, mut fields: &Fields) {
+    while let Fields::Field(name, term, rest) = fields {
+        out.push_str(name.as_str());
+        out.push(' ');
+        write(out, term);
+        fields = &**rest;
+    }
+}
+
+#[test]
+fn a_windows_verdict_names_nothing_of_linux() {
+    let text = text_of(true);
+    assert!(!text.contains("linux_"), "{text}");
+    assert!(!text.contains("RattleLinux"), "{text}");
+    for name in [
+        "RattleWindows.SystemCalls.windows_calls",
+        "RattleWindows.Inputs.windows_loader",
+        "RattleWindows.Host.windows_host",
+        "RattleWindowsHost.Proofs.known_windows",
+        "RattleWindowsHost.Loading.known_windows_loader",
+    ] {
+        assert!(text.contains(name), "{name} is missing from {text}");
+    }
+}
+
+#[test]
+fn a_linux_verdict_names_nothing_of_windows() {
+    let text = text_of(false);
+    assert!(!text.contains("windows"), "{text}");
+    assert!(!text.contains("RattleWindows"), "{text}");
+    for name in [
+        "RattleLinux.SystemCalls.linux_calls",
+        "RattleLinuxInputs.Inputs.linux_loader",
+        "RattleLinuxHost.Host.linux_host",
+        "RattleLinuxHost.Proofs.known_linux",
+        "RattleLinuxHost.Loading.known_linux_loader",
+    ] {
+        assert!(text.contains(name), "{name} is missing from {text}");
+    }
+}

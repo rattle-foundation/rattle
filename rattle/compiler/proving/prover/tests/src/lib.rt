@@ -8,3 +8,6 @@
 
 #[cfg(test)]
 mod convention;
+
+#[cfg(test)]
+mod platform;

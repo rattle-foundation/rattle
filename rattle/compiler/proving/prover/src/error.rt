@@ -75,6 +75,8 @@ pub enum Error {
     NoAxiom(Name, Name),
     /// The program of such a verdict calls no foreign function.
     NoImports,
+    /// A verdict with no foreign code was asked for in a build for another platform than Linux.
+    LinuxOnly,
     /// The program uses this item of an `extern "Rattle"` block, and no crate defines it.
     NotDefined(Name),
     /// Two crates define this one.

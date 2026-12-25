@@ -7,6 +7,7 @@ ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 
 use super::layer::{Layer, layers_of};
 use super::staged::{self, Host, program_path};
+use super::platform;
 use super::{add_interfaces, add_typing, find_too_deep, main_of, mir_of, owners, quoting};
 use crate::code::{antt_name, define_function};
 use crate::instances::{Added, find_added};
@@ -142,7 +143,7 @@ impl Prover {
         let layers = layers_of(&stacked);
         quoting::add_all(&mut project, &layers);
         let program = program_theorem(
-            &theorems, added, &stacked, &layers, &imports, main_crate, limits,
+            &theorems, added, &stacked, &layers, &imports, main_crate, limits, self.is_windows,
         );
         project.add_module(program_path(), program);
 
@@ -162,6 +163,13 @@ impl Prover {
             axioms,
         })
     }
+}
+
+/// The module that would be checked for a program with no crate and no import: all that a verdict with axioms cites of
+/// its platform, and nothing of a program. Its tests read it.
+#[never_panics]
+pub fn program_with_no_crates(main_crate: &str, limits: CompilationConfig, is_windows: bool) -> Module {
+    program_theorem(&[], Vec::new(), &[], &[], &[], main_crate, limits, is_windows)
 }
 
 /// Those that the program's MIR or proofs name. antt refuses the link if one is left out.
@@ -304,25 +312,27 @@ fn program_theorem(
     imports: &[Import],
     main_crate: &str,
     limits: CompilationConfig,
+    is_windows: bool,
 ) -> Module {
     let mut program = Module::new();
     program.take_level();
 
-    define_axioms(&mut program, theorems, &added, stacked, imports, limits);
+    define_axioms(&mut program, theorems, &added, stacked, imports, limits, is_windows);
 
     let host = Host {
         limits,
         has_routines: false,
         has_imports: true,
+        is_windows,
     };
     staged::define_crates(&mut program, theorems, added);
     let proof = staged::is_verified(&mut program, stacked, main_crate, &host);
-    let about = Term::lambda("code", statement(Term::Innermost(2), main_crate, limits));
+    let about = Term::lambda("code", statement(Term::Innermost(2), main_crate, limits, is_windows));
     let proof = Term::lambda("foreign", Term::lambda("axioms", proof));
     let carried = quoting::carry(&mut program, layers, about, proof);
     all_for_the_build(&mut program);
 
-    let stated = statement(quoting::code(layers), main_crate, limits);
+    let stated = statement(quoting::code(layers), main_crate, limits, is_windows);
     program.define_opaque(
         "theorem",
         for_the_build(stated),
@@ -341,8 +351,9 @@ fn define_axioms(
     stacked: &[&Theorem],
     imports: &[Import],
     limits: CompilationConfig,
+    is_windows: bool,
 ) {
-    let host = || cite("RattleLinuxHost", "Host", "linux_host").apply(staged::quote_limits(limits));
+    let host = || platform::host(is_windows).apply(staged::quote_limits(limits));
     let (mut contracts, mut fields, mut each) = (
         Vec::new(),
         Fields::Empty,
@@ -397,14 +408,14 @@ fn define_axioms(
 
 /// `(foreign : ForeignCode) → Axioms foreign → IsVerifiedBeside foreign`, of `IsVerified`'s arguments.
 #[never_panics]
-fn statement(code: Term, main_crate: &str, limits: CompilationConfig) -> Term {
+fn statement(code: Term, main_crate: &str, limits: CompilationConfig, is_windows: bool) -> Term {
     let contracts = statements::Library::Contracts.path(main_crate);
     let is_verified = verified("IsVerifiedBeside")
         .apply(Term::Innermost(1))
         .apply(staged::target())
         .apply(staged::quote_limits(limits))
-        .apply(cite("RattleLinux", "SystemCalls", "linux_calls"))
-        .apply(cite("RattleLinuxInputs", "Inputs", "linux_loader"))
+        .apply(platform::system_calls(is_windows))
+        .apply(platform::loader(is_windows))
         .apply(code)
         .apply(quote_id(main_of(main_crate)))
         .apply(Term::global(&contracts, "main-guarantee"));

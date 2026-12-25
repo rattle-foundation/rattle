@@ -1490,3 +1490,11 @@ files:
   - {"path": "rattle/compiler/cli/rattle/src/proofs.rt", "change": "edited", "why": "Give the prover the build's target"}
   - {"path": "rattle/compiler/backend/abi/ffi/README.md", "change": "edited", "why": "When a verdict covers a win64 import"}
   - {"path": "rattle/tests/programs/assuming/variants.sh", "change": "edited", "why": "A win64 import is refused in a build for Linux"}
+  - {"path": "rattle/compiler/proving/prover/src/verdict/staged.rt", "change": "edited", "why": "Cite the build's platform: Windows' calls, loader and host in a build for Windows"}
+  - {"path": "rattle/compiler/proving/prover/src/verdict/assuming.rt", "change": "edited", "why": "Cite the build's platform in a verdict with axioms"}
+  - {"path": "rattle/compiler/proving/prover/src/verdict.rt", "change": "edited", "why": "A verdict with no foreign code is refused for Windows"}
+  - {"path": "rattle/compiler/proving/prover/src/error.rt", "change": "edited", "why": "The error for such a verdict"}
+  - {"path": "rattle/compiler/cli/rattle/src/sources.rt", "change": "edited", "why": "Its message"}
+  - {"path": "rattle/compiler/cli/rattle/src/proofs.rt", "change": "edited", "why": "Contracts and theorems record their target, and a step refuses those of the other one"}
+  - {"path": "rattle/bazel/BUILD.bazel", "change": "edited", "why": "RattleWindows is one of the compiler's libraries, so the logic hashes that are built into the compiler change, and files of an older compiler's logic are refused"}
+  - {"path": "rattle/bazel/proofs.bzl", "change": "edited", "why": "A verdict about a Windows program can be given `checked_windows_logic`"}

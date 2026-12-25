@@ -81,6 +81,9 @@ logic(
         "//antt:reals": "reals",
         "//logic/floats": "RattleFloats",
         "//logic/foreign": "RattleForeign",
+        # What a verdict about a Windows program is stated with, as RattleLinux is for Linux's.
+        "//logic/windows/calls": "RattleWindows",
+        # The last of the compiler's, as tests/prover/refusals.sh takes it to be.
         "//logic/swapping": "RattleSwapping",
     },
 )
@@ -113,15 +116,11 @@ logic(
     visibility = ["//visibility:public"],
 )
 
-# The same for a Windows program: what its verdict is stated with, and then the proofs about it. No rule reads
-# it yet. RattleWindows is what a verdict cites, so it has to move to `stated_logic` before a verdict counts.
+# The same for a Windows program: the proofs about it. No rule asks for a verdict about one yet.
 logic(
     name = "windows_logic",
     base = ":logic",
-    libraries = {
-        "//logic/windows/calls": "RattleWindows",
-        "//logic/windows/host": "RattleWindowsHost",
-    },
+    libraries = {"//logic/windows/host": "RattleWindowsHost"},
     visibility = ["//visibility:public"],
 )
 

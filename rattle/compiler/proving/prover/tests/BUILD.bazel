@@ -10,6 +10,9 @@ rattle_library(
     const_eval = True,
     logic = "//compiler:backend_logic",
     deps = [
+        "//compiler/antt",
+        "//compiler/base",
+        "//compiler/limits",
         "//compiler/proving/prover",
         "//compiler/types",
         "//library/std",

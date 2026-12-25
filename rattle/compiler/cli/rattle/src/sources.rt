@@ -270,6 +270,9 @@ impl<'a> Sources<'a> {
                     name.as_str(),
                     reason.as_str()
                 ),
+                Error::LinuxOnly => String::from(
+                    "error: a verdict with no foreign code exists only for a build for x86_64-linux\n\n",
+                ),
                 Error::NoImports => String::from(
                     "error: the program calls no foreign function, so it takes no `--image`\n\n",
                 ),

@@ -7,6 +7,7 @@ mod assembling;
 pub(crate) mod assuming;
 mod layer;
 pub(crate) mod owners;
+mod platform;
 mod quoting;
 pub(crate) mod staged;
 
@@ -61,6 +62,8 @@ pub struct Verdict<level l> logic l {
 
 impl Prover {
     /// Each theorem comes after those of its crate's dependencies. `proved` has each crate's interface.
+    ///
+    /// This verdict exists for Linux alone.
     pub fn check_program(
         &self,
         mut theorems: Vec<Theorem>,
@@ -72,6 +75,9 @@ impl Prover {
         panics_only_if { AnttMayPanic }
         ensures { IfOk result λ it. allows_avx512 ≡ false → it.uses_avx512 ≡ false }
     {
+        if self.is_windows {
+            return Err(vec![Error::LinuxOnly]);
+        }
         owners::check_program(&theorems)?;
         cut_to_slices(&mut theorems);
         let mut missing = find_missing(&theorems, main_crate);
@@ -323,6 +329,7 @@ fn program_theorem<level l>(
         limits,
         has_routines: !routines.is_empty(),
         has_imports: false,
+        is_windows: false,
     };
 
     let about = statement(routines, Term::Innermost(0), main_crate, limits);
