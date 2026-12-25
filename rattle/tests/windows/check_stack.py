@@ -5,8 +5,8 @@
 reads or writes memory below the stack pointer. Windows has no red zone: it may overwrite that memory at any moment.
 check_stack.py --self-test OUT writes a small program with each kind of access into the folder OUT, and requires that this
 script finds each one and lets the code beside it pass.
-With `--o3`, the files are programs whose crates may be compiled with `--baseline` or `-O3`, and those with a function of the
-baseline generator are skipped: that generator still saves `rbp` at `[rsp-8]` before it lowers `rsp`.
+With `--o3`, a program is skipped if a crate in it was compiled with `--baseline` for Linux, which that generator's way of
+opening a frame shows. The tests don't use it, since both generators' code for Windows has to pass.
 
 An access is one of these:
 - its operand is `rsp` with a negative displacement, as in `mov [rsp-8], rbp` (with an index as well, as in `[rsp+rdi-1]`, it
@@ -125,7 +125,7 @@ def disassembled(path):
     return lines
 
 def is_baseline(lines):
-    """Whether a function saves `rbp` below `rsp` and takes that address, as only the baseline generator's do."""
+    """Whether a function saves `rbp` below `rsp` and takes that address, as only the baseline generator's for Linux do."""
     return any(first[1:] == ('mov', 'QWORD PTR [rsp-0x8],rbp') and second[1:] == ('lea', 'rbp,[rsp-0x8]')
                for first, second in zip(lines, lines[1:]))
 
@@ -134,7 +134,7 @@ def judge(path, only_o3):
     if not lines:
         print(f'FAIL {path}: objdump shows no code'); return False
     if only_o3 and is_baseline(lines):
-        print(f'SKIP {path}: it has functions of the baseline generator'); return True
+        print(f'SKIP {path}: it has functions of the baseline generator for Linux'); return True
     found = list(accesses(lines))
     for where, name, rest in found[:20]:
         print(f'FAIL {path}: {where:#x}: {name} {rest}: this memory is below rsp')

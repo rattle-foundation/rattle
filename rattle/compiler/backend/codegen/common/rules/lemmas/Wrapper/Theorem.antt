@@ -244,7 +244,10 @@ mod _ (scene : Scene) (f : Function) (mid : Fun) (site : CallSite)
           record {
             is_at = is_at;
             is_called = record {
-              can_return = omega only (entered.returns_to, closes.0.first.has_text.in_user_space);
+              can_return = elim closes.0 [
+                | inl code ↦ omega only (entered.returns_to, code.first.has_text.in_user_space)
+                | inr code ↦ omega only (entered.returns_to, code.first.has_text.in_user_space)
+              ];
               is_aligned = omega only entered.rsp;
               has_thread_pointer =
                   ap (λ all. get_or all 3 0) entered.framed.others ∙ passes.has_thread_pointer;
