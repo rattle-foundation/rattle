@@ -76,10 +76,16 @@ extern "system" fn callback(parameter: usize) -> u32 { .. }
 
 The build's target decides, one build at a time. A crate that lists both targets in `#![targets(..)]` is compiled twice, as for a `NAME.windows.rt` file, and means the platform of each build. So compile a crate that writes `"system"` for Windows with `--target x86_64-windows`: without it, the crate is built for Linux, and `"system"` there is C's. A program that mixes the two can't run by mistake: the link for Windows refuses an `extern "C"` import without an `--image`, and a pointer to an `extern "C"` function that Windows is to call. The tests are the ones of `"win64"` and [`tests/ffi/system`](../../../../tests/ffi/system) (Linux, where it is C's), [`tests/errors/foreign/system.rt`](../../../../tests/errors/foreign/system.rt), and, for Windows, `tests/windows/imports` and `tests/windows/callbacks` (`system.rt` in each).
 
+### A win64 import in a verdict
+
+The prover takes the contract of a `"win64"` import as an axiom, as it does for `"C"`, but only in a build for `x86_64-windows`. The command line still takes no step that proves with `--target x86_64-windows`, so no Windows program gets a verdict yet.
+
+The verdict speaks of MIR, so the convention is a part that it trusts, as System V's is for `"C"`: the adapters have no spec. Its parameters and result can only be integers of up to 64 bits, `f32`, `f64`, `bool`, raw pointers and references, or for a result `()` and `!`. That holds for each import of a build for Windows, since it calls `"C"` and `"Rust"` imports in this convention too. A struct or an enum by value is refused, though the adapters pass structs, since no test covers each kind of field. The axiom says which convention a `"win64"` import is called by.
+
 What this does not do:
 
 - Rattle's own code, which an export calls, and the runtime that it enters through, still use the red zone, and no adapter has unwind data. A program for Windows needs both before it runs there.
-- No verdict covers a program that has a `"win64"` import or export: the prover refuses it. A `"system"` one is the same in a build for Windows, which no step that proves takes, and is C's in a build for Linux.
+- No verdict covers a `"win64"` export or a pointer to a `"win64"` function, and in a build for Linux none covers a `"win64"` import. A `"system"` one is `"win64"` in a build for Windows, and is C's in a build for Linux.
 - The `xmm6` to `xmm15` of an export are kept by instructions that the adapters write as bytes, since the assembler can name no `xmm8` to `xmm14`. No proof covers those bytes.
 
 ## Rust

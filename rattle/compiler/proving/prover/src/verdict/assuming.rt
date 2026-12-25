@@ -18,12 +18,12 @@ use crate::link::slices::{add_slices, cut_to_slices};
 use crate::link::{code_module, code_of};
 use crate::select::find_missing;
 use crate::target::{all_for_the_build, for_the_build};
-use crate::theorem::foreign::foreign_library;
+use crate::theorem::foreign::{ONLY_FOR_WINDOWS, foreign_library};
 use crate::{Error, Prover, Theorem};
 use antt::{Fields, Module, Project, StoredInterface, Term};
-use base::{ItemId, Name};
+use base::{IdVec, ItemId, Name};
 use codegen::{Named, Unit};
-use foreign::Crossing;
+use foreign::{Abi, Crossing};
 use goals::Library;
 use limits::CompilationConfig;
 use mir::{BodyBuf, Function, List, PackedFunction, Statement};
@@ -118,7 +118,7 @@ impl Prover {
     {
         owners::check_program(&theorems)?;
         cut_to_slices(&mut theorems);
-        let imports = find_imports(&theorems)?;
+        let imports = find_imports(&theorems, self.is_windows)?;
 
         let mut missing = find_missing(&theorems, main_crate);
         missing.retain(|error| !is_for_an_import(error, &imports));
@@ -166,7 +166,7 @@ impl Prover {
 
 /// Those that the program's MIR or proofs name. antt refuses the link if one is left out.
 #[never_panics]
-fn find_imports(theorems: &[Theorem]) -> Result<Vec<Import>, Vec<Error>> {
+fn find_imports(theorems: &[Theorem], is_windows: bool) -> Result<Vec<Import>, Vec<Error>> {
     let (mut named, mut imports, mut errors) = (BTreeSet::new(), Vec::new(), Vec::new());
     'naming: for theorem in theorems {
         named.extend(theorem.mir.ids());
@@ -183,6 +183,9 @@ fn find_imports(theorems: &[Theorem]) -> Result<Vec<Import>, Vec<Error>> {
             if linkage.is_some() && theorems.iter().any(|user| is_sliced_user(user, it.id())) {
                 let reason = Name::new("a sliced crate calls it");
                 errors.push(Error::NoAxiom(it.name().clone(), reason));
+            } else if !is_windows && is_win64(linkage.as_ref()) {
+                // Its theorem was made for another build than this step's.
+                errors.push(Error::NoAxiom(it.name().clone(), Name::new(ONLY_FOR_WINDOWS)));
             } else if let Some((function, bytes)) = linkage
                 && let Some(crossing) = Crossing::from_bytes(bytes.as_slice())
                 && let Some(symbol) = crossing.symbol().cloned()
@@ -212,6 +215,14 @@ fn find_imports(theorems: &[Theorem]) -> Result<Vec<Import>, Vec<Error>> {
     } else {
         Err(errors)
     }
+}
+
+#[never_panics]
+fn is_win64(linkage: Option<&(PackedFunction, IdVec<(), u8>)>) -> bool {
+    let Some((_, bytes)) = linkage else {
+        return false;
+    };
+    matches!(Crossing::from_bytes(bytes.as_slice()), Some(it) if it.abi() == Abi::Win64)
 }
 
 #[never_panics]

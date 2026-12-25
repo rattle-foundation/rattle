@@ -49,6 +49,10 @@ check_assuming() {
     edit $source 'second(7, 84)' 'second(htonl(7), 84)'
     fails assuming 'an import that the build does not list' '`assuming::htonl`' 'no `--axiom`'
 
+    edit $source 'fn main' 'unsafe extern "win64" { #[total] #[link_name = "htonl"] safe fn htonl_ms(x: u32) -> u32; } fn main'
+    edit $source 'second(7, 84)' 'second(htonl_ms(7), 84)'
+    fails assuming 'a win64 import in a build for Linux' 'exists only for a build for x86_64-windows'
+
     edit $source 'swap_bytes(1)' 'swap_bytes::getpid()'
     edit $source 'fn main' 'mod swap_bytes { unsafe extern "C" { #[total] pub safe fn getpid() -> u16 ensures { result ≡ 256 }; } } fn main'
     fails assuming 'a module that is named like a listed function' '`assuming::swap_bytes::getpid`' 'no `--axiom`'

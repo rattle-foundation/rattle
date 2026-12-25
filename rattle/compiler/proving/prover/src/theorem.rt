@@ -395,6 +395,7 @@ impl Prover {
             source,
             whole,
             declarations,
+            self.is_windows,
             &mut hiding,
             &mut project,
         );

@@ -1,0 +1,58 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Which imports an axiom can have by their convention. No step of the command line proves for Windows yet, so these
+//! ask the prover itself. The refusal for a Linux build is also checked on a whole program, in
+//! `tests/programs/assuming`.
+
+use prover::{convention_note, convention_refusal};
+use types::{Access, FloatTy, Head, IntTy, Scalar};
+
+const FOR_LINUX: &str = "a verdict with an `extern \"win64\"` import exists only for a build for x86_64-windows";
+
+const UNIT: Head = Head::Scalar(Scalar::Unit);
+const U32: Head = Head::Scalar(Scalar::Int(IntTy::U32));
+const U128: Head = Head::Scalar(Scalar::Int(IntTy::U128));
+
+/// The shape of `CreateFileW`, with its seven parameters, and of one with a `bool`, floats and a reference.
+#[test]
+fn a_build_for_windows_takes_words() {
+    let usize_ = Head::Scalar(Scalar::Int(IntTy::Usize));
+    let pointer = Head::Pointer { is_mutable: false };
+    let create_file = [pointer, U32, U32, pointer, U32, U32, usize_];
+    assert_eq!(convention_refusal(true, true, usize_, &create_file), None);
+
+    let others = [
+        Head::Scalar(Scalar::Bool),
+        Head::Scalar(Scalar::Float(FloatTy::Binary32)),
+        Head::Scalar(Scalar::Float(FloatTy::Binary64)),
+        Head::Reference(Access::Unique),
+    ];
+    assert_eq!(convention_refusal(true, true, UNIT, &others), None);
+    assert_eq!(convention_refusal(true, true, Head::Never, &[U32]), None);
+}
+
+#[test]
+fn a_build_for_windows_refuses_other_shapes() {
+    let tuple = Head::Tuple;
+    for shape in [U128, tuple, Head::Array, Head::Scalar(Scalar::Char), UNIT, Head::Never] {
+        assert!(convention_refusal(true, true, UNIT, &[U32, shape]).is_some());
+    }
+    for shape in [U128, tuple, Head::Array, Head::Scalar(Scalar::Char)] {
+        assert!(convention_refusal(true, true, shape, &[]).is_some());
+    }
+    // Its `"C"` imports are called in Microsoft's convention too.
+    assert!(convention_refusal(false, true, UNIT, &[U128]).is_some());
+}
+
+#[test]
+fn a_build_for_linux_takes_no_win64_import() {
+    assert_eq!(convention_refusal(true, false, UNIT, &[U32]), Some(FOR_LINUX));
+    assert_eq!(convention_refusal(false, false, U128, &[Head::Tuple]), None);
+}
+
+#[test]
+fn the_heading_names_only_the_win64_convention() {
+    assert_eq!(convention_note(true), "// It is called by Microsoft's x64 convention.\n");
+    assert_eq!(convention_note(false), "");
+}

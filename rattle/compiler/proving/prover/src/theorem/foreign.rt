@@ -21,8 +21,8 @@ use mir::PackedFunction;
 use statements::{Scope, Sort};
 use std::collections::{BTreeMap, BTreeSet};
 use types::{
-    DataRef, Definition, FunctionRef, Head, HeadRef, Implementation, Item, ItemKind, KindRef,
-    LangItem, Origin, Owner, ProofView, Signature, TypeRef,
+    DataRef, Definition, FloatTy, FunctionRef, Head, HeadRef, Implementation, IntTy, Item, ItemKind,
+    KindRef, LangItem, Origin, Owner, ProofView, Scalar, Signature, TypeRef,
 };
 
 /// An import's function and its crossing's bytes, with its declaration. Or neither, and why no such verdict allows it.
@@ -45,6 +45,12 @@ const HAS_AN_UNSAFE_CELL: &str =
 
 const HAS_TERMS: &str =
     "an import around it gives terms, which its axiom wouldn't show; move one of them to another module";
+
+pub(crate) const ONLY_FOR_WINDOWS: &str =
+    "a verdict with an `extern \"win64\"` import exists only for a build for x86_64-windows";
+
+const NOT_COVERED_IN_WIN64: &str =
+    "a verdict doesn't cover this parameter or result in Microsoft's x64 convention, only integers of up to 64 bits, `f32`, `f64`, `bool`, raw pointers and references";
 
 const ABOUT_CLAUSES: &str =
     "// A clause can assume more than it reads. See \"With foreign code\" in docs/THREAT_MODEL.md.\n";
@@ -76,12 +82,13 @@ pub fn add(
     source: &Crate<'_>,
     whole: &Unit,
     declarations: Declarations,
+    is_windows: bool,
     hiding: &mut Hiding,
     project: &mut Project,
 ) -> IdVec<(), Foreign>
     panics_only_if { AnttMayPanic }
 {
-    let all = find_all(plan, source, whole, &declarations);
+    let all = find_all(plan, source, whole, &declarations, is_windows);
     if let Some((path, contracts)) = state_contracts(plan, &all) {
         project.export(&path);
         hiding.add(project, path, contracts);
@@ -95,6 +102,7 @@ fn find_all(
     source: &Crate<'_>,
     whole: &Unit,
     declarations: &Declarations,
+    is_windows: bool,
 ) -> Vec<Foreign> {
     let mut all = Vec::new();
     for it in whole.functions() {
@@ -103,7 +111,7 @@ fn find_all(
             && (signature.is_foreign() || signature.is_extern_c())
         {
             let kept = match (
-                heading(plan, item, signature),
+                heading(plan, item, signature, is_windows),
                 misreading_of(plan, declarations, it.id()),
                 linkage_of(plan, item, it.item()),
                 text_of(source, declarations, it.id()),
@@ -138,17 +146,32 @@ fn find_all(
 
 /// Comments with what the axiom assumes beyond its declaration's text. Or why it can't be an axiom.
 #[never_panics]
-fn heading(plan: &Plan<'_>, item: &Item, signature: &Signature) -> Result<String, &'static str> {
+fn heading(
+    plan: &Plan<'_>,
+    item: &Item,
+    signature: &Signature,
+    is_windows: bool,
+) -> Result<String, &'static str> {
     if let Some(reason) = refusal(plan, item, signature) {
         return Err(reason);
     }
     let Some(KindRef::Function(function)) = plan.closed().find(item.id()).map(|it| it.kind()) else {
         return Err("it has no contract");
     };
+    let header = function.signature();
+    let mut parameters = Vec::new();
+    for ty in header.parameters() {
+        parameters.push(ty.head());
+    }
+    let result = header.output.head();
+    if let Some(reason) = convention_refusal(signature.is_win64(), is_windows, result, &parameters) {
+        return Err(reason);
+    }
     let reached = reached_types(function)?;
 
     // An alias or an import may give a name another meaning.
     let mut text = format!("// Its type is `{}`.\n", spell(function.ty()));
+    text.push_str(convention_note(signature.is_win64()));
     for data in reached {
         text.push_str(&describe_type(data));
     }
@@ -160,9 +183,6 @@ fn heading(plan: &Plan<'_>, item: &Item, signature: &Signature) -> Result<String
 
 #[never_panics]
 fn refusal(plan: &Plan<'_>, item: &Item, signature: &Signature) -> Option<&'static str> {
-    if signature.is_win64() {
-        return Some("a verdict doesn't cover the Microsoft x64 convention yet");
-    }
     if signature.is_variadic() {
         return Some("a verdict doesn't cover a variadic import, whose contract can't speak of the arguments after the others");
     }
@@ -186,6 +206,56 @@ fn refusal(plan: &Plan<'_>, item: &Item, signature: &Signature) -> Option<&'stat
         Some("a proof would pick the contract or the ghost parameters of a type in its header")
     } else {
         None
+    }
+}
+
+/// Why the convention of a call rules out an axiom, given the heads of its result and of its parameters.
+///
+/// A verdict speaks of MIR and trusts the adapters, so a convention adds nothing to what an axiom says. In a build
+/// for Windows every import is called in Microsoft's, `"C"` and `"Rust"` ones included, and a verdict takes only
+/// values of one word there, which the tests of the adapters cover. They cover some structs too, but not each
+/// kind of field, so a struct or an enum by value is refused.
+#[never_panics]
+pub fn convention_refusal(
+    is_win64: bool,
+    is_windows: bool,
+    result: Head,
+    parameters: &[Head],
+) -> Option<&'static str> {
+    if !is_windows {
+        return if is_win64 { Some(ONLY_FOR_WINDOWS) } else { None };
+    }
+    let returns_nothing = matches!(result, Head::Never | Head::Scalar(Scalar::Unit));
+    if !returns_nothing && !is_one_word(result) {
+        return Some(NOT_COVERED_IN_WIN64);
+    }
+    for &parameter in parameters {
+        if !is_one_word(parameter) {
+            return Some(NOT_COVERED_IN_WIN64);
+        }
+    }
+    None
+}
+
+/// The line that says which convention an axiom's import is called by, if its declaration's block says `"win64"`.
+#[never_panics]
+pub fn convention_note(is_win64: bool) -> &'static str {
+    if is_win64 {
+        "// It is called by Microsoft's x64 convention.\n"
+    } else {
+        ""
+    }
+}
+
+/// Whether it is a number, a `bool` or a pointer of at most 8 bytes. A reference to a slice, a `str` or a `dyn`
+/// is a type with a name, so it isn't.
+#[never_panics]
+fn is_one_word(head: Head) -> bool {
+    match head {
+        Head::Pointer { .. } | Head::Reference(_) => true,
+        Head::Scalar(Scalar::Bool | Scalar::Float(FloatTy::Binary32 | FloatTy::Binary64)) => true,
+        Head::Scalar(Scalar::Int(it)) => !matches!(it, IntTy::U128 | IntTy::I128),
+        _ => false,
     }
 }
 

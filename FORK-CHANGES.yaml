@@ -1481,3 +1481,11 @@ files:
   - {"path": "rattle/library/std/src/io/shared_stream.rt", "change": "edited", "why": "A formatted line that standard output could not take stays pending, as in Rust"}
   - {"path": "rattle/library/std/src/fmt/printing.rt", "change": "edited", "why": "Say that the text comes from a macro"}
   - {"path": "rattle/library/std/src/io/streams.rt", "change": "edited", "why": "Say that the bytes do not come from a macro"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem/foreign.rt", "change": "edited", "why": "A verdict takes a win64 import in a build for Windows, with parameters and results of one word"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem.rt", "change": "edited", "why": "Pass the build's target to the imports' contracts"}
+  - {"path": "rattle/compiler/proving/prover/src/prover.rt", "change": "edited", "why": "The prover knows the build's target"}
+  - {"path": "rattle/compiler/proving/prover/src/lib.rt", "change": "edited", "why": "Export the rule for conventions, for its tests"}
+  - {"path": "rattle/compiler/proving/prover/src/verdict/assuming.rt", "change": "edited", "why": "A verdict for Linux takes no win64 import from a theorem of another build"}
+  - {"path": "rattle/compiler/cli/rattle/src/proofs.rt", "change": "edited", "why": "Give the prover the build's target"}
+  - {"path": "rattle/compiler/backend/abi/ffi/README.md", "change": "edited", "why": "When a verdict covers a win64 import"}
+  - {"path": "rattle/tests/programs/assuming/variants.sh", "change": "edited", "why": "A win64 import is refused in a build for Linux"}
