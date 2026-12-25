@@ -22,6 +22,7 @@ rattle_library(
 rattle_test(
     name = "prover_tests_run",
     args = ["600"],
+    cc_deps = [],
     const_eval = True,
     crate = ":prover_tests",
     proved = False,
