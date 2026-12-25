@@ -1,11 +1,10 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! SHA-256, and a file that holds its own hash: the build id of a Windows program (`../src/build_id.rt`).
+//! SHA-256, and a file that holds its own hash: the build id of a Windows program (`../mapped_image/src/build_id.rt`).
 //!
 //! antt proves each contract here. `specs/Lib.antt` says what SHA-256 is, in the terms of FIPS 180-4, and
-//! `proofs/Vectors.antt` runs that text on three messages whose hashes are known. The crate has nothing else, so that its
-//! proofs don't wait for those of the PE writer, which has none yet.
+//! `proofs/Vectors.antt` runs that text on three messages whose hashes are known. The crate has nothing else.
 //!
 //! The proofs say that this code is SHA-256, not that SHA-256 is a good build id. They would not have caught the fault of
 //! the build id before it: that code computed the hash that it was meant to, and the hash could forget a part of the file.

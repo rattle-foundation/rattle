@@ -5,13 +5,13 @@
 -- file as in memory, on pages. Each number is one in Microsoft's "PE Format" specification, whose section is named
 -- beside it.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
 from native.Bool use eqb
 from native.List use length, replicate
 from std.Bool use cond
 from std.List use List, [], ◌++◌, ◌∷◌
-from Rattle.pe.specs use align_up, debug_block, directory, dos_stub, u16, u32, u64
-from Rattle.pe.specs.Imports use
+from Rattle.mapped_image.specs use align_up, debug_block, directory, dos_stub, u16, u32, u64
+from Rattle.mapped_image.specs.Imports use
     Dll, all_hint_names, directory_bytes, dll_names, import_directory, lookup_tables, thunk_bytes
 
 -- Zeros up to the next multiple of `alignment`.
@@ -103,6 +103,22 @@ abbrev pub section_entries : List Section → List ℕ
 section_entries [] = []
 section_entries (s ∷ ss) = section_entry s ++ section_entries ss
 
+-- Each number of a section header has 32 bits.
+pub record Fits (section : Section) : Type 0 where
+  pub memory : section.memory < 4294967296
+  pub rva : section.rva < 4294967296
+  pub raw : section.raw < 4294967296
+  pub offset : section.offset < 4294967296
+
+abbrev pub AllFit : List Section → Type 0
+AllFit [] = Unit {0}
+AllFit (s ∷ ss) = Fits s × AllFit ss
+
+-- Data directories, each as an address and a size.
+abbrev pub pairs : List (ℕ × ℕ) → List ℕ
+pairs [] = []
+pairs ((address, size) ∷ rest) = directory address size ++ pairs rest
+
 -- "Optional Header Data Directories": 1 the import table, 5 the base relocation table, 6 the debug directory, 12 the
 -- IAT. `at` is the address of `tables`, and `relocations` the relocation table's place in them.
 abbrev pub directories : List Dll → ℕ → ℕ → List ℕ
@@ -116,26 +132,29 @@ directories dlls at relocations =
   ++ directory at (slots_bytes dlls)
   ++ replicate 24 0
 
--- "MS-DOS Stub", "COFF File Header", "Optional Header Windows-Specific Fields": the headers, in one page. SectionAlignment,
+-- "MS-DOS Stub", "COFF File Header", "Optional Header Windows-Specific Fields": the headers. SectionAlignment,
 -- FileAlignment and SizeOfHeaders are 4096. The stack is 8 MiB, all committed but two pages.
 --
--- The section table fits in the page for at most 92 sections. For more, this is longer than a page, and
--- `write_headers` cuts it off there: it is equal to this only for up to 92.
+-- The section table fits in the page for at most 92 sections, which `write_headers` requires.
+abbrev pub header_bytes : List Section → ℕ → ℕ → List Dll → ℕ → ℕ → List ℕ
+header_bytes sections entry image_size dlls at relocations =
+  dos_stub
+  ++ (80 ∷ 69 ∷ 0 ∷ 0 ∷ [])                                    -- "PE\0\0"
+  ++ u16 34404 ++ u16 (length sections) ++ u32 0 ++ u32 0 ++ u32 0 -- AMD64; stamp 0; no symbols
+  ++ u16 240 ++ u16 34                                         -- EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+  ++ u16 523 ++ u16 0                                          -- PE32+, linker version 0.0
+  ++ u32 (code_size sections) ++ u32 (initialized_size sections) ++ u32 (uninitialized_size sections)
+  ++ u32 entry ++ u32 (base_of_code 0 sections)
+  ++ u64 5368709120 ++ u32 4096 ++ u32 4096                    -- ImageBase 0x140000000
+  ++ u16 6 ++ u16 0 ++ u16 0 ++ u16 0 ++ u16 6 ++ u16 0        -- versions
+  ++ u32 0 ++ u32 image_size ++ u32 4096 ++ u32 0
+  ++ u16 3 ++ u16 352                                          -- console; HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT
+  ++ u64 8388608 ++ u64 8380416 ++ u64 1048576 ++ u64 4096
+  ++ u32 0 ++ u32 16
+  ++ directories dlls at relocations
+  ++ section_entries sections
+
+-- All of it, filled with zeros to a page.
 abbrev pub headers : List Section → ℕ → ℕ → List Dll → ℕ → ℕ → List ℕ
 headers sections entry image_size dlls at relocations =
-  pad 4096
-    (dos_stub
-      ++ (80 ∷ 69 ∷ 0 ∷ 0 ∷ [])                                    -- "PE\0\0"
-      ++ u16 34404 ++ u16 (length sections) ++ u32 0 ++ u32 0 ++ u32 0 -- AMD64; stamp 0; no symbols
-      ++ u16 240 ++ u16 34                                         -- EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
-      ++ u16 523 ++ u16 0                                          -- PE32+, linker version 0.0
-      ++ u32 (code_size sections) ++ u32 (initialized_size sections) ++ u32 (uninitialized_size sections)
-      ++ u32 entry ++ u32 (base_of_code 0 sections)
-      ++ u64 5368709120 ++ u32 4096 ++ u32 4096                    -- ImageBase 0x140000000
-      ++ u16 6 ++ u16 0 ++ u16 0 ++ u16 0 ++ u16 6 ++ u16 0        -- versions
-      ++ u32 0 ++ u32 image_size ++ u32 4096 ++ u32 0
-      ++ u16 3 ++ u16 352                                          -- console; HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT
-      ++ u64 8388608 ++ u64 8380416 ++ u64 1048576 ++ u64 4096
-      ++ u32 0 ++ u32 16
-      ++ directories dlls at relocations
-      ++ section_entries sections)
+  pad 4096 (header_bytes sections entry image_size dlls at relocations)

@@ -17,14 +17,8 @@
 //! on the entry of `address_offset`. All the address tables lie together, so that one data directory (the IAT)
 //! covers them.
 
-use crate::format::*;
-
-/// A DLL and the functions to import from it, by name. Names are ASCII.
-#[derive(Clone, Copy)]
-pub struct Dll<'a> {
-    pub name: &'a str,
-    pub functions: &'a [&'a str],
-}
+use mapped_image::format::*;
+use mapped_image::Dll;
 
 /// The bytes of all lookup tables, which is also the size of all address tables.
 fn thunk_bytes(imports: &[Dll]) -> u64 {

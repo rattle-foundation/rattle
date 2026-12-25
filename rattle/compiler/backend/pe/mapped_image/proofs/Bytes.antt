@@ -1,0 +1,114 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Lemmas about the specification's lists and sizes, which cite no goal.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.mapped_image.specs use align_up
+from Rattle.mapped_image.specs.Imports use
+    Dll as Import, all_hint_names, directory_bytes, dll_name, dll_names, hint_name, hint_names, import_directory, lookup_table,
+    lookup_tables, table_size, thunk_bytes
+from Rattle.mapped_image.specs.Mapped use AllFit, base_of_code, dll_names_at, import_tables, pad
+from Rattle.pe_hash.specs use put
+from Rattle.mapped_image.specs.Views use dlls, names, sections
+from Rattle.mapped_image.types use Dll, mapped-Section as Section
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_or, length, length-append, length-replicate, replicate, take, take-take, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub length-names : (xs : List (RefValue (List ℕ))) → length (names xs) ≡ length xs
+length-names [] = refl
+length-names (_ ∷ xs) = ap suc (length-names xs)
+
+pub length-dlls : (xs : List Dll) → length (dlls xs) ≡ length xs
+length-dlls [] = refl
+length-dlls (_ ∷ xs) = ap suc (length-dlls xs)
+
+pub length-sections : (xs : List Section) → length (sections xs) ≡ length xs
+length-sections [] = refl
+length-sections (_ ∷ xs) = ap suc (length-sections xs)
+
+pub dlls-take : (n : ℕ) (xs : List Dll) → dlls (take n xs) ≡ take n (dlls xs)
+dlls-take zero _ = refl
+dlls-take (suc n) [] = refl
+dlls-take (suc n) (x ∷ xs) = ap (λ rest. dlls [ x ] ++ rest) (dlls-take n xs)
+
+pub base-small : (found : ℕ) (ss : List Section)
+    → found < 4294967296
+    → AllFit (sections ss)
+    → base_of_code found (sections ss) < 4294967296
+base-small found [] small _ = small
+base-small found (s ∷ ss) small (fits, rest) =
+  base-small (cond (eqb (s.flags / 536870912 % 2) 1) s.rva found) ss
+    (either (eqb (s.flags / 536870912 % 2) 1) fits.rva small) rest
+  where
+    either : (b : Bool) {x y : ℕ} → x < 4294967296 → y < 4294967296 → cond b x y < 4294967296
+    either true below _ = below
+    either false _ below = below
+
+-- ---- Zeros at the end
+
+-- `resize` to a multiple of `alignment` fills with zeros.
+pub filled : (size alignment : ℕ) (bytes : List ℕ)
+    → size ≡ align_up (length bytes) alignment
+    → length bytes ≤ size
+    → take size bytes ++ replicate (size - length bytes) 0 ≡ pad alignment bytes
+filled size alignment bytes is inside =
+  ap (λ l. l ++ replicate (size - length bytes) 0) (take_of_length-le bytes inside)
+  ∙ ap (λ n. bytes ++ replicate (n - length bytes) 0) is
+
+pub up-to-4 : (n : ℕ) → n ≤ align_up n 4
+up-to-4 n = omega
+
+pub up-to-page : (n : ℕ) → n ≤ align_up n 4096
+up-to-page n = omega
+
+pub one-page : (n : ℕ) → 0 < n → n ≤ 4096 → 4096 ≡ align_up n 4096
+one-page n some_bytes inside = omega
+
+-- ---- The sizes of the tables
+
+length-lookup_table : (at : ℕ) (functions : List (List ℕ))
+    → length (lookup_table at functions) ≡ 8 * (length functions + 1)
+length-lookup_table at [] = refl
+length-lookup_table at (function ∷ rest) =
+  grind only (length-lookup_table (at + length (hint_name function)) rest)
+
+length-lookup_tables : (at : ℕ) (all : List Import) → length (lookup_tables at all) ≡ thunk_bytes all
+length-lookup_tables at [] = refl
+length-lookup_tables at (it ∷ rest) =
+  let next = at + length (hint_names it.functions) in
+  length-append (lookup_table at it.functions) (lookup_tables next rest)
+  ∙ ap (λ n. n + length (lookup_tables next rest)) (length-lookup_table at it.functions)
+  ∙ ap (λ n. table_size it + n) (length-lookup_tables next rest)
+
+length-import_directory : (lookup name address : ℕ) (all : List Import)
+    → length (import_directory lookup name address all) ≡ directory_bytes all
+length-import_directory lookup name address [] = length-replicate 20 0
+length-import_directory lookup name address (it ∷ rest) =
+  let rest-size = length-import_directory
+      (lookup + table_size it) (name + length (dll_name it)) (address + table_size it) rest in
+  omega rest-size
+
+pub length-import_tables : (rva : ℕ) (all : List Import)
+    → length (import_tables rva all) ≡ dll_names_at all + length (dll_names all)
+length-import_tables rva all =
+  grind only (length-append, length-lookup_tables, length-import_directory)
+
+-- ---- Places in a file
+
+-- What a read gives.
+pub found_at : (l : List ℕ) (at value : ℕ) → at < length l → get_elem? l at ≡ some value → get_or l at 0 ≡ value
+found_at l at value inside found = grind only (get_elem?-eq-get_or l 0 {n = at} inside, found)
+
+pub written : (at stop : ℕ) (bytes file : List ℕ)
+    → at + length bytes ≡ stop
+    → take at (take stop file) ++ bytes ++ drop stop file ≡ put at bytes file
+written at stop bytes file size =
+  let least : min at stop ≡ at = omega in
+  rw (take-take at stop file, least, sym size) refl
