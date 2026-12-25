@@ -18,7 +18,7 @@
     "included": false
   },
   "ignorePatterns": "**/*.png\n**/*.jpg\n**/*.svg\n**/*.gif\n**/*.woff2\nantt/mathlib/third_party/mathlib/src/Names/**",
-  "instructions": "Rattle is a Rust-like language whose contracts and proofs are written in AnTT, a proof assistant. Neither .rt files nor .antt files are Rust, Lean or Agda: do not report syntax that only differs from those languages. CI checks proofs, formatting, names, links and commit messages, so do not repeat what it says. Report a finding only with a concrete input or change that goes wrong, and name the file and line.",
+  "instructions": "Rattle is a Rust-like language whose contracts and proofs are written in AnTT, a proof assistant. Neither .rt files nor .antt files are Rust, Lean or Agda: do not report syntax that only differs from those languages. CI checks formatting, names, links, commit messages and many proofs (docs/ci.md says which ones it leaves out), so do not repeat what it says. Report a finding only with a concrete input or change that goes wrong, and name the file and line.",
   "rules": [
     {
       "id": "no-weaker-check",
@@ -34,18 +34,22 @@
         "**/*.bzl",
         "**/BUILD.bazel",
         "**/Rattle.json",
-        "**/antt-project.json"
+        "**/antt-project.json",
+        "**/*.py",
+        "**/*.sh",
+        ".github/workflows/**"
       ],
-      "rule": "No new `axiom`, `postulate`, `unproved`, `axioms = `, `proved = False` or `--unproved` may enter code, proofs or build files unless the pull request names it and says why it is sound."
+      "rule": "No new `axiom`, `postulate`, `unproved`, `axioms = `, `proved = False` or `--unproved` may enter code, proofs, build files or the commands that tools and workflows run unless the pull request names it and says why it is sound."
     },
     {
       "id": "contract-not-weaker",
       "severity": "high",
       "scope": [
         "**/*.rt",
-        "**/specs/**"
+        "**/specs/**",
+        "rattle/logic/**"
       ],
-      "rule": "A contract must not get weaker: no dropped or loosened `ensures`, no stronger `requires`, no removed `#[total]`, and no new clause that says less than the code does. If one changes, the pull request must list it under `## Contracts`."
+      "rule": "A contract must not get weaker: no dropped or loosened `ensures`, no stronger `requires`, no removed `#[total]`, no new clause that says less than the code does, and no weaker definition that a contract rests on. If one changes, the pull request must list it under `## Contracts`."
     },
     {
       "id": "soundness-direction",
