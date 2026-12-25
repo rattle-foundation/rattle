@@ -1,0 +1,11 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+
+# `manual`, since the rules prove for Linux only, where `extern "win64"` is refused.
+rattle_library(
+    name = "winapi",
+    cc_deps = [],
+    tags = ["manual"],
+)
