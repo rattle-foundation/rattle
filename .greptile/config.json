@@ -6,8 +6,7 @@
   ],
   "effort": "auto",
   "autoReview": [
-    "open",
-    "push"
+    "open"
   ],
   "statusCheck": true,
   "shouldUpdateDescription": false,
