@@ -49,6 +49,7 @@ NOT_COVERED = {
     "GetVolumeInformationByHandleW": "gives the flags and names of a volume; the model does not say what a volume is",
     "MapViewOfFile": "gives memory that shows a file, which others can change; the model has no such region",
     "SetStdHandle": "changes what `GetStdHandle` gives, which the model takes to stay the same",
+    "VirtualQuery": "asks about the page after a range, which may be another's; the model speaks only of the program's own regions",
     "WSADuplicateSocketW": "describes a socket for another process; the model has one process",
 }
 
