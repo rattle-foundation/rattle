@@ -1490,3 +1490,4 @@ files:
   - {"path": "rattle/compiler/cli/rattle/src/proofs.rt", "change": "edited", "why": "Give the prover the build's target"}
   - {"path": "rattle/compiler/backend/abi/ffi/README.md", "change": "edited", "why": "When a verdict covers a win64 import"}
   - {"path": "rattle/tests/programs/assuming/variants.sh", "change": "edited", "why": "A win64 import is refused in a build for Linux"}
+  - {"path": "rattle/docs/REFERENCE.md", "change": "edited", "why": "`VirtualQuery` is the 14th function that the runtime of a Windows program imports"}
