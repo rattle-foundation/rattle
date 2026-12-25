@@ -71,7 +71,7 @@ fn a_crate_for_webassembly_has_the_values_of_rustcs_target() {
     configuration.has_debug_assertions = false;
     configuration.is_web = true;
     let settings = configuration.settings();
-    assert_eq!(settings.len(), 19);
+    assert_eq!(settings.len(), 20);
     for on in [
         "target_arch=\"wasm64\"",
         "target_os=\"unknown\"",

@@ -72,13 +72,13 @@ Two builds of one program can need very different amounts of stack. In a test th
 
 ## WebAssembly
 
-`wasm/` writes a WebAssembly module that a page can load. **No theorem covers it.** It runs O3's passes and then, in place of `codegen/optimizing/x86/`, [the crate that writes WebAssembly's instructions](codegen/optimizing/wasm/src/lib.rt). The `rattle` command has no option for it yet. Only [a program for tests](wasm/dev/src/main.rt) calls it.
+`wasm/` writes a WebAssembly module that a page can load. **No theorem covers it.** It runs O3's passes and then, in place of `codegen/optimizing/x86/`, [the crate that writes WebAssembly's instructions](codegen/optimizing/wasm/src/lib.rt). The `rattle` command writes no module. [`build_wasm`](../cli/build_wasm) does, for a library, and [a program for tests](wasm/dev/src/main.rt) does for the cases; [WEBASSEMBLY.md](../../docs/WEBASSEMBLY.md) says how.
 
-- **Addresses have 64 bits, and the memory's have 32.** Each access is checked in 64 bits, with its whole length. One that doesn't fit stops the program, and never wraps to another address. This layout isn't that of WASI Preview 1, whose pointers have 32 bits.
-- **What it can't write is an error,** which names the function, the reason and the functions that lead to it. No module is written then. A module has one thread and imports nothing, so it can't start another thread or call the system.
-- **Exports take and give numbers.** A `usize` is a number of 32 bits for JavaScript, and is checked. A `u64` is a `BigInt`.
-- **The default allocator is a small one,** [`free_lists`](../../library/free_lists), when `std` is built for `wasm32-unknown-unknown`. With one thread, nothing needs `heap`'s caches. [Its file in `std`](../../library/std/src/default_heap.wasm.rt) says why there is only one.
-- **The browser has to know vectors of 128 bits.**
+- **Addresses have 64 bits, in the program and in the memory** (memory64). The engine checks each access against the memory's size. There is no WASI for such a module.
+- **What it can't write is an error,** which names the function, the reason and the functions that lead to it. No module is written then. A module has one thread and no system, so it can't start another thread. It imports only the functions that a crate declares.
+- **Exports take and give numbers.** A `u64`, a `usize` and a pointer are a `BigInt` for JavaScript.
+- **The default allocator is a small one,** [`free_lists`](../../library/free_lists), when `std` is built for `wasm64-unknown-unknown`. With one thread, nothing needs `heap`'s caches. [Its file in `std`](../../library/std/src/default_heap.wasm.rt) says why there is only one.
+- **The browser has to know memory64 and vectors of 128 bits.**
 - **A panic's message stays readable.** What the program writes to standard error is kept in the module's memory, up to the last 4096 bytes. The export `report` gives its address, and `report_bytes` its length, which the page may set to 0. What it writes to standard output is lost.
 
 [The cases in `tests/wasm`](../../tests/wasm/run.sh) run as a module and as a native program, and their results have to agree.

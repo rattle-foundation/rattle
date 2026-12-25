@@ -900,7 +900,7 @@ class WebAssembly(Base):
         # nothing changed, so it is not built again, and `clean` knows the folder as its own
         code, _, err = self.build(folder, *self.TARGET)
         self.assertEqual((code, len(self.fake.calls)), (0, 1), err)
-        code, _, err = self.clean(folder)
+        code, _, err = self.run_in(folder, "clean")
         self.assertEqual(code, 0, err)
         self.assertFalse((folder / "target").exists())
 

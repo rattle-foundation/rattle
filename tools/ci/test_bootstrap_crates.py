@@ -13,7 +13,7 @@ from pathlib import Path
 
 RATTLE = Path(__file__).resolve().parents[2] / "rattle"
 WINDOWS = "x86_64-windows"
-WEB = "wasm32-unknown-unknown"
+WEB = "wasm64-unknown-unknown"
 
 
 def functions():

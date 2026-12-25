@@ -60,8 +60,7 @@ So a contract that was proved says something about the source and, by the backen
 
 ## What it cannot do
 
-- **No system.** A call of the library that needs one answers as in Rust's `wasm64-unknown-unknown`: files give an error of the kind `Unsupported`, a thread doesn't start, the clock and `process::exit` stop the program, and there are no arguments or variables of the environment. What `println!` writes to standard output is lost.
-- **`HashMap`'s keys** are two addresses there, as in Rust's `std` for this target, so they can be guessed: a map has no protection against chosen keys.
+- **No system.** A call of the library that needs one answers as Rust's does without an operating system ([below](#std-without-an-operating-system)).
 - **One thread.**
 - **No exports that take a struct, a slice, text, a number of 128 bits or a generic.**
 - **No program.** A module is written of a library. A crate with a `main` is refused, and so is a library that exports nothing.
@@ -135,7 +134,7 @@ Nothing for x86-64 Linux or Windows changes: their steps, outputs and tests are 
 
 ## `std` without an operating system
 
-The target has none, and `std` does there what Rust's does on `wasm32-unknown-unknown`, which [`tests/wasm/std`](../tests/wasm/std) checks case by case: files, processes and the network give `ErrorKind::Unsupported`; the clock, `sleep`, a new thread and `process::id` panic; `process::exit` stops the module; standard output is lost and standard input is at its end; `HashMap`'s keys are two addresses, so they can be guessed, and a map has no protection against chosen keys. A WebAssembly build needs `--unproved`: nothing is proved on this target, and nobody has checked the contracts of `std` there.
+The target has none, and `std` does there what Rust's does on `wasm64-unknown-unknown`, which [`tests/wasm/std`](../tests/wasm/std) checks case by case: files, processes and the network give `ErrorKind::Unsupported`; the clock, `sleep`, a new thread and `process::id` panic; `process::exit` stops the module; standard output is lost and standard input is at its end; `HashMap`'s keys are two addresses, so they can be guessed, and a map has no protection against chosen keys. A WebAssembly build needs `--unproved`: nothing is proved on this target, and nobody has checked the contracts of `std` there.
 
 **Open, to be matched to Rust before the target counts as supported:**
 
