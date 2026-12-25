@@ -1,0 +1,433 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! An image whose file is its memory: each section is at the same number in the file as in memory.
+//!
+//! The linker lays a program out once, for the ELF writer: a page of headers, and then page-aligned sections one
+//! after the other. This module writes the Windows headers for that same layout, so that every address that the
+//! code holds stays right. `SectionAlignment` and `FileAlignment` are both 4096, which the PE specification
+//! allows ("Optional Header Windows-Specific Fields"), and then a section needs no copy and no new address.
+//!
+//! The import tables and a no-op relocation table are not the linker's sections: [`tables`] writes them after the
+//! last one. The import address table (IAT) comes first there, so code finds it at the end of its own memory,
+//! and the loader fills it in.
+//!
+//! The tables also hold the debug directory, with the entry of type `IMAGE_DEBUG_TYPE_REPRO` that names the build.
+//! Once the whole file is joined, [`crate::seal`] gives it its hash.
+//!
+//! The program puts its own load address into its pointers (the linker's list of them), so it needs no
+//! relocations. The relocation table has one entry of the type `IMAGE_REL_BASED_ABSOLUTE`, which the loader
+//! skips. It is there because Windows moves only an image that says it has relocations.
+
+use crate::format::*;
+use crate::parts::{write_debug_directory, write_dos_stub};
+use crate::Dll;
+
+ghost { from Rattle.mapped_image.specs.Imports use all_hint_names, dll_names, hint_name, hint_names, import_directory };
+ghost { from Rattle.mapped_image.specs.Imports use lookup_table, lookup_tables, thunk_bytes };
+ghost { from Rattle.mapped_image.specs.Imports use directory_bytes as directory_size, slot as slot_place };
+ghost { from Rattle.mapped_image.specs.Mapped use base_of_code, relocations_at, section_entries, section_entry };
+ghost { from Rattle.mapped_image.specs.Mapped use AllFit, Fits, pairs };
+ghost { from Rattle.mapped_image.specs.Mapped use code_size as code_bytes, initialized_size as initialized_bytes };
+ghost { from Rattle.mapped_image.specs.Mapped use uninitialized_size as uninitialized_bytes };
+ghost { from Rattle.mapped_image.specs.Mapped use headers as header_page, tables as table_pages };
+ghost { from Rattle.mapped_image.specs.Views use dlls, names, section, sections as views };
+
+pub const PAGE_BYTES: u64 = 4096;
+
+/// How many section headers fit in the page of headers: the other headers take 392 bytes, and each of these 40.
+pub const MAX_SECTIONS: usize = 92;
+
+/// The size of what [`tables`] writes after the start of the relocation table, without the zeros at the end.
+pub const AFTER_RELOCATIONS_BYTES: u64 = RELOCATION_TABLE_BYTES + DEBUG_BYTES;
+
+/// A section of the image.
+#[derive(Clone, Copy)]
+pub struct Section {
+    pub name: [u8; 8],
+    /// Its address in memory, a multiple of a page.
+    pub rva: u64,
+    /// Its size in memory. What the file does not hold is zeros.
+    pub memory: u64,
+    /// Where it starts in the file, a multiple of a page.
+    pub offset: u64,
+    /// How many bytes it has in the file, a multiple of a page.
+    pub raw: u64,
+    pub flags: u32,
+}
+
+/// What a section's flags say about it.
+pub const FLAGS_CODE: u32 = SCN_CODE | SCN_EXECUTE | SCN_READ;
+pub const FLAGS_CONSTANTS: u32 = SCN_DATA | SCN_READ;
+pub const FLAGS_VARIABLES: u32 = SCN_DATA | SCN_READ | SCN_WRITE;
+
+/// The pages at the bottom of the first thread's stack that Windows keeps as guards. The rest of it is committed:
+/// Rattle's code checks its stack pointer against a limit and never probes a page, so every page above that limit has
+/// to be there. Go's linker does the same for the same reason (`cmd/link/internal/ld/pe.go`: "account for 2 guard
+/// pages").
+pub const STACK_GUARD_BYTES: u64 = 2 * PAGE_BYTES;
+
+/// Where the import address table is, relative to its start, for function number `function` of DLL number `dll`.
+/// Each DLL's entries are followed by a zero.
+pub fn slot(imports: &[Dll], dll: usize, function: usize) -> u64
+    requires { dll ≤ length imports.now × slot_place (dlls imports.now) dll function < 2 ^ 64 }
+    ensures { result ≡ slot_place (dlls imports.now) dll function }
+{
+    slots_bytes(&imports[..dll]) + function as u64 * THUNK_BYTES
+}
+
+/// The size of the import address table.
+pub fn slots_bytes(imports: &[Dll]) -> u64
+    requires { thunk_bytes (dlls imports.now) < 2 ^ 64 }
+    ensures { result ≡ thunk_bytes (dlls imports.now) }
+{
+    let mut total = 0;
+    for dll in imports {
+        total += (dll.functions.len() as u64 + 1) * THUNK_BYTES;
+    }
+    total
+}
+
+/// The size of the import directory: an entry for each DLL, and one of zeros.
+fn directory_bytes(imports: &[Dll]) -> u64
+    requires { directory_size (dlls imports.now) < 2 ^ 64 }
+    ensures { result ≡ directory_size (dlls imports.now) }
+{
+    (imports.len() as u64 + 1) * IMPORT_DIRECTORY_BYTES
+}
+
+/// A hint/name entry is a two-byte hint, the name and its zero, and a zero if that makes the size odd.
+fn entry_bytes(name: &str) -> u64
+    requires { length name.now + 4 ≤ 2 ^ 64 }
+    ensures { result ≡ length (hint_name name.now) }
+{
+    align_up(2 + name.len() as u64 + 1, 2)
+}
+
+/// The size of the hint/name entries of one DLL's functions.
+fn hint_names_bytes(functions: &[&str]) -> u64
+    requires { length (hint_names (names functions.now)) < 2 ^ 63 }
+    ensures { result ≡ length (hint_names (names functions.now)) }
+{
+    let mut total = 0;
+    for function in functions {
+        total += entry_bytes(function);
+    }
+    total
+}
+
+fn all_hint_names_bytes(imports: &[Dll]) -> u64
+    requires { length (all_hint_names (dlls imports.now)) < 2 ^ 63 }
+    ensures { result ≡ length (all_hint_names (dlls imports.now)) }
+{
+    let mut total = 0;
+    for dll in imports {
+        total += hint_names_bytes(dll.functions);
+    }
+    total
+}
+
+fn dll_names_bytes(imports: &[Dll]) -> u64
+    requires { length (dll_names (dlls imports.now)) < 2 ^ 63 }
+    ensures { result ≡ length (dll_names (dlls imports.now)) }
+{
+    let mut total = 0;
+    for dll in imports {
+        total += dll.name.len() as u64 + 1;
+    }
+    total
+}
+
+/// Where the relocation table is in [`tables`]: the size of all that comes before it.
+pub fn relocations_offset(imports: &[Dll]) -> u64
+    requires { relocations_at (dlls imports.now) < 2 ^ 63 }
+    ensures { result ≡ relocations_at (dlls imports.now) }
+{
+    let slots = slots_bytes(imports);
+    let hint_names = slots + directory_bytes(imports) + slots;
+    align_up(hint_names + all_hint_names_bytes(imports) + dll_names_bytes(imports), 4)
+}
+
+/// One DLL's lookup table. `at` is the address of the first function's hint/name entry.
+fn put_lookup_table(out: &mut Vec<u8>, functions: &[&str], at: u64)
+    requires { at + length (hint_names (names functions.now)) < 2 ^ 63 }
+    ensures { out.new ≡ out.old ++ lookup_table at (names functions.now) }
+{
+    let mut entry = at;
+    for function in functions {
+        put_u64s(out, &[entry]);
+        entry += entry_bytes(function);
+    }
+    put_u64s(out, &[0]);
+}
+
+/// The lookup tables of all DLLs, which is also what the import address table starts out as.
+fn put_lookup_tables(out: &mut Vec<u8>, imports: &[Dll], at: u64)
+    requires { at + length (all_hint_names (dlls imports.now)) < 2 ^ 63 }
+    ensures { out.new ≡ out.old ++ lookup_tables at (dlls imports.now) }
+{
+    let mut entry = at;
+    for dll in imports {
+        put_lookup_table(out, dll.functions, entry);
+        entry += hint_names_bytes(dll.functions);
+    }
+}
+
+/// The import directory. The three addresses are those of the first DLL's lookup table, name and address table.
+fn put_import_directory(out: &mut Vec<u8>, imports: &[Dll], lookups: u64, first_name: u64, addresses: u64)
+    requires lookups { lookups + thunk_bytes (dlls imports.now) < 2 ^ 32 }
+    requires names { first_name + length (dll_names (dlls imports.now)) < 2 ^ 32 }
+    requires addresses { addresses + thunk_bytes (dlls imports.now) < 2 ^ 32 }
+    ensures { out.new ≡ out.old ++ import_directory lookups first_name addresses (dlls imports.now) }
+{
+    let mut lookup = lookups;
+    let mut name = first_name;
+    let mut address = addresses;
+    for dll in imports {
+        put_u32s(out, &[lookup as u32, 0, 0, name as u32, address as u32]);
+        let size = (dll.functions.len() as u64 + 1) * THUNK_BYTES;
+        lookup += size;
+        address += size;
+        name += dll.name.len() as u64 + 1;
+    }
+    put_u32s(out, &[0, 0, 0, 0, 0]);
+}
+
+/// A function's hint/name entry.
+fn put_hint_name(out: &mut Vec<u8>, function: &str)
+    ensures { out.new ≡ out.old ++ hint_name function.now }
+{
+    put_u16s(out, &[0]);
+    out.extend_from_bytes(function.as_bytes());
+    out.push(0);
+    if function.len() % 2 == 0 {
+        out.push(0);
+    }
+}
+
+fn put_hint_names(out: &mut Vec<u8>, functions: &[&str])
+    ensures { out.new ≡ out.old ++ hint_names (names functions.now) }
+{
+    for function in functions {
+        put_hint_name(out, function);
+    }
+}
+
+fn put_all_hint_names(out: &mut Vec<u8>, imports: &[Dll])
+    ensures { out.new ≡ out.old ++ all_hint_names (dlls imports.now) }
+{
+    for dll in imports {
+        put_hint_names(out, dll.functions);
+    }
+}
+
+fn put_dll_names(out: &mut Vec<u8>, imports: &[Dll])
+    ensures { out.new ≡ out.old ++ dll_names (dlls imports.now) }
+{
+    for dll in imports {
+        out.extend_from_bytes(dll.name.as_bytes());
+        out.push(0);
+    }
+}
+
+/// The tables that follow the last section, at address `rva`: the import address table, the import directory,
+/// the lookup tables, the hint/name entries, the DLL names, and the relocation table. The import address table
+/// comes first, so that code can find it from the end of the last section. It starts out as a copy of the lookup
+/// tables, which the loader needs (it takes each function's name from there), and then overwrites. The second
+/// answer is where the relocation table is. The debug directory follows it (see [`debug_directory`]), with the hash
+/// of its entry still zero: [`crate::seal`] fills it in.
+///
+/// Addresses in an image have 32 bits. The last one is that of the end of the debug directory's data, 76 bytes after the
+/// start of the relocation table ([`relocations_offset`]).
+pub fn tables(imports: &[Dll], rva: u64) -> (Vec<u8>, u64)
+    requires { rva + relocations_at (dlls imports.now) + 76 < 2 ^ 32 }
+    ensures bytes { result.0 ≡ table_pages rva (dlls imports.now) }
+    ensures relocations { result.1 ≡ relocations_at (dlls imports.now) }
+{
+    let slots = slots_bytes(imports);
+    let lookups = slots + directory_bytes(imports);
+    let hint_names = lookups + slots;
+    let dll_names = hint_names + all_hint_names_bytes(imports);
+    let relocations = relocations_offset(imports);
+
+    let mut out = Vec::new();
+    put_lookup_tables(&mut out, imports, rva + hint_names);
+    put_import_directory(&mut out, imports, rva + lookups, rva + dll_names, rva);
+    put_lookup_tables(&mut out, imports, rva + hint_names);
+    put_all_hint_names(&mut out, imports);
+    put_dll_names(&mut out, imports);
+    out.resize_with_copies(relocations as usize, 0);
+    // One block for page 0, with one entry that the loader skips.
+    put_u32s(&mut out, &[0, 12]);
+    put_u16s(&mut out, &[REL_BASED_ABSOLUTE << 12, 0]);
+    write_debug_directory(&mut out, rva + debug_directory(relocations) + DEBUG_ENTRY_BYTES);
+    let size = align_up(out.len() as u64, PAGE_BYTES);
+    out.resize_with_copies(size as usize, 0);
+    (out, relocations)
+}
+
+/// Where the debug directory is in [`tables`], whose relocation table is at `relocations`: right after that table.
+/// (A multiple of 4, as `relocations` is.)
+pub fn debug_directory(relocations: u64) -> u64
+    requires { relocations + 12 < 2 ^ 64 }
+    ensures { result ≡ relocations + 12 }
+{
+    relocations + RELOCATION_TABLE_BYTES
+}
+
+/// The relocation table's size: a block header and two entries.
+const RELOCATION_TABLE_BYTES: u64 = 12;
+
+/// Whether a section has code: `flags & SCN_EXECUTE != 0`, a test of one bit.
+fn executes(flags: u32) -> bool
+    ensures { result ≡ eqb (flags / 536870912 % 2) 1 }
+{
+    flags / SCN_EXECUTE % 2 == 1
+}
+
+/// "Optional Header Standard Fields (Image Only)": `SizeOfCode`.
+fn code_size(sections: &[Section]) -> u64
+    requires { code_bytes (views sections.now) < 2 ^ 32 }
+    ensures { result ≡ code_bytes (views sections.now) }
+{
+    let mut total = 0;
+    for section in sections {
+        if executes(section.flags) {
+            total += section.raw;
+        }
+    }
+    total
+}
+
+/// The same section: `SizeOfInitializedData`.
+fn initialized_size(sections: &[Section]) -> u64
+    requires { initialized_bytes (views sections.now) < 2 ^ 32 }
+    ensures { result ≡ initialized_bytes (views sections.now) }
+{
+    let mut total = 0;
+    for section in sections {
+        if !executes(section.flags) {
+            total += section.raw;
+        }
+    }
+    total
+}
+
+/// The same section: `SizeOfUninitializedData`, the zeros that the file doesn't hold.
+fn uninitialized_size(sections: &[Section]) -> u64
+    requires { uninitialized_bytes (views sections.now) < 2 ^ 32 }
+    ensures { result ≡ uninitialized_bytes (views sections.now) }
+{
+    let mut total = 0;
+    for section in sections {
+        if section.memory > section.raw {
+            total += section.memory - section.raw;
+        }
+    }
+    total
+}
+
+/// The same section: `BaseOfCode`.
+fn code_start(sections: &[Section]) -> u64
+    ensures { result ≡ base_of_code 0 (views sections.now) }
+{
+    let mut start = 0;
+    for section in sections {
+        if executes(section.flags) {
+            start = section.rva;
+        }
+    }
+    start
+}
+
+/// "Section Table (Section Headers)": one header, of 40 bytes.
+fn put_section(out: &mut Vec<u8>, it: &Section)
+    requires { Fits (section it.now) }
+    ensures { out.new ≡ out.old ++ section_entry (section it.now) }
+{
+    out.extend_from_bytes(&it.name);
+    put_u32s(out, &[it.memory as u32, it.rva as u32, it.raw as u32, it.offset as u32, 0, 0]);
+    put_u16s(out, &[0, 0]);
+    put_u32s(out, &[it.flags]);
+}
+
+fn put_sections(out: &mut Vec<u8>, sections: &[Section])
+    requires { AllFit (views sections.now) }
+    ensures bytes { out.new ≡ out.old ++ section_entries (views sections.now) }
+    ensures size { length out.new ≡ length out.old + 40 * length sections.now }
+{
+    for section in sections {
+        put_section(out, section);
+    }
+}
+
+/// "Optional Header Data Directories (Image Only)": an address and a size for each.
+fn put_directories(out: &mut Vec<u8>, directories: &[(u32, u32)])
+    ensures { out.new ≡ out.old ++ pairs directories.now }
+{
+    'each: for &(address, size) in directories {
+        put_u32s(out, &[address, size]);
+    }
+}
+
+/// The headers, in a page. `entry` is the first instruction's address. `tables_rva` is where [`tables`] was
+/// written. The page has room for the headers of 92 sections. All numbers but the sections' count have 32 bits in the
+/// file. `stack_bytes` is the size of the first thread's stack: whole pages, and more than [`STACK_GUARD_BYTES`].
+pub fn write_headers(
+    sections: &[Section],
+    entry: u64,
+    image_size: u64,
+    imports: &[Dll],
+    tables_rva: u64,
+    relocations: u64,
+    stack_bytes: u64,
+) -> Vec<u8>
+    requires count { length sections.now ≤ types.mapped-MAX_SECTIONS }
+    requires sections { AllFit (views sections.now) }
+    requires code { code_bytes (views sections.now) < 2 ^ 32 }
+    requires initialized { initialized_bytes (views sections.now) < 2 ^ 32 }
+    requires uninitialized { uninitialized_bytes (views sections.now) < 2 ^ 32 }
+    requires entry { entry < 2 ^ 32 }
+    requires image { image_size < 2 ^ 32 }
+    requires imports { tables_rva + thunk_bytes (dlls imports.now) + directory_size (dlls imports.now) < 2 ^ 32 }
+    requires relocations { tables_rva + relocations + 12 < 2 ^ 32 }
+    requires stack { 8192 ≤ stack_bytes }
+    ensures bytes {
+        result
+          ≡ header_page (views sections.now) entry image_size (dlls imports.now) tables_rva relocations stack_bytes
+    }
+    ensures size { length result ≡ 4096 }
+{
+    let mut out = Vec::new();
+    write_dos_stub(&mut out);
+    out.extend_from_bytes(&SIGNATURE);
+    put_u16s(&mut out, &[MACHINE_AMD64, sections.len() as u16]);
+    put_u32s(&mut out, &[0, 0, 0]);
+    put_u16s(&mut out, &[OPTIONAL_HEADER_BYTES as u16, FILE_CHARACTERISTICS]);
+
+    put_u16s(&mut out, &[MAGIC_PE32_PLUS]);
+    out.extend_from_bytes(&[0, 0]);
+    let (code, initialized, zeros) = (code_size(sections), initialized_size(sections), uninitialized_size(sections));
+    put_u32s(&mut out, &[code as u32, initialized as u32, zeros as u32]);
+    put_u32s(&mut out, &[entry as u32, code_start(sections) as u32]);
+    put_u64s(&mut out, &[IMAGE_BASE]);
+    put_u32s(&mut out, &[PAGE_BYTES as u32, PAGE_BYTES as u32]);
+    put_u16s(&mut out, &[MAJOR_VERSION, 0, 0, 0, MAJOR_VERSION, 0]);
+    put_u32s(&mut out, &[0, image_size as u32, PAGE_BYTES as u32, 0]);
+    put_u16s(&mut out, &[SUBSYSTEM_CONSOLE, DLL_CHARACTERISTICS]);
+    put_u64s(&mut out, &[stack_bytes, stack_bytes - STACK_GUARD_BYTES, HEAP_RESERVE, HEAP_COMMIT]);
+    put_u32s(&mut out, &[0, DIRECTORY_COUNT]);
+
+    let slots = slots_bytes(imports);
+    let debug = tables_rva + debug_directory(relocations);
+    let mut directories = [(0u32, 0u32); 16];
+    directories[DIRECTORY_IMPORT] = ((tables_rva + slots) as u32, directory_bytes(imports) as u32);
+    directories[DIRECTORY_IAT] = (tables_rva as u32, slots as u32);
+    directories[DIRECTORY_RELOCATION] = ((tables_rva + relocations) as u32, RELOCATION_TABLE_BYTES as u32);
+    directories[DIRECTORY_DEBUG] = (debug as u32, DEBUG_ENTRY_BYTES as u32); // (28)
+    put_directories(&mut out, &directories);
+
+    put_sections(&mut out, sections);
+    out.resize_with_copies(PAGE_BYTES as usize, 0);
+    out
+}

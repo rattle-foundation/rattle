@@ -89,7 +89,7 @@ pub const DEBUG_ENTRY_BYTES: u64 = 28;
 /// preceded by a four-byte value that represents the hash value length".
 pub const DEBUG_TYPE_REPRO: u32 = 16;
 
-/// The length of the hash, which is the build id. Four 64-bit words, so that the id is as wide as a SHA-256.
+/// The length of the hash, which is the build id: a SHA-256.
 pub const BUILD_ID_BYTES: u64 = 32;
 
 /// The entry's data: the four-byte length, and the hash.
@@ -99,27 +99,37 @@ pub const DEBUG_DATA_BYTES: u64 = 4 + BUILD_ID_BYTES;
 /// (`mapped::tables`).
 pub const DEBUG_BYTES: u64 = DEBUG_ENTRY_BYTES + DEBUG_DATA_BYTES;
 
-pub fn put_u16s(out: &mut Vec<u8>, values: &[u16]) {
+/// Appends the numbers, each with its lowest byte first.
+pub fn put_u16s(out: &mut Vec<u8>, values: &[u16])
+    ensures { out.new ≡ out.old ++ specs.u16s values.now }
+{
     for value in values {
-        out.extend_from_slice(&value.to_le_bytes());
+        out.extend_from_bytes(&value.to_le_bytes());
     }
 }
 
-pub fn put_u32s(out: &mut Vec<u8>, values: &[u32]) {
+/// Appends the numbers, each with its lowest byte first.
+pub fn put_u32s(out: &mut Vec<u8>, values: &[u32])
+    ensures { out.new ≡ out.old ++ specs.u32s values.now }
+{
     for value in values {
-        out.extend_from_slice(&value.to_le_bytes());
+        out.extend_from_bytes(&value.to_le_bytes());
     }
 }
 
-pub fn put_u64s(out: &mut Vec<u8>, values: &[u64]) {
+/// Appends the numbers, each with its lowest byte first.
+pub fn put_u64s(out: &mut Vec<u8>, values: &[u64])
+    ensures { out.new ≡ out.old ++ specs.u64s values.now }
+{
     for value in values {
-        out.extend_from_slice(&value.to_le_bytes());
+        out.extend_from_bytes(&value.to_le_bytes());
     }
 }
 
 /// The least multiple of `alignment` that is at least `value`.
 pub fn align_up(value: u64, alignment: u64) -> u64
-
+    requires { 0 < alignment × value + alignment ≤ 2 ^ 64 }
+    ensures { result ≡ specs.align_up value alignment }
 {
-    (value + alignment - 1) / alignment * alignment
+    (value + (alignment - 1)) / alignment * alignment
 }

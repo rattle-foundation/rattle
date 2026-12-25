@@ -19,7 +19,7 @@
 //! and on a multiple of 512 bytes in the file ("Optional Header Windows-Specific Fields": `SectionAlignment` and
 //! `FileAlignment`). The loader may not see a page twice, so no two sections share one.
 
-use crate::format::*;
+use mapped_image::format::*;
 
 #[derive(Clone, Copy)]
 pub enum Part {

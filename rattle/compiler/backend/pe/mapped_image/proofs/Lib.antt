@@ -1,0 +1,193 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.mapped_image.crate.needs use
+    build_id-seal-returns-goal, build_id-u16_at-returns-goal, mapped-put_hint_name-returns-goal,
+    mapped-put_import_directory-returns-goal, mapped-put_section-returns-goal,
+    mapped-tables-returns-clause-bytes-goal, mapped-write_headers-returns-clause-bytes-goal,
+    parts-write_debug_directory-returns-goal, parts-write_dos_stub-returns-goal
+from Rattle.mapped_image.crate.proofs.Bytes use
+    base-small, dlls-take, filled, found_at, length-dlls, length-import_tables, length-names, length-sections, one-page, up-to-4,
+    up-to-page, written
+from Rattle.mapped_image.specs use align_up, debug_block, dos_stub, u32
+from Rattle.mapped_image.specs.Imports use directory_bytes, dll_names, import_directory
+from Rattle.mapped_image.specs.Mapped use
+    debug_at, dll_names_at, header_bytes, hint_names_at, import_tables, no_relocations, pad, slots_bytes
+from Rattle.mapped_image.specs.Seal use IsSealed, debug_directory_at, read_u16, signature_at
+from Rattle.mapped_image.specs.Views use dlls, sections
+from Rattle.pe_hash.specs use put, sha256, zero_bytes
+from native.List use drop, length, replicate, take
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub mod Bytes
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, length-names, length-dlls, dlls-take, base-small)
+
+pub parts-write_dos_stub-returns {𝓁} : parts-write_dos_stub-returns-goal {𝓁}
+unfolding replicate
+parts-write_dos_stub-returns known =
+  rw (known.extend_from_bytes-4.ensures.value, known.extend_from_bytes-3.ensures.value,
+      known.extend_from_bytes-2.ensures.value, known.put_u32s.ensures.value,
+      known.extend_from_bytes.ensures.value, known.put_u16s.ensures.value) (simp append_assoc)
+
+pub parts-write_debug_directory-returns {𝓁} : parts-write_debug_directory-returns-goal {𝓁}
+unfolding replicate
+parts-write_debug_directory-returns known =
+  rw (known.extend_from_bytes.ensures.value, known.put_u32s-3.ensures.value, known.put_u32s-2.ensures.value,
+      known.put_u16s.ensures.value, known.put_u32s.ensures.value) (simp append_assoc)
+
+pub mapped-put_section-returns {𝓁} : mapped-put_section-returns-goal {𝓁}
+unfolding replicate
+mapped-put_section-returns known =
+  rw (known.put_u32s-2.ensures.value, known.put_u16s.ensures.value, known.put_u32s.ensures.value,
+      known.extend_from_bytes.ensures.value) (simp append_assoc)
+
+pub mapped-put_import_directory-returns {𝓁} : mapped-put_import_directory-returns-goal {𝓁}
+unfolding replicate
+mapped-put_import_directory-returns known =
+  let ended : known.loop-dll.dll-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+  known.put_u32s-2.ensures.value
+  ∙ ap (λ rest. known.loop-dll.out ++ import_directory known.loop-dll.lookup known.loop-dll.name known.loop-dll.address
+      (dlls rest)) (sym ended)
+  ∙ known.loop-dll.invariant.0
+
+pub mapped-put_hint_name-returns {𝓁} : mapped-put_hint_name-returns-goal {𝓁}
+unfolding replicate
+mapped-put_hint_name-returns known =
+  let name = known.args.function.now in
+  let bytes = known.extend_from_bytes.ensures.value
+    ∙ ap (λ l. known.borrow-put_u16s.new ++ l) known.as_bytes.ensures.same in
+  elim known.if-len-eq0.branch [
+    inl way ↦
+      let odd : (length name + 1) % 2 ≡ 1 = omega (way.if-len-eq0.is, known.len.ensures.value) in
+      rw odd (rw (way.push-then-len-eq0.ensures.value, known.push.ensures.value, bytes, known.put_u16s.ensures.value)
+        (simp append_assoc))
+  | inr way ↦
+      let even : (length name + 1) % 2 ≡ 0 = omega (way.if-len-eq0.is, known.len.ensures.value) in
+      rw even (rw (way.end-out, known.push.ensures.value, bytes, known.put_u16s.ensures.value) (simp append_assoc))
+  ]
+
+pub mapped-write_headers-returns-clause-bytes {𝓁} : mapped-write_headers-returns-clause-bytes-goal {𝓁}
+unfolding replicate
+mapped-write_headers-returns-clause-bytes known =
+  let all = known.args.sections.now in
+  let at = known.args.tables_rva in
+  let relocations = known.args.relocations in
+  let out = known.borrow-put_sections.new in
+  let first : known.borrow-write_dos_stub.new ≡ [] ++ dos_stub =
+    known.write_dos_stub.ensures.value ∙ ap (λ l. l ++ dos_stub) known.new-out.ensures.value in
+  let counted = rw (known.len.ensures.value, sym (length-sections all)) at known.put_u16s.ensures.value in
+  let sizes = rw (
+      known.code_size.ensures.value, known.initialized_size.ensures.value, known.uninitialized_size.ensures.value)
+    at known.put_u32s-2.ensures.value in
+  let starts = rw known.code_start.ensures.value at known.put_u32s-3.ensures.value in
+  let debug : known.debug.result ≡ at + relocations + 12 = omega (known.debug.is, known.debug_directory.ensures.value) in
+  let directories = rw (known.slots_bytes-slots.ensures.value, known.directory_bytes.ensures.value, debug)
+    at known.put_directories.ensures.value in
+  let whole : out ≡ header_bytes (sections all) known.args.entry known.args.image_size
+      (dlls known.args.imports.now) at relocations known.args.stack_bytes =
+    rw (known.put_sections.ensures.bytes, directories, known.put_u32s-6.ensures.value,
+        known.put_u64s-2.ensures.value, known.put_u16s-5.ensures.value, known.put_u32s-5.ensures.value,
+        known.put_u16s-4.ensures.value, known.put_u32s-4.ensures.value, known.put_u64s.ensures.value, starts,
+        sizes, known.extend_from_bytes-2.ensures.value, known.put_u16s-3.ensures.value,
+        known.put_u16s-2.ensures.value, known.put_u32s.ensures.value, counted,
+        known.extend_from_bytes.ensures.value, first) (simp append_assoc) in
+  let start : length known.borrow-put_directories.new ≡ 392 =
+    rw (directories, known.put_u32s-6.ensures.value, known.put_u64s-2.ensures.value,
+        known.put_u16s-5.ensures.value, known.put_u32s-5.ensures.value, known.put_u16s-4.ensures.value,
+        known.put_u32s-4.ensures.value, known.put_u64s.ensures.value, starts, sizes,
+        known.extend_from_bytes-2.ensures.value, known.put_u16s-3.ensures.value, known.put_u16s-2.ensures.value,
+        known.put_u32s.ensures.value, counted, known.extend_from_bytes.ensures.value, first) refl in
+  let size : length out ≡ 392 + 40 * length all = known.put_sections.ensures.size ∙ ap (λ n. n + 40 * length all) start in
+  let inside : length out ≤ 4096 = omega (size, known.requires.count) in
+  known.resize_with_copies.ensures.value
+  ∙ filled 4096 4096 out (one-page (length out) (omega size) inside) inside
+  ∙ ap (pad 4096) whole
+
+pub mapped-tables-returns-clause-bytes {𝓁} : mapped-tables-returns-clause-bytes-goal {𝓁}
+mapped-tables-returns-clause-bytes known =
+  let all = dlls known.args.imports.now in
+  let rva = known.args.rva in
+  let hints : rva + known.hint_names.result ≡ rva + hint_names_at all =
+    omega (known.hint_names.is, known.lookups.is, known.slots_bytes-slots.ensures.value,
+      known.directory_bytes.ensures.value) in
+  let lookups : rva + known.lookups.result ≡ rva + slots_bytes all + directory_bytes all =
+    omega (known.lookups.is, known.slots_bytes-slots.ensures.value, known.directory_bytes.ensures.value) in
+  let first_name : rva + known.dll_names.result ≡ rva + dll_names_at all =
+    omega (hints, known.dll_names.is, known.all_hint_names_bytes.ensures.value) in
+  let table = rw (hints, known.new-out.ensures.value) at known.put_lookup_tables.ensures.value in
+  let directory = rw (lookups, first_name) at known.put_import_directory.ensures.value in
+  let copy = rw hints at known.put_lookup_tables-2.ensures.value in
+  let imports : known.borrow-put_dll_names.new ≡ import_tables rva all =
+    rw (known.put_dll_names.ensures.value, known.put_all_hint_names.ensures.value, copy, directory, table)
+      (simp append_assoc) in
+  let size : length known.borrow-put_dll_names.new ≡ dll_names_at all + length (dll_names all) =
+    ap length imports ∙ length-import_tables rva all in
+  let end : known.relocations_offset-relocations.result ≡ align_up (length known.borrow-put_dll_names.new) 4 =
+    known.relocations_offset-relocations.ensures.value ∙ ap (λ n. align_up n 4) (sym size) in
+  let filled_imports : known.borrow-resize_with_copies.new ≡ pad 4 (import_tables rva all) =
+    known.resize_with_copies.ensures.value
+    ∙ filled known.relocations_offset-relocations.result 4 known.borrow-put_dll_names.new end
+      (rw end (up-to-4 (length known.borrow-put_dll_names.new)))
+    ∙ ap (pad 4) imports in
+  let address : rva + known.debug_directory.result + 28 ≡ rva + debug_at all + 28 =
+    omega (known.debug_directory.ensures.value, known.relocations_offset-relocations.ensures.value) in
+  let debug = rw address at known.write_debug_directory.ensures.value in
+  let whole : known.borrow-write_debug_directory.new
+      ≡ pad 4 (import_tables rva all) ++ no_relocations ++ debug_block (rva + debug_at all + 28) 0 (replicate 32 0) =
+    rw (debug, known.put_u16s.ensures.value, known.put_u32s.ensures.value, filled_imports) (simp append_assoc) in
+  let last = known.borrow-write_debug_directory.new in
+  let page : known.align_up-size.result ≡ align_up (length last) 4096 =
+    known.align_up-size.ensures.value ∙ ap (λ n. align_up n 4096) known.len.ensures.value in
+  known.resize_with_copies-2.ensures.value
+  ∙ filled known.align_up-size.result 4096 last page (rw page (up-to-page (length last)))
+  ∙ ap (pad 4096) whole
+
+pub build_id-u16_at-returns {𝓁} : build_id-u16_at-returns-goal {𝓁}
+build_id-u16_at-returns known =
+  let file = known.args.file.now in
+  let at = known.args.at in
+  rw (found_at file at known.element-file.value omega known.element-file.is,
+      found_at file (at + 1) known.element-file-2.value omega known.element-file-2.is)
+    refl
+
+pub build_id-seal-returns {𝓁} : build_id-seal-returns-goal {𝓁}
+build_id-seal-returns known =
+  let old = known.args.file.old in
+  let entry = known.in-Some.field-0 in
+  let at = known.in-Some-file_offset.field-0 in
+  let start : known.u32_at-signature.result ≡ signature_at old = known.u32_at-signature.ensures.value in
+  let count : known.u16_at-count.result ≡ read_u16 old (signature_at old + 6) =
+    known.u16_at-count.ensures.value ∙ ap (λ s. read_u16 old (s + 6)) start in
+  let table : known.table.result ≡ signature_at old + 264 = omega (known.table.is, start) in
+  let directory : known.directory.result ≡ debug_directory_at old = omega (known.directory.is, start) in
+  let length-old = known.assert!len-4.ensures.value in
+  let bytes : length known.to_le_bytes.result ≡ 4 = ap length known.to_le_bytes.ensures.value in
+  let pointed : known.borrow-index.new ≡ put (entry + 24) (u32 at) old =
+    known.index.ensures.value.1
+    ∙ ap (λ l. take (entry + 24) (take (entry + 28) old) ++ l ++ drop (entry + 28) old)
+        (known.copy_from_slice.ensures.value ∙ known.to_le_bytes.ensures.value)
+    ∙ written (entry + 24) (entry + 28) (u32 at) old omega in
+  record {
+    entry_at = entry;
+    data_at = at;
+    entry_found =
+      rw (sym table, sym count, sym directory, sym known.u32_at.ensures.value)
+        (sym known.file_offset-entry.ensures.value ∙ known.in-Some.is);
+    data_found =
+      rw (sym table, sym count, sym known.u32_at-2.ensures.value)
+        (sym known.file_offset-data.ensures.value ∙ known.in-Some-file_offset.is);
+    entry_inside = omega (known.assert!if-entry-len.is, length-old);
+    data_inside = omega (
+      known.assert!if-data-len-then-data-le4294967295.is, known.assert!len-then-data-le4294967295.ensures.value);
+    changed =
+      known.end-file ∙ known.put_own_hash.ensures.value
+      ∙ ap (λ file. put (at + 4) (sha256 (put (at + 4) (zero_bytes 32) file)) file) pointed;
+  }

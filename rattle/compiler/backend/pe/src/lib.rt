@@ -4,7 +4,8 @@
 //! Writes a Windows executable: a PE32+ image for x86-64, console subsystem.
 //!
 //! It is the counterpart of the ELF writer in the linker, for the Windows target of `rfcs/0000-windows-target.md`.
-//! Nothing calls it yet. The format is Microsoft's "PE Format" specification
+//! Only an example and the tests call `write`: the linker writes its one layout with `mapped_image`, the part of this
+//! writer that is proved, whose names are here too. The format is Microsoft's "PE Format" specification
 //! (<https://learn.microsoft.com/en-us/windows/win32/debug/pe-format>), and each constant and header says which
 //! of its sections it follows.
 //!
@@ -19,27 +20,25 @@
 //! place that holds an absolute address is listed, and the loader adds the difference to it. The same input
 //! gives the same bytes: the time stamp and the checksum are 0, and there is no Rich header.
 //!
-//! `.rdata` ends in a debug directory with one entry, of type `IMAGE_DEBUG_TYPE_REPRO`, whose data is the build id: a
-//! hash of the file (see `build_id`). `write` fills it in. For an image that `mapped` lays out (its tables hold the
+//! `.rdata` ends in a debug directory with one entry, of type `IMAGE_DEBUG_TYPE_REPRO`, whose data is the build id: the
+//! SHA-256 of the file (see `mapped_image`). `write` fills it in. For an image that `mapped` lays out (its tables hold the
 //! directory), the caller joins the file and then calls [`seal`].
 
 #![targets("x86_64-linux", "x86_64-windows")]
 
-mod build_id;
-mod format;
 mod headers;
 mod imports;
 mod layout;
-pub mod mapped;
 mod relocations;
 #[cfg(test)]
 mod tests;
 
-pub use build_id::seal;
-pub use format::{FILE_ALIGNMENT, IMAGE_BASE, SECTION_ALIGNMENT};
-pub use imports::Dll;
+use mapped_image::format::DEBUG_ENTRY_BYTES;
+use mapped_image::parts::write_debug_directory;
+
+pub use mapped_image::format::{FILE_ALIGNMENT, IMAGE_BASE, SECTION_ALIGNMENT};
 pub use layout::{Layout, Part};
-pub use mapped::{Section, FLAGS_CODE, FLAGS_CONSTANTS, FLAGS_VARIABLES};
+pub use mapped_image::{mapped, seal, Dll, Section, FLAGS_CODE, FLAGS_CONSTANTS, FLAGS_VARIABLES};
 
 impl Layout {
     /// The address, in the image, of the entry for function number `function` of DLL number `dll` in `imports`.
@@ -85,7 +84,7 @@ pub fn write(
     let mut constants = rodata.to_vec();
     constants.resize(layout.debug_offset() as usize, 0);
     let debug = layout.rva(Part::Rodata) + layout.debug_offset();
-    headers::write_debug_directory(&mut constants, debug + format::DEBUG_ENTRY_BYTES);
+    write_debug_directory(&mut constants, debug + DEBUG_ENTRY_BYTES);
     pad(&mut file, &constants, layout.raw_size(Part::Rodata));
     pad(&mut file, &tables, layout.raw_size(Part::Imports));
     pad(&mut file, data, layout.raw_size(Part::Data));

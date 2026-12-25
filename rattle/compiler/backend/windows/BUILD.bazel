@@ -15,7 +15,7 @@ rattle_library(
         "//compiler/backend/link",
         "//compiler/backend/link/prune:link_prune",
         "//compiler/backend/object",
-        "//compiler/backend/pe",
+        "//compiler/backend/pe/mapped_image",
         "//compiler/backend/runtime",
         "//compiler/backend/x86/assembler",
         "//compiler/base",
