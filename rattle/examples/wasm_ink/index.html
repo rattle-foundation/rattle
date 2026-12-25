@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Ink, written in Rattle</title>
+<style>
+:root {
+  color-scheme: dark;
+  --paper: oklch(0.18 0.02 265);
+  --raised: oklch(0.24 0.025 265);
+  --line: oklch(1 0 0 / 0.1);
+  --text: oklch(0.94 0.01 90);
+  --quiet: oklch(0.76 0.02 265);
+  --amber: oklch(0.83 0.13 80);
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+}
+* { box-sizing: border-box; }
+html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--paper);
+  color: var(--text);
+  font: 400 1rem/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+}
+main { width: min(100%, 30rem); display: grid; gap: 24px; }
+header { display: grid; gap: 8px; }
+h1 { margin: 0; font-size: 1.75rem; line-height: 1.1; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+p { margin: 0; color: var(--quiet); text-wrap: pretty; max-width: 62ch; }
+canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 16px;
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+  background: var(--raised);
+  touch-action: none;
+  cursor: crosshair;
+}
+.controls { display: grid; gap: 12px; }
+.looks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; border-radius: 12px; background: var(--raised); }
+.looks label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--quiet);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.looks input { position: absolute; opacity: 0; pointer-events: none; }
+.looks label:has(input:checked) { background: oklch(1 0 0 / 0.1); color: var(--text); }
+.looks label:has(input:focus-visible) { outline: 2px solid var(--amber); outline-offset: 2px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; }
+button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 160ms var(--ease), background-color 150ms ease;
+}
+button:active { transform: scale(0.96); }
+button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  button:hover { background: oklch(1 0 0 / 0.06); }
+  .looks label:hover { color: var(--text); }
+}
+small[hidden] { display: none; }
+small { color: var(--quiet); font-size: 0.8125rem; line-height: 1.5; }
+@media (prefers-reduced-motion: reduce) { button { transition: background-color 150ms ease; } button:active { transform: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Ink</h1>
+    <p>Two chemicals feed and eat each other. A WebAssembly module that Rattle compiled does the arithmetic, and this page draws the result. Draw on it with your pointer.</p>
+  </header>
+  <canvas id="ink" width="96" height="96" role="img" aria-label="Spreading patterns of teal and amber ink. Pointer drops add ink."></canvas>
+  <div class="controls">
+    <div class="looks" role="radiogroup" aria-label="Look">
+      <label><input type="radio" name="look" value="0" checked>Spots</label>
+      <label><input type="radio" name="look" value="1">Worms</label>
+      <label><input type="radio" name="look" value="2">Maze</label>
+    </div>
+    <div class="actions">
+      <button type="button" id="pause">Pause</button>
+      <button type="button" id="drop">Add a drop</button>
+      <button type="button" id="again">Start again</button>
+    </div>
+  </div>
+  <small id="note">Starting the module.</small>
+  <small id="error" role="alert" hidden></small>
+</main>
+<script>
+const canvas = document.getElementById("ink");
+const context = canvas.getContext("2d");
+const note = document.getElementById("note");
+const pause = document.getElementById("pause");
+const quiet = matchMedia("(prefers-reduced-motion: reduce)");
+let ink, paused = quiet.matches, bytes = 0, look = 0, seed = 1;
+
+const draw = () => {
+  const { memory, pixels, side } = ink;
+  const n = side();
+  context.putImageData(new ImageData(new Uint8ClampedArray(memory.buffer, pixels(), n * n * 4), n, n), 0, 0);
+};
+const say = () => {
+  note.textContent = `The module is ${(bytes / 1024).toFixed(1)} KB and imports nothing. No theorem covers this build.`;
+};
+const begin = () => { ink.start(look, seed++); if (paused) ink.run(600); draw(); };
+const label = () => { pause.textContent = paused ? "Play" : "Pause"; };
+const frame = () => {
+  if (!paused) { ink.run(8); draw(); }
+  requestAnimationFrame(frame);
+};
+
+pause.onclick = () => { paused = !paused; label(); };
+document.getElementById("drop").onclick = () => { ink.sprinkle(); draw(); };
+document.getElementById("again").onclick = begin;
+document.querySelectorAll("input[name=look]").forEach((it) => it.onchange = () => { look = Number(it.value); begin(); });
+const at = (e) => { const r = canvas.getBoundingClientRect(); return [Math.floor((e.clientX - r.left) / r.width * 96), Math.floor((e.clientY - r.top) / r.height * 96)]; };
+canvas.onpointerdown = (e) => { canvas.setPointerCapture(e.pointerId); ink.touch(...at(e)); draw(); };
+canvas.onpointermove = (e) => { if (e.buttons) { ink.touch(...at(e)); draw(); } };
+
+fetch("ink.wasm").then((r) => r.arrayBuffer()).then((buffer) => {
+  bytes = buffer.byteLength;
+  return WebAssembly.instantiate(buffer, {});
+}).then(({ instance }) => {
+  ink = instance.exports;
+  label(); begin(); say(); requestAnimationFrame(frame);
+}).catch(() => {
+  note.hidden = true;
+  const error = document.getElementById("error");
+  error.hidden = false;
+  error.textContent = "The module could not start. Reload the page, or use a current browser.";
+});
+</script>
+</body>
+</html>
