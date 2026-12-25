@@ -40,6 +40,7 @@ use crate::call::slots::{Slot, Slots, float_register, result_register, stack_slo
 use crate::frame::{Repr, at, at_depth};
 use crate::generic;
 use crate::generic::needs;
+use crate::lowering::lower_first;
 use crate::refusal::Refusal;
 use crate::scratch::{Buffers, Scratch};
 use crate::signature::Passing;
@@ -169,7 +170,7 @@ fn assemble(
         scopes,
     } = scratch.take();
 
-    open_frame(&mut body, function);
+    open_frame(&mut body, function, scratch.has_red_zone());
     save_words(&mut body, function);
     find_own_table(&mut body, id, function, table, instantiates)?;
     save_table(&mut body, function);
@@ -223,14 +224,19 @@ fn argument_home(index: usize) -> Address
     }
 }
 
-fn open_frame(asm: &mut Assembler, function: &Function<'_>)
+fn open_frame(asm: &mut Assembler, function: &Function<'_>, has_red_zone: bool)
     requires { HasFewParameters function.now }
     ensures appends {
         Appends asm.old asm.new (OpensFrame (80 + 32 * length (map ty_of function.now.parameters)))
     }
     ensures settles { Settles asm.old asm.new }
 {
-    let bottom = frame_word(10 + 4 * count_parameters(function));
+    let words = 10 + 4 * count_parameters(function);
+    if !has_red_zone {
+        lower_first(asm, 8 * words as u32);
+        return;
+    }
+    let bottom = frame_word(words);
 
     asm.emit(Store(
         Bits64,

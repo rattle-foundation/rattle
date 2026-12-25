@@ -490,15 +490,16 @@ mod _ (at : Placement) (host : Host at.image) (floats : Floats) (constants : ℕ
         run_open_frame at {this = this known} {aim = aim} {tree = tree} frame_plan (at.base + 23)
           (record {
             fact = (has_depth, omega);
-            code = record {
-              middle = _;
-              first = code.saves;
-              rest = record {
-                middle = _;
-                first = code.bases;
-                rest = record { middle = _; first = code.opens; rest = code.checks };
-              };
-            };
+            code =
+                inl (record {
+                  middle = _;
+                  first = code.saves;
+                  rest = record {
+                    middle = _;
+                    first = code.bases;
+                    rest = record { middle = _; first = code.opens; rest = code.checks };
+                  };
+                });
           })
           λ s opened.
             let limits = bounds (this known) & opened.has_registers & opened.fits_stack in

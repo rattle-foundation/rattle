@@ -16,7 +16,8 @@ from Rattle.x64_refinement.specs.Instructions use
     Rcx, Rdx, Reg, Rsi, Rsp, Sub
 from Rattle.x64_refinement.specs.Internal.Call use IsClosed
 from Rattle.x64_refinement.specs.Internal.Codegen use
-    CheckStack, Extend, LoadTable, LoadWord, LowerStack, Read, StoreWord, size_in, small
+    CheckStack, Either, Extend, LoadTable, LoadWord, LowerStack, Read, StoreWord, size_in,
+    small
 from Rattle.x64_refinement.specs.Internal.Frame use
     IsMate, Plan, Repr, SparesAreClosed, above, below, deeper, home, is_lent, is_pooled, local_repr,
     locals_depth, minus, no_repr, open_repr, own_signature, passing_of, plus, pool_of, pool_size,
@@ -46,6 +47,14 @@ is_by_address _ = false
 abbrev pub is_open : Repr → Bool
 is_open (open_repr _) = true
 is_open _ = false
+
+-- Opens a frame, and writes nothing before `rsp` is below it.
+abbrev pub LowerFirst : (size : ℕ) → Fragment
+LowerFirst size =
+    Is (Lea Rax (below Rsp (size + 8)))
+    ▹ LowerStack Rax
+    ▹ StoreWord (above Rsp size) Rbp
+    ▹ Is (Lea Rbp (above Rsp size))
 
 mod _ (plan : Plan) where
   abbrev pub local_passing : Local → Passing
@@ -146,20 +155,28 @@ mod _ (plan : Plan) where
   abbrev pub fixed_size : ℕ
   fixed_size = deeper plan.greatest_depth 0 16
 
+  -- For a system that may write below `rsp` at any moment, as Windows does.
+  abbrev pub OpenAbove : Fragment
+  OpenAbove = Given (fixed_size + 8 ≤ 2 ^ 31) (LowerFirst fixed_size)
+
   -- A thunk's frame is small, so it may test afterwards.
   abbrev pub OpenFrame : Fragment
   OpenFrame = Given ((locals_depth plan ≤ plan.greatest_depth) × (fixed_size ≤ 2 ^ 31)) (
-      StoreWord (below Rsp 8) Rbp
-      ▹ Is (Lea Rbp (below Rsp 8))
-      ▹ Is (Lea Rsp (below Rbp fixed_size))
-      ▹ CheckStack)
+      Either
+        (StoreWord (below Rsp 8) Rbp
+          ▹ Is (Lea Rbp (below Rsp 8))
+          ▹ Is (Lea Rsp (below Rbp fixed_size))
+          ▹ CheckStack)
+        OpenAbove)
 
   abbrev pub OpenAnyFrame : Fragment
   OpenAnyFrame = Given ((locals_depth plan ≤ plan.greatest_depth) × (fixed_size ≤ 2 ^ 31)) (
-      StoreWord (below Rsp 8) Rbp
-      ▹ Is (Lea Rbp (below Rsp 8))
-      ▹ Is (Lea Rax (below Rbp fixed_size))
-      ▹ LowerStack Rax)
+      Either
+        (StoreWord (below Rsp 8) Rbp
+          ▹ Is (Lea Rbp (below Rsp 8))
+          ▹ Is (Lea Rax (below Rbp fixed_size))
+          ▹ LowerStack Rax)
+        OpenAbove)
 
   abbrev pub SaveRegisters : Fragment
   SaveRegisters =

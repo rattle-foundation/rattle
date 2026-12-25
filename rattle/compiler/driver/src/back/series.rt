@@ -41,6 +41,7 @@ pub fn code(
 
 fn in_series(session: &Session, batches: &[Arc<Checked>]) -> Option<Vec<Arc<Compiled>>> {
     let mut scratch = session.passes.scratches.take();
+    scratch.codegen.set_red_zone(!session.passes.is_windows);
     let compiled = compile_all(session, batches, &mut scratch.codegen);
     session.passes.scratches.give_back(scratch);
     compiled

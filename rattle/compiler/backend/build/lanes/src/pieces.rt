@@ -220,6 +220,7 @@ where
 
 fn drain<B: ProvedBackend>(queue: &Queue, context: &Context, backend: &mut B) -> Vec<Outcome> {
     let (mut all, mut scratch) = (Vec::new(), Scratch::with_copies(context.copies.clone()));
+    scratch.set_red_zone(context.has_red_zone);
     while let Some(next) = queue.claim() {
         all.push(Outcome {
             position: next.position,

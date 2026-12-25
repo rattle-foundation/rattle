@@ -181,6 +181,8 @@ pub struct Passes {
     pub(crate) mode: Mode,
     pub(crate) limits: CompilationConfig,
     pub(crate) effort: EffortConfig,
+    /// Windows may overwrite what is below `rsp`, so its code uses nothing there.
+    pub(crate) is_windows: bool,
     /// The crate as it last resolved with no errors. It starts out with no items.
     pub(crate) scope: Scope,
     /// A query that uses this also reads the batch, which changes if the item leaves it.
@@ -198,6 +200,7 @@ impl Passes {
             mode,
             limits,
             effort,
+            is_windows: false,
             scope: Scope::empty(krate, limits, effort),
             batch_of: Shards::empty(),
             scratches: Scratches::new(),
@@ -318,6 +321,7 @@ impl Queries<Building<'_>> for Passes {
             )),
             Key::Code(id) => {
                 let mut scratch = passes.scratches.take();
+                scratch.codegen.set_red_zone(!passes.is_windows);
                 let compiled = back::code(passes, &mut scratch.codegen, db, id);
                 passes.scratches.give_back(scratch);
                 Value::Code(Arc::new(compiled?))

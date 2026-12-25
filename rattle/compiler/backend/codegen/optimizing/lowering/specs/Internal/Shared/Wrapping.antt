@@ -53,6 +53,7 @@ wrapper_of it = record {
   has_slots = it.has_steps;
   saved = map place_from it.saved;
   stack_words = it.stack_words;
+  has_red_zone = it.has_red_zone;
   buffers = map (λ _. 0) it.buffers;
   chains = map (λ _. []) it.chains;
   buffer_homes = map home_of it.buffers;
@@ -144,6 +145,7 @@ sets_nothing_aside frame = eqb (length frame.buffers.owners) 0 && eqb (length fr
 mod _ (id : FunctionId) (parameters : List Place) (frame : Frame) (slots : Slots)
     (code : Code) where
   pub record IsWrapperOf : Type 0 where
+    pub has_red_zone : Bool
     pub saved : List Place
     pub are_saved : AreSaved parameters saved
     pub buffer_homes : List Home
@@ -157,6 +159,7 @@ mod _ (id : FunctionId) (parameters : List Place) (frame : Frame) (slots : Slots
             has_slots = ltb 0 (slot_count slots);
             saved = saved;
             stack_words = stack_words parameters;
+            has_red_zone = has_red_zone;
             buffers = frame.buffers.terms;
             chains = chains_of frame.chains;
             buffer_homes = buffer_homes;

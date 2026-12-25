@@ -30,7 +30,7 @@ mod typing;
 mod value;
 mod vector;
 
-pub use function::{Lowered, lower, lower_by};
+pub use function::{Lowered, lower, lower_by, lower_for};
 
 /// Why a function is left to the one-pass backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

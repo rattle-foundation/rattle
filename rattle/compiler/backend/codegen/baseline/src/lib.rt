@@ -14,6 +14,7 @@ mod function;
 mod generic;
 mod intrinsic;
 mod long;
+mod lowering;
 mod memory;
 mod number;
 mod place;
@@ -29,6 +30,7 @@ mod value;
 mod vector;
 
 pub use function::{Compiled, can_start, compile};
+pub use lowering::lower_first;
 pub use memory::routines::{compare_routine, copy_routine, fill_routine};
 pub use number::remainder::remainder_routine;
 pub use place::run::Run;

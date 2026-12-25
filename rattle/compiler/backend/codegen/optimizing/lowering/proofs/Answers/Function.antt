@@ -230,17 +230,17 @@ function-impl-Lowering-a-value-size-size-requires known =
     has_small_size known.args.self.old.layouts.now _ _ known.shape.ensures.value
       (omega only (rw known.in-WideConstant.is at known.requires.2))
 
-pub function-lower-cuts-cuts-requires-clause-room :
-    goal.function-lower-cuts-cuts-requires-clause-room-goal
-function-lower-cuts-cuts-requires-clause-room known =
+pub function-lower_for-cuts-cuts-requires-clause-room :
+    goal.function-lower_for-cuts-cuts-requires-clause-room-goal
+function-lower_for-cuts-cuts-requires-clause-room known =
     let (_, _, parameters, variables) =
       known.requires (omega only known.if-parameter_count-gt0.is) in
     rw (known.deref.ensures.value, known.local_types.ensures.value)
       (have_room _ _ (given_layouts _ _ _ parameters variables)
         (known.objection.ensures.value known.in-None.is))
 
-pub function-lower-returns : goal.function-lower-returns-goal
-function-lower-returns known = λ lowered same.
+pub function-lower_for-returns : goal.function-lower_for-returns-goal
+function-lower_for-returns known = λ lowered same.
     let plain = known.in_ok-lowered.field-0 in
     let parts : (lowered.graph ≡ plain.graph)
         × (lowered.wrapper ≡ plain.wrapper)
@@ -249,8 +249,8 @@ function-lower-returns known = λ lowered same.
     rw (parts.0, parts.1, parts.2)
       (known.lower_by-lowered.ensures.value plain known.in_ok-lowered.is)
 
-pub function-lower-lower_by-requires : goal.function-lower-lower_by-requires-goal
-function-lower-lower_by-requires known =
+pub function-lower_for-lower_by-requires : goal.function-lower_for-lower_by-requires-goal
+function-lower_for-lower_by-requires known =
     let function = known.args.function.now in
     let one_each : length known.plan_for-plan.result.spots
         ≡ length (function.parameters ++ function.variables) =
@@ -265,8 +265,8 @@ function-lower-lower_by-requires known =
       given_layout _ _ result, known.requires, one_each,
       omega only (one_each, known.objection.ensures.few known.in-None.is))
 
-pub function-lower-lower_by-lowered-requires : goal.function-lower-lower_by-lowered-requires-goal
-function-lower-lower_by-lowered-requires known =
+pub function-lower_for-lower_by-lowered-requires : goal.function-lower_for-lower_by-lowered-requires-goal
+function-lower_for-lower_by-lowered-requires known =
     let function = known.args.function.now in
     let one_each : length known.plain_for-plain.result.spots
         ≡ length (function.parameters ++ function.variables) =

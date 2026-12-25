@@ -40,6 +40,7 @@ use limits::{MAX_OFFSET, MAX_SHARED_BUFFERS};
 use mir::{Generics, TermIndex};
 use object::{Code, Runtime, Symbol};
 use tables::{ALIGN_LOG, FIRST_SLOT, INFO, Routine, SIZE};
+use x64_backend::lower_first;
 
 /// Where the list has the function's own table.
 pub const TABLE_OFFSET: i32 = -8;
@@ -75,6 +76,8 @@ pub struct Wrapper {
     pub has_steps: bool,
     pub saved: Vec<Saved>,
     pub stack_words: u32,
+    /// Whether the code may use the bytes just below `rsp`. Windows may overwrite them at any moment.
+    pub has_red_zone: bool,
     /// These two say where the descriptor has each type.
     pub buffers: Vec<i32>,
     pub chains: Vec<Offsets>,
@@ -327,7 +330,7 @@ fn close_frame(asm: &mut Assembler)
 fn list_size(it: &Wrapper) -> u32
     requires { IsSmall it.now }
     ensures value { result ≡ spec.list_size (wrapper_of it.now) }
-    ensures small { result ≤ MAX_OFFSET }
+    ensures small { result + 8 ≤ MAX_OFFSET }
 {
     (descriptor_depth(it) + 8 + 8 * it.saved.len() as u32 + 15) / 16 * 16
 }
@@ -337,10 +340,15 @@ fn open_list(asm: &mut Assembler, it: &Wrapper)
     ensures appends { Appends asm.old asm.new (spec.OpenList (wrapper_of it.now)) }
     ensures settles { SettlesWithin asm.old asm.new 256 }
 {
-    asm.emit(Store(Bits64, at(Rsp, -8), Rbp));
-    asm.emit(Lea(Rbp, at(Rsp, -8)));
-    asm.emit(Lea(Rax, in_list(list_size(it))));
-    lower_stack(asm, Rax);
+    let size = list_size(it);
+    if it.has_red_zone {
+        asm.emit(Store(Bits64, at(Rsp, -8), Rbp));
+        asm.emit(Lea(Rbp, at(Rsp, -8)));
+        asm.emit(Lea(Rax, in_list(size)));
+        lower_stack(asm, Rax);
+    } else {
+        lower_first(asm, size);
+    }
 }
 
 fn borrow_registers(asm: &mut Assembler, it: &Wrapper)

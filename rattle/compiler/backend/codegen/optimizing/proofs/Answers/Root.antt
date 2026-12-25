@@ -34,7 +34,7 @@ compile-returns-clause-is_compiled known = bridge.but known.len.result (
       (o3_is_correct known.args.id known.args.function.now known.args.layouts.now
           known.args.signatures.now known.in-Ok.field-0.graph known.in-Ok.field-0.wrapper
           known.in-Ok-optimize.field-0 _ _
-          ((rw known.in-Ok.is at known.lower-lowered.ensures.value) _ refl)
+          ((rw known.in-Ok.is at known.lower_for-lowered.ensures.value) _ refl)
           (rw known.in-Ok-optimize.is at known.optimize.ensures).optimizes
           known.join-code.ensures.joins
           (omega only (known.join-code.ensures.has_second,

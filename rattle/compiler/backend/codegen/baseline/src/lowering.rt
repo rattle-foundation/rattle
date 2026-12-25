@@ -1,0 +1,34 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Opening a frame with nothing below `rsp`, for Windows, which may overwrite that at any moment.
+
+ghost { from Rattle.assembler.specs.Assembler use Appends, Given };
+ghost { from Rattle.assembler.specs.Labels use SettlesWithin };
+ghost { from Rattle.limits.specs.TheConstants use MAX_OFFSET };
+ghost { from Rattle.x64_refinement.specs.Internal.Prologue use LowerFirst };
+
+use crate::frame::at;
+use assembler::Instruction::*;
+use assembler::Register::*;
+use assembler::RelativeOp::JumpIf;
+use assembler::Source::Reg;
+use assembler::Width::Bits64;
+use assembler::{AluOp, Assembler, Condition};
+use limits::MAX_OFFSET;
+use object::{Runtime, Symbol};
+
+/// It leaves what the usual way leaves: `rbp` is at its saved value, and `rsp` is `size` bytes below
+/// that. It changes `rax`.
+pub fn lower_first(asm: &mut Assembler, size: u32)
+    requires { size + 8 ≤ MAX_OFFSET }
+    ensures appends { Appends asm.old asm.new (Given (size + 8 ≤ 2 ^ 31) (LowerFirst size)) }
+    ensures settles { SettlesWithin asm.old asm.new 224 }
+{
+    asm.emit(Lea(Rax, at(Rsp, -(size as i32 + 8))));
+    asm.emit(Alu(AluOp::Cmp, Rax, Reg(R15)));
+    asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
+    asm.emit(Mov(Rsp, Reg(Rax)));
+    asm.emit(Store(Bits64, at(Rsp, size as i32), Rbp));
+    asm.emit(Lea(Rbp, at(Rsp, size as i32)));
+}

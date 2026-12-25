@@ -105,6 +105,11 @@ where
         context.use_copies(crate::exposed::usable(rewrite.exposed(), &parts, rewrite.limits()));
     }
 
+    // The baseline generator makes the thunks, and the functions that O3 declines.
+    if workers.iter().any(|worker| worker.red_zone() == 0) {
+        context.forbid_red_zone();
+    }
+
     let mut backends = generate::take(Generator::Optimizing, workers);
     let code = lanes::each_crate(&parts, &context, &mut backends, pool);
     let report = generate::put_back(backends, workers);

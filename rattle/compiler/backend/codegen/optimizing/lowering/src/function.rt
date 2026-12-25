@@ -144,11 +144,33 @@ where
             lowered.slots
     }
 {
+    lower_for(id, function, layouts, signatures, true)
+}
+
+/// As `lower`, for code that may keep something just below `rsp` only if `has_red_zone`.
+pub fn lower_for<'a, level l>(
+    id: ItemId,
+    function: &'a Function<'a>,
+    layouts: &'a Layouts<'a>,
+    signatures: &'a Signatures<'a>,
+    has_red_zone: bool,
+) -> Result<Lowered, Declined>
+where
+    l >= 1,
+    logic l
+    requires { MayLower function.now layouts.now }
+    ensures {
+        (lowered : Lowered)
+        → result ≡ Ok lowered
+        → Lowers id function.now layouts.now signatures.now lowered.graph lowered.wrapper
+            lowered.slots
+    }
+{
     if let Some(reason) = typing::objection(function, layouts, signatures) {
         return Err(reason);
     }
     if function.generics.parameter_count > 0 {
-        return crate::shared::lower_shared(id, function, layouts, signatures);
+        return crate::shared::lower_shared(id, function, layouts, signatures, has_red_zone);
     }
 
     let cuts = pieces::cuts(layouts, &local_types(function));

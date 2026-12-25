@@ -26,7 +26,7 @@ from Rattle.x64_refinement.specs.Internal.Frame use
     Plan, Repr, above, all_types, below, depth_after, home, home_size, local_repr, locals_depth,
     own_signature, plus, result_home, scalar_repr
 from Rattle.x64_refinement.specs.Internal.Prologue use
-    ExtendIfScalar, Fetch, OpenAnyFrame, OpenFrame, Receive, ReceiveAs, ReceiveFirst, SaveRegisters,
+    ExtendIfScalar, Fetch, LowerFirst, OpenAnyFrame, OpenFrame, Receive, ReceiveAs, ReceiveFirst, SaveRegisters,
     fixed_size, is_by_address, local_passing, taken_by
 from Rattle.x64_refinement.specs.Lemmas.Activation use
     Activation, Aim, At, CanRead, CanWrite, DescribedIn, Heap, MayBuild, Reserves, at_address,
@@ -336,45 +336,96 @@ mod _ {linked : Linked} (this : Activation linked) (plan : Plan) where
 
 mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {tree : Computation}
     (plan : Plan) {from : ℕ} (to : ℕ) where
+  -- Nothing is written before `rsp` is below it.
+  pub run_lower_first :
+      (locals_depth plan ≤ plan.greatest_depth) × (fixed_size plan + 8 ≤ 2 ^ 31)
+      → LowerFirst (fixed_size plan) at from to
+      → ((s : Core) → IsOpen this plan (kept s) (incoming s) → At aim tree (first_heap this) to s)
+      → At aim tree (first_heap this) from (entry_core this)
+  run_lower_first fits code rest =
+      let entry = entry_core this in
+      let size = fixed_size plan in
+      let lower = set_register Rax (effective (below Rsp (size + 8)) entry) entry in
+      let is_lower : lower.register Rax ≡ wrap (entry.register Rsp + 2 ^ 64 - (size + 8)) =
+        below_wraps Rsp (size + 8) entry (omega only fits) in
+      go code.first tt tt refl (
+        run_lower_stack at code.rest.middle {s = lower} Rax (entry.register Rsp) (size + 8)
+          code.rest.first (refl, omega only (bounds this), omega only fits, is_lower)
+          (λ _. frame_overflows refl)
+          λ flags has_room.
+            let lowered = set_register Rsp (lower.register Rax) (set_flags flags lower) in
+            let base = effective (above Rsp size) lowered in
+            let has_rsp : lower.register Rax + size ≡ frame_base this =
+              omega only (is_lower, has_room, fits, bounds this) in
+            let is_base : base ≡ frame_base this = omega only (has_rsp, bounds this) in
+            let saved = set_bytes 8 base (entry.register Rbp) lowered in
+            go code.rest.rest.first tt
+              (write_private this (first_heap this) base 8 λ a inside.
+                is_free this a
+                  (omega only (is_base, bounds this,
+                    this.is_entry.is_call.passes.is_above_limit, inside)))
+              refl
+              (go code.rest.rest.rest tt tt refl (
+                rest (set_register Rbp base saved) (record {
+                  fits_stack = (fits.0, omega only fits, omega only (has_room, bounds this));
+                  has_registers = (has_rsp, is_base);
+                  keeps_others = refl;
+                  keeps_incoming = refl;
+                  saves_rbp =
+                      subst (λ a. load 8 a saved.bytes ≡ entry.register Rbp) is_base
+                        (omega only (load-stored 8 base (entry.register Rbp) entry.bytes,
+                          this.host.follows.are_words this.start.cpu.registers Rbp));
+                  writes = λ a.
+                      omega only
+                        (stored_or_same 8 base (entry.register Rbp) entry.bytes a, is_base,
+                          has_rsp);
+                }))))
+
+mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {tree : Computation}
+    (plan : Plan) {from : ℕ} (to : ℕ) where
   pub run_open_frame :
       OpenFrame plan at from to
       → ((s : Core) → IsOpen this plan (kept s) (incoming s) → At aim tree (first_heap this) to s)
       → At aim tree (first_heap this) from (entry_core this)
-  run_open_frame given rest =
-      let code = given.code in
-      let may = may_lower this plan given.fact in
-      go code.first tt
-        (write_private this (first_heap this) (new_base this plan) 8 λ a inside.
-          is_free this a
-            (omega only (bounds this, this.is_entry.is_call.passes.is_above_limit, inside)))
-        refl
-        (go code.rest.first tt tt refl (
-          go code.rest.rest.first tt tt refl (
-            run_check_stack at to
-              {s = set_register Rsp (new_bottom this plan) (with_base this plan)} (frame_base this)
-              (fixed_size plan) code.rest.rest.rest (refl, may.0, may.1, may.2)
-              (λ _. frame_overflows refl)
-              λ _ has_room. rest _ (is_now_open this plan given.fact has_room))))
+  run_open_frame given rest = elim given.code [
+    | inl code ↦
+        let may = may_lower this plan given.fact in
+        go code.first tt
+          (write_private this (first_heap this) (new_base this plan) 8 λ a inside.
+            is_free this a
+              (omega only (bounds this, this.is_entry.is_call.passes.is_above_limit, inside)))
+          refl
+          (go code.rest.first tt tt refl (
+            go code.rest.rest.first tt tt refl (
+              run_check_stack at to
+                {s = set_register Rsp (new_bottom this plan) (with_base this plan)}
+                (frame_base this) (fixed_size plan) code.rest.rest.rest
+                (refl, may.0, may.1, may.2) (λ _. frame_overflows refl)
+                λ _ has_room. rest _ (is_now_open this plan given.fact has_room))))
+    | inr code ↦ run_lower_first at plan to (given.fact.0, code.fact) code.code rest
+  ]
 
   pub run_open_any_frame :
       OpenAnyFrame plan at from to
       → ((s : Core) → IsOpen this plan (kept s) (incoming s) → At aim tree (first_heap this) to s)
       → At aim tree (first_heap this) from (entry_core this)
-  run_open_any_frame given rest =
-      let code = given.code in
-      let may = may_lower this plan given.fact in
-      go code.first tt
-        (write_private this (first_heap this) (new_base this plan) 8 λ a inside.
-          is_free this a
-            (omega only (bounds this, this.is_entry.is_call.passes.is_above_limit, inside)))
-        refl
-        (go code.rest.first tt tt refl (
-          go code.rest.rest.first tt tt refl (
-            run_lower_stack at to
-              {s = set_register Rax (new_bottom this plan) (with_base this plan)} Rax
-              (frame_base this) (fixed_size plan) code.rest.rest.rest (refl, may.0, may.1, may.2)
-              (λ _. frame_overflows refl)
-              λ _ has_room. rest _ (is_now_open this plan given.fact has_room))))
+  run_open_any_frame given rest = elim given.code [
+    | inl code ↦
+        let may = may_lower this plan given.fact in
+        go code.first tt
+          (write_private this (first_heap this) (new_base this plan) 8 λ a inside.
+            is_free this a
+              (omega only (bounds this, this.is_entry.is_call.passes.is_above_limit, inside)))
+          refl
+          (go code.rest.first tt tt refl (
+            go code.rest.rest.first tt tt refl (
+              run_lower_stack at to
+                {s = set_register Rax (new_bottom this plan) (with_base this plan)} Rax
+                (frame_base this) (fixed_size plan) code.rest.rest.rest
+                (refl, may.0, may.1, may.2) (λ _. frame_overflows refl)
+                λ _ has_room. rest _ (is_now_open this plan given.fact has_room))))
+    | inr code ↦ run_lower_first at plan to (given.fact.0, code.fact) code.code rest
+  ]
 
   mod _ {s : Core} (is_opened : IsOpen this plan (kept s) (incoming s)) where
     pub run_save : (target : Address) (r : Register) (address : ℕ)

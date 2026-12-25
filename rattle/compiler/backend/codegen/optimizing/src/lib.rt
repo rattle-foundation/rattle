@@ -67,7 +67,7 @@ where
         return Err(Declined::CannotStart);
     }
 
-    let lowered = to_mid::lower(id, function, layouts, signatures);
+    let lowered = to_mid::lower_for(id, function, layouts, signatures, options.red_zone > 0);
     let Lowered {
         graph,
         wrapper,

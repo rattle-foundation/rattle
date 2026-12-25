@@ -31,6 +31,7 @@ from Rattle.x64_refinement.specs.Internal.Codegen use
     CheckStack, JumpWhen, LowerStack, StoreWord, info_in, size_in, small
 from Rattle.x64_refinement.specs.Internal.Frame use above, below, deeper, minus
 from Rattle.x64_refinement.specs.Internal.Generic use CallRoutine, UnlessFilled, starting
+from Rattle.x64_refinement.specs.Internal.Prologue use LowerFirst
 from Rattle.x64_refinement.specs.Linking use signature_in
 from RattleDenotation.Context use Context, has_type, type_layout
 from RattleDenotation.Denotation use can_start
@@ -62,6 +63,7 @@ pub record Wrapper : Type 0 where
   pub has_slots : Bool
   pub saved : List Place  -- the registers that bring arguments
   pub stack_words : ℕ
+  pub has_red_zone : Bool  -- whether the code may use the 128 bytes below `rsp`
   pub buffers : List TermIndex
   pub chains : List Chain
   -- Where the function's table has their types' tables.
@@ -153,12 +155,16 @@ abbrev pub MakeRoom : (words : ℕ) → Fragment
 MakeRoom words = When (ltb 0 words) (Is (Alu Sub Rsp (small (8 * words))))
 
 mod _ (it : Wrapper) where
+  -- Both leave the same frame.
   abbrev pub OpenList : Fragment
-  OpenList = Given (list_size it ≤ 2 ^ 31) (
-      StoreWord (below Rsp 8) Rbp
-      ▹ Is (Lea Rbp (below Rsp 8))
-      ▹ Is (Lea Rax (below Rbp (list_size it)))
-      ▹ LowerStack Rax)
+  OpenList =
+      cond it.has_red_zone
+        (Given (list_size it ≤ 2 ^ 31) (
+          StoreWord (below Rsp 8) Rbp
+          ▹ Is (Lea Rbp (below Rsp 8))
+          ▹ Is (Lea Rax (below Rbp (list_size it)))
+          ▹ LowerStack Rax))
+        (Given (list_size it + 8 ≤ 2 ^ 31) (LowerFirst (list_size it)))
 
   abbrev pub FillSlots : Fragment
   FillSlots = UnlessFilled Rax (below R10 16) (

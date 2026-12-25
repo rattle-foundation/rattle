@@ -3,8 +3,9 @@
 
 -- What the slots of a call and the table routines stand for in the refinement's specs.
 
-from Prim.Native.Nat use ℕ
-from Rattle.assembler.specs.Assembler use Binds, Fragment, Is, Nothing, When, WithLabel, ◌▹◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Assembler use
+    Binds, Fragment, Given, Is, Nothing, When, WithLabel, ◌▹◌
 from Rattle.assembler.types use
     instruction-Instruction as Instruction, instruction-Register as Register,
     instruction-Source as Source
@@ -12,11 +13,11 @@ from Rattle.mir.types use rvalue-GenericArg as Argument
 from Rattle.x64_backend.types use call-slots-Slot as Slot, call-slots-Slots as Slots
 use Rattle.x64_refinement.specs.Convention
 from Rattle.x64_refinement.specs.Internal.Call use SkipUnlessScalar
-from Rattle.x64_refinement.specs.Internal.Codegen use LowerStack, Read, StoreWord
+from Rattle.x64_refinement.specs.Internal.Codegen use Either, LowerStack, Read, StoreWord
 from Rattle.x64_refinement.specs.Internal.Frame use
     Plan, above, below, home, is_lent, is_pooled, local_repr
 from Rattle.x64_refinement.specs.Internal.Prologue use
-    AllocateIfOpen, ReserveRoom, SetUpMember, is_by_address, local_passing
+    AllocateIfOpen, LowerFirst, ReserveRoom, SetUpMember, is_by_address, local_passing
 from native.Bool use ltb
 from native.List use get_or
 from std.Bool use cond, ◌&&◌
@@ -45,10 +46,12 @@ LoadIfScalar plan term to = WithLabel λ label.
 -- `OpenAnyFrame`, with the size as an argument.
 abbrev pub OpenFrameOf : (size : ℕ) → Fragment
 OpenFrameOf size =
-    StoreWord (below Register.Rsp 8) Register.Rbp
-    ▹ Is (Instruction.Lea Register.Rbp (below Register.Rsp 8))
-    ▹ Is (Instruction.Lea Register.Rax (below Register.Rbp size))
-    ▹ LowerStack Register.Rax
+    Either
+      (StoreWord (below Register.Rsp 8) Register.Rbp
+        ▹ Is (Instruction.Lea Register.Rbp (below Register.Rsp 8))
+        ▹ Is (Instruction.Lea Register.Rax (below Register.Rbp size))
+        ▹ LowerStack Register.Rax)
+      (Given (size + 8 ≤ 2 ^ 31) (LowerFirst size))
 
 -- `PlaceLocal` and `SetUp`, with the number of parameters as an argument.
 abbrev pub PlaceWith : Plan → (parameters local : ℕ) → Fragment

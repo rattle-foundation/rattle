@@ -76,7 +76,7 @@ pub fn thunk(
         homes,
         scopes,
     } = scratch.take();
-    write(&mut body, id, function, layouts, &moves);
+    write(&mut body, id, function, layouts, &moves, scratch.has_red_zone());
     let Ok(code) = body.finish() else {
         return None;
     };
@@ -95,6 +95,7 @@ fn write(
     function: &Function<'_>,
     layouts: &Layouts<'_>,
     moves: &[Move],
+    has_red_zone: bool,
 )
     requires { HasFewParameters function.now × spec.Every CanWrite moves.now }
     ensures has_bytes { IsValid asm.new → 0 < length asm.new.code.bytes }
@@ -112,7 +113,7 @@ fn write(
         asm.refer(Jump, Symbol::Function(id));
         return;
     }
-    open_frame(asm, function);
+    open_frame(asm, function, has_red_zone);
     make_words(asm, moves);
     asm.refer(Call, Symbol::Function(id));
     leave(asm, function, way);

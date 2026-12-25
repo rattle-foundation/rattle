@@ -24,8 +24,9 @@ from Rattle.o3_rules.specs.Lemmas.Wrapper.Storage use
     IsInScope, IsStoring, others_of, run_take_chains
 from Rattle.o3_rules.specs.Lemmas.Wrapper.Terms use IsOwnTable
 from Rattle.o3_tracking.specs.Shared.Wrapper use
-    AreAsked, AreEachAsked, Chain, CloseFrame, EachWord, Save, TakeStorage, Wrapper, WrapperCode,
-    borrowed, buffers_size, can_save, chain_start, descriptor_depth, has_storage, list_size
+    AreAsked, AreEachAsked, Chain, CloseFrame, EachWord, OpenList, Save, TakeStorage, Wrapper,
+    WrapperCode, borrowed, buffers_size, can_save, chain_start, descriptor_depth, has_storage,
+    list_size
 from Rattle.x64_refinement.specs.Convention use callee_saved
 from Rattle.x64_refinement.specs.Instructions use
     R10, R11, R8, R9, Rax, Rbp, Rcx, Rdi, Rdx, Ret, Rsi, Rsp
@@ -39,8 +40,8 @@ from Rattle.x64_refinement.specs.Lemmas.Invariant use arguments_top, bounds, dep
 from Rattle.x64_refinement.specs.Lemmas.Operands use run_check_stack
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Locals use same_word_at
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Opening use
-    Incoming, first_frame, first_heap, frame_after_writes, incoming, is_free, read_private,
-    run_open_any_frame, stored_or_same
+    Incoming, IsOpen, first_frame, first_heap, frame_after_writes, incoming, is_free, read_private,
+    run_lower_first, run_open_any_frame, stored_or_same
 from Rattle.x64_refinement.specs.Lemmas.Prologue.Parameters use ◌&◌
 from Rattle.x64_refinement.specs.Lemmas.Tables.Reading use reads_at, run_load_known
 from Rattle.x64_refinement.specs.Lemmas.Tables.Routines use IsRunning
@@ -428,45 +429,61 @@ mod _ (at : Placement) {this : Activation at.image} {it : Wrapper} {aim : Aim th
       greatest_depth = descriptor_depth it + 8 + 8 * length it.saved;
     }
 
+    -- From the frame on.
+    opens : (s : Core)
+        → IsOpen this list_plan (kept s) (incoming s)
+        → At aim tree (first_heap this) code.code.middle s
+    opens s opened =
+        let opening = code.code in
+        let limits = bounds this & opened.has_registers & opened.fits_stack in
+        let framed : IsFramed this it this.start.tables (frame_of s) = record {
+          has_list = (opened.fits_stack.2, opened.fits_stack.1);
+          rbp = opened.has_registers.1;
+          others = opened.keeps_others;
+          updates = no_updates;
+          in_frame = frame_after_writes (first_frame this) s.bytes λ a. elim (opened.writes a) [
+            | inl same ↦ inl same
+            | inr inside ↦ inr (is_free this a (omega only (inside, limits)),
+                inl (omega only (inside, limits)))
+          ];
+          saves_rbp = opened.saves_rbp;
+          keeps_above = λ a above. omega only (opened.writes a, above);
+        } in
+        let rsp : s.register Rsp ≡ bottom this it = omega only limits in
+        let Saving = λ (b : Bool).
+          When b (EachWord Save (descriptor_depth it) (borrowed it)) at opening.middle
+            opening.rest.middle in
+        by_test (has_storage it)
+          (λ has.
+            let saving = subst Saving has opening.rest.first in
+            run_store s framed _ (omega only) R10 saving.first (omega only) λ bytes now _ first.
+              run_store (record s { bytes = bytes }) now _ (omega only) R11 saving.rest.first
+                (omega only)
+                λ last later more second. at_address saving.rest.rest (
+                  finds (record s { bytes = last }) later (rsp, opened.keeps_incoming)
+                    λ _.
+                      (still_has this it more _ _ (omega only framed.has_list)
+                            (inl (omega only)) first
+                          ∙ ap (λ (own : Incoming). own.r10) opened.keeps_incoming,
+                        second ∙ ap (λ (own : Incoming). own.r11) opened.keeps_incoming)))
+          λ has_none. at_address (subst Saving has_none opening.rest.first) (
+            finds s framed (rsp, opened.keeps_incoming) λ has. absurd (cc only (has, has_none)))
+
     pub run_wrapper : At aim tree (first_heap this) from (entry_core this)
     run_wrapper =
         let opening = code.code in
-        run_open_any_frame at {this = this} {aim = aim} {tree = tree} list_plan opening.middle
-          (record {
-            fact = (omega only (depth_after-zero list_plan), omega only opening.first.fact);
-            code = opening.first.code;
-          })
-          λ s opened.
-            let limits = bounds this & opened.has_registers & opened.fits_stack in
-            let framed : IsFramed this it this.start.tables (frame_of s) = record {
-              has_list = (opened.fits_stack.2, opening.first.fact);
-              rbp = opened.has_registers.1;
-              others = opened.keeps_others;
-              updates = no_updates;
-              in_frame = frame_after_writes (first_frame this) s.bytes λ a. elim (opened.writes a) [
-                | inl same ↦ inl same
-                | inr inside ↦ inr (is_free this a (omega only (inside, limits)),
-                    inl (omega only (inside, limits)))
-              ];
-              saves_rbp = opened.saves_rbp;
-              keeps_above = λ a above. omega only (opened.writes a, above);
-            } in
-            let rsp : s.register Rsp ≡ bottom this it = omega only limits in
-            let Saving = λ (b : Bool).
-              When b (EachWord Save (descriptor_depth it) (borrowed it)) at opening.middle
-                opening.rest.middle in
-            by_test (has_storage it)
-              (λ has.
-                let saving = subst Saving has opening.rest.first in
-                run_store s framed _ (omega only) R10 saving.first (omega only) λ bytes now _ first.
-                  run_store (record s { bytes = bytes }) now _ (omega only) R11 saving.rest.first
-                    (omega only)
-                    λ last later more second. at_address saving.rest.rest (
-                      finds (record s { bytes = last }) later (rsp, opened.keeps_incoming)
-                        λ _.
-                          (still_has this it more _ _ (omega only framed.has_list)
-                                (inl (omega only)) first
-                              ∙ ap (λ (own : Incoming). own.r10) opened.keeps_incoming,
-                            second ∙ ap (λ (own : Incoming). own.r11) opened.keeps_incoming)))
-              λ has_none. at_address (subst Saving has_none opening.rest.first) (
-                finds s framed (rsp, opened.keeps_incoming) λ has. absurd (cc only (has, has_none)))
+        let Opening = λ (b : Bool).
+          OpenList (record it { has_red_zone = b }) at from opening.middle in
+        by_test it.has_red_zone
+          (λ has.
+            let first = subst Opening has opening.first in
+            run_open_any_frame at {this = this} {aim = aim} {tree = tree} list_plan opening.middle
+              (record {
+                fact = (omega only (depth_after-zero list_plan), omega only first.fact);
+                code = inl first.code;
+              })
+              opens)
+          λ has_none.
+            let first = subst Opening has_none opening.first in
+            run_lower_first at {this = this} {aim = aim} {tree = tree} list_plan opening.middle
+              (omega only (depth_after-zero list_plan), omega only first.fact) first.code opens

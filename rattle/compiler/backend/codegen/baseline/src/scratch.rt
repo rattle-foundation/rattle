@@ -14,6 +14,7 @@ use recipes::Slots;
 pub struct Scratch {
     buffers: Option<Buffers>,
     slots: Option<Slots>,
+    has_red_zone: bool,
 }
 
 #[derive(Drop)]
@@ -29,7 +30,18 @@ impl Scratch {
         Scratch {
             buffers: None,
             slots: None,
+            has_red_zone: true,
         }
+    }
+
+    /// Whether the code may use the bytes just below `rsp`, as it may at first. Windows may overwrite
+    /// them at any moment.
+    pub fn set_red_zone(&mut self, has_red_zone: bool) {
+        self.has_red_zone = has_red_zone;
+    }
+
+    pub(crate) fn has_red_zone(&self) -> bool {
+        self.has_red_zone
     }
 
     /// Keeps these for the next function.

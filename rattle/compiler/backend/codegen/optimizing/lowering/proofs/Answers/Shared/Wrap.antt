@@ -48,6 +48,7 @@ shared-wrap-returns known =
       simp known.end-slots
         (inr (sym known.is_empty.ensures.value ∙ known.if-is_empty.is,
             record {
+              has_red_zone = known.args.has_red_zone;
               saved = _;
               are_saved = known.saved.ensures.value;
               buffer_homes = map home_of offsets;

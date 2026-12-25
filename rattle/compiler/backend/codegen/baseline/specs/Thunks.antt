@@ -23,9 +23,10 @@ from Rattle.x64_backend.types use
     thunks-short-Move as OwnMove
 from Rattle.x64_refinement.specs.Convention use none_taken, result_register
 from Rattle.x64_refinement.specs.Instructions use Address, Mem
-from Rattle.x64_refinement.specs.Internal.Codegen use CheckStack, StoreWord
+from Rattle.x64_refinement.specs.Internal.Codegen use CheckStack, Either, StoreWord
 from Rattle.x64_refinement.specs.Internal.Frame use Plan, above, below
 from Rattle.x64_refinement.specs.Internal.Layouts use shapes_of
+from Rattle.x64_refinement.specs.Internal.Prologue use LowerFirst
 from Rattle.x64_refinement.specs.Internal.Thunk use
     Conversion, DescriptorServes, Every, FindTerm, GiveResult, HaveReprs, IsFixed, IsSafe, Move,
     NeedsNoTable, Returning, Way, WaysAgree, WrittenThunk, all_moves, as_it_is, frame_word,
@@ -114,10 +115,12 @@ names_type generics term =
 
 abbrev pub OpensFrame : (size : ℕ) → Fragment
 OpensFrame size = Given (size ≤ 2 ^ 31) (
-    StoreWord (below Register.Rsp 8) Register.Rbp
-    ▹ Is (Instruction.Lea Register.Rbp (below Register.Rsp 8))
-    ▹ Is (Instruction.Lea Register.Rsp (below Register.Rbp size))
-    ▹ CheckStack)
+    Either
+      (StoreWord (below Register.Rsp 8) Register.Rbp
+        ▹ Is (Instruction.Lea Register.Rbp (below Register.Rsp 8))
+        ▹ Is (Instruction.Lea Register.Rsp (below Register.Rbp size))
+        ▹ CheckStack)
+      (Given (size + 8 ≤ 2 ^ 31) (LowerFirst size)))
 
 abbrev pub LoadsBack : (lowest index : ℕ) → Fragment
 LoadsBack lowest index =

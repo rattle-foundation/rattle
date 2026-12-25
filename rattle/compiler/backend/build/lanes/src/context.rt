@@ -17,12 +17,18 @@ pub struct Context {
     pub(crate) declarations: Declarations,
     headers: HashMap<u64, Header>,
     pub(crate) copies: Arc<Usable>,
+    pub(crate) has_red_zone: bool,
 }
 
 impl Context {
     /// Lets recipes lead to these copies. Only a link that has their descriptions takes such code.
     pub fn use_copies(&mut self, copies: Usable) {
         self.copies = Arc::new(copies);
+    }
+
+    /// Keeps the code of every generator from using the bytes below `rsp`.
+    pub fn forbid_red_zone(&mut self) {
+        self.has_red_zone = false;
     }
 
     pub(crate) fn header(&self, id: ItemId) -> Option<&Header> {
@@ -75,6 +81,7 @@ pub fn new(
         declarations: Declarations::new(declarations, limits, pool),
         headers: HashMap::new(),
         copies: Arc::new(Usable::none()),
+        has_red_zone: true,
     }
 }
 

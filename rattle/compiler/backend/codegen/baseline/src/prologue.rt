@@ -32,6 +32,7 @@ use crate::call::slots::{Slot, Slots, float_register, stack_slot, word_register}
 use crate::codegen::Codegen;
 use crate::frame::{Home, RESULT, Repr, TABLES, at, at_depth, deeper, plus};
 use crate::generic::{SIZE, find_own_table};
+use crate::lowering::lower_first;
 use crate::refusal::Refusal;
 use crate::signature::Passing;
 use assembler::Instruction::*;
@@ -44,7 +45,12 @@ use mir::{Local, TermIndex};
 
 impl<'a> Codegen<'a> {
     /// Returns whether the function builds its tables.
-    pub fn prologue(&mut self, id: ItemId, parameters: u32) -> Result<bool, Refusal>
+    pub fn prologue(
+        &mut self,
+        id: ItemId,
+        parameters: u32,
+        has_red_zone: bool,
+    ) -> Result<bool, Refusal>
         requires { 16 * parameters ≤ MAX_OFFSET }
         ensures tables { IfOk result λ it. self.old.table.is_read ≡ true → it ≡ true }
         ensures appends {
@@ -65,7 +71,7 @@ impl<'a> Codegen<'a> {
     {
         let instantiates = needs_tables(self);
 
-        self.open_frame()?;
+        self.open_frame(has_red_zone)?;
 
         // What follows may call the runtime, so every register is saved first.
         self.save_result_address(self.result);
@@ -76,13 +82,20 @@ impl<'a> Codegen<'a> {
         Ok(instantiates)
     }
 
-    fn open_frame(&mut self) -> Result<(), Refusal>
+    fn open_frame(&mut self, has_red_zone: bool) -> Result<(), Refusal>
         ensures fits { OnOk result (deeper self.old.greatest_depth 0 16 ≤ MAX_OFFSET) }
         ensures opens {
             OnOk result (Adds self.old self.new (OpenFrameOf (deeper self.old.greatest_depth 0 16)))
         }
     {
         let size = deeper(self.greatest_depth, 0, 16)?;
+        if !has_red_zone {
+            if size > MAX_OFFSET - 8 {
+                return Err(Refusal::LargeFrame);
+            }
+            lower_first(&mut self.asm, size);
+            return Ok(());
+        }
 
         self.store(at(Rsp, -8), Rbp);
         self.emit(Lea(Rbp, at(Rsp, -8)));

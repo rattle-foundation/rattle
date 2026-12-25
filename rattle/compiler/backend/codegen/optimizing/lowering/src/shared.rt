@@ -115,12 +115,13 @@ pub struct Shared {
     is_borrowing: bool,
 }
 
-/// Like `lower`, for a function with generic parameters.
+/// Like `lower_for`, for a function with generic parameters.
 pub fn lower_shared<'a, level l>(
     id: ItemId,
     function: &'a Function<'a>,
     layouts: &'a Layouts<'a>,
     signatures: &'a Signatures<'a>,
+    has_red_zone: bool,
 ) -> Result<Lowered, Declined>
 where
     l >= 1,
@@ -196,7 +197,7 @@ where
     if !wrapper::are_in_scope(frame.chains.as_slice(), &function.generics) {
         return Err(Declined::IllTyped);
     }
-    let wrapper = wrap(id, parameters.locations.as_slice(), frame, &mut slots)?;
+    let wrapper = wrap(id, parameters.locations.as_slice(), frame, has_red_zone, &mut slots)?;
     let graph = out.finish(&parameters.registers);
     if callees::has_long_row(&graph) {
         return Err(Declined::ManyWords);
@@ -214,6 +215,7 @@ fn wrap(
     id: ItemId,
     locations: &[At],
     frame: Frame,
+    has_red_zone: bool,
     slots: &mut tables::Slots,
 ) -> Result<Code, Declined>
     requires places {
@@ -237,6 +239,7 @@ fn wrap(
         has_steps: slots.has_steps(),
         saved: wrapper::saved(locations),
         stack_words: wrapper::stack_words(locations) as u32,
+        has_red_zone,
         buffers,
         chains,
     };

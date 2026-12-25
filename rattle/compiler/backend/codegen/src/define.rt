@@ -51,6 +51,12 @@ impl Scratch {
             recipes: recipes::Scratch::new(),
         }
     }
+
+    /// Whether the code may use the bytes just below `rsp`, as it may at first.
+    #[never_panics]
+    pub fn set_red_zone(&mut self, has_red_zone: bool) {
+        self.x64.set_red_zone(has_red_zone);
+    }
 }
 
 /// A function with no generic parameters can't use a type that is too large, or nests too deeply.
