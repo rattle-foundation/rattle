@@ -1,12 +1,11 @@
 --- env/consts.rt
 +++ env/consts.windows.rt
-@@ -3,13 +3,12 @@
+@@ -3,12 +3,11 @@
 
 -//! Those of x86-64 Linux. `consts.wasm.rt` stands in for this file for WebAssembly, and `consts.windows.rt` for
 -//! Windows.
 +//! Those of Windows on x86-64 (the twin of `consts.rt`, chosen for the Windows target).
 
- pub const ARCH: &str = "x86_64";
 -pub const FAMILY: &str = "unix";
 -pub const OS: &str = "linux";
 -pub const DLL_EXTENSION: &str = "so";
@@ -21,4 +20,4 @@
 +pub const DLL_SUFFIX: &str = ".dll";
 +pub const EXE_EXTENSION: &str = "exe";
 +pub const EXE_SUFFIX: &str = ".exe";
-
+ pub const ARCH: &str = "x86_64";

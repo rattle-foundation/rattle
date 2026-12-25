@@ -2,7 +2,7 @@
 
 Rattle can write a program as a WebAssembly module that a web page or Node loads. This page says what that is today, what it is not, and how to try it. The design is in [RFC 0000](../../rfcs/0000-wasm-target.md), the backend in [`compiler/backend/wasm`](../compiler/backend/wasm) and [its README section](../compiler/backend/README.md#webassembly).
 
-The target comes from [Open Rattle](https://github.com/openrattleorg/rattle) (Apache-2.0), pull requests 1652, 1693 and 1694, and is brought here with the authors' commits.
+Parts of the target come from another project under Apache-2.0, with the authors' commits; see [NOTICE](../../NOTICE).
 
 **A module has no proof.** What this page says works is tested, not proved. Rattle's proofs can say that a program's source meets its contracts. Nothing proves that the WebAssembly made from that source does what the source says. The section below says it in detail.
 

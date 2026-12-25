@@ -3,7 +3,6 @@
 
 //! What Rust's `std::env::consts` says on `wasm64-unknown-unknown`.
 
-pub const ARCH: &str = "wasm64";
 pub const FAMILY: &str = "";
 pub const OS: &str = "";
 pub const DLL_EXTENSION: &str = "wasm";
@@ -11,3 +10,4 @@ pub const DLL_PREFIX: &str = "";
 pub const DLL_SUFFIX: &str = ".wasm";
 pub const EXE_EXTENSION: &str = "wasm";
 pub const EXE_SUFFIX: &str = ".wasm";
+pub const ARCH: &str = "wasm64";

@@ -3,7 +3,6 @@
 
 //! Those of Windows on x86-64 (the twin of `consts.rt`, chosen for the Windows target).
 
-pub const ARCH: &str = "x86_64";
 pub const FAMILY: &str = "windows";
 pub const OS: &str = "windows";
 pub const DLL_EXTENSION: &str = "dll";
@@ -11,3 +10,4 @@ pub const DLL_PREFIX: &str = "";
 pub const DLL_SUFFIX: &str = ".dll";
 pub const EXE_EXTENSION: &str = "exe";
 pub const EXE_SUFFIX: &str = ".exe";
+pub const ARCH: &str = "x86_64";
