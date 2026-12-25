@@ -10,6 +10,9 @@ rattle_library(
     const_eval = True,
     logic = "//compiler:backend_logic",
     deps = [
+        "//compiler/antt",
+        "//compiler/base",
+        "//compiler/limits",
         "//compiler/proving/prover",
         "//compiler/types",
         "//library/std",
@@ -19,6 +22,7 @@ rattle_library(
 rattle_test(
     name = "prover_tests_run",
     args = ["600"],
+    cc_deps = [],
     const_eval = True,
     crate = ":prover_tests",
     proved = False,

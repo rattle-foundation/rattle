@@ -15,6 +15,7 @@ use crate::instances::Added;
 use crate::layers::Place;
 use crate::link::items::pick_name;
 use crate::link::routines::STAND_INS;
+use crate::verdict::platform;
 use antt::{Fields, Location, Module, Term};
 use base::ItemPath;
 use goals::{Library, instances, linking};
@@ -85,6 +86,8 @@ pub struct Host {
     pub has_routines: bool,
     /// If so, the imports' stand-ins have that crate, and the proof stands under `foreign` and `axioms`.
     pub has_imports: bool,
+    /// Whether the proof is about Windows, and cites its calls, its loader and its host in place of Linux's.
+    pub is_windows: bool,
 }
 
 impl Host {
@@ -103,8 +106,7 @@ pub fn is_verified(
     main_crate: &str,
     host: &Host,
 ) -> Term {
-    // The link looks up each system call that a crate makes.
-    program.unfold(ItemPath::root("RattleLinux").child("Proofs"), "call_table");
+    platform::unfold_calls(program, host.is_windows);
 
     let (limits, mut crates) = (host.limits, places_of(theorems));
     if host.has_stand_ins() {
@@ -114,10 +116,10 @@ pub fn is_verified(
             lower: None,
         });
     }
-    check_headers(program, &crates, limits);
+    check_headers(program, &crates, host);
 
     let mut proof = Named::new()
-        .with("typed", from_headers("program_is_typed", &crates, limits))
+        .with("typed", from_headers("program_is_typed", &crates, host))
         .with("loads", Term::project(loads(&crates, host), "alone"))
         .with(
             "correct",
@@ -133,23 +135,23 @@ pub fn is_verified(
 }
 
 #[never_panics]
-fn from_headers(lemma: &str, crates: &[Place<'_>], limits: CompilationConfig) -> Term {
-    with_loader(lemma, limits)
+fn from_headers(lemma: &str, crates: &[Place<'_>], host: &Host) -> Term {
+    with_loader(lemma, host)
         .apply(for_each_crate(crates, "headers"))
         .apply(own("fit_together"))
 }
 
 #[never_panics]
 fn loads(crates: &[Place<'_>], host: &Host) -> Term {
-    let calls = || cite("RattleLinux", "SystemCalls", "linux_calls");
-    let loads = from_headers("program_loads", crates, host.limits)
+    let calls = || platform::system_calls(host.is_windows);
+    let loads = from_headers("program_loads", crates, host)
         .apply(calls())
         .apply(linking("refl"));
     if !host.has_stand_ins() {
         return loads;
     }
 
-    let loader = cite("RattleLinuxInputs", "Inputs", "linux_loader");
+    let loader = platform::loader(host.is_windows);
     let limits = quote_limits(host.limits);
     apply_all(
         cite("RattleSwapping", "Linking", "without_stand_ins"),
@@ -203,9 +205,9 @@ fn own(name: &str) -> Term {
 }
 
 #[never_panics]
-fn on_linux(definition: Term, host: &Host) -> Term {
+fn on_host(definition: Term, host: &Host) -> Term {
     let limits = host.limits;
-    let mut known = cite("RattleLinuxHost", "Proofs", "known_linux").apply(quote_limits(limits));
+    let mut known = platform::known_host(host.is_windows).apply(quote_limits(limits));
     if host.has_routines {
         let knowing = cite("RattleSwapping", "Linking", "knowing_routines");
         known = apply_all(knowing, vec![own("routines"), known, linking("refl")]);
@@ -217,7 +219,7 @@ fn on_linux(definition: Term, host: &Host) -> Term {
         );
     }
     definition
-        .apply(cite("RattleLinuxHost", "Host", "linux_host").apply(quote_limits(limits)))
+        .apply(platform::host(host.is_windows).apply(quote_limits(limits)))
         .apply(known)
 }
 
@@ -230,8 +232,8 @@ fn of_typed_crates(name: &str, limits: CompilationConfig) -> Term {
 }
 
 #[never_panics]
-fn with_loader(name: &str, limits: CompilationConfig) -> Term {
-    of_typed_crates(name, limits).apply(cite("RattleLinuxHost", "Loading", "known_linux_loader"))
+fn with_loader(name: &str, host: &Host) -> Term {
+    of_typed_crates(name, host.limits).apply(platform::known_loader(host.is_windows))
 }
 
 #[never_panics]
@@ -258,16 +260,17 @@ fn for_each_crate(crates: &[Place<'_>], check: &str) -> Term {
 }
 
 #[never_panics]
-fn check_headers(program: &mut Module, crates: &[Place<'_>], limits: CompilationConfig) {
+fn check_headers(program: &mut Module, crates: &[Place<'_>], host: &Host) {
+    let limits = host.limits;
     for krate in crates.iter().rev() {
         by_refl(
             program,
             &format!("{}-headers", krate.name()),
-            with_loader("HeadersAreFound", limits).apply(krate.cite(Library::Typing, "typed")),
+            with_loader("HeadersAreFound", host).apply(krate.cite(Library::Typing, "typed")),
         );
     }
     define_typed_crates(program, "typed_crates", crates, limits);
-    by_refl(program, "fit_together", with_loader("FitTogether", limits));
+    by_refl(program, "fit_together", with_loader("FitTogether", host));
 }
 
 #[never_panics]
@@ -320,7 +323,7 @@ fn is_correct(
 ) -> Term {
     let mut linked = Vec::new();
     for &theorem in theorems {
-        let found = on_linux(staged("Staged", "AreExportedBy"), host)
+        let found = on_host(staged("Staged", "AreExportedBy"), host)
             .apply(staged_crates(&linked))
             .apply(Term::project(own(&name_for(theorem, "crate")), "imports"));
         by_refl(program, &name_for(theorem, "imports"), found);
@@ -365,7 +368,7 @@ fn is_correct(
             .apply(Term::Innermost(1))
             .apply(Term::Innermost(0));
         let correct = apply_all(
-            correct_assuming(&linked, main_crate, host.limits),
+            correct_assuming(&linked, main_crate, host),
             arguments,
         );
         return correct.apply(Term::Innermost(1)).apply(kept);
@@ -457,7 +460,7 @@ fn with_instances(
         .apply(part("needs_are_provided"))
 }
 
-/// Applies one of Linux's definitions to the crates and to `main`'s claim.
+/// Applies one of the platform's definitions to the crates and to `main`'s claim.
 #[never_panics]
 fn of_program(name: &str, linked: &[&Theorem], main_crate: &str, host: &Host) -> Term {
     let claim = Term::global(
@@ -468,19 +471,20 @@ fn of_program(name: &str, linked: &[&Theorem], main_crate: &str, host: &Host) ->
         .child("Linking")
         .child("Staged")
         .child("Program");
-    on_linux(Term::global(&module, name), host)
+    on_host(Term::global(&module, name), host)
         .apply(staged_crates(linked))
         .apply(claim)
 }
 
 #[never_panics]
-fn correct_assuming(linked: &[&Theorem], main_crate: &str, limits: CompilationConfig) -> Term {
+fn correct_assuming(linked: &[&Theorem], main_crate: &str, host: &Host) -> Term {
+    let limits = host.limits;
     let module = ItemPath::root("RattleForeign")
         .child("Linking")
         .child("Program");
     Term::global(&module, "correct_assuming")
-        .apply(cite("RattleLinuxHost", "Host", "linux_host").apply(quote_limits(limits)))
-        .apply(cite("RattleLinuxHost", "Proofs", "known_linux").apply(quote_limits(limits)))
+        .apply(platform::host(host.is_windows).apply(quote_limits(limits)))
+        .apply(platform::known_host(host.is_windows).apply(quote_limits(limits)))
         .apply(own("assumed"))
         .apply(staged_crates(linked))
         .apply(Term::global(

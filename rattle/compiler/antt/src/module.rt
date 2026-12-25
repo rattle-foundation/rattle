@@ -327,7 +327,8 @@ impl Module {
         self.used.as_slice()
     }
 
-    pub(crate) fn unfolded(&self) -> &[(ItemPath, Name)] {
+    /// The items that each of its bodies sees through.
+    pub fn unfolded(&self) -> &[(ItemPath, Name)] {
         self.unfolded.as_slice()
     }
 

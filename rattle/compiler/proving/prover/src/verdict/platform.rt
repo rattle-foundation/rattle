@@ -1,0 +1,69 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a verdict cites of the platform that its program runs on. `RattleWindows` and `RattleWindowsHost` have the
+//! names of Linux's, of the same types.
+//!
+//! `verdict.rt` cites Linux's by itself, since it is Linux's alone and `specs/Verdict.antt` describes what it states.
+
+use antt::{Module, Term};
+use base::ItemPath;
+use quote::cite;
+
+/// What each system call does, or each function of the platform.
+#[never_panics]
+pub fn system_calls(is_windows: bool) -> Term {
+    if is_windows {
+        cite("RattleWindows", "SystemCalls", "windows_calls")
+    } else {
+        cite("RattleLinux", "SystemCalls", "linux_calls")
+    }
+}
+
+/// How a program is started.
+#[never_panics]
+pub fn loader(is_windows: bool) -> Term {
+    if is_windows {
+        cite("RattleWindows", "Inputs", "windows_loader")
+    } else {
+        cite("RattleLinuxInputs", "Inputs", "linux_loader")
+    }
+}
+
+/// The platform's `Host`, before it takes the limits.
+#[never_panics]
+pub fn host(is_windows: bool) -> Term {
+    if is_windows {
+        cite("RattleWindows", "Host", "windows_host")
+    } else {
+        cite("RattleLinuxHost", "Host", "linux_host")
+    }
+}
+
+/// The proof of what is known of that host, before it takes the limits.
+#[never_panics]
+pub fn known_host(is_windows: bool) -> Term {
+    if is_windows {
+        cite("RattleWindowsHost", "Proofs", "known_windows")
+    } else {
+        cite("RattleLinuxHost", "Proofs", "known_linux")
+    }
+}
+
+/// The proof of what is known of the loader.
+#[never_panics]
+pub fn known_loader(is_windows: bool) -> Term {
+    if is_windows {
+        cite("RattleWindowsHost", "Loading", "known_windows_loader")
+    } else {
+        cite("RattleLinuxHost", "Loading", "known_linux_loader")
+    }
+}
+
+/// The link looks up each system call that a crate makes, in Linux's table. Windows has no such table.
+#[never_panics]
+pub fn unfold_calls(program: &mut Module, is_windows: bool) {
+    if !is_windows {
+        program.unfold(ItemPath::root("RattleLinux").child("Proofs"), "call_table");
+    }
+}

@@ -133,15 +133,15 @@ pub fn contracts(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
         )?;
     Ids::new().with_own()?;
     let passed = IdVec::<(), Contracts>::from_vec(passed);
-    beside::write(arguments, &known, beside::PASSED, &passed, &mut inputs)?;
-    beside::write(arguments, &known, beside::LAYOUTS, &layouts, &mut inputs)?;
+    beside::write(arguments, &known, beside::PASSED, passed, &mut inputs)?;
+    beside::write(arguments, &known, beside::LAYOUTS, layouts, &mut inputs)?;
 
     // antt's records of what the step read change with its dependencies' contracts, so they would carry
     // such a change to every crate above.
     let (records, rest) = Interface::split_records(interface.as_bytes());
     let records = SharedBytes::from_vec(records.to_vec());
-    beside::write(arguments, &known, beside::RECORDS, &records, &mut inputs)?;
-    write_before(&known, arguments.output, inputs, contracts, rest)
+    beside::write(arguments, &known, beside::RECORDS, records, &mut inputs)?;
+    write_before(&known, arguments.output, arguments.is_windows, inputs, contracts, rest)
 }
 
 #[never_panics]
@@ -281,7 +281,7 @@ fn read_with_passed(
     records: &[&str],
 ) -> Result<(IdVec<(), Contracts>, Whole), String> {
     let whole = read_whole(arguments, known, path, Some(arguments.crate_name), records)?;
-    Ok((beside::read(known, path, beside::PASSED, &whole.0)?, whole))
+    Ok((beside::read(arguments, known, path, beside::PASSED, &whole.0)?, whole))
 }
 
 /// The crate `own` gets its records back, since its theorem takes them to the verdict.
@@ -296,11 +296,11 @@ fn read_whole(
 ) -> Result<Whole, String> {
     let (inputs, contracts, mut interface) = read_before::<Contracts>(arguments, known, path)?;
     if own == Some(contracts.krate()) {
-        let records: SharedBytes = beside::read(known, path, beside::RECORDS, &inputs)?;
+        let records: SharedBytes = beside::read(arguments, known, path, beside::RECORDS, &inputs)?;
         interface.records = records.as_slice().to_vec();
     }
     for other in other_records {
-        let records: SharedBytes = read(known, other)?;
+        let records: SharedBytes = beside::read_alone(arguments, known, other)?;
         interface.records.extend_from_slice(records.as_slice());
     }
     Ok((inputs, contracts, interface))
@@ -419,6 +419,7 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
         Some((theorem, interface)) => write_theorem(
             &known,
             arguments.output,
+            arguments.is_windows,
             inputs,
             Ids::new(),
             theorem,
@@ -432,6 +433,7 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
 fn write_theorem(
     known: &KnownLogic,
     path: &str,
+    is_windows: bool,
     inputs: Inputs,
     ids: Ids,
     theorem: Layers,
@@ -442,7 +444,7 @@ fn write_theorem(
     let (records, rest) = Interface::split_records(interface.as_bytes());
     let ids = ids.with_own()?.into_stored();
     let head = ((ids, theorem), SharedBytes::from_vec(records.to_vec()));
-    write_before(known, path, inputs, head, rest)
+    write_before(known, path, is_windows, inputs, head, rest)
 }
 
 #[never_panics]
@@ -502,7 +504,7 @@ pub fn typing(arguments: &Arguments<'_>) -> Result<(), String>
     let mut layouts: Vec<Layouts> = Vec::new();
     for below in &arguments.contracts {
         let (made_from, whole, interface) = read_whole(arguments, &known, below, None, &[])?;
-        layouts.push(beside::read(&known, below, beside::LAYOUTS, &made_from)?);
+        layouts.push(beside::read(arguments, &known, below, beside::LAYOUTS, &made_from)?);
         if interfaces
             .insert(Name::new(whole.krate()), interface)
             .is_some()
@@ -532,7 +534,7 @@ pub fn typing(arguments: &Arguments<'_>) -> Result<(), String>
     let proved = read_stored(proved)?;
     let mut ids = Ids::new();
     ids.add_all(made.into_vec())?;
-    write_theorem(&known, arguments.output, inputs, ids, theorem, &proved)
+    write_theorem(&known, arguments.output, arguments.is_windows, inputs, ids, theorem, &proved)
 }
 
 /// antt compares the MIR in the theorems' files with what they prove.
@@ -774,6 +776,7 @@ fn logic_of(arguments: &Arguments<'_>, files: Vec<Files>) -> Result<Logic, Strin
 fn write_before<T: Encode + Drop>(
     known: &KnownLogic,
     path: &str,
+    is_windows: bool,
     mut inputs: Inputs,
     value: T,
     interface: &[u8],
@@ -784,7 +787,7 @@ fn write_before<T: Encode + Drop>(
         .unwrap_or(interface)
         .to_vec();
     let head = (
-        (inputs.into_stored(), value),
+        ((is_windows, inputs.into_stored()), value),
         IdVec::<(), u8>::from_vec(checksum),
     );
     disk::write_with_tail(path, &stamped(known, &head), interface)
@@ -798,9 +801,10 @@ fn read_before<T: Encode + Drop>(
     path: &str,
 ) -> Result<(Inputs, T, StoredInterface), String> {
     let (head, length) = disk::read_before_tail(path)?;
-    let ((stored, value), checksum): ((StoredInputs, T), IdVec<(), u8>) = decode(
+    let (((is_windows, stored), value), checksum): (((bool, StoredInputs), T), IdVec<(), u8>) = decode(
         known, path, &head,
     )?;
+    require_target(arguments, path, is_windows)?;
     let inputs = Inputs::from_stored(stored);
     inputs.check(path, arguments)?;
 
@@ -812,6 +816,24 @@ fn read_before<T: Encode + Drop>(
         checksum: checksum.into_vec(),
     };
     Ok((inputs, value, interface))
+}
+
+/// Contracts and theorems say what a crate does on one target, whose files and tables they read.
+#[never_panics]
+fn require_target(arguments: &Arguments<'_>, path: &str, is_windows: bool) -> Result<(), String> {
+    if is_windows == arguments.is_windows {
+        return Ok(());
+    }
+    Err(format!(
+        "error: {path} was made for {}, and this step is for {}; give each step of a build the same `--target`",
+        target_name(is_windows),
+        target_name(arguments.is_windows)
+    ))
+}
+
+#[never_panics]
+fn target_name(is_windows: bool) -> &'static str {
+    if is_windows { "x86_64-windows" } else { "x86_64-linux" }
 }
 
 /// For a step that writes it again.

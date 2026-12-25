@@ -1,9 +1,10 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! The files beside a crate's contracts. Unless the step was `--untracked`, the contracts have their checksums.
+//! The files beside a crate's contracts. Unless the step was `--untracked`, the contracts have their checksums. Each says
+//! which target it was made for, as the contracts do, so that an `--untracked` step refuses those of the other one too.
 
-use super::{decode, stamped};
+use super::{decode, require_target, stamped};
 use crate::inputs::Inputs;
 use cli::arguments::Arguments;
 use cli::disk;
@@ -19,14 +20,14 @@ pub const LAYOUTS: &str = "layouts";
 
 #[never_panics]
 #[unconfined]
-pub fn write<T: Encode>(
+pub fn write<T: Encode + Drop>(
     arguments: &Arguments<'_>,
     known: &KnownLogic,
     extension: &str,
-    value: &T,
+    value: T,
     inputs: &mut Inputs,
 ) -> Result<(), String> {
-    let chunks = stamped(known, value);
+    let chunks = stamped(known, &(arguments.is_windows, value));
     inputs.add_beside(arguments, extension, &chunks.concat());
     disk::write_chunks(&format!("{}.{extension}", arguments.output), &chunks)
 }
@@ -34,7 +35,8 @@ pub fn write<T: Encode>(
 /// `made_from` is what the contracts at that path record.
 #[never_panics]
 #[unconfined]
-pub fn read<T: Encode>(
+pub fn read<T: Encode + Drop>(
+    arguments: &Arguments<'_>,
     known: &KnownLogic,
     contracts: &str,
     extension: &str,
@@ -45,5 +47,24 @@ pub fn read<T: Encode>(
     if !made_from.had_beside(extension, &file) {
         return Err(format!("error: {path} wasn't made with {contracts}"));
     }
-    decode(known, &path, &file)
+    of_target(arguments, known, &path, &file)
+}
+
+/// One of these files that `--records` names, which no contracts vouch for.
+#[never_panics]
+#[unconfined]
+pub fn read_alone<T: Encode + Drop>(arguments: &Arguments<'_>, known: &KnownLogic, path: &str) -> Result<T, String> {
+    of_target(arguments, known, path, &disk::read(path)?)
+}
+
+#[never_panics]
+fn of_target<T: Encode + Drop>(
+    arguments: &Arguments<'_>,
+    known: &KnownLogic,
+    path: &str,
+    file: &[u8],
+) -> Result<T, String> {
+    let (is_windows, value): (bool, T) = decode(known, path, file)?;
+    require_target(arguments, path, is_windows)?;
+    Ok(value)
 }
