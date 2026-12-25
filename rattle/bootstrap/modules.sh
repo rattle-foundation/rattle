@@ -28,17 +28,19 @@ evaluate() {
   mv "$1.out" "$1"
 }
 
-# each FUNCTION: calls it on every line of the standard input. A call that fails is made again, by half
+# each FUNCTION: calls it with each input line as one argument. A call that fails is made again, by half
 # as many jobs with twice the memory, and at last alone.
 each() {
   local jobs=$JOBS gibibytes=${JOB_MEMORY:-4}
   cat > calls
   for (( ; jobs > 1; jobs /= 2, gibibytes *= 2)); do
-    room=${gibibytes}GiB xargs -a calls -P $jobs -I {} \
-      bash -c "bash -euo pipefail -c '$1 {}' 2>> errors || echo '{}'" > again
+    room=${gibibytes}GiB xargs -a calls -r -d '\n' -n 1 -P "$jobs" \
+      bash -c '
+        bash -euo pipefail -c '\''"$@"'\'' bash "$@" >> errors 2>&1 || printf "%s\n" "$2"
+      ' bash "$1" > again || return
     mv again calls
   done
-  xargs -a calls -I {} bash -euo pipefail -c "$1 {}"
+  xargs -a calls -r -d '\n' -n 1 bash -euo pipefail -c '"$@"' bash "$1"
 }
 
 list() { for term; do printf '%s ∷ ' "$term"; done; echo '[]'; }

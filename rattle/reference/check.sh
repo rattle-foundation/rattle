@@ -11,6 +11,7 @@ mounts/generate.sh --check
 [ "${IN_JAIL:-}" ] || ../bootstrap/mounts/generate.sh  # a jail gets them made
 stage0/check-library.sh
 stage0/check-library-test.sh
+bash stage0/check-dispatch-test.sh
 ../bootstrap/check-steps.sh
 "${ANTT:-antt}" check .
 "${ANTT:-antt}" check --step-limit 400000000000 --memory-limit 256GiB ../bootstrap/proof
