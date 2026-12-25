@@ -90,11 +90,11 @@ fn a_windows_verdict_names_nothing_of_linux() {
     assert!(!text.contains("Linux"), "{text}");
     assert!(!text.contains("unfolds"), "{text}");
     for name in [
-        "RattleWindows.SystemCalls.windows_calls",
-        "RattleWindows.Inputs.windows_loader",
-        "RattleWindows.Host.windows_host",
-        "RattleWindowsHost.Proofs.known_windows",
-        "RattleWindowsHost.Loading.known_windows_loader",
+        "RattleWindows::SystemCalls.windows_calls",
+        "RattleWindows::Inputs.windows_loader",
+        "RattleWindows::Host.windows_host",
+        "RattleWindowsHost::Proofs.known_windows",
+        "RattleWindowsHost::Loading.known_windows_loader",
     ] {
         assert!(text.contains(name), "{name} is missing from {text}");
     }
@@ -106,12 +106,12 @@ fn a_linux_verdict_names_nothing_of_windows() {
     assert!(!text.contains("windows"), "{text}");
     assert!(!text.contains("RattleWindows"), "{text}");
     for name in [
-        "unfolds RattleLinux.Proofs.call_table",
-        "RattleLinux.SystemCalls.linux_calls",
-        "RattleLinuxInputs.Inputs.linux_loader",
-        "RattleLinuxHost.Host.linux_host",
-        "RattleLinuxHost.Proofs.known_linux",
-        "RattleLinuxHost.Loading.known_linux_loader",
+        "unfolds RattleLinux::Proofs.call_table",
+        "RattleLinux::SystemCalls.linux_calls",
+        "RattleLinuxInputs::Inputs.linux_loader",
+        "RattleLinuxHost::Host.linux_host",
+        "RattleLinuxHost::Proofs.known_linux",
+        "RattleLinuxHost::Loading.known_linux_loader",
     ] {
         assert!(text.contains(name), "{name} is missing from {text}");
     }
