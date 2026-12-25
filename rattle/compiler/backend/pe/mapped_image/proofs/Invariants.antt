@@ -61,7 +61,7 @@ mapped-dll_names_bytes = record {
 
 abbrev pub mapped-put_lookup_table {𝓁} : mapped-put_lookup_table-given {𝓁, _}
 mapped-put_lookup_table = record {
-  loop-function = λ now. 
+  loop-function = λ now.
     (now.out.old ++ lookup_table now.entry (names now.function-iterator)
       ≡ now.args.out.old ++ lookup_table now.at (names now.functions.now))
     × (now.entry + length (hint_names (names now.function-iterator))
@@ -70,7 +70,7 @@ mapped-put_lookup_table = record {
 
 abbrev pub mapped-put_lookup_tables {𝓁} : mapped-put_lookup_tables-given {𝓁, _}
 mapped-put_lookup_tables = record {
-  loop-dll = λ now. 
+  loop-dll = λ now.
     (now.out.old ++ lookup_tables now.entry (dlls now.dll-iterator)
       ≡ now.args.out.old ++ lookup_tables now.at (dlls now.imports.now))
     × (now.entry + length (all_hint_names (dlls now.dll-iterator))
@@ -79,7 +79,7 @@ mapped-put_lookup_tables = record {
 
 abbrev pub mapped-put_import_directory {𝓁} : mapped-put_import_directory-given {𝓁, _}
 mapped-put_import_directory = record {
-  loop-dll = λ now. 
+  loop-dll = λ now.
     (now.out.old ++ import_directory now.lookup now.name now.address (dlls now.dll-iterator)
       ≡ now.args.out.old ++ import_directory now.lookups now.first_name now.addresses (dlls now.imports.now))
     × (now.lookup + thunk_bytes (dlls now.dll-iterator) ≡ now.lookups + thunk_bytes (dlls now.imports.now))
@@ -125,7 +125,7 @@ mapped-code_start = record {
 
 abbrev pub mapped-put_sections {𝓁} : mapped-put_sections-given {𝓁, _}
 mapped-put_sections = record {
-  loop-section = λ now. 
+  loop-section = λ now.
     (now.out.old ++ section_entries (sections now.section-iterator)
       ≡ now.args.out.old ++ section_entries (sections now.sections.now))
     × (length now.out.old + 40 * length now.section-iterator
@@ -140,7 +140,7 @@ mapped-put_directories = record {
 
 abbrev pub build_id-file_offset {𝓁} : build_id-file_offset-given {𝓁, _}
 build_id-file_offset = record {
-  loop-_index = λ now. 
+  loop-_index = λ now.
     (now.header ≡ now.table + 40 * now._index)
     × (place now.file.now now.rva now.header (now.count - now._index)
       ≡ place now.file.now now.rva now.table now.count);

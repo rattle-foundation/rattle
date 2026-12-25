@@ -6,7 +6,7 @@ AnTT's cache stores what one build of `antt` has checked, and an entry is only s
 
 `crates/antt/build.rs` passes `/Brepro` to Microsoft's linker. The linker then writes a hash that it computes from the file's content into the file's debug directory, as the entry of type 16, `IMAGE_DEBUG_TYPE_REPRO` ([PE format, "Debug Type"](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#debug-type)). With the linker of Visual Studio 2022 it has 32 bytes. `repro_hash_of` in [`artifact.rs`](../crates/antt-elab/src/artifact.rs) reads it.
 
-`rattle.exe` is written by Rattle's own linker. It puts the SHA-256 of the whole file there, with these 32 bytes read as zeros ([`build_id.rt`](../../rattle/compiler/backend/pe/src/build_id.rt)).
+`rattle.exe` is written by Rattle's own linker. It puts the SHA-256 of the whole file there, with these 32 bytes read as zeros ([`build_id.rt`](../../rattle/compiler/backend/pe/mapped_image/src/build_id.rt)).
 
 ## Why not the GUID of the PDB
 
