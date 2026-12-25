@@ -127,7 +127,7 @@ fn build(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         }
         add_imports(&bodies, &mut imports);
         crates.push(bodies);
-        done.push(Compiled { name: String::from(symbol), types, layouts });
+        done.push(Compiled { name: String::from(name), types, layouts });
     }
     if !has_root {
         let name = arguments.crate_name;
