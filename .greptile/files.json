@@ -1,0 +1,52 @@
+{
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "description": "What every contributor must never do, and the commands for each folder"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "description": "The rules for a change, and what the trusted base is"
+    },
+    {
+      "path": ".github/CODEOWNERS",
+      "description": "The one list of the paths that the proofs rest on"
+    },
+    {
+      "path": "docs/project/MISTAKES.yaml",
+      "description": "Past mistakes, each with the check that stops it: look for the same mistake again"
+    },
+    {
+      "path": "rattle/docs/THREAT_MODEL.md",
+      "description": "What a verdict of the compiler claims and what it leaves open",
+      "scope": [
+        "rattle/**",
+        "stack/**"
+      ]
+    },
+    {
+      "path": "skills/rattle/SKILL.md",
+      "description": "How Rattle code and contracts are written, and where they differ from Rust",
+      "scope": [
+        "**/*.rt",
+        "**/specs/**",
+        "**/proofs/**"
+      ]
+    },
+    {
+      "path": "skills/antt/SKILL.md",
+      "description": "AnTT's syntax and tactics, and where they differ from Lean and Agda",
+      "scope": [
+        "**/*.antt"
+      ]
+    },
+    {
+      "path": "docs/ci.md",
+      "description": "How CI plans its jobs and why the gate is built as it is",
+      "scope": [
+        ".github/**",
+        "tools/**"
+      ]
+    }
+  ]
+}

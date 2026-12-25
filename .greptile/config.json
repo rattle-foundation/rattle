@@ -1,0 +1,131 @@
+{
+  "strictness": 2,
+  "commentTypes": [
+    "logic",
+    "syntax"
+  ],
+  "effort": "auto",
+  "autoReview": [
+    "open",
+    "push"
+  ],
+  "statusCheck": true,
+  "shouldUpdateDescription": false,
+  "fixWithAI": true,
+  "autoApprove": {
+    "enabled": false
+  },
+  "sequenceDiagramSection": {
+    "included": false
+  },
+  "ignorePatterns": "**/*.png\n**/*.jpg\n**/*.svg\n**/*.gif\n**/*.woff2\nantt/mathlib/third_party/mathlib/src/Names/**",
+  "instructions": "Rattle is a Rust-like language whose contracts and proofs are written in AnTT, a proof assistant. Neither .rt files nor .antt files are Rust, Lean or Agda: do not report syntax that only differs from those languages. CI checks proofs, formatting, names, links and commit messages, so do not repeat what it says. Report a finding only with a concrete input or change that goes wrong, and name the file and line.",
+  "rules": [
+    {
+      "id": "no-weaker-check",
+      "severity": "high",
+      "rule": "A check, test, limit, planted bug or required CI job must not be removed, skipped, loosened or made to pass without checking. If one changes, the pull request must say why the new form still catches what the old one caught."
+    },
+    {
+      "id": "no-new-assumption",
+      "severity": "high",
+      "scope": [
+        "**/*.antt",
+        "**/*.rt",
+        "**/*.bzl",
+        "**/BUILD.bazel",
+        "**/Rattle.json",
+        "**/antt-project.json"
+      ],
+      "rule": "No new `axiom`, `postulate`, `unproved`, `axioms = `, `proved = False` or `--unproved` may enter code, proofs or build files unless the pull request names it and says why it is sound."
+    },
+    {
+      "id": "contract-not-weaker",
+      "severity": "high",
+      "scope": [
+        "**/*.rt",
+        "**/specs/**"
+      ],
+      "rule": "A contract must not get weaker: no dropped or loosened `ensures`, no stronger `requires`, no removed `#[total]`, and no new clause that says less than the code does. If one changes, the pull request must list it under `## Contracts`."
+    },
+    {
+      "id": "soundness-direction",
+      "severity": "high",
+      "scope": [
+        "antt/kernels/**",
+        "antt/crates/antt-core/**",
+        "antt/crates/antt-elab/**",
+        "antt/crates/antt-terms/**",
+        "antt/crates/antt-formats/**",
+        "antt/crates/antt-native/**",
+        "antt/lib/**",
+        "rattle/logic/**",
+        "rattle/library/**",
+        "rattle/compiler/**",
+        "rattle/bootstrap/**",
+        "rattle/bazel/**",
+        "rattle/reference/**",
+        "x86-model/x86/**",
+        "x86-model/x86-user/**"
+      ],
+      "rule": "In the kernels, the elaborator, the compiler and the machine models, an error, an unknown case, an overflow or a limit must end in a refusal, never in acceptance. Look for a path that accepts, or that skips a case in silence."
+    },
+    {
+      "id": "test-fails-without-fix",
+      "severity": "medium",
+      "rule": "A bug fix needs a test that fails without the fix. Report a fix with no such test, and a test that would still pass if the fix were undone."
+    },
+    {
+      "id": "unsafe-has-reason",
+      "severity": "high",
+      "scope": [
+        "**/*.rs",
+        "**/*.rt",
+        "**/*.c"
+      ],
+      "rule": "A new `unsafe` block, raw pointer or foreign function needs its safety condition stated, and every caller must meet it. Check sizes, alignment, lifetimes and the error path."
+    },
+    {
+      "id": "untrusted-input",
+      "severity": "high",
+      "scope": [
+        "stack/**"
+      ],
+      "rule": "Bytes from the network, a file or a user must be bounded before they are used as a length, an index, a recursion depth or an allocation size. A partial read, an early end and a repeated field must be handled."
+    },
+    {
+      "id": "secret-independent-time",
+      "severity": "high",
+      "scope": [
+        "stack/crypto/**",
+        "stack/tls/**"
+      ],
+      "rule": "Cryptographic code must not branch on a secret, index memory with one, or compare one with an early exit."
+    },
+    {
+      "id": "workflow-safety",
+      "severity": "high",
+      "scope": [
+        ".github/**",
+        "tools/**"
+      ],
+      "rule": "Workflows keep the least permissions, pin actions to a full commit hash, never put text from a pull request straight into a `run:` script, never use `pull_request_target` to run a change's own code, and add no secret, download or `curl | sh`."
+    },
+    {
+      "id": "platforms-together",
+      "severity": "medium",
+      "scope": [
+        "rattle/library/**"
+      ],
+      "rule": "A change to a function that has a Linux, Windows or macOS twin must keep the twins' behavior and contracts the same, or say why they differ."
+    },
+    {
+      "id": "measured-claims",
+      "severity": "medium",
+      "scope": [
+        "**/*.md"
+      ],
+      "rule": "A number, an output or a claim such as proved, faster or supported in the docs must come from a run that the pull request names. Report claims that go further than what was checked."
+    }
+  ]
+}
