@@ -104,6 +104,7 @@ fn run() -> Result<(), String> {
         units: &it.units,
         copies: &it.copies,
         exports: &arguments.exports,
+        imports: &[],
         limits,
         has_names: std::env::var("NAMES").is_ok(),
     })?;

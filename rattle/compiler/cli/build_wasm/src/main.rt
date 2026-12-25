@@ -39,6 +39,7 @@ use pool::Pool;
 use resolve::Interface;
 use std::process::ExitCode;
 use std::thread::Builder;
+use wasm::Import;
 
 /// The program that the backend needs: an empty `main`, which gets the default allocator of `std` as every program's
 /// does. Its body is replaced by one that names the exports, since the optimizer keeps only what `main` reaches.
@@ -83,6 +84,7 @@ fn build(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     let mut done: Vec<Compiled> = Vec::new();
     let mut crates: Vec<Bodies> = Vec::new();
     let mut exports: Vec<(String, ItemId)> = Vec::new();
+    let mut imports: Vec<Import> = Vec::new();
     let mut versions: Vec<Versions> = Vec::new();
     let mut has_root = false;
     for word in &arguments.inputs {
@@ -123,6 +125,7 @@ fn build(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
             check_no_main(&bodies, name)?;
             add_exports(&bodies, &mut exports)?;
         }
+        add_imports(&bodies, &mut imports);
         crates.push(bodies);
         done.push(Compiled { name: String::from(name), types, layouts });
     }
@@ -149,7 +152,7 @@ fn build(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     let (_, _, program) = compiled(&mut session, pool)?;
     crates.push(naming(program, &exports)?);
 
-    write(arguments, &crates, &exports)?;
+    write(arguments, &crates, &exports, &imports)?;
     disk::note(
         "this build checks no proof, and no theorem covers a WebAssembly module. `rattle`'s proof steps check a \
          crate's contracts as for x86-64 Linux (they take no `--target`, so they don't read a `NAME.wasm.rt`), and \
@@ -210,22 +213,50 @@ fn check_no_main(bodies: &Bodies, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The functions of the host that a crate declares in its `extern "C"` blocks. One named `__wasi_NAME`, as in
+/// wasi-libc, is `NAME` of WASI Preview 1; any other is in the module `env`, under its own name.
+fn add_imports(bodies: &Bodies, imports: &mut Vec<Import>) {
+    for declared in bodies.declarations() {
+        let Some(crossing) = crossing_of(declared) else {
+            continue;
+        };
+        let (Role::Import, Some(symbol)) = (crossing.role(), crossing.symbol()) else {
+            continue;
+        };
+        let symbol = symbol.as_str();
+        let (module, name) = match symbol.strip_prefix("__wasi_") {
+            Some(name) => ("wasi_snapshot_preview1", name),
+            None => ("env", symbol),
+        };
+        let adapter = object::foreign_id(foreign::adapter_name(crossing.name().as_str()).as_str());
+        imports.push(Import {
+            adapter,
+            module: String::from(module),
+            name: String::from(name),
+            header: crossing.header().clone(),
+        });
+    }
+}
+
+/// What a declaration says of a function that crosses the border to the host, if it says that.
+fn crossing_of(declared: &Declared) -> Option<Crossing> {
+    let Declaration::Static(it) = declared.declaration.get() else {
+        return None;
+    };
+    let Constant::Aggregate(_, _, fields) = &it.initial else {
+        return None;
+    };
+    let bytes = fields.as_bytes()?;
+    if !Crossing::is_in(declared.id, bytes) {
+        return None;
+    }
+    Crossing::from_bytes(bytes)
+}
+
 /// The functions that the crate exports, with their names, as `emit_ptx` finds kernels.
 fn add_exports(bodies: &Bodies, exports: &mut Vec<(String, ItemId)>) -> Result<(), String> {
     for declared in bodies.declarations() {
-        let Declaration::Static(it) = declared.declaration.get() else {
-            continue;
-        };
-        let Constant::Aggregate(_, _, fields) = &it.initial else {
-            continue;
-        };
-        let Some(bytes) = fields.as_bytes() else {
-            continue;
-        };
-        if !Crossing::is_in(declared.id, bytes) {
-            continue;
-        }
-        let Some(crossing) = Crossing::from_bytes(bytes) else {
+        let Some(crossing) = crossing_of(declared) else {
             continue;
         };
         let (Role::Entry, Some(symbol)) = (crossing.role(), crossing.symbol()) else {
@@ -315,7 +346,12 @@ fn unit_of(bodies: &Bodies) -> Unit {
 }
 
 #[unconfined]
-fn write(arguments: &Arguments<'_>, hints: &[Bodies], exports: &[(String, ItemId)]) -> Result<(), String> {
+fn write(
+    arguments: &Arguments<'_>,
+    hints: &[Bodies],
+    exports: &[(String, ItemId)],
+    imports: &[Import],
+) -> Result<(), String> {
     let limits = arguments.limits;
     let crates: Vec<Unit> = hints.iter().map(unit_of).collect();
     let program = Program {
@@ -338,6 +374,7 @@ fn write(arguments: &Arguments<'_>, hints: &[Bodies], exports: &[(String, ItemId
         units: &it.units,
         copies: &it.copies,
         exports,
+        imports,
         limits,
         has_names: false,
     })?;

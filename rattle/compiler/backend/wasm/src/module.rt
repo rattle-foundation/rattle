@@ -37,6 +37,10 @@ pub enum Function {
     Helper(Helper),
     /// What JavaScript calls, by its place in the list of exports.
     Export(usize),
+    /// A function of the host, by its place in the list of imports.
+    Import(usize),
+    /// What the program calls for it: it makes the program's words into the host's numbers and back.
+    Foreign(usize),
 }
 
 impl Function {
@@ -48,6 +52,8 @@ impl Function {
             Function::Runtime(it, takes, gives) => (2, Symbol::Runtime(it).key(), takes, gives),
             Function::Helper(it) => (3, it.key() as u128, 0, 0),
             Function::Export(at) => (4, at as u128, 0, 0),
+            Function::Import(at) => (5, at as u128, 0, 0),
+            Function::Foreign(at) => (6, at as u128, 0, 0),
         }
     }
 }
@@ -74,6 +80,8 @@ struct Placed {
     links: Vec<Link>,
     /// The number of each type that a call through the table has.
     signatures: Vec<u32>,
+    /// The host's names of an import, which has no code here.
+    import: Option<(String, String)>,
 }
 
 #[derive(Drop)]
@@ -164,7 +172,16 @@ impl Module {
             signatures.push(self.signature(it));
         }
         let signature = self.signature(&signature);
-        self.placed.push(Placed { signature, locals, code, links, signatures });
+        self.placed.push(Placed { signature, locals, code, links, signatures, import: None });
+        self.writing = NOBODY;
+    }
+
+    /// Places an import that `next_wanted` gave.
+    pub fn place_import(&mut self, signature: &Signature, module: &str, name: &str) {
+        let signature = self.signature(signature);
+        let import = Some((String::from(module), String::from(name)));
+        let (locals, code, links, signatures) = (Vec::new(), Code::new(), Vec::new(), Vec::new());
+        self.placed.push(Placed { signature, locals, code, links, signatures, import });
         self.writing = NOBODY;
     }
 
@@ -260,9 +277,30 @@ impl Module {
         }
         add(&mut file, 1, &types);
 
-        let mut functions: Vec<u8> = Vec::new();
-        unsigned(&mut functions, order.len() as u64);
+        // The imports have the first numbers, and no code.
+        let mut imports: Vec<u8> = Vec::new();
+        let mut imported = 0;
         for row in &order {
+            let function = &self.placed[*row as usize];
+            if let Some((module, name)) = &function.import {
+                add_name(&mut imports, module.as_str());
+                add_name(&mut imports, name.as_str());
+                imports.push(0);
+                unsigned(&mut imports, function.signature as u64);
+                imported += 1;
+            }
+        }
+        if imported > 0 {
+            let mut section: Vec<u8> = Vec::new();
+            unsigned(&mut section, imported as u64);
+            section.extend_from_slice(&imports);
+            add(&mut file, 2, &section);
+        }
+        let defined = &order[imported..];
+
+        let mut functions: Vec<u8> = Vec::new();
+        unsigned(&mut functions, defined.len() as u64);
+        for row in defined {
             unsigned(&mut functions, self.placed[*row as usize].signature as u64);
         }
         add(&mut file, 3, &functions);
@@ -313,8 +351,8 @@ impl Module {
         }
 
         let mut bodies: Vec<u8> = Vec::new();
-        unsigned(&mut bodies, order.len() as u64);
-        for row in &order {
+        unsigned(&mut bodies, defined.len() as u64);
+        for row in defined {
             let body = body_of(&self.placed[*row as usize], &numbers, floor);
             unsigned(&mut bodies, body.len() as u64);
             bodies.extend_from_slice(&body);
@@ -331,7 +369,7 @@ impl Module {
         Ok(file)
     }
 
-    /// The rows, those with the most calls first.
+    /// The rows: the imports, then those with the most calls first.
     fn order(&self) -> Vec<u32> {
         let mut uses: Vec<u32> = vec![0; self.placed.len()];
         for function in &self.placed {
@@ -343,13 +381,13 @@ impl Module {
                 }
             }
         }
-        let mut sorted: Vec<(u32, u32)> = Vec::new();
+        let mut sorted: Vec<(bool, u32, u32)> = Vec::new();
         for (row, count) in uses.iter().enumerate() {
-            sorted.push((u32::MAX - *count, row as u32));
+            sorted.push((self.placed[row].import.is_none(), u32::MAX - *count, row as u32));
         }
         sorted.sort();
         let mut order: Vec<u32> = Vec::new();
-        for (_, row) in &sorted {
+        for (_, _, row) in &sorted {
             order.push(*row);
         }
         order

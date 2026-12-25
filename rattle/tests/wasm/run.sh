@@ -118,6 +118,12 @@ builds() {
 builds "$out/exports.wasm" exports tests/wasm/exports/src/lib.rs
 timeout 300 node tests/wasm/exports.mjs "$out/exports.wasm"
 
+echo "A library that calls its host, and Hello World under WASI"
+builds "$out/imports.wasm" imports tests/wasm/imports/src/lib.rs
+timeout 300 node tests/wasm/imports.mjs "$out/imports.wasm" > "$out/imports.txt"
+diff <(printf 'Hello, world!\nimports: ok\n') "$out/imports.txt"
+cat "$out/imports.txt"
+
 # not_built MESSAGE NAME SOURCE: the source can't be a module, the message says why, and no file is left.
 not_built() {
   echo "$3" > "$out/$2.rs"
@@ -134,4 +140,6 @@ not_built 'exports nothing' nothing 'pub fn f() -> u32 { 1 }'
 not_built 'has a `main`' program "$export f() -> u32 { 1 } fn main() {}"
 not_built "a module without imports can't call the system" opens "$export f() -> u32 { std::fs::File::open(\"a\").is_ok() as u32 }"
 not_built 'a module has only one thread' threads "$export f() -> u32 { std::thread::spawn(|| 1).join().unwrap_or(0) }"
+not_built 'an import that takes or gives something else than a number' slices \
+  "unsafe extern \"C\" { fn h(bytes: &[u8]); } $export f() -> u32 { unsafe { h(b\"a\") }; 1 }"
 echo "build_wasm: ok"

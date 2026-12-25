@@ -1,0 +1,60 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The host's functions, which the program declares in `extern "C"` blocks. The program's words are `i64`, and the
+//! host has numbers of each type, with pointers and `usize` of 32 bits: between the two is a function that converts.
+//! An address that doesn't fit in 32 bits stops the program before the host sees it.
+
+use crate::Import;
+use crate::exports::{give, kind_of, number_of, take};
+use crate::source::Source;
+use mid_wasm::code::{Code, Kind, Name, Signature, Written};
+use mir::Ty;
+use object::Symbol;
+
+/// The host's types of the arguments that take a word, and of the result.
+fn numbers(source: &Source<'_>, import: &Import) -> Result<(Vec<(Ty, Kind)>, Option<(Ty, Kind)>), String> {
+    let missing = || String::from("an import with a type that can't be found");
+    let header = import.header.get();
+    let layouts = source.layouts(&header.generics).ok_or_else(missing)?;
+    let mut parameters: Vec<(Ty, Kind)> = Vec::new();
+    for ty in header.parameters.clone() {
+        if let Some(number) = number_of(&layouts, ty).map_err(crossing)? {
+            parameters.push((number, kind_of(number).map_err(crossing)?));
+        }
+    }
+    let result = match number_of(&layouts, header.result).map_err(crossing)? {
+        Some(number) => Some((number, kind_of(number).map_err(crossing)?)),
+        None => None,
+    };
+    Ok((parameters, result))
+}
+
+/// The messages are those of exports.
+fn crossing(what: String) -> String {
+    what.replace("an export", "an import")
+}
+
+/// The type of the import itself.
+pub fn signature(source: &Source<'_>, import: &Import) -> Result<Signature, String> {
+    let (parameters, result) = numbers(source, import)?;
+    let parameters: Vec<Kind> = parameters.iter().map(|it| it.1).collect();
+    let results: Vec<Kind> = result.iter().map(|it| it.1).collect();
+    Ok(Signature::new(&parameters, &results))
+}
+
+/// What the program calls. Its first name is the import.
+pub fn write(source: &Source<'_>, import: &Import) -> Result<Written, String> {
+    let (parameters, result) = numbers(source, import)?;
+    let mut code = Code::new();
+    for (at, &(number, kind)) in parameters.iter().enumerate() {
+        code.get(at as u32);
+        give(&mut code, number, kind);
+    }
+    code.call(Name::Item(Symbol::Function(import.adapter)));
+    if let Some((number, kind)) = result {
+        take(&mut code, number, kind);
+    }
+    let signature = Signature::of_words(parameters.len(), usize::from(result.is_some()));
+    Ok(Written { signature, locals: Vec::new(), code })
+}

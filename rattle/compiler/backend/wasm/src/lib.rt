@@ -20,7 +20,7 @@
 //!
 //! - `source`: what the program has.
 //! - `compile`: one function, through the passes of every target and `mid_wasm`.
-//! - `thunks`, `runtime`, `exports`: the functions that aren't in the program.
+//! - `thunks`, `runtime`, `exports`, `imports`: the functions that aren't in the program.
 //! - `tables`, `statics`: what is in memory.
 //! - `module`: the file.
 
@@ -29,6 +29,7 @@
 
 mod compile;
 mod exports;
+mod imports;
 mod module;
 mod runtime;
 mod source;
@@ -58,9 +59,22 @@ pub struct Program<'a> {
     pub copies: &'a [Named<PackedFunction>],
     /// The functions that JavaScript can call, with their names there.
     pub exports: &'a [(String, ItemId)],
+    /// The host's functions that the program may call.
+    pub imports: &'a [Import],
     pub limits: CompilationConfig,
     /// Whether the module has the names of its functions, which a browser's debugger shows.
     pub has_names: bool,
+}
+
+/// A function of the host, as the program declares it in an `extern "C"` block.
+#[derive(Drop)]
+pub struct Import {
+    /// The function that the program's code calls, which has no MIR.
+    pub adapter: ItemId,
+    pub module: String,
+    pub name: String,
+    /// Its types.
+    pub header: PackedFunction,
 }
 
 /// Writes the module of what its exports use. The error has a line for each thing that it can't write.
@@ -79,13 +93,26 @@ pub fn write_module(program: Program<'_>) -> Result<Vec<u8>, String> {
     }
     let compiler = Compiler::new().ok_or_else(|| String::from("error: there is no room for the compiler's tables"))?;
     let tables = Tables::new(&source);
-    let mut writer = Writer { source: &source, module, tables, statics: Statics::new(), compiler };
+    let imports = program.imports;
+    let mut writer = Writer { source: &source, imports, module, tables, statics: Statics::new(), compiler };
 
     let mut errors: Vec<String> = Vec::new();
     // Each may name more of the others.
     loop {
         if let Some(next) = writer.module.next_wanted() {
             let name = writer.name(next, program.exports);
+            if let Function::Import(at) = next {
+                let import = &imports[at];
+                let signature = imports::signature(&source, import).unwrap_or_else(|what| {
+                    errors.push(format!("error: the WebAssembly backend can't yet import `{name}`: {what}"));
+                    Signature::of_words(0, 0)
+                });
+                writer.module.place_import(&signature, import.module.as_str(), import.name.as_str());
+                if program.has_names {
+                    writer.module.names.push(name);
+                }
+                continue;
+            }
             let (written, links) = writer.write(next, program.exports).unwrap_or_else(|what| {
                 let mut message = format!("error: the WebAssembly backend can't yet compile `{name}`: {what}");
                 for user in &writer.module.path() {
@@ -120,6 +147,7 @@ pub fn write_module(program: Program<'_>) -> Result<Vec<u8>, String> {
 #[derive(Drop)]
 struct Writer<'s, 'a> {
     source: &'s Source<'a>,
+    imports: &'s [Import],
     module: Module,
     tables: Tables<'s>,
     statics: Statics,
@@ -135,6 +163,9 @@ impl Writer<'_, '_> {
             Function::Runtime(it, _, _) => runtime::name(it),
             Function::Helper(it) => format!("helper {}", it.key()),
             Function::Export(at) => exports[at].0.clone(),
+            Function::Import(at) | Function::Foreign(at) => {
+                format!("{}.{}", self.imports[at].module, self.imports[at].name)
+            }
         }
     }
 
@@ -146,10 +177,30 @@ impl Writer<'_, '_> {
             Function::Runtime(it, takes, gives) => runtime::write(it, takes, gives)?,
             Function::Helper(it) => it.write(),
             Function::Export(at) => exports::write(self.source, exports[at].1)?,
+            Function::Foreign(at) => return self.write_foreign(at),
+            Function::Import(_) => return Err(String::from("code for an import")),
         };
         let links = self.links(&written.code, &[], &|_: &mut Self, name: Name| {
             Err(format!("{}", if let Name::Pool = name { "a constant" } else { "a slot" }))
         })?;
+        Ok((written, links))
+    }
+
+    /// What the program calls for an import. It converts with helpers, and its one call by name is of the host.
+    fn write_foreign(&mut self, at: usize) -> Result<(Written, Vec<Link>), String> {
+        let import = &self.imports[at];
+        let written = imports::write(self.source, import)?;
+        let host = self.module.function(Function::Import(at));
+        let mut links = self.links(&written.code, &[], &|_: &mut Self, _: Name| {
+            Err(String::from("a constant or a slot in a call of the host"))
+        })?;
+        for (index, name) in written.code.names.iter().enumerate() {
+            if let Name::Item(Symbol::Function(id)) = *name
+                && id == import.adapter
+            {
+                links[index] = Link::Function(host);
+            }
+        }
         Ok((written, links))
     }
 
@@ -202,7 +253,13 @@ impl Writer<'_, '_> {
                 Name::StackEnd => Link::StackEnd,
                 Name::Report => Link::Report,
                 Name::Pool | Name::Item(Symbol::Shortcut(_)) => Link::Address(own(self, *name)?),
-                Name::Item(Symbol::Function(id)) => Link::Function(self.module.function(Function::Body(id))),
+                Name::Item(Symbol::Function(id)) => {
+                    let function = match self.imports.iter().position(|it| it.adapter == id) {
+                        Some(at) => Function::Foreign(at),
+                        None => Function::Body(id),
+                    };
+                    Link::Function(self.module.function(function))
+                }
                 Name::Item(Symbol::Runtime(it)) => {
                     let key = Symbol::Runtime(it).key();
                     let Some(call) = runtime.iter().find(|call| Symbol::Runtime(call.0).key() == key) else {

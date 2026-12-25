@@ -44,7 +44,7 @@ pub fn write(source: &Source<'_>, id: ItemId) -> Result<Written, String> {
 }
 
 /// The type of a number. `None` is a value of no size, which JavaScript doesn't see.
-fn number_of(layouts: &Layouts<'_>, ty: Ty) -> Result<Option<Ty>, String> {
+pub(crate) fn number_of(layouts: &Layouts<'_>, ty: Ty) -> Result<Option<Ty>, String> {
     // A layout no longer tells these from numbers of 64 bits.
     if let Ty::Usize | Ty::Isize | Ty::Int(_) = ty {
         return Ok(Some(ty));
@@ -65,7 +65,7 @@ fn number_of(layouts: &Layouts<'_>, ty: Ty) -> Result<Option<Ty>, String> {
 }
 
 /// How JavaScript has a number of this type.
-fn kind_of(number: Ty) -> Result<Kind, String> {
+pub(crate) fn kind_of(number: Ty) -> Result<Kind, String> {
     match number {
         Ty::Int(IntTy::U64 | IntTy::I64) => Ok(Kind::I64),
         Ty::Int(IntTy::U128 | IntTy::I128) => Err(String::from("an export that takes or gives a number of 128 bits")),
@@ -76,7 +76,7 @@ fn kind_of(number: Ty) -> Result<Kind, String> {
 }
 
 /// Makes the program's word of what JavaScript gave, which may have more bits than the type.
-fn take(code: &mut Code, number: Ty, kind: Kind) {
+pub(crate) fn take(code: &mut Code, number: Ty, kind: Kind) {
     match number {
         Ty::Isize => {
             code.op(EXTEND_S);
@@ -100,7 +100,7 @@ fn take(code: &mut Code, number: Ty, kind: Kind) {
 }
 
 /// The other way.
-fn give(code: &mut Code, number: Ty, kind: Kind) {
+pub(crate) fn give(code: &mut Code, number: Ty, kind: Kind) {
     match number {
         Ty::Usize | Ty::RawPointer | Ty::NonNull => code.help(Helper::Narrow),
         Ty::Isize => code.help(Helper::NarrowSigned),

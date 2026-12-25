@@ -14,6 +14,7 @@ rattle_binary(
         "//compiler/backend/build:backend",
         "//compiler/backend/codegen",
         "//compiler/backend/link/versions:link_versions",
+        "//compiler/backend/object",
         "//compiler/backend/passes/optimize:mir_optimizer",
         "//compiler/backend/runtime",
         "//compiler/backend/wasm",
