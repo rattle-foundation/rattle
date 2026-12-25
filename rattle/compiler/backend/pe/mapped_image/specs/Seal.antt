@@ -1,0 +1,59 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `seal` changes in a finished file, and where it finds it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.mapped_image.specs use u32
+from Rattle.pe_hash.specs use put, sha256, zero_bytes
+from native.Bool use leb, ltb
+from native.List use get_or, length
+from std.Bool use cond
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The number at byte `at` of a file.
+abbrev pub read_u16 : List ℕ → ℕ → ℕ
+read_u16 file at = get_or file at 0 + 256 * get_or file (at + 1) 0
+
+abbrev pub read_u32 : List ℕ → ℕ → ℕ
+read_u32 file at = read_u16 file at + 65536 * read_u16 file (at + 2)
+
+-- "Section Table (Section Headers)": where in the file the byte at address `rva` of the image is, from the first section
+-- that holds it. `header` is the place of a section's header, and `left` the number of headers from there on. A header has
+-- its section's address at 12, SizeOfRawData at 16 and PointerToRawData at 20.
+abbrev pub place : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+place file rva header zero = none
+place file rva header (suc left) =
+  let address = read_u32 file (header + 12) in
+  cond (leb address rva)
+    (cond (ltb (rva - address) (read_u32 file (header + 16)))
+      (some (read_u32 file (header + 20) + (rva - address)))
+      (place file rva (header + 40) left))
+    (place file rva (header + 40) left)
+
+-- "Signature (Image Only)": its place is at 0x3c. The COFF header follows it, whose NumberOfSections is 6 bytes after the
+-- signature. Then come the optional header, whose data directory 6 is 112 + 8 * 6 bytes into it, and, 240 bytes after its
+-- start, the section table.
+abbrev pub signature_at : List ℕ → ℕ
+signature_at file = read_u32 file 60
+
+abbrev pub place_of : List ℕ → ℕ → Option ℕ
+place_of file rva = place file rva (signature_at file + 264) (read_u16 file (signature_at file + 6))
+
+abbrev pub debug_directory_at : List ℕ → ℕ
+debug_directory_at file = signature_at file + 184
+
+-- `new` is `old` with two changes: PointerToRawData (byte 24 of the debug directory's entry) is the place of the entry's
+-- data, and the 32 bytes after the data's length word are the SHA-256 of the file with these 32 bytes as zeros.
+pub record IsSealed (old new : List ℕ) : Type 0 where
+  pub entry_at : ℕ
+  pub data_at : ℕ
+  pub entry_found : place_of old (read_u32 old (debug_directory_at old)) ≡ some entry_at
+  pub data_found : place_of old (read_u32 old (entry_at + 20)) ≡ some data_at
+  pub entry_inside : entry_at + 28 ≤ length old
+  pub data_inside : data_at + 36 ≤ length old
+  pub changed :
+    let pointed = put (entry_at + 24) (u32 data_at) old in
+    new ≡ put (data_at + 4) (sha256 (put (data_at + 4) (zero_bytes 32) pointed)) pointed

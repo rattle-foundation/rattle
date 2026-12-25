@@ -1,0 +1,39 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Two parts that every image has: the DOS stub, and the debug directory that names the build.
+
+use crate::format::*;
+
+ghost { from native.List use replicate };
+
+/// "MS-DOS Stub (Image Only)": the 64-byte header, as Microsoft's linker writes it, and the 16-bit program that
+/// prints that the file is not for DOS. Only `e_magic` ("MZ") and the offset of the signature, at 0x3C, matter
+/// to Windows.
+pub fn write_dos_stub(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.dos_stub }
+{
+    put_u16s(out, &[0x5a4d, 0x90, 3, 0, 4, 0, 0xffff, 0, 0xb8, 0, 0, 0, 0x40, 0]);
+    out.extend_from_bytes(&[0; 32]); // up to 0x3C
+    put_u32s(out, &[DOS_STUB_BYTES as u32]);
+    // push cs; pop ds; mov dx, 0x0e; mov ah, 9; int 0x21; mov ax, 0x4c01; int 0x21
+    out.extend_from_bytes(&[0x0e, 0x1f, 0xba, 0x0e, 0x00, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21]);
+    out.extend_from_bytes(b"This program cannot be run in DOS mode.\r\r\n$");
+    out.extend_from_bytes(&[0; 7]); // up to DOS_STUB_BYTES
+}
+
+/// "Debug Directory (Image Only)": one entry of type `IMAGE_DEBUG_TYPE_REPRO`, and its data, which follows it. `address`
+/// is the data's address in the image. The hash is zero, and so is `PointerToRawData`: `build_id::seal` fills both in,
+/// since only it sees the whole file. `Characteristics` is reserved. `TimeDateStamp` and the version fields stay 0: the
+/// file has no date, and "a stamp value of 0 does not represent a real or meaningful date/time stamp".
+pub fn write_debug_directory(out: &mut Vec<u8>, address: u64)
+    requires { address < 2 ^ 32 }
+    ensures { out.new ≡ out.old ++ specs.debug_block address 0 (replicate 32 0) }
+{
+    put_u32s(out, &[0, 0]); // Characteristics, TimeDateStamp
+    put_u16s(out, &[0, 0]); // MajorVersion, MinorVersion
+    // Type, SizeOfData (the constant 36), AddressOfRawData, PointerToRawData
+    put_u32s(out, &[DEBUG_TYPE_REPRO, DEBUG_DATA_BYTES as u32, address as u32, 0]);
+    put_u32s(out, &[BUILD_ID_BYTES as u32]); // the data: the hash's length (the constant 32), and then the hash
+    out.extend_from_bytes(&[0; BUILD_ID_BYTES as usize]);
+}

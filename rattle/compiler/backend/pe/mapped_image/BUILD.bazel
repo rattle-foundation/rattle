@@ -1,0 +1,21 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+load("//tests:defs.bzl", "theorem_test")
+
+# What `link_windows` uses of the PE writer. All of it is proved.
+rattle_library(
+    name = "mapped_image",
+    proves_on_build = False,
+    deps = [
+        "//compiler/backend/pe/pe_hash",
+        "//library/std",
+    ],
+)
+
+theorem_test(
+    name = "mapped_image_test",
+    size = "small",
+    crate = ":mapped_image",
+)

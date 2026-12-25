@@ -5,11 +5,12 @@ load("//bazel:rules.bzl", "rattle_library", "rattle_test")
 load("//tests:defs.bzl", "theorem_test")
 
 # Nothing is proved in this crate yet (see README.md). The theorem_test is the place where it will be, and fails for now.
-# The hash of the build id is a crate of its own, `pe_hash`, which is proved.
+# What `link_windows` uses is in two crates of their own that are proved: `mapped_image`, and `pe_hash` below it.
 rattle_library(
     name = "pe",
     proves_on_build = False,
     deps = [
+        "//compiler/backend/pe/mapped_image",
         "//compiler/backend/pe/pe_hash",
         "//library/std",
     ],

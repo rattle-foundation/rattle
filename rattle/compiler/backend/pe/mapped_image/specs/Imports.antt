@@ -8,7 +8,7 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌
 from native.List use length, replicate, take
 from std.List use List, [], ◌++◌, ◌∷◌
-from Rattle.pe.specs use u16, u32, u64
+from Rattle.mapped_image.specs use u16, u32, u64
 
 -- A DLL and the functions to import from it.
 pub record Dll : Type 0 where
