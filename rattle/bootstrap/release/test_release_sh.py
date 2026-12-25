@@ -5,6 +5,7 @@
 
 It runs in a small Git repository in a temporary folder, with stand-ins for the compiler and for make-std.sh. Needs bash and git."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -59,6 +60,34 @@ class Release(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(f"commit `{self.commit}`", self.info())
         self.assertIn("with no patch", self.info())
+
+    def test_license_paths_are_kept_literal_in_the_archive_and_checksums(self):
+        name = "proofs/chapter\nnotes/LICENSE-example"
+        content = b"example license\n"
+        license_file = self.root / name
+        license_file.parent.mkdir(parents=True)
+        license_file.write_bytes(content)
+        (self.root / "LICENSE-link").symlink_to("LICENSE")
+        work = self.root / "rattle/build/test-release"
+        done = self.release(self.commit, WORK=str(work), ROUNDS="2")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        package = "rattle-x86_64-linux"
+        with tarfile.open(self.out / f"{package}.tar.gz") as packed:
+            self.assertEqual(packed.extractfile(f"{package}/licenses/{name}").read(), content)
+            self.assertNotIn(f"{package}/licenses/LICENSE-link", packed.getnames())
+            escaped = name.replace("\n", r"\n")
+            entry = f"\\{hashlib.sha256(content).hexdigest()} *licenses/{escaped}"
+            for manifest in ("SHA256SUMS", "BUILD-INFO.md"):
+                self.assertIn(entry, packed.extractfile(f"{package}/{manifest}").read().decode().splitlines())
+
+    def test_a_top_level_notice_symlink_is_refused(self):
+        notice = self.root / "NOTICE"
+        notice.unlink()
+        notice.symlink_to("LICENSE")
+        done = self.release(self.commit, COMMIT=self.commit)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("NOTICE must be a regular file in the checkout", done.stderr)
+        self.assertEqual(list(self.out.glob("*")), [])
 
     def test_a_compiler_of_another_tree_is_refused(self):
         for says in (OTHER, self.commit + "-dirty", self.commit[:12], "unknown"):

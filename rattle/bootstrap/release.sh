@@ -86,13 +86,15 @@ echo "release.sh: commit $commit, compiler $compiler_sha, $rounds round(s) in $w
 copy_licenses() {
   local to=$1
   mkdir -p "$to"
-  cp "$root/LICENSE" "$root/NOTICE" "$to/"
   (
     cd "$root"
-    find . \( -path ./rattle/build -o -path ./.git -o -name target -o -name 'bazel-*' \) -prune -o -type f \
-      \( -name 'LICENSE*' -o -name 'LICENCE*' -o -name 'COPYRIGHT*' -o -name 'NOTICE*' -o -name 'COPYING*' \) -print |
-      sed 's|^\./||' | sort | grep -vx -e LICENSE -e NOTICE > "$work/license-files.txt" || true
-    tar -hcf - -T "$work/license-files.txt" | tar -xf - -C "$to"
+    for name in LICENSE NOTICE; do
+      [[ -f "$name" && ! -L "$name" ]] || fail "$name must be a regular file in the checkout"
+    done
+    # Walk only real directories in the checkout and pass each regular file to tar verbatim.
+    find -P . \( -path ./rattle/build -o -path ./.git -o -name target -o -name 'bazel-*' \) -prune -o -type f \
+      \( -name 'LICENSE*' -o -name 'LICENCE*' -o -name 'COPYRIGHT*' -o -name 'NOTICE*' -o -name 'COPYING*' \) -printf '%P\0' |
+      sort -z | tar --null --no-recursion -cf - -T - | tar -xf - -C "$to"
   )
   cp -r "$here/build/notices" "$to/rust-crates"
 }
@@ -110,10 +112,10 @@ write_info() {
     printf 'Commands:\n\n```\n%s\n```\n\n' "$commands"
     printf 'The licenses of the Rust crates under `licenses/rust-crates/` come from `bootstrap/notices.sh` of that commit.\n\n'
     printf '## SHA-256 of every file\n\n(`BUILD-INFO.md` cannot hold its own checksum; `SHA256SUMS` beside the archive, on the release page, has that of the whole archive.)\n\n```\n'
-    (cd "$folder" && find . -type f ! -name BUILD-INFO.md ! -name SHA256SUMS | sed 's|^\./||' | sort | xargs -d '\n' sha256sum | sed 's/  / */')
+    (cd "$folder" && find . -type f ! -name BUILD-INFO.md ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum -b --)
     printf '```\n'
   } > "$folder/BUILD-INFO.md"
-  (cd "$folder" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort | xargs -d '\n' sha256sum | sed 's/  / */' > SHA256SUMS)
+  (cd "$folder" && find . -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum -b -- > SHA256SUMS)
 }
 
 # 2. The Linux package.
