@@ -72,6 +72,8 @@ pub struct Prover {
     threads: usize,
     /// The standard library's crates.
     pub(crate) library: Vec<Name>,
+    /// Whether the build is for x86_64-windows, and not for x86_64-linux. A verdict's imports depend on it.
+    pub(crate) is_windows: bool,
 }
 
 impl Prover {
@@ -83,6 +85,7 @@ impl Prover {
             cache: String::from(cache),
             threads,
             library: Vec::new(),
+            is_windows: false,
         }
     }
 
@@ -90,6 +93,12 @@ impl Prover {
     #[never_panics]
     pub fn add_library_crate(&mut self, name: &str) {
         self.library.push(Name::new(name));
+    }
+
+    /// The build is for Linux unless this says otherwise. Each step of one build has to be given the same.
+    #[never_panics]
+    pub fn set_windows(&mut self, is_windows: bool) {
+        self.is_windows = is_windows;
     }
 
     /// Checks the logic into the cache, for the other steps to share.

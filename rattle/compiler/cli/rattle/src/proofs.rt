@@ -747,6 +747,7 @@ fn start(arguments: &Arguments<'_>) -> Result<(Prover, KnownLogic), String>
     for name in &arguments.library_crates {
         prover.add_library_crate(name);
     }
+    prover.set_windows(arguments.is_windows);
     Ok((prover, known))
 }
 
