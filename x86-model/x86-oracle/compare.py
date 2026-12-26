@@ -688,9 +688,22 @@ class Encoding:
         return " ".join(parts + [{"r": "register", "m": "memory", "-": ""}[self.place]]).strip()
 
 
-# RCP and RSQRT with their scalar forms: the manual only bounds the error, and the model then gives one exact result.
-ESTIMATES = (0xF52, 0xF53)
-OUTSIDE = "it reaches memory outside the window"  # as in Main.lean
+# These are not tried. For RCP and RSQRT with their scalar forms the model gives one exact result. The other two are
+# MASKMOVQ and MASKMOVDQU.
+BOUNDED, MANY_WAYS = "the manual only bounds the error", "the model can do it in too many ways"
+LEFT_OUT = {0xF52: BOUNDED, 0xF53: BOUNDED, 0xFF7: MANY_WAYS}
+# What may have no cases, by the reason. Intel's manual lets a scalar instruction with VEX.L set do anything, and AMD's has
+# VPERMQ and VPERMPD only with W set, so the model does not decode these.
+SCALAR = (0xF10, 0xF11, 0xF2A, 0xF2C, 0xF2D, 0xF51, 0xF58, 0xF59, 0xF5A, 0xF5C, 0xF5D, 0xF5E, 0xF5F, 0xFC2)
+NO_CASES = {
+    "it uses the MMX registers": lambda e: e.kind == "sse",
+    "the model does not decode it": lambda e: e.kind == "vex" and e.long and (
+        e.first in SCALAR and e.prefix in ("F3", "F2") or e.first in (0xF2E, 0xF2F) or e.first in (0xF3A00, 0xF3A01) and e.w == "0"),
+    "it asks for more than registers and memory": lambda e: e.first in (0x7F6, 0x7F8)}  # other registers of the system
+# PCMPESTRM and PCMPESTRI with VEX: AMD's processors may take the lengths from 32 bits although W is set.
+LENGTH_OPEN = (0xF3A60, 0xF3A61)
+# As in Main.lean.
+OUTSIDE, MORE_OPEN = "it reaches memory outside the window", "one instruction leaves more open than flags"
 VECTOR_FORMS = ["sse_0f", "sse_0f38", "sse_0f3a", "vex_0f", "vex_0f38", "vex_0f3a", "vex_map5", "vex_map6", "vex_map7"]
 
 
@@ -740,8 +753,8 @@ def gathered(e, regs, vectors, w, mask):
 
 def candidate(e):
     """A case for the encoding `e`, perhaps one that is no instruction or reaches other memory, and whether it is known to
-    stay in the window, as an operand of up to 32 bytes at its start does. The code ends with a byte that may be too much,
-    since only the model knows here whether the instruction has a constant."""
+    stay in the window, as an operand of up to 32 bytes at its start does. The code ends with four bytes that may be too many,
+    since only the model knows here whether the instruction has a constant, or two as EXTRQ does."""
     regs, vectors = registers(), [control()] + [x for _ in range(16) for x in vector()]
     opcode = bytes([(e.first + rnd.randrange(e.count)) & 0xFF])
     gather = e.kind == "vex" and 0xF3890 <= e.first <= 0xF3893
@@ -758,7 +771,7 @@ def candidate(e):
         if rnd.random() < .7:
             regs[16:] = vector()
     else:
-        inside = e.first != 0xFF7
+        inside = True
         rm = Reg(rnd.randrange(16) if e.modrm is None else e.modrm & 7, 64)
     reg = rnd.randrange(16) if e.digit is None else e.digit
     if e.modrm is not None:
@@ -784,29 +797,27 @@ def candidate(e):
         code = start + rm.modrm(reg, 0)
     else:
         code = start + (rm.modrm(reg, 0) if e.modrm is None else bytes([e.modrm]))
-    if e.first == 0xFF7:  # MASKMOVDQU stores where RDI says
-        regs[7] = WINDOW + rnd.randint(0, 8 * WORDS - 16)
     # A register 4 may be RSP, which cpu.c only leaves alone if it is not 0.
     if 4 in (reg, third) or not in_memory and not gather and rm.number == 4:
         regs[4] = number(64) or 1
     other = "gather" if gather else rm if in_memory else rm.number
     text = f"{e}, opcode {opcode.hex()}, reg {reg}, rm {other}, vvvv {third}, W{w}"
-    code += bytes([rnd.getrandbits(rnd.choice([2, 3, 5, 8]))])
+    code += bytes(rnd.getrandbits(rnd.choice([2, 3, 5, 8])) for _ in range(4))
     return Case(e.form(), code, text, regs, flags(), vectors=vectors), inside
 
 
 def vector_cases(oracle, name, cpuid, forms, count, seed):
     """`count` cases for each encoding of these forms that the processor has. The model says which candidates are
     instructions that stay in registers and the window; no others can run. The cases, and for each encoding with fewer
-    than `count` how many it has and why the last candidate was left out."""
+    than `count` how many it has and why candidates were left out."""
     r = run([oracle, "encodings", name, cpuid], [])
     if r.returncode:
         raise HarnessError(f"the model does not list its encodings: status {r.returncode}\n{r.stderr[-500:]}")
     left = [e for e in map(Encoding, r.stdout.splitlines()) if e.form() in forms]
-    missing = [(e, 0, "the manual only bounds the error") for e in left if e.first in ESTIMATES]
-    left = [e for e in left if e.first not in ESTIMATES]
+    missing = [(e, 0, LEFT_OUT[e.first]) for e in left if e.first in LEFT_OUT]
+    left = [e for e in left if e.first not in LEFT_OUT]
     rnd.seed(f"{seed}/vectors/" + "/".join(forms))
-    got, why = {e: [] for e in left}, {}
+    got, why = {e: [] for e in left}, {e: {} for e in left}  # the reasons, the last one last
     for _ in range(12):
         tried = [(e, *candidate(e)) for e in left for _ in range(2 * (count - len(got[e])) + 4)]
         if not tried:
@@ -816,19 +827,23 @@ def vector_cases(oracle, name, cpuid, forms, count, seed):
             raise HarnessError(f"the model gave {len(lengths)} lengths for {len(tried)} candidates")
         for (_, c, _), length in zip(tried, lengths, strict=True):
             c.code = c.code[:int(length)]
-        why.update({e: "the model does not decode it" for e, c, _ in tried if not c.code and e not in why})
+        for e, c, _ in tried:
+            if not c.code:
+                why[e]["the model does not decode it"] = True
         tried = [x for x in tried if x[1].code]
         for (e, c, inside), m in zip(tried, on_model(oracle, name, cpuid, [c for _, c, _ in tried]), strict=True):
-            if m == OUTSIDE and inside and len(got[e]) < count:
+            if (m == OUTSIDE and inside or m == MORE_OPEN and e.first not in LENGTH_OPEN) and len(got[e]) < count:
                 got[e].append(c)  # the model is wrong, which the comparison then shows
             elif isinstance(m, str):
-                why[e] = m
+                why[e][m] = True
             elif c.regs[4] and m[0] != "none":
-                why[e] = "it faults with a stack pointer of its own"
-            elif m[3][0][0] == e.rule and len(got[e]) < count:
+                why[e]["it faults with a stack pointer of its own"] = True
+            elif m[3][0][0] != e.rule:
+                why[e]["another rule decodes it"] = True
+            elif len(got[e]) < count:
                 got[e].append(c)
         left = [e for e in left if len(got[e]) < count]
-    missing += [(e, len(got[e]), why.get(e, "another rule decodes it")) for e in left]
+    missing += [(e, len(got[e]), ", or ".join(why[e])) for e in left]
     return [c for cases in got.values() for c in cases], missing
 
 
@@ -895,32 +910,35 @@ def rules_of(oracle):
 
 
 def on_model(oracle, name, cpuid, cases):
-    """For each case the exception, the bits that are 1 in every outcome, those that are in some, and the rule with the
-    opcode that it has of it, or why there is no answer."""
+    """For each case the exception, the bits that are 1 in every outcome, those that are in some, the rule with the
+    opcode that it has of it, and for a dot product the bits of an element and each outcome. Or why there is no answer."""
     if not cases:
         return []
-    size = -(-len(cases) // (os.cpu_count() or 1))  # one model for each core
-    parts = [cases[i:i + size] for i in range(0, len(cases), size)]
+    count = min(len(cases), os.cpu_count() or 1)  # one model for each core, which each get some of the slow cases
+    parts = [cases[n::count] for n in range(count)]
     with ThreadPoolExecutor(len(parts)) as pool:
         done = list(pool.map(lambda part: run([oracle, name, cpuid], part), parts))
-    lines = []
-    for part, r in zip(parts, done, strict=True):
+    lines = [""] * len(cases)
+    for n, (part, r) in enumerate(zip(parts, done, strict=True)):
         got = r.stdout.splitlines()
         if r.returncode or len(got) != len(part):
             raise HarnessError(f"the model gave {len(got)} answers to {len(part)} cases, status {r.returncode}\n"
                                + r.stderr[-1500:])
-        lines += got
+        lines[n::count] = got
     answers = []
     for line in lines:
         if line.startswith("! "):
             answers.append(line[2:])
             continue
         rules, exception, *x = line.split()
-        x = [int(n, 16) for n in x]
-        half = len(x) // 2
-        if len(x) != 2 * (1 + 16 + WORDS + 1) and len(x) != 2 * (1 + len(NAMES)):
+        size = 1 + len(NAMES)  # numbers of a state with vectors
+        each = (int(x.pop(2 * size)), size) if len(x) > 2 * size else None
+        size = size if each else len(x) // 2
+        states = [[int(n, 16) for n in x[at:at + size]] for at in range(0, len(x), size)]
+        if size not in (1 + 16 + WORDS + 1, 1 + len(NAMES)) or len(x) % size:
             raise HarnessError(f"the model gave {len(x)} numbers: {line[:200]}")
-        answers.append((exception, x[:half], x[half:], [tuple(map(int, rule.split("."))) for rule in rules.split(",")]))
+        answers.append((exception, *states[:2], [tuple(map(int, rule.split("."))) for rule in rules.split(",")],
+                        (each[0], states[2:]) if each else None))
     return answers
 
 
@@ -929,10 +947,17 @@ def differences(real, answer):
     after a flag that is open decided what a later instruction did."""
     if isinstance(answer, str):
         return [f"no answer: {answer}"], 0, False
-    (raised, real), (expected, every, some, _) = real, answer
+    (raised, real), (expected, every, some, _, outcomes) = real, answer
     wrong = [f"exception: processor {raised}, model {expected}"] * (raised != expected)
     wrong += [f"{NAMES[i]}: processor {real[1 + i]:#x}, model {every[1 + i]:#x}" + (" (or more)" if every[1 + i] != some[1 + i] else "")
               for i in range(len(real) - 1) if every[1 + i] & ~real[1 + i] or real[1 + i] & ~some[1 + i]]
+    if outcomes and not wrong:
+        size, states = outcomes
+        for i, name in enumerate(NAMES, 1):
+            for at in range(0, 64, size):
+                element = real[i] >> at & (1 << size) - 1
+                if every[i] != some[i] and all(element != s[i] >> at & (1 << size) - 1 for s in states):
+                    wrong.append(f"{name}: processor {real[i]:#x}, and its {size} bits from {at} are none of the model's outcomes")
     free = every[0] ^ some[0]
     wrong += [f"{name}: processor {int(bool(real[0] & bit))}, model {int(bool(every[0] & bit))}"
               for name, bit in FLAGS.items() if not free & bit and (real[0] ^ every[0]) & bit]
@@ -976,6 +1001,20 @@ def report(name, forms, cases, real, answers, limit):
         print(f"  {n:11} {count[n] - bad[n]:6} agree" + (f", {bad[n]} differ" if bad[n] else "")
               + (f"; faults: {faults[n]}" if faults[n] else "") + (f"; open: {free}" if free else ""))
     return total
+
+
+def report_missing(missing, count):
+    """Prints the encodings with fewer cases than `count`, and how many have none although they should."""
+    if not missing:
+        return 0
+    lost = [(e, why) for e, n, why in missing if not n and e.first not in LEFT_OUT
+            and not any(reason in why and may(e) for reason, may in NO_CASES.items())]
+    for e, why in lost:
+        print(f"DIFFERENCE in {e.form()}: {e} has no case\n  no case: {why}")
+    print(f"{len(missing)} encodings of vector instructions have fewer than {count} cases:")
+    for e, n, why in missing:
+        print(f"  {str(e):40} {n:4} cases: {why}")
+    return len(lost)
 
 
 def report_rules(name, rules, cases, answers, unreached):
@@ -1046,10 +1085,7 @@ def main():
         print("the model does not describe this family, so only the manual is compared")
     answers = [on_model(oracle, h, cpuid, cases) for h in held]
     bad = [report(h, names, cases, real, m, a.show) for h, m in zip(held, answers)]
-    if missing:
-        print(f"{len(missing)} encodings of vector instructions have fewer than {each} cases:")
-        for e, n, why in missing:
-            print(f"  {str(e):40} {n:4} cases: {why}")
+    bad.append(report_missing(missing, each))
     report_rules(held[0], rules_of(oracle), cases, answers[0], a.unreached)
     return 1 if any(bad) else 0
 

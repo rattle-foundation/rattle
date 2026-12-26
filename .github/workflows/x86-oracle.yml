@@ -42,5 +42,28 @@ jobs:
           for seed in 1 2 3; do
             python3 -I x86-model/x86-oracle/compare.py --seed "$seed" --count 2000
           done
+
+  planted:
+    name: x86 model against a processor, planted bugs, part ${{ matrix.part }} of ${{ strategy.job-total }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lean
+        with:
+          model: x86-model
+      - name: Build the part of the model that runs instructions
+        working-directory: x86-model/x86-oracle
+        run: lake build
       - name: Plant bugs in the model, each must be found
-        run: python3 -I x86-model/x86-oracle/plant.py
+        env:
+          PART: ${{ matrix.part }}/${{ strategy.job-total }}
+        run: python3 -I x86-model/x86-oracle/plant.py --part "$PART"
