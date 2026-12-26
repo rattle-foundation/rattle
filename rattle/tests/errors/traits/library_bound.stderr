@@ -1,0 +1,13 @@
+error: `Range<Ipv4Addr>` doesn't implement `First`, since `Ipv4Addr` doesn't implement `Step`
+  --> library_bound.rs:50:26
+   |
+50 |     println!("{}", range.go());
+   |                          ^^
+
+error: `String` doesn't implement `Read`, since `String` doesn't implement `Deref`
+  --> library_bound.rs:52:25
+   |
+52 |     println!("{}", text.read_it());
+   |                         ^^^^^^^
+
+found 2 errors

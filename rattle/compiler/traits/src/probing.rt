@@ -48,6 +48,8 @@ pub enum Pretense {
     MissingImpls,
     /// Those, and any other that the library could gain for one of its own types.
     AnyLibraryImpl,
+    /// Only a library trait on a named library type, when probing a blanket impl's bounds.
+    LibraryBounds,
     /// An impl with a `?Sized` parameter, where that would have no size.
     UnsizedArguments,
     /// The missing impls. It also lets an associated type differ by a witness. Only method lookup asks this.
@@ -206,6 +208,16 @@ impl<'a> Solver<'a> {
             let loose = self.without_witnesses(inference, bound);
             progress = self.attempt_with(Pretense::AnyWitness, inference, loose);
         }
+        // A blanket impl can fail several bounds down, e.g. `I: Iterator` needs
+        // `Ipv4Addr: Step` for `Range<Ipv4Addr>`. Don't silently move on to a
+        // different method. Keep this candidate for the real check, which must
+        // still find its witness. Never invent an impl of the method's trait.
+        if progress == Progress::Failed
+            && !self.is_in_library(trait_id)
+            && self.impls().has_blanket(self.items(), trait_id)
+        {
+            progress = self.attempt_with(Pretense::LibraryBounds, inference, bound);
+        }
         inference.rewind(checkpoint);
         progress
     }
@@ -298,9 +310,13 @@ impl<'a> Solver<'a> {
         requires is_trait { IsTrait self.now.items.now asked.now.trait_id }
     {
         let ty = asked.self_ty;
-        if self.pretense() == Pretense::AnyLibraryImpl
-            && self.may_gain_impl(asked.trait_id, inference.head(ty))
-        {
+        let library = match self.pretense() {
+            Pretense::AnyLibraryImpl => true,
+            Pretense::LibraryBounds => self.is_in_library(asked.trait_id)
+                && matches!(inference.head(ty), Head::Named(id) if self.is_in_library(id)),
+            _ => false,
+        };
+        if library && self.may_gain_impl(asked.trait_id, inference.head(ty)) {
             return true;
         }
         match self.items().known(asked.trait_id).lang() {
