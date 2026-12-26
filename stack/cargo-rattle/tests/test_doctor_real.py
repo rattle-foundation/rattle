@@ -258,9 +258,12 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("3.0GiB free of 4.0GiB", detail)
 
     def test_less_than_the_smallest_proof_needs(self):
+        """The figure comes from _PROOF_PEAK_GIB, not from a number written here: this sentence
+        said 1.2 GiB while a killed trial said 1.15, which is what review found."""
         status, _, _, remedy = self.check(self.info(4, 1))
         self.assertEqual(status, "warning")
-        self.assertIn("1.2 GiB", remedy)
+        self.assertIn("%.2f GiB" % cargo_rattle._PROOF_PEAK_GIB, remedy)
+        self.assertNotIn("1.2 GiB", remedy)
 
     def test_a_limit_of_the_container_counts(self):
         status, _, detail, _ = self.check(self.info(64, 60), cgroup=(str(512 << 20), str(100 << 20)))
@@ -377,6 +380,62 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(results[0][0], "ok")
         self.assertEqual(results[1][0], "error")
         self.assertIn("lack of memory", results[1][3])
+
+    def mac_trial(self, answers):
+        """The same as `trial`, but with the Mac flag set, which is what `interface_package` turns
+        off so that the rest of these tests model Linux on whatever host they run on."""
+        steps = []
+
+        def step(args, cwd, compiler):
+            steps.append(args[0])
+            return answers.get(args[0], (0, "", "", 1.0))
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = _fake_compiler(tmp)
+            with mock.patch.object(cargo_rattle, "_doctor_step", side_effect=step), \
+                 mock.patch.multiple(cargo_rattle, IS_MAC=True, IS_WINDOWS=False):
+                return cargo_rattle._doctor_trial(compiler), steps
+
+    def test_a_killed_step_on_a_mac_names_the_signature_beside_the_memory(self):
+        """macOS answers a binary whose signature does not match its pages with the same signal 9 as
+        the out-of-memory killer, so this check cannot tell them apart and must not pick one.
+        Measured on an M1 Pro: with the signature removed the compiler is killed at once with
+        returncode -9; the memory was not the reason."""
+        said = "error: `hello` crashed (signal: 9, SIGKILL)"
+        (results, _) = self.mac_trial({"build": (137, said, "", 2.0)})
+        self.assertEqual(results[0][0], "error")
+        remedy = results[0][3]
+        self.assertIn("signature", remedy)
+        self.assertIn("memory", remedy)
+        self.assertIn("codesign -v", remedy)
+
+    def test_the_mac_remedy_quotes_the_compiler_path(self):
+        """`codesign -v <path>` is meant to be pasted, so a space must not split it."""
+        steps = []
+
+        def step(args, cwd, compiler):
+            steps.append(args[0])
+            return {"build": (137, "signal: 9, SIGKILL", "", 2.0)}.get(args[0], (0, "", "", 1.0))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "My Tools"
+            folder.mkdir()
+            compiler = _fake_compiler(folder)
+            with mock.patch.object(cargo_rattle, "_doctor_step", side_effect=step), \
+                 mock.patch.multiple(cargo_rattle, IS_MAC=True, IS_WINDOWS=False):
+                results = cargo_rattle._doctor_trial(compiler)
+        command = results[0][3].split("`")[1]
+        # The library is signed on its own, so codesign on the program alone is quiet when the
+        # library is the damaged file. Review found that, and both are named now.
+        self.assertEqual(shlex.split(command),
+                         ["codesign", "-v", str(compiler.exe),
+                          str(compiler.exe.parent / "libantt_facade.dylib")])
+
+    def test_off_a_mac_a_killed_step_still_speaks_only_of_memory(self):
+        """The control: the second cause is a Mac one, and naming it on Linux would be noise."""
+        said = "error: `hello` crashed (signal: 9, SIGKILL)"
+        results, _ = self.trial({"build": (137, said, "", 2.0)})
+        self.assertEqual(results[0][0], "error")
+        self.assertIn("lack of memory", results[0][3])
+        self.assertNotIn("signature", results[0][3])
 
     def test_a_failed_proof(self):
         results, _ = self.trial({"run": self.RUN, "prove": (1, "error: no proof", "", 3.0)})
