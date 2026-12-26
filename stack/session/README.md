@@ -116,7 +116,7 @@ stack/test.sh session
 python3 -B stack/controls.py session
 ```
 
-Tests cover each rule above, including every single flipped bit of a signed value, and send a session through `server`. The `store` tests cover create, look up, renew, delete one, delete all of one user, the bound, the expiry edge, malformed input and the logout flow through a signed cookie. Each of 12 controls plants one bug (a lax base64 reader, a dropped check on the name, the leeway, the expiry edge, the rotation, the key length, the compare cut short, the duplicate name, a `;` in a path, the `__Host-` rules, the size edge and the field name) and names the one test that must fail.
+Tests cover each rule above, including every single flipped bit of a signed value, and send a session through `server`. The `store` tests cover create, look up, renew, delete one, delete all of one user, the bound, the expiry edge, malformed input and the logout flow through a signed cookie. Each of 14 controls plants one bug (a lax base64 reader, a dropped check on the name, the leeway, the expiry edge, the rotation, the key length, the compare cut short, the duplicate name, a `;` in a path, the `__Host-` rules, the size edge, the field name, and two places that could panic) and names the one test that must fail.
 
 Completes the row `server-cookies-sessions` of `docs/project/FUNCTIONALITY-CHECKLIST.yaml`.
 
