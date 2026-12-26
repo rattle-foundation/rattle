@@ -428,6 +428,12 @@ class DoctorCheckAvx2Tests(unittest.TestCase):
 
 
 class DoctorCheckCCompilerTests(unittest.TestCase):
+    # The two paths the mocks hand back, held once. The remedies print whatever Path prints, and on
+    # Windows that is backslashes, so a test that writes the path out by hand passes here and fails
+    # there. Review found three such assertions; these are what they read instead.
+    CC = Path("/usr/bin/cc")
+    CC_SPACED = Path("/opt/my tools/cc")
+
     """_doctor_check_c_compiler: finds cc/gcc/clang."""
 
     def test_cc_found(self):
@@ -456,29 +462,31 @@ class DoctorCheckCCompilerTests(unittest.TestCase):
         done = subprocess.CompletedProcess([], 1, stdout="")
         with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
              mock.patch.object(cargo_rattle, "IS_MAC", True), \
-             mock.patch.object(cargo_rattle, "find_c_compiler",
-                               return_value=Path("/usr/bin/cc")), \
+             mock.patch.object(cargo_rattle, "find_c_compiler", return_value=self.CC), \
              mock.patch.object(cargo_rattle.subprocess, "run", return_value=done):
             status, _, detail, remedy = cargo_rattle._doctor_check_c_compiler()
         self.assertEqual(status, "warning")
         self.assertIn("exits 1", detail)
-        # The command comes first, to be pasted. The older sentence stays behind it because the
-        # tools being absent is not the only way cc fails: review raised an Xcode whose licence
-        # has not been accepted, which installing again does not mend.
-        self.assertTrue(remedy.startswith(cargo_rattle._XCODE_FIX), remedy)
-        self.assertIn("check that /usr/bin/cc works", remedy)
+        # The command comes first, to be pasted, and in backticks: a comma follows it, and copying
+        # the line took the comma along. The older sentence stays behind it because the tools being
+        # absent is not the only way cc fails: review raised an Xcode whose licence has not been
+        # accepted, which installing again does not mend.
+        self.assertTrue(remedy.startswith("`%s`" % cargo_rattle._XCODE_FIX), remedy)
+        # The path is rendered from the same Path the mock returns, because on Windows it prints
+        # with backslashes and this read `/usr/bin/cc` either way. Only the path is derived; the
+        # sentence around it is written out, so a change of wording still turns this red.
+        self.assertIn("check that %s works" % self.CC, remedy)
 
     def test_a_mac_whose_cc_cannot_start_is_told_the_same(self):
         with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
              mock.patch.object(cargo_rattle, "IS_MAC", True), \
-             mock.patch.object(cargo_rattle, "find_c_compiler",
-                               return_value=Path("/usr/bin/cc")), \
+             mock.patch.object(cargo_rattle, "find_c_compiler", return_value=self.CC), \
              mock.patch.object(cargo_rattle.subprocess, "run",
                                side_effect=OSError("no such file")):
             status, _, _, remedy = cargo_rattle._doctor_check_c_compiler()
         self.assertEqual(status, "warning")
-        self.assertTrue(remedy.startswith(cargo_rattle._XCODE_FIX), remedy)
-        self.assertIn("check that /usr/bin/cc works", remedy)
+        self.assertTrue(remedy.startswith("`%s`" % cargo_rattle._XCODE_FIX), remedy)
+        self.assertIn("check that %s works" % self.CC, remedy)
 
     def test_elsewhere_a_failing_cc_still_says_to_check_it(self):
         """The control for the two above: off a Mac the old sentence stands, word for word. It is
@@ -486,12 +494,25 @@ class DoctorCheckCCompilerTests(unittest.TestCase):
         done = subprocess.CompletedProcess([], 1, stdout="")
         with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
              mock.patch.object(cargo_rattle, "IS_MAC", False), \
-             mock.patch.object(cargo_rattle, "find_c_compiler",
-                               return_value=Path("/opt/my tools/cc")), \
+             mock.patch.object(cargo_rattle, "find_c_compiler", return_value=self.CC_SPACED), \
              mock.patch.object(cargo_rattle.subprocess, "run", return_value=done):
             _, _, _, remedy = cargo_rattle._doctor_check_c_compiler()
         self.assertNotIn("xcode", remedy)
-        self.assertEqual(remedy, "check that /opt/my tools/cc works")
+        self.assertEqual(remedy, "check that %s works" % self.CC_SPACED)
+
+    def test_the_command_in_the_mac_remedy_can_be_pasted_as_it_stands(self):
+        """A comma follows the command in that sentence, and review found that copying the line
+        took the comma with it: `xcode-select --install,` is an error. The backticks mark where the
+        command ends. Written out here, not read from the constant, so narrowing the span or
+        letting the comma back inside turns this red."""
+        done = subprocess.CompletedProcess([], 1, stdout="")
+        with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
+             mock.patch.object(cargo_rattle, "IS_MAC", True), \
+             mock.patch.object(cargo_rattle, "find_c_compiler", return_value=self.CC), \
+             mock.patch.object(cargo_rattle.subprocess, "run", return_value=done):
+            _, _, _, remedy = cargo_rattle._doctor_check_c_compiler()
+        self.assertEqual(remedy.split("`")[1], "xcode-select --install")
+        self.assertTrue(remedy.startswith("`"), remedy)
 
     def test_cc_not_found_linux(self):
         with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \

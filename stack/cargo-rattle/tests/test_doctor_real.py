@@ -408,6 +408,17 @@ class TrialTests(unittest.TestCase):
         self.assertIn("memory", remedy)
         self.assertIn("codesign -v", remedy)
 
+    def test_the_signature_advice_does_not_name_one_codesign_answer(self):
+        """`codesign -v` has two ways of saying the signature is wrong, and this check can produce
+        either. Measured on an M1 Pro: a signature removed gives "code object is not signed at all"
+        (exit 1), one altered after signing gives "invalid signature". The sentence used to name
+        only the second, which sent the first -- the case the description measured -- to the memory
+        advice instead. Both answers are written out here, not read from the code."""
+        said = cargo_rattle._KILLED_ON_MAC
+        self.assertIn("if it reports any problem", said)
+        self.assertNotIn("invalid signature", said)
+        self.assertNotIn("not signed at all", said)
+
     def test_the_mac_remedy_quotes_the_compiler_path(self):
         """`codesign -v <path>` is meant to be pasted, so a space must not split it."""
         steps = []
