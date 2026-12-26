@@ -39,6 +39,7 @@ Standard library only; Python 3.9 or newer.
 import argparse
 import collections
 import concurrent.futures
+import errno
 import hashlib
 import json
 import os
@@ -47,6 +48,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -358,16 +360,26 @@ def split_docker(text):
     return words
 
 
+def fill_volume(docker, image, mount, folder, names):
+    """Unpacks NAMES of FOLDER in the volume of MOUNT (`volume:/place`), through a pipe: no host path is mounted, and nothing is
+    held in memory. Python writes the stream and not the system's `tar`: the one of a Mac adds a `._` entry with a file's attributes."""
+    command = docker + ["run", "-i", "--rm", "-v", mount, "--entrypoint", "tar", image, "xf", "-", "-C", mount.split(":")[1]]
+    try:
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as unpack:
+            with tarfile.open(fileobj=unpack.stdin, mode="w|", format=tarfile.GNU_FORMAT) as tar:
+                for name in names:
+                    tar.add(Path(folder, name), arcname=name)
+    except OSError as e:  # it ended before it had read all (Windows says EINVAL), and its exit status is the better answer
+        if e.errno not in (errno.EPIPE, errno.EINVAL) or unpack.returncode == 0:
+            raise
+    if unpack.returncode != 0:
+        raise subprocess.CalledProcessError(unpack.returncode, command)
+
+
 def load_volume(docker, image, volume, folder, top):
-    """Puts the folder `top` of `folder` into a new Docker volume, through a pipe (no host path is mounted, and the package,
-    which is a few GB, is never held in memory)."""
+    """Puts the folder `top` of `folder`, a package of a few GB, into a new Docker volume."""
     subprocess.run(docker + ["volume", "create", volume], check=True, stdout=subprocess.DEVNULL)
-    with subprocess.Popen(["tar", "cf", "-", "-C", str(folder), top], stdout=subprocess.PIPE) as tar:
-        subprocess.run(docker + ["run", "-i", "--rm", "-v", volume + ":/p", "--entrypoint", "tar", image, "xf", "-", "-C", "/p"],
-                       stdin=tar.stdout, check=True, stdout=subprocess.DEVNULL)
-        tar.stdout.close()
-        if tar.wait() != 0:
-            raise subprocess.CalledProcessError(tar.returncode, "tar")
+    fill_volume(docker, image, volume + ":/p", folder, [top])
 
 
 def parse_output(text, marker):
@@ -545,7 +557,7 @@ def run(args):
     entries = select(manifest, args.only, args.sample, args.seed, parse_shard(args.shard) if args.shard else None)
     done = {r["name"] for r in load_jsonl(args.out)} if args.resume and Path(args.out).exists() else set()
     entries = [e for e in entries if e["name"] not in done]
-    if not entries:  # fewer packages than parts, as in a try with a few names: nothing to run, and tar makes no empty archive
+    if not entries:  # fewer packages than parts, as in a try with a few names: nothing to run
         Path(args.out).touch()
         print("running 0 of %d packages" % len(select(manifest)), flush=True)
         return 0
@@ -554,9 +566,7 @@ def run(args):
     args.archives_volume = "crater-archives-" + uuid.uuid4().hex[:8]
     subprocess.run(docker + ["volume", "create", args.archives_volume], check=True, stdout=subprocess.DEVNULL)
     try:
-        tar = subprocess.run(["tar", "cf", "-", "-C", args.archives, *needed], check=True, stdout=subprocess.PIPE).stdout
-        subprocess.run(docker + ["run", "-i", "--rm", "-v", args.archives_volume + ":/a", "--entrypoint", "tar", args.image, "xf", "-", "-C", "/a"],
-                       input=tar, check=True, stdout=subprocess.DEVNULL)
+        fill_volume(docker, args.image, args.archives_volume + ":/a", args.archives, needed)
         print("running %d of %d packages (%s), %d at once, %s CPUs and %s each" % (
             len(entries), len(select(manifest)),
             "sample of %d, seed %d" % (args.sample, args.seed) if args.sample else "all", args.jobs, args.cpus, args.memory), flush=True)

@@ -8,6 +8,7 @@ import io
 import json
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -355,26 +356,45 @@ class DependencyTests(unittest.TestCase):
 
 
 class VolumeTests(unittest.TestCase):
-    def test_the_package_goes_in_through_a_pipe_and_no_host_path_is_mounted(self):
-        with tempfile.TemporaryDirectory() as t:
-            Path(t, "top").mkdir()
-            Path(t, "top", "f").write_text("x", encoding="utf-8")
-            calls = []
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        (self.folder / "top").mkdir()
+        (self.folder / "top/f").write_text("x", encoding="utf-8")
 
-            def fake(cmd, **kw):
-                calls.append((cmd, kw))
-                if "stdin" in kw:
-                    self.assertEqual(kw["stdin"].read(1024)[:3], b"top")  # the first name of the tar stream
-                return subprocess.CompletedProcess(cmd, 0)
-            real = subprocess.run
-            subprocess.run = fake
-            try:
-                crater.load_volume(["docker"], "img", "vol", t, "top")
-            finally:
-                subprocess.run = real
-        self.assertEqual(calls[0][0], ["docker", "volume", "create", "vol"])
-        self.assertEqual(calls[1][0][calls[1][0].index("-v") + 1], "vol:/p")
-        self.assertNotIn(t, " ".join(calls[1][0]))
+    def docker(self, program):
+        """A stand-in for `docker` that notes its words in `calls` and then runs PROGRAM."""
+        file = self.folder / "docker.py"
+        file.write_text("import json, sys\nwith open(%r, 'a') as f:\n    print(json.dumps(sys.argv[1:]), file=f)\n%s"
+                        % (str(self.folder / "calls"), program), encoding="utf-8")
+        return [sys.executable, str(file)]
+
+    def test_the_package_goes_in_through_a_pipe_and_no_host_path_is_mounted(self):
+        got = self.folder / "got"
+        crater.load_volume(self.docker("if 'run' in sys.argv:\n    open(%r, 'wb').write(sys.stdin.buffer.read())\n" % str(got)),
+                           "img", "vol", self.folder, "top")
+        create, unpack = crater.load_jsonl(self.folder / "calls")
+        self.assertEqual(create, ["volume", "create", "vol"])
+        self.assertEqual(unpack[unpack.index("-v") + 1], "vol:/p")
+        self.assertEqual(unpack[-2:], ["-C", "/p"])
+        self.assertNotIn(str(self.folder), " ".join(unpack))
+        self.assertEqual(got.read_bytes()[:4], b"top/")  # no entry of the system's or of the format's own comes first
+        with tarfile.open(got) as tar:
+            self.assertEqual(tar.getnames(), ["top", "top/f"])
+            self.assertEqual(tar.extractfile("top/f").read(), b"x")
+
+    def test_an_unpacking_that_fails_is_told(self):
+        (self.folder / "top/large").write_bytes(bytes(4 << 20))  # more than a pipe holds, so the writer is still at work
+        for program in ("sys.exit(3)", "sys.stdin.buffer.read()\nsys.exit(3)"):
+            with self.subTest(program):
+                with self.assertRaises(subprocess.CalledProcessError) as caught:
+                    crater.fill_volume(self.docker(program), "img", "vol:/p", self.folder, ["top"])
+                self.assertEqual(caught.exception.returncode, 3)
+
+    def test_a_file_that_is_missing_is_told(self):
+        with self.assertRaises(FileNotFoundError):
+            crater.fill_volume(self.docker("sys.stdin.buffer.read()"), "img", "vol:/a", self.folder, ["top/f", "gone.zip"])
 
 
 class DockerTests(unittest.TestCase):
