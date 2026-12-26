@@ -2,10 +2,16 @@
 
 What a proof says of a change is not tested here: that takes the package of a release.
 """
+import contextlib
 import importlib.util
+import io
+import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOP = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("proof_controls", TOP / "stack" / "proof_controls.py")
@@ -135,6 +141,101 @@ found 1 error
         row = {"file": "a.rt", "line": 1, "function": "f", "promise": "own", "old": "<", "new": ">", "seconds": 1.0, "why": ""}
         rows = [dict(row, kind="compare", verdict=v) for v in controls.VERDICTS]
         self.assertIn("| all | 4 | 1 | 0 | 1 | 1 | 1 | 1.0 s |", controls.table(rows))
+
+
+@unittest.skipIf(os.name == "nt", "the script runs a release for Linux")
+class FromTheCommandLine(unittest.TestCase):
+    """From the words on the command line to the answer. `compiler` stands in for the compiler of a package."""
+
+    SOURCE = """pub fn f(is_clean: bool) -> u32
+    ensures { Exits result is_clean }
+{
+    if is_clean {
+        return 0;
+    }
+    2
+}
+"""
+    PROOF = "mod proofs where\n\npub f-returns : f-returns-goal\nf-returns known = inl refl\n"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = Path(folder.name).resolve()
+        self.report, self.asked, self.meanwhile = self.top / "report.jsonl", [], {}
+        sha = controls.hashlib.sha256(b"rattle").hexdigest()
+        self.write({
+            "package/rattle": "rattle", "package/prove/KIT.json": json.dumps({"compiler_sha256": sha, "library": []}),
+            "package/prove/recipe.json": json.dumps([{"mnemonic": "RattleInterface", "label": "//library/%s:%s" % (c, c), "args": []}
+                                                     for c in ("core", "std")]),
+            "MODULE.bazel": "", "low/BUILD.bazel": 'rattle_library(name = "low", deps = ["//library/std"])', "low/src/lib.rt": "",
+            "low/specs/Lib.antt": "", "crate/BUILD.bazel": 'rattle_library(name = "x", deps = ["//library/std", "//low"])',
+            "crate/src/lib.rt": self.SOURCE, "crate/specs/Lib.antt": "forbids", "crate/proofs/Lib.antt": self.PROOF})
+
+    def write(self, files):
+        for name, text in files.items():
+            path = self.top / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="")
+
+    def compiler(self, argv, limit=None):
+        """A step of the compiler. The hand proof of `f` doesn't fit a changed body."""
+        step, args = argv[0], [str(a) for a in argv]
+        out = Path(args[args.index("--output") + 1])
+        self.asked.append((step, out.parent.name))
+        self.write(self.meanwhile.get(self.asked[-1], {}))
+        if step == "theorem":
+            Path(str(out) + ".cache").mkdir(exist_ok=True)
+            if "false &&" in Path(args[-1]).read_text(encoding="utf-8"):
+                return controls.Step(1, "error: it doesn't fit\n  --> %s:4:20\n" % args[args.index("--antt") + 1].partition("=")[2], 1.0)
+        return controls.Step(0, "", 1.0)
+
+    def run_it(self, *words):
+        """Runs the script on the crate's one change of the kind `branch`, and returns what it prints, or ends with."""
+        self.asked, out = [], io.StringIO()
+        words = ["proof_controls.py", "--package", str(self.top / "package"), "--work", str(self.top), str(self.top / "crate"),
+                 "--kind", "branch"] + list(words)
+        with mock.patch.object(controls, "TOP", self.top), mock.patch.object(sys, "argv", words), contextlib.redirect_stdout(out), \
+                mock.patch.object(controls.Prover, "run", lambda prover, *a: self.compiler(*a)):
+            try:
+                self.assertEqual(controls.main(), 0)
+            except SystemExit as e:
+                return str(e)
+        return out.getvalue()
+
+    def test_an_old_answer_is_used_only_if_nothing_under_it_has_changed(self):
+        words = ("--report", str(self.report))
+        self.assertIn("\nnoticed ", self.run_it(*words))
+        self.assertIn(("bodies", "out"), self.asked)
+        self.assertIn("\nnoticed ", self.run_it(*words))
+        self.assertNotIn(("bodies", "out"), self.asked, "the answer is there already")
+        before = self.report.read_bytes()
+        for name in ("crate/specs/Lib.antt", "crate/proofs/Lib.antt", "crate/src/lib.rt", "crate/BUILD.bazel", "low/specs/Lib.antt",
+                     "package/prove/KIT.json", "package/prove/recipe.json"):
+            with self.subTest(name):
+                text = (self.top / name).read_text(encoding="utf-8")
+                self.write({name: text + "\n"})
+                self.assertIn("another state", self.run_it(*words))
+                self.write({name: text})
+        self.write({"crate/lemmas/New.antt": ""})
+        self.assertIn("another state", self.run_it(*words))
+        (self.top / "crate/lemmas/New.antt").unlink()
+        self.report.write_bytes(b"{}\n" + before)
+        self.assertIn("another state", self.run_it(*words), "a row of an older version of the script")
+
+    def test_a_crate_that_changes_during_the_run_gets_no_answer(self):
+        for when, kind, before in ((("theorem", "out"), "branch", None), (("theorem", "out"), "panic", None),
+                                   (("theorem", "honest"), "branch", "an answer")):
+            with self.subTest(when=when, kind=kind):
+                self.meanwhile = {}
+                self.write({"crate/specs/Lib.antt": "forbids"})
+                self.report.unlink(missing_ok=True)
+                if before:
+                    self.run_it("--report", str(self.report))
+                    before = self.report.read_bytes()
+                self.meanwhile = {when: {"crate/specs/Lib.antt": "allows"}}
+                self.assertIn("changed while its proofs ran", self.run_it("--report", str(self.report), "--kind", kind))
+                self.assertEqual(self.report.read_bytes() if self.report.exists() else None, before)
 
 
 class EveryProvedCrate(unittest.TestCase):

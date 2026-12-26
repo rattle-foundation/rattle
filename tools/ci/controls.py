@@ -839,6 +839,11 @@ CONTROLS = [
      "test_bootstrap_crates", "test_a_small_graph_with_a_cycle_a_named_target_and_shared_crates"),
     ("rattle/bootstrap/steps.sh", "count = split(line, words)", "count = 1; words[1] = line",
      "test_bootstrap_crates", "test_a_small_graph_with_a_cycle_a_named_target_and_shared_crates"),
+    # --- proof_controls.py: an answer in the report is used although what it rests on has changed since, or during the run
+    ("stack/proof_controls.py", 'if row.get("state") != state:', "if False:",
+     "test_proof_controls", "test_an_old_answer_is_used_only_if_nothing_under_it_has_changed"),
+    ("stack/proof_controls.py", "            if prover.state() != state:", "            if False:",
+     "test_proof_controls", "test_a_crate_that_changes_during_the_run_gets_no_answer"),
     # --- a proof file whose name the compiler can't take, and a word for it with a second equals sign
     ("stack/cargo-rattle/cargo-rattle", '    if any("=" in part for part in below):', "    if False:",
      "test_proof_file_names", ("test_the_rule", "test_prove_refuses_it_in_a_library_below_the_program_before_any_step", "test_check_and_watch_refuse_it_and_build_does_not_read_it",
@@ -1719,6 +1724,7 @@ COPY = [CI.rstrip("/"), "rattle/reference/stage0/stage0.sh", "rattle/reference/a
         "rattle/compiler/backend/abi/tables/listings/BUILD.bazel", "rattle/compiler/cli/source-hash/BUILD.bazel"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]
 
 
+COPY.append("stack/proof_controls.py")
 
 
 def apply(base, rel, old, new):

@@ -771,6 +771,17 @@ class Prover:
         base.mkdir(parents=True)
         subprocess.run(["cp", "-r", "--reflink=auto", self.cache, base / self.cache.name], check=True)
 
+    def state(self):
+        """A fingerprint of all that an answer rests on: this script, the package, the crate, and those below it that aren't
+        the package's. `KIT.json` has the hashes of the package's files, and `cargo rattle prove --check-kit` compares them."""
+        files = [("", Path(__file__)), ("", self.kit.prove / "KIT.json"), ("", self.kit.prove / "recipe.json")]
+        for crate in self.below + [self.crate]:
+            parts = {"BUILD.bazel", crate.root.relative_to(crate.folder).parts[0], "specs", "lemmas", "proofs"}
+            files += sorted(("%s/%s" % (crate.name, p.relative_to(crate.folder).as_posix()), p) for p in crate.folder.rglob("*")
+                            if p.is_file() and p.relative_to(crate.folder).parts[0] in parts)
+        told = [(name, hashlib.sha256(path.read_bytes()).hexdigest()) for name, path in files]
+        return hashlib.sha256(json.dumps(told).encode()).hexdigest()[:16]
+
 
 # --- one change
 
@@ -961,7 +972,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=2, help="changes tried side by side (2)")
     parser.add_argument("--threads", type=int, default=2, help="threads of each proof (2)")
     parser.add_argument("--work", type=Path, help="where to put the copies (the system's temporary folder)")
-    parser.add_argument("--report", type=Path, help="write a line of JSON for each change, and skip those already there")
+    parser.add_argument("--report", type=Path, help="write a line of JSON for each change, and skip those already there. It has "
+                        "to be from the same state of the crate, the package and this script")
     parser.add_argument("--list", action="store_true", help="only say what could be planted")
     parser.add_argument("--table", action="store_true", help="print the tables of finished reports")
     args = parser.parse_args()
@@ -996,15 +1008,17 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="proof-controls-", dir=args.work))
     try:
         prover = Prover(kit, crate, work, args.jobs, args.threads)
+        state, done = prover.state(), {}
+        if args.report and args.report.exists():
+            for line in args.report.read_text(encoding="utf-8").splitlines():
+                row = json.loads(line)
+                if row.get("state") != state:
+                    sys.exit("%s holds answers about another state of the crate, the package or this script. Name a new file" % args.report)
+                done[(row["file"], row["source"], row["start"], row["end"], row["new"])] = row
         print("proving %s as it is" % crate.name, flush=True)
         prover.honest()
         print("%s is proved in %.1f s, and over its cache in %.1f s; planting %d of %d possible changes"
               % (crate.name, prover.first, prover.second, len(found), possible), flush=True)
-        done = {}
-        if args.report and args.report.exists():
-            for line in args.report.read_text(encoding="utf-8").splitlines():
-                row = json.loads(line)
-                done[(row["file"], row["source"], row["start"], row["end"], row["new"])] = row
         folders, rows = queue.Queue(), []
         for n in range(args.jobs):
             folders.put(work / ("change-%d" % n))
@@ -1015,12 +1029,17 @@ def main():
                     "function": c.function.name, "promise": c.function.promise, "kind": c.kind, "what": c.what,
                     "old": text[c.start:c.end], "new": c.new, "start": c.start, "end": c.end,
                     "source": hashlib.sha256(text.encode()).hexdigest()[:16], "honest": round(prover.first, 2),
-                    "compiler": kit.sha[:16]}
+                    "compiler": kit.sha[:16], "state": state}
 
         def key(row):
             return row["file"], row["source"], row["start"], row["end"], row["new"]
 
+        def unchanged():
+            if prover.state() != state:
+                sys.exit("%s changed while its proofs ran, so nobody knows what the rest would be about" % crate.name)
+
         def attempt(it):
+            unchanged()  # so that what is left isn't proved for nothing
             row = describe(it)
             if key(row) in done:
                 return done[key(row)]
@@ -1031,6 +1050,7 @@ def main():
                 folders.put(folder)
 
         def tell(row):
+            unchanged()
             rows.append(row)
             print("%-9s %s:%d %s %s: %s -> %s (%.1f s)%s" % (
                 row["verdict"], row["file"], row["line"], row["function"], row["kind"], " ".join(row["old"].split())[:50],
