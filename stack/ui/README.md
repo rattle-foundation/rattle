@@ -241,8 +241,9 @@ let list = markup!(ul { class: "todo",
 - Text is escaped when rendered, as all text is: no value becomes markup.
 - A `javascript:` link is refused (and left out by the `head` calls, which cannot fail), since a link often comes from a visitor and
   would run as a script on a click.
-  This covers `href`, `xlink:href`, `src`, `action`, `formaction` and `data`. It does
-  not look at `srcdoc`, at `on...` attributes that hold a visitor's text, or at raw
+  This covers `href`, `xlink:href`, `src`, `action`, `formaction` and `data`. It also
+  covers `to`, `from`, `by` and `values`, with which an SVG animation gives a link another
+  value; there each part between `;` is checked. It does not look at `srcdoc`, at `on...` attributes that hold a visitor's text, or at raw
   HTML: escaping stops none of those from running, so keep a visitor's text out of them.
 
 ### From HTML
