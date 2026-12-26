@@ -13,6 +13,7 @@ that one, which is what the failure summary on GitHub tells you to do.
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -39,6 +40,15 @@ class Step:
 
     def shell(self):
         return " ".join(c if re.fullmatch(r"[\w./:=@+,-]+", c) else repr(c) for c in self.cmd)
+
+
+def not_gnu(*tools):
+    """Says which of TOOLS are not GNU's on this system, or None. On Linux they are taken to be: there the step runs, whatever it says."""
+    if sys.platform == "linux":
+        return None
+    others = [t for t in tools if not shutil.which(t) or b"GNU" not in subprocess.run(
+        [t, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout]
+    return f"needs GNU's {', '.join(others)} (coreutils and findutils) first in PATH" if others else None
 
 
 def script(name, *args):
@@ -93,7 +103,10 @@ def script_steps():
     add("tests-partners", "scripts", "unit tests of the partner check", PY + ["-m", "unittest", "discover", "-s", "tools/partners", "-p", "test_*.py"])
     add("tests-release", "scripts", "unit tests of the release scoreboard", PY + ["-m", "unittest", "discover", "-s", "tools/release", "-p", "test_*.py"])
     add("tests-release-sh", "scripts", "unit tests of the script that packs a release",
-        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_release_sh.py"])
+        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_release_sh.py"],
+        skip=not_gnu("find", "sha256sum", "sort", "xargs"))
+    add("tests-package-scripts", "scripts", "the scripts of the Linux package need no GNU tool",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_package_scripts.py"])
     add("tests-notices-sh", "scripts", "unit tests of the script that collects the notices",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_notices_sh.py"],
         skip=None if sys.platform == "linux" else "needs Linux: bash with GNU tools")

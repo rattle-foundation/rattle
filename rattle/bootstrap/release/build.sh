@@ -13,9 +13,20 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 1 ] && [ -f "$1" ] && [[ $1 == *.rt ]] || { echo "usage: build.sh PROGRAM.rt [OUTPUT] [OPTION]..." >&2; exit 2; }
+# The path without links and `..`, also if its end does not exist yet: `realpath -m`, which only GNU has.
+resolved() {
+  realpath "$1" 2> /dev/null && return
+  local folder last
+  folder=$(resolved "$(dirname "$1")") last=$(basename "$1")
+  case $last in
+    .) echo "$folder" ;;
+    ..) dirname "$folder" ;;
+    *) echo "${folder%/}/$last" ;;
+  esac
+}
 program=$(realpath "$1"); shift
 output=${program%.rt}
-if [ $# -ge 1 ] && [[ $1 != -* ]]; then output=$(realpath -m "$1"); shift; fi
+if [ $# -ge 1 ] && [[ $1 != -* ]]; then output=$(resolved "$1"); shift; fi
 std=${RATTLE_STD:-$here/std}
 [ -f "$std/std.rti" ] || { echo "build.sh: no standard library in $std (make-std.sh builds one)" >&2; exit 2; }
 libraries=core,os,access,heap,global,alloc,std

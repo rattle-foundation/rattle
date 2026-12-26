@@ -75,6 +75,17 @@ class Steps(unittest.TestCase):
         failed, skipped, _ = C.report([step], runner=lambda s: (0, "", 0), say=lambda *_: None, strict=True)
         self.assertEqual((failed, skipped), ([step], []))
 
+    def test_a_step_for_gnu_tools_names_the_ones_that_another_system_lacks(self):
+        def says(command, **_):
+            return subprocess.CompletedProcess(command, 0, b"find (GNU findutils) 4.10.0" if command[0] == "find" else b"2.3-Apple")
+        with mock.patch.object(S.shutil, "which", lambda tool: None if tool == "none" else "/bin/" + tool), \
+             mock.patch.object(S.subprocess, "run", says):
+            with mock.patch.object(S.sys, "platform", "darwin"):
+                self.assertIsNone(S.not_gnu("find"))
+                self.assertIn("GNU's sort, none ", S.not_gnu("find", "sort", "none"))
+            with mock.patch.object(S.sys, "platform", "linux"):
+                self.assertIsNone(S.not_gnu("find", "sort", "none"))  # CI runs the step, it never skips it
+
     def test_a_failing_step_is_reported_with_the_command_that_shows_it(self):
         step = S.Step("naming", "repo", "names", ["x"])
         said = []
