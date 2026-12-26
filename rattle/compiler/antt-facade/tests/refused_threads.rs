@@ -42,7 +42,11 @@ fn is_limited() -> bool {
 
 /// Runs only this test again, under the limit and without a core dump.
 fn limited(test: &str, result: &PathBuf) -> Command {
-    let limits = format!("ulimit -c 0 && ulimit -v {LIMIT_KIB}");
+    limited_to(LIMIT_KIB, test, result)
+}
+
+fn limited_to(limit_kib: usize, test: &str, result: &PathBuf) -> Command {
+    let limits = format!("ulimit -c 0 && ulimit -v {limit_kib}");
     let script = format!("{limits} && exec \"$0\" --exact {test} --nocapture --test-threads=1");
     let mut shell = Command::new("sh");
     shell.arg("-c").arg(script).arg(std::env::current_exe().unwrap());
@@ -106,6 +110,33 @@ fn a_text_that_no_thread_can_read_aborts_with_a_message() {
     assert_eq!(output.status.signal(), Some(SIGABRT), "{stderr}");
     assert!(stderr.contains("error: can't start a thread for antt") && !stderr.contains("panicked"), "{stderr}");
     assert!(!result.exists());
+}
+
+/// Room for one stack of 1 GiB but not for a second one.
+const LIMIT_FOR_ONE_KIB: usize = 1536 << 10;
+
+/// Callers that come while the one parser thread is busy wait for it, rather than abort for want of a second one.
+#[test]
+fn texts_read_at_once_wait_for_the_one_thread_that_there_is() {
+    let text = "f x ".repeat(2000);
+    let count = move |text: &str| Parsed::new(text).count();
+    if is_limited() {
+        let expected = count(&text);
+        std::thread::scope(|threads| {
+            for _ in 0..4 {
+                threads.spawn(|| (0..100).for_each(|_| assert_eq!(count(&text), expected)));
+            }
+        });
+        return;
+    }
+
+    let mut command =
+        limited_to(LIMIT_FOR_ONE_KIB, "texts_read_at_once_wait_for_the_one_thread_that_there_is", &temporary("unused"));
+    // Without this, each thread that allocates reserves an arena of 64 MiB of address space.
+    let output = command.env("MALLOC_ARENA_MAX", "1").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{:?} {stderr}", output.status);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
 
 /// A pipe that takes not one byte more, and that is again one at which a write waits. (Nothing here may be unsafe, so
