@@ -45,7 +45,7 @@ macOS, Windows, iOS and Android have no stable system-call ABI, so their models 
 
 ## GPUs and AI chips
 
-No free runner has a GPU, so none of this can be tested in CI yet beyond CPU Vulkan (lavapipe) and the StableHLO reference interpreter.
+No free runner has a GPU, so CI runs nothing on a GPU or an AI chip. For StableHLO, CI compiles the modules of [`stack/stablehlo`](../stack/stablehlo/README.md) with XLA on a CPU and compares each result with the crate's reference evaluator (`stablehlo-xla.yml`, on PRs and pushes to `main` that change `stack/stablehlo/`). For SPIR-V, no workflow installs a Vulkan driver, not even a CPU one such as lavapipe.
 
 | Output | Reaches | Tracking |
 |---|---|---|
@@ -56,7 +56,7 @@ No free runner has a GPU, so none of this can be tested in CI yet beyond CPU Vul
 
 All of these are A1 at best: the GPU or accelerator compiler is trusted.
 
-PTX is the one that runs today: `emit_ptx` writes the kernels of a crate, [`stack/gpu`](../stack/gpu/README.md) launches them, and [`run_stack.sh`](../rattle/tests/ptx/run_stack.sh) compares their results with the CPU's on an NVIDIA GPU. It is run by hand, since CI has no GPU.
+PTX runs on a GPU today: `emit_ptx` writes the kernels of a crate, [`stack/gpu`](../stack/gpu/README.md) launches them, and [`run_stack.sh`](../rattle/tests/ptx/run_stack.sh) compares their results with the CPU's on an NVIDIA GPU. It is run by hand, since CI has no GPU. [`stack/vulkan`](../stack/vulkan/README.md) also translates a subset of that PTX to SPIR-V; two such kernels have been run by hand, on one GPU.
 
 ## How the platform work fits together
 
