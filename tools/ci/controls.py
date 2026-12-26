@@ -116,6 +116,9 @@ CONTROLS = [
      "test_steps", ("test_a_folder_of_tests_that_nobody_runs_is_found", "test_a_workflow_that_only_names_the_folder_does_not_run_its_tests")),
     (CI + "steps.py", 'r"test_[\\w-]*\\.py", workflows)', 'r"", workflows)',
      "test_steps", "test_a_workflow_that_only_names_the_folder_does_not_run_its_tests"),
+    # --- a step that needs GNU's tools is passed over elsewhere, never on Linux, where CI runs it
+    (CI + "steps.py", '    if sys.platform == "linux":\n        return None\n    others', '    others', "test_steps",
+     "test_a_step_for_gnu_tools_names_the_ones_that_another_system_lacks"),
     # --- gate.py: the one required check
     # A required job that was skipped passes.
     (CI + "gate.py", "        elif job in required and result != PASSED:", "        elif job in required and result == \"failure\":",
