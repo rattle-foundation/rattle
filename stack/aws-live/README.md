@@ -1,6 +1,6 @@
 # aws-live
 
-One check of each AWS client of this stack against a real account: it writes, reads back, removes, and says so in one line per step. It creates no resource; the bucket, queue, table and so on that a check works on have to exist.
+One check of each AWS client of this stack against a real account, with one line for each step that passes. The `s3`, `sqs` and `dynamodb` checks write, read back and remove. It creates no resource; the bucket, queue, table and so on that a check works on have to exist.
 
 ```sh
 STACK_OUT=out ./test.sh aws-live
@@ -24,6 +24,6 @@ out/aws_live sqs my-queue
 
 On 2026-12-22 `s3`, `secrets`, `cloudwatch`, `sqs`, `dynamodb` and `rds` (RDS for PostgreSQL 18.3, not Aurora) passed against a real account in `eu-north-1`. `redshift`, `bedrock` and `get` have not run.
 
-A check removes what it wrote also when a step fails; if the removal fails too, the named object, item or message stays. Give `sqs` a queue made for this: other messages are not deleted, but a receive hides them from their reader for the queue's visibility timeout. A Redshift serverless workgroup is billed while it runs, not by the request alone.
+The `s3` and `dynamodb` checks remove what they wrote also when a step fails; if the removal fails too, the object or item stays. The `sqs` check deletes its message only after it has received it. If the receive fails or does not give the message back, the message stays in the queue. The `cloudwatch` check does not remove its metric point or its log event. Give `sqs` a queue made for this: other messages are not deleted, but a receive hides them from their reader for the queue's visibility timeout. A Redshift serverless workgroup is billed while it runs, not by the request alone.
 
 No secret is printed. The requests themselves are billed by AWS as any request is.
