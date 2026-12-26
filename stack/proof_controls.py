@@ -10,6 +10,9 @@ too. `stack/controls.py` plants a bug and asks for a failing test; this plants o
     stack/proof_controls.py --package DIR stack/crypto/aead --list       # only say what it would plant
     stack/proof_controls.py --package DIR stack/crypto/poly1305 --most 40 --seed 7   # a random 40 of them
     stack/proof_controls.py --package DIR rattle/library/core --files 'src/slice/*' --most 100
+    stack/proof_controls.py --package DIR stack/crypto/aead --look-again --keep allowed   # does the contract forbid them?
+    stack/proof_controls.py --package DIR stack/crypto/aead --look-again --keep allowed --only 17   # change 17 of --list
+    stack/proof_controls.py --package DIR --case --keep allowed FOLDER...   # the same question to planted-cheats cases
     stack/proof_controls.py --table a.jsonl b.jsonl                      # the tables of earlier runs
 
 DIR is an unpacked Linux package of a release: its `rattle` proves, and its `prove/` holds the proved
@@ -41,11 +44,31 @@ A contract, `specs/` and `proofs/` stay as they are, and everything happens in c
 `noticed` says that this proof doesn't fit the changed code. It doesn't say that no other proof would.
 So a noticed change comes with the first thing that was refused, and `by name` marks those where the proof only
 missed a step that the change renamed: they say little about the contract.
+
+`--look-again` asks what the contract says. It takes away the hand proofs that the compiler says don't fit any more, with
+stale imports, and proves the crate again, so that the default tactic tries what they answered. Invariants stay, since they
+are part of what is asked. A noticed change is then one of three:
+
+    allowed    the crate is proved with the change in place, also from nothing. That is a proof: no contract of the crate
+               forbids the change. `--keep` gets a patch with the change and the proofs that are left. After `git apply`,
+               `--kind compare --most 0` proves the crate as it then is, and plants nothing
+    forbidden  an `ensures` is false at values that AnTT's kernel has checked, in a function that takes only numbers and truth
+               values, and of which `proofs/` says nothing by hand but answers. So no other hand proof can answer that goal.
+               Each function that it calls must say with an equation what it gives: else that promise may be the weak one
+    open       neither, or the proof met a limit. Nobody knows, so it doesn't count as caught. Most changes end here
+
+`allowed` may be a change that makes no difference, as a survivor may, and a contract that cites a constant changes with it.
+A goal that is false, but may rest on an invariant or on something else by hand, is `open`, and so is `panic`.
+
+Taking stale names out before a refusal counts comes from apenugon's maraca. rattle-mutate, in dhruvildarji/rattle-audit, also
+tries a refused body again without its hand proofs, and `proof_followup` in saromanov/rattle-coverage has the three outcomes.
 """
 import argparse
 import ast
 import concurrent.futures
+import difflib
 import fnmatch
+import glob
 import hashlib
 import json
 import os
@@ -711,30 +734,45 @@ class Prover:
         return self.run(["bodies"] + self.named(crate) + ["--threads", 1, "--output", self.out(crate, "rtb", base)]
                         + self.interfaces(crate) + ["--export-output", self.out(crate, "rtg", base), root])
 
-    def theorem(self, root, base, threads, limit=None, contracts=None, tactic=None):
-        """`tactic` is a file that stands in for the crate's own proofs."""
+    def theorem(self, root, base, threads, limit=None, contracts=None, tactic=None, proofs=None):
+        """`tactic` is a file that stands in for the crate's own proofs, and `proofs` a folder that does."""
         crate = self.crate
         words = [w for m in crate.unproved for w in ("--unproved-module", m)] + (["--antt", "Lib.antt=%s" % tactic] if tactic else [])
-        for p in () if tactic else crate.files("proofs"):
-            words += ["--antt", "%s=%s" % (p.relative_to(crate.folder / "proofs").as_posix(), p)]
+        folder = proofs or crate.folder / "proofs"
+        for name in () if tactic else sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*.antt")):
+            words += ["--antt", "%s=%s" % (name, folder / name)]
         return self.run(["theorem"] + self.named(crate) + ["--output", self.out(crate, "theorem", base)]
                         + self.logic(crate, threads) + self.interfaces(crate) + self.contracts_below(crate)
                         + ["--contracts", contracts or self.out(crate, "contracts")] + words
                         + (["--sliced"] if crate.sliced else []) + ["--then-typing", "--untracked", root], limit)
 
-    def prove(self, root, base, threads, limit, tactic=None):
+    def prove(self, root, base, threads, limit, tactic=None, proofs=None):
         """The theorem of a changed crate. Its contracts are the honest ones, unless the change reaches them: what the
         compiler keeps beside a contract, such as the calls of a total function, depends on the body too. Then they are made
         again, as a build would. Otherwise the compiler refuses the old file, and no proof was looked at."""
-        step = self.theorem(root, base, threads, limit, tactic=tactic)
+        step = self.theorem(root, base, threads, limit, tactic=tactic, proofs=proofs)
         if step.status == 1 and STALE in step.text:
             again = self.contracts(self.crate, root, threads, base)
             if again.status != 0:
                 return again
             took = step.seconds + again.seconds
-            step = self.theorem(root, base, threads, limit, self.out(self.crate, "contracts", base), tactic)
+            step = self.theorem(root, base, threads, limit, self.out(self.crate, "contracts", base), tactic, proofs)
             step.seconds += took
         return step
+
+    def from_nothing(self, root, clean, threads, proofs=None):
+        """Proves a changed crate as a build does, over no cache and with the check of its types. Returns the name of the
+        step that failed and the step, or None."""
+        clean.mkdir()
+        contracts = self.out(self.crate, "contracts", clean)
+        for what, run in (("interface", lambda: self.interface(self.crate, root, clean)),
+                          ("contracts", lambda: self.contracts(self.crate, root, threads, clean)),
+                          ("theorem", lambda: self.theorem(root, clean, threads, 10 * self.first, contracts, proofs=proofs)),
+                          ("typing", lambda: self.typing(clean, threads))):
+            step = run()
+            if step.status != 0:
+                return what, step
+        return None
 
     def typing(self, base, threads):
         crate = self.crate
@@ -771,6 +809,18 @@ class Prover:
         base.mkdir(parents=True)
         subprocess.run(["cp", "-r", "--reflink=auto", self.cache, base / self.cache.name], check=True)
 
+    def state(self, again):
+        """A fingerprint of all that an answer rests on: this script, the package, the crate, those below it that aren't the
+        package's, and whether there is a second look. `KIT.json` has the hashes of the package's files, and
+        `cargo rattle prove --check-kit` compares them."""
+        files = [("", Path(__file__)), ("", self.kit.prove / "KIT.json"), ("", self.kit.prove / "recipe.json")]
+        for crate in self.below + [self.crate]:
+            parts = {"BUILD.bazel", crate.root.relative_to(crate.folder).parts[0], "specs", "lemmas", "proofs"}
+            files += sorted(("%s/%s" % (crate.name, p.relative_to(crate.folder).as_posix()), p) for p in crate.folder.rglob("*")
+                            if p.is_file() and p.relative_to(crate.folder).parts[0] in parts)
+        told = [again] + [(name, hashlib.sha256(path.read_bytes()).hexdigest()) for name, path in files]
+        return hashlib.sha256(json.dumps(told).encode()).hexdigest()[:16]
+
 
 # --- one change
 
@@ -792,8 +842,9 @@ def first_error(text):
     return (errors(text) or [" / ".join(x.strip() for x in text.splitlines()[-3:])[:400]])[0]
 
 
-def try_change(prover, path, text, change, folder, threads):
-    """Plants one change in a copy of the crate's sources, and returns what came of it."""
+def try_change(prover, path, text, change, folder, threads, again=False):
+    """Plants one change in a copy of the crate's sources, and returns what came of it. `again` is whether to look a second
+    time at a change that the proof notices."""
     crate = prover.crate
     row = {"seconds": 0.0, "step": "", "why": ""}
     source = folder / "src-of-crate"
@@ -818,23 +869,287 @@ def try_change(prover, path, text, change, folder, threads):
             if step.status != 1 or not found:
                 return dict(row, verdict="stopped", step="theorem", why="status %s: %s" % (step.status, first_error(step.text)),
                             text=step.text[-4000:])
-            return dict(row, verdict="noticed", step="theorem", why=found[0], errors=len(found),
-                        by_name=all(BY_NAME.search(e) for e in found), text=step.text[:8000])
+            row.update(verdict="noticed", step="theorem", why=found[0], errors=len(found),
+                       by_name=all(BY_NAME.search(e) for e in found), text=step.text[:8000])
+            if again:
+                row.update(look_again(prover, root, source, folder, threads, step))
+            if row.get("look") == "allowed":
+                row["patch"] = as_patch(crate.folder, source)
+            return row
         # It passed over a cache. A build starts from nothing and also checks the types, so do that.
-        clean = folder / "clean"
-        clean.mkdir()
-        for what, run in (("interface", lambda: prover.interface(crate, root, clean)),
-                          ("contracts", lambda: prover.contracts(crate, root, threads, clean)),
-                          ("theorem", lambda: prover.theorem(root, clean, threads, 10 * prover.first,
-                                                             prover.out(crate, "contracts", clean))),
-                          ("typing", lambda: prover.typing(clean, threads))):
-            step = run()
-            if step.status != 0:
-                return dict(row, verdict="noticed" if step.status == 1 else "stopped", step="clean " + what,
-                            why=first_error(step.text), text=step.text[-4000:])
+        failed = prover.from_nothing(root, folder / "clean", threads)
+        if failed:
+            what, step = failed
+            if again and step.status == 1:
+                row.update(look="open", look_why=not_from_nothing(failed), taken=[])
+            return dict(row, verdict="noticed" if step.status == 1 else "stopped", step="clean " + what,
+                        why=first_error(step.text), text=step.text[-4000:])
         return dict(row, verdict="survived", step="all")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+# --- the second look: does the contract forbid the change, or did only the hand proof not fit?
+
+LOOKS = ("allowed", "forbidden", "open")
+ROUNDS = 10  # how often what hung on the last hand proof that was taken away may go too
+# What a crate says beside its contracts, and no proof: without its invariant, a loop has no goals to try.
+KEPT = re.compile(r"(?:Invariants|Impls)(?:\.antt$|/)")
+ERROR = re.compile(r"^(?=error(?::|\[))", re.M)
+PLACE = re.compile(r"^\s*--> (.+):(\d+):(\d+)$", re.M)
+FUNCTION_GOALS = re.compile(r"error: `([^`]*)` has goals that its tactic doesn't prove\n")
+# AnTT says this only once its kernel has checked it, with a closed value for every variable: `grind-goal-fails` in
+# antt/docs/elaborator/codes/tactic-grind.md. The values in its other sentences may break nothing, and neither may those of a
+# goal "as it is posed here", where it knows no more than the type of something.
+FALSE_GOAL = re.compile(r"`grind(?:_qf)?`: the goal does not follow\. ((?:Take `.*?: t|T)he hypotheses hold, and the goal fails\b.*)")
+# How the compiler names the goal of an `ensures`: `returns`, the arm that it returns from, a count and the clause
+# (rattle/compiler/proving/derivation/README.md). A call of a function `returns` has goals that begin so and end otherwise. Where
+# a variable makes a name end in one of the first six, the compiler adds a count (`is_reserved` in derivation/src/names.rt).
+ENSURES = re.compile(r"returns(?:-(?:then|else|in|in_\w+|after|clause|\d+)(?:-.+)?)?")
+NOT_ENSURES = re.compile(r"-(?:requires|allowed|smaller|init|preserved|by_hand)(?:-clause-|$)"
+                         r"|-(?:ends|effects|always|finite|settled|bounded)(?:-|$)")
+# All that a function may know where `forbidden` is said, as rattle/compiler/proving/proof-terms/src/terms/text/known.rt prints it:
+# arguments that are numbers or truth values, what it requires of them, tests, what operators give, and how branches join. A call is
+# in it only if its promise is an equation for its result, with nothing but names, numbers and sums on the right: a promise with a
+# `→` or a `⊎` may be too weak, and so may one with an operator of the crate's own (OPERATOR). Whatever else stands there may rest on something by hand, or lack what somebody could still add by
+# hand: a loop, a block, a borrow, a static, a closure.
+VALUE = r"\S+ : \{ result : (?:ℕ|ℤ|Bool); "
+PLAIN = re.compile(r"this-call : ThisCall|target : Target|target-width : address_space target ≡ 2 \^ usize_bits|requires : ⟦.*"
+                   r"|args : \{(?: \S+ : (?:ℕ|ℤ|Bool);)* \}|(?:if(?:-\S+)?|in_\S+) : \{ is : [^;{}]*; \}"
+                   r"|ranges(?:-\S+)? : \{(?: \S+ : [^;{}]* < \((?:2 \^ \d+|address_space target)\);)+ \}"
+                   r"|" + VALUE + r"is : \S+\.result ≡ [^;{}]*;(?: range : [^;{}]*;)? \}"
+                   r"|" + VALUE + r"ensures : \{ \S+ : ⟦result ≡ (?:(?!\bresult\b)[\w .()+*-])+⟧ where [^{}]*; \}; \}"
+                   r"|\S+ : \{(?: \S+ : [^;{}]*;)* branch :|\| .*|\}|\S+-is : [^{}]* ≡ [^{}→⊎↔]*|-- (?:as in the way before|no longer known).*")
+# An operator that a crate makes or renames may be a word, bind less than `≡` and mean `→`: `result ≡ true implies x < 10`.
+# Its name is told by a letter beside a `◌`, wherever that stands, and that of a renamed sign by `as`.
+OPERATOR = re.compile(r"\binfix|\bas\W*◌|\w◌|◌\w")
+COMMENT = re.compile(r"\{-.*?-\}|--[^\n]*", re.S)
+# A statement of an AnTT file: its marks, then a word such as `from`, or the name that it defines.
+MARKS = r"(?:(?:instance|pattern|unfoldable|abbrev|axiom|pub|data|record)\s+)*"
+MARKED = re.compile(MARKS + r"([^\s:=(){}⦃⦄]+)")
+NO_DEFINITION = {"mod", "use", "ruleset", "unfolding", "mutual", "infix", "infixl", "infixr"}
+
+
+def statements(lines):
+    """The statements at the left edge of an AnTT file, as (first line, line after it, its word). The word of a comment, and of
+    whatever else can't be read here, is empty."""
+    first = [i for i, line in enumerate(lines) if line[:1].strip() and line[0] not in ")]}"]
+    words = [None if lines[i].startswith(("--", "{-", "pub unfolding")) else MARKED.match(lines[i]) for i in first]
+    return [(a, b, m.group(1) if m else "") for a, b, m in zip(first, first[1:] + [len(lines)], words)]
+
+
+def without_names(text, columns):
+    """The `from .. use ..` statement `text` without the names at these places in it, and those names."""
+    whole, text = text, re.sub(r"--[^\n]*", lambda m: " " * len(m.group()), text)
+    start = re.search(r"\suse\b|$", text).end()
+    names = [m.span() for m in re.compile(r"[^,]+").finditer(text, start)]
+    gone = [(a, b) for a, b in names if any(a <= c < b for c in columns)]
+    if not gone:
+        return whole, []
+    kept = [n for n in names if n not in gone]
+    commas = {b for _, b in kept[:-1]}
+    out = "".join(ch if ch == "\n" or kept and (i < start or i in commas or any(a <= i < b for a, b in kept)) else " "
+                  for i, ch in enumerate(text))
+    return re.sub(r" +$", "", out, flags=re.M), [text[a:b].strip() for a, b in gone]
+
+
+def without(text, places):
+    """An AnTT file without what stands at these (line, column) places, and the names of what is gone: an imported name, or
+    a definition with its signature. Each line keeps its number, since later errors name lines too."""
+    lines, imports, names = text.split("\n"), {}, set()
+    found = statements(lines)
+    for line, column in places:
+        at = next((k for k, (a, b, _) in enumerate(found) if a < line <= b), len(found))
+        while at < len(found) and found[at][2] == "unfolding":
+            at += 1  # it belongs to the definition under it
+        a, _, word = found[at] if at < len(found) else (0, 0, "")
+        if word == "from":
+            imports.setdefault(a, []).append(sum(len(x) + 1 for x in lines[a:line - 1]) + column - 1)
+        elif word and word not in NO_DEFINITION:
+            names.add(word)
+    taken, opened = [], None
+    for a, b, word in found:
+        if a in imports:
+            left, gone = without_names("\n".join(lines[a:b]), imports[a])
+            lines[a:b], taken = left.split("\n"), taken + ["the import of %s" % n for n in gone]
+        elif word in names:
+            a = a if opened is None else opened
+            lines[a:b], taken = [""] * (b - a), taken + ([word] if word not in taken else [])
+        opened = (a if opened is None else opened) if word == "unfolding" else None
+    return "\n".join(lines), taken
+
+
+def whole_answer(text, line, crate):
+    """The answer to a goal that stands on this line of an AnTT file, if the compiler takes it for one: it is `pub`, its type is
+    that goal and nothing else, by the name that the file imports from the `needs` of this crate, and that name stands nowhere
+    else. And it is nothing but `grind_qf` or `grind`: then what the tactic says there is about the goal itself."""
+    lines = text.split("\n")
+    found = [(word, a < line <= b, " ".join(" ".join(lines[a:b]).split())) for a, b, word in statements(lines)]
+    word = next((w for w, is_here, x in found if is_here and re.fullmatch(r"\S+ [^=]*= grind(?:_qf)?", x)), "")
+    goal = word + "-goal"
+    signed = r"pub %s(?: \{𝓁\})? : %s(?: \{𝓁\})?" % (re.escape(word), re.escape(goal))
+    needs = r"from Rattle\.%s\.crate\.needs(?: \{𝓁\})? use (?:.*, ?)?%s(?:,.*)?" % (re.escape(crate), re.escape(goal))
+    # Another `Rattle` than at the start of an import, outside a comment, may be the name of a module of the crate's own.
+    other = re.search(r"\bRattle\b", re.sub(r"^(?:pub )?(?:from|use) Rattle\.|(?:^|\s)-- .*", "", text, flags=re.M))
+    is_one = text.count(goal) == 2 and all(any(re.fullmatch(form, x) for _, _, x in found) for form in (signed, needs))
+    return word if word and is_one and not other else None
+
+
+def take_away(text, own, proofs, crate):
+    """Takes out of the folder `proofs` whatever the errors in `text` point at there. They may also speak of the `own` folder
+    of the `crate`, of which it is a copy. Returns the names of what is gone, and of each answer among it that found its
+    goal false, with what it said."""
+    places, taken, false = {}, [], {}
+    for part in ERROR.split(text)[1:]:
+        m = PLACE.search(part)
+        folder = next((f for f in (own, proofs) if m and Path(m.group(1)).is_relative_to(f)), None)
+        name = Path(m.group(1)).relative_to(folder).as_posix() if folder else None
+        if name is None or KEPT.match(name):
+            continue
+        places.setdefault(name, []).append((int(m.group(2)), int(m.group(3))))
+        words = [x.strip() for x in part.split("\n") if not re.match(r" *(?:-->|(?:\d+ +)?\|)", x)]  # without the quoted code
+        said = FALSE_GOAL.search(" ".join(words).split(" (to paste this")[0])
+        answer = said and whole_answer((proofs / name).read_text(encoding="utf-8"), int(m.group(2)), crate)
+        if answer:
+            false[answer] = said.group(1)
+    for name, there in sorted(places.items()):
+        left, gone = without((proofs / name).read_text(encoding="utf-8"), there)
+        (proofs / name).write_text(left, encoding="utf-8", newline="")
+        taken += gone
+    return taken, false
+
+
+def by_hand(proofs, function):
+    """Whether `proofs`, the texts of the files in `proofs/`, say anything of a function but answers to its goals. The compiler
+    finds what is stated by hand in `Invariants.antt` and below it, as the function's own name (its loops, its picks) or as that
+    name, a hyphen and a label (a block, a measure, a call). Elsewhere there may be a proof in place of its goals, or a closure's."""
+    own = re.escape(function)
+    label = r"(?:^|[\s(){}⦃⦄.;,@\"«])%s-" % own  # where a name begins for the compiler (prover/src/theorem/authored.rt)
+    stated = re.compile(r"%s|^\s*%s«?%s(?=[\s:(){}⦃⦄»])" % (label, MARKS, own), re.M)
+    instead = re.compile(label + "(?:by_hand|closure-)")
+    return any((stated if KEPT.match(name) else instead).search(t) for name, text in proofs.items() for t in (text, COMMENT.sub(" ", text)))
+
+
+def by_contract(part, goal, has_operators):
+    """Whether this goal, in a function's part of a refusal, is known to rest on the code and the contracts alone: an `ensures`
+    of a written `fn` that knows nothing but what is PLAIN, and of no call where a crate `has_operators` of its own. What isn't
+    known is no."""
+    m = re.search(r"^ *\d+ +\| .*\bfn\b.*\n *\| *\^+\n(.*?)(?=^    (?:if a goal is|otherwise|answer) |\Z)", part, re.M | re.S)
+    known = re.sub(r"^    goal .*(?:\n      -- .*)*", "", m.group(1), flags=re.M).split("\n") if m else ["no `fn`"]
+    return bool(ENSURES.fullmatch(goal) and not NOT_ENSURES.search(goal) and not re.search(r"closure|-Hidden\b", part)
+                and all(PLAIN.fullmatch(x.strip()) and not (has_operators and " ensures : " in x) for x in known if x.strip()))
+
+
+def judge_goals(text, told, proofs, has_operators=False):
+    """What a refusal says of the contract once each hand proof left fits: `forbidden` or `open`, and why. `told` is what hand
+    proofs that are gone said of goals that are false, and `proofs` has the texts of `proofs/` before anything went."""
+    parts, forbidden, reasons = ERROR.split(text)[1:], [], []
+    for part in parts:
+        m = FUNCTION_GOALS.match(part)
+        if not m:
+            reasons.append("the refusal is about something else: %s" % first_error(part))
+            continue
+        for g in re.finditer(r"^    goal ([^\s,]+).*((?:\n      -- (?!no longer known).*)*)", part, re.M):
+            goal = "`%s`, %s" % (m.group(1), g.group().strip().split("\n")[0][:200])
+            said = FALSE_GOAL.search(g.group(2).replace("\n      -- ", " "))
+            false = said.group(1) if said else told.get("%s-%s" % (m.group(1), g.group(1)))
+            if not false:
+                reasons.append("no proof and no values that AnTT checked for %s" % goal)
+            elif by_contract(part, g.group(1), has_operators) and not by_hand(proofs, m.group(1)):
+                forbidden.append("%s; %s" % (goal, false[:400]))
+            else:
+                reasons.insert(0, "false, but maybe not by the contract alone: %s; %s" % (goal, false[:400]))
+    if forbidden and all(FUNCTION_GOALS.match(p) for p in parts):  # another error may be about the same function
+        return "forbidden", forbidden[0]
+    reasons = reasons or ["the refusal is about something else: %s" % first_error(text)]
+    return "open", reasons[0] + (" (and %d more)" % (len(reasons) - 1) if len(reasons) > 1 else "")
+
+
+def as_patch(honest, changed):
+    """What makes the folder `changed` out of the folder `honest`, for `git apply` at the top of the checkout."""
+    out = ""
+    for path in sorted(p for p in changed.rglob("*") if p.suffix in (".rt", ".antt")):
+        before = honest / path.relative_to(changed)
+        texts = [p.read_bytes() if p.is_file() else b"" for p in (before, path)]
+        if texts[0] != texts[1]:
+            old, new = (re.findall(r"[^\n]*\n|[^\n]+", t.decode("utf-8")) for t in texts)
+            name = os.path.relpath(before, TOP)
+            for line in difflib.unified_diff(old, new, "a/" + name if before.is_file() else "/dev/null", "b/" + name):
+                out += line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+    return out
+
+
+def not_from_nothing(failed):
+    return "it is proved over a cache, and from nothing the step %s fails: %s" % (failed[0], first_error(failed[1].text))
+
+
+def look_again(prover, root, changed, folder, threads, step):
+    """The second look at a crate whose proof ended with `step`: it takes away the hand proofs that don't fit any more, lets
+    the default tactic try what they answered, and says what that shows of the contract. `changed` is a copy of the crate, or
+    of its sources, where the proofs that are left go."""
+    proofs, taken, told, seconds = changed / "proofs", [], {}, 0.0
+    own = prover.crate.folder / "proofs"
+    if own.is_dir() and own != proofs:
+        shutil.copytree(own, proofs)
+    before = {p.relative_to(proofs).as_posix(): p.read_text(encoding="utf-8") for p in proofs.rglob("*.antt")}
+
+    # Links are followed. No contract can import from `proofs/`.
+    files = [c.folder / p for c in prover.below + [prover.crate] for p in glob.glob("**", root_dir=c.folder, recursive=True)
+             if p.endswith((".antt", ".rt")) and Path(p).parts[0] != "proofs"]
+    has_operators = any(OPERATOR.search(p.read_text(encoding="utf-8")) for p in files if p.is_file())
+
+    def answer(look, why):
+        return {"look": look, "look_why": why, "taken": taken, "look_seconds": round(seconds, 2), "look_text": step.text[:8000]}
+    for _ in range(ROUNDS):
+        if step.status != 1:
+            return answer("open", "the proof was stopped (status %s)" % step.status)
+        gone, false = take_away(step.text, own, proofs, prover.crate.name)
+        if not gone:
+            return answer(*judge_goals(step.text, told, before, has_operators))
+        taken += gone
+        told.update(false)
+        step = prover.prove(root, folder / "out", threads, 10 * prover.first, proofs=proofs)
+        seconds += step.seconds
+        if step.status == 0:
+            failed = prover.from_nothing(root, folder / "clean", threads, proofs)
+            if failed:
+                return answer("open", not_from_nothing(failed))
+            if prover.crate.unproved:
+                return answer("open", "it is proved but for %s, which the crate leaves unproved" % ", ".join(prover.crate.unproved))
+            return answer("allowed", "the crate is proved with the change in place")
+    return answer("open", "after %d rounds a hand proof still doesn't fit" % ROUNDS)
+
+
+def lay_case(case, folder, *layers):
+    """The crate of a planted-cheats case: `base/` beside it, with the files of these layers over it."""
+    for layer in ("base",) + layers:
+        shutil.copytree(case.parent / layer, folder, dirs_exist_ok=True)
+    name = re.search(r'^name = "([^"]*)"', (folder / "rattle.toml").read_text(encoding="utf-8"), re.M).group(1)
+    (folder / "BUILD.bazel").write_text('rattle_library(name = "%s", deps = ["//library/std"])\n' % name, encoding="utf-8")
+    return Crate(folder)
+
+
+def try_case(kit, case, work, threads):
+    """The second look at a planted-cheats case, whose source has its bug already."""
+    honest = Prover(kit, lay_case(case, work / "base" / "crate"), work / "base", 1, threads)
+    honest.honest()
+    crate = lay_case(case, work / "case" / "crate", case.name)
+    prover = Prover(kit, crate, work / "case", 1, threads)
+    prover.first = honest.first
+    prover.base.mkdir()
+    step = prover.interface(crate, crate.root)
+    step = step if step.status != 0 else prover.contracts(crate, crate.root, threads)
+    if step.status != 0:
+        return {"look": "open", "look_why": "its contracts are refused: %s" % first_error(step.text), "taken": []}
+    step = prover.theorem(crate.root, prover.base, threads, 10 * prover.first)
+    if step.status == 0:
+        step = prover.typing(prover.base, threads)
+        if step.status != 0:
+            return {"look": "open", "look_why": "the check of its types is refused: %s" % first_error(step.text), "taken": []}
+        return {"look": "-", "look_why": "its proof isn't refused, so there is nothing to look at", "taken": []}
+    (work / "again" / "out").mkdir(parents=True)
+    came = look_again(prover, crate.root, crate.folder, work / "again", threads, step)
+    return dict(came, patch=as_patch(case.parent / "base", crate.folder)) if came["look"] == "allowed" else came
 
 
 TACTIC = """from RattleGenerated.Prelude use ThisTarget
@@ -902,8 +1217,22 @@ def try_panics(prover, found, folder):
 
 # --- what came of it
 
+def taken_text(taken):
+    some = taken[:3] + (["%d more" % (len(taken) - 3)] if len(taken) > 3 else [])
+    return " without %s" % ", ".join(some) if some else ""
+
+
+def keep(folder, name, came):
+    """Writes down what proves that the contracts allow a change, and says where."""
+    if "patch" not in came:
+        return ""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / (name + ".diff")).write_text(came["patch"], encoding="utf-8", newline="")
+    return "; kept in %s" % (folder / (name + ".diff"))
+
+
 def table(rows):
-    """The two tables: by kind, and the survivors."""
+    """The tables: by kind, what the second look says, and the changes that the contracts allow."""
     out = ["| Change | Planted | Noticed | of these by name | Survived | Stopped | Didn't build | Time for each, median |",
            "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for kind in KINDS + ("all",):
@@ -915,7 +1244,19 @@ def table(rows):
         out.append("| %s | %d | %d | %d | %d | %d | %d | %s |" % (
             kind, len(mine), count["noticed"], sum(bool(r.get("by_name")) for r in mine), count["survived"],
             count["stopped"], count["no build"], "%.1f s" % times[len(times) // 2] if times else "-"))
-    left = [r for r in rows if r["verdict"] == "survived"]
+    looked = [r for r in rows if r.get("look")]
+    if looked:
+        out += ["", "| Noticed, and looked at again | Changes | " + " | ".join(x.capitalize() for x in LOOKS) + " |",
+                "|---|---:|" + "---:|" * len(LOOKS)]
+        for kind in KINDS + ("all",):
+            mine = [r["look"] for r in looked if kind in ("all", r["kind"])]
+            if mine:
+                out.append("| %s | %d | %s |" % (kind, len(mine), " | ".join(str(mine.count(x)) for x in LOOKS)))
+        out += ["", "%d of %d are open: nobody knows whether the contract forbids them, so they don't count as caught."
+                % (sum(r["look"] == "open" for r in looked), len(looked))]
+        others = sum(r["verdict"] == "noticed" for r in rows) - len(looked)
+        out += ["%d more were noticed and not looked at again, so nobody knows that of them either." % others] if others else []
+    left = [r for r in rows if r["verdict"] == "survived" or r.get("look") == "allowed"]
     if left:
         out += ["", "| Survivor | Function | Its own promise | Change |", "|---|---|---|---|"]
         for r in left:
@@ -927,21 +1268,26 @@ def table(rows):
 
 def planted(crate, patterns, wanted, kinds, promises):
     """Every change that can be planted in the crate's sources, with the file and its text."""
-    found = []
+    found, number = [], 0
     top = crate.root.parent
     for path in sorted(top.rglob("*.rt")):
         name = path.relative_to(crate.folder).as_posix()
-        if name.endswith(".windows.rt") or not any(fnmatch.fnmatch(name, p) for p in patterns):
+        if name.endswith(".windows.rt"):
             continue
         if crate.root.parent == path.parent and crate.root.name != "lib.rt" and path != crate.root:
             continue  # its folder also holds other crates, as stack/crypto/src does
         text = path.read_text(encoding="utf-8")
+        asked = any(fnmatch.fnmatch(name, p) for p in patterns)
         try:
             changes = Planter(text).all()
         except Unreadable as e:
+            if not asked:
+                continue  # and a run that does ask for it ends here, so no number is about it
             sys.exit("%s: %s" % (path, e))
         for c in changes:
-            if c.kind in kinds and c.function.promise in promises and (
+            number += 1
+            c.number = number  # among all of the crate, whatever is asked for
+            if asked and c.kind in kinds and c.function.promise in promises and (
                     not wanted or any(c.function.name.rpartition("::")[2].startswith(w) or c.function.name.startswith(w) for w in wanted)):
                 found.append((path, text, c))
     return found
@@ -956,13 +1302,20 @@ def main():
     parser.add_argument("--kind", action="append", choices=KINDS, help="only this kind of change")
     parser.add_argument("--promise", action="append", choices=("own", "trait", "none"),
                         help="only functions with an `ensures` of their own, from their trait, or with none")
+    parser.add_argument("--only", type=int, metavar="N", help="only the change that has this number in --list")
     parser.add_argument("--most", type=int, help="plant a random choice of this many")
     parser.add_argument("--seed", type=int, default=1, help="which random choice (1)")
     parser.add_argument("--jobs", type=int, default=2, help="changes tried side by side (2)")
     parser.add_argument("--threads", type=int, default=2, help="threads of each proof (2)")
     parser.add_argument("--work", type=Path, help="where to put the copies (the system's temporary folder)")
-    parser.add_argument("--report", type=Path, help="write a line of JSON for each change, and skip those already there")
+    parser.add_argument("--report", type=Path, help="write a line of JSON for each change, and skip those already there. It has "
+                        "to be from the same state of the crate, the package and this script")
     parser.add_argument("--list", action="store_true", help="only say what could be planted")
+    parser.add_argument("--look-again", action="store_true", help="ask of each change that the proof notices whether the contract "
+                        "forbids it")
+    parser.add_argument("--case", action="store_true", help="ask it of these planted-cheats cases, whose source has its bug")
+    parser.add_argument("--keep", type=Path, metavar="FOLDER", help="where --look-again and --case put a patch for each change that "
+                        "the contracts allow, with the proofs that show it")
     parser.add_argument("--table", action="store_true", help="print the tables of finished reports")
     args = parser.parse_args()
     if not args.crate:
@@ -971,20 +1324,38 @@ def main():
         rows = [json.loads(line) for name in args.crate for line in Path(name).read_text(encoding="utf-8").splitlines()]
         print(table(rows))
         return 0
+    if (args.look_again or args.case) and args.keep is None:
+        parser.error("--keep is missing: a folder for what proves that a change is allowed")
+    if args.case:
+        if args.only is not None:
+            parser.error("--only takes a number of --list, and a case has no list")
+        if args.package is None:
+            parser.error("--package is missing")
+        kit = Kit(args.package.resolve())
+        for case in (Path(c).resolve() for c in args.crate):
+            with tempfile.TemporaryDirectory(prefix="proof-controls-", dir=args.work) as work:
+                came = try_case(kit, case, Path(work), args.threads)
+            print("%-9s %s%s: %s%s" % (came["look"], case.name, taken_text(came["taken"]), came["look_why"],
+                                       keep(args.keep, case.name, came)), flush=True)
+        return 0
     if len(args.crate) != 1:
         parser.error("one crate at a time")
 
     crate = Crate(Path(args.crate[0]).resolve())
     found = planted(crate, args.files or ["*"], args.function, args.kind or KINDS, args.promise or ("own", "trait", "none"))
+    if args.only is not None:
+        found = [f for f in found if f[2].number == args.only]
+        if not found:
+            parser.error("no change has the number %d, or --files, --function, --kind or --promise leaves it out" % args.only)
     possible = len(found)
     panics = [f for f in found if f[2].kind == "panic"]
-    if args.most is not None and args.most < len(found) - len(panics):
+    if args.most is not None and args.only is None and args.most < len(found) - len(panics):
         found = random.Random(args.seed).sample([f for f in found if f[2].kind != "panic"], args.most) + panics
         found.sort(key=lambda f: (str(f[0]), f[2].start, f[2].new))
     if args.list:
         for path, text, c in found:
-            print("%s:%d  %-7s %s (%s): %s -> %s" % (
-                path.relative_to(crate.folder).as_posix(), text.count("\n", 0, c.start) + 1, c.kind, c.function.name,
+            print("%4d  %s:%d  %-7s %s (%s): %s -> %s" % (
+                c.number, path.relative_to(crate.folder).as_posix(), text.count("\n", 0, c.start) + 1, c.kind, c.function.name,
                 c.function.promise, " ".join(text[c.start:c.end].split())[:60], " ".join(c.new.split())[:60] or "(nothing)"))
         print("%d of %d possible changes" % (len(found), possible))
         return 0
@@ -996,46 +1367,59 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="proof-controls-", dir=args.work))
     try:
         prover = Prover(kit, crate, work, args.jobs, args.threads)
+        state, done = prover.state(args.look_again), {}
+        if args.report and args.report.exists():
+            for line in args.report.read_text(encoding="utf-8").splitlines():
+                row = json.loads(line)
+                if row.get("state") != state:
+                    sys.exit("%s holds answers about another state of the crate, the package or this script, or about another "
+                             "question. Name a new file" % args.report)
+                done[(row["file"], row["source"], row["start"], row["end"], row["new"])] = row
         print("proving %s as it is" % crate.name, flush=True)
         prover.honest()
         print("%s is proved in %.1f s, and over its cache in %.1f s; planting %d of %d possible changes"
               % (crate.name, prover.first, prover.second, len(found), possible), flush=True)
-        done = {}
-        if args.report and args.report.exists():
-            for line in args.report.read_text(encoding="utf-8").splitlines():
-                row = json.loads(line)
-                done[(row["file"], row["source"], row["start"], row["end"], row["new"])] = row
         folders, rows = queue.Queue(), []
         for n in range(args.jobs):
             folders.put(work / ("change-%d" % n))
 
         def describe(it):
             path, text, c = it
-            return {"crate": crate.name, "file": path.relative_to(TOP).as_posix(), "line": text.count("\n", 0, c.start) + 1,
+            return {"crate": crate.name, "number": c.number,
+                    "file": path.relative_to(TOP).as_posix(), "line": text.count("\n", 0, c.start) + 1,
                     "function": c.function.name, "promise": c.function.promise, "kind": c.kind, "what": c.what,
                     "old": text[c.start:c.end], "new": c.new, "start": c.start, "end": c.end,
                     "source": hashlib.sha256(text.encode()).hexdigest()[:16], "honest": round(prover.first, 2),
-                    "compiler": kit.sha[:16]}
+                    "compiler": kit.sha[:16], "state": state}
 
         def key(row):
             return row["file"], row["source"], row["start"], row["end"], row["new"]
 
+        def unchanged():
+            if prover.state(args.look_again) != state:
+                sys.exit("%s changed while its proofs ran, so nobody knows what the rest would be about" % crate.name)
+
         def attempt(it):
+            unchanged()  # so that what is left isn't proved for nothing
             row = describe(it)
             if key(row) in done:
                 return done[key(row)]
             folder = folders.get()
             try:
-                return dict(row, **try_change(prover, *it, folder, args.threads))
+                return dict(row, **try_change(prover, *it, folder, args.threads, args.look_again))
             finally:
                 folders.put(folder)
 
         def tell(row):
+            unchanged()
             rows.append(row)
-            print("%-9s %s:%d %s %s: %s -> %s (%.1f s)%s" % (
-                row["verdict"], row["file"], row["line"], row["function"], row["kind"], " ".join(row["old"].split())[:50],
+            print("%-9s #%d %s:%d %s %s: %s -> %s (%.1f s)%s" % (
+                row["verdict"], row["number"], row["file"], row["line"], row["function"], row["kind"], " ".join(row["old"].split())[:50],
                 " ".join(row["new"].split())[:50] or "(nothing)", row["seconds"],
                 "  " + row["why"][:160] if row["why"] else ""), flush=True)
+            if row.get("look"):
+                print("  %s%s: %s%s" % (row["look"], taken_text(row["taken"]), row["look_why"][:300],
+                                        keep(args.keep, "%s-%d" % (crate.name, row["number"]), row)), flush=True)
             if args.report and key(row) not in done:
                 with open(args.report, "a", encoding="utf-8") as f:
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -1046,6 +1430,9 @@ def main():
             asked = {(path, c.start) for path, _, c in panics}
             for it, came in zip(every, try_panics(prover, every, work / "panics")):
                 if (it[0], it[2].start) in asked:
+                    if args.look_again and came["verdict"] == "noticed":
+                        came = dict(came, look="open", taken=[], look_why="a body that panics is only tried with all the others, "
+                                    "without their hand proofs, so this doesn't show what the contract alone says")
                     tell(dict(describe(it), **came))
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for future in concurrent.futures.as_completed([pool.submit(attempt, it) for it in found if it[2].kind != "panic"]):
