@@ -1655,3 +1655,5 @@ files:
   - {"path": "rattle/bootstrap/notices.sh", "change": "edited", "why": "Each license and notice path stays whole when it is copied"}
   - {"path": "antt/tools/agda2antt/src/sample.rs", "change": "edited", "why": "sample copies the libraries into a new directory of its own"}
   - {"path": "antt/mathlib/DETAILS.md", "change": "edited", "why": "Record a held run after #618 on CPython 3.14.2 with the fork server, and the failing one before it (#616)"}
+  - {"path": "rattle/compiler/interpreter/src/machine/statics.rt", "change": "edited", "why": "A static that is an array of bytes from a file or a byte string is filled from the packed bytes, without a value per byte (#451)"}
+  - {"path": "rattle/compiler/interpreter/tests/src/computed.rt", "change": "edited", "why": "Tests of the values and the limit of a packed byte array (#451)"}
