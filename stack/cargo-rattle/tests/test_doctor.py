@@ -23,6 +23,17 @@ from pathlib import Path
 
 from test_cargo_rattle import cargo_rattle, interface_package, run_cargo_rattle
 
+
+def _links_work():
+    """Windows refuses a symlink to a normal user without developer mode, and os.symlink is there
+    either way, so asking for the attribute is not enough: make one and see."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.symlink(os.path.join(tmp, "nowhere"), os.path.join(tmp, "link"))
+        except (OSError, NotImplementedError, AttributeError):
+            return False
+    return True
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -451,7 +462,11 @@ class DoctorCheckCCompilerTests(unittest.TestCase):
             status, _, detail, remedy = cargo_rattle._doctor_check_c_compiler()
         self.assertEqual(status, "warning")
         self.assertIn("exits 1", detail)
-        self.assertEqual(remedy, "xcode-select --install")
+        # The command comes first, to be pasted. The older sentence stays behind it because the
+        # tools being absent is not the only way cc fails: review raised an Xcode whose licence
+        # has not been accepted, which installing again does not mend.
+        self.assertTrue(remedy.startswith(cargo_rattle._XCODE_FIX), remedy)
+        self.assertIn("check that /usr/bin/cc works", remedy)
 
     def test_a_mac_whose_cc_cannot_start_is_told_the_same(self):
         with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
@@ -462,7 +477,8 @@ class DoctorCheckCCompilerTests(unittest.TestCase):
                                side_effect=OSError("no such file")):
             status, _, _, remedy = cargo_rattle._doctor_check_c_compiler()
         self.assertEqual(status, "warning")
-        self.assertEqual(remedy, "xcode-select --install")
+        self.assertTrue(remedy.startswith(cargo_rattle._XCODE_FIX), remedy)
+        self.assertIn("check that /usr/bin/cc works", remedy)
 
     def test_elsewhere_a_failing_cc_still_says_to_check_it(self):
         """The control for the two above: off a Mac the old sentence stands, word for word. It is
@@ -711,6 +727,7 @@ class DoctorCheckHomeDirTests(unittest.TestCase):
         self.assertNotIn("will be created", detail)
         self.assertIn("move or delete", remedy)
 
+    @unittest.skipUnless(_links_work(), "links cannot be made here")
     def test_a_link_to_nothing_where_the_folder_belongs_is_an_error(self):
         """A broken link is why this asks lexists and not exists: exists reads through it and says
         no, which is how it used to come out as `(will be created)`."""
@@ -829,11 +846,21 @@ class DoctorCheckMacPackageTests(unittest.TestCase):
 class ProofPeakFigureTests(unittest.TestCase):
     """One figure for the memory the proof needs, said once."""
 
-    def test_the_printed_sentence_uses_the_same_figure_as_the_floor(self):
+    def test_every_sentence_uses_the_same_figure_as_the_floor(self):
         """Before this, the floor read 1.5 GiB, the comment beside it 1.15 GiB and the sentence
-        1.2 GiB: three numbers for one fact, and nothing tied them together."""
-        self.assertIn("1.15 GiB", cargo_rattle._LOW_MEMORY)
-        self.assertIn("1.15 GiB", cargo_rattle._KILLED_ON_MAC)
+        1.2 GiB: three numbers for one fact, and nothing tied them together. The figure is read
+        from the constant, not written here, so changing the constant cannot leave this behind."""
+        said = "%.2f GiB" % cargo_rattle._PROOF_PEAK_GIB
+        # The figure written out once, on purpose. Deriving the expectation from the constant and
+        # nothing else makes this test say nothing: a drifting constant moves the expectation with
+        # it and the assertion stays green. The negative control caught exactly that, by setting
+        # the constant to 1.20 and watching no test go red.
+        self.assertEqual(said, "1.15 GiB")
+        self.assertIn(said, cargo_rattle._LOW_MEMORY)
+        self.assertIn(said, cargo_rattle._KILLED_ON_MAC)
+        # The Memory warning is the third sentence, and the one the first round of this left
+        # behind. It needs /proc/meminfo, so it is checked where that harness lives:
+        # test_doctor_real.MemoryTests.test_less_than_the_smallest_proof_needs.
 
     def test_the_floor_leaves_room_above_the_peak(self):
         peak = cargo_rattle._PROOF_PEAK_GIB * (1 << 30)

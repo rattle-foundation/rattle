@@ -13377,8 +13377,9 @@ _WSL_FIX = ("proofs need Linux: run `wsl --install` in PowerShell, unpack the Li
 _FOLDER_FIX = "run this from a folder that exists and that you can read, and check that your home folder is there"
 _DOCTOR_SECONDS = 180  # one step of the trial package; a step that takes longer is a hang
 # What the proof of the smallest package peaks at. Said once here, so that the floor below and the
-# sentence that `_LOW_MEMORY` prints cannot drift apart again: the floor used to read 1.5 GiB, this
-# comment 1.15 GiB and the printed sentence 1.2 GiB, three numbers for one fact.
+# three sentences that quote it cannot drift apart again: the floor used to read 1.5 GiB, this
+# comment 1.15 GiB and the printed sentence 1.2 GiB, three numbers for one fact. All three
+# sentences read it now -- the Memory warning as well, which the first round of this left behind.
 _PROOF_PEAK_GIB = 1.15
 _MIN_FREE_MEMORY = 1536 << 20  # the peak above, with room for the rest of the system
 
@@ -13525,7 +13526,10 @@ def _c_compiler_fix(found):
     there, so a Mac without them never reaches the `not found` arm below -- it lands here, and this
     is the only place that can tell it about `xcode-select`."""
     if IS_MAC:
-        return _XCODE_FIX
+        # Not every failing cc on a Mac means the tools are missing: with Xcode installed but its
+        # licence not yet accepted, cc fails too, and installing again does not mend that. So the
+        # command comes first, to be pasted, and the older sentence stays behind it.
+        return "%s, or if they are already there, check that %s works" % (_XCODE_FIX, found)
     # Left as it was, bare: this is prose and not a command, like the two AnTT ones below it.
     return "check that %s works" % found
 
@@ -13667,8 +13671,8 @@ def _doctor_check_memory():
     detail = "%s free of %s" % (_bytes(free), _bytes(total))
     if free < _MIN_FREE_MEMORY:
         return ("warning", "Memory", detail,
-                "the proof of the smallest package needs about 1.2 GiB, and a bigger one more: "
-                "close programs, or use a machine with more memory")
+                "the proof of the smallest package needs about %.2f GiB, and a bigger one more: "
+                "close programs, or use a machine with more memory" % _PROOF_PEAK_GIB)
     return "ok", "Memory", detail, None
 
 
@@ -13738,7 +13742,12 @@ def _killed_fix(compiler):
     if not IS_MAC:
         return _LOW_MEMORY
     exe = getattr(compiler, "exe", None)
-    return _KILLED_ON_MAC % shlex.quote(str(exe) if exe is not None else "rattle")
+    if exe is None:
+        return _KILLED_ON_MAC % shlex.quote("rattle")
+    # The library is signed on its own, so `codesign -v` on the program alone is quiet when the
+    # library is the damaged file, and the sentence would then blame memory. Name both.
+    return _KILLED_ON_MAC % " ".join(shlex.quote(str(p)) for p in
+                                     (exe, exe.parent / "libantt_facade.dylib"))
 
 
 def _doctor_trial(compiler):

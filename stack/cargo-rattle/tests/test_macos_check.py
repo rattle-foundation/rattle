@@ -13,6 +13,7 @@ import argparse
 import io
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -388,7 +389,9 @@ class DoctorTests(unittest.TestCase):
                 self.assertEqual(m._doctor_check_compiler_runs(compiler)[0], "skip")
             self.assertEqual(run.call_args[0][0][:3], ["/usr/bin/xattr", "-p", "com.apple.quarantine"])
             self.assertEqual((status, label), ("error", "Mac package"))
-            self.assertIn("xattr -dr com.apple.quarantine %s" % tmp, fix)
+            # shlex.quote, so that a path with a space is pasteable: on Windows the backslashes
+            # make it quote the path, and this used to expect it bare.
+            self.assertIn("xattr -dr com.apple.quarantine %s" % shlex.quote(tmp), fix)
 
     def test_a_clean_package_is_ok_and_a_missing_library_is_an_error(self):
         clean = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"No such xattr")

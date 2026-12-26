@@ -258,9 +258,12 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("3.0GiB free of 4.0GiB", detail)
 
     def test_less_than_the_smallest_proof_needs(self):
+        """The figure comes from _PROOF_PEAK_GIB, not from a number written here: this sentence
+        said 1.2 GiB while a killed trial said 1.15, which is what review found."""
         status, _, _, remedy = self.check(self.info(4, 1))
         self.assertEqual(status, "warning")
-        self.assertIn("1.2 GiB", remedy)
+        self.assertIn("%.2f GiB" % cargo_rattle._PROOF_PEAK_GIB, remedy)
+        self.assertNotIn("1.2 GiB", remedy)
 
     def test_a_limit_of_the_container_counts(self):
         status, _, detail, _ = self.check(self.info(64, 60), cgroup=(str(512 << 20), str(100 << 20)))
@@ -420,7 +423,11 @@ class TrialTests(unittest.TestCase):
                  mock.patch.multiple(cargo_rattle, IS_MAC=True, IS_WINDOWS=False):
                 results = cargo_rattle._doctor_trial(compiler)
         command = results[0][3].split("`")[1]
-        self.assertEqual(shlex.split(command), ["codesign", "-v", str(compiler.exe)])
+        # The library is signed on its own, so codesign on the program alone is quiet when the
+        # library is the damaged file. Review found that, and both are named now.
+        self.assertEqual(shlex.split(command),
+                         ["codesign", "-v", str(compiler.exe),
+                          str(compiler.exe.parent / "libantt_facade.dylib")])
 
     def test_off_a_mac_a_killed_step_still_speaks_only_of_memory(self):
         """The control: the second cause is a Mac one, and naming it on Linux would be noise."""
