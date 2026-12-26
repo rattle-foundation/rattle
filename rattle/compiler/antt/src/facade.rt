@@ -1,8 +1,8 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! The imports from the facade. We assume only that each is safe to call, and that it ends:
-//! it returns or aborts. `AnttMayPanic` is true, so it assumes nothing. It is opaque so that no proof of ours
+//! The imports from the facade. We assume each is safe to call, and, except for the editor's
+//! read loop, ends: it returns or aborts. `AnttMayPanic` is true, so it assumes nothing. It is opaque so that no proof of ours
 //! can use it.
 
 ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
@@ -476,6 +476,31 @@ unsafe extern "Rust" {
 
     pub safe fn check(project: Project, cache: &str, threads: usize) -> Report
         total_if { ⊤ }
+        panics_only_if { AnttMayPanic };
+
+    pub type Documents;
+
+    pub safe fn documents(project: &Project) -> Documents
+        total_if { ⊤ }
+        panics_only_if { AnttMayPanic };
+
+    #[rust_name = "Documents::count"]
+    pub safe fn document_count(documents: &Documents) -> usize
+        total_if { ⊤ }
+        panics_only_if { AnttMayPanic };
+
+    #[rust_name = "Documents::location"]
+    pub safe fn document_location(documents: &Documents, index: usize) -> u32
+        total_if { ⊤ }
+        panics_only_if { AnttMayPanic };
+
+    #[rust_name = "Documents::place"]
+    pub safe fn place_document(documents: &mut Documents, index: usize, path: &str)
+        total_if { ⊤ }
+        panics_only_if { AnttMayPanic };
+
+    #[partial]
+    pub safe fn serve(project: Project, documents: Documents, cache: &str) -> Names
         panics_only_if { AnttMayPanic };
 
     pub type Fingerprint;

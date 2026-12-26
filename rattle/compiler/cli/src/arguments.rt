@@ -123,6 +123,8 @@ options:
   --only PREFIX             prove only the functions so named, and those that they use
   --trial                   report what is unproved, and write no theorem; the full step can still
                             fail after it, as on an asm fn's bytes
+  --antt-lsp FOLDER         with --trial, serve the handwritten proofs in FOLDER over stdio
+                            instead of checking the theorem (one snapshot, no verdict)
   --no-callees              with --trial and --only, leave the functions that those use unproved
   --lint-contracts          warn of a clause that says less than it seems to: an ensures that is true of
                             anything, a requires that nothing meets, a pattern that names a constant.
@@ -286,6 +288,7 @@ pub struct Arguments<'a> {
     pub is_sliced: bool,
     pub then_typing: bool,
     pub is_trial: bool,
+    pub antt_lsp: Option<&'a str>,
     pub skips_callees: bool,
     pub lints_contracts: bool,
     pub lints_more: bool,
@@ -362,6 +365,7 @@ impl<'a> Arguments<'a> {
             then_typing: false,
             profile: None,
             is_trial: false,
+            antt_lsp: None,
             skips_callees: false,
             lints_contracts: false,
             lints_more: false,
@@ -499,6 +503,13 @@ impl<'a> Arguments<'a> {
         }
         if arguments.lints_more && !arguments.lints_contracts {
             return Err(String::from("error: `--lint-contracts-more` needs `--lint-contracts`"));
+        }
+        if arguments.antt_lsp.is_some()
+            && (!arguments.is_trial || !arguments.only.is_empty() || arguments.tests == Tests::Kept)
+        {
+            return Err(String::from(
+                "error: `--antt-lsp` needs `theorem --trial` without `--only` or `--tests`",
+            ));
         }
         if arguments.skips_callees && (!arguments.is_trial || arguments.only.is_empty()) {
             return Err(String::from("error: `--no-callees` needs `--trial` and `--only`"));
@@ -980,6 +991,7 @@ impl<'a> Arguments<'a> {
             }
             "--contracts" => self.contracts.push(value),
             "--antt" => self.antt_files.push(value),
+            "--antt-lsp" => self.antt_lsp = Some(value),
             "--records" => self.records.push(value),
             "--spec" => self.spec_files.push(value),
             "--only" => self.only.push(value),

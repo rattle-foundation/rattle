@@ -1645,6 +1645,11 @@ files:
   - {"path": "rattle/compiler/backend/codegen/quick/tests/fetches/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
   - {"path": "antt/mathlib/tools/check.py", "change": "edited", "why": "Tell the workers the library names (#616); Run on macOS without `JOBS` (#616)"}
   - {"path": "antt/mathlib/tools/find.py", "change": "edited", "why": "Run on macOS, which has no `sched_getaffinity` (#616)"}
+  - {"path": "rattle/bootstrap/image/Cargo.toml", "change": "edited", "why": "Link the AnTT editor into the compiler image (#604)"}
+  - {"path": "rattle/compiler/antt-facade/src/lib.rs", "change": "edited", "why": "Expose an editor session over the theorem project's libraries (#604)"}
+  - {"path": "rattle/compiler/antt-facade/src/check/filed.rs", "change": "edited", "why": "Use the logic step's own list to snapshot its checked files for the editor (#604)"}
+  - {"path": "rattle/compiler/proving/prover/src/select.rt", "change": "edited", "why": "Carry the original proof paths in an editor trial (#604)"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem.rt", "change": "edited", "why": "Let the editor see the generated modules without returning a theorem (#604)"}
   - {"path": "rattle/docs/REFERENCE.md", "change": "edited", "why": "`VirtualQuery` is the 14th function that the runtime of a Windows program imports"}
   - {"path": "antt/bench/measure.sh", "change": "edited", "why": "measure.sh passes file names as arguments, never as shell text"}
   - {"path": "rattle/bootstrap/modules.sh", "change": "edited", "why": "A work item of `each` is an argument, never shell text, and stage0 checks crate names"}

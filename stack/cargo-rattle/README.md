@@ -434,6 +434,30 @@ traits come from `std/contracts.jsonl` of the compiler package. A package withou
 each line that lacks some says `"clauses_complete": false`. The exit status is 0, 101 when the compiler refuses
 the package, and 1 when it could not run.
 
+## Edit a handwritten proof
+
+With a Linux compiler package that includes `--antt-lsp` and the proof kit, set the language server for
+`proofs/*.antt` to `cargo rattle antt-lsp` (stdio), starting in the package directory. For several crates
+pass `--crate NAME`. The driver uses local dependencies, not the network. As with `prove`, use the matching
+compiler package, not a standalone AnTT installation.
+
+Try [operations](../../rattle/tests/programs/operations). Copy `src/` and `proofs/` into a fresh directory
+and put this `Rattle.json` beside them:
+
+```json
+{"name":"operations","version":"0.1.0","crates":{"operations":{"path":".","deps":["std"]}}}
+```
+
+Open `proofs/Lib.antt`. Hover over `goals.main`, `main-contract` or `src.main`: the compiler supplies
+the modules, not `antt-project.json`. Change `result ≡ 7` to `result ≡ 8` in `src/main.rt` and save.
+The unchanged proof now fails. Undo and save again to clear the error.
+
+The edited proof is checked as you type. Its imports come from saved files. Saving a source, spec or
+proof replaces the compiler worker and reopens the buffers, including unsaved text. If generation fails,
+the editor reports it instead of answering from the old program. A generated definition need not have
+a file to jump to. The server is for the ordinary crate, not `ForTests` or separate `Impls` files.
+It writes no theorem or proof record. Run `cargo rattle prove` for a verdict.
+
 ## Prove a package
 
 `build` and `run` prove nothing. `cargo rattle prove` does: it checks every contract and proof of the package
