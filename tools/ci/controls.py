@@ -514,7 +514,7 @@ CONTROLS = [
     (CI + "plan.py", '    if plan["bazel"]["run"] and plan["bazel"]["enabled"] and event != "merge_group":', '    if plan["bazel"]["run"] and event != "merge_group":',
      "test_plan", "test_with_no_compiler_pinned_nothing_of_rattle_is_required_and_the_plan_says_so"),
     # ... or not required and not said: a green run that hides what it did not check.
-    (CI + "plan.py", '    if b["run"] and not b["enabled"]:', "    if False:",
+    (CI + "plan.py", '    if (b["run"] or plan["wasm"]) and not b["enabled"]:', "    if False:",
      "test_plan", "test_with_no_compiler_pinned_nothing_of_rattle_is_required_and_the_plan_says_so"),
     # A kind of target that the change does not reach makes the job vanish, and ci-ok never knows.
     (CI + "bazel_select.py", "    n = max(1, len(group))", "    n = len(group)",
@@ -665,11 +665,16 @@ CONTROLS = [
     # a change to antt/ is no change to the compiler
     (CI + "plan.py", "        if compiler.is_input(path):\n            self.compiler_inputs = True\n", "        if False:\n            self.compiler_inputs = True\n",
      "test_plan", ("test_a_change_to_the_compiler_the_library_bazel_or_the_bootstrap_needs_a_compiler_built_from_the_change",
-                   "test_a_green_ci_ok_needs_the_compiler_built_from_a_change_to_the_core_never_a_silent_skip")),
+                   "test_a_green_ci_ok_needs_the_compiler_built_from_a_change_to_the_core_never_a_silent_skip",
+                   "test_the_merge_queue_runs_webassembly_but_not_the_bazel_shards_and_says_so")),
     # the compiler of a change that selects no Bazel target is not built
-    (CI + "plan.py", '    if plan["bazel"]["compiler"] and plan["bazel"]["enabled"] and event != "merge_group":\n        jobs += ["rattle-compiler"]',
-     '    if plan["bazel"]["run"] and plan["bazel"]["compiler"] and plan["bazel"]["enabled"] and event != "merge_group":\n        jobs += ["rattle-compiler"]',
-     "test_plan", ("test_a_change_to_the_compiler_the_library_bazel_or_the_bootstrap_needs_a_compiler_built_from_the_change",)),
+    (CI + "plan.py", '    if plan["wasm"] and plan["bazel"]["enabled"]:',
+     '    if plan["bazel"]["run"] and plan["wasm"] and plan["bazel"]["enabled"]:',
+     "test_plan", ("test_a_change_to_the_compiler_the_library_bazel_or_the_bootstrap_needs_a_compiler_built_from_the_change",
+                   "test_webassembly_needs_this_runs_compiler_even_without_a_bazel_target")),
+    # Only changes to the compiler trigger the tests, not changes to the WebAssembly cases themselves.
+    (CI + "plan.py", '"wasm": build_compiler or self.wasm_inputs,', '"wasm": build_compiler,',
+     "test_plan", "test_webassembly_needs_this_runs_compiler_even_without_a_bazel_target"),
     # the shards go on although the stamp job did not succeed
     (WF, "    name: Rattle tests, shard ${{ matrix.index }} of ${{ matrix.of }}\n    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]\n    if: ${{ !cancelled() && needs.rattle-stamp.result == 'success' && ",
      "    name: Rattle tests, shard ${{ matrix.index }} of ${{ matrix.of }}\n    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]\n    if: ${{ !cancelled() && ",
@@ -678,7 +683,8 @@ CONTROLS = [
     (CI + "gate.py", '        elif job in required and result != PASSED:', '        elif job in required and result not in (PASSED, "skipped"):',
      "test_plan", ("test_a_green_ci_ok_needs_the_compiler_built_from_a_change_to_the_core_never_a_silent_skip",
                   "test_a_skipped_tests_or_proofs_job_is_red_also_when_the_other_kind_is_all_there_is",
-                  "test_a_green_ci_ok_needs_the_framing_proof_checked_never_a_silent_skip")),
+                  "test_a_green_ci_ok_needs_the_framing_proof_checked_never_a_silent_skip",
+                  "test_webassembly_needs_this_runs_compiler_even_without_a_bazel_target")),
     # The Lean models are never required.
     (CI + "plan.py", '    if plan["lean"] and event != "merge_group":', '    if False:',
      "test_plan", "test_a_model_change_requires_the_lean_job"),
@@ -1338,7 +1344,8 @@ CONTROLS = [
      'test_which_unreadable', 'test_a_folder_that_cannot_be_searched_is_passed_over'),
     ("stack/cargo-rattle/cargo-rattle", '            refuse_foreign_target(doomed, "cargo rattle clean")', '            pass',
      'test_delete_only_ours', ('test_a_debug_folder_of_the_person_without_our_sign_is_not_deleted', 'test_clean_of_a_named_folder_with_a_file_of_the_person_deletes_nothing',
-                               'test_folders_of_those_names_with_anything_else_in_them_stay')),
+                               'test_folders_of_those_names_with_anything_else_in_them_stay', 'test_a_folder_that_cargo_made_for_webassembly_is_not_deleted',
+                               'test_anything_else_in_a_folder_for_webassembly_stays')),
     ("stack/cargo-rattle/cargo-rattle", '            refuse_foreign_target(doomed.parent, "cargo rattle clean --release", only="release")', '            pass',
      'test_delete_only_ours', ('test_clean_release_of_a_named_folder_with_a_release_folder_of_the_person_deletes_nothing', 'test_a_release_folder_that_cargo_made_is_not_deleted')),
     ("stack/cargo-rattle/cargo-rattle", '            refuse_foreign_folder(self.out, _PROVE_FOLDER_NAMES, _TARGET_SIGNS["prove"], "cargo rattle prove")', '            pass',
@@ -1356,14 +1363,14 @@ CONTROLS = [
      'test_delete_only_ours', 'test_folders_of_those_names_with_anything_else_in_them_stay'),
     # a folder that Cargo built in is taken for ours
     ("stack/cargo-rattle/cargo-rattle", ' and ".cargo-lock" not in inside)', ')',
-     'test_delete_only_ours', 'test_a_release_folder_that_cargo_made_is_not_deleted'),
+     'test_delete_only_ours', ('test_a_release_folder_that_cargo_made_is_not_deleted', 'test_a_folder_that_cargo_made_for_webassembly_is_not_deleted')),
     # a shared object that was there already says nothing of what it does not promise
     ("stack/cargo-rattle/cargo-rattle", '            self.shared_note(final)\n            return True\n', '            return True\n',
      'test_shared', 'test_a_second_build_says_again_what_the_shared_object_does_not_promise'),
     # a pattern in a Cargo workspace's `members` that this Python can't search for ends `try` with a traceback
     ("stack/cargo-rattle/cargo-rattle", '            except (ValueError, NotImplementedError):  # `a**`, `C:/x`', '            except ZeroDivisionError:  # `a**`, `C:/x`',
      'test_try', 'test_a_pattern_that_python_refuses_is_passed_over'),
-    ("stack/cargo-rattle/cargo-rattle", '            ours = not inside or (any(sign in inside for sign in _TARGET_SIGNS[name]) and ".cargo-lock" not in inside)', '            ours = True',
+    ("stack/cargo-rattle/cargo-rattle", '            ours = _made_by_us(path, _TARGET_SIGNS[name])', '            ours = True',
      'test_delete_only_ours', ('test_a_debug_folder_of_the_person_without_our_sign_is_not_deleted', 'test_clean_release_of_a_named_folder_with_a_release_folder_of_the_person_deletes_nothing',
                                'test_a_release_folder_that_cargo_made_is_not_deleted')),
     # shards that all ended well and left no result make a green night

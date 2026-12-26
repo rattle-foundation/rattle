@@ -12,7 +12,7 @@ import gate as G  # noqa: E402
 
 def full_plan(required, **more):
     plan = {"required": required, "not_run": [], "ci": False, "full": False, "event": "pull_request", "draft": False, "lean": [],
-            "x86run": False, "antt": {k: False for k in G.PLAN_KEYS["antt"]}, "stack": {k: False for k in G.PLAN_KEYS["stack"]},
+            "x86run": False, "wasm": False, "antt": {k: False for k in G.PLAN_KEYS["antt"]}, "stack": {k: False for k in G.PLAN_KEYS["stack"]},
             "bazel": {k: False for k in G.PLAN_KEYS["bazel"]}}
     plan.update(more)
     return plan

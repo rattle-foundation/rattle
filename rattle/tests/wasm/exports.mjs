@@ -16,7 +16,7 @@ assert.equal(exports.add(0xffffffff, 2), 1);
 assert.equal(exports.primes_below(100), 25);
 assert.equal(exports.primes_below(1_000_000), 78498);
 assert.equal(exports.answer(), 42n);
-assert.throws(() => exports.stops(), WebAssembly.RuntimeError);
+assert.throws(() => exports.stops(), (error) => error instanceof WebAssembly.RuntimeError && error.message === "unreachable");
 const report = new Uint8Array(exports.memory.buffer, Number(exports.report.value), Number(exports.report_bytes.value));
 assert.match(new TextDecoder().decode(report), /the reason/);
 console.log("exports: ok");

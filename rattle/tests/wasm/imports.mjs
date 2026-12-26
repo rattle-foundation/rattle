@@ -13,8 +13,10 @@ let memory;
 const env = {
   host_double: (number) => number * 2,
   // A pointer and a `usize` arrive as `BigInt`.
-  host_sum: (at, count) =>
-    new Uint32Array(memory.buffer, Number(at), Number(count)).reduce((sum, it) => sum + BigInt(it), 0n),
+  host_sum: (at, count) => {
+    assert.equal(count, 3n);
+    return new Uint32Array(memory.buffer, Number(at), Number(count)).reduce((sum, it) => sum + BigInt(it), 0n);
+  },
 };
 const { exports } = new WebAssembly.Instance(module, { env });
 memory = exports.memory;

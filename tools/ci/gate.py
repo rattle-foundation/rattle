@@ -30,7 +30,7 @@ KNOWN = {"success", "failure", "cancelled", "skipped"}
 # Every key of the plan that a job of ci.yml reads, and the sub-keys of the ones that are objects. A plan that lacks one comes
 # from a planner older or newer than this gate; "nothing is required" would be a guess, so it is red (test_plan keeps this
 # list equal to what the planner writes and to what the workflow reads).
-PLAN_KEYS = {"required": None, "not_run": None, "ci": None, "full": None, "event": None, "draft": None, "lean": None, "x86run": None,
+PLAN_KEYS = {"required": None, "not_run": None, "ci": None, "full": None, "event": None, "draft": None, "lean": None, "x86run": None, "wasm": None,
              "antt": ("all", "crates", "fast", "lib", "run", "seconds", "slow"),
              "stack": ("all", "controls", "crates", "parts", "run", "tests"),
              "bazel": ("all", "compiler", "enabled", "left_out", "packages", "run")}

@@ -275,9 +275,9 @@ class Workflow(unittest.TestCase):
     def test_every_required_job_is_a_job_of_the_workflow(self):
         bazel = {"run": True, "enabled": True, "compiler": True}
         every = P.required_jobs({"antt": {"run": True, "fast": ["a"], "slow": ["b"], "lib": True}, "bazel": bazel, "lean": ["x86-model"],
-                                 "stack": {"run": True, "controls": True}, "x86run": True, "ci": True}, "pull_request")
+                                 "stack": {"run": True, "controls": True}, "x86run": True, "wasm": True, "ci": True}, "pull_request")
         every += P.required_jobs({"antt": {"run": True, "fast": [], "slow": [], "lib": True}, "bazel": bazel, "lean": [],
-                                  "stack": {"run": True, "controls": True}, "x86run": True, "ci": True}, "merge_group")
+                                  "stack": {"run": True, "controls": True}, "x86run": True, "wasm": True, "ci": True}, "merge_group")
         for job in set(every) | set(P.ALWAYS):
             self.assertIn(job, self.jobs)
 
@@ -396,7 +396,7 @@ class Rattle(unittest.TestCase):
     def test_with_no_compiler_pinned_nothing_of_rattle_is_required_and_the_plan_says_so(self):
         p = plan(["rattle/library/core/src/a.rt"])
         self.assertFalse(p["bazel"]["enabled"])
-        for job in ("rattle-select", "rattle-tests", "rattle-proofs", "rattle-compiler"):
+        for job in ("rattle-select", "rattle-tests", "rattle-proofs", "rattle-compiler", "rattle-wasm"):
             self.assertNotIn(job, p["required"])
         self.assertTrue(any("no compiler is pinned" in t for t in p["not_run"]))
         self.assertIn("NOT RUN", P.render_summary(p))
@@ -428,7 +428,7 @@ class Rattle(unittest.TestCase):
         for path in ("rattle/compiler/cli/a.rt", "rattle/library/std/src/a.rt", "rattle/bazel/rules.bzl", "rattle/bootstrap/steps.sh"):
             p = P.build([path], "pull_request", GRAPH, root=ROOT, timings=TIMINGS, pinned=True)
             self.assertIn("rattle-compiler", p["required"], path)
-            results = {j: "success" for j in p["required"]}
+            self.assertIn("rattle-wasm", p["required"], path)
             n = {j: {"result": "success", "outputs": {}} for j in p["required"]}
             n["plan"]["outputs"] = {"plan": json.dumps(p)}
             n["rattle-select"]["outputs"] = {"not_run": "0"}
@@ -502,10 +502,31 @@ class Rattle(unittest.TestCase):
         p = P.build(["docs/a.md"], "pull_request", GRAPH, root=ROOT, timings=TIMINGS, pinned=True)
         self.assertFalse([j for j in p["required"] if j.startswith("rattle-")])
 
-    def test_the_merge_queue_does_not_run_them_and_says_so(self):
-        p = P.build(["rattle/library/core/a.rt"], "merge_group", GRAPH, root=ROOT, timings=TIMINGS, pinned=True)
-        self.assertFalse([j for j in p["required"] if j.startswith("rattle-")])
+    def test_the_merge_queue_runs_webassembly_but_not_the_bazel_shards_and_says_so(self):
+        p = plan(["rattle/library/core/a.rt"], event="merge_group", pinned=True)
+        self.assertEqual({j for j in p["required"] if j.startswith("rattle-")}, {"rattle-compiler", "rattle-wasm"})
         self.assertTrue(any("merge queue" in t for t in p["not_run"]))
+
+    def test_webassembly_needs_this_runs_compiler_even_without_a_bazel_target(self):
+        import gate
+        for path in ("rattle/tests/wasm/std/check.mjs", "rattle/examples/wasm_ink/src/main.rs", "stack/cargo-rattle/cargo-rattle"):
+            for event in ("pull_request", "merge_group"):
+                p = plan([path], event=event, pinned=True)
+                n = {j: {"result": "success", "outputs": {}} for j in p["required"]}
+                n["plan"]["outputs"] = {"plan": json.dumps(p)}
+                if "rattle-select" in n:
+                    n["rattle-select"]["outputs"] = {"not_run": "0"}
+                self.assertEqual(gate.judge(n), [], (path, event))
+                for job in ("rattle-compiler", "rattle-wasm"):
+                    self.assertIn(job, n, (path, event))
+                    n[job]["result"] = "skipped"
+                    self.assertTrue(any(job in t for t in gate.judge(n)), (path, event, job))
+                    n[job]["result"] = "success"
+
+    def test_reading_about_the_spec_does_not_require_another_compiler_build(self):
+        p = plan(["rattle/tests/wasm/spec/README.md"], pinned=True)
+        self.assertNotIn("rattle-wasm", p["required"])
+        self.assertNotIn("rattle-compiler", p["required"])
 
     def test_a_draft_does_not_require_them(self):
         p = P.build(["rattle/compiler/a.rt", "x86-model/x86/a.lean"], "pull_request", GRAPH, root=ROOT, timings=TIMINGS, pinned=True, draft=True)
@@ -538,7 +559,7 @@ class Rattle(unittest.TestCase):
         self.assertNotIn("lean", plan(["antt/crates/core/src/lib.rs"])["required"])
 
     def test_every_job_the_plan_can_require_is_a_heavy_one_or_always_there(self):
-        for job in ("rattle-select", "rattle-tests", "rattle-proofs", "rattle-compiler", "lean"):
+        for job in ("rattle-select", "rattle-tests", "rattle-proofs", "rattle-compiler", "rattle-wasm", "lean"):
             self.assertIn(job, P.HEAVY)
 
 
