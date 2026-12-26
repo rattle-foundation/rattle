@@ -4,16 +4,18 @@ import X86.Chip.Claim
 import X86.Cycle
 import X86.Decode.Encodable
 
-/-! Runs single instructions on the model, for `compare.py`. An input line is `CODE LAND FLAGS R0 .. R15 M0 .. M3`
-in hexadecimal: the bytes of one instruction, where it may jump to (which only `cpu.c` needs), RFLAGS, the
-registers in the order of their numbers, and 32 bytes of memory from `window` on as four little-endian numbers.
+/-! Runs instructions, one or a few in a row, on the model, for `compare.py`. An input line is `CODE LAND FLAGS R0 ..
+R15 M0 .. M3` in hexadecimal: the bytes of the instructions, where the last may jump to (which only `cpu.c` needs),
+RFLAGS, the registers in the order of their numbers, and 32 bytes of memory from `window` on as four little-endian
+numbers.
 
 The argument says what the model is held to, as `Evidence` does. A vendor (`intel`, `amd`) means its
 manual, which leaves some flags open. A chip (`zen3`) means that chip as `Chip/Standing` and `Chip/Results`
 describe it, which leaves nothing open here.
 
-The output line is `RULE OPCODE EXCEPTION FLAGS R0 .. M3 RIP FLAGS R0 .. M3 RIP`. RULE is the number of the line in
-the model's opcode maps that decoded the bytes, and OPCODE which of the opcodes of that line they have, from 0.
+The output line is `RULES EXCEPTION FLAGS R0 .. M3 RIP FLAGS R0 .. M3 RIP`. RULES are `RULE.OPCODE` for each
+instruction that ran, with commas between: the number of the line in the model's opcode maps that decoded it, and
+which of the opcodes of that line it has, from 0.
 EXCEPTION is `none`, or the vector in decimal of the one that the instruction raises. The first half of the
 numbers has the bits that are 1 in every outcome that the model allows, the second those that are 1 in at least one,
 so a bit on which they differ is open. How open bits depend on each other is lost. If the model has no answer, the
@@ -225,14 +227,75 @@ def ruleOf (d : Decode.Dialect) : Decode.Parser (Nat × Nat) := do
 def dialect (r : Regs) (cpu : CpuModel) : Decode.Dialect :=
   { cpu, mode := r.mode, apxEnabled := false, allSegments := false }
 
-def runOn (h : Held) (code : List Byte) (r : Regs) (m : Contents) (cpu : CpuModel) :
-    Except String (List Ending) := do
-  let some i := decodeBytes (dialect r cpu) code
+/-- One way that the instructions can go: how it stands, the exception that ended it, and the rules used. -/
+structure Path where
+  exception : Option Nat
+  regs : Regs
+  memory : Contents
+  rules : List (Nat × Nat)
+  /-- `numbers regs memory`, kept since paths are compared often. -/
+  numbers : List (Bits 64)
+
+/-- The memory is made new from the window, or each byte would be looked up among all that was ever stored. -/
+def Path.of (exception : Option Nat) (r : Regs) (m : Contents) (rules : List (Nat × Nat)) : Path :=
+  { exception, regs := r, memory := filled (words m), rules, numbers := _root_.numbers r m }
+
+/-- Paths that stand alike are one from there on, so that their number stays small. It has the rules of all. -/
+def merged (all : List Path) : List Path :=
+  all.foldl (init := []) fun kept o =>
+    let same (k : Path) := k.exception == o.exception && k.numbers == o.numbers
+    if kept.any same then
+      kept.map fun k => if same k && k.rules != o.rules then { k with rules := (k.rules ++ o.rules).eraseDups } else k
+    else kept ++ [o]
+
+/-- After one instruction the `paths` may only differ in flags, which are then undefined. `manual` tried all of them as
+0 and all as 1. A later instruction may use them, so here is a path for each way to choose them one by one. -/
+def withEachFlag (paths : List Path) : List Path :=
+  match paths with
+  | [] => []
+  | first :: rest =>
+    let differ := rest.foldl (fun x o => x ||| (o.regs.flags.toBits ^^^ first.regs.flags.toBits)) 0#64
+    (List.range 64).foldl (init := [first]) fun paths n =>
+      if differ.getLsbD n then
+        paths.flatMap fun o =>
+          let r := { o.regs with flags := .ofBits (o.regs.flags.toBits ^^^ (1#64 <<< n)) }
+          [o, .of o.exception r o.memory o.rules]
+      else paths
+
+/-- One instruction, the first of `code`. If it leaves a register or the memory open there is no answer: a store in
+pieces, say, has to come to the same as a whole one. -/
+def runOne (h : Held) (code : List Byte) (o : Path) : Except String (List Path) := do
+  let some length := (List.range' 1 (min code.length Decode.maxLength)).find? fun n =>
+      h.cpus.any fun cpu => (decodeBytes (dialect o.regs cpu) (code.take n)).isSome
     | .error "the model does not decode it"
-  let past := { r with rip := r.rip + Bits.ofNat 64 code.length }
-  -- The registers when the instruction began, and those that it works on.
-  let run := (i.runWithTraps r ⟨cpu, r⟩ past).bind fun x => .ret x.2
-  return (← outcomes h.profile r false m run) ++ (← outcomes h.profile r true m run)
+  let code := code.take length
+  let some rule := h.cpus.head?.bind fun cpu => (ruleOf (dialect o.regs cpu)).run code
+    | .error "no line of the opcode maps gives it"
+  let past := { o.regs with rip := o.regs.rip + Bits.ofNat 64 length }
+  let ends ← h.cpus.mapM fun cpu => do
+    let some i := decodeBytes (dialect o.regs cpu) code | .error "the model does not decode it"
+    -- The registers when the instruction began, and those that it works on.
+    let run := (i.runWithTraps o.regs ⟨cpu, o.regs⟩ past).bind fun x => .ret x.2
+    return (← outcomes h.profile o.regs false o.memory run) ++ (← outcomes h.profile o.regs true o.memory run)
+  let paths := merged (ends.flatten.map fun (exception, r, m) => .of exception r m (o.rules ++ [rule]).eraseDups)
+  if paths.any fun x => paths.any fun y => x.exception != y.exception || x.numbers.tail != y.numbers.tail then
+    .error "one instruction leaves more open than flags"
+  return paths
+
+/-- Runs `paths` on, each until an instruction raises an exception or goes on outside of `code`. `most` is how many
+instructions may run. That and the limit on the paths are far above what the cases need, and end a wrong model that
+loops. -/
+def runAll (h : Held) (code : List Byte) (most : Nat) (paths : List Path) : Except String (List Path) :=
+  let (done, running) := paths.partition fun o =>
+    o.exception.isSome || o.regs.rip.toNat < codeStart || codeStart + code.length ≤ o.regs.rip.toNat
+  if running.isEmpty then .ok done else
+    if paths.length > 500 then .error "it can go in too many ways" else
+    match most with
+    | 0 => .error "it runs too long"
+    | n + 1 => do
+      let next ← running.mapM fun o => do
+        return withEachFlag (← runOne h (code.drop (o.regs.rip.toNat - codeStart)) o)
+      runAll h code n (merged (done ++ next.flatten))
 
 def answer (h : Held) (line : String) : Except String String := do
   let code :: _ :: rest := line.splitOn " " | .error "a line without two fields"
@@ -240,17 +303,14 @@ def answer (h : Held) (line : String) : Except String String := do
   let some (flags :: state) := rest.mapM parseHex | .error "a number cannot be read"
   if state.length != 20 then .error "not 16 registers and 4 numbers of memory"
   let (gpr, memory) := (state.map (Bits.ofNat 64)).splitAt 16
-  let r := registers gpr (Bits.ofNat 64 flags)
-  let all := (← h.cpus.mapM (runOn h code r (filled memory))).flatten
-  let some (rule, opcode) := h.cpus.head?.bind fun cpu => (ruleOf (dialect r cpu)).run code
-    | .error "no line of the opcode maps gives it"
-  let exception :: others := all.map (·.1) | .error "no outcome"
+  let all ← runAll h code 40 [.of none (registers gpr (Bits.ofNat 64 flags)) (filled memory) []]
+  let exception :: others := all.map (·.exception) | .error "no outcome"
   if others.any (· != exception) then .error "it may raise an exception or not"
-  let first :: more := all.map fun x => numbers x.2.1 x.2.2 | .error "no outcome"
+  let first :: more := all.map (·.numbers) | .error "no outcome"
   let both := more.foldl (·.zipWith (· &&& ·) ·) first
   let either := more.foldl (·.zipWith (· ||| ·) ·) first
-  let raised := (exception.map toString).getD "none"
-  return " ".intercalate (toString rule :: toString opcode :: raised :: (both ++ either).map hex)
+  let rules := (all.flatMap (·.rules)).eraseDups.map fun (rule, opcode) => s!"{rule}.{opcode}"
+  return " ".intercalate (",".intercalate rules :: (exception.map toString).getD "none" :: (both ++ either).map hex)
 
 partial def loop (h : Held) (input output : IO.FS.Stream) : IO Unit := do
   let line ← input.getLine

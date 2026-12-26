@@ -12,6 +12,7 @@ import os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEMORY = r"_r?m"
+ROWS = ["row", "row_div", "row_loop", "row_call"]
 # what the bug is, the file under X86/, the text, its replacement, a pattern for the forms that can show it
 BUGS = [
     ("OF after an addition looks at the operands only", "Arith/Scalar.lean",
@@ -56,6 +57,13 @@ BUGS = [
 ]
 
 
+def look(program, *options):
+    """Runs the comparison. Its result, and the line with the first difference."""
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "compare.py"), "--count", "200", *sys.argv[1:], *options,
+                        "--oracle", program], capture_output=True, text=True, encoding="utf-8")
+    return r, next((line for line in r.stdout.splitlines() if line.startswith("DIFFERENCE ")), "")
+
+
 def main():
     found = 0
     with tempfile.TemporaryDirectory() as folder:
@@ -76,13 +84,13 @@ def main():
             if b.returncode:
                 print(f"the model does not build with this bug: {name}\n{b.stdout[-3000:]}{b.stderr[-1000:]}", file=sys.stderr)
                 return 2
-            r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "compare.py"), "--count", "200", *sys.argv[1:],
-                                "--oracle", program], capture_output=True, text=True, encoding="utf-8")
-            first = next((line for line in r.stdout.splitlines() if line.startswith("DIFFERENCE ")), "")
+            r, first = look(program)
             hit = first.split(" in ")[-1].split(":")[0]
             ok = r.returncode == 1 and first and re.search(forms, hit)
+            again, in_row = look(program, "--form", *ROWS)
             found += bool(ok)
-            print(f"{'FOUND ' if ok else 'MISSED'}  {name}\n        exit {r.returncode}; {first or 'no difference'}", flush=True)
+            print(f"{'FOUND ' if ok else 'MISSED'}  {name}\n        exit {r.returncode}; {first or 'no difference'}\n"
+                  f"        in a row of instructions: exit {again.returncode}; {in_row or 'no difference'}", flush=True)
             with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
     print(f"{found} of {len(BUGS)} planted bugs found")

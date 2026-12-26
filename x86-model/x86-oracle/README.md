@@ -1,8 +1,8 @@
 # The x86 model against a processor
 
-Runs single x86-64 instructions on the processor of this machine and in the Lean model, and compares the
-exception, the status flags, the registers, RIP and 32 bytes of memory after them. Anyone can run it, and the report
-names the processor. Issue [#137](https://github.com/rattle-foundation/rattle/issues/137).
+Runs x86-64 instructions, one or a few in a row, on the processor of this machine and in the Lean model, and compares
+the exception, the status flags, the registers, RIP and 32 bytes of memory after them. Anyone can run it, and the
+report names the processor. Issue [#137](https://github.com/rattle-foundation/rattle/issues/137).
 
     lake build                                          # in x86-model/x86-oracle/
     python3 compare.py                                  # 500 cases for each form, seed 1
@@ -14,10 +14,10 @@ on Linux or Windows. On Windows, git must check out symbolic links, since parts 
 
 | File | Contents |
 |---|---|
-| `cpu.c` | Sets the flags, registers and memory, runs one instruction, and prints them after it |
+| `cpu.c` | Sets the flags, registers and memory, runs the instructions of a case, and prints them after it |
 | `Main.lean` | Decodes the same bytes with the model, runs them in 64-bit user mode, and prints what it allows |
 | `compare.py` | Makes the cases, runs both, compares, and reports by form |
-| `plant.py` | Checks that a wrong model is noticed |
+| `plant.py` | Checks that a wrong model is noticed, and prints what the forms with several instructions make of it |
 
 ## The two comparisons
 
@@ -67,6 +67,15 @@ memory, for 32 mnemonics in 139 forms and in 8, 16, 32 and 64 bits. `--list` nam
 | `jmp` `call` | by an offset, or `_r` and `_m` to an address in a register or in memory |
 | `ret` | alone, and `_i` with a number of bytes to take off the stack |
 
+Four more forms have several of these instructions in a row, picked at random, and compare what is there at the end:
+
+| Form | Instructions |
+|---|---|
+| `row` | two to six, some behind a conditional jump that may skip them |
+| `row_div` | a division among others; if it faults, those after it do not run |
+| `row_loop` | a loop of up to four rounds, by LOOP, LOOPE, LOOPNE, or DEC and JNE |
+| `row_call` | a call, code after it, and the code that it calls, which returns |
+
 Each of these up to `idiv` but `imul_rr` also has its operand in memory, with an `m` in place of an `r`, or before the
 count of a shift: `add_mr`, `add_rm`, `add_mi`, `inc_m`, `sar_mcl`. `_lock` is the same with the LOCK prefix, for the
 instructions that may have it.
@@ -93,10 +102,16 @@ other address than the instruction's ends the run. The report counts the faults 
 The model may do a misaligned access in pieces, in many orders. Only two ways are tried: whole, and in as many
 pieces as the model admits, the last first. A way that is left out can show as a difference, but can't hide one.
 
+In a row, a flag that one instruction leaves undefined may be an operand of a later one. The model then follows a path
+for each way to choose such flags, and the processor has to agree with the paths bit by bit: a bit on which they
+differ may be either. The report counts the cases where that is so for more than the flags (`open: registers or
+memory 57`). No instruction in a row writes the registers that addresses are made from, so each address is known when
+the case is made.
+
 ## What is not
 
-RSP as an operand, FS and GS, every exception but that of a division, far jumps, vectors, sequences, 16- and 32-bit
-code, and the order of memory accesses. So a jump to an address that is not canonical, which faults, is left out, and
-so is one with the prefix 66: AMD then cuts RIP to 16 bits, where no program can have code. That LOCK is atomic can't
-be seen either, since nothing else uses the memory. The model starts from the decoded bytes, and each address is its
-own translation, so its fetch and its page walks are not reached.
+RSP as an operand, FS and GS, every exception but that of a division, far jumps, vectors, 16- and 32-bit code, and the
+order of memory accesses. So a jump to an address that is not canonical, which faults, is left out, and so is one with
+the prefix 66: AMD then cuts RIP to 16 bits, where no program can have code. That LOCK is atomic can't be seen either,
+since nothing else uses the memory. The model starts from the decoded bytes, and each address is its own translation,
+so its fetch and its page walks are not reached.

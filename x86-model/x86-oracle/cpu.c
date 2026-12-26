@@ -1,14 +1,14 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Runs single x86-64 instructions on this processor, for compare.py. An input line is `CODE LAND FLAGS R0 .. R15 M0 ..
-// M3` in hexadecimal: the bytes of one instruction, the address that it may jump to or 0, RFLAGS, the registers in
-// the order of their numbers, and the 32 bytes of memory at WINDOW as four little-endian numbers. The output line is
-// `EXCEPTION FLAGS R0 .. M3 RIP` after it, where EXCEPTION is `none` or the vector in decimal. The first line of
-// output names the processor.
+// Runs x86-64 instructions, one or a few in a row, on this processor, for compare.py. An input line is `CODE LAND
+// FLAGS R0 .. R15 M0 .. M3` in hexadecimal: the bytes of the instructions, the address that the last may jump to or 0,
+// RFLAGS, the registers in the order of their numbers, and the 32 bytes of memory at WINDOW as four little-endian
+// numbers. The output line is `EXCEPTION FLAGS R0 .. M3 RIP` after it, where EXCEPTION is `none` or the vector in
+// decimal. The first line of output names the processor.
 //
-// If RSP (R4) is 0, the instruction gets a stack of the program's own, and RSP is printed as how far it moved.
-// Otherwise it gets that RSP, and may not fault: Windows, and Linux too, puts what it tells a handler on the stack.
+// If RSP (R4) is 0, the instructions get a stack of the program's own, and RSP is printed as how far it moved.
+// Otherwise they get that RSP, and may not fault: Windows, and Linux too, puts what it tells a handler on the stack.
 #define _GNU_SOURCE  // for the registers in ucontext_t
 #include <cpuid.h>
 #include <stddef.h>
@@ -74,8 +74,11 @@ __asm__(
   "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rdi\npopq %rsi\npopq %rbp\npopq %rbx\n"
   "ret\n");
 
-// The vector of the exception that the instruction raised, or -1.
+// The vector of the exception that an instruction raised, or -1, and the address of that instruction.
 static volatile int exception;
+static volatile uint64_t fault_at;
+// The end of the case's code.
+static volatile uint64_t code_end;
 
 // The system gives a handler the registers as they were at the fault. The program goes on from them at `leave`,
 // which saves them like those after any other instruction. A fault of anything else ends the program.
@@ -83,7 +86,8 @@ static volatile int exception;
 static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e) {
   DWORD code = e->ExceptionRecord->ExceptionCode;  // Windows has two codes for vector 0
   if (code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_INT_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
-  if (e->ContextRecord->Rip != CODE) return EXCEPTION_CONTINUE_SEARCH;
+  fault_at = e->ContextRecord->Rip;
+  if (fault_at < CODE || fault_at >= code_end) return EXCEPTION_CONTINUE_SEARCH;
   exception = 0;
   e->ContextRecord->Rip = (uintptr_t)leave;
   return EXCEPTION_CONTINUE_EXECUTION;
@@ -93,7 +97,8 @@ static void catch_faults(void) { AddVectoredExceptionHandler(1, on_fault); }
 static void on_fault(int number, siginfo_t *info, void *context) {
   (void)info;
   greg_t *r = ((ucontext_t *)context)->uc_mcontext.gregs;
-  if (r[REG_RIP] != CODE) _exit(128 + number);
+  fault_at = r[REG_RIP];
+  if (fault_at < CODE || fault_at >= code_end) _exit(128 + number);
   exception = r[REG_TRAPNO];
   r[REG_RIP] = (uintptr_t)leave;
 }
@@ -131,7 +136,7 @@ static uint8_t *pages(uintptr_t address, size_t size, int executable) {
 }
 
 // Code that says where the instruction went and jumps to `leave`. It changes no register, flag or stack.
-enum { PAD = 18 };
+enum { PAD = 18, MOST = 120 };  // the most bytes of code that a case has
 static void put_pad(uint8_t *at, uint32_t landed) {
   const uint32_t notes = NOTES, leave_at = NOTES + offsetof(struct notes, leave);
   memcpy(at, "\xC7\x04\x25", 3);  // movl $landed, NOTES
@@ -166,7 +171,7 @@ int main(void) {
   while (fgets(line, sizeof line, stdin)) {
     char *code = strtok(line, " \r\n");
     size_t length = code ? strlen(code) / 2 : 0;
-    if (length < 1 || length > 15) { fprintf(stderr, "not an instruction\n"); return 1; }
+    if (length < 1 || length > MOST) { fprintf(stderr, "not 1 to %d bytes of code\n", MOST); return 1; }
     for (size_t i = 0; i < length; i++) {
       unsigned byte;
       if (sscanf(code + 2 * i, "%2x", &byte) != 1) { fprintf(stderr, "not hexadecimal\n"); return 1; }
@@ -197,6 +202,7 @@ int main(void) {
     memcpy(data + WINDOW, number + 17, 8 * WORDS);
     fflush(stdout);  // so that compare.py can tell which case stopped the processor
     exception = -1;
+    code_end = next;
     notes->landed = 0;
     enter();
     if (own_stack) state.r[4] -= own;
@@ -211,7 +217,7 @@ int main(void) {
     printf(" %llx", (unsigned long long)(state.flags & STATUS));
     for (int i = 0; i < 16; i++) printf(" %llx", (unsigned long long)state.r[i]);
     for (int i = 0; i < WORDS; i++) printf(" %llx", (unsigned long long)words[i]);
-    printf(" %llx\n", (unsigned long long)(exception >= 0 ? CODE : notes->landed == 1 ? next : land));
+    printf(" %llx\n", (unsigned long long)(exception >= 0 ? fault_at : notes->landed == 1 ? next : land));
   }
   return 0;
 }
