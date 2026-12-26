@@ -32,6 +32,24 @@ The model is asked for each of the two levels of evidence in `x86/lean/X86/Chip/
 `--chip zen3` holds the model to a family that the processor does not report. The model claims nothing for
 such a processor, so a difference there is no bug.
 
+## Which rules were reached
+
+The report ends with the rules of the model that decoded a case, by how many cases and from which forms. A rule is a
+line of the opcode maps in `x86/lean/X86/Decode/Map`: some opcodes, what else selects the line, and the instruction
+that it gives. `--unreached` names the others too, and `./.lake/build/bin/x86-oracle rules` lists all.
+
+    rules of the model: 75 of 1739 reached, with 139 of their 2055 opcodes
+      0-1                                1230 cases: add_rr add_mr add_mr_lock
+      2-3                                 770 cases: add_rr add_rm
+      4-5                                 185 cases: add_ri
+      ...
+
+The total also counts the rules of 16- and 32-bit code, of vectors, of system instructions and of the other vendor.
+
+A rule that was reached is not one that was tested in full. A line covers every operand size, and both registers and
+memory unless it says otherwise. The count does not say which of these the cases had, nor which parts of the
+instruction's meaning ran.
+
 ## What is compared
 
 Whether the instruction raises an exception and which, all six status flags, all 16 registers except RSP, and 32

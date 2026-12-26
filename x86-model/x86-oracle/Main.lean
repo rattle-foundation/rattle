@@ -12,12 +12,16 @@ The argument says what the model is held to, as `Evidence` does. A vendor (`inte
 manual, which leaves some flags open. A chip (`zen3`) means that chip as `Chip/Standing` and `Chip/Results`
 describe it, which leaves nothing open here.
 
-The output line is `EXCEPTION FLAGS R0 .. M3 FLAGS R0 .. M3`. EXCEPTION is `none`, or the vector in decimal of the
-one that the instruction raises. The first half of the numbers has the bits that are 1 in every outcome that the
-model allows, the second those that are 1 in at least one, so a bit on which they differ is open. How open bits
-depend on each other is lost. If the model has no answer, the line is `!` and why.
+The output line is `RULE OPCODE EXCEPTION FLAGS R0 .. M3 FLAGS R0 .. M3`. RULE is the number of the line in
+the model's opcode maps that decoded the bytes, and OPCODE which of the opcodes of that line they have, from 0.
+EXCEPTION is `none`, or the vector in decimal of the one that the instruction raises. The first half of the
+numbers has the bits that are 1 in every outcome that the model allows, the second those that are 1 in at least one,
+so a bit on which they differ is open. How open bits depend on each other is lost. If the model has no answer, the
+line is `!` and why.
 
-`x86-oracle family SIGNATURE` prints the chip that the model takes a CPUID signature for, or `none`. -/
+`x86-oracle family SIGNATURE` prints the chip that the model takes a CPUID signature for, or `none`.
+`x86-oracle rules` prints a line `COUNT TEXT` for each line of the opcode maps, in order: how many opcodes it has,
+and the opcodes with what selects the line. -/
 
 open X86
 
@@ -156,9 +160,72 @@ def filled (words : List (Bits 64)) : Contents :=
 def numbers (r : Regs) (m : Contents) : List (Bits 64) :=
   r.flags.toBits :: ((List.range 16).map fun n => r.gpr.get (.ofNumber n)) ++ words m
 
+/-! ## The rules that a case reaches
+
+A rule is a line of the opcode maps, `Decode/Map`: some opcodes, what selects the line, and the instruction that it
+gives, with where its operands come from. -/
+
+/-- The conditions as the manuals write them. Features and vector lengths are left out. -/
+def conditionText : Decode.When → Option String
+  | .mandatory .np => some "NP"
+  | .mandatory .p66 => some "66"
+  | .mandatory .pF3 => some "F3"
+  | .mandatory .pF2 => some "F2"
+  | .noRep => some "no F2 or F3"
+  | .w .w0 => some "W0"
+  | .w .w1 => some "W1"
+  | .rexB => some "REX.B"
+  | .digit n => some s!"/{n}"
+  | .modrm byte => some s!"ModRM {hexNat byte}"
+  | .register => some "register"
+  | .memory => some "memory"
+  | .only64 => some "64-bit mode only"
+  | .not64 => some "not in 64-bit mode"
+  | .amd => some "AMD"
+  | .intel => some "Intel"
+  | _ => none
+where
+  hexNat (n : Nat) : String := (String.ofList (Nat.toDigits 16 n)).toUpper
+
+def ruleText (l : Decode.Line) : String :=
+  let hexNat := conditionText.hexNat
+  let opcodes := hexNat l.first ++ if l.count == 1 then "" else "-" ++ hexNat ((l.first + l.count - 1) % 256)
+  let encodings := (l.variants.map fun v =>
+    match v.encoding with | .legacy => "legacy" | .vex => "VEX" | .evex => "EVEX").eraseDups
+  let conditions := match l.variants with
+    | [] => []
+    | v :: rest => (v.conditions.filter fun c => rest.all (·.conditions.contains c)).filterMap conditionText
+  " ".intercalate ([opcodes] ++ (if encodings == ["legacy"] then [] else ["/".intercalate encodings])
+    ++ conditions.map ("(" ++ · ++ ")"))
+
+/-- The rules that can fit each opcode byte, with their numbers. As `Decode.linesByByte`. -/
+def rulesByByte : Array (List (Decode.Line × Nat)) :=
+  (Array.range 256).map fun byte =>
+    Decode.lines.zipIdx.filter fun l => l.1.first % 256 ≤ byte && byte < l.1.first % 256 + l.1.count
+
+/-- As `Decode.firstFit`, for the number of the line. The line reads its operands too, so that the bytes have to
+end where the instruction does. -/
+def firstRule : List (Decode.Variant × Decode.Line × Nat) → Decode.DecodeM (Nat × Nat)
+  | [] => Decode.DecodeM.invalid
+  | (v, l, n) :: rest => do
+    if !(← Decode.allHold v.conditions) then firstRule rest else
+      Decode.DecodeM.change fun d => { d with tuple := v.tuple }
+      let _ ← l.read
+      return (n, (← Decode.DecodeM.head).opcode.toNat - l.first % 256)
+
+def ruleOf (d : Decode.Dialect) : Decode.Parser (Nat × Nat) := do
+  let h ← Decode.Head.parse d Decode.maxLength .empty
+  let fitting := (rulesByByte.getD h.opcode.toNat []).filter fun l => l.1.first / 256 == h.opcodeKey / 256
+  let variants := fitting.flatMap fun (l, n) =>
+    (l.variants.filter (·.encoding == h.encoding)).map fun v => (v, l, n)
+  return (← firstRule variants ⟨d, h, .unscaled, none, h.setFields⟩).1
+
+def dialect (r : Regs) (cpu : CpuModel) : Decode.Dialect :=
+  { cpu, mode := r.mode, apxEnabled := false, allSegments := false }
+
 def runOn (h : Held) (code : List Byte) (r : Regs) (m : Contents) (cpu : CpuModel) :
     Except String (List Ending) := do
-  let some i := decodeBytes { cpu, mode := r.mode, apxEnabled := false, allSegments := false } code
+  let some i := decodeBytes (dialect r cpu) code
     | .error "the model does not decode it"
   let past := { r with rip := r.rip + Bits.ofNat 64 code.length }
   let run := (i.runWithTraps r).run cpu past
@@ -172,12 +239,15 @@ def answer (h : Held) (line : String) : Except String String := do
   let (gpr, memory) := (state.map (Bits.ofNat 64)).splitAt 16
   let r := registers gpr (Bits.ofNat 64 flags)
   let all := (← h.cpus.mapM (runOn h code r (filled memory))).flatten
+  let some (rule, opcode) := h.cpus.head?.bind fun cpu => (ruleOf (dialect r cpu)).run code
+    | .error "no line of the opcode maps gives it"
   let exception :: others := all.map (·.1) | .error "no outcome"
   if others.any (· != exception) then .error "it may raise an exception or not"
   let first :: more := all.map fun x => numbers x.2.1 x.2.2 | .error "no outcome"
   let both := more.foldl (·.zipWith (· &&& ·) ·) first
   let either := more.foldl (·.zipWith (· ||| ·) ·) first
-  return " ".intercalate ((exception.map toString).getD "none" :: (both ++ either).map hex)
+  let raised := (exception.map toString).getD "none"
+  return " ".intercalate (toString rule :: toString opcode :: raised :: (both ++ either).map hex)
 
 partial def loop (h : Held) (input output : IO.FS.Stream) : IO Unit := do
   let line ← input.getLine
@@ -192,10 +262,13 @@ def main : List String → IO UInt32
     let some x := parseHex signature | IO.eprintln "the signature is not hexadecimal"; return 2
     IO.println (((chips.find? (·.2.includes (Bits.ofNat 32 x))).map (·.1)).getD "none")
     return 0
+  | ["rules"] => do
+    for l in Decode.lines do IO.println s!"{l.count} {ruleText l}"
+    return 0
   | [name] => do
     let some h := held name | IO.eprintln s!"no vendor or chip {name}"; return 2
     loop h (← IO.getStdin) (← IO.getStdout)
     return 0
   | _ => do
-    IO.eprintln "usage: x86-oracle VENDOR|CHIP, or x86-oracle family SIGNATURE"
+    IO.eprintln "usage: x86-oracle VENDOR|CHIP, x86-oracle family SIGNATURE, or x86-oracle rules"
     return 2
