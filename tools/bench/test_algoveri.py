@@ -114,6 +114,21 @@ class Tasks(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('RATTLE_PROPOSAL_KIT'), 'needs the Linux proof kit and bwrap')
 class Real(unittest.TestCase):
+    def test_all_projected_contracts_reach_the_checker(self):
+        # One body for every return type. It must get as far as a termination goal.
+        # A dangling import, for instance, must not count as the expected refusal.
+        kit = Path(os.environ['RATTLE_PROPOSAL_KIT'])
+        crates, names, _ = corpus(None)
+        for name in names:
+            with self.subTest(task=name):
+                files = answer(package(crates, name), name, '```body\nloop {}\n```')
+                goals, errors = run.prove(kit, files)
+                self.assertIn((name, 'loop-smaller'), [(g['crate'], g['name']) for g in goals], errors)
+                for error in errors:
+                    # The task's hand-written size for a recursive Drop isn't part of the input.
+                    self.assertEqual(error['file'], f'{name}/src/lib.rt')
+                    self.assertRegex(error['message'], r'^`[\w-]+-impl-Drop-drop` is recursive and has to end, so it needs a size$')
+
     def test_offline_feedback_and_last_turn(self):
         # This control needs neither a model nor a connection. Reject a spec edit on each turn,
         # then submit a program on the fifteenth. The bundle must not see either host resource.

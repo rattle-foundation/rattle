@@ -26,6 +26,18 @@ case "${1:-}" in
     echo "error: no contract is proved of the MIR, so the first argument has to be --unproved" >&2
     exit 2 ;;
 esac
+export LC_ALL=C
+mapfile -t manifest_lines < "$manifest"
+# These names become parts of filenames and AnTT modules, or text in generated terms.
+for line in "${manifest_lines[@]}"; do
+  read -r -a fields <<< "$line"
+  for name in "${fields[0]:-}" "${fields[@]:2}"; do
+    if [[ ! $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ || $name == _ ]]; then
+      printf 'error: invalid crate name %q\n' "$name" >&2
+      exit 2
+    fi
+  done
+done
 for list in ${SKIPPED:-} ${UNCOMPILED:-}; do [ -f "$list" ] || { echo "error: there is no file $list" >&2; exit 2; }; done
 "$here/../mounts/generate.sh" --check
 "$here/../../bootstrap/mounts/generate.sh"
@@ -97,7 +109,8 @@ pieces() {
 
 # Syntax, in batches of a crate's files.
 mkdir -p pieces
-while read -r name root _ || [ "$name" ]; do
+for line in "${manifest_lines[@]}"; do
+  read -r name root _ <<< "$line"
   batch=100 size=0
   : > "Syntax${batch}_$name.list"
   pieces "$name" "$root" | while read -r piece module; do
@@ -105,7 +118,7 @@ while read -r name root _ || [ "$name" ]; do
     size=$((size + $(wc -c < "$piece")))
     echo "$piece $module" >> "Syntax${batch}_$name.list"
   done
-done < "$manifest"
+done
 
 parse() {
   local sources
@@ -122,7 +135,8 @@ limits="(record { max_type_depth = ${MAX_TYPE_DEPTH:-DEFAULT_TYPE_DEPTH} })"
 effort="(record { search_depth = ${SEARCH_DEPTH:-DEFAULT_SEARCH_DEPTH};
   max_macro_depth = ${MAX_MACRO_DEPTH:-DEFAULT_MACRO_DEPTH} })"
 every='(λ _. no_item)' items="(no_items $limits $effort)" crates=()
-while read -r name root dependencies || [ "$name" ]; do
+for line in "${manifest_lines[@]}"; do
+  read -r name root dependencies <<< "$line"
   echo "names: $name" >&2
   syntax=$(ls Syntax???_"$name".list | sed 's/\.list$//') parts=
   crate="$items (record { name = text \"$name\"; dependencies = $(texts $dependencies); files = [] })
@@ -145,12 +159,14 @@ while read -r name root dependencies || [ "$name" ]; do
 
   crates+=("Crate_$name")
   every="(then_named $every Crate_$name)" items="(items_of $every Crate_$name)"
-done < "$manifest"
+done
 echo "$items" | define Every Items "${crates[@]}"
 
 # MIR, in batches of items.
 translate() {
-  echo "translate_batch Seen_$3 $1 $2" | step "Mir$1" Translated "Seen_$3"
+  local first last name
+  read -r first last name <<< "$1"
+  echo "translate_batch Seen_$name $first $last" | step "Mir$first" Translated "Seen_$name"
 }
 export -f step translate
 
@@ -160,7 +176,8 @@ echo "MIR: $((${#cuts[@]} - 1)) batches" >&2
 
 # A process pays for each module that it imports, so a batch gets only the crates below its own.
 declare -A below starts
-while read -r name root dependencies || [ "$name" ]; do
+for line in "${manifest_lines[@]}"; do
+  read -r name root dependencies <<< "$line"
   wanted=" ${crates[0]} Crate_$name $(for it in $dependencies; do echo -n "${below[$it]} "; done)"
   every='(λ _. no_item)' below[$name]=
   for crate in "${crates[@]}"; do
@@ -168,7 +185,7 @@ while read -r name root dependencies || [ "$name" ]; do
   done
   echo "items_of $every Crate_$name" | define "Seen_$name" Items ${below[$name]}
   starts[$(head -c 200 "Crate_$name" | sed -En '1s/^[^=]*= \[\]; count = ([0-9]+).*/\1/p')]=$name
-done < "$manifest"
+done
 
 for ((i = 1; i < ${#cuts[@]}; i++)); do
   name=${starts[${cuts[i - 1]}]:-$name}

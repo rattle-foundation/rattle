@@ -184,14 +184,17 @@ hosted and offline results. Neither CLI is needed to build Rattle.
 
 Run `RATTLE_PROPOSAL_KIT="$KIT" python3 -m unittest discover -s tools/bench -p test_algoveri.py`
 to exercise the network and checkout isolation, all 15 turns and real acceptances and refusals.
-The tests never call a hosted provider.
+The tests never call a hosted provider. Allow several minutes: each of the 77 reduced packages
+is checked with `loop {}` as its body. The checker must reach the goal that the loop gets
+smaller. A broken spec or import is a test failure, not the expected refusal.
 
 - Append task names for a subset. Omit them to run all 77. `--jobs` defaults to one.
 - The input includes the original Verus description, the fixed Rattle signature, preconditions,
   postconditions, types and predicate definitions. The Rattle version takes precedence on differences.
   The harness follows the predicates needed by the contract, including re-exports. Unused predicates,
   helper-only ghost imports, solution comments and task proofs are removed from the package itself,
-  not just the prompt. Shared recursive types keep their own `Drop` proofs.
+  not just the prompt. Shared recursive types keep their own `Drop` proofs. For the three trie
+  tasks this includes `child-smaller`: a proof about the size of a child, also a hint for recursion.
   The generation arm drops the shared sort and exposes the red-black tree type without its operations.
 - The model gets at most 15 attempts **including the first**. Unlike the original prompts, the first
   turn asks for the program with the supplied `auto` ruleset. The compiler names the remaining goals

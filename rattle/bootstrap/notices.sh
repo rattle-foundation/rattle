@@ -28,8 +28,24 @@ fail() {
 
 # copy FROM TO FILE.. keeps each file's path below FROM.
 copy() {
+  local file
+  for file in "${@:3}"; do
+    case $file in
+      ''|/*|..|../*|*/..|*/../*) fail "expected a path below $1: $file" ;;
+    esac
+  done
   mkdir -p "$work/notices/$2"
-  env -C "$1" cp -r --parents "${@:3}" "$work/notices/$2"
+  env -C "$1" cp -P --parents -- "${@:3}" "$work/notices/$2"
+}
+
+# copy_found FROM TO FIND_ARGS... keeps paths relative to FROM and checks find's status.
+copy_found() {
+  local files=()
+  [ ! -L "$1" ] || fail "expected a directory rather than a symbolic link: $1"
+  env -C "$1" find -P . "${@:3}" -printf '%P\0' > "$work/files"
+  mapfile -d '' -t files < "$work/files"
+  [ "${#files[@]}" -gt 0 ] || fail "no license or notice files in $1"
+  copy "$1" "$2" "${files[@]}"
 }
 
 # Makes a scratch package whose dependencies are the lines on the standard input.
@@ -58,7 +74,7 @@ toolchain_crates() {
 
 # copy_crate NAME VERSION, and print its row. Cargo only unpacks the crate.
 copy_crate() {
-  local manifest license files
+  local manifest license
   echo "$1 = { version = \"=$2\", default-features = false }" | depend_on
   manifest=$(cargo metadata --quiet --format-version 1 --filter-platform $musl --manifest-path "$scratch" |
     grep -o "[^\"]*/$1-$2/Cargo.toml")
@@ -67,23 +83,24 @@ copy_crate() {
   [[ $license =~ ^(MIT|Apache-2\.0|LLVM-exception|Unlicense|0BSD|Zlib|OR|AND|WITH|[ ()/])+$ ]] ||
     fail "someone has to read the license of $1 $2: $license"
 
-  mapfile -t files < <(find "${manifest%/*}" -type f -printf '%P\n' | grep -E '(^|/)((UN)?LICEN[CS]E|NOTICE|COPY|AUTHORS)[^/]*$')
-  [ ${#files[@]} != 0 ] || fail "$1 $2 has no license file"
-  copy "${manifest%/*}" "crates/$1-$2" "${files[@]}"
+  copy_found "${manifest%/*}" "crates/$1-$2" -type f \
+    \( -name 'LICEN[CS]E*' -o -name 'UNLICEN[CS]E*' -o -name 'NOTICE*' -o -name 'COPY*' -o -name 'AUTHORS*' \)
   echo "| $1 | $2 | $license |"
 }
 
-# notices_in FOLDER prints the paths of its licenses and notices.
-notices_in() {
-  find "$1" -path "$1/build" -prune -o -type f -regex '.*/\(\(UN\)?LICEN[CS]E\|NOTICE\|COPYING\|COPYRIGHT\|AUTHORS\)[^/]*' -printf '%P\n'
+# copy_notices FROM TO copies the licenses and notices outside FROM/build.
+copy_notices() {
+  copy_found "$1" "$2" -path ./build -prune -o -type f \
+    \( -name 'LICEN[CS]E*' -o -name 'UNLICEN[CS]E*' -o -name 'NOTICE*' \
+       -o -name 'COPYING*' -o -name 'COPYRIGHT*' -o -name 'AUTHORS*' \)
 }
 
-copy "$rattle" rattle $(notices_in "$rattle")
+copy_notices "$rattle" rattle
 copy . antt LICENSE NOTICE.md
-copy third_party antt/third_party $(notices_in third_party)
+copy_notices third_party antt/third_party
 
 # The checked logic has the model's table of system calls.
-copy ../x86-model x86-model $(notices_in ../x86-model)
+copy_notices ../x86-model x86-model
 
 copy "$toolchain/share/doc/rust" toolchain COPYRIGHT-library.html \
   licenses/{Apache-2.0,BSD-2-Clause,LLVM-exception,MIT,NCSA,Unicode-3.0}.txt

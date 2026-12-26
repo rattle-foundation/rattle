@@ -103,7 +103,7 @@ files:
   - {"path": "antt/mathlib/third_party/mathlib/src/Names.antt", "change": "edited", "why": "The module line names Names/Con_.antt, as the file is called since it was renamed for Windows (#33)"}
   - {"path": "antt/mathlib/third_party/mathlib/src/Names/Con.antt", "change": "renamed to `Names/Con_.antt`", "why": "`CON` is a reserved name on Windows, so the file could not be checked out there (#33)"}
   - {"path": "antt/tools/agda2antt/src/emit/mod.rs", "change": "edited", "why": "Override file names escape the characters Windows refuses (`*` as `%2A`) (#33)"}
-  - {"path": "antt/tools/agda2antt/src/main.rs", "change": "edited", "why": "Look overrides up by the escaped file name (#33)"}
+  - {"path": "antt/tools/agda2antt/src/main.rs", "change": "edited", "why": "Look overrides up by the escaped file name (#33); A symbolic link in the output tree is refused before anything there is written or removed; sample holds that directory until Agda is done"}
   - {"path": "antt/third_party/cubical/overrides/Cubical.Hits.Pushout.Properties/pushout_iso*.antt", "change": "renamed to `pushout_iso%2A.antt`", "why": "`*` cannot stand in a file name on Windows (#33)"}
   - {"path": "antt/port/cubical/overrides/Cubical.Hits.Pushout.Properties/pushout_iso*.antt", "change": "renamed to `pushout_iso%2A.antt`", "why": "The link to the file above, renamed with it (#33)"}
   - {"path": "antt/third_party/cubical/src/Cubical/Hits/Pushout/Properties.antt", "change": "edited", "why": "The comment naming the override file gives its new name (#33)"}
@@ -1572,7 +1572,7 @@ files:
   - {"path": "rattle/compiler/cli/tests/recursion/library.txt", "change": "edited", "why": "The lint looks a name up through globs, at most 9 levels deep"}
   - {"path": "antt/crates/antt-elab/src/session/standing.rs", "change": "edited", "why": "A module that passes a module on whole and has no stated text of its own has no line, so it is visited each time"}
   - {"path": "antt/tools/second-reading/fresh.sh", "change": "edited", "why": "Two checks that both fail no longer pass the gate (from a pull request by Bhanu Prakash Bathini on Anthropic's repository)"}
-  - {"path": "rattle/reference/check.sh", "change": "edited", "why": "Runs the test of `stage0/check-library.sh` too (from a pull request by Ibrahim Afridi on Anthropic's repository)"}
+  - {"path": "rattle/reference/check.sh", "change": "edited", "why": "Runs the test of `stage0/check-library.sh` too (from a pull request by Ibrahim Afridi on Anthropic's repository); A work item of `each` is an argument, never shell text, and stage0 checks crate names"}
   - {"path": "rattle/reference/stage0/check-library.sh", "change": "edited", "why": "Reads the intrinsics of `alloc` beside those of `core` (from a pull request by Ibrahim Afridi on Anthropic's repository)"}
   - {"path": "rattle/compiler/driver/src/constants/worker.rt", "change": "edited", "why": "Whether a pattern may compare a constant is decided by its value"}
   - {"path": "rattle/compiler/elaborate/proofs/Answers/Exhaustive/Constants.antt", "change": "edited", "why": "Whether a pattern may compare a constant is decided by its value"}
@@ -1633,7 +1633,7 @@ files:
   - {"path": "antt/docs/soundness-record.md", "change": "edited", "why": "Row E269 is shut: what it was, which releases, how it was found, which tests hold it"}
   - {"path": "rattle/tests/ffi/called/BUILD.bazel", "change": "edited", "why": "The status of a pass is 100, not 0, which a broken adapter can give by chance"}
   - {"path": "rattle/tests/ffi/called/callers.c", "change": "edited", "why": "A failed check ends the program from C, so no adapter can turn its number into a pass"}
-  - {"path": "rattle/reference/stage0/stage0.sh", "change": "edited", "why": "`--check`: stops after MIR and translates only the named crates, for the source-build check in CI"}
+  - {"path": "rattle/reference/stage0/stage0.sh", "change": "edited", "why": "`--check`: stops after MIR and translates only the named crates, for the source-build check in CI; A work item of `each` is an argument, never shell text, and stage0 checks crate names"}
   - {"path": "rattle/reference/stage0/README.md", "change": "edited", "why": "Documents `--check`"}
   - {"path": "rattle/compiler/test-harness/defs.bzl", "change": "edited", "why": "printing_test with in_source declares the package's files and the libraries' files as data, so a sandbox or a remote executor finds what the test reads"}
   - {"path": "rattle/compiler/driver/tests/programs/BUILD.bazel", "change": "edited", "why": "the filegroup `corpus`: every file that a test reads by a relative path from its own folder"}
@@ -1645,4 +1645,12 @@ files:
   - {"path": "rattle/compiler/backend/codegen/quick/tests/fetches/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
   - {"path": "antt/mathlib/tools/check.py", "change": "edited", "why": "Tell the workers the library names (#616); Run on macOS without `JOBS` (#616)"}
   - {"path": "antt/mathlib/tools/find.py", "change": "edited", "why": "Run on macOS, which has no `sched_getaffinity` (#616)"}
+  - {"path": "rattle/docs/REFERENCE.md", "change": "edited", "why": "`VirtualQuery` is the 14th function that the runtime of a Windows program imports"}
+  - {"path": "antt/bench/measure.sh", "change": "edited", "why": "measure.sh passes file names as arguments, never as shell text"}
+  - {"path": "rattle/bootstrap/modules.sh", "change": "edited", "why": "A work item of `each` is an argument, never shell text, and stage0 checks crate names"}
+  - {"path": "antt/tools/agda2antt/src/tree.rs", "change": "edited", "why": "A symbolic link in the output tree is refused before anything there is written or removed"}
+  - {"path": "antt/tools/agda2antt/src/residue.rs", "change": "edited", "why": "A symbolic link in the output tree is refused before anything there is written or removed"}
+  - {"path": "antt/tools/agda2antt/README.md", "change": "edited", "why": "A symbolic link in the output tree is refused before anything there is written or removed"}
+  - {"path": "rattle/bootstrap/notices.sh", "change": "edited", "why": "Each license and notice path stays whole when it is copied"}
+  - {"path": "antt/tools/agda2antt/src/sample.rs", "change": "edited", "why": "sample copies the libraries into a new directory of its own"}
   - {"path": "rattle/compiler/antt-facade/src/stacks.rs", "change": "edited", "why": "A parser that gets no thread of its own waits for one that runs, instead of aborting (#517)"}

@@ -8,6 +8,7 @@ author and a user run outside Bazel:
 
 ```console
 $ cargo rattle new NAME         # start a package in a new folder (init: in this one)
+$ cargo rattle import-bazel     # make Rattle.json from a Bazel project's BUILD files
 $ cargo rattle run [-- ARGS]    # build the program with its dependencies, and run it
 $ cargo rattle build            # build, with no proofs (also: check, clean)
 $ cargo rattle prove            # prove the package's contracts, with the compiler package's proof kit (Linux only)
@@ -270,6 +271,37 @@ above it, which reads the same `src/` ([GUIDE.md](GUIDE.md) says what each comma
 
 A package is a `.zip` of source files with a manifest, `Rattle.json`, at the
 root of its one top folder. Nothing in it runs when it is fetched.
+
+## Use an existing Bazel project
+
+From the folder that `//` means in your BUILD files:
+
+```sh
+cargo rattle import-bazel --dry-run   # see the manifest first, even if you already have one
+cargo rattle import-bazel             # create just Rattle.json
+cargo rattle check
+cargo rattle watch                    # check again at each save; Ctrl+C stops it
+cargo rattle prove                    # Linux, with the proof kit
+```
+
+No Bazel install is needed. `import-bazel [PATH]` reads `BUILD.bazel` (or `BUILD`) as text. It runs
+nothing in them, fetches nothing and never replaces a file. Your Bazel build still works as before.
+The package starts at `0.1.0` and takes the folder's name (`--name NAME` to choose another).
+The two builds don't read each other's settings. After editing a BUILD file, use `--dry-run` to
+compare with your manifest.
+
+For example, a `rattle_binary(name = "draw", deps = ["//geometry", "@rattle//library/std"])`
+at the root and a `rattle_library(name = "geometry", deps = ["@rattle//library/std"])` in
+`geometry/` give two crates. `draw` depends on `geometry` and `std`. Both rules must be loaded
+from `@rattle//bazel:rules.bzl`. Names and dependency lists must be literal. Each folder must have
+just one `src/main.rt` or `src/lib.rt` (`.rs` works too). The usual `specs/`, `lemmas/` and
+`proofs/` stay where they are. `large`, `threads`, `proof_megabytes` and `const_eval` carry over.
+
+Read the `Skipping` lines. A custom rule, generated sources, a dependency on the compiler or a
+setting such as `axioms`, `crate_features` or `proved = False` cannot be translated. The target
+and anything that needs it are left out. A separate `rattle_test` harness isn't a crate to import.
+If nothing is left, nothing is written. **A proof covers the imported crates, not the targets
+left out.** The import does not run a proof or check which version of Rattle Bazel would use.
 
 ## Try
 

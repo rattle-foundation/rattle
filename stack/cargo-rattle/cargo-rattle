@@ -12,6 +12,7 @@ the index, by name (`cargo rattle add http`, rfcs/0000-packages.md, step 5).
 
   cargo rattle new PATH         start a package in a new folder (--lib for a library)
   cargo rattle init [PATH]      start a package in the folder you are in
+  cargo rattle import-bazel [PATH]  write Rattle.json for the crates of a Bazel project
   cargo rattle build            build the package with its dependencies (no proofs)
                                 (--lib --shared: also a shared object of a library)
   cargo rattle run [-- ARGS]    build the program and run it
@@ -13764,6 +13765,206 @@ def cmd_init(args):
               "index that others run; `cargo-rattle search NAME` says more)" % name, file=sys.stderr)
 
 
+# --- import-bazel: read a BUILD file as data, never run it ----------------------------------------
+
+
+def _bazel_label(package, dep):
+    """Keep the package until the whole graph is known: //a:util cannot stand in for //b:util."""
+    if dep.startswith("@"):
+        path = dep.partition(":")[0]
+        name = path.rsplit("/", 1)[-1]
+        if name in _DOC_LIBRARIES and path == "@rattle//library/" + name and dep in (path, path + ":" + name):
+            return name
+        raise ValueError("dependency %s is not a crate of the shipped standard library" % q(dep))
+    if dep.startswith("//"):
+        return dep if ":" in dep else dep + ":" + dep.rsplit("/", 1)[-1]
+    return package + ":" + dep.removeprefix(":")
+
+
+def _bazel_crate(folder, package, kind, fields):
+    """The parts of rules.bzl's _defaults that the package reader can reproduce."""
+    import ast
+
+    settings = {}
+    for key, node in fields.items():
+        if key in ("name", "deps", "root", "visibility", "tags"):
+            continue
+        value = node.value if isinstance(node, ast.Constant) else None
+        if key == "proved" and value is True:
+            continue
+        if key in _PROVE_SETTINGS_IGNORED:
+            if (type(value) is bool if key in _PROVE_BOOLEAN_SETTINGS
+                    else type(value) is int and 1 <= value <= _PROVE_MOST):
+                settings[key] = value
+                continue
+        raise ValueError("cannot carry `%s` over to %s" % (key, MANIFEST))
+
+    deps = []
+    if "deps" in fields:
+        items = fields["deps"]
+        if not isinstance(items, ast.List) or not all(isinstance(d, ast.Constant) and type(d.value) is str
+                                                     for d in items.elts):
+            raise ValueError("`deps` is not a list of literal labels")
+        deps = [_bazel_label(package, d.value) for d in items.elts]
+        if len(set(deps)) != len(deps):
+            raise ValueError("a dependency is named twice")
+
+    src = folder / "src"
+    if is_link(src):
+        raise ValueError("src is a link")
+    roots = [src / name for name in ("lib.rt", "lib.rs", "main.rt", "main.rs") if os.path.lexists(src / name)]
+    stem = "lib" if kind == "rattle_library" else "main"
+    if len(roots) != 1 or roots[0].stem != stem or is_link(roots[0]) or not roots[0].is_file():
+        raise ValueError("need just one ordinary src/%s.rt or .rs, and no other crate root" % stem)
+    if "root" in fields:
+        root = fields["root"]
+        if not isinstance(root, ast.Constant) or root.value not in ("src/" + roots[0].name, ":src/" + roots[0].name):
+            raise ValueError("`root` is not the file that %s would use" % MANIFEST)
+    return deps, settings
+
+
+def _bazel_targets(root, build):
+    """Only calls to the two rules loaded from Rattle. Python and Starlark share this much syntax."""
+    import ast
+
+    folder = build.parent
+    path = folder.relative_to(root).as_posix()
+    package = "//" + (path if path != "." else "")
+    data = read_regular(build, MOST_MANIFEST)
+    if data is None:
+        say("Skipping", "%s: need a plain BUILD file of at most %d bytes" % (build, MOST_MANIFEST))
+        return
+    try:
+        statements = ast.parse(data.decode("utf-8-sig")).body
+    except (SyntaxError, ValueError, RecursionError) as e:
+        say("Skipping", "%s: %s" % (build, e))
+        return
+
+    rules = {}
+    for statement in statements:
+        if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+            if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
+                continue  # a docstring
+            say("Skipping", "%s:%d: not a direct rule call" % (build, statement.lineno))
+            continue
+        call = statement.value
+        func = call.func.id if isinstance(call.func, ast.Name) else None
+        if func == "load":
+            if call.args and isinstance(call.args[0], ast.Constant) and call.args[0].value == "@rattle//bazel:rules.bzl":
+                for arg in call.args[1:]:
+                    if isinstance(arg, ast.Constant) and type(arg.value) is str:
+                        rules[arg.value] = arg.value
+                for kw in call.keywords:
+                    if kw.arg and isinstance(kw.value, ast.Constant):
+                        rules[kw.arg] = kw.value.value
+            continue
+        if func in ("package", "exports_files", "licenses"):
+            continue
+        kind = rules.get(func)
+        fields = {kw.arg: kw.value for kw in call.keywords}
+        node = fields.get("name", call.args[0] if call.args else None)
+        if not isinstance(node, ast.Constant) or type(node.value) is not str:
+            say("Skipping", "%s:%d: no literal target name" % (build, call.lineno))
+            continue
+        name = node.value
+        label = package + ":" + name
+        try:
+            if kind not in ("rattle_library", "rattle_binary"):
+                raise ValueError("not a Rattle library or program (%s)" % (func or "custom rule"))
+            if (len(fields) != len(call.keywords) or None in fields or len(call.args) > 1
+                    or (call.args and "name" in fields)):
+                raise ValueError("need named arguments after the target name, each given once")
+            if not _CRATE_NAME.fullmatch(name) or len(name) > 200 or package_name_problem(name):
+                raise ValueError("not an available crate name")
+            if ":" in path or "\\" in path:
+                raise ValueError("not a package path")
+            deps, settings = _bazel_crate(folder, package, kind, fields)
+        except ValueError as e:
+            say("Skipping", "%s: %s" % (label, e))
+            continue
+        yield label, kind, name, path, deps, settings
+
+
+def _bazel_crates(root):
+    from graphlib import CycleError, TopologicalSorter
+
+    targets, names = {}, {}
+    for folder, dirs, files in os.walk(root, onerror=lambda e: say("Skipping", str(e))):
+        here = Path(folder)
+        if here != root and ("MODULE.bazel" in files or "WORKSPACE.bazel" in files or "WORKSPACE" in files):
+            dirs.clear()  # another project's // starts here
+            continue
+        if "target" in dirs and not is_link(here / "target"):  # what a build writes, but it may be a package
+            for filename in ("BUILD.bazel", "BUILD"):
+                if (here / "target" / filename).is_file():
+                    say("Skipping", "%s: folders called `target` are not read" % (here / "target" / filename))
+                    break
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "target") and not is_link(here / d))
+        for filename in ("BUILD.bazel", "BUILD"):
+            if filename in files:
+                for label, kind, name, path, deps, settings in _bazel_targets(root, here / filename):
+                    targets[label] = kind, name, path, deps, settings
+                    names.setdefault(name, []).append(label)
+                break
+
+    # A missing, ambiguous or unsupported crate rules out every target above it, not its neighbours.
+    for name, labels in names.items():
+        if len(labels) > 1:
+            for label in labels:
+                say("Skipping", "%s: more than one crate called `%s`" % (label, name))
+                targets.pop(label, None)
+
+    graph = TopologicalSorter()
+    for label, (_, _, _, deps, _) in targets.items():
+        graph.add(label, *(d for d in deps if d.startswith("//")))
+    try:
+        graph.prepare()
+    except CycleError:
+        pass  # get_ready still gives every target that does not need a cycle
+    crates, libraries = {}, {}
+    while graph.is_active():
+        ready = graph.get_ready()
+        for label in ready:
+            if label not in targets:
+                continue
+            kind, name, path, deps, settings = targets.pop(label)
+            for dep in deps:
+                if dep.startswith("//") and dep not in libraries:
+                    say("Skipping", "%s: %s is not an imported library" % (label, dep))
+                    break
+            else:
+                crates[name] = {"path": path, "deps": [libraries.get(d, d) for d in deps], **settings}
+                if kind == "rattle_library":
+                    libraries[label] = name
+        graph.done(*ready)
+    for label in targets:
+        say("Skipping", "%s: its dependencies have a cycle" % label)
+    return crates
+
+
+def cmd_import_bazel(args):
+    root = _resolved(args.path)
+    if not root.is_dir():
+        die("%s is not a folder" % root)
+    name = args.name or root.name
+    problem = package_name_problem(name)
+    if problem:
+        die(problem + "; name it with --name")
+    crates = _bazel_crates(root)
+    if not crates:
+        die("found no crates to import in %s; nothing written" % root)
+    text = json.dumps({"name": name, "version": "0.1.0", "crates": crates}, indent=2) + "\n"
+    if len(text) > MOST_MANIFEST:
+        die("the result is too large for %s" % MANIFEST)
+    if args.dry_run:
+        sys.stdout.write(text)
+        return
+    manifest = root / MANIFEST
+    if not create_only(manifest, text):
+        die("%s already exists; use --dry-run to see the new manifest" % manifest)
+    say("Wrote", "%s (%d %s)" % (manifest, len(crates), "crate" if len(crates) == 1 else "crates"))
+
+
 # --- try: how much of a Rust project builds with Rattle -------------------------------------------
 #
 # `try FOLDER` reads a Cargo project, copies its crates into target/rattle-try, and asks the compiler to
@@ -17278,6 +17479,15 @@ def main():
     p.add_argument("--no-agents", action="store_true", help="write no AGENTS.md, CLAUDE.md or GEMINI.md "
                    "(the notes that coding agents read)")
     p.set_defaults(fn=cmd_init)
+
+    p = sub.add_parser(
+        "import-bazel", help="make Rattle.json from a Bazel project's BUILD files",
+        description="Read the BUILD files below PATH without running them. Write only Rattle.json, "
+                    "never over an existing file. Name each target that could not be imported.")
+    p.add_argument("path", nargs="?", default=".", help="the Bazel project root (default: .)")
+    p.add_argument("--name", help="the package's name (default: the folder's name)")
+    p.add_argument("--dry-run", action="store_true", help="print the manifest instead of writing it")
+    p.set_defaults(fn=cmd_import_bazel)
 
     p = sub.add_parser(
         "guide", help="print the guide for coding agents, or write AGENTS.md into a package",

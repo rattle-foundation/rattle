@@ -46,3 +46,4 @@ The answer is `undefined` for these, so nothing is claimed after them.
 - Changing a standard handle: after `SetStdHandle`, `GetStdHandle` gives another handle. The model takes each of its answers to stay the same.
 - Sharing a socket: `WSADuplicateSocketW` describes one for another process, and `WSASocketW` has a row only without such a description.
 - ARM64 Windows.
+- Asking about memory: `VirtualQuery` says of any address whether it is free, and which reservation it is in. The runtime asks about the page after the pages that it unmaps, which may belong to anyone. The model knows only the regions that its own calls made.
