@@ -8,6 +8,7 @@ after them. Anyone can run it, and the report names the processor. Issue [#137](
     python3 compare.py                                  # 500 cases for each form, seed 1
     python3 compare.py --form sar_i --count 5000 --seed 7
     python3 plant.py                                    # 31 planted bugs in the model, all must be found
+    python3 plant.py --part 1/3                         # the first of each three
 
 It needs Lean (through elan), Python 3.10 or later and a C compiler that takes GNU assembly (`gcc` or `clang`),
 on Linux or Windows. On Windows, git must check out symbolic links, since parts of the model are links.

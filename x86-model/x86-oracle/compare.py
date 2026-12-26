@@ -914,17 +914,17 @@ def on_model(oracle, name, cpuid, cases):
     opcode that it has of it, and for a dot product the bits of an element and each outcome. Or why there is no answer."""
     if not cases:
         return []
-    size = -(-len(cases) // (os.cpu_count() or 1))  # one model for each core
-    parts = [cases[i:i + size] for i in range(0, len(cases), size)]
+    count = min(len(cases), os.cpu_count() or 1)  # one model for each core, which each get some of the slow cases
+    parts = [cases[n::count] for n in range(count)]
     with ThreadPoolExecutor(len(parts)) as pool:
         done = list(pool.map(lambda part: run([oracle, name, cpuid], part), parts))
-    lines = []
-    for part, r in zip(parts, done, strict=True):
+    lines = [""] * len(cases)
+    for n, (part, r) in enumerate(zip(parts, done, strict=True)):
         got = r.stdout.splitlines()
         if r.returncode or len(got) != len(part):
             raise HarnessError(f"the model gave {len(got)} answers to {len(part)} cases, status {r.returncode}\n"
                                + r.stderr[-1500:])
-        lines += got
+        lines[n::count] = got
     answers = []
     for line in lines:
         if line.startswith("! "):
