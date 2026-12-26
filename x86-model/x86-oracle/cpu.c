@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Runs x86-64 instructions, one or a few in a row, on this processor, for compare.py. An input line is `CODE LAND
-// Runs x86-64 instructions, one or a few in a row, on this processor, for compare.py. An input line is `CODE LAND
 // FLAGS R0 .. R15 M0 .. M3` in hexadecimal: the bytes of the instructions, with a dot between two that is only for the
 // model, the address that the last may jump to or 0, RFLAGS, the registers in the order of their numbers, and the 32
 // bytes of memory at WINDOW as four little-endian numbers. MXCSR and the lower 256 bits of the 16 vector registers may

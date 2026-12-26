@@ -76,6 +76,12 @@ VECTOR_BUGS = [
      "if early.all r.mxcsr.masked.get then raised else early", "raised", ""),
     ("a gather zero-extends its indices", "Insn/Simd/MaskedMove.lean",
      "let index := Bits.sext 64", "let index := Bits.zext 64", "vex_0f38"),
+    ("the result of LDDQU is undefined", "Insn/Simd/SimdMove.lean",
+     "writeLanes shape dst (← loadVec shape .move shape.bits src)", "writeLanes shape dst ((← undefinedResult .extrq shape.bits) [])",
+     "no answer: one instruction leaves more open than flags"),
+    ("no instruction with a register in its last byte is decoded", "Decode/Field.lean",
+     "def is4 : DecodeM VReg := vec (do reachable ((← imm8).field 4 4))", "def is4 : DecodeM VReg := vec invalid",
+     "no case: the model does not decode it"),
 ]
 
 

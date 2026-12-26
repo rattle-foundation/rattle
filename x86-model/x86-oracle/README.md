@@ -7,7 +7,7 @@ after them. Anyone can run it, and the report names the processor. Issue [#137](
     lake build                                          # in x86-model/x86-oracle/
     python3 compare.py                                  # 500 cases for each form, seed 1
     python3 compare.py --form sar_i --count 5000 --seed 7
-    python3 plant.py                                    # 29 planted bugs in the model, all must be found
+    python3 plant.py                                    # 31 planted bugs in the model, all must be found
 
 It needs Lean (through elan), Python 3.10 or later and a C compiler that takes GNU assembly (`gcc` or `clang`),
 on Linux or Windows. On Windows, git must check out symbolic links, since parts of the model are links.
@@ -133,9 +133,17 @@ operand of an SSE instruction raises #GP.
 The model says how long an instruction is and whether it stays in the registers and the 32 bytes, and only then it runs.
 A case that is left out for that could hide a bug, so an operand that has to stay inside, at the start of the window or
 of a gather, is compared even if the model says that it does not. The report ends with the encodings that have too few
-cases, and why.
+cases, and why. One without any case counts as a difference, unless it is among those that `NO_CASES` in `compare.py`
+expects. A line that is not in the opcode maps at all is not noticed.
 
-A dot product may give any NaN among its inputs, and the model then allows each of them (`open: registers or memory`).
+Only two kinds of instructions may leave a part of a vector open (`open: registers or memory`). A dot product may give
+any NaN among its inputs, and each element of the result has to be one that the model allows, not a mix of two. After
+EXTRQ and INSERTQ the upper half of the register is undefined, and all of it if the field passes bit 63. Every other case
+that the model leaves open is a difference, but for PCMPESTRM and PCMPESTRI with VEX: AMD's processors may take the lengths
+from 32 or 64 bits there, so only cases where that comes to the same are kept.
+
+AMD's manual lets some instructions do a part, such as setting flags, and then start again. The model does, and the
+comparison follows it to the end.
 
 ## What is not
 
