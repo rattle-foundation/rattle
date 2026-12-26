@@ -773,6 +773,40 @@ class Build(Base):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.fake.calls, [])
 
+    def test_a_source_saved_and_undone_before_a_dependent_crate_is_not_cached_as_fresh(self):
+        # Once `remember` observes that any source moved during the command, no later crate may
+        # record a fingerprint (even if the source is undone back to the snapshotted text before
+        # the dependent crate finishes, after reading the intermediate interface).
+        folder = self.two_crates()
+        app_b = folder / "crates/app_b/src/lib.rt"
+        original_b = "pub fn b() -> u8 { 7 }\n"
+        changed_b = "pub fn b() -> u16 { 7 }\n"
+        app_b.write_text(original_b, encoding="utf-8")
+        edited = []
+
+        def edit_then_undo(command, cwd):
+            crate = command[command.index("--crate-name") + 1]
+            if command[1] == "bodies" and crate == "app_a" and "edit" not in edited:
+                edited.append("edit")
+                app_b.write_text(changed_b, encoding="utf-8")
+            elif command[1] == "interface" and crate == "app" and "undo" not in edited:
+                edited.append("undo")
+                app_b.write_text(original_b, encoding="utf-8")
+            return self.fake(command, cwd)
+
+        with mock.patch.object(cargo_rattle, "run_compiler", edit_then_undo):
+            code, _, err = self.run_in(folder, "check", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(edited, ["edit", "undo"])
+
+        # The next check must recompile `app` as well as `app_b` because `app` was checked
+        # against the intermediate `app_b` interface.
+        self.fake.calls.clear()
+        code, _, err = self.run_in(folder, "check", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, err)
+        rebuilt = [c[c.index("--crate-name") + 1] for c, _ in self.fake.calls if c[1] in ("interface", "bodies")]
+        self.assertEqual(rebuilt, ["app_b", "app_b", "app", "app"])
+
     def test_a_source_saved_while_an_earlier_crate_compiles_is_not_cached_as_fresh_for_a_library_build(self):
         # The same save during `build --lib` must not leave `app_b` cached as fresh for the new text.
         folder = self.two_crates()

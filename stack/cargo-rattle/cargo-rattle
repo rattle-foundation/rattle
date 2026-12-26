@@ -7151,6 +7151,7 @@ class Build:
         self.keys = {}
         self.program_keys = {}
         self.shared_keys = {}
+        self.sources_moved = False
         self.drop_links()
 
     def drop_links(self):
@@ -7234,9 +7235,13 @@ class Build:
             return False
 
     def remember(self, name, key, outputs, order=None, extra=None):
-        # If any source moved while this command ran, leave no record behind: a save that is later
-        # undone back to the snapshotted text must not hit a fingerprint written from the moved text.
+        # If any source moved while this command ran, leave no further record behind: a save that
+        # is later undone back to the snapshotted text must not let a later crate (or mark_foreign)
+        # record a fingerprint against stale intermediate output.
+        if self.sources_moved:
+            return
         if order is not None and self.key(order, extra) != key:
+            self.sources_moved = True
             return
         file = self.key_file(name)
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -7358,6 +7363,8 @@ class Build:
         return function if first == key and re.fullmatch(r"\w{1,200}", function) else None
 
     def mark_foreign(self, crate, key, function):
+        if self.sources_moved:
+            return
         file = self.foreign_marker(crate)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(key + "\n" + function, encoding="utf-8", newline="\n")
