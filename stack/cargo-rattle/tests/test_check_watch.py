@@ -11,6 +11,7 @@ Run: python3 -m unittest discover -s tests -v
 """
 
 import argparse
+import errno
 import io
 import json
 import os
@@ -372,6 +373,15 @@ class WatchTests(Case):
             self.assertIn("another `cargo rattle watch` is running in this package", str(caught.exception))
             first.close()
             cargo_rattle.watch_lock(self.ns()).close()  # the lock went with the file; nothing was removed by hand
+
+    @unittest.skipIf(os.name == "nt", "flock is not on Windows")
+    def test_a_file_system_without_locks_is_not_said_to_have_another_watch(self):
+        import fcntl
+        with _cwd(self.folder), self.assertRaises(SystemExit) as caught, \
+             mock.patch.object(fcntl, "flock", side_effect=OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))):
+            cargo_rattle.watch_lock(self.ns())
+        self.assertIn("watch.lock cannot be locked: " + os.strerror(errno.ENOLCK), str(caught.exception))
+        self.assertNotIn("is running", str(caught.exception))
 
     def test_a_link_or_a_pipe_in_the_place_of_the_lock_is_told(self):
         lock, elsewhere = self.folder / "target/watch.lock", self.tmp / "elsewhere"

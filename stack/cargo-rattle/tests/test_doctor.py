@@ -379,6 +379,7 @@ class DoctorCheckProveKitTests(unittest.TestCase):
         self.assertIsNotNone(remedy)
 
 
+@mock.patch.object(cargo_rattle._platform, "machine", lambda: "x86_64")
 class DoctorCheckAvx2Tests(unittest.TestCase):
     """_doctor_check_avx2: AVX2 on Linux."""
 
