@@ -1,0 +1,33 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "debug_places",
+    fallback = False,
+    deps = ["//library/std"],
+)
+
+rattle_binary(
+    name = "debug_places.baseline",
+    baseline = True,
+    deps = ["//library/std"],
+)
+
+sh_test(
+    name = "debug_places_test",
+    size = "small",
+    srcs = ["check.sh"],
+    args = [
+        "$(rootpath debug_places)",
+        "$(rootpath debug_places.baseline)",
+    ],
+    data = [
+        "debug_places",
+        "debug_places.baseline",
+        "expected.txt",
+    ],
+    tags = ["runs_program"],
+)

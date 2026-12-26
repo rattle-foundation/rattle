@@ -1645,3 +1645,5 @@ files:
   - {"path": "rattle/compiler/backend/codegen/quick/tests/fetches/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
   - {"path": "antt/mathlib/tools/check.py", "change": "edited", "why": "Tell the workers the library names (#616); Run on macOS without `JOBS` (#616)"}
   - {"path": "antt/mathlib/tools/find.py", "change": "edited", "why": "Run on macOS, which has no `sched_getaffinity` (#616)"}
+  - {"path": "rattle/library/third_party/rust/std/src/macros.rt", "change": "edited", "why": "`dbg!` prints its place in front, as Rust's does (test added)"}
+  - {"path": "rattle/library/std/README.md", "change": "edited", "why": "`dbg!` prints its place now"}

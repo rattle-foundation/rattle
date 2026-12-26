@@ -1,0 +1,34 @@
+[tests/dialect/debug_places/src/main.rs:20:5]
+[tests/dialect/debug_places/src/main.rs:21:15] 1 + 2 = 3
+[tests/dialect/debug_places/src/main.rs:22:24] vec![1, 2] = [
+    1,
+    2,
+]
+[tests/dialect/debug_places/src/main.rs:22:24] "a {} b" = "a {} b"
+[tests/dialect/debug_places/src/main.rs:23:17] Point { x: sum, name: Some("p") } = Point {
+    x: 3,
+    name: Some(
+        "p",
+    ),
+}
+[tests/dialect/debug_places/src/main.rs:24:8] point.x > 1 = true
+[tests/dialect/debug_places/src/main.rs:28:9] &point = Point {
+    x: 3,
+    name: Some(
+        "p",
+    ),
+}
+[tests/dialect/debug_places/src/main.rs:16:8] n <= 1 = false
+[tests/dialect/debug_places/src/main.rs:16:8] n <= 1 = true
+[tests/dialect/debug_places/src/main.rs:16:23] 1 = 1
+[tests/dialect/debug_places/src/main.rs:16:40] n * factorial(n - 1) = 2
+[tests/dialect/debug_places/src/main.rs:33:5] list.len() = 2
+[tests/dialect/debug_places/src/marks.rs:11:5] text = "a {} b"
+[tests/dialect/debug_places/src/main.rs:35:20] 7 = 7
+[tests/dialect/debug_places/src/main.rs:35:37] after_a_tab = 7
+[tests/dialect/debug_places/src/main.rs:36:41] i % 2 == 1 = false
+[tests/dialect/debug_places/src/main.rs:36:41] i % 2 == 1 = true
+[tests/dialect/debug_places/src/main.rs:36:41] i % 2 == 1 = false
+[tests/dialect/debug_places/src/main.rs:37:5] odd = [
+    1,
+]
