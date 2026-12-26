@@ -13528,8 +13528,11 @@ def _c_compiler_fix(found):
     if IS_MAC:
         # Not every failing cc on a Mac means the tools are missing: with Xcode installed but its
         # licence not yet accepted, cc fails too, and installing again does not mend that. So the
-        # command comes first, to be pasted, and the older sentence stays behind it.
-        return "%s, or if they are already there, check that %s works" % (_XCODE_FIX, found)
+        # command comes first, to be pasted, and the older sentence stays behind it. In backticks,
+        # because a comma follows it here: review found that copying the line took the comma along,
+        # and `xcode-select --install,` is an error. Bare where a remedy is only the command and
+        # nothing can be swept up with it, as below.
+        return "`%s`, or if they are already there, check that %s works" % (_XCODE_FIX, found)
     # Left as it was, bare: this is prose and not a command, like the two AnTT ones below it.
     return "check that %s works" % found
 
@@ -13729,11 +13732,15 @@ _LOW_MEMORY = ("the system stopped it for lack of memory (the proof of the small
 # __TEXT changed after signing it is killed when that page runs, and `codesign -v` then says
 # "invalid signature (code or signature have been modified)". A binary straight from the linker is
 # signed ad hoc by the linker itself, so it is not this.
+# The sentence below says "any problem" rather than naming one answer, because there are two and the
+# first round of this named only the second: a signature that was removed gives "code object is not
+# signed at all" (measured on an M1 Pro, exit 1), and one that was altered gives "invalid signature".
+# Naming only the latter sent the removed case, which this check can produce, to the memory advice.
 _KILLED_ON_MAC = ("the system stopped it with signal 9, which on a Mac is two different faults wearing "
                   "one number and this check cannot tell which: too little memory (the proof of the "
                   "smallest package peaks at about %.2f GiB), or a code signature that no longer "
-                  "matches the binary. Run `codesign -v %%s` to tell them apart: if it answers "
-                  "`invalid signature`, unpack the package again; if it is quiet, close programs or "
+                  "matches the binary. Run `codesign -v %%s` to tell them apart: if it reports any "
+                  "problem, unpack the package again; if it is quiet, close programs or "
                   "use a machine with more memory" % _PROOF_PEAK_GIB)
 
 
