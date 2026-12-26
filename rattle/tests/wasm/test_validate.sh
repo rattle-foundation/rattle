@@ -24,6 +24,6 @@ must_fail "$bad" 'no .wasm files'
 cp -- "$1" "$good/sub folder/ok.wasm"
 bash "$validate" "$good"
 cp -- "$1" "$bad/bad.wasm"
-printf '\002' | dd of="$bad/bad.wasm" bs=1 seek=4 conv=notrunc status=none
+printf '\002' | dd of="$bad/bad.wasm" bs=1 seek=4 conv=notrunc 2> "$tmp/dd" || { cat "$tmp/dd" >&2; exit 1; }
 must_fail "$bad" 'invalid module:'
 echo 'Empty directory and single-byte corruption rejected: ok'
