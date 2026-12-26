@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runs x86-64 instructions on this processor (cpu.c) and on the Lean model (Main.lean), and compares.
 
-    compare.py [--count N] [--seed S] [--form NAME ...] [--chip CHIP] [--cc CC] [--oracle PATH] [--show K] [--list]
+    compare.py [--count N] [--seed S] [--form NAME ...] [--chip CHIP] [--cc CC] [--oracle PATH] [--show K]
+               [--list] [--unreached]
 
 For each form (a mnemonic with an operand shape, say `add_rr`) it makes N random cases from the seed,
 runs them on both, and compares the exception, the six status flags, 15 registers and 32 bytes of memory.
@@ -12,7 +13,8 @@ It asks the model twice:
   the report counts those by form;
 - held to the processor's own family, if it is one that the model describes. This leaves nothing open.
   `--chip zen3` asks for a family that the processor does not report, which the model does not claim.
-It prints the first difference with the bytes, the text and the states.
+It prints the first difference with the bytes, the text and the states, and at the end the rules of the model that
+decoded a case, with how many cases and of which forms. A rule is a line of the model's opcode maps.
 
 Exit status: 0 if every case agrees, 1 if one differs or the model has no answer for it, 2 if the
 comparison itself fails (a build, a missing program, the processor stopped on a case)."""
@@ -467,9 +469,18 @@ def held_to(oracle, processor, chip):
     return [{"GenuineIntel": "intel", "AuthenticAMD": "amd"}[m[1]]] + [c for c in [chip or family] if c != "none"]
 
 
+def rules_of(oracle):
+    """The rules of the model in the order of their numbers: how many opcodes each has, and its text."""
+    r = run([oracle, "rules"], [])
+    rules = [line.split(" ", 1) for line in r.stdout.splitlines()]
+    if r.returncode or not rules:
+        raise HarnessError(f"the model does not list its rules: status {r.returncode}\n{r.stderr[-500:]}")
+    return [(int(count), text) for count, text in rules]
+
+
 def on_model(oracle, name, cases):
-    """For each case the exception, the bits that are 1 in every outcome and those that are in some, or why there is
-    no answer."""
+    """For each case the exception, the bits that are 1 in every outcome, those that are in some, and the rule with the
+    opcode that it has of it, or why there is no answer."""
     size = -(-len(cases) // (os.cpu_count() or 1))  # one model for each core
     parts = [cases[i:i + size] for i in range(0, len(cases), size)]
     with ThreadPoolExecutor(len(parts)) as pool:
@@ -486,12 +497,12 @@ def on_model(oracle, name, cases):
         if line.startswith("! "):
             answers.append(line[2:])
             continue
-        exception, *x = line.split()
+        rule, opcode, exception, *x = line.split()
         x = [int(n, 16) for n in x]
         half = 1 + 16 + WORDS
         if len(x) != 2 * half:
             raise HarnessError(f"the model gave {len(x)} numbers in place of {2 * half}: {line[:200]}")
-        answers.append((exception, x[:half], x[half:]))
+        answers.append((exception, x[:half], x[half:], (int(rule), int(opcode))))
     return answers
 
 
@@ -499,7 +510,7 @@ def differences(real, answer):
     """What differs, and the flags that the model leaves open."""
     if isinstance(answer, str):
         return [f"no answer: {answer}"], 0
-    (raised, real), (expected, every, some) = real, answer
+    (raised, real), (expected, every, some, _) = real, answer
     wrong = [f"exception: processor {raised}, model {expected}"] * (raised != expected)
     wrong += [f"{NAMES[i]}: processor {real[1 + i]:#x}, model {every[1 + i]:#x}" + (" (or more)" if every[1 + i] != some[1 + i] else "")
               for i in COMPARED if not real[1 + i] == every[1 + i] == some[1 + i]]
@@ -543,6 +554,26 @@ def report(name, forms, count, cases, real, answers, limit):
     return total
 
 
+def report_rules(rules, cases, answers, unreached):
+    """Prints the rules that decoded a case, by how many cases, and with `unreached` the others too."""
+    reached = {}
+    for c, m in zip(cases, answers, strict=True):
+        if not isinstance(m, str):
+            rule, opcode = m[3]
+            reached.setdefault(rule, []).append((opcode, c.form))
+    total = sum(count for count, _ in rules)
+    opcodes = {n: len({opcode for opcode, _ in got}) for n, got in reached.items()}
+    print(f"rules of the model: {len(reached)} of {len(rules)} reached, "
+          f"with {sum(opcodes.values())} of their {total} opcodes")
+    for n, (count, text) in enumerate(rules):
+        if n in reached:
+            forms = list(dict.fromkeys(form for _, form in reached[n]))
+            some = f", only {opcodes[n]} of {count} opcodes" if opcodes[n] < count else ""
+            print(f"  {text:32} {len(reached[n]):6} cases{some}: " + " ".join(forms))
+        elif unreached:
+            print(f"  {text:32}      0 cases")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--count", type=int, default=500, help="cases for each form")
@@ -553,6 +584,7 @@ def main():
     p.add_argument("--oracle", default=os.path.join(HERE, ".lake", "build", "bin", "x86-oracle" + ".exe" * (os.name == "nt")))
     p.add_argument("--show", type=int, default=1, help="how many differences to print in full")
     p.add_argument("--list", action="store_true", help="list the forms and stop")
+    p.add_argument("--unreached", action="store_true", help="name the rules that no case reached, too")
     a = p.parse_args()
     if a.list:
         print("\n".join(FORMS))
@@ -573,7 +605,9 @@ def main():
     held = held_to(oracle, processor, a.chip)
     if len(held) == 1:
         print("the model does not describe this family, so only the manual is compared")
-    bad = [report(h, names, a.count, cases, real, on_model(oracle, h, cases), a.show) for h in held]
+    answers = [on_model(oracle, h, cases) for h in held]
+    bad = [report(h, names, a.count, cases, real, m, a.show) for h, m in zip(held, answers)]
+    report_rules(rules_of(oracle), cases, answers[0], a.unreached)
     return 1 if any(bad) else 0
 
 
