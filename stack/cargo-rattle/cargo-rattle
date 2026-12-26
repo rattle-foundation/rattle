@@ -2098,6 +2098,7 @@ NO_INDEX = ("this project runs no package index of its own yet, so nothing can b
 # beats it. This is the one place that lists them.
 KNOWN_INDEXES = (
     ("maraca", "https://maraca.dev/rattle-index/", "run by the maraca project"),
+    ("den", "https://den.rattle.fast/rattle-index/", "run by querygraph"),
 )
 SHORTEST_NAME, LONGEST_NAME = 3, 64  # in the index only (the RFC; 32 until preview 3)
 MOST_RECORD = 4096  # bytes of one line, without its newline

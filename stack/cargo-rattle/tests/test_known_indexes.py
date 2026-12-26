@@ -78,6 +78,7 @@ class KnownIndexTests(unittest.TestCase):
         names = [name for name, _address, _who in cargo_rattle.KNOWN_INDEXES]
         self.assertEqual(names[0], "maraca")
         self.assertEqual(cargo_rattle.known_index("maraca"), MARACA)
+        self.assertEqual(cargo_rattle.known_index("den"), "https://den.rattle.fast/rattle-index/")
         self.assertEqual(len(names), len(set(names)))
         for _name, address, who in cargo_rattle.KNOWN_INDEXES:
             self.assertTrue(address.startswith("https://") and address.endswith("/"))
