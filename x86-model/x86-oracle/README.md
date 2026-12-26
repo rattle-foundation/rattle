@@ -1,13 +1,13 @@
 # The x86 model against a processor
 
 Runs x86-64 instructions, one or a few in a row, on the processor of this machine and in the Lean model, and compares
-the exception, the status flags, the registers, RIP and 32 bytes of memory after them. Anyone can run it, and the
-report names the processor. Issue [#137](https://github.com/rattle-foundation/rattle/issues/137).
+the exception, the status flags, the registers, the vector registers, RIP and 32 bytes of memory
+after them. Anyone can run it, and the report names the processor. Issue [#137](https://github.com/rattle-foundation/rattle/issues/137).
 
     lake build                                          # in x86-model/x86-oracle/
     python3 compare.py                                  # 500 cases for each form, seed 1
     python3 compare.py --form sar_i --count 5000 --seed 7
-    python3 plant.py                                    # 21 planted bugs in the model, all must be found
+    python3 plant.py                                    # 29 planted bugs in the model, all must be found
 
 It needs Lean (through elan), Python 3.10 or later and a C compiler that takes GNU assembly (`gcc` or `clang`),
 on Linux or Windows. On Windows, git must check out symbolic links, since parts of the model are links.
@@ -38,13 +38,14 @@ The report ends with the rules of the model that decoded a case, by how many cas
 line of the opcode maps in `x86/lean/X86/Decode/Map`: some opcodes, what else selects the line, and the instruction
 that it gives. `--unreached` names the others too, and `./.lake/build/bin/x86-oracle rules` lists all.
 
-    rules of the model of intel: 88 of 1739 reached, with 182 of their 2055 opcodes
+    rules of the model of intel: 512 of 1739 reached, with 606 of their 2055 opcodes
       0-1                                1230 cases: add_rr add_mr add_mr_lock
       2-3                                 770 cases: add_rr add_rm
       4-5                                 185 cases: add_ri
       ...
 
-The total also counts the rules of 16- and 32-bit code, of vectors, of system instructions and of the other vendor.
+The total also counts the rules of 16- and 32-bit code, of EVEX, of system instructions and of the other vendor. How many
+are reached depends on the features of the processor.
 
 A case that has several instructions counts once for each rule, and a case that the model has no answer for counts for
 none. The number of a rule comes from the decoder's own functions, which get one line of the maps at a time.
@@ -78,6 +79,9 @@ Four more forms have several of these instructions in a row, picked at random, a
 | `row_div` | a division among others; if it faults, those after it do not run |
 | `row_loop` | a loop of up to four rounds, by LOOP, LOOPE, LOOPNE, or DEC and JNE |
 | `row_call` | a call, code after it, and the code that it calls, which returns |
+
+SSE and VEX instructions have six forms, by how they are encoded: `sse_0f`, `sse_0f38`, `sse_0f3a`, `vex_0f`, `vex_0f38`
+and `vex_0f3a`, for the opcode maps 0F, 0F 38 and 0F 3A. See [Vectors](#vectors).
 
 Each of these up to `idiv` but `imul_rr` also has its operand in memory, with an `m` in place of an `r`, or before the
 count of a shift: `add_mr`, `add_rm`, `add_mi`, `inc_m`, `sar_mcl`. `_lock` is the same with the LOCK prefix, for the
@@ -114,10 +118,34 @@ differ may be either. The report counts the cases where that is so for more than
 memory 57`). No instruction in a row writes the registers that addresses are made from, so each address is known when
 the case is made.
 
+## Vectors
+
+These cases are not written by hand. `x86-oracle encodings` lists each way to encode an instruction with SSE or VEX in the
+opcode maps, by prefix, W, vector length and digit, if CPUID reports its features. `compare.py` fills in the opcode,
+registers or memory, and a constant. There are at least 8 cases for each encoding, or one for each 50 of `--count`. That
+includes BMI, AES, SHA and the like, as far as they are written that way.
+
+A case has MXCSR and the lower 256 bits of all 16 vector registers, and these are compared too. The lanes have 8 to 64
+bits, often with a number at an edge: zeros, denormals, infinities, NaNs, or numbers near 1 that round. MXCSR has any
+rounding, DAZ, FTZ, flags that are already set, and at times an exception unmasked, which then raises #XM. A misaligned
+operand of an SSE instruction raises #GP.
+
+The model says how long an instruction is and whether it stays in the registers and the 32 bytes, and only then it runs.
+A case that is left out for that could hide a bug, so an operand that has to stay inside, at the start of the window or
+of a gather, is compared even if the model says that it does not. The report ends with the encodings that have too few
+cases, and why.
+
+A dot product may give any NaN among its inputs, and the model then allows each of them (`open: registers or memory`).
+
 ## What is not
 
-RSP as an operand, FS and GS, every exception but that of a division, far jumps, vectors, 16- and 32-bit code, and the
+RSP as an operand, FS and GS, every exception but that of a division and those of vectors above, far jumps, 16- and 32-bit code, and the
 order of memory accesses. So a jump to an address that is not canonical, which faults, is left out, and so is one with
 the prefix 66: AMD then cuts RIP to 16 bits, where no program can have code. That LOCK is atomic can't be seen either,
 since nothing else uses the memory. The model starts from the decoded bytes, and each address is its own translation,
 so its fetch and its page walks are not reached.
+
+Of vectors, that is EVEX with its masks and 512 bits, MMX, AMX, the estimates RCP and RSQRT, for which the manual only bounds
+the error, and MASKMOVDQU, which the model can do in too many ways to try. The upper half of a 512-bit register is not
+looked at. No case has vectors in a row of instructions, an operand relative to RIP with a vector, or bit 17 of MXCSR,
+which only AMD has.
