@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by the Open Rattle contributors, 2026.
 
 mod proofs {𝓁} where
 pub mod Agreeing
@@ -294,7 +295,8 @@ pub from Rattle.std.crate.proofs.System.Linux.Wrappers {𝓁} use
     os-linux-ioprio_get-io-by_hand, os-linux-sched_getparam-by_hand,
     os-linux-sched_getparam-io-by_hand, os-linux-sched_getscheduler-by_hand,
     os-linux-sched_getscheduler-io-by_hand, os-linux-sched_getattr-by_hand,
-    os-linux-sched_getattr-io-by_hand, os-linux-sched_getaffinity-by_hand,
+    os-linux-sched_getattr-io-by_hand, os-linux-sched_setaffinity-by_hand,
+    os-linux-sched_setaffinity-io-by_hand, os-linux-sched_getaffinity-by_hand,
     os-linux-sched_getaffinity-io-by_hand, os-linux-sched_rr_get_interval-by_hand,
     os-linux-sched_rr_get_interval-io-by_hand, os-linux-sched_get_priority_max-by_hand,
     os-linux-sched_get_priority_max-io-by_hand, os-linux-sched_get_priority_min-by_hand,
@@ -549,15 +551,13 @@ pub from Rattle.std.crate.proofs.Concurrency.Thread.Waiting {𝓁} use thread-wa
 pub from Rattle.std.crate.proofs.Collections.Vec.Answers {𝓁} use slice-impl-ToVec-for-a-T-to_vec
 pub from Rattle.alloc.specs.Lemmas.Rules use
     joining as slice-copies-default_tactic, joining as slice-impl-Concat-default_tactic,
-    joining as slice-owned_parts-default_tactic,
-    zeroing as vec-reusing-default_tactic
+    joining as slice-owned_parts-default_tactic, zeroing as vec-reusing-default_tactic
 pub from Rattle.std.crate.proofs.System.Io.Filling {𝓁} use
     io-filling-read-by_hand, io-filling-read-io-by_hand
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 pub from Rattle.std.crate.proofs.Collections.Deque.Elements use
+    on_positions as collections-vec_deque-ring-default_tactic,
     on_rings as collections-vec_deque-default_tactic
-pub from Rattle.std.crate.proofs.Collections.Deque.Elements use
-    on_positions as collections-vec_deque-ring-default_tactic
 pub from Rattle.std.crate.proofs.Collections.Ordered.Walks.Ranges {𝓁} use
     on_walks as collections-btree_map-iter-default_tactic,
     on_walks as collections-btree_map-ranges-default_tactic,

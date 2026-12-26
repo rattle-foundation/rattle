@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by the Open Rattle contributors, 2026.
 
 -- The proofs of `os/linux.rt`.
 from RattleGenerated.Prelude use ThisTarget
@@ -19465,6 +19466,183 @@ mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
       past_copies refl
       returning refl
       leaving [ "permit", "ends" ] refl (appending G _ (each_after []) answer r _ x.1 (a.ghost.1).1 λ π plain io. record { plain = transport⁻¹ (λ i. let number_1 = nth_number a.models 0 in let buffer_2 = case1.1 π i in let number_3 = zero2 i in let number_4 = nth_number a.models 3 in specs.linux.Made (specs.linux.request "sched_getattr" [ number_1, specs.linux.flag buffer_2, number_3, number_4 ] []) (specs.linux.if_any buffer_2 (λ it. (it.old, it.new))) (result_of answer)) plain; io = transport⁻¹ (λ i. let number_1 = nth_number a.models 0 in let buffer_2 = case1.1 π i in let number_3 = zero2 i in let number_4 = nth_number a.models 3 in (it : specs.linux.Appends (specs.linux.request "sched_getattr" [ number_1, specs.linux.flag buffer_2, number_3, number_4 ] []) (a.ghost.1).1 (log_after io.0)) × specs.linux.Gave it.call (specs.linux.if_any buffer_2 (λ it. (it.old, it.new))) (result_of answer)) io })
+
+  pub os-linux-sched_setaffinity-by_hand : goals.os-linux-sched_setaffinity
+  os-linux-sched_setaffinity-by_hand G B x uses _ granted =
+    let fact = fact_among G B.callees goals.os-linux-sched_setaffinity-uses uses in
+    let K = known_by G B.callees goals.os-linux-sched_setaffinity-uses uses in
+    let instance builtins = G.runtime.builtins in
+    let instance calls = host_calls (fact (of_the_host 6 SupportsSystemCalls) refl) in
+    let has = use_among G B.callees goals.os-linux-sched_setaffinity-uses uses in
+    let instance slices = slices_used G B.callees goals.os-linux-sched_setaffinity-uses uses refl in
+    implementing src.os-linux-sched_setaffinity [] (goal_contract contracts.os-linux-sched_setaffinity-contract none B x) K refl refl λ (a, _) τ t lasts suits. do
+      let instance calm = entered B t suits
+      have [ "pre" ] [ "arguments", "requires" ] itself
+      have [] [ "permit" ] itself
+      have [ "arguments" ] [ "0", "1", "2", "_" ] itself
+      z ← learn [ "requires" ] (asked_possible _)
+      let asked = z.1.0
+      let partly = is_false B.wanted.is_total (z.1).1
+      cases "2" (shared_cases (has options_use refl) (nth_lent (a.ghost.0 0) a.models a.values 2)) do
+        case2 ← obtain "2" itself
+        let asked-bytes_3_not_empty = transport (λ i. let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 z.0 i in elim bytes_3 [ some _ ↦ 0 < number_2 | none ↦ number_2 ≡ 0 ]) asked.bytes_3_not_empty
+        let asked-bytes_3 = transport (λ i. let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 z.0 i in elim bytes_3 [ some it ↦ length it.now ≡ number_2 | none ↦ Unit {0} ]) asked.bytes_3
+        let n0 = nth_number a.models 0
+        typed ← typing 0 refl
+        is ← learn [ "0" ] (scalar_out _ _ _)
+        rewriting 0 refl (u32_is typed is)
+        let n1 = nth_number a.models 1
+        typed ← typing 1 refl
+        is ← learn [ "1" ] (scalar_out _ _ _)
+        rewriting 1 refl (u32_is typed is)
+        let s2 = inside (nth_lent (a.ghost.0 0) a.models a.values 2)
+        let lasts2 = outlives_nth a.ghost.0 1 B.witnesses.during 0 refl lasts
+        is2 ← learn [ "2" ] (measured s2)
+        let size2 : (span sent_bytes s2).size ≡ n1 * 1 = omega only asked-bytes_3
+        rewriting 2 refl case2.0
+        assigning refl
+        switching refl
+        assigning refl
+        typed ← typing_latest refl
+        let parts2 = slice_is shared_bytes sent_bytes s2
+          (declared_variants (K.has_types core_types.slice-RefSlice-head.id _ refl) (to_args [ int_type u8 ]) refl) typed is2
+        rewriting_latest refl parts2.0
+        _ ← invoking τ t (the_ptr G B (has the_ptr_use refl) partly) (as_slice shared_bytes sent_bytes s2) [] "field" refl
+          ⊑_static (passed_on B t _ suits) (calls_down B 1) itself
+        is ← obtain "field" itself
+        rewriting_latest refl is
+        past_copies refl
+        have [ "2" ] [ "sent" ] (alone)
+        have [] [ "filled" ] (itself)
+        let can = fact (makes_system_call "sched_setaffinity" (named "sched_setaffinity")) refl
+        answer ← performing [ "sent", "filled", "permit", "alive", "thread" ] "after" refl (by_intrinsic refl) (
+          lending can τ (free_right λ call. granted.calls call refl) [ with_u32 n0, sending_items (previous_u32 1) (span sent_bytes s2).start n1 ] ⦃allowed = (z.1).2 (system_call "sched_setaffinity" _) as_named⦄
+            [ n0, n1, 1 ] refl ((omega only asked-bytes_3_not_empty, parts2.1), tt) refl
+            can.stops (may_rest B t suits (z.1).1) [ (sends, s2) ] (cc only (size2)) tt ((lasts2, tt), tt) tt λ _ _. tt)
+        r ← obtain "after" itself
+        have [ "after" ] [ "permit", "ends", "alive", "thread" ] itself
+        receiving refl refl (int_typed _ answer r.1)
+        past_copies refl
+        returning refl
+        leaving [ "permit", "ends" ] refl (plainly_as G _ (each_after []) answer r _ λ π plain. transport⁻¹ (λ i. let number_1 = nth_number a.models 0 in let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 π i in specs.linux.Made (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))) [] (result_of answer)) plain)
+      case2 ← learn [ "2" ] itself
+      let asked-bytes_3_not_empty = transport (λ i. let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 z.0 i in elim bytes_3 [ some _ ↦ 0 < number_2 | none ↦ number_2 ≡ 0 ]) asked.bytes_3_not_empty
+      let asked-bytes_3 = transport (λ i. let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 z.0 i in elim bytes_3 [ some it ↦ length it.now ≡ number_2 | none ↦ Unit {0} ]) asked.bytes_3
+      let n0 = nth_number a.models 0
+      typed ← typing 0 refl
+      is ← learn [ "0" ] (scalar_out _ _ _)
+      rewriting 0 refl (u32_is typed is)
+      let n1 = nth_number a.models 1
+      typed ← typing 1 refl
+      is ← learn [ "1" ] (scalar_out _ _ _)
+      rewriting 1 refl (u32_is typed is)
+      let zero1 = asked-bytes_3_not_empty
+      rewriting 1 refl (is_zero zero1)
+      rewriting 2 refl case2.0
+      assigning refl
+      switching refl
+      assigning refl
+      have [] [ "sent" ] (itself)
+      have [] [ "filled" ] (itself)
+      let can = fact (makes_system_call "sched_setaffinity" (named "sched_setaffinity")) refl
+      answer ← performing [ "sent", "filled", "permit", "alive", "thread" ] "after" refl (by_intrinsic refl) (
+        lending can τ (free_right λ call. granted.calls call refl) [ with_u32 n0, sending_none (previous_u32 1) ] ⦃allowed = (z.1).2 (system_call "sched_setaffinity" _) as_named⦄
+          [ n0, 0, 0 ] refl tt refl
+          can.stops (may_rest B t suits (z.1).1) [] refl tt (tt, tt) tt λ _ _. tt)
+      r ← obtain "after" itself
+      have [ "after" ] [ "permit", "ends", "alive", "thread" ] itself
+      receiving refl refl (int_typed _ answer r.1)
+      past_copies refl
+      returning refl
+      leaving [ "permit", "ends" ] refl (plainly_as G _ (each_after []) answer r _ λ π plain. transport⁻¹ (λ i. let number_1 = nth_number a.models 0 in let number_2 = zero1 i in let bytes_3 = case2.1 π i in specs.linux.Made (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))) [] (result_of answer)) plain)
+
+  pub os-linux-sched_setaffinity-io-by_hand : goals.os-linux-sched_setaffinity-io
+  os-linux-sched_setaffinity-io-by_hand G B x uses _ granted =
+    let fact = fact_among G B.callees goals.os-linux-sched_setaffinity-uses uses in
+    let K = known_by G B.callees goals.os-linux-sched_setaffinity-uses uses in
+    let instance builtins = G.runtime.builtins in
+    let instance calls = host_calls (fact (of_the_host 6 SupportsSystemCalls) refl) in
+    let has = use_among G B.callees goals.os-linux-sched_setaffinity-uses uses in
+    let instance slices = slices_used G B.callees goals.os-linux-sched_setaffinity-uses uses refl in
+    implementing src.os-linux-sched_setaffinity [] (goal_contract contracts.os-linux-sched_setaffinity-io-contract none B x) K refl refl λ (a, _) τ t lasts suits. do
+      let instance calm = entered B t suits
+      have [ "pre" ] [ "arguments", "requires", "permit" ] itself
+      have [ "arguments" ] [ "0", "1", "2", "_" ] itself
+      z ← learn [ "requires" ] (io_asked_possible _ _)
+      let asked = z.1.0.0.plain
+      let partly = is_false B.wanted.is_total (z.1).1
+      cases "2" (shared_cases (has options_use refl) (nth_lent (a.ghost.0 0) a.models a.values 2)) do
+        case2 ← obtain "2" itself
+        let asked-bytes_3_not_empty = transport (λ i. let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 z.0 i in elim bytes_3 [ some _ ↦ 0 < number_2 | none ↦ number_2 ≡ 0 ]) asked.bytes_3_not_empty
+        let asked-bytes_3 = transport (λ i. let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 z.0 i in elim bytes_3 [ some it ↦ length it.now ≡ number_2 | none ↦ Unit {0} ]) asked.bytes_3
+        let n0 = nth_number a.models 0
+        typed ← typing 0 refl
+        is ← learn [ "0" ] (scalar_out _ _ _)
+        rewriting 0 refl (u32_is typed is)
+        let n1 = nth_number a.models 1
+        typed ← typing 1 refl
+        is ← learn [ "1" ] (scalar_out _ _ _)
+        rewriting 1 refl (u32_is typed is)
+        let s2 = inside (nth_lent (a.ghost.0 0) a.models a.values 2)
+        let lasts2 = outlives_nth a.ghost.0 1 B.witnesses.during 0 refl lasts
+        is2 ← learn [ "2" ] (measured s2)
+        let size2 : (span sent_bytes s2).size ≡ n1 * 1 = omega only asked-bytes_3
+        rewriting 2 refl case2.0
+        assigning refl
+        switching refl
+        assigning refl
+        typed ← typing_latest refl
+        let parts2 = slice_is shared_bytes sent_bytes s2
+          (declared_variants (K.has_types core_types.slice-RefSlice-head.id _ refl) (to_args [ int_type u8 ]) refl) typed is2
+        rewriting_latest refl parts2.0
+        _ ← invoking τ t (the_ptr G B (has the_ptr_use refl) partly) (as_slice shared_bytes sent_bytes s2) [] "field" refl
+          ⊑_static (passed_on B t _ suits) (calls_down B 1) itself
+        is ← obtain "field" itself
+        rewriting_latest refl is
+        past_copies refl
+        have [ "2" ] [ "sent" ] (alone)
+        have [] [ "filled" ] (itself)
+        let can = fact (makes_system_call "sched_setaffinity" (named "sched_setaffinity")) refl
+        answer ← performing [ "sent", "filled", "permit", "alive", "thread" ] "after" refl (by_intrinsic refl) (
+          lending can τ (own_right x.1 (a.ghost.1).1) [ with_u32 n0, sending_items (previous_u32 1) (span sent_bytes s2).start n1 ] ⦃allowed = (z.1).2 (system_call "sched_setaffinity" _) as_named⦄
+            [ n0, n1, 1 ] refl ((omega only asked-bytes_3_not_empty, parts2.1), tt) refl
+            can.stops (may_rest B t suits (z.1).1) [ (sends, s2) ] (cc only (size2)) tt ((lasts2, tt), tt) tt (may_append_as x.1 (a.ghost.1).1 z.1.0.1 (λ i. let number_1 = nth_number a.models 0 in let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 z.0 i in (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))))))
+        r ← obtain "after" itself
+        have [ "after" ] [ "permit", "ends", "alive", "thread" ] itself
+        receiving refl refl (int_typed _ answer r.1)
+        past_copies refl
+        returning refl
+        leaving [ "permit", "ends" ] refl (appending G _ (each_after []) answer r _ x.1 (a.ghost.1).1 λ π plain io. record { plain = transport⁻¹ (λ i. let number_1 = nth_number a.models 0 in let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 π i in specs.linux.Made (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))) [] (result_of answer)) plain; io = transport⁻¹ (λ i. let number_1 = nth_number a.models 0 in let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 π i in (it : specs.linux.Appends (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))) (a.ghost.1).1 (log_after io.0)) × specs.linux.Gave it.call [] (result_of answer)) io })
+      case2 ← learn [ "2" ] itself
+      let asked-bytes_3_not_empty = transport (λ i. let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 z.0 i in elim bytes_3 [ some _ ↦ 0 < number_2 | none ↦ number_2 ≡ 0 ]) asked.bytes_3_not_empty
+      let asked-bytes_3 = transport (λ i. let number_2 = nth_number a.models 1 in let bytes_3 = case2.1 z.0 i in elim bytes_3 [ some it ↦ length it.now ≡ number_2 | none ↦ Unit {0} ]) asked.bytes_3
+      let n0 = nth_number a.models 0
+      typed ← typing 0 refl
+      is ← learn [ "0" ] (scalar_out _ _ _)
+      rewriting 0 refl (u32_is typed is)
+      let n1 = nth_number a.models 1
+      typed ← typing 1 refl
+      is ← learn [ "1" ] (scalar_out _ _ _)
+      rewriting 1 refl (u32_is typed is)
+      let zero1 = asked-bytes_3_not_empty
+      rewriting 1 refl (is_zero zero1)
+      rewriting 2 refl case2.0
+      assigning refl
+      switching refl
+      assigning refl
+      have [] [ "sent" ] (itself)
+      have [] [ "filled" ] (itself)
+      let can = fact (makes_system_call "sched_setaffinity" (named "sched_setaffinity")) refl
+      answer ← performing [ "sent", "filled", "permit", "alive", "thread" ] "after" refl (by_intrinsic refl) (
+        lending can τ (own_right x.1 (a.ghost.1).1) [ with_u32 n0, sending_none (previous_u32 1) ] ⦃allowed = (z.1).2 (system_call "sched_setaffinity" _) as_named⦄
+          [ n0, 0, 0 ] refl tt refl
+          can.stops (may_rest B t suits (z.1).1) [] refl tt (tt, tt) tt (may_append_as x.1 (a.ghost.1).1 z.1.0.1 (λ i. let number_1 = nth_number a.models 0 in let number_2 = zero1 i in let bytes_3 = case2.1 z.0 i in (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))))))
+      r ← obtain "after" itself
+      have [ "after" ] [ "permit", "ends", "alive", "thread" ] itself
+      receiving refl refl (int_typed _ answer r.1)
+      past_copies refl
+      returning refl
+      leaving [ "permit", "ends" ] refl (appending G _ (each_after []) answer r _ x.1 (a.ghost.1).1 λ π plain io. record { plain = transport⁻¹ (λ i. let number_1 = nth_number a.models 0 in let number_2 = zero1 i in let bytes_3 = case2.1 π i in specs.linux.Made (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))) [] (result_of answer)) plain; io = transport⁻¹ (λ i. let number_1 = nth_number a.models 0 in let number_2 = zero1 i in let bytes_3 = case2.1 π i in (it : specs.linux.Appends (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))) (a.ghost.1).1 (log_after io.0)) × specs.linux.Gave it.call [] (result_of answer)) io })
 
   pub os-linux-sched_getaffinity-by_hand : goals.os-linux-sched_getaffinity
   os-linux-sched_getaffinity-by_hand G B x uses _ granted =

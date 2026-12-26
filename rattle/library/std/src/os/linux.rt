@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! Linux's system calls. Each function makes one, with Linux's arguments in Linux's order, and returns its
 //! answer. An answer from -4095 to -1 is minus an error's number. Any call may wait forever.
@@ -3150,6 +3151,25 @@ pub fn sched_getattr(number_1: u32, buffer_2: Option<&mut [u8]>, number_3: u32, 
 
 #[partial]
 #[unconfined]
+pub fn sched_setaffinity(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>) -> isize
+    requires bytes_3_not_empty { elim bytes_3 [ Some _ ↦ 0 < number_2 | None ↦ number_2 ≡ 0 ] }
+    requires bytes_3 { elim bytes_3 [ Some it ↦ length it.now ≡ number_2 | None ↦ ⊤ ] }
+    ensures { specs.linux.Made (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "sched_setaffinity") this-clauses run }
+
+    always io { specs.io.Own (specs.linux.Appends (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.linux.Appends (specs.linux.request "sched_setaffinity" [ number_1, number_2, specs.linux.flag bytes_3 ] (specs.linux.if_any bytes_3 (λ it. it.now))) io.old io.new)
+        × specs.linux.Gave it.call [] result
+    }
+{
+    let bytes_3_start = match bytes_3 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::sched_setaffinity(number_1, number_2, bytes_3_start) }
+}
+
+#[partial]
+#[unconfined]
 pub fn sched_getaffinity(number_1: u32, number_2: u32, buffer_3: &mut [u8]) -> isize
     requires buffer_3_not_empty { 0 < number_2 }
     requires buffer_3 { length buffer_3.old ≡ number_2 }
@@ -6230,6 +6250,9 @@ mod raw {
 
     #[system_call = "sched_getattr"]
     pub unsafe fn sched_getattr(number_1: u32, buffer_2: *mut u8, number_3: u32, number_4: u32) -> isize;
+
+    #[system_call = "sched_setaffinity"]
+    pub unsafe fn sched_setaffinity(number_1: u32, number_2: u32, bytes_3: *const u8) -> isize;
 
     #[system_call = "sched_getaffinity"]
     pub unsafe fn sched_getaffinity(number_1: u32, number_2: u32, buffer_3: *mut u8) -> isize;

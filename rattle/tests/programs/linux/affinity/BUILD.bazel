@@ -1,0 +1,12 @@
+# Copyright 2026 the Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# The interpreter has no processor affinity.
+program_test(
+    name = "affinity",
+    interpret = False,
+    output = "output",
+    deps = ["//library/std"],
+)

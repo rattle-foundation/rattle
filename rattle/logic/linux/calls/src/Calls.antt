@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by the Open Rattle contributors, 2026.
 
 -- Every call that the x86 model knows, and whether a program may make it.
 --
@@ -212,6 +213,8 @@ vetted = [
   ("sched_getparam", Sysno.sched_getparam, any_arguments),
   ("sched_getscheduler", Sysno.sched_getscheduler, any_arguments),
   ("sched_getattr", Sysno.sched_getattr, any_arguments),
+  -- It changes only which processors the calling thread runs on, never memory the program sees.
+  ("sched_setaffinity", Sysno.sched_setaffinity, tested),
   ("sched_getaffinity", Sysno.sched_getaffinity, any_arguments),
   ("sched_rr_get_interval", Sysno.sched_rr_get_interval, any_arguments),
   ("sched_get_priority_max", Sysno.sched_get_priority_max, any_arguments),
@@ -570,8 +573,7 @@ left_out = [
   -- It can't take O_NOCTTY, and `open` does all that it does.
   [ Sysno.creat ],
   -- With these a program could starve its own threads.
-  [ Sysno.sched_setscheduler, Sysno.sched_setattr, Sysno.sched_setparam, Sysno.sched_setaffinity,
-      Sysno.ioprio_set ],
+  [ Sysno.sched_setscheduler, Sysno.sched_setattr, Sysno.sched_setparam, Sysno.ioprio_set ],
   -- A security module may kill the process for any of these.
   [ Sysno.setuid, Sysno.setgid, Sysno.setreuid, Sysno.setregid, Sysno.setresuid, Sysno.setresgid,
       Sysno.setfsuid, Sysno.setfsgid, Sysno.setgroups ],

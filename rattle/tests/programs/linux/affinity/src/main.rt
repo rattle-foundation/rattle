@@ -1,0 +1,46 @@
+//! Pins this thread to its first allowed processor, and reads the setting back.
+
+#![dialect(Rust)]
+
+use std::os::linux;
+use std::thread;
+
+fn main() -> u8 {
+    let mut mask: [u8; 1024] = [0; 1024];
+    if linux::sched_getaffinity(0, 1024, &mut mask) < 0 {
+        return 101;
+    }
+
+    // The first processor the mask allows: the first non-zero byte, its lowest set bit.
+    let mut index = 0;
+    while index < 1024 && mask[index] == 0 {
+        index += 1;
+    }
+    if index == 1024 {
+        return 102;
+    }
+
+    // A new mask holding only that bit.
+    let mut only: [u8; 1024] = [0; 1024];
+    let byte = mask[index];
+    only[index] = byte & (!byte).wrapping_add(1);
+    println!("{}", linux::sched_setaffinity(0, 1024, Some(&only)));
+
+    let mut again: [u8; 1024] = [0; 1024];
+    linux::sched_getaffinity(0, 1024, &mut again);
+    let mut equal = true;
+    index = 0;
+    while index < 1024 {
+        if again[index] != only[index] {
+            equal = false;
+        }
+        index += 1;
+    }
+    println!("{}", equal);
+
+    match thread::available_parallelism() {
+        Ok(count) => println!("{}", count.get()),
+        Err(_) => return 103,
+    }
+    0
+}
