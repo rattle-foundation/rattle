@@ -9,7 +9,7 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 fail=0
 check() { if "${@:2}"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
 cat > "$t/tool" <<'TOOL'
-#!/bin/bash
+#!/usr/bin/env bash
 # the stand-in compiler: reads what is in the cache folder, then writes into it
 [ -e "$RATTLE_STEP_CACHE/planted" ] && echo planted > "$T_SAW"
 echo mine > "$RATTLE_STEP_CACHE/new.oantt"
@@ -60,7 +60,7 @@ check "the read-only old cache is gone" [ ! -e "$RATTLE_STEP_CACHE" ]
 chmod -R u+w "$RATTLE_STEP_CACHE" 2> /dev/null; rm -rf "$RATTLE_STEP_CACHE"
 
 # the argument words arrive as they are
-printf '#!/bin/bash\nprintf "%%s|" "$@" > "$T_SAW"\n' > "$t/echo"; chmod +x "$t/echo"
+printf '#!/usr/bin/env bash\nprintf "%%s|" "$@" > "$T_SAW"\n' > "$t/echo"; chmod +x "$t/echo"
 bash "$here/step_cache.sh" "$t/echo" "a b" --output 'x y.theorem'
 check "arguments pass through" [ "$(cat "$t/saw")" = "a b|--output|x y.theorem|" ]
 

@@ -334,7 +334,7 @@ class TwoBuilds(unittest.TestCase):
 
 
 # A bazel that knows two labels: //:a gives one file, //:b a folder and a link to a file.
-BAZEL = r"""#!/bin/bash
+BAZEL = r"""#!/usr/bin/env bash
 case " $* " in
   *" info "*) echo "$EX" ;;
   *" cquery "*) for a in "$@"; do [ "$a" = "//:a + //:b" ] && printf 'out/a\nout/tree\nout/link\n' && exit 0; done; exit 1 ;;
