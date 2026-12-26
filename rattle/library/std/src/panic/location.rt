@@ -5,8 +5,12 @@
 
 use core::marker::PhantomData;
 use core::panicking::{self, LocationText};
+use core::ptr;
 use core::str;
+use crate::alloc::Heap;
+use crate::boxed::Box;
 use crate::fmt::{self, Debug, Display, Formatter};
+use crate::sync::OnceLock;
 
 /// It holds its own text, like `src/main.rs:7:5`.
 #[derive(Clone, Copy)]
@@ -15,12 +19,55 @@ pub struct Location<'a> {
     file: PhantomData<&'a str>,
 }
 
+/// What `Location::caller` gave to one call, and the next one of the same list.
+struct Place {
+    call: panicking::Location,
+    location: Location<'static>,
+    next: OnceLock<Box<Place, Heap>>,
+}
+
+/// No static has a call's line and column, so the first run of a call adds its place here. The program has no more of
+/// them than it has calls that ask. They aren't in the program's own allocator, since that may ask too.
+static PLACES: [OnceLock<Box<Place, Heap>>; 64] = [const { OnceLock::new() }; 64];
+
 impl<'a> Location<'a> {
-    /// No static has the line and the column, so this is a value.
+    /// The same call always gives the same reference. A call's first run takes a lock, and memory from `Heap`. So a
+    /// child after `fork` can't call this, and a key of `access::thread_local!` whose destructor does needs
+    /// `#[uses(Global)]`.
+    #[partial]
     #[track_caller]
-    pub fn caller() -> Location<'static> {
+    pub fn caller() -> &'static Location<'static> {
+        let call = panicking::caller();
+        let list = match call {
+            panicking::Location::Unknown => 0,
+            panicking::Location::At(_, number) => (number >> 32) ^ number,
+        };
+        let mut slot = &PLACES[(list % 64) as usize];
+        loop {
+            let place = slot.get_or_init(|| {
+                let place = Place {
+                    call,
+                    location: Location::of(&call),
+                    next: OnceLock::new(),
+                };
+                Box::new_in(place, Heap)
+            });
+            if is_same(&place.call, &call) {
+                return &place.location;
+            }
+            slot = &place.next;
+        }
+    }
+
+    /// `caller` as a value, for a panic, which may not allocate.
+    #[track_caller]
+    pub(crate) fn of_caller() -> Location<'static> {
+        Location::of(&panicking::caller())
+    }
+
+    fn of(call: &panicking::Location) -> Location<'static> {
         Location {
-            text: panicking::caller().text(),
+            text: call.text(),
             file: PhantomData,
         }
     }
@@ -58,6 +105,16 @@ impl<'a> Location<'a> {
         let (front, column) = text.rsplit_once(':').unwrap_or((text, ""));
         let (file, line) = front.rsplit_once(':').unwrap_or((front, ""));
         (file, line, column)
+    }
+}
+
+fn is_same(left: &panicking::Location, right: &panicking::Location) -> bool {
+    match (*left, *right) {
+        (panicking::Location::Unknown, panicking::Location::Unknown) => true,
+        (panicking::Location::At(file, number), panicking::Location::At(other, second)) => {
+            ptr::eq(file, other) && number == second
+        }
+        _ => false,
     }
 }
 
