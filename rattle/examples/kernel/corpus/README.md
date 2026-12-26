@@ -33,7 +33,7 @@ file took longer than checking it.
 - `core/OwnConstructorNamedPrimTwin` and `core/UsersNameUnderPrimTwin` are accepted by `antt check`, and `antt-core` refuses them under either
   kernel: "no input may declare a name under Prim". `antt/docs/core-checker.md` states that rule of its inputs, so no kernel disagrees with another.
 - On 18 reject fixtures the two kernels name another kind for the same refusal, as `antt/docs/kernel/proved.md` says they may.
-- Four reject fixtures name no item in their header, so there the kind alone is compared.
+- On four reject fixtures `antt-core` names an item and the header names none, so there the kind alone is compared.
 - The mutants on which the three disagree are all of those two files, for the same reason.
 - `kernels/judge/tests/natives.core.antt` and `long_runs.core.antt` are inputs of the judge's own test program, whose lines `native N` no
   other reader takes. `antt` and `antt-core` answer `Parse`.
