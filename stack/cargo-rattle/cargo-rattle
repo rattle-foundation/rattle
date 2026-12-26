@@ -7519,8 +7519,9 @@ class Build:
             crate = self.project.crates[name]
             if crate.package.source != "path":
                 continue
+            deps = self.own_deps(crate)
             file = self.out / (name + ".lints")
-            key = self.key([name], ["lint"])
+            key = self.key([name] + deps, ["lint"])
             kept = read_regular(file, _LINTS_MOST) if self.is_fresh(file.name, key, [file]) else None
             denied = False
             if kept is not None:
@@ -7528,7 +7529,8 @@ class Build:
             else:
                 status, _, said = self.run(
                     [str(self.compiler.exe), "lint", "--crate-name", name] + self.target_flags()
-                    + self.project.feature_flags([name]) + ["--output", self.path(file), self.path(crate.root)])
+                    + self.project.feature_flags([name] + deps) + ["--output", self.path(file), self.path(crate.root)]
+                    + ["%s=%s" % (dep, self.path(self.project.crates[dep].root)) for dep in deps])
                 denied = any(m.group(1) == "error" for m in _LINT.finditer(said))
                 if status == 0:
                     self.remember(file.name, key, [file])
