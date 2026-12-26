@@ -1653,3 +1653,4 @@ files:
   - {"path": "antt/tools/agda2antt/README.md", "change": "edited", "why": "A symbolic link in the output tree is refused before anything there is written or removed"}
   - {"path": "rattle/bootstrap/notices.sh", "change": "edited", "why": "Each license and notice path stays whole when it is copied"}
   - {"path": "antt/tools/agda2antt/src/sample.rs", "change": "edited", "why": "sample copies the libraries into a new directory of its own"}
+  - {"path": "rattle/compiler/antt-facade/src/stacks.rs", "change": "edited", "why": "A parser that gets no thread of its own waits for one that runs, instead of aborting (#517)"}

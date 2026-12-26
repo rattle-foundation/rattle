@@ -34,13 +34,18 @@ const MOST_PARSERS: usize = 4;
 /// A caller holds one while its job runs, so a job mustn't call `on_large_stack` or begin a check.
 static PARSERS: [Mutex<Option<Parser>>; MOST_PARSERS] = [const { Mutex::new(None) }; MOST_PARSERS];
 
-/// Like `antt_terms::with_large_stack`, but if the system refuses the thread, it says so and aborts.
+/// Like `antt_terms::with_large_stack`, but if the system refuses a thread and none runs already, it says so and aborts.
 pub(crate) fn on_large_stack<T: Send + 'static>(
     work: impl FnOnce(StackBudget) -> T + Send + 'static,
 ) -> T {
     let mut held = hold_one();
     if held.is_none() {
         *held = start();
+    }
+    if held.is_none() {
+        // Another caller's thread will be free soon. The guard goes first, so that nothing waits for this one.
+        drop(held);
+        held = hold_a_parser();
     }
     let Some(parser) = &*held else {
         drop(held);
@@ -99,6 +104,19 @@ fn hold_one() -> MutexGuard<'static, Option<Parser>> {
     static TURN: AtomicUsize = AtomicUsize::new(0);
     let free = PARSERS.iter().find_map(|it| it.try_lock().ok());
     free.unwrap_or_else(|| lock(&PARSERS[TURN.fetch_add(1, Ordering::Relaxed) % MOST_PARSERS]))
+}
+
+/// Waits for the first slot that has a thread. If none has one, it gives the last, which is empty.
+fn hold_a_parser() -> MutexGuard<'static, Option<Parser>> {
+    let mut held = lock(&PARSERS[0]);
+    for parser in &PARSERS[1..] {
+        if held.is_some() {
+            break;
+        }
+        drop(held);
+        held = lock(parser);
+    }
+    held
 }
 
 /// The system may refuse the thread.
