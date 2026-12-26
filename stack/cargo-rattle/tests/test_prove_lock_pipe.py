@@ -23,13 +23,21 @@ class Pipe(test_prove.ProveBase):
         pipe = folder / "target/prove.lock"
         os.mkfifo(pipe)
 
+        ended = threading.Event()
+
         def read():  # after a while, so that a `prove` that waits ends, and the test fails and does not hang
-            time.sleep(5)
-            os.close(os.open(pipe, os.O_RDONLY | os.O_NONBLOCK))
-        threading.Thread(target=read, daemon=True).start()
+            if not ended.wait(5):
+                os.close(os.open(pipe, os.O_RDONLY | os.O_NONBLOCK))
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
         began = time.monotonic()
-        status, _, err = self.prove(folder)
-        self.assertLess(time.monotonic() - began, 4)
+        try:
+            status, _, err = self.prove(folder)
+        finally:  # else it opens the pipe when the folder is gone, and its traceback lands in another test
+            took = time.monotonic() - began
+            ended.set()
+            reader.join()
+        self.assertLess(took, 4)
         self.assertEqual(status, 1, err)
         self.assertIn("prove.lock", err)
         self.assertEqual(self.exec.steps(), [])
