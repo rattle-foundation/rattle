@@ -7039,28 +7039,35 @@ def plain_sources(package, folder):
     return sorted(found)
 
 
-def source_digest(project, order):
+def _crate_source_chunks(project, name):
+    """Read one crate's source files into ordered byte chunks for `source_digest`."""
+    crate = project.crates[name]
+    chunks = [("crate %s %s\n" % (name, crate.kind)).encode("utf-8")]
+    whole, told = Path(crate.package.folder).resolve(), {"."}
+    for rel, path in plain_sources(crate.package.folder, crate.folder / "src"):
+        # Where it and each folder on its path really are, too: a folder with two paths has its files in the
+        # hash at one of them only, and the other says no more than which folder it is.
+        new, at = [], Path(rel)
+        while at.as_posix() not in told:  # (each folder once, or a deep one takes the square of its depth)
+            told.add(at.as_posix())
+            new.append(at)
+            at = at.parent
+        chunks.append(b"%d\0" % len(new))
+        for at in new:
+            place = (crate.folder / "src" / at).resolve().relative_to(whole)
+            for part in (at, place):
+                chunks.append(part.as_posix().encode("utf-8", "surrogateescape") + b"\0")
+        chunks.append(b"folder" if path.is_dir() else sha256_file(path).encode("ascii"))
+    return chunks
+
+
+def source_digest(project, order, cache=None):
     """One hash of the sources of these crates: every file below each crate's `src/`. Each build asks for it
     before the compiler starts, so it is also where a source that `plain_sources` refuses stops one."""
     h = hashlib.sha256()
     for name in order:
-        crate = project.crates[name]
-        h.update(("crate %s %s\n" % (name, crate.kind)).encode("utf-8"))
-        whole, told = Path(crate.package.folder).resolve(), {"."}
-        for rel, path in plain_sources(crate.package.folder, crate.folder / "src"):
-            # Where it and each folder on its path really are, too: a folder with two paths has its files in the
-            # hash at one of them only, and the other says no more than which folder it is.
-            new, at = [], Path(rel)
-            while at.as_posix() not in told:  # (each folder once, or a deep one takes the square of its depth)
-                told.add(at.as_posix())
-                new.append(at)
-                at = at.parent
-            h.update(b"%d\0" % len(new))
-            for at in new:
-                place = (crate.folder / "src" / at).resolve().relative_to(whole)
-                for name in (at, place):
-                    h.update(name.as_posix().encode("utf-8", "surrogateescape") + b"\0")
-            h.update(b"folder" if path.is_dir() else sha256_file(path).encode("ascii"))
+        for chunk in (cache[name] if cache is not None else _crate_source_chunks(project, name)):
+            h.update(chunk)
     return h.hexdigest()
 
 
@@ -7142,6 +7149,10 @@ class Build:
                 compiler_word(crate.name, self.path(crate.root), self.project.folder, [])
         self.started = time.monotonic()
         self.announced = []
+        self.keys = {}
+        self.program_keys = {}
+        self.shared_keys = {}
+        self.sources_moved = False
         self.drop_links()
 
     def drop_links(self):
@@ -7224,17 +7235,56 @@ class Build:
         except OSError:
             return False
 
-    def remember(self, name, key, outputs):
+    def remember(self, name, key, outputs, order=None, extra=None):
+        # If any source moved while this command ran, leave no further record behind: a save that
+        # is later undone back to the snapshotted text must not let a later crate (or mark_foreign)
+        # record a fingerprint against stale intermediate output.
+        if self.sources_moved:
+            return
+        if order is not None and self.key(order, extra) != key:
+            self.sources_moved = True
+            return
         file = self.key_file(name)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(self.made(key, outputs))
 
-    def key(self, order, extra):
+    def key(self, order, extra, cache=None):
         h = hashlib.sha256()
-        for part in (self.compiler.identity(self.project), self.profile, source_digest(self.project, order),
+        for part in (self.compiler.identity(self.project), self.profile, source_digest(self.project, order, cache),
                      json.dumps(self.project.feature_flags(order)), json.dumps(extra)):
             h.update(part.encode("utf-8") + b"\0")
         return h.hexdigest()
+
+    def snapshot_keys(self, wanted, mode):
+        """Snapshot every cache key needed for `wanted` and its dependencies before the first
+        compiler runs, reading each selected crate's source files once."""
+        order = crate_order(self.project, wanted)
+        cache = {name: _crate_source_chunks(self.project, name) for name in order}
+        uptos = ("interface",) if mode == "interface" else (("bodies",) if mode == "check" else ("object",))
+        unchecked = ["unchecked"] if self.unchecked else []
+        for name in order:
+            below = [n for n in crate_order(self.project, [name]) if n != name]
+            for upto in uptos:
+                extra = [upto, "steps"] + unchecked
+                self.keys[(name, upto)] = self.key(below + [name], extra, cache)
+        if mode != "check" and mode != "interface":
+            for name in wanted:
+                crate = self.project.crates[name]
+                if crate.kind == "bin":
+                    target_order = crate_order(self.project, [name])
+                    self.program_keys[name] = self.key(target_order, ["program", name] + unchecked, cache)
+                elif getattr(self.args, "shared", False):
+                    target_order = crate_order(self.project, [name])
+                    self.shared_keys[name] = self.key(target_order, ["shared", name] + unchecked, cache)
+
+    def crate_key(self, name, upto):
+        """The key of one crate for the `steps` of `upto`, as this command knew it before the
+        first compiler ran (issue #538)."""
+        extra = [upto, "steps"] + (["unchecked"] if self.unchecked else [])
+        if (name, upto) not in self.keys:
+            below = [n for n in crate_order(self.project, [name]) if n != name]
+            self.keys[(name, upto)] = self.key(below + [name], extra)
+        return self.keys[(name, upto)]
 
     # one program, in one `rattle build`
     def build_program(self, crate):
@@ -7244,7 +7294,10 @@ class Build:
         order = crate_order(self.project, [crate.name])
         suffix = ".exe" if self.compiler.windows else ""
         final = self.out / (crate.name + suffix)
-        key = self.key(order, ["program", crate.name] + (["unchecked"] if self.unchecked else []))
+        extra = ["program", crate.name] + (["unchecked"] if self.unchecked else [])
+        key = self.program_keys.get(crate.name)
+        if key is None:
+            key = self.key(order, extra)
         if self.is_fresh(crate.name, key, [final]):
             return final
         self.out.mkdir(parents=True, exist_ok=True)
@@ -7294,7 +7347,7 @@ class Build:
         finally:
             if part.exists():
                 part.unlink()  # a stopped or failed build leaves no half of a program
-        self.remember(crate.name, key, [final])
+        self.remember(crate.name, key, [final], order, extra)
         return final
 
     # a program that calls the C library
@@ -7311,6 +7364,8 @@ class Build:
         return function if first == key and re.fullmatch(r"\w{1,200}", function) else None
 
     def mark_foreign(self, crate, key, function):
+        if self.sources_moved:
+            return
         file = self.foreign_marker(crate)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(key + "\n" + function, encoding="utf-8", newline="\n")
@@ -7387,7 +7442,10 @@ class Build:
                   file=sys.stderr)
             return False
         final = self.out / ("lib%s.so" % crate.name)
-        key = self.key(order, ["shared", crate.name] + (["unchecked"] if self.unchecked else []))
+        extra = ["shared", crate.name] + (["unchecked"] if self.unchecked else [])
+        key = self.shared_keys.get(crate.name)
+        if key is None:
+            key = self.key(order, extra)
         if self.is_fresh(final.name, key, [final]):
             self.shared_note(final)
             return True
@@ -7427,7 +7485,7 @@ class Build:
         if not ok:
             self.fail(crate)
             return False
-        self.remember(final.name, key, [final])
+        self.remember(final.name, key, [final], order, extra)
         self.shared_note(final)
         return True
 
@@ -7461,7 +7519,7 @@ class Build:
             crate = self.project.crates[name]
             below = [n for n in crate_order(self.project, [name]) if n != name]
             outs = {ext: self.out / (name + ext) for ext in (".rti", ".rtc", ".rtb", ".rtg", ".rto")}
-            key = self.key(below + [name], [upto, "steps"] + (["unchecked"] if self.unchecked else []))
+            key = self.crate_key(name, upto)
             wanted = [path for ext, path in outs.items()
                       if ext in (".rti", ".rtc") or (upto != "interface" and (ext != ".rto" or upto == "object"))]
             if self.is_fresh(name, key, wanted):
@@ -7503,7 +7561,8 @@ class Build:
                 if not self.compile(command):
                     self.fail(crate)
                     return False
-            self.remember(name, key, wanted)
+            self.remember(name, key, wanted, below + [name],
+                          [upto, "steps"] + (["unchecked"] if self.unchecked else []))
         return True
 
     def lint(self, order):
@@ -7531,7 +7590,7 @@ class Build:
                     + self.project.feature_flags([name]) + ["--output", self.path(file), self.path(crate.root)])
                 denied = any(m.group(1) == "error" for m in _LINT.finditer(said))
                 if status == 0:
-                    self.remember(file.name, key, [file])
+                    self.remember(file.name, key, [file], [name], ["lint"])
                 elif not denied:  # an older compiler, or a file that it cannot read: the crate itself checks
                     print("note: `rattle lint` could not run on `%s`, so none of its warnings are shown: %s"
                           % (name, (said.strip().splitlines() or ["it said nothing"])[0]), file=sys.stderr)
@@ -8630,6 +8689,7 @@ def run_build(args, mode):
     if getattr(args, "shared", False) and not any(job.project.crates[n].kind == "lib" for n in wanted):
         die("--shared makes a shared object of a library, and this package has none "
             "(a crate with src/lib.rt)")
+    job.snapshot_keys(wanted, mode)
     try:
         if mode == "check":
             order = crate_order(job.project, wanted)
@@ -8754,6 +8814,7 @@ def contract_lists(args):
     wanted = list(project.crates) if getattr(args, "all", False) else pick_targets(project, args, "check")
     order = crate_order(project, wanted)
     below = [name for name in order if any(name in job.own_deps(project.crates[other]) for other in order)]
+    job.snapshot_keys(below, "interface")
     if not job.steps(below, "interface"):
         return None, 0
     job.out.mkdir(parents=True, exist_ok=True)
@@ -12094,7 +12155,9 @@ def check_once(args, out_name="check"):
                 job.out = job.target / out_name
                 guard(job.project, job.out / ".fingerprint")
                 job.drop_links()
-            order = crate_order(job.project, pick_targets(job.project, args, "check"))
+            wanted = pick_targets(job.project, args, "check")
+            job.snapshot_keys(wanted, "check")
+            order = crate_order(job.project, wanted)
             res.ok = job.steps(order, "bodies") and job.lint(order)
     except SystemExit as stop:
         res.problem = _problem_text(stop.code)

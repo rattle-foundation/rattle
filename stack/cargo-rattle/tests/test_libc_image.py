@@ -335,6 +335,59 @@ class Failures(ForeignBase):
         self.assertEqual(code, 101)
         self.assertIn("core.rts is missing from the compiler package", err)
 
+    def test_a_source_saved_while_a_foreign_program_compiles_is_not_cached_as_fresh(self):
+        folder = self.two_crates("hello")
+        write(folder / "src/main.rt",
+              'unsafe extern "C" { fn getpid() -> i32; }\nfn main() { println!("{}", unsafe { getpid() }); }\n')
+        # First build completes cleanly and records the foreign marker.
+        code, _, err = self.build(folder)
+        self.assertEqual(code, 0, err)
+        app_b = folder / "crates/app_b/src/lib.rt"
+        old, new = "pub fn b() { a(1) }\n", "pub fn b() { a(2) }\n"
+        app_b.write_text(old, encoding="utf-8")
+        # Rebuild once to warm cache on `old`.
+        code, _, err = self.build(folder)
+        self.assertEqual(code, 0, err)
+        # Change `app_a` so it compiles, and save `app_b` while `app_a` compiles in `steps("object")`:
+        # `hello` must NOT be recorded under the new text, and the next build must recompile `app_b`
+        # and relink `hello`.
+        app_a = folder / "crates/app_a/src/lib.rt"
+        app_a.write_text("pub fn a() { 1 }\n", encoding="utf-8")
+        saved = []
+
+        def saving(command, cwd):
+            done = self.fake(command, cwd)
+            if command[1] == "bodies" and command[command.index("--crate-name") + 1] == "app_a" and not saved:
+                saved.append(1)
+                app_b.write_text(new, encoding="utf-8")
+            return done
+
+        with mock.patch.object(cargo_rattle, "run_compiler", saving):
+            code, _, err = self.build(folder)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(saved, [1])
+        self.fake.calls.clear()
+        code, _, err = self.build(folder)
+        self.assertEqual(code, 0, err)
+        self.assertIn("link", self.fake.tools())
+        self.assertIn("app_b", [c[c.index("--crate-name") + 1] for c, _ in self.fake.calls
+                                if c[1] in ("interface", "bodies", "object")])
+        # Undoing `app_b` back to the snapshotted text after a mid-build save must also rebuild.
+        app_b.write_text(old, encoding="utf-8")
+        app_a.write_text("pub fn a() { 2 }\n", encoding="utf-8")
+        saved.clear()
+        with mock.patch.object(cargo_rattle, "run_compiler", saving):
+            code, _, err = self.build(folder)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(saved, [1])
+        app_b.write_text(old, encoding="utf-8")
+        self.fake.calls.clear()
+        code, _, err = self.build(folder)
+        self.assertEqual(code, 0, err)
+        self.assertIn("link", self.fake.tools())
+        self.assertIn("app_b", [c[c.index("--crate-name") + 1] for c, _ in self.fake.calls
+                                if c[1] in ("interface", "bodies", "object")])
+
 
 class Windows(ForeignBase):
     windows = True

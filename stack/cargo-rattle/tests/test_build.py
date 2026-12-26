@@ -736,6 +736,160 @@ class Build(Base):
         self.assertEqual(code, 101)
         self.assertIn("could not compile `hello`", err)
 
+    def test_a_source_saved_while_an_earlier_crate_compiles_is_not_cached_as_fresh(self):
+        # #538: `app_b` uses `app_a`. If `app_a` is saved while `app_a` itself is being checked, the
+        # key of `app_b` must still be the one taken before the save, so the next check compiles
+        # `app_b` again against the new `app_a` instead of counting it as up to date.
+        folder = self.two_crates()
+        app_a = folder / "crates/app_a/src/lib.rt"
+        app_b = folder / "crates/app_b/src/lib.rt"
+        app_a.write_text("pub fn a(x: u8) {}\n", encoding="utf-8")
+        app_b.write_text("pub fn b() { a(1) }\n", encoding="utf-8")
+        saved = []
+
+        def saving(command, cwd):
+            done = self.fake(command, cwd)
+            if command[1] == "bodies" and command[command.index("--crate-name") + 1] == "app_a" and not saved:
+                saved.append(1)
+                app_a.write_text("pub fn a(x: u64) {}\n", encoding="utf-8")  # saved while `app_a` compiles
+            return done
+
+        with mock.patch.object(cargo_rattle, "run_compiler", saving):
+            code, _, err = self.run_in(folder, "check", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(saved, [1])
+        # The second check must recompile `app_b` (and `app_a`): the save happened during the first
+        # check, so neither crate's recorded key may claim the new text was already checked.
+        self.fake.calls.clear()
+        code, _, err = self.run_in(folder, "check", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c[1] for c, _ in self.fake.calls if c[1] in ("interface", "bodies")],
+                         ["interface", "bodies"] * 3)
+        self.assertEqual([c[c.index("--crate-name") + 1] for c, _ in self.fake.calls
+                          if c[1] in ("interface", "bodies")], ["app_a", "app_a", "app_b", "app_b", "app", "app"])
+        # And a third check, with nothing saved since, runs nothing.
+        self.fake.calls.clear()
+        code, _, err = self.run_in(folder, "check", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_a_source_saved_and_undone_before_a_dependent_crate_is_not_cached_as_fresh(self):
+        # Once `remember` observes that any source moved during the command, no later crate may
+        # record a fingerprint (even if the source is undone back to the snapshotted text before
+        # the dependent crate finishes, after reading the intermediate interface).
+        folder = self.two_crates()
+        app_b = folder / "crates/app_b/src/lib.rt"
+        original_b = "pub fn b() -> u8 { 7 }\n"
+        changed_b = "pub fn b() -> u16 { 7 }\n"
+        app_b.write_text(original_b, encoding="utf-8")
+        edited = []
+
+        def edit_then_undo(command, cwd):
+            crate = command[command.index("--crate-name") + 1]
+            if command[1] == "bodies" and crate == "app_a" and "edit" not in edited:
+                edited.append("edit")
+                app_b.write_text(changed_b, encoding="utf-8")
+            elif command[1] == "interface" and crate == "app" and "undo" not in edited:
+                edited.append("undo")
+                app_b.write_text(original_b, encoding="utf-8")
+            return self.fake(command, cwd)
+
+        with mock.patch.object(cargo_rattle, "run_compiler", edit_then_undo):
+            code, _, err = self.run_in(folder, "check", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(edited, ["edit", "undo"])
+
+        # The next check must recompile `app` as well as `app_b` because `app` was checked
+        # against the intermediate `app_b` interface.
+        self.fake.calls.clear()
+        code, _, err = self.run_in(folder, "check", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, err)
+        rebuilt = [c[c.index("--crate-name") + 1] for c, _ in self.fake.calls if c[1] in ("interface", "bodies")]
+        self.assertEqual(rebuilt, ["app_b", "app_b", "app", "app"])
+
+    def test_a_source_saved_while_an_earlier_crate_compiles_is_not_cached_as_fresh_for_a_library_build(self):
+        # The same save during `build --lib` must not leave `app_b` cached as fresh for the new text.
+        folder = self.two_crates()
+        # `build --lib` runs `steps` once per library: the first call compiles `app_a`, the second
+        # compiles `app_b` against `app_a`'s interface. The save lands during `app_a`'s compile, so
+        # `app_b`'s key must be the one taken before the save, not the new text.
+        app_a = folder / "crates/app_a/src/lib.rt"
+        saved = []
+
+        def saving(command, cwd):
+            done = self.fake(command, cwd)
+            if command[1] == "bodies" and command[command.index("--crate-name") + 1] == "app_a" and not saved:
+                saved.append(1)
+                app_a.write_text("pub fn a(x: u64) {}\n", encoding="utf-8")
+            return done
+
+        with mock.patch.object(cargo_rattle, "run_compiler", saving):
+            code, _, err = self.build(folder, "--lib")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(saved, [1])
+        self.fake.calls.clear()
+        code, _, err = self.build(folder, "--lib")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c[c.index("--crate-name") + 1] for c, _ in self.fake.calls
+                          if c[1] in ("interface", "bodies", "object")],
+                         ["app_a", "app_a", "app_a", "app_b", "app_b", "app_b"])
+
+    def test_a_save_that_is_undone_after_the_build_is_compiled_again(self):
+        folder = self.two_crates()
+        app_b = folder / "crates/app_b/src/lib.rt"
+        old, new = "pub fn b() { a(1) }\n", "pub fn b() { a(2) }\n"
+        app_b.write_text(old, encoding="utf-8")
+
+        def saving(command, cwd):
+            if command[1] == "bodies" and command[command.index("--crate-name") + 1] == "app_a":
+                app_b.write_text(new, encoding="utf-8")
+            return self.fake(command, cwd)
+
+        with mock.patch.object(cargo_rattle, "run_compiler", saving):
+            code, _, err = self.build(folder, "--lib")
+        self.assertEqual(code, 0, err)
+        app_b.write_text(old, encoding="utf-8")
+        self.fake.calls.clear()
+        code, _, err = self.build(folder, "--lib")
+        self.assertEqual(code, 0, err)
+        self.assertIn("app_b", [c[c.index("--crate-name") + 1] for c, _ in self.fake.calls])
+
+    def test_unselected_cyclic_crates_do_not_block_building_an_unrelated_program(self):
+        folder = self.project("app")
+        write(folder / "crates/cyc_a/src/lib.rt", "pub fn a() {}\n")
+        write(folder / "crates/cyc_b/src/lib.rt", "pub fn b() {}\n")
+        manifest = {"name": "app", "version": "0.1.0", "crates": {
+            "app": {"path": ".", "deps": ["std"]},
+            "cyc_a": {"path": "crates/cyc_a", "deps": ["std", "cyc_b"]},
+            "cyc_b": {"path": "crates/cyc_b", "deps": ["std", "cyc_a"]}}}
+        write(folder / "Rattle.json", json.dumps(manifest))
+        code, _, err = self.build(folder, "--bin", "app", "-q")
+        self.assertEqual(code, 0, err)
+
+    def test_snapshot_reads_each_selected_crate_source_once(self):
+        folder = self.two_crates()
+        real_sha = cargo_rattle.sha256_file
+        reads = []
+
+        def counting_sha(path):
+            reads.append(Path(path).resolve())
+            return real_sha(path)
+
+        seen_during_snapshot = {}
+        orig_snapshot = cargo_rattle.Build.snapshot_keys
+
+        def capture_snapshot(self_job, wanted, mode):
+            reads.clear()
+            orig_snapshot(self_job, wanted, mode)
+            seen_during_snapshot["reads"] = list(reads)
+
+        with mock.patch.object(cargo_rattle, "sha256_file", counting_sha), \
+                mock.patch.object(cargo_rattle.Build, "snapshot_keys", capture_snapshot):
+            code, _, err = self.build(folder, "--lib")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(seen_during_snapshot["reads"]), len(set(seen_during_snapshot["reads"])))
+        self.assertEqual(len(seen_during_snapshot["reads"]), 2)
+
     def test_a_package_by_path_is_built_before_the_program_and_announced(self):
         folder = self.project("hello", extra={"packages": {"extra": {"version": "1.2.3", "path": "../extra"}}})
         manifest = json.loads((folder / "Rattle.json").read_text())

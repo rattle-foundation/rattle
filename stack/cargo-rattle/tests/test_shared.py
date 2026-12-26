@@ -13,8 +13,9 @@ Run: python3 -m unittest discover -s tests -v
 import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from test_build import STD, Base, write
+from test_build import STD, Base, cargo_rattle, write
 from test_libc_image import ForeignBase
 
 
@@ -143,6 +144,40 @@ class Shared(ForeignBase):
         left = sorted(p.name for p in (folder / "target/debug").iterdir())
         self.assertNotIn("libtiny.so", left)
         self.assertEqual([n for n in left if n.startswith(".") and n != ".fingerprint"], [])
+
+    def test_a_source_saved_while_a_library_compiles_for_shared_is_not_cached_as_fresh(self):
+        folder = self.library()
+        lib = folder / "src/lib.rt"
+        old, new = lib.read_text(encoding="utf-8"), "pub fn changed() {}\n"
+        saved = []
+
+        def saving(command, cwd):
+            done = self.fake(command, cwd)
+            if command[1] == "bodies" and not saved:
+                saved.append(1)
+                lib.write_text(new, encoding="utf-8")
+            return done
+
+        with mock.patch.object(cargo_rattle, "run_compiler", saving):
+            code, _, err = self.build(folder, "--lib", "--shared")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(saved, [1])
+        self.fake.calls.clear()
+        code, _, err = self.build(folder, "--lib", "--shared")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fake.tools(), ["interface", "bodies", "object", "imports", "cc", "link"])
+        # Undoing back to the snapshotted text must also rebuild because nothing stale was recorded.
+        lib.write_text(old, encoding="utf-8")
+        with mock.patch.object(cargo_rattle, "run_compiler", lambda c, d: (
+                lib.write_text(new, encoding="utf-8") if c[1] == "bodies" else None,
+                self.fake(c, d))[1]):
+            code, _, err = self.build(folder, "--lib", "--shared")
+        self.assertEqual(code, 0, err)
+        lib.write_text(old, encoding="utf-8")
+        self.fake.calls.clear()
+        code, _, err = self.build(folder, "--lib", "--shared")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fake.tools(), ["interface", "bodies", "object", "imports", "cc", "link"])
 
 
 class OnWindows(ForeignBase):
