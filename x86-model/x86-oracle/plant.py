@@ -59,6 +59,31 @@ BUGS = [
      "Bits.sext 64 (Bits.ofBytes bits (← bytes (bits / 8)))", "Bits.sext 64 (Bits.ofBytes bits (← bytes (min (bits / 8) 2)))",
      "no answer: the model does not decode it, or not with this length"),
 ]
+VECTOR_BUGS = [
+    ("an SSE instruction clears the upper half of the register", "Insn/Simd/VecOperand.lean",
+     "if encoding == .legacy then readVec 512 v else pure 0#512", "if encoding != encoding then readVec 512 v else pure 0#512", "sse_"),
+    ("a VEX instruction keeps the upper half of the register", "Insn/Simd/VecOperand.lean",
+     "if encoding == .legacy then readVec 512 v else pure 0#512", "readVec 512 v", "vex_"),
+    ("a misaligned operand of an SSE instruction does not fault", "Insn/Simd/VecOperand.lean",
+     "when (!(← regs).mxcsr.allowsMisaligned) (requireAligned a 16)", "pure ()", "sse_"),
+    ("signed saturation stops one above the lowest number", "Arith/Lanes.lean",
+     "clamp (-Int.ofNat (2 ^ (w - 1)))", "clamp (-Int.ofNat (2 ^ (w - 1) - 1))", ""),
+    ("a tie is rounded away from zero", "Arith/Ieee.lean",
+     "(b == twice && a / b % 2 == 1)", "b == twice", ""),
+    ("a denormal result is flushed to zero by DAZ", "Arith/Ieee.lean",
+     "tiny && c.flushToZero", "tiny && c.denormalsAreZero", ""),
+    ("an unmasked operand exception does not hide those of rounding", "Insn/Simd/FloatEnv.lean",
+     "if early.all r.mxcsr.masked.get then raised else early", "raised", ""),
+    ("a gather zero-extends its indices", "Insn/Simd/MaskedMove.lean",
+     "let index := Bits.sext 64", "let index := Bits.zext 64", "vex_0f38"),
+]
+
+
+def forms_of(vectors):
+    """The forms with vectors, or those without."""
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "compare.py"), "--list"], capture_output=True, text=True,
+                       encoding="utf-8", check=True)
+    return ["--form", *(n for n in r.stdout.split() if n.startswith(("sse_", "vex_")) == vectors)]
 
 
 def look(program, *options):
@@ -77,7 +102,8 @@ def main():
             shutil.copytree(os.path.join(HERE, "..", *part), os.path.join(folder, *part))
         ours = os.path.join(folder, "x86-oracle")
         program = os.path.join(ours, ".lake", "build", "bin", "x86-oracle" + ".exe" * (os.name == "nt"))
-        for name, source, old, new, forms in BUGS:
+        for number, (name, source, old, new, forms) in enumerate(BUGS + VECTOR_BUGS):
+            vectors = number >= len(BUGS)
             path = os.path.join(folder, "x86", "lean", "X86", *source.split("/"))
             with open(path, encoding="utf-8", newline="") as f:
                 text = f.read()
@@ -90,21 +116,22 @@ def main():
             if b.returncode:
                 print(f"the model does not build with this bug: {name}\n{b.stdout[-3000:]}{b.stderr[-1000:]}", file=sys.stderr)
                 return 2
-            r, first = look(program)
+            r, first = look(program, *forms_of(vectors))
             case, _, what = first.partition("\n        ")
             hit = case.split(" in ")[-1].split(":")[0]
             ok = r.returncode == 1 and first and (re.search(forms, hit) or forms and forms == what)
-            again, in_row = look(program, "--form", *ROWS)
             found += bool(ok)
-            in_rows += again.returncode == 1 and bool(in_row)
-            print(f"{'FOUND ' if ok else 'MISSED'}  {name}\n        exit {r.returncode}; {first or 'no difference'}\n"
-                  f"        in a row of instructions: exit {again.returncode}; {in_row or 'no difference'}", flush=True)
+            print(f"{'FOUND ' if ok else 'MISSED'}  {name}\n        exit {r.returncode}; {first or 'no difference'}", flush=True)
+            if not vectors:
+                again, in_row = look(program, "--form", *ROWS)
+                in_rows += again.returncode == 1 and bool(in_row)
+                print(f"        in a row of instructions: exit {again.returncode}; {in_row or 'no difference'}", flush=True)
             with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
-    print(f"{found} of {len(BUGS)} planted bugs found, {in_rows} of them also in a row of instructions")
+    print(f"{found} of {len(BUGS + VECTOR_BUGS)} planted bugs found, {in_rows} of them also in a row of instructions")
     if not in_rows:
         print("the forms with several instructions noticed none")
-    return 0 if found == len(BUGS) and in_rows else 1
+    return 0 if found == len(BUGS + VECTOR_BUGS) and in_rows else 1
 
 
 if __name__ == "__main__":

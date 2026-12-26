@@ -8,6 +8,8 @@
 
 For each form (a mnemonic with an operand shape, say `add_rr`) it makes N random cases from the seed,
 runs them on both, and compares the exception, the six status flags, the registers, 32 bytes of memory and RIP.
+A form with vectors (`sse_0f`) is all instructions of an opcode map, with fewer cases for each, and compares
+MXCSR and the vector registers too.
 It asks the model twice:
 - held to the manual of the processor's vendor. A flag that this leaves open may have either value, and
   the report counts those by form;
@@ -31,7 +33,8 @@ NUMBERS = [n for n in range(16) if n != 4]  # RSP is only the stack pointer; 0 s
 # end of a page and 16 at the start of the next. A state is the 16 registers, then this window as four numbers, and
 # after the instruction also RIP.
 CODE, WINDOW, WORDS = 0x20000000, 0x20010FF0, 4
-NAMES += [f"[{WINDOW + 8 * n:#x}]" for n in range(WORDS)] + ["rip"]
+NAMES += [f"[{WINDOW + 8 * n:#x}]" for n in range(WORDS)] + ["rip", "mxcsr"]
+NAMES += [f"ymm{n}[{64 * k + 63}:{64 * k}]" for n in range(16) for k in range(4)]
 # Where a jump may land: around the instruction, or in a page that only an offset of 32 bits or a full address reaches.
 # cpu.c needs PAD bytes there and after the instruction.
 AROUND, FAR_PAGE, HIGH_PAGE = (CODE - 0x10000, 0x20000), (0x90000000, 0x1000), (0x345678900000, 0x1000)
@@ -167,19 +170,21 @@ class Mem:
         parts += [f"{NAMES[self.index]}*{1 << self.shift}"] if self.index is not None else []
         parts += [f"{self.disp:#x}"] if self.disp or not parts else []
         how = "rip-relative " * (self.kind == "rip") + "32-bit " * self.narrow
-        return f"{ {8: 'byte', 16: 'word', 32: 'dword', 64: 'qword'}[self.size]} {how}[{' + '.join(parts)}]"
+        size = {8: "byte", 16: "word", 32: "dword", 64: "qword", 128: "xmmword", 256: "ymmword"}[self.size]
+        return f"{size} {how}[{' + '.join(parts)}]"
 
 
 class Case:
-    def __init__(self, form, code, text, regs, flags, land=0, starts=(0,)):
-        """`land` is where the instruction may jump to, or 0. `starts` is where in `code` each instruction starts."""
-        self.starts = starts
+    def __init__(self, form, code, text, regs, flags, land=0, starts=(0,), vectors=()):
+        """`land` is where the instruction may jump to, or 0. `starts` is where in `code` each instruction starts.
+        `vectors` is MXCSR and then four numbers for each vector register, or empty."""
+        self.starts, self.vectors = starts, list(vectors)
         self.form, self.code, self.text, self.regs, self.flags, self.land = form, code, text, regs, flags, land
 
     def line(self):
         ends = [*self.starts[1:], len(self.code)]
         code = ".".join(self.code[a:b].hex() for a, b in zip(self.starts, ends, strict=True))
-        return f"{code} {self.land:x} {self.flags:x} " + " ".join(f"{r:x}" for r in self.regs)
+        return f"{code} {self.land:x} {self.flags:x} " + " ".join(f"{r:x}" for r in self.regs + self.vectors)
 
 
 def number(size):
@@ -664,6 +669,169 @@ rows("row_loop", with_loop, kept=[1])
 rows("row_call", with_call)
 
 
+class Encoding:
+    """One way to write a vector instruction, as `x86-oracle encodings` prints it."""
+
+    def __init__(self, line):
+        rule, first, count, self.kind, self.prefix, self.w, long, digit, modrm, self.place = line.split()
+        self.rule, self.first, self.count, self.long = int(rule), int(first, 16), int(count), int(long)
+        self.digit = None if digit == "-" else int(digit)
+        self.modrm = None if modrm == "-" else int(modrm, 16)
+        self.escape = {0xF: b"\x0F", 0xF38: b"\x0F\x38", 0xF3A: b"\x0F\x3A"}.get(self.first >> 8)
+
+    def form(self):
+        return self.kind + "_" + (self.escape.hex() if self.escape else f"map{self.first >> 8}")
+
+    def __str__(self):
+        parts = [f"{self.first:X}", {"sse": "SSE", "vex": f"VEX.{256 if self.long else 128}"}[self.kind], self.prefix.upper()]
+        parts += [f"W{self.w}"] * (self.w != "-") + [f"/{self.digit}"] * (self.digit is not None)
+        return " ".join(parts + [{"r": "register", "m": "memory", "-": ""}[self.place]]).strip()
+
+
+# RCP and RSQRT with their scalar forms: the manual only bounds the error, and the model then gives one exact result.
+ESTIMATES = (0xF52, 0xF53)
+OUTSIDE = "it reaches memory outside the window"  # as in Main.lean
+VECTOR_FORMS = ["sse_0f", "sse_0f38", "sse_0f3a", "vex_0f", "vex_0f38", "vex_0f3a", "vex_map5", "vex_map6", "vex_map7"]
+
+
+def float_number(size):
+    """A floating-point number of 16, 32 or 64 bits: a special one, one near 1, or any."""
+    fraction = {16: 10, 32: 23, 64: 52}[size]
+    ones, one = (1 << size - 1 - fraction) - 1, (1 << size - 2 - fraction) - 1  # the exponents of infinity and of 1
+    exponent, low = rnd.choice([(0, 0), (0, 1), (0, (1 << fraction) - 1), (1, 0), (ones - 1, (1 << fraction) - 1), (ones, 0),
+                                (ones, 1 << fraction - 1), (ones, 1), (one, 0), (one, 1 << fraction - 1),
+                                (one + rnd.randint(-3, 3), rnd.getrandbits(fraction)),
+                                (one + rnd.randint(0, min(66, one)), rnd.getrandbits(fraction)),
+                                (rnd.randrange(ones), rnd.getrandbits(fraction))])
+    return rnd.getrandbits(1) << size - 1 | exponent << fraction | low
+
+
+def vector():
+    """256 bits as four numbers, in lanes of one size."""
+    size = rnd.choice([8, 16, 32, 32, 64, 64])
+    make = number if size == 8 or rnd.random() < .4 else float_number
+    all_lanes = sum(make(size) << at for at in range(0, 256, size))
+    return [all_lanes >> 64 * n & (1 << 64) - 1 for n in range(4)]
+
+
+def control():
+    """MXCSR: as a program starts with it, or with any rounding, flags that are set, and some exceptions unmasked. Its bit
+    17 stays 0, since only AMD has it."""
+    if rnd.random() < .4:
+        return 0x1F80
+    masks = sum(1 << 7 + n for n in range(6) if rnd.random() < .9)
+    return masks | rnd.randrange(4) << 13 | (rnd.random() < .2) << 6 | (rnd.random() < .2) << 15 | rnd.getrandbits(6)
+
+
+def gathered(e, regs, vectors, w, mask):
+    """ModRM without the register field and SIB for a gather, the bits for the prefix, and whether each lane has an address
+    in the window. It has unless the index register is also `mask`, which picks lanes by their highest bits."""
+    base, index, shift = rnd.choice([n for n in NUMBERS if n & 7 != 5]), rnd.randrange(16), rnd.randrange(4)
+    size, wide = 64 if e.first & 1 else 32, 64 if w else 32  # of an index and of a lane
+    at = rnd.randint(0, 8 * WORDS - wide // 8)
+    regs[base] = WINDOW + at
+    lanes = [rnd.randint(-(at >> shift), 8 * WORDS - wide // 8 - at >> shift) % (1 << size) for _ in range(256 // size)]
+    picked = [rnd.getrandbits(1) << wide - 1 | rnd.getrandbits(wide - 1) for _ in range(256 // wide)]
+    for n, values, lane in (index, lanes, size), (mask, picked, wide):
+        x = sum(v << lane * i for i, v in enumerate(values))
+        vectors[1 + 4 * n:5 + 4 * n] = [x >> 64 * i & (1 << 64) - 1 for i in range(4)]
+    return bytes([4, shift << 6 | (index & 7) << 3 | base & 7]), index >> 3 << 1 | base >> 3, index != mask
+
+
+def candidate(e):
+    """A case for the encoding `e`, perhaps one that is no instruction or reaches other memory, and whether it is known to
+    stay in the window, as an operand of up to 32 bytes at its start does. The code ends with a byte that may be too much,
+    since only the model knows here whether the instruction has a constant."""
+    regs, vectors = registers(), [control()] + [x for _ in range(16) for x in vector()]
+    opcode = bytes([(e.first + rnd.randrange(e.count)) & 0xFF])
+    gather = e.kind == "vex" and 0xF3890 <= e.first <= 0xF3893
+    in_memory = not gather and e.modrm is None and (e.place == "m" or e.place == "-" and rnd.random() < .5)
+    third = rnd.choice([0, rnd.randrange(16)])  # VEX.vvvv; an instruction with two operands needs 0
+    w = rnd.getrandbits(1) if e.w == "-" else int(e.w)
+    if gather:
+        address, extended, inside = gathered(e, regs, vectors, w, third)
+    elif in_memory:
+        rm = Mem(regs, rnd.choice([8, 32, 64, 128, 256, 256, 256]))
+        while rm.kind == "rip":  # that counts from the end of the instruction, which is not known yet
+            rm = Mem(regs, rm.size)
+        inside = rm.at == 0
+        if rnd.random() < .7:
+            regs[16:] = vector()
+    else:
+        inside = e.first != 0xFF7
+        rm = Reg(rnd.randrange(16) if e.modrm is None else e.modrm & 7, 64)
+    reg = rnd.randrange(16) if e.digit is None else e.digit
+    if e.modrm is not None:
+        reg = e.modrm >> 3 & 7
+    if not gather:
+        extended = rm.rex()
+    if e.kind == "sse":
+        rex = w << 3 | reg >> 3 << 2 | extended
+        start = {"66": b"\x66", "F3": b"\xF3", "F2": b"\xF2"}.get(e.prefix, b"")
+        start += (bytes([0x40 | rex]) if rex or rnd.random() < .1 else b"") + e.escape
+    else:
+        low = (third ^ 15) << 3 | e.long << 2 | ["np", "66", "F3", "F2"].index(e.prefix)
+        high = (reg >> 3 ^ 1) << 7
+        if e.escape == b"\x0F" and not w and not extended and rnd.random() < .5:
+            start = bytes([0xC5, high | low])
+        else:
+            number_of_map = {b"\x0F": 1, b"\x0F\x38": 2, b"\x0F\x3A": 3}.get(e.escape, e.first >> 8)
+            start = bytes([0xC4, high | (extended ^ 3) << 5 | number_of_map, w << 7 | low])
+    start = b"\x67" * (in_memory and rm.narrow) + start + opcode
+    if gather:
+        code = start + bytes([address[0] | (reg & 7) << 3, address[1]])
+    elif in_memory:
+        code = start + rm.modrm(reg, 0)
+    else:
+        code = start + (rm.modrm(reg, 0) if e.modrm is None else bytes([e.modrm]))
+    if e.first == 0xFF7:  # MASKMOVDQU stores where RDI says
+        regs[7] = WINDOW + rnd.randint(0, 8 * WORDS - 16)
+    # A register 4 may be RSP, which cpu.c only leaves alone if it is not 0.
+    if 4 in (reg, third) or not in_memory and not gather and rm.number == 4:
+        regs[4] = number(64) or 1
+    other = "gather" if gather else rm if in_memory else rm.number
+    text = f"{e}, opcode {opcode.hex()}, reg {reg}, rm {other}, vvvv {third}, W{w}"
+    code += bytes([rnd.getrandbits(rnd.choice([2, 3, 5, 8]))])
+    return Case(e.form(), code, text, regs, flags(), vectors=vectors), inside
+
+
+def vector_cases(oracle, name, cpuid, forms, count, seed):
+    """`count` cases for each encoding of these forms that the processor has. The model says which candidates are
+    instructions that stay in registers and the window; no others can run. The cases, and for each encoding with fewer
+    than `count` how many it has and why the last candidate was left out."""
+    r = run([oracle, "encodings", name, cpuid], [])
+    if r.returncode:
+        raise HarnessError(f"the model does not list its encodings: status {r.returncode}\n{r.stderr[-500:]}")
+    left = [e for e in map(Encoding, r.stdout.splitlines()) if e.form() in forms]
+    missing = [(e, 0, "the manual only bounds the error") for e in left if e.first in ESTIMATES]
+    left = [e for e in left if e.first not in ESTIMATES]
+    rnd.seed(f"{seed}/vectors/" + "/".join(forms))
+    got, why = {e: [] for e in left}, {}
+    for _ in range(12):
+        tried = [(e, *candidate(e)) for e in left for _ in range(2 * (count - len(got[e])) + 4)]
+        if not tried:
+            break
+        lengths = run([oracle, "length", name, cpuid], [], "".join(c.code.hex() + "\n" for _, c, _ in tried)).stdout.split()
+        if len(lengths) != len(tried):
+            raise HarnessError(f"the model gave {len(lengths)} lengths for {len(tried)} candidates")
+        for (_, c, _), length in zip(tried, lengths, strict=True):
+            c.code = c.code[:int(length)]
+        why.update({e: "the model does not decode it" for e, c, _ in tried if not c.code and e not in why})
+        tried = [x for x in tried if x[1].code]
+        for (e, c, inside), m in zip(tried, on_model(oracle, name, cpuid, [c for _, c, _ in tried]), strict=True):
+            if m == OUTSIDE and inside and len(got[e]) < count:
+                got[e].append(c)  # the model is wrong, which the comparison then shows
+            elif isinstance(m, str):
+                why[e] = m
+            elif c.regs[4] and m[0] != "none":
+                why[e] = "it faults with a stack pointer of its own"
+            elif m[3][0][0] == e.rule and len(got[e]) < count:
+                got[e].append(c)
+        left = [e for e in left if len(got[e]) < count]
+    missing += [(e, len(got[e]), why.get(e, "another rule decodes it")) for e in left]
+    return [c for cases in got.values() for c in cases], missing
+
+
 def build(cc, folder):
     out = os.path.join(folder, "cpu.exe")
     # Without that option a compiler may ask for a shadow stack, on which the cases with CALL and RET would fault.
@@ -677,24 +845,32 @@ def build(cc, folder):
     return out
 
 
-def run(command, cases):
+def run(command, cases, text=None):
+    """`text` is the input, if that is not the cases."""
     try:
-        return subprocess.run(command, input="".join(c.line() + "\n" for c in cases), capture_output=True, text=True)
+        return subprocess.run(command, input=text or "".join(c.line() + "\n" for c in cases), capture_output=True, text=True)
     except OSError as e:
         raise HarnessError(f"{command[0]} does not run: {e}")
 
 
-def on_processor(cc, cases):
-    """The name of the processor, and for each case the exception, then the flags, the registers, the memory and RIP."""
-    with tempfile.TemporaryDirectory() as folder:
-        r = run([build(cc, folder)], cases)
+def about(program):
+    """The name of the processor, and what CPUID reports."""
+    name, cpuid = run([program], []), run([program, "cpuid"], [])
+    if name.returncode or cpuid.returncode or not cpuid.stdout.strip():
+        raise HarnessError(f"cpu.c does not name the processor: status {name.returncode} and {cpuid.returncode}")
+    return name.stdout.strip(), cpuid.stdout.strip()
+
+
+def on_processor(program, cases):
+    """For each case the exception, then the flags, the registers, the memory, RIP, and with vectors MXCSR and them."""
+    r = run([program], cases)
     lines = r.stdout.splitlines()
     if r.returncode or len(lines) != len(cases) + 1:
         at = len(lines) - 1
         case = f"{cases[at].code.hex()}  {cases[at].text}" if 0 <= at < len(cases) else "none"
         raise HarnessError(f"the processor stopped after {max(at, 0)} of {len(cases)} cases, status {r.returncode}; "
                            f"the next was {case}\n{r.stderr[-500:]}")
-    return lines[0], [(line.split()[0], [int(x, 16) for x in line.split()[1:]]) for line in lines[1:]]
+    return [(line.split()[0], [int(x, 16) for x in line.split()[1:]]) for line in lines[1:]]
 
 
 def held_to(oracle, processor, chip):
@@ -718,13 +894,15 @@ def rules_of(oracle):
     return [(int(count), text) for count, text in rules]
 
 
-def on_model(oracle, name, cases):
+def on_model(oracle, name, cpuid, cases):
     """For each case the exception, the bits that are 1 in every outcome, those that are in some, and the rule with the
     opcode that it has of it, or why there is no answer."""
+    if not cases:
+        return []
     size = -(-len(cases) // (os.cpu_count() or 1))  # one model for each core
     parts = [cases[i:i + size] for i in range(0, len(cases), size)]
     with ThreadPoolExecutor(len(parts)) as pool:
-        done = list(pool.map(lambda part: run([oracle, name], part), parts))
+        done = list(pool.map(lambda part: run([oracle, name, cpuid], part), parts))
     lines = []
     for part, r in zip(parts, done, strict=True):
         got = r.stdout.splitlines()
@@ -739,9 +917,9 @@ def on_model(oracle, name, cases):
             continue
         rules, exception, *x = line.split()
         x = [int(n, 16) for n in x]
-        half = 1 + 16 + WORDS + 1
-        if len(x) != 2 * half:
-            raise HarnessError(f"the model gave {len(x)} numbers in place of {2 * half}: {line[:200]}")
+        half = len(x) // 2
+        if len(x) != 2 * (1 + 16 + WORDS + 1) and len(x) != 2 * (1 + len(NAMES)):
+            raise HarnessError(f"the model gave {len(x)} numbers: {line[:200]}")
         answers.append((exception, x[:half], x[half:], [tuple(map(int, rule.split("."))) for rule in rules.split(",")]))
     return answers
 
@@ -754,7 +932,7 @@ def differences(real, answer):
     (raised, real), (expected, every, some, _) = real, answer
     wrong = [f"exception: processor {raised}, model {expected}"] * (raised != expected)
     wrong += [f"{NAMES[i]}: processor {real[1 + i]:#x}, model {every[1 + i]:#x}" + (" (or more)" if every[1 + i] != some[1 + i] else "")
-              for i in range(16 + WORDS + 1) if every[1 + i] & ~real[1 + i] or real[1 + i] & ~some[1 + i]]
+              for i in range(len(real) - 1) if every[1 + i] & ~real[1 + i] or real[1 + i] & ~some[1 + i]]
     free = every[0] ^ some[0]
     wrong += [f"{name}: processor {int(bool(real[0] & bit))}, model {int(bool(every[0] & bit))}"
               for name, bit in FLAGS.items() if not free & bit and (real[0] ^ every[0]) & bit]
@@ -766,12 +944,13 @@ def show(state):
     return f"flags {names}\n    " + " ".join(f"{name}={x:#x}" for name, x in zip(NAMES, state[1:]))
 
 
-def report(name, forms, count, cases, real, answers, limit):
+def report(name, forms, cases, real, answers, limit):
     """Prints what differs and the counts by form. The number of cases that differ."""
     bad, open_flags, shown = dict.fromkeys(forms, 0), {n: {} for n in forms}, 0
-    faults = dict.fromkeys(forms, 0)
+    faults, count = dict.fromkeys(forms, 0), dict.fromkeys(forms, 0)
     for c, r, m in zip(cases, real, answers, strict=True):
         wrong, free, more = differences(r, m)
+        count[c.form] += 1
         faults[c.form] += r[0] != "none"
         for flag, bit in FLAGS.items():
             if free & bit:
@@ -791,8 +970,10 @@ def report(name, forms, count, cases, real, answers, limit):
     total = sum(bad.values())
     print(f"model of {name}: {len(cases) - total} of {len(cases)} cases agree")
     for n in forms:
+        if not count[n]:  # no encoding that this processor has
+            continue
         free = ", ".join(f"{k} {v}" for k, v in open_flags[n].items())
-        print(f"  {n:11} {count - bad[n]:6} agree" + (f", {bad[n]} differ" if bad[n] else "")
+        print(f"  {n:11} {count[n] - bad[n]:6} agree" + (f", {bad[n]} differ" if bad[n] else "")
               + (f"; faults: {faults[n]}" if faults[n] else "") + (f"; open: {free}" if free else ""))
     return total
 
@@ -831,26 +1012,44 @@ def main():
     p.add_argument("--unreached", action="store_true", help="name the rules that no case reached, too")
     a = p.parse_args()
     if a.list:
-        print("\n".join(FORMS))
+        print("\n".join([*FORMS, *VECTOR_FORMS]))
         return 0
-    names = a.form or list(FORMS)
-    unknown = [n for n in names if n not in FORMS]
+    names = a.form or [*FORMS, *VECTOR_FORMS]
+    unknown = [n for n in names if n not in FORMS and n not in VECTOR_FORMS]
     if unknown or a.count < 1:
         raise HarnessError(f"no form {unknown[0]}; --list shows them" if unknown else "--count must be 1 or more")
     if not os.path.exists(a.oracle):
         raise HarnessError(f"there is no {a.oracle}: run `lake build` in {HERE}")
-    cases = []
+    cases, oracle, missing = [], os.path.abspath(a.oracle), []
     for n in names:
-        rnd.seed(f"{a.seed}/{n}")  # so the cases of a form do not depend on which others run
-        cases += [FORMS[n]() for _ in range(a.count)]
-    processor, real = on_processor(a.cc, cases)
-    print(f"processor: {processor}\nseed {a.seed}, {a.count} cases for each of {len(names)} forms")
-    oracle = os.path.abspath(a.oracle)
-    held = held_to(oracle, processor, a.chip)
+        if n in FORMS:
+            rnd.seed(f"{a.seed}/{n}")  # so the cases of a form do not depend on which others run
+            cases += [FORMS[n]() for _ in range(a.count)]
+    with tempfile.TemporaryDirectory() as folder:
+        program = build(a.cc, folder)
+        processor, cpuid = about(program)
+        held = held_to(oracle, processor, a.chip)
+        each = max(8, a.count // 50)
+        basic = next(int(leaf.split(".")[4], 16) for leaf in cpuid.split(",") if leaf.startswith("1.0."))
+        avx = basic >> 27 & basic >> 28 & 1
+        if not avx:
+            print("no vectors are compared, since the processor has no AVX or the system does not enable it")
+        for n in names:
+            if avx and n in VECTOR_FORMS:
+                more, few = vector_cases(oracle, held[0], cpuid, [n], each, a.seed)
+                cases += more
+                missing += few
+        real = on_processor(program, cases)
+    print(f"processor: {processor}\n"
+          f"seed {a.seed}, {a.count} cases for each form, or {each} for each encoding of a vector form")
     if len(held) == 1:
         print("the model does not describe this family, so only the manual is compared")
-    answers = [on_model(oracle, h, cases) for h in held]
-    bad = [report(h, names, a.count, cases, real, m, a.show) for h, m in zip(held, answers)]
+    answers = [on_model(oracle, h, cpuid, cases) for h in held]
+    bad = [report(h, names, cases, real, m, a.show) for h, m in zip(held, answers)]
+    if missing:
+        print(f"{len(missing)} encodings of vector instructions have fewer than {each} cases:")
+        for e, n, why in missing:
+            print(f"  {str(e):40} {n:4} cases: {why}")
     report_rules(held[0], rules_of(oracle), cases, answers[0], a.unreached)
     return 1 if any(bad) else 0
 
