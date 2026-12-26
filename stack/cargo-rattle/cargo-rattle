@@ -85,6 +85,7 @@ import math
 import os
 import posixpath
 import re
+import shlex
 import shutil
 import stat
 import struct
@@ -13375,7 +13376,11 @@ _WSL_FIX = ("proofs need Linux: run `wsl --install` in PowerShell, unpack the Li
             "from %s inside it, and run cargo rattle there" % _INSTALL_URL)
 _FOLDER_FIX = "run this from a folder that exists and that you can read, and check that your home folder is there"
 _DOCTOR_SECONDS = 180  # one step of the trial package; a step that takes longer is a hang
-_MIN_FREE_MEMORY = 1536 << 20  # the proof of the smallest package peaks at about 1.15 GiB
+# What the proof of the smallest package peaks at. Said once here, so that the floor below and the
+# sentence that `_LOW_MEMORY` prints cannot drift apart again: the floor used to read 1.5 GiB, this
+# comment 1.15 GiB and the printed sentence 1.2 GiB, three numbers for one fact.
+_PROOF_PEAK_GIB = 1.15
+_MIN_FREE_MEMORY = 1536 << 20  # the peak above, with room for the rest of the system
 
 
 def _doctor_check_compiler(compiler, compiler_error=None):
@@ -13420,7 +13425,7 @@ def _doctor_check_mac_package(compiler):
     if _quarantined(compiler.exe):
         return ("error", "Mac package", "macOS has marked the compiler as downloaded from the internet",
                 "run `%s` once; the install script and Homebrew never set this mark, a browser download does"
-                % (QUARANTINE_FIX % folder))
+                % (QUARANTINE_FIX % shlex.quote(str(folder))))
     return "ok", "Mac package", "the library is beside the compiler, and nothing is quarantined", None
 
 
@@ -13511,6 +13516,20 @@ def _doctor_check_avx2():
         return "skip", "AVX2", "cannot read /proc/cpuinfo", None
 
 
+_XCODE_FIX = "xcode-select --install"
+
+
+def _c_compiler_fix(found):
+    """What to do about a `cc` that is there but does not work. On a Mac that is almost always the
+    command line tools: /usr/bin/cc is on every install and is a stub that fails until they are
+    there, so a Mac without them never reaches the `not found` arm below -- it lands here, and this
+    is the only place that can tell it about `xcode-select`."""
+    if IS_MAC:
+        return _XCODE_FIX
+    # Left as it was, bare: this is prose and not a command, like the two AnTT ones below it.
+    return "check that %s works" % found
+
+
 def _doctor_check_c_compiler():
     """A C compiler for linking programs that call foreign code."""
     if IS_WINDOWS:
@@ -13522,16 +13541,16 @@ def _doctor_check_c_compiler():
                                   text=True, timeout=5)
             if done.returncode != 0:
                 return ("warning", "C compiler", "%s exits %d" % (found.name, done.returncode),
-                        "check that %s works" % found)
+                        _c_compiler_fix(found))
             version = done.stdout.split("\n")[0].strip() or str(found)
         except (OSError, subprocess.TimeoutExpired):
             return ("warning", "C compiler", "%s found but cannot run" % found.name,
-                    "check that %s works" % found)
+                    _c_compiler_fix(found))
         return "ok", "C compiler", version, None
     system = _platform.system()
     if system == "Darwin":
         return ("warning", "C compiler", "not found (a program that calls C code needs one)",
-                "xcode-select --install")
+                _XCODE_FIX)
     return ("warning", "C compiler", "not found (a program that calls C code needs one)",
             "install gcc or clang")
 
@@ -13589,18 +13608,35 @@ def _doctor_check_home_dir():
     if home is None:
         return "warning", "Home directory", "cannot determine home", None
     rattle_dir = Path(home) / ".rattle"
-    # os.path.isdir returns False instead of raising PermissionError when the
-    # parent cannot be searched (0o444), unlike Path.is_dir on Python 3.13+.
+    # os.path.isdir returns False instead of raising PermissionError when the parent cannot be
+    # searched (0o444), unlike Path.is_dir. Measured on a parent at 0444: Path.is_dir raises on
+    # 3.9.6, 3.11.13, 3.12.16 and 3.13.12, and 3.14.7 is the one that stopped and returns False.
+    # So this is not a "3.13 and later" matter -- os.path is the one that never raises, on any of them.
     if os.path.isdir(rattle_dir):
         if os.access(rattle_dir, os.W_OK):
             return "ok", "Home directory", str(rattle_dir), None
         return "error", "Home directory", "%s is not writable" % rattle_dir, \
-            "chmod u+w %s" % rattle_dir
+            "chmod u+w %s" % shlex.quote(str(rattle_dir))
+    # Something that is not a folder sits there. Saying "(will be created)" below would be a promise
+    # this check cannot keep: the mkdir would answer EEXIST. lexists, not exists, so that a link
+    # pointing at nothing is seen rather than read through.
+    if os.path.lexists(rattle_dir):
+        if os.path.islink(rattle_dir) and not os.path.exists(rattle_dir):
+            what = "is a link to nothing"
+        elif os.path.isfile(rattle_dir):
+            what = "is a file, not a folder"
+        else:
+            what = "is not a folder"
+        # No shlex.quote here: `move or delete` is not a command and nobody pastes it, so this is
+        # prose, like `check that <cc> works`. Quoting it would single out one sentence of the four
+        # that are prose and leave the rest unquoted.
+        return ("error", "Home directory", "%s %s" % (rattle_dir, what),
+                "move or delete %s, then run this again" % rattle_dir)
     # The parent must be writable so .rattle can be created.
     if os.access(home, os.W_OK):
         return "ok", "Home directory", "%s (will be created)" % rattle_dir, None
     return ("warning", "Home directory", "home is not writable",
-            "chmod u+w %s, or run as the user who owns it" % home)
+            "run `chmod u+w %s`, or run as the user who owns it" % shlex.quote(str(home)))
 
 
 def _doctor_check_memory():
@@ -13680,8 +13716,29 @@ def _doctor_step(args, cwd, compiler):
     return proc.returncode, (errors or said or ["it said nothing"])[-1], out, time.time() - start
 
 
-_LOW_MEMORY = ("the system stopped it for lack of memory (the proof of the smallest package needs about "
-               "1.2 GiB): close programs, or use a machine with more memory")
+_LOW_MEMORY = ("the system stopped it for lack of memory (the proof of the smallest package peaks at "
+               "about %.2f GiB): close programs, or use a machine with more memory" % _PROOF_PEAK_GIB)
+
+# macOS answers a binary whose signature does not match its pages with the same signal 9 as the
+# out-of-memory killer, so this check cannot tell the two apart and must not guess. Measured on an
+# M1 Pro: with the signature removed the compiler is killed at once (returncode -9); with one byte of
+# __TEXT changed after signing it is killed when that page runs, and `codesign -v` then says
+# "invalid signature (code or signature have been modified)". A binary straight from the linker is
+# signed ad hoc by the linker itself, so it is not this.
+_KILLED_ON_MAC = ("the system stopped it with signal 9, which on a Mac is two different faults wearing "
+                  "one number and this check cannot tell which: too little memory (the proof of the "
+                  "smallest package peaks at about %.2f GiB), or a code signature that no longer "
+                  "matches the binary. Run `codesign -v %%s` to tell them apart: if it answers "
+                  "`invalid signature`, unpack the package again; if it is quiet, close programs or "
+                  "use a machine with more memory" % _PROOF_PEAK_GIB)
+
+
+def _killed_fix(compiler):
+    """The remedy for a step that signal 9 stopped. On a Mac that signal has a second cause."""
+    if not IS_MAC:
+        return _LOW_MEMORY
+    exe = getattr(compiler, "exe", None)
+    return _KILLED_ON_MAC % shlex.quote(str(exe) if exe is not None else "rattle")
 
 
 def _doctor_trial(compiler):
@@ -13703,7 +13760,7 @@ def _doctor_trial(compiler):
                 status, said = 1, "the program printed %r instead of its answer" % out.strip()[:60]
             if status != 0:
                 what = "%s failed" % args[0] if status is not None else args[0]
-                fix = (_LOW_MEMORY if status in (-9, 137) or "SIGKILL" in said else
+                fix = (_killed_fix(compiler) if status in (-9, 137) or "SIGKILL" in said else
                        "run `cargo rattle new hello` and `cargo rattle %s` yourself to read the whole "
                        "message. The trial uses the temporary folder: if it is full, or does not allow "
                        "programs to run (a `noexec` mount), set TMPDIR (TEMP on Windows) to another folder"
@@ -13715,7 +13772,7 @@ def _doctor_trial(compiler):
         status, said, _, seconds = _doctor_step(["prove"], package, compiler)
         if status == 0:
             return [build, ("ok", "Trial proof", "a new package was proved in %.0f s" % seconds, None)]
-        fix = (_LOW_MEMORY if status in (-9, 137) or "SIGKILL" in said else
+        fix = (_killed_fix(compiler) if status in (-9, 137) or "SIGKILL" in said else
                "run `cargo rattle new hello` and `cargo rattle prove` yourself to read the whole message")
         return [build, ("error", "Trial proof", "%s: %s" % ("prove failed" if status else "prove", said), fix)]
 
@@ -16950,7 +17007,6 @@ def cmd_toolchain_install(args):
             die("--sha256 belongs to an ARCHIVE; %s has its own" % pin[0])
         path, name, source, sha256 = pin
         if source is not None and not _is_on_release_page(source):
-            import shlex
             die("%s asks to download the toolchain %s from %s, which is not this project's release page "
                 "(%s), with the sha256 %s. Nothing is downloaded from a folder's say-so. If you trust that "
                 "address and that hash, install exactly that with:\n    cargo rattle toolchain install %s %s "

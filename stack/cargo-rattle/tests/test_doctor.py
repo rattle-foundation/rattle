@@ -13,6 +13,7 @@ Run: python3 -m unittest discover -s tests -p 'test_doctor.py' -v
 import contextlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -436,6 +437,46 @@ class DoctorCheckCCompilerTests(unittest.TestCase):
         self.assertEqual(status, "warning")
         self.assertIn("xcode-select", remedy)
 
+    def test_a_mac_whose_cc_fails_is_told_about_xcode_select(self):
+        """The arm below never fires on a Mac: /usr/bin/cc is on every install, so find_c_compiler
+        returns it and only `cc --version` shows that the command line tools are missing. Measured
+        on an M1 Pro: without them `cc` is a stub that exits non-zero. `check that /usr/bin/cc works`
+        is no help to somebody who has nothing to check it with."""
+        done = subprocess.CompletedProcess([], 1, stdout="")
+        with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
+             mock.patch.object(cargo_rattle, "IS_MAC", True), \
+             mock.patch.object(cargo_rattle, "find_c_compiler",
+                               return_value=Path("/usr/bin/cc")), \
+             mock.patch.object(cargo_rattle.subprocess, "run", return_value=done):
+            status, _, detail, remedy = cargo_rattle._doctor_check_c_compiler()
+        self.assertEqual(status, "warning")
+        self.assertIn("exits 1", detail)
+        self.assertEqual(remedy, "xcode-select --install")
+
+    def test_a_mac_whose_cc_cannot_start_is_told_the_same(self):
+        with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
+             mock.patch.object(cargo_rattle, "IS_MAC", True), \
+             mock.patch.object(cargo_rattle, "find_c_compiler",
+                               return_value=Path("/usr/bin/cc")), \
+             mock.patch.object(cargo_rattle.subprocess, "run",
+                               side_effect=OSError("no such file")):
+            status, _, _, remedy = cargo_rattle._doctor_check_c_compiler()
+        self.assertEqual(status, "warning")
+        self.assertEqual(remedy, "xcode-select --install")
+
+    def test_elsewhere_a_failing_cc_still_says_to_check_it(self):
+        """The control for the two above: off a Mac the old sentence stands, word for word. It is
+        prose rather than a command, so the path in it stays bare, like the two AnTT remedies."""
+        done = subprocess.CompletedProcess([], 1, stdout="")
+        with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
+             mock.patch.object(cargo_rattle, "IS_MAC", False), \
+             mock.patch.object(cargo_rattle, "find_c_compiler",
+                               return_value=Path("/opt/my tools/cc")), \
+             mock.patch.object(cargo_rattle.subprocess, "run", return_value=done):
+            _, _, _, remedy = cargo_rattle._doctor_check_c_compiler()
+        self.assertNotIn("xcode", remedy)
+        self.assertEqual(remedy, "check that /opt/my tools/cc works")
+
     def test_cc_not_found_linux(self):
         with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
              mock.patch.object(cargo_rattle, "find_c_compiler", return_value=None), \
@@ -653,6 +694,150 @@ class DoctorCheckHomeDirTests(unittest.TestCase):
                 parent.chmod(0o755)
             self.assertEqual(status, "warning")
             self.assertIn("not writable", detail)
+
+    def test_a_file_where_the_folder_belongs_is_an_error(self):
+        """`ok ... (will be created)` is a promise this check cannot keep when something is already
+        there. The mkdir in the test is the proof: it answers EEXIST, so the old `ok` was wrong and
+        not merely terse."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sitting_there = Path(tmp) / ".rattle"
+            sitting_there.write_text("not a folder\n", encoding="utf-8")
+            with mock.patch.object(cargo_rattle, "_home", return_value=Path(tmp)):
+                status, _, detail, remedy = cargo_rattle._doctor_check_home_dir()
+            with self.assertRaises(FileExistsError):
+                sitting_there.mkdir()
+        self.assertEqual(status, "error")
+        self.assertIn("is a file, not a folder", detail)
+        self.assertNotIn("will be created", detail)
+        self.assertIn("move or delete", remedy)
+
+    def test_a_link_to_nothing_where_the_folder_belongs_is_an_error(self):
+        """A broken link is why this asks lexists and not exists: exists reads through it and says
+        no, which is how it used to come out as `(will be created)`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / ".rattle"
+            link.symlink_to(Path(tmp) / "nowhere")
+            # the setup really produced a broken link, not something else
+            self.assertTrue(os.path.lexists(link))
+            self.assertFalse(os.path.exists(link))
+            with mock.patch.object(cargo_rattle, "_home", return_value=Path(tmp)):
+                status, _, detail, remedy = cargo_rattle._doctor_check_home_dir()
+            with self.assertRaises(FileExistsError):
+                link.mkdir()
+        self.assertEqual(status, "error")
+        self.assertIn("is a link to nothing", detail)
+        self.assertNotIn("will be created", detail)
+        self.assertIn("move or delete", remedy)
+
+    def test_a_real_folder_is_still_plain_ok(self):
+        """The control for the two above: a folder that is there says `ok` and nothing else, so the
+        new error cannot be passing for the wrong reason."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".rattle").mkdir()
+            with mock.patch.object(cargo_rattle, "_home", return_value=Path(tmp)):
+                status, _, detail, remedy = cargo_rattle._doctor_check_home_dir()
+        self.assertEqual(status, "ok")
+        self.assertNotIn("will be created", detail)
+        self.assertIsNone(remedy)
+
+    @unittest.skipUnless(_can_chmod_restrict(), "chmod 0o444 does not restrict on this system")
+    def test_the_chmod_remedy_survives_a_space_in_the_path(self):
+        """The remedy is meant to be pasted into a shell, so the path has to come back as one word.
+        Splitting it the shell's own way is the assertion; a bare %s gives three words here."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "Mon Dossier"
+            rattle_dir = home / ".rattle"
+            rattle_dir.mkdir(parents=True)
+            rattle_dir.chmod(0o444)
+            try:
+                with mock.patch.object(cargo_rattle, "_home", return_value=home):
+                    status, _, _, remedy = cargo_rattle._doctor_check_home_dir()
+            finally:
+                rattle_dir.chmod(0o755)
+        self.assertEqual(status, "error")
+        self.assertEqual(shlex.split(remedy), ["chmod", "u+w", str(rattle_dir)])
+
+    @unittest.skipUnless(_can_chmod_restrict(), "chmod 0o444 does not restrict on this system")
+    def test_the_parent_remedy_survives_a_space_in_the_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "Mon Dossier"
+            parent.mkdir()
+            parent.chmod(0o444)
+            try:
+                with mock.patch.object(cargo_rattle, "_home", return_value=parent):
+                    status, _, _, remedy = cargo_rattle._doctor_check_home_dir()
+            finally:
+                parent.chmod(0o755)
+        self.assertEqual(status, "warning")
+        # the command sits in backticks because prose follows it; the comma after the closing
+        # backtick would otherwise glue itself to the path and undo the quoting
+        command = remedy.split("`")[1]
+        self.assertEqual(shlex.split(command), ["chmod", "u+w", str(parent)])
+
+
+class DoctorCheckMacPackageTests(unittest.TestCase):
+    """_doctor_check_mac_package: the library beside the compiler, and no quarantine mark."""
+
+    def _package(self, tmp):
+        compiler = _fake_compiler(tmp)
+        (Path(tmp) / "libantt_facade.dylib").write_bytes(b"\xcf\xfa\xed\xfe")
+        return compiler
+
+    def test_a_quarantined_package_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = self._package(tmp)
+            with mock.patch.object(cargo_rattle._platform, "system", return_value="Darwin"), \
+                 mock.patch.object(cargo_rattle, "_quarantined", lambda path: True):
+                status, _, detail, remedy = cargo_rattle._doctor_check_mac_package(compiler)
+        self.assertEqual(status, "error")
+        self.assertIn("downloaded from the internet", detail)
+        self.assertIn("xattr -dr com.apple.quarantine", remedy)
+
+    def test_the_quarantine_remedy_survives_a_space_in_the_path(self):
+        """Reported by @ethaenall: in a folder called `Download Ω` the printed command splits the
+        folder into two arguments and does nothing. Splitting it the shell's own way is the
+        assertion -- with a bare %s this comes back as four words, not three."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "Download Omega one"
+            folder.mkdir()
+            compiler = self._package(folder)
+            with mock.patch.object(cargo_rattle._platform, "system", return_value="Darwin"), \
+                 mock.patch.object(cargo_rattle, "_quarantined", lambda path: True):
+                _, _, _, remedy = cargo_rattle._doctor_check_mac_package(compiler)
+        command = remedy.split("`")[1]
+        self.assertEqual(shlex.split(command),
+                         ["xattr", "-dr", "com.apple.quarantine", str(folder)])
+
+    def test_a_clean_package_is_ok(self):
+        """The control: with no mark the check says ok, so the error above is not the only answer
+        this function can give."""
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = self._package(tmp)
+            with mock.patch.object(cargo_rattle._platform, "system", return_value="Darwin"), \
+                 mock.patch.object(cargo_rattle, "_quarantined", lambda path: False):
+                status, _, _, remedy = cargo_rattle._doctor_check_mac_package(compiler)
+        self.assertEqual(status, "ok")
+        self.assertIsNone(remedy)
+
+    def test_off_a_mac_there_is_no_line_at_all(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = self._package(tmp)
+            with mock.patch.object(cargo_rattle._platform, "system", return_value="Linux"):
+                self.assertIsNone(cargo_rattle._doctor_check_mac_package(compiler))
+
+
+class ProofPeakFigureTests(unittest.TestCase):
+    """One figure for the memory the proof needs, said once."""
+
+    def test_the_printed_sentence_uses_the_same_figure_as_the_floor(self):
+        """Before this, the floor read 1.5 GiB, the comment beside it 1.15 GiB and the sentence
+        1.2 GiB: three numbers for one fact, and nothing tied them together."""
+        self.assertIn("1.15 GiB", cargo_rattle._LOW_MEMORY)
+        self.assertIn("1.15 GiB", cargo_rattle._KILLED_ON_MAC)
+
+    def test_the_floor_leaves_room_above_the_peak(self):
+        peak = cargo_rattle._PROOF_PEAK_GIB * (1 << 30)
+        self.assertGreater(cargo_rattle._MIN_FREE_MEMORY, peak)
 
 
 # ---------------------------------------------------------------------------
