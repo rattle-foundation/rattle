@@ -428,7 +428,8 @@ class FromTheCommandLine(unittest.TestCase):
             list(words) if "--case" in words else [str(self.top / "crate"), "--kind", "branch"] + list(words))
         with mock.patch.object(controls, "TOP", self.top), mock.patch.object(sys, "argv", words), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(out), \
-                mock.patch.object(controls.Prover, "run", lambda prover, *a: self.compiler(*a)):
+                mock.patch.object(controls.Prover, "run", lambda prover, *a: self.compiler(*a)), \
+                mock.patch.object(controls.Prover, "prepare", lambda prover, base: shutil.copytree(prover.cache, base / prover.cache.name)):
             try:
                 self.assertEqual(controls.main(), 0)
             except SystemExit as e:

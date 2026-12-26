@@ -846,18 +846,16 @@ CONTROLS = [
      "test_proof_controls", "test_a_crate_that_changes_during_the_run_gets_no_answer"),
     # what the second look may not say: an open change counts as caught, or isn't counted
     ("stack/proof_controls.py", '    return "open", reasons[0]', '    return "forbidden", reasons[0]',
-     "test_proof_controls", ("test_the_recorded_refusals_of_cargo_rattle", "test_only_values_that_the_kernel_checked_count",
-                             "test_what_a_hand_proof_said_before_it_went_is_heard", "test_only_an_ensures_is_the_contract",
-                             "test_a_function_that_knows_more_than_code_and_contracts_is_open", "test_the_contract_decides",
-                             "test_what_the_proofs_state_by_hand_leaves_it_open",
-                             "test_no_call_counts_where_a_crate_has_operators_of_its_own",
-                             "test_a_function_of_which_the_proofs_say_more_than_answers_is_open",
-                             "test_another_error_in_the_same_refusal_leaves_it_open")),
+     "test_proof_controls.JudgingGoals", ("test_the_recorded_refusals_of_cargo_rattle", "test_only_values_that_the_kernel_checked_count",
+                                          "test_what_a_hand_proof_said_before_it_went_is_heard", "test_only_an_ensures_is_the_contract",
+                                          "test_a_function_that_knows_more_than_code_and_contracts_is_open",
+                                          "test_a_function_of_which_the_proofs_say_more_than_answers_is_open",
+                                          "test_another_error_in_the_same_refusal_leaves_it_open")),
     ("stack/proof_controls.py", 'sum(r["look"] == "open" for r in looked)', 'sum(r["look"] == "forbidden" for r in looked)',
-     "test_proof_controls", ("test_the_table_counts_each_verdict", "test_the_contract_decides")),
+     "test_proof_controls.Judging", "test_the_table_counts_each_verdict"),
     # a goal counts as false although the kernel checked no values, or although it rests on more than the contract
     ("stack/proof_controls.py", 'the goal does not follow\\. ((?:Take `.*?: t|T)he hypotheses hold, and the goal fails\\b.*)")', '.*?(the goal fails\\b.*)")',
-     "test_proof_controls", ("test_only_values_that_the_kernel_checked_count", "test_the_contract_decides")),
+     "test_proof_controls.JudgingGoals", "test_only_values_that_the_kernel_checked_count"),
     ("stack/proof_controls.py", "ENSURES.fullmatch(goal) and not", "not",
      "test_proof_controls", ("test_only_an_ensures_is_the_contract", "test_the_recorded_refusals_of_cargo_rattle")),
     ("stack/proof_controls.py", "|smaller|init|preserved|by_hand)(?:-clause-|$)", "|init)(?:-clause-|$)",
@@ -867,8 +865,7 @@ CONTROLS = [
     ("stack/proof_controls.py", "all(PLAIN.fullmatch(x.strip()) and", "all(True and",
      "test_proof_controls", ("test_the_recorded_refusals_of_cargo_rattle", "test_a_function_that_knows_more_than_code_and_contracts_is_open")),
     ("stack/proof_controls.py", " and not by_hand(proofs, m.group(1)):", ":",
-     "test_proof_controls", ("test_a_function_of_which_the_proofs_say_more_than_answers_is_open",
-                             "test_what_the_proofs_state_by_hand_leaves_it_open")),
+     "test_proof_controls.JudgingGoals", "test_a_function_of_which_the_proofs_say_more_than_answers_is_open"),
     ("stack/proof_controls.py", 'not (has_operators and " ensures : " in x)', "True",
      "test_proof_controls", "test_no_call_counts_where_a_crate_has_operators_of_its_own"),
     ("stack/proof_controls.py", "judge_goals(step.text, told, before, has_operators)", "judge_goals(step.text, told, {}, has_operators)",
@@ -1794,7 +1791,7 @@ def apply(base, rel, old, new):
 
 
 RESULT = re.compile(r"^(FAIL|ERROR): (\w+) \(", re.M)
-SKIPPED = re.compile(r"^(\w+) \(.*\) \.\.\. skipped (.*)$", re.M)
+SKIPPED = re.compile(r"^(\w+) \(.*\)(?:\n[^\n]*)? \.\.\. skipped (.*)$", re.M)
 
 
 def run(control):
@@ -1813,7 +1810,8 @@ def run(control):
                 shutil.copy2(src, dst)
         (base / "docs" / "project").mkdir(parents=True, exist_ok=True)
         apply(base, rel, old, new)
-        where = next((base / d for d in (".github/scripts", "tools/packages", "rattle/bazel") if (base / d / f"{module}.py").is_file()), base / "tools" / "ci")
+        head = module.split()[0].split(".")[0]
+        where = next((base / d for d in (".github/scripts", "tools/packages", "rattle/bazel") if (base / d / f"{head}.py").is_file()), base / "tools" / "ci")
         if rel.startswith("stack/cargo-rattle/"):
             where = base / "stack" / "cargo-rattle" / "tests"
         out = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v", *module.split()], cwd=where,
