@@ -1532,6 +1532,8 @@ files:
   - {"path": "rattle/compiler/backend/build/src/passes.rt", "change": "edited", "why": "Two functions are visible to `to_mir.rt`, which optimizes for ARM64 with more roots than `main`"}
   - {"path": "rattle/compiler/cli/BUILD.bazel", "change": "edited", "why": "Link the ARM64 generator into the bootstrap CLI"}
   - {"path": "rattle/compiler/cli/rattle/BUILD.bazel", "change": "edited", "why": "Give the full compiler access to the ARM64 generator"}
+  - {"path": "rattle/compiler/cli/rattle/BUILD.bazel", "change": "edited", "why": "`rattle_test` proves the crate without building its code"}
+  - {"path": "rattle/compiler/cli/specs/Allows.antt", "change": "edited", "why": "What `disk::write_executable_bytes` may do, which writes a Mac or ARM64 program"}
   - {"path": "rattle/compiler/cli/rattle/src/build.rt", "change": "edited", "why": "Dispatch ARM64 builds to the MIR pipeline"}
   - {"path": "rattle/compiler/cli/rattle/src/build/incremental.rt", "change": "edited", "why": "Reuse unchanged MIR between incremental ARM64 builds"}
   - {"path": "rattle/compiler/cli/rattle/src/build/kept.rt", "change": "edited", "why": "Keep per-crate MIR and foreign symbols for ARM64"}

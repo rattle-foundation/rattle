@@ -3,7 +3,7 @@
 
 load("//bazel:rules.bzl", "rattle_binary")
 load("//compiler/cli:defs.bzl", "all_sources")
-load("//tests:defs.bzl", "verdict_test")
+load("//tests:defs.bzl", "theorem_test", "verdict_test")
 
 rattle_binary(
     name = "rattle",
@@ -61,6 +61,14 @@ rattle_binary(
         "//compiler/types",
         "//library/std",
     ],
+)
+
+# Not in //compiler:proved yet: four functions have no row in specs/Allows.antt.
+theorem_test(
+    name = "rattle_test",
+    tags = ["manual"],
+    size = "small",
+    crate = ":rattle.crate",
 )
 
 verdict_test(
