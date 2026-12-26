@@ -145,6 +145,7 @@ class Plan:
         self.bazel_pkgs = set()
         self.bazel_all = False
         self.compiler_inputs = False
+        self.wasm_inputs = False       # what the WebAssembly tests read besides the compiler
         self.lean = set()
         self.x86run = False
         self.scripts = False
@@ -161,6 +162,10 @@ class Plan:
             return self.note(path, "inert")
         if compiler.is_input(path):
             self.compiler_inputs = True
+        # The tests read these even when no Bazel target or stack crate does.
+        if path == "stack/cargo-rattle/cargo-rattle" or (
+                path.startswith(("rattle/tests/wasm/", "rattle/examples/wasm_ink/")) and not path.endswith(".md")):
+            self.wasm_inputs = True
         if LEFT_OUT.match(path) and not ANTT_DOCS.match(path):
             self.left_out.append(path)
         if path.startswith(".github/") or path.startswith("tools/ci/") or path == "tools/check.py":
@@ -304,6 +309,7 @@ class Plan:
 
     def result(self, event):
         everything = bool(self.full)
+        build_compiler = self.compiler_inputs or everything
         stack = self.stack(everything or self.stack_all_for(event))
         return {
             "event": event,
@@ -312,10 +318,11 @@ class Plan:
             "antt": self.antt(),
             "stack": stack,
             "bazel": {"run": bool(self.bazel_pkgs or self.bazel_all or everything), "all": bool(self.bazel_all or everything),
-                      "packages": sorted(self.bazel_pkgs), "enabled": self.pinned, "compiler": bool(self.compiler_inputs or everything),
+                      "packages": sorted(self.bazel_pkgs), "enabled": self.pinned, "compiler": build_compiler,
                       "left_out": sorted(self.left_out)},
             "lean": sorted(set(MODELS) if everything else self.lean),
             "x86run": bool(self.x86run or everything),
+            "wasm": build_compiler or self.wasm_inputs,
             "scripts": bool(self.scripts or everything),
             "ci": bool(self.ci or everything),
             "docs": self.docs,
@@ -332,7 +339,7 @@ ALWAYS = ["plan", "stage1-repo", "stage1-workflows", "stage1-scripts"]
 
 
 # Needed only once a pull request is ready for review: a draft cannot be merged anyway.
-HEAVY = {"antt-shards", "antt-proofs", "stack-controls", "x86-run", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs", "lean"}
+HEAVY = {"antt-shards", "antt-proofs", "stack-controls", "x86-run", "rattle-select", "rattle-compiler", "rattle-wasm", "rattle-tests", "rattle-proofs", "lean"}
 
 
 def required_jobs(plan, event, draft=False):
@@ -359,8 +366,10 @@ def required_jobs(plan, event, draft=False):
     # required, and the plan says so in `not_run`, which the summary and ci-ok print: a job is never green for doing nothing.
     if plan["bazel"]["run"] and plan["bazel"]["enabled"] and event != "merge_group":
         jobs += ["rattle-select", "rattle-tests", "rattle-proofs"]
-    if plan["bazel"]["compiler"] and plan["bazel"]["enabled"] and event != "merge_group":
-        jobs += ["rattle-compiler"]    # also for a change that selects no Bazel target: antt/ is linked into the compiler
+    # Every compiler input selects WebAssembly, even when no Bazel target is reached (e.g. antt/).
+    # A change to just the tests needs the same build, including in the merge queue.
+    if plan["wasm"] and plan["bazel"]["enabled"]:
+        jobs += ["rattle-compiler", "rattle-wasm"]
     if plan["lean"] and event != "merge_group":
         jobs += ["lean"]
     if event == "merge_group":
@@ -373,13 +382,13 @@ def not_run(plan, event):
     """What the change reaches and this run does not check, in plain words. Printed by the plan and by ci-ok."""
     out = []
     b = plan["bazel"]
-    if b["run"] and not b["enabled"]:
+    if (b["run"] or plan["wasm"]) and not b["enabled"]:
         out.append("Rattle's own tests and proofs: no compiler is pinned yet (tools/ci/compiler.json), so no job can run them")
     if b.get("left_out"):
         out.append(f"Rattle's proofs that {b['left_out'][0]}" + (f" and {len(b['left_out']) - 1} more path(s)" if len(b["left_out"]) > 1 else "")
                    + " reach (antt/ and x86-model/ reach all of them, a file of stack/http or stack/crypto the proofs of its workspace) are left to the nightly run")
     if (b["run"] or plan["lean"]) and event == "merge_group":
-        out.append("Rattle's tests and proofs and the Lean models are not run in the merge queue; the pull request and the nightly run do")
+        out.append("Rattle's Bazel tests and proofs and the Lean models are not run in the merge queue; the pull request and the nightly run do")
     return out
 
 
@@ -419,22 +428,26 @@ def build(files, event, graph, root=ROOT, timings=None, draft=False, pinned=None
 
 def render_summary(plan):
     """Markdown for the job summary: what the change selects and why, in a few lines."""
-    a, s = plan["antt"], plan["stack"]
+    a, s, b = plan["antt"], plan["stack"], plan["bazel"]
+    jobs = plan["required"]
+    compiler_text = "not needed"
+    if "rattle-compiler" in jobs:
+        compiler_text = "built from this change (`rattle-compiler`, 35 to 48 minutes), also for WebAssembly"
+    elif "rattle-select" in jobs:
+        compiler_text = "main's, if it was built from the same trees as the base (`rattle-stamp` says which); otherwise built in this run"
+    elif not b["enabled"] and (b["run"] or plan["wasm"]):
+        compiler_text = "**NOT RUN**: no compiler is pinned yet"
     rows = [("antt crates", f"{len(a['crates'])} ({'all' if a['all'] else 'affected'}); quick tier {len(a['fast'])}, shards {len(a['slow'])}"),
             ("stack", "everything" if s["all"] else (", ".join(s["tests"]) or "nothing") if s["run"] else "nothing"),
             ("stack controls", f"{'yes' if s['controls'] else 'no'}, {len(s['parts'])} part(s)"),
-            ("Bazel proofs", ("everything" if plan["bazel"]["all"] else ", ".join(plan["bazel"]["packages"]) or "nothing")
-             + ("" if not plan["bazel"]["run"] else " (checked by rattle-tests and rattle-proofs)" if plan["bazel"]["enabled"]
-                else " (**NOT RUN**: no compiler is pinned yet)")
-             + (", with a compiler built from the change" if plan["bazel"]["run"] and plan["bazel"]["compiler"] and plan["bazel"]["enabled"] else "")),
-            ("Compiler", ("built from this change (`rattle-compiler`, 35 to 48 minutes beside the shards, once per push): it touches what "
-                          "the compiler is made of" if plan["bazel"]["compiler"] else "main's, if it was built from the same trees as the base "
-                          "(`rattle-stamp` says which); otherwise built in this run") if plan["bazel"]["enabled"] and (plan["bazel"]["run"] or plan["bazel"]["compiler"]) else "not needed"),
+            ("Bazel proofs", ("everything" if b["all"] else ", ".join(b["packages"]) or "nothing")
+             + ("" if not b["run"] else " (checked by rattle-tests and rattle-proofs)" if "rattle-select" in jobs else " (**NOT RUN**)")),
+            ("Compiler", compiler_text),
             ("Lean models", (", ".join(plan["lean"]) or "nothing") + (" (checked by lean)" if plan["lean"] else ""))]
     out = ["## What this change selects", "", "| | |", "|---|---|", *[f"| {k} | {v} |" for k, v in rows], ""]
     if plan["full"]:
         out += ["**Everything is selected**, because:", "", *[f"- {r}" for r in plan["reasons"][:10]], ""]
-    out += ["Jobs that must pass: " + ", ".join(f"`{j}`" for j in plan["required"]), ""]
+    out += ["Jobs that must pass: " + ", ".join(f"`{j}`" for j in jobs), ""]
     areas = plan.get("areas", {})
     if areas:
         out += ["<details><summary>Where each changed path went</summary>", ""]
@@ -481,6 +494,7 @@ def github_output(plan, fh):
     fh.write("plan=" + json.dumps(small, separators=(",", ":"), sort_keys=True) + "\n")
     fh.write("antt_shards=" + json.dumps(ids) + "\n")
     fh.write("stack_parts=" + json.dumps(plan["stack"]["parts"]) + "\n")
+    fh.write("wasm=" + json.dumps("rattle-wasm" in plan["required"]) + "\n")
     fh.write("antt_fast=" + " ".join(a["fast"]) + "\n")
 
 

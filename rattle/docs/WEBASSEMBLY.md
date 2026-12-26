@@ -128,6 +128,28 @@ python3 -m http.server -d out/ink            # then open http://localhost:8000/
 
 A compiler of other sources does not do: the program that writes the module reads the compiler's files.
 
+## What CI checks
+
+The Linux x86-64 job uses the compiler and `antt` from the same bootstrap. To run it after `./bootstrap.sh`, from `rattle/`, give it a new output directory:
+
+```sh
+tests/wasm/ci.sh build/rattle out-wasm
+```
+
+[tools.sh](../tests/wasm/tools.sh) fetches Node (V8), Wasmtime and `wasm-tools` at fixed versions and checks the SHA-256 of each archive before unpacking it. The only other downloads are [seven spec scripts](../tests/wasm/spec/README.md) at a fixed commit, also checked by SHA-256. Both engines run these tests of memory64, bulk memory and SIMD before the compiler tests. They check the engines, not Rattle.
+
+- `run.sh` builds the same cases natively and as a module. Both engines must give the native numbers for every seed, including unsigned results above 2⁶³. The tests also check reports, traps, reads and copies across the memory boundary.
+- `build_wasm` builds three libraries directly. `cargo rattle build --offline --target wasm64-unknown-unknown` builds them again against a packaged standard library, and builds the cases of `std` and `cfg`. Both engines check the values, the host callbacks, the slice through a pointer and the expected traps. Only Node checks the JavaScript types and the lists of imports and exports.
+- For Ink, the engines compare frame checksums after seeding, stepping, touching the picture, adding a drop and starting again. This doesn't test the browser page.
+
+[validate.sh](../tests/wasm/validate.sh) counts and validates every Rattle module under `out-wasm/modules`, including the nested `target/` directory. A malformed module or an empty set fails the job. To repeat just that check:
+
+```sh
+PATH="$PWD/out-wasm/tools/bin:$PATH" tests/wasm/validate.sh out-wasm/modules
+```
+
+These are tests, not a proof. They do not change the two known differences from Rust's `std` below.
+
 ## Other targets
 
 Nothing for x86-64 Linux or Windows changes: their steps, outputs and tests are those of before. The target is a `Platform` in `driver`, which says which twin files a crate reads (`NAME.windows.rt`, `NAME.wasm.rt`) and which `#![targets]` name it counts as: WebAssembly reads as Linux, since its MIR is Linux's.

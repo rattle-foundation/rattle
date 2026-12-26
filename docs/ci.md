@@ -25,6 +25,11 @@ When a run fails, its summary page lists each failed step with the one command t
 
 A draft pull request runs stage 1 only. Marking it ready starts stage 2.
 
+A change to a compiler input, `rattle/tests/wasm`, `rattle/examples/wasm_ink` or `stack/cargo-rattle/cargo-rattle` also runs
+`rattle-wasm` in stage 2 and in the merge queue. It takes `rattle` and the stage 0 `antt` from `rattle-compiler` in the same run,
+even when the change is only to a test and main has a compiler in the cache. It needs neither Bazel nor another build of AnTT.
+[WebAssembly](../rattle/docs/WEBASSEMBLY.md) says what it checks in Wasmtime and Node.
+
 ### Measured
 
 A pull request that touches AnTT and `stack/` (run 51127236268, standard runners with 4 CPUs, cold cache; 32 jobs, none red):

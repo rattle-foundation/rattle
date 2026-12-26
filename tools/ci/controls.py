@@ -514,7 +514,7 @@ CONTROLS = [
     (CI + "plan.py", '    if plan["bazel"]["run"] and plan["bazel"]["enabled"] and event != "merge_group":', '    if plan["bazel"]["run"] and event != "merge_group":',
      "test_plan", "test_with_no_compiler_pinned_nothing_of_rattle_is_required_and_the_plan_says_so"),
     # ... or not required and not said: a green run that hides what it did not check.
-    (CI + "plan.py", '    if b["run"] and not b["enabled"]:', "    if False:",
+    (CI + "plan.py", '    if (b["run"] or plan["wasm"]) and not b["enabled"]:', "    if False:",
      "test_plan", "test_with_no_compiler_pinned_nothing_of_rattle_is_required_and_the_plan_says_so"),
     # A kind of target that the change does not reach makes the job vanish, and ci-ok never knows.
     (CI + "bazel_select.py", "    n = max(1, len(group))", "    n = len(group)",
@@ -665,11 +665,16 @@ CONTROLS = [
     # a change to antt/ is no change to the compiler
     (CI + "plan.py", "        if compiler.is_input(path):\n            self.compiler_inputs = True\n", "        if False:\n            self.compiler_inputs = True\n",
      "test_plan", ("test_a_change_to_the_compiler_the_library_bazel_or_the_bootstrap_needs_a_compiler_built_from_the_change",
-                   "test_a_green_ci_ok_needs_the_compiler_built_from_a_change_to_the_core_never_a_silent_skip")),
+                   "test_a_green_ci_ok_needs_the_compiler_built_from_a_change_to_the_core_never_a_silent_skip",
+                   "test_the_merge_queue_runs_webassembly_but_not_the_bazel_shards_and_says_so")),
     # the compiler of a change that selects no Bazel target is not built
-    (CI + "plan.py", '    if plan["bazel"]["compiler"] and plan["bazel"]["enabled"] and event != "merge_group":\n        jobs += ["rattle-compiler"]',
-     '    if plan["bazel"]["run"] and plan["bazel"]["compiler"] and plan["bazel"]["enabled"] and event != "merge_group":\n        jobs += ["rattle-compiler"]',
-     "test_plan", ("test_a_change_to_the_compiler_the_library_bazel_or_the_bootstrap_needs_a_compiler_built_from_the_change",)),
+    (CI + "plan.py", '    if plan["wasm"] and plan["bazel"]["enabled"]:',
+     '    if plan["bazel"]["run"] and plan["wasm"] and plan["bazel"]["enabled"]:',
+     "test_plan", ("test_a_change_to_the_compiler_the_library_bazel_or_the_bootstrap_needs_a_compiler_built_from_the_change",
+                   "test_webassembly_needs_this_runs_compiler_even_without_a_bazel_target")),
+    # Only changes to the compiler trigger the tests, not changes to the WebAssembly cases themselves.
+    (CI + "plan.py", '"wasm": build_compiler or self.wasm_inputs,', '"wasm": build_compiler,',
+     "test_plan", "test_webassembly_needs_this_runs_compiler_even_without_a_bazel_target"),
     # the shards go on although the stamp job did not succeed
     (WF, "    name: Rattle tests, shard ${{ matrix.index }} of ${{ matrix.of }}\n    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]\n    if: ${{ !cancelled() && needs.rattle-stamp.result == 'success' && ",
      "    name: Rattle tests, shard ${{ matrix.index }} of ${{ matrix.of }}\n    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]\n    if: ${{ !cancelled() && ",
@@ -678,7 +683,8 @@ CONTROLS = [
     (CI + "gate.py", '        elif job in required and result != PASSED:', '        elif job in required and result not in (PASSED, "skipped"):',
      "test_plan", ("test_a_green_ci_ok_needs_the_compiler_built_from_a_change_to_the_core_never_a_silent_skip",
                   "test_a_skipped_tests_or_proofs_job_is_red_also_when_the_other_kind_is_all_there_is",
-                  "test_a_green_ci_ok_needs_the_framing_proof_checked_never_a_silent_skip")),
+                  "test_a_green_ci_ok_needs_the_framing_proof_checked_never_a_silent_skip",
+                  "test_webassembly_needs_this_runs_compiler_even_without_a_bazel_target")),
     # The Lean models are never required.
     (CI + "plan.py", '    if plan["lean"] and event != "merge_group":', '    if False:',
      "test_plan", "test_a_model_change_requires_the_lean_job"),
