@@ -1,0 +1,58 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! An address steps in the order of its bits, most significant octet first.
+
+#![dialect(Rattle)]
+
+use core::iter::Step;
+use crate::net::{Ipv4Addr, Ipv6Addr};
+
+macro_rules! step {
+    ($($address:ident $bits:ident),*) => {$(
+        impl Step for $address {
+            ghost is_before_gives = { specs.iter.Compares };
+            ghost follows = { specs.iter.Follows };
+            ghost precedes = { specs.iter.Precedes };
+            ghost rises = { specs.iter.Rises };
+            ghost falls = { specs.iter.Falls };
+            ghost distance = { specs.remaining.unsigned_distance };
+
+            #[inline]
+            fn greatest() -> Self {
+                $address::from_bits($bits::greatest())
+            }
+
+            #[inline]
+            fn is_before(first: Self, second: Self) -> bool {
+                $bits::is_before(first.to_bits(), second.to_bits())
+            }
+
+            #[inline]
+            fn successor(value: Self, end: Self) -> Option<Self> {
+                let next = $bits::successor(value.to_bits(), end.to_bits())?;
+                Some($address::from_bits(next))
+            }
+
+            #[inline]
+            fn predecessor(value: Self, start: Self) -> Option<Self> {
+                let previous = $bits::predecessor(value.to_bits(), start.to_bits())?;
+                Some($address::from_bits(previous))
+            }
+
+            #[inline]
+            fn forward(value: Self, end: Self, count: usize) -> (Self, usize) {
+                let (reached, taken) = $bits::forward(value.to_bits(), end.to_bits(), count);
+                ($address::from_bits(reached), taken)
+            }
+
+            #[inline]
+            fn backward(value: Self, start: Self, count: usize) -> (Self, usize) {
+                let (reached, taken) = $bits::backward(value.to_bits(), start.to_bits(), count);
+                ($address::from_bits(reached), taken)
+            }
+        }
+    )*};
+}
+
+step!(Ipv4Addr u32, Ipv6Addr u128);

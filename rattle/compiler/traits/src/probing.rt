@@ -1,4 +1,5 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Open Rattle contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
 //! Asking whether a bound could hold, without setting any unknown.
@@ -27,7 +28,7 @@ use crate::solver::{Asked, Budget};
 use base::{ItemId, SmallVec};
 pub(crate) use contests::declared_contests;
 use types::proved::Inference;
-use types::{Goal, Head, LangItem, Survey, Ty, UnknownKind};
+use types::{Goal, Head, LangItem, Sort, Survey, Ty, UnknownKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Implements {
@@ -48,8 +49,8 @@ pub enum Pretense {
     MissingImpls,
     /// Those, and any other that the library could gain for one of its own types.
     AnyLibraryImpl,
-    /// Only a library trait on a named library type, when probing a blanket impl's bounds.
-    LibraryBounds,
+    /// A blanket method's receiver derefs to text or a slice. The flag is for a mutable slice.
+    UnsizedDeref(Ty, bool),
     /// An impl with a `?Sized` parameter, where that would have no size.
     UnsizedArguments,
     /// The missing impls. It also lets an associated type differ by a witness. Only method lookup asks this.
@@ -208,18 +209,38 @@ impl<'a> Solver<'a> {
             let loose = self.without_witnesses(inference, bound);
             progress = self.attempt_with(Pretense::AnyWitness, inference, loose);
         }
-        // A blanket impl can fail several bounds down, e.g. `I: Iterator` needs
-        // `Ipv4Addr: Step` for `Range<Ipv4Addr>`. Don't silently move on to a
-        // different method. Keep this candidate for the real check, which must
-        // still find its witness. Never invent an impl of the method's trait.
+        // Don't change the probe for Deref itself: it decides how to dereference
+        // e.g. Cow<str>, whose other instantiations have a sized Target.
         if progress == Progress::Failed
             && !self.is_in_library(trait_id)
             && self.impls().has_blanket(self.items(), trait_id)
+            && matches!(inference.head(self_ty), Head::Named(id) if self.is_in_library(id))
+            && (self.has_deref(inference, self_ty, LangItem::DerefStr)
+                || self.has_deref(inference, self_ty, LangItem::DerefSlice))
         {
-            progress = self.attempt_with(Pretense::LibraryBounds, inference, bound);
+            let mutable = self.has_deref(inference, self_ty, LangItem::DerefSliceMut);
+            let form = Pretense::UnsizedDeref(inference.resolve(self_ty), mutable);
+            progress = self.attempt_with(form, inference, bound);
         }
         inference.rewind(checkpoint);
         progress
+    }
+
+    fn has_deref(&self, inference: &mut Inference, ty: Ty, form: LangItem) -> bool
+        requires ready { IsReady self.now inference.old }
+        requires has { Has inference.old.table ty }
+        ensures { Continues self.now inference.old inference.new }
+    {
+        let items = self.items();
+        let Some(id) = items.lang(form) else {
+            return false;
+        };
+        if !items.has(id, Sort::Trait) || !self.impls().has_for_head(items, id, inference.head(ty)) {
+            return false;
+        }
+        // The impl can have bounds of its own, such as Vec's on the allocator.
+        let bound = self.bound_with_any(inference, id, ty);
+        self.attempt(inference, bound) == Progress::Solved
     }
 
     fn bound_with_any(&self, inference: &mut Inference, trait_id: ItemId, self_ty: Ty) -> Ty
@@ -310,18 +331,22 @@ impl<'a> Solver<'a> {
         requires is_trait { IsTrait self.now.items.now asked.now.trait_id }
     {
         let ty = asked.self_ty;
-        let library = match self.pretense() {
-            Pretense::AnyLibraryImpl => true,
-            Pretense::LibraryBounds => self.is_in_library(asked.trait_id)
-                && matches!(inference.head(ty), Head::Named(id) if self.is_in_library(id)),
-            _ => false,
-        };
-        if library && self.may_gain_impl(asked.trait_id, inference.head(ty)) {
+        if self.pretense() == Pretense::AnyLibraryImpl
+            && self.may_gain_impl(asked.trait_id, inference.head(ty))
+        {
             return true;
         }
         match self.items().known(asked.trait_id).lang() {
-            Some(LangItem::Deref | LangItem::DerefMut) => {
+            Some(lang @ (LangItem::Deref | LangItem::DerefMut)) => {
                 let head = inference.head(ty);
+                // A fixed Target is sized, so neither str nor [T] can meet it.
+                if let Pretense::UnsizedDeref(receiver, mutable) = self.pretense()
+                    && receiver == ty
+                    && asked.whole.is_none()
+                    && (lang == LangItem::Deref || mutable)
+                {
+                    return true;
+                }
                 self.is_pointer(inference, ty)
                     || matches!(head, Head::Named(id) if self.items().lang(LangItem::PinRef) == Some(id))
             }
