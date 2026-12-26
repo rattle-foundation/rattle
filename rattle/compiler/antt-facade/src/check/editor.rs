@@ -168,8 +168,11 @@ fn run(mut project: Project, mut documents: Documents, cache: PathBuf, stack: St
         .with_link_records(records)
         .past_holes()
         .with_resolver(Box::new(move |path, _| {
+            // Cargo resolves the package root, but a client can open it through a symlink.
+            // Keep the original URI for replies; only the lookup needs the physical path.
             let (root, name) = modules
                 .get(path)
+                .or_else(|| modules.get(&path.canonicalize().ok()?))
                 .ok_or_else(|| format!("{} isn't a proof file of this crate", path.display()))?;
             let found = resolve(layout.clone(), *root, &hashed, &libraries, plugins.clone(), |id| {
                 documents.paths.get(&id).cloned()

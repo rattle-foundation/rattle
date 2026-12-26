@@ -438,8 +438,12 @@ the package, and 1 when it could not run.
 
 With a Linux compiler package that includes `--antt-lsp` and the proof kit, set the language server for
 `proofs/*.antt` to `cargo rattle antt-lsp` (stdio), starting in the package directory. For several crates
-pass `--crate NAME`. The driver uses local dependencies, not the network. As with `prove`, use the matching
-compiler package, not a standalone AnTT installation.
+pass `--crate NAME`. Use the matching compiler package, not a standalone AnTT installation.
+
+The editor never downloads a dependency. For a package with a URL, run `cargo rattle build` once
+and pass the same `--target-dir` to both commands if you use one. The editor checks the archive
+in `target/packages/` against the manifest's SHA-256 and unpacks a private copy. It doesn't use or
+replace the build's unpacked sources.
 
 Try [operations](../../rattle/tests/programs/operations). Copy `src/` and `proofs/` into a fresh directory
 and put this `Rattle.json` beside them:
@@ -455,9 +459,14 @@ The unchanged proof now fails. Undo and save again to clear the error.
 The edited proof is checked as you type. Its imports come from saved files. Saving a source, spec or
 proof replaces the compiler worker and reopens the buffers, including unsaved text. The editor skips
 Emacs lock and autosave files, Vim swaps and `~` backups. `prove` still checks the folder strictly.
-If generation fails or the compiler worker doesn't start within 90 seconds, the editor reports it
-instead of answering from the old program. A generated definition need not have
-a file to jump to. The server is for the ordinary crate, not `ForTests` or separate `Impls` files.
+
+Generation has 90 seconds by default, including interfaces and contracts of dependencies.
+For a large crate try `cargo rattle antt-lsp --startup-timeout 300`. On timeout or a lost
+worker the editor reports the problem and retries once. Save a proof to retry again without
+restarting the editor. A failed generation never answers from the old program.
+
+A generated definition need not have a file to jump to. The server is for the ordinary crate,
+not `ForTests` or separate `Impls` files.
 It writes no theorem or proof record. Run `cargo rattle prove` for a verdict.
 
 ## Prove a package

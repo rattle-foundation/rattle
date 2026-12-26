@@ -3,7 +3,7 @@
 
 """The proof stays open. Only the compiler can tell what its three imports mean."""
 
-import io
+import argparse
 import json
 import os
 import select
@@ -11,40 +11,72 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from test_cargo_rattle import SCRIPT
+from test_build import make_compiler, write
+from test_cargo_rattle import SCRIPT, _cwd, run_cargo_rattle
 from test_cargo_rattle import cargo_rattle as cargo
+from test_prove import make_kit
 
 
 class Transport(unittest.TestCase):
     def test_lengths_are_bytes_and_messages_can_follow_each_other(self):
         msg = {"method": "initialize", "params": {"name": "𝓁"}}
-        pipe = io.BytesIO(cargo._lsp_frame(msg) + b"Content-Length: 2\r\n\r\n{}")
+        frame = cargo._lsp_frame(msg)
+        pipe = bytearray(frame[:-1])
+        self.assertIsNone(cargo._lsp_message(pipe))
+        pipe.extend(frame[-1:] + b"Content-Length: 2\r\n\r\n{}")
         self.assertEqual(cargo._lsp_message(pipe), msg)
         self.assertEqual(cargo._lsp_message(pipe), {})
-        for length in (b"-1", b"268435457", b"22"):
+        for length in (b"-1", b"268435457"):
             with self.assertRaises(ValueError):
-                cargo._lsp_message(io.BytesIO(b"Content-Length: " + length + b"\r\n\r\n{}"))
+                cargo._lsp_message(bytearray(b"Content-Length: " + length + b"\r\n\r\n{}"))
 
-    def test_stalled_worker_cannot_block_initialization(self):
-        # The deadline covers a full pipe even if the compiler never consumes initialize.
-        cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as proc:
-            try:
-                with self.assertRaises(cargo.StepTimedOut):
-                    cargo._start_editor(proc, {"method": "initialize", "params": {"data": "x" * 1048576}}, 0.2)
-                self.assertNotEqual(proc.wait(timeout=5), 0)
-            finally:
-                proc.kill()
+    def test_platform_and_timeout(self):
+        for platform in ("darwin", "win32"):
+            with mock.patch.object(sys, "platform", platform):
+                self.assertIn("Linux proof kit", run_cargo_rattle("antt-lsp")[2])
+        with mock.patch.object(sys, "platform", "linux"):
+            for seconds in ("0", "-1"):
+                code, _, error = run_cargo_rattle("antt-lsp", "--startup-timeout", seconds)
+                self.assertNotEqual(code, 0)
+                self.assertIn("--startup-timeout", error)
 
-    def test_no_reply_before_deadline(self):
-        cmd = [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"]
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as proc:
-            with self.assertRaises(cargo.StepTimedOut):
-                cargo._start_editor(proc, {"method": "initialize"}, 0.2)
-            self.assertNotEqual(proc.wait(timeout=5), 0)
+    def test_offline_editor_reads_only_the_checked_archive(self):
+        with tempfile.TemporaryDirectory() as tmp, _cwd(tmp):
+            root = Path.cwd()
+            dep = root / "extra"
+            write(dep / "Rattle.json", json.dumps({"name": "extra", "version": "1.2.3", "crates": {"extra": {}}}))
+            write(dep / "src/lib.rt", "pub fn answer() -> u8 { 7 }\n")
+            archive = cargo.pack_folder(dep)[0]
+            entry = {"version": "1.2.3", "url": "https://example.invalid/extra.zip", "sha256": cargo.sha256_file(archive)}
+            write(root / "Rattle.json", json.dumps({"name": "app", "version": "0.1.0", "packages": {"extra": entry},
+                                                     "crates": {"app": {"deps": ["extra"]}}}))
+            write(root / "src/main.rt", "fn main() {}")
+            for target in (None, root / "another target"):
+                cache = (target or root / "target") / "packages"
+                cached = cache / "extra-1.2.3.zip"
+                stale = cache / "extra-1.2.3/src/lib.rt"
+                write(stale, "in progress")
+                shutil.copyfile(archive, cached)
+                args = argparse.Namespace(target_dir=target, editor_target=root / "private", editor_archives=[],
+                                          offline=True, quiet=True)
+                project = cargo.load_project(args)
+                extra = project.crates["extra"]
+                self.assertTrue(extra.root.is_relative_to(args.editor_target))
+                self.assertEqual(extra.root.read_bytes(), (dep / "src/lib.rt").read_bytes())
+                self.assertEqual(stale.read_bytes(), b"in progress")
+                self.assertEqual(cached.read_bytes(), archive.read_bytes())
+                shutil.rmtree(args.editor_target)
+                cached.write_bytes(b"wrong")
+                with self.assertRaisesRegex(SystemExit, "sha256"):
+                    cargo.load_project(args)
+                cached.unlink()
+                with self.assertRaisesRegex(SystemExit, "offline"):
+                    cargo.load_project(args)
 
     def test_editor_files_do_not_invalidate_a_generation(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -77,33 +109,17 @@ class Transport(unittest.TestCase):
             self.assertNotIn(src, cargo._proof_inputs([base], []))
 
 
-@unittest.skipUnless(sys.platform == "linux" and (Path(os.environ.get("RATTLE_COMPILER", "")) / "prove").is_dir(),
-                     "needs a Linux compiler package with the editor and proof kit")
-class Operations(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="editor space ")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        example = SCRIPT.parents[2] / "rattle/tests/programs/operations"
-        for folder in ("src", "proofs"):
-            shutil.copytree(example / folder, self.root / folder)
-        self.manifest = {"name": "operations", "version": "0.1.0", "crates": {"operations": {"path": ".", "deps": ["std"]}}}
-        self.save_manifest()
-        self.source = self.root / "src/main.rt"
-        self.program = self.source.read_text(encoding="utf-8")
-        self.proof = self.root / "proofs/Lib.antt"
-        self.text = self.proof.read_text(encoding="utf-8")
-        self.uri = self.proof.as_uri()
+class Client(unittest.TestCase):
+    def start(self, *options, **kwargs):
         self.log = self.enterContext(tempfile.TemporaryFile())
-        self.proc = subprocess.Popen([sys.executable, str(SCRIPT), "antt-lsp", "--crate", "operations", "-j", "2"],
-                                     cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, bufsize=0)
+        self.buffer = bytearray()
+        self.proc = subprocess.Popen([sys.executable, str(SCRIPT), "antt-lsp", *options],
+                                     cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=self.log, bufsize=0, **kwargs)
         self.addCleanup(self.finish)
-        self.send("initialize", {"capabilities": {}}, 1)
+        self.send("initialize", {"capabilities": {}, "initializationOptions": getattr(self, "options", None)}, 1)
         self.assertTrue(self.read()["result"]["capabilities"]["hoverProvider"])
         self.send("initialized", {})
-
-    def save_manifest(self):
-        (self.root / "Rattle.json").write_text(json.dumps(self.manifest), encoding="utf-8")
 
     def finish(self):
         self.proc.stdin.close()
@@ -122,13 +138,127 @@ class Operations(unittest.TestCase):
         while frame:
             frame = frame[self.proc.stdin.write(frame):]
 
-    def read(self):
-        if select.select([self.proc.stdout], [], [], 120)[0]:
-            msg = cargo._lsp_message(self.proc.stdout)
-            if msg:
-                return msg
+    def read(self, timeout=120):
+        end = time.monotonic() + timeout
+        while (msg := cargo._lsp_message(self.buffer)) is None:
+            if not select.select([self.proc.stdout], [], [], max(0, end - time.monotonic()))[0]:
+                break
+            chunk = self.proc.stdout.read(65536)
+            if not chunk:
+                break
+            self.buffer.extend(chunk)
+        if msg is not None:
+            return msg
         self.log.seek(0)
         self.fail("no LSP reply: " + self.log.read().decode(errors="replace"))
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux process groups")
+class Cancellation(Client):
+    """Stall an actual subprocess, not the driver's clock or select loop."""
+
+    def launch(self, step, seconds=60):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        compiler = make_compiler(self.root / "kit")
+        caps = cargo._lsp_frame({"id": 1, "result": {"capabilities": {"hoverProvider": True}}})
+        write(compiler / "antt", f"#!{sys.executable}\nimport sys\nsys.stdin.buffer.read()\nsys.stdout.buffer.write({caps!r})\n")
+        (compiler / "antt").chmod(0o755)
+        # The marker pipe tells the client exactly when the requested step has started.
+        self.marker = self.root / "started"
+        os.mkfifo(self.marker)
+        self.events = self.enterContext(open(self.marker, "r+b", buffering=0))
+        write(compiler / "rattle", f"""#!{sys.executable}
+import os, signal, sys
+assert sys.argv[1] == {step!r}, sys.argv
+if sys.argv[1] == 'theorem':
+    os.write(1, b'Content-Length: 1000\\r\\n\\r\\n{{')
+with open({str(self.marker)!r}, 'wb') as f:
+    f.write(os.getpid().to_bytes(8, 'little'))
+signal.pause()
+""")
+        (compiler / "rattle").chmod(0o755)
+        make_kit(compiler)
+        crates = {"app": {"deps": ["dep"] if step == "interface" else []}}
+        if step == "interface":
+            crates["dep"] = {"path": "dep"}
+            write(self.root / "dep/src/lib.rt", "pub fn f() {}")
+        write(self.root / "src/main.rt", "fn main() {}")
+        write(self.root / "Rattle.json", json.dumps({"name": "app", "version": "0.1.0", "crates": crates}))
+        self.options = "x" * 1048576  # even initialize alone exceeds the worker socket's capacity
+        self.start("--compiler", str(compiler), "--crate", "app", "--startup-timeout", str(seconds),
+                   env=dict(os.environ, TMPDIR=str(self.root)))
+        self.uri = (self.root / "proofs/Lib.antt").as_uri()
+        self.send("textDocument/didOpen", {"textDocument": {"uri": self.uri, "version": 1, "text": "mod proofs"}})
+        return self.started()
+
+    def started(self):
+        self.assertTrue(select.select([self.events], [], [], 8)[0], "the step didn't start")
+        return int.from_bytes(self.events.read(8), "little")
+
+    def ended(self, status):
+        self.assertEqual(self.proc.wait(timeout=5), status)
+        self.assertEqual(list(self.root.glob("rattle-antt-*")), [])
+
+    def test_shutdown_during_interface(self):
+        self.launch("interface")
+        self.send("shutdown", {}, 3)
+        self.assertEqual(self.read(5)["id"], 3)
+        self.send("exit", {})
+        self.ended(0)
+
+    def test_exit_during_interface(self):
+        self.launch("interface")
+        self.send("exit", {})
+        self.ended(1)
+
+    def test_eof_during_interface(self):
+        self.launch("interface")
+        self.proc.stdin.close()
+        self.ended(1)
+
+    def test_terminate_during_interface(self):
+        self.launch("interface")
+        self.proc.terminate()
+        self.ended(143)
+
+    def test_deadline_and_retry_with_a_full_socket(self):
+        first = self.launch("theorem", seconds=1)
+        self.assertIn("--startup-timeout", str(self.read(5)))
+        self.assertNotEqual(first, self.started())
+        self.assertIn("--startup-timeout", str(self.read(5)))
+        self.send("textDocument/didSave", {"textDocument": {"uri": self.uri}})
+        self.started()
+
+    def test_worker_lost_mid_frame(self):
+        pid = self.launch("theorem")
+        os.kill(pid, 9)
+        self.assertIn("short LSP message", str(self.read(5)))
+        self.assertNotEqual(pid, self.started())
+        self.send("shutdown", {}, 4)
+        self.assertEqual(self.read(5)["id"], 4)
+
+
+@unittest.skipUnless(sys.platform == "linux" and (Path(os.environ.get("RATTLE_COMPILER", "")) / "prove").is_dir(),
+                     "needs a Linux compiler package with the editor and proof kit")
+class Operations(Client):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="editor space ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        example = SCRIPT.parents[2] / "rattle/tests/programs/operations"
+        for folder in ("src", "proofs"):
+            shutil.copytree(example / folder, self.root / folder)
+        self.manifest = {"name": "operations", "version": "0.1.0", "crates": {"operations": {"path": ".", "deps": ["std"]}}}
+        self.save_manifest()
+        self.source = self.root / "src/main.rt"
+        self.program = self.source.read_text(encoding="utf-8")
+        self.proof = self.root / "proofs/Lib.antt"
+        self.text = self.proof.read_text(encoding="utf-8")
+        self.uri = self.proof.as_uri()
+        self.start("--crate", "operations", "-j", "2")
+
+    def save_manifest(self):
+        (self.root / "Rattle.json").write_text(json.dumps(self.manifest), encoding="utf-8")
 
     def diagnostics(self):
         msg = self.read()
@@ -170,6 +300,47 @@ class Operations(unittest.TestCase):
         self.assertTrue(errors)
         self.assertNotIn("Cannot load", str(errors))
         spec.write_text(expected, encoding="utf-8")
+        self.assertEqual(self.diagnostics(), [])
+
+    def test_archive_appears_after_open(self):
+        dep = self.root / "helper"
+        write(dep / "Rattle.json", json.dumps({"name": "helper", "version": "0.1.0", "crates": {"helper": {}}}))
+        write(dep / "src/lib.rt", "pub fn number() -> u8 { 7 }\n")
+        with _cwd(self.root):
+            archive = cargo.pack_folder(dep)[0].resolve()
+        self.manifest["packages"] = {"helper": {"version": "0.1.0", "url": "https://example.invalid/helper.zip",
+                                                "sha256": cargo.sha256_file(archive)}}
+        self.manifest["crates"]["operations"]["deps"].append("helper")
+        self.save_manifest()
+        cache = self.root / "target/packages/helper-0.1.0.zip"
+        stale = write(cache.parent / "helper-0.1.0/src/lib.rt", "not a crate")
+        self.send("textDocument/didOpen", {"textDocument": {"uri": self.uri, "languageId": "antt",
+                                                            "version": 1, "text": self.text}})
+        self.assertIn("--offline", str(self.diagnostics()))
+        cache.write_bytes(b"wrong archive")
+        self.assertIn("sha256", str(self.diagnostics()))
+        archive.replace(cache)
+        self.assertEqual(self.diagnostics(), [])
+        self.assertIsNotNone(self.hover("main-contract"))
+        self.assertEqual(stale.read_bytes(), b"not a crate")
+        self.assertFalse((self.root / "target/prove").exists())
+
+    def test_saved_unfinished_proof_through_symlink(self):
+        alias = self.root / "linked package"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.uri = (alias / "proofs/Lib.antt").as_uri()
+        incomplete = self.text + "\nunfinished : (\n"
+        self.proof.write_text(incomplete, encoding="utf-8")
+        self.send("textDocument/didOpen", {"textDocument": {"uri": self.uri, "languageId": "antt",
+                                                            "version": 1, "text": incomplete}})
+        errors = self.diagnostics()
+        self.assertIn("Parse", [e.get("code") for e in errors], errors)
+        self.assertIsNotNone(self.hover("goals.main"))
+        self.send("textDocument/didChange", {"textDocument": {"uri": self.uri, "version": 2},
+                                             "contentChanges": [{"text": self.text}]})
+        self.assertEqual(self.diagnostics(), [])
+        self.assertIsNotNone(self.hover("goals.main"))
+        self.proof.write_text(self.text, encoding="utf-8")
         self.assertEqual(self.diagnostics(), [])
 
     def test_generated_imports_and_reload(self):
