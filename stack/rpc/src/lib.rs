@@ -145,8 +145,8 @@ fn read_answer<T: Wire, E: Wire>(format: Format, body: &[u8]) -> Result<T, Error
         Value::Object(mut entries) if entries.len() == 1 => {
             let (key, value) = entries.pop().expect("one entry");
             match key.as_str() {
-                "ok" => T::from_value(&value).map_err(|m| Error::Malformed(m.0)),
-                "err" => Err(Error::Failed(E::from_value(&value).map_err(|m| Error::Malformed(m.0))?)),
+                "ok" => T::from_value(&value).map_err(|m| Error::Malformed(m.why)),
+                "err" => Err(Error::Failed(E::from_value(&value).map_err(|m| Error::Malformed(m.why))?)),
                 _ => Err(Error::Malformed("the answer is neither ok nor err")),
             }
         }
@@ -315,7 +315,7 @@ impl Route {
             Ok(Answer::Done(Outcome::Err(e))) => ("err", e),
             Ok(Answer::Stream(events)) => return cx.apply(events.into_response()),
             Ok(Answer::Download(bytes)) => return cx.apply(bytes.into_response()),
-            Err(m) => return Response::text(400, &format!("bad arguments: {}", m.0)),
+            Err(m) => return Response::text(400, &format!("bad arguments: {}", m.why)),
         };
         let mut response = Response::new(200)
             .header("content-type", self.format.content_type())
@@ -434,7 +434,7 @@ macro_rules! server_fn {
                 $crate::Route::new(NAME, FORMAT, |context: &mut $crate::Context<'_>, args: &[$crate::Value]| {
                     let _ = &context;
                     let [$($arg),*] = args else {
-                        return Err($crate::Mismatch("wrong number of arguments"));
+                        return Err($crate::Mismatch::new("wrong number of arguments"));
                     };
                     $(let $arg: $ty = $crate::Wire::from_value($arg)?;)*
                     Ok($crate::Outcome::of(body($({ let $cx = &mut *context; $cx },)? $($arg),*)))
@@ -500,7 +500,7 @@ macro_rules! stream_fn {
                 $crate::Route::stream(NAME, |context: &mut $crate::Context<'_>, args: &[$crate::Value]| {
                     let _ = &context;
                     let [$($arg),*] = args else {
-                        return Err($crate::Mismatch("wrong number of arguments"));
+                        return Err($crate::Mismatch::new("wrong number of arguments"));
                     };
                     $(let $arg: $ty = $crate::Wire::from_value($arg)?;)*
                     Ok(match body($({ let $cx = &mut *context; $cx },)? $($arg),*) {
@@ -561,7 +561,7 @@ macro_rules! upload_fn {
             pub fn route() -> $crate::Route {
                 $crate::Route::upload(NAME, |args: &[$crate::Value]| {
                     let [$($arg),*] = args else {
-                        return Err($crate::Mismatch("wrong number of arguments"));
+                        return Err($crate::Mismatch::new("wrong number of arguments"));
                     };
                     $(let $arg: $ty = $crate::Wire::from_value($arg)?;)*
                     Ok(Box::new(move |upload: $crate::Upload| $crate::Outcome::of(body(upload, $($arg),*))))
@@ -632,7 +632,7 @@ macro_rules! download_fn {
                 $crate::Route::download(NAME, |context: &mut $crate::Context<'_>, args: &[$crate::Value]| {
                     let _ = &context;
                     let [$($arg),*] = args else {
-                        return Err($crate::Mismatch("wrong number of arguments"));
+                        return Err($crate::Mismatch::new("wrong number of arguments"));
                     };
                     $(let $arg: $ty = $crate::Wire::from_value($arg)?;)*
                     Ok(body($({ let $cx = &mut *context; $cx },)? $($arg),*).map_err(|e| $crate::Wire::to_value(&e)))
