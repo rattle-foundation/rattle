@@ -9,8 +9,10 @@ set -euo pipefail
 # Run the loop in this shell, and fail on a traversal error as well as a bad module.
 shopt -s lastpipe
 count=0
-folder=$(realpath -- "$1")
-find "$folder" -name '*.wasm' ! -type d -print0 | while IFS= read -r -d '' file; do
+# Command substitution would strip trailing newlines. -H follows only the directory given by the caller.
+folder=$1
+[[ $folder == /* ]] || folder=$PWD/$folder
+find -H "$folder" -name '*.wasm' ! -type d -print0 | while IFS= read -r -d '' file; do
   [ -f "$file" ] && [ ! -L "$file" ] || { echo "error: not a plain file: $file" >&2; exit 1; }
   wasm-tools validate "$file" || { echo "error: invalid module: $file" >&2; exit 1; }
   count=$((count + 1))
