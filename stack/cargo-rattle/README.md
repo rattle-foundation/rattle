@@ -453,8 +453,10 @@ the modules, not `antt-project.json`. Change `result ≡ 7` to `result ≡ 8` in
 The unchanged proof now fails. Undo and save again to clear the error.
 
 The edited proof is checked as you type. Its imports come from saved files. Saving a source, spec or
-proof replaces the compiler worker and reopens the buffers, including unsaved text. If generation fails,
-the editor reports it instead of answering from the old program. A generated definition need not have
+proof replaces the compiler worker and reopens the buffers, including unsaved text. The editor skips
+Emacs lock and autosave files, Vim swaps and `~` backups. `prove` still checks the folder strictly.
+If generation fails or the compiler worker doesn't start within 90 seconds, the editor reports it
+instead of answering from the old program. A generated definition need not have
 a file to jump to. The server is for the ordinary crate, not `ForTests` or separate `Impls` files.
 It writes no theorem or proof record. Run `cargo rattle prove` for a verdict.
 

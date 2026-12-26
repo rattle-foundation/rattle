@@ -113,7 +113,7 @@ pub fn serve(project: Project, documents: Documents, cache: &str) -> Names {
     )
 }
 
-fn run(mut project: Project, documents: Documents, cache: PathBuf, stack: StackBudget) -> Result<(), String> {
+fn run(mut project: Project, mut documents: Documents, cache: PathBuf, stack: StackBudget) -> Result<(), String> {
     if let Some(problem) = project.problems.first() {
         return Err(problem.clone());
     }
@@ -135,6 +135,19 @@ fn run(mut project: Project, documents: Documents, cache: PathBuf, stack: StackB
     let Taken::LinkedBy(records) = std::mem::take(&mut opts.interfaces) else {
         return Err("the editor needs a trial with link records".into());
     };
+    // A file URI names an absolute path. Keep the editor's spelling of symlinks:
+    // the path serves as an identity, not a file for the compiler to open.
+    for path in documents.paths.values_mut() {
+        let absolute = std::path::absolute(&*path).map_err(|e| e.to_string())?;
+        path.clear();
+        for part in absolute.components() {
+            if part == std::path::Component::ParentDir {
+                path.pop();
+            } else {
+                path.push(part);
+            }
+        }
+    }
     let layout = layout(&project);
     let mut modules = BTreeMap::new();
     for (index, library) in project.libraries.iter().enumerate() {

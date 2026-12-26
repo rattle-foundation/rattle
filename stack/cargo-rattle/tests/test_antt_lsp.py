@@ -28,6 +28,38 @@ class Transport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cargo._lsp_message(io.BytesIO(b"Content-Length: " + length + b"\r\n\r\n{}"))
 
+    def test_stalled_worker_cannot_block_initialization(self):
+        # The deadline covers a full pipe even if the compiler never consumes initialize.
+        cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as proc:
+            try:
+                with self.assertRaises(cargo.StepTimedOut):
+                    cargo._start_editor(proc, {"method": "initialize", "params": {"data": "x" * 1048576}}, 0.2)
+                self.assertNotEqual(proc.wait(timeout=5), 0)
+            finally:
+                proc.kill()
+
+    def test_no_reply_before_deadline(self):
+        cmd = [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as proc:
+            with self.assertRaises(cargo.StepTimedOut):
+                cargo._start_editor(proc, {"method": "initialize"}, 0.2)
+            self.assertNotEqual(proc.wait(timeout=5), 0)
+
+    def test_editor_files_do_not_invalidate_a_generation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            proofs = base / "proofs"
+            proofs.mkdir()
+            before = cargo._proof_inputs([base], [])
+            swap = proofs / ".Lib.antt.swp"
+            swap.write_bytes(b"a")
+            self.assertEqual(cargo._proof_inputs([base], []), before)
+            swap.unlink()
+            self.assertEqual(cargo._proof_inputs([base], []), before)
+            (proofs / "Lib.antt").write_text("mod proofs")
+            self.assertNotEqual(cargo._proof_inputs([base], []), before)
+
     def test_restored_time_new_and_deleted_input(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
@@ -74,16 +106,21 @@ class Operations(unittest.TestCase):
         (self.root / "Rattle.json").write_text(json.dumps(self.manifest), encoding="utf-8")
 
     def finish(self):
-        self.proc.kill()
-        self.proc.wait()
         self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
         self.proc.stdout.close()
 
     def send(self, method, params, key=None):
         msg = {"jsonrpc": "2.0", "method": method, "params": params}
         if key is not None:
             msg["id"] = key
-        self.proc.stdin.write(cargo._lsp_frame(msg))
+        frame = memoryview(cargo._lsp_frame(msg))
+        while frame:
+            frame = frame[self.proc.stdin.write(frame):]
 
     def read(self):
         if select.select([self.proc.stdout], [], [], 120)[0]:
@@ -139,6 +176,10 @@ class Operations(unittest.TestCase):
         marker = self.root / "target/prove/record.json"
         marker.parent.mkdir(parents=True)
         marker.write_text("untouched")
+        self.proof.with_name(".#Lib.antt").symlink_to("user@host.1234")
+        self.proof.with_name(".Lib.antt.swp").write_bytes(b"swap")
+        self.proof.with_name("#Lib.antt#").write_text("an unfinished buffer")
+        self.proof.with_name("Lib.antt~").write_text("old proof")
         self.send("textDocument/didOpen", {"textDocument": {"uri": self.uri, "languageId": "antt",
                                                              "version": 1, "text": self.text}})
         self.assertEqual(self.diagnostics(), [])

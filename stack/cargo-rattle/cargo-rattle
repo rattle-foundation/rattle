@@ -9730,6 +9730,8 @@ class ProveCache:
 
 
 class Prove:
+    walk_inputs = staticmethod(os.walk)
+
     def __init__(self, args):
         if IS_WINDOWS:  # first, so that no one is asked for a package or a compiler to no end
             die("`prove` is for Linux only: nothing models Windows, so nothing there is proved")
@@ -10112,7 +10114,7 @@ class Prove:
                 continue
             if not base.is_dir():
                 die("%s is not a folder" % base)
-            for dirpath, dirnames, names in os.walk(base):
+            for dirpath, dirnames, names in self.walk_inputs(base):
                 for name in dirnames + names:
                     path = Path(dirpath) / name
                     if path.is_symlink():
@@ -10161,7 +10163,7 @@ class Prove:
         now = {}
         for crate_folder in self.read_folders:
             for folder in ("specs", "lemmas", "proofs", "src"):
-                for dirpath, _, names in os.walk(crate_folder / folder):
+                for dirpath, _, names in self.walk_inputs(crate_folder / folder):
                     for name in names:
                         path = Path(dirpath) / name
                         if name.endswith(_PROVE_SOURCES) and path.is_file() and not path.is_symlink():
@@ -12076,17 +12078,36 @@ def watch_snapshot(roots, now_ns=None):
 
 # --- antt-lsp: the editor stays connected across single-snapshot theorem workers
 
+def _editor_files(base):
+    """Omit editor locks, autosaves and swaps, never follow links or skip a directory."""
+    def temporary(name):
+        return (name.startswith(".#") or name.endswith("~") or (name.startswith("#") and name.endswith("#"))
+                or (name.startswith(".") and name.endswith((".swp", ".swo", ".swn"))))
+
+    for parent, dirs, files in os.walk(base):
+        yield parent, dirs, [name for name in files if not temporary(name)]
+
+
 def _proof_inputs(folders, manifests):
     """Include new and deleted files, also below path dependencies. ctime catches a restored mtime."""
+    def key(path):
+        info = path.lstat()
+        # The walk already counts entries. Creating a swap changes directory times and size.
+        if stat.S_ISDIR(info.st_mode):
+            return info.st_dev, info.st_ino, info.st_mode
+        return _stat_key(info)
+
     inputs = {}
     for folder in folders:
         for part in ("src", "specs", "lemmas", "proofs"):
             base = folder / part
-            for parent, dirs, files in os.walk(base):
+            inputs[base] = key(base) if os.path.lexists(base) else None
+            if inputs[base] is None or base.is_symlink():
+                continue
+            for parent, dirs, files in _editor_files(base):
                 for name in dirs + files:
                     path = Path(parent) / name
-                    inputs[path] = _stat_key(path.lstat())
-            inputs[base] = _stat_key(base.lstat()) if os.path.lexists(base) else None
+                    inputs[path] = key(path)
     for path in manifests:
         inputs[path] = _stat_key(path.lstat()) if os.path.lexists(path) else None
     return inputs
@@ -12094,6 +12115,8 @@ def _proof_inputs(folders, manifests):
 
 class _ProofInputs(Prove):
     """Only the steps that supply a theorem's imports. No verdict, proof record or shared output."""
+
+    walk_inputs = staticmethod(_editor_files)
 
     def print_text(self, text):
         self.messages.extend(self.shown(t) for t in text if t.strip())
@@ -12123,7 +12146,7 @@ class _ProofInputs(Prove):
         records = [word for dep in self.postorder(target) if dep != target
                    for word in ("--records", str(self.contracts_of(dep)) + ".records")]
         # As for the tests of a library, state the target's own contracts together with its goals.
-        return ([self.compiler.exe, "theorem", "--trial", "--antt-lsp", item["own"].folder / "proofs",
+        return ([self.compiler.exe, "theorem", "--trial", "--antt-lsp", self.path(item["own"].folder / "proofs"),
                  "--crate-name", target, "--output", pc.theorem] + self.feature_flags(target)
                 + self.common(item) + iface + words + records + self.antt_words(crate, "--antt", "proofs", proofs)
                 + self.antt_words(crate, "--spec", "specs", specs + impls) + ["--untracked", self.path(crate.root)])
@@ -12157,6 +12180,33 @@ def _lsp_message(stream):
 def _lsp_frame(message):
     body = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()
     return b"Content-Length: %d\r\n\r\n" % len(body) + body
+
+
+def _start_editor(proc, request, seconds=90):
+    """Bound both directions: the compiler may not even start reading until generation finishes."""
+    expired = False
+
+    def timeout():
+        nonlocal expired
+        expired = True
+        proc.kill()
+
+    timer = threading.Timer(seconds, timeout)
+    timer.start()
+    try:
+        init = memoryview(_lsp_frame(request))
+        while init:
+            init = init[proc.stdin.write(init):]
+        ready = _lsp_message(proc.stdout)
+    except (OSError, ValueError):
+        if not expired:
+            raise
+    finally:
+        timer.cancel()
+        timer.join()
+    if expired:
+        raise StepTimedOut("the proof editor did not start within %s seconds" % seconds)
+    return ready
 
 
 class _ProofEditor:
@@ -12227,10 +12277,7 @@ class _ProofEditor:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors))
             self.process = proc
             # Do not advertise a worker until it has actually reached antt_lsp::run.
-            init = memoryview(_lsp_frame(self.initialize))
-            while init:
-                init = init[proc.stdin.write(init):]
-            ready = _lsp_message(proc.stdout)
+            ready = _start_editor(proc, self.initialize)
             if not ready or "result" not in ready:
                 errors.seek(0)
                 raise Refused(job.shown(errors.read(8192).decode("utf-8", "replace")) or "the compiler stopped")
