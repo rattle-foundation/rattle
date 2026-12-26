@@ -31,6 +31,10 @@ if (isList) {
   process.exit(0);
 }
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
+if (!isRust) {
+  const functions = WebAssembly.Module.exports(module).filter((item) => item.kind === "function");
+  assert.deepEqual(functions.map((item) => item.name).sort(), Object.keys(expected).sort());
+}
 
 const failed = [];
 for (const [name, wanted] of Object.entries(expected)) {
@@ -39,7 +43,7 @@ for (const [name, wanted] of Object.entries(expected)) {
   try {
     got = exports[name]() >>> 0;
   } catch (error) {
-    got = error instanceof WebAssembly.RuntimeError ? stops : String(error);
+    got = error instanceof WebAssembly.RuntimeError && (isRust || error.message === "unreachable") ? stops : String(error);
   }
   if (got !== wanted) failed.push(`${name}: ${got}, and not ${wanted}`);
 }

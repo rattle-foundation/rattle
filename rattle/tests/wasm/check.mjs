@@ -24,12 +24,12 @@ function check(name, actual, expected) {
 // Without imports: a module that asks for one does not start here.
 const start = () => new WebAssembly.Instance(module, {}).exports;
 
-function ends(action) {
+function ends(action, reason = "unreachable") {
     try {
         action();
         return "returns";
     } catch (error) {
-        if (error instanceof WebAssembly.RuntimeError || error instanceof RangeError) return "stops";
+        if (error instanceof WebAssembly.RuntimeError && error.message === reason) return "stops";
         throw error;
     }
 }
@@ -92,7 +92,7 @@ function addresses() {
     view.setBigUint64(Number(END) - 8, 77n, true);
     const reads = (name, at, index, expected) => {
         let actual;
-        const end = ends(() => (actual = exports.read(at, index)));
+        const end = ends(() => (actual = exports.read(at, index)), "memory access out of bounds");
         check(`read ${name}`, end === "stops" ? end : actual, expected);
     };
     // `read` takes the 8 bytes at `at` + 16 * `index` + 8.
@@ -102,6 +102,7 @@ function addresses() {
     reads("from the end on, by the offset", END - 8n, 0n, "stops");
     reads("from the end on, by the index", END - 16n, 1n, "stops");
     reads("2^32 above the last word", END - 16n + (1n << 32n), 0n, "stops");
+    reads("an index of 2^32", END - 16n, 1n << 32n, "stops");
     reads("far above", 1n << 40n, 0n, "stops");
     reads("where 64 bits end", (1n << 64n) - 16n, 0n, "stops");
     reads("where the offset passes 64 bits", (1n << 64n) - 8n, 0n, "stops");
@@ -111,16 +112,19 @@ function addresses() {
     const bytes = new Uint8Array(exports.memory.buffer);
     bytes.set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], source);
     const copies = (name, from, to, size, expected) =>
-        check(`copy ${name}`, ends(() => exports.copy(from, to, size)), expected);
+        check(`copy ${name}`, ends(() => exports.copy(from, to, size), "memory access out of bounds"), expected);
     const text = bytes.slice(source, source + 16).join();
     copies("to the end of the memory", BigInt(source), END - 16n, 16n, "returns");
     check("copied bytes", bytes.slice(Number(END) - 16).join(), text);
     copies("from the end of the memory", END - 16n, END - 32n, 16n, "returns");
+    check("copied from the last block", bytes.slice(Number(END) - 32, Number(END) - 16).join(), text);
     copies("one byte too long", BigInt(source), END - 16n, 17n, "stops");
     copies("of nothing to the end", BigInt(source), END, 0n, "returns");
     copies("of nothing from the end", END, BigInt(source), 0n, "returns");
     copies("to the end", BigInt(source), END, 1n, "stops");
     copies("2^32 too high", BigInt(source), END - 16n + (1n << 32n), 8n, "stops");
+    copies("from 2^32 too high", END - 16n + (1n << 32n), BigInt(source), 8n, "stops");
+    copies("of 2^32 extra bytes", BigInt(source), END - 16n, (1n << 32n) + 8n, "stops");
     copies("of more than the memory", BigInt(source), BigInt(source), END + 8n, "stops");
 }
 

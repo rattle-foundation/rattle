@@ -18,6 +18,9 @@ export async function check(bytes) {
   const numbers = new Uint32Array(memory.buffer, Number(at), 100_000);
   numbers.forEach((_, index) => (numbers[index] = index));
   equal(sum(at, 100_000n), 4_999_950_000n);
+  // The first word must be included and the high bit must not extend the sign.
+  numbers[0] = 0xffff_ffff;
+  equal(sum(at, 100_000n), 9_294_917_295n);
 }
 
 if (globalThis.process?.argv[1]?.endsWith("e2e.mjs")) {
