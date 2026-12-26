@@ -434,6 +434,42 @@ traits come from `std/contracts.jsonl` of the compiler package. A package withou
 each line that lacks some says `"clauses_complete": false`. The exit status is 0, 101 when the compiler refuses
 the package, and 1 when it could not run.
 
+## Edit a handwritten proof
+
+With a Linux compiler package that includes `--antt-lsp` and the proof kit, set the language server for
+`proofs/*.antt` to `cargo rattle antt-lsp` (stdio), starting in the package directory. For several crates
+pass `--crate NAME`. Use the matching compiler package, not a standalone AnTT installation.
+
+The editor never downloads a dependency. For a package with a URL, run `cargo rattle build` once
+and pass the same `--target-dir` to both commands if you use one. The editor checks the archive
+in `target/packages/` against the manifest's SHA-256 and unpacks a private copy. It doesn't use or
+replace the build's unpacked sources.
+
+Try [operations](../../rattle/tests/programs/operations). Copy `src/` and `proofs/` into a fresh directory
+and put this `Rattle.json` beside them:
+
+```json
+{"name":"operations","version":"0.1.0","crates":{"operations":{"path":".","deps":["std"]}}}
+```
+
+Open `proofs/Lib.antt`. Hover over `goals.main`, `main-contract` or `src.main`: the compiler supplies
+the modules, not `antt-project.json`. Change `result ≡ 7` to `result ≡ 8` in `src/main.rt` and save.
+The unchanged proof now fails. Undo and save again to clear the error.
+
+The edited proof is checked as you type. Its imports come from saved files. Saving a source, spec or
+proof replaces the compiler worker and reopens the buffers, including unsaved text. The editor skips
+Emacs lock and autosave files, Vim swaps and `~` backups. `prove` still checks the folder strictly.
+
+Generation has 90 seconds by default, including interfaces and contracts of dependencies.
+For a large crate try `cargo rattle antt-lsp --startup-timeout 300`. On timeout or a lost
+worker the editor reports the problem and retries once. A later failure gets its own retry
+once the replacement has reopened the proofs. If it keeps crashing on the same buffer,
+save a proof to try again. A failed generation never answers from the old program.
+
+A generated definition need not have a file to jump to. The server is for the ordinary crate,
+not `ForTests` or separate `Impls` files.
+It writes no theorem or proof record. Run `cargo rattle prove` for a verdict.
+
 ## Prove a package
 
 `build` and `run` prove nothing. `cargo rattle prove` does: it checks every contract and proof of the package

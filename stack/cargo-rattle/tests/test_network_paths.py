@@ -66,6 +66,7 @@ class NetworkPaths(unittest.TestCase):
                       "_named_functions", "_load_record", "read_recipe", "load",
                       "read_releases",  # the list of releases, as it came over https
                       "_contract_lines",  # the contracts that the compiler lists; none of their paths is opened
+                      "_lsp_message",  # a JSON-RPC frame on the editor or compiler pipe, not a project file
                       "_prove_done",  # the JSON lines that `cargo rattle prove` printed, read by `watch --prove`
                       "_compiler_facts",  # the sums of the compiler, written by cargo-rattle itself in the user's own folder
                       "restore"}  # the seal of a kept proof cache: written by `prove` itself, in the user's own folder

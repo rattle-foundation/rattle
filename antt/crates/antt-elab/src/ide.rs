@@ -183,6 +183,14 @@ impl Surface {
         self
     }
 
+    /// For a host that supplies lower build steps as archives in [`session::CheckOptions::cache_below`].
+    /// Check their links against the complete set of records, just as in a check that writes no
+    /// interface. An entry cannot take a step from a mutable folder.
+    pub fn with_link_records(mut self, records: Vec<Vec<u8>>) -> Surface {
+        self.options.interfaces = crate::interface::Taken::LinkedBy(records);
+        self
+    }
+
     /// This front end with the native extensions that `antt info` or `antt tokens --allow-native-ext EXT,…` names. The
     /// language server names none, and hands over the empty set of its registry: each document's project file says
     /// which extensions are enabled for it ([`session::natives_of`]).

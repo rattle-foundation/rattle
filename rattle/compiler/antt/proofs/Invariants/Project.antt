@@ -18,11 +18,15 @@ project-impl-Project-into_bytes = record {
         now.index λ index-at. Unit;
 }
 
-abbrev pub project-impl-Project-run : goal.project-impl-Project-run-given {0}
-project-impl-Project-run = record {
+abbrev pub project-impl-Project-send : goal.project-impl-Project-send-given {0}
+project-impl-Project-send = record {
   loop-path = λ now. Unit;
   loop-at = λ now. loops.Counted now.at-iterator-initial now.at-iterator λ at-index. Unit;
   loop-name = λ now. Unit;
+}
+
+abbrev pub project-impl-Project-run : goal.project-impl-Project-run-given {0}
+project-impl-Project-run = record {
   loop-index = λ now.
       loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
         now.index λ index-at. Unit;

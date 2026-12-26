@@ -25,6 +25,10 @@ cmp -s {hashes} "$state/logic" || {{ rm -rf "$state/theorem.cache"; cat {hashes}
 
 ./{rattle} theorem --threads "$(nproc)" "$@" --untracked --output "$state/theorem" {common} {specs} {proofs} {root}
 
+# An editor session owns stdout and has not checked a theorem.
+for word in "$@"; do
+  if [ "$word" = --antt-lsp ]; then exit 0; fi
+done
 # A trial writes nothing, unless it ends before it begins.
 [ ! -e "$state/theorem" ] || exec echo "{name} has no tests to prove."
 echo "{name} passes its trial${{1:+, given $*}}. Only a build checks the rest, and gives a verdict."

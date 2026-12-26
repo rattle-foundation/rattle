@@ -33,6 +33,8 @@ pub struct Selection<'a> {
     pub uses_avx512: bool,
     /// Whether the theorem is thrown away, so that what only it needs may be left out.
     pub is_trial: bool,
+    /// The original paths of the trial's proof files, by source number, to serve instead of proving.
+    pub editor: Option<&'a BTreeMap<u32, String>>,
     /// Whether a trial leaves what the chosen functions use unproved.
     pub skips_callees: bool,
     /// Whether a trial has the records of all the contracts steps below.

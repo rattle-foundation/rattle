@@ -17,6 +17,7 @@ the index, by name (`cargo rattle add http`, rfcs/0000-packages.md, step 5).
                                 (--lib --shared: also a shared object of a library)
   cargo rattle run [-- ARGS]    build the program and run it
   cargo rattle prove            prove the package with the compiler package's proof kit (Linux only)
+  cargo rattle antt-lsp         edit handwritten proofs with the crate's generated modules (Linux only)
   cargo rattle check            check the package and make no program
   cargo rattle try [FOLDER]     how much of a Cargo project builds with Rattle, and what stops the rest
   cargo rattle fmt [PATH..]     lay out the source with rattle_format (--check lists, --stdin filters)
@@ -6534,7 +6535,7 @@ def _put_away(path):
         path.unlink()
 
 
-def _unpacked_package(name, entry, folder, args):
+def _unpacked_package(name, entry, folder, args, archives=None):
     """Make `folder` hold the archive that `entry` names by its url and sha256.
 
     Nothing in `target` is trusted: it may be left from another sha256, or have come with a cloned
@@ -6547,7 +6548,7 @@ def _unpacked_package(name, entry, folder, args):
         return
     with tempfile.TemporaryDirectory(prefix="cargo-rattle-") as tmp:
         if fresh:
-            data, why = _vendor_fetch(name, entry, None, getattr(args, "offline", False), tmp)
+            data, why = _vendor_fetch(name, entry, archives, getattr(args, "offline", False), tmp)
             if data is None:
                 die("the package `%s`: %s" % (name, why))
             say("Downloading", "%s v%s" % (name, entry["version"]), getattr(args, "quiet", False))
@@ -6578,10 +6579,16 @@ def _package_entry(project, name, entry, args):
             die("the entry for %r in `packages`: a name has only lowercase letters, digits, "
                 "underscores and dashes, and a version three numbers, as in 1.2.3, not %r"
                 % (name, entry["version"]))
-        folder = target_dir(project, args) / "packages" / ("%s-%s" % (name, entry["version"]))
-        guard(project, folder.parent)  # the folder itself, if a link, is put away by _unpacked_package
+        packages = guard(project, target_dir(project, args) / "packages")
+        # An editor mustn't repair or replace a concurrent build's unpacked sources.
+        # Take only the checked archive and unpack it in this generation's own folder.
+        private = getattr(args, "editor_target", None)
+        folder = (private / "packages" if private else packages) / ("%s-%s" % (name, entry["version"]))
         source = entry["url"]
-        _unpacked_package(name, entry, folder, args)
+        if private:
+            archive = Path(file_url_path(source)) if source.startswith("file:///") else packages / (folder.name + ".zip")
+            args.editor_archives.append(archive)
+        _unpacked_package(name, entry, folder, args, packages if private else None)
     else:
         die("the entry for `%s` in `packages` needs a `path`, or a `url` with its `sha256`" % name)
     file = folder / MANIFEST
@@ -9729,6 +9736,8 @@ class ProveCache:
 
 
 class Prove:
+    walk_inputs = staticmethod(os.walk)
+
     def __init__(self, args):
         if IS_WINDOWS:  # first, so that no one is asked for a package or a compiler to no end
             die("`prove` is for Linux only: nothing models Windows, so nothing there is proved")
@@ -9744,7 +9753,7 @@ class Prove:
         # --no-cache and --recheck do everything: the kit is read and hashed whole, as it always was
         self.kit = Kit.load(self.compiler, project=self.project,
                             sealed=not (getattr(args, "no_cache", False) or getattr(args, "recheck", False)))
-        self.target = target_dir(self.project, args)
+        self.target = getattr(args, "editor_target", None) or target_dir(self.project, args)
         self.out = self.target / "prove"
         guard(self.project, self.out)
         self.threads = getattr(args, "jobs", None) or _default_threads()
@@ -10111,7 +10120,7 @@ class Prove:
                 continue
             if not base.is_dir():
                 die("%s is not a folder" % base)
-            for dirpath, dirnames, names in os.walk(base):
+            for dirpath, dirnames, names in self.walk_inputs(base):
                 for name in dirnames + names:
                     path = Path(dirpath) / name
                     if path.is_symlink():
@@ -10160,7 +10169,7 @@ class Prove:
         now = {}
         for crate_folder in self.read_folders:
             for folder in ("specs", "lemmas", "proofs", "src"):
-                for dirpath, _, names in os.walk(crate_folder / folder):
+                for dirpath, _, names in self.walk_inputs(crate_folder / folder):
                     for name in names:
                         path = Path(dirpath) / name
                         if name.endswith(_PROVE_SOURCES) and path.is_file() and not path.is_symlink():
@@ -10297,6 +10306,31 @@ class Prove:
     def feature_flags(self, name):
         return self.project.feature_flags([name])
 
+    def contract_words(self, item):
+        direct = [self.contracts_of(c) for c in item["library"]]
+        for d in item["deps"]:
+            if d in self.project.crates and self.contracts_of(d) not in direct:
+                direct.append(self.contracts_of(d))
+        return [w for c in direct for w in ("--contracts", c)]
+
+    def write_interface(self, item, iface):
+        pc, crate = item["pc"], item["crate"]
+        name = crate.name
+        self.run_step(["interface", "--crate-name", name, "--threads", 1, "--output", pc.rti]
+                      + self.feature_flags(name) + iface + ["--codegen-output", pc.rtc, self.path(crate.root)],
+                      self.project.folder, "interface of `%s`" % name, [pc.rti, pc.rtc])
+
+    def write_contracts(self, item, iface, contract_words, spec_option):
+        pc, crate, library = item["pc"], item["crate"], item["library"]
+        name = crate.name
+        lib_words = (["--library-crates", ",".join(library)] if library else [])
+        self.run_step(["contracts", "--crate-name", name] + self.feature_flags(name) + lib_words + ["--output", pc.contracts]
+                      + self.common(item) + iface + contract_words
+                      + self.antt_words(crate, "--antt", "specs", spec_option) + ["--untracked", self.path(crate.root)],
+                      self.project.folder, "contracts of `%s`" % name,
+                      [pc.contracts, Path(str(pc.contracts) + ".below"), Path(str(pc.contracts) + ".layouts"),
+                       Path(str(pc.contracts) + ".records")])
+
     def prove_crate(self, item):
         crate, pc = item["crate"], item["pc"]
         name, root = crate.name, self.path(crate.root)
@@ -10306,27 +10340,19 @@ class Prove:
             self.json.crate = name
         pc.folder.mkdir(parents=True, exist_ok=True)
         specs, impls, proofs = self.groups(crate)
-        before = [d for d in item["deps"]]
-        library = item["library"]
-        direct = [self.contracts_of(c) for c in library]
-        for d in before:
-            if d in self.project.crates and self.contracts_of(d) not in direct:
-                direct.append(self.contracts_of(d))
-        contract_words = [w for c in direct for w in ("--contracts", c)]
+        contract_words = self.contract_words(item)
         # Every step of the crate reads the codegen interfaces of its dependencies too: it is what Bazel
         # gives a crate with `const_eval = True`, and what a constant of type `&str` or `Option<..>` needs.
         # Bazel leaves it off for the crates that need none, to spare their rebuilds; a proof run loses nothing.
-        iface = compile_ifaces = self.interface_words(item, codegen=True)
+        iface = self.interface_words(item, codegen=True)
         proof_words = self.antt_words(crate, "--antt", "proofs", proofs)
         spec_option = specs + impls
         self.say("Proving", "%s v%s (%s)" % (name, crate.package.version, self.path(item["own"].folder) or "."))
         # the interfaces that the crates above read
-        self.run_step(["interface", "--crate-name", name, "--threads", 1, "--output", pc.rti]
-                      + feats + compile_ifaces + ["--codegen-output", pc.rtc, root],
-                      self.project.folder, "interface of `%s`" % name, [pc.rti, pc.rtc])
+        self.write_interface(item, iface)
         if crate.kind == "bin":
             self.run_step(["bodies", "--crate-name", name, "--threads", 1, "--output", pc.rtb]
-                          + feats + compile_ifaces + ["--export-output", pc.rtg, root],
+                          + feats + iface + ["--export-output", pc.rtg, root],
                           self.project.folder, "bodies of `%s`" % name, [pc.rtb, pc.rtg])
         # the tests: every proved build proves them too
         alone = proof_words + self.antt_words(crate, "--spec", "specs", spec_option)
@@ -10338,13 +10364,7 @@ class Prove:
                           + feats + self.common(item) + iface + contract_words + alone + ["--untracked", root],
                           self.project.folder, "theorem of `%s`" % name, [pc.theorem])
             return
-        lib_words = (["--library-crates", ",".join(library)] if library else [])
-        self.run_step(["contracts", "--crate-name", name] + feats + lib_words + ["--output", pc.contracts]
-                      + self.common(item) + iface + contract_words
-                      + self.antt_words(crate, "--antt", "specs", spec_option) + ["--untracked", root],
-                      self.project.folder, "contracts of `%s`" % name,
-                      [pc.contracts, Path(str(pc.contracts) + ".below"), Path(str(pc.contracts) + ".layouts"),
-                       Path(str(pc.contracts) + ".records")])
+        self.write_contracts(item, iface, contract_words, spec_option)
         own = contract_words + ["--contracts", pc.contracts]
         self.run_step(["theorem", "--crate-name", name, "--then-typing", "--output", pc.theorem]
                       + feats + self.common(item) + iface + own + proof_words + ["--untracked", root],
@@ -12060,6 +12080,430 @@ def watch_snapshot(roots, now_ns=None):
             except OSError:
                 snap[path] = None
     return snap
+
+
+# --- antt-lsp: the editor stays connected across single-snapshot theorem workers
+
+def _editor_files(base):
+    """Omit editor locks, autosaves and swaps, never follow links or skip a directory."""
+    def temporary(name):
+        return (name.startswith(".#") or name.endswith("~") or (name.startswith("#") and name.endswith("#"))
+                or (name.startswith(".") and name.endswith((".swp", ".swo", ".swn"))))
+
+    for parent, dirs, files in os.walk(base):
+        yield parent, dirs, [name for name in files if not temporary(name)]
+
+
+def _proof_inputs(folders, manifests):
+    """Include new and deleted files, also below path dependencies. ctime catches a restored mtime."""
+    def key(path):
+        info = path.lstat()
+        # The walk already counts entries. Creating a swap changes directory times and size.
+        if stat.S_ISDIR(info.st_mode):
+            return info.st_dev, info.st_ino, info.st_mode
+        return _stat_key(info)
+
+    inputs = {}
+    for folder in folders:
+        for part in ("src", "specs", "lemmas", "proofs"):
+            base = folder / part
+            inputs[base] = key(base) if os.path.lexists(base) else None
+            if inputs[base] is None or base.is_symlink():
+                continue
+            for parent, dirs, files in _editor_files(base):
+                for name in dirs + files:
+                    path = Path(parent) / name
+                    inputs[path] = key(path)
+    for path in manifests:
+        inputs[path] = _stat_key(path.lstat()) if os.path.lexists(path) else None
+    return inputs
+
+
+class _ProofInputs(Prove):
+    """Only the steps that supply a theorem's imports. No verdict, proof record or shared output."""
+
+    walk_inputs = staticmethod(_editor_files)
+
+    def print_text(self, text):
+        self.messages.extend(self.shown(t) for t in text if t.strip())
+
+    def worker(self):
+        self.messages = []
+        self.cache = None
+        names = [name for name in pick_targets(self.project, self.args, "prove")
+                 if not self.project.crates[name].program_of]
+        if self.args.crate:
+            names = [name for name in names if name == self.args.crate]
+        if len(names) != 1:
+            die("select one crate with proofs using --crate NAME")
+        target = names[0]
+        order = crate_order(self.project, names)
+        for name in order:
+            item = self.prepare(self.project.crates[name])
+            crate, pc = item["crate"], item["pc"]
+            pc.folder.mkdir(parents=True)
+            iface = self.interface_words(item, codegen=True)
+            words = self.contract_words(item)
+            specs, impls, proofs = self.groups(crate)
+            if name != target:
+                self.write_interface(item, iface)
+                self.write_contracts(item, iface, words, specs + impls)
+        # Like bazel/dev.bzl, link the contracts against the records of *all* lower crates.
+        records = [word for dep in self.postorder(target) if dep != target
+                   for word in ("--records", str(self.contracts_of(dep)) + ".records")]
+        # As for the tests of a library, state the target's own contracts together with its goals.
+        return ([self.compiler.exe, "theorem", "--trial", "--antt-lsp", self.path(item["own"].folder / "proofs"),
+                 "--crate-name", target, "--output", pc.theorem] + self.feature_flags(target)
+                + self.common(item) + iface + words + records + self.antt_words(crate, "--antt", "proofs", proofs)
+                + self.antt_words(crate, "--spec", "specs", specs + impls) + ["--untracked", self.path(crate.root)])
+
+
+def _lsp_message(data):
+    """Consume one complete message, leaving any partial header or body for the next read."""
+    end = data.find(b"\r\n\r\n", 0, 8196)
+    if end < 0:
+        if len(data) > 8195:
+            raise ValueError("LSP header too long")
+        return None
+    length = None
+    for line in data[:end].splitlines():
+        key, _, value = line.partition(b":")
+        if key.lower() == b"content-length":
+            if length is not None or not value.strip().isdigit():
+                raise ValueError("bad LSP Content-Length")
+            length = int(value)
+    if length is None or not 0 <= length <= 256 << 20:
+        raise ValueError("bad LSP Content-Length")
+    if len(data) < end + 4 + length:
+        return None
+    msg = json.loads(data[end + 4:end + 4 + length])
+    del data[:end + 4 + length]
+    if not isinstance(msg, dict):
+        raise ValueError("expected an LSP object")
+    return msg
+
+
+def _lsp_frame(message):
+    body = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()
+    return b"Content-Length: %d\r\n\r\n" % len(body) + body
+
+
+def _generate_proofs(args, folder, channel):
+    """Child only. Replace this process with the theorem worker after the dependency steps."""
+    import tempfile
+    # _read_manifest records resolved paths. Even with a symlink in TMPDIR, removing
+    # our private unpacking must not look like an edit and restart a failed generation.
+    args.editor_target = Path(folder).resolve()
+    tempfile.tempdir = str(args.editor_target)  # cancellation also removes a half-unpacked package
+    args.editor_archives = []
+
+    def watched():
+        manifests = [p for p in map(Path, _MANIFEST_READS) if not p.is_relative_to(args.editor_target)]
+        return manifests + args.editor_archives
+
+    try:
+        job = _ProofInputs(args)
+    except (OSError, ValueError, SystemExit) as error:
+        # Even if loading failed, notice a repaired manifest or the first build putting
+        # a missing archive in place. Don't rerun the failed load on a timer.
+        channel.sendall(_lsp_frame({"folders": [], "files": list(map(str, watched())), "error": str(error)}))
+        return
+    folders = [c.folder for c in job.project.crates.values() if c.package.source == "path"]
+    files = watched() + [job.project.folder / "Rattle.lock.json", job.compiler.exe, job.kit.folder / "KIT.json"]
+    # The first frame is private. Give the parent the watch list before running even the
+    # first interface step, so it can supersede slow builds and watch failed builds too.
+    snapshot = _proof_inputs(folders, files)
+    channel.sendall(_lsp_frame({"folders": list(map(str, folders)), "files": list(map(str, files)),
+                                "kit": str(job.kit.folder), "digest": job.kit.rows_digest}))
+    try:
+        command = [str(word) for word in job.worker()]
+        job.check_unedited()
+        if _stat_key(job.compiler.exe.stat()) != job.kit.compiler_key:
+            raise Refused("the compiler changed while generating the modules")
+        if (_proof_inputs(folders, files) != snapshot or
+                any(sha256_file(p) != digest for p, digest in _MANIFEST_READS.items())):
+            raise Refused("the package changed while generating the modules")
+    except (Refused, StepTimedOut) as error:
+        die("".join(job.messages) or str(error))
+    os.chdir(job.project.folder)
+    os.dup2(channel.fileno(), 0)
+    os.dup2(channel.fileno(), 1)
+    os.execve(command[0], command, job.env())
+
+
+class _ProofEditor:
+    """Keep the editor's full-text overlays. AnTT alone answers language requests."""
+
+    def __init__(self, args, output):
+        self.args, self.output = args, output
+        self.initialize = self.channel = self.snapshot = self.failure = None
+        self.deadline = self.retry_at = None
+        self.recovering = None  # on an automatic retry, the buffers still waiting for diagnostics
+        self.docs = {}
+        self.pending = set()
+        self.files = contextlib.ExitStack()
+        self.sending = bytearray()
+        self.received = bytearray()
+        self.waiting = bytearray()
+        self.shutdown = False
+
+    def emit(self, **fields):
+        self.output.write(_lsp_frame({"jsonrpc": "2.0", **fields}))
+        self.output.flush()
+
+    def stop(self, changed=True):
+        # Reap only after signalling the whole group: its pid cannot have been reused.
+        if self.channel is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+            self.channel = None
+        self.files.close()
+        self.deadline = None
+        self.sending.clear()
+        self.received.clear()
+        self.waiting.clear()
+        pending, self.pending = self.pending, set()
+        for key in pending:
+            if changed:
+                self.emit(id=key, error={"code": -32801, "message": "Rattle inputs changed"})
+            else:
+                self.emit(id=key, result=None)
+
+    def report(self, uri):
+        problem = {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                   "severity": 1, "source": "rattle", "message": self.failure}
+        self.emit(method="textDocument/publishDiagnostics",
+                  params={"uri": uri, "diagnostics": [problem] if self.failure and uri in self.docs else []})
+
+    def fail(self, message, retry=False):
+        self.stop(changed=False)
+        # One automatic retry for a lost worker. Don't rebuild a broken package forever.
+        self.retry_at = time.monotonic() + 2 if retry and self.recovering is None else None
+        self.failure = "Cannot load the crate's generated modules:\n" + message[:8192]
+        for uri in self.docs:
+            self.report(uri)
+
+    def start(self):
+        import socket
+        import tempfile
+        self.deadline = time.monotonic() + self.args.startup_timeout
+        folder = self.files.enter_context(tempfile.TemporaryDirectory(prefix="rattle-antt-"))
+        self.errors = self.files.enter_context(tempfile.TemporaryFile())
+        parent, child = socket.socketpair()
+        self.files.enter_context(parent)
+        parent.setblocking(False)
+        # The driver is single-threaded. One Linux process group owns every compiler
+        # step of this generation. Neither stdin nor this select loop ever waits for it.
+        die_with_parent = _die_with_parent()
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            with child:
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                        os.setpgid(0, 0)
+                        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+                        if die_with_parent:
+                            die_with_parent()
+                        parent.close()
+                        os.dup2(self.errors.fileno(), 2)
+                        _generate_proofs(self.args, folder, child)
+                    except (OSError, Refused, ValueError, SystemExit) as error:
+                        print(error, file=sys.stderr, flush=True)
+                    finally:
+                        os._exit(1)
+                self.pid, self.channel = pid, parent
+                # Whichever side runs first sets the group, before a cancellation or exec.
+                with contextlib.suppress(PermissionError, ProcessLookupError):
+                    os.setpgid(pid, pid)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+        self.sending.extend(_lsp_frame(self.initialize))
+
+    def replay(self):
+        # Typing during a slow build should not queue hundreds of full-document changes.
+        if self.recovering is not None:
+            self.recovering.update(self.docs)
+        self.sending.extend(_lsp_frame({"jsonrpc": "2.0", "method": "initialized", "params": {}}))
+        for doc in self.docs.values():
+            self.sending.extend(_lsp_frame({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                                            "params": {"textDocument": doc}}))
+        self.sending.extend(self.waiting)
+        self.waiting.clear()
+
+    def refresh(self, saved=False):
+        if not self.docs or self.shutdown:
+            return
+        try:
+            now = time.monotonic()
+            changed = self.snapshot is not None and _proof_inputs(*self.roots) != self.snapshot
+            retry = self.retry_at is not None and now >= self.retry_at
+            if not changed and not retry and not (saved and self.failure):
+                if self.deadline is not None and now >= self.deadline:
+                    self.fail("the proof editor did not start within %s seconds; raise --startup-timeout "
+                              "or save to retry" % self.args.startup_timeout, retry=True)
+                    return
+                if self.channel or self.failure:
+                    return
+            self.stop()
+            self.recovering = set() if retry and not (changed or saved) else None
+            self.snapshot = self.failure = self.retry_at = None
+            self.start()
+        except OSError as error:
+            self.fail(str(error))
+
+    def from_worker(self):
+        try:
+            try:
+                chunk = self.channel.recv(65536)
+            except ConnectionResetError:
+                # A dependency failed before the compiler read our initialize frame.
+                chunk = b""
+            if not chunk:
+                why = os.pread(self.errors.fileno(), 8192, 0).decode("utf-8", "replace")
+                self.fail(why or ("short LSP message" if self.received else "the compiler stopped"),
+                          retry=not why or self.deadline is None)
+                return
+            self.received.extend(chunk)
+            while (msg := _lsp_message(self.received)) is not None:
+                if self.snapshot is None:
+                    self.roots = ([Path(p) for p in msg["folders"]], [Path(p) for p in msg["files"]])
+                    self.snapshot = _proof_inputs(*self.roots)
+                    if "error" in msg:
+                        self.fail(msg["error"])
+                        return
+                    self.kit_folder, self.kit_digest = Path(msg["kit"]), msg["digest"]
+                elif self.deadline is not None:
+                    if msg.get("id") != self.initialize["id"] or "result" not in msg:
+                        raise ValueError("the compiler did not answer initialize")
+                    if _stat_digest(_kit_walk(self.kit_folder)) != self.kit_digest:
+                        raise ValueError("the proof kit changed while generating the modules")
+                    self.deadline = None
+                    self.replay()
+                else:
+                    # The worker can initialize and check one proof but die on the next.
+                    # Requests follow all the didOpens, so a reply also confirms replay.
+                    if self.recovering is not None:
+                        if msg.get("method") == "textDocument/publishDiagnostics":
+                            self.recovering.discard(msg.get("params", {}).get("uri"))
+                        if not self.recovering or msg.get("id") in self.pending:
+                            self.recovering = None
+                    self.pending.discard(msg.get("id"))
+                    self.emit(**msg)
+        except (OSError, SystemExit, ValueError) as error:
+            self.fail(str(error), retry=True)
+
+    def receive(self, msg):
+        method = msg.get("method")
+        if method == "initialize" and self.initialize is None:
+            self.initialize = msg
+            # Ask the matching AnTT for its capabilities even when the program doesn't compile.
+            # No document is sent to the standalone server.
+            antt = compiler_or_die(self.args.compiler).exe.with_name("antt")
+            init = _lsp_frame(msg) + _lsp_frame({"jsonrpc": "2.0", "method": "shutdown", "id": 0})
+            init += _lsp_frame({"jsonrpc": "2.0", "method": "exit"})
+            reply = subprocess.run([antt, "lsp"], input=init, stdout=subprocess.PIPE, timeout=30, check=True)
+            capabilities = _lsp_message(bytearray(reply.stdout))
+            if not capabilities or "result" not in capabilities:
+                raise ValueError("AnTT did not answer initialize")
+            self.emit(**capabilities)
+            return
+        if method == "shutdown":
+            self.stop()
+            self.shutdown = True
+            self.emit(id=msg["id"], result=None)
+            return
+        if not self.initialize or self.shutdown:
+            if "id" in msg:
+                self.emit(id=msg["id"], error={"code": -32002, "message": "not initialized"})
+            return
+        params = msg.get("params") or {}
+        doc = params.get("textDocument", {})
+        uri = doc.get("uri")
+        if method == "textDocument/didOpen":
+            self.docs[uri] = doc
+        elif method == "textDocument/didClose":
+            self.docs.pop(uri, None)
+        elif method == "textDocument/didChange" and uri in self.docs and params.get("contentChanges"):
+            self.docs[uri].update(doc, text=params["contentChanges"][-1]["text"])
+        elif method == "textDocument/didSave" and uri in self.docs and "text" in params:
+            self.docs[uri]["text"] = params["text"]
+        if method == "textDocument/didClose" and not self.docs:
+            self.stop()
+            self.failure = self.snapshot = self.retry_at = self.recovering = None
+            self.report(uri)
+            return
+        self.refresh(saved=method in ("textDocument/didOpen", "textDocument/didSave"))
+        if self.channel is not None:
+            if "id" in msg:
+                self.pending.add(msg["id"])
+            elif self.deadline is not None and method in ("textDocument/didOpen", "textDocument/didChange",
+                                                           "textDocument/didSave", "textDocument/didClose"):
+                if method == "textDocument/didClose":
+                    self.report(uri)
+                return
+            queue = self.waiting if self.deadline is not None else self.sending
+            queue.extend(_lsp_frame(msg))
+        elif "id" in msg:
+            self.emit(id=msg["id"], result=None)
+        elif method == "textDocument/didClose":
+            self.report(uri)
+
+    def run(self, client):
+        import select
+        incoming = bytearray()
+        while True:
+            worker = self.channel
+            reads = [client] + ([worker] if worker else [])
+            writes = [worker] if worker and self.sending else []
+            ready, writable, _ = select.select(reads, writes, [], 0.4 if self.docs and not self.shutdown else None)
+            if client in ready:
+                chunk = client.read(65536)
+                if not chunk:
+                    return 0 if self.shutdown else 1
+                incoming.extend(chunk)
+                while (msg := _lsp_message(incoming)) is not None:
+                    if msg.get("method") == "exit":
+                        return 0 if self.shutdown else 1
+                    self.receive(msg)
+            elif not writable or ready or self.deadline is not None:
+                self.refresh()
+            if worker is not None and worker is self.channel and worker in ready:
+                self.from_worker()
+            if writable and worker is self.channel:
+                try:
+                    sent = worker.send(self.sending)
+                    del self.sending[:sent]
+                except BlockingIOError:
+                    pass
+                except (BrokenPipeError, ConnectionResetError):
+                    # Read the final diagnostic or EOF before retiring the generation.
+                    self.sending.clear()
+
+
+def cmd_antt_lsp(args):
+    if sys.platform != "linux":
+        die("`antt-lsp` needs the Linux proof kit")
+    if args.startup_timeout <= 0:
+        die("--startup-timeout needs a positive number of seconds")
+    editor = _ProofEditor(args, sys.stdout.buffer)
+
+    def terminate(*_):
+        sys.exit(128 + signal.SIGTERM)
+
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        # stdout belongs to JSON-RPC, including when an input step prints an error.
+        with contextlib.redirect_stdout(sys.stderr):
+            sys.exit(editor.run(sys.stdin.buffer.raw))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        die(str(error))
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        editor.stop(changed=False)
+        signal.signal(signal.SIGTERM, previous)
 
 
 def snapshots_differ(a, b):
@@ -17581,6 +18025,16 @@ def main():
     build_flags(p)
     watch_flags(p)
     p.set_defaults(fn=cmd_watch)
+
+    p = sub.add_parser(
+        "antt-lsp", help="serve proofs/ over stdio with the compiler's generated AnTT modules (Linux only)",
+        description="Use the proof kit to edit a crate's proofs. Saves of the program or its dependencies "
+                    "reload the open proofs. This command never gives a verdict.")
+    build_flags(p)
+    p.add_argument("--crate", help="crate whose proofs to serve, required for several crates")
+    p.add_argument("--startup-timeout", metavar="SECONDS", type=int, default=90,
+                   help="time allowed for each generation, including dependencies (default: 90)")
+    p.set_defaults(fn=cmd_antt_lsp, no_values=True, quiet=True, offline=True)
 
     p = sub.add_parser(
         "prove", help="prove the package: its contracts, with the compiler package's proof kit (Linux only)",

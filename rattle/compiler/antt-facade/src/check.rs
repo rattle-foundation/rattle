@@ -3,6 +3,7 @@
 
 //! Runs antt on a project.
 
+pub(crate) mod editor;
 mod filed;
 pub(crate) mod hashed;
 mod in_place;
@@ -45,6 +46,7 @@ use antt_terms::native::NativeSet;
 use crate::check::filed::Filed;
 use crate::check::renames::renamed_constructors;
 use crate::compute::bytes_of;
+use crate::floors::Floors;
 use crate::handles::Handles;
 use crate::interface::Interface;
 use crate::interface::Part;
@@ -107,6 +109,12 @@ pub fn check(project: Project, cache: &str, threads: usize) -> Report {
 pub(crate) fn report_of(
     work: impl FnOnce(StackBudget) -> Result<Accepted, Vec<Error>> + Send + 'static,
 ) -> Report {
+    before_check();
+    let report = antt_terms::try_with_large_stack(move |stack| Report(work(stack)));
+    report.unwrap_or_else(|why| Report(Err(vec![Error::without_location(refusal(&why))])))
+}
+
+fn before_check() {
     // antt unwinds when it reaches a limit, which the usual hook would report as a panic.
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
@@ -117,8 +125,6 @@ pub(crate) fn report_of(
     });
 
     crate::stacks::end_parsers();
-    let report = antt_terms::try_with_large_stack(move |stack| Report(work(stack)));
-    report.unwrap_or_else(|why| Report(Err(vec![Error::without_location(refusal(&why))])))
 }
 
 /// Has antt's kernel hold some of the folders' modules, which it finds as a check would.
@@ -151,6 +157,37 @@ pub(crate) fn load(
     Ok(loaded)
 }
 
+/// Both library checks and the editor need the same names, stand-ins and universe
+/// bounds. Dividing a module computes the signatures its importers will see.
+fn prepare_libraries(
+    project: &mut Project,
+    threads: usize,
+    stack: StackBudget,
+) -> Result<(usize, Floors), Vec<Error>> {
+    let fail = |message: String| vec![Error::without_location(message)];
+    if let Some(name) = project.find_shadowing_folder() {
+        return Err(fail(format!("a library can't be named `{name}`")));
+    }
+    project.share_roots();
+    if let Some((file, name)) = project.find_shadowing_file() {
+        let message = format!("`{name}` begins a library's path, so a module can't have that name");
+        return Err(vec![Error::in_file(file, 0..0, &message)]);
+    }
+    let mut refused = in_place::modules_in_place(&project.libraries);
+    refused.extend(renamed_constructors(&project.libraries, stack));
+    if !refused.is_empty() {
+        return Err(refused);
+    }
+
+    project.stand_in_tables = add_stand_ins(&mut project.libraries, &project.homes);
+
+    // antt wouldn't miss a lost definition that nothing cites, such as a description's check.
+    let undivided = definition_count(&project.libraries);
+    let floors = project.divide_by_floor(threads);
+    project.divide_large_modules(threads);
+    Ok((undivided, floors))
+}
+
 fn run(
     mut project: Project,
     cache: PathBuf,
@@ -166,27 +203,8 @@ fn run(
         let cache = cache.display();
         return Err(fail(format!("antt had a fault of its own in an earlier check; remove {cache}")));
     }
-    if let Some(name) = project.find_shadowing_folder() {
-        return Err(fail(format!("a library can't be named `{name}`")));
-    }
-    project.share_roots();
-    if let Some((file, name)) = project.find_shadowing_file() {
-        let message = format!("`{name}` begins a library's path, so a module can't have that name");
-        return Err(vec![Error::in_file(file, 0..0, &message)]);
-    }
-    let mut refused = in_place::modules_in_place(&project.libraries);
-    refused.extend(renamed_constructors(&project.libraries, stack));
-    if !refused.is_empty() {
-        return Err(refused);
-    }
-
     let filed = Filed::needed_by(&project, &cache);
-    project.stand_in_tables = add_stand_ins(&mut project.libraries, &project.homes);
-
-    // antt wouldn't miss a lost definition that nothing cites, such as a description's check.
-    let undivided = definition_count(&project.libraries);
-    let floors = project.divide_by_floor(threads);
-    project.divide_large_modules(threads);
+    let (undivided, floors) = prepare_libraries(&mut project, threads, stack)?;
     let interfaces = std::mem::take(&mut project.interfaces);
     let looking_for_damage = std::mem::take(&mut project.looking_for_damage);
 
@@ -588,17 +606,35 @@ type Libraries = FreedAside<Vec<Arc<Library>>>;
 fn resolver(project: &mut Project) -> Result<(Libraries, WithPlugins<'static>), String> {
     let layout = layout(project);
     let last = layout.libraries.len().checked_sub(1);
-    let all = ProjectModules::new(layout, last.ok_or("the project is empty")?);
-    let mut texts = HeldTexts::new(Box::new(project.hashed.over(all)));
-    for (name, file) in project.libraries.iter().flat_map(Library::files) {
-        texts.hold(name, file.text.as_str(), None);
-    }
+    let (libraries, plugins) = take_libraries(project)?;
+    let resolver = resolve(
+        layout, last.ok_or("the project is empty")?, &project.hashed, &libraries, plugins, |_| None,
+    )?;
+    Ok((libraries, resolver))
+}
 
+fn take_libraries(project: &mut Project) -> Result<(Libraries, Plugins), String> {
     let shared = Vec::from_iter(project.libraries.drain(..).map(Arc::new));
     let plugins = shared.iter().map(|it| it.clone() as Arc<dyn Plugin>).collect();
-    let libraries = FreedAside(Some(shared));
-    let resolver = WithPlugins::new(Box::new(texts), Plugins::new(plugins)?)?;
-    Ok((libraries, resolver))
+    Ok((FreedAside(Some(shared)), Plugins::new(plugins)?))
+}
+
+fn resolve(
+    layout: antt::Project,
+    root: usize,
+    hashed: &hashed::Hashed,
+    libraries: &Libraries,
+    plugins: Plugins,
+    path: impl Fn(u32) -> Option<PathBuf>,
+) -> Result<WithPlugins<'static>, String> {
+    let all = ProjectModules::new(layout, root);
+    let mut texts = HeldTexts::new(Box::new(hashed.over(all)));
+    for library in libraries.0.iter().flatten() {
+        for (name, file) in library.files() {
+            texts.hold(name, file.text.as_str(), path(file.location_id));
+        }
+    }
+    WithPlugins::new(Box::new(texts), plugins)
 }
 
 /// Returns what a project file would say: what each library may import, and by which path.

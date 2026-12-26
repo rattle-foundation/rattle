@@ -29,9 +29,9 @@ project-impl-Project-check_last-returns-then-is_empty-clause-accepted known = ac
 pub project-impl-Project-redirect-returns : goal.project-impl-Project-redirect-returns-goal
 project-impl-Project-redirect-returns known = grind (usual, common_steps)
 
-pub project-impl-Project-run-loop-at-preserved :
-    goal.project-impl-Project-run-loop-at-preserved-goal
-project-impl-Project-run-loop-at-preserved known =
+pub project-impl-Project-send-loop-at-preserved :
+    goal.project-impl-Project-send-loop-at-preserved-goal
+project-impl-Project-send-loop-at-preserved known =
     let at-loop = known.loop-at.invariant in
     let at-steps : known.loop-at.at-iterator ≡ known.in-Some-next.field-0.now
           ∷ known.borrow-next-2.new =

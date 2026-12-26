@@ -18,6 +18,7 @@ rust_library(
     visibility = ["//visibility:public"],
     deps = [
         "@antt_src//:antt_elab",
+        "@antt_src//:antt_lsp",
         "@antt_src//:antt_meter",
         "@antt_src//:antt_native",
         "@antt_src//:antt_process_sys",

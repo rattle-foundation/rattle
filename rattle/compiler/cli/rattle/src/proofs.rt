@@ -356,6 +356,13 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     let mut sources = Sources::new(arguments.crate_name, &session, computed, expansions);
     let specs = sources.read_library(&arguments.spec_files, arguments.tests)?;
     let proofs = sources.read_library(&arguments.antt_files, arguments.tests)?;
+    // A file keeps its number even when the prover moves it to another library.
+    let mut paths = std::collections::BTreeMap::new();
+    if let Some(folder) = arguments.antt_lsp {
+        for file in &proofs {
+            paths.insert(file.location().file(), format!("{folder}/{}", file.path()));
+        }
+    }
     let mut inputs = Inputs::new(arguments, &session, &summed, &sources)?;
     let (contracts, interfaces) = read_contracts(arguments, &known, &mut inputs, pool)?;
     if !specs.is_empty()
@@ -400,6 +407,7 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
                 is_sliced: arguments.is_sliced,
                 uses_avx512: arguments.uses_avx512,
                 is_trial: arguments.is_trial,
+                editor: arguments.antt_lsp.map(|_| &paths),
                 skips_callees: arguments.skips_callees,
                 has_records: !arguments.records.is_empty(),
             },
