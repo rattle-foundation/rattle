@@ -157,20 +157,42 @@ class Client(unittest.TestCase):
 class Cancellation(Client):
     """Stall an actual subprocess, not the driver's clock or select loop."""
 
-    def launch(self, step, seconds=60):
+    def compiler(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         compiler = make_compiler(self.root / "kit")
         caps = cargo._lsp_frame({"id": 1, "result": {"capabilities": {"hoverProvider": True}}})
         write(compiler / "antt", f"#!{sys.executable}\nimport sys\nsys.stdin.buffer.read()\nsys.stdout.buffer.write({caps!r})\n")
         (compiler / "antt").chmod(0o755)
+        return compiler
+
+    def launch(self, step, seconds=60, *, replay=0):
+        compiler = self.compiler()
         # The marker pipe tells the client exactly when the requested step has started.
         self.marker = self.root / "started"
         os.mkfifo(self.marker)
         self.events = self.enterContext(open(self.marker, "r+b", buffering=0))
         write(compiler / "rattle", f"""#!{sys.executable}
-import os, signal, sys
+import json, os, signal, sys
 assert sys.argv[1] == {step!r}, sys.argv
-if sys.argv[1] == 'theorem':
+if {replay!r}:
+    def read():
+        stream = sys.stdin.buffer
+        size = int(stream.readline().split(b':')[1])
+        assert stream.readline() == b'\\r\\n'
+        return json.loads(stream.read(size))
+    init = read()
+    assert init['method'] == 'initialize'
+    os.write(1, {cargo._lsp_frame({"id": 1, "result": {}})!r})
+    assert read()['method'] == 'initialized'
+    opened = read()
+    assert opened['method'] == 'textDocument/didOpen'
+    doc = opened['params']['textDocument']
+    body = json.dumps(dict(method='textDocument/publishDiagnostics',
+                           params=dict(uri=doc['uri'], version=doc['version'], diagnostics=[]))).encode()
+    os.write(1, b'Content-Length: %d\\r\\n\\r\\n' % len(body) + body)
+    if {replay == 2!r}:
+        assert read()['method'] == 'textDocument/didOpen'
+elif sys.argv[1] == 'theorem':
     os.write(1, b'Content-Length: 1000\\r\\n\\r\\n{{')
 with open({str(self.marker)!r}, 'wb') as f:
     f.write(os.getpid().to_bytes(8, 'little'))
@@ -189,6 +211,9 @@ signal.pause()
                    env=dict(os.environ, TMPDIR=str(self.root)))
         self.uri = (self.root / "proofs/Lib.antt").as_uri()
         self.send("textDocument/didOpen", {"textDocument": {"uri": self.uri, "version": 1, "text": "mod proofs"}})
+        if replay == 2:
+            other = (self.root / "proofs/Other.antt").as_uri()
+            self.send("textDocument/didOpen", {"textDocument": {"uri": other, "version": 1, "text": "mod Other"}})
         return self.started()
 
     def started(self):
@@ -228,6 +253,58 @@ signal.pause()
         self.assertIn("--startup-timeout", str(self.read(5)))
         self.send("textDocument/didSave", {"textDocument": {"uri": self.uri}})
         self.started()
+
+    def test_each_recovered_worker_can_be_replaced(self):
+        pid = self.launch("theorem", replay=1)
+        self.assertEqual(self.read(5)["params"]["version"], 1)
+        for version in (2, 3):
+            os.kill(pid, 9)
+            self.assertIn("compiler stopped", str(self.read(5)))
+            self.send("textDocument/didChange", {"textDocument": {"uri": self.uri, "version": version},
+                                                  "contentChanges": [{"text": f"mod proofs -- {version}"}]})
+            pid = self.started()
+            self.assertEqual(self.read(5)["params"], {"uri": self.uri, "version": version, "diagnostics": []})
+
+    def test_crash_on_replay_does_not_keep_restarting(self):
+        pid = self.launch("theorem", replay=2)
+        for attempt in range(2):
+            if attempt:
+                pid = self.started()
+            self.assertEqual(self.read(5)["params"]["diagnostics"], [])  # only the first proof got a reply
+            os.kill(pid, 9)
+            for _ in range(2):
+                self.assertIn("compiler stopped", str(self.read(5)))
+        self.assertFalse(select.select([self.events], [], [], 3)[0], "unbounded retries after initialize")
+        self.send("textDocument/didSave", {"textDocument": {"uri": self.uri}})
+        self.started()
+
+    def test_removing_private_packages_is_not_an_edit(self):
+        compiler = self.compiler()
+        tmp = self.root / "linked tmp"
+        tmp.symlink_to(self.root, target_is_directory=True)
+        dep = self.root / "dep"
+        write(dep / "Rattle.json", json.dumps({"name": "dep", "version": "1.0.0", "crates": {"dep": {}}}))
+        write(dep / "src/lib.rt", "pub fn f() {}")
+        with _cwd(self.root):
+            archive = cargo.pack_folder(dep)[0].resolve()
+        entry = {"version": "1.0.0", "url": "https://example.invalid/dep.zip", "sha256": cargo.sha256_file(archive)}
+        cached = self.root / "target/packages/dep-1.0.0.zip"
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        archive.replace(cached)
+        # Fail after reading the private manifest, before any compiler step.
+        write(self.root / "Rattle.json", json.dumps({"name": "app", "version": "0.1.0", "packages": {"dep": entry},
+                                                     "crates": {"app": {"deps": ["dep", "missing"]}}}))
+        write(self.root / "src/main.rt", "fn main() {}")
+        self.start("--compiler", str(compiler), env=dict(os.environ, TMPDIR=str(tmp)))
+        doc = {"uri": (self.root / "proofs/Lib.antt").as_uri()}
+        self.send("textDocument/didOpen", {"textDocument": dict(doc, version=1, text="mod proofs")})
+        self.assertIn("`missing`", str(self.read(5)))
+        # Each request refreshes the watch list. No new diagnostic until a real input changes.
+        for key in (2, 3):
+            self.send("textDocument/hover", {"textDocument": doc, "position": {"line": 0, "character": 0}}, key)
+            self.assertEqual(self.read(5), {"jsonrpc": "2.0", "id": key, "result": None})
+        cached.write_bytes(b"invalid")
+        self.assertIn("sha256", str(self.read(5)))
 
     def test_worker_lost_mid_frame(self):
         pid = self.launch("theorem")

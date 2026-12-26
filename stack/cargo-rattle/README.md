@@ -462,8 +462,9 @@ Emacs lock and autosave files, Vim swaps and `~` backups. `prove` still checks t
 
 Generation has 90 seconds by default, including interfaces and contracts of dependencies.
 For a large crate try `cargo rattle antt-lsp --startup-timeout 300`. On timeout or a lost
-worker the editor reports the problem and retries once. Save a proof to retry again without
-restarting the editor. A failed generation never answers from the old program.
+worker the editor reports the problem and retries once. A later failure gets its own retry
+once the replacement has reopened the proofs. If it keeps crashing on the same buffer,
+save a proof to try again. A failed generation never answers from the old program.
 
 A generated definition need not have a file to jump to. The server is for the ordinary crate,
 not `ForTests` or separate `Impls` files.

@@ -12191,12 +12191,14 @@ def _lsp_frame(message):
 def _generate_proofs(args, folder, channel):
     """Child only. Replace this process with the theorem worker after the dependency steps."""
     import tempfile
-    tempfile.tempdir = folder  # cancellation must also remove a half-unpacked package
-    args.editor_target = Path(folder)
+    # _read_manifest records resolved paths. Even with a symlink in TMPDIR, removing
+    # our private unpacking must not look like an edit and restart a failed generation.
+    args.editor_target = Path(folder).resolve()
+    tempfile.tempdir = str(args.editor_target)  # cancellation also removes a half-unpacked package
     args.editor_archives = []
 
     def watched():
-        manifests = [Path(p) for p in _MANIFEST_READS if not Path(p).is_relative_to(folder)]
+        manifests = [p for p in map(Path, _MANIFEST_READS) if not p.is_relative_to(args.editor_target)]
         return manifests + args.editor_archives
 
     try:
@@ -12236,7 +12238,7 @@ class _ProofEditor:
         self.args, self.output = args, output
         self.initialize = self.channel = self.snapshot = self.failure = None
         self.deadline = self.retry_at = None
-        self.retried = False
+        self.recovering = None  # on an automatic retry, the buffers still waiting for diagnostics
         self.docs = {}
         self.pending = set()
         self.files = contextlib.ExitStack()
@@ -12277,7 +12279,7 @@ class _ProofEditor:
     def fail(self, message, retry=False):
         self.stop(changed=False)
         # One automatic retry for a lost worker. Don't rebuild a broken package forever.
-        self.retry_at = time.monotonic() + 2 if retry and not self.retried else None
+        self.retry_at = time.monotonic() + 2 if retry and self.recovering is None else None
         self.failure = "Cannot load the crate's generated modules:\n" + message[:8192]
         for uri in self.docs:
             self.report(uri)
@@ -12322,6 +12324,8 @@ class _ProofEditor:
 
     def replay(self):
         # Typing during a slow build should not queue hundreds of full-document changes.
+        if self.recovering is not None:
+            self.recovering.update(self.docs)
         self.sending.extend(_lsp_frame({"jsonrpc": "2.0", "method": "initialized", "params": {}}))
         for doc in self.docs.values():
             self.sending.extend(_lsp_frame({"jsonrpc": "2.0", "method": "textDocument/didOpen",
@@ -12344,7 +12348,7 @@ class _ProofEditor:
                 if self.channel or self.failure:
                     return
             self.stop()
-            self.retried = retry and not changed
+            self.recovering = set() if retry and not (changed or saved) else None
             self.snapshot = self.failure = self.retry_at = None
             self.start()
         except OSError as error:
@@ -12379,6 +12383,13 @@ class _ProofEditor:
                     self.deadline = None
                     self.replay()
                 else:
+                    # The worker can initialize and check one proof but die on the next.
+                    # Requests follow all the didOpens, so a reply also confirms replay.
+                    if self.recovering is not None:
+                        if msg.get("method") == "textDocument/publishDiagnostics":
+                            self.recovering.discard(msg.get("params", {}).get("uri"))
+                        if not self.recovering or msg.get("id") in self.pending:
+                            self.recovering = None
                     self.pending.discard(msg.get("id"))
                     self.emit(**msg)
         except (OSError, SystemExit, ValueError) as error:
@@ -12421,7 +12432,7 @@ class _ProofEditor:
             self.docs[uri]["text"] = params["text"]
         if method == "textDocument/didClose" and not self.docs:
             self.stop()
-            self.failure = self.snapshot = self.retry_at = None
+            self.failure = self.snapshot = self.retry_at = self.recovering = None
             self.report(uri)
             return
         self.refresh(saved=method in ("textDocument/didOpen", "textDocument/didSave"))
