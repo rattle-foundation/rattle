@@ -1,0 +1,19 @@
+error: `String` doesn't implement `Read`, since `String` doesn't implement `Deref`
+  --> library_bound.rs:42:25
+   |
+42 |     println!("{}", text.read_it());
+   |                         ^^^^^^^
+
+error: `Vec<u8, Global>` doesn't implement `Read`, since `Vec<u8, Global>` doesn't implement `Deref`
+  --> library_bound.rs:44:26
+   |
+44 |     println!("{}", bytes.read_it());
+   |                          ^^^^^^^
+
+error: `Vec<u8, Global>` doesn't implement `Update`, since `Vec<u8, Global>` doesn't implement `DerefMut`
+  --> library_bound.rs:45:26
+   |
+45 |     println!("{}", bytes.update());
+   |                          ^^^^^^
+
+found 3 errors

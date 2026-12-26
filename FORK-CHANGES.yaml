@@ -548,6 +548,9 @@ files:
   - {"path": "rattle/compiler/proving/known-logic/src/lib.rt", "change": "edited", "why": "Lists `x86_64-windows` beside `x86_64-linux`, so that the crate compiles for Windows (#291)"}
   - {"path": "rattle/compiler/proving/quote/src/lib.rt", "change": "edited", "why": "Lists `x86_64-windows` beside `x86_64-linux`, so that the crate compiles for Windows (#291)"}
   - {"path": "rattle/compiler/traits/src/lib.rt", "change": "edited", "why": "Lists `x86_64-windows` beside `x86_64-linux`, so that the crate compiles for Windows (#291)"}
+  - {"path": "rattle/compiler/traits/src/probing.rt", "change": "edited", "why": "Recognize the library's text and slice forms of Deref when probing method bounds (#657)"}
+  - {"path": "rattle/library/std/src/net.rt", "change": "edited", "why": "Make ranges of IPv4 and IPv6 addresses iterable (#657)"}
+  - {"path": "rattle/library/std/proofs/Impls.antt", "change": "edited", "why": "Supply the Step laws for IPv4 and IPv6 addresses (#657)"}
   - {"path": "rattle/compiler/types/lang_items/src/lib.rt", "change": "edited", "why": "Lists `x86_64-windows` beside `x86_64-linux`, so that the crate compiles for Windows (#291)"}
   - {"path": "rattle/compiler/backend/codegen/optimizing/homes/src/lib.rt", "change": "edited", "why": "Lists `x86_64-windows` beside `x86_64-linux`, so that the crate compiles for Windows (#291)"}
   - {"path": "rattle/compiler/backend/codegen/optimizing/passes/check_alloc/src/lib.rt", "change": "edited", "why": "Lists `x86_64-windows` beside `x86_64-linux`, so that the crate compiles for Windows (#291)"}
