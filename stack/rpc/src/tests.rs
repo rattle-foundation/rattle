@@ -108,7 +108,7 @@ fn counted(format: Format) -> (Route, Arc<AtomicUsize>) {
     let runs = Arc::new(AtomicUsize::new(0));
     let seen = runs.clone();
     let route = Route::new("double", format, move |_: &mut Context, args: &[Value]| {
-        let [x] = args else { return Err(Mismatch("wrong number of arguments")) };
+        let [x] = args else { return Err(Mismatch::new("wrong number of arguments")) };
         let x = u32::from_value(x)?;
         seen.fetch_add(1, Ordering::SeqCst);
         Ok(Outcome::of::<u64, ()>(Ok(u64::from(x) * 2)))
