@@ -120,7 +120,7 @@ Hello, Rattle! Twice 21 is 42.
 - `proofs/Lib.antt` holds one line, `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`. It turns on the default tactic: a program that tries to prove every goal of your contracts. Without it, you answer each goal by hand in `proofs/`.
 - `#[unconfined]` above `main`. A function without a mark may not do input or output, and `println!` writes to the screen. `#[unconfined]` says that a function may do IO. Its contract can then say nothing about what it does, so `main` has none.
 
-To see what the checker says without them, take them away: move `proofs/Lib.antt` aside and delete the `#[unconfined]` line. `prove` then stops with two errors. Here is the first, shortened:
+To see what the checker says without them, take them away: move `proofs/Lib.antt` aside, and delete the `#[unconfined]` line and the comment above it. `prove` then stops with two errors. Here is the first, shortened:
 
 ```console
 $ cargo rattle prove
