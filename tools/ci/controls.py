@@ -873,7 +873,7 @@ CONTROLS = [
      'test_doctor_real', 'test_a_program_that_prints_garbage_is_no_pass'),
     ("stack/cargo-rattle/cargo-rattle", '        if no_proofs():\n            return [build, ("skip", "Trial proof", "proofs need Linux (see Proof kit)", None)]', '        if False:\n            return []',
      'test_doctor_real', 'test_on_windows_the_proof_is_left_out'),
-    ("stack/cargo-rattle/cargo-rattle", '        fix = (_LOW_MEMORY if status in (-9, 137) or "SIGKILL" in said else\n               "run `cargo rattle new hello` and `cargo rattle prove`', '        fix = (_LOW_MEMORY if status in (-9, 137) else\n               "run `cargo rattle new hello` and `cargo rattle prove`',
+    ("stack/cargo-rattle/cargo-rattle", '        fix = (_killed_fix(compiler) if status in (-9, 137) or "SIGKILL" in said else\n               "run `cargo rattle new hello` and `cargo rattle prove`', '        fix = (_killed_fix(compiler) if status in (-9, 137) else\n               "run `cargo rattle new hello` and `cargo rattle prove`',
      'test_doctor_real', 'test_a_killed_proof_is_a_lack_of_memory'),
     ("stack/cargo-rattle/cargo-rattle", '            os.killpg(proc.pid, 9)  # it has a process group of its own (start_new_session)', '            pass',
      'test_doctor_real', 'test_a_compiler_that_hangs_is_stopped_with_what_it_started'),
