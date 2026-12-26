@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Runs x86-64 instructions, one or a few in a row, on this processor, for compare.py. An input line is `CODE LAND
-// FLAGS R0 .. R15 M0 .. M3` in hexadecimal: the bytes of the instructions, the address that the last may jump to or 0,
-// RFLAGS, the registers in the order of their numbers, and the 32 bytes of memory at WINDOW as four little-endian
-// numbers. The output line is `EXCEPTION FLAGS R0 .. M3 RIP` after it, where EXCEPTION is `none` or the vector in
-// decimal. The first line of output names the processor.
+// FLAGS R0 .. R15 M0 .. M3` in hexadecimal: the bytes of the instructions, with a dot between two that is only for the
+// model, the address that the last may jump to or 0, RFLAGS, the registers in the order of their numbers, and the 32
+// bytes of memory at WINDOW as four little-endian numbers. The output line is `EXCEPTION FLAGS R0 .. M3 RIP` after it,
+// where EXCEPTION is `none` or the vector in decimal. The first line of output names the processor.
 //
 // If RSP (R4) is 0, the instructions get a stack of the program's own, and RSP is printed as how far it moved.
 // Otherwise they get that RSP, and may not fault: Windows, and Linux too, puts what it tells a handler on the stack.
@@ -170,7 +170,9 @@ int main(void) {
   char line[1024];
   while (fgets(line, sizeof line, stdin)) {
     char *code = strtok(line, " \r\n");
-    size_t length = code ? strlen(code) / 2 : 0;
+    size_t digits = 0;
+    for (char *c = code; c && *c; c++) if (*c != '.') code[digits++] = *c;
+    size_t length = digits / 2;
     if (length < 1 || length > MOST) { fprintf(stderr, "not 1 to %d bytes of code\n", MOST); return 1; }
     for (size_t i = 0; i < length; i++) {
       unsigned byte;

@@ -5,9 +5,9 @@ import X86.Cycle
 import X86.Decode.Encodable
 
 /-! Runs instructions, one or a few in a row, on the model, for `compare.py`. An input line is `CODE LAND FLAGS R0 ..
-R15 M0 .. M3` in hexadecimal: the bytes of the instructions, where the last may jump to (which only `cpu.c` needs),
-RFLAGS, the registers in the order of their numbers, and 32 bytes of memory from `window` on as four little-endian
-numbers.
+R15 M0 .. M3` in hexadecimal: the bytes of the instructions with a dot between two of them, where the last may jump to
+(which only `cpu.c` needs), RFLAGS, the registers in the order of their numbers, and 32 bytes of memory from `window` on
+as four little-endian numbers.
 
 The argument says what the model is held to, as `Evidence` does. A vendor (`intel`, `amd`) means its
 manual, which leaves some flags open. A chip (`zen3`) means that chip as `Chip/Standing` and `Chip/Results`
@@ -178,6 +178,8 @@ def conditionText : Decode.When → Option String
   | .noRep => some "no F2 or F3"
   | .w .w0 => some "W0"
   | .w .w1 => some "W1"
+  | .w .size32 => some "no REX.W"
+  | .w .size64 => some "REX.W"
   | .rexB => some "REX.B"
   | .digit n => some s!"/{n}"
   | .modrm byte => some s!"ModRM {hexNat byte}"
@@ -207,22 +209,24 @@ def rulesByByte : Array (List (Decode.Line × Nat)) :=
   (Array.range 256).map fun byte =>
     Decode.lines.zipIdx.filter fun l => l.1.first % 256 ≤ byte && byte < l.1.first % 256 + l.1.count
 
-/-- As `Decode.firstFit`, for the number of the line. The line reads its operands too, so that the bytes have to
-end where the instruction does. -/
-def firstRule : List (Decode.Variant × Decode.Line × Nat) → Decode.DecodeM (Nat × Nat)
-  | [] => Decode.DecodeM.invalid
-  | (v, l, n) :: rest => do
-    if !(← Decode.allHold v.conditions) then firstRule rest else
-      Decode.DecodeM.change fun d => { d with tuple := v.tuple }
-      let _ ← l.read
-      return (n, (← Decode.DecodeM.head).opcode.toNat - l.first % 256)
+/-- What a parser makes of `bytes`, and the bytes that it leaves. -/
+def feed {α : Type} : Decode.Parser α → (bytes : List Byte) → Option (α × List Byte)
+  | .ret a, rest => some (a, rest)
+  | .next k, b :: rest => feed (k b) rest
+  | .mayReject _ p, rest | .reserved _ p, rest => feed p rest
+  | _, _ => none
 
-def ruleOf (d : Decode.Dialect) : Decode.Parser (Nat × Nat) := do
-  let h ← Decode.Head.parse d Decode.maxLength .empty
-  let fitting := (rulesByByte.getD h.opcode.toNat []).filter fun l => l.1.first / 256 == h.opcodeKey / 256
-  let variants := fitting.flatMap fun (l, n) =>
-    (l.variants.filter (·.encoding == h.encoding)).map fun v => (v, l, n)
-  return (← firstRule variants ⟨d, h, .unscaled, none, h.setFields⟩).1
+/-- The number of the line that gives the instruction `code`, and which of the line's opcodes it has. The decoder's own
+`firstFit` gets one line at a time, and the first that makes an instruction of all the bytes is the one. With all lines
+it takes the first whose conditions hold, and if that line can't read its operands there is no instruction. So the two
+agree wherever the decoder gives an instruction by a line. -/
+def ruleOf (d : Decode.Dialect) (code : List Byte) : Option (Nat × Nat) := do
+  let (h, rest) ← feed (Decode.Head.parse d Decode.maxLength .empty) code
+  let (l, n) ← (rulesByByte.getD h.opcode.toNat []).find? fun (l, _) =>
+    match feed (Decode.firstFit (Decode.candidates h [l]) ⟨d, h, .unscaled, none, h.setFields⟩) rest with
+    | some (_, []) => true
+    | _ => false
+  return (n, h.opcode.toNat - l.first % 256)
 
 def dialect (r : Regs) (cpu : CpuModel) : Decode.Dialect :=
   { cpu, mode := r.mode, apxEnabled := false, allSegments := false }
@@ -262,16 +266,14 @@ def withEachFlag (paths : List Path) : List Path :=
           [o, .of o.exception r o.memory o.rules]
       else paths
 
-/-- One instruction, the first of `code`. If it leaves a register or the memory open there is no answer: a store in
+/-- One instruction, which is all of `code`. If it leaves a register or the memory open there is no answer: a store in
 pieces, say, has to come to the same as a whole one. -/
 def runOne (h : Held) (code : List Byte) (o : Path) : Except String (List Path) := do
-  let some length := (List.range' 1 (min code.length Decode.maxLength)).find? fun n =>
-      h.cpus.any fun cpu => (decodeBytes (dialect o.regs cpu) (code.take n)).isSome
-    | .error "the model does not decode it"
-  let code := code.take length
-  let some rule := h.cpus.head?.bind fun cpu => (ruleOf (dialect o.regs cpu)).run code
+  if h.cpus.any fun cpu => (decodeBytes (dialect o.regs cpu) code).isNone then
+    .error "the model does not decode it, or not with this length"
+  let some rule := h.cpus.head?.bind fun cpu => ruleOf (dialect o.regs cpu) code
     | .error "no line of the opcode maps gives it"
-  let past := { o.regs with rip := o.regs.rip + Bits.ofNat 64 length }
+  let past := { o.regs with rip := o.regs.rip + Bits.ofNat 64 code.length }
   let ends ← h.cpus.mapM fun cpu => do
     let some i := decodeBytes (dialect o.regs cpu) code | .error "the model does not decode it"
     -- The registers when the instruction began, and those that it works on.
@@ -282,28 +284,31 @@ def runOne (h : Held) (code : List Byte) (o : Path) : Except String (List Path) 
     .error "one instruction leaves more open than flags"
   return paths
 
-/-- Runs `paths` on, each until an instruction raises an exception or goes on outside of `code`. `most` is how many
+/-- Runs `paths` on, each until an instruction raises an exception or goes on outside of the code. `code` has each
+instruction with its address. The model has to take just these bytes for it, no more and no fewer. `most` is how many
 instructions may run. That and the limit on the paths are far above what the cases need, and end a wrong model that
 loops. -/
-def runAll (h : Held) (code : List Byte) (most : Nat) (paths : List Path) : Except String (List Path) :=
+def runAll (h : Held) (code : List (Nat × List Byte)) (codeEnd most : Nat) (paths : List Path) : Except String (List Path) :=
   let (done, running) := paths.partition fun o =>
-    o.exception.isSome || o.regs.rip.toNat < codeStart || codeStart + code.length ≤ o.regs.rip.toNat
+    o.exception.isSome || o.regs.rip.toNat < codeStart || codeEnd ≤ o.regs.rip.toNat
   if running.isEmpty then .ok done else
     if paths.length > 500 then .error "it can go in too many ways" else
     match most with
     | 0 => .error "it runs too long"
     | n + 1 => do
       let next ← running.mapM fun o => do
-        return withEachFlag (← runOne h (code.drop (o.regs.rip.toNat - codeStart)) o)
-      runAll h code n (merged (done ++ next.flatten))
+        let some one := code.lookup o.regs.rip.toNat | .error "it goes on in the middle of an instruction"
+        return withEachFlag (← runOne h one o)
+      runAll h code codeEnd n (merged (done ++ next.flatten))
 
 def answer (h : Held) (line : String) : Except String String := do
   let code :: _ :: rest := line.splitOn " " | .error "a line without two fields"
-  let some code := parseBytes code.toList | .error "the bytes cannot be read"
+  let some parts := (code.splitOn ".").mapM (parseBytes ·.toList) | .error "the bytes cannot be read"
+  let (codeEnd, code) := parts.foldl (init := (codeStart, [])) fun (at_, all) one => (at_ + one.length, all ++ [(at_, one)])
   let some (flags :: state) := rest.mapM parseHex | .error "a number cannot be read"
   if state.length != 20 then .error "not 16 registers and 4 numbers of memory"
   let (gpr, memory) := (state.map (Bits.ofNat 64)).splitAt 16
-  let all ← runAll h code 40 [.of none (registers gpr (Bits.ofNat 64 flags)) (filled memory) []]
+  let all ← runAll h code codeEnd 40 [.of none (registers gpr (Bits.ofNat 64 flags)) (filled memory) []]
   let exception :: others := all.map (·.exception) | .error "no outcome"
   if others.any (· != exception) then .error "it may raise an exception or not"
   let first :: more := all.map (·.numbers) | .error "no outcome"

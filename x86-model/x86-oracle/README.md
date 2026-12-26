@@ -7,7 +7,7 @@ report names the processor. Issue [#137](https://github.com/rattle-foundation/ra
     lake build                                          # in x86-model/x86-oracle/
     python3 compare.py                                  # 500 cases for each form, seed 1
     python3 compare.py --form sar_i --count 5000 --seed 7
-    python3 plant.py                                    # twenty planted bugs in the model, all must be found
+    python3 plant.py                                    # 21 planted bugs in the model, all must be found
 
 It needs Lean (through elan), Python 3.10 or later and a C compiler that takes GNU assembly (`gcc` or `clang`),
 on Linux or Windows. On Windows, git must check out symbolic links, since parts of the model are links.
@@ -17,7 +17,7 @@ on Linux or Windows. On Windows, git must check out symbolic links, since parts 
 | `cpu.c` | Sets the flags, registers and memory, runs the instructions of a case, and prints them after it |
 | `Main.lean` | Decodes the same bytes with the model, runs them in 64-bit user mode, and prints what it allows |
 | `compare.py` | Makes the cases, runs both, compares, and reports by form |
-| `plant.py` | Checks that a wrong model is noticed, and prints what the forms with several instructions make of it |
+| `plant.py` | Checks that a wrong model is noticed, and that the forms with several instructions notice some too |
 
 ## The two comparisons
 
@@ -38,13 +38,16 @@ The report ends with the rules of the model that decoded a case, by how many cas
 line of the opcode maps in `x86/lean/X86/Decode/Map`: some opcodes, what else selects the line, and the instruction
 that it gives. `--unreached` names the others too, and `./.lake/build/bin/x86-oracle rules` lists all.
 
-    rules of the model: 88 of 1739 reached, with 182 of their 2055 opcodes
+    rules of the model of intel: 88 of 1739 reached, with 182 of their 2055 opcodes
       0-1                                1230 cases: add_rr add_mr add_mr_lock
       2-3                                 770 cases: add_rr add_rm
       4-5                                 185 cases: add_ri
       ...
 
 The total also counts the rules of 16- and 32-bit code, of vectors, of system instructions and of the other vendor.
+
+A case that has several instructions counts once for each rule, and a case that the model has no answer for counts for
+none. The number of a rule comes from the decoder's own functions, which get one line of the maps at a time.
 
 A rule that was reached is not one that was tested in full. A line covers every operand size, and both registers and
 memory unless it says otherwise. The count does not say which of these the cases had, nor which parts of the
@@ -79,6 +82,9 @@ Four more forms have several of these instructions in a row, picked at random, a
 Each of these up to `idiv` but `imul_rr` also has its operand in memory, with an `m` in place of an `r`, or before the
 count of a shift: `add_mr`, `add_rm`, `add_mi`, `inc_m`, `sar_mcl`. `_lock` is the same with the LOCK prefix, for the
 instructions that may have it.
+
+The model gets the bytes of each instruction by itself, and has to take all of them for one instruction. If it reads an
+instruction as shorter or longer there is no answer, and the case counts as a difference.
 
 Registers include AH, CH, DH and BH, and R8 to R15. Values are often at an edge: 0, all ones, the sign bit,
 and pairs that carry, overflow or cancel exactly.

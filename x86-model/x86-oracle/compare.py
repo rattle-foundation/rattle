@@ -171,12 +171,15 @@ class Mem:
 
 
 class Case:
-    def __init__(self, form, code, text, regs, flags, land=0):
-        """`land` is where the instruction may jump to, or 0."""
+    def __init__(self, form, code, text, regs, flags, land=0, starts=(0,)):
+        """`land` is where the instruction may jump to, or 0. `starts` is where in `code` each instruction starts."""
+        self.starts = starts
         self.form, self.code, self.text, self.regs, self.flags, self.land = form, code, text, regs, flags, land
 
     def line(self):
-        return f"{self.code.hex()} {self.land:x} {self.flags:x} " + " ".join(f"{r:x}" for r in self.regs)
+        ends = [*self.starts[1:], len(self.code)]
+        code = ".".join(self.code[a:b].hex() for a, b in zip(self.starts, ends, strict=True))
+        return f"{code} {self.land:x} {self.flags:x} " + " ".join(f"{r:x}" for r in self.regs)
 
 
 def number(size):
@@ -238,8 +241,8 @@ def form(name, make):
     MAKERS[name] = make
 
     def case(size=None):
-        code, text, regs, *land = make(size or rnd.choice(SIZES))
-        return Case(name, code, text, regs, flags(), *land)
+        code, text, regs, *more = make(size or rnd.choice(SIZES))
+        return Case(name, code, text, regs, flags(), *more)
     FORMS[name] = case
 
 
@@ -557,7 +560,7 @@ class Row:
 
     def __init__(self, kept=()):
         """`kept`: more registers that only `add` may name."""
-        self.code, self.texts, self.regs = b"", [], registers()
+        self.code, self.texts, self.starts, self.regs = b"", [], [], registers()
         self.base, self.index = rnd.sample([5, 6, 7], 2)  # these need no REX prefix, and no instruction implies them
         self.regs[self.base] = WINDOW + rnd.randint(-200, 200)
         self.regs[self.index] = rnd.randrange(32)
@@ -567,6 +570,8 @@ class Row:
         return CODE + len(self.code)
 
     def add(self, code, text):
+        """Adds one instruction."""
+        self.starts.append(len(self.code))
         self.code += code
         self.texts.append(text)
 
@@ -614,7 +619,7 @@ def rows(name, fill_row, **kept):
         row = Row(**kept)
         try:
             fill_row(row)
-            return row.code, "; ".join(row.texts), row.regs
+            return row.code, "; ".join(row.texts), row.regs, 0, row.starts
         finally:
             row = None
     form(name, make)
@@ -631,8 +636,11 @@ def with_loop(r):
     r.regs[1] = rnd.randint(1, 4)
     top = r.start()
     r.some(rnd.randint(1, 3), [n for n in PLAIN if not n.endswith("cl")])
-    code, text = rnd.choice([(b"\xE0", "loopne"), (b"\xE1", "loope"), (b"\xE2", "loop"), (b"\xE2", "loop"),
-                             (b"\x48\xFF\xC9\x75", "dec rcx; jne"), (b"\xFF\xC9\x75", "dec ecx; jne")])
+    *counts, (code, text) = rnd.choice([[(b"\xE0", "loopne")], [(b"\xE1", "loope")], [(b"\xE2", "loop")], [(b"\xE2", "loop")],
+                                        [(b"\x48\xFF\xC9", "dec rcx"), (b"\x75", "jne")],
+                                        [(b"\xFF\xC9", "dec ecx"), (b"\x75", "jne")]])
+    for one in counts:
+        r.add(*one)
     r.add(code + little(top - r.start() - len(code) - 1, 8), f"{text} {top:#x}")
 
 
@@ -658,7 +666,8 @@ rows("row_call", with_call)
 
 def build(cc, folder):
     out = os.path.join(folder, "cpu.exe")
-    command = shlex.split(cc) + ["-O1", "-o", out, os.path.join(HERE, "cpu.c")]
+    # Without that option a compiler may ask for a shadow stack, on which the cases with CALL and RET would fault.
+    command = shlex.split(cc) + ["-O1", "-fcf-protection=none", "-o", out, os.path.join(HERE, "cpu.c")]
     try:
         r = subprocess.run(command, capture_output=True, text=True)
     except OSError as e:
@@ -788,16 +797,17 @@ def report(name, forms, count, cases, real, answers, limit):
     return total
 
 
-def report_rules(rules, cases, answers, unreached):
-    """Prints the rules that decoded a case, by how many cases, and with `unreached` the others too."""
+def report_rules(name, rules, cases, answers, unreached):
+    """Prints the rules that decoded a case, by how many cases, and with `unreached` the others too. A case without an
+    answer counts for none."""
     reached = {}
     for c, m in zip(cases, answers, strict=True):
         if not isinstance(m, str):
-            for rule, opcode in m[3]:
-                reached.setdefault(rule, []).append((opcode, c.form))
+            for rule in {rule for rule, _ in m[3]}:  # a row may have the same rule more than once
+                reached.setdefault(rule, []).append(({o for r, o in m[3] if r == rule}, c.form))
     total = sum(count for count, _ in rules)
-    opcodes = {n: len({opcode for opcode, _ in got}) for n, got in reached.items()}
-    print(f"rules of the model: {len(reached)} of {len(rules)} reached, "
+    opcodes = {n: len(set().union(*(some for some, _ in got))) for n, got in reached.items()}
+    print(f"rules of the model of {name}: {len(reached)} of {len(rules)} reached, "
           f"with {sum(opcodes.values())} of their {total} opcodes")
     for n, (count, text) in enumerate(rules):
         if n in reached:
@@ -841,7 +851,7 @@ def main():
         print("the model does not describe this family, so only the manual is compared")
     answers = [on_model(oracle, h, cases) for h in held]
     bad = [report(h, names, a.count, cases, real, m, a.show) for h, m in zip(held, answers)]
-    report_rules(rules_of(oracle), cases, answers[0], a.unreached)
+    report_rules(held[0], rules_of(oracle), cases, answers[0], a.unreached)
     return 1 if any(bad) else 0
 
 

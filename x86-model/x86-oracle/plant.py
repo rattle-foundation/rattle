@@ -6,14 +6,15 @@
     plant.py [compare.py options, e.g. --cc clang]
 
 A comparison that has never failed has not shown that it can. Run `lake build` first: the copy starts from
-what is built. Exit status 0 if every bug is found in a form that it can reach, 1 if one is not, 2 if a
-bug cannot be planted."""
+what is built. Exit status 0 if every bug is found in a form that it can reach and the forms with several
+instructions notice one or more, 1 if not, 2 if a bug cannot be planted."""
 import os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEMORY = r"_r?m"
 ROWS = ["row", "row_div", "row_loop", "row_call"]
-# what the bug is, the file under X86/, the text, its replacement, a pattern for the forms that can show it
+# what the bug is, the file under X86/, the text, its replacement, a pattern for the form that shows it, or
+# for what differs
 BUGS = [
     ("OF after an addition looks at the operands only", "Arith/Scalar.lean",
      "of := Bits.msb ((a ^^^ x) &&& (b ^^^ x)) }", "of := Bits.msb ((a ^^^ b) &&& (b ^^^ x)) }", r"(add|adc|inc)_"),
@@ -54,18 +55,23 @@ BUGS = [
     ("RET n takes only the address off the stack", "Insn/General/Branch.lean",
      "moveStack (Bits.zext 64 popBytes)", "moveStack 0#64", "ret_i"),
     ("a division raises #UD", "State/Interrupt.lean", ".divideError => 0#8", ".divideError => 6#8", "div_"),
+    ("a constant of four bytes is read as two, so the instruction ends too early", "Decode/Parser.lean",
+     "Bits.sext 64 (Bits.ofBytes bits (← bytes (bits / 8)))", "Bits.sext 64 (Bits.ofBytes bits (← bytes (min (bits / 8) 2)))",
+     "no answer: the model does not decode it, or not with this length"),
 ]
 
 
 def look(program, *options):
-    """Runs the comparison. Its result, and the line with the first difference."""
+    """Runs the comparison. Its result, and the first difference in two lines: the case, and what differs."""
     r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "compare.py"), "--count", "200", *sys.argv[1:], *options,
                         "--oracle", program], capture_output=True, text=True, encoding="utf-8")
-    return r, next((line for line in r.stdout.splitlines() if line.startswith("DIFFERENCE ")), "")
+    lines = r.stdout.splitlines()
+    at = next((n for n, line in enumerate(lines) if line.startswith("DIFFERENCE ")), None)
+    return r, "" if at is None else "\n        ".join([lines[at], lines[at + 1].strip()])
 
 
 def main():
-    found = 0
+    found = in_rows = 0
     with tempfile.TemporaryDirectory() as folder:
         for part in (("x86", "lean"), ("x86-oracle",)):
             shutil.copytree(os.path.join(HERE, "..", *part), os.path.join(folder, *part))
@@ -85,16 +91,20 @@ def main():
                 print(f"the model does not build with this bug: {name}\n{b.stdout[-3000:]}{b.stderr[-1000:]}", file=sys.stderr)
                 return 2
             r, first = look(program)
-            hit = first.split(" in ")[-1].split(":")[0]
-            ok = r.returncode == 1 and first and re.search(forms, hit)
+            case, _, what = first.partition("\n        ")
+            hit = case.split(" in ")[-1].split(":")[0]
+            ok = r.returncode == 1 and first and (re.search(forms, hit) or forms and forms == what)
             again, in_row = look(program, "--form", *ROWS)
             found += bool(ok)
+            in_rows += again.returncode == 1 and bool(in_row)
             print(f"{'FOUND ' if ok else 'MISSED'}  {name}\n        exit {r.returncode}; {first or 'no difference'}\n"
                   f"        in a row of instructions: exit {again.returncode}; {in_row or 'no difference'}", flush=True)
             with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
-    print(f"{found} of {len(BUGS)} planted bugs found")
-    return 0 if found == len(BUGS) else 1
+    print(f"{found} of {len(BUGS)} planted bugs found, {in_rows} of them also in a row of instructions")
+    if not in_rows:
+        print("the forms with several instructions noticed none")
+    return 0 if found == len(BUGS) and in_rows else 1
 
 
 if __name__ == "__main__":
