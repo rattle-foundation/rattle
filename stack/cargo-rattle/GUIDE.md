@@ -152,9 +152,9 @@ $ cargo rattle test --doc --compiler DIR    # only the examples in /// comments
 $ cargo rattle bench --compiler DIR         # the programs in benches/
 ```
 
-- `test` looks for a `MODULE.bazel` above the current folder, finds the `rattle_test` targets and runs `bazel test`. Without a module it stops:
+- `test` looks for a `MODULE.bazel` in the current folder or above it, finds the `rattle_test` targets and runs `bazel test`. In a package with no module, such as `tiny`, it stops:
 
-      cargo rattle: no MODULE.bazel in ... or above it: run this inside a Bazel module with Rattle crates (the stack/ crates run with stack/rattle.sh instead)
+      cargo rattle: `cargo rattle test` runs the tests of a Bazel module, and this package has none: no MODULE.bazel in ... or above it. Nothing runs the `#[test]` functions of a package from `new` yet. `cargo rattle prove` proves them like every function. To run examples, call them from `main` and use `cargo rattle run`
 
 - Doc tests build each example with `rattle build --unproved`. `DIR` holds `rattle` and `std/`, and `$RATTLE_COMPILER` names it too. `cargo rattle toolchain link NAME DIR` and `toolchain default NAME` save typing it ([the README](README.md#toolchains)). Without a compiler, the command refuses and exits 1:
 
