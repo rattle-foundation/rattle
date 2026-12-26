@@ -1,7 +1,9 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
+# Modified to support on-demand crate exports.
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":choice.bzl", "choice")
 load(":limits.bzl", "LIMITS", "limit")
 load(":logic.bzl", "logic")
 load(":proofs.bzl", "checked_logic")
@@ -11,6 +13,12 @@ label_flag(
     name = "rattle",
     build_setting_default = "//:bootstrapped",
     tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+choice(
+    name = "rattle_defer_exports",
+    values = ["off", "on"],
     visibility = ["//visibility:public"],
 )
 

@@ -75,6 +75,26 @@ bazel build --config=small-disk //library/core:core
 
 The results are the same files, byte for byte, and take the same processor time. In trials of `//library/core:core` the output went from 4.02 to 1.85 GB (54 % less), and a program with its verdict from 7.77 to 3.47 GB. The one thing that needs those caches is [the recheck of the proved compiler](bootstrap/recheck/README.md), so build what you recheck without this option.
 
+### Writing crate exports on demand
+
+A whole-program build reads bodies directly and can skip writing generic and inline
+bodies to separate `.rtg` files. For example, from the `rattle` directory, run
+
+```sh
+bazel build --define=rattle_defer_exports=on //examples/ray_tracer/demo:demo
+```
+
+By default (`off`), one action writes both the bodies and the export. With `on`,
+Bazel can build the export from the bodies in a separate action. It runs that action
+only when something needs the export. The setting applies to the whole invocation.
+A dev build or a request for a library's complete outputs can still need exports and
+pay for the extra actions. Switching modes changes the action cache keys, so a shared
+cache may hold both versions.
+
+Use Bazel's declared outputs. An old `.rtg` left in an output directory after a
+change of mode may be stale. Omit the flag to return to eager generation. This
+setting is independent of `--config=small-disk`, which controls proof caches.
+
 ## Testing
 
 The tests run unverified programs, so we recommend running them in a sandbox. These take about 90 and 45 minutes on 12 cores, and you should allow 32 GiB of memory and 100 GB of disk.

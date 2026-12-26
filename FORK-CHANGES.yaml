@@ -1482,7 +1482,7 @@ files:
   - {"path": "rattle/bazel/proofs.bzl", "change": "edited", "why": "The two file words and the logic word go through one check for an equals sign"}
   - {"path": "rattle/bazel/dev.bzl", "change": "edited", "why": "A word for the compiler goes through the check for an equals sign"}
   - {"path": "rattle/bazel/antt.bzl", "change": "edited", "why": "A word for the compiler goes through the check for an equals sign"}
-  - {"path": "rattle/bazel/rules.bzl", "change": "edited", "why": "A word for the compiler goes through the check for an equals sign"}
+  - {"path": "rattle/bazel/rules.bzl", "change": "edited", "why": "A word for the compiler goes through the check for an equals sign. Allow Bazel to produce crate exports on demand."}
   - {"path": "rattle/compiler/cli/src/arguments.rt", "change": "edited", "why": "A NAME=PATH word with a second equals sign is refused"}
   - {"path": "rattle/compiler/driver/tests/src/lib.rt", "change": "edited", "why": "A test module for NAME=PATH words"}
   - {"path": "rattle/library/core/src/result.rt", "change": "edited", "why": "`mod defaulting` for `Result::map_or_default` (#881); `ensures` for `or_else` and `map_or_else` (#357, #358); `inspect` and `inspect_err` say what they return and which call they made (#17)"}
@@ -1597,9 +1597,9 @@ files:
   - {"path": "rattle/library/third_party/rust/core/src/slice/disjoint.rt", "change": "edited", "why": "Adds slice get_disjoint_unchecked_mut with a contract; it still checks indices and its abort is proved out of reach"}
   - {"path": "rattle/library/core/tests/sequences/disjoint/proofs/Lib.antt", "change": "edited", "why": "Prove the lent clause of `ends_unchecked`"}
   - {"path": "rattle/bazel/proofs.bzl", "change": "edited", "why": "With --config=small-disk a step's antt cache is not an output: step_cache.sh empties it before the step and removes it after (79 of 155 GB of a whole run)"}
-  - {"path": "rattle/bazel/BUILD.bazel", "change": "edited", "why": "Export step_cache.sh and run its test"}
+  - {"path": "rattle/bazel/BUILD.bazel", "change": "edited", "why": "Export step_cache.sh and run its test. Declare the opt-in rattle_defer_exports setting."}
   - {"path": "rattle/.bazelrc", "change": "edited", "why": "Add --config=small-disk"}
-  - {"path": "rattle/README.md", "change": "edited", "why": "Say what --config=small-disk saves and what it breaks"}
+  - {"path": "rattle/README.md", "change": "edited", "why": "Explain --config=small-disk and when to defer crate exports."}
   - {"path": "rattle/bootstrap/recheck/caches.sh", "change": "edited", "why": "Refuse, and say why, when no cache was kept"}
   - {"path": "rattle/bootstrap/recheck/README.md", "change": "edited", "why": "Build what is rechecked without --config=small-disk"}
   - {"path": "rattle/compiler/backend/refinement/assembly/lemmas/Direct.antt", "change": "edited", "why": "`pub mod Funnels`, the proofs of rotations and shifts across two lanes"}

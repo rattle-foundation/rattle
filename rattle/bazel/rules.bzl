@@ -1,5 +1,6 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
+# Modified to support on-demand crate exports.
 
 """Rules for the crates that this compiler builds.
 
@@ -112,8 +113,14 @@ def _compile(ctx):
     below = [dep.codegen_interface for dep in deps]
 
     layouts = ctx.actions.declare_file(ctx.label.name + ".rtc")
-    export = ctx.actions.declare_file(ctx.label.name + ".rtg")
-    bodies = _run_source_step(ctx, "bodies", "rtb", below, {"--export-output": export})
+    # Whole-program builds read bodies directly. Keep the export in CrateInfo
+    # so a dev build in the same invocation can still request it.
+    if ctx.attr._defer_exports[config_common.FeatureFlagInfo].value == "on":
+        bodies = _run_source_step(ctx, "bodies", "rtb", below)
+        export = _run_step(ctx, "export", "rtg", ctx.actions.args().add(bodies), [bodies])
+    else:
+        export = ctx.actions.declare_file(ctx.label.name + ".rtg")
+        bodies = _run_source_step(ctx, "bodies", "rtb", below, {"--export-output": export})
     exports_below = depset(transitive = [dep.exports for dep in deps])
     bodies_below = depset(transitive = [dep.bodies for dep in deps])
 
@@ -341,10 +348,17 @@ _RUNTIME_CONFIG = {
     "table_space": attr.string(doc = "Room for the tables that generic code builds."),
 }
 
-_library = rule(implementation = _library_impl, attrs = _ATTRIBUTES)
+_DEFER_EXPORTS = {
+    "_defer_exports": attr.label(
+        default = "//bazel:rattle_defer_exports",
+        providers = [config_common.FeatureFlagInfo],
+    ),
+}
+
+_library = rule(implementation = _library_impl, attrs = _ATTRIBUTES | _DEFER_EXPORTS)
 _binary = rule(
     implementation = _binary_impl,
-    attrs = _ATTRIBUTES | _RUNTIME_CONFIG | _LEVEL | _FALLBACK,
+    attrs = _ATTRIBUTES | _DEFER_EXPORTS | _RUNTIME_CONFIG | _LEVEL | _FALLBACK,
     executable = True,
 )
 _crate_test = rule(
