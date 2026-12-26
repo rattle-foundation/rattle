@@ -37,6 +37,7 @@ NAMES += [f"[{WINDOW + 8 * n:#x}]" for n in range(WORDS)] + ["rip"]
 AROUND, FAR_PAGE, HIGH_PAGE = (CODE - 0x10000, 0x20000), (0x90000000, 0x1000), (0x345678900000, 0x1000)
 PAD = 18
 rnd = random.Random()
+row = None  # the Row that the instructions being made belong to, if they are more than one
 
 
 class HarnessError(Exception):
@@ -96,8 +97,9 @@ class Mem:
         self.at = rnd.choice([at for at in range(8 * WORDS - length + 1) if not whole or not at < 16 < at + length])
         usable = [n for n in NUMBERS if n < 8 or not plain]
         self.kind = rnd.choice(["base", "base", "both", "both", "both", "index", "rip", "constant"])
-        self.base = rnd.choice(usable) if self.kind in ("base", "both") else None
-        self.index = rnd.choice(usable) if self.kind in ("index", "both") else None
+        self.start = row.start() if row else CODE  # of the instruction
+        self.base = (row.base if row else rnd.choice(usable)) if self.kind in ("base", "both") else None
+        self.index = (row.index if row else rnd.choice(usable)) if self.kind in ("index", "both") else None
         self.shift = rnd.randrange(4)
         self.narrow = rnd.random() < .15  # the prefix 0x67: a 32-bit address
         self.wide = self.base is None or rnd.random() < .4  # a displacement of four bytes, not of one or none
@@ -108,6 +110,10 @@ class Mem:
         address, scale = WINDOW + self.at, 1 << self.shift
         if self.base is None and self.index is None:
             return address  # for RIP, `modrm` takes off where the instruction ends
+        if row:  # its registers stay as they are
+            disp = address - sum(regs[n] * by for n, by in ((self.base, 1), (self.index, scale)) if n is not None)
+            self.wide |= not -128 <= disp < 128
+            return disp
         bits = 32 if self.wide else 8
         disp = rnd.choice([0, number(bits), rnd.getrandbits(bits)])
         disp -= (disp >> bits - 1) << bits
@@ -135,7 +141,7 @@ class Mem:
         """ModRM, SIB and the displacement. `length` is how long the rest of the instruction is."""
         reg = (digit & 7) << 3
         if self.kind == "rip":
-            return bytes([reg | 5]) + little(self.disp - CODE - length - 5, 32)
+            return bytes([reg | 5]) + little(self.disp - self.start - length - 5, 32)
         low = 5 if self.base is None else self.base & 7
         if self.kind == "base" and low != 4:
             rm = [low]
@@ -165,12 +171,15 @@ class Mem:
 
 
 class Case:
-    def __init__(self, form, code, text, regs, flags, land=0):
-        """`land` is where the instruction may jump to, or 0."""
+    def __init__(self, form, code, text, regs, flags, land=0, starts=(0,)):
+        """`land` is where the instruction may jump to, or 0. `starts` is where in `code` each instruction starts."""
+        self.starts = starts
         self.form, self.code, self.text, self.regs, self.flags, self.land = form, code, text, regs, flags, land
 
     def line(self):
-        return f"{self.code.hex()} {self.land:x} {self.flags:x} " + " ".join(f"{r:x}" for r in self.regs)
+        ends = [*self.starts[1:], len(self.code)]
+        code = ".".join(self.code[a:b].hex() for a, b in zip(self.starts, ends, strict=True))
+        return f"{code} {self.land:x} {self.flags:x} " + " ".join(f"{r:x}" for r in self.regs)
 
 
 def number(size):
@@ -188,7 +197,9 @@ def partner(size, b):
 
 
 def registers():
-    """The state before a case: 16 registers and the window."""
+    """The state before a case: 16 registers and the window. The instructions of a row have one together."""
+    if row:
+        return row.regs
     regs = [number(64) for _ in range(16 + WORDS)]
     regs[4] = 0
     return regs
@@ -200,9 +211,10 @@ def flags():
 
 def pick(size, count):
     """`count` register operands that one instruction can have: AH, CH, DH and BH exclude a REX prefix."""
+    usable = [n for n in NUMBERS if not row or n not in row.kept]
     if size == 8 and rnd.random() < .3:
-        return [Reg(rnd.randrange(4), 8, rnd.random() < .6) for _ in range(count)]
-    return [Reg(rnd.choice(NUMBERS), size) for _ in range(count)]
+        return [Reg(rnd.choice([n for n in usable if n < 4]), 8, rnd.random() < .6) for _ in range(count)]
+    return [Reg(rnd.choice(usable), size) for _ in range(count)]
 
 
 def encode(size, opcode, rm, reg, imm=b"", lock=False):
@@ -222,13 +234,15 @@ def little(value, size):
     return (value % (1 << size)).to_bytes(size // 8, "little")
 
 
-FORMS = {}
+FORMS, MAKERS = {}, {}
 
 
 def form(name, make):
+    MAKERS[name] = make
+
     def case(size=None):
-        code, text, regs, *land = make(size or rnd.choice(SIZES))
-        return Case(name, code, text, regs, flags(), *land)
+        code, text, regs, *more = make(size or rnd.choice(SIZES))
+        return Case(name, code, text, regs, flags(), *more)
     FORMS[name] = case
 
 
@@ -436,6 +450,9 @@ form("imul_rri", imul_with_constant(in_register))
 form("imul_rmi", imul_with_constant(in_memory))
 
 
+ALONE = list(FORMS)  # what goes on with the next instruction
+
+
 def landing(length, bits):
     """An address to jump to with an offset of `bits` bits from the end of an instruction of `length` bytes, or with 64
     any. It is the next instruction, or far enough from this one for the code that cpu.c puts at both."""
@@ -536,9 +553,121 @@ form("ret", ret(False))
 form("ret_i", ret(True))
 
 
+class Row:
+    """Instructions one after the other. They share a state, which is the one before the first. No instruction writes
+    the two registers that every address in memory is made from, so each address is known although nothing here
+    computes what the instructions do."""
+
+    def __init__(self, kept=()):
+        """`kept`: more registers that only `add` may name."""
+        self.code, self.texts, self.starts, self.regs = b"", [], [], registers()
+        self.base, self.index = rnd.sample([5, 6, 7], 2)  # these need no REX prefix, and no instruction implies them
+        self.regs[self.base] = WINDOW + rnd.randint(-200, 200)
+        self.regs[self.index] = rnd.randrange(32)
+        self.kept = {self.base, self.index, *kept}
+
+    def start(self):
+        return CODE + len(self.code)
+
+    def add(self, code, text):
+        """Adds one instruction."""
+        self.starts.append(len(self.code))
+        self.code += code
+        self.texts.append(text)
+
+    def some(self, count, forms):
+        """Adds `count` instructions of these forms, some behind a jump that may skip them."""
+        while count:
+            skipped = rnd.randint(1, count) if rnd.random() < .3 else 0
+            if skipped:
+                n = rnd.randrange(16)
+                over = self.jump(bytes([0x70 + n]), f"j{CONDITIONS[n]}", 8)
+                self.straight(skipped, forms)
+                self.land(over)
+            else:
+                self.straight(1, forms)
+            count -= skipped or 1
+
+    def straight(self, count, forms):
+        for _ in range(count):
+            code, text, _ = MAKERS[rnd.choice(forms)](rnd.choice(SIZES))
+            self.add(code, text)
+
+    def jump(self, opcode, mnemonic, bits):
+        """Adds a jump to a place further on, which `land` gives."""
+        self.add(opcode + bytes(bits // 8), mnemonic)
+        return len(self.code), len(self.texts) - 1, bits
+
+    def land(self, jump):
+        """What is added next is where `jump` goes."""
+        end, line, bits = jump
+        self.code = self.code[:end - bits // 8] + little(len(self.code) - end, bits) + self.code[end:]
+        self.texts[line] += f" {self.start():#x}"
+
+
+# Without a division, since a flag that is undefined may decide whether that faults, by the registers or by a jump.
+PLAIN = [n for n in ALONE if not n.startswith(("div", "idiv"))]
+# What takes no flag as an operand, so that a division after it either faults or does not.
+KNOWN = [n for n in ALONE if not n.startswith(("adc", "sbb", "rcl", "rcr"))]
+DIVIDE = ["div_r", "div_m", "idiv_r", "idiv_m"]
+
+
+def rows(name, fill_row, **kept):
+    """A form of several instructions. `fill_row` adds them."""
+    def make(size):
+        global row
+        row = Row(**kept)
+        try:
+            fill_row(row)
+            return row.code, "; ".join(row.texts), row.regs, 0, row.starts
+        finally:
+            row = None
+    form(name, make)
+
+
+def with_division(r):
+    r.straight(rnd.randint(1, 3), KNOWN)
+    r.straight(1, DIVIDE)
+    r.straight(rnd.randint(1, 2), KNOWN)
+
+
+def with_loop(r):
+    """A body that runs up to four times, by LOOP and the like or by DEC and JNZ."""
+    r.regs[1] = rnd.randint(1, 4)
+    top = r.start()
+    r.some(rnd.randint(1, 3), [n for n in PLAIN if not n.endswith("cl")])
+    *counts, (code, text) = rnd.choice([[(b"\xE0", "loopne")], [(b"\xE1", "loope")], [(b"\xE2", "loop")], [(b"\xE2", "loop")],
+                                        [(b"\x48\xFF\xC9", "dec rcx"), (b"\x75", "jne")],
+                                        [(b"\xFF\xC9", "dec ecx"), (b"\x75", "jne")]])
+    for one in counts:
+        r.add(*one)
+    r.add(code + little(top - r.start() - len(code) - 1, 8), f"{text} {top:#x}")
+
+
+def with_call(r):
+    """A call of code further on, which returns. That code only uses registers, or it could change its return address."""
+    with_stack(r.regs, 8, 0)
+    r.some(rnd.randint(0, 2), PLAIN)
+    call = r.jump(b"\xE8", "call", 32)
+    r.some(rnd.randint(0, 2), PLAIN)
+    end = r.jump(b"\xEB", "jmp", 8)
+    r.land(call)
+    r.some(rnd.randint(1, 2), [n for n in PLAIN if "m" not in n.split("_", 1)[1]])
+    count = rnd.choice([0, number(16)])
+    r.add(b"\xC2" + little(count, 16) if count else b"\xC3", f"ret {count:#x}" if count else "ret")
+    r.land(end)
+
+
+rows("row", lambda r: r.some(rnd.randint(2, 6), PLAIN))
+rows("row_div", with_division)
+rows("row_loop", with_loop, kept=[1])
+rows("row_call", with_call)
+
+
 def build(cc, folder):
     out = os.path.join(folder, "cpu.exe")
-    command = shlex.split(cc) + ["-O1", "-o", out, os.path.join(HERE, "cpu.c")]
+    # Without that option a compiler may ask for a shadow stack, on which the cases with CALL and RET would fault.
+    command = shlex.split(cc) + ["-O1", "-fcf-protection=none", "-o", out, os.path.join(HERE, "cpu.c")]
     try:
         r = subprocess.run(command, capture_output=True, text=True)
     except OSError as e:
@@ -608,27 +737,28 @@ def on_model(oracle, name, cases):
         if line.startswith("! "):
             answers.append(line[2:])
             continue
-        rule, opcode, exception, *x = line.split()
+        rules, exception, *x = line.split()
         x = [int(n, 16) for n in x]
         half = 1 + 16 + WORDS + 1
         if len(x) != 2 * half:
             raise HarnessError(f"the model gave {len(x)} numbers in place of {2 * half}: {line[:200]}")
-        answers.append((exception, x[:half], x[half:], (int(rule), int(opcode))))
+        answers.append((exception, x[:half], x[half:], [tuple(map(int, rule.split("."))) for rule in rules.split(",")]))
     return answers
 
 
 def differences(real, answer):
-    """What differs, and the flags that the model leaves open."""
+    """What differs, the flags that the model leaves open, and whether it leaves anything else open. That is only so
+    after a flag that is open decided what a later instruction did."""
     if isinstance(answer, str):
-        return [f"no answer: {answer}"], 0
+        return [f"no answer: {answer}"], 0, False
     (raised, real), (expected, every, some, _) = real, answer
     wrong = [f"exception: processor {raised}, model {expected}"] * (raised != expected)
     wrong += [f"{NAMES[i]}: processor {real[1 + i]:#x}, model {every[1 + i]:#x}" + (" (or more)" if every[1 + i] != some[1 + i] else "")
-              for i in range(16 + WORDS + 1) if not real[1 + i] == every[1 + i] == some[1 + i]]
+              for i in range(16 + WORDS + 1) if every[1 + i] & ~real[1 + i] or real[1 + i] & ~some[1 + i]]
     free = every[0] ^ some[0]
     wrong += [f"{name}: processor {int(bool(real[0] & bit))}, model {int(bool(every[0] & bit))}"
               for name, bit in FLAGS.items() if not free & bit and (real[0] ^ every[0]) & bit]
-    return wrong, free
+    return wrong, free, every[1:] != some[1:]
 
 
 def show(state):
@@ -641,11 +771,13 @@ def report(name, forms, count, cases, real, answers, limit):
     bad, open_flags, shown = dict.fromkeys(forms, 0), {n: {} for n in forms}, 0
     faults = dict.fromkeys(forms, 0)
     for c, r, m in zip(cases, real, answers, strict=True):
-        wrong, free = differences(r, m)
+        wrong, free, more = differences(r, m)
         faults[c.form] += r[0] != "none"
         for flag, bit in FLAGS.items():
             if free & bit:
                 open_flags[c.form][flag] = open_flags[c.form].get(flag, 0) + 1
+        if more:
+            open_flags[c.form]["registers or memory"] = open_flags[c.form].get("registers or memory", 0) + 1
         if not wrong:
             continue
         bad[c.form] += 1
@@ -665,16 +797,17 @@ def report(name, forms, count, cases, real, answers, limit):
     return total
 
 
-def report_rules(rules, cases, answers, unreached):
-    """Prints the rules that decoded a case, by how many cases, and with `unreached` the others too."""
+def report_rules(name, rules, cases, answers, unreached):
+    """Prints the rules that decoded a case, by how many cases, and with `unreached` the others too. A case without an
+    answer counts for none."""
     reached = {}
     for c, m in zip(cases, answers, strict=True):
         if not isinstance(m, str):
-            rule, opcode = m[3]
-            reached.setdefault(rule, []).append((opcode, c.form))
+            for rule in {rule for rule, _ in m[3]}:  # a row may have the same rule more than once
+                reached.setdefault(rule, []).append(({o for r, o in m[3] if r == rule}, c.form))
     total = sum(count for count, _ in rules)
-    opcodes = {n: len({opcode for opcode, _ in got}) for n, got in reached.items()}
-    print(f"rules of the model: {len(reached)} of {len(rules)} reached, "
+    opcodes = {n: len(set().union(*(some for some, _ in got))) for n, got in reached.items()}
+    print(f"rules of the model of {name}: {len(reached)} of {len(rules)} reached, "
           f"with {sum(opcodes.values())} of their {total} opcodes")
     for n, (count, text) in enumerate(rules):
         if n in reached:
@@ -718,7 +851,7 @@ def main():
         print("the model does not describe this family, so only the manual is compared")
     answers = [on_model(oracle, h, cases) for h in held]
     bad = [report(h, names, a.count, cases, real, m, a.show) for h, m in zip(held, answers)]
-    report_rules(rules_of(oracle), cases, answers[0], a.unreached)
+    report_rules(held[0], rules_of(oracle), cases, answers[0], a.unreached)
     return 1 if any(bad) else 0
 
 
