@@ -1645,7 +1645,12 @@ files:
   - {"path": "rattle/compiler/backend/codegen/quick/tests/fetches/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
   - {"path": "antt/mathlib/tools/check.py", "change": "edited", "why": "Tell the workers the library names (#616); Run on macOS without `JOBS` (#616)"}
   - {"path": "antt/mathlib/tools/find.py", "change": "edited", "why": "Run on macOS, which has no `sched_getaffinity` (#616)"}
+  - {"path": "rattle/bazel/dev.bzl", "change": "edited", "why": "Keep trial status text out of the editor protocol (#604)"}
+  - {"path": "rattle/tests/programs/operations/BUILD.bazel", "change": "edited", "why": "Test the editor against the real compiler and generated modules (#604)"}
   - {"path": "rattle/bootstrap/image/Cargo.toml", "change": "edited", "why": "Link the AnTT editor into the compiler image (#604)"}
+  - {"path": "rattle/compiler/antt/proofs/Invariants.antt", "change": "edited", "why": "Export the loop invariants of Project::send (#604)"}
+  - {"path": "rattle/compiler/antt/proofs/Invariants/Project.antt", "change": "edited", "why": "Keep the library loops with Project::send and the error loop with Project::run (#604)"}
+  - {"path": "rattle/compiler/antt/proofs/Answers/Project.antt", "change": "edited", "why": "Prove preservation of the import loop in Project::send (#604)"}
   - {"path": "rattle/compiler/antt-facade/src/lib.rs", "change": "edited", "why": "Expose an editor session over the theorem project's libraries (#604)"}
   - {"path": "rattle/compiler/antt-facade/src/check/filed.rs", "change": "edited", "why": "Use the logic step's own list to snapshot its checked files for the editor (#604)"}
   - {"path": "rattle/compiler/proving/prover/src/select.rt", "change": "edited", "why": "Carry the original proof paths in an editor trial (#604)"}
