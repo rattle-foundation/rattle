@@ -16,7 +16,7 @@ RUSTC = """#!/bin/sh
 [ "$1" = --print ] && echo "$TOOLCHAIN" || echo "rustc 1.0.0"
 """
 
-CARGO = """#!/bin/bash
+CARGO = """#!/usr/bin/env bash
 # The scratch package's one dependency: name = { version = "=x", .. }
 line() { grep ' = {' "$SCRATCH" | head -1; }
 while [ $# -gt 0 ]; do

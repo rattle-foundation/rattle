@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # vm-core-dump-in-checkout: fails if a core dump sits anywhere in the checkout (outside target folders).
 set -u
 top=$(git rev-parse --show-toplevel) || exit 1
