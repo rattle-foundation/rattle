@@ -126,6 +126,7 @@ pub trait Transport: Send + Sync + 'static {
     fn accept(&self, socket: &Arc<TcpStream>, deadline: Instant) -> io::Result<Self::Stream>;
     fn is_secure(&self) -> bool;
     fn speaks_http2(&self, stream: &Self::Stream) -> bool { false } // a default
+    fn cut(&self, stream: &mut Self::Stream) {} // a default
 }
 ```
 
@@ -138,6 +139,7 @@ pub trait Transport: Send + Sync + 'static {
 | `MAX_HANDSHAKES` (64) connections are in `accept` already | The new one is closed at once, with no bytes, and counted in `handshakes().refused`. Established connections keep their places, and a slow client can hold only these 64 of the 256 of `MAX_CONNECTIONS`; a client that reconnects without end holds them for as long as it does, so a public server also wants a proxy or a limit per address |
 | A `stop` while connections are in `accept` | They are cut at once (they have no request to finish) |
 | `MAX_CONNECTIONS` reached | The new connection is closed with no answer (a raw transport answers 503, as before) |
+| A streamed HTTP/1 answer stops short, or the connection ends with an I/O error | The server calls `cut`, then shuts down the write side and only then drops the stream. TLS sends an error alert there, so that the client does not take the answer for a whole one |
 | A `101` | Works as on plain HTTP: `then` gets the transport's stream as a `Box<dyn Wire>`, and the server takes the read timeout off it (a TLS stream keeps what it has read and what it has not yet written, so the new protocol sees a stream of bytes) |
 
 `Server::is_secure()` says what `Transport::is_secure` says; the server does nothing with it. A program that sets `Secure` on cookies or redirects to `https://` asks it. `Call` is unchanged.
