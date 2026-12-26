@@ -7,7 +7,7 @@
                [--list] [--unreached]
 
 For each form (a mnemonic with an operand shape, say `add_rr`) it makes N random cases from the seed,
-runs them on both, and compares the exception, the six status flags, 15 registers and 32 bytes of memory.
+runs them on both, and compares the exception, the six status flags, the registers, 32 bytes of memory and RIP.
 It asks the model twice:
 - held to the manual of the processor's vendor. A flag that this leaves open may have either value, and
   the report counts those by form;
@@ -26,12 +26,16 @@ FLAGS = {"CF": 1, "PF": 4, "AF": 0x10, "ZF": 0x40, "SF": 0x80, "OF": 0x800}
 STATUS = sum(FLAGS.values())
 SIZES = (8, 16, 32, 64)
 NAMES = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
-NUMBERS = [n for n in range(16) if n != 4]  # RSP is the processor's own
+NUMBERS = [n for n in range(16) if n != 4]  # RSP is only the stack pointer; 0 stands for a stack of cpu.c's own
 # The same addresses as in cpu.c and Main.lean: the instruction, and the memory that a case has, 16 bytes at the
-# end of a page and 16 at the start of the next. A state is the 16 registers, then this window as four numbers.
+# end of a page and 16 at the start of the next. A state is the 16 registers, then this window as four numbers, and
+# after the instruction also RIP.
 CODE, WINDOW, WORDS = 0x20000000, 0x20010FF0, 4
-NAMES += [f"[{WINDOW + 8 * n:#x}]" for n in range(WORDS)]
-COMPARED = NUMBERS + list(range(16, 16 + WORDS))
+NAMES += [f"[{WINDOW + 8 * n:#x}]" for n in range(WORDS)] + ["rip"]
+# Where a jump may land: around the instruction, or in a page that only an offset of 32 bits or a full address reaches.
+# cpu.c needs PAD bytes there and after the instruction.
+AROUND, FAR_PAGE, HIGH_PAGE = (CODE - 0x10000, 0x20000), (0x90000000, 0x1000), (0x345678900000, 0x1000)
+PAD = 18
 rnd = random.Random()
 
 
@@ -71,6 +75,14 @@ class Reg:
         shift = 8 if self.high else 0
         mask = (1 << self.size) - 1 << shift
         regs[self.number] = regs[self.number] & ~mask | value << shift & mask
+
+
+def fill(regs, at, size, value):
+    """Puts a value of `size` bits at byte `at` of the window."""
+    window = sum(w << 64 * n for n, w in enumerate(regs[16:]))
+    window &= ~((1 << size) - 1 << 8 * at)
+    window |= value << 8 * at
+    regs[16:] = [window >> 64 * n & (1 << 64) - 1 for n in range(WORDS)]
 
 
 class Mem:
@@ -142,9 +154,7 @@ class Mem:
         return sum(w << 64 * n for n, w in enumerate(regs[16:])) >> 8 * self.at & (1 << self.size) - 1
 
     def put(self, regs, value):
-        window = sum(w << 64 * n for n, w in enumerate(regs[16:]))
-        window ^= (self.get(regs) ^ value) << 8 * self.at
-        regs[16:] = [window >> 64 * n & (1 << 64) - 1 for n in range(WORDS)]
+        fill(regs, self.at, self.size, value)
 
     def __str__(self):
         parts = [NAMES[self.base]] if self.base is not None else []
@@ -155,11 +165,12 @@ class Mem:
 
 
 class Case:
-    def __init__(self, form, code, text, regs, flags):
-        self.form, self.code, self.text, self.regs, self.flags = form, code, text, regs, flags
+    def __init__(self, form, code, text, regs, flags, land=0):
+        """`land` is where the instruction may jump to, or 0."""
+        self.form, self.code, self.text, self.regs, self.flags, self.land = form, code, text, regs, flags, land
 
     def line(self):
-        return f"{self.code.hex()} {self.flags:x} " + " ".join(f"{r:x}" for r in self.regs)
+        return f"{self.code.hex()} {self.land:x} {self.flags:x} " + " ".join(f"{r:x}" for r in self.regs)
 
 
 def number(size):
@@ -216,8 +227,8 @@ FORMS = {}
 
 def form(name, make):
     def case(size=None):
-        code, text, regs = make(size or rnd.choice(SIZES))
-        return Case(name, code, text, regs, flags())
+        code, text, regs, *land = make(size or rnd.choice(SIZES))
+        return Case(name, code, text, regs, flags(), *land)
     FORMS[name] = case
 
 
@@ -425,6 +436,106 @@ form("imul_rri", imul_with_constant(in_register))
 form("imul_rmi", imul_with_constant(in_memory))
 
 
+def landing(length, bits):
+    """An address to jump to with an offset of `bits` bits from the end of an instruction of `length` bytes, or with 64
+    any. It is the next instruction, or far enough from this one for the code that cpu.c puts at both."""
+    next_one = CODE + length
+    if bits == 8:
+        return next_one + rnd.choice([0, 127, -128, rnd.randint(PAD, 127), rnd.randint(-128, -length - PAD)])
+    start, size = rnd.choice([AROUND, AROUND, FAR_PAGE] + [HIGH_PAGE] * (bits == 64))
+    while True:
+        at = rnd.choice([next_one, next_one + 127, next_one + 128, next_one - 128, next_one - 129,
+                         start, start + size - PAD, start + rnd.randrange(size - PAD + 1)])
+        if at == next_one or not CODE - PAD < at < next_one + PAD:
+            return at
+
+
+CONDITIONS = "o no b ae e ne be a s ns p np l ge le g".split()
+
+
+def relative(prefix, opcode, bits):
+    """A jump by an offset: its bytes and where it lands."""
+    length = len(prefix + opcode) + bits // 8
+    land = landing(length, bits)
+    return prefix + opcode + little(land - CODE - length, bits), land
+
+
+def conditional_jump(bits):
+    def make(size):
+        n = rnd.randrange(16)
+        code, land = relative(b"", bytes([0x70 + n]) if bits == 8 else bytes([0x0F, 0x80 + n]), bits)
+        return code, f"j{CONDITIONS[n]} {land:#x}", registers(), land
+    return make
+
+
+def counting_jump(mnemonic, opcode):
+    """LOOP and JRCXZ, on RCX or with the prefix 0x67 on ECX. F2 and F3 mean nothing on Intel; AMD's LOOPE and LOOPNE
+    obey them."""
+    def make(size):
+        regs = registers()
+        narrow = rnd.random() < .5
+        regs[1] = rnd.choice([0, 1, 2, number(64), rnd.getrandbits(32) << 32 | rnd.randrange(3)])
+        rep = rnd.choice([b"", b"", b"\xF2", b"\xF3"])
+        code, land = relative(b"\x67" * narrow + rep, bytes([opcode]), 8)
+        name = {b"": "", b"\xF2": "repne ", b"\xF3": "rep "}[rep] + mnemonic
+        return code, f"{name} {land:#x}, {'ecx' if narrow else 'rcx'}", regs, land
+    return make
+
+
+def with_stack(regs, below, above):
+    """Points RSP into the window, with that many bytes of it below and above."""
+    regs[4] = WINDOW + rnd.randint(below, 8 * WORDS - above)
+
+
+def direct_jump(mnemonic, opcode, bits):
+    def make(size):
+        regs = registers()
+        if mnemonic == "call":
+            with_stack(regs, 8, 0)
+        code, land = relative(b"", opcode, bits)
+        return code, f"{mnemonic} {land:#x}", regs, land
+    return make
+
+
+def indirect_jump(mnemonic, digit, place):
+    def make(size):
+        regs = registers()
+        if mnemonic == "call":
+            with_stack(regs, 8, 0)
+        a = place(regs, 64)
+        code = encode(rnd.choice([32, 64]), b"\xFF", a, digit)  # REX.W changes nothing
+        land = landing(len(code), 64)
+        a.put(regs, land)
+        return code, f"{mnemonic} {a}", regs, land
+    return make
+
+
+def ret(with_count):
+    def make(size):
+        regs = registers()
+        with_stack(regs, 0, 8)
+        count = number(16) if with_count else 0
+        code = b"\xC2" + little(count, 16) if with_count else b"\xC3"
+        land = landing(len(code), 64)
+        fill(regs, regs[4] - WINDOW, 64, land)
+        return code, f"ret {count:#x}" if with_count else "ret", regs, land
+    return make
+
+
+form("jcc_short", conditional_jump(8))
+form("jcc_near", conditional_jump(32))
+for opcode, mnemonic in enumerate(["loopne", "loope", "loop", "jrcxz"], 0xE0):
+    form(mnemonic, counting_jump(mnemonic, opcode))
+form("jmp_short", direct_jump("jmp", b"\xEB", 8))
+form("jmp_near", direct_jump("jmp", b"\xE9", 32))
+form("call", direct_jump("call", b"\xE8", 32))
+for digit, mnemonic in (4, "jmp"), (2, "call"):
+    form(mnemonic + "_r", indirect_jump(mnemonic, digit, in_register))
+    form(mnemonic + "_m", indirect_jump(mnemonic, digit, in_memory))
+form("ret", ret(False))
+form("ret_i", ret(True))
+
+
 def build(cc, folder):
     out = os.path.join(folder, "cpu.exe")
     command = shlex.split(cc) + ["-O1", "-o", out, os.path.join(HERE, "cpu.c")]
@@ -445,7 +556,7 @@ def run(command, cases):
 
 
 def on_processor(cc, cases):
-    """The name of the processor, and for each case the exception and then the flags, the registers and the memory."""
+    """The name of the processor, and for each case the exception, then the flags, the registers, the memory and RIP."""
     with tempfile.TemporaryDirectory() as folder:
         r = run([build(cc, folder)], cases)
     lines = r.stdout.splitlines()
@@ -499,7 +610,7 @@ def on_model(oracle, name, cases):
             continue
         rule, opcode, exception, *x = line.split()
         x = [int(n, 16) for n in x]
-        half = 1 + 16 + WORDS
+        half = 1 + 16 + WORDS + 1
         if len(x) != 2 * half:
             raise HarnessError(f"the model gave {len(x)} numbers in place of {2 * half}: {line[:200]}")
         answers.append((exception, x[:half], x[half:], (int(rule), int(opcode))))
@@ -513,7 +624,7 @@ def differences(real, answer):
     (raised, real), (expected, every, some, _) = real, answer
     wrong = [f"exception: processor {raised}, model {expected}"] * (raised != expected)
     wrong += [f"{NAMES[i]}: processor {real[1 + i]:#x}, model {every[1 + i]:#x}" + (" (or more)" if every[1 + i] != some[1 + i] else "")
-              for i in COMPARED if not real[1 + i] == every[1 + i] == some[1 + i]]
+              for i in range(16 + WORDS + 1) if not real[1 + i] == every[1 + i] == some[1 + i]]
     free = every[0] ^ some[0]
     wrong += [f"{name}: processor {int(bool(real[0] & bit))}, model {int(bool(every[0] & bit))}"
               for name, bit in FLAGS.items() if not free & bit and (real[0] ^ every[0]) & bit]
@@ -522,7 +633,7 @@ def differences(real, answer):
 
 def show(state):
     names = " ".join(n for n, bit in FLAGS.items() if state[0] & bit) or "none"
-    return f"flags {names}\n    " + " ".join(f"{NAMES[i]}={state[1 + i]:#x}" for i in COMPARED)
+    return f"flags {names}\n    " + " ".join(f"{name}={x:#x}" for name, x in zip(NAMES, state[1:]))
 
 
 def report(name, forms, count, cases, real, answers, limit):

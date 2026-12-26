@@ -41,6 +41,17 @@ BUGS = [
      "div_"),
     ("the remainder of IDIV has the sign of the divisor", "Insn/General/Arithmetic.lean",
      "negateIf (sign.negative a) (dividend % divisor)", "negateIf (sign.negative b) (dividend % divisor)", "idiv_"),
+    ("an offset counts from the start of the jump", "Insn/General/Branch.lean",
+     "(← regs).rip + offset", "(← startRegs).rip + offset", "j|loop|call"),
+    ("JLE and JG leave out ZF", "Arith/Scalar.lean",
+     "| .lessOrEqual => f.zf || f.sf != f.of", "| .lessOrEqual => f.sf != f.of", "jcc_"),
+    ("LOOPNE does not look at ZF", "Arith/Scalar.lean", "| .loopne => !f.zf", "| .loopne => true", "loopne"),
+    ("JECXZ tests all of RCX", "Insn/General/Branch.lean",
+     "(← readGpr counter.size .rcx).toNat == 0", "(← readGpr .b64 .rcx).toNat == 0", "jrcxz"),
+    ("CALL saves its own address", "Insn/General/Branch.lean",
+     "let next := Bits.zext size.bits r.rip", "let next := Bits.zext size.bits (← startRegs).rip", "call"),
+    ("RET n takes only the address off the stack", "Insn/General/Branch.lean",
+     "moveStack (Bits.zext 64 popBytes)", "moveStack 0#64", "ret_i"),
     ("a division raises #UD", "State/Interrupt.lean", ".divideError => 0#8", ".divideError => 6#8", "div_"),
 ]
 

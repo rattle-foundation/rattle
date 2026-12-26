@@ -1,13 +1,13 @@
 # The x86 model against a processor
 
 Runs single x86-64 instructions on the processor of this machine and in the Lean model, and compares the
-exception, the status flags, the registers and 32 bytes of memory after them. Anyone can run it, and the report
+exception, the status flags, the registers, RIP and 32 bytes of memory after them. Anyone can run it, and the report
 names the processor. Issue [#137](https://github.com/rattle-foundation/rattle/issues/137).
 
     lake build                                          # in x86-model/x86-oracle/
     python3 compare.py                                  # 500 cases for each form, seed 1
     python3 compare.py --form sar_i --count 5000 --seed 7
-    python3 plant.py                                    # fourteen planted bugs in the model, all must be found
+    python3 plant.py                                    # twenty planted bugs in the model, all must be found
 
 It needs Lean (through elan), Python 3.10 or later and a C compiler that takes GNU assembly (`gcc` or `clang`),
 on Linux or Windows. On Windows, git must check out symbolic links, since parts of the model are links.
@@ -38,7 +38,7 @@ The report ends with the rules of the model that decoded a case, by how many cas
 line of the opcode maps in `x86/lean/X86/Decode/Map`: some opcodes, what else selects the line, and the instruction
 that it gives. `--unreached` names the others too, and `./.lake/build/bin/x86-oracle rules` lists all.
 
-    rules of the model: 75 of 1739 reached, with 139 of their 2055 opcodes
+    rules of the model: 88 of 1739 reached, with 182 of their 2055 opcodes
       0-1                                1230 cases: add_rr add_mr add_mr_lock
       2-3                                 770 cases: add_rr add_rm
       4-5                                 185 cases: add_ri
@@ -52,8 +52,8 @@ instruction's meaning ran.
 
 ## What is compared
 
-Whether the instruction raises an exception and which, all six status flags, all 16 registers except RSP, and 32
-bytes of memory, for 24 mnemonics in 124 forms and in 8, 16, 32 and 64 bits. `--list` names the forms.
+Whether the instruction raises an exception and which, all six status flags, all 16 registers, RIP, and 32 bytes of
+memory, for 32 mnemonics in 139 forms and in 8, 16, 32 and 64 bits. `--list` names the forms.
 
 | Forms | Operands |
 |---|---|
@@ -62,13 +62,22 @@ bytes of memory, for 24 mnemonics in 124 forms and in 8, 16, 32 and 64 bits. `--
 | `rol` `ror` `rcl` `rcr` `shl` `shr` `sar` | `_1` by one, `_i` by a constant, `_cl` by CL; counts above the width too |
 | `mul` `imul` | `_r` into RDX:RAX; `imul_rr`; `imul_rri` |
 | `div` `idiv` | `_r` divides RDX:RAX |
+| `jcc` | `_short` and `_near`, by an offset of 8 or 32 bits, for all 16 conditions |
+| `loop` `loope` `loopne` `jrcxz` | on RCX or ECX, with and without F2 or F3 |
+| `jmp` `call` | by an offset, or `_r` and `_m` to an address in a register or in memory |
+| `ret` | alone, and `_i` with a number of bytes to take off the stack |
 
-Each of these but `imul_rr` also has its operand in memory, with an `m` in place of an `r`, or before the count of
-a shift: `add_mr`, `add_rm`, `add_mi`, `inc_m`, `sar_mcl`. `_lock` is the same with the LOCK prefix, for the
+Each of these up to `idiv` but `imul_rr` also has its operand in memory, with an `m` in place of an `r`, or before the
+count of a shift: `add_mr`, `add_rm`, `add_mi`, `inc_m`, `sar_mcl`. `_lock` is the same with the LOCK prefix, for the
 instructions that may have it.
 
 Registers include AH, CH, DH and BH, and R8 to R15. Values are often at an edge: 0, all ones, the sign bit,
 and pairs that carry, overflow or cancel exactly.
+
+A jump lands on code that notes which of the two places it is: the next instruction, or where the case says that the
+instruction may go. That is up to 64 KB before or after it, or in a page that only an offset of 32 bits or a full
+address reaches. Anywhere else are INT3 instructions, which stop the run. For a call or a return, RSP points into the
+32 bytes of memory. In every other case it is the program's own, and the comparison only sees whether it moved.
 
 The memory is 16 bytes at the end of a page and 16 at the start of the next, and an operand is anywhere in it, so
 many are misaligned or lie in both pages. With LOCK they stay inside one page, since Linux may slow down or stop a
@@ -86,8 +95,8 @@ pieces as the model admits, the last first. A way that is left out can show as a
 
 ## What is not
 
-RSP, FS and GS, every exception but that of a division, jumps, vectors, sequences, 16- and 32-bit code, and the
-order of memory accesses. That LOCK is atomic can't be seen either, since nothing else uses the memory. RIP is not
-compared, but an instruction has to be as long for the processor as it is for the model, or the next bytes stop the
-run. The model starts from the decoded bytes, and each address is its own translation, so its fetch and its page
-walks are not reached.
+RSP as an operand, FS and GS, every exception but that of a division, far jumps, vectors, sequences, 16- and 32-bit
+code, and the order of memory accesses. So a jump to an address that is not canonical, which faults, is left out, and
+so is one with the prefix 66: AMD then cuts RIP to 16 bits, where no program can have code. That LOCK is atomic can't
+be seen either, since nothing else uses the memory. The model starts from the decoded bytes, and each address is its
+own translation, so its fetch and its page walks are not reached.
