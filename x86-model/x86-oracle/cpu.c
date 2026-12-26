@@ -1,14 +1,17 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Runs single x86-64 instructions on this processor, for compare.py. An input line is `CODE FLAGS R0 .. R15 M0 .. M3`
-// in hexadecimal: the bytes of one instruction, RFLAGS, the registers in the order of their numbers, and the 32
-// bytes of memory at WINDOW as four little-endian numbers. The output line is `EXCEPTION FLAGS R0 .. M3` after it,
-// where EXCEPTION is `none` or the vector in decimal. The first line of output names the processor.
+// Runs single x86-64 instructions on this processor, for compare.py. An input line is `CODE LAND FLAGS R0 .. R15 M0 ..
+// M3` in hexadecimal: the bytes of one instruction, the address that it may jump to or 0, RFLAGS, the registers in
+// the order of their numbers, and the 32 bytes of memory at WINDOW as four little-endian numbers. The output line is
+// `EXCEPTION FLAGS R0 .. M3 RIP` after it, where EXCEPTION is `none` or the vector in decimal. The first line of
+// output names the processor.
 //
-// RSP (R4) stays the processor's own and is printed as 0, so no case may use it.
+// If RSP (R4) is 0, the instruction gets a stack of the program's own, and RSP is printed as how far it moved.
+// Otherwise it gets that RSP, and may not fault: Windows, and Linux too, puts what it tells a handler on the stack.
 #define _GNU_SOURCE  // for the registers in ucontext_t
 #include <cpuid.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,13 +28,23 @@
 enum { STATUS = 0x8D5 };  // CF, PF, AF, ZF, SF and OF
 
 // The same addresses as in Main.lean and compare.py. The window is 16 bytes at the end of one page and 16 at the
-// start of the next, and nothing else in the two pages may change.
+// start of the next, and nothing else in the two pages may change. A jump may land in the AROUND_SIZE bytes from
+// AROUND on, which have CODE in the middle, in the page FAR_PAGE, which only an offset of 32 bits reaches, or in
+// HIGH_PAGE, which only a full address does. Windows gives out addresses in steps of 0x10000.
 enum { CODE = 0x20000000, DATA = 0x20010000, PAGE = 4096, WINDOW = PAGE - 16, WORDS = 4, NUMBERS = 17 + WORDS };
+enum { AROUND = CODE - 0x10000, AROUND_SIZE = 0x20000 };
+#define FAR_PAGE 0x90000000u
+#define HIGH_PAGE 0x345678900000u
+
+// Where the instruction went: 0 if nowhere known, 1 to the next instruction, 2 to LAND. A page of its own, which
+// code at any address can name in 32 bits.
+enum { NOTES = 0x20020000 };
+struct notes { uint32_t landed, unused; char *leave; };
 
 struct state {
   uint64_t r[16];
   uint64_t flags;   // at 128
-  uint64_t rsp;     // at 136: the stack of `enter`
+  uint64_t rsp;     // at 136: the stack pointer of `enter`
   uint8_t *target;  // at 144
 } state __asm__("oracle_state");
 
@@ -44,19 +57,20 @@ extern char leave[] __asm__("oracle_leave");
 #define LOAD(at, reg) "movq oracle_state+" #at "(%rip), %" #reg "\n"
 #define SAVE(at, reg) "movq %" #reg ", oracle_state+" #at "(%rip)\n"
 
-// MOV, PUSH and JMP change no flags, so between POPFQ and PUSHFQ only the instruction does.
+// MOV, PUSH and JMP change no flags, so between POPFQ and PUSHFQ only the instruction does. RSP comes last, and
+// `leave` uses no stack until it has its own again.
 __asm__(
   ".text\n.globl oracle_enter\n.globl oracle_leave\n"
   "oracle_enter:\n"
   "pushq %rbx\npushq %rbp\npushq %rsi\npushq %rdi\npushq %r12\npushq %r13\npushq %r14\npushq %r15\n"
   "movq %rsp, oracle_state+136(%rip)\n"
   "pushq oracle_state+128(%rip)\npopfq\n"
-  EACH(LOAD)
+  EACH(LOAD) LOAD(32, rsp)
   "jmpq *oracle_state+144(%rip)\n"
   "oracle_leave:\n"
-  EACH(SAVE)
-  "pushfq\npopq oracle_state+128(%rip)\n"
+  EACH(SAVE) SAVE(32, rsp)
   "movq oracle_state+136(%rip), %rsp\n"
+  "pushfq\npopq oracle_state+128(%rip)\n"
   "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rdi\npopq %rsi\npopq %rbp\npopq %rbx\n"
   "ret\n");
 
@@ -116,8 +130,35 @@ static uint8_t *pages(uintptr_t address, size_t size, int executable) {
   return got;
 }
 
+// Code that says where the instruction went and jumps to `leave`. It changes no register, flag or stack.
+enum { PAD = 18 };
+static void put_pad(uint8_t *at, uint32_t landed) {
+  const uint32_t notes = NOTES, leave_at = NOTES + offsetof(struct notes, leave);
+  memcpy(at, "\xC7\x04\x25", 3);  // movl $landed, NOTES
+  memcpy(at + 3, &notes, 4);
+  memcpy(at + 7, &landed, 4);
+  memcpy(at + 11, "\xFF\x24\x25", 3);  // jmpq *leave_at
+  memcpy(at + 14, &leave_at, 4);
+}
+
+// Whether code from `at` on for PAD bytes is in the memory for it.
+static int can_land(uint64_t at) {
+  return (at >= AROUND && at <= AROUND + AROUND_SIZE - PAD) || (at >= FAR_PAGE && at <= FAR_PAGE + PAGE - PAD)
+      || (at >= HIGH_PAGE && at <= HIGH_PAGE + PAGE - PAD);
+}
+
 int main(void) {
-  uint8_t *page = pages(CODE, PAGE, 1), *data = pages(DATA, 2 * PAGE, 0);
+  // INT3 wherever no case has put code, so that a jump to a wrong place stops the program.
+  memset(pages(AROUND, AROUND_SIZE, 1), 0xCC, AROUND_SIZE);
+  memset(pages(FAR_PAGE, PAGE, 1), 0xCC, PAGE);
+  memset(pages(HIGH_PAGE, PAGE, 1), 0xCC, PAGE);
+  uint8_t *page = (uint8_t *)CODE, *data = pages(DATA, 2 * PAGE, 0);
+  struct notes *notes = (struct notes *)pages(NOTES, PAGE, 0);
+  notes->leave = leave;
+  // The stack for a case with none. On Windows it has to be a part of the thread's.
+  _Alignas(16) volatile uint8_t room[1 << 15];
+  const uint64_t own = (uintptr_t)room + sizeof room - 256;
+  room[0] = 0;
   static uint8_t before[2 * PAGE];
   name_processor();
   catch_faults();
@@ -126,16 +167,20 @@ int main(void) {
     char *code = strtok(line, " \r\n");
     size_t length = code ? strlen(code) / 2 : 0;
     if (length < 1 || length > 15) { fprintf(stderr, "not an instruction\n"); return 1; }
-    memset(page, 0xCC, 64);  // INT3
     for (size_t i = 0; i < length; i++) {
       unsigned byte;
       if (sscanf(code + 2 * i, "%2x", &byte) != 1) { fprintf(stderr, "not hexadecimal\n"); return 1; }
       page[i] = byte;
     }
-    // jmp *0(%rip), then the address of `leave`
-    char *to = leave;
-    memcpy(page + length, "\xFF\x25\0\0\0\0", 6);
-    memcpy(page + length + 6, &to, 8);
+    char *to = strtok(0, " \r\n");
+    const uint64_t next = CODE + length, land = to ? strtoull(to, 0, 16) : 0;
+    const int jumps = land && land != next;
+    if (jumps && (!can_land(land) || (land + PAD > CODE && land < next + PAD))) {
+      fprintf(stderr, "no case can land at %#llx\n", (unsigned long long)land);
+      return 1;
+    }
+    put_pad(page + length, 1);
+    if (jumps) put_pad((uint8_t *)(uintptr_t)land, 2);
     uint64_t number[NUMBERS];
     for (int i = 0; i < NUMBERS; i++) {
       char *t = strtok(0, " \r\n");
@@ -143,6 +188,8 @@ int main(void) {
       number[i] = strtoull(t, 0, 16);
     }
     memcpy(state.r, number + 1, sizeof state.r);
+    const int own_stack = !state.r[4];
+    if (own_stack) state.r[4] = own;
     state.flags = (number[0] & STATUS) | 0x202;
     state.target = page;
     memset(before, 0xA5, sizeof before);
@@ -150,8 +197,12 @@ int main(void) {
     memcpy(data + WINDOW, number + 17, 8 * WORDS);
     fflush(stdout);  // so that compare.py can tell which case stopped the processor
     exception = -1;
+    notes->landed = 0;
     enter();
-    state.r[4] = 0;
+    if (own_stack) state.r[4] -= own;
+    memset(page, 0xCC, length + PAD);
+    if (jumps) memset((void *)(uintptr_t)land, 0xCC, PAD);
+    if ((exception < 0) != (notes->landed != 0)) { fprintf(stderr, "it is not known where it went\n"); return 1; }
     uint64_t words[WORDS];
     memcpy(words, data + WINDOW, sizeof words);
     memcpy(data + WINDOW, before + WINDOW, sizeof words);
@@ -160,7 +211,7 @@ int main(void) {
     printf(" %llx", (unsigned long long)(state.flags & STATUS));
     for (int i = 0; i < 16; i++) printf(" %llx", (unsigned long long)state.r[i]);
     for (int i = 0; i < WORDS; i++) printf(" %llx", (unsigned long long)words[i]);
-    printf("\n");
+    printf(" %llx\n", (unsigned long long)(exception >= 0 ? CODE : notes->landed == 1 ? next : land));
   }
   return 0;
 }

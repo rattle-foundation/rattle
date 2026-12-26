@@ -4,15 +4,15 @@ import X86.Chip.Claim
 import X86.Cycle
 import X86.Decode.Encodable
 
-/-! Runs single instructions on the model, for `compare.py`. An input line is `CODE FLAGS R0 .. R15 M0 .. M3`
-in hexadecimal: the bytes of one instruction, RFLAGS, the registers in the order of their numbers, and 32 bytes
-of memory from `window` on as four little-endian numbers.
+/-! Runs single instructions on the model, for `compare.py`. An input line is `CODE LAND FLAGS R0 .. R15 M0 .. M3`
+in hexadecimal: the bytes of one instruction, where it may jump to (which only `cpu.c` needs), RFLAGS, the
+registers in the order of their numbers, and 32 bytes of memory from `window` on as four little-endian numbers.
 
 The argument says what the model is held to, as `Evidence` does. A vendor (`intel`, `amd`) means its
 manual, which leaves some flags open. A chip (`zen3`) means that chip as `Chip/Standing` and `Chip/Results`
 describe it, which leaves nothing open here.
 
-The output line is `RULE OPCODE EXCEPTION FLAGS R0 .. M3 FLAGS R0 .. M3`. RULE is the number of the line in
+The output line is `RULE OPCODE EXCEPTION FLAGS R0 .. M3 RIP FLAGS R0 .. M3 RIP`. RULE is the number of the line in
 the model's opcode maps that decoded the bytes, and OPCODE which of the opcodes of that line they have, from 0.
 EXCEPTION is `none`, or the vector in decimal of the one that the instruction raises. The first half of the
 numbers has the bits that are 1 in every outcome that the model allows, the second those that are 1 in at least one,
@@ -129,6 +129,8 @@ def outcomes (p : Profile) (before : Regs) (torn : Bool) (m : Contents) : Prog R
     inWindow loc
     let old := m.read _ loc
     outcomes p before torn (m.write (loc.place (f old))) (k old)
+  -- A jump drops prefetched code that was rewritten. Here none was.
+  | .ask (.fence .discardRewritten) k => outcomes p before torn m (k ())
   | .ask _ _ => .error "it asks for more than registers and memory"
 where
   inWindow (loc : Loc) : Except String Unit :=
@@ -158,7 +160,7 @@ def filled (words : List (Bits 64)) : Contents :=
   words.zipIdx.foldl (fun m x => m.write (Loc.place ((window.drop (8 * x.2)).take 8) x.1)) (.const 0#8)
 
 def numbers (r : Regs) (m : Contents) : List (Bits 64) :=
-  r.flags.toBits :: ((List.range 16).map fun n => r.gpr.get (.ofNumber n)) ++ words m
+  r.flags.toBits :: ((List.range 16).map fun n => r.gpr.get (.ofNumber n)) ++ words m ++ [r.rip]
 
 /-! ## The rules that a case reaches
 
@@ -228,11 +230,12 @@ def runOn (h : Held) (code : List Byte) (r : Regs) (m : Contents) (cpu : CpuMode
   let some i := decodeBytes (dialect r cpu) code
     | .error "the model does not decode it"
   let past := { r with rip := r.rip + Bits.ofNat 64 code.length }
-  let run := (i.runWithTraps r).run cpu past
+  -- The registers when the instruction began, and those that it works on.
+  let run := (i.runWithTraps r ⟨cpu, r⟩ past).bind fun x => .ret x.2
   return (← outcomes h.profile r false m run) ++ (← outcomes h.profile r true m run)
 
 def answer (h : Held) (line : String) : Except String String := do
-  let code :: rest := line.splitOn " " | .error "an empty line"
+  let code :: _ :: rest := line.splitOn " " | .error "a line without two fields"
   let some code := parseBytes code.toList | .error "the bytes cannot be read"
   let some (flags :: state) := rest.mapM parseHex | .error "a number cannot be read"
   if state.length != 20 then .error "not 16 registers and 4 numbers of memory"
