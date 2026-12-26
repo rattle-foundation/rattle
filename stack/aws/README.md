@@ -25,7 +25,7 @@ sqs::send(&aws, &queue, "hello", &date)?;
 
 ## The properties it keeps
 
-Tested in `src/tests.rs`, each with a planted bug in `../controls.py`:
+Tested in `src/tests.rs`. `../controls.py` plants bugs that these tests must catch, but not for every point: no planted bug prints a key, or puts a value of a Redshift statement into the SQL.
 
 - every call goes to `https://{service}.{region}.amazonaws.com`; the region is checked and the host is never taken from the caller, so credentials and session tokens go nowhere else (`Aws::loopback` sends to `127.0.0.1`, for tests);
 - neither a key nor a token is printed, and an error holds the name of the service's error, not its message;
