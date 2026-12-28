@@ -1008,6 +1008,27 @@ class StatusTests(ProveBase):
                                   "app::m::ghostly": "not-compiled"})
         self.assertIn("1 not compiled", self.status())
 
+    def test_only_a_module_that_a_build_without_tests_cannot_have_is_for_tests(self):
+        def states(condition):
+            self.trap({"src/main.rt": self.GOOD + "mod m;\n#[unconfined]\nfn main() {}\n",
+                       "src/m.rs": "#[cfg(%s)]\nmod checks {\n    pub fn f() {}\n}\n" % condition}, ["good", "main"])
+            return self.states().get("app::m::checks::f"), self.report()["summary"]["tests"]
+
+        for condition in ("test", "all(test, unix)", "all(unix, any(test))", "any(all(test, unix), test,)",
+                          "not(not(test))"):
+            with self.subTest(condition):
+                self.assertEqual(states(condition), (None, 1))
+        # The build without tests may have these, so they are in the list, and the proof does not name them.
+        for condition in ('any(test, feature = "x")', "any(unix, test)", "not(test)", "all(unix, not(test))",
+                          'any(all(test, unix), feature = "test")', 'feature = "test"', "any()"):
+            with self.subTest(condition):
+                self.assertEqual(states(condition), ("not-compiled", 0))
+
+    def test_a_file_that_starts_with_cfg_any_test_is_not_only_for_tests(self):
+        states = self.trap({"src/main.rt": self.GOOD + "mod m;\n#[unconfined]\nfn main() {}\n",
+                            "src/m.rs": '#![cfg(any(test, feature = "x"))]\npub fn f() {}\n'}, ["good", "main"])
+        self.assertEqual(states["app::m::f"], "not-compiled")
+
     def test_cfg_on_a_function_cfg_attr_and_twins_are_never_proved(self):
         states = self.trap({"src/main.rt": self.GOOD + "mod m;\n#[unconfined]\nfn main() {}\n",
                             "src/m.rs": "#[cfg(any())]\npub fn off() { loop {} }\n"

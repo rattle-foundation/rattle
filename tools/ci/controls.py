@@ -981,6 +981,9 @@ CONTROLS = [
      "test_proof_controls", "test_what_proves_an_allowed_change_is_kept"),
     ("stack/proof_controls.py", "        for c in changes:\n            number += 1", "        for c in changes:\n            number += c.kind in kinds",
      "test_proof_controls", ("test_one_change_can_be_asked_for", "test_what_proves_an_allowed_change_is_kept")),
+    # --- cargo-rattle: `status` takes a module that a build without tests may have for one of tests, and leaves it out
+    ("stack/cargo-rattle/cargo-rattle", '    decides = words[0] == "any"  #', "    decides = False  #", "test_status", ("test_a_file_that_starts_with_cfg_any_test_is_not_only_for_tests",
+                                         "test_only_a_module_that_a_build_without_tests_cannot_have_is_for_tests")),
     # --- a proof file whose name the compiler can't take, and a word for it with a second equals sign
     ("stack/cargo-rattle/cargo-rattle", '    if any("=" in part for part in below):', "    if False:",
      "test_proof_file_names", ("test_the_rule", "test_prove_refuses_it_in_a_library_below_the_program_before_any_step", "test_check_and_watch_refuse_it_and_build_does_not_read_it",

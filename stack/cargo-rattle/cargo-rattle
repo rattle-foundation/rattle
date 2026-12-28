@@ -10158,6 +10158,37 @@ def _impl_spelling(head):
     return "impl-%s" % _impl_label(["impl"] + words)
 
 
+def _cfg_value(words, is_test):
+    """Whether the condition of a `cfg` (its lexemes) holds in a build with tests or in one without. None: that hangs on
+    a system, a feature or another setting, or this cannot read the condition."""
+    if words[:1] == ["test"]:
+        return is_test if len(words) == 1 else None
+    if len(words) < 3 or words[0] not in ("any", "all", "not") or words[1] != "(" or words[-1] != ")":
+        return None
+    parts, depth = [[]], 0
+    for word in words[2:-1]:
+        depth += (word == "(") - (word == ")")
+        if word == "," and depth == 0:
+            parts.append([])
+        else:
+            parts[-1].append(word)
+    values = [_cfg_value(part, is_test) for part in parts if part]
+    if words[0] == "not":
+        return None if len(values) != 1 or values[0] is None else not values[0]
+    decides = words[0] == "any"  # one part with this value is enough
+    return decides if decides in values else None if None in values else not decides
+
+
+def _only_for_tests(body):
+    """Whether an attribute (its lexemes) is a `cfg` that only a build with tests can meet, as `cfg(all(test, unix))`
+    and not `cfg(any(test, unix))`."""
+    if body[:2] != ["cfg", "("] or body[-1] != ")":
+        return False
+    words = body[2:-1]
+    words = words[:-1] if words[-1:] == [","] else words
+    return _cfg_value(words, False) is False and _cfg_value(words, True) is not False
+
+
 def _doubt_of(body):
     """Why an attribute (its lexemes) means that the compiler may not have seen the item as written,
     or None. `cfg(test)` is not one: a test is counted apart. Rattle takes only `cfg(test)` in a `.rt`
@@ -10165,7 +10196,7 @@ def _doubt_of(body):
     text = "".join(body)
     if not body:
         return None
-    if body[0] == "cfg" and not ("test" in body and "not" not in body):
+    if body[0] == "cfg" and not _only_for_tests(body):
         return "`#[%s]`" % text
     if body[0] in ("cfg_attr", "path", "macro_use", "macro_export") or "::" in body:
         return "`#[%s]`" % text
@@ -10371,7 +10402,7 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
                 return i + 1 if until_brace else i
             outer, inner, i = attributes(i)
             for body in inner:
-                if body[:2] == ["cfg", "("] and "test" in body and "not" not in body:
+                if _only_for_tests(body):
                     in_test = True  # `#![cfg(test)]`: the whole file or module is for tests
                 if _doubt_of(body):
                     doubt = doubt + (_doubt_of(body) + " on the file or module",)
@@ -10383,7 +10414,7 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
                 continue
             names = [b[0] for b in outer if b]
             here = tuple(d for d in (_doubt_of(b) for b in outer) if d)
-            cfg_test = any(b[:2] == ["cfg", "("] and "test" in b and "not" not in b for b in outer)
+            cfg_test = any(map(_only_for_tests, outer))
             marks = [m for m in _MARKS if m in names]
             while i < n and lexemes[i][0] in ("pub", "unsafe", "async", "const", "default", "safe",
                                              "extern", "("):
