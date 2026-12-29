@@ -2129,3 +2129,20 @@ files:
   - {"path": "rattle/compiler/proving/prover/src/layouts/closures.rt", "change": "edited", "why": "Record typing headers for body-local closure impls alongside closure types (#1040)"}
   - {"path": "rattle/compiler/proving/prover/src/layouts.rt", "change": "edited", "why": "Emit `impl_header` when importing a body-local closure impl from a dependency (#1040)"}
   - {"path": "rattle/tests/prover/futures.sh", "change": "edited", "why": "Test proving a crate over an `async fn` with `Fn`/`FnMut`/`FnOnce` bounds in a dependency (#1040)"}
+  - {"path": "rattle/third_party/rust/compiler/resolve/src/collect.rt", "change": "edited", "why": "Keep which file a `mod` declares if the file's own `#![cfg(..)]` leaves it out (#791)"}
+  - {"path": "rattle/compiler/resolve/src/collect/tree.rt", "change": "edited", "why": "Such a file counts as declared, so `contract-list` names it also if a macro writes the `mod` (#791)"}
+  - {"path": "rattle/compiler/resolve/src/definitions.rt", "change": "edited", "why": "`has_source` says that it is true for such a file too (#791)"}
+  - {"path": "rattle/compiler/driver/tests/src/macro_modules.rt", "change": "edited", "why": "Tests that such a file is declared, and one that no expansion declares isn't (#791)"}
+  - {"path": "rattle/compiler/cli/src/arguments.rt", "change": "edited", "why": "`remove_old_output` refuses an output that is an input by another name, and two outputs that are one file (#890)"}
+  - {"path": "rattle/compiler/cli/src/disk.rt", "change": "edited", "why": "`check_is_no_input` tells whether an input would go with an old output, and `are_one_file` whether two paths lead to one file (#890)"}
+  - {"path": "rattle/compiler/cli/src/steps.rt", "change": "edited", "why": "`interface` fails if both of its outputs are one file (#890)"}
+  - {"path": "rattle/compiler/cli/rattle/src/bodies.rt", "change": "edited", "why": "`bodies` fails if both of its outputs are one file (#890)"}
+  - {"path": "rattle/compiler/cli/specs/Allows.antt", "change": "edited", "why": "Which system calls these functions may make (#890)"}
+  - {"path": "rattle/compiler/cli/rattle/src/main.rt", "change": "edited", "why": "Looks at all inputs before a step removes an old output, not only at `@FILE` (#890)"}
+  - {"path": "rattle/compiler/cli/rattle/src/proofs/beside.rt", "change": "edited", "why": "Removes the old file before it writes a new one, which would otherwise change a file linked to it (#890)"}
+  - {"path": "rattle/compiler/cli/rattle/src/proofs.rt", "change": "edited", "why": "The same for the file `begun` of a logic, which can't be an input either (#890)"}
+  - {"path": "rattle/compiler/cli/rattle/specs/Allows.antt", "change": "edited", "why": "`proofs::beside::write` may remove the old file (#890)"}
+  - {"path": "rattle/compiler/cli/bootstrap/src/main.rt", "change": "edited", "why": "Looks at the inputs before it removes an old output, as `rattle` does (#890)"}
+  - {"path": "rattle/compiler/cli/listing/src/main.rt", "change": "edited", "why": "Looks at the inputs before it removes an old output, as `rattle` does (#890)"}
+  - {"path": "rattle/compiler/backend/tests/steps.sh", "change": "edited", "why": "Tests outputs that are inputs by other names, and links (#890)"}
+  - {"path": "rattle/docs/REFERENCE.md", "change": "edited", "why": "No step writes over a file that a word names as an input, by whatever name (#890)"}

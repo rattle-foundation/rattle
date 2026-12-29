@@ -39,7 +39,7 @@ fn run(words: &[String]) -> Result<(), String> {
             "error: this program does one step, `link --unproved --target x86_64-windows`",
         ));
     }
-    disk::remove_old_output(arguments.output)?;
+    arguments.remove_old_output(None, &[])?;
     link(&arguments, &Pool::new(arguments.threads.unwrap_or(1)))
 }
 

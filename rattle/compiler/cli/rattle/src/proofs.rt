@@ -58,12 +58,13 @@ pub fn logic(arguments: &Arguments<'_>) -> Result<(), String>
 #[never_panics]
 #[unconfined]
 fn begin_logic(known: &KnownLogic, folder: &str) -> Result<(), String> {
-    let begun = format!("{folder}/begun");
+    let begun = begun_in(folder);
     let is_used = std::fs::read_dir(folder).is_ok_and(|mut it| it.next().is_some());
     if is_used && !matches!(disk::read(&begun), Ok(list) if known.adds_to(&list)) {
         return Err(format!("error: {folder} was made from other files; empty it"));
     }
     std::fs::create_dir_all(folder).map_err(|error| disk::cannot("create", folder, &error))?;
+    disk::remove_old(&begun)?;
     disk::write(&begun, &known.stamp(&[]))
 }
 
@@ -72,7 +73,7 @@ fn begin_logic(known: &KnownLogic, folder: &str) -> Result<(), String> {
 pub fn written_beside(arguments: &Arguments<'_>) -> Vec<String> {
     let output = arguments.output;
     match arguments.step {
-        Step::Logic => vec![list_in(output)],
+        Step::Logic => vec![begun_in(output), list_in(output)],
         Step::Contracts => vec![
             beside::path_of(output, beside::PASSED),
             beside::path_of(output, beside::LAYOUTS),
@@ -80,6 +81,12 @@ pub fn written_beside(arguments: &Arguments<'_>) -> Vec<String> {
         ],
         _ => Vec::new(),
     }
+}
+
+/// The file that says which libraries a logic will have once it is checked.
+#[never_panics]
+fn begun_in(folder: &str) -> String {
+    format!("{folder}/begun")
 }
 
 /// The file that says which libraries a checked logic has.

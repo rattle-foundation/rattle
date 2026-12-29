@@ -169,7 +169,8 @@ impl Definitions {
             .any(|item| !self.is_local(item.id()) && !is_kinded(view, item))
     }
 
-    /// Whether the source with this index is that of a submodule which is declared.
+    /// Whether the source with this index is that of a submodule which is declared, also if its own `#![cfg(..)]`
+    /// leaves it out: the crate can't be built without the file.
     pub fn has_source(&self, index: usize) -> bool {
         self.names.is_placed(index)
     }

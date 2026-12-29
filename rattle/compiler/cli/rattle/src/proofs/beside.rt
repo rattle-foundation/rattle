@@ -34,7 +34,9 @@ pub fn write<T: Encode>(
 ) -> Result<(), String> {
     let chunks = stamped(known, value);
     inputs.add_beside(arguments, extension, &chunks.concat());
-    disk::write_chunks(&path_of(arguments.output, extension), &chunks)
+    let path = path_of(arguments.output, extension);
+    disk::remove_old(&path)?;
+    disk::write_chunks(&path, &chunks)
 }
 
 /// `made_from` is what the contracts at that path record.

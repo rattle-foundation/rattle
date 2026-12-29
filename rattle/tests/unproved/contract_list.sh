@@ -89,6 +89,30 @@ grep -q '"written":"u8","resolved":"u64"' list.jsonl
 grep -q '"written":"u8","resolved":"u16"' renamed.jsonl
 ! grep -q '"resolved":"[^"]*u64' renamed.jsonl || fail "the old meaning of \`u8\` is still in the list"
 
+# The list names each file that the crate can't be built without, also one that its own `#![cfg(..)]` leaves out and whose
+# `mod` a macro writes. A file that was read only because a macro might have declared it is none of the crate's.
+copy macros
+cat >> macros/src/dialect.rs << 'END'
+
+macro_rules! part { ($name:ident) => { mod $name; }; }
+macro_rules! first { ({ $($kept:item)* } $($rest:tt)*) => { $($kept)* }; }
+part!(off);
+part!(on);
+first!({} mod unused;);
+END
+mkdir macros/src/dialect
+echo '#![cfg(any())]' | tee macros/src/dialect/off.rs > macros/src/dialect/unused.rs
+touch macros/src/dialect/on.rs
+contracts macros macros.jsonl
+diff <(head -n 1 macros.jsonl | grep -oP '"path":"[^"]*","module":[^}]*' | sort) - << 'END' || fail "these aren't the files of the crate"
+"path":"src/dialect.rs","module":"one_of_each::dialect"
+"path":"src/dialect/off.rs","module":null
+"path":"src/dialect/on.rs","module":null
+"path":"src/elsewhere/other_name.rs","module":"one_of_each::dialect::moved"
+"path":"src/lib.rt","module":"one_of_each"
+"path":"src/marks.rt","module":"one_of_each::marks"
+END
+
 # With its tests, the list has two functions more, and says that only the tests have them.
 contracts whole tests.jsonl --tests
 ! grep -q '"test_only":true' list.jsonl

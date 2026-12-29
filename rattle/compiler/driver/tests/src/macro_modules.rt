@@ -266,6 +266,37 @@ fn a_file_read_for_a_macro_counts_only_while_declared() {
 }
 
 #[test]
+fn a_file_that_leaves_itself_out_counts_while_declared() {
+    // The crate can't be built without the file, whether its text or a macro's has the `mod name;`.
+    for (root, declared) in [
+        ("mod off;", true),
+        ("low::named!(off);", true),
+        ("low::first!({ mod off; });", true),
+        ("low::first!({ #[path = \"off.rs\"] mod other; });", true),
+        ("macro_rules! own { () => { mod off; }; } own!();", true),
+        ("low::first!({} mod off;);", false),
+        ("macro_rules! unused { () => { mod off; }; }", false),
+    ] {
+        let mut files = memory(&[(ROOT, root), ("src/off.rs", "#![cfg(any())] fn (")]);
+        let mut session = open(Mode::Incremental);
+        load(&mut session, &files);
+        assert!(checked(&mut session).is_ok(), "{root}");
+        assert_eq!(paths(&session), [ROOT, "src/off.rs"], "{root}");
+        assert_eq!(session.is_declared(1), declared, "{root}");
+
+        for (text, declared) in [
+            ("low::first!({} mod off;);", false),
+            ("low::first!({ mod off; });", true),
+        ] {
+            files.insert(ROOT, text.as_bytes().to_vec());
+            let mut fresh = rebuilds(&mut session, &files, false);
+            assert!(compare(&mut session, &mut fresh).is_ok(), "{root}");
+            assert_eq!(fresh.is_declared(1), declared, "{root}");
+        }
+    }
+}
+
+#[test]
 fn edits_are_seen() {
     let both = "low::first!({ pub mod a; } mod b;); pub fn f() -> u8 { a::f() }";
     let other = "low::first!({ pub mod b; } mod a;); pub fn f() -> u8 { b::f() }";

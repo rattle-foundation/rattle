@@ -30,6 +30,8 @@ pub(crate) struct Collected<'s> {
     pub(crate) modules: Vec<(FullName, ItemId)>,
     /// The same for those whose files are left out. Such a file is still known by that id.
     pub(crate) left_out: Vec<(FullName, ItemId)>,
+    /// Each of those files, with the name in the `mod name;` that declares it.
+    pub(crate) left_out_files: Vec<(FileId, Span)>,
     /// Those with braces, if this is an expansion.
     pub(crate) expanded: Vec<ItemId>,
     /// The same as `modules`, for its bodies' blocks.
@@ -64,6 +66,7 @@ impl<'s> Collected<'s> {
             imported: Vec::new(),
             modules: Vec::new(),
             left_out: Vec::new(),
+            left_out_files: Vec::new(),
             expanded: Vec::new(),
             blocks: Vec::new(),
             block_spans: Vec::new(),
@@ -339,6 +342,11 @@ impl<'s> Resolver<'s> {
                 it.file.index,
                 Position::new(index, Span::new(it.offset, 0)),
             );
+        }
+        for &(left_out, name) in &file.left_out_files {
+            self.definitions
+                .names_mut()
+                .place_source(left_out.index, Position::new(index, name));
         }
         for &hash in &file.imported {
             self.definitions.names_mut().note_import(hash);
