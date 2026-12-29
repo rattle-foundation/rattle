@@ -12,7 +12,9 @@ pub enum Width {
 }
 
 impl Width {
-    pub fn bits(self) -> u32 {
+    pub fn bits(self) -> u32
+        ensures range { result < 4 }
+    {
         match self {
             Width::B8 => 0,
             Width::B16 => 1,

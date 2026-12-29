@@ -80,6 +80,33 @@ fn an_atomic_of_up_to_eight_bytes_has_its_own_width() {
 }
 
 #[test]
+fn deep_stack_offsets_are_in_units_of_the_access_width() {
+    for (w, scaled) in [(Width::B8, 64), (Width::B16, 32), (Width::B32, 16), (Width::B64, 8)] {
+        let mut b = CodeBuf::new();
+        b.frame = 512;
+        b.load_at(w, X0, FP, -448);
+        b.store_at(w, X1, FP, -448);
+        assert_eq!(b.words[..], [ldr_uoff(w, X0, SP, scaled), str_uoff(w, X1, SP, scaled)]);
+    }
+}
+
+#[test]
+fn the_most_negative_offset_has_an_unsigned_magnitude() {
+    let mut b = CodeBuf::new();
+    b.load_at(Width::B64, X0, X1, i64::MIN);
+    b.store_at(Width::B64, X0, X1, i64::MIN);
+    let high = movz(X15, 0x8000, 3);
+    let address = sub_sp_reg(X15, X1, X15);
+    assert_eq!(b.words[..], [
+        high, address, ldr_uoff(Width::B64, X0, X15, 0),
+        high, address, str_uoff(Width::B64, X0, X15, 0),
+    ]);
+    let mut copy = CodeBuf::new();
+    copy.copy_fixed(X0, i64::MIN, X1, i64::MIN, 65);
+    assert_eq!(copy.words[..4], [high, sub_sp_reg(X10, X0, X15), high, sub_sp_reg(X11, X1, X15)]);
+}
+
+#[test]
 fn a_branch_to_a_label_never_bound_is_an_error() {
     let mut b = CodeBuf::new();
     let label = b.new_label();

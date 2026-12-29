@@ -535,8 +535,9 @@ impl CodeBuf {
             return None;
         }
         let from_sp = self.frame.wrapping_add(off.cast_unsigned());
-        if (from_sp & w.bytes().wrapping_sub(1)) == 0 && (from_sp >> w.bits()) < 4096 {
-            Some((from_sp >> w.bits()) as u32)
+        let shift = w.bits();
+        if (from_sp & w.bytes().wrapping_sub(1)) == 0 && (from_sp >> shift) < 4096 {
+            Some((from_sp >> shift) as u32)
         } else {
             None
         }
@@ -581,7 +582,7 @@ impl CodeBuf {
             self.add_const(X15, base, off as u64);
             self.emit(ldr_uoff(w, rt, X15, 0));
         } else {
-            self.sub_const(X15, base, (0i64.wrapping_sub(off)) as u64);
+            self.sub_const(X15, base, off.unsigned_abs());
             self.emit(ldr_uoff(w, rt, X15, 0));
         }
     }
@@ -602,7 +603,7 @@ impl CodeBuf {
             self.add_const(X15, base, off as u64);
             self.emit(str_uoff(w, rt, X15, 0));
         } else {
-            self.sub_const(X15, base, (0i64.wrapping_sub(off)) as u64);
+            self.sub_const(X15, base, off.unsigned_abs());
             self.emit(str_uoff(w, rt, X15, 0));
         }
     }
@@ -643,12 +644,12 @@ impl CodeBuf {
         if dst_off >= 0 {
             self.add_const(X10, dst, dst_off as u64);
         } else {
-            self.sub_const(X10, dst, (0i64.wrapping_sub(dst_off)) as u64);
+            self.sub_const(X10, dst, dst_off.unsigned_abs());
         }
         if src_off >= 0 {
             self.add_const(X11, src_reg, src_off as u64);
         } else {
-            self.sub_const(X11, src_reg, (0i64.wrapping_sub(src_off)) as u64);
+            self.sub_const(X11, src_reg, src_off.unsigned_abs());
         }
         self.load_imm(X12, size);
         self.emit_memcpy_up(X10, X11, X12);
