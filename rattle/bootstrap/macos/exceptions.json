@@ -28,6 +28,5 @@
   "//tests/library/pointers/heap:reclaimed*": "macOS has no limit on address space, so `ulimit -v` fails",
   "//tests/library/pointers/heap:refused*": "macOS has no limit on address space, so `ulimit -v` fails",
   "//tests/library/pointers/heap:unclaimed*": "macOS has no limit on address space, so `ulimit -v` fails",
-  "//tests/library/pointers/heap:rebuild*": "the test also measures where Linux places mappings, one below the other. macOS places them elsewhere",
   "//tests/arrays/large:*": {"below": 27, "reason": "its statics take 3.3 GiB, so the image covers 0x180000000, where macOS 15 maps the system libraries: the program ends before main"}
 }

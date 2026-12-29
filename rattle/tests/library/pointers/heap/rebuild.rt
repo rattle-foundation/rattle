@@ -35,7 +35,10 @@ fn is_dense() -> bool {
 }
 
 fn main() {
-    println!("{}", is_dense());
+    // Not on macOS: it places mappings elsewhere than Linux, and there this holds only now and then.
+    if std::env::consts::OS != "macos" {
+        println!("{}", is_dense());
+    }
     println!("{:?}", phases());
     thread::scope(|scope| {
         for _ in 0..3 {

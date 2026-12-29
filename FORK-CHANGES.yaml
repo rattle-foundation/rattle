@@ -1615,3 +1615,4 @@ files:
   - {"path": "rattle/compiler/cli/rattle/src/proofs.rt", "change": "edited", "why": "Gives what the theorems were made from to the note on ARM64 verdicts"}
   - {"path": "rattle/compiler/cli/rattle/src/inputs.rt", "change": "edited", "why": "Tells where the crate's modules are, for the note on ARM64 verdicts"}
   - {"path": "rattle/tests/prover/files/BUILD.bazel", "change": "edited", "why": "Runs `passed_over.sh`"}
+  - {"path": "rattle/tests/library/pointers/heap/rebuild.rt", "change": "edited", "why": "on macOS it leaves out its one line about where Linux places mappings, so that the rest of the test is demanded there"}
