@@ -89,7 +89,24 @@ fn original(regs: &[Value], reg: u32, start: usize) -> u32 {
     reg
 }
 
-fn operand(w: u32, shift: u32, regs: &mut [Value], start: usize) -> u32 {
+/// The three five-bit register fields that copy propagation may rewrite.
+#[derive(Clone, Copy)]
+enum Field { Data, Left, Right }
+
+impl Field {
+    fn shift(self) -> u32
+        ensures range { result < 32 }
+    {
+        match self {
+            Field::Data => 0,
+            Field::Left => 5,
+            Field::Right => 16,
+        }
+    }
+}
+
+fn operand(w: u32, field: Field, regs: &mut [Value], start: usize) -> u32 {
+    let shift = field.shift();
     let from = (w >> shift) & 31;
     let r = original(regs, from, start);
     if let Some(value) = regs.get_mut(r as usize) {
@@ -136,9 +153,9 @@ impl CodeBuf {
                 if let Some(flag) = remove.get_mut(pc) { *flag = true; }
                 continue;
             }
-            if use_of & LEFT != 0 { *word = operand(*word, 5, &mut regs, start); }
-            if use_of & RIGHT != 0 { *word = operand(*word, 16, &mut regs, start); }
-            if use_of & DATA != 0 { *word = operand(*word, 0, &mut regs, start); }
+            if use_of & LEFT != 0 { *word = operand(*word, Field::Left, &mut regs, start); }
+            if use_of & RIGHT != 0 { *word = operand(*word, Field::Right, &mut regs, start); }
+            if use_of & DATA != 0 { *word = operand(*word, Field::Data, &mut regs, start); }
             if rd != XZR && use_of & DEST != 0 {
                 let bits = result_bits(*word, &regs, start);
                 if let Some(value) = regs.get_mut(rd as usize) {

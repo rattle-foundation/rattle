@@ -20,7 +20,7 @@ struct Slot {
     owner: usize,
     escapes: bool,
     ineligible: bool,
-    width: u32,
+    width: Width,
     first: usize,
     last: usize,
     reads: usize,
@@ -29,12 +29,12 @@ struct Slot {
 }
 
 fn empty() -> Slot {
-    Slot { owner: 0, escapes: false, ineligible: false, width: 0,
+    Slot { owner: 0, escapes: false, ineligible: false, width: Width::B8,
            first: usize::MAX, last: 0, reads: 0, local: true, reg: 0 }
 }
 
 /// Only decode the two addressing modes emitted directly by load_at/store_at.
-fn access(word: u32, frame: u64) -> Option<(u64, bool, u32)> {
+fn access(word: u32, frame: u64) -> Option<(u64, bool, Width)> {
     let base = (word >> 5) & 31;
     let width = word >> 30;
     let depth = if base == FP && (word & 0x3fA0_0c00) == 0x3800_0000 {
@@ -46,7 +46,7 @@ fn access(word: u32, frame: u64) -> Option<(u64, bool, u32)> {
     } else {
         return None;
     };
-    Some((depth, (word & 0x0040_0000) != 0, width))
+    Some((depth, (word & 0x0040_0000) != 0, Width::from_bytes(1u64 << width)))
 }
 
 fn index(depth: u64) -> usize {
@@ -303,7 +303,7 @@ impl CodeBuf {
                     if load {
                         out.push(mov_reg(rt, reg));
                     } else {
-                        out.push(uxt(Width::from_bytes(1u64 << width), reg, rt));
+                        out.push(uxt(width, reg, rt));
                     }
                     continue;
                 }

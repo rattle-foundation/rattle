@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{BranchKind, COPY, DATA, DEST, LEFT, RIGHT, CodeBuf, fields};
+use super::{BranchKind, COPY, DATA, DEST, LEFT, RIGHT, CodeBuf, Field, fields};
 use crate::arm64::*;
 
 /// The scalar emitter uses D0 and D1 as scratch, returning a value in X0.
@@ -92,10 +92,11 @@ impl CodeBuf {
             if targets.get(i).copied().unwrap_or(true) { first = sequence; }
             if let Some((a, b, mut op)) = double_op(&self.words, &targets, i) {
                 let compare = op == fcmp(true, 0, 1);
-                for (source, shift, pc) in [(a, 5, i), (b, 16, i.wrapping_add(1))] {
+                for (source, field, pc) in [(a, Field::Left, i), (b, Field::Right, i.wrapping_add(1))] {
                     let stamp = regs.get(source as usize).copied().unwrap_or(0);
                     if stamp >= first && sequence.wrapping_sub(stamp) <= 16 {
                         let fp = 16 | ((stamp & 15) as u32);
+                        let shift = field.shift();
                         op = (op & !(31u32 << shift)) | (fp << shift);
                         if let Some(&site) = loaded.get(stamp & 15) {
                             if let Some(dest) = transfers.get_mut(site) { *dest = fp; }

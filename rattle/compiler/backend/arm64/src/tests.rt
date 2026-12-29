@@ -51,6 +51,61 @@ use std::thread;
 use std::time::Duration;
 
 #[test]
+fn copies_replace_each_register_field_without_changing_its_neighbors() {
+    let mut b = CodeBuf::new();
+    b.emit(mov_reg(X3, X1));
+    b.emit(mov_reg(X4, X2));
+    b.emit(add_reg(X0, X3, X4));
+    b.emit(str_uoff(Width::B64, X4, X3, 7));
+    b.simplify_copies();
+    assert!(has_word(&b, add_reg(X0, X1, X2)));
+    assert!(has_word(&b, str_uoff(Width::B64, X2, X1, 7)));
+}
+
+#[test]
+fn two_cached_doubles_keep_the_order_of_their_sources() {
+    let mut b = CodeBuf::new();
+    b.emit(ldr_uoff(Width::B64, X1, X9, 0));
+    b.emit(ldr_uoff(Width::B64, X2, X9, 1));
+    for (left, right) in [(X1, X2), (X1, X1)] {
+        b.emit(crate::arm64::fmov_from_gpr(true, 0, left));
+        b.emit(crate::arm64::fmov_from_gpr(true, 1, right));
+        b.emit(crate::arm64::fcmp(true, 0, 1));
+    }
+    b.simplify_copies();
+    assert!(has_word(&b, crate::arm64::fcmp(true, 17, 18)));
+    assert!(has_word(&b, crate::arm64::fcmp(true, 17, 17)));
+}
+
+#[test]
+fn a_promoted_store_keeps_its_width() {
+    for width in [Width::B8, Width::B16, Width::B32, Width::B64] {
+        let mut b = CodeBuf::new();
+        b.frame = 16;
+        b.emit(stur(width, X1, FP, -8));
+        b.emit(ldur(width, X2, FP, -8));
+        b.promote(0, &[crate::buf::Range { depth: 8, size: 8, from: 0 }]);
+        assert_eq!(b.words.len(), 2);
+        assert_eq!(b.words[0], uxt(width, X17, X1));
+        assert_eq!(b.words[1], mov_reg(X2, X17));
+    }
+}
+
+#[test]
+fn a_promoted_slot_cannot_mix_access_widths() {
+    let mut b = CodeBuf::new();
+    b.frame = 16;
+    let store = str_uoff(Width::B64, X1, SP, 1);
+    let load = ldr_uoff(Width::B32, X2, SP, 2);
+    b.emit(store);
+    b.emit(load);
+    b.promote(0, &[crate::buf::Range { depth: 8, size: 8, from: 0 }]);
+    assert_eq!(b.words.len(), 2);
+    assert_eq!(b.words[0], store);
+    assert_eq!(b.words[1], load);
+}
+
+#[test]
 fn the_three_bit_operations_are_refused() {
     assert!(refuse_missing(BinaryOp::BitDeposit).is_err());
     assert!(refuse_missing(BinaryOp::BitExtract).is_err());
