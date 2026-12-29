@@ -42,9 +42,52 @@ prove() {
 }
 prove 0 7
 [ -e "$work/file/app.theorem" ]
+
+# A file that a step writes beside its output is made anew, so what the old one was linked to stays. One that was a link to
+# the output or to another file beside it gets its own text.
+echo kept > "$work/kept"
+cp "$work/app.contracts.records" "$work/records"
+for target in "$work/kept" app.contracts app.contracts.below; do
+  rm "$work/app.contracts.records"
+  if [ "$target" = "$work/kept" ]; then ln "$target" "$work/app.contracts.records"; else ln -s "$target" "$work/app.contracts.records"; fi
+  "$RATTLE" contracts --crate-name app --library-crates app --threads 8 "${logic[@]}" --output "$work/app.contracts" "$work/main.rt"
+  cmp "$work/app.contracts.records" "$work/records"
+done
+[ "$(cat "$work/kept")" = kept ]
+
+# There is no answer if the file changes meanwhile, here as soon as the old output is gone. The proof takes far longer.
+printf '%s\n' theorem --then-typing --crate-name app --library-crates app --threads 8 "${logic[@]}" --contracts "$work/app.contracts" \
+  --antt "Lib.antt=$work/proofs.antt" --output "$work/late.theorem" "$work/main.rt" > "$work/words"
+touch "$work/late.theorem"
+{
+  for _ in {1..6000}; do [ -e "$work/late.theorem" ] || break; sleep 0.01; done
+  echo --version >> "$work/words"
+} &
+status=0
+"$RATTLE" "@$work/words" 2> "$work/errors" || status=$?
+wait
+[ $status = 4 ] && grep -qF "words changed while this step ran" "$work/errors" && [ ! -e "$work/late.theorem" ] || {
+  echo "status $status and not 4"
+  cat "$work/errors"
+  exit 1
+}
+
 prove 1 3
 [ ! -e "$work/file/app.theorem" ]
 grep -qF "the goal does not follow" "$work/file/stderr"
+
+# `logic` first writes what it begins with, and not into a file that is linked to the old one.
+begin() {
+  "$RATTLE" logic --crate-name begun --threads 8 --output "$work/begun" "${logic[@]}" < /dev/null &
+  while kill -0 $! && { [ ! -s "$work/begun/begun" ] || [ "$work/begun/begun" -ef "$work/linked" ]; }; do sleep 0.1; done
+  kill $! || true
+  wait $! || true
+}
+begin
+ln "$work/begun/begun" "$work/linked"
+begin
+[ -s "$work/begun/begun" ]
+[ ! "$work/begun/begun" -ef "$work/linked" ]
 
 # What follows names its files from the scratch folder.
 RATTLE=$(realpath -s "$RATTLE")
@@ -117,6 +160,7 @@ kept app.rtg bodies --crate-name app --output app.rtb --export-output app.rtg "@
 kept app.partial build --incremental --unproved --crate-name app --output app "app=@a folder/main.rt" < /dev/null
 mkdir checked
 kept checked/libraries logic --crate-name checked --output checked
+kept checked/begun logic --crate-name checked --output checked
 
 # These are the files that `contracts` left above, so one that it gets later is in here too.
 count=0
@@ -127,18 +171,20 @@ for path in app.contracts*; do
 done
 [ $count -ge 4 ] || { echo "contracts left $count files and not 4"; exit 1; }
 
+# By any other name it is the same file.
+mkdir -p deep
+ln -s . here
+for output in ./words "$PWD/words" deep/../words here/words; do
+  printf '%s\n' expand --crate-name app --output "$output" "@a folder/main.rt" > words
+  cp words before
+  refused "writing $output would overwrite an input, words" @words
+  cmp words before
+done
+printf '%s\n' expand --crate-name app --output ./list "@a folder/main.rt" > list.axioms
+refused "writing ./list.axioms would overwrite an input, list.axioms" @list.axioms
+
 # A step can have its words in a file that only another step would write.
 for name in list.partial list.records; do
   printf '%s\n' expand --crate-name app --output list "@a folder/main.rt" > $name
   "$RATTLE" @$name
 done
-
-# There is no answer if it changes meanwhile, here by the step's own output, under another name.
-printf '%s\n' expand --crate-name app --output ./words "@a folder/main.rt" > words
-status=0
-"$RATTLE" @words 2> errors || status=$?
-[ $status = 4 ] && grep -qF "words changed while this step ran" errors || {
-  echo "status $status and not 4"
-  cat errors
-  exit 1
-}

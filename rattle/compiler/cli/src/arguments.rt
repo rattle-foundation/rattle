@@ -613,18 +613,72 @@ impl<'a> Arguments<'a> {
         }
     }
 
-    /// Fails if the step would write over the file that its words came from, or remove it as an old list of axioms.
-    /// `beside` has the other files that it writes.
-    pub fn check_words_file(&self, path: &str, beside: &[String]) -> Result<(), String> {
-        let is_written = path == self.output
-            || matches!(self.codegen_output.or(self.export_output), Some(it) if it == path)
-            || path == disk::axioms_beside(self.output).as_str()
-            || (self.is_incremental && path == disk::partial_path(self.output).as_str())
-            || beside.iter().any(|it| it.as_str() == path);
-        if is_written {
-            return Err(overwrites(path));
+    /// Removes an earlier run's output, so that it can't outlive a step that fails or crashes. First it fails if a file
+    /// that the step writes is an input, by whatever name each of the two has. `words` is the file that the words came
+    /// from, and `beside` has the files that the step writes beside its output.
+    ///
+    /// The step removes an old file before it writes a new one, so an output that is a link to an input does no harm.
+    #[unconfined]
+    pub fn remove_old_output(&self, words: Option<&str>, beside: &[String]) -> Result<(), String> {
+        let mut inputs = self.named_inputs();
+        inputs.extend(words);
+        let second = self.codegen_output.or(self.export_output);
+        if let Some(path) = second {
+            disk::check_is_no_input(path, &inputs)?;
         }
-        Ok(())
+        if self.is_incremental {
+            disk::check_is_no_input(&disk::partial_path(self.output), &inputs)?;
+        }
+        for path in beside {
+            disk::check_is_no_input(path, &inputs)?;
+        }
+
+        disk::remove_old_output(self.output, &inputs)
+    }
+
+    /// Fails if the second output, which the step has written, is where the first one is about to go. Then the second goes
+    /// too, since the step fails.
+    #[unconfined]
+    pub fn check_second_output(&self) -> Result<(), String> {
+        let Some(path) = self.codegen_output.or(self.export_output) else {
+            return Ok(());
+        };
+        if !disk::are_one_file(path, self.output) {
+            return Ok(());
+        }
+        disk::remove_old(path)?;
+        Err(format!("error: both outputs are {path}"))
+    }
+
+    /// Each path that a word names as an input.
+    fn named_inputs(&self) -> Vec<&str> {
+        let mut paths = Vec::new();
+        for (at, &word) in self.inputs.iter().enumerate() {
+            paths.push(match (self.step, word.split_once('=')) {
+                (Step::Build, Some((_, rest))) => rest.split_once(',').map_or(rest, |it| it.0),
+                (Step::Lint, Some((_, path))) if at > 0 => path,
+                _ => word,
+            });
+        }
+        for list in [&self.antt_files, &self.spec_files] {
+            for &word in list {
+                paths.extend(word.split_once('=').map(|it| it.1));
+            }
+        }
+        for list in [
+            &self.interfaces,
+            &self.codegen_interfaces,
+            &self.if_io_tests,
+            &self.contracts,
+            &self.records,
+            &self.bodies,
+        ] {
+            paths.extend_from_slice(list);
+        }
+        paths.extend(self.image);
+        paths.extend(self.logic_hashes);
+        paths.extend(self.profile);
+        paths
     }
 
     /// `--unchecked` says what build does with every crate, so it can't go with a crate that `--checks` names.

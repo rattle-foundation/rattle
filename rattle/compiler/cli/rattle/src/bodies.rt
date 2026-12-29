@@ -50,6 +50,7 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     versions.add_encoded(EXPORTED, &exported.0);
     if let Some(path) = arguments.export_output {
         write_export(path, &versions, exported, arguments.limits)?;
+        arguments.check_second_output()?;
     }
 
     // The process is about to exit, so freeing these would only waste time.

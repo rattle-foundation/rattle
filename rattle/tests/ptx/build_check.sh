@@ -31,6 +31,16 @@ options+=(--interface core.interface --codegen-interface core.codegen-interface)
 "$emit_ptx" --crate-name kernels --output kernels.ptx kernels.bodies operations.bodies core.bodies
 "$emit_ptx" --crate-name kernels --output again.ptx kernels.bodies operations.bodies core.bodies
 cmp kernels.ptx again.ptx
+# It writes over none of its inputs.
+cp kernels.bodies before
+for output in kernels.bodies ./kernels.bodies; do
+    if "$emit_ptx" --crate-name kernels --output "$output" kernels.bodies operations.bodies core.bodies 2>input.err; then
+        echo "$output: emit_ptx wrote over its input"
+        exit 1
+    fi
+    grep -qF "writing $output would overwrite an input, kernels.bodies" input.err || { cat input.err; exit 1; }
+    cmp kernels.bodies before
+done
 
 for kernel in vector_add parameters copies lossy_casts of_u8 of_i8 of_u16 of_i16 of_u32 of_i32 of_u64 of_i64 of_f32 \
     of_f64 of_control of_calls of_arrays fields block_sums atomics_u32 atomics_i32 atomics_u64 atomics_i64 \

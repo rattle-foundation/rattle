@@ -107,10 +107,7 @@ fn run() -> Result<(), String>
     // A Windows program gets paths with `\`, and the loader reads only `/`.
     let words = Arguments::for_this_host(words)?;
     let arguments = Arguments::parse(&words)?;
-    if let Some(file) = &file {
-        arguments.check_words_file(file, &proofs::written_beside(&arguments))?;
-    }
-    disk::remove_old_output(arguments.output)?;
+    arguments.remove_old_output(file.as_deref(), &proofs::written_beside(&arguments))?;
     if !arguments.if_io_tests.is_empty() && !testing::has_io_test(&arguments.if_io_tests)? {
         return disk::write(arguments.output, &[]);
     }
@@ -182,7 +179,8 @@ fn unedited(arguments: &Arguments<'_>, outcome: Result<(), String>) -> Result<()
     let Some(path) = files::edited() else {
         return Ok(());
     };
-    let _ = disk::remove_old_output(arguments.output);
+    let _ = disk::remove_old(arguments.output);
+    let _ = disk::remove_old(&disk::axioms_beside(arguments.output));
     Err(format!(
         "{}{path} changed while this step ran, so there is no answer; run it again",
         cli::EDITED_DURING

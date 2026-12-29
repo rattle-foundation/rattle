@@ -19,10 +19,17 @@ use resolve::Interface;
 use sparse_file::write_rope;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const BUFFER_BYTES: usize = 64 << 10;
+
+/// The ends of the names that modules have.
+const SOURCES: [&str; 3] = ["rs", "rt", "antt"];
+
+/// Windows follows no more than 63 in a row, and Linux no more than 40.
+const MAX_LINKS: usize = 64;
 
 /// Its items are decoded on first use.
 #[unconfined]
@@ -339,18 +346,21 @@ pub fn write(path: &str, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| cannot("write", path, &error))
 }
 
-/// Removes an earlier run's output, so that it can't outlive a step that fails or crashes.
+/// Removes an earlier run's output, so that it can't outlive a step that fails or crashes. A link that leads nowhere goes
+/// too, since a write would follow it and make the file that it names.
 #[unconfined]
 pub fn remove_old(path: &str) -> Result<(), String> {
-    if !fs::metadata(path).is_ok_and(|old| old.is_file()) {
-        return Ok(());
-    }
-
-    // Only its text tells a file of shims from a module.
-    if path.ends_with(".rs") && !foreign::are_shims(&read(path)?) {
-        return Err(format!(
-            "error: writing {path} would overwrite a source file"
-        ));
+    match fs::metadata(path) {
+        Ok(old) if !old.is_file() => return Ok(()),
+        // Only its text tells a file of shims from a module.
+        Ok(_) if path.ends_with(".rs") && !foreign::are_shims(&read(path)?) => {
+            return Err(format!(
+                "error: writing {path} would overwrite a source file"
+            ));
+        }
+        Ok(_) => {}
+        Err(_) if leads_nowhere(path) => {}
+        Err(_) => return Ok(()),
     }
     files::forget(path);
     match fs::remove_file(path) {
@@ -368,11 +378,14 @@ pub fn absolute(path: &str) -> Result<String, String> {
     Ok(whole.to_string_lossy().into_owned())
 }
 
-/// Also removes the list of axioms that a verdict left beside it.
+/// Also removes the list of axioms that a verdict left beside it. First it fails if one of `inputs` would go with them.
 #[unconfined]
-pub fn remove_old_output(path: &str) -> Result<(), String> {
+pub fn remove_old_output(path: &str, inputs: &[&str]) -> Result<(), String> {
+    let axioms = axioms_beside(path);
+    check_is_no_input(path, inputs)?;
+    check_is_no_input(&axioms, inputs)?;
     remove_old(path)?;
-    remove_old(&axioms_beside(path))
+    remove_old(&axioms)
 }
 
 /// The file that lists an executable's axioms.
@@ -513,6 +526,137 @@ fn too_large(path: &str) -> String {
 #[unconfined]
 pub fn is_file(path: &str) -> bool {
     fs::metadata(path).is_ok_and(|it| it.is_file())
+}
+
+/// A name in a folder. The numbers are the same for every spelling of a path that leads to it, where a file system may
+/// take letters of either case, a dot at the end or another way to the folder.
+#[derive(Drop)]
+struct Entry {
+    file: (u64, u64),
+    folder: (u64, u64),
+    name: String,
+    /// Whether the numbers are enough. If the file has a second name, only the names can differ. Of a link nobody says
+    /// how the disk spells it, so for a link they are enough too.
+    is_only: bool,
+}
+
+impl Entry {
+    fn is(&self, other: &Entry) -> bool {
+        self.file == other.file
+            && self.folder == other.folder
+            && (self.is_only || self.name == other.name)
+    }
+}
+
+/// The names that a path leads through: its own, and after a link that of the file which the link names.
+#[unconfined]
+fn entries_of(path: &str) -> Vec<Entry> {
+    let (mut entries, mut next) = (Vec::new(), PathBuf::from(path));
+    for _ in 0..MAX_LINKS {
+        let Some(place) = place_of(next.as_path()) else {
+            break;
+        };
+        let (Some(name), Some(folder)) = (place.file_name(), place.parent()) else {
+            break;
+        };
+        let (Ok(file), Ok(above)) = (fs::symlink_metadata(&place), fs::metadata(folder)) else {
+            break;
+        };
+        entries.push(Entry {
+            file: (file.dev(), file.ino()),
+            folder: (above.dev(), above.ino()),
+            name: name.to_string_lossy().into_owned(),
+            is_only: file.nlink() == 1 || file.is_symlink(),
+        });
+        match fs::read_link(&place) {
+            Ok(target) => next = folder.join(target),
+            Err(_) => break,
+        }
+    }
+    entries
+}
+
+/// The path from the root, without a look behind the name if it is a link.
+#[unconfined]
+fn place_of(path: &Path) -> Option<PathBuf> {
+    if fs::symlink_metadata(path).is_ok_and(|it| !it.is_symlink()) {
+        return fs::canonicalize(path).ok();
+    }
+    let folder = match path.parent() {
+        Some(it) if !it.as_os_str().is_empty() => it,
+        _ => Path::new("."),
+    };
+    Some(fs::canonicalize(folder).ok()?.join(path.file_name()?))
+}
+
+/// Whether `path` leads through the first of these names.
+#[unconfined]
+fn needs(path: &str, entries: &[Entry]) -> bool {
+    let Some(entry) = entries.first() else {
+        return false;
+    };
+    for it in &entries_of(path) {
+        if it.is(entry) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether this is a link to no file, through which a write would make one.
+#[unconfined]
+fn leads_nowhere(path: &str) -> bool {
+    fs::metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        && fs::symlink_metadata(path).is_ok_and(|it| it.is_symlink())
+}
+
+/// The numbers of the file that a path leads to.
+#[unconfined]
+fn numbers_of(path: &str) -> Option<(u64, u64)> {
+    match fs::metadata(path) {
+        Ok(it) if it.is_file() => Some((it.dev(), it.ino())),
+        _ => None,
+    }
+}
+
+/// Fails if one of `inputs`, or a module, would go with the old file at this path. Another name of the same file, as a
+/// link has, stays when this one goes.
+#[unconfined]
+pub fn check_is_no_input(path: &str, inputs: &[&str]) -> Result<(), String> {
+    let old = numbers_of(path);
+    if old.is_none() && !leads_nowhere(path) {
+        return Ok(());
+    }
+    let entries = entries_of(path);
+    for &input in inputs {
+        if input == path || (numbers_of(input) == old && needs(input, &entries)) {
+            return Err(format!("error: writing {path} would overwrite an input, {input}"));
+        }
+    }
+
+    // No word names a module. Windows finds `geo.rs` by other names too, and says which one the disk has.
+    if !path.ends_with(".rs")
+        && let Ok(own) = fs::canonicalize(path)
+        && let Some((stem, _)) = own.to_string_lossy().rsplit_once('.')
+    {
+        for extension in SOURCES {
+            let source = format!("{stem}.{extension}");
+            if numbers_of(&source) == old
+                && needs(&source, &entries)
+                && !(extension == "rs" && foreign::are_shims(&read(path)?))
+            {
+                return Err(format!("error: writing {path} would overwrite a source file"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether both paths lead to one file.
+#[unconfined]
+pub fn are_one_file(one: &str, other: &str) -> bool {
+    let numbers = numbers_of(one);
+    numbers.is_some() && numbers == numbers_of(other)
 }
 
 pub fn damaged(path: &str) -> String {

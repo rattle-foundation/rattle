@@ -40,6 +40,7 @@ pub fn interface(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     let file = file_of_interface(&interface)?;
     if let Some(path) = arguments.codegen_output {
         write_layouts(arguments, &mut session, path, Some(&file), pool)?;
+        arguments.check_second_output()?;
     }
 
     // The process is about to exit, so freeing this would only waste time.
