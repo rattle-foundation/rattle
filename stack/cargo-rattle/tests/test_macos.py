@@ -68,6 +68,28 @@ class MacTests(unittest.TestCase):
                 build_twice()
                 self.assertEqual(built, [old, new])
 
+    def test_no_note_sends_a_system_without_proofs_to_a_proof(self):
+        left_out = [("skip", "Trial build", "left out (--quick)", None)]
+        for mac, windows in ((True, False), (False, True), (False, False)):
+            with self.subTest(mac=mac, windows=windows), mock.patch.multiple(m, IS_MAC=mac, IS_WINDOWS=windows):
+                linux = not mac and not windows
+                self.assertIn("run `cargo rattle prove`;" if linux else "run `cargo rattle prove`, not on this system yet;", m._plain_dialect_note())
+                self.assertIn("`cargo rattle prove` asks" if linux else "`cargo rattle prove`, not on this system yet, asks", m.exit_hint(-8))
+                says = "a new package builds, runs and is proved." if linux else "a new package builds and runs."
+                self.assertTrue(m._doctor_text(left_out).endswith(says), m._doctor_text(left_out))
+        self.assertEqual(m.PLAIN_DIALECT_NOTE, m._plain_dialect_note())
+        self.assertIn("and proves it where `prove` runs.", " ".join(run_cargo_rattle("doctor", "--help")[1].split()))
+
+    def test_test_in_a_package_says_where_prove_runs(self):
+        """A Mac has an answer of its own here, so this is for Windows."""
+        with tempfile.TemporaryDirectory() as folder, _cwd(Path(folder)):
+            Path("Rattle.json").write_text("{}")
+            for windows, says in ((True, "`cargo rattle prove`, not on this system yet, proves them"), (False, "`cargo rattle prove` proves them")):
+                with self.subTest(windows=windows), mock.patch.multiple(m, IS_MAC=False, IS_WINDOWS=windows):
+                    code, _, err = run_cargo_rattle("test")
+                    self.assertEqual(code, 1)
+                    self.assertIn(says, err)
+
     def test_the_package_names_a_mac_and_the_target_is_arm64_macos(self):
         with on_a_mac():
             self.assertEqual(m.compiler_names(), ("rattle", "rattle-aarch64-macos", "arm64-macos"))

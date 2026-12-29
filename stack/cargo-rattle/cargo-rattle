@@ -3725,8 +3725,8 @@ def cmd_test(args):
         if package_root(Path.cwd().resolve()) is not None:
             die("`cargo rattle test` runs the tests of a Bazel module, and this package has none: no "
                 "MODULE.bazel in %s or above it. Nothing runs the `#[test]` functions of a package from "
-                "`new` yet. `cargo rattle prove` proves them like every function. To run examples, call "
-                "them from `main` and use `cargo rattle run`" % Path.cwd())
+                "`new` yet. `cargo rattle prove`%s proves them like every function. To run examples, call "
+                "them from `main` and use `cargo rattle run`" % (Path.cwd(), ", not on this system yet," if no_proofs() else ""))
         die("no MODULE.bazel in %s or above it: run this inside a Bazel module with Rattle "
             "crates (the stack/ crates run with stack/rattle.sh instead)" % Path.cwd())
     if getattr(args, "locked", False):
@@ -5892,10 +5892,14 @@ NOT_CHECKED = "note: nothing was proved: this read the code and checked its type
 # A package from `new` is plain Rattle. A build with no proof checks each index, sum, division and shift as the
 # program runs, as Rust's debug build does, and a proved build has none of those checks. A newcomer is told once
 # per build, in the one place they read.
-PLAIN_DIALECT_NOTE = ("note: this is plain Rattle: a build with no proof checks each index, sum, division and "
-                      "shift as the program runs, as Rust's debug build does. To show that none of them can "
-                      "fail, run `cargo rattle prove`; to leave the checks out of a build, add `--unchecked`. "
-                      "Code of the standard library is never checked here.")
+def _plain_dialect_note():
+    return ("note: this is plain Rattle: a build with no proof checks each index, sum, division and "
+            "shift as the program runs, as Rust's debug build does. To show that none of them can "
+            "fail, run `cargo rattle prove`%s; to leave the checks out of a build, add `--unchecked`. "
+            "Code of the standard library is never checked here." % (", not on this system yet" if no_proofs() else ""))
+
+
+PLAIN_DIALECT_NOTE = _plain_dialect_note()
 UNCHECKED_NOTE = ("note: `--unchecked` left out the checks of each index, sum, division and shift, so an overflow wraps "
                   "and an index past the end reads or writes other memory.")
 RUST_DIALECT_NOTE = ("note: this package is in the Rust dialect: `Proved` says that it has no undefined "
@@ -6008,8 +6012,8 @@ def exit_hint(code):
     if kind == "fpe":
         return ("note: an integer division or remainder by zero ends the program like this when the checks are "
                 "left out (`--unchecked`, or code of the standard library, which is never checked). A build "
-                "with its checks panics with a message instead; `cargo rattle prove` asks you to show that a "
-                "divisor is not zero")
+                "with its checks panics with a message instead; `cargo rattle prove`%s asks you to show that a "
+                "divisor is not zero" % (", not on this system yet," if no_proofs() else ""))
     if kind == "segv":
         return ("note: the program used memory that is not its own, or its stack ran out. A build checks each "
                 "index as the program runs, so an index past the end panics with a message; a fault like this "
@@ -13887,7 +13891,7 @@ def _doctor_text(results):
         lines.append("  All checks passed.")
     if not errors and any(r[0] == "skip" and r[1] == "Trial build" and "--quick" in (r[2] or "") for r in results):
         lines.append("  The trial was left out (--quick): without it, `cargo rattle doctor` shows that a new "
-                     "package builds, runs and is proved.")
+                     "package %s." % ("builds and runs" if no_proofs() else "builds, runs and is proved"))
     return "\n".join(lines)
 
 
@@ -17713,7 +17717,8 @@ def main():
         "doctor", help="check that the system is ready to build and prove",
         description="Check the system for a working Rattle setup: Python version, compiler, "
                     "standard library, proof kit, AVX2, C linker, AnTT proof checker, "
-                    "toolchain and home directory, then builds, runs and proves a new package in a temporary folder. "
+                    "toolchain and home directory, then builds and runs a new package in a temporary folder, and "
+                    "proves it where `prove` runs. "
                     "Exit 0 when that works (no error), 101 when a required part is missing.")
     p.add_argument("--json", action="store_true", help="print the results as JSON")
     p.add_argument("--quick", action="store_true",
