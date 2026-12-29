@@ -490,6 +490,36 @@ fn kill_translates_the_signal_and_not_the_process() {
 }
 
 #[test]
+fn signal_masks_use_the_first_and_last_bits_and_skip_unshared_signals() {
+    for table in [Translated::Signal, Translated::WaitSignal] {
+        let mut b = CodeBuf::new();
+        crate::runtime::translate_mask(&mut b, X10, X9, table);
+        assert_eq!(b.words.len(), 1 + 29 * 6);
+        assert_eq!(b.words[0], movz(X10, 0, 0));
+        let mut at = 1;
+        for n in 1..32 {
+            let value = darwin_value(table, n);
+            if value > 31 { continue; }
+            assert!(value > 0);
+            assert_eq!(b.words[at], lsr_imm(X11, X9, n - 1));
+            assert_eq!(b.words[at + 3], movz(X12, value - 1, 0));
+            at += 6;
+        }
+        assert_eq!(at, b.words.len());
+    }
+}
+
+#[test]
+fn number_translation_includes_the_last_entry() {
+    let mut b = CodeBuf::new();
+    crate::runtime::translate_number(&mut b, X1, Translated::Whence, 4, false);
+    b.resolve_labels();
+    assert!(b.failure().is_none());
+    assert_eq!(b.words.len(), 9);
+    assert_eq!(b.words[5..9], [cmp_imm(X1, 4), b_cond(Cond::Ne, 3), movz(X1, 3, 0), b_rel(1)]);
+}
+
+#[test]
 fn a_signal_mask_is_translated_on_the_way_in_and_on_the_way_out() {
     let b = emit_syscall("rt_sigprocmask");
     assert!(b.failure().is_none());

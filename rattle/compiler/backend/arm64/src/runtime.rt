@@ -1013,6 +1013,7 @@ pub fn translate_number(b: &mut CodeBuf, reg: u32, table: Translated, last: u32,
             b.b(done);
             b.bind(next);
         }
+        if n == last { break; }
         n += 1;
     }
     if above_is_invalid {
@@ -1030,18 +1031,18 @@ pub fn translate_number(b: &mut CodeBuf, reg: u32, table: Translated, last: u32,
 #[partial]
 pub fn translate_mask(b: &mut CodeBuf, to: u32, from: u32, table: Translated) {
     b.emit(movz(to, 0, 0));
-    let mut n: u32 = 1;
-    while n < 32 {
-        let value = darwin_value(table, n);
-        if value < 32 {
-            b.emit(lsr_imm(X11, from, n - 1));
+    let mut bit: u32 = 0;
+    while bit < 31 {
+        let value = darwin_value(table, bit + 1);
+        if value != 0 && value < 32 {
+            b.emit(lsr_imm(X11, from, bit));
             b.emit(movz(X12, 1, 0));
             b.emit(and_reg(X11, X11, X12));
             b.emit(movz(X12, value - 1, 0));
             b.emit(lslv(X11, X11, X12));
             b.emit(orr_reg(to, to, X11));
         }
-        n += 1;
+        bit += 1;
     }
 }
 
