@@ -101,5 +101,21 @@ class Pack(unittest.TestCase):
             self.assertTrue((folder / "library" / lib / "src/lib.rt").is_file(), lib)
 
 
+class Workflow(unittest.TestCase):
+    """The parts of the tests take the facade library and antt from one job: building them in each part cost
+    some twenty minutes of a Mac a part."""
+
+    def test_the_parts_of_the_tests_build_neither_the_facade_nor_antt(self):
+        text = (REPO / ".github/workflows/rattle-macos-ci.yml").read_text(encoding="utf-8")
+        programs = text.split("\n  programs:\n")[1].split("\n  archive:\n")[0]
+        self.assertIn("    needs: [cross, facade]\n", programs)
+        self.assertNotIn("rattle_macos_package.py facade", programs)
+        self.assertNotIn("cargo build", programs)
+        self.assertIn("name: facade-and-antt", programs)
+        facade = text.split("\n  facade:\n")[1].split("\n  programs:\n")[0]
+        self.assertIn("rattle_macos_package.py facade", facade)
+        self.assertIn("cargo build --release --locked -p antt ", facade)
+
+
 if __name__ == "__main__":
     unittest.main()

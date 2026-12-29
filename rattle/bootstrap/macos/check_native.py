@@ -658,6 +658,51 @@ def check_debug_info(compiler, folder):
         print(f'-g {target} refused OK', flush=True)
 
 
+def check_ray_tracer(compiler, folder, args, drawn):
+    """examples/ray_tracer, whose test in Bazel is a shell script that check_programs.py doesn't run. Its two renderers
+    take other samples, so their pictures are only about as bright. `drawn` has the pictures of the levels before this
+    one, which have to be the same."""
+    rattle = TESTS.parents[2]
+    library, tracer = rattle / 'library', rattle / 'examples/ray_tracer'
+    crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
+              'alloc': ',core,global', 'heap': ',core,os,access,alloc',
+              'std': ',core,os,access,heap,global,alloc'}
+    parts = {'lanes': ',core', 'avx2/width': ',core', 'kernel': ',core,width,lanes', 'routine': ',core,kernel,lanes',
+             'avx2/machine': ',core,kernel,routine', 'optics': ',core,std', 'darboux': ',core,std',
+             'lemmas': ',core,optics,std', 'equation': ',core,darboux,lemmas,optics,std',
+             'ordinary': ',core,equation,lemmas,optics,std', 'plain': ',core,lemmas,optics,std',
+             'fast': ',core,machine,kernel,lanes,lemmas,optics,std', 'scenes': ',core,optics,std'}
+    binary = folder / 'ray_tracer'
+    sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args,
+            '--crate-name', 'demo', '--output', binary, '--library-crates', ','.join(crates),
+            *(f'{crate}={library}/{crate}/src/lib.rt{uses}' for crate, uses in crates.items()),
+            *(f'{Path(part).name}={tracer}/{part}/src/lib.rt{uses}' for part, uses in parts.items()),
+            f'demo={tracer}/demo/src/main.rt,core,fast,optics,ordinary,plain,scenes,std'],
+           cwd=folder, stdin=sp.DEVNULL, check=True, timeout=600)
+    # The plain renderer tries every shape for every ray, so it draws only the smallest scene. Only the desk has enough
+    # shapes for the kernel, and it is slow without `-O3`.
+    pictures = [('plain', 'stairs'), ('fast', 'stairs'), ('fast', 'town')] + [('fast', 'desk')] * ('-O3' in args)
+    means = {}
+    for picture in pictures:
+        run = sp.run([binary, *picture, '16', '9'], cwd=folder, capture_output=True, timeout=300)
+        header, _, pixels = run.stdout.partition(b'\n')
+        if (run.returncode, header, len(pixels)) != (0, b'P6 16 9 255', 16 * 9 * 3):
+            raise SystemExit(f'ray_tracer {args} {picture}: exit={run.returncode}, {header[:40]!r}, '
+                             f'{len(pixels)} bytes, {run.stderr!r}')
+        means[picture] = sum(pixels) // len(pixels)
+        before = drawn.setdefault(picture, pixels)
+        if before != pixels:
+            other = [at for at, (one, two) in enumerate(zip(before, pixels)) if one != two]
+            raise SystemExit(f'ray_tracer {args} {picture}: {len(other)} bytes differ from the level before, '
+                             f'the first at {other[0]}: {before[other[0]]} and {pixels[other[0]]}')
+    # The limits of examples/ray_tracer/demo/run.sh, which doesn't draw the town.
+    plain, fast = means['plain', 'stairs'], means['fast', 'stairs']
+    if (not 10 < plain < 245 or abs(plain - fast) >= 4 or not 10 < means['fast', 'town'] < 245
+            or abs(means.get(('fast', 'desk'), 78) - 78) >= 4):
+        raise SystemExit(f'ray_tracer {args}: the means of the pictures are {means}')
+    print(f'ray_tracer {args[0]} {means} OK', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('compiler', type=Path)
@@ -666,6 +711,7 @@ def main():
         check_compiler_path(compiler, Path(temp))
         check_null_input(compiler, Path(temp))
         check_debug_info(compiler, Path(temp))
+        drawn = {}
         for args in (['--baseline'], ['-O3', '--whole-program', '--no-fallback']):
             check(compiler, Path(temp), 'smoke', args, 55, b'Hello from native Rattle ARM64 on macOS!\n')
             check(compiler, Path(temp), 'features', args, 0, b'ALL 7 SUITES PASSED OK!\n')
@@ -683,6 +729,7 @@ def main():
             check_process(compiler, Path(temp), args)
             check_casts(compiler, Path(temp), args)
             check_narrow_homes(compiler, Path(temp), args)
+            check_ray_tracer(compiler, Path(temp), args, drawn)
         for args in (['--baseline'], ['-O3', '--whole-program', '--no-fallback'], ['--incremental']):
             check_exit(compiler, Path(temp), args)
             check_large_counts(compiler, Path(temp), args)

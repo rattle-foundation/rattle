@@ -202,6 +202,16 @@ pub(crate) fn build_fixups(imports: &[DylibImport], data_seg_off: u64) -> Vec<u8
     out
 }
 
+// The first page holds the 32-byte mach_header_64 and all load commands.
+// Check before narrowing. Saturation also rejects a sum that cannot fit in usize.
+pub(crate) fn command_size(fixed: usize, extra: usize) -> Result<u32, String> {
+    let size = fixed.saturating_add(extra);
+    if size > 16352 {
+        return Err(String::from("arm64: Mach-O load commands do not fit in the first 16 KiB page"));
+    }
+    Ok(size as u32)
+}
+
 fn lc_segment64(
     name: &str,
     vmaddr: u64,
@@ -212,10 +222,10 @@ fn lc_segment64(
     initprot: u32,
     nsects: u32,
     sections: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     push_u32(&mut out, 0x19); // LC_SEGMENT_64
-    push_u32(&mut out, 72u32.wrapping_add(sections.len() as u32));
+    push_u32(&mut out, command_size(72, sections.len())?);
     push_fixed16(&mut out, name);
     push_u64(&mut out, vmaddr);
     push_u64(&mut out, vmsize);
@@ -226,7 +236,7 @@ fn lc_segment64(
     push_u32(&mut out, nsects);
     push_u32(&mut out, 0); // flags
     out.extend_from_slice(sections);
-    out
+    Ok(out)
 }
 
 fn section64(
@@ -283,19 +293,18 @@ fn lc_dysymtab() -> Vec<u8> {
 }
 
 #[partial]
-fn lc_dylinker(path: &str) -> Vec<u8> {
+fn lc_dylinker(path: &str) -> Result<Vec<u8>, String> {
     let bytes = path.as_bytes();
-    let raw_len = 12usize.wrapping_add(bytes.len()).wrapping_add(1);
-    let total = raw_len.wrapping_add(7) & !7usize;
-    let mut out = Vec::with_capacity(total);
+    // Include the NUL. The space left after the header is a multiple of eight.
+    let raw_len = command_size(13, bytes.len())?;
+    let total = raw_len.wrapping_add(7) & !7u32;
+    let mut out = Vec::with_capacity(total as usize);
     push_u32(&mut out, 0x0E); // LC_LOAD_DYLINKER
-    push_u32(&mut out, total as u32);
+    push_u32(&mut out, total);
     push_u32(&mut out, 12);
     out.extend_from_slice(bytes);
-    while out.len() < total {
-        out.push(0);
-    }
-    out
+    pad_to(&mut out, total as usize);
+    Ok(out)
 }
 
 fn lc_uuid(uuid: &[u8; 16]) -> Vec<u8> {
@@ -362,22 +371,21 @@ fn lc_main(entryoff: u64) -> Vec<u8> {
 }
 
 #[partial]
-fn lc_load_dylib(path: &str) -> Vec<u8> {
+fn lc_load_dylib(path: &str) -> Result<Vec<u8>, String> {
     let bytes = path.as_bytes();
-    let raw_len = 24usize.wrapping_add(bytes.len()).wrapping_add(1);
-    let total = raw_len.wrapping_add(7) & !7usize;
-    let mut out = Vec::with_capacity(total);
+    // Include the NUL. The space left after the header is a multiple of eight.
+    let raw_len = command_size(25, bytes.len())?;
+    let total = raw_len.wrapping_add(7) & !7u32;
+    let mut out = Vec::with_capacity(total as usize);
     push_u32(&mut out, 0x0C); // LC_LOAD_DYLIB
-    push_u32(&mut out, total as u32);
+    push_u32(&mut out, total);
     push_u32(&mut out, 24); // name offset
     push_u32(&mut out, 2); // timestamp
     push_u32(&mut out, 0x0001_0000); // current_version 1.0.0
     push_u32(&mut out, 0x0001_0000); // compatibility_version 1.0.0
     out.extend_from_slice(bytes);
-    while out.len() < total {
-        out.push(0);
-    }
-    out
+    pad_to(&mut out, total as usize);
+    Ok(out)
 }
 
 /// Section layout offsets (all 16 KiB aligned).
@@ -441,7 +449,7 @@ pub fn emit_executable(
     data: &[u8],
     imports: &[DylibImport],
     foreign_dylib: Option<&str>,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, String> {
     let import_pages = build_import_pages(imports.len());
     let fixups = build_fixups(imports, layout.imports_start);
     let exports_bytes: [u8; 8] = [0; 8];
@@ -507,7 +515,7 @@ pub fn emit_executable(
     ));
 
     let mut lcs: Vec<Vec<u8>> = Vec::new();
-    lcs.push(lc_segment64("__PAGEZERO", 0, IMAGE_BASE, 0, 0, 0, 0, 0, &[]));
+    lcs.push(lc_segment64("__PAGEZERO", 0, IMAGE_BASE, 0, 0, 0, 0, 0, &[])?);
     lcs.push(lc_segment64(
         "__TEXT",
         IMAGE_BASE,
@@ -518,7 +526,7 @@ pub fn emit_executable(
         5,
         2,
         &text_sects,
-    ));
+    )?);
     lcs.push(lc_segment64(
         "__DATA",
         IMAGE_BASE.wrapping_add(layout.imports_start),
@@ -529,7 +537,7 @@ pub fn emit_executable(
         3,
         3,
         &data_sects,
-    ));
+    )?);
     lcs.push(lc_segment64(
         "__LINKEDIT",
         IMAGE_BASE.wrapping_add(layout.end_of_image),
@@ -540,19 +548,19 @@ pub fn emit_executable(
         1,
         0,
         &[],
-    ));
+    )?);
     lcs.push(lc_linkedit_data(0x8000_0034, fixups_off, fixups.len() as u32)); // LC_DYLD_CHAINED_FIXUPS
     lcs.push(lc_linkedit_data(0x8000_0033, exports_off, exports_bytes.len() as u32)); // LC_DYLD_EXPORTS_TRIE
     lcs.push(lc_symtab(str_off, str_off, strtab_bytes.len() as u32));
     lcs.push(lc_dysymtab());
     let uuid = compute_uuid(entry_offset, pointers, rodata, text, data, &fixups);
-    lcs.push(lc_dylinker("/usr/lib/dyld"));
+    lcs.push(lc_dylinker("/usr/lib/dyld")?);
     lcs.push(lc_uuid(&uuid));
     lcs.push(lc_build_version());
     lcs.push(lc_main(entry_offset));
-    lcs.push(lc_load_dylib("/usr/lib/libSystem.B.dylib"));
+    lcs.push(lc_load_dylib("/usr/lib/libSystem.B.dylib")?);
     if let Some(dylib_path) = foreign_dylib {
-        lcs.push(lc_load_dylib(dylib_path));
+        lcs.push(lc_load_dylib(dylib_path)?);
     }
     lcs.push(lc_linkedit_data(0x1D, code_sig_off as u32, code_sig_size as u32)); // LC_CODE_SIGNATURE
 
@@ -565,6 +573,7 @@ pub fn emit_executable(
         i = i.wrapping_add(1);
     }
 
+    let sizeofcmds = command_size(0, lc_all.len())?;
     let mut out = Vec::with_capacity(total_file_size as usize);
     // Page 0: mach_header_64 (32 bytes) + load commands + padding to PAGE_SIZE
     push_u32(&mut out, 0xFEED_FACF); // MH_MAGIC_64
@@ -572,7 +581,7 @@ pub fn emit_executable(
     push_u32(&mut out, 0); // CPU_SUBTYPE_ARM64_ALL
     push_u32(&mut out, 2); // MH_EXECUTE
     push_u32(&mut out, lcs.len() as u32);
-    push_u32(&mut out, lc_all.len() as u32);
+    push_u32(&mut out, sizeofcmds);
     push_u32(&mut out, 0x0020_0085); // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
     push_u32(&mut out, 0); // reserved
     out.extend_from_slice(&lc_all);
@@ -606,5 +615,5 @@ pub fn emit_executable(
     // Embedded ad-hoc Apple Silicon LC_CODE_SIGNATURE (zero external codesign needed!)
     let sig = sha256::build_code_signature(&out, code_sig_off, layout.imports_start);
     out.extend_from_slice(&sig);
-    out
+    Ok(out)
 }

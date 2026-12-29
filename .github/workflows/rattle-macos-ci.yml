@@ -30,6 +30,7 @@ on:
       - "rattle/tests/unproved/stale.sh"
       - "rattle/tests/unproved/tables.sh"
       - "rattle/compiler/backend/arm64/**"
+      - "rattle/examples/ray_tracer/**"
       - "rattle/compiler/backend/build/**"
       - "rattle/compiler/cli/**"
       # What reads the target's name, for `cfg` and for a module's file
@@ -257,9 +258,47 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The facade library and `antt` are the same in every part of the tests, and each takes ten minutes to build.
+  facade:
+    name: The facade library and antt, built once for the tests
+    needs: cross
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      CARGO_INCREMENTAL: "0"
+      SOURCE_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stage-a
+          path: ${{ runner.temp }}/stage-a
+      - name: Install the pinned toolchain
+        working-directory: antt
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: The facade library and antt
+        run: |
+          built="$RUNNER_TEMP/built"
+          mkdir -p "$built"
+          python3 -B .github/scripts/rattle_macos_package.py facade "$RUNNER_TEMP/stage-a/antt.shims" "$built/libantt_facade.dylib"
+          (cd antt && cargo build --release --locked -p antt --config profile.release.lto=false --config profile.release.codegen-units=16)
+          cp antt/target/release/antt "$built/"
+          shasum -a 256 "$built"/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: facade-and-antt
+          path: ${{ runner.temp }}/built
+          if-no-files-found: error
+          retention-days: 3
+
   programs:
     name: check_programs.py, part ${{ matrix.part }} of 4
-    needs: cross
+    needs: [cross, facade]
     runs-on: macos-15
     timeout-minutes: 350
     strategy:
@@ -284,14 +323,15 @@ jobs:
         run: |
           { sw_vers; uname -m; sysctl -n hw.ncpu hw.memsize; python3 --version; } | tee "$RUNNER_TEMP/machine.txt"
           [ "$(uname -m)" = arm64 ] || { echo "this is not an Apple silicon runner"; exit 1; }
-      - name: Install the pinned toolchain
-        working-directory: antt
-        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: facade-and-antt
+          path: ${{ runner.temp }}/built
       - name: The compiler folder, as the package lays it out
         run: |
           package="$RUNNER_TEMP/package"
           mkdir -p "$package"
-          python3 -B .github/scripts/rattle_macos_package.py facade "$RUNNER_TEMP/stage-a/antt.shims" "$package/libantt_facade.dylib"
+          cp "$RUNNER_TEMP/built/libantt_facade.dylib" "$package/libantt_facade.dylib"
           cp "$RUNNER_TEMP/stage-a/rattle" "$package/rattle"
           chmod +x "$package/rattle"
           for lib in core os access heap global alloc std; do
@@ -304,9 +344,9 @@ jobs:
       # The computed crates that the tests read, made on the Mac as the package workflow makes them.
       - name: antt and the computed crates
         run: |
-          (cd antt && cargo build --release --locked -p antt --config profile.release.lto=false --config profile.release.codegen-units=16)
+          chmod +x "$RUNNER_TEMP/built/antt"  # an artifact does not keep the mode
           python3 -B rattle/bootstrap/macos/generate_mounts.py
-          python3 -B rattle/bootstrap/macos/generate_sources.py "$GITHUB_WORKSPACE/antt/target/release/antt"
+          python3 -B rattle/bootstrap/macos/generate_sources.py "$RUNNER_TEMP/built/antt"
       # Its exit status is 1 as long as there are known failures, so the verdict reads its report instead.
       - name: check_programs.py
         env:

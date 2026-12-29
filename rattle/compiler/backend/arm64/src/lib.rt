@@ -1202,6 +1202,6 @@ fn emit_program(
         &data_bytes,
         &imports,
         active_dylib,
-    );
+    )?;
     Ok(image)
 }
