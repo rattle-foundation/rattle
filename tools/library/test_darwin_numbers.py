@@ -49,11 +49,11 @@ SIGNALS = """
     SIGVTALRM 26 26, SIGPROF 27 27, SIGWINCH 28 28, SIGINFO 29 -, SIGUSR1 30 10, SIGUSR2 31 12, SIGPWR - 30, SIGSTKFLT - 16
 """
 
-# fcntl.h of both. Linux's O_SYNC is O_DSYNC and this bit.
+# fcntl.h of both. Linux's O_SYNC is O_DSYNC and this bit. Of the flags that Linux lacks, `std` takes this one alone.
 FLAGS = """
     O_CREAT 0x200 0x40, O_EXCL 0x800 0x80, O_TRUNC 0x400 0x200, O_NOCTTY 0x20000 0x100, O_APPEND 0x8 0x400,
     O_NONBLOCK 0x4 0x800, O_DSYNC 0x400000 0x1000, O_SYNC 0x80 0x100000, O_DIRECTORY 0x100000 0x10000,
-    O_NOFOLLOW 0x100 0x20000, O_CLOEXEC 0x1000000 0x80000
+    O_NOFOLLOW 0x100 0x20000, O_CLOEXEC 0x1000000 0x80000, O_NOFOLLOW_ANY 0x20000000 -
 """
 
 
@@ -85,9 +85,10 @@ class DarwinNumbers(unittest.TestCase):
         self.assertEqual(sorted(linux for _, _, linux in numbers(SIGNALS) if linux), list(range(1, 32)))
 
     def test_each_flag(self):
+        # A flag that Linux lacks keeps macOS's number, which then has to be no flag of Linux.
         rows = re.findall(r"\((\w+), (\w+)\)", table(r"const OPEN_FLAGS: \[\(u32, u32\); \d+\] = \[(.*?)\];"))
         self.assertEqual(sorted((int(linux, 0), int(darwin, 0)) for linux, darwin in rows),
-                         sorted((linux, darwin) for _, darwin, linux in numbers(FLAGS)))
+                         sorted((linux or darwin, darwin) for _, darwin, linux in numbers(FLAGS)))
 
     @unittest.skipUnless(MAC, "the texts are those of macOS's strerror")
     def test_each_text(self):

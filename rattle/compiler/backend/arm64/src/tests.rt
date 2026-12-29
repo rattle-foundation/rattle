@@ -3009,8 +3009,8 @@ fn a_wait_word_is_macos_own_again() {
 
 #[test]
 fn the_open_flags_come_back() {
-    // Each choice of the flags that both have, with each access mode.
-    for chosen in 0..1u32 << 11 {
+    // Each choice of the flags in the table, with each access mode.
+    for chosen in 0..1u32 << OPEN_FLAGS.len() {
         let (mut linux, mut darwin) = (0, 0);
         for (i, (theirs, ours)) in OPEN_FLAGS.into_iter().enumerate() {
             if chosen >> i & 1 == 1 { linux |= theirs; darwin |= ours; }
@@ -3019,6 +3019,7 @@ fn the_open_flags_come_back() {
     }
     let mut all: u32 = 3;
     for (_, darwin) in OPEN_FLAGS { assert_eq!(all & darwin, 0); all |= darwin; }
+    assert_eq!(linux_open_flags(0x2000_0000), Some(0x2000_0000)); // O_NOFOLLOW_ANY
     // Any other bit is refused, alone and beside all the others.
     for bit in 0..32 {
         let flag = 1u32 << bit;

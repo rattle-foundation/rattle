@@ -137,9 +137,10 @@ pub fn darwin_wait_word(linux: i32) -> i32 {
     word.cast_signed()
 }
 
-/// `open`'s flags that both have, Linux's (x86-64) first. The access mode, 0 to 2, is the same. Linux's
-/// `O_SYNC` is `O_DSYNC` and one bit more, and this has that bit.
-pub const OPEN_FLAGS: [(u32, u32); 11] = [
+/// `open`'s flags that both have, and one of Darwin's. Linux's number (x86-64) is first. The access mode, 0 to 2, is the
+/// same. Linux's `O_SYNC` is `O_DSYNC` and one bit more, and this has that bit. Linux has nothing for `O_NOFOLLOW_ANY`,
+/// which refuses a link anywhere in the path: it keeps Darwin's number, a bit that no flag of Linux has.
+pub const OPEN_FLAGS: [(u32, u32); 12] = [
     (0x40, 0x200),            // O_CREAT
     (0x80, 0x800),            // O_EXCL
     (0x200, 0x400),           // O_TRUNC
@@ -151,9 +152,10 @@ pub const OPEN_FLAGS: [(u32, u32); 11] = [
     (0x1_0000, 0x10_0000),    // O_DIRECTORY
     (0x2_0000, 0x100),        // O_NOFOLLOW
     (0x8_0000, 0x100_0000),   // O_CLOEXEC
+    (0x2000_0000, 0x2000_0000), // O_NOFOLLOW_ANY
 ];
 
-/// Linux's flags for Darwin's, without the access mode. `None` if one of them has no counterpart.
+/// Linux's flags for Darwin's, without the access mode. `None` if one of them has no row above.
 pub fn linux_open_flags(darwin: u32) -> Option<u32> {
     let mut left = darwin & !3;
     let mut linux: u32 = 0;

@@ -153,7 +153,7 @@ INTERFACE_DIFFERENCES = {
         ("", "fn for_program(device: u64) -> u64", "private; macOS's `dev_t`"),
     ],
     "macos-options": [
-        ("const O_ASYNC: u32 = 0o20000;\nconst O_DIRECT: u32 = 0o40000;", "use crate::os::darwin::linux_open_flags;", "`linux_open_flags` refuses each flag that Linux lacks"),
+        ("const O_ASYNC: u32 = 0o20000;\nconst O_DIRECT: u32 = 0o40000;", "use crate::os::darwin::linux_open_flags;", "`linux_open_flags` refuses each flag that Linux lacks, but O_NOFOLLOW_ANY"),
         ("        requires io {\n            (specs.control.are_valid self.now ≡ true)\n            × specs.fs.IsPath (P-AsPath.text path)\n            × specs.fs.MayOpen File-ghosts.allows this-call.ends io.old\n                (specs.control.IsOpenBy self.now (P-AsPath.text path ++ [ 0 ]))\n        }\n        always io { specs.fs.Follows File-ghosts.allows io.log }\n        ensures io {\n            specs.fs.Opens (λ error. error) this-call.ends io.old io.new\n              (specs.control.IsOpenBy self.now (P-AsPath.text path ++ [ 0 ])) result\n        }", "", "`open`: `specs.control` reads the custom flags as Linux's"),
         ("        ensures valid { specs.control.are_valid self.now ≡ true → result ≡ None }\n        ensures may_add { result ≡ None → specs.control.may_add self.now.custom ≡ true }\n    {", "", "`refusal`: the same"),
         ("        requires { specs.control.may_add self.now.custom ≡ true }\n        ensures may_open { specs.fs.may_open result.0 result.1 ≡ true }\n        ensures flags { result.0 ≡ specs.control.flags self.now }\n        ensures mode {\n            result.1 ≡ cond (specs.control.creates self.now || specs.control.needs_mode self.now.custom) self.now.mode 0\n        }\n    {", "", "`for_linux`: the same"),
