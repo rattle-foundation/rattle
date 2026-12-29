@@ -582,11 +582,11 @@ class TemporaryFiles(ProveBase):
 
     def test_a_disk_without_sparse_files_and_a_long_path_are_said_too(self):
         self.assertIn("the disk of %s has no sparse files or is on another computer, so" % tempfile.gettempdir(), self.as_on_windows(sparse=False)[1])
-        for length, said in ((187, False), (188, True)):
-            with self.subTest(length), mock.patch.object(cargo_rattle, "IS_WINDOWS", True), \
+        for folder, said in (("x" * 187, False), ("x" * 188, True), ("\U0001f40d" * 93 + "x", False), ("\U0001f40d" * 94, True)):  # a snake counts twice
+            with self.subTest(folder), mock.patch.object(cargo_rattle, "IS_WINDOWS", True), \
                     mock.patch.object(cargo_rattle, "_has_sparse_files", lambda folder: True), \
                     mock.patch.object(cargo_rattle.shutil, "disk_usage", return_value=mock.Mock(free=1 << 40)), \
-                    mock.patch.object(tempfile, "tempdir", "x" * length):
+                    mock.patch.object(tempfile, "tempdir", folder):
                 self.assertEqual("is too long for" in str(cargo_rattle._tables_in_memory(1)), said)
         with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), mock.patch.object(tempfile, "tempdir", "x" * 188):
             self.assertIsNone(cargo_rattle._tables_in_memory(1))  # on Linux the tables take no memory that nothing is written to

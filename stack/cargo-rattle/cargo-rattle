@@ -11752,7 +11752,7 @@ _PROVE_TUNING = "glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.mall
 _FREE_FOR_TABLES = 8 << 30
 _WORKERS_OF_A_VERDICT = 8  # the most that it has (MAX_LIBRARY_WORKERS)
 _PROVE_FOLDER = "cargo-rattle-prove-"  # and eight more characters
-_LONGEST_TEMPORARY = 259 - len("\\%s12345678\\rattle-%032d.tmp" % (_PROVE_FOLDER, 0))  # Windows opens no longer path for the compiler
+_LONGEST_TEMPORARY = 259 - len("\\%s12345678\\rattle-%032d.tmp" % (_PROVE_FOLDER, 0))  # Windows opens no longer path for the compiler. In units of UTF-16
 
 
 def _has_sparse_files(folder):
@@ -11771,7 +11771,7 @@ def _tables_in_memory(threads):
     if not IS_WINDOWS:
         return None
     folder = tempfile.gettempdir()
-    if len(folder) > _LONGEST_TEMPORARY:
+    if len(folder.encode("utf-16-le", "surrogatepass")) // 2 > _LONGEST_TEMPORARY:
         why, mend = "the path %s is too long for the compiler's temporary files", "set TMPDIR to a folder with a shorter one"
     elif not _has_sparse_files(folder):
         why, mend = "the disk of %s has no sparse files or is on another computer", "set TMPDIR to a folder on an NTFS disk of this one"
