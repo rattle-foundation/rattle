@@ -17195,7 +17195,11 @@ def cmd_toolchain_which(_args):
 
 class _Parser(argparse.ArgumentParser):
     """argparse with one more line for a command that does not exist: the nearest one, before the usage
-    and the list of all of them."""
+    and the list of all of them. A shortened option is refused: `build --target x86_64-linux` was read as
+    `--target-dir`, and made a program for this system in a folder of that name."""
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **{"allow_abbrev": False, **options})
 
     def error(self, message):
         found = re.match(r"argument cmd: invalid choice: '([^']*)'", message)

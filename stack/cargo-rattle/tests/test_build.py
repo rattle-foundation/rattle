@@ -1559,5 +1559,23 @@ class RealCompiler(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout), (0, "HELLO, TWO CRATES\n"), done.stderr)
 
 
+class ShortenedOptions(unittest.TestCase):
+    def test_a_target_is_not_read_as_the_folder_for_the_output(self):
+        with tempfile.TemporaryDirectory() as tmp, _cwd(Path(tmp)):
+            code, out, err = run_cargo_rattle("new", "hello")
+            self.assertEqual(code, 0, out + err)
+            with _cwd(Path(tmp) / "hello"):
+                for words in (("build", "--target", "x86_64-linux"), ("clean", "--target", "x86_64-linux")):
+                    code, out, err = run_cargo_rattle(*words)
+                    self.assertEqual(code, 2, out + err)
+                    self.assertIn("unrecognized arguments: --target x86_64-linux", err)
+                self.assertFalse(Path("x86_64-linux").exists())
+            for words in (("toolchain", "install", "one", "FILE", "--sha", "0" * 64), ("toolchain", "list", "--off"),
+                          ("add", "one", "--pa", "."), ("proof-status", "--js")):
+                code, out, err = run_cargo_rattle(*words)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("unrecognized arguments: --", err)
+
+
 if __name__ == "__main__":
     unittest.main()
