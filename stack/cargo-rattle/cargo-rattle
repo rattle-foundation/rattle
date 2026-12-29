@@ -13575,8 +13575,7 @@ class Prove:
     @staticmethod
     def files_read(lines, root):
         """Each file that the compiler read for the crate with the root file ROOT, by the name that it asked for: the first of the LINES
-        of its `contract-list` says it, after macros and `cfg`. The folder of the root is there with `/`, however it was given.
-        One file is missing in it: that of a `mod` which a macro writes, if the file's own `#![cfg]` leaves it out."""
+        of its `contract-list` says it, after macros and `cfg`. The folder of the root is there with `/`, however it was given."""
         try:
             read = [file["path"] for file in lines[0]["files"]] + lines[0]["included_files"]
         except (KeyError, TypeError) as e:

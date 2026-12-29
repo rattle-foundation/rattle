@@ -209,12 +209,15 @@ impl<'a, 's> Collector<'a, 's> {
         if items.is_none() && self.is_expansion {
             self.check_file_is_read(module.id(), item, name)?;
         }
-        if items.is_none() && self.is_left_out(module.id().child(name.as_str())) {
+        if items.is_none()
+            && let Some(file) = self.left_out_file(module.id().child(name.as_str()))
+        {
             let path = module.child(name.as_str());
             if self.found.left_out.iter().any(|it| it.0 == path) {
                 return Err((name.span(), Error::DuplicateName));
             }
             self.found.left_out.push((path, module.id()));
+            self.found.left_out_files.push((file, name.span()));
             return Ok(None);
         }
         let path = self.declare_module(module, item, name, visibility)?;
@@ -552,8 +555,11 @@ impl<'a, 's> Collector<'a, 's> {
         Ok(())
     }
 
-    fn is_left_out(&self, module: ItemId) -> bool {
-        matches!(self.files.get(&module), Some(found) if found.1.is_left_out)
+    fn left_out_file(&self, module: ItemId) -> Option<FileId> {
+        match self.files.get(&module) {
+            Some((file, source)) if source.is_left_out => Some(*file),
+            _ => None,
+        }
     }
 
     fn add_submodule(&mut self, path: FullName, offset: u32) -> Result<(), Error> {

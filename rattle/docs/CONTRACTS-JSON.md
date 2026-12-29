@@ -24,7 +24,7 @@ A **type** is `{"written", "resolved"}`. `written` is the source's text, or `nul
 |---|---|
 | `crate`, `target`, `tests` | Its name, the target that it was read for, and whether the list has its tests |
 | `marks`, `unconfined` | The marks of the whole crate, such as `never_panics` or `total(derives)`, and whether its functions may do any IO unless they say otherwise |
-| `files` | Each source file that the compiler read, with its `path` and `module`, those of a `#[path]` too |
+| `files` | Each source file of the crate, with its `path` and `module`, those of a `#[path]` too, and one that its own `#![cfg(..)]` leaves out. `module` is `null` if a macro wrote the `mod` |
 | `included_files` | The files that `include_str!` and `include_bytes!` read |
 | `built_in_reads` | Each call of `include_str!`, `include_bytes!`, `include!`, `file!`, `line!`, `column!`, `module_path!`, `env!` or `option_env!`, with `macro`, `text` and `at`. Such a call can give something else in a copy of the crate. One in the rules of a `macro_rules!` is there once, and `in_rules_of` names that macro. A call that another crate's macro writes isn't there |
 | `package`, `package_version`, `kind`, `settings` | Only from `cargo rattle`: `kind` is `lib` or `bin`, and `settings` are the crate's other keys in `Rattle.json`. There, not in a mark, a crate says that it or a module of it is left unproved: `"proved": false` or `"unproved": ["io-error"]` |

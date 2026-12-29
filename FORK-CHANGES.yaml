@@ -2129,3 +2129,7 @@ files:
   - {"path": "rattle/compiler/proving/prover/src/layouts/closures.rt", "change": "edited", "why": "Record typing headers for body-local closure impls alongside closure types (#1040)"}
   - {"path": "rattle/compiler/proving/prover/src/layouts.rt", "change": "edited", "why": "Emit `impl_header` when importing a body-local closure impl from a dependency (#1040)"}
   - {"path": "rattle/tests/prover/futures.sh", "change": "edited", "why": "Test proving a crate over an `async fn` with `Fn`/`FnMut`/`FnOnce` bounds in a dependency (#1040)"}
+  - {"path": "rattle/third_party/rust/compiler/resolve/src/collect.rt", "change": "edited", "why": "Keep which file a `mod` declares if the file's own `#![cfg(..)]` leaves it out (#791)"}
+  - {"path": "rattle/compiler/resolve/src/collect/tree.rt", "change": "edited", "why": "Such a file counts as declared, so `contract-list` names it also if a macro writes the `mod` (#791)"}
+  - {"path": "rattle/compiler/resolve/src/definitions.rt", "change": "edited", "why": "`has_source` says that it is true for such a file too (#791)"}
+  - {"path": "rattle/compiler/driver/tests/src/macro_modules.rt", "change": "edited", "why": "Tests that such a file is declared, and one that no expansion declares isn't (#791)"}

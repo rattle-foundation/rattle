@@ -502,8 +502,7 @@ the proof. The compiler package has to be one for Windows with a `prove/` folder
 by which name it read each source file, and refuses if Linux finds nothing by that name: `mod geo;` where the file is `Geo.rt`, or an
 `include_str!` whose path has a `\`. So it does for `Rattle.json`, for the folders of a crate, and for the `path` of a package,
 unless that is a whole path, as `C:/dep`. (In a symbolic link a `\` is taken as `/`, because git writes it so on Windows.) An `include_str!` in a comment
-counts too, because the compiler reads its file. One file is not compared: that of a `mod` which a macro writes, if the file's own
-`#![cfg]` leaves it out. `prove` reads the whole proof kit each time, which takes a second or two.
+counts too, because the compiler reads its file. `prove` reads the whole proof kit each time, which takes a second or two.
 
 `prove` runs no tests, and a `#[test]` that fails need not stop a proof, since a proof speaks of the stated
 contracts; run `cargo rattle test`. (A `#[total]` test in `src/` is proved not to panic; one in `tests/` is not.) Where the package has tests, `prove` says how many `#[test]` functions it did not
