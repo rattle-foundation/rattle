@@ -89,17 +89,19 @@ enum BranchKind {
     Adr(u32),
 }
 
-/// Whether a branch of `delta_words` words fits its instruction: 26 bits for `B`, 19 for the conditional ones, and
-/// for `ADR` a byte distance of 21 bits.
-fn reaches(kind: BranchKind, delta_words: i64) -> bool {
-    let (bits, scale): (u32, i64) = match kind {
-        BranchKind::B => (26, 1),
-        BranchKind::Adr(_) => (21, 4),
-        _ => (19, 1),
-    };
-    let reach = 1i64 << bits.wrapping_sub(1);
-    let distance = delta_words.wrapping_mul(scale);
-    distance >= 0i64.wrapping_sub(reach) && distance < reach
+/// Distance from the branch in words. Only an unconditional B has 26 bits. A conditional branch has 19,
+/// and ADR's 21 bits count bytes, so it has the same reach in whole words. Check before narrowing.
+pub(crate) fn branch_delta(from: usize, to: usize, unconditional: bool) -> Option<i64> {
+    let reach: usize = if unconditional { 1 << 25 } else { 1 << 18 };
+    if to >= from {
+        let ahead = to.wrapping_sub(from);
+        if ahead >= reach { return None; }
+        Some(ahead as i64)
+    } else {
+        let back = from.wrapping_sub(to);
+        if back > reach { return None; }
+        Some(0i64.wrapping_sub(back as i64))
+    }
 }
 
 /// The conditional branch that is taken when `kind` is not. `B` and `ADR` have none.
@@ -282,8 +284,7 @@ impl CodeBuf {
         let mut far = Vec::new();
         for (index, patch) in self.patches.iter().enumerate() {
             if let Some(Some(target)) = self.labels.get(patch.label).copied() {
-                let delta_words = (target as i64).wrapping_sub(patch.word_idx as i64);
-                if opposite(patch.kind).is_some() && !reaches(patch.kind, delta_words) {
+                if opposite(patch.kind).is_some() && branch_delta(patch.word_idx, target, false).is_none() {
                     far.push(index);
                 }
             }
@@ -340,12 +341,12 @@ impl CodeBuf {
         while i < self.patches.len() {
             if let Some(patch) = self.patches.get(i).copied() {
                 if let Some(Some(target_idx)) = self.labels.get(patch.label).copied() {
-                    let delta_words = (target_idx as i64).wrapping_sub(patch.word_idx as i64);
-                    if !reaches(patch.kind, delta_words) {
+                    let wide = matches!(patch.kind, BranchKind::B);
+                    let Some(delta_words) = branch_delta(patch.word_idx, target_idx, wide) else {
                         self.fail("arm64: a branch is too far for its instruction");
                         i = i.wrapping_add(1);
                         continue;
-                    }
+                    };
                     let encoded = match patch.kind {
                         BranchKind::B => b_rel(delta_words),
                         BranchKind::Cond(c) => b_cond(c, delta_words),

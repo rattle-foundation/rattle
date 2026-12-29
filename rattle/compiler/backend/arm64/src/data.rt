@@ -574,7 +574,7 @@ pub fn encode_table(
             while i < rows {
                 let row_off = (i as u64).wrapping_mul(16);
                 if i < mcount {
-                    let method = types.method(target, trait_id, i as u32);
+                    let method = types.method(target, trait_id, base::checked::to_u32(i));
                     if method.is_err() {
                         // Its arguments are too deep: a call of it aborts. Its descriptor is
                         // the word after the rows.
@@ -603,7 +603,7 @@ pub fn encode_table(
                     }
                 }
                 if i < pcount {
-                    if let Ok(part_c) = types.part(target, i as u32) {
+                    if let Ok(part_c) = types.part(target, base::checked::to_u32(i)) {
                         let tid = interner.intern_table(part_c);
                         relocs.push(PtrReloc {
                             offset: row_off.wrapping_add(8),
@@ -646,4 +646,47 @@ pub fn encode_table(
         writable: false,
         relocs: Vec::new(),
     })
+}
+
+#[test]
+fn witness_table_uses_both_indices_of_each_row() {
+    use layout::ItemMap;
+    use limits::CompilationConfig;
+    use mir::{Impl, List, Method, Term};
+    let id = ItemId::root("Impl");
+    let functions = [ItemId::root("first"), ItemId::root("second")];
+    let methods = [
+        Method { function: functions[0], arguments: List::empty() },
+        Method { function: functions[1], arguments: List::empty() },
+    ];
+    let mut items = ItemMap::new(CompilationConfig::default());
+    items.insert(id, &Declaration::Impl(Impl {
+        trait_id: ItemId::root("Trait"),
+        generics: Generics { parameter_count: 2, terms: List::empty() },
+        parts: List::new(&[1, 0]),
+        methods: List::new(&methods),
+        constants: List::empty(),
+    }));
+    let mut types = Types::new(&items);
+    let args = [Concrete::scalar(Ty::Bool), Concrete::scalar(Ty::Usize)];
+    let terms = [Term::Impl(id, List::new(&[0, 1]))];
+    let generics = Generics { parameter_count: 2, terms: List::new(&terms) };
+    let env = types.instantiate(&generics, &args).unwrap();
+    let witness = env.resolve(Ty::Term(2)).unwrap();
+    let mut interner = Interner::new();
+    let table = encode_table(&mut types, witness, &mut interner).unwrap();
+    assert_eq!(table.bytes.len(), 48);
+    assert_eq!(table.relocs.len(), 4);
+    for i in 0..2usize {
+        let method = table.relocs[2 * i];
+        let part = table.relocs[2 * i + 1];
+        assert_eq!(method.offset, 16 * i as u64);
+        assert_eq!(method.target.kind, KIND_DESCRIPTOR);
+        assert_eq!(method.addend, 8);
+        assert!(interner.callees[method.target.id as usize].id == functions[i]);
+        assert_eq!(part.offset, 16 * i as u64 + 8);
+        assert_eq!(part.target.kind, KIND_TABLE);
+        assert_eq!(part.addend, 0);
+        assert!(interner.tables[part.target.id as usize] == args[1 - i]);
+    }
 }

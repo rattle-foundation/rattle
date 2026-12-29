@@ -3,6 +3,8 @@
 
 //! Monomorphizing ARM64 MIR function code generator.
 
+ghost { from RattleLemmas.Results use IfOk, IfErr };
+
 use crate::arm64::*;
 use crate::buf::*;
 use crate::data::Interner;
@@ -57,6 +59,18 @@ pub(crate) fn refuse_missing(op: BinaryOp) -> Result<(), Stop> {
     }
 }
 
+/// ToBitmask returns one u64. The shift instruction would use bit zero again for lane 64.
+pub(crate) fn bitmask_count(count: u64) -> Result<u32, Stop>
+    ensures exact { IfOk result λ it. it ≡ count }
+    ensures bound { IfOk result λ it. it ≤ 64 }
+    ensures refused { IfErr result λ why. (count ≤ 64) → ⊥ }
+{
+    if count > 64 {
+        return Err(unsupported("arm64: ToBitmask takes at most 64 lanes"));
+    }
+    Ok(count as u32)
+}
+
 /// The width of an atomic access. Sixteen bytes need `ldxp`/`stxp` or `casp`, which nothing here writes, and
 /// `Width::from_bytes` would make them eight, so the high half would be neither read nor written.
 pub(crate) fn atomic_width(bytes: u64) -> Result<Width, Stop> {
@@ -64,6 +78,25 @@ pub(crate) fn atomic_width(bytes: u64) -> Result<Width, Stop> {
         return Err(unsupported("arm64: an atomic access of more than eight bytes is not implemented"));
     }
     Ok(Width::from_bytes(bytes))
+}
+
+/// The shift count is masked by the width minus one. Each lane must fit a register and have a power-of-two width.
+pub(crate) fn funnel_bits(bytes: u64) -> Result<u32, Stop>
+    ensures width { IfOk result λ it. it ≡ bytes * 8 }
+    ensures bounds { IfOk result λ it. (8 ≤ it) × (it ≤ 64) }
+    ensures supported { IfOk result λ it. (bytes ≡ 1) ⊎ (bytes ≡ 2) ⊎ (bytes ≡ 4) ⊎ (bytes ≡ 8) }
+    ensures byte { IfErr result λ why. (bytes ≡ 1) → ⊥ }
+    ensures half { IfErr result λ why. (bytes ≡ 2) → ⊥ }
+    ensures word { IfErr result λ why. (bytes ≡ 4) → ⊥ }
+    ensures double { IfErr result λ why. (bytes ≡ 8) → ⊥ }
+{
+    match bytes {
+        1 => Ok(8),
+        2 => Ok(16),
+        4 => Ok(32),
+        8 => Ok(64),
+        _ => Err(unsupported("arm64: unsupported funnel shift width")),
+    }
 }
 
 /// Puts in X0 the index of the variant whose tag is at `[base + at]`, or that of the `untagged` one if no variant has
@@ -167,6 +200,22 @@ pub(crate) struct Home {
     pub(crate) align: u64,
     pub(crate) ty: Concrete,
     pub(crate) is_word: bool,
+}
+
+/// Bit position within the selected word of an unsigned integer mask.
+pub(crate) fn packed_shift(lane: u64) -> Result<u32, Stop>
+    ensures low { IfOk result λ it. (lane < 64) → it ≡ lane }
+    ensures high { IfOk result λ it. (64 ≤ lane) → it + 64 ≡ lane }
+    ensures fits { IfOk result λ it. it < 64 }
+    ensures refused { IfErr result λ why. (lane < 128) → ⊥ }
+{
+    if lane < 64 {
+        return Ok(lane as u32);
+    }
+    if lane < 128 {
+        return Ok((lane - 64) as u32);
+    }
+    Err(unsupported("arm64: packed mask exceeds 128 bits"))
 }
 
 /// How near SP a home goes in optimized code: the higher the rank, the nearer. A load or store reaches a home
@@ -327,6 +376,18 @@ fn low_half(bits: u128) -> u64 {
     (bits & 0xFFFF_FFFF_FFFF_FFFF) as u64
 }
 
+/// A field at byte offset `field` in a home starting at FP - depth.
+pub(crate) fn wide_field_offset(depth: u64, field: u64) -> Result<i64, Stop>
+    ensures displacement { IfOk result λ it. it ≡ pos field -ℤ pos depth }
+    ensures bounds { IfOk result λ it. (field ≤ depth) × (depth < 2 ^ 62) }
+    ensures refused { IfErr result λ why. (depth < 2 ^ 62) → (field ≤ depth) → ⊥ }
+{
+    if depth >= MAX_FRAME || field > depth {
+        return Err(unsupported("arm64: wide result field outside the frame"));
+    }
+    Ok(0i64.wrapping_sub((depth - field) as i64))
+}
+
 fn neg_off(d: u64) -> i64 {
     0i64.wrapping_sub(d as i64)
 }
@@ -341,6 +402,20 @@ fn align_up(v: u64, align: u64) -> u64 {
     } else {
         v.saturating_add(a.wrapping_sub(rem))
     }
+}
+
+/// Byte displacement from the start of a SIMD value.
+pub(crate) fn lane_offset(index: u64, stride: u64) -> Result<i64, Stop>
+    ensures exact { IfOk result λ it. it ≡ pos (index * stride) }
+    ensures fits { IfOk result λ it. index * stride < 2 ^ 63 }
+    ensures refused { IfErr result λ why. (index * stride < 2 ^ 63) → ⊥ }
+{
+    if let Some(bytes) = index.checked_mul(stride) {
+        if bytes < 1u64 << 63 {
+            return Ok(bytes as i64);
+        }
+    }
+    Err(unsupported("arm64: vector lane offset out of range"))
 }
 
 /// The depth of a slot of `size` bytes below `depth`. `measure_body` and the emitter both ask here, since a slot
@@ -1694,6 +1769,8 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     Some(s) => (s.offset(0, 0).unwrap_or(0), s.offset(0, 1).unwrap_or(8)),
                     None => (0, 8),
                 };
+                let first = wide_field_offset(h.depth, o0)?;
+                let second = wide_field_offset(h.depth, o1)?;
                 if matches!(ity, IntTy::U128 | IntTy::I128) {
                     let signed = ity.is_signed();
                     self.load_128(a, X0, X1);
@@ -1727,9 +1804,9 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                 self.b.emit(cmp_imm(X6, 0));
                                 self.b.emit(cset(X6, Cond::Ne));
                             }
-                            self.b.store_at(Width::B64, X4, FP, neg_off(h.depth).wrapping_add(o0 as i64));
-                            self.b.store_at(Width::B64, X5, FP, neg_off(h.depth).wrapping_add(o0 as i64).wrapping_add(8));
-                            self.b.store_at(Width::B8, X6, FP, neg_off(h.depth).wrapping_add(o1 as i64));
+                            self.b.store_at(Width::B64, X4, FP, first);
+                            self.b.store_at(Width::B64, X5, FP, first.wrapping_add(8));
+                            self.b.store_at(Width::B8, X6, FP, second);
                         }
                         mir::WideOp::OverflowingSub => {
                             if let Some(&borrow_op) = ops.get(2) {
@@ -1758,9 +1835,9 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                 self.b.emit(cset(X9, Cond::Lo));
                                 self.b.emit(orr_reg(X6, X6, X9));
                             }
-                            self.b.store_at(Width::B64, X4, FP, neg_off(h.depth).wrapping_add(o0 as i64));
-                            self.b.store_at(Width::B64, X5, FP, neg_off(h.depth).wrapping_add(o0 as i64).wrapping_add(8));
-                            self.b.store_at(Width::B8, X6, FP, neg_off(h.depth).wrapping_add(o1 as i64));
+                            self.b.store_at(Width::B64, X4, FP, first);
+                            self.b.store_at(Width::B64, X5, FP, first.wrapping_add(8));
+                            self.b.store_at(Width::B8, X6, FP, second);
                         }
                         mir::WideOp::OverflowingMul => {
                             emit_mul_256(&mut self.b, signed);
@@ -1776,9 +1853,9 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                 self.b.emit(cmp_imm(X10, 0));
                                 self.b.emit(cset(X9, Cond::Ne));
                             }
-                            self.b.store_at(Width::B64, X4, FP, neg_off(h.depth).wrapping_add(o0 as i64));
-                            self.b.store_at(Width::B64, X5, FP, neg_off(h.depth).wrapping_add(o0 as i64).wrapping_add(8));
-                            self.b.store_at(Width::B8, X9, FP, neg_off(h.depth).wrapping_add(o1 as i64));
+                            self.b.store_at(Width::B64, X4, FP, first);
+                            self.b.store_at(Width::B64, X5, FP, first.wrapping_add(8));
+                            self.b.store_at(Width::B8, X9, FP, second);
                         }
                         mir::WideOp::WideningMul => {
                             emit_mul_256(&mut self.b, signed);
@@ -1810,10 +1887,10 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                     self.b.emit(adc_reg(X7, X7, XZR));
                                 }
                             }
-                            self.b.store_at(Width::B64, X4, FP, neg_off(h.depth).wrapping_add(o0 as i64));
-                            self.b.store_at(Width::B64, X5, FP, neg_off(h.depth).wrapping_add(o0 as i64).wrapping_add(8));
-                            self.b.store_at(Width::B64, X6, FP, neg_off(h.depth).wrapping_add(o1 as i64));
-                            self.b.store_at(Width::B64, X7, FP, neg_off(h.depth).wrapping_add(o1 as i64).wrapping_add(8));
+                            self.b.store_at(Width::B64, X4, FP, first);
+                            self.b.store_at(Width::B64, X5, FP, first.wrapping_add(8));
+                            self.b.store_at(Width::B64, X6, FP, second);
+                            self.b.store_at(Width::B64, X7, FP, second.wrapping_add(8));
                         }
                         mir::WideOp::WideningCarrylessMul => {
                             // 128x128 carryless multiply: A=(X0,X1), B=(X2,X3) -> low=(X4,X5), high=(X6,X7)
@@ -1855,10 +1932,10 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             self.b.emit(lsl_imm(X0, X0, 1));
                             self.b.emit(sub_imm(X12, X12, 1));
                             self.b.cbnz(X12, lp);
-                            self.b.store_at(Width::B64, X4, FP, neg_off(h.depth).wrapping_add(o0 as i64));
-                            self.b.store_at(Width::B64, X5, FP, neg_off(h.depth).wrapping_add(o0 as i64).wrapping_add(8));
-                            self.b.store_at(Width::B64, X6, FP, neg_off(h.depth).wrapping_add(o1 as i64));
-                            self.b.store_at(Width::B64, X7, FP, neg_off(h.depth).wrapping_add(o1 as i64).wrapping_add(8));
+                            self.b.store_at(Width::B64, X4, FP, first);
+                            self.b.store_at(Width::B64, X5, FP, first.wrapping_add(8));
+                            self.b.store_at(Width::B64, X6, FP, second);
+                            self.b.store_at(Width::B64, X7, FP, second.wrapping_add(8));
                         }
                     }
                 } else {
@@ -1884,8 +1961,8 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     } else {
                         Width::B8
                     };
-                    self.b.store_at(w0, X0, FP, neg_off(h.depth).wrapping_add(o0 as i64));
-                    self.b.store_at(w1, X2, FP, neg_off(h.depth).wrapping_add(o1 as i64));
+                    self.b.store_at(w0, X0, FP, first);
+                    self.b.store_at(w1, X2, FP, second);
                 }
             }
             Intrinsic::Select(_) => {
@@ -2208,7 +2285,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         }
                         self.store_128(to, X0, X1);
                     } else {
-                        let bits = (h.size.wrapping_mul(8)) as u32;
+                        let bits = funnel_bits(h.size)?;
                         self.load_word(hi, X0);
                         self.load_word(lo, X1);
                         self.load_word(sh, X2);
@@ -2276,6 +2353,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             VectorOp::ToBitmask(mask_op) => {
                 let mty = self.operand_ty(*mask_op)?;
                 if let View::Simd(lane_ty, count) = self.types.view(mty) {
+                    let count = bitmask_count(count)?;
                     let lsz = self.types.layout(lane_ty).map(|l| l.size()).unwrap_or(1);
                     let is_bool = matches!(self.types.view(lane_ty), View::Scalar(Ty::Bool));
                     let sign_shift = if is_bool {
@@ -2284,16 +2362,16 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         (lsz.wrapping_mul(8).wrapping_sub(1)) as u32
                     };
                     self.b.emit(movz(X0, 0, 0));
-                    let mut i: u64 = 0;
+                    let mut i: u32 = 0;
                     while i < count {
-                        self.load_lane(*mask_op, i, X9)?;
+                        self.load_lane(*mask_op, i as u64, X9)?;
                         if sign_shift > 0 {
                             self.b.emit(lsr_imm(X9, X9, sign_shift));
                         }
                         self.b.emit(movz(X10, 1, 0));
                         self.b.emit(and_reg(X9, X9, X10));
                         if i > 0 {
-                            self.b.emit(lsl_imm(X9, X9, i as u32));
+                            self.b.emit(lsl_imm(X9, X9, i));
                         }
                         self.b.emit(orr_reg(X0, X0, X9));
                         i = i.wrapping_add(1);
@@ -2307,7 +2385,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     let lw = Width::from_bytes(lsz);
                     let mut i: u64 = 0;
                     while i < count {
-                        let off = i.wrapping_mul(lsz) as i64;
+                        let off = lane_offset(i, lsz)?;
                         self.emit_mask_lane_cond(mask, i)?;
                         self.load_lane(*a_op, i, X1)?;
                         self.load_lane(*b_op, i, X2)?;
@@ -2325,7 +2403,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     let lw = Width::from_bytes(lsz);
                     let mut i: u64 = 0;
                     while i < count {
-                        let off = i.wrapping_mul(lsz) as i64;
+                        let off = lane_offset(i, lsz)?;
                         match inner {
                             Rvalue::Operand(splat_op) => {
                                 self.load_lane(*splat_op, i, X0)?;
@@ -2403,7 +2481,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                         if let (Some(&hi), Some(&lo), Some(&sh)) =
                                             (ops.get(0), ops.get(1), ops.get(2))
                                         {
-                                            let bits = lsz.wrapping_mul(8) as u32;
+                                            let bits = funnel_bits(lsz)?;
                                             self.load_lane(hi, i, X0)?;
                                             self.load_lane(lo, i, X1)?;
                                             self.load_lane(sh, i, X2)?;
@@ -2466,7 +2544,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     while i < count {
                         self.b.load_imm(X0, i);
                         self.b
-                            .store_at(lw, X0, FP, neg_off(h.depth).wrapping_add((i.wrapping_mul(lsz)) as i64));
+                            .store_at(lw, X0, FP, neg_off(h.depth).wrapping_add(lane_offset(i, lsz)?));
                         i = i.wrapping_add(1);
                     }
                 }
@@ -2494,7 +2572,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         } else {
                             self.load_lane(*second, idx.wrapping_sub(fcount), X0)?;
                         }
-                        self.b.store_at(lw, X0, SP, (i.wrapping_mul(lsz)) as i64);
+                        self.b.store_at(lw, X0, SP, lane_offset(i, lsz)?);
                         i = i.wrapping_add(1);
                     }
                     if h.size > 0 {
@@ -2548,7 +2626,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         self.b.load_at(lw, X0, X10, 0);
 
                         self.b.bind(got_lane);
-                        self.b.store_at(lw, X0, SP, (i.wrapping_mul(lsz)) as i64);
+                        self.b.store_at(lw, X0, SP, lane_offset(i, lsz)?);
                         i = i.wrapping_add(1);
                     }
                     if h.size > 0 {
@@ -2602,7 +2680,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         self.b.emit(movz(X0, 0, 0));
 
                         self.b.bind(got_lane);
-                        self.b.store_at(lw, X0, SP, (i.wrapping_mul(lsz)) as i64);
+                        self.b.store_at(lw, X0, SP, lane_offset(i, lsz)?);
                         i = i.wrapping_add(1);
                     }
                     if h.size > 0 {
@@ -2621,7 +2699,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         self.emit_mask_lane_cond(mask, i)?;
                         self.b.emit(cmp_imm(X0, 0));
                         self.b.emit(cset(X0, Cond::Ne));
-                        self.b.store_at(Width::B8, X0, FP, neg_off(h.depth).wrapping_add(i as i64));
+                        self.b.store_at(Width::B8, X0, FP, neg_off(h.depth).wrapping_add(lane_offset(i, 1)?));
                         i = i.wrapping_add(1);
                     }
                 }
@@ -2632,7 +2710,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     let lw = Width::from_bytes(lsz);
                     let mut i: u64 = 0;
                     while i < count {
-                        let off = i.wrapping_mul(lsz) as i64;
+                        let off = lane_offset(i, lsz)?;
                         let inactive = self.b.new_label();
                         let got = self.b.new_label();
                         self.emit_mask_lane_cond(mask, i)?;
@@ -2654,7 +2732,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     let lw = Width::from_bytes(lsz);
                     let mut i: u64 = 0;
                     while i < count {
-                        let off = i.wrapping_mul(lsz) as i64;
+                        let off = lane_offset(i, lsz)?;
                         let inactive = self.b.new_label();
                         let got = self.b.new_label();
                         self.emit_mask_lane_cond(mask, i)?;
@@ -2677,7 +2755,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     let lw = Width::from_bytes(lsz);
                     let mut i: u64 = 0;
                     while i < count {
-                        let off = i.wrapping_mul(lsz) as i64;
+                        let off = lane_offset(i, lsz)?;
                         let skip = self.b.new_label();
                         self.emit_mask_lane_cond(mask, i)?;
                         self.b.cbz(X0, skip);
@@ -2741,7 +2819,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             let lsz = self.types.layout(lane_ty).map(|l| l.size()).unwrap_or(1);
             let lw = Width::from_bytes(lsz);
             self.b
-                .load_at(lw, dst, FP, neg_off(lh.depth).wrapping_add((lane.wrapping_mul(lsz)) as i64));
+                .load_at(lw, dst, FP, neg_off(lh.depth).wrapping_add(lane_offset(lane, lsz)?));
         } else {
             self.load_word(op, dst);
         }
@@ -2763,8 +2841,24 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 self.b.emit(lsr_imm(X0, X0, (lsz.wrapping_mul(8).wrapping_sub(1)) as u32));
             }
             Mask::SetBits(op) => {
-                self.load_word(op, X0);
-                self.b.emit(lsr_imm(X0, X0, lane as u32));
+                let shift = packed_shift(lane)?;
+                if lane < 64 {
+                    self.load_word(op, X0);
+                } else {
+                    // A register shift selects a bit within one word, not the word itself.
+                    match op {
+                        Operand::Copy(local) => {
+                            let h = self.home(local);
+                            if h.size != 16 {
+                                return Err(unsupported("arm64: packed mask has no high word"));
+                            }
+                            self.b.load_at(Width::B64, X0, FP, neg_off(h.depth).wrapping_add(8));
+                        }
+                        Operand::WideConstant(_, bits) => self.b.load_imm(X0, low_half(bits >> 64)),
+                        Operand::Constant(_, _) => self.b.emit(movz(X0, 0, 0)),
+                    }
+                }
+                self.b.emit(lsr_imm(X0, X0, shift));
                 self.b.emit(movz(X9, 1, 0));
                 self.b.emit(and_reg(X0, X0, X9));
             }

@@ -2860,7 +2860,7 @@ fn to_c(types: &mut Types<'_>, c: Concrete) -> Concrete {
 /// Detect an AAPCS64 Homogeneous Floating-Point Aggregate (1..=4 fields all of `f32` or all of `f64`,
 /// packed without non-float fields or padding). Assumes `types.layout(root)` has already succeeded.
 #[partial]
-fn detect_hfa(types: &mut Types<'_>, root: Concrete, total_size: u64) -> Option<(bool, usize)> {
+fn detect_hfa(types: &mut Types<'_>, root: Concrete, total_size: u64) -> Option<(bool, u32)> {
     if total_size == 0 || total_size > 32 {
         return None;
     }
@@ -2870,7 +2870,7 @@ fn detect_hfa(types: &mut Types<'_>, root: Concrete, total_size: u64) -> Option<
     let mut stack: Vec<(u64, Concrete)> = Vec::new();
     stack.push((0, root));
     let mut is_double_opt: Option<bool> = None;
-    let mut count: usize = 0;
+    let mut count: u32 = 0;
 
     while let Some((off, ty)) = stack.pop() {
         let sz = match types.layout(ty) {
@@ -3180,8 +3180,8 @@ pub fn emit_foreign_adapter(
         } else if let Some((is_double, count)) = detect_hfa(types, concrete, sz) {
             let elem_sz: u64 = if is_double { 8 } else { 4 };
             let elem_w = if is_double { Width::B64 } else { Width::B32 };
-            if nsrn.wrapping_add(count as u32) <= 8 {
-                let mut k: usize = 0;
+            if nsrn.wrapping_add(count) <= 8 {
+                let mut k: u32 = 0;
                 while k < count {
                     let src = if param_is_word {
                         if k == 0 {
@@ -3200,13 +3200,13 @@ pub fn emit_foreign_adapter(
                         }
                     };
                     actions.push(CArgAction::FpReg {
-                        dst_v: nsrn.wrapping_add(k as u32),
+                        dst_v: nsrn.wrapping_add(k),
                         is_double,
                         src,
                     });
                     k = k.wrapping_add(1);
                 }
-                nsrn = nsrn.wrapping_add(count as u32);
+                nsrn = nsrn.wrapping_add(count);
             } else {
                 nsrn = 8;
                 let align = if in_slots { elem_sz.max(8) } else { elem_sz };
@@ -3460,9 +3460,9 @@ pub fn emit_foreign_adapter(
                 }
             } else {
                 b.load_at(Width::B64, X9, FP, -8);
-                let mut k: usize = 0;
+                let mut k: u32 = 0;
                 while k < count {
-                    b.emit(fmov_to_gpr(is_double, X10, k as u32));
+                    b.emit(fmov_to_gpr(is_double, X10, k));
                     b.store_at(elem_w, X10, X9, (k as i64).wrapping_mul(elem_sz as i64));
                     k = k.wrapping_add(1);
                 }
@@ -3866,7 +3866,7 @@ enum EntryParamAction {
     SliceBuf { r_idx: usize, buf_depth: u64, ptr_src: CInLoc, len_src: CInLoc },
     SmallBuf { r_idx: usize, buf_depth: u64, src: CInLoc, size: u64 },
     PairGprBuf { r_idx: usize, buf_depth: u64, lo_gpr: u32, hi_gpr: u32, size: u64 },
-    HfaRegBuf { r_idx: usize, buf_depth: u64, first_v: u32, count: usize, is_double: bool },
+    HfaRegBuf { r_idx: usize, buf_depth: u64, first_v: u32, count: u32, is_double: bool },
     StackAddr { r_idx: usize, c_stack_off: u64 },
     DirectPtr { r_idx: usize, src: CInLoc },
 }
@@ -4045,9 +4045,9 @@ pub fn emit_export_trampoline(
         } else if let Some((is_double, count)) = detect_hfa(types, concrete, sz) {
             let elem_sz: u64 = if is_double { 8 } else { 4 };
             let elem_w = if is_double { Width::B64 } else { Width::B32 };
-            if nsrn.wrapping_add(count as u32) <= 8 {
+            if nsrn.wrapping_add(count) <= 8 {
                 let first_v = nsrn;
-                nsrn = nsrn.wrapping_add(count as u32);
+                nsrn = nsrn.wrapping_add(count);
                 if param_is_word {
                     if count == 1 {
                         actions.push(EntryParamAction::Word {
@@ -4277,13 +4277,13 @@ pub fn emit_export_trampoline(
                     let elem_sz: u64 = if is_double { 8 } else { 4 };
                     let elem_w = if is_double { Width::B64 } else { Width::B32 };
                     b.sub_const(X9, FP, buf_depth);
-                    let mut j: usize = 0;
+                    let mut j: u32 = 0;
                     while j < count {
                         b.load_at(
                             Width::B64,
                             X10,
                             FP,
-                            c_in_fp_fp_off(first_v.wrapping_add(j as u32)),
+                            c_in_fp_fp_off(first_v.wrapping_add(j)),
                         );
                         b.store_at(elem_w, X10, X9, (j as i64).wrapping_mul(elem_sz as i64));
                         j = j.wrapping_add(1);
@@ -4340,10 +4340,10 @@ pub fn emit_export_trampoline(
                 }
             } else {
                 b.sub_const(X9, FP, ret_buf_depth);
-                let mut j: usize = 0;
+                let mut j: u32 = 0;
                 while j < count {
                     b.load_at(elem_w, X10, X9, (j as i64).wrapping_mul(elem_sz as i64));
-                    b.emit(fmov_from_gpr(is_double, j as u32, X10));
+                    b.emit(fmov_from_gpr(is_double, j, X10));
                     j = j.wrapping_add(1);
                 }
             }

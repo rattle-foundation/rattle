@@ -126,6 +126,17 @@ pub(crate) fn extract_crossing(id: ItemId, st: &Static<'_>) -> Option<Crossing> 
     None
 }
 
+/// Stands in for the GOT slot in the cache key of an `extern "C" fn`'s adapter, which has none.
+const NO_GOT_SLOT: u32 = u32::MAX;
+
+/// A new symbol takes the next slot. Leave the last value for an adapter without a slot.
+fn import_slot(count: usize) -> Result<u32, String> {
+    if count >= NO_GOT_SLOT as usize {
+        return Err(String::from("arm64: no free import slot"));
+    }
+    Ok(count as u32)
+}
+
 /// Calls that cross between Rattle and C go through an adapter, in either direction.
 pub(crate) fn has_adapter(crossing: &Crossing) -> bool {
     matches!(crossing.role(), Role::Import | Role::ShimImport | Role::CallOfPointer | Role::Entry)
@@ -788,7 +799,7 @@ fn emit_program(
                 if let Some(&slot) = foreign_got_by_sym.get(&linux_sym) {
                     slot
                 } else {
-                    let slot = linux_imports.len() as u32;
+                    let slot = import_slot(linux_imports.len())?;
                     linux_imports.push(linux_sym.clone());
                     foreign_got_by_sym.insert(linux_sym, slot);
                     slot
@@ -812,7 +823,7 @@ fn emit_program(
                     } else {
                         1
                     };
-                    let slot = imports.len() as u32;
+                    let slot = import_slot(imports.len())?;
                     imports.push(DylibImport {
                         symbol: darwin_sym.clone(),
                         ordinal,

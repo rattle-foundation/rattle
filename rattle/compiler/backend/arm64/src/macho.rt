@@ -130,7 +130,7 @@ pub(crate) fn build_fixups(imports: &[DylibImport], data_seg_off: u64) -> Vec<u8
     let mut i: usize = 0;
     while i < imports.len() {
         if let Some(imp) = imports.get(i) {
-            offsets.push(symtab.len() as u32);
+            offsets.push(base::checked::to_u32(symtab.len()));
             symtab.extend_from_slice(imp.symbol.as_bytes());
             symtab.push(0);
         }
@@ -170,8 +170,9 @@ pub(crate) fn build_fixups(imports: &[DylibImport], data_seg_off: u64) -> Vec<u8
 
     let hdr_size: u32 = 32; // 28-byte header + 4-byte pad for 8-byte alignment
     let starts_off: u32 = hdr_size;
-    let imports_off: u32 = starts_off.wrapping_add(starts.len() as u32);
-    let symbols_off: u32 = imports_off.wrapping_add((imports.len() as u32).wrapping_mul(4));
+    let count = base::checked::to_u32(imports.len());
+    let imports_off = base::checked::to_u32(starts.len().saturating_add(starts_off as usize));
+    let symbols_off = base::checked::to_u32(imports.len().saturating_mul(4).saturating_add(imports_off as usize));
 
     let mut out = Vec::new();
     // dyld_chained_fixups_header (28 bytes) + 4 pad bytes = 32 bytes
@@ -179,7 +180,7 @@ pub(crate) fn build_fixups(imports: &[DylibImport], data_seg_off: u64) -> Vec<u8
     push_u32(&mut out, starts_off);
     push_u32(&mut out, imports_off);
     push_u32(&mut out, symbols_off);
-    push_u32(&mut out, imports.len() as u32);
+    push_u32(&mut out, count);
     push_u32(&mut out, 1); // DYLD_CHAINED_IMPORT
     push_u32(&mut out, 0); // symbols_format = 0 (uncompressed)
     push_u32(&mut out, 0); // alignment pad

@@ -24,7 +24,7 @@ use crate::linux_runtime::{self, linux_base_imports};
 use crate::macho::{self, LayoutOffsets};
 use crate::runtime::{self, rt_key};
 use crate::{
-    Arm64Cpu, Arm64Os, align_up, extract_crossing, has_adapter, has_pointer, is_all_zero, push_u64_le,
+    Arm64Cpu, Arm64Os, NO_GOT_SLOT, align_up, extract_crossing, has_adapter, has_pointer, is_all_zero, push_u64_le,
     thread_end_callee,
 };
 use base::ItemId;
@@ -35,6 +35,18 @@ use limits::CompilationConfig;
 use mir::{Declaration, Generics, List, PackedDeclaration, PackedFunction, Term, TermBuf, Ty};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+/// A new entry needs room for the length after the push, as in IdVec::push.
+fn next_canonical_id(count: usize) -> u32
+    ensures exact { result ≡ count }
+    ensures room { result + 1 ≤ 4294967295 }
+{
+    let index = base::checked::to_u32(count);
+    if index >= limits::MAX_IDS {
+        base::table_is_full();
+    }
+    index
+}
 
 /// Table-independent structural representation of a `layout::Concrete` handle.
 #[derive(Clone, PartialEq, Eq, Hash, Drop)]
@@ -76,7 +88,7 @@ impl CanonTypes {
         if let Some(&id) = self.map.get(&node) {
             return id;
         }
-        let id = self.nodes.len() as u32;
+        let id = next_canonical_id(self.nodes.len());
         self.nodes.push(node.clone());
         self.map.insert(node, id);
         id
@@ -287,7 +299,7 @@ impl CanonCallees {
         if let Some(&ccid) = self.map.get(&key) {
             return ccid;
         }
-        let ccid = self.items.len() as u32;
+        let ccid = next_canonical_id(self.items.len());
         self.items.push(key.clone());
         self.map.insert(key, ccid);
         ccid
@@ -318,7 +330,7 @@ impl CanonSyscalls {
         if let Some(&sid) = self.map.get(&s) {
             return sid;
         }
-        let sid = self.names.len() as u32;
+        let sid = next_canonical_id(self.names.len());
         self.names.push(s.clone());
         self.map.insert(s, sid);
         sid
@@ -605,9 +617,6 @@ pub struct Arm64Incremental {
     adapter_cache: HashMap<(u64, u32), CachedCode>,
 }
 
-/// Stands in for the GOT slot in the cache key of an `extern "C" fn`'s adapter, which has none.
-const NO_GOT_SLOT: u32 = u32::MAX;
-
 const ZERO_PAGE: [u8; 4096] = [0u8; 4096];
 
 #[partial]
@@ -663,6 +672,14 @@ fn ensure_opt_slot<T: Drop>(v: &mut Vec<Option<T>>, idx: usize) {
     }
 }
 
+/// A cached fixup names the first byte of a four-byte instruction.
+pub(crate) fn fixup_byte_offset(word: usize) -> Result<u32, String> {
+    if word > 0x3FFF_FFFF {
+        return Err(String::from("arm64: fixup byte offset does not fit in 32 bits"));
+    }
+    Ok((word as u32).wrapping_mul(4))
+}
+
 /// Convert a hand-written runtime `CodeBuf` (which references only `KIND_RUNTIME`, optionally one function,
 /// `function_ccid`, and an adapter itself) into a `CachedCode`.
 #[partial]
@@ -692,7 +709,7 @@ fn encode_buf(buf: &CodeBuf, function: CanonTarget) -> Result<CachedCode, String
                 return Err(format!("arm64: a routine names an item of kind {}", fix.target.kind));
             };
             fixups.push(CanonFixup {
-                byte_off: (fix.word_idx as u32).wrapping_mul(4),
+                byte_off: fixup_byte_offset(fix.word_idx)?,
                 target,
                 kind: fix.kind,
             });
@@ -722,7 +739,7 @@ pub(crate) fn encode_plain_stub(buf: &CodeBuf) -> Result<CachedCode, String> {
                 return Err(format!("arm64: a routine names an item of kind {}", fix.target.kind));
             }
             fixups.push(CanonFixup {
-                byte_off: (fix.word_idx as u32).wrapping_mul(4),
+                byte_off: fixup_byte_offset(fix.word_idx)?,
                 target: CanonTarget::Runtime(fix.target.id),
                 kind: fix.kind,
             });
@@ -821,7 +838,7 @@ fn translate_code_buf(
             )?;
             seen_targets.insert(target);
             fixups.push(CanonFixup {
-                byte_off: (fix.word_idx as u32).wrapping_mul(4),
+                byte_off: fixup_byte_offset(fix.word_idx)?,
                 target,
                 kind: fix.kind,
             });
@@ -2018,7 +2035,7 @@ impl Arm64Incremental {
                         if let Some(&slot) = foreign_got_by_sym.get(&linux_sym) {
                             slot
                         } else {
-                            let slot = linux_imports.len() as u32;
+                            let slot = crate::import_slot(linux_imports.len())?;
                             linux_imports.push(linux_sym.clone());
                             foreign_got_by_sym.insert(linux_sym, slot);
                             slot
@@ -2042,7 +2059,7 @@ impl Arm64Incremental {
                             } else {
                                 1
                             };
-                            let slot = imports.len() as u32;
+                            let slot = crate::import_slot(imports.len())?;
                             imports.push(DylibImport {
                                 symbol: darwin_sym.clone(),
                                 ordinal,
@@ -2521,4 +2538,29 @@ impl Arm64Incremental {
         );
         Ok(Some(image))
     }
+}
+
+#[test]
+fn canonical_ids_reuse_the_first_slot_for_the_same_key() {
+    let last = limits::MAX_IDS - 1;
+    assert_eq!(next_canonical_id(last as usize), last);
+    let mut types = CanonTypes::new();
+    let first = types.intern(CanonNode::Const(11));
+    let second = types.intern(CanonNode::Const(12));
+    assert_eq!(first, 0);
+    assert_eq!(second, 1);
+    assert_eq!(types.intern(CanonNode::Const(11)), first);
+    assert_eq!(types.len(), 2);
+
+    let mut callees = CanonCallees::new();
+    assert_eq!(callees.intern(ItemId::root("f"), vec![first]), 0);
+    assert_eq!(callees.intern(ItemId::root("f"), vec![second]), 1);
+    assert_eq!(callees.intern(ItemId::root("f"), vec![first]), 0);
+    assert_eq!(callees.len(), 2);
+
+    let mut calls = CanonSyscalls::new();
+    assert_eq!(calls.intern("read"), 0);
+    assert_eq!(calls.intern("write"), 1);
+    assert_eq!(calls.intern("read"), 0);
+    assert_eq!(calls.len(), 2);
 }
