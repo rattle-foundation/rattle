@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import unittest
 import urllib.request
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -146,6 +147,25 @@ class Install(Case):
                              ("c/std/._std.rti", b"x", 0o644)])
         found = sorted(p.name for p in self.folder().rglob("*") if p.is_file())
         self.assertEqual(found, [".rattle-toolchain.json", "rattle", "std.rti"])
+
+    def test_what_finder_and_the_zip_of_macos_add_is_left_out(self):
+        """`ditto` writes an entry for the folder __MACOSX itself. It isn't a second folder beside the package's.
+        What only looks like these names is installed."""
+        inside = [("__MACOSX2/" + n, d, b) for n, d, b in (*FILES, (".DS_Store2", b"", 0o644), ("__MACOSX/f", b"", 0o644))]
+        self.install("tar", [(".DS_Store", b"x", 0o644), *inside, ("__MACOSX2/std/.DS_Store", b"x", 0o644)])
+        path = self.base / "mac.zip"
+        with zipfile.ZipFile(path, "w") as out:
+            for name, data, bits in inside:
+                entry = zipfile.ZipInfo(name)
+                entry.external_attr = (0o100000 | bits) << 16
+                out.writestr(entry, data)
+            for name in ("__MACOSX/", "__MACOSX/__MACOSX2/", "__MACOSX/__MACOSX2/._rattle", ".DS_Store"):
+                out.writestr(name, b"")
+        self.tc("install", "zip", str(path), "--sha256", hashlib.sha256(path.read_bytes()).hexdigest())
+        for name in ("tar", "zip"):
+            found = sorted(p.name for p in self.folder(name).rglob("*") if p.is_file())
+            self.assertEqual(found, [".DS_Store2", ".rattle-toolchain.json", "f", "rattle", "std.rti"], name)
+            self.assertEqual(sorted(p.name for p in self.folder(name).iterdir() if p.is_dir()), ["__MACOSX", "std"], name)
 
     def test_another_sha256_installs_nothing(self):
         path, sha = self.archive()

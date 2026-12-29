@@ -16626,8 +16626,8 @@ def _unpack_tar(archive, stage):
             name = member.name.removeprefix("./")
             if member.isdir() and name in ("", "."):
                 continue
-            if name.rpartition("/")[2].startswith("._"):
-                continue  # macOS's tar writes a file's attributes as an entry ._NAME
+            if name.rpartition("/")[2].startswith("._") or name.rpartition("/")[2] == ".DS_Store":
+                continue  # macOS's tar writes a file's attributes as an entry ._NAME, and Finder leaves .DS_Store
             if not _toolchain_path_ok(name):
                 raise ValueError("the entry %s has a path that is not allowed" % q(name))
             if member.issym():
@@ -16665,7 +16665,7 @@ def _unpack_zip(archive, stage):
             name = name.rstrip("/") if is_dir else name
             if is_dir and name in ("", "."):
                 continue
-            if name.rpartition("/")[2] == ".DS_Store" or name.startswith("__MACOSX/"):
+            if name.rpartition("/")[2] == ".DS_Store" or name.partition("/")[0] == "__MACOSX":
                 continue  # what the zip of macOS adds
             kind = (info.external_attr >> 16) & 0o170000
             if info.flag_bits & 0x1:
