@@ -12,6 +12,7 @@ use crate::ops::*;
 use crate::runtime::{is_word_type, rt_key};
 use base::ItemId;
 use layout::{Concrete, Environment, Types, View};
+use limits::CompilationConfig;
 use mir::{
     AbortKind, Arm, BinaryOp, Body, BulkOp, Declaration, Entry, Format, Function, FunctionRef,
     GenericArg, Generics, ImplConstant, IntTy, Intrinsic, Local, Mask, Operand, Place, Preorder, Projection, Rvalue,
@@ -19,7 +20,7 @@ use mir::{
 };
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// Why a function, or one statement of it, has no code.
 #[derive(Drop)]
@@ -3417,32 +3418,37 @@ impl<'a, 'b> FnCtx<'a, 'b> {
     }
 }
 
-/// Twice the depth at which a layout gives up. A function whose arguments nest deeper runs out of room as it
-/// starts, as on x86-64, so recursion at ever deeper types compiles.
-const MAX_NESTING: usize = 256;
+/// How deep a function's arguments may nest: twice the depth at which a layout gives up, as REFERENCE.md says. A
+/// function whose arguments nest deeper only ends the program. It names no deeper type, so a recursion that makes ever
+/// deeper ones comes to an end here.
+fn most_nesting(limits: CompilationConfig) -> usize {
+    (limits.max_type_depth() as usize).saturating_mul(2)
+}
 
 /// How often one function's code may be repeated for the witnesses of openings inside one another.
 const MAX_COPIES: u64 = 1 << 16;
 
-fn nests_past(types: &Types<'_>, arguments: &[Concrete], most: usize) -> bool {
-    let mut level: Vec<Concrete> = arguments.to_vec();
-    let mut depth = 0;
-    while !level.is_empty() {
-        if depth > most {
-            return true;
+/// How deep the parts of a type nest: 0 if it has none. `known` keeps the answer for each type, since a recursion at
+/// ever deeper types asks for one that holds all those before it.
+fn nesting_of(types: &Types<'_>, ty: Concrete, known: &mut HashMap<Concrete, usize>) -> usize {
+    let mut pending = vec![ty];
+    while let Some(&top) = pending.last() {
+        if known.contains_key(&top) {
+            let _ = pending.pop();
+            continue;
         }
-        let mut below: Vec<Concrete> = Vec::new();
-        for &c in &level {
-            for part in types.arguments_of(c) {
-                if !below.contains(&part) {
-                    below.push(part);
-                }
+        let (mut nesting, asked) = (0usize, pending.len());
+        for part in types.arguments_of(top) {
+            match known.get(&part) {
+                Some(&below) => nesting = nesting.max(below.saturating_add(1)),
+                None => pending.push(part),
             }
         }
-        level = below;
-        depth = depth.wrapping_add(1);
+        if pending.len() == asked {
+            known.insert(top, nesting);
+        }
     }
-    false
+    known.get(&ty).copied().unwrap_or(0)
 }
 
 /// The most copies that `next_arm` makes of any statement in the body.
@@ -3475,13 +3481,16 @@ pub fn compile_function(
     armv80_atomics: bool,
     short_branches: bool,
     optimizes: bool,
+    limits: CompilationConfig,
 ) -> Result<CodeBuf, String> {
     interner.opened.clear();
     let mut b = CodeBuf::new();
     b.short_branches = short_branches;
-    if nests_past(types, generic_args, MAX_NESTING) {
-        b.jump_item(rt_key(RT_OVERFLOW));
-        return Ok(b);
+    for &argument in generic_args {
+        if nesting_of(types, argument, &mut interner.nestings) > most_nesting(limits) {
+            b.jump_item(rt_key(RT_OVERFLOW));
+            return Ok(b);
+        }
     }
     if copies_of(interner, &func.body) > MAX_COPIES {
         return Err(String::from("arm64: too many types can be behind the `dyn`s that are opened inside one another"));

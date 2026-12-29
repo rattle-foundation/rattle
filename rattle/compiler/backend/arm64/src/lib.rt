@@ -570,6 +570,7 @@ fn emit_program(
                 armv80_atomics,
                 short_branches,
                 optimizes,
+                limits,
             )?;
             let known = opening_of.get(&key.id).copied();
             let mut counts: Vec<(u64, usize)> = Vec::new();

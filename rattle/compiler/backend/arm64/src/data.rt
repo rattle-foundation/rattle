@@ -54,6 +54,8 @@ pub struct Interner {
     pub witnesses: HashMap<u64, Vec<Concrete>>,
     /// The traits whose tables the last compiled function opens.
     pub opened: Vec<u64>,
+    /// How deep the parts of a type nest, for each that was asked for.
+    pub nestings: HashMap<Concrete, usize>,
 }
 
 /// The most functions and data that a program can have, one for each list of types that something is used
@@ -81,6 +83,7 @@ impl Interner {
             queued: HashMap::new(),
             witnesses: HashMap::new(),
             opened: Vec::new(),
+            nestings: HashMap::new(),
         }
     }
 

@@ -1494,6 +1494,7 @@ impl Arm64Incremental {
         let mut openings: Vec<(u32, Vec<(u64, usize)>)> = Vec::new();
         let mut opening_of: HashMap<u32, usize> = HashMap::new();
         let mut witnesses: HashMap<u64, Vec<Concrete>> = HashMap::new();
+        let mut nestings: HashMap<Concrete, usize> = HashMap::new();
 
         let mut wi: usize = 0;
         loop {
@@ -1587,6 +1588,7 @@ impl Arm64Incremental {
                         let func = entry.pf.get();
                         let mut tmp = Interner::new();
                         tmp.witnesses = std::mem::take(&mut witnesses);
+                        tmp.nestings = std::mem::take(&mut nestings);
                         let buf = emit::compile_function(
                             &mut types,
                             &func,
@@ -1597,8 +1599,10 @@ impl Arm64Incremental {
                             short_branches,
                             // `-O3` takes neither `--incremental` nor `--watch`.
                             false,
+                            self.limits,
                         )?;
                         witnesses = std::mem::take(&mut tmp.witnesses);
+                        nestings = std::mem::take(&mut tmp.nestings);
                         let mut counts: Vec<(u64, usize)> = Vec::new();
                         for &trait_bits in &tmp.opened {
                             let count = witnesses.get(&trait_bits).map(|w| w.len()).unwrap_or(0);
