@@ -5998,8 +5998,9 @@ def cargo_dependency_help(folder, text):
 def exit_hint(code):
     """One note for the ways that a Rattle program ends that look like a crash and are not one: a panic
     is an illegal instruction, a division by zero a floating-point trap. None for any other end."""
+    # SIGBUS is 7 on Linux and 10 on a Mac.
     names = {-4: "ill", 0xC000001D: "ill", -8: "fpe", 0xC0000094: "fpe", -11: "segv", 0xC0000005: "segv",
-             -7: "segv"}
+             -10 if IS_MAC else -7: "segv"}
     kind = names.get(code if code < 0 else code & 0xFFFFFFFF)
     if kind == "ill":
         return ("note: a Rattle program stops with an illegal instruction when it panics: the line above "

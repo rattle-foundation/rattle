@@ -51,6 +51,13 @@ class ExitHint(unittest.TestCase):
         self.assertIn("panics", cargo_rattle.exit_hint(0xC000001D))
         self.assertIn("by zero", cargo_rattle.exit_hint(0xC0000094))
 
+    def test_a_bus_error_has_another_number_on_a_mac(self):
+        """There 7 is SIGEMT. On Linux 10 is SIGUSR1."""
+        for mac, bus, other in ((True, -10, -7), (False, -7, -10)):
+            with self.subTest(mac=mac), mock.patch.object(cargo_rattle, "IS_MAC", mac):
+                self.assertIn("used memory that is not its own", cargo_rattle.exit_hint(bus))
+                self.assertIsNone(cargo_rattle.exit_hint(other))
+
     def test_an_ordinary_end_gets_none(self):
         for code in (1, 2, 101, -9, -15, 0xC00000FD):
             self.assertIsNone(cargo_rattle.exit_hint(code), code)
