@@ -49,6 +49,8 @@ pub const RT_THREAD_END: u64 = 14;
 pub const RT_LOCALS_KEY: u64 = 15;
 /// Sets `LIMIT_REG` for a call from C, on macOS.
 pub const RT_LIMIT: u64 = 16;
+/// Where a stack check ends that finds no room: it says so, and goes on to `RT_OVERFLOW`.
+pub const RT_STACK_OVERFLOW: u64 = 17;
 
 /// The largest frame that `check_stack` compares with the limit. SP is far below 2^62, so SP less this much is
 /// above -2^63, and doesn't wrap.
@@ -511,7 +513,7 @@ impl CodeBuf {
         self.sub_const(X9, SP, size);
         self.emit(cmp_reg(X9, LIMIT_REG));
         self.b_cond(Cond::Ge, fits);
-        self.jump_item(ItemKey { kind: KIND_RUNTIME, id: RT_OVERFLOW, extra: 0 });
+        self.jump_item(ItemKey { kind: KIND_RUNTIME, id: RT_STACK_OVERFLOW, extra: 0 });
         self.bind(fits);
     }
 

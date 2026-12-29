@@ -97,7 +97,7 @@ const SYS_PIPE2: u32 = 59;
 const SYS_GETDENTS64: u32 = 61;
 const SYS_LSEEK: u32 = 62;
 const SYS_READ: u32 = 63;
-const SYS_WRITE: u32 = 64;
+pub(crate) const SYS_WRITE: u32 = 64;
 const SYS_READV: u32 = 65;
 const SYS_WRITEV: u32 = 66;
 const SYS_PREAD64: u32 = 67;
@@ -135,13 +135,13 @@ const SYS_RT_SIGPROCMASK: u32 = 135;
 const SYS_UNAME: u32 = 160;
 const SYS_UMASK: u32 = 166;
 const SYS_PRCTL: u32 = 167;
-const SYS_GETPID: u32 = 172;
+pub(crate) const SYS_GETPID: u32 = 172;
 const SYS_GETPPID: u32 = 173;
 const SYS_GETUID: u32 = 174;
 const SYS_GETEUID: u32 = 175;
 const SYS_GETGID: u32 = 176;
 const SYS_GETEGID: u32 = 177;
-const SYS_GETTID: u32 = 178;
+pub(crate) const SYS_GETTID: u32 = 178;
 const SYS_SOCKET: u32 = 198;
 const SYS_SOCKETPAIR: u32 = 199;
 const SYS_BIND: u32 = 200;
@@ -202,7 +202,7 @@ const CLONE_THREAD_FLAGS: u64 = 0x0005_0F00;
 // 64 KiB guard page / stack granularity (portable across 4K/16K/64K kernels)
 const GUARD_BYTES: u64 = 0x10000;
 
-fn emit_svc(b: &mut CodeBuf, nr: u32) {
+pub(crate) fn emit_svc(b: &mut CodeBuf, nr: u32) {
     b.emit(movz(X8, nr, 0));
     b.emit(svc(0));
 }

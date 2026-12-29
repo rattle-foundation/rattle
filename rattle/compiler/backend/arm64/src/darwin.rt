@@ -5,7 +5,7 @@
 
 use crate::numbers::{darwin_signal, linux_signal};
 
-pub const LIBSYSTEM_IMPORTS: [&str; 112] = [
+pub const LIBSYSTEM_IMPORTS: [&str; 113] = [
     "_exit",                                 //  0
     "___error",                              //  1
     "_read",                                 //  2
@@ -118,6 +118,7 @@ pub const LIBSYSTEM_IMPORTS: [&str; 112] = [
     "_time",                                 // 109
     "_times",                                // 110
     "_utime",                                // 111
+    "_pthread_main_np",                      // 112
 ];
 
 /// C's `exit`, which flushes its streams and runs its handlers, as in a hosted program on x86-64. `_exit` does neither.
@@ -230,6 +231,7 @@ pub const IMP_CLOCK_SETTIME: u32 = 108;
 pub const IMP_TIME: u32 = 109;
 pub const IMP_TIMES: u32 = 110;
 pub const IMP_UTIME: u32 = 111;
+pub const IMP_PTHREAD_MAIN_NP: u32 = 112;
 
 /// What `RT_LIMIT` calls, in this order. Only a program that C calls has these, in the next free slots.
 /// They have slots of their own even if the program declares the same symbols, since those can be from its `--image`.

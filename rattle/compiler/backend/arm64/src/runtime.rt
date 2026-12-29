@@ -9,7 +9,8 @@ use crate::buf::*;
 use crate::darwin::*;
 use crate::numbers::{LAST_ERROR, ONLY_DARWINS, OPEN_FLAGS, linux_error};
 use crate::linux_runtime::{
-    LINUX_IMP_PTHREAD_GETSPECIFIC, LINUX_IMP_PTHREAD_KEY_CREATE, LINUX_IMP_PTHREAD_SETSPECIFIC,
+    LINUX_IMP_PTHREAD_GETSPECIFIC, LINUX_IMP_PTHREAD_KEY_CREATE, LINUX_IMP_PTHREAD_SETSPECIFIC, SYS_GETPID, SYS_GETTID,
+    SYS_WRITE, emit_svc,
 };
 use foreign::{Abi, Crossing, Role};
 use layout::{Concrete, Types, View};
@@ -49,6 +50,57 @@ pub fn emit_panic() -> CodeBuf {
 pub fn emit_overflow() -> CodeBuf {
     let mut b = CodeBuf::new();
     b.emit(brk(2));
+    b
+}
+
+/// What a program says before it ends because its stack is full: on the main thread, and on any other. The same as on
+/// x86-64, and as Rust.
+pub const OVERFLOWED: [&str; 2] = [
+    "thread 'main' has overflowed its stack\nfatal runtime error: stack overflow\n",
+    "thread '<unknown>' has overflowed its stack\nfatal runtime error: stack overflow\n",
+];
+
+/// Where a stack check ends that finds no room (`CodeBuf::check_stack`): it writes `OVERFLOWED` to standard error and ends
+/// as `emit_overflow` does. The check comes before the function moves SP, so what the limit keeps free for C is free
+/// here. It makes one write and ignores the result, as on x86-64.
+pub fn emit_stack_overflow(is_linux: bool) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let texts = [b.new_label(), b.new_label()];
+    let write = b.new_label();
+    // `TLS_REG` can't tell the threads apart: it is zero on each if the program has no thread locals.
+    if is_linux {
+        emit_svc(&mut b, SYS_GETPID);
+        b.emit(mov_reg(X19, X0));
+        emit_svc(&mut b, SYS_GETTID);
+        b.emit(cmp_reg(X0, X19));
+        b.emit(cset(X9, Cond::Eq));
+    } else {
+        b.call_import(IMP_PTHREAD_MAIN_NP);
+        // An `int`: the ABI leaves the upper half of X0 open.
+        b.emit(uxt(Width::B32, X9, X0));
+    }
+    b.emit(movz(X0, 2, 0));
+    b.adr_label(X1, texts[0]);
+    b.emit(movz(X2, OVERFLOWED[0].len() as u32, 0));
+    b.cbnz(X9, write);
+    b.adr_label(X1, texts[1]);
+    b.emit(movz(X2, OVERFLOWED[1].len() as u32, 0));
+    b.bind(write);
+    if is_linux {
+        emit_svc(&mut b, SYS_WRITE);
+    } else {
+        b.call_import(IMP_WRITE);
+    }
+    b.jump_item(rt_key(RT_OVERFLOW));
+    for (label, text) in texts.into_iter().zip(OVERFLOWED) {
+        b.bind(label);
+        for bytes in text.as_bytes().chunks(4) {
+            let mut word = [0; 4];
+            word[..bytes.len()].copy_from_slice(bytes);
+            b.emit(u32::from_le_bytes(word));
+        }
+    }
+    b.resolve_labels();
     b
 }
 

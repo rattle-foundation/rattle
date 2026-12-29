@@ -15,6 +15,10 @@ TESTS = Path(__file__).resolve().parent / 'tests'
 OVERFLOWED = -signal.SIGTRAP
 
 
+def overflow_of(thread):
+    return f"thread '{thread}' has overflowed its stack\nfatal runtime error: stack overflow\n".encode()
+
+
 def private_io_test(source):
     # Use a private file. The bundled test writes to a fixed name under /tmp.
     data = source.read_text().replace('struct Big {', '#[derive(Drop)]\nstruct Big {')
@@ -451,7 +455,7 @@ def check_exit(compiler, folder, args):
             'room': (-signal.SIGTRAP, b'from Rattle\n')}
     for way, expected in ways.items():
         run = sp.run([binary, way], cwd=folder, capture_output=True, timeout=30)
-        if (run.returncode, run.stdout) != expected:
+        if (run.returncode, run.stdout) != expected or way == 'room' and run.stderr != overflow_of('main'):
             raise SystemExit(f'exit {way} {args}: exit={run.returncode}, {run.stdout!r}, {run.stderr!r}')
     # Two threads that exit at once share the handlers, and none runs twice. C's stream is flushed, though not in every run:
     # Darwin lets the one thread end the program while the other still writes. A program in C does the same.
@@ -520,7 +524,7 @@ def check_c_pointers(compiler, folder, args):
     if run.returncode != 42:
         raise SystemExit(f'c_pointers {args}: check {run.returncode} failed, {run.stderr!r}')
     # A panic that C's call would have to pass through ends the process there, and so does the end of the stack.
-    for how, why, message in (('panic', signal.SIGILL, b'panicked'), ('deep', signal.SIGTRAP, b'')):
+    for how, why, message in (('panic', signal.SIGILL, b'panicked'), ('deep', signal.SIGTRAP, overflow_of('<unknown>'))):
         run = sp.run([binary, how], cwd=folder, capture_output=True, timeout=30)
         if run.returncode != -why or run.stdout or message not in run.stderr:
             raise SystemExit(f'c_pointers {args} {how}: exit={run.returncode}, {run.stdout!r}, {run.stderr!r}')
@@ -562,7 +566,7 @@ def check_callback_stack(compiler, folder, args):
     cases += [(['local', 'default'], 42), (['local', 'of_c'], OVERFLOWED)]
     for case, expected in cases:
         run = sp.run([binary, *case], cwd=folder, env=environment, capture_output=True, timeout=30)
-        if run.returncode != expected:
+        if run.returncode != expected or (expected == OVERFLOWED) != (b'fatal runtime error: stack overflow' in run.stderr):
             raise SystemExit(f'callback_stack {args} {case}: exit={run.returncode} and not {expected}, {run.stderr!r}')
     # libpthread has only so many thread-specific keys left. The program needs one, and does without the other two.
     for left in range(4):

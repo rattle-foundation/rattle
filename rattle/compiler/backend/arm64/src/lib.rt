@@ -492,6 +492,7 @@ fn emit_program(
     interner.enqueue(rt_key(RT_START));
     interner.enqueue(rt_key(RT_PANIC));
     interner.enqueue(rt_key(RT_OVERFLOW));
+    interner.enqueue(rt_key(RT_STACK_OVERFLOW));
     interner.enqueue(rt_key(RT_MAP_PAGES));
     interner.enqueue(rt_key(RT_UNMAP_PAGES));
     interner.enqueue(rt_key(RT_REMAP_PAGES));
@@ -665,6 +666,8 @@ fn emit_program(
                 code_items.push((key, runtime::emit_panic()));
             } else if key.id == RT_OVERFLOW {
                 code_items.push((key, runtime::emit_overflow()));
+            } else if key.id == RT_STACK_OVERFLOW {
+                code_items.push((key, runtime::emit_stack_overflow(is_linux)));
             } else if key.id == RT_MAP_PAGES {
                 let buf = if is_linux {
                     linux_runtime::emit_map_pages()
