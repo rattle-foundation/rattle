@@ -27,6 +27,7 @@ use crate::darwin::{
 use crate::linux_runtime::{SYS_GETPID, SYS_GETTID, SYS_WRITE, emit_spawn_dynamic};
 use crate::numbers::*;
 use crate::runtime::{
+    emit_load_nbytes, emit_memcpy_const, emit_store_nbytes,
     emit_create_locals_key, emit_export_trampoline, emit_foreign_adapter, emit_forget_locals, emit_import_pointer,
     emit_limit, emit_limit_in_stack, emit_offer_limit, emit_stack_overflow, emit_syscall, emit_take_limit,
     foreign_adapter_frame, MOVED_BYTES, OVERFLOWED,
@@ -1273,6 +1274,76 @@ fn in_time(work: fn()) {
         thread::sleep(Duration::from_millis(10));
     }
     panic!("it takes too long");
+}
+
+/// An eleven-byte copy has one whole word and three bytes. The last write
+/// is at byte 18, not at the start of another whole word.
+#[test]
+fn adapter_copy_ends_with_the_bytes_left_over() {
+    let mut b = CodeBuf::new();
+    emit_memcpy_const(&mut b, SP, 8, X9, 11);
+    assert_eq!(b.words.len(), 8);
+    assert_eq!(b.words[0], ldr_uoff(Width::B64, X11, X9, 0));
+    assert_eq!(b.words[1], str_uoff(Width::B64, X11, SP, 1));
+    for i in 0..3 {
+        assert_eq!(b.words[2 + 2 * i], ldr_uoff(Width::B8, X11, X9, 8 + i as u32));
+        assert_eq!(b.words[3 + 2 * i], str_uoff(Width::B8, X11, SP, 16 + i as u32));
+    }
+}
+
+/// The only instruction for a displacement outside the frame is the branch
+/// to the runtime, even when adding the copy size to the offset would wrap.
+#[test]
+fn an_adapter_never_turns_an_oversized_offset_into_a_negative_one() {
+    for off in [MAX_FRAME, u64::MAX] {
+        let mut load = CodeBuf::new();
+        load.short_branches = true;
+        emit_load_nbytes(&mut load, X10, X9, off, 3);
+        let mut store = CodeBuf::new();
+        store.short_branches = true;
+        emit_store_nbytes(&mut store, X10, SP, off, 8);
+        let mut copy = CodeBuf::new();
+        copy.short_branches = true;
+        emit_memcpy_const(&mut copy, SP, off, X9, 9);
+        for b in [&load, &store, &copy] {
+            assert_eq!(b.words.len(), 1);
+            assert_eq!(b.fixups.len(), 1);
+            assert_eq!(b.fixups[0].target.kind, KIND_RUNTIME);
+            assert_eq!(b.fixups[0].target.id, RT_OVERFLOW);
+            assert!(matches!(b.fixups[0].kind, FixupKind::Branch { link: false }));
+        }
+    }
+}
+
+#[test]
+fn a_three_byte_argument_uses_exactly_three_byte_accesses() {
+    let mut load = CodeBuf::new();
+    emit_load_nbytes(&mut load, X10, X9, 5, 3);
+    assert_eq!(load.words.len(), 9);
+    assert_eq!(load.words[1], ldr_uoff(Width::B8, X11, X9, 5));
+    assert_eq!(load.words[3], ldr_uoff(Width::B8, X11, X9, 6));
+    assert_eq!(load.words[6], ldr_uoff(Width::B8, X11, X9, 7));
+    let mut store = CodeBuf::new();
+    emit_store_nbytes(&mut store, X10, SP, 5, 3);
+    assert_eq!(store.words.len(), 5);
+    assert_eq!(store.words[0], str_uoff(Width::B8, X10, SP, 5));
+    assert_eq!(store.words[2], str_uoff(Width::B8, X11, SP, 6));
+    assert_eq!(store.words[4], str_uoff(Width::B8, X11, SP, 7));
+}
+
+/// The source starts at zero. Only the destination reaches the limit.
+#[test]
+fn a_copy_checks_its_end_before_emitting_the_first_word() {
+    let mut inside = CodeBuf::new();
+    emit_memcpy_const(&mut inside, SP, MAX_FRAME - 16, X9, 15);
+    assert!(inside.fixups.is_empty());
+    assert_eq!(inside.words[0], ldr_uoff(Width::B64, X11, X9, 0));
+    let mut outside = CodeBuf::new();
+    outside.short_branches = true;
+    emit_memcpy_const(&mut outside, SP, MAX_FRAME - 16, X9, 16);
+    assert_eq!(outside.words.len(), 1);
+    assert_eq!(outside.fixups.len(), 1);
+    assert_eq!(outside.fixups[0].target.id, RT_OVERFLOW);
 }
 
 /// Two of the largest types add up to nearly 2^64 bytes, and three to more. Code that copied them would never end.
