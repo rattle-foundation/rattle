@@ -30,6 +30,7 @@ on:
       - "rattle/tests/unproved/stale.sh"
       - "rattle/tests/unproved/tables.sh"
       - "rattle/compiler/backend/arm64/**"
+      - "rattle/examples/ray_tracer/**"
       - "rattle/compiler/backend/build/**"
       - "rattle/compiler/cli/**"
       # What reads the target's name, for `cfg` and for a module's file
