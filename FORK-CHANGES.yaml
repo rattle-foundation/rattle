@@ -832,7 +832,7 @@ files:
   - {"path": "rattle/compiler/elaborate/src/emit/values.rt", "change": "edited", "why": "A call of a variadic import calls its own import (#879)"}
   - {"path": "rattle/compiler/elaborate/src/emit.rt", "change": "edited", "why": "Give a call its result type (#879)"}
   - {"path": "rattle/compiler/elaborate/src/error.rt", "change": "edited", "why": "`NotPromoted` (#879)"}
-  - {"path": "rattle/compiler/proving/descriptions/src/clauses.rt", "change": "edited", "why": "A `...` parameter has no name or pattern (#879)"}
+  - {"path": "rattle/compiler/proving/descriptions/src/clauses.rt", "change": "edited", "why": "A `...` parameter has no name or pattern (#879). Describe termination for derived pair methods (#452)"}
   - {"path": "rattle/compiler/proving/descriptions/src/built_in.rt", "change": "edited", "why": "Give a function pointer's Fn witness the impl and call members used by the proof"}
   - {"path": "rattle/compiler/proving/prover/src/theorem/foreign.rt", "change": "edited", "why": "No verdict covers a variadic import (#879)"}
   - {"path": "rattle/compiler/proving/statements/src/clauses.rt", "change": "edited", "why": "A `...` parameter has no name (#879)"}
@@ -2209,3 +2209,6 @@ files:
   - {"path": "rattle/library/core/proofs/Sequences/Search.antt", "change": "edited", "why": "Answer the `are_equal-ends` and `are_equal-allowed` goals of `starts_with` and `ends_with` (#452)"}
   - {"path": "rattle/library/alloc/proofs/Vec/Answers.antt", "change": "edited", "why": "The needs record of `PartialEq for Vec` (#452)"}
   - {"path": "rattle/library/alloc/proofs/Lib.antt", "change": "edited", "why": "Export the needs record of `PartialEq for Vec` (#452)"}
+  - {"path": "rattle/compiler/proving/descriptions/src/contents.rt", "change": "edited", "why": "Describe termination of derived pair cloning and equality on the corresponding fields (#452)"}
+  - {"path": "rattle/compiler/proving/statements/src/functions/contents.rt", "change": "edited", "why": "Specialize the default termination proofs to the fields of pairs (#452)"}
+  - {"path": "rattle/logic/generated/src/Source.antt", "change": "edited", "why": "Expose AllOf for the two field obligations in a pair description (#452)"}

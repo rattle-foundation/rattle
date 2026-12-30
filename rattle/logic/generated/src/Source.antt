@@ -17,7 +17,7 @@ pub from RattleDescriptions.Mode use
 pub from RattleDescriptions.Program use EndsInSessions
 pub from RattleDescriptions.Rings use copied, from_list, from_option, from_pair, matched
 pub from RattleGenerated.Logic use cons, nil
-pub from RattleGenerated.Logic.Claims use calling_rows
+pub from RattleGenerated.Logic.Claims use AllOf, calling_rows
 pub from RattleGenerated.Logic.Constants use bool_parameter, signed_parameter
 pub from RattleGenerated.Logic.Contents use OptionEnds, OptionPanics, ResultEnds, ResultPanics
 pub from RattleGenerated.Logic.Members use

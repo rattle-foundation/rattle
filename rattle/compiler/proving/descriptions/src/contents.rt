@@ -4,10 +4,47 @@
 //! A derived drop may end and panic just as that of what it holds.
 
 use crate::Written;
-use crate::terms::{boolean, generated, variable, word};
+use crate::terms::{boolean, generated, list, record, variable, word};
 use crate::traits::at_own_variables;
 use antt::Term;
-use types::{FunctionRef, HeadRef, Implementation, LangItem, OwnerRef};
+use types::{FunctionRef, Head, HeadRef, Implementation, LangItem, OwnerRef};
+
+fn pair_argument(name: &str, field: &str) -> Term {
+    let value = Term::project(Term::project(variable(name), "now"), field);
+    record(vec![("now", value)])
+}
+
+/// The two bounds of core's derived pair implementations are in field order.
+pub fn pair_ends(function: FunctionRef<'_>) -> Option<Term> {
+    let OwnerRef::Impl(owner) = function.owner() else { return None; };
+    if !matches!(function.get().implementation(), Implementation::Derived)
+        || !matches!(owner.self_ty().head_ref(), HeadRef::Plain(Head::Tuple))
+        || owner.self_ty().children_list().len() != 2
+    {
+        return None;
+    }
+    let (name, method) = match (owner.trait_of()?.item().lang()?, function.item().name()) {
+        (LangItem::Clone, "clone") => ("Clone", "clone"),
+        (LangItem::PartialEq, "eq") => ("PartialEq", "eq"),
+        _ => return None,
+    };
+    let mut each = Vec::new();
+    for (ty, field) in [("A", "0"), ("B", "1")] {
+        let bound = variable(&format!("{ty}-{name}"));
+        let mut claim = Term::project(bound, &format!("{method}-total_if"))
+            .apply(variable("this-call"))
+            .apply(pair_argument("self", field));
+        if method == "eq" {
+            claim = claim.apply(pair_argument("other", field));
+        }
+        each.push(claim);
+    }
+    let mut body = word("AllOf").apply(list(each));
+    if method == "eq" {
+        body = Term::lambda("other", body);
+    }
+    Some(Term::lambda("this-call", Term::lambda("self", body)))
+}
 
 /// Its `total_if` or its `allows`, as a function of the call and the receiver. `drop` is any total drop.
 pub fn by_contents(drop: FunctionRef<'_>, kind: &str) -> Option<Term> {

@@ -5,11 +5,11 @@
 //! nothing of an error's drop. Another derived drop may have its fields', as `data/drops.rt` decides.
 
 use crate::functions::Function;
-use crate::names::{Library, logic};
+use crate::names::{Library, Named, list, logic};
 use crate::terms::Selection;
 use crate::{Error, Summary};
 use antt::Term;
-use types::{FunctionRef, HeadRef, Implementation, LangItem, OwnerRef};
+use types::{FunctionRef, Head, HeadRef, Implementation, LangItem, OwnerRef};
 
 /// The logic's names for its `total_if`, its `panics_only_if` and its `spec defaults`.
 fn names_for(function: FunctionRef<'_>) -> Option<(&'static str, &'static str, &'static str)> {
@@ -27,9 +27,30 @@ fn names_for(function: FunctionRef<'_>) -> Option<(&'static str, &'static str, &
     None
 }
 
+/// Only pairs have the two projections used below.
+fn pair_method(function: FunctionRef<'_>) -> Option<&'static str> {
+    let OwnerRef::Impl(owner) = function.owner() else { return None; };
+    if !matches!(function.get().implementation(), Implementation::Derived)
+        || !matches!(owner.self_ty().head_ref(), HeadRef::Plain(Head::Tuple))
+        || owner.self_ty().children_list().len() != 2
+    {
+        return None;
+    }
+    match (owner.trait_of()?.item().lang()?, function.item().name()) {
+        (LangItem::Clone, "clone") => Some("clone"),
+        (LangItem::PartialEq, "eq") => Some("eq"),
+        _ => None,
+    }
+}
+
+fn pair_argument(local: usize, field: &str) -> Term {
+    let value = Term::project(Term::project(Term::Local(local), "now"), field);
+    Named::new().with("now", value).into_record()
+}
+
 /// It is as if those three were written.
 pub(super) fn summarize(function: FunctionRef<'_>, mut summary: Summary) -> Summary {
-    if summary.is_marked_total && names_for(function).is_some() {
+    if summary.is_marked_total && (names_for(function).is_some() || pair_method(function).is_some()) {
         summary.has_guarantees = true;
         summary.keeps_defaults = true;
     }
@@ -43,6 +64,9 @@ impl<'w, 'a> Function<'w, 'a> {
         keyword: &str,
         this_call: usize,
     ) -> Result<Option<Term>, Error> {
+        if self.summary.is_marked_total && let Some(method) = pair_method(self.header) {
+            return self.pair_claim(method, keyword, this_call);
+        }
         let summary = self.summary;
         let (Some((ends, panics, defaults)), true) = (
             names_for(self.header),
@@ -60,6 +84,53 @@ impl<'w, 'a> Function<'w, 'a> {
             self.at_members(law, "drop-allows", this_call)?
         };
         Ok(Some(claim.apply(Term::Local(this_call.saturating_add(1)))))
+    }
+
+    /// Specialize the two universal guarantees to the fields that the derive visits.
+    fn pair_claim(
+        &mut self,
+        method: &str,
+        keyword: &str,
+        call: usize,
+    ) -> Result<Option<Term>, Error> {
+        if keyword == "panics_only_if" {
+            return Ok(None);
+        }
+        let mut each = Vec::new();
+        for witness in self.terms.callable_bounds() {
+            if self.terms.is_marker(&witness)? {
+                continue;
+            }
+            let index = each.len();
+            let field = format!("{index}");
+            let mut claim = if keyword == "defaults" {
+                // Both clone and eq are the first method of their trait.
+                let mut bound = Term::Innermost(0);
+                for _ in 0..index {
+                    bound = Term::project(bound, "1");
+                }
+                Term::project(Term::project(bound, "0"), "0")
+            } else {
+                Term::project(self.terms.members(&witness)?, &format!("{method}-total_if"))
+                    .apply(Term::Local(call))
+            };
+            claim = claim.apply(pair_argument(call.saturating_add(1), &field));
+            if method == "eq" {
+                claim = claim.apply(pair_argument(call.saturating_add(2), &field));
+            }
+            each.push(claim);
+        }
+        if keyword == "total_if" {
+            return Ok(Some(logic("AllOf").apply(list(each))));
+        }
+        let mut ends = Named::new().into_record();
+        for proof in each.into_iter().rev() {
+            ends = Term::pair(proof, ends);
+        }
+        Ok(Some(Named::new()
+            .with("ends", Term::lambda("bounds", ends))
+            .with("panics", Term::lambda("cause", Term::Innermost(0)))
+            .into_record()))
     }
 
     fn by_fields(&mut self, keyword: &str, this_call: usize) -> Result<Option<Term>, Error> {

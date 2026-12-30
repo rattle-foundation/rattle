@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Cloning and comparing a map visit the recursive value in each pair.
+
+#![total]
+
+#[derive(Drop, Clone, PartialEq)]
+pub enum Value {
+    Null,
+    Int(i64),
+    Array(Vec<Value>),
+    Map(Vec<(String, Value)>),
+}
+
+fn main() -> u8 {
+    let tree = Value::Map(vec![(String::new(), Value::Array(vec![Value::Int(1)]))]);
+    let different = Value::Map(vec![(String::new(), Value::Array(vec![Value::Int(2)]))]);
+    if tree == tree.clone() && tree != different { 0 } else { 1 }
+}

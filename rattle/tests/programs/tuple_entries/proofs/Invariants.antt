@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.tuple_entries.contracts use Value-size
+use Rattle.tuple_entries.crate.given as given
+
+abbrev pub Value-impl-Drop-drop-size {𝓁} : given.Value-impl-Drop-drop-size-type {𝓁}
+Value-impl-Drop-drop-size x = Value-size {0} x
+
+abbrev pub Value-impl-Clone-clone-size {𝓁} : given.Value-impl-Clone-clone-size-type {𝓁}
+Value-impl-Clone-clone-size x = Value-size {0} x.now
+
+abbrev pub Value-impl-PartialEq-eq-size {𝓁} : given.Value-impl-PartialEq-eq-size-type {𝓁}
+Value-impl-PartialEq-eq-size x y = Value-size {0} x.now
