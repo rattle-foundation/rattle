@@ -569,28 +569,27 @@ fn aws_rejects_invalid_date_and_bad_session_token_before_sending() {
 #[test]
 fn azure_get_secret_with_and_without_version() {
     let body = r#"{"value":"not-a-secret-azure-value","id":"https://vault/secrets/api-key/v2"}"#;
-    let (addr, handle) = fake_server(http_json("200 OK", body));
+    // Azure shows the address of a vault with a `/` at its end.
+    for end in ["", "/"] {
+        for (version, path) in [(Some("v2"), "/secrets/api-key/v2"), (None, "/secrets/api-key")] {
+            let (addr, handle) = fake_server(http_json("200 OK", body));
+            let client = AzureClient::new(AzureConfig::new(
+                &format!("http://127.0.0.1:{}{end}", addr.port()),
+                "not-a-secret-azure-bearer",
+            ));
+            let secret = client.get_secret("api-key", version).unwrap();
+            assert_eq!(secret.as_str(), Some("not-a-secret-azure-value"));
 
-    let client = AzureClient::new(AzureConfig::new(
-        &format!("http://127.0.0.1:{}", addr.port()),
-        "not-a-secret-azure-bearer",
-    ));
-    let secret = client.get_secret("api-key", Some("v2")).unwrap();
-    assert_eq!(secret.as_str(), Some("not-a-secret-azure-value"));
+            let req = String::from_utf8(handle.join().unwrap()).unwrap();
+            assert!(req.starts_with(&format!("GET {path}?api-version=7.4 HTTP/1.1\r\n")), "{end:?} {version:?}: {req}");
+            assert!(req.contains("Authorization: Bearer not-a-secret-azure-bearer\r\n"), "{req}");
+        }
+    }
 
-    let req = String::from_utf8(handle.join().unwrap()).unwrap();
-    assert!(req.starts_with("GET /secrets/api-key/v2?api-version=7.4 HTTP/1.1\r\n"), "{req}");
-    assert!(req.contains("Authorization: Bearer not-a-secret-azure-bearer\r\n"), "{req}");
-
-    let (addr2, handle2) = fake_server(http_json("200 OK", body));
-    let client2 = AzureClient::new(AzureConfig::new(
-        &format!("http://127.0.0.1:{}", addr2.port()),
-        "not-a-secret-azure-bearer",
-    ));
-    let secret2 = client2.get_secret("api-key", None).unwrap();
-    assert_eq!(secret2.as_str(), Some("not-a-secret-azure-value"));
-    let req2 = String::from_utf8(handle2.join().unwrap()).unwrap();
-    assert!(req2.starts_with("GET /secrets/api-key?api-version=7.4 HTTP/1.1\r\n"), "{req2}");
+    for bad in ["http://127.0.0.1:1//", "http://127.0.0.1:1/a/", "http:///", "/", ""] {
+        let refused = AzureClient::new(AzureConfig::new(bad, "not-a-secret-azure-bearer")).get_secret("api-key", None);
+        assert!(matches!(refused, Err(Error::BadInput(_))), "{bad:?}");
+    }
 }
 
 // ---- Input validation ----
