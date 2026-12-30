@@ -6168,8 +6168,9 @@ def _doc_list_only(args):
 
 
 def run_doc_command(args, only_if_package=False, list_only=False):
-    """The doc tests of the package that you are in; exit 101 if one fails."""
-    package = package_root(Path.cwd().resolve())
+    """The doc tests of the selected package (from --manifest-path, or the one you are in); exit 101 if one fails."""
+    manifest = getattr(args, "manifest_path", None)
+    package = find_manifest(manifest).parent if manifest else package_root(Path.cwd().resolve())
     if package is None:
         if only_if_package:
             return
@@ -14404,7 +14405,7 @@ class Prove:
         if source_dialect(self.project.folder) == "rust":
             print(RUST_DIALECT_NOTE, file=sys.stderr)
         self.tests_not_run, self.tests_may_be_more = _tests_not_run(self.project)
-        if self.tests_not_run or self.tests_may_be_more:
+        if not getattr(self.args, "run_tests", False) and (self.tests_not_run or self.tests_may_be_more):
             has = "this package has %d `#[test]` function%s" % (self.tests_not_run,
                                                                "" if self.tests_not_run == 1 else "s")
             if self.tests_may_be_more:
@@ -16050,6 +16051,12 @@ def _prove_filled(args, proofs, files, old):
     not end so, each file is again as OLD has it."""
     new = {name: text.encode("utf-8") for name, text in files.items()}
     proved = False
+    run_tests = bool(getattr(args, "run_tests", False))
+    prove_args = args
+    if run_tests:
+        prove_args = argparse.Namespace(**vars(args))
+        prove_args._defer_run_tests = True
+    project = None
     with _stop_unwinds():
         try:
             _fill_record(proofs.parent, new)
@@ -16058,7 +16065,7 @@ def _prove_filled(args, proofs, files, old):
                     write_plain(proofs / name, new[name])
                 except OSError as e:
                     die("--fill could not write %s: %s" % (proofs / name, e.strerror or e))
-            cmd_prove(args)
+            project = cmd_prove(prove_args)
             proved = True
             print("note: --fill wrote proofs/%s; they are yours to read and keep" % " and proofs/".join(sorted(new)),
                   file=sys.stderr)
@@ -16067,6 +16074,8 @@ def _prove_filled(args, proofs, files, old):
                 if not proved:
                     _prove_unfill(proofs, new, old)
                 _fill_record(proofs.parent, None)
+    if run_tests and project is not None:
+        _prove_run_tests(args, project)
 
 
 def _prove_unfill(proofs, new, old):
@@ -16097,6 +16106,8 @@ def cmd_prove(args):
     if getattr(args, "check_kit", False):
         if step_limit is not None:
             die("--check-kit does not take --step-limit")
+        if getattr(args, "run_tests", False):
+            die("--check-kit does not take --run-tests")
         compiler = compiler_or_die(getattr(args, "compiler", None))
         kit = Kit.load(compiler, sealed=False)
         say("Checked", "the proof kit in %s (%d files)" % (kit.folder, len(kit.data["files"])), False)
@@ -16105,6 +16116,12 @@ def cmd_prove(args):
     wants_json = getattr(args, "message_format", "human") == "json"
     if getattr(args, "fill", False) and wants_json:
         die("--fill does not go with --message-format json")
+    if getattr(args, "run_tests", False) and wants_json:
+        die("--run-tests does not go with --message-format json")
+    if getattr(args, "run_tests", False) and (getattr(args, "package", None)
+                                              or getattr(args, "workspace", False)
+                                              or getattr(args, "exclude", None)):
+        die("--run-tests does not go with --workspace, -p or --exclude")
     seconds = getattr(args, "fill_seconds", None)
     if seconds is not None and seconds <= 0:
         die("--fill-seconds must be a positive number")
@@ -16161,6 +16178,54 @@ def cmd_prove(args):
                     contract_lint_skipped=bool(job._no_lint_contracts),
                     unconfined=job.unconfined or None, without_contract=job.without_contract or None,
                     checked=job.checked_list)
+    if getattr(args, "run_tests", False) and not getattr(args, "_defer_run_tests", False):
+        _prove_run_tests(args, job.project)
+    return job.project
+
+
+def _prove_test_bin(project, name):
+    """Public binary target name for `test`: maps a lib+bin crate's internal `NAME_main` back to `NAME`."""
+    crate = project.crates.get(name)
+    if crate is not None and crate.package is project.package and crate.kind == "bin" and crate.program_of:
+        return crate.program_of
+    return name
+
+
+def _prove_run_tests(args, project):
+    """Build and run the package's `#[test]` functions and doc tests after `prove` passes."""
+    argv = ["--manifest-path=%s" % (project.folder / MANIFEST)]
+    if getattr(args, "target_dir", None):
+        argv.append("--target-dir=%s" % args.target_dir)
+    if getattr(args, "compiler", None):
+        argv.append("--compiler=%s" % args.compiler)
+    if getattr(args, "release", False):
+        argv.append("--release")
+    if getattr(args, "unchecked", False):
+        argv.append("--unchecked")
+    for feature in getattr(args, "features", None) or ():
+        argv.append("--features=%s" % feature)
+    if getattr(args, "all_features", False):
+        argv.append("--all-features")
+    if getattr(args, "no_default_features", False):
+        argv.append("--no-default-features")
+    if getattr(args, "locked", False):
+        argv.append("--locked")
+    if getattr(args, "offline", False):
+        argv.append("--offline")
+    if getattr(args, "quiet", False):
+        argv.append("--quiet")
+    if getattr(args, "verbose", False):
+        argv.append("--verbose")
+    if getattr(args, "jobs", None) is not None:
+        argv.append("--jobs=%d" % args.jobs)
+    bin_name = getattr(args, "bin", None)
+    if bin_name:
+        argv.append("--bin=%s" % _prove_test_bin(project, bin_name))
+    elif getattr(args, "lib", False):
+        argv.append("--lib")
+    test_args = _make_test_parser().parse_args(argv)
+    test_args.rest = []
+    run_package_tests(test_args)
 
 
 def exit_text(code):
@@ -23891,6 +23956,63 @@ class _Parser(argparse.ArgumentParser):
         super().error(message)
 
 
+def _make_test_parser(sub=None):
+    description = ("In a package (a Rattle.json that lists its crates), build and run the `#[test]` "
+                   "functions of its libraries, its programs and tests/, then the doc tests, as "
+                   "`cargo test` does. Arguments after `--` are for the tests: FILTER, --exact, "
+                   "--skip, --nocapture, --show-output, --ignored, --include-ignored, --list, "
+                   "--test-threads and --quiet. Tests run; they prove nothing: `cargo rattle prove` "
+                   "proves. In a Bazel module, run its `rattle_test` targets with `bazel test`: "
+                   "FILTER picks targets (a substring of the label), not single tests, and what "
+                   "follows `--` goes to Bazel.")
+    if sub is not None:
+        p = sub.add_parser("test", help="run the `#[test]` functions of the package (it proves nothing)",
+                           description=description)
+    else:
+        p = _Parser(prog="cargo rattle test", description=description)
+    p.add_argument("filter", nargs="?", help="only the tests whose name has this text")
+    p.add_argument("--target", action="append", default=[], metavar="LABEL",
+                   help="Bazel module: run this test target (repeatable) instead of looking for them")
+    p.add_argument("--no-run", action="store_true", help="build the tests, do not run them")
+    _select_flags(p)
+    p.add_argument("--doc", action="store_true",
+                   help="run only the doc tests: the examples in the `///` and `//!` comments of "
+                        "the package's libraries")
+    p.add_argument("--no-doc", action="store_true", help="do not run the doc tests")
+    p.add_argument("--lib", action="store_true", help="only the unit tests of the library")
+    p.add_argument("--bin", action="append", default=[], metavar="NAME",
+                   help="only the unit tests of this program (repeatable)")
+    p.add_argument("--bins", action="store_true", help="only the unit tests of the programs")
+    p.add_argument("--test", action="append", default=[], metavar="NAME",
+                   help="only this program of tests/ (repeatable)")
+    p.add_argument("--tests", action="store_true", help="the unit tests and tests/, no doc tests")
+    p.add_argument("--no-fail-fast", action="store_true",
+                   help="run every test program, also after one has failed")
+    p.add_argument("--json", action="store_true",
+                   help="after the run, print one line of JSON with each test and how it ended")
+    p.add_argument("--example", metavar="NAME", help=argparse.SUPPRESS)
+    for unsupported in ("--examples", "--benches", "--all-targets"):
+        p.add_argument(unsupported, action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--bench", metavar="NAME", help=argparse.SUPPRESS)
+    p.add_argument("-r", "--release", action="store_true", help="build the tests with every optimization pass")
+    p.add_argument("--unchecked", action="store_true",
+                   help="leave out the run-time checks of index, sum, division and shift")
+    p.add_argument("--manifest-path", metavar="FILE", help="the Rattle.json to read")
+    p.add_argument("--target-dir", metavar="DIR", help="where the output goes (default: target)")
+    p.add_argument("-q", "--quiet", action="store_true", help="one mark for each test")
+    p.add_argument("-v", "--verbose", action="store_true", help="print each compiler command")
+    p.add_argument("--compiler", metavar="DIR", help="the folder with `rattle` and `std/`, or its `rattle`")
+    p.add_argument("-j", "--jobs", type=int, metavar="N", help="the compiler's threads, and how many doc "
+                   "tests are built at once")
+    p.add_argument("--locked", action="store_true",
+                   help="fail unless Rattle.lock.json agrees with Rattle.json (see `lock --locked`)")
+    p.add_argument("--offline", action="store_true",
+                   help="never open a network connection (passes --nofetch to Bazel)")
+    _feature_flags(p)
+    p.set_defaults(fn=cmd_test)
+    return p
+
+
 def main():
     ap = _Parser(prog="cargo rattle", description=__doc__.split("\n")[0])
     # Python 3.15 suggests commands after the usage by default. _Parser gives the hint first.
@@ -24083,56 +24205,7 @@ def main():
     _index_flags(p)
     p.set_defaults(fn=lambda a: run_refusals(cmd_move, a))
 
-    p = sub.add_parser(
-        "test", help="run the `#[test]` functions of the package (it proves nothing)",
-        description="In a package (a Rattle.json that lists its crates), build and run the `#[test]` "
-                    "functions of its libraries, its programs and tests/, then the doc tests, as "
-                    "`cargo test` does. Arguments after `--` are for the tests: FILTER, --exact, "
-                    "--skip, --nocapture, --show-output, --ignored, --include-ignored, --list, "
-                    "--test-threads and --quiet. Tests run; they prove nothing: `cargo rattle prove` "
-                    "proves. In a Bazel module, run its `rattle_test` targets with `bazel test`: "
-                    "FILTER picks targets (a substring of the label), not single tests, and what "
-                    "follows `--` goes to Bazel.")
-    p.add_argument("filter", nargs="?", help="only the tests whose name has this text")
-    p.add_argument("--target", action="append", default=[], metavar="LABEL",
-                   help="Bazel module: run this test target (repeatable) instead of looking for them")
-    p.add_argument("--no-run", action="store_true", help="build the tests, do not run them")
-    _select_flags(p)
-    p.add_argument("--doc", action="store_true",
-                   help="run only the doc tests: the examples in the `///` and `//!` comments of "
-                        "the package's libraries")
-    p.add_argument("--no-doc", action="store_true", help="do not run the doc tests")
-    p.add_argument("--lib", action="store_true", help="only the unit tests of the library")
-    p.add_argument("--bin", action="append", default=[], metavar="NAME",
-                   help="only the unit tests of this program (repeatable)")
-    p.add_argument("--bins", action="store_true", help="only the unit tests of the programs")
-    p.add_argument("--test", action="append", default=[], metavar="NAME",
-                   help="only this program of tests/ (repeatable)")
-    p.add_argument("--tests", action="store_true", help="the unit tests and tests/, no doc tests")
-    p.add_argument("--no-fail-fast", action="store_true",
-                   help="run every test program, also after one has failed")
-    p.add_argument("--json", action="store_true",
-                   help="after the run, print one line of JSON with each test and how it ended")
-    p.add_argument("--example", metavar="NAME", help=argparse.SUPPRESS)
-    for unsupported in ("--examples", "--benches", "--all-targets"):
-        p.add_argument(unsupported, action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--bench", metavar="NAME", help=argparse.SUPPRESS)
-    p.add_argument("-r", "--release", action="store_true", help="build the tests with every optimization pass")
-    p.add_argument("--unchecked", action="store_true",
-                   help="leave out the run-time checks of index, sum, division and shift")
-    p.add_argument("--manifest-path", metavar="FILE", help="the Rattle.json to read")
-    p.add_argument("--target-dir", metavar="DIR", help="where the output goes (default: target)")
-    p.add_argument("-q", "--quiet", action="store_true", help="one mark for each test")
-    p.add_argument("-v", "--verbose", action="store_true", help="print each compiler command")
-    p.add_argument("--compiler", metavar="DIR", help="the folder with `rattle` and `std/`, or its `rattle`")
-    p.add_argument("-j", "--jobs", type=int, metavar="N", help="the compiler's threads, and how many doc "
-                   "tests are built at once")
-    p.add_argument("--locked", action="store_true",
-                   help="fail unless Rattle.lock.json agrees with Rattle.json (see `lock --locked`)")
-    p.add_argument("--offline", action="store_true",
-                   help="never open a network connection (passes --nofetch to Bazel)")
-    _feature_flags(p)
-    p.set_defaults(fn=cmd_test)
+    _make_test_parser(sub)
 
     p = sub.add_parser(
         "bench", help="time the programs in benches/, as `cargo bench` and criterion do",
@@ -24476,6 +24549,9 @@ def main():
                    "are never changed. It costs several runs of the prover")
     p.add_argument("--fill-seconds", type=int, metavar="SECONDS",
                    help="how long --fill may search before it gives up (default: 300)")
+    p.add_argument("--run-tests", action="store_true",
+                   help="after the proof passes, also build and run the package's `#[test]` functions "
+                        "and doc tests (as `cargo rattle test` does)")
     p.add_argument("--warnings", choices=("allow", "warn", "deny"), default="warn",
                    help="warn: show contract warnings (default); allow: turn them off; deny: fail on them")
     p.add_argument("--lint-contracts-more", action="store_true",

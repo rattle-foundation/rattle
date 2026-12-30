@@ -508,7 +508,10 @@ counts too, because the compiler reads its file. One file is not compared: that 
 `prove` runs no tests, and a `#[test]` that fails need not stop a proof, since a proof speaks of the stated
 contracts; run `cargo rattle test`. (A `#[total]` test in `src/` is proved not to panic; one in `tests/` is not.) Where the package has tests, `prove` says how many `#[test]` functions it did not
 run (`tests_not_run` in the last line of `--message-format json`). It cannot count the tests that a macro makes, so
-where a macro call could make one, it says that there may be more (`tests_not_run_may_be_more`).
+where a macro call could make one, it says that there may be more (`tests_not_run_may_be_more`). With `--run-tests`,
+`prove` builds and runs the package's `#[test]` functions and doc tests (as `cargo rattle test` does) once the proof
+passes, and fails if any test fails; it runs nothing if the proof is refused, and does not go with `--check-kit`,
+`--message-format json`, or `-p`.
 
 Of another package that yours needs, nothing under `cfg(test)` is proved: where `prove` sees that it has
 `#[test]` functions, or may have, it names the package in
