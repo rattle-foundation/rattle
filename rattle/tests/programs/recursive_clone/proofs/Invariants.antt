@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.recursive_clone.contracts use Value-size
+use Rattle.recursive_clone.crate.given as given
+
+from RattleDescriptions.Rings use one_more, sum_of
+from RattleStatements.Proofs.Settled use by_induction
+from std.Path use ap, refl
+
+pub Value-size-settled {𝓁} : given.Value-size-settled-goal {𝓁} (Value-size {0})
+Value-size-settled T _ _ _ _ =
+    by_induction {𝓁} (Value-size {0} T) refl λ _ _ same. (λ _. refl, λ _. ap (λ n. one_more (sum_of n 0)) (same _))

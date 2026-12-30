@@ -2209,3 +2209,9 @@ files:
   - {"path": "rattle/library/core/proofs/Sequences/Search.antt", "change": "edited", "why": "Answer the `are_equal-ends` and `are_equal-allowed` goals of `starts_with` and `ends_with` (#452)"}
   - {"path": "rattle/library/alloc/proofs/Vec/Answers.antt", "change": "edited", "why": "The needs record of `PartialEq for Vec` (#452)"}
   - {"path": "rattle/library/alloc/proofs/Lib.antt", "change": "edited", "why": "Export the needs record of `PartialEq for Vec` (#452)"}
+  - {"path": "rattle/compiler/proving/goals/src/sizes.rt", "change": "edited", "why": "Infer structural measures for derived recursive equality, cloning and dropping unless the author supplies one (#452)"}
+  - {"path": "rattle/compiler/proving/proof-terms/src/callees/recursion.rt", "change": "edited", "why": "Use the same derived measure for calls within a recursive cycle (#452)"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem/sizes.rt", "change": "edited", "why": "Give each inferred measure its checked signature in the generated given module (#452)"}
+  - {"path": "rattle/compiler/proving/statements/src/data/derived/recursive.rt", "change": "edited", "why": "Share induction declarations with derived Clone and Drop (#452)"}
+  - {"path": "rattle/compiler/proving/statements/src/data/rings/sizes.rt", "change": "edited", "why": "Emit the structural measure only once per recursive group (#452)"}
+  - {"path": "rattle/compiler/proving/statements/src/traits.rt", "change": "edited", "why": "Provide structural measures for recursive Clone and Drop even without equality (#452)"}

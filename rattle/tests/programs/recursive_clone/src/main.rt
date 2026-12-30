@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Clone and Drop share one structural size even without derived equality.
+
+#![total]
+
+#[derive(Drop, Clone)]
+pub enum Value<T> {
+    Leaf(T),
+    Node(Box<Value<T>>),
+}
+
+fn main() -> u8 {
+    let left = Value::Node(Box::new(Value::Leaf(3u8)));
+    let _same = left.clone();
+    0
+}

@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌
+from Rattle.value.types use Value, Array, Value-list-back, Value-list-view-back
+from Rattle.value.contracts {0} use Value-size as size
+from Rattle.value.crate.needs use Value-impl-PartialEq-eq-eq-ends-goal, Value-impl-Clone-clone-clone-in-Array-ends-goal, Value-impl-Drop-drop-drop-value-field-0-ends-goal
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ◌≡◌
+from RattleDescriptions.Rings use list_weight
+from Rattle.value.contracts {0} use Value-list-weighs
+
+mod _ {A : Type 0} (w : A → ℕ) where
+  abbrev weight_or_zero : Option A → ℕ
+  weight_or_zero none = 0
+  weight_or_zero (some v) = w v
+
+  member_bound : (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → w x < suc (list_weight w xs)
+  member_bound [] _ _ e = absurd (cc only e)
+  member_bound (v ∷ vs) zero x e =
+      let same = ap weight_or_zero e in omega only same
+  member_bound (_ ∷ vs) (suc i) x e =
+      let later = member_bound vs i x e in omega only later
+
+smaller : (xs : List Value) (i : ℕ) (x : Value) → get_elem? xs i ≡ some x → size x < size (Array (Value-list-back xs))
+smaller xs i x e =
+    let child = member_bound size xs i x e in
+    let copy = Value-list-weighs (Value-list-back xs) in
+    let original = ap (list_weight size) (Value-list-view-back xs) in
+    omega only (child, copy, original)
+
+pub Value-impl-PartialEq-eq-eq-ends {𝓁} : Value-impl-PartialEq-eq-eq-ends-goal {𝓁}
+Value-impl-PartialEq-eq-eq-ends known _ limit within _ i x y left right =
+    let child = smaller known.in-Array.field-0 i x left in
+    let same = ap size known.in-Array.is in
+    (record {}, omega only (child, same, within))
+
+pub Value-impl-Clone-clone-clone-in-Array-ends {𝓁} : Value-impl-Clone-clone-clone-in-Array-ends-goal {𝓁}
+Value-impl-Clone-clone-clone-in-Array-ends known _ limit within =
+    (λ i x found.
+        let child = smaller known.in-Array.field-0 i x found in
+        let same = ap size known.in-Array.is in
+        (record {}, omega only (child, same, within)), grind)
+
+pub Value-impl-Drop-drop-drop-value-field-0-ends {𝓁} : Value-impl-Drop-drop-drop-value-field-0-ends-goal {𝓁}
+Value-impl-Drop-drop-drop-value-field-0-ends known _ limit within =
+    (λ i x found.
+        let child = smaller known.in-Array.field-0 i x found in
+        let same = ap size known.in-Array.is in
+        (record {}, omega only (child, same, within)), grind, grind)

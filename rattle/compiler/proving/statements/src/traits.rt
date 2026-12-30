@@ -21,7 +21,9 @@ pub mod unconditional;
 use crate::callable::{constantly, has_traits_spec, method_arguments, no_guarantee};
 use crate::clauses::check_names;
 use crate::data::debugs::{define_debug, shows_fields};
-use crate::data::{define_clone, define_default, define_derived, goes_by_fields};
+use crate::data::{
+    Ring, define_clone, define_default, define_derived, deriving_module, goes_by_fields,
+};
 use crate::functions::allowances::define_effects;
 use crate::names::{Library, Named, list, logic, sort_of};
 use crate::scope::outlives::is_relied_on;
@@ -38,7 +40,7 @@ use antt::Term;
 use base::Name;
 pub use owed::Owed;
 use syntax::ItemKind;
-use types::{FunctionRef, ItemRef, KindRef, LangItem, Origin, TraitImplRef, TraitRef};
+use types::{FunctionRef, HeadRef, ItemRef, KindRef, LangItem, Origin, TraitImplRef, TraitRef};
 
 /// `ghost name: { ty } = { value };`
 #[derive(Clone, Copy)]
@@ -494,6 +496,14 @@ pub(crate) fn state_impl<'a>(
     let is_derived = is_shown || goes_by_fields(it) && !declared.is_empty();
     if is_derived && !terms.scope.slots_of(Sort::FamilyMembers).is_empty() {
         return Err(Error::Unsupported(Feature::FamilyMembersInDerive));
+    }
+    if implementation.get().origin() == Origin::Derived
+        && matches!(of.item().lang(), Some(LangItem::Clone | LangItem::Drop))
+        && let HeadRef::Named(ty) = it.bound.subject.head_ref()
+        && written.summaries.is_in_a_ring(ty.id())
+        && let Some(ring) = Ring::of(ty)
+    {
+        ring.ensure_induction(written, &deriving_module(of), stated)?;
     }
     if is_shown {
         define_debug(written, it, stated)?;

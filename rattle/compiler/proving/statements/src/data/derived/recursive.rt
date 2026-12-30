@@ -40,11 +40,8 @@ impl<'w, 'a> Deriving<'w, 'a> {
         }
 
         let leader = self.ring.leader.id();
-        if !stated.inductions.contains(&leader) {
-            stated.inductions.push(leader);
-            self.ring
-                .define_induction(self.written, &deriving_module(self.of), stated)?;
-        }
+        self.ring
+            .ensure_induction(self.written, &deriving_module(self.of), stated)?;
 
         for member in self.ring.ids() {
             self.derive_of(member)?;

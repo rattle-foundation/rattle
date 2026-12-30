@@ -42,6 +42,21 @@ impl<'a> Mention<'a> {
 }
 
 impl<'a> Ring<'a> {
+    /// Adds the induction once, when the first derive that needs it is stated.
+    pub(crate) fn ensure_induction(
+        &self,
+        written: &Written<'a>,
+        module: &ItemPath,
+        stated: &mut Stated,
+    ) -> Result<(), Error> {
+        let leader = self.leader.id();
+        if !stated.inductions.contains(&leader) {
+            stated.inductions.push(leader);
+            self.define_induction(written, module, stated)?;
+        }
+        Ok(())
+    }
+
     /// `module` is core's for derives.
     pub(crate) fn define_induction(
         &self,
