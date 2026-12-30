@@ -2158,3 +2158,6 @@ files:
   - {"path": "rattle/library/core/proofs/Sequences/Search.antt", "change": "edited", "why": "Answer the `are_equal-ends` and `are_equal-allowed` goals of `starts_with` and `ends_with` (#452)"}
   - {"path": "rattle/library/alloc/proofs/Vec/Answers.antt", "change": "edited", "why": "The needs record of `PartialEq for Vec` (#452)"}
   - {"path": "rattle/library/alloc/proofs/Lib.antt", "change": "edited", "why": "Export the needs record of `PartialEq for Vec` (#452)"}
+  - {"path": "rattle/compiler/proving/goals/src/sizes.rt", "change": "edited", "why": "Use the left operand's structural size for derived recursive equality unless the author supplies one (#452)"}
+  - {"path": "rattle/compiler/proving/proof-terms/src/callees/recursion.rt", "change": "edited", "why": "Use the same equality size for calls within a recursive cycle (#452)"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem/sizes.rt", "change": "edited", "why": "Give the inferred equality size its checked signature in the generated given module (#452)"}

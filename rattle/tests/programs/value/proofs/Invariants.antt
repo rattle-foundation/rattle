@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.value.contracts use Value-size
+use Rattle.value.crate.given as given
+
+abbrev pub Value-impl-Drop-drop-size {𝓁} : given.Value-impl-Drop-drop-size-type {𝓁}
+Value-impl-Drop-drop-size x = Value-size {0} x
+
+abbrev pub Value-impl-Clone-clone-size {𝓁} : given.Value-impl-Clone-clone-size-type {𝓁}
+Value-impl-Clone-clone-size x = Value-size {0} x.now

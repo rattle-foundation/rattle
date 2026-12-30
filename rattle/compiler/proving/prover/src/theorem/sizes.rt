@@ -52,13 +52,16 @@ pub fn state_goals(plan: &Plan<'_>, headers: &Headers, given: &mut Module) {
 fn state_size(plan: &Plan<'_>, headers: &Headers, function: &Planned, given: &mut Module) {
     let name = format!("{}-size", function.name());
     if function.is_recursive()
-        && plan.in_invariants.contains(&name)
         && let Some(callee) = &plan.callee(function.id())
         && let Ok(ty) = type_of_size(callee)
     {
         given.set_signature(plan.signature_of(function.id()));
         let location = headers.locations.get(&function.id()).copied();
-        given.define(&format!("{name}-type"), Term::UniverseOfBody, ty, location);
+        if plan.in_invariants.contains(&name) {
+            given.define(&format!("{name}-type"), Term::UniverseOfBody, ty, location);
+        } else if let Some(body) = plan.derived_eq_size(function, callee) {
+            given.define(&name, ty, body, location);
+        }
     }
 }
 

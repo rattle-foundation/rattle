@@ -7,13 +7,13 @@
 //! once for the type that it recurses on.
 
 use crate::{Callee, Library, Offer, Plan, Planned, linking};
-use antt::Term;
+use antt::{Level, Term};
 use base::ItemPath;
 use statements::{
     Binding, Error, Form, Named, Scope, Selection, Sort, Terms, Value, apply_all, list, logic,
     part_name,
 };
-use types::{Access, DataRef};
+use types::{Access, DataRef, Head, LangItem, Origin, OwnerRef};
 
 impl<'a> Plan<'a> {
     /// The definition of its `Size`. The author's `NAME-size` takes the generics that a clause sees, and
@@ -24,7 +24,10 @@ impl<'a> Plan<'a> {
         callee: &Callee<'_>,
         offer: Offer,
     ) -> Result<Term, Error> {
-        let written = function.cite(Library::Invariants, "size");
+        let written = match self.derived_eq_size(function, callee) {
+            Some(_) => function.cite(Library::Given, "size"),
+            None => function.cite(Library::Invariants, "size"),
+        };
         let of = with_generics(own_generics(callee, offer), on_models(callee, written, 1)?);
 
         let lemma = format!("{}-size-settled", function.name());
@@ -46,6 +49,54 @@ impl<'a> Plan<'a> {
                 .with("is_settled", Term::lambda("g", is_settled))
                 .into_record(),
         )
+    }
+
+    /// For a recursive derive, the induction already defines the
+    /// size of a value. Use the left operand unless the author gave a size.
+    pub fn derived_eq_size(&self, function: &Planned, callee: &Callee<'_>) -> Option<Term> {
+        if self.in_invariants.contains(&format!("{}-size", function.name())) {
+            return None;
+        }
+        let OwnerRef::Impl(owner) = callee.function.owner() else {
+            return None;
+        };
+        if owner.get().origin() != Origin::Derived
+            || owner.with_trait()?.bound.of.item().lang() != Some(LangItem::PartialEq)
+            || callee.function.item().name() != "eq"
+        {
+            return None;
+        }
+        let Head::Named(id) = owner.item().get().self_head()? else {
+            return None;
+        };
+        let ty = self.items().find(id)?;
+        if !self.summaries().is_in_a_ring(id)
+            || !ty.generics().levels().is_empty()
+            || !ty.generics().lifetimes().is_empty()
+        {
+            return None;
+        }
+        let mut terms = Terms::new(callee.function.item()).ok()?;
+        let binders = terms.bind(Selection::Plain, 0).ok()?;
+        let own = terms.scope.own();
+        let receiver = terms.signature(callee.function, &own).ok()?.into_iter().nth(1)?;
+        let (_, target) = target_of(&receiver)?;
+        let data = target.as_data()?;
+        let mut size = statements::Library::Contracts
+            .cite(ty.path(), "size")
+            .at_levels(vec![Level::number(0)]);
+        let at = target.arguments();
+        for slot in Scope::new(data.item()).ok()?.slots() {
+            if Selection::Types.has(slot.sort) {
+                if slot.sort != Sort::Type {
+                    return None;
+                }
+                let arg = terms.scope.follow(&slot.path, &at).ok()?;
+                size = size.apply(terms.value_type(&arg).ok()?);
+            }
+        }
+        let left = Term::project(Term::Innermost(1), "now");
+        Some(binders.lambdas(Term::lambda("left", Term::lambda("right", size.apply(left)))))
     }
 
     /// The name of a type's lemma, if `Invariants.antt` has it.
