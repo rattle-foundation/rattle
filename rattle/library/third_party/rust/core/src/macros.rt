@@ -51,6 +51,29 @@ macro_rules! if_debug_assertions {
     ($block:block) => { builtin # if_debug_assertions };
 }
 
+/// The arm of the first condition that holds, as `cfg` reads it; `_` always holds.
+#[macro_export]
+macro_rules! cfg_select {
+    (_ => { $($output:tt)* } $($rest:tt)*) => { $($output)* };
+    (_ => $output:expr $(, $($rest:tt)*)?) => { $output };
+    ($condition:meta => { $($output:tt)* } $($($rest:tt)+)?) => {
+        #[cfg($condition)]
+        $crate::cfg_select! { _ => { $($output)* } }
+        $(
+            #[cfg(not($condition))]
+            $crate::cfg_select! { $($rest)+ }
+        )?
+    };
+    ($condition:meta => $output:expr $(, $($($rest:tt)+)?)?) => {
+        #[cfg($condition)]
+        $crate::cfg_select! { _ => $output }
+        $($(
+            #[cfg(not($condition))]
+            $crate::cfg_select! { $($rest)+ }
+        )?)?
+    };
+}
+
 /// Whether a value matches a pattern, which may have a guard.
 #[macro_export]
 macro_rules! matches {

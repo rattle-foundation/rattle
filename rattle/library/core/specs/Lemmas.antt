@@ -10,6 +10,7 @@ pub mod Written
 pub mod Unsafe
 pub mod Auto
 pub mod Lists
+pub mod Loops
 pub mod Sorting
 pub mod Numbers
 pub mod Threads

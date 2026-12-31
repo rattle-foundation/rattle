@@ -88,6 +88,32 @@ class Links(test_prove.ProveBase):
         self.assertFalse((self.folder / "target").exists())
         self.untouched(err)
 
+    def test_clean_leaves_a_lock_behind_the_link_held_or_not(self):
+        lock = self.victim / "prove.lock"
+        write(lock, "another's")
+        for windows in (False, True):
+            for held in (False, True):
+                with self.subTest(windows=windows, held=held):
+                    if windows and os.name == "nt":
+                        continue  # the system is Windows already
+                    if os.path.lexists(self.folder / "target"):
+                        cargo_rattle.remove_link(self.folder / "target")
+                    self.link_target()
+                    before = os.stat(lock)
+                    file = open(lock, "rb")
+                    try:
+                        if held:
+                            cargo_rattle._lock_now(file)
+                        with mock.patch.object(cargo_rattle, "IS_WINDOWS", windows):
+                            status, _, err = self.clean(self.folder)
+                    finally:
+                        file.close()
+                    self.assertEqual(status, 0, err)
+                    self.assertFalse(os.path.lexists(self.folder / "target"))
+                    self.assertEqual(lock.read_text(), "another's", err)
+                    self.assertEqual(os.stat(lock).st_mtime_ns, before.st_mtime_ns)
+                    self.assertEqual(sorted(p.name for p in self.victim.iterdir()), ["keep.txt", "prove", "prove.lock"])
+
     def test_clean_of_release_removes_the_link_below_target(self):
         (self.folder / "target").mkdir()
         if not make_link(self.folder / "target" / "release", self.victim):

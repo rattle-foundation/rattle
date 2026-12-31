@@ -18,6 +18,7 @@ about somebody else's work, but it is not worth a red run either).
 `install` downloads one of them, checks the sum and unpacks it; it prints the folder that holds `build.sh` or `build.cmd`.
 
 `fuzz-shard` runs `tools/fuzz/run.py` on one range of seeds, in chunks, until its minutes are used up or the queue is long.
+On Linux it first makes library MIR from the release's own sources and compares the interpreter too.
 The range follows from the date and the shard: the same date and shard give the same programs, so a find can be repeated at
 home with `python3 tools/fuzz/generate.py SEED`. `fuzz-sum` adds up the results of all shards for the run's summary.
 
@@ -33,6 +34,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 import zipfile
@@ -45,6 +47,7 @@ STRIDE = 100_000     # the seeds one shard may use in a night; far more than it 
 CHUNK = 8            # seeds per call of run.py, a multiple of O3_EVERY and of WHOLE_EVERY
 O3_EVERY = 4
 WHOLE_EVERY = 8      # one seed in a chunk is also built with -O3 --whole-program (the slowest build: the shard's minutes still end it)
+INTERP_EVERY = 8     # on Linux compare the same sample with the interpreter
 ASSETS = {"linux": "rattle-x86_64-linux.tar.xz", "windows": "rattle-x86_64-windows.zip"}
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -187,8 +190,8 @@ def install(url, sha256, out, get=fetch):
 
 # ---------------------------------------------------------------- the fuzz shard
 
-# a level is `default`, `--baseline`, `-O3` or `-O3 --whole-program` (LEVELS of tools/fuzz/run.py), so it may hold a space
-LINE = re.compile(r"^\s+(\S.*?)\s+(same|differs|crashed|refused|slow|generator)\s+(\d+)\s*$", re.M)
+# Only these labels from run.py may reach the public result, never the text of a diagnostic.
+LINE = re.compile(r"^  (default|--baseline|-O3(?: --whole-program)?|interp|rustc) +(same|differs|crashed|refused|slow|generator) +(\d+) *$", re.M)
 
 
 def parse_run(stdout):
@@ -207,19 +210,43 @@ def merge_counts(result, counts):
         result["counts"][key] = result["counts"].get(key, 0) + n
 
 
+def library_mir(build, folder, timeout, env, runner):
+    """Build once, inside the shard's time limit. No compiler output belongs in the public result."""
+    sources = build.parent / "prove/source"
+    if not (sources / "library").is_dir():
+        return "the release has no prove/source/library"
+    made = runner([sys.executable, "-B", str(ROOT / "tools/fuzz/mir.py"), "--rattle", str(build),
+                   "--sources", str(sources), "--out", str(folder), "--timeout", str(timeout)],
+                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if made.returncode == 124:
+        return "making library MIR timed out"
+    return "could not make library MIR from the release" if made.returncode else ""
+
+
 def fuzz_shard(args, runner=subprocess.run, clock=time.monotonic, queue=None):
     """Runs chunks of seeds until the minutes are used up. Returns (result, exit status): 0 nothing differs, 1 a difference or a
     crash, 2 the run cannot be trusted. Writes OUT/result.json after every chunk, so a kill leaves the count."""
+    if args.index < LINUX_SHARDS and args.minutes > 0:
+        with tempfile.TemporaryDirectory(prefix="rattle-night-") as scratch:
+            return run_chunks(args, runner, clock, queue, Path(scratch) / "library-mir")
+    return run_chunks(args, runner, clock, queue, None)
+
+
+def run_chunks(args, runner, clock, queue, std_mir):
     date = datetime.date.fromisoformat(args.date) if args.date else today()
     start = seed_start(date, args.index)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     result = empty_result(args.index, date, start)
     began, longest, worst_status, generator = clock(), 0.0, 0, []
-    log = open(out / "log.txt", "a", encoding="utf-8", newline="\n")
-    while result["seeds"] + args.chunk <= STRIDE:
+    build = args.rattle.resolve()
+    env = None
+    if std_mir:
+        env = dict(os.environ, RATTLE_STD=str(build.parent / "std"))
+        result["stopped"] = library_mir(build, std_mir, min(args.build_timeout, args.minutes * 60), env, runner)
+    while not result["stopped"] and result["seeds"] + args.chunk <= STRIDE:
         used = clock() - began
-        if used + 1.5 * longest > args.minutes * 60:
+        if used + 1.5 * longest >= args.minutes * 60:
             result["stopped"] = "its minutes are used up"
             break
         if queue is not None and result["chunks"] and result["chunks"] % args.queue_every == 0:
@@ -227,38 +254,55 @@ def fuzz_shard(args, runner=subprocess.run, clock=time.monotonic, queue=None):
             if not go:
                 result["stopped"] = said
                 break
-        first = start + result["seeds"]
+        offset = result["seeds"]
+        first = start + offset
+        extra = []
+        if std_mir:
+            extra = ["--std-mir", str(std_mir), "--interp-every", str(INTERP_EVERY), "--interp-offset", str(offset)]
         t0 = clock()
-        done = runner([sys.executable, "-B", str(ROOT / "tools/fuzz/run.py"), "--rattle", str(args.rattle), "--start", str(first),
+        done = runner([sys.executable, "-B", str(ROOT / "tools/fuzz/run.py"), "--rattle", str(build), "--start", str(first),
                        "--seeds", str(args.chunk), "--o3-every", str(O3_EVERY), "--whole-program-every", str(WHOLE_EVERY), "--out", str(out / "found"),
-                       "--build-timeout", str(args.build_timeout)], capture_output=True, text=True)
+                       "--build-timeout", str(args.build_timeout), *extra], env=env, capture_output=True, encoding="utf-8", errors="replace")
         longest = max(longest, clock() - t0)
-        log.write(done.stdout + done.stderr)
-        log.flush()
         got = parse_run(done.stdout)
+        if done.returncode not in (0, 1, 2) or not got:
+            result["stopped"] = f"run.py ended with status {done.returncode}" + ("" if got else " and no table")
+            worst_status = worse(worst_status, 2)
+            break
         merge_counts(result, got)
         result["seeds"] += args.chunk
         result["chunks"] += 1
         result["worst"] = max(result["worst"], round(clock() - t0, 1))
         result["seconds"] = round(clock() - began)
-        if done.returncode not in (0, 1, 2) or (done.returncode and not got):
-            result["stopped"] = f"run.py ended with status {done.returncode} and no table: {done.stderr[-300:].strip()}"
-            worst_status = worse(worst_status, 2)
-            break
         status = done.returncode
-        if status == 2 and compared_in(got) and not any(kind == "slow" for _, kind in got):
+        if status == 2 and compared_in(got) and got.get(("rustc", "generator")):
             status = 0  # rustc refused a generated program: a fault of the generator, told in the summary, not red
-        generator.extend(re.findall(r"^seed (\d+): .*\bgenerator\b", done.stdout, re.M))
-        result["generator_seeds"] = generator[:20]
+        if any(kind in ("differs", "crashed") for _, kind in got):
+            status = 1
+        elif any(kind == "slow" for _, kind in got):
+            status = worse(status, 2)
         worst_status = worse(worst_status, status)
+        skipped = re.findall(r"^seed (\d+): rustc (generator|slow)\b", done.stdout, re.M)
+        generator.extend(seed for seed, kind in skipped if kind == "generator")
+        result["generator_seeds"] = generator[:20]
+        if std_mir:
+            # No interpreter run is possible without a reference result.
+            due = range((-offset) % INTERP_EVERY, args.chunk, INTERP_EVERY)
+            expected = len(due) - sum(int(seed) - first in due for seed, _ in skipped)
+            if sum(n for (level, _), n in got.items() if level == "interp") != expected:
+                result["stopped"] = "incomplete interpreter results"
+                worst_status = worse(worst_status, 2)
+                break
         (out / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8", newline="\n")
-    log.close()
     result["kept"] = prune_found(out / "found") if (out / "found").is_dir() else 0
     result["seconds"] = round(clock() - began)
-    result["status"] = worst_status
     if not compared(result):
-        result["status"] = worst_status = worse(worst_status, 2)
-        result["stopped"] = "; ".join(x for x in (result["stopped"], "nothing was compared") if x)
+        worst_status = worse(worst_status, 2)
+        result["stopped"] = "; ".join(x for x in (result["stopped"], "nothing was compared in a compiled build") if x)
+    elif std_mir and not interpreted(result["counts"]):
+        worst_status = worse(worst_status, 2)
+        result["stopped"] = "; ".join(x for x in (result["stopped"], "no interpreter comparison") if x)
+    result["status"] = worst_status
     (out / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8", newline="\n")
     return result, worst_status
 
@@ -287,7 +331,11 @@ def worse(a, b):
 
 def compared(result):
     """Builds whose output was compared with rustc's: same and differs."""
-    return sum(n for key, n in result["counts"].items() if key.rsplit(" ", 1)[1] in ("same", "differs"))
+    return sum(n for key, n in result["counts"].items() if not key.startswith("interp ") and key.rsplit(" ", 1)[1] in ("same", "differs"))
+
+
+def interpreted(counts):
+    return counts.get("interp same", 0) + counts.get("interp differs", 0)
 
 
 def fuzz_sum(folder, release="", results="", expected=SHARDS):
@@ -304,20 +352,28 @@ def fuzz_sum(folder, release="", results="", expected=SHARDS):
     if release:
         lines += [f"Compiler: release `{release}` (the newest one when the night started).", ""]
     if not rows:
-        lines += ["**No shard ran.** " + ("The queue was long, so this night gave way." if "skipped" in results else "That is a fault of the night."), ""]
-        return "\n".join(lines) + "\n", red or "skipped" not in results  # shards that ran and left nothing are no green night
+        gave_way = sorted(results.split()) == ["skipped", "skipped", "success"]
+        lines += ["**No shard ran.** " + ("The queue was long, so this night gave way." if gave_way else "That is a fault of the night."), ""]
+        return "\n".join(lines) + "\n", not gave_way
+    missing = sorted(set(range(expected)) - {r["shard"] for r in rows})
+    unsampled = [r["shard"] for r in rows if r["os"] == "linux" and not interpreted(r["counts"])]
+    red |= bool(missing or unsampled or kinds["slow"] or any(r.get("status") != 0 for r in rows))
     seeds = sum(r["seeds"] for r in rows)
-    lines += [f"**{seeds} programs, {compared({'counts': dict(total)})} builds compared with rustc's** "
-              f"({kinds['same']} same, {kinds['differs']} differ, {kinds['crashed']} crashed the compiler, {kinds['refused']} refused, "
+    lines += [f"**{seeds} programs, {compared({'counts': total})} builds compared with rustc's, {interpreted(total)} interpreter comparisons** "
+              f"({kinds['same']} same, {kinds['differs']} differ, {kinds['crashed']} crashed, {kinds['refused']} refused, "
               f"{kinds['slow']} slow, {kinds['generator']} rustc refused the program).",
+              f"Linux interpreter: {total['interp same']} same, {total['interp differs']} differ, {total['interp crashed']} crashed, "
+              f"{total['interp refused']} refused, {total['interp slow']} slow.",
               f"{len(rows)} of {expected} shards reported. Date {rows[0]['date']}.", "",
-              "| shard | system | first seed | programs | same | differ | crashed | refused | minutes | stopped |", "|---|---|---|---|---|---|---|---|---|---|"]
+              "| shard | system | first seed | programs | same | differ | crashed | refused | interp compared | minutes | stopped |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         c = collections.Counter()
         for key, n in r["counts"].items():
             c[key.rsplit(" ", 1)[1]] += n
+        samples = interpreted(r["counts"]) if r["os"] == "linux" else "-"
         lines.append(f"| {r['shard']} | {r['os']} | {r['first_seed']} | {r['seeds']} | {c['same']} | {c['differs']} | {c['crashed']} | "
-                     f"{c['refused']} | {r['seconds'] // 60} | {r['stopped'] or '-'} |")
+                     f"{c['refused']} | {samples} | {r['seconds'] // 60} | {r['stopped'] or '-'} |")
     if kinds["differs"] or kinds["crashed"]:
         where = [f"shard {r['shard']} ({r['os']}), seeds {r['first_seed']} to {int(r['first_seed']) + r['seeds'] - 1}" for r in rows
                  if any(n and key.rsplit(" ", 1)[1] in ("differs", "crashed") for key, n in r["counts"].items())]
@@ -325,12 +381,16 @@ def fuzz_sum(folder, release="", results="", expected=SHARDS):
                       "a difference in a build with proofs may be a fault of the proof checker, and those are handled privately first (`SECURITY.md`). "
                       "To make the program again at home: `python3 tools/fuzz/generate.py S` for a seed S of that range, then "
                       "`python3 tools/fuzz/run.py --rattle BUILD --start S --seeds 1` (the same seed gives the same program while "
-                      "`tools/fuzz/generate.py` is unchanged)."]
+                      "`tools/fuzz/generate.py` is unchanged). For an interpreter difference, also use `--interp-every 1 --std-mir DIR` "
+                      "with library MIR from the same release (`tools/fuzz/README.md`)."]
     seeds_bad = [x for r in rows for x in r.get("generator_seeds", [])]
     if seeds_bad:
         lines += ["", f"rustc refused {kinds['generator']} generated programs: a fault of `tools/fuzz/generate.py`, not of the compiler, and not red. "
                       f"The first seeds: {', '.join(seeds_bad[:10])}."]
-    lines += ["", f"Shards that were not asked or gave way: {expected - len(rows)}."]
+    if missing:
+        lines += ["", "Missing shard results: " + ", ".join(map(str, missing)) + "."]
+    if unsampled:
+        lines += ["", "No interpreter comparison on Linux shards: " + ", ".join(map(str, unsampled)) + "."]
     return "\n".join(lines) + "\n", red
 
 

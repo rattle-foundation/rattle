@@ -1,0 +1,151 @@
+error: Rust runs `own` through your trait's impl for this pointer here, which Rattle can't follow, as that impl's parameter would be `str`, a slice or a `dyn`; to run the method of what the pointer points to, write `(*value).own(..)`, or write it in the pointer's impl as only passing the call on, as in `(**self).own(..)`
+  --> pointer_receivers.rs:15:11
+   |
+15 |         v.own()
+   |           ^^^
+
+error: Rust calls a method `own` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::own(..)`
+  --> pointer_receivers.rs:25:11
+   |
+25 |         v.own()
+   |           ^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+  --> pointer_receivers.rs:35:11
+   |
+35 |         v.take()
+   |           ^^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+  --> pointer_receivers.rs:45:11
+   |
+45 |         v.take()
+   |           ^^^^
+
+error: Rust runs `own` through your trait's impl for this pointer here, which Rattle can't follow, as that impl's parameter would be `str`, a slice or a `dyn`; to run the method of what the pointer points to, write `(*value).own(..)`, or write it in the pointer's impl as only passing the call on, as in `(**self).own(..)`
+  --> pointer_receivers.rs:56:11
+   |
+56 |         v.own()
+   |           ^^^
+
+error: Rust calls a method `own` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::own(..)`
+  --> pointer_receivers.rs:67:11
+   |
+67 |         v.own()
+   |           ^^^
+
+error: Rust runs `own` through your trait's impl for this pointer here, which Rattle can't follow, as that impl's parameter would be `str`, a slice or a `dyn`; to run the method of what the pointer points to, write `(*value).own(..)`, or write it in the pointer's impl as only passing the call on, as in `(**self).own(..)`
+  --> pointer_receivers.rs:78:11
+   |
+78 |         v.own()
+   |           ^^^
+
+error: Rust calls a method `own` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::own(..)`
+  --> pointer_receivers.rs:89:11
+   |
+89 |         v.own()
+   |           ^^^
+
+error: Rust runs `own` through your trait's impl for this pointer here, which Rattle can't follow, as that impl's parameter would be `str`, a slice or a `dyn`; to run the method of what the pointer points to, write `(*value).own(..)`, or write it in the pointer's impl as only passing the call on, as in `(**self).own(..)`
+  --> pointer_receivers.rs:99:11
+   |
+99 |         v.own()
+   |           ^^^
+
+error: Rust calls a method `own` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::own(..)`
+   --> pointer_receivers.rs:109:11
+    |
+109 |         v.own()
+    |           ^^^
+
+error: Rust runs `own` through your trait's impl for this pointer here, which Rattle can't follow, as that impl's parameter would be `str`, a slice or a `dyn`; to run the method of what the pointer points to, write `(*value).own(..)`, or write it in the pointer's impl as only passing the call on, as in `(**self).own(..)`
+   --> pointer_receivers.rs:119:11
+    |
+119 |         v.own()
+    |           ^^^
+
+error: Rust calls a method `own` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::own(..)`
+   --> pointer_receivers.rs:129:11
+    |
+129 |         v.own()
+    |           ^^^
+
+error: Rust runs `own` through your trait's impl for this pointer here, which Rattle can't follow, as that impl's parameter would be `str`, a slice or a `dyn`; to run the method of what the pointer points to, write `(*value).own(..)`, or write it in the pointer's impl as only passing the call on, as in `(**self).own(..)`
+   --> pointer_receivers.rs:140:11
+    |
+140 |         v.own()
+    |           ^^^
+
+error: Rust calls a method `own` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::own(..)`
+   --> pointer_receivers.rs:151:11
+    |
+151 |         v.own()
+    |           ^^^
+
+error: Rust runs `own` through your trait's impl for this pointer here, which Rattle can't follow, as that impl's parameter would be `str`, a slice or a `dyn`; to run the method of what the pointer points to, write `(*value).own(..)`, or write it in the pointer's impl as only passing the call on, as in `(**self).own(..)`
+   --> pointer_receivers.rs:162:11
+    |
+162 |         v.own()
+    |           ^^^
+
+error: Rust calls a method `own` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::own(..)`
+   --> pointer_receivers.rs:173:11
+    |
+173 |         v.own()
+    |           ^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+   --> pointer_receivers.rs:184:11
+    |
+184 |         v.take()
+    |           ^^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+   --> pointer_receivers.rs:197:11
+    |
+197 |         v.take()
+    |           ^^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+   --> pointer_receivers.rs:208:11
+    |
+208 |         v.take()
+    |           ^^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+   --> pointer_receivers.rs:218:11
+    |
+218 |         v.take()
+    |           ^^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+   --> pointer_receivers.rs:230:11
+    |
+230 |         v.take()
+    |           ^^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+   --> pointer_receivers.rs:240:11
+    |
+240 |         v.take()
+    |           ^^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+   --> pointer_receivers.rs:251:11
+    |
+251 |         v.take()
+    |           ^^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+   --> pointer_receivers.rs:264:11
+    |
+264 |         v.take()
+    |           ^^^^
+
+error: Rust calls a method `take` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::take(..)`
+   --> pointer_receivers.rs:275:11
+    |
+275 |         v.take()
+    |           ^^^^
+
+found 25 errors

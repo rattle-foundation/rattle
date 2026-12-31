@@ -220,7 +220,7 @@ impl<'m, 't> Replay<'m, '_, '_, 't> {
 
         self.texts_with_patterns.clear();
         let block = self.block(cycle, &declared).and_then(|built| {
-            self.check_matches(&built, &self.texts_with_patterns)?;
+            self.check_matches(&built)?;
             Ok(built)
         });
         let minted = match block {

@@ -1,0 +1,15 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// A call through a pointer to an `extern "win64"` function that returns a 128-bit integer is refused, as
+// wide_result.rt refuses the functions themselves.
+
+fn unsigned(callee: extern "win64" fn(u64) -> u128) -> u128 {
+    callee(1)
+}
+
+fn signed(callee: extern "win64" fn() -> i128) -> i128 {
+    callee()
+}
+
+fn main() {}

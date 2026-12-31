@@ -1,0 +1,58 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "text": {
+   "text": [
+    "Held-impl-Drop-drop",
+    "Nowhere-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "again",
+    "again_signed",
+    "exclaim",
+    "exclaim-string-0",
+    "exclaim_in",
+    "exclaim_unpinned",
+    "exclaim_unpinned-promoted-0",
+    "exclaim_unpinned-string-0",
+    "first_of_one",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Skip-for-u8-skip",
+    "impl-Write-for-Nowhere-as-Quietly-write_str",
+    "is_spent",
+    "is_utf8",
+    "label",
+    "label-string-0",
+    "label-string-1",
+    "main",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-promoted-2",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "push_and_pop",
+    "skip_in"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`text`"
+ ],
+ "proved_run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "9d505cc3f1e67757d50fe5a7747ba82e022082dc774beb3af9c24dc4b27ee214"
+}

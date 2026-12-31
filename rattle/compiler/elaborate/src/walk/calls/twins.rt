@@ -1,0 +1,76 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A function that trusts its caller's bound would read or write outside in a build without proofs. Such a build
+//! calls the function's twin instead, which tests the bound and panics. The twins are in the library's `unproved`
+//! modules and in `core`'s `checked_subslice`. `Settings::checked_bounds` is never set in a build with proofs.
+
+ghost { from Rattle.elaborate.specs.Internal.Walking use IsReady };
+
+use crate::walk::Walk;
+use base::ItemId;
+
+impl Walk<'_> {
+    /// The item that a call or a function value names, which is the twin where there is one.
+    pub(crate) fn twin_of(&self, id: ItemId) -> ItemId
+        requires known { IsReady self.now }
+    {
+        if !self.tree.settings().checked_bounds {
+            return id;
+        }
+        let Some(item) = self.cx.types.find(id) else {
+            return id;
+        };
+        match twin_path(item.path().as_str()) {
+            Some((krate, module, name)) => {
+                ItemId::root(krate).child(module).child("unproved").child(name)
+            }
+            None => match item.path().as_str() {
+                "core::slice::index::SliceIndex::index" => {
+                    ItemId::root("core").child("slice").child("index").child("checked_subslice")
+                }
+                path => self.system_twin(path).unwrap_or(id),
+            },
+        }
+    }
+
+    /// Those of `os::linux` are written by `library/std/generate-linux-checks.py`, so one is asked for by name.
+    fn system_twin(&self, path: &str) -> Option<ItemId>
+        requires known { IsReady self.now }
+    {
+        let name = path.strip_prefix("std::os::linux::")?;
+        let twin = ItemId::root("std").child("os").child("linux").child("unproved").child(name);
+        self.cx.types.find(twin)?;
+        Some(twin)
+    }
+}
+
+/// The crate, the module that holds `unproved`, and the name there.
+fn twin_path(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    let twin = match path {
+        "core::slice::arrays::chunk_at_mut" => ("core", "slice", "chunk_at_mut"),
+        "core::slice::arrays::copy_chunk_at" => ("core", "slice", "copy_chunk_at"),
+        "core::slice::copying::copy_run" => ("core", "slice", "copy_run"),
+        "core::slice::patterns::middle" => ("core", "slice", "middle"),
+        "core::slice::patterns::middle_mut" => ("core", "slice", "middle_mut"),
+        "core::slice::patterns::split_first_mut" => ("core", "slice", "split_first_mut"),
+        "core::slice::patterns::split_last_mut" => ("core", "slice", "split_last_mut"),
+        "core::slice::slots::move_within" => ("core", "slice", "move_within"),
+        "core::slice::slots::move_from" => ("core", "slice", "move_from"),
+        "core::slice::slots::copy_from" => ("core", "slice", "copy_from"),
+        "core::slice::slots::clone_from" => ("core", "slice", "clone_from"),
+        "alloc::vec::at" => ("alloc", "vec", "at"),
+        "alloc::vec::at_mut" => ("alloc", "vec", "at_mut"),
+        "alloc::vec::gap::impl-Gap-T-A::first_mut" => ("alloc", "vec", "gap_first_mut"),
+        "alloc::vec::gap::impl-Gap-T-A::drop_first" => ("alloc", "vec", "gap_drop_first"),
+        "alloc::vec::gap::impl-Gap-T-A::keep_first" => ("alloc", "vec", "gap_keep_first"),
+        "alloc::vec::block::impl-Slots-T::put" => ("alloc", "vec", "slots_put"),
+        "alloc::vec::block::impl-Slots-T::at" => ("alloc", "vec", "slots_at"),
+        "alloc::vec::block::impl-Slots-T::at_mut" => ("alloc", "vec", "slots_at_mut"),
+        "alloc::vec::block::impl-Slots-T-2::take" => ("alloc", "vec", "slots_take"),
+        "alloc::vec::block::impl-Slots-T-2::into_vec" => ("alloc", "vec", "slots_into_vec"),
+        "alloc::vec::block::impl-Slots-T::try_grow" => ("alloc", "vec", "slots_try_grow"),
+        _ => return None,
+    };
+    Some(twin)
+}

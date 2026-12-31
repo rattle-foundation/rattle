@@ -327,7 +327,7 @@ fn the_literal_length_limit_is_forced_through_the_written_block() {
     let raw = huffman_lengths(&litlen_freq, 30); // a cap of 30 bits clips nothing
     assert!(raw.iter().max().copied().unwrap() > 15, "the raw tree must exceed the 15-bit limit");
     let tables = build_tables(&freqs);
-    let block = dynamic_block(&tokens, &tables);
+    let block = dynamic_block(&tokens, &tables, true);
     let (litlen, _dist, _code_len) = check_dynamic_header(&block);
     assert_eq!(litlen.iter().max().copied().unwrap(), 15, "the written table must hit the 15-bit limit");
     assert_eq!(inflate(&block, want.len()).as_deref(), Ok(&want[..]), "the block does not round-trip");
@@ -372,7 +372,7 @@ fn the_distance_limit_is_forced_through_the_written_block() {
     let raw = huffman_lengths(&freqs.dist, 30); // a cap of 30 bits clips nothing
     assert!(raw.iter().max().copied().unwrap() > 15, "the raw tree must exceed the 15-bit limit");
     let tables = build_tables(&freqs);
-    let block = dynamic_block(&tokens, &tables);
+    let block = dynamic_block(&tokens, &tables, true);
     let (_litlen, dist, _code_len) = check_dynamic_header(&block);
     assert_eq!(dist.iter().max().copied().unwrap(), 15, "the written table must hit the 15-bit limit");
     assert_eq!(inflate(&block, want.len()).as_deref(), Ok(&want[..]), "the block does not round-trip");
@@ -608,4 +608,44 @@ fn readme_sizes_are_upper_bounds() {
     let random = noise(10_000, 5);
     assert_eq!(old_deflate_len(&random), random.len() + 5, "noise before: stored blocks");
     assert_eq!(deflate(&random).len(), random.len() + 5, "noise stays as stored blocks");
+}
+
+#[test]
+fn huffman_lengths_cost_what_a_huffman_code_costs() {
+    // Where the limit does not bind, the lengths cost as many bits as a
+    // Huffman code of the same counts, whose cost is the sum of the weights
+    // made by joining the two lightest until one is left. Counts of many
+    // sizes and alphabets of every size the block writer has.
+    let mut x = 1u64;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for round in 0..600 {
+        let size = 2 + (next() % 285) as usize;
+        let spread = 1 + next() % [2u64, 8, 1000, 100_000][round % 4];
+        let freq: Vec<u64> = (0..size).map(|_| if next() % 4 == 0 { 0 } else { 1 + next() % spread }).collect();
+        let mut joined: Vec<u64> = freq.iter().copied().filter(|&f| f > 0).collect();
+        if joined.len() < 2 {
+            continue;
+        }
+        let mut best = 0u64;
+        while joined.len() > 1 {
+            joined.sort_unstable_by(|a, b| b.cmp(a));
+            let two = joined.pop().unwrap() + joined.pop().unwrap();
+            best += two;
+            joined.push(two);
+        }
+        let lengths = huffman_lengths(&freq, 30);
+        let cost: u64 = freq.iter().zip(&lengths).map(|(&f, &len)| f * u64::from(len)).sum();
+        assert_eq!(cost, best, "round {round}");
+        assert!(kraft_complete(&lengths, 30), "round {round}: the code is not complete");
+        // With the limit of the block writer the code is still complete, and
+        // no cheaper than without it.
+        let limited = huffman_lengths(&freq, 15);
+        assert!(kraft_complete(&limited, 15), "round {round}: the limited code is not complete");
+        assert!(freq.iter().zip(&limited).map(|(&f, &len)| f * u64::from(len)).sum::<u64>() >= best);
+    }
 }

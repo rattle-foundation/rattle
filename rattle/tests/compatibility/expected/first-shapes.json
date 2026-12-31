@@ -1,0 +1,63 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "shapes": {
+   "shapes": [
+    "Circle-impl-Drop-drop",
+    "Rectangle-impl-Drop-drop",
+    "Shape-describe",
+    "Shape-describe-string-0",
+    "Shape-describe-string-1",
+    "Shape-describe-string-2",
+    "Triangle-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Shape-for-Circle-area",
+    "impl-Shape-for-Circle-name",
+    "impl-Shape-for-Circle-name-string-0",
+    "impl-Shape-for-Circle-perimeter",
+    "impl-Shape-for-Rectangle-area",
+    "impl-Shape-for-Rectangle-name",
+    "impl-Shape-for-Rectangle-name-string-0",
+    "impl-Shape-for-Rectangle-name-string-1",
+    "impl-Shape-for-Rectangle-perimeter",
+    "impl-Shape-for-Triangle-area",
+    "impl-Shape-for-Triangle-name",
+    "impl-Shape-for-Triangle-name-string-0",
+    "impl-Shape-for-Triangle-perimeter",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-closure-2",
+    "main-closure-2-FnMut",
+    "main-closure-2-FnMut-call_mut",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`shapes`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "square     area    4.00  perimeter   8.00\ntriangle   area   12.00  perimeter  16.00\ncircle     area   19.63  perimeter  15.71\nrectangle  area   22.50  perimeter  21.00\nTotal area: 58.135\nThe rectangle covers 38.7% of it\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "square     area    4.00  perimeter   8.00\ntriangle   area   12.00  perimeter  16.00\ncircle     area   19.63  perimeter  15.71\nrectangle  area   22.50  perimeter  21.00\nTotal area: 58.135\nThe rectangle covers 38.7% of it\n"
+ },
+ "source": "beb8415e9573210f83b3f430ccac368023fc7a3f8106573ee39709727d206c9a"
+}

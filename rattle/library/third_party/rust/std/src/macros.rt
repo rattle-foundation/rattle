@@ -107,21 +107,27 @@ macro_rules! eprintln {
     ($($input:tt)*) => {{ $crate::to_error_nl!($($input)*); }};
 }
 
-/// Prints each expression with its value, and gives the values back.
+/// Prints each expression with its place in the source and its value, and gives the values back.
 #[macro_export]
 macro_rules! dbg {
-    () => { $crate::eprintln!() };
+    () => { $crate::eprintln!("{}", $crate::dbg_place!()) };
     ($value:expr $(,)?) => {
         match $value {
             // A constant or a unit struct of the caller's can have this name too. It is the one in Rust's
             // own macro, so whoever has such an item sees the same there.
             tmp => {
-                $crate::eprintln!("{} = {:#?}", $crate::asserted_text!($value), &tmp);
+                $crate::eprintln!("{} {} = {:#?}", $crate::dbg_place!(), $crate::asserted_text!($value), &tmp);
                 tmp
             }
         }
     };
     ($($value:expr),+ $(,)?) => { ($($crate::dbg!($value),)+) };
+}
+
+/// The place of the call that led here, as `dbg!` shows it.
+#[macro_export]
+macro_rules! dbg_place {
+    () => { $crate::concat!("[", $crate::file!(), ":", $crate::line!(), ":", $crate::column!(), "]") };
 }
 
 // ---- Panics that print their message. `core` has silent ones.

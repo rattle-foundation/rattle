@@ -1,0 +1,15 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.calculator.crate.given use run-given
+from Rattle.calculator.specs use after
+from RattleGenerated.Prelude use Some, ◌≡◌
+
+-- What is left, worked from the total so far, gives what all the steps give.
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-op = λ now. after now.op-iterator (Some now.total) ≡ after now.ops.now (Some 0);
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 Open Rattle contributors
+# Copyright 2026 Rattle Foundation contributors
 # SPDX-License-Identifier: Apache-2.0
 """Runs ../notices.sh in a small tree in a temporary folder, with stand-ins for rustc and cargo. Needs bash and GNU tools."""
 
@@ -16,7 +16,7 @@ RUSTC = """#!/bin/sh
 [ "$1" = --print ] && echo "$TOOLCHAIN" || echo "rustc 1.0.0"
 """
 
-CARGO = """#!/bin/bash
+CARGO = """#!/usr/bin/env bash
 # The scratch package's one dependency: name = { version = "=x", .. }
 line() { grep ' = {' "$SCRATCH" | head -1; }
 while [ $# -gt 0 ]; do

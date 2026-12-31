@@ -1,8 +1,11 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Each test writes an image and reads fields back at the offsets that the PE specification gives, with
-//! readers of its own: nothing here calls the writer's helpers.
+//! The tests of `write` read its images back at the offsets that the PE specification gives, with readers of
+//! their own, or compare whole images. Those of `mapped` read its headers and tables in the same way. Some of the
+//! expected values are the writer's: addresses come from `Layout` and from `mapped::debug_directory`, and the build
+//! id from `pe_hash::hash`. `sha256_is_what_others_compute` writes no image: it holds that hash to known ones, and
+//! `check/check_image.py` computes the id with Python's.
 
 use crate::mapped::{self, FLAGS_CODE, FLAGS_CONSTANTS, FLAGS_VARIABLES};
 use crate::{import_bytes, seal, write, Dll, Layout, Part, Section};
@@ -520,8 +523,12 @@ fn build_id_changes_with_a_byte_before_the_multiplier_of_fold_hasher() {
     let hash_at = check_debug_directory(&file, b".rdata");
     let constants_at = hash_at - 64;
     assert!(constants_at % 16 == 0 && u64_at(&file, constants_at + 8) == MULTIPLIER);
+    let text = section(&file, 0);
+    assert!(&file[text..text + 8] == b".text\0\0\0");
+    let code_at = u32_at(&file, text + 20) as usize;
+    assert!(file[code_at..code_at + 16] == [0xc3; 16]);
     // One byte of the headers (the entry point), one of the code, and one right before the number.
-    for place in [optional(&file) + 16, 0x400, constants_at + 7] {
+    for place in [optional(&file) + 16, code_at + 5, constants_at + 7] {
         assert!(place < constants_at + 8);
         let mut other = file.clone();
         other[place] ^= 1;
@@ -545,7 +552,7 @@ fn sha256(bytes: &[u8]) -> String {
     text
 }
 
-/// What `sha256sum` gives: "abc" is one of NIST's examples, and the lengths are those where the padding changes.
+/// What `sha256sum` gives: "abc" is one of NIST's examples, and most of the lengths are those where the padding changes.
 #[test]
 fn sha256_is_what_others_compute() {
     assert!(sha256(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

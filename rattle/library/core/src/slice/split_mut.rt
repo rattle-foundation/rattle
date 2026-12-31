@@ -95,6 +95,13 @@ impl<'a, T, P: FnMut(&T) -> bool + Unconditional> Iterator for SplitMut<'a, T, P
         self.rest = Some(rest);
         Some(part)
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.rest {
+            Some(rest) => (1, Some(rest.len().saturating_add(1))),
+            None => (0, Some(0)),
+        }
+    }
 }
 
 impl<'a, T, P: FnMut(&T) -> bool + Unconditional> FusedIterator for SplitMut<'a, T, P> {}
@@ -161,6 +168,15 @@ impl<'a, T, P: FnMut(&T) -> bool + Unconditional> Iterator for SplitNMut<'a, T, 
         }
         self.parts.next()
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (lower, upper) = self.parts.size_hint();
+        let upper = match upper {
+            Some(upper) => Some(upper.min(self.count)),
+            None => Some(self.count),
+        };
+        (lower.min(self.count), upper)
+    }
 }
 
 impl<'a, T, P: FnMut(&T) -> bool + Unconditional> FusedIterator for SplitNMut<'a, T, P> {}
@@ -199,6 +215,13 @@ impl<'a, T, P: FnMut(&T) -> bool + Unconditional> Iterator for SplitInclusiveMut
         let (part, rest) = split_at_most_mut(all, end);
         self.rest = Some(rest);
         Some(part)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.rest {
+            Some(rest) if rest.len() != 0 => (1, Some(rest.len())),
+            _ => (0, Some(0)),
+        }
     }
 }
 

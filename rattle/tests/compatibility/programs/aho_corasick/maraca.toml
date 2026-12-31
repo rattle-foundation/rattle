@@ -1,0 +1,10 @@
+[seed]
+name = "aho_corasick"
+version = "0.2.0"
+edition = "2026"
+description = "Formally verified Aho-Corasick multi-pattern automaton state/transition codec, failure-link termination, leftmost-first/longest tie-breaking, and match span safety in Rattle/AnTT"
+license = "MIT"
+repository = "https://github.com/maraca-dev/aho_corasick"
+keywords = ["aho-corasick", "string-search", "automaton", "dfa", "verified"]
+
+[dependencies]

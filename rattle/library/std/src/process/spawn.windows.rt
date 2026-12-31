@@ -19,8 +19,7 @@
 //! No proof covers this file, and it is an `unproved` module of `std` (see `os/unproved.rt`). A program that reaches
 //! it gets no verdict, and a build with a theorem refuses it.
 //!
-//! Not done, and different from Rust: environment names that differ only in case, set twice in one command, are
-//! applied in the order of their bytes, not of the calls; a program path longer than 259 units is not given the `\\?\`
+//! Not done, and different from Rust: a program path longer than 259 units is not given the `\\?\`
 //! form; a current directory with a name that ends in a dot is refused, since the child might start in another one; and
 //! `env_clear` passes nothing at all (as Rust does: a child may then lack `SystemRoot`).
 
@@ -303,6 +302,7 @@ pub(crate) fn start(command: &Command, capture: bool) -> io::Result<Child> {
         given_in,
         given_out,
         given_err,
+        command.creation_flags,
     );
 
     // The child's ends have to go, or a read of a pipe would never see the end of the file.

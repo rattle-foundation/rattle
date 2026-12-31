@@ -75,6 +75,7 @@ fn check_in_impl(
 
     let mut relations = Relations::new();
     relations.unheld.is_tracked = true;
+    relations.hides_arguments = true;
     relations.start(&scope);
     assume_signature(&mut relations, &scope, &[outer]);
     require_outlives(&mut relations, &scope, inner, promised).ok_or(Error::IllFormed)?;
@@ -106,6 +107,7 @@ fn check_in_result(
 
     let mut relations = Relations::new();
     relations.unheld.is_tracked = true;
+    relations.hides_arguments = true;
     relations.start_body(&context.scope, context.chosen.parameters);
     assume_signature(&mut relations, &context.scope, &signature_types(function));
 

@@ -1,0 +1,97 @@
+#![dialect(Rust)]
+
+//! `SEQUENCE { INTEGER r, INTEGER s }` in DER (ITU-T X.690), the form of an ECDSA signature. `specs.der r s` is the
+//! one DER form of the two numbers with the big-endian bytes `r` and `s`.
+
+/// Appends the INTEGER of the number with the big-endian bytes `x`.
+pub fn push_integer(out: &mut Vec<u8>, x: &[u8; 32])
+    ensures { out.new ≡ out.old ++ specs.der_int x.now }
+{
+    let mut from = 0usize;
+    'zeros: while from < 31 && x[from] == 0 {
+        from += 1;
+    }
+    let pad = x[from] >= 0x80;
+    out.push(0x02);
+    out.push((32 - from + pad as usize) as u8);
+    if pad {
+        out.push(0);
+    }
+    out.extend_from_slice(&x[from..]);
+}
+
+/// The DER form of the two numbers: 8 to 72 bytes.
+pub fn write_der(r: &[u8; 32], s: &[u8; 32]) -> Vec<u8>
+    ensures { result ≡ specs.der r.now s.now }
+{
+    let mut inner = Vec::new();
+    push_integer(&mut inner, r);
+    push_integer(&mut inner, s);
+    let mut out = Vec::new();
+    out.push(0x30);
+    out.push(inner.len() as u8);
+    out.extend_from_slice(&inner);
+    out
+}
+
+/// The INTEGER that starts at `der[pos]`, if it is one in the one form of `specs.der_int` of a number of 32 bytes:
+/// whether there is one, the 32 bytes, and the place behind it.
+#[total]
+pub fn read_integer(der: &[u8], pos: usize) -> (bool, [u8; 32], usize)
+    requires at { pos ≤ length der.now }
+    ensures sound { result.0 ≡ true → specs.integer_at der.now pos result.1 result.2 }
+    ensures refused { result.0 ≡ false → result.2 ≡ 0 }
+    ensures complete {
+        (x rest : List ℕ) → length x ≡ 32 → drop pos der.now ≡ specs.der_int x ++ rest
+            → specs.reads result.0 result.1 result.2 x (pos + length (specs.der_int x))
+    }
+{
+    let zero = [0u8; 32];
+    if der.len() - pos < 2 || der[pos] != 0x02 {
+        return (false, zero, 0);
+    }
+    let len = der[pos + 1] as usize;
+    if len < 1 || der.len() - pos - 2 < len {
+        return (false, zero, 0);
+    }
+    let start = pos + 2;
+    let end = start + len;
+    if der[start] >= 0x80 {
+        return (false, zero, 0);
+    }
+    if der[start] == 0 && len > 1 && der[start + 1] < 0x80 {
+        return (false, zero, 0);
+    }
+    let from = if der[start] == 0 { start + 1 } else { start };
+    if end - from > 32 {
+        return (false, zero, 0);
+    }
+    let mut out = [0u8; 32];
+    out[32 - (end - from)..].copy_from_slice(&der[from..end]);
+    (true, out, end)
+}
+
+/// The two numbers of a signature in DER, each as 32 bytes. Accepted exactly if `der` is `specs.der r s` for some
+/// `r` and `s` of 32 bytes, and then these are they. The range of the numbers is for the caller.
+#[total]
+pub fn read_der(der: &[u8]) -> (bool, [u8; 32], [u8; 32])
+    ensures sound { result.0 ≡ true → der.now ≡ specs.der result.1 result.2 }
+    ensures complete {
+        (r s : List ℕ) → length r ≡ 32 → length s ≡ 32 → der.now ≡ specs.der r s
+            → specs.reads_two result.0 result.1 result.2 r s
+    }
+{
+    let zero = [0u8; 32];
+    if der.len() < 2 || der[0] != 0x30 || der[1] as usize != der.len() - 2 {
+        return (false, zero, zero);
+    }
+    let (first, r, at) = read_integer(der, 2);
+    if !first {
+        return (false, zero, zero);
+    }
+    let (second, s, end) = read_integer(der, at);
+    if !second || end != der.len() {
+        return (false, zero, zero);
+    }
+    (true, r, s)
+}

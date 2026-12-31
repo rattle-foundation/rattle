@@ -1,0 +1,5 @@
+read 1: Some(100)
+1: Some(100)
+2: None
+3: Some(300)
+4: Some(400)

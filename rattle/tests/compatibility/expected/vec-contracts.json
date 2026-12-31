@@ -1,0 +1,40 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "veccontracts": {
+   "veccontracts": [
+    "__default_allocator-HEAP",
+    "build",
+    "clamp_add",
+    "first_or_zero",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "overwrite",
+    "size",
+    "wrap"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`veccontracts`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "2 1\n7 2\n4294967295 0\n9 3\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "2 1\n7 2\n4294967295 0\n9 3\n"
+ },
+ "source": "8defc3574bdb609a9d401ffc1c6e77b68e14355f8fe6dfddbe5b086d82b4c0db"
+}

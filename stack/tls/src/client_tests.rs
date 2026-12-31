@@ -19,9 +19,13 @@ mod tests {
     use crate::recordlayer::{Event, RecordLayer};
     use crate::schedule::{EarlySecret, TrafficSecret, Transcript};
     use crate::server::{self, CertificateEntryOut};
+    use crate::stream::{ConnectError, Error, Timeouts, TlsStream};
     use crypto::mlkem768;
 
-    const CHUNKS: [usize; 3] = [1, 100, 1 << 20];
+    const CHUNKS: [usize; 3] = [1, 100, 1_048_576];
+
+    /// A `NewSessionTicket` (section 4.6.1): lifetime, age_add, a nonce, a ticket and no extension.
+    const TICKET: [u8; 15] = [0, 0, 14, 16, 1, 2, 3, 4, 1, 0, 0, 1, 0xaa, 0, 0];
 
     fn key() -> crypto::p256::SigningKey {
         server_harness::key()
@@ -72,6 +76,8 @@ mod tests {
         group: u16,
         /// The version that `supported_versions` of the ServerHello selects.
         version: u16,
+        /// Some: a ServerHello as TLS 1.2 has it, with no `supported_versions`, and these at the end of its `random`.
+        older: Option<[u8; 8]>,
         /// None: the session id of the hello. Some: this.
         echo: Option<Vec<u8>>,
         /// How many HelloRetryRequests to send, one for each hello that comes.
@@ -87,17 +93,20 @@ mod tests {
         ee_extra: Option<(u16, Vec<u8>)>,
         alpn: Option<Vec<u8>>,
         context: Vec<u8>,
-        cert_extension: bool,
+        /// The type of an extension in each entry of the `Certificate`.
+        cert_extension: Option<u16>,
         /// The context of a `CertificateRequest`, and whether it names signature algorithms.
         request_context: Vec<u8>,
         request_algorithms: bool,
+        /// One more extension in the `CertificateRequest`.
+        request_extra: Option<(u16, Vec<u8>)>,
         empty_chain: bool,
         scheme: u16,
         bad_signature: bool,
         bad_finished: bool,
         short_finished: bool,
-        /// After the first message of the flight: this, and nothing more of the flight.
-        stop_with: Option<Stop>,
+        /// After so many messages of the flight: this, and nothing more of the flight.
+        stop_with: Option<(usize, Stop)>,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,6 +133,7 @@ mod tests {
                 suite: CIPHER_SUITE,
                 group: GROUP,
                 version: 0x0304,
+                older: None,
                 echo: None,
                 retries: 0,
                 retry_group: Some(GROUP),
@@ -135,9 +145,10 @@ mod tests {
                 ee_extra: None,
                 alpn: Some(b"h2".to_vec()),
                 context: Vec::new(),
-                cert_extension: false,
+                cert_extension: None,
                 request_context: Vec::new(),
                 request_algorithms: true,
+                request_extra: None,
                 empty_chain: false,
                 scheme: 0x0403,
                 bad_signature: false,
@@ -175,6 +186,8 @@ mod tests {
         client_messages: Vec<u8>,
         data: Vec<u8>,
         alerts: Vec<Alert>,
+        /// How many of the client's alerts came in the clear.
+        plain_alerts: usize,
         ccs_seen: usize,
     }
 
@@ -199,6 +212,7 @@ mod tests {
                 client_messages: Vec::new(),
                 data: Vec::new(),
                 alerts: Vec::new(),
+                plain_alerts: 0,
                 ccs_seen: 0,
             }
         }
@@ -219,7 +233,11 @@ mod tests {
             match event {
                 Event::Ignored => self.ccs_seen += 1,
                 Event::Data(data) => self.data.extend(data),
-                Event::Alert(alert) | Event::UnprotectedAlert(alert) => self.alerts.push(alert),
+                Event::Alert(alert) => self.alerts.push(alert),
+                Event::UnprotectedAlert(alert) => {
+                    self.plain_alerts += 1;
+                    self.alerts.push(alert);
+                }
                 Event::Message(message) => match self.phase {
                     Phase::Hello => self.on_hello(message.as_bytes()),
                     Phase::WaitFinished if message.msg_type() == ht::CERTIFICATE => {
@@ -317,9 +335,15 @@ mod tests {
             if self.o.psk {
                 list.push(Extension { kind: types::PRE_SHARED_KEY, data: &psk });
             }
+            let mut random = [0x33; 32];
+            if let Some(end) = self.o.older {
+                // (`renegotiation_info`, which TLS 1.3 does not have)
+                list = vec![Extension { kind: 0xff01, data: &[0] }];
+                random[24..].copy_from_slice(&end);
+            }
             let mut body = crate::reader::Writer::new();
             body.u16(0x0303);
-            body.bytes(&[0x33; 32]);
+            body.bytes(&random);
             body.vec(1, 0, |w| {
                 w.bytes(&echo);
                 Ok(())
@@ -342,7 +366,14 @@ mod tests {
             self.layer.set_write_keys(&server_hs);
             self.layer.set_read_keys(&client_hs).unwrap();
             let mut finished_hash = None;
-            for msg in self.o.order.clone() {
+            for (sent, msg) in self.o.order.clone().into_iter().enumerate() {
+                match self.o.stop_with {
+                    Some((after, Stop::Alert(alert))) if after == sent => {
+                        return self.layer.write_alert(Alert::fatal(alert)).unwrap();
+                    }
+                    Some((after, Stop::Data)) if after == sent => return self.layer.write_data(b"too early").unwrap(),
+                    _ => {}
+                }
                 let message = match msg {
                     Msg::Ee => {
                         let alpn = self.o.alpn.as_ref().map(|n| extension::write_alpn_selected(n).unwrap());
@@ -360,6 +391,9 @@ mod tests {
                         if self.o.request_algorithms {
                             list.push(Extension { kind: types::SIGNATURE_ALGORITHMS, data: &algorithms });
                         }
+                        if let Some((kind, data)) = &self.o.request_extra {
+                            list.push(Extension { kind: *kind, data });
+                        }
                         let mut w = crate::reader::Writer::new();
                         w.vec(1, 0, |w| {
                             w.bytes(&self.o.request_context);
@@ -371,12 +405,13 @@ mod tests {
                     }
                     Msg::Cert => {
                         let chain = server_harness::chain();
-                        let empty = [Extension { kind: 0x0005, data: &[0] }];
+                        let extra: Vec<Extension<'_>> =
+                            self.o.cert_extension.iter().map(|&kind| Extension { kind, data: &[0] }).collect();
                         let entries: Vec<CertificateEntryOut<'_>> = chain
                             .iter()
                             .map(|c| CertificateEntryOut {
                                 cert_data: c,
-                                extensions: if self.o.cert_extension { &empty } else { &[] },
+                                extensions: &extra,
                             })
                             .collect();
                         if self.o.empty_chain {
@@ -398,7 +433,7 @@ mod tests {
                         server::write_certificate_verify(self.o.scheme, &signer.sign(&signed).to_der()).unwrap()
                     }
                     Msg::Update => handshake::write_message(ht::KEY_UPDATE, &[0]).unwrap(),
-                    Msg::Ticket => handshake::write_message(ht::NEW_SESSION_TICKET, &[0; 20]).unwrap(),
+                    Msg::Ticket => handshake::write_message(ht::NEW_SESSION_TICKET, &TICKET).unwrap(),
                     Msg::Fin => {
                         let mut data = server_hs.finished_key().verify_data(&self.transcript.hash());
                         if self.o.bad_finished {
@@ -414,11 +449,6 @@ mod tests {
                     finished_hash = Some(self.transcript.hash());
                 }
                 self.layer.write_handshake(&message).unwrap();
-                match self.o.stop_with {
-                    Some(Stop::Alert(alert)) => return self.layer.write_alert(Alert::fatal(alert)).unwrap(),
-                    Some(Stop::Data) => return self.layer.write_data(b"too early").unwrap(),
-                    None => {}
-                }
             }
             let hash = finished_hash.unwrap_or_else(|| self.transcript.hash());
             let main = handshake.into_main();
@@ -484,8 +514,7 @@ mod tests {
         let result = handshake_with(&mut c, &mut f, 1 << 20);
         let failed = result.expect_err("the client must refuse");
         assert_eq!(failed, self::failed(&c));
-        // The alert went out (in the clear: the client has no keys of its own before its Finished), and the
-        // connection takes nothing more.
+        // The alert went out, and the connection takes nothing more.
         f.on_bytes(&c.output());
         assert_eq!(f.alerts, [failed.alert], "{failed:?}");
         assert_eq!(c.receive(b"more"), Err(failed));
@@ -634,6 +663,60 @@ mod tests {
             pump(&mut c, &mut s, 1 << 20);
             assert_eq!((s.read(1 << 20), c.read(1 << 20)), (data.clone(), data), "{suite:#x}");
         }
+    }
+
+    #[test]
+    fn data_read_in_pieces_while_more_comes_is_given_in_order_on_both_ends() {
+        let mut c = client();
+        let mut s = ServerConnection::new(server_config(), Box::new(Scripted::new(40)));
+        pump(&mut c, &mut s, 1 << 20);
+        let (mut sent, mut got_up, mut got_down) = (Vec::new(), Vec::new(), Vec::new());
+        // Most rounds take less than they bring, every fiftieth takes all, and the queue wraps its buffer many times.
+        for round in 0..200u32 {
+            let data: Vec<u8> = (0..1000 + round % 7).map(|i| (round * 31 + i) as u8).collect();
+            assert_eq!(c.write(&data), Ok(data.len()));
+            assert_eq!(s.write(&data), Ok(data.len()));
+            sent.extend(data);
+            pump(&mut c, &mut s, 1 << 20);
+            let max = if round % 50 == 49 { 1 << 20 } else { 900 };
+            got_up.extend(s.read(max));
+            got_down.extend(c.read(max));
+        }
+        assert_eq!((&got_up, &got_down), (&sent, &sent));
+    }
+
+    #[test]
+    fn reading_into_a_slice_and_taking_a_vec_share_one_queue_on_each_end() {
+        let mut c = client();
+        let mut s = ServerConnection::new(server_config(), Box::new(Scripted::new(40)));
+        pump(&mut c, &mut s, 7);
+        assert_eq!(c.write(b"request"), Ok(7));
+        assert_eq!(s.write(b"response"), Ok(8));
+        pump(&mut c, &mut s, 7);
+        assert_eq!(c.read_into(&mut []), 0);
+        assert_eq!(s.read_into(&mut []), 0);
+        let mut buf = [b'.'; 8];
+        assert_eq!(s.read_into(&mut buf[..3]), 3);
+        assert_eq!(s.read(99), b"uest");
+        assert_eq!(c.read(3), b"res");
+        assert_eq!(c.read_into(&mut buf[1..]), 5);
+        assert_eq!(c.read_into(&mut buf), 0);
+        assert_eq!(s.read_into(&mut buf), 0);
+        assert_eq!(&buf, b"rponse..");
+    }
+
+    #[test]
+    fn reading_into_a_slice_takes_both_sides_of_a_wrapped_queue() {
+        let mut queue = std::collections::VecDeque::with_capacity(16);
+        let len = queue.capacity();
+        queue.extend(vec![1u8; len]);
+        queue.drain(..len - 2);
+        queue.extend([2, 3, 4, 5]);
+        let mut buf = [0; 5];
+        assert_eq!(crate::connection::copy_queued(&mut queue, &mut buf), 5);
+        assert_eq!(buf, [1, 1, 2, 3, 4]);
+        assert_eq!(queue.pop_front(), Some(5));
+        assert!(queue.is_empty());
     }
 
     #[test]
@@ -888,7 +971,7 @@ mod tests {
             ("an all-zero share", Box::new(|o| o.share = Some(vec![0; 32])), A::IllegalParameter),
             ("another session id", Box::new(|o| o.echo = Some(vec![1; 32])), A::IllegalParameter),
             ("no session id", Box::new(|o| o.echo = Some(Vec::new())), A::IllegalParameter),
-            ("TLS 1.2 selected", Box::new(|o| o.version = 0x0303), A::ProtocolVersion),
+            ("TLS 1.2 selected", Box::new(|o| o.version = 0x0303), A::IllegalParameter),
             ("no share", Box::new(|o| o.no_share = true), A::MissingExtension),
             ("a pre_shared_key", Box::new(|o| o.psk = true), A::UnsupportedExtension),
         ];
@@ -906,13 +989,27 @@ mod tests {
     }
 
     #[test]
+    fn a_server_hello_of_an_older_version_is_protocol_version_and_illegal_parameter_if_the_server_speaks_tls_1_3() {
+        for (end, alert) in [
+            ([0x33; 8], A::ProtocolVersion),
+            (*b"DOWNGRD\x01", A::IllegalParameter),
+            (*b"DOWNGRD\x00", A::IllegalParameter),
+        ] {
+            let mut o = Opts::honest();
+            o.older = Some(end);
+            assert_eq!(alert_of(o), alert, "{end:?}");
+        }
+    }
+
+    #[test]
     fn the_encrypted_extensions_that_were_not_asked_for_are_refused() {
         let mut o = Opts::honest();
         o.ee_extra = Some((types::EARLY_DATA, vec![]));
         assert_eq!(alert_of(o), A::UnsupportedExtension);
+        // (the answer to a server_name is empty: RFC 6066 section 3)
         let mut o = Opts::honest();
         o.ee_extra = Some((types::SERVER_NAME, vec![1]));
-        assert_eq!(alert_of(o), A::UnsupportedExtension);
+        assert_eq!(alert_of(o), A::DecodeError);
         let mut o = Opts::honest();
         o.alpn = Some(b"spdy/3".to_vec());
         assert_eq!(alert_of(o), A::IllegalParameter);
@@ -931,7 +1028,63 @@ mod tests {
         config.alpn.clear();
         let mut c = client_with(config);
         let mut f = Fake::new(Opts::honest());
-        assert_eq!(handshake_with(&mut c, &mut f, 1 << 20).unwrap_err().alert.description, A::IllegalParameter);
+        assert_eq!(handshake_with(&mut c, &mut f, 1 << 20).unwrap_err().alert.description, A::UnsupportedExtension);
+    }
+
+    #[test]
+    fn an_extension_of_another_message_is_illegal_parameter_and_one_that_nobody_knows_is_not() {
+        // Table 1 of RFC 9846 has none of these in the message that they come in here.
+        let of_hellos = [types::PRE_SHARED_KEY, types::SUPPORTED_VERSIONS, types::COOKIE, types::PSK_KEY_EXCHANGE_MODES, types::KEY_SHARE];
+        for kind in of_hellos.into_iter().chain([types::SIGNATURE_ALGORITHMS, types::SIGNATURE_ALGORITHMS_CERT]) {
+            let mut o = Opts::honest();
+            o.ee_extra = Some((kind, vec![3, 4]));
+            assert_eq!(alert_of(o), A::IllegalParameter, "{kind} in EncryptedExtensions");
+        }
+        for kind in of_hellos.into_iter().chain([types::SUPPORTED_GROUPS, types::ALPN, types::EARLY_DATA]) {
+            let mut o = asks_for_a_certificate();
+            o.request_extra = Some((kind, vec![0, 2, 4, 3]));
+            assert_eq!(alert_of(o), A::IllegalParameter, "{kind} in a CertificateRequest");
+        }
+        for kind in of_hellos.into_iter().chain([types::SERVER_NAME, types::SUPPORTED_GROUPS, types::ALPN]) {
+            let mut o = Opts::honest();
+            o.cert_extension = Some(kind);
+            assert_eq!(alert_of(o), A::IllegalParameter, "{kind} in a Certificate");
+        }
+        // Nobody asked for one that is not known. (In a CertificateRequest it is passed over: the fake server always sends one.)
+        let mut o = Opts::honest();
+        o.ee_extra = Some((0xfafa, vec![]));
+        assert_eq!(alert_of(o), A::UnsupportedExtension);
+        // A request may name the server that it is for (RFC 9261) and say what certificates may be signed with.
+        for kind in [types::SERVER_NAME, types::SIGNATURE_ALGORITHMS_CERT] {
+            let mut o = asks_for_a_certificate();
+            o.request_extra = Some((kind, vec![0, 2, 4, 3]));
+            let mut c = client();
+            handshake_with(&mut c, &mut Fake::new(o), 1 << 20).unwrap();
+            assert_eq!(c.status(), Status::Connected { alpn: Some(b"h2".to_vec()) });
+        }
+    }
+
+    #[test]
+    fn a_list_of_the_server_that_does_not_parse_is_decode_error_although_nothing_uses_it() {
+        // No length, an empty list, half an entry, a length past the end, and a byte left over.
+        for body in [&[][..], &[0, 0], &[0, 3, 0, 29, 0], &[0, 4, 0, 29], &[0, 2, 0, 29, 0]] {
+            let mut o = Opts::honest();
+            o.ee_extra = Some((types::SUPPORTED_GROUPS, body.to_vec()));
+            assert_eq!(alert_of(o), A::DecodeError, "supported_groups {body:?}");
+            for kind in [types::SIGNATURE_ALGORITHMS, types::SIGNATURE_ALGORITHMS_CERT] {
+                let mut o = asks_for_a_certificate();
+                o.request_algorithms = kind != types::SIGNATURE_ALGORITHMS;
+                o.request_extra = Some((kind, body.to_vec()));
+                assert_eq!(alert_of(o), A::DecodeError, "{kind} {body:?} in a CertificateRequest");
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_that_the_server_lists_twice_is_illegal_parameter() {
+        let mut o = Opts::honest();
+        o.ee_extra = Some((types::SUPPORTED_GROUPS, vec![0, 6, 0, 29, 0, 23, 0, 29]));
+        assert_eq!(alert_of(o), A::IllegalParameter);
     }
 
     #[test]
@@ -940,7 +1093,7 @@ mod tests {
         o.context = vec![1];
         assert_eq!(alert_of(o), A::IllegalParameter);
         let mut o = Opts::honest();
-        o.cert_extension = true;
+        o.cert_extension = Some(5);
         assert_eq!(alert_of(o), A::UnsupportedExtension);
         let mut o = Opts::honest();
         o.empty_chain = true;
@@ -1287,7 +1440,14 @@ mod tests {
         for (what, share) in [("ciphertext", ciphertext), ("X25519", x25519), ("swapped", swapped)] {
             let mut o = picks_the_hybrid();
             o.share = Some(share);
-            assert_eq!(alert_of(o), A::BadRecordMac, "{what}");
+            let mut c = client();
+            let mut f = Fake::new(o);
+            let failed = handshake_with(&mut c, &mut f, 1 << 20).unwrap_err();
+            assert_eq!(failed.alert.description, A::BadRecordMac, "{what}");
+            // The alert goes under the client's handshake keys, which this server does not have: after the
+            // change_cipher_spec comes a protected record (outer type 23) and no alert in the clear.
+            let out = c.output();
+            assert_eq!((&out[..6], out[6]), (&[20, 3, 3, 0, 1, 1][..], 23), "{what}");
         }
     }
 
@@ -1543,7 +1703,7 @@ mod tests {
         assert!(c.output().is_empty());
         // Protected, after the EncryptedExtensions; and a warning-level close_notify is not an end that is clean.
         let mut o = Opts::honest();
-        o.stop_with = Some(Stop::Alert(A::InternalError));
+        o.stop_with = Some((1, Stop::Alert(A::InternalError)));
         let mut c = client();
         let mut f = Fake::new(o);
         let failed = handshake_with(&mut c, &mut f, 1).unwrap_err();
@@ -1552,11 +1712,162 @@ mod tests {
         assert_eq!(c.write(b"x"), Err(failed));
     }
 
+    /// A socket with a `Fake` at the other end: what is written to it is answered at once, and behind the answer the
+    /// socket ends, or it stays open and says that the time for a read is over.
+    struct Wire {
+        fake: Fake,
+        answer: std::collections::VecDeque<u8>,
+        /// All that was written to it.
+        written: Vec<u8>,
+        stays_open: bool,
+    }
+
+    impl Wire {
+        fn new(o: Opts) -> Wire {
+            Wire { fake: Fake::new(o), answer: Default::default(), written: Vec::new(), stays_open: false }
+        }
+    }
+
+    impl std::io::Read for Wire {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.stays_open && self.answer.is_empty() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            std::io::Read::read(&mut self.answer, buf)
+        }
+    }
+
+    impl std::io::Write for Wire {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            // A stream that is dropped while a failed test unwinds still writes. A second panic would end the whole
+            // run, so the peer takes no more then.
+            #[cfg(panic = "unwind")]
+            if std::thread::panicking() {
+                return Ok(buf.len());
+            }
+            self.written.extend_from_slice(buf);
+            self.answer.extend(self.fake.on_bytes(buf));
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Timeouts for &mut Wire {
+        fn set_read_timeout(&self, _: Option<std::time::Duration>) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn set_write_timeout(&self, _: Option<std::time::Duration>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn connect_over(wire: &mut Wire) -> Result<TlsStream<&mut Wire>, ConnectError> {
+        TlsStream::connect_with(wire, Arc::new(harness::config(pinned())), Box::new(Scripted::new(90)), None)
+    }
+
+    #[test]
+    fn a_protected_close_notify_in_the_middle_of_the_handshake_does_not_finish_it() {
+        for whole in [Opts::honest(), asks_for_a_certificate()] {
+            // Behind the ServerHello, and behind each message after it that is not the Finished.
+            for sent in 0..whole.order.len() {
+                let mut o = whole.clone();
+                o.stop_with = Some((sent, Stop::Alert(A::CloseNotify)));
+                let behind = &whole.order[..sent];
+                let mut c = client();
+                handshake_with(&mut c, &mut Fake::new(o.clone()), 1 << 20).unwrap();
+                // (the EncryptedExtensions name a protocol, which counts only once the Finished was checked)
+                assert_eq!((c.status(), c.alpn()), (Status::Closing, None), "behind {behind:?}");
+                let error = connect_over(&mut Wire::new(o)).unwrap_err();
+                assert!(matches!(error, ConnectError::Tls(Error::Failed(_))), "behind {behind:?}: {error}");
+            }
+            // The same socket with the whole flight does give a stream.
+            assert!(connect_over(&mut Wire::new(whole)).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_connect_does_not_wait_behind_a_close_notify_that_came_before_the_finished() {
+        for sent in 0..4 {
+            let mut o = Opts::honest();
+            o.stop_with = Some((sent, Stop::Alert(A::CloseNotify)));
+            let mut wire = Wire::new(o);
+            wire.stays_open = true;
+            match connect_over(&mut wire) {
+                Err(ConnectError::Tls(Error::Failed(failed))) => {
+                    assert_eq!((failed.alert, failed.from_peer), (Alert::close_notify(), true), "after {sent} messages")
+                }
+                other => panic!("after {sent} messages: {other:?}"),
+            }
+        }
+        // Without it there is more to wait for.
+        let mut o = Opts::honest();
+        o.order.truncate(3);
+        let mut wire = Wire::new(o);
+        wire.stays_open = true;
+        let error = connect_over(&mut wire).unwrap_err();
+        assert!(matches!(&error, ConnectError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut), "{error}");
+    }
+
+    #[test]
+    fn a_connect_cut_short_answers_a_close_notify_under_its_keys_and_says_nothing_without_one() {
+        // The server closes behind its EncryptedExtensions, or it goes away there without a word.
+        // The compatibility record, then one protected record that holds an alert of two bytes.
+        let protected = &[20, 3, 3, 0, 1, 1, 23, 3, 3, 0, 19][..];
+        for (stop_with, said) in [(Some((1, Stop::Alert(A::CloseNotify))), protected), (None, &[])] {
+            let mut o = Opts::honest();
+            o.order.truncate(2);
+            o.stop_with = stop_with;
+            let mut wire = Wire::new(o);
+            connect_over(&mut wire).unwrap_err();
+            let hello = 5 + usize::from(u16::from_be_bytes([wire.written[3], wire.written[4]]));
+            let after = &wire.written[hello..];
+            assert!(after.starts_with(said), "{stop_with:?}: {after:?}");
+            assert_eq!(after.len(), if said.is_empty() { 0 } else { 6 + 5 + 19 }, "{stop_with:?}");
+        }
+    }
+
     #[test]
     fn application_data_before_the_handshake_is_done_is_unexpected_message() {
         let mut o = Opts::honest();
-        o.stop_with = Some(Stop::Data);
+        o.stop_with = Some((1, Stop::Data));
         assert_eq!(alert_of(o), A::UnexpectedMessage);
+    }
+
+    #[test]
+    fn an_alert_of_ours_after_the_server_hello_goes_under_the_handshake_keys() {
+        let mut faults = [Opts::honest(), Opts::honest(), Opts::honest(), Opts::honest()];
+        faults[0].bad_signature = true;
+        faults[1].bad_finished = true;
+        faults[2].short_finished = true;
+        faults[3].stop_with = Some((1, Stop::Data));
+        for (n, o) in faults.into_iter().enumerate() {
+            let mut c = client();
+            let mut f = Fake::new(o);
+            let failed = handshake_with(&mut c, &mut f, 1 << 20).unwrap_err();
+            f.on_bytes(&c.output());
+            assert_eq!((f.alerts, f.plain_alerts, f.ccs_seen), (vec![failed.alert], 0, 1), "fault {n}");
+        }
+        // A close while the flight is still coming.
+        let mut c = client();
+        let mut f = Fake::new(Opts::honest());
+        let flight = f.on_bytes(&c.output());
+        feed(&mut c, &flight[..flight.len() - 1], 1 << 20).unwrap();
+        c.close();
+        f.on_bytes(&c.output());
+        assert_eq!((f.alerts, f.plain_alerts), (vec![Alert::close_notify()], 0));
+    }
+
+    #[test]
+    fn an_alert_of_ours_before_the_server_hello_goes_in_the_clear() {
+        let mut c = client();
+        let mut f = Fake::new(Opts::honest());
+        f.on_bytes(&c.output());
+        c.close();
+        f.on_bytes(&c.output());
+        assert_eq!((f.alerts, f.plain_alerts, f.ccs_seen), (vec![Alert::close_notify()], 1, 0));
     }
 
     // ---------------------------------------------------------------------------
@@ -1565,7 +1876,7 @@ mod tests {
     #[test]
     fn data_goes_both_ways_and_new_session_tickets_are_dropped() {
         let (mut c, mut f) = connected();
-        f.send_message(ht::NEW_SESSION_TICKET, &[0; 20]);
+        f.send_message(ht::NEW_SESSION_TICKET, &TICKET);
         f.send_data(b"from the server");
         feed(&mut c, &f.take(), 1).unwrap();
         assert_eq!(c.read(100), b"from the server");
@@ -1665,6 +1976,18 @@ mod tests {
     }
 
     #[test]
+    fn a_ticket_that_does_not_read_as_one_is_decode_error() {
+        let cut = &TICKET[..TICKET.len() - 1];
+        let left_over = [&TICKET[..], &[0]].concat();
+        let no_ticket = [0, 0, 14, 16, 1, 2, 3, 4, 0, 0, 0, 0, 0];
+        for (body, what) in [(cut, "cut short"), (&left_over[..], "a byte more"), (&no_ticket[..], "an empty ticket"), (&[][..], "nothing")] {
+            let (mut c, mut f) = connected();
+            f.send_message(ht::NEW_SESSION_TICKET, body);
+            assert_eq!(feed(&mut c, &f.take(), 1 << 20).unwrap_err().alert.description, A::DecodeError, "{what}");
+        }
+    }
+
+    #[test]
     fn a_handshake_message_when_connected_other_than_an_update_or_a_ticket_is_unexpected_message() {
         for kind in [ht::CERTIFICATE, ht::FINISHED, ht::ENCRYPTED_EXTENSIONS, ht::CERTIFICATE_REQUEST, ht::SERVER_HELLO]
         {
@@ -1702,6 +2025,19 @@ mod tests {
         // nothing of the flight was read: no Finished, only the close_notify
         f.on_bytes(&c.output());
         assert_eq!((f.client_finished, f.alerts.len()), (None, 1));
+    }
+
+    #[test]
+    fn a_failure_after_our_close_notify_is_reported_and_sends_no_alert() {
+        let (mut c, mut f) = connected();
+        c.close();
+        // A record that does not check out, in what the server still sends.
+        let record = [&[23, 3, 3, 0, 40][..], &[9; 40]].concat();
+        let failed = feed(&mut c, &record, 1 << 20).unwrap_err();
+        assert_eq!((failed.alert.description, failed.from_peer), (A::BadRecordMac, false));
+        assert_eq!(c.status(), Status::Failed(failed));
+        f.on_bytes(&c.output());
+        assert_eq!(f.alerts, [Alert::close_notify()]);
     }
 
     #[test]

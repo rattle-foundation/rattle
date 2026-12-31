@@ -340,7 +340,7 @@ impl<'src> Checker<'src> {
         ensures { Grows self.old.cx self.new.cx × IfSome result (HasOperand self.new.cx) }
     {
         let (ty, index_ty) = (self.cx.ty(base), self.cx.ty(index));
-        let is_array = self.head(ty) == Head::Array;
+        let is_array = self.needed_head(ty) == Head::Array;
         let elements = if is_array {
             Some(base)
         } else if !self.indexes_as_its_slice(ty) && self.candidate(LangItem::Index, ty).is_some() {

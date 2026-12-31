@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by the Open Rattle contributors, 2026.
 
 -- These are written out, so that a new version of the model can't change what MIR
 -- reads of a call unnoticed.
@@ -229,6 +230,8 @@ rows = [
   row "sched_getscheduler" Sysno.sched_getscheduler 145 Model.small [ Model.int ],
   row "sched_getattr" Sysno.sched_getattr 315 Model.zero
       [ Model.int, Model.outPartialSized 2, Model.int, Model.int ],
+  row "sched_setaffinity" Sysno.sched_setaffinity 203 Model.zero
+      [ Model.int, Model.int, Model.inSized 1 ],
   row "sched_getaffinity" Sysno.sched_getaffinity 204 Model.wide
       [ Model.int, Model.int, Model.outCounted 1 1 ],
   row "sched_rr_get_interval" Sysno.sched_rr_get_interval 148 Model.zero

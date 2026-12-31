@@ -1,0 +1,70 @@
+#![dialect(Rust)]
+
+trait Shape {
+    fn area(&self) -> u64;
+    fn name(&self) -> String {
+        "shape".to_string()
+    }
+}
+
+struct Square(u64);
+struct Rect {
+    w: u64,
+    h: u64,
+}
+
+impl Shape for Square {
+    fn area(&self) -> u64 {
+        self.0 * self.0
+    }
+    fn name(&self) -> String {
+        "square".to_string()
+    }
+}
+
+impl Shape for Rect {
+    fn area(&self) -> u64 {
+        self.w * self.h
+    }
+}
+
+trait Stack {
+    type Item;
+    fn put(&mut self, item: Self::Item);
+    fn take(&mut self) -> Option<Self::Item>;
+}
+
+impl<T> Stack for Vec<T> {
+    type Item = T;
+    fn put(&mut self, item: T) {
+        self.push(item)
+    }
+    fn take(&mut self) -> Option<T> {
+        self.pop()
+    }
+}
+
+fn largest<T: Shape>(shapes: &[T]) -> Option<&T> {
+    shapes.iter().max_by_key(|s| s.area())
+}
+
+fn drain<S: Stack<Item = u32>>(stack: &mut S) -> u32 {
+    let mut sum = 0;
+    while let Some(n) = stack.take() {
+        sum = sum * 10 + n;
+    }
+    sum
+}
+
+fn main() {
+    let shapes: Vec<Box<dyn Shape>> = vec![Box::new(Square(3)), Box::new(Rect { w: 2, h: 7 })];
+    for s in &shapes {
+        println!("{} {}", s.name(), s.area());
+    }
+    println!("{}", largest(&[Square(2), Square(5)]).map_or(0, |s| s.area()));
+    let mut stack = Vec::new();
+    for n in 1..5 {
+        stack.put(n);
+    }
+    println!("{}", drain(&mut stack));
+}

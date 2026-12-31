@@ -278,6 +278,36 @@ fn a_wait_that_gets_nothing_leaves_the_connection_usable() {
     fake.finish();
 }
 
+/// A server that went without a word looks like one that has nothing to say: only a statement finds out. What comes
+/// in while that statement runs is kept.
+#[test]
+fn a_quiet_wait_does_not_say_that_the_server_is_there_and_a_statement_does() {
+    let (over, wait) = std::sync::mpsc::channel::<()>();
+    let fake = Fake::start(move |peer| {
+        peer.trust_login();
+        assert_eq!(peer.query(), "SELECT 1");
+        peer.answer("SELECT 1", &notification(8, "chan", "kept"));
+        // From here on nobody answers, and nothing says so.
+        let _ = wait.recv();
+    });
+    let options = Options { timeout: Duration::from_millis(300), ..options() };
+    let mut conn = Connection::connect(&fake.config(), &options).unwrap();
+    assert_eq!(conn.next_notification(Duration::from_millis(20)), Ok(None));
+    conn.query("SELECT 1", &[]).unwrap();
+    assert_eq!(
+        conn.next_notification(Duration::ZERO).unwrap(),
+        Some(Notification { pid: 8, channel: "chan".into(), payload: "kept".into() })
+    );
+    for _ in 0..3 {
+        assert_eq!(conn.next_notification(Duration::from_millis(20)), Ok(None));
+        assert!(conn.is_usable());
+    }
+    assert_eq!(conn.query("SELECT 1", &[]).map(|rows| rows.len()), Err(Error::Timeout));
+    assert_eq!(conn.next_notification(Duration::from_millis(20)), Err(Error::Unusable));
+    drop(over);
+    fake.finish();
+}
+
 #[test]
 fn a_query_after_a_wait_that_got_nothing_works() {
     let fake = Fake::start(|peer| {
@@ -527,6 +557,13 @@ fn a_carriage_return_ends_a_line_comment_before_the_keyword() {
     assert!(is_listen_statement("--x\r\nLISTEN \"chan\""));
     // A comment with nothing after it still has no keyword.
     assert!(!is_listen_statement("--x\r"));
+}
+
+#[test]
+fn a_vertical_tab_before_the_keyword_is_whitespace() {
+    // PostgreSQL 16 and later take it as whitespace; an older server refuses the statement, so nothing is lost.
+    assert!(is_listen_statement("\x0bLISTEN \"chan\""));
+    assert!(is_listen_statement(" \x0b UNLISTEN *"));
 }
 
 #[test]

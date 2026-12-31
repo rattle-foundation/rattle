@@ -34,7 +34,8 @@
 //! leave no room for it under such a key, whatever `rekey_after` says); a write of several records counts all of
 //! them. At 2^48 - 1 updates of ours nothing more is
 //! sent: no update of our own and no answer. `close()` before the handshake is done ends it (nothing more is read,
-//! no flight is written); after the peer's `close_notify` everything is dropped; after ours no `KeyUpdate` is sent.
+//! no flight is written); after the peer's `close_notify` everything is dropped; after ours nothing is sent, no
+//! `KeyUpdate` and no alert.
 //! `abort()` ends it with the alert `internal_error`: for data that stops short of its end.
 //!
 //! # What each state takes
@@ -59,7 +60,8 @@
 //! | any | more than 32 dropped `change_cipher_spec` or empty data records in a row | `unexpected_message` |
 //!
 //! A refusal by `negotiate` or by the record layer is `Failed` with the alert that it names, which is queued in
-//! `output` (protected if the write keys are set) and is the last thing `output` ever holds.
+//! `output` (protected if the write keys are set) and is the last thing `output` ever holds, unless that is our
+//! `close_notify` already.
 //!
 //! # Bounds
 //!
@@ -263,6 +265,26 @@ fn unexpected(reason: &'static str) -> Error {
     Error::new(AlertDescription::UnexpectedMessage, reason)
 }
 
+// Both ends can read across the wrap in the queue. Take exactly the bytes
+// copied, whether the caller wants a new Vec or already has a buffer.
+pub(crate) fn take_queued<T>(queue: &mut VecDeque<u8>, max: usize, copy: impl FnOnce(&[u8], &[u8]) -> T) -> T {
+    let n = max.min(queue.len());
+    let (front, back) = queue.as_slices();
+    let first = n.min(front.len());
+    let result = copy(&front[..first], &back[..n - first]);
+    queue.drain(..n);
+    result
+}
+
+pub(crate) fn copy_queued(queue: &mut VecDeque<u8>, buf: &mut [u8]) -> usize {
+    take_queued(queue, buf.len(), |front, back| {
+        let n = front.len() + back.len();
+        buf[..front.len()].copy_from_slice(front);
+        buf[front.len()..n].copy_from_slice(back);
+        n
+    })
+}
+
 impl ServerConnection {
     pub fn new(config: Arc<ServerConfig>, random: Box<dyn Random>) -> ServerConnection {
         let layer = RecordLayer::new(config.limits.max_message);
@@ -343,15 +365,19 @@ impl ServerConnection {
     }
 
     /// Bytes for the network (records, protected once the keys are set). It takes everything: the caller owns
-    /// them after the call. After a failure it holds the alert, once, and then nothing.
+    /// them after the call. After a failure it holds the alert, once, and then nothing; after `close` no alert.
     pub fn output(&mut self) -> Vec<u8> {
         self.layer.take_output()
     }
 
     /// Application data that has arrived, up to `max` bytes.
     pub fn read(&mut self, max: usize) -> Vec<u8> {
-        let n = max.min(self.queue.len());
-        self.queue.drain(..n).collect()
+        take_queued(&mut self.queue, max, |front, back| [front, back].concat())
+    }
+
+    /// Like `read`, into the caller's buffer. Zero means no bytes were copied, not necessarily EOF.
+    pub fn read_into(&mut self, buf: &mut [u8]) -> usize {
+        copy_queued(&mut self.queue, buf)
     }
 
     /// Application data to send. Takes what fits under the write bound and says how many bytes (none before
@@ -441,12 +467,13 @@ impl ServerConnection {
         }
     }
 
-    /// Ends the connection with `error`: its alert is queued unless it is the peer's.
+    /// Ends the connection with `error`: its alert is queued unless it is the peer's or our `close_notify` went first.
     fn fail(&mut self, error: Error) -> Failed {
         let from_peer = self.from_peer.is_some();
         let alert = self.from_peer.unwrap_or_else(|| Alert::from_error(&error));
         let failed = Failed { alert, reason: error.reason(), from_peer };
-        if !from_peer {
+        // (section 6.1: a `close_notify` says that nothing more is sent)
+        if !from_peer && !self.we_closed {
             // (a refusal that the record layer made leaves it usable for writing: see its doc)
             let _ = self.layer.write_alert(alert);
         }
@@ -788,3 +815,38 @@ pub(crate) mod harness {
         ServerConnection::new(Arc::new(config), Box::new(Scripted::new(40)))
     }
 }
+
+impl std::fmt::Display for RandomError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the system gave no random bytes")
+    }
+}
+
+impl std::error::Error for RandomError {}
+
+impl std::fmt::Display for SignError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("signing failed")
+    }
+}
+
+impl std::error::Error for SignError {}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failed { reason, from_peer: true, .. } => write!(f, "the peer ended TLS with an alert: {reason}"),
+            Failed { reason, .. } => write!(f, "TLS failed: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Failed {}
+
+impl std::fmt::Display for Truncated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the connection ended without a close of TLS")
+    }
+}
+
+impl std::error::Error for Truncated {}

@@ -25,6 +25,7 @@ FAKE_RUSTC = """#!/bin/sh
 # and "KIND crate_name" in FAIL does not build. With "run crate_name" in FAIL the tests build and fail. "KIND crate_name"
 # in SLOW (a list with | between) takes a second, and so do its tests with "run crate_name". STEPS notes what starts and ends. Tests pass only with the library of their crate beside them. A test program lists two tests and
 # says that one passed and one is ignored; "FAULT crate_name" in LEFT_OUT makes it or the list of its files wrong.
+# SLASH is what the list of files has before the name of each.
 kind=bin; name=; out=; src=; files=/dev/null
 while [ $# -gt 0 ]; do
   case $1 in
@@ -43,11 +44,11 @@ echo "start $kind $name" >> "$STEPS"
 trap 'echo "end $kind $name" >> "$STEPS"' EXIT
 case "|$SLOW|" in *"|$kind $name|"*) sleep 1 ;; esac
 if [ "$kind $name" = "$FAIL" ]; then echo "error: $FAIL" >&2; exit 1; fi
-needs=; [ "$SLOW" ] && [ $kind = test ] && needs="[ -e '$(dirname "$out")/lib$name.rlib' ] || exit 9"
+needs=; [ "$SLOW" ] && [ $kind = test ] && [ $name != accounts ] && needs="[ -e '$(dirname "$out")/lib$name.rlib' ] || exit 9"
 status=0; [ "run $name" = "$FAIL" ] && status=101
 if [ $kind = test ]; then
   for file in "${src%/*}"/*.rs; do
-    [ "${file##*/} $name" = "$LEFT_OUT" ] || echo "$file:"
+    [ "${file##*/} $name" = "$LEFT_OUT" ] || printf '%s\\n' "${file%/*}${SLASH:-/}${file##*/}:"
   done > "$files"
 fi
 result="1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s"
@@ -93,6 +94,10 @@ def crate_graph():
             for folder, name, deps in re.findall(r'^  "([^:"]+):([^:"]+):([^"]*)"$', text, re.M)}
 
 
+# The small app among the guide's examples: a program that test.sh tests right after the guide. It is no crate of the list and has no library.
+APP_FOLDER, APP = "guide/examples/accounts", "accounts"
+
+
 def reach(graph, folder):
     """The folders whose code a crate is built from: itself and its dependencies."""
     by_name = {name: f for f, (name, _) in graph.items()}
@@ -131,6 +136,8 @@ class WhatTestShBuilds(unittest.TestCase):
         for folder in crate_graph():
             (root / "stack" / folder / "src").mkdir(parents=True)
             (root / "stack" / folder / "src" / "lib.rs").touch()
+        (root / "stack" / APP_FOLDER / "src").mkdir(parents=True)
+        (root / "stack" / APP_FOLDER / "src" / "main.rs").touch()
         (root / "stack" / "test.sh").write_bytes((STACK / "test.sh").read_bytes())
         self.root = root
         self.log = root / "built"
@@ -166,7 +173,7 @@ class WhatTestShBuilds(unittest.TestCase):
     def test_only_the_named_crates_and_what_they_use_are_built(self):
         result, built = self.run_test_sh("ui-state", "http")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(built, [("rlib", "ui"), ("rlib", "ui_state"), ("test", "ui_state"),
+        self.assertEqual(built, [("rlib", "foreign"), ("rlib", "ui"), ("rlib", "ui_state"), ("test", "ui_state"),
                                  ("rlib", "http"), ("test", "http")])
 
     def test_all_crates_are_built_and_tested_without_names(self):
@@ -174,14 +181,16 @@ class WhatTestShBuilds(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         graph = crate_graph()
         self.assertEqual({n for k, n in built if k == "rlib"}, {name for name, _ in graph.values()})
-        self.assertEqual({n for k, n in built if k == "test"}, {name for name, _ in graph.values()})
+        self.assertEqual({n for k, n in built if k == "test"}, {name for name, _ in graph.values()} | {APP})
 
     def test_builds_side_by_side_do_the_same_and_wait_for_the_libraries_they_use(self):
         one, built = self.run_test_sh(out="one")
         many, side = self.run_test_sh(out="many", STACK_JOBS="8")
         self.assertEqual((many.returncode, many.stdout, many.stderr), (0, one.stdout, one.stderr))
         self.assertEqual(sorted(side), sorted(built))
-        self.assertEqual(self.shown(many), list(crate_graph()))
+        folders = list(crate_graph())
+        folders.insert(folders.index("guide") + 1, APP_FOLDER)
+        self.assertEqual(self.shown(many), folders)
 
     def test_what_fails_ends_the_run_after_all_that_comes_before_it(self):
         folders = list(crate_graph())
@@ -328,6 +337,9 @@ class WhatTestShBuilds(unittest.TestCase):
         self.folder("csv", {"src/more.rs": "#[test]\nfn a_test() {}\n"})
         self.assertEqual(self.run_test_sh("csv")[0].returncode, 0)
         self.left_out("the tests of csv/src/more.rs are not compiled", LEFT_OUT="more.rs csv")
+        # rustc on Windows lists the file as src\more.rs
+        self.assertEqual(self.run_test_sh("csv", SLASH="\\")[0].returncode, 0)
+        self.left_out("the tests of csv/src/more.rs are not compiled", LEFT_OUT="more.rs csv", SLASH="\\")
         # a file without tests may be left out, as those for another system are
         self.folder("csv", {"src/more.rs": ""})
         self.assertEqual(self.run_test_sh("csv", LEFT_OUT="more.rs csv")[0].returncode, 0)

@@ -11,7 +11,8 @@
 # PACKAGE is a folder with rattle (the compiler) and std/ (the standard library, built: core.rti,
 # core.rtc, core.rtg and core.rts for each of its seven crates), as the unofficial packages of the compiler
 # ship them. Nothing is proved: every build is --unproved, so run this in a sandbox and trust no result as a
-# theorem. No Bazel and no network; Python 3.11 or newer writes each crate's test harness. A program that calls C (`runtime` does, on Linux) needs a C compiler, `cc`. STACK_OUT names the folder for the outputs (default: a new one).
+# theorem. No Bazel and no network; Python 3.11 or newer writes each crate's test harness. A program that calls C needs
+# a C compiler, `cc`. rustc (edition 2024) builds the crates a second time, only to list their tests. STACK_OUT names the folder for the outputs (default: a new one).
 # STACK_JOBS (a positive integer, default 4) is how many crates run their tests side by side, STACK_TEST_TIMEOUT (default 60)
 # the seconds that one test may take.
 #
@@ -28,36 +29,92 @@ cd "$(dirname "$0")"
 
 # ---- what does not pass yet: "crate|reason" or "crate::path::of::the_test|reason" ----------------------
 
-# Left out, and not in the lists below: a test or module under `#[cfg(panic = "unwind")]` is in the build with rustc
-# and not in the build with Rattle, whose `panic` is "abort". The script does not check this list; whoever makes one
-# of them work under Rattle deletes its attribute and its line here.
-#   ui: tests::html::translated_html_compiles_and_renders_back_to_the_same_page,
-#       tests::markup::a_misspelled_name_is_a_compile_error_at_the_markup,
-#       tests::props::a_missing_required_prop_is_a_compile_error_and_a_missing_optional_one_is_not
-#       (they run rustc with std::process::Command, which Rattle's std does not have)
-#   ui-state: tests::components (6 tests) and, in tests::devtools, a_component_logs_once_to_every_sink_in_order and
-#       the_inspector_shows_the_live_tree_and_the_signals (they pass function items to Scope::child or Tree::render,
-#       and a function item is not Any under Rattle, which Tree asks for with TypeId::of::<F>())
-#   ws: tests::handshake::every_example_of_the_readme_checks_the_origin_before_it_takes_the_socket (it reads the
-#       README, which is outside src/)
-#   bindgen: tests::a_program_calls_c_through_the_written_module (runs rustc)
-#   cbindgen: tests::a_c_program_calls_the_crate_through_the_header (runs rustc)
-#   image: memory_tests (1 test; it has a #[global_allocator], and under Rattle the program that runs the tests sets one)
-#   rpc: tests::a_client_build_holds_no_server_body (runs rustc) and
-#       form::tests::a_form_with_a_file_reaches_the_function_the_same_with_or_without_a_script (runs node),
-#       both with std::process::Command
-#   server: tests::h2::memory, and rpc: tests::memory (they count memory with a #[global_allocator], and under Rattle
-#       the program that runs the tests sets one)
+# The tests that rustc's build of a crate has and Rattle's has not: "crate::path::of::the_test|reason". Most are
+# under `#[cfg(panic = "unwind")]`, and Rattle's `panic` is "abort". The script compares the two lists of names
+# (`--list`) of every crate whose tests it ran: a test that is missing and not here is an error, and so is one that
+# is here and not missing. Whoever makes one work under Rattle deletes its attribute and its line.
+KNOWN_LEFT_OUT=(
+  "args::tests::help_and_the_version_exit_with_0_and_a_mistake_with_2|it starts a process"
+  "ui::tests::html::translated_html_compiles_and_renders_back_to_the_same_page|it runs rustc or node on what it builds"
+  "ui::tests::markup::a_misspelled_name_is_a_compile_error_at_the_markup|it runs rustc or node on what it builds"
+  "ui::tests::props::a_missing_required_prop_is_a_compile_error_and_a_missing_optional_one_is_not|it runs rustc or node on what it builds"
+  "ui::tests::registry::an_installed_fixture_compiles_and_renders|it runs rustc or node on what it builds"
+  "ui::tests::editor::the_extension_formats_and_translates_with_the_real_program|it runs rustc or node on what it builds"
+  "ui::tests::registry::a_link_put_in_place_after_the_check_is_seen_at_the_open|not built with Rattle: it uses links or a program"
+  "ui::tests::registry::a_missing_components_folder_is_made_in_the_project_that_was_judged|not built with Rattle: it uses links or a program"
+  "ui::tests::registry::the_program_keeps_each_name_on_its_line|not built with Rattle: it uses links or a program"
+  "ws::tests::handshake::every_example_of_the_readme_checks_the_origin_before_it_takes_the_socket|it reads the README, outside src/"
+  "ui_web::tests::the_lazy_browser_test_takes_a_result_with_its_token_only|it starts a program"
+  "jobs::worker_tests::the_readme_holds_the_worker_that_is_tested|it reads the README, outside src/"
+  "image::memory_tests::a_picture_made_wider_and_lower_takes_no_more_than_the_larger_of_the_two|it has a #[global_allocator], and the program that runs the tests sets one"
+  "runtime::epoll::tests::an_event_is_laid_out_as_the_kernel_lays_it_out|the kernel's layout, checked with rustc's target"
+  "runtime::tests::stop::a_held_stop_request_is_waited_for_and_does_not_end_the_program|it starts a process"
+  "server::tests::a_thread_whose_handler_panicked_is_not_used_again|it catches a panic"
+  "server::tests::h2::memory::requests_that_come_while_an_answer_waits_take_no_more_memory_than_the_open_streams|it counts memory with a #[global_allocator]"
+  "load::tests::a_worker_that_panics_ends_the_run_and_is_counted|it catches a panic"
+  "app::tests::a_program_that_does_not_end_is_stopped|it starts a program"
+  "bindgen::tests::a_compiler_that_does_not_end_is_stopped_with_what_it_started|it starts a program"
+  "bindgen::tests::a_program_calls_c_through_the_written_module|it runs rustc"
+  "cbindgen::tests::a_c_program_calls_the_crate_through_the_header|it runs rustc"
+  "rpc::form::tests::a_form_with_a_file_reaches_the_function_the_same_with_or_without_a_script|it runs node"
+  "rpc::tests::a_client_build_holds_no_server_body|it runs rustc"
+  "rpc::tests::memory::an_array_takes_memory_for_the_items_it_has_and_not_for_those_it_claims|it counts memory with a #[global_allocator]"
+  "deploy::tests::the_login_folder_of_docker_is_new_and_for_its_owner_alone|it looks at a file's modes"
+  "guide::tests::neon_live_prints_no_name_from_the_first_refusal|it starts a program or looks at its files' modes"
+  "guide::tests::the_tls_test_keeps_its_private_keys_for_their_owner|it starts a program or looks at its files' modes"
+  "tls::plaintext::proved::text_is_that_of_plaintext_rt|it reads a proved text outside src/"
+  "tls::record::proved::text_is_that_of_record_rt|it reads a proved text outside src/"
+  "tls::schedule::proved::text_is_that_of_schedule_rt|it reads a proved text outside src/"
+  "tls::client_openssl::the_client_finishes_with_openssl_s_server_and_sends_lines_across_key_updates|it runs openssl"
+  "tls::client_openssl::the_client_finishes_with_an_openssl_s_server_that_has_only_p256_without_a_retry|it runs openssl"
+  "tls::client_openssl::the_client_that_sends_no_share_answers_the_retry_request_of_a_p256_only_openssl|it runs openssl"
+  "tls::client_openssl::the_client_that_sends_no_share_answers_the_hello_retry_request_of_openssl|it runs openssl"
+  "tls::client_openssl::the_client_finishes_with_an_openssl_s_server_that_has_only_x25519mlkem768|it runs openssl"
+  "tls::client_openssl::the_client_finishes_with_an_openssl_s_server_that_has_only_x25519|it runs openssl"
+  "tls::client_openssl::the_client_talks_to_an_openssl_s_server_that_has_only_aes_128_gcm|it runs openssl"
+  "tls::connection_openssl::a_test_folder_is_new_and_never_one_that_is_there|it runs openssl"
+  "tls::connection_openssl::a_peer_that_stops_reading_does_not_hold_the_write_past_its_end|it runs openssl"
+  "tls::connection_openssl::openssl_has_the_hybrid_from_3_5_on|it runs openssl"
+  "tls::connection_openssl::openssl_s_client_completes_the_handshake_and_gets_its_line_back|it runs openssl"
+  "tls::connection_openssl::openssl_s_client_that_offers_aes_128_gcm_alone_completes_the_handshake_and_gets_its_line_back|it runs openssl"
+  "tls::connection_openssl::openssl_s_client_with_aes_128_gcm_alone_answers_the_hello_retry_request|it runs openssl"
+  "tls::connection_openssl::openssl_s_client_that_sends_a_p256_share_first_answers_the_hello_retry_request|it runs openssl"
+  "tls::connection_openssl::openssl_s_client_with_the_hybrid_alone_completes_the_handshake_in_x25519mlkem768|it runs openssl"
+  "tls::connection_openssl::openssl_s_client_that_sends_only_an_x25519_share_is_asked_for_the_hybrid_one|it runs openssl"
+  "client::tests::tls::a_get_over_https_gives_the_file_for_each_kind_of_leaf_key|it runs openssl"
+  "client::tests::tls::a_chain_with_an_intermediate_in_the_order_sent_is_accepted|it runs openssl"
+  "client::tests::tls::a_chain_without_its_intermediate_is_not_trusted|it runs openssl"
+  "client::tests::tls::a_stream_over_https_is_read_to_the_servers_close_notify|it runs openssl"
+  "client::tests::tls::a_certificate_for_another_name_is_refused_with_its_own_text|it runs openssl"
+  "client::tests::tls::a_root_that_is_not_the_servers_issuer_is_refused_with_its_own_text|it runs openssl"
+  "client::tests::tls::an_expired_certificate_and_one_not_yet_valid_are_refused_with_their_own_text|it runs openssl"
+  "client::tests::tls::nothing_of_the_request_is_sent_to_a_server_that_was_refused|it runs openssl"
+  "client::tests::tls::a_connection_that_ends_without_close_notify_is_an_error_in_the_middle_of_the_body_and_after_all_of_it|it runs openssl"
+  "client::tests::tls::a_stream_over_https_lasts_while_data_keeps_coming_and_each_read_waits_the_timeout|it runs openssl"
+  "client::tests::tls::a_wss_echo_works_over_a_raw_pipe_of_s_server|it runs openssl"
+  "client::tests::tls::a_wss_server_with_the_wrong_certificate_is_refused_before_the_upgrade_request_is_sent|it runs openssl"
+  "app::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "assets::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "bindgen::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "cbindgen::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "deploy::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "docs::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "gpu::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "guide::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "load::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "ui::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "ui_pwa::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+  "vulkan::tests::the_program_ends_well_when_its_readers_have_gone|it runs rustc and the program it builds"
+)
 
 # The library does not build. Its dependents are not built either, and are not listed.
 KNOWN_LIBRARY=(
-  "ui_state|a function item is not Any under Rattle, which Tree::render asks for"
   "lsp|Rattle's std has no std::os::unix::process::CommandExt"
 )
 
 # The library builds, but its tests do not.
 KNOWN_TESTS_DO_NOT_BUILD=(
-  "foreign|it has no tests, and Rattle's test-list refuses that"
+  "ui_state|tests::mapped passes \`&Mapped<User, str>\`, which Rattle refuses: this has no size"
 )
 
 # The test builds and runs, and fails.
@@ -71,21 +128,25 @@ KNOWN_TEST_FAILS=(
   "server::tests::asynch::a_head_request_gets_no_body_after_a_failure_past_the_head|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "server::tests::asynch::a_panicking_handler_gets_500_and_the_server_keeps_serving|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "server::tests::asynch::a_101_hands_the_socket_over_and_a_switch_that_cannot_be_served_is_refused|a panic aborts the process under Rattle, so catch_unwind catches nothing"
-  "server::tests::asynch::two_thousand_idle_connections_and_active_requests_are_served_by_a_fixed_number_of_threads|a Rattle thread's name does not reach the system, and the test counts threads by it"
   "server::tests::transport::a_connection_that_fails_to_set_up_is_closed_unanswered_counted_and_leaves_its_place|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "jobs::tests::a_queue_retries_failures_with_doubling_waits_and_shuts_down_gracefully|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "log::tests::a_writer_that_panics_is_a_lost_line_and_the_sink_goes_on|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "log::tests::a_5xx_is_an_error_line_and_a_panic_is_500_and_goes_on_to_the_server|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "middleware::tests::layers_see_a_404_and_a_405_and_a_panic_skips_them|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "server::tests::bodies::a_handler_that_panics_gives_back_what_its_body_held|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "server::tests::a_panicking_handler_gets_500|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "server::tests::the_server_answers_over_a_real_socket_and_survives_a_panic|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "server::tests::a_panicking_handler_closes_the_connection|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "server::tests::a_streamed_body_that_fails_is_cut_with_no_end_and_the_connection_closes|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "server::tests::a_failure_in_the_first_piece_gives_a_clean_500_not_a_cut_200|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "server::tests::switch::a_101_hands_the_socket_over_with_the_bytes_read_past_the_request|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "ui_live::tests::a_state_that_panics_while_it_is_dropped_ends_no_other_connection|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "ui_live::tests::a_handler_that_panics_ends_only_its_session|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "ui_live::tests::a_state_that_panics_while_it_is_dropped_ends_no_other_connection|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "metrics::tests::a_check_that_panics_fails_alone_and_runs_again_next_time|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "metrics::tests::requests_are_counted_and_timed_by_method_route_pattern_and_status|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "orm::tests::a_panic_in_a_transaction_rolls_it_back|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "orm::tests::suite::a_panic_in_a_transaction_of_the_embedded_database_rolls_it_back|a panic aborts the process under Rattle, so catch_unwind catches nothing"
 )
 # ---------------------------------------------------------------------------------------------------------
 
@@ -117,8 +178,16 @@ fi
 rattle=$package/rattle
 std=$package/std
 libraries=core,os,access,heap,global,alloc,std
-out=$(realpath -m "${STACK_OUT:-$(mktemp -d)}")
-mkdir -p "$out"/{lib,tests,run,log,harness,programs}
+out=${STACK_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/stack.XXXXXXXX")} || exit 2
+mkdir -p -- "$out" || exit 2
+resolved=$(realpath -- "$out") || exit 2
+# Command substitution strips trailing newlines, which can name a different directory.
+if ! [ "$out" -ef "$resolved" ]; then
+  echo "rattle.sh: could not resolve the output directory" >&2
+  exit 2
+fi
+out=$resolved
+mkdir -p "$out"/{lib,tests,run,log,harness,programs,rustc} || exit 2
 here=$(pwd)
 
 declare -A folder_of deps_of
@@ -180,7 +249,7 @@ link_program() {
   link_objects "$name" "${objects[@]}" "$out/programs/$name.rto"
 }
 
-# link_objects NAME OBJECTS...: the program. One that calls C (runtime's epoll) is refused without an image, so
+# link_objects NAME OBJECTS...: the program. One that calls C is refused without an image, so
 # for that one the C compiler first links an image with libc, as rattle/compiler/backend/abi/ffi/README.md says.
 link_objects() {
   local name=$1 said; shift
@@ -207,26 +276,59 @@ for spec in "${CRATES[@]}"; do
     [ "$(cat "$out/log/$dep.lib" 2>/dev/null)" = ok ] || blocked=$dep
   done
   if [ -n "$blocked" ]; then
-    echo "blocked:$blocked" > "$out/log/$name.lib"; echo "  $folder: not built, since $blocked did not build"; continue
+    echo "blocked:$blocked" > "$out/log/$name.lib" || exit 2
+    echo "  $folder: not built, since $blocked did not build"
+    continue
   fi
   if build_crate "$name" "$here/$folder/src/lib.rs" "$out/lib" > "$out/log/$name.lib.log" 2>&1; then
-    echo ok > "$out/log/$name.lib"; echo "  $folder: ok"
+    echo ok > "$out/log/$name.lib" || exit 2
+    echo "  $folder: ok"
   else
-    echo failed > "$out/log/$name.lib"; echo "  $folder: FAILED: $(first_error "$out/log/$name.lib.log")"
+    echo failed > "$out/log/$name.lib" || exit 2
+    echo "  $folder: FAILED: $(first_error "$out/log/$name.lib.log")"
   fi
 done
 
+# rustc_crate NAME [--test]: the library of a crate, or its test program, built by rustc as test.sh builds them
+rustc_crate() {
+  local name=$1 dep flags=(--edition 2024 --cap-lints allow -C debuginfo=0 -L "$out/rustc")
+  for dep in ${deps_of[$name]//,/ }; do flags+=(--extern "$dep=$out/rustc/lib$dep.rlib"); done
+  if [ "${2:-}" = --test ]; then
+    flags+=(--test -o "$out/rustc/$name-tests")
+  else
+    flags+=(--crate-type rlib -o "$out/rustc/lib$name.rlib")
+  fi
+  rustc "${flags[@]}" --crate-name "$name" "$here/${folder_of[$name]}/src/lib.rs"
+}
+
+# rustc_names NAME: the names of the tests of rustc's build, sorted, into log/NAME.rustc
+rustc_names() {
+  local name=$1 log=$out/log/$1
+  rustc_crate "$name" --test > "$log.rustc.log" 2>&1 &&
+  "$out/rustc/$name-tests" --list 2>> "$log.rustc.log" | sed -n 's/: test$//p' | LC_ALL=C sort > "$log.rustc.tmp" &&
+  mv "$log.rustc.tmp" "$log.rustc"
+}
+
 # Rattle's `include_str!` reads nothing outside the folder of the crate's root, and the tests of these crates read
-# files beside src/ (tls: the proved texts of crypto/tls). Their tests are built from a copy, whose root is lib.rs
+# files beside src/ (ui-web: hydrate.js). Their tests are built from a copy, whose root is lib.rs
 # with a `#[path]` for each module, one folder above the crate: from there, what they read is inside.
 copied_test_root() {
   local folder=$1 root=$out/roots/$1/test_root.rs
   mkdir -p "$out/roots/$folder/$folder"
   cp -R "$here/$folder/." "$out/roots/$folder/$folder/"
-  if [ "$folder" = tls ]; then
-    mkdir -p "$out/roots/tls/crypto"
-    cp -R "$here/crypto/tls" "$out/roots/tls/crypto/"
-  fi
+  # A file that `#[path]` loads owns its folder, as under rustc: `mod geo;` in src/tests.rs would then read
+  # src/geo.rs, the library's module, and the tests of src/tests/geo.rs would be left out without a word. So the
+  # copy names the file under the module's own folder.
+  local parent child
+  for parent in "$out/roots/$folder/$folder/src"/*/; do
+    parent=${parent%/}
+    child=${parent##*/}
+    [ -f "$parent.rs" ] && grep -qE "^(pub(\(crate\))? )?mod $child;" "$here/$folder/src/lib.rs" || continue
+    awk -v dir="$child" -v at="$parent" '/^(pub(\(crate\))? )?mod [a-z0-9_]+;/ { name = $NF; sub(";\r?$", "", name)
+      if ((getline line < (at "/" name ".rs")) >= 0) printf "#[path = \"%s/%s.rs\"] ", dir, name } { print }' "$here/$folder/src/$child.rs" > "$parent.rs"
+  done
+  # (lib.rs takes ui.js with include_str!, which is looked for beside the root that is written here)
+  [ "$folder" != ui-web ] || cp "$here/ui-web/src/ui.js" "$out/roots/ui-web/"
   awk -v dir="$folder/src" '/^(pub(\(crate\))? )?mod [a-z0-9_]+;/ { name = $NF; sub(";", "", name)
     printf "#[path = \"%s/%s.rs\"]\n", dir, name } { print }' "$here/$folder/src/lib.rs" > "$root"
   echo "$root"
@@ -237,7 +339,7 @@ run_crate() {
   local folder=$1 name=$2 deps=$3 id test expected text status reason passed=0 failed=0
   local log=$out/log/$name root=$here/$folder/src/lib.rs
   [ "$folder" != http ] || root=$here/http/test_root.rs
-  case $folder in crypto|tls|deploy) root=$(copied_test_root "$folder") ;; esac
+  case $folder in crypto|ui-web) root=$(copied_test_root "$folder") ;; esac
   [ "$(cat "$out/log/$name.lib")" = ok ] || { echo "no library" > "$log.tests"; return; }
   if ! build_crate "$name" "$root" "$out/tests" --tests > "$log.tests.log" 2>&1; then
     echo "failed to build" > "$log.tests"; first_error "$log.tests.log" >> "$log.tests"; return
@@ -275,8 +377,24 @@ open(sys.argv[2], "w", encoding="utf-8", newline="\n").write(rattle._harness_tex
     fi
     if [ -z "$reason" ]; then echo "ok $test" >> "$log.results"; else echo "FAILED $test: $reason" >> "$log.results"; fi
   done < "$log.list"
+  rustc_names "$name"
   echo ran > "$log.tests"
 }
+
+# The libraries that rustc needs for the tests' names: the selected crates and everything below them.
+rustc_needs=" "
+for spec in "${CRATES[@]}"; do
+  IFS=: read -r folder name deps <<< "$spec"
+  selected "$folder" || continue
+  for dep in $(below "$name") "$name"; do rustc_needs+="$dep "; done
+done
+for spec in "${CRATES[@]}"; do
+  IFS=: read -r folder name deps <<< "$spec"
+  # (a name of an earlier run in the same STACK_OUT must not stand in for one of this run)
+  rm -f -- "$out/log/$name.rustc" "$out/rustc/lib$name.rlib"
+  [[ $rustc_needs == *" $name "* && $(cat "$out/log/$name.lib") == ok ]] || continue
+  rustc_crate "$name" > "$out/log/$name.rustc.lib.log" 2>&1
+done
 
 echo "== tests"
 for spec in "${CRATES[@]}"; do
@@ -332,7 +450,7 @@ printf '%-14s %-9s %-26s %s\n' crate library tests "passed/failed"
 for spec in "${CRATES[@]}"; do
   IFS=: read -r folder name deps <<< "$spec"
   selected "$folder" || continue
-  lib=$(cat "$out/log/$name.lib")
+  IFS= read -r lib < "$out/log/$name.lib" || exit 2
   tests=$(head -1 "$out/log/$name.tests" 2> /dev/null || echo "-")
   counts=-
   if reason=$(listed "$name" "${KNOWN_LIBRARY[@]}"); then
@@ -344,8 +462,10 @@ for spec in "${CRATES[@]}"; do
   # The one below is not judged when it was not asked for. Without this, `rattle.sh PACKAGE guide` passed with
   # nothing of the guide built.
   below_failed=$name
-  while [[ $(cat "$out/log/$below_failed.lib") == blocked:* ]]; do
-    below_failed=$(cat "$out/log/$below_failed.lib"); below_failed=${below_failed#blocked:}
+  below_status=$lib
+  while [[ $below_status == blocked:* ]]; do
+    below_failed=${below_status#blocked:}
+    IFS= read -r below_status < "$out/log/$below_failed.lib" || exit 2
   done
   if [ "$below_failed" != "$name" ] && ! selected "${folder_of[$below_failed]}" && ! listed "$below_failed" "${KNOWN_LIBRARY[@]}" > /dev/null; then
     problem "$name: not built, since ${folder_of[$below_failed]} does not build: $(first_error "$out/log/$below_failed.lib.log")"
@@ -356,6 +476,21 @@ for spec in "${CRATES[@]}"; do
     else
       [ "$tests" = ran ] || problem "$name: the tests did not run and the crate is not listed: $(sed -n 2p "$out/log/$name.tests" 2> /dev/null)"
     fi
+  fi
+  if [ "$tests" = ran ] && [ ! -f "$out/log/$name.rustc" ]; then
+    problem "$name: rustc did not list its tests: $(first_error "$out/log/$name.rustc.lib.log")$(first_error "$out/log/$name.rustc.log")"
+  elif [ "$tests" = ran ]; then
+    missing=$(LC_ALL=C comm -13 <(awk -v crate="$name::" '{ t = $2; if (index(t, crate) == 1) t = substr(t, length(crate) + 1); print t }' \
+      "$out/log/$name.list" | LC_ALL=C sort) "$out/log/$name.rustc")
+    while read -r test; do
+      [ -z "$test" ] || listed "$name::$test" "${KNOWN_LEFT_OUT[@]}" > /dev/null ||
+        problem "$name::$test is a test of rustc's build and not of Rattle's, and is not in KNOWN_LEFT_OUT"
+    done <<< "$missing"
+    for entry in "${KNOWN_LEFT_OUT[@]}"; do
+      test=${entry%%|*}
+      [[ $test == "$name"::* ]] || continue
+      grep -qxF -- "${test#"$name"::}" <<< "$missing" || problem "$test is in KNOWN_LEFT_OUT and is not left out: delete the line"
+    done
   fi
   if [ "$tests" = ran ]; then
     p=$(grep -c '^ok ' "$out/log/$name.results"); f=$(grep -c '^FAILED ' "$out/log/$name.results"); counts="$p/$f"

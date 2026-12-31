@@ -1,0 +1,34 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "floats": {
+   "floats": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`floats`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "9.0000 3.0000 255\n44 4294967295 -3\nNone None 255\n2 (44, true)\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "9.0000 3.0000 255\n44 4294967295 -3\nNone None 255\n2 (44, true)\n"
+ },
+ "source": "c248efa691ae7f9ddab78ad2489e439919852bf9d5b3302e6446dc9a7b5793b3"
+}

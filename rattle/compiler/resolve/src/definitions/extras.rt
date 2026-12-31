@@ -1,0 +1,152 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The functions of our library's types that Rust's types lack.
+//!
+//! In Rust, a trait's function of that name is found instead. So in the dialect a path leads to the trait's, and so does a
+//! dot, for which the type checker reads this list.
+
+ghost { from Rattle.resolve.specs.Scopes use IsReady, Stays, items_of };
+ghost { from Rattle.types.specs.Closure.Closed use IsClosed, Knows };
+ghost { from Rattle.types.specs.Table use Has };
+
+use crate::scope::Scope;
+use base::ItemId;
+use types::proved::Inference;
+use types::{Head, Item, Ty};
+
+impl Scope<'_> {
+    /// Whether a path leaves an impl's function `name` to a trait which the program has in scope here, and which it
+    /// may have implemented for the type.
+    ///
+    /// Rust has some of these functions by a trait of its library's. If that one is in scope too, the impl keeps the
+    /// name. `is_beside` tells of an impl of the program's for the `str` or slice behind the type.
+    pub(super) fn gives_way(
+        &mut self,
+        types: &Inference,
+        ty: Ty,
+        owner: &Item,
+        name: &str,
+        is_beside: bool,
+    ) -> bool
+        requires ready { IsReady self.old types.now }
+        requires closed { IsClosed (items_of self.old) × Knows (items_of self.old) types.now.table }
+        requires has { Has types.now.table ty }
+        ensures { Stays self.old self.new }
+    {
+        if !self.settings().loose_comparisons || !owner.is_in_library() {
+            return false;
+        }
+        let owner_name = match types.head(ty) {
+            Head::Named(id) => match self.items().find(id) {
+                Some(item) => item.name(),
+                None => return false,
+            },
+            _ => "",
+        };
+        let is_of_contents = is_of_contents(owner_name, name);
+        if !is_of_contents && !is_extra(owner_name, name) {
+            return false;
+        }
+
+        // Our library's slices have `index` themselves, and no impl of `Index`.
+        let is_slice = matches!(owner_name, "MutSlice" | "RefSlice");
+        let (key, mut has_own) = (ItemId::root(name), is_beside);
+        self.note_read(key);
+        for &id in self.definitions().index().traits_with(key) {
+            self.note_read(id);
+            if let Some(declared) = self.items().find(id)
+                && (self.has_in_scope(types, id, name)
+                    || self.definitions().is_trait_contested(self.module(), id))
+            {
+                let may_have = self.may_implement(types, ty, declared);
+                if !declared.is_in_library() {
+                    has_own |= may_have || is_of_contents;
+                } else if may_have || is_slice {
+                    return false;
+                }
+            }
+        }
+        has_own
+    }
+}
+
+/// Rust has these on the slice, text or path in the box, by `self: Box<Self>`. A dot on the box finds them there, but a
+/// path from it finds only a trait's.
+fn is_of_contents(owner: &str, name: &str) -> bool {
+    match owner {
+        "BoxPath" => name == "into_path_buf",
+        "BoxSlice" => name == "into_vec",
+        "BoxStr" => name == "into_boxed_bytes",
+        _ => false,
+    }
+}
+
+/// By the type's name, which is empty for a scalar or an array. The list was made by asking rustc for each public
+/// function of the library, so a new one that Rust lacks belongs here.
+pub fn is_extra(owner: &str, name: &str) -> bool {
+    match owner {
+        "Args" => name == "next_bytes",
+        "BTreeMap" | "BTreeSet" | "BinaryHeap" | "HashMap" | "HashSet" => matches!(
+            name,
+            "from_native" | "into_native"
+        ),
+        "Box" => matches!(name, "into_inner" | "into_raw_linear" | "new_in" | "try_new_in"),
+        "BoxStr" => name == "from_utf8_unchecked",
+        "DefaultHasher" => name == "new_with_keys",
+        "Discriminant" => name == "to_bits",
+        "ExitCode" => name == "to_u8",
+        "File" => matches!(
+            name,
+            "close" | "create_dir" | "metadata_of" | "remove" | "remove_dir" | "rename"
+        ),
+        "Instant" => name == "try_now",
+        "LinkedList" | "VecDeque" => name == "destroy_empty",
+        "MutDyn" | "RefDyn" => matches!(name, "from_parts" | "from_ref"),
+        "MutSlice" | "RefSlice" => matches!(
+            name,
+            "index" | "index_mut" | "trim_prefix" | "trim_suffix"
+        ),
+        "OnceCell" => matches!(name, "get_or_insert" | "try_insert"),
+        "OsString" => matches!(name, "from_vec" | "into_vec"),
+        "ParseCharError" => name == "was_empty",
+        "ParseFloatError" | "TryFromIntError" => name == "kind",
+        "PinBox" => matches!(name, "from_raw" | "into_raw"),
+        "PinDyn" => name == "from_parts",
+        "RefOsStr" => matches!(name, "as_bytes" | "from_bytes"),
+        "RefStr" => matches!(name, "trim_prefix" | "trim_suffix"),
+        "Stderr" | "StderrLock" | "Stdout" | "StdoutLock" => name == "write_fmt",
+        "String" => matches!(
+            name,
+            "make_ascii_lowercase" | "make_ascii_uppercase" | "try_push" | "try_push_str"
+        ),
+        "SystemTime" => name == "try_elapsed",
+        "TryFromFloatSecsError" => name == "is_negative",
+        "TypeId" => name == "fingerprint",
+        "Vec" => matches!(
+            name,
+            "allocator"
+                | "destroy_empty"
+                | "extend_from_bytes"
+                | "extend_from_copies"
+                | "extend_repeating"
+                | "extend_with_copies"
+                | "move_tail"
+                | "new_in"
+                | "one_zeroed"
+                | "push_within_capacity"
+                | "remove_last"
+                | "resize_with_copies"
+                | "try_extend_from_copies"
+                | "try_extend_from_slice"
+                | "try_insert"
+                | "try_push"
+                | "try_resize"
+                | "with_capacity_in"
+                | "zeroed"
+        ),
+        "WeakDyn" | "WeakTail" => name == "new",
+        "" => name == "rounded_from" || name.ends_with("_nearest"),
+        _ => false,
+    }
+}

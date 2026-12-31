@@ -54,7 +54,9 @@
 //!   there after a restart;
 //! - no request can panic the program: Rattle's programs abort on a panic,
 //!   which would end the server for everyone. Request data is never
-//!   unwrapped or indexed, and a database that fails gives 500.
+//!   unwrapped or indexed, and a database that fails gives 500;
+//! - why the database failed is in the log (standard error) and not in the
+//!   answer, and a log that can't be written stops nothing.
 //!
 //! The program (`main.rs`) is `notes [ADDRESS] [--tls CHAIN KEY]`: `parse_args` reads the command line, and with
 //! `--tls` the same routes are served over HTTPS (`https`), the certificate chain and the key read once at the start
@@ -189,6 +191,12 @@ impl Config {
     }
 }
 
+/// Writes a line to standard error, for whoever runs the app. `eprintln!` would panic where nobody takes the line (the
+/// disk with the log is full, the program that read the pipe has ended): here the line is lost and the app goes on.
+pub fn log_line(line: &str) {
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("notes: {line}\n").as_bytes());
+}
+
 /// The system clock; 0 if it is set before 1970.
 pub fn system_time() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -250,15 +258,47 @@ struct Who {
 /// Serves the app on `listener`: over HTTPS if there is a `tls`, else over plain HTTP. `config.secure` is what a
 /// proxy in front says; TLS served here makes the app secure too.
 pub fn serve(listener: TcpListener, tls: Option<https::Tls>, config: Config, store: Store) -> Result<(), Box<dyn std::error::Error>> {
+    serve_until(listener, tls, config, store, || loop {
+        std::thread::park();
+    })
+}
+
+/// How long a stop waits for requests in hand before it cuts them off: less than the 10 seconds that `docker stop`
+/// gives.
+const STOP_DEADLINE: Duration = Duration::from_secs(5);
+
+/// `serve`, until `wait` returns: then no new connection is taken, the requests in hand are finished (for at most
+/// `STOP_DEADLINE`), and this returns. `wait` is the request to stop, such as `server::Stop::wait` of
+/// `server::hold_stop`; it runs on a thread of its own. When it fails, the app goes on serving.
+pub fn serve_until(
+    listener: TcpListener,
+    tls: Option<https::Tls>,
+    config: Config,
+    store: Store,
+    wait: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
     match tls {
-        Some(tls) => serve_on(https::server(listener, tls)?, config, store),
-        None => serve_on(server::Server::new(listener)?, config, store),
+        Some(tls) => serve_on(https::server(listener, tls)?, config, store, wait),
+        None => serve_on(server::Server::new(listener)?, config, store, wait),
     }
 }
 
-fn serve_on<T: server::Transport>(server: server::Server<T>, mut config: Config, store: Store) -> Result<(), Box<dyn std::error::Error>> {
+fn serve_on<T: server::Transport>(
+    server: server::Server<T>,
+    mut config: Config,
+    store: Store,
+    wait: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
     config.secure = config.secure || server.is_secure();
-    server.serve(app(config, store)?)?;
+    let router = app(config, store)?;
+    let stopper = server.stopper();
+    let stopping = std::thread::spawn(move || match stopper.stop_after(wait, Duration::ZERO, STOP_DEADLINE, || ()) {
+        Ok(report) => log_line(&format!("stopped, {} connection(s) cut off", report.cut_off)),
+        Err(why) => log_line(&format!("cannot wait for a stop: {why}")),
+    });
+    server.serve(router)?;
+    // `serve` returns without an error only after a stop, so the thread ends.
+    let _ = stopping.join();
     Ok(())
 }
 

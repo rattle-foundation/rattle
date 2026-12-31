@@ -181,6 +181,12 @@ impl PathBuf {
         true
     }
 
+    /// Takes `count` bytes off the end of the text.
+    pub(crate) fn cut_end(&mut self, count: usize) {
+        let keep = self.bytes.len().saturating_sub(count);
+        self.bytes.truncate(keep);
+    }
+
     #[inline]
     pub fn clear(&mut self)
     {

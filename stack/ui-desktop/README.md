@@ -85,7 +85,7 @@ A menu is a value. An app makes it again whenever what it shows changes, in a ha
 
 ```rust
 graph.effect(move |cx| {
-    let save = Item::new("Save", "save").shortcut(&command_s).unwrap().enabled(*cx.read(dirty)?);
+    let save = Item::new("Save", "save").shortcut(&Shortcut::new("s", Modifiers { meta: true, ..Modifiers::default() })).unwrap().enabled(*cx.read(dirty)?);
     menu::set_menus(vec![Menu::new("File").item(save), Menu::edit(), Menu::window()]);
     None
 });
@@ -112,7 +112,7 @@ An app can ask for keys that reach it whatever program is in front. For keys tha
 front, give an item of a menu a `shortcut`.
 
 ```rust
-shortcuts::register("find", &Shortcut::new("k", COMMAND_SHIFT))?;
+shortcuts::register("find", &Shortcut::new("k", Modifiers { shift: true, meta: true, ..Modifiers::default() }))?;
 // On the root element: "data-on-shortcut" and "data-on-shortcut-refused", both naming "shortcut".
 ("shortcut", event) => match WindowEvent::read(&event) {
     Some(WindowEvent::Shortcut { .. }) => state.find(),

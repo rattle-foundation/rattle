@@ -32,7 +32,8 @@ def server(test, send):
             except OSError:  # the client has gone, as it should
                 pass
     running = Server(("127.0.0.1", 0), Answer)
-    threading.Thread(target=running.serve_forever, daemon=True).start()
+    # The end of a test waits for `shutdown`, which the server looks for this often (the default is half a second).
+    threading.Thread(target=running.serve_forever, args=(0.01,), daemon=True).start()
     test.addCleanup(running.server_close)
     test.addCleanup(running.shutdown)
     return "http://127.0.0.1:%d/x" % running.server_address[1]
@@ -91,6 +92,15 @@ class Limits(unittest.TestCase):
             self.assertEqual(refusal.exception.code, "dl-too-big")
             opener.open = lambda request, timeout: io.BytesIO(b"whole")
             self.assertEqual(cargo_rattle.fetch("https://example.org/x.zip", 5), b"whole")
+
+    def test_a_download_that_ends_early_is_not_taken(self):
+        class Short(io.BytesIO):
+            headers = {"Content-Length": "9"}
+        opener = mock.Mock(open=lambda request, timeout: Short(b"whole"))
+        with mock.patch.object(cargo_rattle.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaises(cargo_rattle.Refusal) as refusal:
+                cargo_rattle.fetch("https://example.org/x.zip", 100)
+        self.assertEqual(refusal.exception.code, "dl-stopped")
 
 
 if __name__ == "__main__":

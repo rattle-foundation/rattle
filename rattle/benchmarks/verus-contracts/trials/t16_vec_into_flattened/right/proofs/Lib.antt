@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from Rattle.alloc.specs.Vec use All
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.t16_vec_into_flattened_right.crate.needs use into_flattened-loop-array-preserved-goal
+from native.List use length, lengths
+from std.List use List, append-nil, append_assoc, ◌∷◌
+from std.Path use refl, subst, ◌≡◌
+
+pub ruleset default_tactic = (auto, lengths, append-nil, append_assoc)
+
+pub into_flattened-loop-array-preserved {𝓁} : into_flattened-loop-array-preserved-goal {𝓁}
+into_flattened-loop-array-preserved g known =
+    let step : known.loop-array.array-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new = grind in
+    let all_split = subst (λ xs. All {0} xs (λ row. length row ≡ g.N)) step known.loop-array.invariant.2 in
+    let row_len = all_split 0 known.in-Some.field-0 refl in
+    (grind (step, append-nil, append_assoc), grind (step, lengths, row_len), λ i row has. all_split (suc i) row has)

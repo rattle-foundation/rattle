@@ -1,0 +1,22 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tictactoe.crate.given use left-given
+from Rattle.tictactoe.specs use empties
+from native.List use length
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, ◌+◌
+from Rattle.tictactoe.crate.given use main-given
+from Prim.Native.Nat use ◌%◌
+
+abbrev pub left {𝓁} : left-given {𝓁, _}
+left = record {
+  loop-square = λ now. (now.count + empties now.square-iterator ≡ empties now.board.now) × (now.count + length now.square-iterator ≤ 9);
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-row = λ now. (now.row-iterator.size ≡ 3) × (length now.row-iterator.rest % 3 ≡ 0);
+}

@@ -127,6 +127,39 @@ fn same_address<#[may_dangle] T>(one: *mut T, other: *mut T) -> bool
     addr(one) == addr(other)
 }
 
+/// Like `retrying!`, for a pointer. The operand counts `T`s or bytes, or holds bits of the address.
+macro_rules! retrying_pointer {
+    ($($name:ident($old:ident, $operand:ident) = $new:expr;)*) => {
+        impl<T> Atomic<*mut T> {$(
+            #[inline]
+            #[partial]
+            pub fn $name(&self, operand: usize, order: Ordering) -> *mut T
+                panics_only_if { ⊥ }
+            {
+                let $operand = operand;
+                let mut $old = self.load(Ordering::Relaxed);
+                loop {
+                    let found = self.exchange($old, $new, order);
+                    if same_address(found, $old) {
+                        return found;
+                    }
+                    $old = found;
+                }
+            }
+        )*}
+    };
+}
+
+retrying_pointer! {
+    fetch_ptr_add(old, count) = old.wrapping_add(count);
+    fetch_ptr_sub(old, count) = old.wrapping_sub(count);
+    fetch_byte_add(old, bytes) = old.with_addr(old.addr().wrapping_add(bytes));
+    fetch_byte_sub(old, bytes) = old.with_addr(old.addr().wrapping_sub(bytes));
+    fetch_and(old, mask) = old.with_addr(old.addr() & mask);
+    fetch_or(old, mask) = old.with_addr(old.addr() | mask);
+    fetch_xor(old, mask) = old.with_addr(old.addr() ^ mask);
+}
+
 // ---- Integers and `bool`
 
 /// Each method writes a function of what it finds, and of its operand.

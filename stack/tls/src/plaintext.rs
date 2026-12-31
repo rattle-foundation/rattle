@@ -352,8 +352,10 @@ mod tests {
 }
 
 /// The test that ties the rustc text above to the proved one. It is not in `mod tests`, which
-/// `stack/controls.py` reads for the failures that a planted bug causes.
+/// `stack/controls.py` reads for the failures that a planted bug causes. It reads a file outside `src`, which Rattle's
+/// `include_str!` does not, so only rustc builds it.
 #[cfg(test)]
+#[cfg(panic = "unwind")]
 mod proved {
     #[test]
     fn text_is_that_of_plaintext_rt() {

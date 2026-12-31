@@ -1,0 +1,15 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use std::alloc::Allocator;
+use std::vec::Vec;
+
+pub fn vec_new_in<A: Allocator>(alloc: A) -> Vec<u8, A>
+    ensures { result ≡ [] }
+    total_if { ⊤ }
+    panics_only_if { ⊥ }
+{
+    let mut v = Vec::with_capacity_in(0, alloc);
+    v.push(1);
+    v
+}

@@ -11,6 +11,9 @@ use base::{ItemId, Name};
 use encoding::{DecodeError, Decoder, Encode, Encoder, SharedBytes};
 use syntax::{Bracket, Fragment, Kind, Origin, Token, TokenKind};
 
+/// A `.rs` file's `r#gen`.
+const RAW_NAME: u8 = 251;
+
 /// A name that is spelled like a keyword.
 const NAME: u8 = 252;
 
@@ -54,7 +57,7 @@ impl SavedMacro {
 
 #[derive(Drop)]
 pub(crate) struct SavedToken {
-    /// One of the four above, or else the number of the fragment that it opens.
+    /// One of the five above, or else the number of the fragment that it opens.
     kind: u8,
     bracket: u8,
     spelling: Name,
@@ -67,6 +70,7 @@ impl SavedToken {
     pub(crate) fn of(token: &Token) -> SavedToken {
         let kind = match token.kind() {
             Kind::Plain(TokenKind::OpenBlock) => BLOCK,
+            Kind::Plain(_) if token.is_raw() => RAW_NAME,
             Kind::Plain(TokenKind::Identifier) if is_name_in_rs(token.spelling()) => NAME,
             Kind::Plain(_) => PLAIN,
             Kind::Open(fragment) => fragment as u8,
@@ -97,6 +101,7 @@ impl SavedToken {
     pub(crate) fn load(&self) -> Option<Token> {
         let bracket = bracket_numbered(self.bracket)?;
         let token = match self.kind {
+            RAW_NAME => Token::first(self.spelling.as_str())?.into_raw_name(),
             NAME => Token::first(self.spelling.as_str())?.into_name(),
             BLOCK => Token::open_block(),
             PLAIN => Token::first(self.spelling.as_str())?,

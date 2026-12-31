@@ -18,7 +18,7 @@ When a run fails, its summary page lists each failed step with the one command t
 |---|---|---|
 | plan | which crates, packages and models the change can affect (`tools/ci/plan.py`), from the dependency graph; anything it cannot place selects everything | seconds |
 | 1 | formatting, clippy for the affected crates, repository checks (names, links, Windows paths, secrets, project documents), workflow lint (actionlint, zizmor, `tools/ci/workflow_rules.py`), unit tests of the scripts, the tests of the affected stack crates and of the quick antt crates | about 5 minutes |
-| 2 | only after stage 1 passed, only for the paths concerned: the remaining antt tests in shards of equal measured time, the release build and `antt check lib` (with the proof in `stack/postgres/src/framing`, so a change to that crate selects them too), the planted bugs (`stack/controls.py`) of the stack crates the change reaches, the x86 runner tests | 5 to 15 minutes |
+| 2 | only after stage 1 passed, only for the paths concerned: the remaining antt tests in shards of equal measured time, the release build and `antt check lib` (with the proofs in `stack/postgres/src/framing` and `rattle/benchmarks/everyday/spec-checks`, so a change to that crate or that folder selects them too), the planted bugs (`stack/controls.py`) of the stack crates the change reaches, the x86 runner tests | 5 to 15 minutes |
 | 2, Rattle | only once a compiler is pinned (below), only for the Bazel packages and Lean models the change reaches: `rattle-select` asks Bazel which tests and proofs the change reaches, `rattle-tests` runs the tests in shards of even time, `rattle-proofs` the compiler's own proofs after them, `rattle-compiler` builds the compiler from the change when the change is to the compiler, `lean` builds each model whose folder changed | 5 to 120 minutes (estimates) |
 | `ci-ok` | one of the required checks, the one that sums up `ci.yml`. Green only if every job the plan required succeeded. A required job that was skipped or cancelled fails it | seconds |
 | `description` | the pull request text: `## Soundness` for the trusted base, the model declaration, no key or token in a commit | seconds |
@@ -59,7 +59,7 @@ Nobody merges `main` into a branch to keep it current, and a merge does not star
 ## Rules every workflow keeps (`tools/ci/workflow_rules.py`)
 
 Every action is pinned to a full commit; `permissions: {}` at the top; no write permission except where named; no
-`pull_request_target` or `workflow_run`; no secret and no self-hosted runner in a workflow a pull request starts;
+`pull_request_target` or `workflow_run`; no secret and no self-hosted runner in a workflow a pull request starts (one exception, below: the key of BuildBuddy);
 a time limit on every job; a concurrency group on every workflow; `persist-credentials: false` on every checkout;
 no text a pull request author chose inside a script. The plan and the gate are taken from the base of the change, so
 a change cannot loosen the rule that judges it.
@@ -93,7 +93,7 @@ that somebody built before. There are three sources, and each trusts something d
 |---|---|---|
 | the seed: one release asset, named with its sha256 in `tools/ci/compiler.json` | whoever can publish a release of this repository and whoever reviewed the pull request that wrote the sum | the first build, and the fallback |
 | the cache that only `main` writes: the compiler that `compiler.yml` (every push to `main`) built from the trees of that commit (`actions/cache`, key `rattle-compiler-SEED-STAMP`) | that workflow on `main`, which only a merged change can alter. A pull request run reads this cache, and an entry of it is used only if main published its sum (below) | tests of a change that does not touch the compiler |
-| built in the run: `bootstrap.sh` given the cache's compiler (or the seed), stages 4 and 5 compared byte for byte | the given compiler, and the tree under test | a change to `rattle/compiler`, `rattle/bootstrap` or `rattle/reference` (job `rattle-compiler`) |
+| built in the run: `bootstrap.sh` given the cache's compiler (or the seed), stages 4 and 5 compared byte for byte | the given compiler, and the tree under test | a change to an input of the compiler, listed below (job `rattle-compiler`) |
 
 **Who can write what the cache holds.** A pull request cannot write main's entries: what a pull request run stores is scoped to its own merge
 ref. But that ref is searched first when a later run of the same pull request restores, so an earlier push could have stored a compiler under
@@ -156,13 +156,117 @@ not require the Rattle jobs, says `NOT RUN` in its summary and in `ci-ok`'s, and
 A compiler can build only a tree whose language it knows. A change that adds a language feature the cached compiler does not have
 cannot be built by it: `rattle-compiler` then tries the seed, and if that fails too, the change needs a newer seed first.
 
+## BuildBuddy: the same targets on remote machines, off until a switch is turned
+
+A pull request like the rollup needs about 53 minutes until the compiler is built, and then 28 jobs of 30 to 60 minutes for the
+tests and proofs. BuildBuddy's remote executors ran `//compiler:proved` (307 tests) in 16 minutes from a 4-CPU client, so the
+job `rattle-remote` of ci.yml runs the targets that `rattle-select` found on them. It is **off**: it runs only when the repository
+variable `BUILDBUDDY` is `on` (every pull request from this repository) or the number of one pull request, and the secret `BUILDBUDDY_API_KEY` exists (the command is at the end of this section).
+
+**When it runs.** For a pull request from this repository, after `rattle-select`, `rattle-stamp` and, when the change needs its own
+compiler, `rattle-compiler`. A fork's pull request gets no secret from GitHub and keeps today's jobs. A draft, the merge queue,
+a push to main and the nightly run do not use it: the nightly run (below) judges `main` again on GitHub's own runners with no
+remote cache, and a release is proved on machines that we run.
+
+**What it replaces.** Only the shards of `rattle-tests` and `rattle-proofs` (up to 28 jobs). The compiler is still built by
+`rattle-compiler` (the bootstrap) when the change needs one, or is main's from the cache: the job takes the compiler that the
+shards would have used, so the tests judge the compiler of the change, not preview 2's. The job runs on a runner like the shards
+and takes the compiler the way they do; only its last step, the Bazel client, runs in the image of the remote machines
+(`docker run`, pinned by digest). A job container would not find main's compiler: the cache keys an entry by its path and its
+compression tool, the image has no `zstd`, and paths differ inside a container. Whether Bazel on BuildBuddy could build
+the compiler as well was measured on two trees, from a 4-CPU client, with the preview 2 compiler as the given one:
+
+| tree | `//compiler/cli/rattle:rattle` built by the given compiler | built again by that result |
+|---|---|---|
+| main at `bc4574bdf` | 976 s on an empty cache, exit 0 | 645 s, exit 0, **the same bytes** |
+| the rollup (#365) | 646 s, then exit 1: `rattle theorem` got `--then-typing`, which the older compiler does not know | not reached |
+
+So where the given compiler knows every option that the tree's rules use, Bazel builds the compiler remotely in about a quarter of
+an hour and the second build reproduces the first byte for byte (what stages 4 and 5 of the bootstrap compare). Where a change adds
+an option and uses it in the same tree, which is what the rollup does, only the bootstrap can build it, and a try would cost
+11 minutes before it fails. The bootstrap therefore stays on GitHub; moving it to BuildBuddy is a separate change that needs
+a rule that decides which of the two a change needs.
+
+**How it says yes.** `tools/ci/remote.py` calls Bazel once for all targets of the selection (the ones that did not fit a shard
+as well) and writes `outcome=pass` only for exit status 0. `failed`, `unavailable` (a refusal, a limit, a missing key, a
+machine that is gone, or Bazel's own warning about the remote service: with a key that BuildBuddy refuses, Bazel measured exit 0 after running on the client), `timeout` and `skipped` (a selection that reaches another workspace, had errors or holds a test that needs the source tree) all say no. The job
+never fails by itself (`continue-on-error`), so a dead run cannot hide the jobs below. `rattle-tests` and `rattle-proofs` run
+unless the run succeeded **and** said `pass`; `ci-ok` excuses them being skipped only then (`gate.py`, `remote_passed`). Nothing
+else is excused: not the compiler job, not any other job, not a pass without a count of targets. If BuildBuddy is down, over its
+limit or refuses the key, the answer is `unavailable` and the shards run as today, so a run is slower by the time that the
+attempt took, never green by accident. The planted bugs in the block of `controls.py` that is headed BuildBuddy guard this.
+
+**Tests that need the source tree.** A remote machine has a target's declared inputs and nothing else. A test that walks the tree
+when it runs would check a part of it there and pass, and `ci-ok` would accept that. `//compiler/syntax/tests/roundtrip`, which
+parses every `.rt` and `.rs` file of `rattle/` outside folders named `build`, is such a test: 8,823 files with the checkout, 1,009 with its declared inputs.
+`remote.py` names it in `NEEDS_TREE` and answers `skipped` for every selection that reaches it, so the shards on GitHub run all of
+that change. The test itself now fails when one file of each part of the tree is not among those it found. A new test of this kind
+has to be added to the list; to find one, run the tests once as the shards do and once with
+`--experimental_use_hermetic_linux_sandbox` (only declared inputs) and compare what they print.
+
+**The key.** It is in the environment of one step, handed to the client's container by name (`--env BUILDBUDDY_API_KEY`), and
+reaches Bazel through a credential helper (`tools/ci/buildbuddy-helper`), not through `--remote_header`: Bazel writes every header
+into the build event files and into `java.log` of the output base. `remote.py` refuses `--build_event*`, `--bes_*`,
+`--execution_log*` and any header flag, passes no results page, removes `java.log*` when it ends and counts the run as failed when
+the key is found in any file of the output base. It does this after a timeout as well: Bazel's server is shut down with a time of its
+own, and the folders are searched on disk. A run whose cleanup can't be confirmed is not a `pass`. `workflow_rules.py` keeps the one exception to "no secret in a pull request's
+workflow": the job `rattle-remote` of ci.yml, with `github.event_name == 'pull_request'`,
+`github.event.pull_request.head.repo.full_name == github.repository` and
+`contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY))` as terms of its `if:` and one
+`env:` line that reads the secret. A pull request from this repository runs the workflow file of its own merge commit, so its
+author can change that job: anyone with write access can read this key, as they can read every secret of the repository.
+
+**No verdict from a cache.** The job doesn't rely on what the key may do or on what a cache holds. A pass rests on actions that ran for
+this call:
+
+| What `remote.py` passes | What it does |
+|---|---|
+| `--noremote_accept_cached` | Bazel does not look into the action cache, and tells the server with each action to run it (`skip_cache_lookup`). This covers tests, proofs and every action that builds their inputs, the compiler's own steps included |
+| `--modify_execution_info=.*=+no-remote-cache` | Every action is marked `do_not_cache`. BuildBuddy otherwise merges identical actions that are running at the same time, so that one call gets the answer of an execution that another one started. It neither merges nor stores a marked action |
+| `--disk_cache=`, `--noexperimental_remote_repo_contents_cache` | No result from a folder, and no repository rule answered by the remote cache |
+| `--remote_instance_name=pr-NUMBER-` and 128 random bits | A cache name that no earlier run used, in case one of the above is ever not enough |
+
+`test_workflow_rules.py` fails when one of the first three is dropped, `test_remote.py` when the name repeats, and `remote.py`
+does not call a run a pass when Bazel reports a cache hit all the same. The controls plant each. The price: nothing is shared
+between runs, so every push runs every target that it reaches, and builds what they need, from nothing.
+
+**What stays possible.**
+
+| Who | What they could still do |
+|---|---|
+| BuildBuddy, or somebody who controls their service | answer anything. A `pass` is their word; we do not check it. `BUILDBUDDY_COMPARE=on` shows both answers side by side |
+| somebody who has the key | use up our quota; run programs of their own on the executors that also run ours. That one action cannot reach into another is BuildBuddy's isolation, which we have not tested. Whatever else the key is allowed to do in our BuildBuddy organization, they can do too: its permissions are not checked here |
+| somebody with write access | edit `ci.yml` or `tools/ci` in their branch and make its run say anything, as before this change. `.github/` and `tools/` need the review of `@rattle-foundation/core` |
+| somebody who changes an rc file or a target of the workspace | change what a test runs, as they can for the shards on GitHub. An rc file can also speak to the remote run alone (`test:buildbuddy ...`), which the shards would not show: a review has to see it |
+
+What still catches a false pass after a merge: the nightly run (below), which runs every test and proof of `main` on GitHub's own
+runners with no remote cache, at the latest the night after (it runs only when `main` changed since its last green night), and the
+full proof run on our own machine before each release.
+
+**Limits and price.** The free plan allows 80 Linux cores and 100 GB of cache transfer a month and sets no hard stop (BuildBuddy
+says it will get in touch). The trial used about 0.3 GB of transfer for a run of all 4,494 tests and 17.6 core-hours of executor time;
+`//compiler:proved` alone was 5,733 core-seconds and about 0.8 GB up. After the plan's limits the service answers with a refusal, which is `unavailable`: the shards run
+on GitHub as before. Nothing is bought automatically. Those numbers are from single runs; with no cache every run costs as much
+as a first one.
+
+**Switch.** The repository variable `BUILDBUDDY` is the one word. Unset, empty or anything else: off. `on`: every pull request from this
+repository. A pull request's number (`398`): that one only. The second variable `BUILDBUDDY_COMPARE=on` makes `rattle-tests` and
+`rattle-proofs` run as today even after a pass, so that both answers can be compared; it changes nothing else.
+`tools/ci/compare_remote.py run.log` (the log of `gh run view RUN --log`) lists, per target, what only one side ran and where the
+verdicts differ.
+Off: `gh variable delete BUILDBUDDY --repo rattle-foundation/rattle` (the secret can stay; no job reads it then).
+
+**Who can read the key.** Everybody with write access to the repository (see "The key" above), and anybody the key is
+given to. Fork pull requests get no secret. Off: `gh variable delete BUILDBUDDY --repo rattle-foundation/rattle`; to remove the key
+as well, `gh secret delete BUILDBUDDY_API_KEY --repo rattle-foundation/rattle` and revoke it at BuildBuddy.
+
 ## What a hosted runner has, and what that decides
 
 For a public repository a standard Linux runner has 4 CPUs, 16 GB of memory and a disk that the documentation puts at 14 GB (the runner of the night of 23 December had 145 GB, 89 GB of it free, and 108 GB free after the cleaning below), a job may run 6 hours, 20 jobs run at
 once on the free plan, a matrix has at most 256 entries, and the cache holds 10 GB (entries unused for 7 days are dropped)
 (GitHub's runner and limits pages, 22 December 2026). The full Bazel run needs 12 CPUs, 100 GB of disk and about 135 minutes on
-12 CPUs (`rattle/README.md`). So: the targets a pull request reaches are cut into at most 16 shards of about 45 minutes of
-work (`--budget 2700 --max-shards 16` in `ci.yml`) for the tests and 16 for the proofs; the night cuts shards of four hours, at most ten; what does not fit is listed in the summary as `NOT RUN here` and left to the nightly
+12 CPUs (`rattle/README.md`). So: the targets a pull request reaches are cut into at most 18 shards of about 45 minutes of
+work (`--budget 2700 --max-shards 18` in `ci.yml`) for the tests and 18 for the proofs; the night cuts shards of 90 minutes, at most ten; what does not fit is listed in the summary as `NOT RUN here` and left to the nightly
 run (`tools/ci/bazel_select.py`, timings in `tools/ci/bazel_timings.json`). Nothing is dropped without being named.
 
 ### Proofs within the disk of a runner
@@ -321,7 +425,7 @@ maintainers. Signing the zip, and a release page that takes its Windows file fro
 ## The nightly run, and the lanes that run by themselves
 
 `nightly.yml` runs on `main` once a night, only if `main` changed since its last green run: the compiler built from the tree
-(and stored in the cache), every test of Rattle in shards of about four hours, and every Lean model. The proofs run too, a
+(and stored in the cache), every test of Rattle in shards of about 90 minutes, and every Lean model. The proofs run too, a
 package at a time (below). `platforms.yml`
 (AnTT on Linux arm64, macOS and Windows) and `stack-cloud.yml` (the notes container on x86-64 and arm64) run nightly in the same way, and on
 a pull request only if it changes their own files. A red lane that counts opens or updates one issue, titled `CI lane red: NAME`,
@@ -332,6 +436,13 @@ The job `unproved` of the night builds each test program as `rattle build --unpr
 checks at run time and once with `--unchecked` (`rattle/tests/unproved/both_modes.py`). A program that compiles without the checks has to compile
 with them, and has to end the same. What it can't build that way (foreign code, generated sources) is counted in the summary with the reason.
 By hand it takes a compiler and the folder that `rattle/bootstrap/release/make-std.sh` fills.
+
+The job `antt-long` of the night runs the tests that AnTT's landing gate leaves out as too long: the programs of `LANDING_SKIP` in
+`antt/devloop.sh` and the names in `antt/tools/par-tests/landing-skip-tests.txt`. `tools/ci/antt_long.py` reads both lists when it runs, so a
+test that is added there runs the next night, and a name that runs nothing is a failure. There are four parts, each with one test at a
+time, and they start after the proofs. The audit builds, which `./devloop.sh` also runs without `--landing`, are not among them.
+
+`nightly-bench.yml` runs once a night on `main` (04:47 UTC, staggered after `nightly.yml`, and by hand) through four jobs (`changed`, `compiler`, `bench`, `report`). `changed` checks whether `main` changed since the last green run and checks `tools/ci/compiler.py status`: a broken pin (exit 2) fails the lane red, while an unpinned release (exit 1) skips `compiler` and `bench` and leaves any open issue untouched. When pinned and changed, `compiler` reuses the cached compiler of `main` when `actions/cache/restore` finds it (or builds and stores it via `.github/actions/compiler` on a miss), and `bench` pre-builds the standard library code output group and `//bazel:checked_linux_logic`, paginates `bench-baseline` artifacts on `main` (failing on any API or download error rather than silently overwriting the baseline), and runs `tools/bench/nightly.py` against `tools/bench/suite.json` (six `-O3` builds, six runs, and eight Bazel proof targets in dependency order: `core`, `std`, O3 `matmul`, and the five dev-mode `first_programs` proof targets). When `perf stat -x , -e instructions:u -- true` reports a numeric count it runs with `--counter perf --limit 2.0 --proof-limit none` (enforcing the 2% instruction limit on builds and programs while showing hosted-runner proof times without gating on wall-clock jitter); on hosted runners without working PMU counting (including VMs where `perf stat` exits 0 with `<not supported>`) it logs the fallback in the step summary and runs with `--counter wall --limit none --proof-limit none`, showing build, program, and proof times while failing only on failed entries, missing entries, or new O3 fallbacks. Every run uploads `bench-results` (90 days); only a passing run on `main` uploads `bench-baseline` (90 days). A red night opens or updates `CI lane red: nightly-bench` through `tools/ci/lanes.py` and exits 1 so the commit is not counted as checked. `tools/ci/test_nightly_bench_workflow.py` and `tools/ci/controls.py` guard this shape.
 
 What the nightly run does not check (and where it is checked) is in the summary of each run, never silently left out.
 
@@ -371,8 +482,10 @@ by tools without everything that was merged since (pull request 191 ran with the
 `rattle-*` jobs were skipped, though it changed 66 files of the compiler). The changed files are the diff to the first parent
 of the merge commit that GitHub checks out.
 
-`rattle/MODULE.bazel`, its lock file, `.bazelrc`, `.bazelversion` and `rattle/third_party/` select every test and proof, but they
-use the compiler that `main` built: `bootstrap.sh` does not call Bazel, so they cannot change the compiler.
+`rattle/MODULE.bazel`, its lock file, `.bazelrc` and `.bazelversion` select every test and proof, but they use the compiler
+that `main` built: `bootstrap.sh` does not call Bazel, so they cannot change the compiler. A change to `rattle/third_party/`
+selects every test and proof too, and it builds its own compiler, because that folder is an input of the compiler (see "The
+compiler").
 
 The plan job resolves that tip once and gives it out as `tools_sha`. Every later job that needs the tools, and the gate, check out
 exactly that commit, so a merge into `main` during a run cannot give the plan and the gate two different versions of the rules.
@@ -386,10 +499,10 @@ required, its count of left-out targets (`not_run`) must be a number; a missing 
 Tests and proofs are two jobs that always start, each with at least one shard. A change that reaches only proofs gets an empty
 test shard that passes by saying so; a change that reaches only tests the same for the proofs. A skipped one is red in `ci-ok`.
 
-A change under `rattle/compiler`, `rattle/library`, `rattle/bazel`, `rattle/bootstrap`, `rattle/reference` or `rattle/bootstrap.sh`
+A change to an input of the compiler (`is_input` in `tools/ci/compiler.py`, see "The compiler")
 requires the job `rattle-compiler`: the compiler is built from the change, and the tests and proofs use that one. `ci-ok` is red
 when that job was skipped, and red when targets that the change reaches did not fit the shards (`rattle-select` says how many):
-it never says yes to a check that did not run. With the measured times the shards of a pull request (45 minutes, 16 of each
+it never says yes to a check that did not run. With the measured times the shards of a pull request (45 minutes, 18 of each
 kind) hold everything.
 
 ## What `ci-ok` does not check
@@ -451,8 +564,10 @@ A job may run 6 hours. An organization on the Team plan may run 60 jobs at once,
 
 **Fuzz.** The date picks the programs: shard `i` of a night starts at seed `(days since 2026-01-01 * 15 + i) * 100000`, so no night and no shard repeats another's programs, and the same date and shard give the same programs (`python3 tools/ci/free_night.py seeds --date YYYY-MM-DD` lists the first seed of each; a hand start takes a `date` to repeat a night). A shard builds chunks of 8 seeds with `tools/fuzz/run.py`, every fourth with `-O3`, until 50 minutes are used, and writes how many it compared. A difference or a compiler crash makes the shard and the run red and is named in the summary with the range of its seeds. The program is not kept as an artifact and the log does not show it: a difference in a build with proofs may be a fault of the proof checker, and those are handled privately first (`SECURITY.md`); whoever maintains the night makes the program again at home from the seed. A program that rustc itself refuses is a fault of the generator: it is listed with its seed in the summary and is not red. The summary of the run says how many programs and builds were compared.
 
-**Packages.** One job fetches `search.json` and each package file and archive once, with a pause of a second between requests and the client name `rattle-crater/1` (`tools/packages/crater.py fetch`), and hands the archives on as plain files. Twenty jobs each take every twentieth package by name, put the newest release's compiler into a Docker volume (checked against the release's `SHA256SUMS`), and run `cargo-rattle check`, `build` and `prove` for each package in a container with no network, no capability, no new privileges, 2 CPUs, 6 GB and 15 minutes. The jobs that run these packages have `permissions: {}`, no token, no secret and no cache; nothing from an earlier run or another workflow is executed, only the archives of this run, which the container unpacks with Python and which are checked against the index's sum first. The last job joins the rows, compares with the last run that left its numbers (`packages-merged`, 90 days) and lists by name what passed then and does not now. A failure listed there may well be ours, and the text says so.
+**Packages.** One job fetches `search.json` and each package file and archive once, with a pause of a second between requests and the client name `rattle-crater/1` (`tools/packages/crater.py fetch`), and hands the archives on as plain files. Twenty jobs each take every twentieth package by name, put the newest release's compiler into a Docker volume (checked against the release's `SHA256SUMS`), and run `cargo-rattle check`, `build` and `prove` for each package in a container with no network, no capability, no new privileges, 2 CPUs, 6 GB and 15 minutes. The jobs that run these packages have `permissions: {}`, no token, no secret and no cache; nothing from an earlier run or another workflow is executed, only the archives of this run, which the container unpacks with Python and which are checked against the index's sum first. The last job joins the rows and compares with the last run that left its numbers (`packages-merged`, 90 days). It lists what passed then and does not now for the same package version. A failure listed there may well be ours, and the text says so. Where the package changed version, it lists both versions and their results separately.
 
 **Giving way.** Both start by counting the runs of other workflows that wait for a runner. At 4 or more they stop with a note in the summary and are green (`tools/ci/free_night.py queue`); the fuzz asks again after every 40 programs. Each has a concurrency group of its own. A pull request starts neither: when its own files change, only `selftest` runs (one job, 5 minutes). On a Sunday they overlap for a while and use about 40 of the 60 jobs; the nightly Rattle run (`nightly.yml`, 02:23 UTC) takes 8 more, and a pull request's own plan has up to 20.
+
+The package report needs exactly one row per selected name and version. A missing, duplicate or unexpected row makes the run red. The summary still shows the other packages, but the run cannot become the next baseline. For a local `crater.py run --resume`, use a fresh `--out` if the versions in the manifest have changed.
 
 `tools/ci/test_free_night.py` tests the script and reads the two workflows (shapes, guards, permissions); `tools/packages/test_*.py` test the runner and the weekly summary; their planted bugs are in `tools/ci/controls.py`.

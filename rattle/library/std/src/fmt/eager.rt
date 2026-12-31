@@ -142,10 +142,12 @@ macro_rules! option_methods {
             }
 
             #[inline]
+            #[track_caller]
             pub fn width_from($($receiver)* self, width: &usize) -> $result
                 $(ensures { $keeps Self self result })?
+                panics_only_if { 65535 < width.now }
             {
-                self.width(*width)
+                self.width(crate::fmt::packed::from_argument(width))
             }
 
             #[inline]
@@ -157,10 +159,12 @@ macro_rules! option_methods {
             }
 
             #[inline]
+            #[track_caller]
             pub fn precision_from($($receiver)* self, precision: &usize) -> $result
                 $(ensures { $keeps Self self result })?
+                panics_only_if { 65535 < precision.now }
             {
-                self.precision(*precision)
+                self.precision(crate::fmt::packed::from_argument(precision))
             }
 
             #[inline]

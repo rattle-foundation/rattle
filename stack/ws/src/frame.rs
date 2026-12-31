@@ -38,13 +38,20 @@ pub(crate) const MAX_CONTROL: usize = 125;
 /// Appends `payload` to `out` with the mask of `key` put on or taken off, which is the same (section 5.3).
 /// `payload` starts at byte `at` of its frame's payload, which says which byte of the key is next.
 pub(crate) fn mask(payload: &[u8], mut key: [u8; 4], at: usize, out: &mut Vec<u8>) {
+    if let [byte] = payload {
+        out.push(byte ^ key[at % 4]);
+        return;
+    }
     key.rotate_left(at % 4);
     let from = out.len();
     out.extend_from_slice(payload);
-    // Four bytes at a time, which the compiler turns into wider steps.
-    for group in out[from..].chunks_mut(4) {
-        for (byte, k) in group.iter_mut().zip(key) {
-            *byte ^= k;
-        }
+    // Keep the partial group out of the loop over whole words.
+    let (words, tail) = out[from..].as_chunks_mut::<4>();
+    let mask = u32::from_ne_bytes(key);
+    for word in words {
+        *word = (u32::from_ne_bytes(*word) ^ mask).to_ne_bytes();
+    }
+    for (byte, k) in tail.iter_mut().zip(key) {
+        *byte ^= k;
     }
 }

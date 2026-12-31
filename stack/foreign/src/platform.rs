@@ -7,6 +7,7 @@
 
 use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
 use std::ptr::null_mut;
+use std::sync::OnceLock;
 
 use crate::webview::{Bool, Id, RTLD_LAZY, Sel, class, dlopen, is_open, objc_autoreleasePoolPop, objc_autoreleasePoolPush, sel, send, send_id, string, text};
 
@@ -19,12 +20,11 @@ unsafe extern "C" {
     #[link_name = "objc_msgSend"]
     fn send_id_block(to: Id, sel: Sel, a: Id, block: *const Block) -> Id;
     fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
-    static _NSConcreteGlobalBlock: c_void;
 }
 
 /// A block that owns nothing, by the published block ABI.
 #[repr(C)]
-struct Block {
+pub(crate) struct Block {
     class: *const c_void,
     flags: c_int,
     reserved: c_int,
@@ -39,19 +39,37 @@ struct About {
 }
 
 // SAFETY: nothing writes to a `Block` after it is made: it has the global flag, so copying it and letting go
-// of it do nothing.
+// of it do nothing. What it points to is never written either, and lives as long as the program.
+unsafe impl Send for Block {}
 unsafe impl Sync for Block {}
 
 /// Called on a thread of the system's when the user has answered. The answer is not lost: `media_status` has it.
 unsafe extern "C" fn answered(_: *const Block, _: Bool) {}
 
-static ANSWERED: Block = Block {
-    class: &raw const _NSConcreteGlobalBlock,
-    flags: 1 << 28,
-    reserved: 0,
-    invoke: answered,
-    about: &About { reserved: 0, size: size_of::<Block>() as c_ulong },
-};
+static ABOUT: About = About { reserved: 0, size: size_of::<Block>() as c_ulong };
+
+/// The block that calls `answered`. Its class is looked up as the program runs, because Rattle has no statics in
+/// `extern` blocks yet. `None` if macOS does not have the class.
+pub(crate) fn answer() -> Option<&'static Block> {
+    static ANSWER: OnceLock<Option<Block>> = OnceLock::new();
+    ANSWER
+        .get_or_init(|| {
+            // SAFETY: both names are C strings and each answer is checked. The library holds the class for as long
+            // as the program runs: it is never closed.
+            let class = unsafe {
+                let system = dlopen(c"/usr/lib/libSystem.B.dylib".as_ptr(), RTLD_LAZY);
+                if system.is_null() {
+                    return None;
+                }
+                dlsym(system, c"_NSConcreteGlobalBlock".as_ptr())
+            };
+            if class.is_null() {
+                return None;
+            }
+            Some(Block { class, flags: 1 << 28, reserved: 0, invoke: answered, about: &ABOUT })
+        })
+        .as_ref()
+}
 
 /// What records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,10 +150,11 @@ pub fn ask_media(media: Media) -> bool {
         return false;
     }
     let Some((device, kind)) = capture(media) else { return false };
+    let Some(block) = answer() else { return false };
     let method = sel(c"requestAccessForMediaType:completionHandler:");
-    // SAFETY: the reason is in `Info.plist`, without which macOS would end the program. The block is a static that
-    // takes the one `BOOL` of the method, and may be called on any thread: it does nothing.
-    pooled(|| unsafe { send_id_block(device, method, kind, &raw const ANSWERED) });
+    // SAFETY: the reason is in `Info.plist`, without which macOS would end the program. The block lives as long as
+    // the program, takes the one `BOOL` of the method, and may be called on any thread: it does nothing.
+    pooled(|| unsafe { send_id_block(device, method, kind, block) });
     true
 }
 

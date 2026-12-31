@@ -3,14 +3,18 @@
 
 -- Facts about lists that callers of slices and vectors need.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
-from Rattle.core.specs.Lemmas.Unsafe.Elements use still_member
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, still_member
+from Rattle.core.specs.Sequences.Search use Finds
 from Rattle.core.specs.Sequences.Slice use HasAt
-from native.List use get_elem?, get_or, length, replicate, take, take_left
-from std.Bool use Bool, ◌&&◌
+from Rattle.core.specs.Traits.Cmp use Equal, IsSorted, Ordering
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use drop, get_elem?, get_or, length, replicate, take, take_left
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, Memᴰ, Permᴰ, [], all, map, ◌++◌, ◌∷◌
 from std.Option use some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ {A : Type 0} where
   pub map_same : (f : A → A) (xs : List A) → ((x : A) → f x ≡ x) → map f xs ≡ xs
@@ -28,6 +32,29 @@ mod _ {A : Type 0} where
   at_replicate zero _ _ below = absurd (omega only below)
   at_replicate (suc _) zero _ _ = refl
   at_replicate (suc count) (suc i) x below = at_replicate count i x (omega only below)
+
+  -- ---- Behind the first of two lists. The position is any number there, so that a tactic can match it.
+
+  pub read_behind : (front back : List A) (i : ℕ)
+      → length front ≤ i → get_elem? (front ++ back) i ≡ get_elem? back (i - length front)
+  read_behind front back i past = at_back front back i (i - length front) (omega only (past))
+
+  pub take_behind : (front back : List A) (n : ℕ)
+      → length front ≤ n → take n (front ++ back) ≡ front ++ take (n - length front) back
+  take_behind [] _ n _ = let all : n - 0 ≡ n = omega in ap (λ k. take k _) (sym all)
+  take_behind (_ ∷ _) _ zero past = let no : ⊥ = omega only (past) in absurd no
+  take_behind (first ∷ rest) back (suc n) past =
+      let next : suc n - length (first ∷ rest) ≡ n - length rest = omega in
+      ap (λ it. first ∷ it) (take_behind rest back n (omega only (past)))
+      ∙ ap (λ k. first ∷ rest ++ take k back) (sym next)
+
+  pub drop_behind : (front back : List A) (n : ℕ)
+      → length front ≤ n → drop n (front ++ back) ≡ drop (n - length front) back
+  drop_behind [] back n _ = let all : n - 0 ≡ n = omega in ap (λ k. drop k back) (sym all)
+  drop_behind (_ ∷ _) _ zero past = let no : ⊥ = omega only (past) in absurd no
+  drop_behind (first ∷ rest) back (suc n) past =
+      let next : suc n - length (first ∷ rest) ≡ n - length rest = omega in
+      drop_behind rest back n (omega only (past)) ∙ ap (λ k. drop k back) (sym next)
 
   -- ---- A `pop` after a `push`. The position is any number, so that a tactic can match it.
 
@@ -79,3 +106,24 @@ mod _ {A : Type 0} where
 
   pub moves_to : {old new : List A} → Permᴰ old new → (i : ℕ) (x : A) → HasAt old i x → (j : ℕ) × HasAt new j x
   moves_to {old} moves i x found = place_of (still_member moves (member_at old i x found))
+
+  -- ---- A sort, then a binary search
+
+  -- A search that found nothing: what is sought stood nowhere in the list before the sort. `finds` is what
+  -- `binary_search` says, `moves` and `sorted` are what `sort` says, and `same` is that the item equals itself.
+  pub absent_after_sort : {old sorted : List A} {cmp : A → A → Ordering} {item : A} (result : Result ℕ ℕ)
+      → Permᴰ old sorted
+      → (IsSorted cmp sorted → Finds (λ x. cmp x item) sorted result)
+      → IsSorted cmp sorted
+      → cmp item item ≡ Equal
+      → elim result [ Ok _ ↦ true | Err _ ↦ false ] ≡ false
+      → (i : ℕ) → get_elem? old i ≢ some item
+  absent_after_sort (Ok _) _ _ _ _ wrong _ _ = absurd (grind only wrong)
+  absent_after_sort {item = item} (Err end) moves finds sorted same _ i there =
+      let (j, at) = moves_to moves i item there in
+      let found = finds sorted in
+      let side : (j < end) ⊎ (end ≤ j) = omega in
+      elim side [
+        | inl below ↦ absurd (grind only (found.0 j item below at, same))
+        | inr above ↦ absurd (grind only (found.1 j item above at, same))
+      ]

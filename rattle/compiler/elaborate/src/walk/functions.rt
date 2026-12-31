@@ -19,7 +19,7 @@ ghost { from RattleLemmas.Quantifiers use All };
 
 use crate::Error;
 use crate::closures::captures::{
-    Capture, Captures, Mode, find_captures, is_argument, kind_for, name_for, need_of_kind,
+    Capture, Captures, Mode, Named, find_captures, is_argument, kind_for, name_for, need_of_kind,
     takes_bound_lifetime, usage,
 };
 use crate::context::Context;
@@ -36,7 +36,7 @@ use base::checked::to_u32;
 use base::{SmallVec, Span};
 use limits::TUPLE_WIDTH;
 use std::sync::Arc;
-use typeck::{Closure, Expr, ExprKind, Maker, Pattern, PatternKind};
+use typeck::{Callee, Closure, Expr, ExprKind, Maker, Pattern, PatternKind};
 use types::{Access, Head, LangItem, Ty};
 use walk::{Preorder, Seen};
 
@@ -553,11 +553,32 @@ impl<'a> Walk<'a> {
             stops_at_unknowns: closure.expected().is_some()
                 || !takes_bound_lifetime(&self.cx, closure.ty()),
             is_name: closure.is_name(),
+            named: self.named_by(closure),
             lends: self.open.lends,
             fields,
             variables: crate::closures::captures::variables_of(&captures),
         });
         Some((it, captures))
+    }
+
+    fn named_by(&self, closure: Closure) -> Option<Named>
+        requires known { IsReady self.now × HasClosure self.now closure }
+    {
+        if !closure.stands_for_name() {
+            return None;
+        }
+        let mut body = closure.body();
+        if let ExprKind::Ascribe(value, _) = self.tree.kind(body) {
+            body = value;
+        }
+        match self.tree.kind(body) {
+            ExprKind::Call(Callee::Item(id, _) | Callee::Dyn(id, _), _) => Some(Named::Function(id)),
+            ExprKind::Construct(index, _) => match self.cx.types.head(self.tree.ty(body)) {
+                Head::Named(id) => Some(Named::Constructor(id, index)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// An `async` closure gives its future what it captured. That stands in for a loan only if one call is

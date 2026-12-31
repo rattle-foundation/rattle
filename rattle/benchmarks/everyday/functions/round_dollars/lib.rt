@@ -1,0 +1,15 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Rounds a price in cents for a whole-dollar display.
+///
+/// The contract in words: the answer is the nearest number of dollars, with half a dollar rounded up.
+/// In cents the rounded price may be up to 50 higher or up to 49 lower.
+#[total]
+pub fn round_dollars(cents: u32) -> u32
+    ensures lower { cents ≤ result * 100 + 49 }
+    ensures upper { result * 100 ≤ cents + 50 }
+{
+    let whole = cents / 100;
+    if cents % 100 >= 50 { whole + 1 } else { whole }
+}

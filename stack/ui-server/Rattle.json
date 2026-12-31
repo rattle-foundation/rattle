@@ -9,6 +9,7 @@
     "ui_state": {"version": "0.1.0", "path": "../ui-state"},
     "http": {"version": "0.1.0", "path": "../http"},
     "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
     "client": {"version": "0.1.0", "path": "../client"},
     "no_panic": {"version": "0.1.0", "path": "../no-panic"},
     "http2": {"version": "0.1.0", "path": "../http2"},

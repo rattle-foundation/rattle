@@ -216,3 +216,37 @@ fn time(claims: &Value, name: &str) -> Result<Option<u64>, Failure> {
         Some(_) => Err(Failure::Invalid),
     }
 }
+
+impl std::fmt::Display for KeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeyError::Count => f.write_str("there are no keys, or too many"),
+            KeyError::TooShort(n) => write!(f, "key number {n} is too short"),
+        }
+    }
+}
+
+impl std::error::Error for KeyError {}
+
+impl std::fmt::Display for IssueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IssueError::Claim => f.write_str("a claim is given twice, or is one that issue writes"),
+            IssueError::Time => f.write_str("the token would expire too far in the future"),
+            IssueError::TooLong => f.write_str("the claims are too large for a token"),
+        }
+    }
+}
+
+impl std::error::Error for IssueError {}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Expired => f.write_str("the token has expired"),
+            Failure::Invalid => f.write_str("the token is not valid"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}

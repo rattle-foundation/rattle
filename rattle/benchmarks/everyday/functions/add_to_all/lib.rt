@@ -1,0 +1,25 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Raises every price in a list by the same amount, as a shop does at the start of a year.
+///
+/// The contract in words: every price goes up by the amount, in its own place, and the answer is how many prices there
+/// were. The number of prices does not change. An empty list raises nothing. The caller gives an amount that no price
+/// overflows by, since a raised price is a `u32` like the price that it came from.
+#[total]
+pub fn add_to_all(prices: &mut [u32], amount: u32) -> usize
+    requires room { (i before : ℕ) → get_elem? prices.old i ≡ Some before → before + amount < 2 ^ 32 }
+    ensures count { result ≡ length prices.old }
+    ensures size { length prices.new ≡ length prices.old }
+    ensures each {
+        (i before : ℕ) → get_elem? prices.old i ≡ Some before → get_elem? prices.new i ≡ Some (before + amount)
+    }
+{
+    let raised = prices.len();
+    for i in 0..raised {
+        prices[i] = prices[i] + amount;
+    }
+    raised
+}

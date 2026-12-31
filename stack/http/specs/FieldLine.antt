@@ -5,10 +5,10 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.head.specs.Grammar use Field, colon, crlf, is_field_byte, is_tchar
 from Rattle.head.specs.Reading use and_then, after, field_line, left, run, taken, trimmed
-from Rattle.head.specs.Scan use count, left_drop, run_some, taken_take
+from Rattle.head.specs.Scan use count, left_drop, run_none, run_some, taken_take
 from native.List use drop, drop-drop, drop-take, length, take, take-take
 from std.List use List, [], ◌∷◌
-from std.Option use some
+from std.Option use none, some
 from Prim.Native.Nat use min
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -78,3 +78,39 @@ pub field_line_of : (T : List ℕ) (at ne end a b vs ve : ℕ)
 field_line_of T at ne end a b vs ve above named colon_is end_is crlf_is trim_is order small hv hw =
     let w : ve - vs ≡ b - a = omega only (hv, hw, order) in
     rw (w, hv) (field_line_reads T at ne end a b above named colon_is end_is crlf_is trim_is order small)
+
+-- ---- what is no field line
+
+-- It has no name.
+pub field_line_no_name : (T : List ℕ) (at : ℕ) → count is_tchar (drop at T) ≡ 0 → field_line (drop at T) ≡ none
+unfolding field_line and_then
+field_line_no_name T at nothing = rw (run_none is_tchar (drop at T) nothing) refl
+
+-- No colon follows the name.
+pub field_line_no_colon : (T : List ℕ) (at ne : ℕ)
+    → at < ne → ne ≡ at + count is_tchar (drop at T)
+    → after [ 58 ] (drop ne T) ≡ none
+    → field_line (drop at T) ≡ none
+unfolding field_line and_then
+field_line_no_colon T at ne above named colon_not =
+    let more : 0 < count is_tchar (drop at T) = omega only (above, named) in
+    let rest : drop (count is_tchar (drop at T)) (drop at T) ≡ drop ne T =
+        drop-drop (count is_tchar (drop at T)) at T ∙ ap (λ n. drop n T) (omega only named) in
+    rw (run_some is_tchar (drop at T) more, rest, colon_not) refl
+
+-- The value doesn't end in CR LF.
+pub field_line_no_end : (T : List ℕ) (at ne end : ℕ)
+    → at < ne → ne ≡ at + count is_tchar (drop at T)
+    → after [ 58 ] (drop ne T) ≡ some (drop (ne + 1) T)
+    → end ≡ ne + 1 + count is_field_byte (drop (ne + 1) T)
+    → after crlf (drop end T) ≡ none
+    → field_line (drop at T) ≡ none
+unfolding field_line and_then
+field_line_no_end T at ne end above named colon_is end_is crlf_not =
+    let more : 0 < count is_tchar (drop at T) = omega only (above, named) in
+    let rest : drop (count is_tchar (drop at T)) (drop at T) ≡ drop ne T =
+        drop-drop (count is_tchar (drop at T)) at T ∙ ap (λ n. drop n T) (omega only named) in
+    let cnt = count is_field_byte (drop (ne + 1) T) in
+    let e_left : left is_field_byte (drop (ne + 1) T) ≡ drop end T =
+        left_drop is_field_byte (drop (ne + 1) T) ∙ drop-drop cnt (ne + 1) T ∙ ap (λ n. drop n T) (omega only end_is) in
+    rw (run_some is_tchar (drop at T) more, rest, colon_is, e_left, crlf_not) refl

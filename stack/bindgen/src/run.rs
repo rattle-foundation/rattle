@@ -4,7 +4,7 @@
 //! Running the C compiler: once for the header's text, and once so that it
 //! checks what was understood of it.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
@@ -69,10 +69,15 @@ const SAID: u64 = 64 << 10;
 /// The address space that the compiler may take, on Linux: 8 GB in KiB.
 const SPACE: u64 = 8 << 20;
 
+/// The memory that the compiler and what it starts may commit together, on Windows.
+#[cfg(windows)]
+const COMMITTED: u64 = 8 << 30;
+
 /// What `program` writes, if it ends in `time` and writes at most `most` bytes. Else it is killed. A
-/// compiler's driver runs the compiler as a program of its own, which the kill does not reach: on Unix
-/// a shell first limits the processor time and the memory, and both hand that on to what they start.
-/// (A process group would reach it too, but Rattle's std has none.)
+/// compiler's driver runs the compiler as a program of its own. On Windows it is in a job object with
+/// the driver, so the kill reaches it, and the job limits their memory. On Unix a shell first limits
+/// the processor time and the memory, and both hand that on to what they start. (A process group would
+/// reach it too, but Rattle's std has none.)
 pub(crate) fn bounded(program: &str, arguments: &[&str], folder: Option<&Path>, time: Duration, most: usize) -> Result<Output, String> {
     let mut command = if cfg!(unix) {
         let mut shell = Command::new("sh");
@@ -86,7 +91,20 @@ pub(crate) fn bounded(program: &str, arguments: &[&str], folder: Option<&Path>, 
     if let Some(folder) = folder {
         command.current_dir(folder);
     }
+    // The job ends what is left of the program when it goes, also when this process is killed.
+    #[cfg(windows)]
+    let job = {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(foreign::job::SUSPENDED);
+        foreign::job::Job::new(usize::try_from(COMMITTED).unwrap_or(usize::MAX)).map_err(|error| error.to_string())?
+    };
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    if let Err(error) = job.start(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error.to_string());
+    }
     let (sender, read) = mpsc::channel();
     if let Some(out) = child.stdout.take() {
         let sender = sender.clone();
@@ -129,6 +147,8 @@ pub(crate) fn bounded(program: &str, arguments: &[&str], folder: Option<&Path>, 
     match ended {
         Ok(status) => Ok(Output { status, stdout: stdout.unwrap_or_default(), stderr: stderr.unwrap_or_default() }),
         Err(reason) => {
+            #[cfg(windows)]
+            job.end();
             let _ = child.kill();
             let _ = child.wait();
             Err(reason)
@@ -215,4 +235,13 @@ fn check(compiler: &str, options: &Options, assertions: &str) -> Result<(), Stri
         return Ok(());
     }
     Err(format!("{compiler} doesn't agree with what was read, so nothing is written:\n{}", said(&done.stderr)))
+}
+
+/// Writes `text` to `out`. A reader that has gone, such as `head` when it has its lines, has what it
+/// wanted: that is no error.
+pub fn print(text: &str, out: &mut impl Write) -> Result<(), String> {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(format!("can't write to standard output: {error}")),
+        _ => Ok(()),
+    }
 }

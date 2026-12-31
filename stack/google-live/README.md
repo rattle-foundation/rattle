@@ -3,7 +3,7 @@
 One check of each client of `google` against a real project: it writes, reads back, removes, and says so in one line per step.
 
 ```sh
-STACK_OUT=out ./test.sh google-live
+STACK_OUT="$PWD/out" stack/test.sh google-live
 export GOOGLE_CLOUD_PROJECT=my-project
 export GOOGLE_ACCESS_TOKEN="$(gcloud auth print-access-token)"
 export GOOGLE_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt

@@ -1,18 +1,19 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! A list, text or a path can equal several types. So `x == "a"` gives `x` a type only if nothing else
-//! in the body does.
+//! In Rust, a comparison gives an operand's type to the other one only if no impl compares it with another type.
+//! So one with an operand whose type is open waits for the rest of the body, or until something needs that type.
 
-ghost { from Rattle.typeck.specs.Ids use Builds, Grows, HasExpr, HasOperand };
+ghost { from Rattle.typeck.specs.Ids use Builds, Grows, HasAnyTy, HasExpr, HasOperand, HasTy };
 
 use crate::checker::Checker;
 use crate::checker::slices::Operand;
 use crate::{BinaryOp, Expr, ExprKind};
 use base::Span;
+use types::{Ty, UnknownKind};
 
 impl Checker<'_> {
-    /// It waits only if the right operand's type is known, so that nothing else has to wait for it.
+    /// Only a scalar on the right tells the left operand's type at once.
     #[inline]
     pub(super) fn comparison_has_to_wait(
         &mut self,
@@ -23,22 +24,78 @@ impl Checker<'_> {
         requires { HasOperand self.old.cx left × HasOperand self.old.cx right }
         ensures { Grows self.old.cx self.new.cx }
     {
-        if !self.cx.settings().loose_comparisons
-            || !matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-            || right.is_unsized
-            || !self.is_open_target(self.cx.ty(left.expr))
-        {
+        if !self.cx.settings().loose_comparisons || left.is_unsized || right.is_unsized {
+            return false;
+        }
+        let (left, right) = (self.cx.ty(left.expr), self.cx.ty(right.expr));
+        if !self.has_open_part(left, right) {
             return false;
         }
 
         self.solve();
-        if !self.is_open_target(self.cx.ty(left.expr))
-            || self.cx.has_unknown(self.cx.ty(right.expr))
-        {
+        let (first, second) = self.compared_parts(left, right);
+        if self.is_open_target(second) {
+            return !self.may_guess_comparand() && !self.tells_comparand(op, first);
+        }
+        self.is_open_target(first) && !self.cx.has_unknown(second) && !self.is_scalar(second)
+    }
+
+    fn has_open_part(&self, left: Ty, right: Ty) -> bool
+        requires { HasTy self.now.cx left × HasTy self.now.cx right }
+    {
+        let (first, second) = self.compared_parts(left, right);
+        self.is_open_target(first) || self.is_open_target(second)
+    }
+
+    /// The types of two lists' elements choose between impls as those of two values do.
+    fn compared_parts(&self, left: Ty, right: Ty) -> (Ty, Ty)
+        requires { HasTy self.now.cx left × HasTy self.now.cx right }
+        ensures { HasTy self.now.cx result.0 × HasTy self.now.cx result.1 }
+    {
+        let (mut first, mut second) = (left, right);
+        while let (Some(one), Some(other)) = (self.compared_elements(first), self.compared_elements(second)) {
+            first = one;
+            second = other;
+        }
+        (first, second)
+    }
+
+    /// The type of a list's elements, or of those of a list that it refers to.
+    fn compared_elements(&self, ty: Ty) -> Option<Ty>
+        requires { HasTy self.now.cx ty }
+        ensures { HasAnyTy self.now.cx result }
+    {
+        let list = self.behind_references(ty);
+        if self.is_list(list) {
+            self.cx.children(list).first().copied()
+        } else {
+            None
+        }
+    }
+
+    fn behind_references(&self, ty: Ty) -> Ty
+        requires { HasTy self.now.cx ty }
+        ensures { HasTy self.now.cx result }
+    {
+        let mut target = ty;
+        while let Some((_, inner)) = self.cx.as_reference(target) {
+            target = inner;
+        }
+        target
+    }
+
+    /// Whether nothing but its own type, or a reference to that, can be compared with this left operand.
+    fn tells_comparand(&self, op: BinaryOp, left: Ty) -> bool
+        requires { HasTy self.now.cx left }
+    {
+        let target = self.behind_references(left);
+        if self.is_open_target(target) {
             return false;
         }
-        let compared = self.less_reference(right.expr);
-        self.is_sequence(compared) || self.is_like_path(self.cx.ty(compared))
+        // The library compares lists, text and paths with others of their kind, but it orders only paths so.
+        let has_other_forms = matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && (self.is_list(target) || self.is_like_path(target) || self.has_mixed_impl(target));
+        !has_other_forms && !self.may_be_mixed(self.comparison(op), left)
     }
 
     /// Gives a node that holds the comparison's place.
@@ -57,13 +114,93 @@ impl Checker<'_> {
             .add(ExprKind::Binary(op, left, right), self.cx.boolean(), span)
     }
 
+    /// Call it where a type matters whose head may be known, but not all its parts.
+    #[inline]
+    pub(crate) fn decide_comparisons_for(&mut self, ty: Ty)
+        requires { HasTy self.old.cx ty }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        if !self.late_comparisons.is_empty() && self.has_open_type(ty) {
+            self.solve();
+        }
+    }
+
+    /// Call it if the code can't go on without this type's head. The comparisons that are about it go first, and
+    /// then each from the start, since what depends on their operands may tell it too.
+    #[cold]
+    pub(crate) fn settle_comparisons_of(&mut self, needed: Ty)
+        requires { HasTy self.old.cx needed }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        while self.is_open_target(needed)
+            && let Some(&earliest) = self.late_comparisons.first()
+        {
+            if !self.settle_each(Some(needed)) {
+                self.late_comparisons.retain(|&it| it != earliest);
+                self.settle_at(earliest);
+            }
+        }
+    }
+
+    /// Settles those that are about the needed type while that is unknown, or else those that have nothing left to
+    /// wait for. Returns whether there was one.
+    pub(crate) fn settle_each(&mut self, needed: Option<Ty>) -> bool
+        requires { HasAnyTy self.old.cx needed }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        // No other is settled meanwhile, so this doesn't nest.
+        let (waiting, mut kept) = (std::mem::take(&mut self.late_comparisons), Vec::new());
+        for &index in &waiting {
+            if index < self.cx.len() && self.is_due(self.cx.nth(index), needed) {
+                self.settle_comparison(self.cx.nth(index));
+            } else {
+                kept.push(index);
+            }
+        }
+        let has_settled = kept.len() < waiting.len();
+        self.late_comparisons = kept;
+        has_settled
+    }
+
+    fn is_due(&self, node: Expr, needed: Option<Ty>) -> bool
+        requires { HasExpr self.now.cx node × HasAnyTy self.now.cx needed }
+    {
+        let ExprKind::Binary(op, left, right) = self.cx.kind(node) else {
+            return false;
+        };
+        let (left, right) = (self.cx.ty(left), self.cx.ty(right));
+        match needed {
+            Some(ty) => {
+                let unknown = self.cx.resolve(ty);
+                self.cx.unknown_kind(unknown) == Some(UnknownKind::Any)
+                    && self
+                        .cx
+                        .any_part(&[left, right], |part| self.cx.resolve(part) == unknown)
+            }
+            None => {
+                let (first, second) = self.compared_parts(left, right);
+                !self.is_open_target(self.behind_references(first))
+                    && (!self.is_open_target(self.behind_references(second))
+                        || self.tells_comparand(op, first))
+            }
+        }
+    }
+
+    /// At the end of the body, in the order in which they are written.
     pub(crate) fn settle_comparisons(&mut self)
         ensures { Grows self.old.cx self.new.cx }
     {
+        self.late_comparisons.reverse();
         while let Some(index) = self.late_comparisons.pop() {
-            if index < self.cx.len() {
-                self.settle_comparison(self.cx.nth(index));
-            }
+            self.settle_at(index);
+        }
+    }
+
+    fn settle_at(&mut self, index: u32)
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        if index < self.cx.len() {
+            self.settle_comparison(self.cx.nth(index));
         }
     }
 

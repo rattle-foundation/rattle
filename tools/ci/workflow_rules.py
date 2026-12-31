@@ -9,7 +9,9 @@
 2. `permissions: {}` at the top; no write permission except where WRITES allows it.
 3. No `pull_request_target` and no `workflow_run`: they run with secrets beside code
    that a stranger wrote.
-4. No secret is read in a workflow that a pull request starts.
+4. No secret is read in a workflow that a pull request starts. The one exception is the key of BuildBuddy in the job `rattle-remote` of
+   ci.yml, under the conditions of remote_job_problems: only for a pull request from this repository, only when the repository
+   variable says `on`, one step, one `env:` line.
 5. No self-hosted runner in a workflow that a pull request starts.
 6. Every job has `timeout-minutes`; every workflow has a `concurrency` group.
 7. Every checkout says `persist-credentials: false`.
@@ -34,6 +36,7 @@ WRITES = {
     "dependency-review.yml": set(),
     # the lanes that run by themselves open or update one issue when they are red (tools/ci/lanes.py)
     "nightly.yml": {"issues"},
+    "nightly-bench.yml": {"issues"},
     "platforms.yml": {"issues"},
     "stack-cloud.yml": {"issues"},
     "tasks.yml": {"issues"},
@@ -41,6 +44,12 @@ WRITES = {
 # The terms of an `if:` that keep a job away from a pull request, each in this exact spelling, joined to the rest by `&&` only.
 GUARDS = {"github.event_name != 'pull_request'", "github.event_name == 'schedule'", "github.event_name == 'workflow_dispatch'",
           "github.event_name == 'push'"}
+# The one secret that a pull request's workflow may read, the one job that may read it, and what that job has to say.
+REMOTE_SECRET = "BUILDBUDDY_API_KEY"
+REMOTE_JOB = ("ci.yml", "rattle-remote")
+REMOTE_TERMS = ("github.event_name == 'pull_request'", "github.event.pull_request.head.repo.full_name == github.repository",
+                "contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY))")
+REMOTE_ENV = re.compile(rf"^\s+{REMOTE_SECRET}: \$\{{\{{ secrets\.{REMOTE_SECRET} \}}\}}\s*$")
 USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)(.*)$")
 PIN = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 WRITE = re.compile(r"""^\s+([\w-]+):\s*["']?write["']?\s*(#.*)?$""")
@@ -163,6 +172,29 @@ def checkouts(text):
     return out
 
 
+def remote_job_problems(body):
+    """What the job that reads the BuildBuddy key must hold. A fork's pull request gets no secret from GitHub; this keeps the job
+    away from everything else too: no other event, a repository variable as the switch, the secret in one `env:` line."""
+    block = "\n".join(body)
+    out = []
+    cond = re.search(r"^    if:(.*(?:\n      .*)*)", block, re.M)
+    text = " ".join(cond.group(1).split()) if cond else ""
+    text = re.sub(r"^\$\{\{\s*(.*?)\s*\}\}$", r"\1", text)
+    terms = [t.strip() for t in text.split("&&")] if text and "||" not in text and "${{" not in text and "#" not in text else []
+    # `!(a && b)` splits into `!(a` and `b)`: a guard between brackets that do not close in its own term is not a guard.
+    if re.search(r"!\s*\(", text) or not all(balanced(term) for term in terms):
+        terms = []
+    for want in REMOTE_TERMS:
+        if want not in terms:
+            out.append(f"must have `{want}` as a whole `&&` term of its `if:`, and no `||`")
+    mentions = [line for line in body if "secrets." in line]
+    if len(mentions) != 1 or not REMOTE_ENV.match(mentions[0]):
+        out.append(f"must read {REMOTE_SECRET} once, in one line `{REMOTE_SECRET}: ${{{{ secrets.{REMOTE_SECRET} }}}}` of an `env:`")
+    if "pull_request_target" in block or "secrets: inherit" in block:
+        out.append("must not hand the secret on")
+    return out
+
+
 def problems(name, text):
     out = []
     on = triggers(text)
@@ -186,11 +218,21 @@ def problems(name, text):
     if "permissions" not in top or top["permissions"][0] != "{}":
         out.append(f"{name}: the top level must say `permissions: {{}}`")
     from_pr = bool(on & {"pull_request", "merge_group"})
-    if from_pr and re.search(r"\$\{\{\s*secrets\.(?!GITHUB_TOKEN)", text):
+    found = jobs(text)
+    scanned = text
+    if (name, REMOTE_JOB[1]) == REMOTE_JOB and REMOTE_JOB[1] in found:
+        why = remote_job_problems(found[REMOTE_JOB[1]])
+        if sum(1 for l in text.splitlines() if REMOTE_ENV.match(l)) != len([l for l in found[REMOTE_JOB[1]] if REMOTE_ENV.match(l)]):
+            why.append("must be the only job that reads the key")
+        if why:
+            out += [f"{name}: job {REMOTE_JOB[1]} reads the BuildBuddy key and {w}" for w in why]
+        else:
+            # the one allowed line is not looked at again by the rule below; any other mention of a secret still is
+            scanned = "\n".join(l for l in text.splitlines() if not REMOTE_ENV.match(l))
+    if from_pr and re.search(r"\$\{\{\s*secrets\.(?!GITHUB_TOKEN)", scanned):
         out.append(f"{name}: reads a secret in a workflow that a pull request starts")
     if from_pr and "self-hosted" in text:
         out.append(f"{name}: names a self-hosted runner in a workflow that a pull request starts")
-    found = jobs(text)
     if not found:
         out.append(f"{name}: no jobs found")
     for job, body in found.items():

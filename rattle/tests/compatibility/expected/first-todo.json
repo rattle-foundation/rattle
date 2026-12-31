@@ -1,0 +1,78 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "todo": {
+   "todo": [
+    "__default_allocator-HEAP",
+    "add",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-promoted-0",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "todo-Command-impl-Drop-drop",
+    "todo-List-impl-Drop-drop",
+    "todo-Priority-impl-Clone-clone",
+    "todo-Priority-impl-Clone-clone_in_bulk",
+    "todo-Priority-impl-LooseOrd-cmp",
+    "todo-Priority-impl-LoosePartialEq-eq",
+    "todo-Priority-impl-LoosePartialOrd-partial_cmp",
+    "todo-Task-impl-Drop-drop",
+    "todo-impl-List-apply",
+    "todo-impl-List-apply-closure-1",
+    "todo-impl-List-apply-closure-1-FnMut",
+    "todo-impl-List-apply-closure-1-FnMut-call_mut",
+    "todo-impl-List-apply-closure-2",
+    "todo-impl-List-apply-closure-2-FnMut",
+    "todo-impl-List-apply-closure-2-FnMut-call_mut",
+    "todo-impl-List-apply-closure-3",
+    "todo-impl-List-apply-closure-3-FnMut",
+    "todo-impl-List-apply-closure-3-FnMut-call_mut",
+    "todo-impl-List-apply-string-0",
+    "todo-impl-List-apply-string-1",
+    "todo-impl-List-new",
+    "todo-impl-List-print",
+    "todo-impl-List-print-closure-1",
+    "todo-impl-List-print-closure-1-FnMut",
+    "todo-impl-List-print-closure-1-FnMut-call_mut",
+    "todo-impl-List-print-string-0",
+    "todo-impl-List-print-string-1",
+    "todo-impl-List-print-string-2",
+    "todo-impl-List-print-string-3",
+    "todo-impl-List-print-string-4",
+    "todo-impl-crate-fmt-Debug-for-Priority-fmt",
+    "todo-impl-crate-fmt-Debug-for-Priority-fmt-string-0",
+    "todo-impl-crate-fmt-Debug-for-Priority-fmt-string-1",
+    "todo-impl-crate-fmt-Debug-for-Priority-fmt-string-2",
+    "todo-impl-fmt-Display-for-Task-fmt",
+    "todo-impl-fmt-Display-for-Task-fmt-string-0",
+    "todo-impl-fmt-Display-for-Task-fmt-string-1",
+    "todo-impl-fmt-Display-for-Task-fmt-string-2",
+    "todo-impl-fmt-Display-for-Task-fmt-string-3"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`todo`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "error: that task already exists\nerror: no such task\n0. [x] renew passport (Urgent)\n1. [ ] buy rye flour (Normal)\n2. [ ] water the ferns (Low)\n2 of 3 still open\n\n0. [ ] buy rye flour (Normal)\n1. [ ] water the ferns (Low)\n2 of 2 still open\n\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "error: that task already exists\nerror: no such task\n0. [x] renew passport (Urgent)\n1. [ ] buy rye flour (Normal)\n2. [ ] water the ferns (Low)\n2 of 3 still open\n\n0. [ ] buy rye flour (Normal)\n1. [ ] water the ferns (Low)\n2 of 2 still open\n\n"
+ },
+ "source": "d33821e832ff9e4d3cd383cc03a4b934f48d5d8d95e852eae5d8b07694c29970"
+}

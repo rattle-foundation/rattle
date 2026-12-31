@@ -1,0 +1,36 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// What a stopwatch is doing.
+#[derive(Clone, Copy, Debug)]
+pub enum Timer {
+    /// Not counting.
+    Idle,
+    /// Counting up.
+    Running,
+    /// Counting up, held.
+    Paused,
+}
+
+/// Tells a stopwatch what a press of its button did, for the label under it.
+///
+/// The contract in words: a short press starts a stopwatch that is idle, holds one that is running, and lets a held
+/// one run on. A long press stops the stopwatch and clears it, whatever it was doing.
+#[total]
+pub fn timer_press(state: Timer, long: bool) -> Timer
+    ensures start { state ≡ types.Idle → long ≡ false → result ≡ types.Running }
+    ensures clear { state ≡ types.Idle → long ≡ true → result ≡ types.Idle }
+    ensures hold { state ≡ types.Running → long ≡ false → result ≡ types.Paused }
+    ensures stop { state ≡ types.Running → long ≡ true → result ≡ types.Idle }
+    ensures again { state ≡ types.Paused → long ≡ false → result ≡ types.Running }
+    ensures reset { state ≡ types.Paused → long ≡ true → result ≡ types.Idle }
+{
+    if long {
+        return Timer::Idle;
+    }
+    match state {
+        Timer::Idle => Timer::Running,
+        Timer::Running => Timer::Paused,
+        Timer::Paused => Timer::Running,
+    }
+}

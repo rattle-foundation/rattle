@@ -97,6 +97,43 @@ class Selection(unittest.TestCase):
             for event in ("pull_request", "merge_group"):
                 self.assertIn("antt-proofs", plan([f], event=event)["required"], (f, event))
 
+    def test_the_everyday_spec_checks_select_the_library_check_and_no_antt_test(self):
+        for f in ("rattle/benchmarks/everyday/spec-checks/src/CountWords.antt",
+                  "rattle/benchmarks/everyday/spec-checks/src/CountWords/First.antt",
+                  "rattle/benchmarks/everyday/spec-checks/src/Lib.antt",
+                  "rattle/benchmarks/everyday/spec-checks/antt-project.json"):
+            for event in ("pull_request", "merge_group"):
+                p = plan([f], event=event)
+                self.assertTrue(p["antt"]["lib"], (f, event))
+                self.assertFalse(p["antt"]["run"], (f, event))
+                self.assertEqual(p["antt"]["crates"], [], (f, event))
+                self.assertIn("antt-proofs", p["required"], (f, event))
+                for job in ("stage1-rust", "antt-fast", "antt-shards", "landing", "macos"):
+                    self.assertNotIn(job, p["required"], (f, event))
+        for f in ("rattle/benchmarks/everyday/spec-checks/README.md",
+                  "rattle/benchmarks/everyday/README.md",
+                  "rattle/benchmarks/everyday/functions/count_words/specs.antt",
+                  "rattle/benchmarks/everyday/run.py"):
+            self.assertFalse(plan([f])["antt"]["lib"], f)
+            self.assertNotIn("antt-proofs", plan([f])["required"], f)
+
+    def test_the_everyday_spec_checks_rule_and_the_unread_rule_meet_without_taking_from_each_other(self):
+        from test_unread import make_repo
+        root_build = 'genrule(name = "b", srcs = ["build/rattle"], outs = ["r"], cmd = "cp $< $@")\n'
+        tmp, root = make_repo({"rattle/BUILD.bazel": root_build, "rattle/benchmarks/everyday/spec-checks/src/CountWords.antt": "1"})
+        with tmp:
+            p = P.build(["rattle/benchmarks/everyday/spec-checks/src/CountWords.antt"], "pull_request", GRAPH,
+                        root=root, timings=TIMINGS, pinned=True, base="HEAD^1")
+            self.assertTrue(p["antt"]["lib"])
+            self.assertIn("antt-proofs", p["required"])
+            self.assertFalse(p["bazel"]["run"])
+            self.assertFalse([j for j in p["required"] if j.startswith("rattle-")])
+            q = P.build(["rattle/benchmarks/everyday/spec-checks/README.md"], "pull_request", GRAPH,
+                        root=root, timings=TIMINGS, pinned=True, base="HEAD^1")
+            self.assertFalse(q["antt"]["lib"])
+            self.assertNotIn("antt-proofs", q["required"])
+            self.assertFalse(q["bazel"]["run"])
+
     def test_a_file_in_antt_that_no_crate_holds_selects_every_crate(self):
         self.assertTrue(plan(["antt/something-new/x.rs"])["antt"]["all"])
 
@@ -115,6 +152,13 @@ class Selection(unittest.TestCase):
         p = P.build(["antt/crates/core/src/lib.rs"], "pull_request", None, root=ROOT, timings={})
         self.assertTrue(p["full"])
         self.assertTrue(p["antt"]["all"])
+
+    def test_the_generated_files_of_std_run_the_scripts_job(self):
+        for path in ("rattle/library/std/src/os/linux.rt", "rattle/library/std/src/os/linux/unproved.rt",
+                     "rattle/library/std/src/intrinsics.windows.rt", "rattle/library/std/generate-linux-checks.py",
+                     "rattle/tests/unproved/std_windows/seam/gen.py"):
+            with self.subTest(path=path):
+                self.assertTrue(plan([path])["scripts"])
 
     def test_the_release_scripts_run_the_scripts_job(self):
         for path in ("rattle/bootstrap/release/winget.py", "rattle/bootstrap/release/test_winget.py", "rattle/bootstrap/release.sh"):
@@ -315,9 +359,9 @@ class Workflow(unittest.TestCase):
         gate = rest[rest.index("\n  ci-ok:\n"):]
         self.assertEqual(rest.replace(gate, "").count("pull_request.base.ref"), 0)
         self.assertEqual(gate.count("ref: ${{ needs.plan.outputs.tools_sha || github.event.pull_request.base.ref"), 1)
-        self.assertEqual(rest.count("ref: ${{ needs.plan.outputs.tools_sha }}"), 5)    # select, stamp, compiler, tests, proofs
+        self.assertEqual(rest.count("ref: ${{ needs.plan.outputs.tools_sha }}"), 6)    # select, stamp, remote, compiler, tests, proofs
         self.assertEqual(rest.count("ref: ${{ needs.plan.outputs.tools_sha || github.event.pull_request.base.ref"), 1)    # ci-ok
-        self.assertEqual(self.text.count("path: trusted"), 7)
+        self.assertEqual(self.text.count("path: trusted"), 8)
 
     def test_the_select_job_hands_its_count_of_left_out_targets_to_the_gate(self):
         """Without this line the gate reads nothing and used to call it 0."""
@@ -387,9 +431,88 @@ class Workflow(unittest.TestCase):
                 n["antt-proofs"] = {"result": result}
                 self.assertTrue(any("antt-proofs" in t for t in gate.judge(n)), (path, result))
 
+    def test_the_antt_job_checks_the_everyday_spec_checks_with_the_checker_it_built(self):
+        job = self.text[self.text.index("\n  antt-proofs:\n"):self.text.index("\n  stack-controls:\n")]
+        build = job.index("run: cargo build --locked --release -p antt -p antt-core\n")
+        after = job[build:]
+        self.assertIn("./target/release/antt check --no-cache ../rattle/benchmarks/everyday/spec-checks/src\n", after)
+        self.assertIn('./target/release/antt report --no-cache ../rattle/benchmarks/everyday/spec-checks/src > "$RUNNER_TEMP/spec-checks.json"\n', after)
+        self.assertIn('("accepted", [], [])', after)
+        self.assertNotIn("continue-on-error", job)
+
+    def test_a_green_ci_ok_needs_the_everyday_spec_checks_checked_never_a_silent_skip(self):
+        import gate
+        from test_unread import make_repo
+        root_build = 'genrule(name = "b", srcs = ["build/rattle"], outs = ["r"], cmd = "cp $< $@")\n'
+        tmp, root = make_repo({"rattle/BUILD.bazel": root_build,
+                               "rattle/benchmarks/everyday/spec-checks/src/CountWords.antt": "1",
+                               "rattle/benchmarks/everyday/spec-checks/antt-project.json": "{}"})
+        with tmp:
+            for path in ("rattle/benchmarks/everyday/spec-checks/src/CountWords.antt",
+                         "rattle/benchmarks/everyday/spec-checks/antt-project.json"):
+                p = P.build([path], "pull_request", GRAPH, root=root, timings=TIMINGS, pinned=False, base="HEAD^1")
+                n = {j: {"result": "success", "outputs": {}} for j in p["required"]}
+                n["plan"]["outputs"] = {"plan": json.dumps(p)}
+                self.assertEqual(gate.judge(n), [], path)
+                for result in ("skipped", "failure", "cancelled"):
+                    n["antt-proofs"] = {"result": result}
+                    self.assertTrue(any("antt-proofs" in t for t in gate.judge(n)), (path, result))
+
     def test_the_landing_gate_runs_only_in_the_merge_queue(self):
         block = self.text[self.text.index("\n  landing:\n"):]
         self.assertIn("github.event_name == 'merge_group'", block[:block.index("runs-on")])
+
+    def job(self, name):
+        start = self.text.index(f"\n  {name}:\n")
+        end = self.text.find("\n\n  ", start + 1)
+        return self.text[start:end if end > 0 else len(self.text)]
+
+    def test_the_buildbuddy_job_runs_only_for_our_own_pull_requests_and_when_the_switch_is_on(self):
+        job = self.job("rattle-remote")
+        for term in ("github.event_name == 'pull_request'", "github.event.pull_request.head.repo.full_name == github.repository",
+                     "contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY))", "!fromJSON(needs.plan.outputs.plan).draft", "needs.rattle-select.result == 'success'"):
+            self.assertIn(term, job)
+        self.assertNotIn("||", job.split("runs-on:")[0])
+        self.assertIn("continue-on-error: true", job)
+
+    def test_the_switch_of_the_buildbuddy_job_is_on_for_all_or_one_number_and_nothing_else(self):
+        """The `if:` term is contains(format(',on,{0},', NUMBER), format(',{0},', VARIABLE)): its meaning, written out."""
+        job = self.job("rattle-remote")
+        self.assertIn("contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY))", job)
+
+        def switched(variable, number):
+            return f",{variable}," in f",on,{number},"
+        for variable, number, want in (("on", 7, True), ("7", 7, True), ("7", 17, False), ("17", 7, False), ("", 7, False), ("off", 7, False),
+                                       ("o", 7, False), ("n", 7, False), (",", 7, False), ("on,", 7, False)):
+            self.assertEqual(switched(variable, number), want, (variable, number))
+
+    def test_every_github_job_that_it_stands_in_for_runs_unless_the_run_succeeded_and_said_pass(self):
+        """Not "when it failed": an absent output, a cancelled run and a skipped one all leave these jobs running."""
+        want = "(needs.rattle-remote.result != 'success' || needs.rattle-remote.outputs.outcome != 'pass' || vars.BUILDBUDDY_COMPARE == 'on')"
+        import gate
+        for name in gate.COVERED:
+            job = self.job(name)
+            self.assertIn(want, job.split("runs-on:")[0], name)
+            self.assertIn("rattle-remote", job.split("if:")[0], name)
+
+    def test_the_gate_waits_for_the_buildbuddy_job_and_the_job_gives_the_gate_what_it_reads(self):
+        gate_job = self.text[self.text.index("\n  ci-ok:\n"):]
+        self.assertIn("rattle-remote", gate_job.split("runs-on:")[0])
+        job = self.job("rattle-remote")
+        self.assertIn("outcome: ${{ steps.remote.outputs.outcome }}", job)
+        self.assertIn("checked: ${{ steps.remote.outputs.checked }}", job)
+        src = (ROOT / "tools/ci/remote.py").read_text(encoding="utf-8")
+        self.assertIn("write_outputs(a.github_output, outcome=", src)
+
+    def test_the_key_is_given_to_the_one_step_that_runs_remote_py_and_to_no_command_line(self):
+        job = self.job("rattle-remote")
+        self.assertEqual(job.count("secrets."), 1)
+        step = job[job.index("      - id: remote"):]
+        self.assertIn("BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}", step)
+        run = step[step.index("run: |"):]
+        # The one form that may name it: `docker run --env NAME` hands the value on and puts only the name in the command line.
+        self.assertNotIn("BUILDBUDDY_API_KEY", run.replace("--env BUILDBUDDY_API_KEY ", ""))
+        self.assertNotIn("secrets.", run)
 
 
 class Rattle(unittest.TestCase):

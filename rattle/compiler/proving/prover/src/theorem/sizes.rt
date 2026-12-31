@@ -15,7 +15,7 @@ use goals::{
     Plan, Planned, Reach, Use, settled_goal_of_function, settled_goal_of_type, type_of_size,
 };
 use statements::{Selection, Terms};
-use types::{KindRef, OwnerRef};
+use types::{DataRef, HeadRef, KindRef, LangItem, Origin, OwnerRef, ProofView};
 
 const HOW_TO_GIVE: &str =
     "a size is a ℕ, from its generics and arguments, that falls at each such call\ndefine it in proofs/Invariants.antt, like this:\n";
@@ -114,6 +114,10 @@ fn ask_for_size(plan: &Plan<'_>, function: &Planned) -> String {
     if has_method {
         text.push_str("passing on an impl may count as calling any of its methods\n");
     }
+    if let Some(ty) = modeled_drop(plan, function) {
+        text.push_str(&over_the_model(plan, ty, name));
+        return text;
+    }
     text.push_str(HOW_TO_GIVE);
     text.push_str(&header_of("invariants"));
     text.push_str(&format!("  use Rattle.{}.crate.given as given\n", plan.krate()));
@@ -125,6 +129,43 @@ fn ask_for_size(plan: &Plan<'_>, function: &Planned) -> String {
     if let Some(parameters) = parameters_of_size(plan, function) {
         text.push_str(&format!("\n  {name}-size{parameters} = .."));
     }
+    text
+}
+
+/// The type of a derived `Drop` that has an `impl Model`, whose size is over what the model names.
+#[never_panics]
+fn modeled_drop<'a>(plan: &Plan<'a>, function: &Planned) -> Option<DataRef<'a>> {
+    let OwnerRef::Impl(owner) = plan.callee(function.id())?.function.owner() else {
+        return None;
+    };
+    if owner.get().origin() != Origin::Derived
+        || owner.trait_of()?.item().lang() != Some(LangItem::Drop)
+    {
+        return None;
+    }
+    let HeadRef::Named(ty) = owner.self_ty().head_ref() else {
+        return None;
+    };
+    if ty.get().proof_view() == ProofView::Plain {
+        return None;
+    }
+    Some(ty)
+}
+
+#[never_panics]
+fn over_the_model(plan: &Plan<'_>, ty: DataRef<'_>, name: &str) -> String {
+    let of = ty.item().name();
+    let mut text = format!(
+        "`{of}` has an `impl Model`, so its size is over the type that `ghost Value` names, here `VALUE`\nit is 0 for a variant that holds no `{of}`, and else 1 and the sizes of those it holds\ndefine it in proofs/Invariants.antt, with your constructors in these lines:\n"
+    );
+    text.push_str(&header_of("invariants"));
+    text.push_str(
+        &format!("  use Rattle.{}.specs as specs\n  abbrev pub size : specs.VALUE → ℕ\n", plan.krate()),
+    );
+    for (variant, _) in ty.variants_with_fields() {
+        text.push_str(&format!("  size (.. {} ..) = ..\n", variant.name()));
+    }
+    text.push_str(&format!("  abbrev pub {name}-size : specs.VALUE → ℕ\n  {name}-size = size"));
     text
 }
 

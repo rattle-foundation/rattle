@@ -2,7 +2,9 @@
 //! makes the job to run, and a thread that pushes due jobs to a queue.
 //!
 //! When the thread was asleep past several times of one task (the machine
-//! slept), the task runs once, not once for each time missed.
+//! slept), the task runs once, not once for each time missed. A clock that
+//! is set back a little runs no task twice; one that is set back by more, in
+//! one step or in several, was wrong, and the tasks go by the new time.
 
 use crate::cron::Cron;
 use crate::queue::{Job, Queue};
@@ -13,6 +15,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How often the thread reads the clock.
 const TICK: Duration = Duration::from_secs(1);
+/// A clock that is set back by more seconds than this was wrong until then. The same three hours as in `cron(8)`.
+const CORRECTION: i64 = 3 * 3600;
 
 type Make = Box<dyn Fn() -> Job + Send>;
 
@@ -27,11 +31,13 @@ struct Entry {
 pub struct Scheduler {
     zone: Zone,
     entries: Vec<Entry>,
+    /// The latest time given to `add` or `due` since the clock was last found wrong.
+    seen: i64,
 }
 
 impl Scheduler {
     pub fn new(zone: Zone) -> Scheduler {
-        Scheduler { zone, entries: Vec::new() }
+        Scheduler { zone, entries: Vec::new(), seen: i64::MIN }
     }
 
     /// Adds a task that first runs at the first time of `cron` after `now`
@@ -39,6 +45,7 @@ impl Scheduler {
     pub fn add(&mut self, cron: Cron, now: i64, make: impl Fn() -> Job + Send + 'static) {
         let next = cron.next_after(now, &self.zone);
         self.entries.push(Entry { cron, make: Box::new(make), next });
+        self.seen = self.seen.max(now);
     }
 
     /// The soonest time a task is due, if any task has one.
@@ -47,12 +54,20 @@ impl Scheduler {
     }
 
     /// The jobs of every task due at `now`, in the order the tasks were
-    /// added. Each due task then waits for its first time after `now`.
+    /// added. Each due task then waits for its first time after `now`. When
+    /// `now` is more than three hours before the latest time that this was
+    /// given, every task waits for its first time after `now`; when it is less,
+    /// each still waits for the time that it had, so that no time has two runs.
     pub fn due(&mut self, now: i64) -> Vec<Job> {
+        let corrected = now.saturating_add(CORRECTION) < self.seen;
+        self.seen = if corrected { now } else { self.seen.max(now) };
         let mut jobs = Vec::new();
         for entry in &mut self.entries {
-            if entry.next.is_some_and(|next| next <= now) {
+            let due = entry.next.is_some_and(|next| next <= now);
+            if due {
                 jobs.push((entry.make)());
+            }
+            if due || corrected {
                 entry.next = entry.cron.next_after(now, &self.zone);
             }
         }

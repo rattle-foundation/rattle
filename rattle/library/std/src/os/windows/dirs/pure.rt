@@ -342,13 +342,13 @@ pub fn rename_flags_refused(flags: u32) -> bool {
 }
 
 /// What `unlink` and `rmdir` say about a name before they try anything, from its attributes and whether it is a link
-/// (a symbolic link or junction): 0 to go on, or the errno. A link is a name like a file, even one that points to a
-/// directory: `unlink` takes it and `rmdir` says `ENOTDIR`, as on Linux. A directory that has some other reparse
-/// point is a directory.
+/// (a symbolic link or junction): 0 to go on, or the errno. `unlink` takes a link of either kind. `rmdir` takes a
+/// link to a directory too and removes the link, as Rust's `fs::remove_dir` does on Windows (Linux says `ENOTDIR`); a
+/// link to a file is `ENOTDIR`. A directory that has some other reparse point is a directory.
 pub fn removal_refusal(attributes: u32, is_link: bool, want_directory: bool) -> u16 {
     let is_directory = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     if want_directory {
-        if !is_directory || is_link {
+        if !is_directory {
             return ENOTDIR;
         }
     } else if is_directory && !is_link {

@@ -1,0 +1,34 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "linear": {
+   "linear": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Drop-for-Ring-T-drop",
+    "impl-Ring-T-destroy_empty",
+    "main"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`linear`"
+ ],
+ "proved_run": {
+  "status": 7,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 7,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "07fc22ac53da0e06782c9063df4d2a7789fa7f9bdbcd2718d681b86b9c51be0c"
+}

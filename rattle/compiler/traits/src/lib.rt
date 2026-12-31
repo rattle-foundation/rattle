@@ -17,11 +17,13 @@ mod assumed;
 mod bounds;
 mod built_in;
 mod check;
+mod covering;
 mod entry;
 mod error;
 mod families;
 mod impls;
 mod knowable;
+mod lacking;
 mod lifetimes;
 mod matching;
 mod mixing;
@@ -38,6 +40,7 @@ mod spines;
 mod unclosed;
 
 pub use built_in::{ByHead, rule_for_head};
+pub use covering::Covers;
 pub use entry::{
     CheckedSolver as Solver, add_witnesses, check_binders, check_derived, check_families,
     check_item, check_shadowing, check_type_bounds, find_witnesses, with_field_witnesses,

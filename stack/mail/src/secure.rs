@@ -26,7 +26,7 @@ use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tls::client::{ClientConfig, ServerName};
-use tls::stream::{ConnectError, TlsStream};
+use tls::stream::{unless_ended, ConnectError, TlsStream};
 use x509::trust::{RootVerifier, Roots};
 
 /// Where in the conversation TLS begins. The server's port decides it.
@@ -121,6 +121,30 @@ impl Transport {
         }
     }
 
+    /// What has arrived, without a wait: 0 when there is nothing (or the stream has ended or failed, which what
+    /// follows says).
+    pub(crate) fn read_waiting(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        let socket = match self {
+            Transport::Plain(stream) => stream,
+            Transport::Tls(stream) => stream.get_ref(),
+        };
+        socket.set_nonblocking(true).map_err(failure)?;
+        let read = match self {
+            Transport::Plain(stream) => stream.read(buf),
+            Transport::Tls(stream) => {
+                // With a deadline that has passed, the socket would not be read at all.
+                stream.set_deadline(None);
+                stream.read(buf)
+            }
+        };
+        let socket = match self {
+            Transport::Plain(stream) => stream,
+            Transport::Tls(stream) => stream.get_ref(),
+        };
+        socket.set_nonblocking(false).map_err(failure)?;
+        Ok(read.unwrap_or(0))
+    }
+
     /// Runs the TLS handshake, the check of the certificate included.
     pub(crate) fn encrypted(self, config: Arc<ClientConfig>, deadline: Instant) -> Result<Transport, Error> {
         let Transport::Plain(stream) = self else {
@@ -138,7 +162,7 @@ impl Transport {
         loop {
             let result = match self {
                 Transport::Plain(stream) => {
-                    stream.set_read_timeout(Some(left(deadline)?)).map_err(failure)?;
+                    unless_ended(stream.set_read_timeout(Some(left(deadline)?))).map_err(failure)?;
                     stream.read(buf)
                 }
                 Transport::Tls(stream) => {
@@ -158,7 +182,7 @@ impl Transport {
             let slice = &bytes[..bytes.len().min(64 * 1024)];
             let result = match self {
                 Transport::Plain(stream) => {
-                    stream.set_write_timeout(Some(left(deadline)?)).map_err(failure)?;
+                    unless_ended(stream.set_write_timeout(Some(left(deadline)?))).map_err(failure)?;
                     stream.write(slice)
                 }
                 Transport::Tls(stream) => {

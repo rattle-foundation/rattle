@@ -1,0 +1,141 @@
+#![dialect(Rust)]
+
+use crate::affine::FE_ONE;
+use crate::point::{Fe, Point};
+use mont::{select, zero_mask, Limbs};
+
+/// 0 in the field.
+pub const FE_ZERO: Fe = Fe { limbs: [0, 0, 0, 0] };
+
+/// The point at infinity, `(0 : 1 : 0)`.
+pub const IDENTITY: Point = Point { x: FE_ZERO, y: FE_ONE, z: FE_ZERO };
+
+/// The base point `G` of FIPS 186-5 D.1.2.3, its coordinates in Montgomery form.
+pub const GENERATOR: Point = Point {
+    x: Fe {
+        limbs: [
+            0x79e7_30d4_18a9_143c,
+            0x75ba_95fc_5fed_b601,
+            0x79fb_732b_7762_2510,
+            0x1890_5f76_a537_55c6,
+        ],
+    },
+    y: Fe {
+        limbs: [
+            0xddf2_5357_ce95_560a,
+            0x8b4a_b8e4_ba19_e45c,
+            0xd2e8_8688_dd21_f325,
+            0x8571_ff18_2588_5d85,
+        ],
+    },
+    z: FE_ONE,
+};
+
+/// `a` where `m` is all ones, `b` where it is all zeros.
+#[total]
+pub fn select_point(m: u64, a: &Point, b: &Point) -> Point
+    requires { (m ≡ 0) ⊎ (m ≡ 2 ^ 64 - 1) }
+    ensures one { m ≡ 2 ^ 64 - 1 → specs.pt result ≡ specs.pt a.now }
+    ensures zero { m ≡ 0 → specs.pt result ≡ specs.pt b.now }
+{
+    Point {
+        x: Fe { limbs: select(m, &a.x.limbs, &b.x.limbs) },
+        y: Fe { limbs: select(m, &a.y.limbs, &b.y.limbs) },
+        z: Fe { limbs: select(m, &a.z.limbs, &b.z.limbs) },
+    }
+}
+
+/// The entry `table[index]`, reading all 16 entries and keeping one by a mask. From 16 up it is the point at
+/// infinity.
+#[total]
+pub fn lookup(table: &[Point; 16], index: u64) -> Point
+    ensures { specs.pt result ≡ specs.entry table.now index }
+{
+    let mut out = IDENTITY;
+    let mut i = 0usize;
+    while i < 16 {
+        out = select_point(zero_mask(i as u64 ^ index), &table[i], &out);
+        i += 1;
+    }
+    out
+}
+
+/// `0 * point` to `15 * point`, each the one before plus `point`.
+#[total]
+pub fn table(point: &Point) -> [Point; 16]
+    ensures { specs.is_table (specs.pt point.now) result }
+{
+    let mut entries = [IDENTITY; 16];
+    entries[1] = *point;
+    let mut i = 2usize;
+    while i < 16 {
+        entries[i] = entries[i - 1].add(point);
+        i += 1;
+    }
+    entries
+}
+
+/// `k * point` for any `k < 2^256`: 64 windows of 4 bits from the top, each with 4 doublings and 1 addition.
+#[total]
+pub fn mul_point(point: &Point, k: &Limbs) -> Point
+    ensures { specs.pt result ≡ specs.scalar_mul (specs.pt point.now) (specs.value k.now) }
+{
+    let entries = table(point);
+    let mut acc = IDENTITY;
+    let mut window = 64usize;
+    while window > 0 {
+        window -= 1;
+        acc = acc.double();
+        acc = acc.double();
+        acc = acc.double();
+        acc = acc.double();
+        let bits = (k[window / 16] >> (4 * (window % 16))) & 15;
+        acc = acc.add(&lookup(&entries, bits));
+    }
+    acc
+}
+
+/// The table of `2^(32 i) * G` for each `i` from 0 to 7.
+#[total]
+pub fn generator_tables() -> [[Point; 16]; 8]
+    ensures { specs.are_generator_tables result }
+{
+    let mut point = GENERATOR;
+    let mut tables = [[IDENTITY; 16]; 8];
+    let mut i = 0usize;
+    while i < 8 {
+        tables[i] = table(&point);
+        let mut j = 0usize;
+        while j < 32 {
+            point = point.double();
+            j += 1;
+        }
+        i += 1;
+    }
+    tables
+}
+
+/// `k * G` for any `k < 2^256`, from the tables of `generator_tables`.
+#[total]
+pub fn mul_with_tables(tables: &[[Point; 16]; 8], k: &Limbs) -> Point
+    requires { specs.are_generator_tables tables.now }
+    ensures { specs.pt result ≡ specs.base_mul (specs.value k.now) }
+{
+    let mut acc = IDENTITY;
+    let mut step = 8usize;
+    while step > 0 {
+        step -= 1;
+        acc = acc.double();
+        acc = acc.double();
+        acc = acc.double();
+        acc = acc.double();
+        let mut i = 0usize;
+        while i < 8 {
+            let window = 8 * i + step;
+            let index = (k[window / 16] >> (4 * (window % 16))) & 15;
+            acc = acc.add(&lookup(&tables[i], index));
+            i += 1;
+        }
+    }
+    acc
+}

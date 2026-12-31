@@ -2,8 +2,29 @@
 
 The example app of the stack, with accounts: people sign up and sign in, and each one sees and edits only their own notes, which are still there after a restart. [`ui`](../ui/README.md) renders the page on the server, [`json`](../json/README.md) reads and writes the API, [`http`](../http/README.md) routes, [`server`](../server/README.md) owns the socket, [`db`](../db/README.md) keeps everything in one file, [`auth`](../auth/README.md) hashes the passwords and [`session`](../session/README.md) signs the cookie. Copy it to start your own.
 
+For a smaller one to read from top to bottom, with HTML forms and no JSON API, see
+[the accounts example](../guide/examples/accounts/README.md).
+
 From the repository root, build and start the app. Use an absolute output
 path because `stack/test.sh` changes into `stack/` before building.
+
+## A first run
+
+With `cargo rattle` installed, build the app in the source and start it:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cd rattle/stack/notes
+cargo rattle build --release
+```
+
+```sh
+./target/release/notes 127.0.0.1:8080  # then open http://127.0.0.1:8080/ in a browser
+```
+
+It keeps the accounts and notes in `notes.db` in that folder. Stop it with Ctrl+C.
+
+## More
 
 ```sh
 STACK_OUT="$PWD/out" stack/test.sh notes
@@ -18,6 +39,8 @@ gives the port) it listens on all interfaces.
 chain and the key read from PEM files at the start ([`https`](../https/README.md)):
 a fault in them stops the program before it listens. Over TLS the cookie is `Secure`
 and named `__Host-sid` with no `NOTES_SECURE`.
+
+On `SIGTERM` or Ctrl-C it takes no new connection, finishes the requests in hand for at most 5 seconds and ends with status 0; `python3 -B stack/notes/test.py` checks that against the real program. A program of your own does the same with `notes::serve_until`.
 
 | Setting | What it does |
 |---|---|
@@ -92,6 +115,8 @@ The cookie is `sid=VALUE` (`__Host-sid` over TLS), `HttpOnly`, `SameSite=Lax` an
 - **A panic ends the program under Rattle**, and `server` can only answer 500 for it under `rustc`. So nothing in this crate unwraps, indexes or asserts on request data, and two tests read the sources for those words: a scan by line, and [`no-panic`](../no-panic/README.md), which skips comments and strings and finds `unwrap_err`, `debug_assert` and the like. Both are scans, not proofs: overflow, a division by zero and a panic inside a crate that the handlers call are not found.
 
 ## Tests
+
+In this folder `cargo rattle test` runs the tests and, on x86_64 Linux, `cargo rattle prove` proves the app: no run of its code, or of the crates it uses, has undefined behavior, under the assumptions in [the threat model](../../rattle/docs/THREAT_MODEL.md). It may still panic, and what the app does (that a note is its owner's alone, say) is tested, not proved: with `AND owner_id = ?` taken out of the statement that deletes a note, `prove` still says `Proved`. The contracts of `crypto`, `http` and `json` are not checked, since the app does not have what they are about. `prove` took 7 minutes on 6 cores and needs about 6 GiB of memory.
 
 ```sh
 stack/test.sh notes

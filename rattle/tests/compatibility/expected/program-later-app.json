@@ -1,0 +1,53 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "app": {
+   "app": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "run"
+   ],
+   "delays": [
+    "Pause-impl-Drop-drop",
+    "delayed",
+    "delayed-future",
+    "delayed-future-impl-Drop-drop",
+    "delayed-future-impl-Future-finish",
+    "delayed-future-impl-Future-poll",
+    "impl-Future-for-Pause-finish",
+    "impl-Future-for-Pause-poll",
+    "second",
+    "second-future",
+    "second-future-impl-Drop-drop",
+    "second-future-impl-Future-finish",
+    "second-future-impl-Future-poll",
+    "set",
+    "set-future",
+    "set-future-impl-Drop-drop",
+    "set-future-impl-Future-finish",
+    "set-future-impl-Future-poll"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`delays`, `app`"
+ ],
+ "proved_run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "23101db4a1607472cf50e52415f7ff80f6e068171e9f3210a1c8333329664fb0"
+}

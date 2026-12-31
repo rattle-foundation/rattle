@@ -29,6 +29,7 @@ mod source_hash;
 pub mod steps;
 pub mod stored;
 mod windows_link;
+pub mod words;
 
 use arguments::{Arguments, Level, Step};
 use pool::Pool;

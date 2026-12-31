@@ -79,13 +79,12 @@ fn add(a: u8, b: u8) -> u8
 }
 ```
 
-Without the `requires`, `cargo-rattle prove` stops, and names the goal and a value that breaks it:
+Without the `requires`, `cargo-rattle prove` stops, and names the goal and values that break it:
 
 ```text
 error: `add` has goals that its tactic doesn't prove
     goal overflow_add-result, line 3 : (args.a + args.b) < (2 ^ 8)
-      -- The hypotheses hold, and the goal fails, where it asks for [..], at `known.args.a` = `255`
-      -- `known.args.b` = `1`
+      -- all that is known holds, and the goal fails, at a = 255, b = 1
 ```
 
 The `wrapping_` methods have no goal. A build that checks no proof ignores the contracts, so a call that breaks a `requires` still runs, as [the page on functions](functions.md) shows. It checks each goal of an operator as the program runs, and panics where the proof would fail, as the Rust dialect does; `rattle build --unchecked` leaves that out.

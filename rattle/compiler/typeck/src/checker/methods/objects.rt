@@ -5,7 +5,8 @@
 
 ghost { from Rattle.typeck.specs.Forms use Continues, HasSite };
 ghost {
-  from Rattle.typeck.specs.Ids use Grows, HasCallee, HasItem, HasMethod, HasPick, HasTy, HasTys
+  from Rattle.typeck.specs.Ids
+    use Grows, HasAnyTy, HasCallee, HasItem, HasMethod, HasPick, HasTy, HasTys
 };
 ghost { from Rattle.types.specs.Table use Has };
 ghost { from RattleLemmas.Options use IfSome };
@@ -13,7 +14,7 @@ ghost { from RattleLemmas.Quantifiers use All };
 
 use super::{Pick, inherited_count};
 use crate::checker::Checker;
-use crate::checker::calls::Site;
+use crate::checker::calls::{Site, is_box};
 use crate::checker::steps::Step;
 use crate::context::Context;
 use crate::{Callee, Error, Feature};
@@ -32,6 +33,9 @@ impl<'src> Checker<'src> {
         ensures { Grows self.old.cx self.new.cx × HasPick self.new.cx result }
     {
         let (item, signature) = (pick.method.item, pick.method.signature);
+        if self.may_be_own_nth(item) {
+            return self.on_dyn(pick);
+        }
         if let Owner::Trait(trait_id, _) | Owner::Final(trait_id) = signature.owner()
             && self.cx.head(pick.self_ty) == Head::Dyn
             && (matches!(signature.owner(), Owner::Final(_))
@@ -55,13 +59,67 @@ impl<'src> Checker<'src> {
         requires { HasPick self.old.cx pick }
         ensures { Grows self.old.cx self.new.cx }
     {
+        self.has_trait(pick.self_ty, trait_id)
+            && self.cx.is_trait(trait_id)
+            && self.cx.probe(trait_id, self.cx.ty(pick.receiver)) == Implements::Maybe
+    }
+
+    /// Whether this trait of a library's, which has a twin, is one of the `dyn`'s.
+    fn has_trait(&mut self, object: Ty, trait_id: ItemId) -> bool
+        requires { HasTy self.old.cx object }
+        ensures { Grows self.old.cx self.new.cx }
+    {
         let Some(twin) = self.cx.items().twin_of(trait_id) else {
             return false;
         };
-        self.cx.is_trait(twin)
-            && self.cx.probe(twin, pick.self_ty) == Implements::Maybe
-            && self.cx.is_trait(trait_id)
-            && self.cx.probe(trait_id, self.cx.ty(pick.receiver)) == Implements::Maybe
+        self.cx.is_trait(twin) && self.cx.probe(twin, object) == Implements::Maybe
+    }
+
+    /// Whether this is the library's `nth` or `nth_back`, and some type is known to have its own.
+    ///
+    /// A `dyn` may hide such a type, and Rust runs its own. Our impls for pointers to a `dyn` take single steps
+    /// instead, since no proof can follow a call of a `dyn`'s generic method. So only Rust's dialect does as Rust does,
+    /// and only where that can matter.
+    fn may_be_own_nth(&self, method: &Item) -> bool {
+        matches!(method.name(), "nth" | "nth_back")
+            && method.is_in_library()
+            && self.cx.settings().loose_comparisons
+            && self.cx.knows_own_nth()
+    }
+
+    /// The pick on the `dyn` itself, if this one is on a pointer that hands each call on to it.
+    ///
+    /// Its receiver is still the borrow of that pointer, as in Rust, where the call gets to the `dyn` only after the
+    /// arguments. The elaborator then lends the `dyn`.
+    fn on_dyn(&mut self, pick: Pick<'src>) -> Pick<'src>
+        requires { HasPick self.old.cx pick }
+        ensures { Grows self.old.cx self.new.cx × HasPick self.new.cx result }
+    {
+        if let Owner::Trait(trait_id, _) = pick.method.signature.owner()
+            && let Some(self_ty) = self.innermost_dyn(pick.self_ty)
+            && self.has_trait(self_ty, trait_id)
+        {
+            return Pick { self_ty, ..pick };
+        }
+        pick
+    }
+
+    /// The `dyn` that unique references and boxes lead to.
+    fn innermost_dyn(&self, ty: Ty) -> Option<Ty>
+        requires { HasTy self.now.cx ty }
+        ensures { HasAnyTy self.now.cx result }
+    {
+        let mut pointer = ty;
+        'inward: loop {
+            if let Some(object) = self.dyn_of(pointer) {
+                return Some(object);
+            }
+            pointer = match (self.cx.as_reference(pointer), self.cx.head(pointer)) {
+                (Some((Access::Unique, pointee)), _) => pointee,
+                (None, Head::Named(id)) if is_box(&self.cx, id) => self.cx.child(pointer, 0),
+                _ => return None,
+            };
+        }
     }
 
     /// This also refuses a call of `drop`.

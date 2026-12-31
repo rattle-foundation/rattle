@@ -1,0 +1,15 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.report.crate.given use tally-given
+from Rattle.alloc.specs.Lemmas.Totals use sum
+from RattleGenerated.Prelude use length, take, ℕ, ◌≡◌, ◌≤◌
+
+abbrev pub tally {𝓁} : tally-given {𝓁, _}
+tally = record {
+  loop-i = λ now. (length now.totals ≡ now.args.count) × (sum now.totals ≡ sum (take now.i now.amounts.now))
+    × (now.i ≤ length now.amounts.now);
+}

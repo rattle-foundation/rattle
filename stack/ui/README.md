@@ -239,10 +239,15 @@ let list = markup!(ul { class: "todo",
   with rustc's "a constant with a similar name exists" suggestion. A value
   that is not an attribute value or a child fails there too.
 - Text is escaped when rendered, as all text is: no value becomes markup.
+- The text of a `<script>` is code, so it goes in as written. One that holds
+  `</script` or `<!--` is escaped, and then fails or runs with a changed text:
+  in a string, write that `<` as `\u003c`. A visitor's text has a place there
+  only as encoded JSON, with each `<` of it written as `\u003c`.
 - A `javascript:` link is refused (and left out by the `head` calls, which cannot fail), since a link often comes from a visitor and
   would run as a script on a click.
-  This covers `href`, `xlink:href`, `src`, `action`, `formaction` and `data`. It does
-  not look at `srcdoc`, at `on...` attributes that hold a visitor's text, or at raw
+  This covers `href`, `xlink:href`, `src`, `action`, `formaction` and `data`. It also
+  covers `to`, `from`, `by` and `values`, with which an SVG animation gives a link another
+  value; there each part between `;` is checked. It does not look at `srcdoc`, at `on...` attributes that hold a visitor's text, or at raw
   HTML: escaping stops none of those from running, so keep a visitor's text out of them.
 
 ### From HTML
@@ -440,7 +445,10 @@ $STACK_OUT/ui component-registry add REGISTRY card PROJECT
 
 The second command writes `PROJECT/components/card.rs` and prints that path.
 It refuses an invalid name, a missing component and an existing destination,
-so local work is not overwritten. The fixture in
+so local work is not overwritten. A link in the registry or the project that
+leads out of it is refused, also one that another program puts there during the
+install (on Windows through [`foreign`](../foreign/README.md)'s `files`, which a program that Rattle built does
+not have: there the install is refused). The fixture in
 `src/tests/fixtures/registry/` is a small ready-made card used by the tests:
 
 ```sh

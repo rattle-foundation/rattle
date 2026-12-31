@@ -229,7 +229,8 @@ impl<K: Hash + Eq, V> RawMap<K, V> {
     }
 
     fn try_reserve<S: BuildHasher>(&mut self, additional: usize, hasher: &S) -> Result<(), AllocError>
-        ensures { specs.raw.Rehashes (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) self.old self.new }
+        ensures fits { (done : _) → result ≡ Ok done → specs.raw.size self.old + additional < 2 ^ usize_bits }
+        ensures keeps { specs.raw.Rehashes (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) self.old self.new }
     {
         self.try_reserve_by(additional, |key: &K| -> u64
             ensures { specs.hash.Hashes S-BuildHasher.starts K-Hash.hash key.now result }

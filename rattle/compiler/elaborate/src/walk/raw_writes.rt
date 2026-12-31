@@ -3,7 +3,8 @@
 
 //! Writes through raw pointers, after which a box or a reference may lead somewhere else.
 //!
-//! Such a write is taken to reach any place of the type that it writes. Safe calls are taken to make none.
+//! Such a write is taken to reach any place of the type that it writes. Safe calls are taken to make none,
+//! but for one that gets a pointer to a reference on the way to an argument's place, in the Rust dialect.
 
 ghost {
   from Rattle.elaborate.specs.Internal.Walking use
@@ -27,7 +28,8 @@ impl Walk<'_> {
         let mut current = place;
         while let Origin::Inside(parent, step) = self.open.draft.places().origin(current) {
             if matches!(step, Step::Deref) {
-                return self.may_overwrite(parent, start);
+                let trusts_safe = !self.tree.settings().checked_operations;
+                return self.may_overwrite(parent, start, trusts_safe);
             }
             current = parent;
         }
@@ -35,13 +37,13 @@ impl Walk<'_> {
     }
 
     /// Whether such a write from `start` on may replace the place, or one on the way to it.
-    pub(crate) fn may_overwrite(&self, place: Place, start: usize) -> bool
+    pub(crate) fn may_overwrite(&self, place: Place, start: usize, trusts_safe: bool) -> bool
         requires place { Has self.now place }
         requires known { IsReady self.now }
     {
         for position in start..self.open.draft.op_count() {
             if let Some((op, _, _)) = self.open.draft.op(position)
-                && self.may_reach(op, place)
+                && self.may_reach(op, place, trusts_safe)
             {
                 return true;
             }
@@ -49,8 +51,9 @@ impl Walk<'_> {
         false
     }
 
-    /// A `&mut *pointer` counts as a write, and so does passing the pointer to an `unsafe fn`.
-    fn may_reach(&self, op: Op, place: Place) -> bool
+    /// A `&mut *pointer` counts as a write, and so does passing the pointer to an `unsafe fn`, or to any function
+    /// unless safe ones are trusted.
+    fn may_reach(&self, op: Op, place: Place, trusts_safe: bool) -> bool
         requires place { Has self.now place }
         requires known { IsReady self.now × HasOp self.now op }
     {
@@ -63,7 +66,7 @@ impl Walk<'_> {
                 (self.passes_pointer_to(operands, place)
                     || self.packs_pointer_to(callee, place)
                     || self.copies_from(callee, operands, place))
-                    && self.is_unsafe(callee)
+                    && (!trusts_safe || self.is_unsafe(callee))
             }
             _ => false,
         }
@@ -157,7 +160,7 @@ impl Walk<'_> {
     }
 
     /// A `*const` may have been made from a `*mut`.
-    fn raw_pointee(&self, pointer: Ty) -> Option<Ty>
+    pub(crate) fn raw_pointee(&self, pointer: Ty) -> Option<Ty>
         requires { HasTy self.now pointer }
         ensures { IfSome result (HasTy self.now) }
     {

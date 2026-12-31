@@ -51,7 +51,7 @@ A new block goes at a random address, or at the one that was freed last. So bloc
 
 ## Where it differs
 
-- There is no foreign code, and the only system calls are `read`, `write`, `report`, `exit_group`, `clock_gettime` and `nanosleep`. Another call in `Options::system_calls` ends the run as `LacksSystemCall`, whatever its arguments, and any other faults.
+- There is no foreign code, and the only system calls are `read`, `write`, `report`, `exit_group`, `clock_gettime`, `nanosleep`, `prctl_set_name` (a thread's name, which is read and dropped), and `fcntl_getfd` on a standard stream, which `std` asks before `main`. Another call in `Options::system_calls` ends the run as `LacksSystemCall`, whatever its arguments, and any other faults.
 - Time is simulated. A step takes 100 ns, and the clock skips to the first deadline when every thread is asleep.
 - Laying out a type that was never added ends the run as `Undeclared`. The semantics aborts, as it does for any type with no layout.
 - Laying out a type that holds more than `max_held_types` others ends the run as `TooComplex`, and so does finding one through that many parts of witnesses, except as generic code starts. The semantics has no such limit.

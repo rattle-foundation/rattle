@@ -147,7 +147,12 @@ impl Huffman {
     }
 }
 
+#[cfg(test)]
+thread_local!(pub(crate) static FIXED_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 fn fixed() -> (Huffman, Huffman) {
+    #[cfg(test)]
+    FIXED_BUILT.set(FIXED_BUILT.get() + 1);
     let mut lengths = [0u8; 288];
     lengths[..144].fill(8);
     lengths[144..256].fill(9);
@@ -160,6 +165,11 @@ fn fixed() -> (Huffman, Huffman) {
 
 /// The order code length codes are sent in (RFC 1951 section 3.2.7).
 const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+/// Whether every string of bits begins with one of the codes of these lengths.
+fn complete(lengths: &[u8]) -> bool {
+    lengths.iter().filter(|&&l| l != 0).map(|&l| 1u32 << (MAX_BITS - l as usize)).sum::<u32>() == 1 << MAX_BITS
+}
 
 fn dynamic(input: &mut Input) -> Result<(Huffman, Huffman), Error> {
     let nlen = input.bits(5)? as usize + 257;
@@ -189,6 +199,12 @@ fn dynamic(input: &mut Input) -> Result<(Huffman, Huffman), Error> {
         }
         lengths[i..i + times].fill(value);
         i += times;
+    }
+    // As zlib reads it: the code length code is whole, and a code for lengths or distances
+    // may leave bit strings unused only when no code is longer than one bit.
+    let unfit = |table: &[u8]| !complete(table) && table.iter().any(|&l| l > 1);
+    if !complete(&code_lengths) || unfit(&lengths[..nlen]) || unfit(&lengths[nlen..]) {
+        return Err(Error::Invalid);
     }
     // A block must be able to end.
     if lengths[256] == 0 {

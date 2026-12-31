@@ -1,0 +1,13 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// A `main` whose error is a number, for docs/language/functions.md. The status is 1, as for any other error, and
+// not that number.
+
+// reference: fn.main-byte
+fn main() -> Result<(), u8> {
+    println!("before");
+    Err(3 + 4)
+}

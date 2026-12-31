@@ -1,0 +1,7 @@
+error[missing-method]: `File` has no method `close` in scope
+  --> own_type_named_as_ours.rs:20:10
+   |
+20 |     File.close();
+   |          ^^^^^
+
+found 1 error

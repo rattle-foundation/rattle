@@ -1,0 +1,84 @@
+-- What the automaton does between tokens: commas, colons and closing brackets.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, length
+from RattleGenerated.Prelude use Some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.scan.types use
+    After, Array, Close, Colon, End, Expect, False, First, FirstKey, Member, Null, Number, Object, Refused, Text,
+    Token, True, Value
+from Rattle.scan.specs.Machine use
+    Skips, Told, is_ws, m_after, m_colon, m_first, m_first_key, m_key, m_value, step, stop
+from Rattle.scan.crate.proofs.Escapes use said
+
+-- What holds of a token from a later place holds of it from an earlier one that reads the same way.
+pub told_from : (t : Token) (before now after : Bool) (from from2 to size : ℕ) → before ≡ now → from2 ≤ from
+    → Told t now after from to size → Told t before after from2 to size
+told_from (Refused _) before now after from from2 to size same low h = same ∙ h
+told_from End before now after from from2 to size same low h = same ∙ h
+told_from Null before now after from from2 to size same low h = (same ∙ h.0, omega (low, h.1), h.2)
+told_from True before now after from from2 to size same low h = (same ∙ h.0, omega (low, h.1), h.2)
+told_from False before now after from from2 to size same low h = (same ∙ h.0, omega (low, h.1), h.2)
+told_from (Number _ _) before now after from from2 to size same low h = (same ∙ h.0, omega (low, h.1), h.2)
+told_from (Text _ _ _) before now after from from2 to size same low h = (same ∙ h.0, omega (low, h.1), h.2)
+told_from (Member _ _ _) before now after from from2 to size same low h = (same ∙ h.0, omega (low, h.1), h.2)
+told_from Array before now after from from2 to size same low h = (same ∙ h.0, omega (low, h.1), h.2)
+told_from Object before now after from from2 to size same low h = (same ∙ h.0, omega (low, h.1), h.2)
+told_from Close before now after from from2 to size same low h = (same ∙ h.0, omega (low, h.1), h.2)
+
+pub skips_key : Skips m_key
+skips_key b k w = rw w refl
+
+pub skips_value : Skips m_value
+skips_value b k w = rw w refl
+
+pub skips_colon : Skips m_colon
+skips_colon b k w = rw w refl
+
+pub skips_after : Skips m_after
+skips_after b k w = rw w refl
+
+pub skips_first : Skips m_first
+skips_first b k w = rw w refl
+
+pub skips_first_key : Skips m_first_key
+skips_first_key b k w = rw w refl
+
+pub after_empty : (b : ℕ) → is_ws b ≡ false → step m_after [] b ≡ stop
+after_empty b ws = go (eqb b 44) refl (eqb b 93) refl (eqb b 125) refl
+  where
+    go : (c : Bool) → eqb b 44 ≡ c → (x : Bool) → eqb b 93 ≡ x → (y : Bool) → eqb b 125 ≡ y → step m_after [] b ≡ stop
+    go true c _ _ _ _ = rw (ws, c) refl
+    go false c true x _ _ = rw (ws, c, x) refl
+    go false c false x true y = rw (ws, c, x, y) refl
+    go false c false x false y = rw (ws, c, x, y) refl
+
+-- Neither a comma nor the bracket that closes what is open.
+pub after_refused : (t : Bool) (r : List Bool) (b : ℕ) → is_ws b ≡ false → eqb b 44 ≡ false
+    → (eqb b 93 ≡ true → t ≡ true) → (eqb b 125 ≡ true → t ≡ false) → step m_after (t ∷ r) b ≡ stop
+after_refused t r b ws comma square curly = go (eqb b 93) refl (eqb b 125) refl
+  where
+    go : (x : Bool) → eqb b 93 ≡ x → (y : Bool) → eqb b 125 ≡ y → step m_after (t ∷ r) b ≡ stop
+    go true x _ _ = rw (ws, comma, x, square x) refl
+    go false x true y = rw (ws, comma, x, y, curly y) refl
+    go false x false y = rw (ws, comma, x, y) refl
+
+-- The byte that `next` looks ahead at, or 0 where the text has ended.
+abbrev pub Ahead : List ℕ → ℕ → ℕ → Type 0
+Ahead s at a = ((v : ℕ) × (get_elem? s at ≡ Some v) × (a ≡ v)) ⊎ ((length s ≤ at) × (a ≡ 0))
+
+pub ahead_found : (s : List ℕ) (at a c : ℕ) → Ahead s at a → eqb 0 c ≡ false → a ≡ c → get_elem? s at ≡ Some c
+ahead_found s at a c which not_zero is = elim which
+    [ inl w ↦ w.1 ∙ ap (λ x. Some x) (sym w.2 ∙ is)
+    | inr w ↦ absurd ((eqb-eq-false_iff 0 c).0 not_zero (sym w.1 ∙ is)) ]
+
+pub ahead_other : (s : List ℕ) (at a c b : ℕ) → Ahead s at a → get_elem? s at ≡ Some b → (a ≡ c → ⊥) → eqb b c ≡ false
+ahead_other s at a c b which found no_c = (eqb-eq-false_iff b c).1 (λ e. elim which
+    [ inl w ↦
+        let same : b ≡ w.0 = cc (found, w.1) in
+        no_c (w.2 ∙ sym same ∙ e)
+    | inr w ↦ absurd (omega (at_bound s at found, w.0)) ])

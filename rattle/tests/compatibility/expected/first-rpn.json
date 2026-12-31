@@ -1,0 +1,82 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "rpn": {
+   "rpn": [
+    "Token-impl-Clone-clone",
+    "Token-impl-Clone-clone_in_bulk",
+    "Token-impl-LoosePartialEq-eq",
+    "__default_allocator-HEAP",
+    "evaluate",
+    "evaluate-promoted-0",
+    "evaluate-string-0",
+    "evaluate-string-1",
+    "evaluate-string-2",
+    "evaluate-string-3",
+    "evaluate-string-4",
+    "evaluate-string-5",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-crate-fmt-Debug-for-Token-fmt",
+    "impl-crate-fmt-Debug-for-Token-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Token-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Token-fmt-string-2",
+    "impl-crate-fmt-Debug-for-Token-fmt-string-3",
+    "impl-crate-fmt-Debug-for-Token-fmt-string-4",
+    "impl-crate-fmt-Debug-for-Token-fmt-string-5",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9",
+    "tokenize",
+    "tokenize-closure-1",
+    "tokenize-closure-1-Fn",
+    "tokenize-closure-1-Fn-call",
+    "tokenize-closure-1-FnOnce",
+    "tokenize-closure-1-FnOnce-call_once",
+    "tokenize-closure-2",
+    "tokenize-closure-2-FnOnce",
+    "tokenize-closure-2-FnOnce-call_once",
+    "tokenize-closure-3",
+    "tokenize-closure-3-FnMut",
+    "tokenize-closure-3-FnMut-call_mut",
+    "tokenize-string-0",
+    "tokenize-string-1",
+    "tokenize-string-2",
+    "tokenize-string-3",
+    "tokenize-string-4",
+    "tokenize-string-5",
+    "tokenize-string-6"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`rpn`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "\"3 4 +\" = 7\n\"12 2 5 * - 7 *\" = 14\n\"-9 2 /\" = -4\n\"1 0 /\" failed: division by zero\n\"8 +\" failed: not enough operands for Plus\n\"2 two *\" failed: bad token 'two': invalid digit found in string\n\"1 2 3 +\" failed: leftover values: [1, 5]\n\"\" failed: empty expression\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "\"3 4 +\" = 7\n\"12 2 5 * - 7 *\" = 14\n\"-9 2 /\" = -4\n\"1 0 /\" failed: division by zero\n\"8 +\" failed: not enough operands for Plus\n\"2 two *\" failed: bad token 'two': invalid digit found in string\n\"1 2 3 +\" failed: leftover values: [1, 5]\n\"\" failed: empty expression\n"
+ },
+ "source": "67cc18f54cd8b60472cbdee23a726568cc08a132e443da1d16b2906ca60c9057"
+}

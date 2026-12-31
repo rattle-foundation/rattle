@@ -7,7 +7,7 @@ use crate::Refusal;
 use base::ItemId;
 use limits::Limit;
 use std::collections::HashSet;
-use types::{Access, Definition, Head, Item, ItemKind, Items, LangItem, Scalar, Ty};
+use types::{Access, Definition, Head, IntTy, Item, ItemKind, Items, LangItem, Scalar, Ty};
 
 /// A type in an item's table.
 #[derive(Clone, Copy)]
@@ -51,9 +51,20 @@ pub(crate) fn check(items: &Items, item: &Item, function: Ty) -> Result<(), Refu
     let returned = Type::new(item, function).child(0).ok_or(Refusal::Result)?;
     match returned.head() {
         Head::Scalar(Scalar::Unit) | Head::Never => Ok(()),
-        _ if can_cross(items, returned) => Ok(()),
-        _ => Err(Refusal::Result),
+        _ if !can_cross(items, returned) => Err(Refusal::Result),
+        _ if is_win64(item) && is_wide_integer(returned) => Err(Refusal::WideResult),
+        _ => Ok(()),
     }
+}
+
+fn is_win64(item: &Item) -> bool {
+    matches!(item.kind(), ItemKind::Function(it) if it.is_win64())
+}
+
+/// Whether it is an `i128` or a `u128` itself. A struct that holds one is not: C returns it in memory, as the
+/// adapters do. No enum is one, since a `repr` has at most 64 bits.
+fn is_wide_integer(value: Type<'_>) -> bool {
+    matches!(value.head(), Head::Scalar(Scalar::Int(IntTy::I128 | IntTy::U128)))
 }
 
 fn can_cross<'a>(items: &'a Items, value: Type<'a>) -> bool {

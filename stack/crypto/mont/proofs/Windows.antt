@@ -1,0 +1,147 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The digits in base 16 of a number in four limbs, as the loops over the windows of an exponent or a scalar read them.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.mont.specs use value
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use get_elem?, get_or, length
+from native.Nat use div-div-eq-div-mul, pow-add, pow-suc, pow-zero
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Windows
+
+pub sixteen : (r : ℕ) → 2 ^ (4 * r) ≡ 16 ^ r
+sixteen zero =
+    let none : 4 * 0 ≡ 0 = omega in
+    ap (λ e. 2 ^ e) none ∙ pow-zero 2 ∙ sym (pow-zero 16)
+sixteen (suc r) =
+    let more : 4 * suc r ≡ 4 * r + 4 = omega in
+    let four : 2 ^ 4 ≡ 16 = refl in
+    ap (λ e. 2 ^ e) more ∙ pow-add 2 (4 * r) 4 ∙ ap (λ v. 2 ^ (4 * r) * v) four
+    ∙ ap (λ v. v * 16) (sixteen r) ∙ sym (pow-suc 16 r)
+
+-- The digit r of a + 16^n m is that of a, for r < n.
+low-digit : (r n a m : ℕ) → r < n → (a + 16 ^ n * m) / 16 ^ r % 16 ≡ a / 16 ^ r % 16
+low-digit zero zero a m below = absurd (omega below)
+low-digit zero (suc n) a m below =
+    let up : 16 ^ suc n ≡ 16 ^ n * 16 = pow-suc 16 n in
+    let whole : a + 16 ^ suc n * m ≡ a + 16 * (16 ^ n * m) = grind in
+    let one : 16 ^ 0 ≡ 1 = pow-zero 16 in
+    ap (λ d. (a + 16 ^ suc n * m) / d % 16) one ∙ omega whole ∙ ap (λ d. a / d % 16) (sym one)
+low-digit (suc r) zero a m below = absurd (omega below)
+low-digit (suc r) (suc n) a m below =
+    let up : 16 ^ suc r ≡ 16 * 16 ^ r = grind in
+    let whole : a + 16 ^ suc n * m ≡ a + 16 * (16 ^ n * m) = grind in
+    let part : (a + 16 ^ suc n * m) / 16 ≡ a / 16 + 16 ^ n * m = omega whole in
+    ap (λ d. (a + 16 ^ suc n * m) / d % 16) up
+    ∙ ap (λ v. v % 16) (sym (div-div-eq-div-mul (a + 16 ^ suc n * m) 16 (16 ^ r)))
+    ∙ ap (λ v. v / 16 ^ r % 16) part
+    ∙ low-digit r n (a / 16) m (omega below)
+    ∙ ap (λ v. v % 16) (div-div-eq-div-mul a 16 (16 ^ r))
+    ∙ ap (λ d. a / d % 16) (sym up)
+
+-- Above the first 16 m digits, the digits of a number are those of the quotient.
+above : (x y m r : ℕ) → x / 16 ^ m ≡ y → x / 16 ^ (m + r) ≡ y / 16 ^ r
+above x y m r h =
+    ap (λ d. x / d) (pow-add 16 m r)
+    ∙ sym (div-div-eq-div-mul x (16 ^ m) (16 ^ r))
+    ∙ ap (λ v. v / 16 ^ r) h
+
+pub digits-of-limbs : (a b c d w : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → c < 2 ^ 64 → d < 2 ^ 64
+    → (q r : ℕ) → r < 16 → q < 4 → w ≡ 16 * q + r → (l : ℕ)
+    → (q ≡ 0 → l ≡ a) → (q ≡ 1 → l ≡ b) → (q ≡ 2 → l ≡ c) → (q ≡ 3 → l ≡ d)
+    → l / 16 ^ r % 16 ≡ (a + 2 ^ 64 * b + 2 ^ 128 * c + 2 ^ 192 * d) / 16 ^ w % 16
+digits-of-limbs a b c d w ha hb hc hd q r below four is l l0 l1 l2 l3 =
+    let x = a + 2 ^ 64 * b + 2 ^ 128 * c + 2 ^ 192 * d in
+    let cases : (q ≡ 0) ⊎ ((q ≡ 1) ⊎ ((q ≡ 2) ⊎ (q ≡ 3))) = omega four in
+    elim cases [
+      inl z ↦
+        let same : w ≡ r = omega (is, z) in
+        let whole : x ≡ a + 16 ^ 16 * (b + 2 ^ 64 * c + 2 ^ 128 * d) = omega in
+        ap (λ v. v / 16 ^ r % 16) (l0 z)
+        ∙ sym (low-digit r 16 a (b + 2 ^ 64 * c + 2 ^ 128 * d) below)
+        ∙ ap (λ v. v / 16 ^ r % 16) (sym whole)
+        ∙ ap (λ n. x / 16 ^ n % 16) (sym same)
+    | inr rest ↦ elim rest [
+      inl o ↦
+        let same : w ≡ 16 + r = omega (is, o) in
+        let part : x / 16 ^ 16 ≡ b + 16 ^ 16 * (c + 2 ^ 64 * d) = omega ha in
+        ap (λ v. v / 16 ^ r % 16) (l1 o)
+        ∙ sym (low-digit r 16 b (c + 2 ^ 64 * d) below)
+        ∙ ap (λ v. v % 16) (sym (above x (b + 16 ^ 16 * (c + 2 ^ 64 * d)) 16 r part))
+        ∙ ap (λ n. x / 16 ^ n % 16) (sym same)
+    | inr rest ↦ elim rest [
+      inl t ↦
+        let same : w ≡ 32 + r = omega (is, t) in
+        let part : x / 16 ^ 32 ≡ c + 16 ^ 16 * d = omega (ha, hb) in
+        ap (λ v. v / 16 ^ r % 16) (l2 t)
+        ∙ sym (low-digit r 16 c d below)
+        ∙ ap (λ v. v % 16) (sym (above x (c + 16 ^ 16 * d) 32 r part))
+        ∙ ap (λ n. x / 16 ^ n % 16) (sym same)
+    | inr h ↦
+        let same : w ≡ 48 + r = omega (is, h) in
+        let part : x / 16 ^ 48 ≡ d = omega (ha, hb, hc) in
+        ap (λ v. v / 16 ^ r % 16) (l3 h)
+        ∙ ap (λ v. v % 16) (sym (above x d 48 r part))
+        ∙ ap (λ n. x / 16 ^ n % 16) (sym same) ] ] ]
+
+-- What the code reads as window w of a number in four limbs.
+pub digit-read : (l : List ℕ) (w x : ℕ) → length l ≡ 4 → ((i y : ℕ) → get_elem? l i ≡ some y → y < 2 ^ 64)
+    → w < 64 → get_elem? l (w / 16) ≡ some x
+    → bit_and (x / 2 ^ (4 * (w % 16))) 15 ≡ value l / 16 ^ w % 16
+unfolding get_elem? get_or length
+digit-read [] w x len each below is = absurd (omega len)
+digit-read (a ∷ []) w x len each below is = absurd (omega len)
+digit-read (a ∷ b ∷ []) w x len each below is = absurd (omega len)
+digit-read (a ∷ b ∷ c ∷ []) w x len each below is = absurd (omega len)
+digit-read (a ∷ b ∷ c ∷ d ∷ []) w x len each below is =
+    let q = w / 16 in
+    let r = w % 16 in
+    let l = a ∷ b ∷ c ∷ d ∷ [] in
+    let mask : bit_and (x / 2 ^ (4 * r)) 15 ≡ x / 2 ^ (4 * r) % 16 = bit_and-two-pow-sub-one 4 (x / 2 ^ (4 * r)) in
+    mask
+    ∙ ap (λ v. x / v % 16) (sixteen r)
+    ∙ digits-of-limbs a b c d w (each 0 a refl) (each 1 b refl) (each 2 c refl) (each 3 d refl)
+        q r (omega) (omega below) (omega) x
+        (λ z. some-injective x a (sym is ∙ ap (λ i. get_elem? l i) z))
+        (λ z. some-injective x b (sym is ∙ ap (λ i. get_elem? l i) z))
+        (λ z. some-injective x c (sym is ∙ ap (λ i. get_elem? l i) z))
+        (λ z. some-injective x d (sym is ∙ ap (λ i. get_elem? l i) z))
+digit-read (a ∷ b ∷ c ∷ d ∷ e ∷ rest) w x len each below is = absurd (omega len)
+
+-- One more window of a number: what was above it, times 16, plus it.
+pub next-digit : (x w : ℕ) → x / 16 ^ w ≡ 16 * (x / 16 ^ suc w) + x / 16 ^ w % 16
+next-digit x w =
+    let part : x / 16 ^ suc w ≡ x / 16 ^ w / 16 =
+      ap (λ d. x / d) (pow-suc 16 w) ∙ sym (div-div-eq-div-mul x (16 ^ w) 16) in
+    let split : x / 16 ^ w ≡ 16 * (x / 16 ^ w / 16) + x / 16 ^ w % 16 = omega in
+    split ∙ ap (λ v. 16 * v + x / 16 ^ w % 16) (sym part)
+
+-- A number in four limbs is below 16^64.
+pub no-digits-above : (l : List ℕ) → length l ≡ 4 → ((i y : ℕ) → get_elem? l i ≡ some y → y < 2 ^ 64)
+    → value l / 16 ^ 64 ≡ 0
+unfolding get_elem? get_or length
+no-digits-above [] len each = absurd (omega len)
+no-digits-above (a ∷ []) len each = absurd (omega len)
+no-digits-above (a ∷ b ∷ []) len each = absurd (omega len)
+no-digits-above (a ∷ b ∷ c ∷ []) len each = absurd (omega len)
+no-digits-above (a ∷ b ∷ c ∷ d ∷ []) len each =
+    omega (each 0 a refl, each 1 b refl, each 2 c refl, each 3 d refl)
+no-digits-above (a ∷ b ∷ c ∷ d ∷ e ∷ rest) len each = absurd (omega len)
+
+pub pow-one : (z : ℕ) → z ^ 1 ≡ z
+pow-one z =
+    let done : 1 * z ≡ z = omega in
+    pow-suc z 0 ∙ ap (λ v. v * z) (pow-zero z) ∙ done
+
+-- At the lowest window nothing is divided away.
+pub all-digits : (x w : ℕ) → w ≡ 0 → x / 16 ^ w ≡ x
+all-digits x w none =
+    let one : 16 ^ w ≡ 1 = ap (λ n. 16 ^ n) none ∙ pow-zero 16 in
+    let same : x / 1 ≡ x = omega in
+    ap (λ d. x / d) one ∙ same

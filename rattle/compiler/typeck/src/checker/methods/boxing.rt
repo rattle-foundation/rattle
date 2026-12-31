@@ -16,7 +16,7 @@ ghost { from RattleLemmas.Quantifiers use All };
 use super::opening::opener;
 use crate::checker::Checker;
 use crate::checker::calls::is_unsafe;
-use crate::{Callee, Error, Expr, ExprKind, Feature, Run};
+use crate::{Callee, Error, Expr, ExprKind, Feature, Run, Unwritten};
 use base::{ItemId, SmallVec, Span};
 use resolve::Method;
 use traits::Implements;
@@ -60,7 +60,7 @@ impl<'src> Checker<'src> {
 
         let output = self.cx.ty(value);
         let signature = self.function_of(0, types.as_slice(), output);
-        let closure = self.unwritten_closure(signature, parameters, value, false);
+        let closure = self.unwritten_closure(signature, parameters, value, Unwritten::Call);
         let called = if self.is_unsafe_item(callee) {
             Callee::Pointer(self.as_unsafe_pointer(closure, signature))
         } else {

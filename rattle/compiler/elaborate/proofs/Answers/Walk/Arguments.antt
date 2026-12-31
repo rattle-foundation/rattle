@@ -9,15 +9,36 @@ pub mod ImplWalkACallWith
 pub mod ImplWalkAArguments
 from Prim.Native.Nat use ◌-◌
 from Rattle.elaborate.crate.needs {𝓁} use
+    walk-arguments-impl-Walk-a-any_may_use-loop-expr-preserved-goal,
+    walk-arguments-impl-Walk-a-any_may_use-names-requires-goal,
+    walk-arguments-impl-Walk-a-any_may_use-names_a_loan-requires-clause-known-goal,
+    walk-arguments-impl-Walk-a-any_runs_code-effect_of-requires-clause-known-goal,
+    walk-arguments-impl-Walk-a-any_runs_code-loop-expr-preserved-goal,
     walk-arguments-impl-Walk-a-are_quiet-is_quiet-requires-clause-known-goal,
     walk-arguments-impl-Walk-a-are_quiet-loop-expr-preserved-goal,
+    walk-arguments-impl-Walk-a-is_any_on_the_way-loop-ty-preserved-goal,
+    walk-arguments-impl-Walk-a-is_any_on_the_way-may_unify-requires-goal,
+    walk-arguments-impl-Walk-a-may_any_be_redirected-is_in_variable-requires-clause-known-goal,
+    walk-arguments-impl-Walk-a-may_any_be_redirected-loop-pointer-preserved-goal,
+    walk-arguments-impl-Walk-a-may_any_be_redirected-may_lead_a_pointer_to-requires-clause-known-goal,
+    walk-arguments-impl-Walk-a-may_hold_a_loan-loop-parts-preserved-2-goal,
     walk-arguments-impl-Walk-a-may_read-kind-requires-goal,
-    walk-arguments-impl-Walk-a-may_read-loop-expr-preserved-goal
+    walk-arguments-impl-Walk-a-may_read-loop-expr-preserved-goal,
+    walk-arguments-impl-Walk-a-names_a_loan-loop-part-preserved-goal,
+    walk-arguments-impl-Walk-a-raw_pointees_in-loop-expr-preserved-goal,
+    walk-arguments-impl-Walk-a-raw_pointees_in-loop-part-preserved-goal,
+    walk-arguments-impl-Walk-a-raw_pointees_in-parts_of-requires-goal,
+    walk-arguments-impl-Walk-a-way_to-loop-self-preserved-goal,
+    walk-arguments-impl-Walk-a-way_to-returns-in-Variable-clause-typed-goal
+from Rattle.elaborate.specs.Internal.Walking use HasExpr, HasTy, HasVariable
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
+from RattleLemmas.Proofs.Quantifiers use All-append, All-push, All-tail_of_eq
 from RattleLemmas.Proofs.Rules use bounds, common_steps, elements
+from RattleLemmas.Quantifiers use All
 from std.List use ◌∷◌
-from std.Path use ◌≡◌
+from std.Logic use inl, inr
+from std.Path use sym, ◌≡◌
 
 pub walk-arguments-impl-Walk-a-are_quiet-is_quiet-requires-clause-known :
     walk-arguments-impl-Walk-a-are_quiet-is_quiet-requires-clause-known-goal
@@ -80,3 +101,204 @@ walk-arguments-impl-Walk-a-may_read-loop-expr-preserved known =
     loops.counted_step expr-loop expr-steps (
       first_of (grind_qf, grind usual, search bounds, grind (usual, common_steps),
         grind (usual, elements)))
+
+pub walk-arguments-impl-Walk-a-any_runs_code-effect_of-requires-clause-known :
+    walk-arguments-impl-Walk-a-any_runs_code-effect_of-requires-clause-known-goal
+walk-arguments-impl-Walk-a-any_runs_code-effect_of-requires-clause-known known =
+    let expr-same : known.into_iter.result ≡ known.args.exprs.now = grind_qf in
+    let expr-loop = known.loop-expr.invariant in
+    let expr-steps : known.loop-expr.expr-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let expr-test = loops.counted_inside expr-loop expr-same expr-steps in
+    let expr-item = loops.counted_item expr-loop expr-same expr-steps known.in-Some.field-0.now in
+    first_of
+      (grind_qf, grind usual, search bounds, grind (usual, common_steps), grind (usual, elements))
+
+pub walk-arguments-impl-Walk-a-any_runs_code-loop-expr-preserved :
+    walk-arguments-impl-Walk-a-any_runs_code-loop-expr-preserved-goal
+walk-arguments-impl-Walk-a-any_runs_code-loop-expr-preserved known =
+    let expr-loop = known.loop-expr.invariant in
+    let expr-steps : known.loop-expr.expr-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    loops.counted_step expr-loop expr-steps tt
+
+pub walk-arguments-impl-Walk-a-names_a_loan-loop-part-preserved :
+    walk-arguments-impl-Walk-a-names_a_loan-loop-part-preserved-goal
+walk-arguments-impl-Walk-a-names_a_loan-loop-part-preserved known =
+    let steps : known.loop-part.part-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    All-tail_of_eq (HasExpr known.args.self.now) _ _ _ steps known.loop-part.invariant
+
+pub walk-arguments-impl-Walk-a-way_to-loop-self-preserved :
+    walk-arguments-impl-Walk-a-way_to-loop-self-preserved-goal
+walk-arguments-impl-Walk-a-way_to-loop-self-preserved known =
+    let (keeps, current, pointers) = known.loop-self.invariant in
+    let has = HasExpr known.loop-self.self in
+    let more : All has known.if-is_pointer.pointers = elim known.if-is_pointer.branch [
+      | inl way ↦ rw (way.pointers-is, way.push.ensures.value) (All-push has _ _ pointers current)
+      | inr way ↦ rw way.pointers-is pointers
+    ] in
+    elim known.after-match-kind.branch [
+      | inl way ↦ rw (way.self-is, way.value-field-0-is) (keeps, grind usual, more)
+      | inr (inl way) ↦ rw (way.self-is, way.value-field-0-is) (keeps, grind usual, more)
+      | inr (inr (inl way)) ↦ rw (way.self-is, way.value-field-0-is) (keeps, grind usual, more)
+      | inr (inr (inr way)) ↦
+        let kept = way.has_deref_mut.ensures.value in
+        rw (way.self-is, way.value-field-0-is)
+          (grind_qf only (keeps, kept), rw kept.1.0 (grind usual), rw kept.1.0 more)
+    ]
+
+pub walk-arguments-impl-Walk-a-way_to-returns-in-Variable-clause-typed :
+    walk-arguments-impl-Walk-a-way_to-returns-in-Variable-clause-typed-goal
+walk-arguments-impl-Walk-a-way_to-returns-in-Variable-clause-typed known =
+    let (keeps, current, pointers) = known.loop-self.invariant in
+    let has = HasExpr known.loop-self.self in
+    let more : All has known.if-is_pointer.pointers = elim known.if-is_pointer.branch [
+      | inl way ↦ rw (way.pointers-is, way.push.ensures.value) (All-push has _ _ pointers current)
+      | inr way ↦ rw way.pointers-is pointers
+    ] in
+    let start : HasVariable known.loop-self.self known.in-Variable.field-0 =
+      rw known.in-Variable.is at known.kind.ensures.value in
+    (rw (sym keeps.1.0) start, rw (sym keeps.1.0) more)
+
+pub walk-arguments-impl-Walk-a-any_may_use-names-requires :
+    walk-arguments-impl-Walk-a-any_may_use-names-requires-goal
+walk-arguments-impl-Walk-a-any_may_use-names-requires known =
+    let expr-same : known.into_iter.result ≡ known.args.exprs.now = grind_qf in
+    let expr-loop = known.loop-expr.invariant in
+    let expr-steps : known.loop-expr.expr-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let expr-test = loops.counted_inside expr-loop expr-same expr-steps in
+    let expr-item = loops.counted_item expr-loop expr-same expr-steps known.in-Some.field-0.now in
+    rw (sym expr-item) at (known.requires.known.1 expr-loop.index known.in-Some.field-0.now expr-test)
+
+pub walk-arguments-impl-Walk-a-any_may_use-names_a_loan-requires-clause-known :
+    walk-arguments-impl-Walk-a-any_may_use-names_a_loan-requires-clause-known-goal
+walk-arguments-impl-Walk-a-any_may_use-names_a_loan-requires-clause-known known =
+    let expr-same : known.into_iter.result ≡ known.args.exprs.now = grind_qf in
+    let expr-loop = known.loop-expr.invariant in
+    let expr-steps : known.loop-expr.expr-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let expr-test = loops.counted_inside expr-loop expr-same expr-steps in
+    let expr-item = loops.counted_item expr-loop expr-same expr-steps known.in-Some.field-0.now in
+    (known.requires.known.0,
+      rw (sym expr-item) at (known.requires.known.1 expr-loop.index known.in-Some.field-0.now expr-test))
+
+pub walk-arguments-impl-Walk-a-any_may_use-loop-expr-preserved :
+    walk-arguments-impl-Walk-a-any_may_use-loop-expr-preserved-goal
+walk-arguments-impl-Walk-a-any_may_use-loop-expr-preserved known =
+    let expr-loop = known.loop-expr.invariant in
+    let expr-steps : known.loop-expr.expr-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    loops.counted_step expr-loop expr-steps tt
+
+pub walk-arguments-impl-Walk-a-raw_pointees_in-parts_of-requires :
+    walk-arguments-impl-Walk-a-raw_pointees_in-parts_of-requires-goal
+walk-arguments-impl-Walk-a-raw_pointees_in-parts_of-requires known =
+    let expr-same : known.into_iter.result ≡ known.args.exprs.now = grind_qf in
+    let expr-loop = known.loop-expr.invariant in
+    let expr-steps : known.loop-expr.expr-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let expr-test = loops.counted_inside expr-loop expr-same expr-steps in
+    let expr-item = loops.counted_item expr-loop expr-same expr-steps known.in-Some.field-0.now in
+    rw (sym expr-item) at (known.requires.known.1 expr-loop.index known.in-Some.field-0.now expr-test)
+
+pub walk-arguments-impl-Walk-a-raw_pointees_in-loop-part-preserved :
+    walk-arguments-impl-Walk-a-raw_pointees_in-loop-part-preserved-goal
+walk-arguments-impl-Walk-a-raw_pointees_in-loop-part-preserved known =
+    let steps : known.loop-part.part-iterator ≡ known.in-Some-next.field-0 ∷ known.borrow-next-2.new =
+      rw known.in-Some-next.is at known.next-2.ensures.value.lower in
+    let (parts, types) = known.loop-part.invariant in
+    let has = HasTy known.args.self.old in
+    let typed : has known.ty.result = grind usual in
+    (All-tail_of_eq (HasExpr known.args.self.old) _ _ _ steps parts,
+      rw known.push.ensures.value (All-push has _ _ types typed))
+
+pub walk-arguments-impl-Walk-a-raw_pointees_in-loop-expr-preserved :
+    walk-arguments-impl-Walk-a-raw_pointees_in-loop-expr-preserved-goal
+walk-arguments-impl-Walk-a-raw_pointees_in-loop-expr-preserved known =
+    let expr-loop = known.loop-expr.invariant in
+    let expr-steps : known.loop-expr.expr-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    loops.counted_step expr-loop expr-steps known.loop-part.invariant.1
+
+pub walk-arguments-impl-Walk-a-is_any_on_the_way-may_unify-requires :
+    walk-arguments-impl-Walk-a-is_any_on_the_way-may_unify-requires-goal
+walk-arguments-impl-Walk-a-is_any_on_the_way-may_unify-requires known =
+    let ty-same : known.into_iter.result ≡ known.args.types.now = grind_qf in
+    let ty-loop = known.loop-ty.invariant in
+    let ty-steps : known.loop-ty.ty-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let ty-test = loops.counted_inside ty-loop ty-same ty-steps in
+    let ty-item = loops.counted_item ty-loop ty-same ty-steps known.in-Some.field-0.now in
+    let typed : HasTy known.args.self.now known.ty.result = grind usual in
+    (typed, rw (sym ty-item) at (known.requires.known.1 ty-loop.index known.in-Some.field-0.now ty-test))
+
+pub walk-arguments-impl-Walk-a-is_any_on_the_way-loop-ty-preserved :
+    walk-arguments-impl-Walk-a-is_any_on_the_way-loop-ty-preserved-goal
+walk-arguments-impl-Walk-a-is_any_on_the_way-loop-ty-preserved known =
+    let ty-loop = known.loop-ty.invariant in
+    let ty-steps : known.loop-ty.ty-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    loops.counted_step ty-loop ty-steps tt
+
+pub walk-arguments-impl-Walk-a-may_any_be_redirected-is_in_variable-requires-clause-known :
+    walk-arguments-impl-Walk-a-may_any_be_redirected-is_in_variable-requires-clause-known-goal
+walk-arguments-impl-Walk-a-may_any_be_redirected-is_in_variable-requires-clause-known known =
+    let pointer-same : known.into_iter.result ≡ known.args.pointers.now = grind_qf in
+    let pointer-loop = known.loop-pointer.invariant in
+    let pointer-steps : known.loop-pointer.pointer-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let pointer-test = loops.counted_inside pointer-loop pointer-same pointer-steps in
+    let pointer-item =
+      loops.counted_item pointer-loop pointer-same pointer-steps known.in-Some.field-0.now in
+    let keeps = pointer-loop.holds in
+    let has : HasExpr known.args.self.old known.in-Some.field-0.now =
+      rw (sym pointer-item) at
+        (known.requires.known.1 pointer-loop.index known.in-Some.field-0.now pointer-test) in
+    (keeps.1.2, rw keeps.1.0 has)
+
+pub walk-arguments-impl-Walk-a-may_any_be_redirected-may_lead_a_pointer_to-requires-clause-known :
+    walk-arguments-impl-Walk-a-may_any_be_redirected-may_lead_a_pointer_to-requires-clause-known-goal
+walk-arguments-impl-Walk-a-may_any_be_redirected-may_lead_a_pointer_to-requires-clause-known known =
+    let pointer-same : known.into_iter.result ≡ known.args.pointers.now = grind_qf in
+    let pointer-loop = known.loop-pointer.invariant in
+    let pointer-steps : known.loop-pointer.pointer-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let pointer-test = loops.counted_inside pointer-loop pointer-same pointer-steps in
+    let pointer-item =
+      loops.counted_item pointer-loop pointer-same pointer-steps known.in-Some.field-0.now in
+    let keeps = pointer-loop.holds in
+    let has : HasExpr known.args.self.old known.in-Some.field-0.now =
+      rw (sym pointer-item) at
+        (known.requires.known.1 pointer-loop.index known.in-Some.field-0.now pointer-test) in
+    (keeps.1.2, rw keeps.1.0 has)
+
+pub walk-arguments-impl-Walk-a-may_any_be_redirected-loop-pointer-preserved :
+    walk-arguments-impl-Walk-a-may_any_be_redirected-loop-pointer-preserved-goal
+walk-arguments-impl-Walk-a-may_any_be_redirected-loop-pointer-preserved known =
+    let pointer-loop = known.loop-pointer.invariant in
+    let pointer-steps : known.loop-pointer.pointer-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let keeps = pointer-loop.holds in
+    loops.counted_step pointer-loop pointer-steps
+      (grind_qf only (keeps, known.may_lead_a_pointer_to.ensures.value))
+
+pub walk-arguments-impl-Walk-a-may_hold_a_loan-loop-parts-preserved-2 :
+    walk-arguments-impl-Walk-a-may_hold_a_loan-loop-parts-preserved-2-goal
+walk-arguments-impl-Walk-a-may_hold_a_loan-loop-parts-preserved-2 known =
+    let steps : known.loop-parts.parts ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.items in
+    let has = HasTy known.args.self.now in
+    let rest = All-tail_of_eq has _ _ _ steps known.loop-parts.invariant in
+    rw known.enter.ensures.value (All-append has _ _ known.children.ensures.value rest)

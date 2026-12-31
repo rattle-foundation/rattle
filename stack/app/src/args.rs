@@ -3,6 +3,8 @@
 
 //! The command line, as a `Command`. Pure: no disk, no socket.
 
+use std::ffi::OsString;
+
 use crate::complete::{SHELLS, Shell};
 
 /// The port `serve` listens on when none is given.
@@ -12,6 +14,9 @@ pub const DEFAULT_PORT: u16 = 8000;
 pub const DEFAULT_OUT: &str = "dist";
 
 pub const USAGE: &str = "usage: app new NAME\n       app serve [DIR] [--port N]\n       app bundle [DIR] [--out OUT]\n       app package PROGRAM [--config FILE] [--out OUT] [--sign IDENTITY] [--dmg | --deb]\n       app completions bash|zsh|fish\n       app doctor\n       app help";
+
+/// What `app help` says after `USAGE`.
+pub const HELP: &str = "bundle puts the assets into OUT/assets, which may not be a link; OUT is DIR/dist if you name none.";
 
 /// What the command line asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +29,11 @@ pub enum Command {
     Doctor,
     Deb { program: String, config: String, out: String },
     Help,
+}
+
+/// `args` as text. One that is not UTF-8 is an error that shows it.
+pub fn words(args: impl Iterator<Item = OsString>) -> Result<Vec<String>, String> {
+    args.map(|arg| arg.into_string().map_err(|arg| format!("{}: this argument is not UTF-8", arg.to_string_lossy()))).collect()
 }
 
 /// `args` without the program's own name.

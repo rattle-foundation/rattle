@@ -116,6 +116,18 @@ fn a_long_paste_is_searched_for_its_end_once() {
 }
 
 #[test]
+fn a_long_paste_gives_the_same_parts_with_its_end_in_the_last_read_or_the_next() {
+    let first = "a".repeat(1 << 20);
+    let whole = ["\x1b[200~", &first, "more text", "\x1b[201~z"].concat();
+    let want = [Input::Paste(first), Input::Paste("more text".to_string()), key("z", NONE)];
+    for size in [whole.len(), whole.len() - 7, 4096] {
+        let mut decoder = Decoder::new();
+        let got: Vec<Input> = whole.as_bytes().chunks(size).flat_map(|read| decoder.feed(read)).collect();
+        assert!(got == want, "read size {size}, got {} inputs", got.len());
+    }
+}
+
+#[test]
 fn a_long_paste_of_blank_lines_is_cut_in_large_parts() {
     // The cut went back over all of them, to parts of one byte, and all that was held was searched for each.
     // (Minutes for it, so the limit is wide: a loaded machine has to stay below it.)

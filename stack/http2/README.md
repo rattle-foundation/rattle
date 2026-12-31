@@ -4,6 +4,47 @@ HTTP/2 for the Rattle back end, so far HPACK header compression (RFC 7541) the b
 
 All code here is pure (no sockets, no clocks, no threads, no `unsafe`, standard library only) so it can be verified in AnTT when moved from `.rs` to `.rt`.
 
+## A first header block
+
+HPACK packs HTTP headers for HTTP/2. A program that serves HTTP/2 uses `server` or `https`, not this crate by itself. With `cargo rattle` installed, take the source of `http2`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/http2
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use http2::hpack::{Decoder, Encoder, Header};
+
+#[unconfined]
+fn main() {
+    let header = Header::new(b":method", b"GET");
+    let mut block = Vec::new();
+    Encoder::new(true).encode(&[header.clone()], &mut block);
+    let mut decoder = Decoder::new(4096, 4096);
+    let Ok(headers) = decoder.decode(&block) else { return println!("refused") };
+    for header in &headers {
+        let (name, value) = (String::from_utf8_lossy(&header.name), String::from_utf8_lossy(&header.value));
+        println!("{} byte -> {name}: {value}", block.len());
+    }
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+1 byte -> :method: GET
+```
+
 ## Current scope: HPACK
 
 | Module | What it does |

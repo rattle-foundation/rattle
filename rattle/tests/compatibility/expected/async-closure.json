@@ -1,0 +1,45 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "asyncclosure": {
+   "asyncclosure": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-async-block",
+    "main-closure-1-async-block-future",
+    "main-closure-1-async-block-future-impl-Drop",
+    "main-closure-1-async-block-future-impl-Drop-drop",
+    "main-closure-1-async-block-future-impl-Future",
+    "main-closure-1-async-block-future-impl-Future-finish",
+    "main-closure-1-async-block-future-impl-Future-poll",
+    "main-closure-2",
+    "main-closure-2-Fn",
+    "main-closure-2-Fn-call",
+    "main-string-0",
+    "main-string-1",
+    "run"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`asyncclosure`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "42\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "42\n"
+ },
+ "source": "948dc77ce5df82dbfc3dff436929416283eab7dd5aae11594bc32171643b8217"
+}

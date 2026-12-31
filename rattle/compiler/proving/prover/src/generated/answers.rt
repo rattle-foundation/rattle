@@ -77,7 +77,13 @@ impl Answers {
             statics.insert(lower::value_id(*id), *location);
         }
 
-        let calls = statements::module_for_any_target();
+        let mut calls = statements::module_for_any_target();
+        calls.unfold_for_values(
+            ItemPath::root("RattleSpecs").child("ThisTarget"),
+            "usize_bits",
+        );
+        let ieee = ItemPath::root("RattleSep").child("Proofs").child("Ieee");
+        calls.unfold_for_values(ieee.child("Class"), "fits");
         Answers {
             written,
             calls,
@@ -418,6 +424,7 @@ impl Attempt {
 
                 // Any other reason is only that of the first call.
                 if reason.contains("does not follow") {
+                    let reason = with_result_named(reason.as_str(), &goal.text);
                     for line in reason.lines() {
                         text.push_str(&format!("  -- {}\n", line.trim()));
                     }
@@ -476,6 +483,24 @@ impl Attempt {
         }
         if refused.is_empty() { all } else { refused }
     }
+}
+
+/// Calls a function's result `result` where antt's reason gives its value, as the goal's clause does. The goal's text
+/// says which path that is, after `where`.
+#[never_panics]
+fn with_result_named(reason: &str, goal: &str) -> String {
+    let Some((_, names)) = goal.rsplit_once("⟧ where ") else {
+        return String::from(reason);
+    };
+    let path = match (
+        names.strip_prefix("result = "),
+        names.rsplit_once(", result = "),
+    ) {
+        (Some(only), _) => only.trim(),
+        (None, Some((_, last))) => last.trim(),
+        (None, None) => return String::from(reason),
+    };
+    reason.replace(format!(" {path} = ").as_str(), " result = ")
 }
 
 const KEPT_INSIDE: &str =

@@ -16,7 +16,7 @@
 //! whole document. What all operations together may cost is bounded too, by
 //! `MAX_WORK`: a short operation can move a large value again and again.
 
-use crate::decode::MAX_DEPTH;
+use crate::MAX_DEPTH;
 use crate::pointer;
 use crate::Value;
 use std::collections::BTreeMap;
@@ -405,7 +405,7 @@ fn weight((nodes, bytes, _): (usize, usize, usize)) -> usize {
 /// on the deepest path, the root container included, so it matches
 /// `decode` exactly: `MAX_DEPTH` nested arrays or objects is the most
 /// `decode` reads, an empty innermost included.
-fn measure(value: &Value) -> (usize, usize, usize) {
+pub(crate) fn measure(value: &Value) -> (usize, usize, usize) {
     let mut size = 0;
     let mut bytes = 0usize;
     let mut depth = 0;
@@ -531,6 +531,16 @@ fn json_eq(a: &Value, b: &Value) -> bool {
         _ => false,
     }
 }
+
+impl std::fmt::Display for PatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PatchError { at, why } => write!(f, "operation {at}: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for PatchError {}
 
 #[cfg(test)]
 mod tests;

@@ -18,8 +18,18 @@ alloc::object::unproved::into_parts: result
 alloc::vec::<Vec<T, A> as Extend<T>>::extend: self
 alloc::vec::<Vec<T, A>>::allocator: result
 alloc::vec::extending::<Vec<T, A> as Extend<&'a T>>::extend: self
-alloc::vec::growing::<Vec<[T; N]>>::into_flattened: result
 alloc::vec::unproved::<Vec<T, A>>::spare_capacity_mut: result, self
+alloc::vec::unproved::at: result  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::at_mut: result, whole  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::gap_drop_first: gap  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::gap_first_mut: result, gap  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::gap_keep_first: gap  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::slots_at: result  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::slots_at_mut: result, slots  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::slots_into_vec: result  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::slots_put: slots  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::slots_take: result, slots  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+alloc::vec::unproved::slots_try_grow: result, slots  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
 arena::<Arena<P> as Deref>::deref: result
 arena::<Arena<P>>::new_in: result
 arena::<Arena<P>>::reset: self
@@ -39,8 +49,6 @@ core::any::outline::Outline::of: result
 core::any::outline::unproved::Outline::is: result
 core::array::iter::<IntoIter<T, N> as Clone>::clone: result
 core::array::repeat: result
-core::cell::<UnsafeCell<T>>::get_mut: result, self
-core::cell::<UnsafeCell<T>>::raw_get: result
 core::cell::lazy_cell::<LazyCell<T, F> as Deref>::deref: result
 core::cell::lazy_cell::<LazyCell<T, F>>::force: result
 core::cell::lazy_cell::<LazyCell<T, F>>::force_mut: result, this  # a lazy value's state is behind a cell, which no clause sees
@@ -49,8 +57,6 @@ core::cell::lazy_cell::<LazyCell<T, F>>::get_mut: result, this  # a lazy value's
 core::cell::lazy_cell::<LazyCell<T, F>>::new: result
 core::cell::once_cell::<OnceCell<T>>::get: result
 core::cell::once_cell::<OnceCell<T>>::get_mut: result, self
-core::cell::once_cell::<OnceCell<T>>::get_or_init: result
-core::cell::once_cell::<OnceCell<T>>::get_or_insert: result
 core::cell::once_cell::<OnceCell<T>>::into_inner: result
 core::cell::once_cell::<OnceCell<T>>::new: result
 core::cell::once_cell::<OnceCell<T>>::take: result, self
@@ -62,20 +68,15 @@ core::cell::plain_cell::<Cell<T>>::into_inner: result
 core::cell::plain_cell::<Cell<T>>::new: result
 core::cell::plain_cell::<Cell<T>>::replace: result
 core::cell::plain_cell::<Cell<T>>::take: result
-core::cell::ref_cell::<Ref<'b, T>>::filter_map: result
-core::cell::ref_cell::<Ref<'b, T>>::map: result
 core::cell::ref_cell::<RefCell<T>>::borrow: result
 core::cell::ref_cell::<RefCell<T>>::borrow_mut: result
 core::cell::ref_cell::<RefCell<T>>::get_mut: result, self
 core::cell::ref_cell::<RefCell<T>>::into_inner: result
 core::cell::ref_cell::<RefCell<T>>::new: result
 core::cell::ref_cell::<RefCell<T>>::replace: result
-core::cell::ref_cell::<RefCell<T>>::replace_with: result
 core::cell::ref_cell::<RefCell<T>>::take: result
 core::cell::ref_cell::<RefCell<T>>::try_borrow: result
 core::cell::ref_cell::<RefCell<T>>::try_borrow_mut: result
-core::cell::ref_cell::<RefMut<'b, T>>::map: result
-core::cell::ref_cell::<RefMut<'b, T>>::map_split: result
 core::cell::ref_cell::object::<CellRefDyn<'b, D> as DerefUnsized<'a>>::deref: result
 core::cell::ref_cell::object::<CellRefMutDyn<'b, D> as DerefUnsized<'a>>::deref: result
 core::cell::ref_cell::object::<RefRefCell<'a, D> as FromSized<&'a RefCell<T>>>::from_sized: result
@@ -97,7 +98,6 @@ core::convert::fallible::<TryFromIntError as From<Infallible>>::from: result
 core::convert::fallible::<TryFromSliceError as From<Infallible>>::from: result
 core::convert::fallible::by_from!::<$To as TryFrom<$From>>::try_from: result
 core::convert::references::AsMut::as_mut: result, self
-core::convert::references::AsMutSlice::as_mut: result, self
 core::convert::references::objects::dyn_views!::<&(dyn AsRef<T> + $marker + '_) as AsRef<T>>::as_ref: result  # a `dyn` hides which impl it is
 core::convert::references::objects::dyn_views!::<&(dyn AsSlice<T> + $marker + '_) as AsSlice<T>>::as_ref: result
 core::convert::references::objects::dyn_views!::<&(dyn AsStr + $marker + '_) as AsStr>::as_ref: result
@@ -121,14 +121,7 @@ core::iter::collect::<(L, R) as Extend<(A, B)>>::extend: self
 core::iter::collect::FromIterator::from_iter: result
 core::iter::iterator::DynIterator::next: result
 core::iter::iterator::DynIterator::size_hint: result
-core::iter::parts::array_windows: result
-core::iter::parts::bytes: result
-core::iter::parts::chunks_exact: result
-core::iter::parts::cutting!::$function: result
 core::iter::parts::parts!::$function: result
-core::iter::parts::rchunks_exact: result
-core::iter::parts::ready: result
-core::iter::parts::splitting!::$function: result
 core::iter::sources::<Empty<T> as Default>::default: result
 core::iter::sources::empty: result
 core::iter::step::Step::greatest: result
@@ -189,6 +182,17 @@ core::slice::places::<MutSlice<'a, T>>::as_mut_ptr_range: result
 core::slice::places::<RefSlice<'a, T>>::as_ptr_range: result
 core::slice::slots::clones_in_bulk: result
 core::slice::sort::stable::sort_stably: spare
+core::slice::unproved::chunk_at_mut: result, slice  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::clone_from: slots_  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::copy_chunk_at: result  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::copy_from: target  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::copy_run: items  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::middle: result  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::middle_mut: result, slice  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::move_from: target, source  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::move_within: slots_  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::split_first_mut: result, slice  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
+core::slice::unproved::split_last_mut: result, slice  # a twin for a build without proofs, which no proof reads: the proved function's contract is the one that counts
 core::str::edges::<RefStr<'a>>::as_ptr: result
 core::sync::atomic::plain::operations!::<Atomic<$T>>::get_mut: result, self
 core::sync::atomic::plain::operations!::<Atomic<$T>>::swap: result
@@ -201,6 +205,7 @@ core::sync::atomic::updates::every_atomic!::<Atomic<$T>>::fetch_update: result
 core::sync::atomic::updates::every_atomic!::<Atomic<$T>>::try_update: result
 core::sync::atomic::updates::integers!::<Atomic<$T>>::fetch_sub: result
 core::sync::atomic::updates::retrying!::<Atomic<$T>>::$name: result
+core::sync::atomic::updates::retrying_pointer!::<Atomic<*mut T>>::$name: result  # anyone with a `&` may store anything in an atomic, so a clause can say nothing of what was found
 core::sync::set_once::<SetOnce<T>>::get: result
 core::sync::set_once::<SetOnce<T>>::get_mut: result, self
 core::sync::set_once::<SetOnce<T>>::into_inner: result
@@ -264,7 +269,6 @@ std::collections::hash_map::loose::<Entry<'a, K, V>>::or_insert: result
 std::collections::hash_map::loose::<Entry<'a, K, V>>::or_insert_with: result
 std::collections::hash_map::map::<HashMap<K, V, S> as Debug>::fmt: result, f
 std::collections::hash_map::map::<HashMap<K, V, S>>::hasher: result
-std::collections::hash_map::map::<HashMap<K, V, S>>::try_reserve: result
 std::collections::hash_map::methods::<Entry<'a, K, V>>::insert_entry: result
 std::collections::hash_map::methods::<Entry<'a, K, V>>::key: result
 std::collections::hash_map::methods::<Entry<'a, K, V>>::or_insert_with_key: result
@@ -277,7 +281,6 @@ std::collections::hash_map::random_state::<RandomState as Default>::default: res
 std::collections::hash_map::random_state::RandomState::new: result
 std::collections::hash_set::<HashSet<K, S> as Debug>::fmt: result, f
 std::collections::hash_set::<HashSet<K, S>>::hasher: result
-std::collections::hash_set::<HashSet<K, S>>::try_reserve: result
 std::collections::linked_list::extracting::<ExtractIf<'_, T, F> as Iterator>::next: result, self
 std::collections::linked_list::extracting::<LinkedList<T>>::extract_if: result, self
 std::collections::linked_list::iter::<IntoIter<T> as Debug>::fmt: result, f
@@ -423,6 +426,7 @@ std::fmt::values::<PhantomData<T> as Debug>::fmt: result, f
 std::fmt::values::<PhantomPinned as Debug>::fmt: result, f
 std::fmt::values::<Poll<T> as Debug>::fmt: result, f
 std::fmt::values::<Ready<T> as Debug>::fmt: result, f
+std::fmt::values::<vec::ExtractIf<'_, T, F> as Debug>::fmt: result, f
 std::fmt::values::as_word!::<$Type<$parameter> as Debug>::fmt: result, f
 std::fmt::values::by_name!::<$type as Debug>::fmt: result, f
 std::fs::arguments::AsBytes::as_bytes: result
@@ -809,8 +813,6 @@ std::panic::location::<Location<'a>>::file: result
 std::panic::location::<Location<'a>>::line: result
 std::path::<RefPath<'_> as Debug>::fmt: result, f
 std::path::<RefPath<'a>>::display: result
-std::path::<RefPath<'a>>::file_prefix: result
-std::path::<RefPath<'b> as DerefUnsized<'a>>::deref: result
 std::path::boxed::<BoxPath as Debug>::fmt: result, f
 std::path::buffer::<PathBuf as Debug>::fmt: result, f
 std::path::buffer::<PathBuf as Extend<P>>::extend: self
@@ -819,7 +821,6 @@ std::path::components::<Ancestors<'_> as Debug>::fmt: result, f
 std::path::components::<Component<'_> as Debug>::fmt: result, f
 std::path::components::<Components<'_> as Debug>::fmt: result, f
 std::path::components::<Iter<'_> as Debug>::fmt: result, f
-std::path::is_separator: result
 std::path::queries::<RefPath<'_>>::canonicalize: result
 std::path::queries::<RefPath<'_>>::exists: result
 std::path::queries::<RefPath<'_>>::is_dir: result
@@ -851,6 +852,9 @@ std::process::child::Child::wait_with_output: result
 std::process::command::Command::env: result, self
 std::process::command::Command::env_remove: result, self
 std::process::command::Command::envs: result, self
+std::process::command::debug::<Command as Debug>::fmt: result, f  # the text is Rust's Debug form of the program, its arguments and variables, which no spec describes
+std::process::command::debug::<CommandArgs<'_> as Debug>::fmt: result, f  # the text is Rust's Debug form of the program, its arguments and variables, which no spec describes
+std::process::command::debug::<CommandEnvs<'_> as Debug>::fmt: result, f  # the text is Rust's Debug form of the program, its arguments and variables, which no spec describes
 std::process::id: result
 std::process::launch::Command::output: result, self
 std::process::launch::Command::spawn: result, self

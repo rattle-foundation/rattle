@@ -1,0 +1,26 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Measures the key of a `key=value` line, as a form reads one.
+///
+/// The contract in words: the answer is where the first `=` (byte 61) is, which is the length of the key in bytes. A
+/// line with no `=` has no key, which gives `None`, and the first `=` counts even when more follow.
+#[total]
+pub fn key_length(text: &str) -> Option<usize>
+    ensures found {
+        (i : ℕ) → get_elem? text.now i ≡ Some 61 → ((j : ℕ) → j < i → get_elem? text.now j ≢ Some 61)
+            → result ≡ Some i
+    }
+    ensures none { ((i : ℕ) → get_elem? text.now i ≢ Some 61) → result ≡ None }
+{
+    let mut at = 0;
+    for byte in text.bytes() {
+        if byte == b'=' {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}

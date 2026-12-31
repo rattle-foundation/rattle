@@ -1,0 +1,24 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Multiplies every price in a list by the same number, as when a shop changes its prices by a factor.
+///
+/// The contract in words: there is one answer for every price, in the same order, and each one is the price times the
+/// factor. An empty list gives an empty answer. The caller gives a factor that no price overflows by, since a new price
+/// is a `u32` like the price that it came from.
+#[total]
+pub fn scale(prices: &[u32], factor: u32) -> Vec<u32>
+    requires room { (i price : ℕ) → get_elem? prices.now i ≡ Some price → price * factor < 2 ^ 32 }
+    ensures size { length result ≡ length prices.now }
+    ensures each {
+        (i price : ℕ) → get_elem? prices.now i ≡ Some price → get_elem? result i ≡ Some (price * factor)
+    }
+{
+    let mut scaled = Vec::new();
+    for &price in prices {
+        scaled.push(price * factor);
+    }
+    scaled
+}

@@ -14,7 +14,7 @@ use super::{Probe, inherited_count};
 use crate::Feature;
 use crate::checker::Checker;
 use base::ItemId;
-use resolve::Method;
+use resolve::{Method, is_extra};
 use traits::Implements;
 use types::{Access, Head, LangItem, Owner, Receiver, Ty};
 
@@ -37,7 +37,11 @@ impl<'src> Checker<'src> {
         if found.is_some() || in_scope.is_empty() {
             return Ok(found);
         }
-        self.probe_unsized(pointer, name, in_scope)
+        let found = self.probe_unsized(pointer, name, in_scope)?;
+        if found.is_none() {
+            self.note_unsized_impls(pointer, in_scope);
+        }
+        Ok(found)
     }
 
     fn probe_referent(&mut self, pointer: Ty, name: &str, in_scope: &[Method<'src>]) -> Probe<'src>
@@ -131,6 +135,7 @@ impl<'src> Checker<'src> {
 
         let is_inherent = found.is_some();
         if found.is_none() {
+            let passed = self.lookup_passed;
             let lent = self.lent_to(in_scope, ty, taken);
             for &method in in_scope {
                 if takes_self_in(&self.cx, method, pointer)
@@ -139,6 +144,10 @@ impl<'src> Checker<'src> {
                     is_ambiguous = found.is_some();
                     found = Some((method, self_ty));
                 }
+            }
+            // Rust finds this one at the same step, so what else it might find there comes no earlier.
+            if found.is_some() {
+                self.lookup_passed = passed;
             }
         }
 
@@ -333,39 +342,49 @@ impl<'src> Checker<'src> {
     fn gives_way(&self, method: Method, ty: Ty, in_scope: &[Method<'src>]) -> bool
         requires { HasTy self.now.cx ty }
     {
-        method.item.is_in_library()
-            && self.passed_over(ty, method.item.name(), in_scope).is_some()
+        method.item.is_in_library() && self.is_passed_over(ty, method.item.name(), in_scope)
     }
 
-    /// The library's type whose extra method of this name gives way to a trait of the program's.
-    pub(super) fn passed_over(&self, ty: Ty, name: &str, in_scope: &[Method<'src>]) -> Option<ItemId>
+    /// Whether a library's type gives way with its extra method of this name to a trait of the program's.
+    ///
+    /// Rust has some of them by a trait of its library's. If that one is in scope too, the type's own stays.
+    pub(super) fn is_passed_over(&self, ty: Ty, name: &str, in_scope: &[Method<'src>]) -> bool
         requires { HasTy self.now.cx ty }
     {
-        // Rust never takes a function without `self` for a call with a dot.
-        if !self.is_beside_rust(ty, name)
-            || !in_scope
-                .iter()
-                .any(|own| !own.item.is_in_library() && own.signature.receiver().is_some())
-        {
-            return None;
+        if !self.is_beside_rust(ty, name) {
+            return false;
         }
-        match self.cx.head(ty) {
-            Head::Named(id) => Some(id),
-            _ => None,
+        let mut has_own = false;
+        for &method in in_scope {
+            if method.signature.receiver().is_none() {
+                // Rust never takes a function without `self` for a call with a dot.
+            } else if !method.item.is_in_library() {
+                has_own = true;
+            } else if let Some(trait_id) = method.signature.owner().enclosing_trait()
+                && self.cx.has_candidate(trait_id, ty)
+            {
+                return false;
+            }
         }
+        has_own
     }
 
     /// Whether this is a method that the library's type has and Rust's lacks.
     fn is_beside_rust(&self, ty: Ty, name: &str) -> bool
         requires { HasTy self.now.cx ty }
     {
-        let Head::Named(id) = self.cx.head(ty) else {
-            return false;
+        let owner = match self.cx.head(ty) {
+            Head::Named(id) => match self.cx.items().find(id) {
+                Some(item) => item.name(),
+                None => return false,
+            },
+            _ => "",
         };
-        let Some(owner) = self.cx.items().find(id) else {
-            return false;
-        };
-        match owner.name() {
+        // Its library has more types, which are listed there.
+        if self.cx.settings().loose_comparisons && is_extra(owner, name) {
+            return true;
+        }
+        match owner {
             "Vec" => matches!(
                 name,
                 "destroy_empty"
@@ -449,7 +468,7 @@ impl<'src> Checker<'src> {
         };
         match self.probe_lender(trait_id, self_ty) {
             Implements::Maybe => return Some(self_ty),
-            Implements::No => {}
+            Implements::No => self.note_passed_impl(method, trait_id, self_ty),
             Implements::TooComplex => self.lookup_doubt = Some(Feature::ComplexBound),
             Implements::Contested => {
                 self.lookup_doubt = self.lookup_doubt.or(Some(Feature::ContestedBound));

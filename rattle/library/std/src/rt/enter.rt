@@ -2,12 +2,36 @@
 // Modified by the Open Rattle contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What runs before `main`.
+//! What runs before `main`: it also marks the main thread, so that it gets its name.
 
 use crate::io::shared_stream::OUTPUT;
+use crate::os::linux;
+use crate::thread::Thread;
+
+const F_GETFD: u32 = 1;
+const EBADF: isize = -9;
+/// `O_RDWR | O_NOCTTY`. No `O_CLOEXEC`, so that a child has it too.
+const READ_WRITE: u32 = 0x102;
 
 /// The compiler starts a `main` that may print with this, and ends it with `leave_main`.
 #[lang = "enter_main"]
+#[partial]
+#[unconfined]
 pub fn enter_main(_: ()) {
+    keep_open(0);
+    keep_open(1);
+    keep_open(2);
+    Thread::mark_as_main();
     OUTPUT.start_buffering();
+}
+
+/// A program may be started with a standard stream closed. The next file or connection that it opens would get that
+/// number, and with it what the program prints, or its bytes would be read as input. So a closed one is opened on
+/// `/dev/null` first, as Rust does. Those below it are open by now, so `open` gives this very number.
+#[partial]
+#[unconfined]
+fn keep_open(descriptor: u32) {
+    if linux::fcntl_getfd(descriptor, F_GETFD) == EBADF && linux::open(b"/dev/null\0", READ_WRITE, 0) < 0 {
+        super::end_in_panic();
+    }
 }

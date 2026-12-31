@@ -115,6 +115,12 @@ regions-shapes-building-impl-Tables-add_declared-loop-bound-preserved known =
       rw known.in-Some.is at known.next.ensures.value.lower in
     loops.counted_step bound-loop bound-steps grind_qf
 
+pub regions-shapes-building-impl-Tables-behind_family-implied_since-requires :
+    goal.regions-shapes-building-impl-Tables-behind_family-implied_since-requires-goal
+regions-shapes-building-impl-Tables-behind_family-implied_since-requires known =
+    let first = known.inherit_all-first.result in
+    end_is_within _ first first 0 known.inherit_all-first.ensures.within
+
 pub regions-shapes-building-impl-Tables-bounds_of-implied_since-requires :
     goal.regions-shapes-building-impl-Tables-bounds_of-implied_since-requires-goal
 regions-shapes-building-impl-Tables-bounds_of-implied_since-requires known =

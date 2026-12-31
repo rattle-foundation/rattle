@@ -5,10 +5,13 @@
 /// The length of an id: 32 hex digits.
 pub const LEN: usize = 32;
 
-/// A new id from [`crypto::random`]. When the system gives no random bytes
+/// What gives an id its bytes: [`crypto::random::array`], and in a test also one that fails.
+pub type Random = fn() -> Result<[u8; 16], crypto::random::Error>;
+
+/// A new id from `random`. When the system gives no random bytes
 /// this fails: a guessable id would hand the session to whoever guesses it.
-pub fn new() -> Result<String, crypto::random::Error> {
-    let bytes = crypto::random::array::<16>()?;
+pub fn new(random: Random) -> Result<String, crypto::random::Error> {
+    let bytes = random()?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

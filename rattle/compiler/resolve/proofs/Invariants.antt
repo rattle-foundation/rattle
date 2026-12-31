@@ -48,6 +48,8 @@ pub from Rattle.resolve.crate.invariants.Collect.Tree {𝓁} use
 pub from Rattle.resolve.crate.invariants.Definitions {𝓁} use
     definitions-impl-Definitions-impls, definitions-impl-Definitions-impls_with,
     definitions-impl-Definitions-is_member_elsewhere, definitions-needs_of
+pub from Rattle.resolve.crate.invariants.Definitions.Extras {𝓁} use
+    definitions-extras-impl-Scope-gives_way
 pub from Rattle.resolve.crate.invariants.Definitions.Members {𝓁} use
     definitions-members-impl-Scope-a-add_inherent_methods,
     definitions-members-impl-Scope-a-add_lent_methods,
@@ -119,8 +121,8 @@ pub from Rattle.resolve.crate.invariants.Headers.Sizes {𝓁} use
     headers-sizes-own_bounds, headers-sizes-push_wide, headers-sizes-wide_heads
 pub from Rattle.resolve.crate.invariants.Headers.Traits {𝓁} use
     headers-traits-check_supertraits, headers-traits-final_methods, headers-traits-ghost_members,
-    headers-traits-has_code, headers-traits-has_contracts, headers-traits-has_unfinished_supertrait,
-    headers-traits-push_results, headers-traits-push_type_bounds, headers-traits-trait_pieces
+    headers-traits-has_code, headers-traits-has_contracts, headers-traits-has_default,
+    headers-traits-has_unfinished_supertrait, headers-traits-one_of, headers-traits-push_results, headers-traits-push_type_bounds, headers-traits-trait_pieces
 pub from Rattle.resolve.crate.invariants.Headers.TypeDefinition {𝓁} use
     headers-type_definition-add_default_only, headers-type_definition-assume_for_layout,
     headers-type_definition-has_a_ghost, headers-type_definition-has_ghost_fields,

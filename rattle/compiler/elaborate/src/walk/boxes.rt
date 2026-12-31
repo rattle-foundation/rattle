@@ -12,6 +12,7 @@ ghost {
   from Rattle.elaborate.specs.Internal.Walking use
     Has, HasAny, HasExpr, HasTy, HasValue, HasVariable, IsReady, Keeps, scope_count
 };
+ghost { from Rattle.typeck.specs.Ids use Column, HasRun };
 ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Quantifiers use All };
 
@@ -23,7 +24,7 @@ use crate::walk::task::Task;
 use crate::walk::tasks::{Tasks, then};
 use crate::walk::{Need, Walk, unnamed};
 use base::Span;
-use typeck::{Expr, ExprKind, Variable};
+use typeck::{Expr, ExprKind, Run, Variable};
 use types::{Access, Head, LangItem, Ty};
 
 impl<'a> Walk<'a> {
@@ -161,7 +162,7 @@ impl<'a> Walk<'a> {
         ensures { Keeps self.old self.new }
     {
         if let Some(start) = self.open.draft.take_unchecked(boxed)
-            && self.may_overwrite(boxed, start)
+            && self.may_overwrite(boxed, start, true)
         {
             self.close_boxes_in(boxed);
         }
@@ -256,11 +257,76 @@ impl<'a> Walk<'a> {
         content
     }
 
-    /// Whether a raw pointer may replace this box.
-    pub(crate) fn may_change_unseen(&self, boxed: Expr) -> bool
-        requires known { HasExpr self.now boxed }
+    /// Whether a box may have been replaced since it was opened, by code that has a raw pointer to it.
+    pub(crate) fn may_be_another(&mut self, boxed: Expr, place: Place) -> bool
+        requires known { IsReady self.old × HasExpr self.old boxed }
+        ensures { Keeps self.old self.new }
     {
-        matches!(self.tree.root_of(boxed), Some(variable) if self.tree.is_addressed(variable))
+        self.open.draft.has_run_since_opening(place) && self.may_lead_a_pointer_to(boxed)
+    }
+
+    /// Whether a raw pointer may lead to this place: one that the function makes, or one that a call may keep of
+    /// the `&mut` that it gets, as `NonNull::from` does.
+    pub(crate) fn may_lead_a_pointer_to(&mut self, place: Expr) -> bool
+        requires known { IsReady self.old × HasExpr self.old place }
+        ensures { Keeps self.old self.new }
+    {
+        if self.tree.is_exposed(place) {
+            return true;
+        }
+        let (mut is_lent, mut has_pointer) = (false, false);
+        for index in 0..u32::MAX {
+            let Some(part) = self.tree.expr_at(index) else {
+                break;
+            };
+            match self.tree.kind(part) {
+                ExprKind::Address(_) => has_pointer = true,
+                ExprKind::Call(_, arguments) if self.lends(arguments, place) => {
+                    if self.shows_raw_pointer(part, arguments) {
+                        return true;
+                    }
+                }
+                _ => is_lent = is_lent || self.is_lent_by(part, place),
+            }
+        }
+        is_lent && has_pointer
+    }
+
+    fn is_lent_by(&self, borrow: Expr, place: Expr) -> bool
+        requires known { HasExpr self.now borrow × HasExpr self.now place }
+    {
+        matches!(
+            self.tree.kind(borrow),
+            ExprKind::Borrow(Access::Unique, whole) | ExprKind::Reserve(whole)
+                if self.tree.is_within(place, whole)
+        )
+    }
+
+    fn lends(&self, arguments: Run, place: Expr) -> bool
+        requires known { HasRun self.now.tree.now Column.exprs arguments × HasExpr self.now place }
+    {
+        for &argument in self.tree.exprs(arguments) {
+            if self.is_lent_by(argument, place) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether what a call takes or gives has a raw pointer that shows.
+    fn shows_raw_pointer(&mut self, call: Expr, arguments: Run) -> bool
+        requires known {
+            IsReady self.old
+            × HasExpr self.old call
+            × HasRun self.old.tree.now Column.exprs arguments
+        }
+        ensures { Keeps self.old self.new }
+    {
+        let mut types = vec![self.tree.ty(call)];
+        for &argument in self.tree.exprs(arguments) {
+            types.push(self.tree.ty(argument));
+        }
+        !self.cx.raw_pointees(types).is_empty()
     }
 
     fn declare_content(&mut self, scope: ScopeId, expr: Expr, variable: Variable) -> Place

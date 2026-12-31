@@ -61,7 +61,7 @@
 //!
 //! A `101` hands over the `TlsStream` itself (a `Wire`), so a WebSocket route works over TLS as over plain HTTP.
 //!
-//! Not here: a TLS client (`wss://` from `client`), reloading a certificate (restart), client
+//! Not here: a TLS client (that is `client`, for `https://` and `wss://`), reloading a certificate (restart), client
 //! certificates, resumption, SNI-based choice of certificate (one is served), OCSP stapling, keys that are not P-256. `tls` is plain Rust, tested and not proved, and has had no
 //! outside review: put a proxy in front of a public server until it has.
 
@@ -75,7 +75,7 @@ use std::time::{Duration, Instant};
 use crypto::p256::SigningKey;
 use http::response::Wire;
 use http::router::Router;
-use server::{Handler, Server, Transport};
+use server::{Handler, Server, Session, Transport};
 use tls::connection::{EcdsaP256, Failed, Limits, ServerConfig, ServerConnection, Status, SystemRandom};
 use tls::pem::{self, PemError};
 
@@ -206,6 +206,97 @@ impl Transport for Tls {
         // (a drop then has nothing to say)
         let _ = stream.send(Some(Instant::now() + FAREWELL));
     }
+
+    fn session(&self) -> Option<Box<dyn Session>> {
+        let connection = ServerConnection::new(Arc::clone(&self.config), Box::new(SystemRandom));
+        Some(Box::new(TlsSession { connection, kept: Vec::new() }))
+    }
+}
+
+/// One TLS connection with no socket, for `server::Server::serve_async`.
+struct TlsSession {
+    connection: ServerConnection,
+    /// Application data that came before a `close_notify` in the handshake's last flight: read first.
+    kept: Vec<u8>,
+}
+
+/// What a connection that failed says, as the error of a `Read` or a `Write`.
+fn refused(failed: Failed) -> io::Error {
+    let kind = match failed.from_peer {
+        true => ErrorKind::ConnectionAborted,
+        false => ErrorKind::InvalidData,
+    };
+    io::Error::new(kind, format!("tls: {}", failed.reason))
+}
+
+impl Session for TlsSession {
+    fn receive(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let handshaking = self.handshaking();
+        let taken = self.connection.receive(bytes).map_err(refused)?;
+        // (as `handshake` of a `TlsStream`: a client that says `close_notify` with its `Finished` is served what
+        // it sent before it, and one that sent nothing has not made a connection)
+        if handshaking && self.connection.status() == Status::Closing {
+            self.kept = self.connection.read(usize::MAX);
+            if self.kept.is_empty() {
+                return Err(io::Error::new(ErrorKind::UnexpectedEof, "tls: the client closed the connection during the handshake"));
+            }
+        }
+        Ok(taken)
+    }
+
+    fn output(&mut self) -> Vec<u8> {
+        self.connection.output()
+    }
+
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if !self.kept.is_empty() {
+            let count = buffer.len().min(self.kept.len());
+            buffer[..count].copy_from_slice(&self.kept[..count]);
+            self.kept.drain(..count);
+            return Ok(count);
+        }
+        let data = self.connection.read(buffer.len());
+        if !data.is_empty() {
+            buffer[..data.len()].copy_from_slice(&data);
+            return Ok(data.len());
+        }
+        if let Status::Failed(failed) = self.connection.status() {
+            return Err(refused(failed));
+        }
+        if self.connection.end_of_input().is_ok() {
+            return Ok(0);
+        }
+        Err(ErrorKind::WouldBlock.into())
+    }
+
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.connection.write(data).map_err(refused)
+    }
+
+    fn handshaking(&self) -> bool {
+        self.connection.status() == Status::Handshaking
+    }
+
+    fn speaks_http2(&self) -> bool {
+        self.connection.alpn() == Some(b"h2".as_slice())
+    }
+
+    fn close(&mut self) {
+        // (a connection that was never set up, or that failed, has said what it had to say: its alert)
+        if matches!(self.connection.status(), Status::Connected { .. } | Status::Closing) {
+            self.connection.close();
+        }
+    }
+
+    fn abort(&mut self) {
+        self.connection.abort("the answer stopped short");
+    }
+
+    fn into_wire(self: Box<Self>, socket: TcpStream, unread: Vec<u8>) -> Box<dyn Wire> {
+        let TlsSession { connection, kept: early } = *self;
+        let socket = Arc::new(socket);
+        Box::new(TlsStream { socket, connection, unread, unsent: Vec::new(), early, eof: false, http2: false, timeout_ends_writing: cfg!(windows), stalled: false })
+    }
 }
 
 /// A server with TLS, from a listener and a [`Tls`]. Take a `Stopper` from it, as from a plain `server::Server`.
@@ -236,6 +327,12 @@ pub struct TlsStream {
     timeout_ends_writing: bool,
     /// Such a timeout happened: nothing more goes to the socket.
     stalled: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: how often `send_within` has asked a socket for its write timeout on this thread.
+    static TIMEOUTS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// One `write` of the socket.
@@ -313,6 +410,16 @@ impl TlsStream {
     /// `send_with`, with the socket's write timeout as the most that it waits in all: the socket's own timeout
     /// starts again with each part that the peer makes room for. The timeout is put back when it is done.
     fn send_within(&mut self, write: &mut impl FnMut(&TcpStream, &[u8]) -> io::Result<usize>) -> io::Result<()> {
+        // With nothing to send, the socket's timeout is not looked at or set: a server writes many times for each
+        // answer, and most of these calls find the queue empty.
+        if !self.stalled {
+            self.unsent.extend(self.connection.output());
+            if self.unsent.is_empty() {
+                return Ok(());
+            }
+        }
+        #[cfg(test)]
+        TIMEOUTS_ASKED.with(|asked| asked.set(asked.get() + 1));
         let timeout = self.socket.write_timeout().ok().flatten();
         let until = timeout.and_then(|wait| Instant::now().checked_add(wait));
         let result = self.send_with(until, write);
@@ -434,10 +541,9 @@ impl TlsStream {
     /// has to wait after it says `TimedOut`, with what it has read kept for the next call.
     fn read_until(&mut self, buf: &mut [u8], deadline: Option<Instant>) -> io::Result<usize> {
         loop {
-            let data = self.connection.read(buf.len());
-            if !data.is_empty() {
-                buf[..data.len()].copy_from_slice(&data);
-                return Ok(data.len());
+            let n = self.connection.read_into(buf);
+            if n != 0 {
+                return Ok(n);
             }
             if let Status::Failed(failed) = self.connection.status() {
                 return Err(self.failure(failed));

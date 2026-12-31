@@ -3,7 +3,7 @@
 
 //! SQL text to a `Statement`. Pure.
 //!
-//! The statements: CREATE TABLE, DROP TABLE, INSERT, SELECT (WHERE, GROUP
+//! The statements: CREATE TABLE (columns may be PRIMARY KEY, NOT NULL, UNIQUE), ALTER TABLE ... ADD COLUMN, DROP TABLE, INSERT, SELECT (WHERE, GROUP
 //! BY, HAVING, ORDER BY, LIMIT and OFFSET, `count(*)`, `count(expr)` and
 //! the aggregates `sum`, `avg`, `min` and `max` in the SELECT list, HAVING
 //! and ORDER BY), UPDATE, DELETE, BEGIN, COMMIT and ROLLBACK, one per call,
@@ -53,7 +53,8 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
         if c.is_whitespace() {
             i += 1;
         } else if c == '-' && chars.get(i + 1) == Some(&'-') {
-            while i < chars.len() && chars[i] != '\n' {
+            // To the end of the line, which is a line feed or a carriage return, as in PostgreSQL.
+            while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
                 i += 1;
             }
         } else if c.is_ascii_alphabetic() || c == '_' {
@@ -156,6 +157,8 @@ pub struct ColumnDef {
     pub ty: Type,
     pub primary_key: bool,
     pub not_null: bool,
+    /// No two rows have the same value here, NULL aside. False for a primary key, which is unique anyway.
+    pub unique: bool,
 }
 
 /// One thing a SELECT returns.
@@ -163,15 +166,18 @@ pub struct ColumnDef {
 pub enum Pick {
     All,
     Count,
+    /// With its name in the answer, which is empty when nobody gave it one.
     Expr(Expr, String),
 }
 
-/// `[INNER] JOIN table [[AS] alias] ON condition`.
+/// `[INNER] JOIN table [[AS] alias] ON condition`, or `LEFT [OUTER] JOIN` with the same after it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Join {
     pub table: String,
     pub alias: Option<String>,
     pub on: Expr,
+    /// A row of the tables before that no row of this one goes with is kept, with NULL in each column of this one.
+    pub left: bool,
 }
 
 /// One statement.
@@ -179,6 +185,8 @@ pub struct Join {
 pub enum Statement {
     CreateTable { name: String, columns: Vec<ColumnDef>, if_not_exists: bool },
     DropTable { name: String, if_exists: bool },
+    /// `ALTER TABLE table ADD COLUMN column`.
+    AddColumn { table: String, column: ColumnDef },
     Insert { table: String, columns: Option<Vec<String>>, rows: Vec<Vec<Expr>> },
     Select { table: String, alias: Option<String>, joins: Vec<Join>, picks: Vec<Pick>, filter: Option<Expr>, group: Vec<Expr>, having: Option<Expr>, order: Vec<(Expr, bool)>, limit: Option<Expr>, offset: Option<Expr> },
     Update { table: String, set: Vec<(String, Expr)>, filter: Option<Expr> },
@@ -244,17 +252,28 @@ impl Parser {
     }
 
     /// The alias after a table of FROM: `AS a`, or a bare word that does not
-    /// begin what follows. `LEFT` and its like are refused as bare aliases, so
-    /// that `a LEFT JOIN b` is never read as an inner join of `a` as `left`.
+    /// begin what follows. `RIGHT` and its like, and `LEFT` without `JOIN`, are
+    /// refused as bare aliases, so that `a RIGHT JOIN b` is never read as an
+    /// inner join of `a` as `right`.
     fn alias(&mut self) -> Result<Option<String>, String> {
         if self.eat_word("as") {
             return self.name().map(Some);
         }
+        if self.begins_left_join() {
+            return Ok(None);
+        }
         match self.peek() {
+            Some(Token::Word(w)) if w == "left" => Err("after LEFT comes JOIN or OUTER JOIN".into()),
             Some(Token::Word(w)) if NOT_INNER.contains(&w.as_str()) => Err(format!("{} JOIN is not supported", w.to_ascii_uppercase())),
             Some(Token::Word(w)) if w != "where" && !KEYWORDS.contains(&w.as_str()) => self.name().map(Some),
             _ => Ok(None),
         }
+    }
+
+    /// Whether `LEFT JOIN` or `LEFT OUTER JOIN` stands here.
+    fn begins_left_join(&self) -> bool {
+        let word = |at: usize, word: &str| matches!(self.tokens.get(at), Some(Token::Word(w)) if w == word);
+        word(self.at, "left") && (word(self.at + 1, "join") || word(self.at + 1, "outer") && word(self.at + 2, "join"))
     }
 
     fn list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T, String>) -> Result<Vec<T>, String> {
@@ -345,11 +364,6 @@ impl Parser {
 
     fn comparison(&mut self) -> Result<Expr, String> {
         let left = self.additive()?;
-        if self.eat_word("is") {
-            let negated = self.eat_word("not");
-            self.word("null")?;
-            return Ok(Expr::IsNull(Box::new(left), negated));
-        }
         let op = match self.peek() {
             Some(Token::Symbol("=")) => Op::Eq,
             Some(Token::Symbol("!=" | "<>")) => Op::Ne,
@@ -357,10 +371,27 @@ impl Parser {
             Some(Token::Symbol("<=")) => Op::Le,
             Some(Token::Symbol(">")) => Op::Gt,
             Some(Token::Symbol(">=")) => Op::Ge,
-            _ => return Ok(left),
+            _ => return self.is_null(left),
         };
         self.at += 1;
-        Ok(Expr::Binary(op, Box::new(left), Box::new(self.additive()?)))
+        let both = Expr::Binary(op, Box::new(left), Box::new(self.additive()?));
+        self.is_null(both)
+    }
+
+    /// The `IS [NOT] NULL` after a value or a comparison: `a = b IS NULL` asks it of `a = b`, as in SQL.
+    fn is_null(&mut self, mut left: Expr) -> Result<Expr, String> {
+        let start = self.depth;
+        while self.eat_word("is") {
+            let negated = self.eat_word("not");
+            self.word("null")?;
+            self.depth += 1;
+            if self.depth > MAX_DEPTH {
+                return Err(format!("an expression nests deeper than {MAX_DEPTH}"));
+            }
+            left = Expr::IsNull(Box::new(left), negated);
+        }
+        self.depth = start;
+        Ok(left)
     }
 
     fn additive(&mut self) -> Result<Expr, String> {
@@ -480,9 +511,40 @@ impl Parser {
         }
     }
 
+    /// `name TYPE [PRIMARY KEY] [NOT NULL] [UNIQUE]`.
+    fn column(&mut self) -> Result<ColumnDef, String> {
+        let name = self.name()?;
+        let ty = if self.eat_word("integer") || self.eat_word("int") {
+            Type::Integer
+        } else if self.eat_word("text") {
+            Type::Text
+        } else {
+            return Err(format!("column {name}: the type must be INTEGER or TEXT"));
+        };
+        let (mut primary_key, mut not_null, mut unique) = (false, false, false);
+        loop {
+            if self.eat_word("primary") {
+                self.word("key")?;
+                primary_key = true;
+            } else if self.eat_word("not") {
+                self.word("null")?;
+                not_null = true;
+            } else if self.eat_word("unique") {
+                unique = true;
+            } else if self.is_word("default") {
+                return Err("there is no DEFAULT: an UPDATE fills the rows that are there".into());
+            } else {
+                break;
+            }
+        }
+        // (a primary key is unique anyway, and the file then stays one that the earlier format reads)
+        Ok(ColumnDef { name, ty, primary_key, not_null: not_null || primary_key, unique: unique && !primary_key })
+    }
+
     fn statement(&mut self) -> Result<Statement, String> {
         let Some(Token::Word(first)) = self.next() else { return Err("expected a statement".into()) };
         match first.as_str() {
+            "create" | "drop" if self.is_word("index") || self.is_word("unique") => Err(NO_INDEX.into()),
             "create" => {
                 self.word("table")?;
                 let if_not_exists = self.eat_word("if");
@@ -492,31 +554,21 @@ impl Parser {
                 }
                 let name = self.name()?;
                 self.symbol("(")?;
-                let columns = self.list(|p| {
-                    let name = p.name()?;
-                    let ty = if p.eat_word("integer") || p.eat_word("int") {
-                        Type::Integer
-                    } else if p.eat_word("text") {
-                        Type::Text
-                    } else {
-                        return Err(format!("column {name}: the type must be INTEGER or TEXT"));
-                    };
-                    let (mut primary_key, mut not_null) = (false, false);
-                    loop {
-                        if p.eat_word("primary") {
-                            p.word("key")?;
-                            primary_key = true;
-                        } else if p.eat_word("not") {
-                            p.word("null")?;
-                            not_null = true;
-                        } else {
-                            break;
-                        }
-                    }
-                    Ok(ColumnDef { name, ty, primary_key, not_null: not_null || primary_key })
-                })?;
+                let columns = self.list(Parser::column)?;
                 self.symbol(")")?;
                 Ok(Statement::CreateTable { name, columns, if_not_exists })
+            }
+            "alter" => {
+                self.word("table")?;
+                let table = self.name()?;
+                if !self.eat_word("add") {
+                    return Err("ALTER TABLE only adds a column: none is dropped, renamed or changed (db's README says how to do without)".into());
+                }
+                if ["unique", "constraint", "primary", "foreign", "check"].iter().any(|word| self.is_word(word)) {
+                    return Err("a constraint is written on a column: ADD COLUMN c TEXT UNIQUE adds one that has it".into());
+                }
+                self.word("column")?;
+                Ok(Statement::AddColumn { table, column: self.column()? })
             }
             "drop" => {
                 self.word("table")?;
@@ -546,9 +598,7 @@ impl Parser {
                 Ok(Statement::Insert { table, columns, rows })
             }
             "select" => {
-                let mut index = 0;
                 let picks = self.list(|p| {
-                    index += 1;
                     if p.eat("*") {
                         return Ok(Pick::All);
                     }
@@ -574,7 +624,7 @@ impl Parser {
                     } else if let Expr::Column(name) = &expr {
                         name.rsplit('.').next().unwrap_or(name).to_string()
                     } else {
-                        format!("column{index}")
+                        String::new()
                     };
                     Ok(Pick::Expr(expr, label))
                 })?;
@@ -583,7 +633,12 @@ impl Parser {
                 let alias = self.alias()?;
                 let mut joins = Vec::new();
                 loop {
-                    if self.eat_word("inner") {
+                    let left = self.begins_left_join();
+                    if left {
+                        self.word("left")?;
+                        self.eat_word("outer");
+                        self.word("join")?;
+                    } else if self.eat_word("inner") {
                         self.word("join")?;
                     } else if !self.eat_word("join") {
                         break;
@@ -591,7 +646,7 @@ impl Parser {
                     let table = self.name()?;
                     let alias = self.alias()?;
                     self.word("on")?;
-                    joins.push(Join { table, alias, on: self.expr()? });
+                    joins.push(Join { table, alias, on: self.expr()?, left });
                 }
                 let filter = if self.eat_word("where") { Some(self.expr()?) } else { None };
                 let mut group = Vec::new();
@@ -677,6 +732,9 @@ pub(crate) fn expr_depth(expr: &Expr) -> usize {
     }
     max_depth
 }
+
+const NO_INDEX: &str =
+    "there are no indexes to create or drop: a PRIMARY KEY or UNIQUE column, as CREATE TABLE or ADD COLUMN makes it, is looked up without one";
 
 /// Words that can't be names. `group` and `having` are reserved; the
 /// aggregate names `sum`, `avg`, `min` and `max` are not — they are read as

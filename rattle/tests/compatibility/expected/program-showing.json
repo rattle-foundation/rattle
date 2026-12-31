@@ -1,0 +1,59 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "showing": {
+   "showing": [
+    "Edge-impl-Drop-drop",
+    "Id-impl-Drop-drop",
+    "Short-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "append",
+    "append-promoted-0",
+    "append-promoted-1",
+    "append-string-0",
+    "append-string-1",
+    "append-string-2",
+    "both",
+    "both-string-0",
+    "both-string-1",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Display-for-Edge-fmt",
+    "impl-Display-for-Edge-fmt_to",
+    "impl-Display-for-Edge-fmt_to-string-0",
+    "impl-Display-for-Edge-fmt_to-string-1",
+    "impl-Display-for-Id-fmt",
+    "impl-Display-for-Id-fmt_to",
+    "impl-Display-for-Id-fmt_to-string-0",
+    "impl-Display-for-Id-fmt_to-string-1",
+    "impl-Display-for-Short-fmt",
+    "impl-Display-for-Short-fmt-string-0",
+    "impl-Display-for-Short-fmt-string-1",
+    "label",
+    "label-string-0",
+    "label-string-1",
+    "main",
+    "main-string-0",
+    "spell",
+    "spelled"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`showing`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "#7>#12"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "#7>#12"
+ },
+ "source": "746a00e6d825c341fb511de71d1ccaedc2c6b57f735f3ae36bfc721e5a0b17a9"
+}

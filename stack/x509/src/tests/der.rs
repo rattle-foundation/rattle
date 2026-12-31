@@ -128,3 +128,17 @@ fn bit_strings_have_zero_unused_bits_and_an_empty_one_has_none() {
     assert_eq!(der::bit_string(&[1, 0x01]).unwrap_err(), Error::BadBitString);
     assert_eq!(der::bit_string_bytes(&[1, 0x80]).unwrap_err(), Error::BadBitString);
 }
+
+/// X.690 8.1.2: the two top bits of a context-specific identifier are `10`, bit 6 says constructed.
+#[test]
+fn context_tags_and_an_element_that_may_be_left_out() {
+    assert_eq!((der::context(0), der::context(3), der::context(30)), (0xA0, 0xA3, 0xBE));
+    assert_eq!((der::context_primitive(1), der::context_primitive(8), der::context_primitive(30)), (0x81, 0x88, 0x9E));
+    let null = [0x05, 0x00];
+    let mut r = Reader::new(&null);
+    assert_eq!(r.optional_any().unwrap().unwrap().tag, tag::NULL);
+    assert_eq!(r.optional_any().unwrap(), None);
+    // An element that is there but broken is an error, not an element left out.
+    assert_eq!(Reader::new(&[0x05]).optional_any(), Err(Error::Truncated));
+    assert_eq!(Reader::new(&[0x04, 0x02, 0xAA]).optional_any(), Err(Error::Truncated));
+}

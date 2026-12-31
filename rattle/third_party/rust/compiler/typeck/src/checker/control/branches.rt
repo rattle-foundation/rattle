@@ -121,12 +121,13 @@ impl<'src> Checker<'src> {
     {
         let mut join = before.join;
         let on_true = self.arrive(&mut join, first);
-        let branches = Branches { join, ..before };
+        let mut branches = Branches { join, ..before };
         self.cx.truncate_names(branches.outer_names);
 
         let Some(source) = otherwise else {
             let second = self.unit(branches.span);
-            return done(self.end_if(branches, condition, on_true, second));
+            let on_false = self.arrive(&mut branches.join, second);
+            return done(self.end_if(branches, condition, on_true, on_false));
         };
         self.expr(
             source,
@@ -150,22 +151,20 @@ impl<'src> Checker<'src> {
         }
         ensures { Builds self.old.cx self.new.cx result }
     {
-        let join = self.weaken(before, second);
-        self.end_if(Branches { join, ..before }, condition, on_true, second)
+        let (join, on_false) = self.arrive_later(before, second);
+        self.end_if(Branches { join, ..before }, condition, on_true, on_false)
     }
 
-    fn end_if(&mut self, branches: Branches, condition: Expr, on_true: Expr, second: Expr) -> Expr
+    fn end_if(&mut self, branches: Branches, condition: Expr, on_true: Expr, on_false: Expr) -> Expr
         requires {
             HasBranches self.old.cx branches
             × HasExpr self.old.cx condition
             × HasExpr self.old.cx on_true
-            × HasExpr self.old.cx second
+            × HasExpr self.old.cx on_false
         }
         ensures { Builds self.old.cx self.new.cx result }
     {
-        let mut join = branches.join;
-        let on_false = self.arrive(&mut join, second);
-
+        let join = branches.join;
         self.is_unreachable = branches.was_unreachable;
         let kind = ExprKind::If(
             condition,
@@ -248,8 +247,7 @@ impl<'src> Checker<'src> {
         requires { HasOpenMatch self.old.cx begun × HasArm self.old.cx arm }
         ensures { Continues self.old.cx self.new.cx result }
     {
-        let mut join = self.weaken(begun.branches, arm.body());
-        let body = self.arrive(&mut join, arm.body());
+        let (join, body) = self.arrive_later(begun.branches, arm.body());
         let arms = self
             .cx
             .fill_arm(begun.arms, Arm::new(arm.pattern(), arm.guard(), body));

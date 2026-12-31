@@ -1,0 +1,17 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The same through `read_line` of standard input.
+
+use std::io;
+
+#[unconfined]
+fn main() -> u8
+    spec { λ run. limited_to (λ _. call_named "read" ∪ call_named "readv" ∪ panics ∪ runs_out_of_heap ∪ maps_pages ∪ unmaps_pages ∪ futexes) this-clauses run }
+{
+    let mut line = String::new();
+    match io::stdin().read_line(&mut line) {
+        Ok(_) => 0,
+        Err(_) => 1,
+    }
+}

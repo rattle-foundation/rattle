@@ -54,6 +54,7 @@ trait id path table parameters parts = item id path None table parameters 0 (
       ghosts = GhostMembers.Absent;
       constants = [];
       final_methods = [];
+      one_of = [];
       inner_bounds = [];
     }))
 
@@ -147,6 +148,7 @@ held = record {
   align = 1;
   footprint = None;
   is_transparent = false;
+  has_c_tag = false;
 }
 
 -- The fields' entries come first, but the bounds' terms do.
@@ -249,5 +251,6 @@ impl_item implements =
         namesakes = [];
         unsized_trait = None;
         wide_heads = [];
+        passing = [];
         witnesses = [];
       }))

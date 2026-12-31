@@ -166,6 +166,14 @@ impl Walk {
         );
         require_well_formed(&mut self.relations, shape, regions);
         require_returned_bounds(&mut self.relations, context, callee, ty, regions);
+        if self.relations.hides_arguments
+            && let (Callee::Function(maker, _), [argument]) = (callee, operands)
+        {
+            let given = self.relations.argument_regions(signature.at(1));
+            let argument = context.function.operand_type(*argument);
+            self.relations
+                .note_future(&context.scope, maker, ty, regions, argument, given);
+        }
         self.note_call(context, callee);
         self.set(context, variable, regions);
     }

@@ -2,6 +2,53 @@
 
 Metrics and health checks for the Rattle back end: counters, gauges and histograms that many threads update without a lock, the text that Prometheus reads, two health questions (alive, ready), and a wrapper that counts and times requests by route. Tracking: [#35](https://github.com/rattle-foundation/rattle/issues/35). Logs belong to [`log`](../log/README.md), and traces are not here.
 
+## A first counter
+
+Count something and print the text that Prometheus reads. With `cargo rattle` installed, take the source of `metrics`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/metrics
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use metrics::Registry;
+
+#[unconfined]
+fn main() -> Result<(), metrics::Error> {
+    let registry = Registry::new();
+    let jobs = registry.counter("jobs_total", "Jobs run.")?;
+    jobs.inc();
+    jobs.add(2);
+    print!("{}", registry.render());
+    Ok(())
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+# HELP jobs_total Jobs run.
+# TYPE jobs_total counter
+jobs_total 3
+# HELP metrics_refused_series_total Label combinations refused because a metric had too many series.
+# TYPE metrics_refused_series_total counter
+metrics_refused_series_total 0
+```
+
+To serve the text over HTTP, see [Who may read it](#who-may-read-it).
+
+## More
+
 ```rust
 use http::router::Router;
 use metrics::{Health, Instrument, Registry};

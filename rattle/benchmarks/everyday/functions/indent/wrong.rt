@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it stops at a tab, as if a tab were no whitespace.
+#[total]
+pub fn indent(text: &str) -> usize
+    ensures { result ≡ specs.leading text.now }
+{
+    let mut spaces = 0;
+    for byte in text.bytes() {
+        if byte != b' ' {
+            return spaces;
+        }
+        spaces += 1;
+    }
+    spaces
+}

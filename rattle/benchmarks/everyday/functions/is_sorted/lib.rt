@@ -1,0 +1,27 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Checks whether a log is in time order.
+///
+/// The contract in words: the answer is true exactly when no earlier timestamp is greater than a later one.
+/// Ties are fine, as are logs with fewer than two entries.
+#[total]
+pub fn is_sorted(times: &[u32]) -> bool
+    ensures ordered {
+        result ≡ true → (i j a b : ℕ) → i < j → get_elem? times.now i ≡ Some a
+            → get_elem? times.now j ≡ Some b → a ≤ b
+    }
+    ensures inversion {
+        result ≡ false → (i : ℕ) × (j : ℕ) × (a : ℕ) × (b : ℕ) × (i < j)
+            × (get_elem? times.now i ≡ Some a) × (get_elem? times.now j ≡ Some b) × (b < a)
+    }
+{
+    for i in 1..times.len() {
+        if times[i - 1] > times[i] {
+            return false;
+        }
+    }
+    true
+}

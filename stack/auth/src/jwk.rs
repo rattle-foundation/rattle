@@ -189,5 +189,28 @@ fn key(jwk: &Value) -> Option<Key> {
     Some(Key { kid, issuer, public })
 }
 
+impl std::fmt::Display for SetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SetError::TooLarge => f.write_str("the key set is too large"),
+            SetError::Malformed => f.write_str("the key set cannot be read"),
+            SetError::NoUsableKey => f.write_str("the key set has no key for RS256 or ES256"),
+        }
+    }
+}
+
+impl std::error::Error for SetError {}
+
+impl std::fmt::Display for SignatureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SignatureError::UnknownKey => f.write_str("no key here has this key id and fits this algorithm"),
+            SignatureError::BadSignature => f.write_str("the signature does not match the key"),
+        }
+    }
+}
+
+impl std::error::Error for SignatureError {}
+
 #[cfg(test)]
 mod tests;

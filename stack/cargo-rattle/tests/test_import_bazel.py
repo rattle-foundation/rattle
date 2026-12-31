@@ -38,6 +38,15 @@ class ImportBazel(unittest.TestCase):
         self.assertFalse(self.manifest.exists())
         return json.loads(out)["crates"], err
 
+    def test_a_keyword_also_excludes_its_clients_but_not_its_neighbours(self):
+        self.library("word", 'rattle_library(name="match")')
+        self.library("draw", 'rattle_library(name="draw", deps=["//word:match"])')
+        self.library("keep", 'rattle_library(name="matches")')
+        crates, err = self.preview()
+        self.assertEqual(set(crates), {"matches"}, err)
+        self.assertIn("//word:match: `match` is a keyword of the language", err)
+        self.assertIn("//draw:draw: //word:match is not an imported library", err)
+
     def test_program_library_and_proofs_stay_where_they_are(self):
         self.put("BUILD.bazel", LOAD + '''
 # rattle_binary(name = "comment")
@@ -125,6 +134,13 @@ open("touched", "w").close()
             self.assertIn(text, err)
         self.assertFalse((self.root / "touched").exists())
         self.assertFalse(self.manifest.exists())
+
+    def test_a_target_with_a_reserved_crate_name_is_skipped(self):
+        self.library("valid", 'rattle_library(name="use_tools")')
+        self.library("other", 'rattle_library(name="use")')
+        crates, err = self.preview()
+        self.assertEqual(set(crates), {"use_tools"})
+        self.assertIn("//other:use", err)
 
     def test_a_package_in_a_folder_called_target_is_named(self):
         self.library("real", 'rattle_library(name="real")')

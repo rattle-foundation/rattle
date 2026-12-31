@@ -43,7 +43,11 @@ submitted values locally. Reset restores the initial signal values.
 An unchanged signal can refuse an edit even when there are no patches.
 The host reconciles the live field with its rendered default, skips
 matching values to keep the caret, and lets the IME finish composing
-before replacing a draft. Ordinary inputs keep their existing behavior.
+before replacing a draft. A refused radio edit restores the group's
+choice wherever its radios are: the whole tree is searched, and a radio
+counts when it has the same form owner and name, so one in another
+fieldset and one that a `form` attribute attaches from outside the form
+are both restored. Ordinary inputs keep their existing behavior.
 
 ## Where the work happens
 
@@ -150,6 +154,7 @@ define("rattle-dial", () => new WebAssembly.Instance(module).exports, {attribute
 | Sends an observed attribute as `ui-attribute` to the app's root element, detail `{name, value}` | The app decides what an attribute means; `value` is `null` once removed |
 | Dispatches each emitted event from itself, bubbling and composed | A page or another app listens as it would to any element |
 | Keeps its app when moved, stops it when removed | A move is a disconnect and a connect in one task |
+| Fires `ui-ready` once the app shows, or `ui-error` with `{message}` when it cannot be loaded or started | A failed element stays empty |
 
 ## The user's languages
 
@@ -271,6 +276,7 @@ mount(document.querySelector("main"), shell.instance.exports);
 | Fetches and compiles its chunk the first time one shows | Nothing of the part loads until it is used |
 | Reuses the compiled chunk with a fresh instance after that | Returning to a route costs no download; its state starts over |
 | Forgets a failed fetch | The next element tries again |
+| Fires `ui-error` when the part cannot be loaded or started | The element stays empty, so the app around it can say so: listen with `data-on-ui-error` on it or around it, and read `message` in the detail |
 | Is keyed by `src`, so another part replaces it | The old part's app stops rather than changing source in place |
 | Takes only a relative path ending in `.wasm`, no `..` | A chunk comes from the app's own site |
 

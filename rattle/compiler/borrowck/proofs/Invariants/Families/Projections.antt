@@ -57,7 +57,7 @@ families-projections-decide_projections = record {
 
 abbrev pub families-projections-find_assumed : goal.families-projections-find_assumed-given {0}
 families-projections-find_assumed = record {
-  loop-assumed = λ now. Grows now.relations-initial.old.tables now.relations.old.tables;
+  loop-relations = λ now. Grows now.relations-initial.old.tables now.relations.old.tables;
 }
 
 abbrev pub families-projections-flows_to : goal.families-projections-flows_to-given {0}

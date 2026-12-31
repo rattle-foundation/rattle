@@ -1,0 +1,23 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: it counts the first differing byte as part of the match.
+#[total]
+pub fn common_prefix(left: &[u8], right: &[u8]) -> usize
+    ensures fits { (result ≤ length left.now) × (result ≤ length right.now) }
+    ensures same { take result left.now ≡ take result right.now }
+    ensures longest {
+        result < length left.now → result < length right.now
+            → get_elem? left.now result ≢ get_elem? right.now result
+    }
+{
+    let end = if left.len() < right.len() { left.len() } else { right.len() };
+    for i in 0..end {
+        if left[i] != right[i] {
+            return i + 1;
+        }
+    }
+    end
+}

@@ -125,6 +125,34 @@ macro_rules! either_pointer {
             }
 
             #[inline]
+            pub fn wrapping_byte_add(self, bytes: usize) -> Self
+                ensures { result ≡ specs.addresses.bytes_away (2 ^ usize_bits) self (pos bytes) }
+            {
+                self.with_addr(wrapping_add(self.addr(), bytes))
+            }
+
+            #[inline]
+            pub fn wrapping_byte_sub(self, bytes: usize) -> Self
+                ensures { result ≡ specs.addresses.bytes_away (2 ^ usize_bits) self (specs.int.negated (pos bytes)) }
+            {
+                self.with_addr(wrapping_sub(self.addr(), bytes))
+            }
+
+            #[inline]
+            pub fn wrapping_byte_offset(self, bytes: isize) -> Self
+                ensures { result ≡ specs.addresses.bytes_away (2 ^ usize_bits) self bytes }
+            {
+                self.with_addr(wrapping_add(self.addr(), truncating_cast(bytes)))
+            }
+
+            #[inline]
+            pub unsafe fn byte_offset(self, bytes: isize) -> Self
+                ensures { result ≡ specs.addresses.bytes_away (2 ^ usize_bits) self bytes }
+            {
+                self.with_addr(wrapping_add(self.addr(), truncating_cast(bytes)))
+            }
+
+            #[inline]
             pub unsafe fn byte_sub(self, bytes: usize) -> Self
                 ensures { result ≡ specs.addresses.bytes_away (2 ^ usize_bits) self (specs.int.negated (pos bytes)) }
             {

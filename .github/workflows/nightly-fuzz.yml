@@ -1,7 +1,8 @@
 # Random programs against rustc, once a night, on GitHub's free runners (public repositories pay nothing for them, 4 CPUs and
 # 16 GB each): 12 jobs on Linux and 3 on Windows, each with a range of seeds that follows from the date, so that every night
 # tries programs that no night tried before. The newest published release builds them (`tools/fuzz/run.py`, one build in four
-# with -O3). A difference makes the run red and the summary names its seeds; the program is not kept or shown
+# with -O3). Linux shards also interpret one in eight with library MIR made from the sources in that release.
+# A difference makes the run red and the summary names its seed range; the program is not kept or shown
 # (a difference in a build with proofs may be a fault of the proof checker: docs/ci.md, SECURITY.md).
 #
 # It gives way: if 4 or more runs of other workflows wait for a runner when it starts (and again while it runs), it stops with a
@@ -111,7 +112,7 @@ jobs:
           URL: ${{ needs.gate.outputs.linux_url }}
           SHA256: ${{ needs.gate.outputs.linux_sha256 }}
         run: python3 -B tools/ci/free_night.py install --url "$URL" --sha256 "$SHA256" --out "$RUNNER_TEMP/rattle" --github-output "$GITHUB_OUTPUT"
-      - name: Build random programs with rustc and with the release, and compare
+      - name: Compare the release's builds and interpreter with rustc
         env:
           BUILD: ${{ steps.package.outputs.build }}
           INDEX: ${{ matrix.index }}
@@ -128,7 +129,7 @@ jobs:
           name: fuzz-result-${{ matrix.index }}
           path: ${{ runner.temp }}/out/result.json
           retention-days: 14
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   fuzz-windows:
     name: fuzz, Windows, shard ${{ matrix.index }}

@@ -3,10 +3,13 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod Hash {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌-◌
+from Prim.Native.Nat use max, ◌-◌, ◌≤◌
 from Rattle.elaborate.crate.given {𝓁} use
-    derived-hash-impl-Method-hash_fields-given, derived-hash-impl-Method-hash_variants-given
+    derived-hash-impl-Method-hash_fields-given, derived-hash-impl-Method-hash_variants-given,
+    derived-hash-impl-Method-picked_by_variant-given
+from Rattle.elaborate.specs.Internal.Deriving use HasThis
 from Rattle.elaborate.specs.Internal.Drafting use Keeps
+from Rattle.elaborate.specs.Internal.Ends use ty_end
 from Rattle.elaborate.specs.Internal.Typing use Extends, Fits
 use Rattle.goal_lemmas.specs.Loops as loops
 from std.Path use ◌≡◌
@@ -28,4 +31,18 @@ derived-hash-impl-Method-hash_variants = record {
         × (now.self.old.this ≡ now.self-initial.old.this)
         × Extends now.cx-initial.old.types now.cx.old.types
         × Fits now.cx.old.types now.self.old.draft;
+}
+
+abbrev pub derived-hash-impl-Method-picked_by_variant :
+    derived-hash-impl-Method-picked_by_variant-given {0}
+derived-hash-impl-Method-picked_by_variant = record {
+  loop-variant = λ now.
+      loops.Ranged now.variant-initial
+        (λ at. now.variant-initial ≤ now.variant-end → at ≤ now.variant-end) now.variant
+        λ variant-at.
+          Keeps now.self-initial.old.draft now.self.old.draft
+          × HasThis now.self.old
+          × (now.self.old.this ≡ now.self-initial.old.this)
+          × (now.self.old.draft.terms
+              ≤ max now.self-initial.old.draft.terms (ty_end now.number));
 }

@@ -1,0 +1,43 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "app": {
+   "allocator": [
+    "Global-impl-Clone-clone",
+    "Global-impl-Clone-clone_in_bulk",
+    "fits_in_dyn",
+    "fits_in_heap",
+    "has_room",
+    "impl-Allocator-for-A-allocate",
+    "impl-Allocator-for-A-deallocate",
+    "impl-Allocator-for-Global-allocate",
+    "impl-Allocator-for-Global-deallocate"
+   ],
+   "app": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`allocator`, `app`"
+ ],
+ "proved_run": {
+  "status": 1,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 1,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "697c2f17fdc73489b8a471c004467de567743540ca8c79557b3ac6e01e006f47"
+}

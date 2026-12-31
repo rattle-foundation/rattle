@@ -171,10 +171,13 @@ pub from Rattle.typeck.crate.invariants.Checker.Methods.Missing {𝓁} use
 pub from Rattle.typeck.crate.invariants.Checker.Methods.Objects {𝓁} use
     checker-methods-objects-any_is_indirect, checker-methods-objects-has_indirect_argument,
     checker-methods-objects-has_other_self, checker-methods-objects-impl-Checker-src-dyn_arguments,
+    checker-methods-objects-impl-Checker-src-innermost_dyn,
     checker-methods-objects-names_inherited, checker-methods-objects-names_self_after,
     checker-methods-objects-typed_bindings
 pub from Rattle.typeck.crate.invariants.Checker.Methods.Opening {𝓁} use
     checker-methods-opening-impl-Checker-src-passes_hidden_type
+pub from Rattle.typeck.crate.invariants.Checker.Methods.Passed {𝓁} use
+    checker-methods-passed-impl-Checker-src-note_unsized_impls
 pub from Rattle.typeck.crate.invariants.Checker.Methods.Probing {𝓁} use
     checker-methods-probing-impl-Checker-src-only_form,
     checker-methods-probing-impl-Checker-src-probe_forms,
@@ -187,10 +190,15 @@ pub from Rattle.typeck.crate.invariants.Checker.Methods.Upcasts {𝓁} use
     checker-methods-upcasts-impl-Checker-narrowed, checker-methods-upcasts-impl-Checker-only_fit
 pub from Rattle.typeck.crate.invariants.Checker.Operators.Comparisons {𝓁} use
     checker-operators-comparisons-impl-Checker-src-is_any_of,
-    checker-operators-comparisons-impl-Checker-src-may_have_mixed_order,
+    checker-operators-comparisons-impl-Checker-src-may_be_mixed,
+    checker-operators-comparisons-impl-Checker-src-sole_ordered,
     checker-operators-comparisons-impl-Checker-src-without_references
 pub from Rattle.typeck.crate.invariants.Checker.Operators.Comparisons.Late {𝓁} use
-    checker-operators-comparisons-late-impl-Checker-settle_comparisons
+    checker-operators-comparisons-late-impl-Checker-behind_references,
+    checker-operators-comparisons-late-impl-Checker-compared_parts,
+    checker-operators-comparisons-late-impl-Checker-settle_comparisons,
+    checker-operators-comparisons-late-impl-Checker-settle_comparisons_of,
+    checker-operators-comparisons-late-impl-Checker-settle_each
 pub from Rattle.typeck.crate.invariants.Checker.Operators.Discriminants {𝓁} use
     checker-operators-discriminants-are_consecutive,
     checker-operators-discriminants-impl-Checker-discriminant_of
@@ -267,6 +275,10 @@ pub from Rattle.typeck.crate.invariants.Message.Projections {𝓁} use
     message-projections-segments
 pub from Rattle.typeck.crate.invariants.Sleepers {𝓁} use sleepers-impl-Sleepers-wake_on
 pub from Rattle.typeck.crate.invariants.Tree.Closed {𝓁} use
-    tree-closed-impl-ClosedTree-a-find_addressed, tree-closed-impl-ClosedTree-a-root_of,
-    tree-closed-impl-ClosedTree-a-written, tree-closed-impl-ClosedTree-a-written_instance,
-    tree-closed-impl-ClosedTree-a-written_type
+    tree-closed-impl-ClosedTree-a-add_fields, tree-closed-impl-ClosedTree-a-add_operands,
+    tree-closed-impl-ClosedTree-a-add_statements, tree-closed-impl-ClosedTree-a-borrowed_in,
+    tree-closed-impl-ClosedTree-a-find_addressed, tree-closed-impl-ClosedTree-a-is_exposed,
+    tree-closed-impl-ClosedTree-a-is_same_place, tree-closed-impl-ClosedTree-a-is_within,
+    tree-closed-impl-ClosedTree-a-names, tree-closed-impl-ClosedTree-a-parts_of,
+    tree-closed-impl-ClosedTree-a-root_of, tree-closed-impl-ClosedTree-a-written,
+    tree-closed-impl-ClosedTree-a-written_instance, tree-closed-impl-ClosedTree-a-written_type

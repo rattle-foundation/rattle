@@ -1,0 +1,58 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Bytes as words (`from_be_bytes`), and the bits of `zero_mask`.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.mont.specs use big_endian
+from native.Bits use bit_or-lt-two-pow, bit_or-zero, le-bit_or_left, le-bit_or_right
+from native.List use get_elem?, length
+from native.Nat use mod-eq_of_lt
+from std.List use List, [], ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What indexing gave, from the index k on.
+abbrev pub Reads : List ℕ → ℕ → List ℕ → Type 0
+Reads A k [] = Unit {0}
+Reads A k (b ∷ B) = (get_elem? A k ≡ some b) × Reads A (suc k) B
+
+shifted : (x : ℕ) (A : List ℕ) (k : ℕ) (B : List ℕ) → Reads (x ∷ A) (suc k) B → Reads A k B
+unfolding get_elem?
+shifted x A k [] r = tt
+shifted x A k (b ∷ B) r = (r.0, shifted x A (suc k) B r.1)
+
+-- A list is the one that indexing read, if both are as long.
+pub listed : (A B : List ℕ) → length A ≡ length B → Reads A 0 B → A ≡ B
+unfolding get_elem? length
+listed [] [] n r = refl
+listed [] (b ∷ B) n r = absurd (omega n)
+listed (a ∷ A) [] n r = absurd (omega n)
+listed (a ∷ A) (b ∷ B) n r =
+    let head : a ≡ b = some-injective a b r.0 in
+    let tail : A ≡ B = listed A B (omega n) (shifted a A 0 B r.1) in
+    rw (head, tail) refl
+
+-- 32 bytes, the most significant first, as four words of 64 bits.
+pub big-endian-words : (c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15 c16 c17 c18 c19 c20 c21 c22 c23 c24 c25 c26 c27 c28 c29 c30 c31 : ℕ)
+    → big_endian [ c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31 ]
+      ≡ (c7 + 256 * (c6 + 256 * (c5 + 256 * (c4 + 256 * (c3 + 256 * (c2 + 256 * (c1 + 256 * (c0)))))))) * 2 ^ 192 + (c15 + 256 * (c14 + 256 * (c13 + 256 * (c12 + 256 * (c11 + 256 * (c10 + 256 * (c9 + 256 * (c8)))))))) * 2 ^ 128
+        + (c23 + 256 * (c22 + 256 * (c21 + 256 * (c20 + 256 * (c19 + 256 * (c18 + 256 * (c17 + 256 * (c16)))))))) * 2 ^ 64 + (c31 + 256 * (c30 + 256 * (c29 + 256 * (c28 + 256 * (c27 + 256 * (c26 + 256 * (c25 + 256 * (c24))))))))
+big-endian-words c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15 c16 c17 c18 c19 c20 c21 c22 c23 c24 c25 c26 c27 c28 c29 c30 c31 = omega
+
+pub zero-bits : (x n z : ℕ) → x < 2 ^ 64 → n ≡ (2 ^ 64 - x) % 2 ^ 64
+    → z ≡ (bit_or x n / 2 ^ 63 + 2 ^ 64 - 1) % 2 ^ 64
+    → (x ≡ 0 → z ≡ 2 ^ 64 - 1) × ((x ≡ 0 → ⊥) → z ≡ 0)
+zero-bits x n z small negated is =
+    ( λ none.
+        let n-is : n ≡ 0 = negated ∙ ap (λ v. (2 ^ 64 - v) % 2 ^ 64) none in
+        let or-is : bit_or x n ≡ 0 = ap (λ v. bit_or v n) none ∙ ap (λ v. bit_or 0 v) n-is ∙ bit_or-zero 0 in
+        is ∙ ap (λ v. (v / 2 ^ 63 + 2 ^ 64 - 1) % 2 ^ 64) or-is
+    , λ other.
+        let positive : 0 < x = omega (λ (none : x ≡ 0). other none) in
+        let n-is : n ≡ 2 ^ 64 - x = negated ∙ mod-eq_of_lt (omega positive) in
+        let n-small : n < 2 ^ 64 = omega (n-is, positive) in
+        let top : bit_or x n < 2 ^ 64 = bit_or-lt-two-pow 64 x n small n-small in
+        let one : bit_or x n / 2 ^ 63 ≡ 1 =
+          omega (top, le-bit_or_left x n, le-bit_or_right x n, n-is, small, positive) in
+        is ∙ ap (λ v. (v + 2 ^ 64 - 1) % 2 ^ 64) one )

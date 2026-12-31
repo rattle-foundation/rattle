@@ -5,9 +5,9 @@
 //! No test here depends on who is faster: the clients send more than they are answered for, before the server can
 //! close or in greater number than the socket holds.
 
-use super::{answers, exchange, router, status, streams};
+use super::{answers, exchange, router, status, streams, undated};
 use crate::asynch::{drain, Gate};
-use crate::{accept_connections, discard, AsyncConfig, Call, Drain, Handler, Patience, Server, Shared, Stopper};
+use crate::{accept_connections, discard, AsyncConfig, Call, Drain, Handler, Next, Patience, Server, Shared, Stopper};
 use crate::{DRAIN_TIME, IDLE_TICK, MAX_BODY, MAX_CONNECTIONS, MAX_DRAIN, MAX_DRAINS, MAX_REQUESTS};
 use http::response::Response;
 use http::router::Router;
@@ -76,7 +76,7 @@ fn connect(address: SocketAddr) -> TcpStream {
 fn whole(client: &mut TcpStream, what: &str) -> String {
     let mut out = Vec::new();
     let end = client.read_to_end(&mut out);
-    let out = String::from_utf8_lossy(&out).into_owned();
+    let out = undated(&String::from_utf8_lossy(&out));
     assert!(end.is_ok(), "{what}: {end:?} after {out:?}");
     out
 }
@@ -194,9 +194,9 @@ fn accept_all(server: &Server, streams: Vec<TcpStream>, last: &dyn Fn(&Shared)) 
             io::Error::other("the script is done")
         })
     };
-    fn spawn(job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    fn spawn(job: Box<dyn FnOnce() + Send>) -> io::Result<Next> {
         std::thread::spawn(job);
-        Ok(())
+        Ok(Next::Accept)
     }
     let patience = Patience { wait: Duration::ZERO, failures: 5 };
     let started = Instant::now();
@@ -419,4 +419,45 @@ fn a_drain_of_the_async_mode_ends_at_its_limits_at_a_stop_and_at_a_cut() {
     let _ = drained(0, false, Drain::new(Duration::from_millis(100), MAX_DRAIN), quiet);
     let _ = drained(0, true, patient(MAX_DRAIN), quiet);
     let _ = drained(0, false, patient(MAX_DRAIN), |gate| gate.cut());
+}
+
+#[test]
+fn a_stop_that_was_asked_for_keeps_serving_while_it_drains_and_then_stops() {
+    for up in both(&plain) {
+        let (ask, asked) = channel::<()>();
+        let begun = Arc::new(AtomicBool::new(false));
+        let (stopper, seen, address) = (up.stopper.clone(), Arc::clone(&begun), up.address);
+        let drain = Duration::from_secs(1);
+        let end = std::thread::spawn(move || {
+            let report = stopper.stop_after(
+                || asked.recv().map_err(io::Error::other),
+                drain,
+                Duration::from_secs(5),
+                || seen.store(true, Ordering::SeqCst),
+            );
+            (report.unwrap(), Instant::now())
+        });
+        let mut client = connect(address);
+        client.write_all(LAST).unwrap();
+        assert!(whole(&mut client, up.mode).starts_with("HTTP/1.1 200"), "{}", up.mode);
+        assert!(!begun.load(Ordering::SeqCst), "{}: begun before anybody asked", up.mode);
+        let at = Instant::now();
+        ask.send(()).unwrap();
+        wait_for("the drain did not begin", || begun.load(Ordering::SeqCst));
+        // While it drains, a new client is still served.
+        let mut client = connect(address);
+        client.write_all(LAST).unwrap();
+        assert!(whole(&mut client, up.mode).starts_with("HTTP/1.1 200"), "{}", up.mode);
+        let (report, done) = end.join().unwrap();
+        assert_eq!(report.cut_off, 0, "{}", up.mode);
+        assert!(done - at >= drain, "{}: stopped after {:?}", up.mode, done - at);
+        assert!(up.stopper.is_stopping(), "{}", up.mode);
+    }
+}
+
+#[test]
+fn a_wait_that_fails_stops_nothing() {
+    let [up, _] = both(&plain);
+    let failed = up.stopper.stop_after(|| Err::<(), _>(io::Error::other("no")), Duration::ZERO, Duration::ZERO, || panic!("begun"));
+    assert!(failed.is_err() && !up.stopper.is_stopping());
 }

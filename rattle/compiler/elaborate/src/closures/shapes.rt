@@ -10,6 +10,7 @@ ghost { from Rattle.elaborate.specs.Internal.Typing use Extends, HasCaptures, Ha
 ghost { from Rattle.elaborate.types use context-questions-Question as Question };
 
 mod arguments;
+pub(crate) mod results;
 
 use crate::closures::captures::Captures;
 use crate::closures::{inferred, inherited_arguments};
@@ -246,6 +247,7 @@ fn with_call(cx: &mut Context<'_>, closure: Ty, dropped: Shape, signature: Ty) -
         parts.push(unbound(cx, part, dropped.lifetime_count, &mut next));
     }
     arguments::tie_to_future(cx, closure, dropped.lifetime_count, &mut parts);
+    results::tie_to_arguments(cx, closure, &mut parts);
 
     let Some((&result, parameters)) = parts.split_first() else {
         cx.wrong_shape();

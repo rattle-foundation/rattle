@@ -508,6 +508,46 @@ fn rejects_such_a_pattern_in_text_that_never_names_the_module() {
     assert!(error.message().contains("binds a variable"), "{error:?}");
 }
 
+/// Checks a claim beside a generated module of a program's types, with an enum `Shape` and an item `limit`.
+fn check_beside_types(cases: &str) -> Result<Vec<u8>, Error> {
+    let types = path(&["Host", "types"]);
+    let shape = || Term::global(types.clone(), "Shape");
+    let mut constructors = Fields::default();
+    constructors.push("Dot", shape());
+    constructors.push("Line", shape());
+
+    let mut module = Module::default();
+    let ty = |text| Term::snippet(text, 0, NO_LOCATION, "");
+    module.define("Shape", ty("Type 0"), Term::Data(constructors), false, NO_LOCATION);
+    module.define("limit", ty("Type 1"), ty("Type 0"), false, NO_LOCATION);
+
+    let text = format!("elim types.Shape.Dot [ {cases} ]");
+    let mut user = Module::default();
+    user.use_module(types.clone());
+    let claim = Term::snippet(&text, 0, CLAIM, "");
+    user.define("claim", ty("Type 1"), claim, false, CLAIM);
+
+    let mut project = Project::default();
+    project.add_module(&types, module);
+    project.add_module(&path(&["Host", "contracts"]), user);
+    check(project, "types")
+}
+
+#[test]
+fn rejects_a_pattern_named_like_an_item_of_the_program() {
+    check_beside_types("types.Shape.Dot ↦ Type 0 | other ↦ Type 0").unwrap();
+    check_beside_types("types.Shape.Dot ↦ Type 0 | types.Shape.Line ↦ Type 0").unwrap();
+    check_beside_types("types.Shape.Dot ↦ Type 0 | types.Line ↦ Type 0").unwrap();
+
+    // Each would match `Line` and all others.
+    for (name, written) in [("Line", "types.Line"), ("limit", "types.limit")] {
+        let cases = format!("types.Shape.Dot ↦ Type 0 | {name} ↦ Type 0");
+        let error = check_beside_types(&cases).unwrap_err();
+        assert!(error.message().contains(written), "{error:?}");
+        assert_eq!(error.location_id(), CLAIM);
+    }
+}
+
 /// Checks a file beside a generated type, which has a constructor of two fields and one of none.
 /// Another generated module uses the library `specs`.
 fn check_passing_on(library: &str, line: &str) -> Result<Vec<u8>, Error> {

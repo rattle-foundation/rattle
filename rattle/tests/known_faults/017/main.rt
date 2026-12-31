@@ -1,0 +1,8 @@
+#![dialect(Rust)]
+trait Name { fn name() -> u8; }
+impl Name for u8 { fn name() -> u8 { 1 } }
+impl Name for u8 as Two { fn name() -> u8 { 2 } }
+trait Run<T> { fn run() -> u8; }
+impl<T: Name> Run<T> for bool { fn run() -> u8 { T::name() } }
+fn f<T: Name>() -> u8 where bool: Run<T> { <bool as Run<T>>::run() * 10 + T::name() }
+fn main() -> u8 { f::<Two>() }

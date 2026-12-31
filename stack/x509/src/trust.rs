@@ -43,6 +43,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tls::client::{CertError, CertVerifier, Presented, ServerName};
+use tls::pem::PemError;
 
 use crate::algorithm::{Curve, PublicKey};
 use crate::error::Error;
@@ -67,13 +68,16 @@ pub enum RootsError {
     NotACertificate(Error),
     /// The set has `MAX_ROOTS` already.
     TooMany,
+    /// A PEM text with no certificate, or with a block that cannot be read: what is wrong with it.
+    Pem(&'static str),
 }
 
 impl std::fmt::Display for RootsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RootsError::NotACertificate(e) => write!(f, "a root that is not a certificate: {}", e.text()),
+            RootsError::NotACertificate(e) => write!(f, "a root that is not a certificate in DER form: {}", e.text()),
             RootsError::TooMany => write!(f, "more than {MAX_ROOTS} roots"),
+            RootsError::Pem(why) => write!(f, "no roots from the PEM text: {why}"),
         }
     }
 }
@@ -117,6 +121,22 @@ impl Roots {
             roots.add_der(der)?;
         }
         Ok(roots)
+    }
+
+    /// A set of every `CERTIFICATE` block of a PEM text, such as the `ca.pem` that `openssl` writes. Blocks of
+    /// other kinds are skipped. All or nothing: a text with no certificate, a block that cannot be read and a
+    /// certificate that `add_der` refuses are each the error, and no set is made.
+    pub fn from_pem(text: &str) -> Result<Roots, RootsError> {
+        let blocks = tls::pem::certificates(text).map_err(|why| {
+            RootsError::Pem(match why {
+                PemError::NoBlock(_) => "no CERTIFICATE block",
+                PemError::BadBlock(why) | PemError::BadDer(why) => why,
+                PemError::BadBase64 => "a PEM body is not strict base64",
+                PemError::TooBig => "a PEM block is larger than 16 MiB",
+                _ => "not certificates",
+            })
+        })?;
+        Roots::from_der(blocks.iter().map(Vec::as_slice))
     }
 
     pub fn len(&self) -> usize {

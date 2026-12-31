@@ -1,0 +1,29 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Words {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.cli.crate.needs {𝓁} as goal
+from Rattle.cli.crate.proofs.Words use line_steps
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
+
+pub words-words_of-returns-in_0 : goal.words-words_of-returns-in_0-goal
+words-words_of-returns-in_0 known = grind (usual, line_steps)
+
+pub words-words_of-returns-in_13 : goal.words-words_of-returns-in_13-goal
+words-words_of-returns-in_13 known = grind (usual, line_steps)
+
+pub words-words_of-returns-then-is_empty : goal.words-words_of-returns-then-is_empty-goal
+words-words_of-returns-then-is_empty known = grind (usual, line_steps)
+
+pub words-words_of-returns-else-from_utf8 : goal.words-words_of-returns-else-from_utf8-goal
+words-words_of-returns-else-from_utf8 known = grind (usual, line_steps)
+
+pub words-words_of-loop-byte-preserved : goal.words-words_of-loop-byte-preserved-goal
+words-words_of-loop-byte-preserved known = grind (usual, line_steps)
+
+pub words-words_of-returns-else-from_utf8-2 : goal.words-words_of-returns-else-from_utf8-2-goal
+words-words_of-returns-else-from_utf8-2 known = grind (usual, line_steps)
+
+pub words-words_of-returns : goal.words-words_of-returns-goal
+words-words_of-returns known = grind (usual, line_steps)

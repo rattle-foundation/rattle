@@ -151,6 +151,8 @@ fn shape_from_parts(relations: &mut Relations, scope: &Scope<'_>, ty: Ty) -> Sha
 {
     let shape = if is_closed(relations, scope, ty) {
         Shape::closed()
+    } else if relations.is_hiding(scope, scope.table.head_at(ty)) {
+        hidden_shape(relations, scope, ty)
     } else if let &[part] = scope.table.children_at(ty) {
         let shape = relations.known_shape(scope, part);
         relations
@@ -163,6 +165,23 @@ fn shape_from_parts(relations: &mut Relations, scope: &Scope<'_>, ty: Ty) -> Sha
     };
     relations.tables.set_entry(ty, Entry::Type(shape));
     shape
+}
+
+/// That of a returned `impl Trait` which has to be read as a generic associated type.
+#[cold]
+fn hidden_shape(relations: &mut Relations, scope: &Scope<'_>, ty: Ty) -> Shape
+    requires { Has scope.now.table.now ty }
+    ensures grows { Grows relations.old.tables relations.new.tables }
+    ensures valid { IsShape relations.new.tables result }
+{
+    let mut shapes = SmallVec::new();
+    add_known_shapes(relations, scope, scope.table.children_at(ty), &mut shapes);
+    let usual = relations.tables.compound(scope, ty, shapes.as_slice());
+    let Head::Named(id) = scope.table.head_at(ty) else {
+        return usual;
+    };
+    let family = relations.own_family(scope, id, ty);
+    relations.tables.behind_family(usual, family)
 }
 
 #[inline]

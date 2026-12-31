@@ -330,6 +330,7 @@ pub const ACCEPTED: &[(&str, &str)] = &[
     ("stmt-macro-rules-in-fn", "fn f() { macro_rules! m { () => {} } }"),
     ("stmt-extern-in-fn", "fn f() { extern \"C\" { fn g(); } }"),
     ("stmt-impl-in-fn", "fn f() { impl S { fn g() {} } }"),
+    ("stmt-async-extern-fn-in-fn", "fn f() { async extern \"C\" fn g() {} async unsafe extern \"C\" fn h() {} }"),
     ("stmt-unsafe-fn-in-fn", "fn f() { unsafe fn g() {} unsafe impl T for S {} unsafe trait T {} }"),
     ("stmt-async-fn-in-fn", "fn f() { async fn g() {} const fn h() {} extern \"C\" fn i() {} pub fn j() {} }"),
     ("stmt-use-in-fn", "fn f() { use a::b; use a::{c, d}; }"),

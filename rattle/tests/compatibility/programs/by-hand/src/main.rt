@@ -1,0 +1,11 @@
+#[total]
+pub fn max(x: u8, y: u8) -> u8
+    ensures { result ≡ specs.larger x y }
+{
+    if x < y { y } else { x }
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", max(200, 100));
+}

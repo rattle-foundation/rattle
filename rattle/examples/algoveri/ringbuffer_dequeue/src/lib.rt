@@ -23,6 +23,7 @@ impl<T: Copy + Drop> RingBuffer<T> {
         ensures sized_after { length self.new.data ≡ self.new.capacity }
         ensures fits_after { self.new.len ≤ self.new.capacity }
         ensures head_after { self.new.head < self.new.capacity }
+        ensures capacity { self.new.capacity ≡ self.old.capacity }
         ensures front {
             item_at (view self.old.data self.old.head self.old.len) 0 ≡ Some (Some result)
         }

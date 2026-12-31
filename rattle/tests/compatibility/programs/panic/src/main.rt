@@ -1,0 +1,8 @@
+#![dialect(Rust)]
+
+fn main() {
+    let items = vec![1, 2, 3];
+    println!("before");
+    let index = items.iter().sum::<usize>();
+    println!("{}", items[index]);
+}

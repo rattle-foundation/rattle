@@ -49,6 +49,15 @@ impl Bits {
         self.put(reversed, len);
     }
 
+    /// The bytes of the last block written. When it is not the stream's last, the header of an empty stored
+    /// block follows it, so that a sync flush ends where its `00 00 ff ff` would begin.
+    pub(crate) fn end(mut self, last: bool) -> Vec<u8> {
+        if !last {
+            self.put(0, 3);
+        }
+        self.finish()
+    }
+
     pub(crate) fn finish(mut self) -> Vec<u8> {
         let bytes = self.n.div_ceil(8) as usize;
         self.out.extend_from_slice(&self.acc.to_le_bytes()[..bytes]);
@@ -340,10 +349,10 @@ pub(crate) fn fixed_size_bits(freqs: &Frequencies) -> u64 {
     bits
 }
 
-/// All of the tokens as one last block with the fixed codes.
-fn fixed_block(tokens: &[u32]) -> Vec<u8> {
+/// All of the tokens as one block with the fixed codes.
+fn fixed_block(tokens: &[u32], last: bool) -> Vec<u8> {
     let mut bits = Bits::new(tokens.len() / 2 + 8);
-    bits.put(1, 1); // the last block
+    bits.put(u32::from(last), 1);
     bits.put(1, 2); // fixed codes
     for &token in tokens {
         if is_match(token) {
@@ -363,24 +372,27 @@ fn fixed_block(tokens: &[u32]) -> Vec<u8> {
     }
     let (code, bits_len) = fixed(256);
     bits.code(code, bits_len);
-    bits.finish()
+    bits.end(last)
 }
 
 /// `data` as stored blocks: each a 3-bit header, padding to a byte, the
 /// length and its complement, then the bytes as they are.
-fn stored_blocks(data: &[u8]) -> Vec<u8> {
+fn stored_blocks(data: &[u8], last: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 5 * (data.len() / MAX_STORED + 1));
     let mut pieces: Vec<&[u8]> = data.chunks(MAX_STORED).collect();
     if pieces.is_empty() {
         pieces.push(&[]);
     }
-    let last = pieces.len() - 1;
+    let end = pieces.len() - 1;
     for (i, piece) in pieces.into_iter().enumerate() {
-        out.push(u8::from(i == last)); // BFINAL, then BTYPE 00, then padding
+        out.push(u8::from(last && i == end)); // BFINAL, then BTYPE 00, then padding
         let len = piece.len() as u16;
         out.extend_from_slice(&len.to_le_bytes());
         out.extend_from_slice(&(!len).to_le_bytes());
         out.extend_from_slice(piece);
+    }
+    if !last {
+        out.push(0x00); // the header of the empty stored block, and its padding
     }
     out
 }
@@ -391,8 +403,18 @@ fn stored_blocks(data: &[u8]) -> Vec<u8> {
 /// worked out in bits from the symbol counts, and only the winning form is
 /// written.
 pub fn deflate(data: &[u8]) -> Vec<u8> {
+    blocks(data, true)
+}
+
+/// `data` as `deflate` writes it, but with no final block, ended by the header of an empty stored block: a sync
+/// flush without its last four bytes, `00 00 ff ff`. What a WebSocket message is (RFC 7692 section 7.2.1).
+pub fn deflate_sync(data: &[u8]) -> Vec<u8> {
+    blocks(data, false)
+}
+
+fn blocks(data: &[u8], last: bool) -> Vec<u8> {
     if data.is_empty() {
-        return vec![0x03, 0x00];
+        return if last { vec![0x03, 0x00] } else { vec![0x00] };
     }
     let tokens = tokenize(data);
     let mut freqs = Frequencies::new();
@@ -408,9 +430,9 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
 
     // When the dynamic block is shorter than both others, write only it.
     if dynamic_len < fixed_len && dynamic_len < stored_len {
-        return crate::dynamic::dynamic_block(&tokens, &tables);
+        return crate::dynamic::dynamic_block(&tokens, &tables, last);
     }
 
-    let fixed = fixed_block(&tokens);
-    if fixed.len() <= stored_len { fixed } else { stored_blocks(data) }
+    let fixed = fixed_block(&tokens, last);
+    if fixed.len() <= stored_len { fixed } else { stored_blocks(data, last) }
 }

@@ -46,6 +46,19 @@ impl Count {
     }
 }
 
+/// The width or the precision that an argument gives. As in Rust, none is over 65,535.
+#[inline]
+#[track_caller]
+pub(super) fn from_argument(count: &usize) -> usize
+    ensures { result ≡ count.now }
+    panics_only_if { 65535 < count.now }
+{
+    if *count > 65535 {
+        core::panicking::abort("Formatting argument out of range");
+    }
+    *count
+}
+
 /// The alignment, and whether zeros pad a number, in one byte.
 #[derive(Clone, Copy)]
 pub(super) struct Placing {

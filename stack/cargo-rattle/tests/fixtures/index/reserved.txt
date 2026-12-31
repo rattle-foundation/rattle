@@ -1,8 +1,6 @@
 access
 alloc
 antt
-arena
-bump
 cargo
 core
 global

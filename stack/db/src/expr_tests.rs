@@ -22,7 +22,7 @@ fn text(t: &str) -> Value {
 fn run(tables: &mut Tables, sql: &str) -> Result<Output, String> {
     let (statement, wanted) = parse::parse(sql)?;
     assert_eq!(wanted, 0, "{sql}");
-    engine::run(tables, &statement, &[])
+    engine::run(tables, &statement, &[]).map_err(|e| e.to_string())
 }
 
 fn rows(tables: &mut Tables, sql: &str) -> Vec<Vec<Value>> {
@@ -82,4 +82,40 @@ fn sum_and_avg_over_a_concat_are_refused_whatever_the_rows_hold() {
     run(&mut t, "INSERT INTO n VALUES (1), (2)").unwrap();
     assert!(run(&mut t, "SELECT sum(x || 'x') FROM n").unwrap_err().contains("can't take text"));
     assert_eq!(rows(&mut t, "SELECT sum(x + 1) FROM n"), vec![vec![int(5)]]);
+}
+
+// ---- what a comparison with SQLite found ---------------------------------
+
+#[test]
+fn is_null_is_asked_of_a_whole_comparison() {
+    let mut t = sale();
+    assert_eq!(rows(&mut t, "SELECT count(*) FROM sale WHERE amount > 6 IS NULL"), vec![vec![int(1)]]);
+    assert_eq!(rows(&mut t, "SELECT count(*) FROM sale WHERE amount > 6 IS NOT NULL"), vec![vec![int(4)]]);
+    assert_eq!(rows(&mut t, "SELECT count(*) FROM sale WHERE NOT amount = 5 IS NULL"), vec![vec![int(4)]]);
+    assert_eq!(rows(&mut t, "SELECT count(*) FROM sale WHERE amount IS NULL IS NOT NULL"), vec![vec![int(5)]]);
+    // However long the chain, it is refused before it is deep enough to matter.
+    let chain = format!("SELECT region FROM sale WHERE amount{}", " IS NULL".repeat(10_000));
+    assert!(run(&mut t, &chain).unwrap_err().contains("deeper"));
+}
+
+#[test]
+fn a_group_by_expression_may_stand_in_a_larger_one() {
+    let mut t = sale();
+    assert_eq!(
+        rows(&mut t, "SELECT amount / 10 IS NULL, count(*) FROM sale GROUP BY amount / 10 HAVING amount / 10 + 1 > 1 ORDER BY - (amount / 10)"),
+        vec![vec![int(0), int(1)], vec![int(0), int(1)]]
+    );
+    assert_eq!(rows(&mut t, "SELECT region || '!' || region FROM sale GROUP BY region LIMIT 1"), vec![vec![text("east!east")]]);
+    // A column outside the expression is still refused.
+    let why = run(&mut t, "SELECT amount / 10 + amount FROM sale GROUP BY amount / 10").unwrap_err();
+    assert!(why.contains("column amount must be in GROUP BY"), "{why}");
+}
+
+#[test]
+fn group_by_a_number_alone_is_refused() {
+    // To SQL it is a column of the SELECT list, by its place; here it would be one group, silently.
+    let mut t = sale();
+    for sql in ["SELECT count(*) FROM sale GROUP BY 1", "SELECT region, count(*) FROM sale GROUP BY region, 2", "SELECT count(*) FROM sale GROUP BY NULL"] {
+        assert!(run(&mut t, sql).unwrap_err().contains("not by a constant"), "{sql}");
+    }
 }

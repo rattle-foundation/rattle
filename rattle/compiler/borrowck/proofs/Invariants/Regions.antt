@@ -9,6 +9,7 @@ pub mod Shapes
 pub mod Renaming
 pub mod Open
 pub mod Noting
+pub mod Hidden
 pub mod Compounds
 from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
 use Rattle.borrowck.crate.given {𝓁} as goal

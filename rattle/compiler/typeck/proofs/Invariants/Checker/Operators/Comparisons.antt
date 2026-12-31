@@ -18,10 +18,16 @@ checker-operators-comparisons-impl-Checker-src-is_any_of = record {
         Grows now.self-initial.old.cx now.self.old.cx × All (HasArm now.self.old.cx) now.arms;
 }
 
-abbrev pub checker-operators-comparisons-impl-Checker-src-may_have_mixed_order :
-    goal.checker-operators-comparisons-impl-Checker-src-may_have_mixed_order-given {0}
-checker-operators-comparisons-impl-Checker-src-may_have_mixed_order = record {
+abbrev pub checker-operators-comparisons-impl-Checker-src-may_be_mixed :
+    goal.checker-operators-comparisons-impl-Checker-src-may_be_mixed-given {0}
+checker-operators-comparisons-impl-Checker-src-may_be_mixed = record {
   loop-self = λ now. HasTy now.self.now.cx now.ty;
+}
+
+abbrev pub checker-operators-comparisons-impl-Checker-src-sole_ordered :
+    goal.checker-operators-comparisons-impl-Checker-src-sole_ordered-given {0}
+checker-operators-comparisons-impl-Checker-src-sole_ordered = record {
+  loop-self = λ now. HasTy now.self.old.cx now.target;
 }
 
 abbrev pub checker-operators-comparisons-impl-Checker-src-without_references :

@@ -1,0 +1,30 @@
+#![total]
+ghost { from native.List use get_elem? };
+
+#[derive(Clone, Copy)] struct Point { x: u8, y: i16 }
+#[derive(Clone, Copy)] enum Shape { Dot, Line(u32), Oblong { width: u32, height: i32 } }
+#[derive(Clone, Copy)] struct Clock { now: u64, end: u64 }
+#[derive(Clone, Copy)] struct Cursor { i: u8 }
+
+fn number(a: usize) -> usize requires { 2 < a } requires { a < 4 } ensures { result ≡ a } { a + 1 }
+fn option(o: Option<u32>) -> u32 ensures { o ≡ Some result } { match o { Some(x) => x, None => 0 } }
+fn list(v: &[u32]) -> u32 requires { 1 < length v.now } ensures { get_elem? v.now 0 ≡ Some result } { v[1] }
+fn array(a: [u8; 3]) -> u8 ensures { get_elem? a 0 ≡ Some result } { a[2] }
+fn larger(a: f64, b: f64) -> f64 ensures { result ≡ a } { if a < b { b } else { a } }
+fn below(a: f64) -> bool ensures { result ≡ false } { a < 1.5 }
+fn variant(s: Shape) -> u32 ensures { result ≡ 0 } {
+    match s { Shape::Dot => 0, Shape::Line(n) => n, Shape::Oblong { width, height } => width }
+}
+fn field(p: Point) -> i16 ensures { result ≡ pos 3 } { p.y }
+fn changed(x: &mut u8, p: (u8, bool)) ensures { x.new ≡ x.old } { *x = p.0; }
+fn whole(p: Point, q: Point) ensures { p ≡ q } {}
+fn behind(x: &u32) -> u32 { *x + 1 }
+fn clock(c: Clock) ensures { c.now ≡ 0 } {}
+fn position(now: Cursor) -> u8 requires { now.i ≡ 9 } ensures { result ≡ now.i } {
+    let mut i = 0;
+    while i < now.i { i += 1; }
+    i
+}
+macro_rules! declare { () => { fn declared(count: u8) -> u8 { count + 1 } }; }
+declare!();
+fn unknown() ensures { (i : ℕ) → i * i ≡ 2 → ⊥ } {}

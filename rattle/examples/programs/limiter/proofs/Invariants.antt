@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.limiter.crate.given use allow-given, main-given
+from Rattle.limiter.specs use Calm, Upto, recent
+from Rattle.limiter.types use LIMIT
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from RattleGenerated.Prelude use ◌≡◌
+
+abbrev pub allow {𝓁} : allow-given {𝓁, _}
+allow = record {
+  loop-earlier = λ now.
+    (now.log.old ≡ now.args.log.old) × (now.recent < LIMIT)
+      × (now.recent + recent now.time now.earlier-iterator ≡ recent now.time now.log.old)
+      × (Upto now.time now.earlier-iterator → Upto now.time now.log.old)
+      × (Upto now.time now.log.old → Upto now.time now.earlier-iterator);
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-time = λ now. Calm now.log;
+}

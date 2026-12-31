@@ -1,0 +1,135 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A small cache that forgets the least recently used entry when it is full.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+pub const SIZE: usize = 3;
+
+/// The value kept for `key`.
+#[total]
+pub fn find(cache: &[(u32, u32)], key: u32) -> Option<u32>
+    ensures { result ≡ specs.lookup key cache.now }
+{
+    for &(k, value) in cache.iter() {
+        if k == key {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// The entries of the other keys, in their order.
+#[total]
+fn others(cache: &[(u32, u32)], key: u32) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.without key cache.now }
+{
+    let mut kept = Vec::new();
+    for &(k, value) in cache.iter() {
+        if k != key {
+            kept.push((k, value));
+        }
+    }
+    kept
+}
+
+/// The entries with `value` kept for `key` as the newest one. The oldest entry is at the front.
+#[total]
+fn renewed(cache: &[(u32, u32)], key: u32, value: u32) -> Vec<(u32, u32)>
+    requires { specs.Sound cache.now }
+    ensures { result ≡ specs.stored key value cache.now }
+{
+    let kept = others(cache, key);
+    let skip = if kept.len() < SIZE { 0 } else { 1 };
+    let mut next = Vec::new();
+    for &entry in kept[skip..].iter() {
+        next.push(entry);
+    }
+    next.push((key, value));
+    next
+}
+
+/// Keeps `value` for `key`, as the newest entry.
+#[total]
+pub fn put(cache: &mut Vec<(u32, u32)>, key: u32, value: u32)
+    requires { specs.Sound cache.old }
+    ensures sound { specs.Sound cache.new }
+    ensures order { cache.new ≡ specs.stored key value cache.old }
+    ensures hit { specs.lookup key cache.new ≡ Some value }
+    ensures honest {
+        (k : ℕ) → k ≢ key → (specs.lookup k cache.new ≡ specs.lookup k cache.old) ⊎ (specs.lookup k cache.new ≡ None)
+    }
+{
+    *cache = renewed(cache, key, value);
+}
+
+/// The value kept for `key`, which counts as a use of it.
+#[total]
+pub fn get(cache: &mut Vec<(u32, u32)>, key: u32) -> Option<u32>
+    requires { specs.Sound cache.old }
+    ensures sound { specs.Sound cache.new }
+    ensures hit { result ≡ specs.lookup key cache.old }
+    ensures same { (k : ℕ) → specs.lookup k cache.new ≡ specs.lookup k cache.old }
+    ensures missed { result ≡ None → cache.new ≡ cache.old }
+    ensures used { (v : ℕ) → result ≡ Some v → cache.new ≡ specs.stored key v cache.old }
+{
+    match find(cache, key) {
+        Some(value) => {
+            put(cache, key, value);
+            Some(value)
+        }
+        None => None,
+    }
+}
+
+#[unconfined]
+fn main() {
+    let mut cache = Vec::new();
+    put(&mut cache, 1, 100);
+    put(&mut cache, 2, 200);
+    put(&mut cache, 3, 300);
+    let first = get(&mut cache, 1);
+    put(&mut cache, 4, 400);
+    println!("read 1: {:?}", first);
+    for key in [1, 2, 3, 4] {
+        println!("{}: {:?}", key, find(&cache, key));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find, get, put};
+
+    #[test]
+    fn keeps_what_was_put_last() {
+        let mut cache = Vec::new();
+        put(&mut cache, 1, 10);
+        put(&mut cache, 1, 11);
+        assert_eq!(find(&cache, 1), Some(11));
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn forgets_the_oldest() {
+        let mut cache = Vec::new();
+        put(&mut cache, 1, 1);
+        put(&mut cache, 2, 2);
+        put(&mut cache, 3, 3);
+        put(&mut cache, 4, 4);
+        assert_eq!(find(&cache, 1), None);
+        assert_eq!(find(&cache, 4), Some(4));
+    }
+
+    #[test]
+    fn a_read_counts_as_a_use() {
+        let mut cache = Vec::new();
+        put(&mut cache, 1, 1);
+        put(&mut cache, 2, 2);
+        put(&mut cache, 3, 3);
+        assert_eq!(get(&mut cache, 1), Some(1));
+        put(&mut cache, 4, 4);
+        assert_eq!(find(&cache, 1), Some(1));
+        assert_eq!(find(&cache, 2), None);
+    }
+}

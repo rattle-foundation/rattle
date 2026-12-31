@@ -162,6 +162,18 @@ impl Prover {
             .map_err(from_antt)
     }
 
+    pub(crate) fn serve(
+        &self,
+        mut project: Project,
+        paths: &std::collections::BTreeMap<u32, String>,
+        pool: &Pool,
+    ) -> Result<(), Vec<Error>>
+        panics_only_if { AnttMayPanic }
+    {
+        project.split_off(FOR_TESTS);
+        project.serve(paths, &format!("{}.editor", self.cache), pool).map_err(from_antt)
+    }
+
     pub(crate) fn bytes_of(&self, project: Project) -> Result<Vec<Vec<u8>>, Vec<Error>>
         panics_only_if { AnttMayPanic }
     {

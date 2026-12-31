@@ -3,11 +3,12 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod Definition {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.types.crate.given {𝓁} as goal
 from Rattle.types.specs.Discriminants use counted_by, discriminant_at
-from native.List use length, take
+from Rattle.types.specs.Table use Has
+from native.List use get_or, length, take
 from std.Path use ◌≡◌
 
 abbrev pub definition-has_gaps : goal.definition-has_gaps-given {0}
@@ -15,6 +16,13 @@ definition-has_gaps = record {
   loop-index = λ now.
       loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
         now.index λ index-at. Unit;
+}
+
+abbrev pub definition-has_indexed : goal.definition-has_indexed-given {0}
+definition-has_indexed = record {
+  loop-index = λ now.
+      loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
+        now.index λ index-at. (k d : _) → k < index-at → Has now.table.now (get_or now.all.now k d).1;
 }
 
 abbrev pub definition-impl-Definition-all_discriminants :

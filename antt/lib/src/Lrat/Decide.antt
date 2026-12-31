@@ -1,0 +1,100 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Decide equality of two Boolean functions of any number of inputs. Each row
+-- on which they agree excludes one assignment from the counterexamples, so
+-- 'n' inputs cost 2 ^ n rows.
+from std.Binary use Bin, b0, b1, b2
+from std.Bool use Bool, beq, cond, false, false≢true, not, true, true≢false
+from std.List use List, [], length, ◌∷◌
+from std.Lrat use
+    Clause, Denied, Formula, Proof, Sat, Valuation, add, finish, sign_eq, sound, verify
+from std.Nat use suc, zero, ℕ
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Function : Type 0
+Function = List Bool → Bool
+
+-- Input 'k' is the variable 'b1' applied 'k' times to 'b0'.
+abbrev inputs : List Bool → Valuation
+inputs [] i = false
+inputs (x ∷ xs) b0 = x
+inputs (x ∷ xs) (b1 i) = inputs xs i
+inputs (x ∷ xs) (b2 i) = false
+
+-- The rows of 'f' and 'g' on 'n' more inputs, from variable 'i' on. The clause
+-- 'c' excludes the inputs chosen so far. Its identifier 'p' spells them, the last
+-- one first, with 'b1' for false and 'b2' for true.
+abbrev rows : ℕ → Bin → Bin → Clause → Function → Function → Formula → Formula
+rows zero i p c f g db = cond (beq (f []) (g [])) ((p, c) ∷ db) db
+rows (suc n) i p c f g db =
+    rows n (b1 i) (b1 p) ((i, true) ∷ c) (λ xs. f (false ∷ xs)) (λ xs. g (false ∷ xs))
+      (rows n (b1 i) (b2 p) ((i, false) ∷ c) (λ xs. f (true ∷ xs)) (λ xs. g (true ∷ xs)) db)
+
+abbrev counterexample : ℕ → Function → Function → Formula
+counterexample n f g = rows n b0 b0 [] f g []
+
+-- Resolve the clauses for both values of an input on that input, last input first.
+abbrev resolve : ℕ → Bin → Bin → Clause → Proof → Proof
+resolve zero i p c rest = rest
+resolve (suc n) i p c rest =
+    resolve n (b1 i) (b1 p) ((i, true) ∷ c)
+      (resolve n (b1 i) (b2 p) ((i, false) ∷ c) (add p c [ b1 p, b2 p ] rest))
+
+abbrev proof : ℕ → Proof
+proof n = resolve n b0 b0 [] (finish [ b0 ])
+
+abbrev pub agrees : ℕ → Function → Function → Bool
+agrees n f g = verify (counterexample n f g) (proof n)
+
+forced : (a b : Bool) → ¬ (a ≡ not b) → a ≡ b
+forced true true h = refl
+forced false false h = refl
+forced true false h = absurd (h refl)
+forced false true h = absurd (h refl)
+
+mod _ (v : Valuation) where
+  -- The variables from 'i' on have the values 'xs'.
+  abbrev Reads : Bin → List Bool → Type 0
+  Reads i [] = Unit
+  Reads i (x ∷ xs) = (v i ≡ x) × Reads (b1 i) xs
+
+  keep : (xs : List Bool) (i p : Bin) (c : Clause) (f g : Function) (db : Formula)
+      → Reads i xs
+      → (Denied v c → ¬ (f xs ≡ g xs))
+      → Sat v db
+      → Sat v (rows (length xs) i p c f g db)
+  keep [] i p c f g db r ne s = go (beq (f []) (g [])) refl
+    where
+      go : (u : Bool) → beq (f []) (g []) ≡ u → Sat v (cond u ((p, c) ∷ db) db)
+      go false e = s
+      go true e = (λ d. ne d (sign_eq (f []) (g []) e), s)
+  keep (x ∷ xs) i p c f g db r ne s =
+      keep xs (b1 i) (b1 p) ((i, true) ∷ c) _ _ _ r.1 (branch false)
+        (keep xs (b1 i) (b2 p) ((i, false) ∷ c) _ _ _ r.1 (branch true) s)
+    where
+      branch : (b : Bool) → Denied v ((i, not b) ∷ c) → ¬ (f (b ∷ xs) ≡ g (b ∷ xs))
+      branch b d e =
+          let same : b ≡ x = sym (forced (v i) b d.0) ∙ r.0 in
+          ne d.1 (subst (λ y. f (y ∷ xs) ≡ g (y ∷ xs)) same e)
+
+shift : (y : Bool) (ys xs : List Bool) (i : Bin)
+    → Reads (inputs ys) i xs
+    → Reads (inputs (y ∷ ys)) (b1 i) xs
+shift y ys [] i r = tt
+shift y ys (x ∷ xs) i r = (r.0, shift y ys xs (b1 i) r.1)
+
+reads : (xs : List Bool) → Reads (inputs xs) b0 xs
+reads [] = tt
+reads (x ∷ xs) = (refl, shift x xs xs b0 (reads xs))
+
+stable : (a b : Bool) → ¬ ¬ (a ≡ b) → a ≡ b
+stable true true h = refl
+stable false false h = refl
+stable true false h = absurd (h true≢false)
+stable false true h = absurd (h false≢true)
+
+pub decide : (f g : Function) (xs : List Bool) → agrees (length xs) f g ≡ true → f xs ≡ g xs
+decide f g xs h = stable (f xs) (g xs) λ ne.
+    sound (counterexample (length xs) f g) (proof (length xs)) h (inputs xs)
+      (keep (inputs xs) xs b0 b0 [] f g [] (reads xs) (λ d. ne) tt)

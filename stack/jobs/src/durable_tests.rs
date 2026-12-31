@@ -179,6 +179,31 @@ fn a_torn_last_record_is_dropped_at_every_truncation() {
 }
 
 #[test]
+fn replay_crosses_a_buffer_boundary_and_cuts_only_the_torn_mark() {
+    let path = tempdir("buffer").join("queue.log");
+    // Four bytes of the second header fit in the first 8 KiB. The body
+    // then takes more than a buffer, followed by two short marks.
+    let fill = 8192 - 4 - enqueue_record(1, 1, "a", &[]).len();
+    let mut bytes = enqueue_record(1, 1, "a", &vec![7; fill]);
+    let payload = vec![9; 24 * 1024];
+    bytes.extend(enqueue_record(2, 1, "b", &payload));
+    bytes.extend(mark_record(2, 1));
+    let kept = bytes.len();
+    bytes.extend_from_slice(&mark_record(2, 2)[..15]);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let mut q = open(&path).unwrap();
+    assert_eq!(q.cut_bytes(), 15);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes[..kept]);
+    let job = q.take().unwrap();
+    assert_eq!(job.id, 2);
+    assert_eq!(job.payload, payload);
+    q.done(job.id).unwrap();
+    drop(q);
+    assert_eq!(open(&path).unwrap().pending(), 0);
+}
+
+#[test]
 fn corruption_is_refused() {
     let dir = tempdir("corrupt");
     let path = dir.join("queue.log");
@@ -368,6 +393,29 @@ fn a_failed_flush_ends_the_queue() {
     std::fs::create_dir(&path).unwrap();
     assert!(matches!(q.compact(), Err(Error::Io(_))));
     refuses_all(&mut q, id);
+}
+
+/// A disk that is full: what `compact` has written is taken away, or it would hold the room that is left, and the queue
+/// goes on with the old file. The file that is written to here takes no byte, as on such a disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compaction_that_finds_no_room_leaves_nothing_behind() {
+    let dir = tempdir("no-room");
+    let path = dir.join("queue.log");
+    let mut q = open(&path).unwrap();
+    let id = q.enqueue("a", b"1", 1).unwrap();
+    for no_room in ["/dev/full", "/dev/null"] {
+        let failed = q.compact_into(|new, _| {
+            std::fs::write(new, b"half of it")?;
+            std::fs::OpenOptions::new().write(true).open(no_room)
+        });
+        assert!(matches!(failed, Err(Error::Io(_))), "{no_room}");
+        assert!(!dir.join("queue.log.compact").exists(), "{no_room}");
+        // The first fails at a write, and the queue goes on. The second takes the bytes and can't flush them.
+        assert_eq!(q.take().is_some_and(|job| job.id == id && q.release(id).is_ok()), no_room == "/dev/full");
+    }
+    drop(q);
+    assert_eq!(open(&path).unwrap().pending(), 1);
 }
 
 #[test]

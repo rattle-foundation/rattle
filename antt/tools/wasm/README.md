@@ -1,6 +1,6 @@
 # AnTT as a WebAssembly module
 
-This builds `antt` for a browser: the same program as on the command line, with its main kernel, on one thread. The project's website runs it on [the page where you can try a proof](https://rattle-foundation.github.io/check/).
+This builds `antt` for a browser: the same program as on the command line, with its main kernel, on one thread. The project's website runs it on [the page where you can try a proof](https://rattlefoundation.org/check/).
 
 | File | What it is |
 |---|---|

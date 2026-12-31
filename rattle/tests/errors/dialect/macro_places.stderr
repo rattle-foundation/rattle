@@ -1,4 +1,4 @@
-error: `u16` has no method `halved` in scope
+error[missing-method]: `u16` has no method `halved` in scope
  --> macro_places.rs:9:69
   |
 9 |     ($($name:ident: $ty:ty),*) => { $(fn $name(it: $ty) -> $ty { it.halved() })* };

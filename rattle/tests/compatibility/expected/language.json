@@ -1,0 +1,50 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "language": {
+   "language": [
+    "NAMES",
+    "NAMES-string-0",
+    "NAMES-string-1",
+    "SIZE",
+    "__default_allocator-HEAP",
+    "describe",
+    "describe-promoted-0",
+    "describe-string-0",
+    "describe-string-1",
+    "describe-string-2",
+    "describe-string-3",
+    "describe-string-4",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-promoted-2",
+    "main-promoted-3",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "square"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`language`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "9 16 right\nempty\none negative -2\none 5\n1..3\n6 7\n[0, 1, 2] 3 2\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "9 16 right\nempty\none negative -2\none 5\n1..3\n6 7\n[0, 1, 2] 3 2\n"
+ },
+ "source": "1df134cf7a4da04c5ec39d4b68e52c8058ed6aa88ec9166f6a690a9e9fa02118"
+}

@@ -2,9 +2,10 @@
 
 -- What `field_lines` of `Reading` reads, from the fields that the code of `src/` collects one after the other.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.head.specs.Grammar use Field, crlf
 from Rattle.head.specs.Reading use after, and_then, field_line, field_lines, unless_empty
+from native.List use length
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
@@ -54,3 +55,46 @@ lines_more most text next rest fld before now empty line later =
         → and_then (and_then o (λ later. some (fld ∷ later.0, later.1))) (prepend before) ≡ some (now, rest)
     go none e = e
     go (some r) e = rw (sym (append_assoc_one before fld r.0)) e
+
+-- ---- what field lines are not there
+
+-- More lines are to come than may.
+pub lines_no_more : (text : List ℕ) → after crlf text ≡ none → field_lines zero text ≡ none
+unfolding field_lines unless_empty
+lines_no_more text empty = rw empty refl
+
+-- What is there is no field line.
+pub lines_no_line : (most : ℕ) (text : List ℕ)
+    → after crlf text ≡ none → field_line text ≡ none → field_lines most text ≡ none
+unfolding field_lines unless_empty and_then
+lines_no_line zero text empty line = rw empty refl
+lines_no_line (suc most) text empty line = rw (empty, line) refl
+
+-- With a line that isn't empty, there is a field, and the later ones are read after it.
+pub lines_first : (most : ℕ) (text : List ℕ) (r : List Field × List ℕ)
+    → after crlf text ≡ none → field_lines most text ≡ some r → 1 ≤ length r.0
+unfolding field_lines unless_empty and_then
+lines_first zero text r empty is = absurd (cc only (rw empty at is))
+lines_first (suc most) text r empty is = one (field_line text) (rw empty at is)
+  where
+    two : (fld : Field) (o : Option (List Field × List ℕ))
+        → and_then o (λ later. some (fld ∷ later.0, later.1)) ≡ some r → 1 ≤ length r.0
+    two fld none is = absurd (cc only is)
+    two fld (some s) is = grind only is
+    one : (o : Option (Field × List ℕ))
+        → and_then o (λ first. and_then (field_lines most first.1) (λ later. some (first.0 ∷ later.0, later.1))) ≡ some r
+        → 1 ≤ length r.0
+    one none is = absurd (cc only is)
+    one (some f) is = two f.0 (field_lines most f.1) is
+
+pub lines_later : (most : ℕ) (text next : List ℕ) (fld : Field) (r : List Field × List ℕ)
+    → after crlf text ≡ none → field_line text ≡ some (fld, next) → field_lines (suc most) text ≡ some r
+    → (s : List Field × List ℕ) × (field_lines most next ≡ some s) × (length r.0 ≡ suc (length s.0))
+unfolding field_lines unless_empty and_then
+lines_later most text next fld r empty line is = go (field_lines most next) refl (rw (empty, line) at is)
+  where
+    go : (o : Option (List Field × List ℕ)) → field_lines most next ≡ o
+        → and_then o (λ later. some (fld ∷ later.0, later.1)) ≡ some r
+        → (s : List Field × List ℕ) × (field_lines most next ≡ some s) × (length r.0 ≡ suc (length s.0))
+    go none e is = absurd (cc only is)
+    go (some s) e is = (s, e, grind only is)

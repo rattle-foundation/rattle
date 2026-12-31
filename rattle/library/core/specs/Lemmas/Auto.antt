@@ -3,7 +3,9 @@
 
 -- The usual lemmas for a `default_tactic`.
 
-from Rattle.core.specs.Lemmas.Lists use at_pushed, at_replicate, before_pushed
+from Rattle.core.specs.Lemmas.Lists use
+    at_pushed, at_replicate, before_pushed, drop_behind, read_behind, take_behind
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
 from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use one_shifted
 from Rattle.core.specs.Lemmas.Text.Pattern use strips_shorten
 from Rattle.core.specs.Lemmas.Traits.Clone use
@@ -12,13 +14,22 @@ from Rattle.core.specs.Lemmas.Traits.CmpLists use
     list_cmp_itself, list_eq_itself, same_if_list_cmp, same_if_list_eq
 from RattleIntegers.Proofs.Integer use integers
 from RattleTypes.Model use unlisted_listed
+from std.List use append-nil
 from native.Bits use
     bit_and-le_left, bit_and-le_right, bit_or-lt-two-pow, bit_xor-lt-two-pow, two-pow-le-two-pow,
     two-pow-lt-two-pow, two-pow-pos
-from native.List use Perm-length-eq, get_elem?-eq-get_or, get_or-eq_default, lengths
+from native.List use Perm-length-eq, get_elem?-eq-get_or, get_elem?-eq-none, get_or-eq_default, lengths, take-append-drop
 
 pub ruleset auto = (integers, lengths, unlisted_listed, bit_and-le_left, bit_and-le_right,
     bit_or-lt-two-pow, bit_xor-lt-two-pow, equal_clones, equal_copies, length-clones)
+
+-- For code that reads a list after it was written, extended, cut or swapped: `get_elem?-eq-none` (a read past the
+-- end gives `None`, which a loop over indices needs where it ends and where an invariant speaks of what is above
+-- an upper bound), a read after a write at an index, two lists that compare equal being the same list, a read,
+-- `take` or `drop` behind the first of two lists (after `push`, `pop` or a suffix), and the two shorter forms of a
+-- list that was cut and put together again. In `auto` they cost other code its proofs.
+pub ruleset with_reads = (auto, get_elem?-eq-none, at_set_same, at_set_other, list_eq_itself, same_if_list_eq,
+    read_behind, take_behind, drop_behind, take-append-drop, append-nil)
 
 -- For code that requires `IsEquality` of a bound's `is_clone`. In `auto` they cost other generic code its proofs.
 pub ruleset with_exact_clones = (auto, exact_clones, exact_copies)

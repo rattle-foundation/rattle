@@ -87,6 +87,24 @@ impl Library {
         self.identities = Mutex::default();
     }
 
+    pub(crate) fn may_look_for_values(&self) -> bool {
+        self.generated().into_values().any(Module::may_look_for_values)
+    }
+
+    /// Leaves only the refused definitions, by antt's numbers for their locations.
+    pub(crate) fn look_for_values(&mut self, refused: impl Fn(u32) -> bool) {
+        match &mut self.source {
+            Source::Module(module) => module.look_for_values(refused),
+            Source::Pieces(Pieces { all, .. }) => {
+                all.values_mut().for_each(|it| it.look_for_values(&refused));
+                all.retain(|_, it| !it.definitions.is_empty());
+            }
+            Source::Files(_) | Source::Interface => {}
+        }
+        // antt hasn't asked for the new modules.
+        self.identities = Mutex::default();
+    }
+
     fn generated_module(&self, name: &str) -> Option<&Module> {
         match &self.source {
             Source::Module(module) => (self.name == name).then_some(module),

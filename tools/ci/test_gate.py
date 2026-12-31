@@ -147,5 +147,78 @@ class Gate(unittest.TestCase):
         self.assertIn("Not green", text)
 
 
+class RemoteRun(unittest.TestCase):
+    """The run on BuildBuddy may stand in for the test and proof shards of GitHub, and only by saying `pass`."""
+    BASE = REQUIRED + ["rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs"]
+
+    def make(self, remote=None, covered="skipped", not_run="0", remote_result="success"):
+        results = {"stage1-repo": "success", "stack-tests": "success", "rattle-compiler": "success", "rattle-tests": covered,
+                   "rattle-proofs": covered}
+        n = needs(self.BASE, results)
+        n["rattle-select"] = {"result": "success", "outputs": {"not_run": not_run}}
+        if remote is not None:
+            n["rattle-remote"] = {"result": remote_result, "outputs": remote}
+        return n
+
+    def test_a_pass_on_buildbuddy_lets_the_github_jobs_stay_skipped(self):
+        n = self.make({"outcome": "pass", "checked": "812"})
+        self.assertEqual(G.judge(n), [])
+        self.assertIn("run on BuildBuddy", G.render(n, []))
+
+    def test_a_pass_covers_the_targets_that_did_not_fit_a_shard(self):
+        self.assertEqual(G.judge(self.make({"outcome": "pass", "checked": "812"}, not_run="1694")), [])
+
+    def test_skipped_jobs_with_no_remote_run_are_red(self):
+        self.assertEqual(len(G.judge(self.make())), 2)
+
+    def test_every_answer_but_pass_leaves_the_skipped_jobs_red(self):
+        for outcome in ("failed", "unavailable", "timeout", "skipped", "", "PASS", "passed", True):
+            with self.subTest(outcome=outcome):
+                self.assertEqual(len(G.judge(self.make({"outcome": outcome, "checked": "812"}))), 2)
+
+    def test_a_pass_with_no_count_or_no_outputs_is_not_a_pass(self):
+        for outputs in ({"outcome": "pass"}, {"outcome": "pass", "checked": "none"}, {"outcome": "pass", "checked": ""}, {}, None):
+            with self.subTest(outputs=outputs):
+                self.assertEqual(len(G.judge(self.make(outputs))), 2)
+
+    def test_the_run_itself_must_have_succeeded(self):
+        for result in ("failure", "cancelled", "skipped"):
+            with self.subTest(result=result):
+                self.assertEqual(len(G.judge(self.make({"outcome": "pass", "checked": "812"}, remote_result=result))), 2)
+
+    def test_a_failed_remote_run_is_no_problem_when_the_github_jobs_ran_and_passed(self):
+        for result in ("success", "failure", "cancelled", "skipped"):
+            with self.subTest(result=result):
+                n = self.make({"outcome": "unavailable", "checked": "none"}, covered="success", remote_result=result)
+                self.assertEqual(G.judge(n), [])
+
+    def test_a_failed_remote_run_does_not_hide_a_red_github_job(self):
+        n = self.make({"outcome": "failed", "checked": "none"}, covered="success")
+        n["rattle-tests"]["result"] = "failure"
+        self.assertEqual(len(G.judge(n)), 1)
+
+    def test_a_pass_does_not_excuse_a_job_that_failed(self):
+        n = self.make({"outcome": "pass", "checked": "812"})
+        n["rattle-proofs"]["result"] = "failure"
+        self.assertEqual(len(G.judge(n)), 1)
+
+    def test_a_pass_does_not_excuse_the_compiler_job(self):
+        n = self.make({"outcome": "pass", "checked": "812"})
+        n["rattle-compiler"]["result"] = "skipped"
+        self.assertEqual(len(G.judge(n)), 1)
+        self.assertIn("rattle-compiler", G.judge(n)[0])
+
+    def test_a_pass_excuses_the_test_and_proof_jobs_and_no_others(self):
+        n = self.make({"outcome": "pass", "checked": "812"})
+        n["stack-tests"]["result"] = "skipped"
+        self.assertEqual(len(G.judge(n)), 1)
+        self.assertIn("stack-tests", G.judge(n)[0])
+
+    def test_a_remote_run_that_is_not_in_the_gates_needs_excuses_nothing(self):
+        n = self.make()
+        self.assertNotIn("rattle-remote", n)
+        self.assertEqual(len(G.judge(n)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

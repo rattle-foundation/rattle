@@ -90,6 +90,8 @@ pub struct State {
     pub reads: Vec<u64>,
     /// the high half first
     pub ranks: Arc<Board<[AtomicU64; 2]>>,
+    /// of a definition whose body came later: the bits of the widest numeral that the body reaches (native::met_numeral)
+    pub late: Arc<Board<AtomicU64>>,
     /// the definitions that a judgment asks to have unfolded first, in order
     pub first: Vec<u64>,
     /// the declarations to which nat, char and string are bound
@@ -184,6 +186,10 @@ pub fn opens(a: &mut Advice, cx: T, c: T, entry: T) -> bool {
     a.door.note(0, aux(c), BODY);
     if is_late(entry) {
         stop(Stop::Limit(4))
+    }
+    let late = a.door.late.get(aux(c)).map_or(0, |it| it.load(Relaxed));
+    if late > 0 {
+        native::met_numeral(a, late, 0);
     }
     true
 }

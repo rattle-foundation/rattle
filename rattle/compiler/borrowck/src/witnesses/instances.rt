@@ -392,7 +392,8 @@ impl<'a> Filling<'a> {
                 }
                 head if lists_its_parts(head) => {
                     walk.enter(table.children_at(part));
-                    u32::try_from(table.lifetimes_at(part).len()).ok()?
+                    let own = u32::try_from(table.lifetimes_at(part).len()).ok()?;
+                    own.checked_add(relations.is_hiding(scope, head) as u32)?
                 }
                 _ => return None,
             };

@@ -205,3 +205,124 @@ fn a_name_and_a_subtree_of_two_kinds_are_a_comparison() {
         assert_eq!(check_with(false, &permitted(side + 1), &[], &names(side), &mut used), Err(VerifyError::TooMuchWork));
     }
 }
+
+/// A Name of one attribute in each RDN, as (type, string tag, text).
+fn dn(attributes: &[(&[u8], u8, &[u8])]) -> Vec<u8> {
+    let rdns: Vec<Vec<u8>> = attributes.iter().map(|(id, t, text)| set(&[&seq(&[&oid_el(id), &tlv(*t, text)])])).collect();
+    let refs: Vec<&[u8]> = rdns.iter().map(|r| r.as_slice()).collect();
+    seq(&refs)
+}
+
+const ORG: &[u8] = &[0x55, 0x04, 0x0A];
+
+fn org(text: &str) -> Vec<u8> {
+    dn(&[(ORG, 0x0C, text.as_bytes())])
+}
+
+fn directory(name: &[u8]) -> Vec<u8> {
+    tlv(0xA4, name)
+}
+
+/// `apply` for a certificate with this subject, and one host name and these names beside it.
+fn check_subject(permitted: &[Vec<u8>], excluded: &[Vec<u8>], subject: &[u8], others: &[Vec<u8>]) -> Result<(), VerifyError> {
+    let list = |tag: u8, items: &[Vec<u8>]| -> Vec<u8> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let subtrees: Vec<Vec<u8>> = items.iter().map(|i| subtree(i)).collect();
+        let refs: Vec<&[u8]> = subtrees.iter().map(|s| s.as_slice()).collect();
+        tlv(tag, &cat(&refs))
+    };
+    let constraints = ext(oid::NAME_CONSTRAINTS, true, &seq(&[&list(0xA0, permitted), &list(0xA1, excluded)]));
+    let ca = with_exts(vec![constraints]).build();
+    let host = dns("example.com");
+    let mut names: Vec<&[u8]> = vec![&host];
+    names.extend(others.iter().map(|n| n.as_slice()));
+    let mut server = with_exts(vec![san(&names)]);
+    server.subject = subject.to_vec();
+    let server = server.build();
+    let ca = Certificate::parse(&ca).unwrap();
+    let nc = ca.extensions.name_constraints.as_ref().unwrap();
+    apply(nc, true, &Certificate::parse(&server).unwrap(), &mut 0)
+}
+
+#[test]
+fn a_directory_name_has_to_be_in_a_permitted_subtree_and_not_in_an_excluded_one() {
+    let base = [directory(&org("Example Corp"))];
+    let below = dn(&[(ORG, 0x0C, b"Example Corp"), (oid::COMMON_NAME, 0x0C, b"www")]);
+    let folded = dn(&[(ORG, 0x13, b"  EXAMPLE    corp "), (oid::COMMON_NAME, 0x0C, b"www")]);
+    let turned = dn(&[(oid::COMMON_NAME, 0x0C, b"www"), (ORG, 0x0C, b"Example Corp")]);
+    let joined = org("ExampleCorp");
+    for (name, inside) in [(org("Example Corp"), true), (below, true), (folded, true), (turned, false), (joined, false), (org("Other"), false)] {
+        let permitted = check_subject(&base, &[], &name, &[]);
+        assert_eq!(permitted, if inside { Ok(()) } else { REFUSED }, "{name:?}");
+        let excluded = check_subject(&[], &base, &name, &[]);
+        assert_eq!(excluded, if inside { REFUSED } else { Ok(()) }, "{name:?}");
+    }
+    // A directory name in the subject alternative name is held to the same.
+    let inside = org("Example Corp");
+    assert_eq!(check_subject(&base, &[], &inside, &[directory(&org("Other"))]), REFUSED);
+    assert_eq!(check_subject(&[], &base, &org("Other"), &[directory(&inside)]), REFUSED);
+}
+
+#[test]
+fn a_directory_name_that_cannot_be_compared_is_refused() {
+    let base = [directory(&org("Zurich"))];
+    let others = [
+        dn(&[(ORG, 0x0C, "Z\u{fc}rich".as_bytes())]),
+        dn(&[(ORG, 0x1E, b"\0Z\0u\0r\0i\0c\0h")]),
+        dn(&[(ORG, 0x14, b"zurich")]),
+        dn(&[(ORG, 0x0C, b"Zur\tich")]),
+    ];
+    for name in others {
+        assert_eq!(check_subject(&base, &[], &name, &[]), REFUSED, "{name:?}");
+        assert_eq!(check_subject(&[], &base, &name, &[]), REFUSED, "{name:?}");
+    }
+    // The same bytes are the same name, whatever the text is.
+    let umlaut = org("Z\u{fc}rich");
+    assert_eq!(check_subject(&[directory(&umlaut)], &[], &umlaut, &[]), Ok(()));
+}
+
+#[test]
+fn a_constraint_that_is_not_read_refuses_a_name_of_its_kind() {
+    let unsupported = Err(VerifyError::UnsupportedConstraint);
+    let mut used = 0;
+    for (tag, value) in [(0x81, &b"corp.example"[..]), (0x86, b"corp.example"), (0x88, &[0x2A, 0x03])] {
+        let constraint = [tlv(tag, value)];
+        assert_eq!(check_with(false, &[], &constraint, &[dns("example.com")], &mut used), Ok(()), "{tag:x}");
+        let of_the_kind = [dns("example.com"), tlv(tag, value)];
+        assert_eq!(check_with(false, &[], &constraint, &of_the_kind, &mut used), unsupported, "{tag:x}");
+        assert_eq!(check_with(false, &constraint, &[], &of_the_kind, &mut used), unsupported, "{tag:x}");
+    }
+}
+
+/// A Name of one RDN with these attributes, as (string tag, text) of the organisation.
+fn one_rdn(values: &[(u8, &str)]) -> Vec<u8> {
+    let attributes: Vec<Vec<u8>> = values.iter().map(|(t, text)| seq(&[&oid_el(ORG), &tlv(*t, text.as_bytes())])).collect();
+    let refs: Vec<&[u8]> = attributes.iter().map(|a| a.as_slice()).collect();
+    seq(&[&set(&refs)])
+}
+
+fn twice_x() -> Vec<Vec<u8>> {
+    vec![directory(&one_rdn(&[(0x0C, "x"), (0x0C, "x")]))]
+}
+
+#[test]
+fn an_attribute_of_a_directory_name_serves_once_in_a_permitted_subtree() {
+    let other = one_rdn(&[(0x0C, "x"), (0x0C, "y")]);
+    assert_eq!(check_subject(&twice_x(), &[], &other, &[]), REFUSED);
+    assert_eq!(check_subject(&twice_x(), &[], &one_rdn(&[(0x0C, "X"), (0x13, "x")]), &[]), Ok(()));
+    // The order does not count.
+    let base = [directory(&one_rdn(&[(0x0C, "x"), (0x0C, "y")]))];
+    assert_eq!(check_subject(&base, &[], &one_rdn(&[(0x0C, "y"), (0x0C, "x")]), &[]), Ok(()));
+}
+
+#[test]
+fn an_attribute_of_a_directory_name_serves_once_in_an_excluded_subtree() {
+    let other = one_rdn(&[(0x0C, "x"), (0x0C, "y")]);
+    assert_eq!(check_subject(&[], &twice_x(), &other, &[]), Ok(()));
+    assert_eq!(check_subject(&[], &twice_x(), &one_rdn(&[(0x0C, "X"), (0x13, "x")]), &[]), REFUSED);
+    // Text that cannot be compared may answer for a plain one, once.
+    assert_eq!(check_subject(&[], &twice_x(), &one_rdn(&[(0x0C, "x"), (0x14, "x")]), &[]), REFUSED);
+    assert_eq!(check_subject(&[], &twice_x(), &one_rdn(&[(0x14, "x"), (0x0C, "y")]), &[]), Ok(()));
+}

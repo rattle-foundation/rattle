@@ -445,6 +445,15 @@ fn the_host_script_is_the_text_that_a_server_can_send() {
     assert!(UI.contains("export {apply, build, childSpace, inputValue, syncField};"));
 }
 
+// `test_lazy.py` shows it in a browser, which not every run has.
+#[test]
+fn an_element_whose_app_fails_to_load_or_start_says_so() {
+    let element = include_str!("../element.js");
+    assert!(element.contains("new CustomEvent(\"ui-error\""));
+    assert!(element.contains("this.#loading = false;\n                this.#failed(error);"), "a load that fails");
+    assert!(element.contains("} catch (error) {\n                this.#failed(error);\n            }"), "a start that fails");
+}
+
 #[test]
 fn a_host_in_the_same_program_fills_and_reads_the_buffer_without_a_pointer() {
     assert!(!fill(b"early"), "no app runs");
@@ -538,4 +547,17 @@ fn the_lazy_browser_test_takes_a_result_with_its_token_only() {
         .unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "403 0\n403 0\n204 1\n");
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::emit::EmitError::NoPage), "no browser runs this app");
+    assert_eq!(text(crate::script::ScriptError::NoPage), "no browser runs this app");
 }

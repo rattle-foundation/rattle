@@ -34,7 +34,7 @@ impl fmt::Display for ServerError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The host did not resolve or nothing accepted the connection.
+    /// No address was found for the host (`NotFound`), or nothing accepted the connection.
     Connect(io::ErrorKind),
     /// The deadline passed. The connection is unusable afterwards.
     Timeout,
@@ -93,6 +93,11 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Connect(io::ErrorKind::NotFound) => f.write_str("cannot connect: no address was found for the host"),
+            // std has no kind for some errors of the system, and Rattle's std has none for too many open files.
+            Error::Connect(k) if k.to_string() == "uncategorized error" => {
+                f.write_str("cannot connect: an error of the system without a name here, perhaps too many open files")
+            }
             Error::Connect(k) => write!(f, "cannot connect: {k}"),
             Error::Timeout => f.write_str("timed out"),
             Error::Io(k) => write!(f, "connection failed: {k}"),
@@ -114,3 +119,5 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl std::error::Error for ServerError {}

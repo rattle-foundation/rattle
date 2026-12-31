@@ -9,6 +9,12 @@ from Rattle.borrowck.specs.Ids.Tables use Grows
 use Rattle.goal_lemmas.specs.Loops as loops
 from std.Path use ◌≡◌
 
+abbrev pub regions-unheld-held_by_name : goal.regions-unheld-held_by_name-given {0}
+regions-unheld-held_by_name = record {
+  loop-lifetime = λ now. Unit;
+  loop-part = λ now. Unit;
+}
+
 abbrev pub regions-unheld-impl-Relations-held_like :
     goal.regions-unheld-impl-Relations-held_like-given {0}
 regions-unheld-impl-Relations-held_like = record {

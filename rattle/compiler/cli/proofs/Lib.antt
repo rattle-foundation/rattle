@@ -2,4 +2,5 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 pub mod Answers
+pub mod Words
 pub from Rattle.goal_lemmas.specs.Bridge use usual as default_tactic

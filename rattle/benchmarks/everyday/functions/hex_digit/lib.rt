@@ -1,0 +1,26 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Reads one digit of a hexadecimal color code.
+///
+/// The contract in words: ASCII digits give 0 to 9 and the letters A to F or a to f give 10 to 15.
+/// Every other byte gives `None`.
+#[total]
+pub fn hex_digit(byte: u8) -> Option<u8>
+    ensures digit { 48 ≤ byte → byte ≤ 57 → result ≡ Some (byte - 48) }
+    ensures upper { 65 ≤ byte → byte ≤ 70 → result ≡ Some (byte - 65 + 10) }
+    ensures lower { 97 ≤ byte → byte ≤ 102 → result ≡ Some (byte - 97 + 10) }
+    ensures invalid {
+        (byte < 48) ⊎ ((57 < byte) × (byte < 65)) ⊎ ((70 < byte) × (byte < 97)) ⊎ (102 < byte) → result ≡ None
+    }
+{
+    if byte >= b'0' && byte <= b'9' {
+        Some(byte - b'0')
+    } else if byte >= b'A' && byte <= b'F' {
+        Some(byte - b'A' + 10)
+    } else if byte >= b'a' && byte <= b'f' {
+        Some(byte - b'a' + 10)
+    } else {
+        None
+    }
+}

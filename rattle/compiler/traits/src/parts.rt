@@ -193,7 +193,7 @@ impl<'a> Solver<'a> {
         ensures goals { AddsGoals inference.new.table next.old next.new }
         ensures has { IfNeeds result (CanNest self.now.items.now inference.new.table) }
     {
-        let wanted = Wanted::new(ty, self.pretense() == Pretense::AnyWitness);
+        let wanted = Wanted::new(ty, self.pretense().takes_any_witness());
         let (head, children) = inference.node(witness);
         let part = match head {
             Head::Unknown(_) => return Outcome::Ready(Progress::Stuck),

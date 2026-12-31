@@ -1,0 +1,21 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Says what percentage one number is of another, for a progress bar.
+///
+/// The contract in words: the answer is the largest whole number of hundredths that fits, that is `part` out of
+/// `whole` rounded down. A whole of zero has no percentage, and neither has a part so much larger than the whole that
+/// its percentage won't fit in a `u32`. The product of a `u32` and a hundred is wider than a `u32`, so it is taken in
+/// a `u64`, which holds it.
+#[total]
+pub fn percent_of(part: u32, whole: u32) -> Option<u32>
+    ensures invalid { result ≡ None ↔ ((whole ≡ 0) ⊎ (2 ^ 32 ≤ part * 100 / whole)) }
+    ensures below { (percent : ℕ) → result ≡ Some percent → percent * whole ≤ part * 100 }
+    ensures above { (percent : ℕ) → result ≡ Some percent → part * 100 < (percent + 1) * whole }
+{
+    if whole == 0 {
+        None
+    } else {
+        u32::try_from((part as u64) * 100 / (whole as u64)).ok()
+    }
+}

@@ -145,6 +145,9 @@ impl<C: BlockCipher> Gcm<C> {
         requires { specs.key_ok ((self.now C-BlockCipher.key).0) ≡ true }
         ensures refused_text { specs.max_plaintext < length buf.old → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old) }
         ensures refused_aad { specs.max_aad < length aad.now → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old) }
+        ensures named {
+            (specs.max_plaintext < length buf.old) ⊎ (specs.max_aad < length aad.now) → result ≡ Err TooLong
+        }
         ensures sealed {
             length buf.old ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
                 (specs.is_ok result ≡ true)

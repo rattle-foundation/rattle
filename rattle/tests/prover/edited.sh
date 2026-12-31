@@ -6,55 +6,35 @@
 source "$(dirname "$0")/steps.sh"
 library=lib
 
-# A writer that replaces a file by a new text, again and again, until it is told to stop. It writes beside the
-# file and renames, so that a step never reads half of a text.
-rewrite() {
-  local count=0
-  while [ ! -e "$work/stop" ]; do
-    count=$((count + 1))
-    printf '%s\n// edit %s\n' "$2" "$count" > "$1.new"
-    mv "$1.new" "$1"
-  done
-}
-
-# edited FILE TEXT STEP CRATE ARGUMENT...: runs the step again and again while FILE changes. A run that ends
-# with 0 may have been quicker than the writer, so it only has to end with 4 now and then; and a run that ends
-# with 4 says which file, and writes nothing.
+# edited FILE TEXT STEP CRATE ARGUMENT...: the step reads FILE, then waits for its module `held`, a pipe. FILE is
+# changed while it waits, so the change falls between the step's two reads of it, and the step has to end with 4,
+# say which file, and write nothing.
 edited() {
-  local file=$1 text=$2 status caught=0 try
-  rm -f "$work/stop"
-  printf '%s\n' "$text" > "$file"
-  rewrite "$file" "$text" &
-  local writer=$!
-  sleep 0.2
-  for try in $(seq 30); do
-    rm -f "$work/$4.$3"
-    status=0
-    step "${@:3}" 2> "$work/errors" || status=$?
-    case $status in
-      0) ;;
-      4)
-        grep -qF "$file" "$work/errors" && grep -q "changed while this step ran" "$work/errors" && [ ! -e "$work/$4.$3" ] || {
-          echo "status 4 with no message that names $file, or with an output, from: ${*:3}"
-          cat "$work/errors"
-          touch "$work/stop"
-          exit 1
-        }
-        caught=1
-        break
-        ;;
-      *)
-        echo "expected status 0 or 4 from: ${*:3}, got $status"
-        cat "$work/errors"
-        touch "$work/stop"
-        exit 1
-        ;;
-    esac
-  done
-  touch "$work/stop"
-  wait "$writer"
-  rm -f "$work/stop"
-  [ $caught = 1 ] || { echo "no run of ${*:3} noticed that $file changed"; exit 1; }
+  local file=$1 text=$2 status=0 writer
+  printf '%s\nmod held;\n' "$text" > "$file"
+  rm -f "$work/held.rt" "$work/$4.$3"
+  mkfifo "$work/held.rt"
+  {
+    # Opening a pipe to write waits until the step has opened it to read.
+    exec 3> "$work/held.rt"
+    printf '%s\nmod held;\n// edited\n' "$text" > "$file.new"
+    mv "$file.new" "$file"
+    # An empty file takes the pipe's place, and the empty pipe ends: the module reads the same both times.
+    : > "$work/held.new"
+    mv "$work/held.new" "$work/held.rt"
+  } &
+  writer=$!
+  timeout 100 "$RATTLE" "$3" --crate-name "$4" --library-crates "$library" --threads 8 --output "$work/$4.$3" \
+    "${@:5}" 2> "$work/errors" || status=$?
+  # (A step that never opened the pipe left the writer waiting.)
+  kill "$writer" 2> /dev/null || :
+  wait "$writer" 2> /dev/null || :
+  [ $status = 4 ] && grep -qF "$file" "$work/errors" && grep -q "changed while this step ran" "$work/errors" &&
+    [ ! -e "$work/$4.$3" ] || {
+    echo "expected status 4, $file named as changed and no output, from: ${*:3}, got $status"
+    cat "$work/errors"
+    exit 1
+  }
 }
 
 step logic lib "${logic[@]}"

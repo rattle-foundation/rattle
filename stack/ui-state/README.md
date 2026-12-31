@@ -143,12 +143,25 @@ state or a renderer thread-safe; those have their own APIs and tests.
 
 An element asks for a message with an attribute such as `data-on-click="add"`. The renderer passes `"add"` to `Runtime::event`, then applies the patches it returns.
 
+With `rustc` the examples below work. The Rattle compiler refuses those that draw a child component (`Tree::render`: ``{closure}` doesn't implement `Any` ``, see [stack](../README.md)) and `Mapped` to a `str`.
+
+In a `.rt` file the type that implements `App` needs `#[derive(Drop)]`. `rustc` has no such derive: leave that line out there.
+
 ```rust
+use ui::element::{Element, Node};
+use ui_state::runtime::{App, Outbox};
+
+#[derive(Drop)]
+struct Counter;
+
 impl App for Counter {
     type State = u32;
     type Msg = ();
     fn update(n: &mut u32, _: (), _: &mut Outbox<()>) { *n += 1 }
-    fn view(n: &u32) -> Element { /* a div with the count and a button */ }
+    fn view(n: &u32) -> Element {
+        let button = Node::new("button").unwrap().attr("data-on-click", "add").unwrap();
+        Element::node(button.child(Element::text(&n.to_string())).unwrap())
+    }
     fn message(name: &str) -> Option<()> { (name == "add").then_some(()) }
 }
 ```
@@ -166,6 +179,7 @@ use ui::element::{Element, Node};
 use ui_state::events::{Control, Event};
 use ui_state::runtime::{App, Outbox, Runtime};
 
+#[derive(Drop)]
 struct Editor;
 impl App for Editor {
     type State = String;
@@ -817,15 +831,16 @@ components get a destroy call.
 
 Implement `Route` on a page enum. In the [example](src/tests/router/pages.rs),
 `["blog", id]` parses the second segment as a `u32` for `Page::Post`.
-`Location::parse` accepts rooted paths. Routes ignore the query and fragment
-unless they implement `with_params`. Unknown paths go to `Route::not_found`.
+`Location::parse` accepts rooted paths, and `/a/` is the page of `/a`. Routes
+ignore the query and fragment unless they implement `with_params`. Unknown
+paths go to `Route::not_found`.
 A route whose page cannot be shown (a deleted post, a page the visitor may
 not see) overrides `render` to return a `PageError` with a status from 400
 to 599, and `error_view` to draw its own error page. `Location::page` gives
 the status and the page: 200, 404 for the not-found page, or the error's
 status. [`ui-server`](../ui-server/README.md) answers requests with it.
 
-Place `pages.rs` beside this example:
+To run this example, add `ui-state` and `ui` to the program (`cargo rattle add --path ../rattle/stack/ui-state`, then the same with `ui`), save it as `src/main.rs` in place of `src/main.rt` (as a `.rt` file it does not compile), and copy [`pages.rs`](src/tests/router/pages.rs) beside it:
 
 ```rust
 use std::num::NonZeroU32;

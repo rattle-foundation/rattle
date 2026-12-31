@@ -9,7 +9,7 @@ use db::engine::Output;
 use db::store::Database;
 use db::value::Value;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const fn m(version: u64, name: &'static str, sql: &'static str) -> Migration {
@@ -29,12 +29,12 @@ fn scratch(name: &str) -> PathBuf {
     dir.join("test.db")
 }
 
-fn open(path: &PathBuf) -> Database {
+fn open(path: &Path) -> Database {
     Database::open(path).unwrap()
 }
 
 fn select(db: &mut Database, sql: &str) -> Result<Vec<Vec<Value>>, String> {
-    db.execute(sql, &[]).map(|Output { rows, .. }| rows)
+    db.execute(sql, &[]).map(|Output { rows, .. }| rows).map_err(|e| e.to_string())
 }
 
 fn has_table(db: &mut Database, name: &str) -> bool {
@@ -55,7 +55,7 @@ struct Logged {
 }
 
 impl Logged {
-    fn new(path: &PathBuf) -> Logged {
+    fn new(path: &Path) -> Logged {
         Logged { db: open(path), log: Vec::new(), commits: 0, refuse_commit: None }
     }
 }
@@ -117,6 +117,7 @@ fn running_again_does_nothing() {
     assert_eq!(apply(&mut db, &[USERS, EMAIL]).unwrap(), Vec::<u64>::new());
     assert_eq!(fs::read(&path).unwrap(), before, "the file did not change");
     // And after the file is opened by a new process.
+    drop(db);
     let mut db = open(&path);
     assert_eq!(apply(&mut db, &[USERS, EMAIL]).unwrap(), Vec::<u64>::new());
     assert_eq!(versions(&mut db), vec![1, 2]);
@@ -127,6 +128,7 @@ fn a_migration_added_later_is_applied_alone() {
     let path = scratch("later");
     let mut db = open(&path);
     apply_at(&mut db, &[USERS], 100).unwrap();
+    drop(db);
     let mut db = open(&path);
     assert_eq!(apply_at(&mut db, &[USERS, EMAIL, SEED], 200).unwrap(), vec![2, 3]);
     let times: Vec<i64> = Backend::applied(&mut db).unwrap().iter().map(|a| a.applied_at).collect();
@@ -159,6 +161,7 @@ fn a_failing_migration_leaves_nothing_of_itself() {
     assert_eq!(versions(&mut db), vec![1]);
     assert!(!db.in_transaction(), "no transaction is left open");
     // The file says the same, and a fixed list goes on from there.
+    drop(db);
     let mut db = open(&path);
     assert_eq!(versions(&mut db), vec![1]);
     assert!(!has_table(&mut db, "b"));
@@ -882,4 +885,22 @@ fn postgres_refuses_an_open_transaction_and_commits_nothing_of_it() {
     }
     run(&mut other, "DROP SCHEMA inside CASCADE");
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The step of the README: a later version of a program has a field more.
+#[test]
+fn a_later_migration_adds_a_column_to_a_table_that_has_rows() {
+    const USERS: Migration = m(1, "users", "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)");
+    const MAIL: Migration = m(2, "mail", "ALTER TABLE users ADD COLUMN mail TEXT UNIQUE;\nUPDATE users SET mail = name || '@example.com';");
+    let path = scratch("column");
+    // The first version of the program, and a user it wrote.
+    let mut db = open(&path);
+    assert_eq!(apply(&mut db, &[USERS]).unwrap(), vec![1]);
+    db.execute("INSERT INTO users (name) VALUES ('ada')", &[]).unwrap();
+    drop(db);
+    // The next version.
+    let mut db = open(&path);
+    assert_eq!(apply(&mut db, &[USERS, MAIL]).unwrap(), vec![2]);
+    assert_eq!(select(&mut db, "SELECT id, name, mail FROM users").unwrap(), vec![vec![Value::Int(1), Value::Text("ada".into()), Value::Text("ada@example.com".into())]]);
+    assert_eq!(apply(&mut db, &[USERS, MAIL]).unwrap(), Vec::<u64>::new());
 }

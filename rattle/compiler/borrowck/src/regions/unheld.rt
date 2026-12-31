@@ -6,19 +6,25 @@
 //! A closure's type has its function's generics and its signature's lifetimes, but a closure holds only
 //! what it captures. So it outlives whatever its captures do.
 //!
+//! The closure of a function's name has none, and holds what its definition marks: what a type argument
+//! brings into the result of a call.
+//!
 //! An `async` block's future is like that, though its captures' lifetimes are among its own.
 //!
 //! A returned `impl Trait + 'a` has its function's generics too, but all that it holds outlives `'a`.
 //! So `'a` replaces its other arguments, both in what it outlives and in the loans that it keeps alive.
 
 ghost { from Rattle.borrowck.specs.Ids.Tables use Grows, HasOrigin };
+ghost { from Rattle.types.specs.Table use Has };
 ghost { from RattleLemmas.Options use IfSome };
 
 use crate::context::Scope;
 use crate::ids::{OriginId, RegionId};
+use crate::regions::hidden::ends_hidden;
 use crate::regions::terms::Term;
 use crate::regions::{Regions, Relations};
-use types::{Head, Item, ItemKind, Lifetime, Origin, Parameter, Table, Ty};
+use base::{ItemId, SmallVec};
+use types::{Definition, DropUse, Head, Item, ItemKind, Lifetime, Origin, Parameter, Table, Ty};
 
 #[derive(Drop)]
 pub struct Unheld {
@@ -82,14 +88,14 @@ impl Unheld {
         }
     }
 
-    /// The newest regions are the lifetimes of an `async` block.
-    fn add_uncaptured(&mut self, scope: &Scope<'_>, block: &Term<'_>, newest: Regions) {
+    /// The newest regions are the lifetimes of an `async` block or a function's name.
+    fn add_uncaptured(&mut self, scope: &Scope<'_>, whole: &Term<'_>, newest: Regions) {
         self.forget(newest);
         for offset in 0..newest.len() {
             if is_uncaptured(
                 scope,
-                block.home.table,
-                block.ty,
+                whole.home.table,
+                whole.ty,
                 Generic::Lifetime(offset as usize),
             ) {
                 self.regions.push(newest.at(offset).index());
@@ -157,7 +163,8 @@ impl Relations {
     }
 
     /// `found` are a type's regions before its part `next`. If that is a closure's first capture, or
-    /// the end of a returned type with a promise, this gives a copy that isn't held.
+    /// the end of a returned type with a promise, this gives a copy that isn't held. With `hides_arguments`,
+    /// each returned type gets its family at the end instead.
     #[inline(always)]
     pub fn before_part(
         &mut self,
@@ -170,6 +177,14 @@ impl Relations {
         ensures grows { Grows self.old.tables self.new.tables }
         ensures valid { result.end ≤ self.new.tables.regions }
     {
+        if self.hides_arguments
+            && !found.is_empty()
+            && let Some(id) = ends_hidden(scope, whole.home.table, whole.ty, next)
+        {
+            let is_block = next == 0 && block_function(scope, id).is_some();
+            let found = if is_block { self.block_lifetimes(scope, whole, found) } else { found };
+            return self.behind_family(scope, whole, id, found);
+        }
         if self.unheld.is_tracked
             && let Some(front) = unheld_front(scope, whole.home.table, whole.ty)
             && front.parts == next
@@ -178,14 +193,14 @@ impl Relations {
         }
         if self.unheld.is_tracked
             && next == 0
-            && block_function(scope, whole.home.table, whole.ty).is_some()
+            && holds_some(scope, whole.home.table, whole.ty)
         {
             return self.block_lifetimes(scope, whole, found);
         }
         found
     }
 
-    /// A copy of an `async` block's lifetimes that holds only those that it captures.
+    /// A copy of the lifetimes of an `async` block or a function's name, which holds only those that it does.
     #[cold]
     fn block_lifetimes(&mut self, scope: &Scope<'_>, whole: &Term<'_>, own: Regions) -> Regions
         requires { own.end ≤ self.old.tables.regions }
@@ -198,8 +213,8 @@ impl Relations {
         copy
     }
 
-    /// `part` are the regions of a type's part `index`. If an `async` block doesn't capture that, this gives
-    /// a copy that isn't held.
+    /// `part` are the regions of a type's part `index`. If an `async` block doesn't capture that, or a
+    /// function's name doesn't hold it, this gives a copy that isn't held.
     #[inline(always)]
     pub fn as_part(
         &mut self,
@@ -267,6 +282,7 @@ fn unheld_front(scope: &Scope<'_>, table: &Table, ty: Ty) -> Option<Front> {
     {
         let all = table.children_at(ty).len();
         let (parts, promised) = match (definition.origin(), definition.promised()) {
+            (Origin::Closure(_), _) if is_name(definition) => return None,
             (Origin::Closure(_), _) => {
                 let captures = definition.variants().first()?.fields();
                 (all.checked_sub(captures.len())?, None)
@@ -282,15 +298,50 @@ fn unheld_front(scope: &Scope<'_>, table: &Table, ty: Ty) -> Option<Front> {
 
 #[cold]
 fn holds_all(scope: &Scope<'_>, ty: Ty) -> bool {
-    unheld_front(scope, scope.table, ty).is_none()
-        && block_function(scope, scope.table, ty).is_none()
+    unheld_front(scope, scope.table, ty).is_none() && !holds_some(scope, scope.table, ty)
 }
 
-/// For an `async` block's future, the function that makes it from its captures. The two have the same generics.
-fn block_function<'a>(scope: &Scope<'a>, table: &Table, ty: Ty) -> Option<&'a Item> {
+/// Whether each of its lifetimes and parts may be held or not.
+fn holds_some(scope: &Scope<'_>, table: &Table, ty: Ty) -> bool {
+    maker_of_block(scope, table, ty).is_some() || name_at(scope, table, ty).is_some()
+}
+
+/// Whether it is the closure of a function's name, and holds something. It captures nothing, so its definition
+/// marks that.
+pub fn is_name(definition: &Definition) -> bool {
+    if let Origin::Closure(_) = definition.origin()
+        && let Some(captures) = definition.variants().first()
+    {
+        return captures.fields().is_empty() && definition.drop_uses().contains(&DropUse::Drops);
+    }
+    false
+}
+
+fn name_at<'a>(scope: &Scope<'a>, table: &Table, ty: Ty) -> Option<&'a Definition>
+    ensures { IfSome result (λ _. Has table.now ty) }
+{
     if table.has(ty)
         && let Head::Named(id) = table.head_at(ty)
         && let ItemKind::Type(definition) = scope.items.find_local(id)?.kind()
+        && is_name(definition)
+    {
+        return Some(definition);
+    }
+    None
+}
+
+fn maker_of_block<'a>(scope: &Scope<'a>, table: &Table, ty: Ty) -> Option<&'a Item> {
+    if table.has(ty)
+        && let Head::Named(id) = table.head_at(ty)
+    {
+        return block_function(scope, id);
+    }
+    None
+}
+
+/// For an `async` block's future, the function that makes it from its captures. The two have the same generics.
+pub fn block_function<'a>(scope: &Scope<'a>, id: ItemId) -> Option<&'a Item> {
+    if let ItemKind::Type(definition) = scope.items.find_local(id)?.kind()
         && let Origin::Coroutine(function) = definition.origin()
     {
         return scope.items.find_local(function);
@@ -305,10 +356,18 @@ pub enum Generic {
     Parameter(usize),
 }
 
-/// Whether the type is an `async` block's future, and no capture can hold this generic.
+/// Whether the type is an `async` block's future, and no capture can hold this generic, or a function's name
+/// that doesn't hold it.
 #[cold]
 pub fn is_uncaptured(scope: &Scope<'_>, table: &Table, ty: Ty, generic: Generic) -> bool {
-    match block_function(scope, table, ty) {
+    if let Some(name) = name_at(scope, table, ty) {
+        let slot = match generic {
+            Generic::Lifetime(index) => index,
+            Generic::Parameter(index) => table.lifetimes_at(ty).len().saturating_add(index),
+        };
+        return name.drop_uses().get(slot) != Some(&DropUse::Drops);
+    }
+    match maker_of_block(scope, table, ty) {
         Some(function) => may_capture(scope, function, generic) == Some(false),
         None => false,
     }
@@ -326,28 +385,57 @@ fn may_capture(scope: &Scope<'_>, function: &Item, generic: Generic) -> Option<b
             return None;
         }
         let (lifetimes, parts) = held_by(scope, table, ty)?;
-        if may_hold(table.head_at(ty), parameters, generic) || is_among(generic, lifetimes) {
+        if may_hold(table.head_at(ty), parameters, generic) || is_among(generic, lifetimes.as_slice()) {
             return Some(true);
         }
-        pending.extend_from_slice(parts);
+        pending.extend_from_slice(parts.as_slice());
     }
     Some(false)
 }
 
 /// Those of a type's lifetimes and parts that its values may hold.
-fn held_by<'a>(scope: &Scope<'_>, table: &'a Table, ty: Ty) -> Option<(&'a [Lifetime], &'a [Ty])> {
+fn held_by(
+    scope: &Scope<'_>,
+    table: &Table,
+    ty: Ty,
+) -> Option<(SmallVec<Lifetime>, SmallVec<Ty>)> {
     if !table.has(ty) {
         return None;
     }
     let (lifetimes, parts) = (table.lifetimes_at(ty), table.children_at(ty));
-    let Some(front) = unheld_front(scope, table, ty) else {
-        return Some((lifetimes, parts));
-    };
-    let held = parts.get(front.parts..)?;
-    match front.promised {
-        Some(index) => Some((lifetimes.get(index as usize..index as usize + 1)?, held)),
-        None => Some((&[], held)),
+    if let Some(name) = name_at(scope, table, ty) {
+        return Some(held_by_name(name, lifetimes, parts));
     }
+    let Some(front) = unheld_front(scope, table, ty) else {
+        return Some((SmallVec::from_slice(lifetimes), SmallVec::from_slice(parts)));
+    };
+    let held = SmallVec::from_slice(parts.get(front.parts..)?);
+    let mut promised = SmallVec::new();
+    if let Some(index) = front.promised {
+        promised.push(*lifetimes.get(index as usize)?);
+    }
+    Some((promised, held))
+}
+
+fn held_by_name(
+    name: &Definition,
+    lifetimes: &[Lifetime],
+    parts: &[Ty],
+) -> (SmallVec<Lifetime>, SmallVec<Ty>) {
+    let (mut held, mut held_parts, mut slot) = (SmallVec::new(), SmallVec::new(), 0usize);
+    for &lifetime in lifetimes {
+        if name.drop_uses().get(slot) == Some(&DropUse::Drops) {
+            held.push(lifetime);
+        }
+        slot = slot.saturating_add(1);
+    }
+    for &part in parts {
+        if name.drop_uses().get(slot) == Some(&DropUse::Drops) {
+            held_parts.push(part);
+        }
+        slot = slot.saturating_add(1);
+    }
+    (held, held_parts)
 }
 
 /// A capture that names a witness may have an associated type, and so hold anything.

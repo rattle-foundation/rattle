@@ -1,0 +1,48 @@
+#![dialect(Rust)]
+
+use crate::affine::{to_affine, to_limbs};
+use crate::ecdsa::in_range;
+use crate::point::Point;
+use crate::scalar::mul_with_tables;
+use mont::{is_zero_mask, to_be_bytes, Limbs, Modulus};
+
+/// ECDSA signing of FIPS 186-5 section 6.4.1 for the private key `d`, the hash `z` and the number `k`, however `k`
+/// was made. It gives `(true, r, s)`, or refuses `k` (the first result is false) if `k` is not in `1..n` or `r` or
+/// `s` would be 0.
+#[total]
+pub fn sign_with_k(
+    n: &Modulus,
+    tables: &[[Point; 16]; 8],
+    d: &Limbs,
+    z: &Limbs,
+    k: &Limbs,
+) -> (bool, [u8; 32], [u8; 32])
+    requires order { specs.value n.now.m ≡ specs.order }
+    requires from_generator { specs.are_generator_tables tables.now }
+    ensures {
+        specs.outcome result.0 (specs.signs (specs.value d.now) (specs.value z.now) (specs.value k.now))
+            (specs.coordinates_are (specs.big_endian result.1) (specs.big_endian result.2)
+                (specs.sig_r (specs.value k.now))
+                (specs.sig_s (specs.value d.now) (specs.value z.now) (specs.value k.now)))
+    }
+{
+    if !in_range(n, k) {
+        (false, [0u8; 32], [0u8; 32])
+    } else {
+        let (x, _) = to_affine(&mul_with_tables(tables, k));
+        let r = n.reduce_once(&to_limbs(x));
+        if is_zero_mask(&r) != 0 {
+            (false, [0u8; 32], [0u8; 32])
+        } else {
+            // s = k^-1 (z + r d) mod n, in Montgomery form.
+            let (dm, zm, rm) = (n.to_mont(d), n.to_mont(z), n.to_mont(&r));
+            let k_inverse = n.inv(&n.to_mont(k));
+            let s = n.from_mont(&n.mul(&k_inverse, &n.add(&zm, &n.mul(&rm, &dm))));
+            if is_zero_mask(&s) != 0 {
+                (false, [0u8; 32], [0u8; 32])
+            } else {
+                (true, to_be_bytes(&r), to_be_bytes(&s))
+            }
+        }
+    }
+}

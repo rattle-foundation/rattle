@@ -1,0 +1,15 @@
+Packages as they were when a release came out, for ../../test_kept.py: what 0.1.0 builds, each later 0.1.x
+builds too, and the program does the same. The folder of a version that is not out yet is made again, with the
+commands below, when the release is made.
+
+  0.1.0/hello   what `cargo rattle new hello --no-agents` writes, without its .gitignore
+  0.1.0/halves  what `cargo rattle new halves --lib --no-agents` writes, without its .gitignore
+  0.1.0/orders  a program of two crates in the Rust dialect (a .rs file and a .rt file with its first line) and
+                a package by path in plain Rattle with contracts: collections, traits, closures, `?`, formatting,
+                a feature, a requirement and a test. rustc 1.99 prints the same for it, contracts taken out.
+
+Rattle.lock.json is what that release's `cargo rattle lock` wrote, and run.out what the program printed.
+
+Once a release is out, nobody edits its folder: a package that no longer builds is a program of somebody that no
+longer builds. If a fix for a false proof, a miscompilation or a security fault has to refuse one, the package
+moves out in the commit of the fix, and the release notes say so. A release that adds something adds a folder.

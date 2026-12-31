@@ -564,3 +564,19 @@ fn no_part_of_the_session_code_can_panic_by_construction() {
         assert!(found.is_empty(), "{file} can panic here: {found:?}");
     }
 }
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::base64url::NotCanonical), "not canonical base64url");
+    assert_eq!(text(crate::cookie::Invalid::Name), "the cookie name is not a token");
+    assert_eq!(text(crate::signed::KeyError::Count), "there are no keys, or too many");
+    assert_eq!(text(crate::signed::Failure::Expired), "the session has expired");
+    assert_eq!(text(crate::store::Error::Full), "the session store is full");
+}

@@ -1,0 +1,62 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "search_tree": {
+   "search_tree": [
+    "Node-impl-Drop-drop",
+    "Tree-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Node-T-height",
+    "impl-Node-T-height-closure-1",
+    "impl-Node-T-height-closure-1-FnOnce",
+    "impl-Node-T-height-closure-1-FnOnce-call_once",
+    "impl-Node-T-height-closure-2",
+    "impl-Node-T-height-closure-2-FnOnce",
+    "impl-Node-T-height-closure-2-FnOnce-call_once",
+    "impl-Node-T-walk",
+    "impl-Tree-T-contains",
+    "impl-Tree-T-height",
+    "impl-Tree-T-height-closure-1",
+    "impl-Tree-T-height-closure-1-FnOnce",
+    "impl-Tree-T-height-closure-1-FnOnce-call_once",
+    "impl-Tree-T-insert",
+    "impl-Tree-T-new",
+    "impl-Tree-T-sorted",
+    "main",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-promoted-2",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`search_tree`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "17 is already in the tree\n[5, 17, 23, 29, 41, 54, 68, 90] (height 4)\nhas 23: true, has 24: false\n[\"avocet\", \"heron\", \"kite\", \"swift\", \"wren\"] (height 4)\nfirst: Some(\"avocet\")\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "17 is already in the tree\n[5, 17, 23, 29, 41, 54, 68, 90] (height 4)\nhas 23: true, has 24: false\n[\"avocet\", \"heron\", \"kite\", \"swift\", \"wren\"] (height 4)\nfirst: Some(\"avocet\")\n"
+ },
+ "source": "77b9d15901194988036cf4b0d2a9ccb1c7822cc6427b9d6c7204b2fbace7ca9d"
+}

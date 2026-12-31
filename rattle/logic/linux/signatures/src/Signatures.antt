@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by the Open Rattle contributors, 2026.
 
 -- What a crate assumes of each call. The link checks it against the table that comes from the x86
 -- model, which crates can't import.
@@ -130,6 +131,7 @@ tests = [
   ("clock_nanosleep",
       λ argument. has_only (argument 0) 7 && (eqb (argument 1) 0 || eqb (argument 3) 0)),
   ("setpriority", λ argument. eqb (argument 0) 0 && eqb (argument 1) 0),
+  ("sched_setaffinity", λ argument. eqb (argument 0) 0),
   ("epoll_pwait", λ argument. eqb (argument 3) 0),
   ("epoll_pwait2", λ argument. eqb (argument 3) 0),
   ("rt_sigprocmask_block",

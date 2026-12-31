@@ -9,6 +9,11 @@
 //! its own columns (types, NOT NULL, keys), so a cut, flipped or crafted
 //! file is refused whole and never half read. The sum finds damage, not
 //! tampering: whoever can write the file can write a good sum.
+//!
+//! A column has a byte of flags: 1 for the primary key, 2 for NOT NULL, 4
+//! for UNIQUE, which came later. A file without a UNIQUE column is byte for
+//! byte what it was, and a program from before reads it; one with such a
+//! column it refuses ("unknown flags"), since it would not keep it unique.
 
 use crate::engine::{Table, Tables};
 use crate::parse::ColumnDef;
@@ -52,7 +57,7 @@ pub fn encode(tables: &Tables) -> Vec<u8> {
                 Type::Integer => 0,
                 Type::Text => 1,
             });
-            out.push(u8::from(column.primary_key) | u8::from(column.not_null) << 1);
+            out.push(u8::from(column.primary_key) | u8::from(column.not_null) << 1 | u8::from(column.unique) << 2);
         }
         put_len(&mut out, table.rows.len());
         for row in &table.rows {
@@ -146,10 +151,10 @@ pub fn decode(bytes: &[u8]) -> Result<Tables, String> {
                 _ => return Err(format!("column {column}: unknown type")),
             };
             let flags = reader.byte()?;
-            if flags > 3 {
+            if flags > 7 {
                 return Err(format!("column {column}: unknown flags"));
             }
-            columns.push(ColumnDef { name: column, ty, primary_key: flags & 1 != 0, not_null: flags & 2 != 0 });
+            columns.push(ColumnDef { name: column, ty, primary_key: flags & 1 != 0, not_null: flags & 2 != 0, unique: flags & 4 != 0 });
         }
         if columns.is_empty() {
             return Err(format!("table {name} has no columns"));
@@ -168,8 +173,9 @@ pub fn decode(bytes: &[u8]) -> Result<Tables, String> {
             }
             rows.push(row);
         }
-        let table = Table { columns, rows };
+        let mut table = Table { columns, rows, index: Default::default() };
         table.check().map_err(|e| format!("table {name}: {e}"))?;
+        table.build_index();
         if tables.insert(name.clone(), Arc::new(table)).is_some() {
             return Err(format!("table {name} is there twice"));
         }

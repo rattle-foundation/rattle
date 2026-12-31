@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cache.crate.given use find-given, others-given, renewed-given
+from Rattle.cache.specs use lookup, without
+from RattleGenerated.Prelude use List, drop, ◌++◌, ◌≡◌
+
+abbrev pub find {𝓁} : find-given {𝓁, _}
+find = record {
+  loop-k = λ now. lookup now.key now.k-iterator ≡ lookup now.key now.cache.now;
+}
+
+abbrev pub others {𝓁} : others-given {𝓁, _}
+others = record {
+  loop-k = λ now. now.kept ++ without now.key now.k-iterator ≡ without now.key now.cache.now;
+}
+
+abbrev pub renewed {𝓁} : renewed-given {𝓁, _}
+renewed = record {
+  loop-entry = λ now. now.next ++ now.entry-iterator ≡ drop now.skip now.kept;
+}

@@ -1,0 +1,1 @@
+pub from Rattle.alloc.specs.Lemmas.Collecting use with_iterators as default_tactic

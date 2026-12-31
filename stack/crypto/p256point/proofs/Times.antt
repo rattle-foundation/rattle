@@ -1,0 +1,237 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The loops add the point k times. `multiple p n` of the specifications is p added to itself n times. With
+-- associativity (Group.antt), sums of multiples are multiples, so the window loop of `scalar_mul` and the tables
+-- of `base_mul` stand for `multiple`, and `base_mul k` for the same point as `scalar_mul` of the base point.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌/◌, ◌%◌
+from Rattle.p256point.specs use
+    Triple, affine_of, base, column, comb, base_mul, doublings, identity, multiple, on_curve, point_add,
+    point_double, quad, scalar_mul, window, windows
+from Rattle.p256point.crate.proofs.Closure use
+    add-closed, base-on, column-on, comb-on, doublings-on, double-closed, identity-on, multiple-on, quad-on
+from Rattle.p256point.crate.proofs.Group use add-assoc, add-cong, double-add, zero-left, zero-right
+from native.Nat use add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-lt, mod-one, one-le-pow, pow-succ'
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Two triples stand for the same point.
+abbrev Same : Triple → Triple → Type 0
+Same p q = affine_of p ≡ affine_of q
+
+pub sum-same : (p p' q q' : Triple) → on_curve p → on_curve p' → on_curve q → on_curve q'
+    → Same p p' → Same q q' → Same (point_add p q) (point_add p' q')
+sum-same p p' q q' a b c d e f = add-cong p p' q q' a b c d e f
+
+counted : (p : Triple) (m n : ℕ) → m ≡ n → Same (multiple p m) (multiple p n)
+counted p m n is = ap (λ k. affine_of (multiple p k)) is
+
+one-more : (p : Triple) → on_curve p → (n : ℕ) → Same (multiple p (suc n)) (point_add (multiple p n) p)
+one-more p on zero = sym (zero-left p on)
+one-more p on (suc n) = refl
+
+pub sum-times : (p : Triple) → on_curve p → (a b : ℕ)
+    → Same (multiple p (a + b)) (point_add (multiple p a) (multiple p b))
+sum-times p on a zero =
+    let none : a + 0 ≡ a = omega in
+    counted p (a + 0) a none ∙ sym (zero-right (multiple p a) (multiple-on p on a))
+sum-times p on a (suc b) =
+    let next : a + suc b ≡ suc (a + b) = omega in
+    let A = multiple p a in
+    let B = multiple p b in
+    let AB = multiple p (a + b) in
+    let onA = multiple-on p on a in
+    let onB = multiple-on p on b in
+    let onAB = multiple-on p on (a + b) in
+    counted p (a + suc b) (suc (a + b)) next
+    ∙ one-more p on (a + b)
+    ∙ sum-same AB (point_add A B) p p onAB (add-closed A B onA onB) on on (sum-times p on a b) refl
+    ∙ add-assoc A B p onA onB on
+    ∙ sum-same A A (point_add B p) (multiple p (suc b)) onA onA (add-closed B p onB on) (multiple-on p on (suc b))
+        refl (sym (one-more p on b))
+
+pub times-times : (p : Triple) → on_curve p → (a b : ℕ) → Same (multiple (multiple p a) b) (multiple p (a * b))
+times-times p on a zero =
+    let none : 0 ≡ a * 0 = omega in counted p 0 (a * 0) none
+times-times p on a (suc b) =
+    let A = multiple p a in
+    let onA = multiple-on p on a in
+    let next : a * b + a ≡ a * suc b = grind in
+    one-more A onA b
+    ∙ sum-same (multiple A b) (multiple p (a * b)) A A (multiple-on A onA b) (multiple-on p on (a * b)) onA onA
+        (times-times p on a b) refl
+    ∙ sym (sum-times p on (a * b) a)
+    ∙ counted p (a * b + a) (a * suc b) next
+
+pub times-same : (p q : Triple) → on_curve p → on_curve q → Same p q → (n : ℕ) → Same (multiple p n) (multiple q n)
+times-same p q on-p on-q same zero = refl
+times-same p q on-p on-q same (suc zero) = same
+times-same p q on-p on-q same (suc (suc n)) =
+    sum-same (multiple p (suc n)) (multiple q (suc n)) p q (multiple-on p on-p (suc n)) (multiple-on q on-q (suc n))
+      on-p on-q (times-same p q on-p on-q same (suc n)) same
+
+-- ---- doublings
+
+double-times : (p : Triple) → on_curve p → (q : Triple) → on_curve q → (n : ℕ) → Same q (multiple p n)
+    → Same (point_double q) (multiple p (n + n))
+double-times p on q on-q n is =
+    let M = multiple p n in
+    let onM = multiple-on p on n in
+    double-add q on-q
+    ∙ sum-same q M q M on-q onM on-q onM is is
+    ∙ sym (sum-times p on n n)
+
+quad-times : (p : Triple) → on_curve p → (q : Triple) → on_curve q → (n : ℕ) → Same q (multiple p n)
+    → Same (quad q) (multiple p (16 * n))
+quad-times p on q on-q n is =
+    let one = double-closed q on-q in
+    let two = double-closed (point_double q) one in
+    let three = double-closed (point_double (point_double q)) two in
+    let sixteen : n + n + (n + n) + (n + n + (n + n)) + (n + n + (n + n) + (n + n + (n + n))) ≡ 16 * n = omega in
+    let by-one = double-times p on q on-q n is in
+    let by-two = double-times p on (point_double q) one (n + n) by-one in
+    let by-three = double-times p on (point_double (point_double q)) two (n + n + (n + n)) by-two in
+    let by-four = double-times p on (point_double (point_double (point_double q))) three
+          (n + n + (n + n) + (n + n + (n + n))) by-three in
+    by-four ∙ counted p _ (16 * n) sixteen
+
+doublings-times : (p : Triple) → on_curve p → (n : ℕ) → Same (doublings n p) (multiple p (2 ^ n))
+doublings-times p on zero = refl
+doublings-times p on (suc n) =
+    let twice : 2 ^ n + 2 ^ n ≡ 2 ^ suc n =
+      let step : 2 ^ suc n ≡ 2 * 2 ^ n = pow-succ' 2 n in
+      let added : 2 ^ n + 2 ^ n ≡ 2 * 2 ^ n = omega in
+      added ∙ sym step in
+    double-times p on (doublings n p) (doublings-on n p on) (2 ^ n) (doublings-times p on n)
+    ∙ counted p (2 ^ n + 2 ^ n) (2 ^ suc n) twice
+
+-- ---- the digits of a number in base 16
+
+abbrev digits : (ℕ → ℕ) → ℕ → ℕ
+digits f zero = 0
+digits f (suc n) = f n * 16 ^ n + digits f n
+
+-- k mod a b, from the digit of k / a.
+mod-product : (k a b : ℕ) → 0 < a → 0 < b → k % (a * b) ≡ a * (k / a % b) + k % a
+mod-product k a b pa pb =
+    let q = k / a in
+    let r = k % a in
+    let d = q % b in
+    let t = q / b in
+    let low : a * q + r ≡ k = div-add-mod k a in
+    let high : b * t + d ≡ q = div-add-mod q b in
+    let small : a * d + r < a * b =
+      let rest : r < a = mod-lt k pa in
+      let digit : d < b = mod-lt q pb in
+      grind in
+    let split : k ≡ a * d + r + a * b * t =
+      let arranged : a * (b * t + d) + r ≡ a * d + r + a * b * t = grind in
+      sym low ∙ ap (λ v. a * v + r) (sym high) ∙ arranged in
+    ap (λ v. v % (a * b)) split ∙ add-mul-mod_self_left (a * d + r) (a * b) t ∙ mod-eq_of_lt small
+
+digits-of : (k n : ℕ) → k % 16 ^ n ≡ digits (window k) n
+digits-of k zero = mod-one k
+digits-of k (suc n) =
+    let next : 16 ^ suc n ≡ 16 ^ n * 16 = pow-succ' 16 n ∙ (let turned : 16 * 16 ^ n ≡ 16 ^ n * 16 = grind in turned) in
+    let positive : 0 < 16 ^ n = one-le-pow n 16 omega in
+    let turned : 16 ^ n * window k n ≡ window k n * 16 ^ n = grind in
+    ap (λ v. k % v) next ∙ mod-product k (16 ^ n) 16 positive omega
+    ∙ (λ i. turned i + digits-of k n i)
+
+-- ---- the window method
+
+windows-times : (p : Triple) → on_curve p → (k n m : ℕ) (acc : Triple) → on_curve acc → Same acc (multiple p m)
+    → Same (windows p k n acc) (multiple p (m * 16 ^ n + digits (window k) n))
+windows-times p on k zero m acc on-acc is =
+    let none : m ≡ m * 1 + 0 = omega in is ∙ counted p m (m * 1 + 0) none
+windows-times p on k (suc n) m acc on-acc is =
+    let w = window k n in
+    let entry = multiple p w in
+    let onE = multiple-on p on w in
+    let onQ = quad-on acc on-acc in
+    let step : Same (point_add (quad acc) entry) (multiple p (16 * m + w)) =
+      sum-same (quad acc) (multiple p (16 * m)) entry entry onQ (multiple-on p on (16 * m)) onE onE
+        (quad-times p on acc on-acc m is) refl
+      ∙ sym (sum-times p on (16 * m) w) in
+    let power : 16 ^ suc n ≡ 16 * 16 ^ n = pow-succ' 16 n in
+    let moved : (e d : ℕ) → (16 * m + w) * e + d ≡ m * (16 * e) + (w * e + d) = λ e d. grind in
+    let total : (16 * m + w) * 16 ^ n + digits (window k) n ≡ m * 16 ^ suc n + digits (window k) (suc n) =
+      moved (16 ^ n) (digits (window k) n) ∙ ap (λ v. m * v + digits (window k) (suc n)) (sym power) in
+    windows-times p on k n (16 * m + w) (point_add (quad acc) entry) (add-closed (quad acc) entry onQ onE) step
+    ∙ counted p _ _ total
+
+-- scalar_mul p k is p added to itself k mod 2^256 times.
+pub scalar_mul-times : (p : Triple) → on_curve p → (k : ℕ) → Same (scalar_mul p k) (multiple p (k % 16 ^ 64))
+scalar_mul-times p on k =
+    let none : 0 * 16 ^ 64 + digits (window k) 64 ≡ digits (window k) 64 = omega in
+    windows-times p on k 64 0 identity identity-on refl
+    ∙ counted p _ _ (none ∙ sym (digits-of k 64))
+
+pub scalar_mul-multiple : (p : Triple) → on_curve p → (k : ℕ) → k < 2 ^ 256 → Same (scalar_mul p k) (multiple p k)
+scalar_mul-multiple p on k small =
+    let width : 2 ^ 256 ≡ 16 ^ 64 = refl in
+    let kept : k % 16 ^ 64 ≡ k = mod-eq_of_lt (subst (λ v. k < v) width small) in
+    scalar_mul-times p on k ∙ counted p _ _ kept
+
+-- ---- the generator's tables
+
+abbrev rows : (ℕ → ℕ) → ℕ → ℕ → ℕ
+rows f step zero = 0
+rows f step (suc i) = rows f step i + 2 ^ (32 * i) * f (8 * i + step)
+
+abbrev teeth : (ℕ → ℕ) → ℕ → ℕ
+teeth f zero = 0
+teeth f (suc step) = rows f step 8 * 16 ^ step + teeth f step
+
+column-times : (k step i m : ℕ) (acc : Triple) → on_curve acc → Same acc (multiple base m)
+    → Same (column k step i acc) (multiple base (m + rows (window k) step i))
+column-times k step zero m acc on-acc is =
+    let none : m ≡ m + 0 = omega in is ∙ counted base m (m + 0) none
+column-times k step (suc i) m acc on-acc is =
+    let w = window k (8 * i + step) in
+    let t = 2 ^ (32 * i) in
+    let D = doublings (32 * i) base in
+    let onD = doublings-on (32 * i) base base-on in
+    let onT = multiple-on base base-on t in
+    let entry = multiple D w in
+    let before = column k step i acc in
+    let onB = column-on k step i acc on-acc in
+    let s = m + rows (window k) step i in
+    let added : Same entry (multiple base (t * w)) =
+      times-same D (multiple base t) onD onT (doublings-times base base-on (32 * i)) w
+      ∙ times-times base base-on t w in
+    let next : s + t * w ≡ m + rows (window k) step (suc i) =
+      let moved : (a b c : ℕ) → a + b + c ≡ a + (b + c) = λ a b c. omega in
+      moved m (rows (window k) step i) (t * w) in
+    sum-same before (multiple base s) entry (multiple base (t * w)) onB (multiple-on base base-on s)
+        (multiple-on D onD w) (multiple-on base base-on (t * w)) (column-times k step i m acc on-acc is) added
+    ∙ sym (sum-times base base-on s (t * w))
+    ∙ counted base _ _ next
+
+comb-times : (k n m : ℕ) (acc : Triple) → on_curve acc → Same acc (multiple base m)
+    → Same (comb k n acc) (multiple base (m * 16 ^ n + teeth (window k) n))
+comb-times k zero m acc on-acc is =
+    let none : m ≡ m * 1 + 0 = omega in is ∙ counted base m (m * 1 + 0) none
+comb-times k (suc step) m acc on-acc is =
+    let onQ = quad-on acc on-acc in
+    let r = rows (window k) step 8 in
+    let power : 16 ^ suc step ≡ 16 * 16 ^ step = pow-succ' 16 step in
+    let moved : (e d : ℕ) → (16 * m + r) * e + d ≡ m * (16 * e) + (r * e + d) = λ e d. grind in
+    let total : (16 * m + r) * 16 ^ step + teeth (window k) step ≡ m * 16 ^ suc step + teeth (window k) (suc step) =
+      moved (16 ^ step) (teeth (window k) step) ∙ ap (λ v. m * v + teeth (window k) (suc step)) (sym power) in
+    comb-times k step (16 * m + r) (column k step 8 (quad acc)) (column-on k step 8 (quad acc) onQ)
+        (column-times k step 8 (16 * m) (quad acc) onQ (quad-times base base-on acc on-acc m is))
+    ∙ counted base _ _ total
+
+-- The eight teeth of the eight rows are the 64 digits.
+gathered : (f : ℕ → ℕ) → teeth f 8 ≡ digits f 64
+gathered f = grind
+
+pub base_mul-times : (k : ℕ) → Same (base_mul k) (multiple base (k % 16 ^ 64))
+base_mul-times k =
+    let none : 0 * 16 ^ 8 + teeth (window k) 8 ≡ teeth (window k) 8 = omega in
+    comb-times k 8 0 identity identity-on refl
+    ∙ counted base _ _ (none ∙ gathered (window k) ∙ sym (digits-of k 64))
+
+pub base_mul-scalar_mul : (k : ℕ) → Same (base_mul k) (scalar_mul base k)
+base_mul-scalar_mul k = base_mul-times k ∙ sym (scalar_mul-times base base-on k)

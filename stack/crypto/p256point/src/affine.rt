@@ -1,0 +1,85 @@
+#![dialect(Rust)]
+
+use crate::point::{Fe, Point, P};
+use mont::{mul, Limbs};
+
+/// 1 in Montgomery form: `2^256 mod p`.
+pub const FE_ONE: Fe = Fe {
+    limbs: [
+        0x0000_0000_0000_0001,
+        0xffff_ffff_0000_0000,
+        0xffff_ffff_ffff_ffff,
+        0x0000_0000_ffff_fffe,
+    ],
+};
+
+/// The exponent `p - 2`, least significant limb first.
+pub const P_MINUS_2: Limbs = [0xffff_ffff_ffff_fffd, 0x0000_0000_ffff_ffff, 0, 0xffff_ffff_0000_0001];
+
+/// `a * b` in the field, as `*` but not counted by the test build.
+#[total]
+pub fn times(a: Fe, b: Fe) -> Fe
+    ensures { specs.is_product a.limbs b.limbs result.limbs }
+{
+    Fe { limbs: mul(&a.limbs, &b.limbs, &P, 1) }
+}
+
+/// `z^e`, by windows of 4 bits from the top. The exponent is public: a window of 0 skips its multiplication.
+#[total]
+pub fn power(z: Fe, e: &Limbs) -> Fe
+    ensures { specs.el result.limbs ≡ specs.el z.limbs ^ specs.value e.now % specs.P }
+{
+    let mut powers = [FE_ONE; 16];
+    let mut i = 1usize;
+    while i < 16 {
+        powers[i] = times(powers[i - 1], z);
+        i += 1;
+    }
+    let mut r = FE_ONE;
+    let mut window = 64usize;
+    while window > 0 {
+        window -= 1;
+        r = times(r, r);
+        r = times(r, r);
+        r = times(r, r);
+        r = times(r, r);
+        let digit = (e[window / 16] >> (4 * (window % 16))) & 15;
+        if digit != 0 {
+            r = times(r, powers[digit as usize]);
+        }
+    }
+    r
+}
+
+/// `z^(p-2)`: `1/z` for `z` other than 0 (Fermat), and 0 for 0.
+#[total]
+pub fn invert(z: Fe) -> Fe
+    ensures { specs.el result.limbs ≡ specs.el z.limbs ^ (specs.P - 2) % specs.P }
+    ensures inverse { specs.quotient 1 (specs.el z.limbs) (specs.el result.limbs) }
+{
+    power(z, &P_MINUS_2)
+}
+
+/// `(X/Z, Y/Z)`, with `1/Z` as `Z^(p-2)`. For `Z = 0` this is `(0, 0)`.
+#[total]
+pub fn to_affine(point: &Point) -> (Fe, Fe)
+    ensures x { specs.el result.0.limbs ≡ specs.affine (specs.el point.now.x.limbs) (specs.el point.now.z.limbs) }
+    ensures y { specs.el result.1.limbs ≡ specs.affine (specs.el point.now.y.limbs) (specs.el point.now.z.limbs) }
+    ensures x_over_z {
+        specs.quotient (specs.el point.now.x.limbs) (specs.el point.now.z.limbs) (specs.el result.0.limbs)
+    }
+    ensures y_over_z {
+        specs.quotient (specs.el point.now.y.limbs) (specs.el point.now.z.limbs) (specs.el result.1.limbs)
+    }
+{
+    let inverse = invert(point.z);
+    (point.x * inverse, point.y * inverse)
+}
+
+/// The number that `x` stands for, out of Montgomery form.
+#[total]
+pub fn to_limbs(x: Fe) -> Limbs
+    ensures { specs.value result ≡ specs.el x.limbs }
+{
+    mul(&x.limbs, &[1, 0, 0, 0], &P, 1)
+}

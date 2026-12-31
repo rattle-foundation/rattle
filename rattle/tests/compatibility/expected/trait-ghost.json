@@ -1,0 +1,43 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "traitghost": {
+   "traitghost": [
+    "Card-impl-Drop-drop",
+    "Joker-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "better",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Score-for-Card-score",
+    "impl-Score-for-Joker-score",
+    "main",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "ten",
+    "ten-promoted-0"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`traitghost`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "50 10\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "50 10\n"
+ },
+ "source": "074e0e07c5f5500fe45613a70c17d9e85a2bd5fbd04d19b74c49d79d7802ec4c"
+}

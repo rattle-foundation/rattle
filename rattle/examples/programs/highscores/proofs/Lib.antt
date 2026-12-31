@@ -1,0 +1,59 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.highscores.crate.needs use enter-loop-place-preserved-goal, enter-returns-clause-kept-goal
+from Rattle.highscores.specs use insert
+from RattleGenerated.Prelude use List, [], Some, ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌, ◌<◌, ◌+◌, ℕ
+from native.List use take, drop, length, get_elem?
+from std.Path use ap, sym, ◌∙◌
+from std.Logic use inl, inr
+from Prim.Native.Nat use suc, zero
+
+pub ruleset default_tactic = (auto)
+
+-- A score that is no smaller stays in front of the new one, so the search may step over it.
+pub passes : (score : ℕ) (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x → score ≤ x
+    → take (i + 1) xs ++ insert score (drop (i + 1) xs) ≡ take i xs ++ insert score (drop i xs)
+passes score [] i x h le = grind (h)
+passes score (y ∷ rest) zero x h le = grind (h, le)
+passes score (y ∷ rest) (suc i) x h le = grind (passes score rest i x h le, h)
+
+-- At the first smaller score, the new one goes in front of it.
+pub stops : (score : ℕ) (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x → x < score
+    → insert score (drop i xs) ≡ score ∷ drop i xs
+stops score [] i x h lt = grind (h)
+stops score (y ∷ rest) zero x h lt = grind (h, lt)
+stops score (y ∷ rest) (suc i) x h lt = grind (stops score rest i x h lt, h)
+
+-- Past the last score it goes at the end.
+pub at_end : (score : ℕ) (xs : List ℕ) → insert score (drop (length xs) xs) ≡ score ∷ drop (length xs) xs
+at_end score [] = grind
+at_end score (y ∷ rest) = grind (at_end score rest)
+
+pub enter-loop-place-preserved {𝓁} : enter-loop-place-preserved-goal {𝓁}
+enter-loop-place-preserved known =
+    grind (known.loop-place.invariant, known.place.is, known.deref.ensures.value, known.len.ensures.value,
+           known.if-place-len.is,
+           passes known.args.score known.args.best.old known.loop-place.place known.element-value.value
+             (grind (known.element-value.is, known.deref.ensures.value)) known.if-deref-score.is)
+
+-- Where the search stopped, `insert` puts the score.
+pub enter-returns-clause-kept {𝓁} : enter-returns-clause-kept-goal {𝓁}
+enter-returns-clause-kept known =
+    let here : insert known.args.score (drop known.loop-place.place known.args.best.old)
+             ≡ known.args.score ∷ drop known.loop-place.place known.args.best.old
+          = elim known.not-then-place-len.branch [
+              inl way ↦ grind (at_end known.args.score known.args.best.old, way.if-place-len.is,
+                               known.loop-place.invariant.0, known.len.ensures.value)
+            | inr way ↦ stops known.args.score known.args.best.old known.loop-place.place way.element-value.value
+                          (grind (way.element-value.is, way.deref.ensures.value)) way.if-deref-score.is ]
+    in
+    known.truncate.ensures.keeps
+    ∙ ap (take 3)
+        (known.insert.ensures.value
+         ∙ sym (ap (λ tail. take known.loop-place.place known.args.best.old ++ tail) here)
+         ∙ known.loop-place.invariant.1)

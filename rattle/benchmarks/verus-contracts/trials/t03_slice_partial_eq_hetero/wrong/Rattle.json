@@ -1,0 +1,12 @@
+{
+  "name": "t03_slice_partial_eq_hetero_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t03_slice_partial_eq_hetero_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

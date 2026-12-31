@@ -1,0 +1,3 @@
+"Rattle-recursion-contracts.main-ensures-as-written" = (lam this_target (lam these-ghosts (lam unnamed-variable (lam result (let this-call (record "RattleGenerated.Logic.Special.MainCall" 𝓁) ((def "RattleGenerated.Logic.Special.only_inputs" 𝓁) (. unnamed-variable ends)) (def "RattleGenerated.Prelude.⊤"))))))
+"Rattle-recursion-crate-contracts.triangle-ensures-as-written.@abbrev" = (lam these-ghosts (lam this-call (lam n (lam result (((data "Prim.Native.Nat.◌≤◌") result) (((def "Prim.Native.Nat.◌*◌") n) (lit nat [64])))))))
+"Rattle-recursion-crate-contracts.triangle-requires-as-written.@abbrev" = (lam these-ghosts (lam this-call (lam n (((data "Prim.Native.Nat.◌≤◌") n) (lit nat [64])))))

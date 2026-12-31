@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lemma.crate.given use keep_below-given
+from Rattle.lemma.specs use below
+from RattleGenerated.Prelude use ◌++◌, ◌≡◌
+
+abbrev pub keep_below {𝓁} : keep_below-given {𝓁, _}
+keep_below = record {
+  loop-x = λ now. now.kept ++ below now.limit now.x-iterator ≡ below now.limit now.items.now;
+}

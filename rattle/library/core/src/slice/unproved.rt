@@ -1,0 +1,109 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a build without proofs calls in place of a function that trusts its caller's bound: the same, after a
+//! test that panics. The compiler names them (`compiler/elaborate/src/walk/calls/twins.rt`). A build with proofs
+//! never calls them.
+//!
+//! They have no text of their own: an executable holds each of the library's texts, so a new one would change a
+//! proved build's bytes. So each panics as an index out of bounds does.
+
+use super::check_bound;
+use super::{chunk_at_mut as trusted_chunk_at_mut, copy_chunk_at as trusted_copy_chunk_at};
+use super::copy_run as trusted_copy_run;
+use super::patterns;
+use super::slots;
+use crate::slot::Slot;
+
+/// `count` elements from `start` on are inside `len`.
+#[inline]
+const fn check_run(start: usize, count: usize, len: usize) {
+    if count > len {
+        check_bound(count, len);
+    }
+    if start > len - count {
+        check_bound(start, len - count);
+    }
+}
+
+#[inline]
+const fn check_as_long(first: usize, second: usize) {
+    if first > second {
+        check_bound(first, second);
+    }
+    if second > first {
+        check_bound(second, first);
+    }
+}
+
+#[inline]
+pub fn chunk_at_mut<'a, T, const N: usize>(slice: &'a mut [T], start: usize) -> &'a mut [T; N] {
+    check_run(start, N, slice.len());
+    trusted_chunk_at_mut(slice, start)
+}
+
+#[inline]
+pub fn copy_chunk_at<T: Copy, const N: usize>(slice: &[T], start: usize) -> [T; N] {
+    check_run(start, N, slice.len());
+    trusted_copy_chunk_at(slice, start)
+}
+
+#[inline]
+pub fn copy_run<T: Copy>(items: &mut [T], source: usize, target: usize, count: usize) {
+    check_run(source, count, items.len());
+    check_run(target, count, items.len());
+    trusted_copy_run(items, source, target, count)
+}
+
+#[inline]
+pub const fn middle<'a, T>(slice: &'a [T], front: usize, back: usize) -> &'a [T] {
+    check_run(front, back, slice.len());
+    check_run(back, front, slice.len());
+    patterns::middle(slice, front, back)
+}
+
+#[inline]
+pub const fn middle_mut<'a, T>(slice: &'a mut [T], front: usize, back: usize) -> &'a mut [T] {
+    check_run(front, back, slice.len());
+    check_run(back, front, slice.len());
+    patterns::middle_mut(slice, front, back)
+}
+
+#[inline]
+pub const fn split_first_mut<'a, T>(slice: &'a mut [T]) -> (&'a mut T, &'a mut [T]) {
+    check_bound(0, slice.len());
+    patterns::split_first_mut(slice)
+}
+
+#[inline]
+pub const fn split_last_mut<'a, T>(slice: &'a mut [T]) -> (&'a mut T, &'a mut [T]) {
+    check_bound(0, slice.len());
+    patterns::split_last_mut(slice)
+}
+
+#[inline]
+pub fn move_within<T>(slots_: &mut [Slot<T>], from: usize, to: usize, count: usize) {
+    check_run(from, count, slots_.len());
+    check_run(to, count, slots_.len());
+    slots::move_within(slots_, from, to, count)
+}
+
+#[inline]
+pub fn move_from<T>(target: &mut [Slot<T>], source: &mut [Slot<T>]) {
+    check_as_long(target.len(), source.len());
+    slots::move_from(target, source)
+}
+
+#[inline]
+pub fn copy_from<T: Copy>(target: &mut [Slot<T>], source: &[T]) {
+    check_as_long(target.len(), source.len());
+    if source.len() > 0 {
+        slots::copy_from(target, source)
+    }
+}
+
+#[inline]
+pub fn clone_from<T: Clone>(slots_: &mut [Slot<T>], items: &[T]) {
+    check_as_long(slots_.len(), items.len());
+    slots::clone_from(slots_, items)
+}

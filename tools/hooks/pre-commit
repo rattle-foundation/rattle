@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Local hooks for this checkout: bash tools/hooks/install.sh copies them into .git/hooks
 # Runs every docs/project/MISTAKES.yaml guard that can run offline; CI runs the rest.
 set -uo pipefail

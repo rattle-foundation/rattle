@@ -85,6 +85,7 @@ pub fn read(file: u32, buffer: &mut [u8]) -> result::Result<usize, Errno>
     ensures same_length { length buffer.new ≡ length buffer.old }
     ensures at_most { (count : ℕ) → result ≡ Ok count → count ≤ length buffer.old }
     panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ file _. call_on "read" file) this-clauses run }
 
     requires io { 0 < length buffer.old }
     always io { specs.io.Own (specs.io.Reads file (length buffer.old) io.old) io.log }
@@ -129,9 +130,11 @@ pub(crate) fn start_for(start: *const u8, size: usize) -> *mut u8
 
 /// `Write::write_all` for a descriptor. Linux never claims more bytes than it was given, so this can't panic.
 #[partial]
-#[never_panics]
 #[unconfined]
 pub fn write_all(file: u32, bytes: &[u8]) -> Result<()>
+    panics_only_if { ⊥ }
+    // An error that it makes may allocate, so the limit has the heap's operations too.
+    spec { λ run. limited_to (λ _ file _. call_on "write" file ∪ runs_out_of_heap ∪ maps_pages ∪ unmaps_pages ∪ futexes) this-clauses run }
     always io { specs.io.Own (λ calls. (left : List ℕ) × specs.io.WritesOn file bytes.now io.old calls left) io.log }
     ensures io {
         elim result [

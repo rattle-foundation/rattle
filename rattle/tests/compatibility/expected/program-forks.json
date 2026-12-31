@@ -1,0 +1,51 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "forks": {
+   "forks": [
+    "__default_allocator-HEAP",
+    "beside",
+    "beside-closure-1",
+    "beside-closure-1-FnOnce",
+    "beside-closure-1-FnOnce-call_once",
+    "both",
+    "both-closure-1",
+    "both-closure-1-FnOnce",
+    "both-closure-1-FnOnce-call_once",
+    "both-closure-2",
+    "both-closure-2-FnOnce",
+    "both-closure-2-FnOnce-call_once",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "join_under_lock",
+    "join_under_lock-closure-1",
+    "join_under_lock-closure-1-FnOnce",
+    "join_under_lock-closure-1-FnOnce-call_once",
+    "leaf",
+    "main",
+    "main-closure-1",
+    "main-closure-1-Fn",
+    "main-closure-1-Fn-call"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`forks`"
+ ],
+ "proved_run": {
+  "status": 3,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 3,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "73edfaaa14676e120bd2658f129e371e3383bae24656d57204c5bb70c4d15b0d"
+}

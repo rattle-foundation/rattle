@@ -196,3 +196,5 @@ fn list(text: &str, lo: u32, hi: u32, names: &[&str], first: u32) -> Option<u64>
     }
     Some(bits)
 }
+
+impl std::error::Error for CronError {}

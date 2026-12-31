@@ -1,0 +1,80 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "settings_parser": {
+   "settings_parser": [
+    "Settings-impl-Default-default",
+    "Settings-impl-Drop-drop",
+    "SettingsError-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-From-ParseIntError-for-SettingsError-from",
+    "impl-crate-fmt-Debug-for-Settings-fmt",
+    "impl-crate-fmt-Debug-for-Settings-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Settings-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Settings-fmt-string-2",
+    "impl-crate-fmt-Debug-for-Settings-fmt-string-3",
+    "impl-crate-fmt-Debug-for-Settings-fmt-string-4",
+    "impl-crate-fmt-Debug-for-SettingsError-fmt",
+    "impl-crate-fmt-Debug-for-SettingsError-fmt-string-0",
+    "impl-crate-fmt-Debug-for-SettingsError-fmt-string-1",
+    "impl-crate-fmt-Debug-for-SettingsError-fmt-string-2",
+    "impl-crate-fmt-Debug-for-SettingsError-fmt-string-3",
+    "impl-fmt-Display-for-SettingsError-fmt",
+    "impl-fmt-Display-for-SettingsError-fmt-string-0",
+    "impl-fmt-Display-for-SettingsError-fmt-string-1",
+    "impl-fmt-Display-for-SettingsError-fmt-string-2",
+    "impl-fmt-Display-for-SettingsError-fmt-string-3",
+    "impl-fmt-Display-for-SettingsError-fmt-string-4",
+    "impl-fmt-Display-for-SettingsError-fmt-string-5",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-11",
+    "main-string-12",
+    "main-string-13",
+    "main-string-14",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9",
+    "parse_settings",
+    "parse_settings-closure-1",
+    "parse_settings-closure-1-FnMut",
+    "parse_settings-closure-1-FnMut-call_mut",
+    "parse_settings-promoted-0",
+    "parse_settings-promoted-1",
+    "parse_settings-string-0",
+    "parse_settings-string-1",
+    "parse_settings-string-2",
+    "parse_settings-string-3",
+    "parse_settings-string-4",
+    "parse_settings-string-5"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`settings_parser`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "Sample 1:\n  My Notes at 14pt, dark theme\n  plugins: [\"spell\", \"outline\"]\nSample 2:\n  error: bad number: invalid digit found in string\nSample 3:\n  error: line 2 has no '='\nSample 4:\n  error: unknown key 'volume'\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "Sample 1:\n  My Notes at 14pt, dark theme\n  plugins: [\"spell\", \"outline\"]\nSample 2:\n  error: bad number: invalid digit found in string\nSample 3:\n  error: line 2 has no '='\nSample 4:\n  error: unknown key 'volume'\n"
+ },
+ "source": "57022d2f0f3947c60119e888ffc8545d5367d2a28e0e7ecaef69716e27b453a7"
+}

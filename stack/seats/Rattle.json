@@ -1,0 +1,15 @@
+{
+  "name": "seats",
+  "version": "0.1.0",
+  "crates": {
+    "seats": {"path": ".", "deps": ["std", "http", "server", "db"]}
+  },
+  "packages": {
+    "http": {"version": "0.1.0", "path": "../http"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "db": {"version": "0.1.0", "path": "../db"}
+  }
+}

@@ -1,0 +1,280 @@
+# Nightly benchmarks on main: builds at -O3 and runs the six programs in tools/bench/suite.json and
+# measures the eight Bazel proof targets (core, std, and the six programs) in dependency order.
+# Records build/run instructions (2% limit when hardware PMU instructions:u is available) or
+# wall-clock seconds (shown without failing the run on hosted runners without PMU), proof wall-clock
+# seconds (shown without failing on hosted runners), and O3 baseline-generator fallback counts (on
+# all six -O3 builds and on the proved O3 target matmul; the five first_programs proof targets
+# compile in dev mode with --no-fallback). Under wall-clock mode, only a failed entry, a missing
+# entry, or a new fallback turns the night red.
+#
+# Runs once a night only when main changed since the last green run (or by hand). The passing run on main
+# uploads bench-baseline (baseline.json) for 90 days; the next run restores it from paginated main
+# artifacts (failing on any API or download error) and compares with tools/bench/nightly.py. A red night
+# leaves the baseline untouched and opens or updates one issue ("CI lane red: nightly-bench") through
+# tools/ci/lanes.py.
+name: nightly-bench
+
+on:
+  schedule:
+    # 04:47 UTC, staggered after nightly.yml (02:23), platforms.yml, stack-cloud.yml, and nightly-fuzz.yml.
+    - cron: "47 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly-bench-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changed:
+    name: has main changed since the last green bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      changed: ${{ steps.ask.outputs.changed }}
+      pinned: ${{ steps.pin.outputs.pinned }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/ci
+          persist-credentials: false
+      - id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ]; then
+            python3 -B tools/ci/lanes.py changed --repo "$REPO" --workflow nightly-bench.yml --sha "$SHA" --github-output "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - id: pin
+        run: |
+          out_file=$(mktemp)
+          err_file=$(mktemp)
+          trap 'rm -f "$out_file" "$err_file"' EXIT
+          rc=0
+          python3 -B tools/ci/compiler.py status >"$out_file" 2>"$err_file" || rc=$?
+          if [ "$rc" -eq 0 ] && [ ! -s "$err_file" ] && printf 'pinned\n' | cmp -s - "$out_file"; then
+            echo "pinned=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 1 ] && [ ! -s "$err_file" ] && printf 'not pinned\n' | cmp -s - "$out_file"; then
+            echo "pinned=false" >> "$GITHUB_OUTPUT"
+            echo "**NOT RUN: nightly benchmarks.** No compiler is pinned yet (tools/ci/compiler.json)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            cat "$out_file"
+            cat "$err_file" >&2
+            echo "tools/ci/compiler.py status failed with exit $rc (broken compiler configuration)." >&2
+            if [ "$rc" -eq 0 ]; then exit 1; else exit "$rc"; fi
+          fi
+
+  compiler:
+    name: the compiler for this commit
+    needs: changed
+    if: ${{ needs.changed.outputs.changed == 'true' && needs.changed.outputs.pinned == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      built: ${{ steps.mode.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        run: echo "key=$(python3 -B tools/ci/compiler.py key --rev HEAD --root .)" >> "$GITHUB_OUTPUT"
+      - id: have
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/compiler
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Build and store the compiler on cache miss
+        if: ${{ steps.have.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/compiler
+        with:
+          tools: .
+          save: "true"
+      - id: mode
+        env:
+          HIT: ${{ steps.have.outputs.cache-hit }}
+          KEY: ${{ steps.key.outputs.key }}
+        run: |
+          if [ "$HIT" = true ]; then
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            echo "Reusing cached compiler ($KEY)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  bench:
+    name: nightly benchmarks
+    needs: [changed, compiler]
+    if: ${{ needs.compiler.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/bazel
+        with:
+          compiler: ${{ needs.compiler.outputs.built == 'true' && 'artifact' || 'cache' }}
+          compiler-key: ${{ needs.compiler.outputs.built != 'true' && needs.compiler.outputs.key || '' }}
+          tools: .
+          root: .
+      - name: Configure Bazel limits and pre-build prerequisites
+        run: |
+          cat >> "$HOME/.bazelrc" <<'EOF'
+          build --jobs=4 --local_resources=cpu=4 --local_resources=memory=14000
+          EOF
+          (cd rattle && bazel build --config=small-disk --noshow_progress --curses=no --output_groups=code //library/{core,os,access,heap,global,alloc,std} && bazel build --config=small-disk --define checked=off --noshow_progress --curses=no //bazel:checked_linux_logic)
+      - name: Download previous baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          found=""
+          seen=" "
+          page=1
+          while [ -z "$found" ]; do
+            out=$(gh api "repos/$REPO/actions/artifacts?name=bench-baseline&per_page=100&page=$page" \
+              --jq '(.artifacts | length | tostring), (.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id | tostring)')
+            count=""
+            while IFS= read -r line; do
+              if [ -z "$line" ]; then
+                continue
+              fi
+              if [ -z "$count" ]; then
+                count="$line"
+                continue
+              fi
+              id="$line"
+              if [ "$id" = "$RUN_ID" ]; then
+                continue
+              fi
+              case "$seen" in *" $id "*) continue;; esac
+              seen="$seen$id "
+              meta=$(gh api "repos/$REPO/actions/runs/$id" \
+                --jq '[.path, .head_branch, .status, .conclusion, (.head_repository.full_name // "")] | join("|")')
+              IFS='|' read -r wf_path branch status conclusion head_repo <<< "$meta"
+              if { [ "$wf_path" = ".github/workflows/nightly-bench.yml" ] || [[ "$wf_path" == .github/workflows/nightly-bench.yml@* ]]; } \
+                 && [ "$branch" = "main" ] && [ "$status" = "completed" ] && [ "$conclusion" = "success" ] && [ "$head_repo" = "$REPO" ]; then
+                gh run download "$id" --repo "$REPO" --name bench-baseline --dir "$RUNNER_TEMP/results"
+                test -f "$RUNNER_TEMP/results/baseline.json"
+                echo "Restored baseline from run $id." >> "$GITHUB_STEP_SUMMARY"
+                found="$id"
+                break
+              fi
+            done <<< "$out"
+            case "$count" in
+              ''|*[!0-9]*)
+                echo "unexpected artifacts API response on page $page" >&2
+                exit 1;;
+            esac
+            if [ "$count" -lt 100 ]; then
+              break
+            fi
+            page=$((page + 1))
+          done
+          if [ -z "$found" ]; then
+            echo "No previous bench-baseline artifact found on main." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - id: run
+        name: Measure and compare benchmarks
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          perf_out=""
+          if command -v perf >/dev/null 2>&1 \
+             && perf_out=$(perf stat -x , -e instructions:u -- true 2>&1) \
+             && grep -qE '^[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*,[^,]*instructions' <<< "$perf_out"; then
+            COUNTER=perf
+            LIMIT=2.0
+          else
+            COUNTER=wall
+            LIMIT=none
+            echo '**Note:** hardware PMU instructions:u is unavailable on this runner; measuring builds and programs in wall-clock seconds (--counter wall; timing deltas are shown without failing the run).' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          status=0
+          python3 -B tools/bench/nightly.py \
+            --results "$RUNNER_TEMP/results" \
+            --commit "$SHA" \
+            --counter "$COUNTER" \
+            --limit "$LIMIT" \
+            --proof-limit none \
+            --report "$RUNNER_TEMP/results/report.md" || status=$?
+          if [ -f "$RUNNER_TEMP/results/report.md" ]; then
+            cat "$RUNNER_TEMP/results/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-results
+          path: ${{ runner.temp }}/results
+          retention-days: 90
+          if-no-files-found: ignore
+      - if: ${{ steps.run.outputs.status == '0' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-baseline
+          path: ${{ runner.temp }}/results/baseline.json
+          retention-days: 90
+          if-no-files-found: error
+      - name: Exit with benchmark verdict
+        if: ${{ steps.run.outputs.status != '0' }}
+        env:
+          STATUS: ${{ steps.run.outputs.status }}
+        run: exit "${STATUS:-1}"
+
+  report:
+    name: tell people when nightly-bench is red
+    needs: [changed, compiler, bench]
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.changed.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/ci
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
+          PINNED: ${{ needs.changed.outputs.pinned }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          state=green
+          case " $RESULTS " in *" failure "*) state=red;; esac
+          if [ "$PINNED" = true ]; then case " $RESULTS " in *" skipped "*) state=red;; esac; fi
+          case " $RESULTS " in *" cancelled "*) if [ "$EVENT" = schedule ]; then state=red; else echo "cancelled by hand: nothing to report"; exit 0; fi;; esac
+          if [ "$state" = green ] && [ "$PINNED" != true ]; then
+            echo "no compiler pinned: nothing ran, leaving any open issue untouched"
+            exit 0
+          fi
+          python3 -B tools/ci/lanes.py report --repo "$REPO" --title "CI lane red: nightly-bench" --state "$state" --url "$URL" --sha "$SHA"
+          if [ "$state" = red ]; then exit 1; fi

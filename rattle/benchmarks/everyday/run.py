@@ -44,6 +44,7 @@ FUNCTIONS = HERE / "functions"
 CARGO_RATTLE = HERE.parents[2] / "stack/cargo-rattle/cargo-rattle"
 TACTIC = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n"
 FORMAT = 1  # the `version` of cargo rattle's JSON lines that this reads
+TARGET = "x86_64-linux"  # of every proof, also one that is made on Windows
 
 # What `prove` says of a wrong version, in the words of the last lines.
 SUGGESTED = "refused at a clause, with values that the tactic suggests"
@@ -111,9 +112,11 @@ def open_goals(name, status, out, err):
             if known("severity of an error", error["severity"], "error", "warning") == "error":
                 raise Broken(f"`prove` stopped at an error, which is no open goal: {error['message']}")
         for key in end:
-            known("a key of the last line", key, "reason", "version", "verdict", "exit_status", "goals", "errors", "message", "alone")
+            known("a key of the last line", key, "reason", "version", "verdict", "exit_status", "goals", "errors", "message", "alone",
+                  "checked", "target")  # which functions a proof covers, and the system of the program that it is about
         verdict = known("verdict", end["verdict"], "proved", "refused")
         known("message", end["message"], None)
+        known("target", end.get("target", TARGET), TARGET)  # preview 4 and older do not say it
         known("alone", end.get("alone", [name]), [name])  # a library is proved with no program that uses it
         for place, found in (("the exit status of `prove`", status), ("exit_status", end["exit_status"])):
             known(f"{verdict}, and {place}", found, 0 if verdict == "proved" else 101)

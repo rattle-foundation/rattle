@@ -566,5 +566,56 @@ pub fn parse_error_response(body: &str) -> Result<OAuthError, ReadRefused> {
     })
 }
 
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Random => f.write_str("the random bytes are too few or too many"),
+            Refused::Endpoint => f.write_str("the endpoint is not an https URL without a query"),
+            Refused::TooLong => f.write_str("a value is longer than its limit"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl std::fmt::Display for RedirectRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RedirectRefused::Query => f.write_str("the query of the redirect cannot be read"),
+            RedirectRefused::State => f.write_str("the state of the redirect does not match"),
+            RedirectRefused::Issuer => f.write_str("the issuer of the redirect does not match"),
+            RedirectRefused::Missing => f.write_str("the redirect has no code and no error"),
+        }
+    }
+}
+
+impl std::error::Error for RedirectRefused {}
+
+impl std::fmt::Display for ReadRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadRefused::TooLong => f.write_str("the answer is too long"),
+            ReadRefused::Json => f.write_str("the answer is not a JSON object"),
+            ReadRefused::Member => f.write_str("a member of the answer is missing or of the wrong type"),
+        }
+    }
+}
+
+impl std::error::Error for ReadRefused {}
+
+impl std::fmt::Display for OAuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The server writes all three texts: only a short code is shown.
+        let code = self.error.as_str();
+        let short = code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        match short {
+            true => write!(f, "the authorization server refused: {code}"),
+            false => f.write_str("the authorization server refused the request"),
+        }
+    }
+}
+
+impl std::error::Error for OAuthError {}
+
 #[cfg(test)]
 mod tests;

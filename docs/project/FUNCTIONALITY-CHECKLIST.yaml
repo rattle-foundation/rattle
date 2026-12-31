@@ -16,7 +16,9 @@ document: FUNCTIONALITY-CHECKLIST
 #   Never invent a state or spell one differently.
 # - "No" is the only open state, and this file is the only place a missing
 #   feature is tracked. Do not copy a No row into TODO.yaml; the row's issue
-#   is where the work is discussed.
+#   is where the work is discussed. Many numbers are of the project that this
+#   one began as a copy of (docs/project/SYNC.md) and mean another issue here;
+#   ROADMAP.md links the issues of this project.
 # - Flip "No" to "Yes" only when the whole feature works and a test proves it.
 #   Partial work stays "No", with a reason saying what is still missing. Add
 #   achieved_at (the date it became Yes) and name the test.
@@ -49,14 +51,14 @@ meta:
   areas: [language, compiler, proofs, library, tooling, frontend, backend, cloud, platform, compute]
   columns: id / area / feature / rust / rattle / origin / evidence / test_file / test_name / issue / reason / owner_decision / achieved_at
   checker: python3 -B .github/scripts/functionality_checklist.py --check
-  row_count: 355
+  row_count: 356
   rattle_state_counts:
-    "Yes": 265
-    "No": 81
+    "Yes": 273
+    "No": 73
     "Owner don't need it": 7
     "Owner added function": 1
     "Owner override": 0
-    "Others": 1
+    "Others": 2
 
 rows:
   # ------------------------------------------------------------------
@@ -157,7 +159,7 @@ rows:
     rust: "#[repr(C)], #[repr(packed)]"
     rattle: "No"
     issue: 229
-    reason: "repr(C) works on structs and on enums whose variants have no fields (rattle/tests/dialect/field_order). repr(packed), and repr(C) on enums with fields, are missing."
+    reason: "repr(C) works on structs and on enums, and repr(packed) where no field has to move from its alignment (rattle/tests/dialect/c_layouts). Refused are a packed struct with such a field, an enum under repr(C) in which one variant's first field does not lie where the fields of all variants start, as in `A(u8), B(u64)`, and either type if it has generic parameters or holds a slice, a dyn, a generic type or another crate's private fields."
   - id: lang-inline-asm
     area: language
     feature: "Inline assembly (asm!) and core::arch intrinsics"
@@ -169,9 +171,13 @@ rows:
     area: language
     feature: "include_bytes! and include_str!"
     rust: "include_bytes!, include_str!"
-    rattle: "No"
+    rattle: "Yes"
+    origin: fork
+    evidence: [rattle/tests/dialect/scopes]
+    test_file: rattle/tests/dialect/scopes/BUILD.bazel
+    test_name: scopes
     issue: 231
-    reason: "REFERENCE.md lists include_bytes! as missing; a web app wants to embed its assets."
+    achieved_at: 2026-12-21
   - id: lang-build-scripts
     area: language
     feature: "Build scripts that run before a crate compiles"
@@ -186,14 +192,14 @@ rows:
     rattle: "Yes"
     origin: upstream
     evidence: [rattle/compiler/backend/abi, rattle/tests/ffi]
-    reason: "A foreign function's contract is taken as an axiom; extern \"system\" and #[link] are refused."
+    reason: "A foreign function's contract is taken as an axiom, and no theorem covers the executable."
   - id: lang-overflow-fast-loops
     area: language
     feature: "Overflow checks that do not stop loops from vectorizing"
     rust: "Release builds turn overflow checks off"
     rattle: "No"
     issue: 108
-    reason: "Overflow checks keep a matmul loop scalar, 10-11x slower than Rust."
+    reason: "No test shows that a loop with overflow checks vectorizes. The matmul program is no longer slower than Rust with checks on (#287, numbers in the notes of preview 3)."
 
   # ------------------------------------------------------------------
   # compiler: building programs
@@ -247,7 +253,7 @@ rows:
     rust: "DWARF from rustc -g"
     rattle: "No"
     issue: 234
-    reason: "REFERENCE.md: `rattle build --unproved -g` maps each function to the line of its `fn`, but not the statements inside; no unwind tables, and proved builds have no line tables."
+    reason: "REFERENCE.md: `rattle build --unproved -g` maps each function to the line of its `fn` and writes unwind tables at the baseline level; the statements inside are not mapped, and proved builds have no line tables."
   - id: compiler-clear-diagnostics
     area: compiler
     feature: "Error messages that name the cause and where"
@@ -259,8 +265,14 @@ rows:
     area: compiler
     feature: "Machine-readable diagnostics for tools and agents"
     rust: "rustc --error-format=json"
-    rattle: "No"
+    rattle: "Yes"
+    origin: fork
+    evidence: [stack/cargo-rattle/cargo-rattle]
+    test_file: stack/cargo-rattle/tests/test_check_watch.py
+    test_name: test_json_has_one_line_for_an_error_and_a_last_line_that_says_nothing_was_proved
     issue: 127
+    reason: "`cargo rattle check --message-format json` prints them; `rattle` itself writes text."
+    achieved_at: 2026-12-23
   - id: compiler-panic-messages
     area: compiler
     feature: "Panic messages that say what went wrong (index and length)"
@@ -279,6 +291,7 @@ rows:
     rust: "thread main has overflowed its stack"
     rattle: "No"
     issue: 126
+    reason: "On Linux an executable from `--unproved` prints Rust's two lines, at -O3 only if it calls C code (rattle/tests/unproved/overflow.sh runs one without). A proved one, and every one for Windows, stops with a bare trap."
   - id: compiler-large-returns
     area: compiler
     feature: "Large return values as cheap as in Rust"
@@ -292,7 +305,7 @@ rows:
   # ------------------------------------------------------------------
   - id: proofs-memory-safety
     area: proofs
-    feature: "Every program is proved free of undefined behavior"
+    feature: "Every program with a verdict and no foreign code is proved free of undefined behavior"
     rust: "The safe subset is sound by design; unsafe is trusted"
     rattle: "Yes"
     origin: upstream
@@ -338,7 +351,7 @@ rows:
     rust: "None"
     rattle: "No"
     issue: 236
-    reason: "REFERENCE.md: 3,000 generated functions take over half of AnTT's step limit."
+    reason: "REFERENCE.md: a crate that takes more than AnTT's default budget, 50 million steps for one task, needs `--step-limit COUNT`. rattle/tests/prover/many_functions.sh checks 3,000 functions in one run."
   - id: proofs-arm64-model
     area: proofs
     feature: "A proved model of ARM64 (A64) to carry proofs to ARM machine code"
@@ -375,9 +388,14 @@ rows:
     area: library
     feature: "Start a child process"
     rust: "std::process::Command"
-    rattle: "No"
+    rattle: "Yes"
+    origin: fork
+    evidence: [rattle/library/std/src/process, rattle/library/std/tests/system/process]
+    test_file: rattle/library/std/tests/system/process/BUILD.bazel
+    test_name: process
     issue: 237
-    reason: "std::process has Command, Child and ExitStatus, but starting a process is refused on every target: spawn.rt returns an error. Linux needs a runtime routine that starts a program."
+    reason: "On Linux, in a build with --unproved: no proof covers what another program does."
+    achieved_at: 2026-12-23
   - id: lib-allocator-everywhere
     area: library
     feature: "String, maps, Rc and Arc take an allocator"
@@ -402,7 +420,7 @@ rows:
     evidence: [stack/runtime/src/executor.rs, stack/runtime/src/time.rs, stack/runtime/src/reactor.rs, stack/runtime/src/net.rs]
     test_file: stack/runtime/src/tests/net.rs
     test_name: many_streams_progress_at_once_on_one_thread
-    reason: "stack/runtime runs spawned tasks, timers and non-blocking TCP on one thread: two clients each echo 4 MiB through one server at once. Single-threaded only; no UDP, files or Windows sockets yet."
+    reason: "stack/runtime runs spawned tasks, timers and non-blocking TCP on one thread: two clients each echo 4 MiB through one server at once. Single-threaded only; no UDP or files yet."
     achieved_at: 2026-12-21
   - id: lib-time
     area: library
@@ -443,7 +461,7 @@ rows:
     test_file: stack/crypto/src/hmac.rs
     test_name: hmac_known_answers
     issue: 243
-    reason: "stack/crypto has SHA-256/512 (FIPS 180-4 vectors), HMAC-SHA-256 (RFC 4231), HKDF, PBKDF2 and ct::eq, all tested (PR #385 by Zdgsd). SHA-256, SHA-384, SHA-512, HMAC-SHA-256, HKDF-SHA-256, PBKDF2-HMAC-SHA-256, ChaCha20 and Poly1305 are proved equal to FIPS 180-4, FIPS 198-1, RFC 5869, RFC 8018 and RFC 8439 (#1037); the rest is not proved."
+    reason: "stack/crypto has SHA-256/512 (FIPS 180-4 vectors), HMAC-SHA-256 (RFC 4231), HKDF, PBKDF2 and ct::eq, all tested (PR #385 by Zdgsd). SHA-256, SHA-384, SHA-512, HMAC-SHA-256, HKDF-SHA-256, PBKDF2-HMAC-SHA-256, ChaCha20 and Poly1305 are proved equal to FIPS 180-4, FIPS 198-1, RFC 5869, RFC 8018 and RFC 8439 (#1037); stack/crypto/README.md says what else is proved."
     achieved_at: 2026-12-20
 
   # ------------------------------------------------------------------
@@ -462,7 +480,7 @@ rows:
     rust: "cargo and crates.io"
     rattle: "No"
     issue: 405
-    reason: "cargo rattle adds a package by URL and sha256, locks, vendors and updates; naming a package by name and version needs a live package index."
+    reason: "cargo rattle adds a package by URL and sha256, locks, vendors and updates. Naming a package by name and version works with an index that others run (`--index https://maraca.dev/rattle-index/`); this project runs none yet."
   - id: tool-rattle-lsp
     area: tooling
     feature: "A language server for Rattle source in editors"
@@ -470,7 +488,7 @@ rows:
     rattle: "No"
     origin: fork
     issue: 1163
-    reason: "stack/lsp shows the compiler's errors as you type and answers hover, go to definition, completion, references and document symbols by name and scope. It knows no types, so it does not resolve methods, it refuses a rename that needs them, and it has no code actions. antt-lsp serves AnTT files."
+    reason: "stack/lsp shows the compiler's errors as you type and answers hover, go to definition, completion, references and document symbols by name and scope. It knows no types, so it does not resolve methods and it refuses a rename that needs them. Its one code action adds the compiler's answer to an open goal. antt-lsp serves AnTT files."
   - id: tool-antt-lsp
     area: tooling
     feature: "A language server for AnTT proofs"
@@ -509,7 +527,7 @@ rows:
     rattle: "Yes"
     origin: upstream
     evidence: [rattle/tools/frames, rattle/tools/profile]
-    reason: "At O3, through tools/frames; plain builds lose inlined names (see compiler-debug-info)."
+    reason: "At O3, through rattle/tools/frames; plain builds lose inlined names (see compiler-debug-info)."
   - id: tool-test-runner
     area: tooling
     feature: "One command that runs a crate's tests"
@@ -1196,7 +1214,6 @@ rows:
     test_file: stack/ui-live/src/tests.rs
     test_name: a_counter_survives_a_dropped_socket_and_resyncs
     achieved_at: 2026-12-20
-    reason: "stack/ui has the element tree, SSR, diffing, signals and a runtime; this is not built yet."
   - id: ui-native-gpu-renderer
     area: frontend
     feature: "A GPU-drawn native renderer with no web view"
@@ -1342,7 +1359,7 @@ rows:
     rust: "Rust UI libraries: escaping by default"
     rattle: "No"
     issue: 361
-    reason: "stack/ui escapes text and attribute values when it renders (render.rs) and has no raw-HTML path; tests.rs injects script tags through both. Missing: a rule against javascript: URLs in href and src (Node::attr accepts them) and a test that injects URLs through props."
+    reason: "stack/ui escapes text and attribute values when it renders (render.rs) and has no raw-HTML path; tests.rs injects script tags through both. Node::attr refuses a javascript: link (a_link_that_runs_a_script_is_refused). Missing: a test that injects URLs through props."
 
   # ------------------------------------------------------------------
   # backend: servers and APIs
@@ -1373,7 +1390,7 @@ rows:
     rust: "None"
     rattle: "No"
     issue: 151
-    reason: "rattle/examples/http has the grammar and proofs in AnTT (step 1), and stack/http/src/head.rt reads a request head with a contract that names the grammar (step 2). Missing: step 3, the program that reads a request from standard input with the RFC's and smuggling cases as tests, and the example's README."
+    reason: "rattle/examples/http has the grammar and proofs in AnTT (step 1), and stack/http/src/head.rt reads a request head with a contract that names the grammar (step 2). Missing: step 3, the program that reads a request from standard input with the RFC's and smuggling cases as tests."
   - id: http-responses
     area: backend
     feature: "Build responses that carry the real length and refuse header injection"
@@ -1440,12 +1457,8 @@ rows:
     area: backend
     feature: "A handler that panics gets 500 and the server keeps running"
     rust: "tower-http CatchPanic"
-    rattle: "Yes"
-    origin: fork
-    evidence: [stack/server/src/lib.rs]
-    test_file: stack/server/src/tests.rs
-    test_name: a_panicking_handler_gets_500
-    achieved_at: 2026-12-20
+    rattle: "Others"
+    reason: "With rustc it does (a_panicking_handler_gets_500 in stack/server/src/tests.rs). A program built with Rattle ends on a panic (lang-panic-unwind); there a handler built with `fallible` that returns Err gets 500 and the server goes on (stack/server/README.md)."
   - id: server-example-app
     area: backend
     feature: "An example app: accounts, a page and a JSON API from the whole stack"
@@ -1480,9 +1493,14 @@ rows:
     area: backend
     feature: "An async server instead of a thread per connection"
     rust: "tokio + hyper"
-    rattle: "No"
+    rattle: "Yes"
+    origin: fork
+    evidence: [stack/server/src/asynch.rs]
+    test_file: stack/server/src/tests/asynch.rs
+    test_name: a_request_gets_the_answer_of_the_thread_mode_for_every_kind_of_request_and_refusal
     issue: 270
-    reason: "Needs lib-async-executor."
+    reason: "`serve_async` keeps many connections on a few threads. HTTPS still has one thread per connection."
+    achieved_at: 2026-12-21
   - id: server-tls
     area: backend
     feature: "HTTPS (TLS 1.3)"
@@ -1566,15 +1584,19 @@ rows:
     test_file: stack/auth/src/tests.rs
     test_name: the_hs256_example_of_rfc_7515_verifies
     issue: 278
-    reason: "Passwords use PBKDF2-HMAC-SHA-256 (RFC 8018), not Argon2; tokens are HS256 only until the signatures of rfcs/0000-https.md land."
+    reason: "Passwords use PBKDF2-HMAC-SHA-256 (RFC 8018), not Argon2; the server's own tokens are HS256, and `id_token` checks the RS256 and ES256 tokens of a sign-in provider."
     achieved_at: 2026-12-20
   - id: server-graceful-shutdown
     area: backend
     feature: "Graceful shutdown on SIGTERM: finish open requests, then stop"
     rust: "axum with_graceful_shutdown"
-    rattle: "No"
+    rattle: "Yes"
+    origin: fork
+    evidence: [stack/server/README.md, stack/runtime/src/stop.rs, stack/guide/src/main.rs]
+    test_file: stack/guide/test.py
+    test_name: memory
+    achieved_at: 2026-12-28
     issue: 279
-    reason: "A program can stop the server cleanly (Stopper in stack/server/src/lib.rs); nothing catches SIGTERM yet, which needs unsafe or a crate."
   - id: http-client
     area: backend
     feature: "An HTTP client"
@@ -1585,7 +1607,6 @@ rows:
     test_file: stack/client/src/tests.rs
     test_name: the_client_talks_to_the_stack_server
     issue: 280
-    reason: "Plain http:// only; https waits for TLS (#271)."
     achieved_at: 2026-12-19
   - id: db-sqlite
     area: backend
@@ -1607,6 +1628,17 @@ rows:
     test_file: stack/postgres/src/tests.rs
     test_name: a_session_signs_in_with_scram_asks_and_ends_in_order
     achieved_at: 2026-12-20
+  - id: db-orm
+    area: backend
+    feature: "An ORM: tables as structs, and queries that the compiler checks"
+    rust: "diesel, sea-orm"
+    rattle: "Yes"
+    origin: fork
+    evidence: [stack/orm]
+    test_file: stack/orm/src/tests/suite.rs
+    test_name: the_embedded_database_passes_the_suite
+    reason: "Create, read, update, delete, count and transactions on db and postgres, with the step from a statement to its SQL proved. One table in a query: no joins, sums or groups yet, and only i64, String and bool columns."
+    achieved_at: 2026-12-28
   - id: backend-logging
     area: backend
     feature: "Structured logs and traces"
@@ -1733,7 +1765,7 @@ rows:
     rust: "docker/build-push-action"
     rattle: "Yes"
     origin: fork
-    evidence: [stack/deploy/github/registry.yml, stack/deploy/github/registry.md]
+    evidence: [stack/deploy/src/github/registry.yml, stack/deploy/src/github/registry.md]
     test_file: stack/deploy/src/workflow_tests.rs
     test_name: the_registry_workflows_build_and_push_an_image
     achieved_at: 2026-12-25
@@ -1743,7 +1775,7 @@ rows:
     rust: "std::env in GitHub Actions"
     rattle: "Yes"
     origin: fork
-    evidence: [stack/deploy/github/secrets.yml, stack/deploy/github/secrets.md]
+    evidence: [stack/deploy/src/github/secrets.yml, stack/deploy/src/github/secrets.md]
     test_file: stack/deploy/src/workflow_tests.rs
     test_name: the_secrets_workflow_hands_the_secret_to_the_program
     achieved_at: 2026-12-25
@@ -1751,30 +1783,34 @@ rows:
     area: cloud
     feature: "AWS: read and write S3 with signed requests from a Rattle server"
     rust: "aws-sdk-rust"
-    rattle: "No"
+    rattle: "Yes"
+    origin: fork
+    evidence: [stack/object-store, stack/aws-live/README.md]
+    test_file: stack/object-store/src/tests.rs
+    test_name: a_signed_get_matches_the_documented_signature
     issue: 70
-    reason: "The Lambda runtime works (cloud-serverless); no request signing or S3 client yet."
+    achieved_at: 2026-12-22
   - id: infra-azure
     area: cloud
     feature: "Azure: a Container Apps deploy file, and read and write Blob Storage"
     rust: "azure-sdk-for-rust"
     rattle: "No"
-    issue: 70
-    reason: "No Azure deploy file or storage client yet."
+    issue: 35
+    reason: "stack/deploy writes a Container Apps file and stack/azure-blob reads and writes blobs, tested with a fake server and the Azurite emulator. Neither has been run against Azure."
   - id: infra-oracle
     area: cloud
     feature: "Oracle Cloud: read and write Object Storage"
     rust: "object_store (S3-compatible API)"
     rattle: "No"
     issue: 70
-    reason: "Needs the S3 client of infra-aws first; Oracle offers the same API."
+    reason: "stack/object-store speaks this API; it has not run against Oracle's store."
   - id: infra-backblaze
     area: cloud
     feature: "Backblaze: read and write B2 storage"
     rust: "object_store (S3-compatible API)"
     rattle: "No"
     issue: 70
-    reason: "Needs the S3 client of infra-aws first; B2 offers the same API."
+    reason: "stack/object-store speaks this API; it has not run against B2."
 
   # ------------------------------------------------------------------
   # platform: where the tools run and what programs target
@@ -1812,6 +1848,7 @@ rows:
     rust: "Tier 1 / Tier 2"
     rattle: "No"
     issue: 289
+    reason: "Experimental: platforms.yml builds and tests it on both, and neither is a required check."
   - id: platform-compiler-linux-arm64
     area: platform
     feature: "The Rattle compiler runs on Linux ARM64"
@@ -1831,6 +1868,7 @@ rows:
     rust: "Tier 1"
     rattle: "No"
     issue: 291
+    reason: "A preview: rattle.exe builds programs on Windows x86-64 and refuses every proof step (rattle/docs/windows.md)."
   - id: platform-target-linux-arm64
     area: platform
     feature: "Compile programs for Linux ARM64"
@@ -1855,6 +1893,7 @@ rows:
     rust: "x86_64-pc-windows-msvc, aarch64-pc-windows-msvc"
     rattle: "No"
     issue: 294
+    reason: "A preview for x86-64: its programs run, unproved. ARM64 is missing."
   - id: platform-target-ios
     area: platform
     feature: "Compile libraries for iOS and iPadOS"
@@ -1959,6 +1998,7 @@ rows:
     rust: "rust-gpu, wgpu"
     rattle: "No"
     issue: 299
+    reason: "Two kernels ran through Vulkan on one GPU (stack/vulkan/README.md). OpenCL is missing."
   - id: compute-metal
     area: compute
     feature: "Run kernels on Apple GPUs (Metal)"
@@ -1971,20 +2011,23 @@ rows:
     rust: "None"
     rattle: "No"
     issue: 24
+    reason: "Six modules ran on one TPU through JAX (stack/stablehlo/README.md). Nothing has run on Trainium or Inferentia."
   - id: compute-simd
     area: compute
     feature: "Portable SIMD on the CPU"
     rust: "std::simd, core::arch"
-    rattle: "No"
+    rattle: "Yes"
+    origin: upstream
+    evidence: [rattle/library/core/src/simd, rattle/tests/library/simd]
     issue: 301
-    reason: "core::arch is missing (lang-inline-asm)."
+    reason: "core::arch has a row of its own (lang-inline-asm)."
   - id: python-extension
     area: compute
     feature: "Write Python extension modules and ship wheels"
     rust: "PyO3, maturin"
     rattle: "No"
     issue: 302
-    reason: "Designed in rfcs/0000-python-interop.md; needs repr(C)."
+    reason: "rattle/examples/python puts a library that Rattle built into a wheel; the extension module itself is still written in C (ext/rattle_pyext.c). The design is rfcs/0000-python-interop.md."
   - id: python-pytorch-ops
     area: compute
     feature: "PyTorch operators written in Rattle (torch.library)"
@@ -2203,9 +2246,14 @@ rows:
     area: language
     feature: "Importing a variadic C function"
     rust: "extern \"C\" { fn printf(f: *const c_char, ...); }"
-    rattle: "No"
+    rattle: "Yes"
+    origin: fork
+    evidence: [rattle/tests/ffi/variadic, rattle/compiler/backend/abi/ffi/README.md]
+    test_file: rattle/tests/ffi/variadic/BUILD.bazel
+    test_name: variadic
     issue: 879
-    reason: "rattle/compiler/backend/abi/ffi/README.md: an import can't be variadic; declare it once per argument list."
+    reason: "No verdict covers a program that declares one."
+    achieved_at: 2026-12-21
   - id: lang-let-else
     area: language
     feature: "let-else"
@@ -2372,7 +2420,7 @@ rows:
     rust: "unused/dead_code/deprecated warnings; #[allow], #[deny], #[expect]"
     rattle: "No"
     issue: 878
-    reason: "`rattle lint` finds unused variables, parameters, private items, imports and `mut`, and an unused Result or #[must_use] of a function of the same crate, and obeys allow, warn, deny and forbid. Still missing: warnings from an ordinary build, an unused result of another crate's function, #[must_use] on a type, unreachable code, deprecated, and an unfulfilled #[expect]."
+    reason: "`cargo rattle check` and `rattle lint` warn (REFERENCE.md, Warnings, lists the nine lints) and obey allow, warn, expect, deny and forbid. Still missing: warnings from an ordinary build, and some of those about another crate's items."
   - id: compiler-opt-levels
     area: compiler
     feature: "Optimized builds"
@@ -2568,7 +2616,7 @@ rows:
     rust: "clippy"
     rattle: "No"
     issue: 878
-    reason: "`rattle lint` has only the lints for unused code (unused_variables, dead_code, unused_imports, unused_mut and unused_must_use), and no style or correctness check; see compiler-warnings."
+    reason: "`rattle lint` has nine lints (REFERENCE.md, Warnings): unused and unreachable code, deprecated items, an unused `mut` or result, and a method that clashes with one of `std`. It has no style check; see compiler-warnings."
   - id: tool-bench
     area: tooling
     feature: "Benchmarks"
@@ -2611,7 +2659,7 @@ rows:
     rust: "Cargo workspaces, [features], Cargo.lock"
     rattle: "No"
     issue: 897
-    reason: "cargo rattle supports workspaces and a shared Rattle.lock.json, but manifest feature flags are still missing."
+    reason: "Workspaces, a shared Rattle.lock.json and features in Rattle.json work. A feature selects optional packages and `cfg(feature)` in .rs files; an .rt file takes only `cfg(test)`."
   - id: tool-build-system
     area: tooling
     feature: "Hermetic builds of many crates"
@@ -2678,7 +2726,7 @@ rows:
     rust: "#[link(name = ..)], extern \"system\", extern { static X: T; }"
     rattle: "No"
     issue: 886
-    reason: "extern \"system\" works (rattle/tests/ffi/system). #[link] and statics in extern blocks are still refused."
+    reason: "extern \"system\" and #[link] work (rattle/tests/ffi/system). Statics in extern blocks are still refused."
   - id: lang-volatile-global-alloc
     area: language
     feature: "Volatile memory access and a custom global allocator"
@@ -2758,7 +2806,7 @@ rows:
     evidence: [rattle/library/std/src/collections/vec_deque, rattle/library/std/src/collections/binary_heap, rattle/library/std/src/collections/linked_list, rattle/tests/library/queues]
   - id: tool-stack-depth
     area: tooling
-    feature: "Prove a program's largest stack depth"
+    feature: "Check a bound on a program's stack depth"
     rust: "None (cargo-call-stack estimates it)"
     rattle: "Yes"
     origin: upstream
@@ -3062,7 +3110,7 @@ rows:
     rust: "cargo search"
     rattle: "No"
     issue: 405
-    reason: "cargo rattle search reads the index by name and description, from a folder or from the site's search.json; the index has no site yet that serves that file."
+    reason: "cargo rattle search reads the index by name and description, from a folder or from the site's search.json. It works with an index that others run (`--index https://maraca.dev/rattle-index/`); this project runs none yet."
   - id: tool-cargo-tree
     area: tooling
     feature: "Print the dependency graph"

@@ -90,6 +90,8 @@ pub(crate) struct Facts {
     pub(crate) bracket: Bracket,
     pub(crate) origin: Origin,
     pub(crate) is_joint: bool,
+    /// Whether a `.rs` file has it as `r#gen`, where its spelling is `gen`.
+    pub(crate) is_raw: bool,
     pub(crate) trace: Trace,
 }
 
@@ -200,6 +202,7 @@ impl Token {
                 bracket,
                 origin: Origin::Source,
                 is_joint,
+                is_raw: false,
                 trace: 0,
             },
             spelling,
@@ -243,6 +246,24 @@ impl Token {
             },
             _ => Token { facts, spelling },
         }
+    }
+
+    /// The same, of a `gen` that is written `r#gen`.
+    pub fn into_raw_name(self) -> Token {
+        let Token { facts, spelling } = self.into_name();
+        Token {
+            facts: Facts {
+                is_raw: true,
+                ..facts
+            },
+            spelling,
+        }
+    }
+
+    /// Only a macro's rules and `stringify!` tell it from the plain name.
+    #[inline]
+    pub fn is_raw(&self) -> bool {
+        self.facts.is_raw
     }
 
     #[inline]

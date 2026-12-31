@@ -1,0 +1,16 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it drops the cents that are left over, so the shares come to less than the bill.
+#[total]
+pub fn split_bill(total: u32, people: u32) -> Option<(u32, u32)>
+    ensures invalid { result ≡ None ↔ people ≡ 0 }
+    ensures same { (share extra : ℕ) → result ≡ Some (share, extra) → share * people + extra ≡ total }
+    ensures few { (share extra : ℕ) → result ≡ Some (share, extra) → extra < people }
+{
+    if people == 0 {
+        None
+    } else {
+        Some((total / people, 0))
+    }
+}

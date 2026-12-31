@@ -308,15 +308,16 @@ fn nothing_in_a_message_key_or_value_ends_a_line_forges_one_or_reaches_a_termina
 
 // ---- the sink
 
-/// Takes one byte at a time, letting others run in between.
+/// Takes each write in two halves, letting others run in between. (Once a write, not once a byte:
+/// on a busy machine a yield costs a whole time slice, and a yield a byte took minutes.)
 struct Slow(Mem);
 
 impl Write for Slow {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        for byte in buf {
-            self.0.write_all(&[*byte])?;
-            std::thread::yield_now();
-        }
+        let (first, rest) = buf.split_at(buf.len() / 2);
+        self.0.write_all(first)?;
+        std::thread::yield_now();
+        self.0.write_all(rest)?;
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -739,4 +740,208 @@ fn a_trace_sent_over_a_loopback_socket_is_in_the_line_that_the_server_writes() {
     client.read_to_string(&mut answer).unwrap();
     let lines = mem.lines();
     assert_eq!((text(&lines[0], "trace_id"), text(&lines[1], "trace_id")), (TRACE, TRACE));
+}
+
+#[test]
+fn hex_writes_every_byte_as_two_lower_case_digits() {
+    let bytes: Vec<u8> = (0..=255).collect();
+    let expected: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(crate::requests::hex(&bytes), expected);
+}
+
+mod otlp_export {
+    use crate::otlp::{encode, Counts, Exporter, Finished, QUEUE};
+    use crate::{Ctx, Level, Logger, Requests, Routed, Sink};
+    use http::response::Response;
+    use http::router::Router;
+    use json::Value;
+    use server::{handle, Call};
+    use std::io::{Cursor, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc::{channel, Receiver};
+    use std::time::{Duration, Instant};
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    /// A collector that answers the statuses in turn, then 200, and hands each request on.
+    fn collector(statuses: &'static [u16]) -> (String, Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (got, requests) = channel();
+        std::thread::spawn(move || {
+            let mut answers = statuses.iter();
+            for stream in listener.incoming() {
+                let mut stream: TcpStream = stream.unwrap();
+                let mut request = Vec::new();
+                let mut piece = [0u8; 4096];
+                loop {
+                    let read = stream.read(&mut piece).unwrap();
+                    request.extend_from_slice(&piece[..read]);
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).unwrap().parse::<usize>().unwrap();
+                        if body.len() >= length {
+                            break;
+                        }
+                    }
+                    assert!(read > 0, "a cut request: {text}");
+                }
+                let status = answers.next().copied().unwrap_or(200);
+                stream.write_all(format!("HTTP/1.1 {status} x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+                got.send(String::from_utf8(request).unwrap()).unwrap();
+            }
+        });
+        (address, requests)
+    }
+
+    fn span(status: u16) -> Finished {
+        Finished {
+            trace_id: [1; 16],
+            span_id: [2; 8],
+            parent_id: None,
+            method: "GET".to_string(),
+            route: "/users/:id".to_string(),
+            status,
+            start: 1_700_000_000_000_000_001,
+            end: 1_700_000_000_000_000_002,
+        }
+    }
+
+    fn member<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
+        path.iter().fold(value, |value, key| match value {
+            Value::Object(entries) => &entries.iter().find(|(name, _)| name == key).unwrap_or_else(|| panic!("no {key}")).1,
+            Value::Array(items) => &items[key.parse::<usize>().unwrap()],
+            other => panic!("{key} of {other:?}"),
+        })
+    }
+
+    #[test]
+    fn a_request_to_the_collector_is_the_otlp_json() {
+        let (address, requests) = collector(&[]);
+        let exporter = Exporter::new(&address, "shop").unwrap();
+        exporter.record(span(503));
+        assert!(exporter.flush(LONG));
+        assert_eq!(exporter.counts(), Counts { sent: 1, dropped: 0, refused: 0 });
+        let request = requests.recv_timeout(LONG).unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /v1/traces HTTP/1.1\r\n"), "{head}");
+        assert!(head.contains(&format!("Host: {address}\r\n")) && head.contains("Content-Type: application/json\r\n"), "{head}");
+        let value = json::decode(body).unwrap();
+        let resource = member(&value, &["resourceSpans", "0", "resource", "attributes", "0"]);
+        assert_eq!(member(resource, &["value", "stringValue"]), &Value::String("shop".into()));
+        let one = member(&value, &["resourceSpans", "0", "scopeSpans", "0", "spans", "0"]);
+        for (key, wanted) in [
+            ("traceId", "01010101010101010101010101010101"),
+            ("spanId", "0202020202020202"),
+            ("name", "GET /users/:id"),
+            ("startTimeUnixNano", "1700000000000000001"),
+            ("endTimeUnixNano", "1700000000000000002"),
+        ] {
+            assert_eq!(member(one, &[key]), &Value::String(wanted.into()), "{key}");
+        }
+        assert_eq!(member(one, &["kind"]), &Value::Number(2.0));
+        assert_eq!(member(one, &["status", "code"]), &Value::Number(2.0));
+        assert!(!body.contains("parentSpanId"), "{body}");
+        let child = Finished { parent_id: Some([3; 8]), ..span(200) };
+        let body = encode("shop", &[child]);
+        assert!(body.contains("\"parentSpanId\":\"0303030303030303\"") && !body.contains("\"status\""), "{body}");
+    }
+
+    #[test]
+    fn a_busy_collector_is_asked_again_and_a_refusal_is_not() {
+        let (address, requests) = collector(&[503, 200, 400, 307]);
+        let exporter = Exporter::new(&address, "shop").unwrap();
+        exporter.record(span(200));
+        assert!(exporter.flush(LONG));
+        assert_eq!(exporter.counts(), Counts { sent: 1, dropped: 0, refused: 0 });
+        assert_eq!(requests.recv_timeout(LONG).unwrap(), requests.recv_timeout(LONG).unwrap());
+        exporter.record(span(200));
+        assert!(exporter.flush(LONG));
+        assert_eq!(exporter.counts(), Counts { sent: 1, dropped: 0, refused: 1 });
+        requests.recv_timeout(LONG).unwrap();
+        assert!(requests.recv_timeout(Duration::from_millis(1500)).is_err(), "a refused batch was sent again");
+        // A redirect is not followed and not taken for an answer.
+        exporter.record(span(200));
+        assert!(exporter.flush(LONG));
+        assert_eq!(exporter.counts(), Counts { sent: 1, dropped: 0, refused: 2 });
+    }
+
+    #[test]
+    fn a_collector_that_never_answers_holds_up_no_request_and_the_queue_is_bounded() {
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let exporter = Exporter::new(&silent.local_addr().unwrap().to_string(), "shop").unwrap();
+        let begun = Instant::now();
+        for _ in 0..3 * QUEUE {
+            exporter.record(span(200));
+        }
+        assert!(begun.elapsed() < Duration::from_secs(4), "{:?}", begun.elapsed());
+        let counts = exporter.counts();
+        assert_eq!(counts.sent, 0);
+        // At most the queue and one batch are kept.
+        assert!(counts.dropped >= (2 * QUEUE - 256) as u64 && counts.dropped <= (2 * QUEUE) as u64, "{counts:?}");
+        let flushed = Instant::now();
+        assert!(!exporter.flush(Duration::from_millis(200)));
+        assert!(flushed.elapsed() < Duration::from_secs(4), "{:?}", flushed.elapsed());
+    }
+
+    #[test]
+    fn a_flush_does_not_sit_out_the_wait_between_tries_and_takes_any_limit() {
+        // Busy three times: the waits would be 1, 2 and 4 seconds.
+        let (address, requests) = collector(&[503, 503]);
+        let exporter = Exporter::new(&address, "shop").unwrap();
+        exporter.record(span(200));
+        requests.recv_timeout(LONG).unwrap();
+        requests.recv_timeout(LONG).unwrap();
+        let begun = Instant::now();
+        assert!(exporter.flush(Duration::MAX));
+        assert!(begun.elapsed() < Duration::from_millis(1500), "{:?}", begun.elapsed());
+        assert_eq!(exporter.counts().sent, 1);
+    }
+
+    #[test]
+    fn an_address_that_is_not_host_and_port_is_refused() {
+        for address in ["", "collector", "http://collector:4318", "collector:4318/v1/traces", "a b:1", "x\r\nHost: y:1", "user:secret@collector:4318", ":4318", "host:70000"] {
+            assert!(Exporter::new(address, "shop").is_err(), "{address:?}");
+        }
+        assert!(Exporter::new("collector:4318", "").is_err());
+    }
+
+    #[test]
+    fn each_request_is_a_span_with_the_parent_it_came_with_unless_its_caller_does_not_sample() {
+        let (address, requests) = collector(&[]);
+        let exporter = Exporter::new(&address, "shop").unwrap();
+        let logger = Logger::new(Sink::new(std::io::sink()), Level::Info);
+        let logged = Requests::new(logger, |bytes: &mut [u8]| bytes.fill(7)).exporting(exporter.clone());
+        let router = logged.route(Router::new(), "GET", "/users/:id", Box::new(|_: &Call, ctx: &Ctx| Response::text(200, &ctx.span.traceparent())) as Routed);
+        let ask = |extra: &str| {
+            let request = format!("GET /users/ann HTTP/1.1\r\nHost: a\r\n{extra}\r\n");
+            let mut pipe = Pipe(Cursor::new(request.into_bytes()), Vec::new());
+            handle(&mut pipe, &router).unwrap();
+            String::from_utf8(pipe.1).unwrap()
+        };
+        let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+        assert!(ask(&format!("traceparent: 00-{trace}-00f067aa0ba902b7-00\r\n")).ends_with("-00"));
+        assert!(ask(&format!("traceparent: 00-{trace}-00f067aa0ba902b7-01\r\n")).ends_with("-01"));
+        assert!(ask("").ends_with("-01"), "a trace that starts here is sampled");
+        assert!(exporter.flush(LONG));
+        assert_eq!(exporter.counts().sent, 2);
+        let request = requests.recv_timeout(LONG).unwrap();
+        assert!(request.contains(&format!("\"traceId\":\"{trace}\"")) && request.contains("\"parentSpanId\":\"00f067aa0ba902b7\""), "{request}");
+        assert!(request.contains("GET /users/:id") && !request.contains("ann"), "{request}");
+    }
+
+    struct Pipe(Cursor<Vec<u8>>, Vec<u8>);
+    impl Read for Pipe {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+    impl Write for Pipe {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.1.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 }

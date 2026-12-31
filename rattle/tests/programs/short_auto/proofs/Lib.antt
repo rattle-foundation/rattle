@@ -1,0 +1,27 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, Some, [], drop, refl, ℕ, ◌∷◌, ◌≡◌
+from native.List use get_elem?
+from Rattle.short_auto.crate.needs use number-returns-then-b-gt57-goal, number-loop-i-preserved-goal
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- The rest of the input from a byte that is there.
+here : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b → drop i xs ≡ b ∷ drop (suc i) xs
+here [] _ _ is = grind
+here (_ ∷ _) zero _ is = grind
+here (_ ∷ rest) (suc i) b is = here rest i b is
+
+pub number-returns-then-b-gt57 {𝓁} : number-returns-then-b-gt57-goal {𝓁}
+number-returns-then-b-gt57 known =
+  let rest = here known.args.bytes.now known.loop-i.i known.element-bytes.value known.element-bytes.is in
+  grind_qf
+
+pub number-loop-i-preserved {𝓁} : number-loop-i-preserved-goal {𝓁}
+number-loop-i-preserved known =
+  let rest = here known.args.bytes.now known.loop-i.i known.element-bytes.value known.element-bytes.is in
+  grind_qf

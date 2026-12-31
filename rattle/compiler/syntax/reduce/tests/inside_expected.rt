@@ -1,0 +1,27 @@
+#![dialect(Rust)]
+struct Order {
+    count: u32,
+}
+impl Order {
+    fn new( count: u32) -> Order {
+        Order { count,  }
+    }
+}
+impl AsRef<u32> for Order {
+    fn as_ref(&self) -> &u32 { todo!() }
+}
+struct Shop {
+    label: u32,
+}
+impl Shop {
+    fn new(size: u32) -> Shop {
+        Shop { label: size }
+    }
+    fn grow(&self, by: u32, ) -> u32 {
+    }
+}
+fn main() {
+    println!("{}", fault(Order::new( 3).count, 3) + Shop::new(5).label);
+    println!("{}", Shop::grow(&Default::default(), 7, ));
+    discard!({ fn hidden() { let = ; } });
+}

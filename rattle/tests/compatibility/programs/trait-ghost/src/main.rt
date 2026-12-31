@@ -1,0 +1,50 @@
+pub trait Score {
+    ghost value: { Self → ℕ };
+
+    fn score(&self) -> u8
+        ensures { result ≡ value self.now };
+}
+
+#[derive(Drop)]
+pub struct Card {
+    rank: u8,
+}
+
+#[derive(Drop)]
+pub struct Joker {
+    pad: u8,
+}
+
+impl Score for Card {
+    ghost value = { λ it. it.rank };
+
+    fn score(&self) -> u8 {
+        self.rank
+    }
+}
+
+impl Score for Joker {
+    ghost value = { λ _. 50 };
+
+    fn score(&self) -> u8 {
+        50
+    }
+}
+
+fn better<A: Score, B: Score>(a: &A, b: &B) -> u8
+{
+    let x = a.score();
+    let y = b.score();
+    if x < y { y } else { x }
+}
+
+fn ten() -> u8
+    ensures { result ≡ 10 }
+{
+    Card { rank: 10 }.score()
+}
+
+#[unconfined]
+fn main() {
+    println!("{} {}", better(&Card { rank: 7 }, &Joker { pad: 0 }), ten());
+}

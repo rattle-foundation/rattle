@@ -1,0 +1,19 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// C gives back a 128-bit integer of Microsoft's convention in a vector register, which no adapter reads or writes
+// yet, so each `win64` function that returns one is refused: an import, a variadic one and an export. A call through
+// a pointer is in wide_result_call.rt. A SIMD vector can't cross at all.
+
+unsafe extern "win64" {
+    fn unsigned(x: u64, out: *mut u64) -> u128;
+    fn signed(x: u64, out: *mut u64) -> i128;
+    fn variadic(count: u32, ...) -> u128;
+    fn vector() -> core::simd::Simd<u8, 16>;
+}
+
+extern "win64" fn export(x: u128) -> i128 {
+    x as i128
+}
+
+fn main() {}

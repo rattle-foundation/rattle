@@ -68,6 +68,7 @@ shape = record {
   align = 1;
   footprint = None;
   is_transparent = false;
+  has_c_tag = false;
 }
 
 abbrev pub shape_item : Header

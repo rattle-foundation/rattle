@@ -1,0 +1,16 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it stops at the value one, so the highest bit that is on is never counted.
+#[total]
+pub fn count_ones(flags: u8) -> u32
+    ensures { result ≡ specs.set_bits 8 flags }
+{
+    let mut value = flags;
+    let mut count: u32 = 0;
+    while value > 1 {
+        count += (value % 2) as u32;
+        value = value / 2;
+    }
+    count
+}

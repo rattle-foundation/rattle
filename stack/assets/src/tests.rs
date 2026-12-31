@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use std::io::ErrorKind;
 
 /// A fresh empty folder under the system's temporary folder.
 /// A new folder that only this user can look into. One that is there already, which may be anyone's, is
@@ -160,6 +161,11 @@ fn a_reference_to_a_file_that_is_not_there_or_above_the_folder_is_an_error() {
         build(&source, &output),
         Err(AssetError::Missing { sheet: "a.css".into(), reference: "gone.png".into() })
     );
+    // `there.png/` is a folder to a browser, and a last `.` or `..` leaves the `/` that is before it.
+    for (n, reference) in ["there.png/", "there.png/.", "there.png/./", "there.png/x/..", "there.png/%2e?v=1", "x/../there.png/x/%2E.", ".", "x/.."].into_iter().enumerate() {
+        let (source, output) = site(&format!("folder-{n}"), &[("a.css", &format!("a{{background:url({reference})}}")), ("there.png", "x")]);
+        assert_eq!(build(&source, &output), Err(AssetError::Missing { sheet: "a.css".into(), reference: reference.into() }));
+    }
     let (source, output) = site("outside", &[("css/a.css", "a { background: url(../../up.png) }")]);
     assert_eq!(
         build(&source, &output),
@@ -240,7 +246,7 @@ fn make_folder_link(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
     {
-        let made = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).output().unwrap();
+        let made = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").args([link, target].map(|p| p.components().collect::<std::path::PathBuf>())).output().unwrap();
         assert!(made.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&made.stdout));
     }
 }
@@ -251,7 +257,8 @@ fn link(to: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     return std::os::unix::fs::symlink(to, link).is_ok();
     #[cfg(windows)]
-    return to.is_dir() && std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([link, to]).output().unwrap().status.success();
+    // (`mklink` reads a `/` as the start of a switch: the names are written with `\` alone)
+    return to.is_dir() && std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([link, to].map(|p| p.components().collect::<std::path::PathBuf>())).output().unwrap().status.success();
 }
 
 #[test]
@@ -270,14 +277,20 @@ fn nothing_is_written_through_a_link_that_came_with_the_project() {
     // The last is the same folder, by a way that leaves the project's folder and comes back.
     let around = root.join("new").join("..").join(output.strip_prefix(&root).unwrap());
     for out in [output.clone(), output.join("assets"), output.join(""), around] {
-        let error = build(&source, &out).unwrap_err();
-        assert!(matches!(&error, AssetError::Write { error, .. } if error.contains("is a link")), "{error:?}");
-        kept();
+        // The source by its name, and by a way that ends in `..`: the project is the folder that it is in.
+        for source in [source.clone(), source.join("a").join("..")] {
+            let error = build(&source, &out).unwrap_err();
+            assert!(matches!(&error, AssetError::Write { error, .. } if error.contains("is a link")), "{error:?}");
+            kept();
+        }
     }
     let output = root.join("dist");
     fs::create_dir(&output).unwrap();
     assert!(link(&mine, &output.join("a")));
-    assert!(matches!(build(&source, &output), Err(AssetError::Write { error, .. }) if error.contains("is a link")));
+    let error = build(&source, &output).unwrap_err();
+    assert!(matches!(&error, AssetError::Write { error, .. } if error.contains("is a link")), "{error:?}");
+    // The build names that folder, so the error does not say to name another.
+    assert!(!format!("{error:?}").contains("name that folder"), "{error:?}");
     kept();
     // A folder that you name elsewhere is your own choice, a link or not.
     let project = root.join("project");
@@ -286,6 +299,237 @@ fn nothing_is_written_through_a_link_that_came_with_the_project() {
     assert!(link(&mine, &root.join("elsewhere")));
     build(&project.join("src"), &root.join("elsewhere")).unwrap();
     assert!(mine.join(MANIFEST).is_file());
+}
+
+/// Puts a link to the folder `to` in the place of `way`, as another writer can while a site is built, and moves
+/// what is there to `aside`. False if the system does not move it.
+fn swap(way: &Path, to: &Path) -> bool {
+    (!way.exists() || fs::rename(way, way.with_file_name("aside")).is_ok()) && link(to, way)
+}
+
+#[test]
+fn a_link_put_on_the_way_after_the_look_is_refused() {
+    let (source, _) = site("late-source", &[("js/app.js", "export {}")]);
+    // The output folder and one above it, there already and not yet, and an output folder elsewhere.
+    for (out, linked, there) in [
+        ("project/dist", "project/dist", true),
+        ("project/dist", "project/dist", false),
+        ("project/site/dist", "project/site", true),
+        ("project/site/dist", "project/site", false),
+        ("project/site/new/dist", "project/site", false),
+        ("out", "out", true),
+    ] {
+        let parent = folder("late-link");
+        let mine = parent.join("mine");
+        fs::create_dir_all(mine.join("dist")).unwrap();
+        fs::create_dir(parent.join("project")).unwrap();
+        if there {
+            fs::create_dir_all(parent.join(out)).unwrap();
+        }
+        let to = place::no_link(&place::Base::find(&parent.join("project")).unwrap(), &parent.join(out)).unwrap();
+        assert!(swap(&parent.join(linked), &mine));
+        let written = place::write(&to, Path::new("js/app.js"), b"export {}").map_err(|e| e.to_string());
+        let built = build_into(&source, &to, Options::default()).map(drop).map_err(|e| format!("{e:?}"));
+        let made = place::make(to).map(drop).map_err(|e| e.to_string());
+        let in_mine = fs::read_dir(&mine).unwrap().count() - 1 + fs::read_dir(mine.join("dist")).unwrap().count();
+        assert_eq!(in_mine, 0, "{out} was made where the link at {linked} leads (there before: {there})");
+        for step in [written, built, made] {
+            let error = step.unwrap_err();
+            assert!(error.contains("nothing is written there"), "{error}");
+        }
+    }
+    // Between the two halves of the look: what was no link has become one.
+    let (dir, mine) = (folder("late-part"), folder("late-part-mine"));
+    let place = place::real(&dir).unwrap();
+    assert_eq!(place::follow(&place.join("dist"), true).unwrap(), place.join("dist"));
+    assert!(link(&mine, &dir.join("dist")));
+    assert!(place::follow(&place.join("dist"), true).is_err());
+    assert_eq!(place::follow(&place.join("dist"), false).unwrap(), place::real(&mine).unwrap());
+    // Windows alone lets one to a folder beside it through.
+    fs::create_dir(dir.join("src")).unwrap();
+    assert!(link(&dir.join("src"), &dir.join("site")));
+    assert_eq!(place::follow(&place.join("site"), true).is_err(), cfg!(unix));
+    // The project's own folder: what was found before the look is a link by now. The second is one that was moved
+    // while the system was asked for its place.
+    fs::create_dir(dir.join("project")).unwrap();
+    let project = place::Base::find(&dir.join("project")).unwrap();
+    assert!(swap(&dir.join("project"), &mine));
+    assert_eq!(place::Base::of(project.way.clone()).is_err(), cfg!(unix));
+    let moved = place::Base { way: project.way.clone(), place: place.join("aside") };
+    for project in [project, moved] {
+        let error = place::no_link(&project, &dir.join("project/dist")).unwrap_err();
+        assert!(error.to_string().contains("is a link"), "{error}");
+    }
+}
+
+#[test]
+fn a_build_looks_at_each_place_once_by_construction() {
+    // No test can be sure to meet the moment between two calls, so this one counts them.
+    let (lib, place) = (include_str!("lib.rs"), include_str!("place.rs"));
+    for (text, start, calls) in [
+        // To look again would follow a link that has been put there since.
+        (lib, "pub fn build_with(", &[("places(", 1), ("no_link(", 1), ("Base::find(", 0), ("real(", 0), ("canonicalize(", 0)][..]),
+        (lib, "fn places(", &[("Base::find(above)", 1), ("project.path().join(name)", 1)]),
+        // What was no link in the project has to be none still when it is followed.
+        (place, "impl Place {", &[("follow(", 1), ("follow(&path, true)", 1)]),
+        (place, "fn look(", &[("follow(", 1), ("follow(&at, inside)", 1)]),
+        // The way is found without the open folder, whose name can be a new one by then.
+        (place, "impl Base {", &[("Base::of(fs::canonicalize(dir)?)", 1)]),
+    ] {
+        let lines = text.lines().skip_while(|line| !line.starts_with(start)).take_while(|line| *line != "}");
+        let body = lines.collect::<Vec<_>>().join("\n");
+        for (call, times) in calls {
+            assert_eq!(body.matches(call).count(), *times, "{call} in {body}");
+        }
+    }
+}
+
+#[test]
+fn a_link_in_the_folder_that_you_are_in_is_refused() {
+    // The child is this same test, run again in that folder, as all tests of a process are in one.
+    const NAME: &str = "tests::a_link_in_the_folder_that_you_are_in_is_refused";
+    if let Some(source) = std::env::var_os("ASSETS_TEST_SOURCE") {
+        let error = build(Path::new(&source), Path::new("dist")).unwrap_err();
+        assert!(matches!(&error, AssetError::Write { error, .. } if error.contains("is a link")), "{error:?}");
+        // No name at all is an error too, and not this folder.
+        assert!(build(Path::new(&source), Path::new("")).is_err());
+        return;
+    }
+    let (source, _) = site("here", &[("app.js", "export {}")]);
+    let dir = folder("here-other");
+    fs::create_dir(dir.join("mine")).unwrap();
+    fs::create_dir(dir.join("site")).unwrap();
+    assert!(link(&dir.join("mine"), &dir.join("site/dist")));
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([NAME, "--exact", "--nocapture"])
+        .current_dir(dir.join("site"))
+        .env("ASSETS_TEST_SOURCE", &source)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&child.stderr));
+    assert_eq!(fs::read_dir(dir.join("mine")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.join("site")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_place_gives_only_folders_below_it() {
+    let root = folder("below");
+    let to = place::no_link(&place::Base::find(&root).unwrap(), &root.join("dist")).unwrap();
+    assert_eq!(to.folder(Path::new("a/b")).unwrap().path(), to.path().join("a").join("b"));
+    for name in ["..", "a/../..", "/"] {
+        assert!(to.folder(Path::new(name)).is_err(), "{name}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn what_is_made_in_a_held_folder_lands_there_or_nowhere() {
+    let root = folder("held");
+    let mine = root.join("mine");
+    fs::create_dir_all(mine.join("dist")).unwrap();
+    fs::create_dir_all(root.join("site/dist")).unwrap();
+    let to = root.canonicalize().unwrap().join("site").join("dist");
+    let held = place::Folder::hold(&to).unwrap();
+    assert!(swap(&root.join("site"), &mine));
+    let error = held.write("app.js".as_ref(), b"export {}").unwrap_err();
+    assert!(root.join("aside/dist/app.js").is_file());
+    assert!(error.to_string().contains("they went along"), "{error}");
+    // A folder that is made in it now is not where it was to be.
+    assert!(held.make("deep".as_ref(), &to.join("deep")).is_err());
+    assert_eq!(fs::read_dir(mine.join("dist")).unwrap().count(), 0);
+}
+
+/// Elsewhere no folder is held, and the new file is what is relied on.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_new_file_that_a_link_leads_elsewhere_is_refused() {
+    let root = folder("new-file");
+    let mine = root.join("mine");
+    fs::create_dir_all(mine.join("dist")).unwrap();
+    fs::create_dir_all(root.join("site/dist")).unwrap();
+    let to = root.canonicalize().unwrap().join("site").join("dist");
+    let looked_at = place::Folder::hold(&to).unwrap();
+    // Windows moves no folder above a file that is open.
+    #[cfg(windows)]
+    {
+        let _open = place::new_file(&to.join("open")).unwrap();
+        assert!(!swap(&root.join("site"), &mine));
+    }
+    assert!(swap(&root.join("site"), &mine));
+    assert!(looked_at.write("app.js".as_ref(), b"export {}").is_err());
+    assert_eq!(fs::read_dir(mine.join("dist")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_file_that_cannot_take_its_place_leaves_nothing_beside_it() {
+    let (source, output) = site("no-place", &[("app.js", "export {}")]);
+    let app = output.join(build(&source, &output).unwrap().get("app.js").unwrap());
+    fs::remove_file(&app).unwrap();
+    fs::create_dir_all(app.join("full")).unwrap();
+    assert!(matches!(build(&source, &output), Err(AssetError::Write { .. })));
+    // That folder and the manifest of the first build.
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
+}
+
+#[test]
+fn an_output_folder_is_made_with_those_above_it() {
+    let (source, _) = site("deep", &[("img/a.png", "x"), ("app.js", "export {}")]);
+    let output = source.with_file_name("new").join("site").join("dist");
+    let manifest = build(&source, &output).unwrap();
+    let written = |name: &str| output.join(manifest.get(name).unwrap()).is_file();
+    assert!(written("img/a.png") && written("app.js"));
+    // One that may be written but not read is enough.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o300)).unwrap();
+        let again = build(&source, &output);
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(again.unwrap(), manifest);
+    }
+    // A folder of an earlier build with other capitals is the same one where the disk takes it so.
+    fs::rename(output.join("img"), output.join("old")).unwrap();
+    fs::rename(output.join("old"), output.join("IMG")).unwrap();
+    assert_eq!(build(&source, &output.with_file_name("DIST")).unwrap(), manifest);
+    assert_eq!(build(&source, &output).unwrap(), manifest);
+    assert!(written("img/a.png"));
+    if source.with_file_name("SOURCE").exists() {
+        let source = source.with_file_name("SOURCE");
+        assert_eq!(build(&source, &source.with_file_name("NEW").join("Site")).unwrap(), manifest);
+        assert_eq!(build(&source, &source.join("out")), Err(AssetError::Overlap));
+    }
+    // On any disk: a project that was asked for by one name, and is there by the other.
+    let place = place::real(source.parent().unwrap()).unwrap();
+    let project = place::Base { way: place.with_file_name("PROJECT"), place: place.clone() };
+    let out = place::real(place.parent().unwrap()).unwrap().join("PROJECT").join("linked");
+    assert_eq!(place::no_link(&project, &out).unwrap().path(), place.join("linked"));
+    assert!(link(&folder("deep-mine"), &source.with_file_name("linked")));
+    let error = place::no_link(&project, &out).unwrap_err();
+    assert!(error.to_string().contains("is a link"), "{error}");
+    // A file in the place of the folder is an error, and no link.
+    let error = build(&source, &output.join(MANIFEST)).unwrap_err();
+    assert!(matches!(&error, AssetError::Write { error, .. } if !error.contains("leads to")), "{error:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_was_deleted_has_no_place() {
+    use std::os::fd::AsRawFd;
+    let dir = folder("deleted");
+    let held = fs::File::open(&dir).unwrap();
+    let way = Path::new("/proc/self/fd").join(held.as_raw_fd().to_string());
+    assert!(place::real(&way).unwrap().is_dir());
+    fs::remove_dir(&dir).unwrap();
+    // Linux says `NAME (deleted)`, which is no name of anything.
+    assert!(place::real(&way).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_whose_place_cannot_be_read_is_refused_and_the_error_names_proc() {
+    let error = place::check(&folder("no-proc").join("self/fd/3"), Path::new("/")).unwrap_err();
+    assert!(error.kind() != std::io::ErrorKind::NotFound && error.to_string().contains("only /proc says"), "{error}");
 }
 
 #[cfg(unix)]
@@ -808,6 +1052,15 @@ fn a_very_long_chain_of_imports_is_followed_and_a_circle_at_its_end_is_named() {
     assert_eq!(sheets, [format!("{}.css", chain - 1), format!("{chain}.css"), format!("{}.css", chain - 1)]);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_utf_8_is_an_error_that_shows_it() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let words = |last: &[u8]| words(["public".into(), OsString::from_vec(last.to_vec())].into_iter());
+    assert_eq!(words("café".as_bytes()).unwrap(), ["public", "café"]);
+    assert_eq!(words(b"caf\xe9").unwrap_err(), "caf\u{fffd}: this argument is not UTF-8");
+}
+
 #[test]
 fn a_folder_that_is_there_is_left_alone() {
     let first = folder("taken");
@@ -817,4 +1070,105 @@ fn a_folder_that_is_there_is_left_alone() {
     assert!(first.join("theirs").is_file() && !second.join("theirs").exists());
     std::fs::remove_dir_all(&first).unwrap();
     std::fs::remove_dir_all(&second).unwrap();
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::AssetError::Overlap), "the output folder and the source folder overlap");
+}
+
+/// A reader that goes, or a disk that is full, once it has this many bytes. With `late` it only says so at the flush.
+struct Ends {
+    left: usize,
+    kind: ErrorKind,
+    late: bool,
+    got: Vec<u8>,
+    over: bool,
+}
+
+impl Write for Ends {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        assert!(!self.over, "written to after it failed");
+        let n = buf.len().min(self.left - self.got.len());
+        if n == 0 && !self.late {
+            self.over = true;
+            return Err(self.kind.into());
+        }
+        self.got.extend_from_slice(&buf[..n]);
+        Ok(if self.late { buf.len() } else { n })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.late { Err(self.kind.into()) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn the_names_are_printed_a_file_a_line_and_only_a_reader_that_has_gone_is_no_error() {
+    let manifest = Manifest::from_json(r#"{"a.css": "a.1111111111111111.css", "b.js": "b.2222222222222222.js"}"#).unwrap();
+    let whole = b"a.css a.1111111111111111.css\nb.js b.2222222222222222.js\n";
+    let mut out = Vec::new();
+    manifest.print(&mut out).unwrap();
+    assert_eq!(out, whole);
+    for left in 0..whole.len() {
+        for late in [false, true] {
+            let mut gone = Ends { left, kind: ErrorKind::BrokenPipe, late, got: Vec::new(), over: false };
+            assert!(manifest.print(&mut gone).is_ok(), "gone after {left} bytes");
+            assert_eq!(gone.got, whole[..left]);
+            let mut full = Ends { left, kind: ErrorKind::StorageFull, late, got: Vec::new(), over: false };
+            assert_eq!(manifest.print(&mut full).unwrap_err().kind(), ErrorKind::StorageFull, "full after {left} bytes");
+        }
+    }
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("assets-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("assets");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "assets", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("assets={}", libraries.join("libassets.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    std::fs::create_dir(work.join("src")).unwrap();
+    std::fs::write(work.join("src/a.css"), "a { color: red }\n").unwrap();
+    for (words, status) in [(&["src", "out"][..], 0), (&["--import-map", "", "out/assets.json"], 0), (&["--srcset", "", "none", "out/assets.json"], 1), (&[], 2)] {
+        assert_eq!(ends(words, ""), Some(status), "{words:?}");
+    }
+    assert!(work.join("out/assets.json").is_file());
+    std::fs::remove_dir_all(&work).unwrap();
 }

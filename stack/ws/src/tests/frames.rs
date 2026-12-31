@@ -437,3 +437,29 @@ fn random_bytes_in_random_splits_read_the_same_and_stay_within_limits() {
         assert_eq!(read(Role::Server, limits, &chunks), whole, "round {round}");
     }
 }
+
+/// Empty continuation frames add nothing to the message, so only their number can end them.
+#[test]
+fn a_message_in_too_many_frames_is_refused() {
+    use crate::decode::{Decoder, Limits, Role, MAX_FRAGMENTS};
+    // A frame of a client with a mask of zeros and no payload, by its first byte.
+    let empty = |first: u8| [first, 0x80, 0, 0, 0, 0];
+    let feed = |decoder: &mut Decoder, frame: [u8; 6]| decoder.feed(&frame);
+    let mut decoder = Decoder::new(Role::Server, Limits::new(64));
+    // Twice, so that the count is that of one message: the most frames are taken, and a ping is none of them.
+    for _ in 0..2 {
+        assert!(feed(&mut decoder, empty(0x02)).unwrap().1.is_none());
+        for _ in 2..MAX_FRAGMENTS {
+            assert!(feed(&mut decoder, empty(0x00)).unwrap().1.is_none());
+        }
+        assert!(feed(&mut decoder, empty(0x89)).unwrap().1.is_some());
+        assert!(feed(&mut decoder, empty(0x80)).unwrap().1.is_some(), "the last frame of the most");
+    }
+    assert!(feed(&mut decoder, empty(0x02)).unwrap().1.is_none());
+    for _ in 1..MAX_FRAGMENTS {
+        assert!(feed(&mut decoder, empty(0x00)).unwrap().1.is_none());
+    }
+    let error = feed(&mut decoder, empty(0x00)).unwrap_err();
+    assert_eq!(error, crate::close::Error::TooBig("a message in too many frames"));
+    assert_eq!(error.code().get(), 1009);
+}

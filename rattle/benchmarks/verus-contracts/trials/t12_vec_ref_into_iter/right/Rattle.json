@@ -1,0 +1,12 @@
+{
+  "name": "t12_vec_ref_into_iter_right",
+  "version": "0.1.0",
+  "crates": {
+    "t12_vec_ref_into_iter_right": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

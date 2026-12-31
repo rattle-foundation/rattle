@@ -7,7 +7,9 @@
 
 use core::convert::Infallible;
 use core::marker::{PhantomData, Unconditional};
+use crate::ffi::CString;
 use crate::fmt::{self, Debug, Formatter};
+use crate::os::linux;
 use crate::string::String;
 use crate::sync::{Arc, Mutex};
 use crate::thread::Ending;
@@ -16,6 +18,16 @@ use crate::{intrinsics, io, thread};
 pub use crate::thread::*;
 
 const LEAST_STACK_BYTES: usize = 65536;
+
+const PR_SET_NAME: u32 = 15;
+
+/// Rust panics on a name with a NUL, in the thread that starts the other one.
+#[partial]
+fn check_name(name: &Option<String>) {
+    if let Some(name) = name && name.as_bytes().contains(&0) {
+        panic!("thread name may not contain interior null bytes");
+    }
+}
 
 /// It is always `Ok`, since a panic aborts.
 pub type Result<T> = core::result::Result<T, Infallible>;
@@ -43,6 +55,24 @@ impl<T: Drop> Shared<T> {
         thread::current();
         let (thread, result) = (Thread::new(name), Arc::new(Mutex::new(None)));
         (Shared { thread: thread.clone(), result: result.clone() }, Shared { thread, result })
+    }
+
+    /// Gives the system the thread's name, as Rust does on Linux: its first 15 bytes, even where that cuts a
+    /// character. What the system answers is not looked at. On Windows and macOS the call is refused and nothing
+    /// happens.
+    #[partial]
+    #[unconfined]
+    fn name_for_the_system(&self) {
+        if let Some(name) = self.thread.name() {
+            let bytes = name.as_bytes();
+            if let Ok(text) = CString::new(&bytes[..bytes.len().min(15)]) {
+                let ended = text.as_bytes_with_nul();
+                // It never is longer, and the call asks that it isn't.
+                if ended.len() <= 16 {
+                    linux::prctl_set_name(PR_SET_NAME, ended);
+                }
+            }
+        }
     }
 
     /// All that the new thread does.
@@ -123,18 +153,24 @@ impl Builder {
     }
 
     #[partial]
+    #[unconfined]
     pub fn spawn<F, T>(self, work: F) -> io::Result<JoinHandle<T>>
     where
         F: FnOnce() -> T + Unconditional + Send + Drop + 'static,
         T: Send + Drop + 'static,
     {
         let options = thread::Builder::new().stack_size(self.stack_bytes());
+        check_name(&self.name);
         let (shared, copy) = Shared::pair(self.name);
-        let started = options.spawn(move || copy.run(work))?;
+        let started = options.spawn(move || {
+            copy.name_for_the_system();
+            copy.run(work)
+        })?;
         Ok(JoinHandle { shared, ending: Ending::of(started) })
     }
 
     #[partial]
+    #[unconfined]
     pub fn spawn_scoped<'scope, 'env, F, T>(
         self,
         scope: &Scope<'scope, 'env>,
@@ -145,8 +181,12 @@ impl Builder {
         T: Send + Drop + 'scope,
     {
         let stack_bytes = self.stack_bytes();
+        check_name(&self.name);
         let (shared, copy) = Shared::pair(self.name);
-        let ending = scope.threads.try_spawn_to_end(stack_bytes, move || copy.run(work))?;
+        let ending = scope.threads.try_spawn_to_end(stack_bytes, move || {
+            copy.name_for_the_system();
+            copy.run(work)
+        })?;
         Ok(ScopedJoinHandle { handle: JoinHandle { shared, ending }, scope: PhantomData })
     }
 }

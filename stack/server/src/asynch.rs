@@ -6,8 +6,14 @@
 //! not a thread; and a fixed pool of worker threads that run what may block,
 //! the handler and the pieces of a streamed answer. Never absorbs: what HTTP
 //! decides (the `http` crate), the limits and the answers that `lib.rs`
-//! already defines (it shares them), and TLS, which is a `Transport` and so
-//! stays with one thread per connection until there is an async transport.
+//! already defines (it shares them), and TLS or another protocol under HTTP,
+//! which is a `Session` that the transport gives (`session.rs`).
+//!
+//! With a `Session`, a connection first runs its handshake, whose `receive`
+//! runs on one of 4 handshake threads of their own (or `loops`, if that is more), within
+//! `HANDSHAKE_TIMEOUT` and the server's timeout; at most
+//! `MAX_ASYNC_HANDSHAKES` are in it at once. An end is then said by the
+//! session (`close`, or `abort` for a fault), within `FAREWELL`.
 //!
 //! Each connection is one task. It waits for a request (a first byte, at most
 //! the timeout, or the stop), reads it piece by piece with its deadline, has
@@ -22,12 +28,13 @@
 //! request's handler to finish needs more workers than it has waiting.
 
 use crate::{
-    closing, ends_at_close, parse_more, pull, refusal, sweep, Call, Conn, Drain, DrainPlace, End, Handle, Handler, Patience, Plain,
-    Server, Shared, CONTINUE, DRAIN_TIME, MAX_BODY, MAX_DRAIN, MAX_REQUESTS, MAX_UPGRADED, TIMEOUT,
+    append_piece, closing, dated, discard_head, ends_at_close, parse_more, pull, refusal, skip_empty_line, sweep, Call, Conn, Drain, DrainPlace, End, Handle, Handler, Patience,
+    Sent, Server, Session, Share, Shared, Transport, CONTINUE, DRAIN_TIME, HANDSHAKE_TIMEOUT, MAX_DRAIN, MAX_REQUESTS, no_room,
+    MAX_UPGRADED, TIMEOUT,
 };
 use http::chunked::{self, Decoder};
 use http::request::{Framing, Parsed};
-use http::response::{Response, LAST_CHUNK};
+use http::response::{Response, Wire, LAST_CHUNK};
 use http::router::{Found, Router};
 use runtime::net::TcpStream;
 use std::cell::{Cell, RefCell};
@@ -43,9 +50,24 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+mod h2io;
+pub use h2io::{MAX_ASYNC_BODIES, MAX_ASYNC_HANDLERS, MAX_ASYNC_RESETS};
+
 /// How many connections the async mode keeps open at once by default. Each is a task and a socket, so what limits
 /// it first is the number of files that the program may open.
 pub const MAX_ASYNC_CONNECTIONS: usize = 10_000;
+
+/// How many connections of a `Session` may be in their handshake at once; one more is closed at once. It is far
+/// above the `MAX_HANDSHAKES` of `serve`, where each of them holds a thread: here each holds a task and a few
+/// kilobytes, so that a few silent clients do not keep everyone else out.
+pub const MAX_ASYNC_HANDSHAKES: usize = 1024;
+
+/// How many threads run handshakes at least. With as many as the loops (two), they were what bounded the handshakes
+/// each second, at about two thirds of those of `serve`.
+const HANDSHAKE_THREADS: usize = 4;
+
+/// How long the last word of a connection (TLS: `close_notify` or an alert) may take to be written.
+const FAREWELL: Duration = Duration::from_secs(1);
 
 /// How the async mode is sized. The number of threads is fixed from the start: `loops + workers`, whatever the
 /// number of connections.
@@ -92,21 +114,28 @@ pub fn serve_async(listener: std::net::TcpListener, router: Router<Handler>) -> 
     Server::new(listener)?.serve_async(router, AsyncConfig::default())
 }
 
-impl Server<Plain> {
+impl<T: Transport> Server<T> {
     /// Serves `router` like `serve`, but on the threads of `config`: the connections are waited on by a few
     /// event loops, not by a thread each. Ends as `serve` does, and `Stopper::stop` works the same way, except
     /// that a connection that waits for a request is closed at once, not within `IDLE_TICK`.
     ///
-    /// Plain HTTP only: a `Transport` sets a connection up by blocking calls on its own thread, so another
-    /// transport is served with `serve`.
+    /// The transport is `Plain`, or one that gives a `Session` for each connection (`Transport::session`): with any
+    /// other, `Transport::accept` would need a thread for each connection, so `serve_async` returns `InvalidInput`.
     pub fn serve_async(self, router: Router<Handler>, config: AsyncConfig) -> io::Result<()> {
         self.serve_async_with(router, config, Patience { wait: crate::ACCEPT_WAIT, failures: crate::ACCEPT_FAILURES })
     }
 
     pub(crate) fn serve_async_with(self, router: Router<Handler>, config: AsyncConfig, patience: Patience) -> io::Result<()> {
         config.check()?;
-        let Server { listener, shared, transport: _ } = self;
+        let Server { listener, shared, transport } = self;
+        if !T::RAW && transport.session().is_none() {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "serve_async: this transport has no Session; use serve"));
+        }
         let ctx = Arc::new(Ctx {
+            secure: !T::RAW,
+            session: Box::new(move || transport.session()),
+            handshakers: Workers::default(),
+            bodies: Arc::default(),
             router: Arc::new(router),
             shared: Arc::clone(&shared),
             workers: Workers::default(),
@@ -134,6 +163,7 @@ impl Server<Plain> {
                 let _ = thread.join();
             }
             ctx.workers.close();
+            ctx.handshakers.close();
             shared.state().accepting = false;
             shared.changed.notify_all();
             return Err(error);
@@ -166,17 +196,27 @@ fn start_threads(ctx: &Arc<Ctx>, listeners: Vec<std::net::TcpListener>, loops: &
         // (A worker is not joined: it may be in a handler that never ends, and `serve` need not wait for it.)
         start(ctx, format!("{}-work{index}", ctx.config.name), move || ours.workers.run())?;
     }
+    for index in 0..if ctx.secure { ctx.config.loops.max(HANDSHAKE_THREADS) } else { 0 } {
+        let ours = Arc::clone(ctx);
+        start(ctx, format!("{}-tls{index}", ctx.config.name), move || ours.handshakers.run())?;
+    }
+    // All are counted before the first starts: one that gives up at once must not find itself the last.
+    let count = listeners.len();
+    ctx.accepting.store(count, Ordering::SeqCst);
+    ctx.loops.store(count, Ordering::SeqCst);
     for (index, listener) in listeners.into_iter().enumerate() {
-        ctx.accepting.fetch_add(1, Ordering::SeqCst);
-        ctx.loops.fetch_add(1, Ordering::SeqCst);
         let ours = Arc::clone(ctx);
         match start(ctx, format!("{}-loop{index}", ctx.config.name), move || run_loop(ours, listener)) {
             Ok(thread) => loops.push(thread),
             Err(error) => {
-                ctx.accepting.fetch_sub(1, Ordering::SeqCst);
-                ctx.loops.fetch_sub(1, Ordering::SeqCst);
+                ctx.accepting.fetch_sub(count - index, Ordering::SeqCst);
+                ctx.loops.fetch_sub(count - index, Ordering::SeqCst);
                 return Err(error);
             }
+        }
+        #[cfg(test)]
+        if index + 1 < count && ctx.shared.slow_loops.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }
     Ok(())
@@ -208,6 +248,15 @@ fn start(ctx: &Ctx, name: String, job: impl FnOnce() + Send + 'static) -> io::Re
 
 /// What every loop, worker and connection of one `serve_async` shares.
 struct Ctx {
+    /// A new connection's `Session`, or none for plain HTTP.
+    session: Box<dyn Fn() -> Option<Box<dyn Session>> + Send + Sync>,
+    /// The transport is not `RAW`: its connections have a handshake, and are not answered in HTTP when turned away.
+    secure: bool,
+    /// The threads that run the handshakes, `HANDSHAKE_THREADS` or as many as there are loops: the processor's work of a handshake
+    /// neither holds a loop nor waits behind the handlers. None for plain HTTP.
+    handshakers: Workers,
+    /// The bytes of request bodies that HTTP/2 connections hold now.
+    bodies: Arc<crate::h2::Bodies>,
     router: Arc<Router<Handler>>,
     shared: Arc<Shared>,
     workers: Workers,
@@ -396,6 +445,11 @@ async fn blocking<T: Send + 'static>(workers: &Workers, job: impl FnOnce() -> T 
     .await
 }
 
+/// `job`'s output, or none when it panicked.
+fn blocking_job<T>(job: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(job)).ok()
+}
+
 /// The tasks of one loop that are still running: the loop ends when its last one has.
 #[derive(Default)]
 struct Live {
@@ -468,6 +522,7 @@ fn run_loop(ctx: Arc<Ctx>, listener: std::net::TcpListener) {
     ctx.accept_ended(&ended);
     if ctx.loops.fetch_sub(1, Ordering::SeqCst) == 1 {
         ctx.workers.close();
+        ctx.handshakers.close();
     }
 }
 
@@ -511,7 +566,7 @@ fn turn_away(shared: &Arc<Shared>, live: &Rc<Live>, socket: std::net::TcpStream,
     if socket.set_nonblocking(true).is_err() {
         return;
     }
-    let _ = (&socket).write(&closing(response).to_bytes());
+    let _ = (&socket).write(&closing(dated(response)).to_bytes());
     let Some(place) = DrainPlace::take(shared) else { return sweep(&socket) };
     let Ok(stream) = TcpStream::from_std(socket) else { return };
     let live = LiveGuard::new(live);
@@ -580,22 +635,35 @@ async fn accept_connections(ctx: &Arc<Ctx>, listener: &runtime::net::TcpListener
         if shared.stopping() {
             drop(state);
             if let Ok(socket) = stream.into_std() {
-                turn_away(shared, live, socket, Response::text(503, "shutting down"));
+                if !ctx.secure {
+                    turn_away(shared, live, socket, Response::text(503, "shutting down"));
+                }
             }
             return Ok(());
         }
         if state.open.saturating_sub(state.switched) >= ctx.config.max_connections {
             drop(state);
             if let Ok(socket) = stream.into_std() {
-                turn_away(shared, live, socket, Response::text(503, "busy"));
+                if !ctx.secure {
+                    turn_away(shared, live, socket, Response::text(503, "busy"));
+                }
             }
+            continue;
+        }
+        if ctx.secure && state.handshaking >= MAX_ASYNC_HANDSHAKES {
+            drop(state);
+            shared.refused.fetch_add(1, Ordering::SeqCst);
             continue;
         }
         let id = state.next;
         state.next += 1;
         state.open += 1;
+        if ctx.secure {
+            state.handshaking += 1;
+        }
         let ours = Arc::new(Gate::new());
-        state.conns.push(Conn { id, handle: Handle::Task(Arc::clone(&ours)), handshaking: false });
+        // (A stop cuts a handshake at once: there is no request to finish.)
+        state.conns.push(Conn { id, handle: Handle::Task(Arc::clone(&ours)), handshaking: ctx.secure });
         drop(state);
         let booking = Booking { shared: Arc::clone(shared), id, reserved: false };
         let peer = stream.peer_addr().ok();
@@ -609,16 +677,138 @@ struct Io {
     gate: Arc<Gate>,
     ctx: Arc<Ctx>,
     peer: Option<SocketAddr>,
+    /// What is between the socket and HTTP; none for plain HTTP, where the bytes of HTTP are the socket's.
+    /// Borrowed only between waits.
+    session: Option<RefCell<Seam>>,
+    /// A write to the socket failed. What the session had put out for it is gone, so the session has no more say:
+    /// its next word would follow a gap, and a TLS client would take that for a forged record.
+    lost: Cell<bool>,
 }
 
+/// A `Session`, with what of the socket's bytes it has not taken yet.
+struct Seam {
+    session: Box<dyn Session>,
+    unread: Vec<u8>,
+}
+
+/// The most that one read takes from the socket for a `Session`: a TLS record and a bit.
+const SESSION_READ: usize = 16 * 1024 + 512;
+
 impl Io {
-    /// Reads what has arrived, waiting no longer than `until`: `TimedOut` then, as a stream with a deadline gives.
+    /// Reads what has arrived of HTTP, waiting no longer than `until`: `TimedOut` then, as a stream with a deadline
+    /// gives.
     async fn read(&self, buffer: &mut [u8], until: Option<Instant>) -> io::Result<usize> {
+        match &self.session {
+            None => self.read_socket(buffer, until).await,
+            Some(seam) => loop {
+                if let Some(read) = session_read(seam, buffer) {
+                    return read;
+                }
+                self.fill(seam, SESSION_READ, until).await?;
+            },
+        }
+    }
+
+    /// The first byte of a request, or `Ok(0)` when the client has left. The stop ends the wait too.
+    async fn first_byte(&self, byte: &mut [u8; 1], until: Option<Instant>) -> Result<io::Result<usize>, Stop> {
+        let stopping = Some(&self.ctx.shared.stopping);
+        let Some(seam) = &self.session else {
+            return guarded(&self.gate, stopping, until, self.stream.read(byte)).await;
+        };
+        // One byte of the socket first, so that an idle connection holds no buffer; then what follows it.
+        let mut most = 1;
+        loop {
+            if let Some(read) = session_read(seam, byte) {
+                return Ok(read);
+            }
+            // (the wait is this one's: `fill` has no time of its own, so that an idle end is told from a failure)
+            if let Err(e) = guarded(&self.gate, stopping, until, self.fill(seam, most, None)).await? {
+                return Ok(Err(e));
+            }
+            most = SESSION_READ;
+        }
+    }
+
+    async fn read_socket(&self, buffer: &mut [u8], until: Option<Instant>) -> io::Result<usize> {
         match guarded(&self.gate, None, until, self.stream.read(buffer)).await {
             Ok(read) => read,
             Err(Stop::Timeout) => Err(ErrorKind::TimedOut.into()),
             Err(_) => Err(ErrorKind::ConnectionAborted.into()),
         }
+    }
+
+    /// Gives the session more of the socket's bytes (at most `most` of new ones) and writes what it answers.
+    /// Called when the session has nothing to read, so a socket that ends here ends without the protocol's word
+    /// for it: `UnexpectedEof`.
+    async fn fill(&self, seam: &RefCell<Seam>, most: usize, until: Option<Instant>) -> io::Result<()> {
+        let mut bytes = std::mem::take(&mut seam.borrow_mut().unread);
+        let left_over = !bytes.is_empty();
+        if !left_over {
+            bytes = vec![0; most];
+            let n = self.read_socket(&mut bytes, until).await?;
+            if n == 0 {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+            bytes.truncate(n);
+        }
+        self.take_in(seam, bytes, left_over, until).await
+    }
+
+    /// Gives `bytes` of the socket to the session, keeps what it does not take, and writes what it answers.
+    /// `left_over`: it was offered these before.
+    async fn take_in(&self, seam: &RefCell<Seam>, mut bytes: Vec<u8>, left_over: bool, until: Option<Instant>) -> io::Result<()> {
+        let taken = seam.borrow_mut().session.receive(&bytes);
+        if let Ok(taken) = taken {
+            if taken < bytes.len() {
+                seam.borrow_mut().unread = bytes.split_off(taken);
+            }
+        }
+        // (the answer of the protocol, or its alert, also when it refused the bytes)
+        let written = self.flush(seam, until).await;
+        // (what was left over and is still not taken would be offered for ever)
+        if taken? == 0 && left_over && written.is_ok() {
+            return Err(io::Error::other("the session takes no bytes"));
+        }
+        written
+    }
+
+    /// Writes what the session has queued for the socket.
+    async fn flush(&self, seam: &RefCell<Seam>, until: Option<Instant>) -> io::Result<()> {
+        let out = seam.borrow_mut().session.output();
+        if out.is_empty() {
+            return Ok(());
+        }
+        self.write_socket(&out, until).await
+    }
+
+    async fn write_socket(&self, bytes: &[u8], until: Option<Instant>) -> io::Result<()> {
+        let written = match guarded(&self.gate, None, until, self.stream.write_all(bytes)).await {
+            Ok(written) => written,
+            Err(Stop::Timeout) => Err(ErrorKind::TimedOut.into()),
+            Err(_) => Err(ErrorKind::ConnectionAborted.into()),
+        };
+        if written.is_err() {
+            self.lost.set(true);
+        }
+        written
+    }
+
+    /// Says the session's last word, `abort` for a fault and `close` otherwise, within `FAREWELL`. Nothing for
+    /// plain HTTP, and none after a write that failed.
+    async fn farewell(&self, fault: bool) {
+        let Some(seam) = &self.session else { return };
+        if self.lost.get() {
+            return;
+        }
+        {
+            let mut seam = seam.borrow_mut();
+            if fault {
+                seam.session.abort();
+            } else {
+                seam.session.close();
+            }
+        }
+        let _ = self.flush(seam, Instant::now().checked_add(FAREWELL)).await;
     }
 
     /// Has a worker run `job` and waits for it; the wait ends, and the connection with it, when the connection is
@@ -630,37 +820,123 @@ impl Io {
     /// Writes all of `bytes` within the timeout of now, as `put` of `lib.rs` does.
     async fn put(&self, bytes: &[u8]) -> io::Result<()> {
         let until = Instant::now().checked_add(self.ctx.config.timeout);
-        match guarded(&self.gate, None, until, self.stream.write_all(bytes)).await {
-            Ok(written) => written,
-            Err(Stop::Timeout) => Err(ErrorKind::TimedOut.into()),
-            Err(_) => Err(ErrorKind::ConnectionAborted.into()),
+        let Some(seam) = &self.session else { return self.write_socket(bytes, until).await };
+        let mut at = 0;
+        while at < bytes.len() {
+            let taken = seam.borrow_mut().session.write(&bytes[at..])?;
+            at += taken;
+            let out = seam.borrow_mut().session.output();
+            if out.is_empty() && taken == 0 {
+                return Err(ErrorKind::BrokenPipe.into());
+            }
+            self.write_socket(&out, until).await?;
         }
+        Ok(())
+    }
+}
+
+/// What the session has to read, or none when it needs more from the socket.
+fn session_read(seam: &RefCell<Seam>, buffer: &mut [u8]) -> Option<io::Result<usize>> {
+    match seam.borrow_mut().session.read(buffer) {
+        Err(e) if e.kind() == ErrorKind::WouldBlock => None,
+        read => Some(read),
     }
 }
 
 async fn connection(ctx: Arc<Ctx>, stream: TcpStream, gate: Arc<Gate>, peer: Option<SocketAddr>, mut booking: Booking, live: LiveGuard) {
     // As in `lib.rs`: small writes must not wait for the client's delayed ACK.
     let _ = stream.set_nodelay(true);
-    let io = Io { stream, gate, ctx, peer };
-    // A client that hangs up early is its own problem, not ours.
-    match run(&io, &mut booking).await {
-        Ok(End::Switch(response, early)) => hand_over(io, booking, response, early, &live.0),
-        // (It keeps its place meanwhile: the booking is dropped at the end. An answer that was cut ends as any other:
-        // this is a plain socket, which has no word for it.)
-        Ok(End::Answered | End::Cut) => {
-            // (A stop wakes this task, so it need not look every tick.)
-            let limits = Drain { tick: DRAIN_TIME, ..Drain::new(DRAIN_TIME, MAX_DRAIN) };
-            drain(&io.stream, &io.gate, &io.ctx.shared.stopping, limits).await;
+    let session = (ctx.session)();
+    let mut io = Io { stream, gate, ctx, peer, session: None, lost: Cell::new(false) };
+    if let Some(session) = session {
+        let done = if io.ctx.secure { handshake(&io, session).await } else { Ok(Seam { session, unread: Vec::new() }) };
+        if io.ctx.secure {
+            let mut state = io.ctx.shared.state();
+            state.handshaking -= 1;
+            if let Some(conn) = state.conns.iter_mut().find(|conn| conn.id == booking.id) {
+                conn.handshaking = false;
+            }
         }
-        Ok(End::Quiet) | Err(_) => {}
+        match done {
+            Ok(seam) => io.session = Some(RefCell::new(seam)),
+            Err(_) => {
+                io.ctx.shared.failed.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+        }
     }
+    // A client that hangs up early is its own problem, not ours.
+    let http2 = io.session.as_ref().is_some_and(|seam| seam.borrow().session.speaks_http2());
+    let ran = if http2 { h2io::serve(&io).await } else { run(&io, &mut booking).await };
+    match ran {
+        Ok(End::Switch(response, early)) => hand_over(io, booking, response, early, &live.0),
+        // (It keeps its place meanwhile: the booking is dropped at the end.)
+        Ok(End::Answered) => {
+            io.farewell(false).await;
+            last_drain(&io).await;
+        }
+        // An answer that stopped short: the session says so, a plain socket has no word for it.
+        Ok(End::Cut) => {
+            io.farewell(true).await;
+            last_drain(&io).await;
+        }
+        Ok(End::Quiet) => io.farewell(false).await,
+        Err(_) => io.farewell(true).await,
+    }
+}
+
+/// Ends a connection after its last answer: see `Drain`. (A stop wakes this task, so it need not look every tick.)
+async fn last_drain(io: &Io) {
+    let limits = Drain { tick: DRAIN_TIME, ..Drain::new(DRAIN_TIME, io.ctx.shared.max_drain()) };
+    drain(&io.stream, &io.gate, &io.ctx.shared.stopping, limits).await;
+}
+
+/// Runs the handshake of a new session, within `HANDSHAKE_TIMEOUT` and the server's timeout, whichever is shorter.
+/// The session is moved to a handshake thread for each `receive`, and back.
+async fn handshake(io: &Io, mut session: Box<dyn Session>) -> io::Result<Seam> {
+    let until = Instant::now().checked_add(io.ctx.config.timeout.min(HANDSHAKE_TIMEOUT));
+    // One byte first, so that a client that says nothing holds no buffer.
+    let mut most = 1;
+    let mut unread = Vec::new();
+    while session.handshaking() {
+        let left_over = !unread.is_empty();
+        if !left_over {
+            unread = vec![0; most];
+            let n = io.read_socket(&mut unread, until).await?;
+            if n == 0 {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+            unread.truncate(n);
+            most = SESSION_READ;
+        }
+        let job = move || {
+            let taken = session.receive(&unread);
+            (session, unread, taken)
+        };
+        let done = guarded(&io.gate, None, until, blocking(&io.ctx.handshakers, job)).await;
+        // (the queue is bounded by `MAX_ASYNC_HANDSHAKES`; a job whose connection is gone still runs)
+        let Ok(Some(done)) = done else { return Err(ErrorKind::TimedOut.into()) };
+        let taken;
+        (session, unread, taken) = done;
+        let out = session.output();
+        let written = if out.is_empty() { Ok(()) } else { io.write_socket(&out, until).await };
+        let taken = taken?;
+        written?;
+        unread.drain(..taken);
+        if taken == 0 && left_over && session.handshaking() {
+            return Err(io::Error::other("the session takes no bytes"));
+        }
+    }
+    // (the read buffer is not kept for the life of the connection)
+    unread.shrink_to_fit();
+    Ok(Seam { session, unread })
 }
 
 /// Gives the socket of a `101` to the code that serves the new protocol, on a thread of its own: that code
 /// reads and writes with blocking calls and may take hours, so it is not for an event loop or a worker. The
 /// head is written there too. The connection keeps its place in the count until that code returns.
 fn hand_over(io: Io, booking: Booking, response: Response, early: Vec<u8>, live: &Rc<Live>) {
-    let Io { stream, gate, ctx, .. } = io;
+    let Io { stream, gate, ctx, session, .. } = io;
     let Ok(socket) = stream.into_std() else { return };
     // The new protocol waits as long as it likes for the peer; a write still may not hang.
     let _ = socket.set_read_timeout(None);
@@ -674,20 +950,39 @@ fn hand_over(io: Io, booking: Booking, response: Response, early: Vec<u8>, live:
     let head = response.to_head_bytes();
     let then = response.take_over();
     let count = ThreadCount::new(&ctx.shared);
+    let session = session.map(RefCell::into_inner);
+    // (Shared with this function, which takes it back to say 503 when there is no thread.)
+    let held = Arc::new(Mutex::new(Some((socket, session))));
+    let theirs = Arc::clone(&held);
     let job = move || {
         let _count = count;
         let _booking = booking;
-        if (&socket).write_all(&head).is_err() {
+        let taken = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        let Some((socket, session)) = taken else { return };
+        let mut wire: Box<dyn Wire> = match session {
+            Some(seam) => seam.session.into_wire(socket, seam.unread),
+            None => Box::new(socket),
+        };
+        if wire.write_all(&head).and_then(|()| wire.flush()).is_err() {
             return;
         }
         if let Some(then) = then {
             // A panic there ends this connection, not the count of open ones, which `stop` waits on.
-            let _ = catch_unwind(AssertUnwindSafe(move || then(Box::new(socket), early)));
+            let _ = catch_unwind(AssertUnwindSafe(move || then(wire, early)));
         }
     };
     if switch_thread(&ctx, job).is_err() {
-        // No thread to serve it: tell the client, as for a full house. (The job, with the connection's place, is gone.)
-        turn_away(&ctx.shared, live, spare, Response::text(503, "busy"));
+        // No thread to serve it: tell the client, as for a full house.
+        let busy = Response::text(503, "busy");
+        match held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
+            Some((_, Some(mut seam))) => {
+                let _ = seam.session.write(&closing(dated(busy)).to_bytes());
+                seam.session.close();
+                let _ = (&spare).write(&seam.session.output());
+                sweep(&spare);
+            }
+            _ => turn_away(&ctx.shared, live, spare, busy),
+        }
     }
 }
 
@@ -714,16 +1009,19 @@ async fn run(io: &Io, booking: &mut Booking) -> io::Result<End<Response>> {
                 _ => return Ok(End::Switch(answer.response, buffer)),
             };
             // A refused switch still answers a `HEAD` with no body.
-            let refusal = closing(refusal);
+            let refusal = closing(dated(refusal));
             io.put(&if answer.head { refusal.to_head_bytes() } else { refusal.to_bytes() }).await?;
             return Ok(End::Answered);
         }
-        let response = if keep { answer.response } else { closing(answer.response) };
+        let response = dated(answer.response);
+        let response = if keep { response } else { closing(response) };
         if response.is_streamed() {
-            if !send_streamed(io, &response, answer.head).await? || !keep {
-                return Ok(End::Answered);
+            match send_streamed(io, &response, answer.head).await? {
+                Sent::Whole if keep => continue,
+                Sent::Whole | Sent::Refused => return Ok(End::Answered),
+                // The client has what it has, and no more may follow it.
+                Sent::Cut => return Ok(End::Cut),
             }
-            continue;
         }
         io.put(&if answer.head { response.to_head_bytes() } else { response.to_bytes() }).await?;
         if !keep {
@@ -756,38 +1054,41 @@ async fn answer(io: &Io, buffer: &mut Vec<u8>) -> io::Result<Option<Answer>> {
     let end = |response| Ok(Some(Answer { response, head: false, keep: false }));
     let timeout = io.ctx.config.timeout;
     let mut deadline = if buffer.is_empty() { None } else { Instant::now().checked_add(timeout) };
-    if buffer.is_empty() {
-        // Waiting for the first byte: the stop and the idle timeout end the wait. One byte is read, so that an
-        // idle connection holds no buffer.
-        let mut first = [0u8; 1];
-        let idle_until = Instant::now().checked_add(timeout);
-        match guarded(&io.gate, Some(&io.ctx.shared.stopping), idle_until, io.stream.read(&mut first)).await {
-            Err(Stop::Timeout | Stop::Stopping) => return Ok(None),
-            Err(Stop::Cut) => return Err(ErrorKind::ConnectionAborted.into()),
-            Ok(Err(e)) => return Err(e),
-            Ok(Ok(0)) => return Ok(None),
-            Ok(Ok(_)) => {
-                // A request has begun: the timeout for the whole of it applies, and a stop waits for it.
-                buffer.push(first[0]);
-                deadline = Instant::now().checked_add(timeout);
+    let mut chunk = Vec::new();
+    let (mut seen, mut skipped) = (0, false);
+    let (request, used) = loop {
+        skip_empty_line(buffer, &mut seen, &mut skipped);
+        if buffer.is_empty() {
+            // Waiting for the first byte, also after an empty line alone: the stop and the idle timeout end the
+            // wait. One byte is read, so that an idle connection holds no buffer.
+            let mut first = [0u8; 1];
+            let idle_until = Instant::now().checked_add(timeout);
+            match io.first_byte(&mut first, idle_until).await {
+                Err(Stop::Timeout | Stop::Stopping) => return Ok(None),
+                Err(Stop::Cut) => return Err(ErrorKind::ConnectionAborted.into()),
+                Ok(Err(e)) => return Err(e),
+                Ok(Ok(0)) => return Ok(None),
+                Ok(Ok(_)) => {
+                    // A request has begun: the timeout for the whole of it applies, and a stop waits for it.
+                    buffer.push(first[0]);
+                    deadline = Instant::now().checked_add(timeout);
+                    continue;
+                }
             }
         }
-    }
-    let mut chunk = vec![0u8; 4096];
-    let mut seen = 0;
-    let (request, used) = loop {
         match parse_more(buffer, &mut seen) {
             Ok(Parsed::Done(request, used)) => break (request, used),
             Ok(Parsed::Incomplete) => {}
             Err(refused) => return end(refusal(refused)),
         }
+        chunk.resize(4096, 0);
         let n = io.read(&mut chunk, deadline).await?;
         if n == 0 {
             return end(Response::text(400, "the request ended early"));
         }
         buffer.extend_from_slice(&chunk[..n]);
     };
-    *buffer = buffer.split_off(used);
+    discard_head(buffer, used);
     let framing = request.framing().expect("parse checked it");
     let length = if let Framing::Length(n) = framing { n } else { 0 };
     let keep = framing == Framing::Length(0) && !request.wants_close();
@@ -797,11 +1098,10 @@ async fn answer(io: &Io, buffer: &mut Vec<u8>) -> io::Result<Option<Answer>> {
     // was not read in full or the handler panicked. `end` above is only for errors before the method could be
     // read.
     let failed = |response| Ok(Some(Answer { response, head, keep: false }));
-    if length > MAX_BODY {
+    if length > io.ctx.shared.max_body() {
         return Ok(Some(Answer { response: Response::text(413, "body too large"), head, keep: false }));
     }
-    let method = if head { "GET" } else { request.method.as_str() };
-    match io.ctx.router.find(method, &request.path) {
+    match io.ctx.router.find_request(&request) {
         Found::Route(..) => {}
         Found::NotFound => return answer(Response::text(404, "not found")),
         Found::NotAllowed(methods) => {
@@ -813,11 +1113,17 @@ async fn answer(io: &Io, buffer: &mut Vec<u8>) -> io::Result<Option<Answer>> {
     if has_body && buffer.is_empty() && request.expects_continue() {
         io.put(CONTINUE).await?;
     }
+    // A head that came with the request before it was found without a read, so there is no room to read into yet.
+    chunk.resize(4096, 0);
+    // Held until the handler has returned.
+    let mut share = Share::new(Some(&io.ctx.shared.budget), io.peer);
     let body = if framing == Framing::Chunked {
-        match read_chunked(io, buffer, &mut chunk, deadline).await? {
+        match read_chunked(io, buffer, &mut chunk, &mut share, deadline).await? {
             Ok(body) => body,
             Err(response) => return failed(response),
         }
+    } else if length == 0 {
+        Vec::new()
     } else {
         let mut body = std::mem::take(buffer);
         *buffer = if body.len() > length { body.split_off(length) } else { Vec::new() };
@@ -828,6 +1134,9 @@ async fn answer(io: &Io, buffer: &mut Vec<u8>) -> io::Result<Option<Answer>> {
                 return failed(Response::text(400, "the body ended early"));
             }
             body.extend_from_slice(&chunk[..n]);
+            if !share.grow(body.len()) {
+                return failed(no_room());
+            }
         }
         body
     };
@@ -835,8 +1144,9 @@ async fn answer(io: &Io, buffer: &mut Vec<u8>) -> io::Result<Option<Answer>> {
     let router = Arc::clone(&io.ctx.router);
     let called = io
         .worker(move || {
-            let method = if request.method == "HEAD" { "GET" } else { request.method.as_str() };
-            match router.find(method, &request.path) {
+            // (also when the connection is cut while the handler runs)
+            let _share = share;
+            match router.find_request(&request) {
                 Found::Route(handler, params) => Some(handler(&Call { request: &request, params, body: &body, peer })),
                 _ => None,
             }
@@ -853,8 +1163,8 @@ async fn answer(io: &Io, buffer: &mut Vec<u8>) -> io::Result<Option<Answer>> {
 }
 
 /// Reads a chunked body, leaving what follows it in `buffer`: `read_chunked` of `lib.rs`.
-async fn read_chunked(io: &Io, buffer: &mut Vec<u8>, chunk: &mut [u8], deadline: Option<Instant>) -> io::Result<Result<Vec<u8>, Response>> {
-    let mut decoder = Decoder::new(chunked::Limits::new(MAX_BODY));
+async fn read_chunked(io: &Io, buffer: &mut Vec<u8>, chunk: &mut [u8], share: &mut Share, deadline: Option<Instant>) -> io::Result<Result<Vec<u8>, Response>> {
+    let mut decoder = Decoder::new(chunked::Limits::new(io.ctx.shared.max_body()));
     loop {
         match decoder.feed(buffer) {
             Ok(used) => buffer.drain(..used),
@@ -862,6 +1172,9 @@ async fn read_chunked(io: &Io, buffer: &mut Vec<u8>, chunk: &mut [u8], deadline:
             Err(chunked::Error::BodyTooLarge) => return Ok(Err(Response::text(413, "body too large"))),
             Err(chunked::Error::LineTooLong) => return Ok(Err(Response::text(431, "chunk line or trailers too large"))),
         };
+        if !share.grow(decoder.body().len()) {
+            return Ok(Err(no_room()));
+        }
         if decoder.is_done() {
             return Ok(Ok(decoder.into_body()));
         }
@@ -879,20 +1192,21 @@ async fn next_piece(io: &Io, response: &Response) -> io::Result<Option<io::Resul
     Ok(io.worker(move || pull(&ours)).await?.unwrap_or_else(|| Some(Err(io::Error::other("a piece panicked")))))
 }
 
-/// Writes a streamed response: `send_streamed` of `lib.rs`. False when it was cut short or refused.
-async fn send_streamed(io: &Io, response: &Response, head: bool) -> io::Result<bool> {
+/// Writes a streamed response: `send_streamed` of `lib.rs`.
+async fn send_streamed(io: &Io, response: &Response, head: bool) -> io::Result<Sent> {
     let has_body = !head && response.has_body();
     let mut next = if has_body { Some(next_piece(io, response).await?) } else { None };
     if let Some(Some(Err(_))) = next {
-        io.put(&closing(Response::text(500, "internal server error")).to_bytes()).await?;
-        return Ok(false);
+        io.put(&closing(dated(Response::text(500, "internal server error"))).to_bytes()).await?;
+        return Ok(Sent::Refused);
     }
     let mut out = response.to_head_bytes();
     if !has_body {
         io.put(&out).await?;
-        return Ok(true);
+        return Ok(Sent::Whole);
     }
     let promised = response.promised_length();
+    let chunked = response.is_chunked();
     let mut sent: u64 = 0;
     loop {
         let piece = match next.take() {
@@ -904,27 +1218,31 @@ async fn send_streamed(io: &Io, response: &Response, head: bool) -> io::Result<b
                 sent += piece.len() as u64;
                 let too_long = promised.is_some_and(|promised| sent > promised);
                 if !too_long {
-                    out.extend(if response.is_chunked() { http::response::chunk(&piece) } else { piece });
+                    append_piece(&mut out, piece, chunked);
                 }
                 if !out.is_empty() {
                     io.put(&out).await?;
+                }
+                if chunked {
                     out.clear();
+                } else {
+                    out = Vec::new();
                 }
                 if too_long {
-                    return Ok(false);
+                    return Ok(Sent::Cut);
                 }
             }
             None => {
                 let whole = !promised.is_some_and(|promised| sent < promised);
-                if whole && response.is_chunked() {
+                if whole && chunked {
                     out.extend_from_slice(LAST_CHUNK);
                 }
                 if !out.is_empty() {
                     io.put(&out).await?;
                 }
-                return Ok(whole);
+                return Ok(if whole { Sent::Whole } else { Sent::Cut });
             }
-            Some(Err(_)) => return Ok(false),
+            Some(Err(_)) => return Ok(Sent::Cut),
         }
     }
 }

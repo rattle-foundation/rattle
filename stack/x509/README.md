@@ -2,6 +2,43 @@
 
 X.509 certificates ([RFC 5280](https://www.rfc-editor.org/rfc/rfc5280)) as pure code: a strict DER reader and a certificate parser, and a check of the chain that a server sends. Bytes in, values out. No input or output, no clock (the caller passes the time), no files (the caller passes the trust anchors). This is the certificate checking that a TLS client needs (`rfcs/0000-https.md` covers the server). The parser comes first because every later check reads what the parser gives it, and because it reads bytes that a stranger chose before anything has been checked.
 
+## A first certificate
+
+Read a certificate. First make one: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 30 -keyout key.pem -outform der -out cert.der -subj /CN=localhost -addext subjectAltName=DNS:localhost` (in PowerShell, `openssl` comes with Git: type `& "C:\Program Files\Git\usr\bin\openssl.exe"` in its place). Run it in the new program's folder. With `cargo rattle` installed, take the source of `x509`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/x509
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+#[unconfined]
+fn main() {
+    let Ok(der) = std::fs::read("cert.der") else { return println!("no cert.der here") };
+    match x509::Certificate::parse(&der) {
+        Ok(certificate) => println!("{} name(s) in the certificate", certificate.extensions.subject_alt_name.map_or(0, |names| names.len())),
+        Err(_) => println!("refused"),
+    }
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+1 name(s) in the certificate
+```
+
+Reading a certificate is not checking it: for that, see [The verifier](#the-verifier).
+
 ## Read this first
 
 This is plain Rust, **tested and not proved**, and it has had **no outside review**. `Certificate::parse` checks **nothing about trust**: a certificate that parses is only well formed. Whether it is signed by a key you trust, valid today, for this host and allowed to sign are questions for `verify`, which is part 1 of the verifier (see below). Do not use `Certificate::parse` as a reason to accept anything.
@@ -54,9 +91,10 @@ verified.leaf_spki();      // the key that signs the handshake
 - the time, both ends included, for every certificate but the anchor;
 - every certificate after the first is a CA (`basicConstraints`, `keyCertSign` if there is a key usage), within the path length of the CAs above it, and not limited to another purpose;
 - the first has `digitalSignature` and `serverAuth` (or any purpose) if it has those extensions; no extension means allowed;
-- name constraints of every CA of the path (see `constraints`): `dNSName` and `iPAddress`, permitted and excluded, applied to the names in `subjectAltName` of the certificates below. A critical constraint of any other kind fails the chain, whatever the names are. The server's own certificate may not have any;
+- name constraints of every CA of the path (see `constraints`): `dNSName`, `iPAddress` and `directoryName`, permitted and excluded, applied to the names in `subjectAltName` of the certificates below, and `directoryName` to their subjects. A directory name is compared as bytes, or as plain ASCII text without regard to case and spaces; one that differs and cannot be compared so is refused. A critical constraint of any other kind fails the chain, whatever the names are; a non-critical one fails it if a certificate below has a name of that kind. The server's own certificate may not have any;
+- the server's key is one that a handshake can use: RSA of 2048 to 4096 bits, or a point on P-256 or P-384. Any other kind (P-521, Ed25519, ...) is `UnsupportedAlgorithm`, a point that is not on its curve is `Malformed(BadPublicKey)`;
 - the list of denied keys: `denied_keys` is a list of SHA-256 hashes of `SubjectPublicKeyInfo`. It may be empty, and nothing is denied that you did not name. A key on it is refused wherever it is in the path;
-- RSA of 2048 to 4096 bits (PKCS#1 v1.5, SHA-256, 384 and 512), ECDSA P-256 with SHA-256 and P-384 with SHA-256 and SHA-384. The rest, RSA-PSS in a certificate, SHA-1, P-521, Ed25519, P-256 with SHA-384, is `UnsupportedAlgorithm`;
+- RSA of 2048 to 4096 bits (PKCS#1 v1.5, SHA-256, 384 and 512), ECDSA P-256 with SHA-256 and P-384 with SHA-256 and SHA-384. The rest, RSA-PSS in a certificate, SHA-1, P-521, Ed25519, P-256 with SHA-384, is `UnsupportedAlgorithm`. An RSA modulus may have any number of bits in that range: that it is a multiple of 8 is a rule for issuing certificates, not one that this check keeps;
 - the budgets, for one call: 6 intermediates, 100 signature checks, 64 certificates of the pool tried as an issuer, 250,000 comparisons of a name with a name constraint (of any kind), 256 certificates besides the server's. Failed checks count. A budget that runs out is `TooMuchWork`, and that ends the call: no other path is tried. A certificate holds at most 1,024 names (the parser's cap), so the most that one name constraint can ask for is about a million comparisons, which the budget stops.
 
 **Trust anchors are a name, a key and name constraints**, as in `webpki`: `TrustAnchor { subject, spki, name_constraints }`. The name constraints of a root (`from_certificate` keeps them, or you put the DER of the extension value in the field) are applied to every name in the path, as those of a CA are, and always as if critical. What else a root says is not read: its validity, its path length limit, its distrust-after dates, its policies, its key usage. So a root whose path length or distrust-after date you rely on is trusted more here than by a browser. A root that is expired is still a root.
@@ -97,7 +135,7 @@ Certificate (`certificate`, `extensions`, `name`, `algorithm`, `time`):
 | ECDSA or Ed25519 parameters present, RSA PKCS#1 parameters other than NULL | `BadAlgorithm` |
 | A point that is not `04 X Y` of the curve's length, an even RSA modulus, one under 512 or over 16384 bits, an exponent that is even, under 3 or over 2^33 - 1 | `BadPublicKey` |
 | An extension twice | `DuplicateExtension` |
-| A critical extension that is not one of the six it reads | `UnknownCriticalExtension` |
+| A critical extension that is not one of the seven it reads | `UnknownCriticalExtension` |
 | A written-out default (`cA FALSE`, `critical FALSE`) | `BadBoolean` |
 | A path length without `cA`, a `keyUsage` with trailing zero bits or none set, an empty list, a name constraint with a minimum or a maximum, a critical key identifier | `BadExtension` |
 | A host name with a bad label, over 253 bytes, a wildcard that is not the whole first label with two labels after it, an address of the wrong length, a mask that is not ones then zeros, a control character in an e-mail name or a URI | `BadGeneralName` |
@@ -108,7 +146,7 @@ Certificate (`certificate`, `extensions`, `name`, `algorithm`, `time`):
 - *Critical means understood.* The precertificate poison of RFC 6962 and the policy extensions are critical in the wild, and none is processed here, so a certificate with one is refused. A non-critical extension that is not read is skipped without a look at its value.
 - *A name type that is not read is not dropped.* `otherName`, `x400Address`, `ediPartyName` and `registeredID` have their own `GeneralName` variants, so a verifier that applies name constraints can see that a constraint or a name of a type it does not check is there, and fail closed.
 - *Policy is not here.* An RSA key under 2048 bits, an exponent under 65,537, SHA-1 (an `Unknown` algorithm) and a leaf with serial 0 all parse. The verifier refuses them. A trust anchor is taken with a serial of 0 or a smaller exponent: public roots have both.
-- *No point check.* An EC key is only checked for its form. That the point is on the curve is checked by the crypto code when the key is used.
+- *No point check.* An EC key is only checked for its form. That the point is on the curve is checked by the crypto code when the key is used; `verify_server` loads the server's key, so it is checked there.
 
 ## Tests
 
@@ -118,8 +156,8 @@ Certificate (`certificate`, `extensions`, `name`, `algorithm`, `time`):
 - **System roots.** `x509-tests --ignored the_system_roots_all_parse` reads every certificate of a PEM bundle (`X509_ROOTS`, default `/etc/ssl/certs/ca-certificates.crt`). It is ignored in the normal run because it needs a bundle.
 - **The verifier against OpenSSL.** `src/testdata/openssl-verify.txt` is what `openssl verify` said about each recorded chain: as recorded, with a wrong name, a second before it starts, a second after it ends, a signature byte changed in the first or the second certificate, and with another root. The verifier must say the same (accepted or refused) for all 56, and the right error for each. `openssl_verify.py` makes the file.
 - **Built chains.** Chains of P-256 certificates, made and signed in the test, break one rule at a time: a CA flag, a key usage, a path length, a purpose, a limit.
-- **x509-limbo.** `src/testdata/limbo.txt` has 127 cases of [x509-limbo](https://github.com/C2SP/x509-limbo) (Apache-2.0), made by `limbo.py`: the rules and decisions below, name constraints and path building included. `X509_LIMBO=FILE x509-tests --ignored the_whole_limbo` runs the 9,769 cases of the whole suite that a server check can run (`limbo.py` writes the file), in about 4 seconds. Of those, 9,716 agree and 53 differ **for a reason that the test names**; a difference without a reason fails the test. All 9,572 BetterTLS cases agree (2,117 of the cases agree by a name constraint that refuses them, and 915 by being accepted). The 53 are choices: key identifiers are not required, the common name is not read, a root's own extensions are not read, no list of public suffixes, ML-DSA, and the like.
-- **Controls.** `controls.py` plants 149 bugs, one at a time, and requires that exactly the named tests fail.
+- **x509-limbo.** `src/testdata/limbo.txt` has 127 cases of [x509-limbo](https://github.com/C2SP/x509-limbo) (Apache-2.0), made by `limbo.py`: the rules and decisions below, name constraints and path building included. `X509_LIMBO=FILE x509-tests --ignored the_whole_limbo` runs the 9,769 cases of the whole suite that a server check can run (`limbo.py` writes the file), in about 4 seconds. Of those, 9,727 agree and 42 differ **for a reason that the test names**; a difference without a reason fails the test. All 9,572 BetterTLS cases agree (2,124 of the cases agree by a name constraint that refuses them, and 915 by being accepted). The 42 are choices: key identifiers are not required, the common name is not read, a root's own extensions are not read, no list of public suffixes, ML-DSA, and the like.
+- **Controls.** `controls.py` plants 188 bugs, one at a time, and requires that exactly the named tests fail.
 
 ## Run
 

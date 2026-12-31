@@ -405,6 +405,12 @@ impl Prover {
         add_if_any(assembly_goals, &mut hiding, &mut project);
         let calls = answers.take_calls();
         project.add_files(Library::Proofs.path(krate), proofs);
+        // A proof can only name earlier libraries. Nothing that cites the answers is needed
+        // in the editor, and an editor session can never give the caller a theorem.
+        if selection.is_trial && let Some(paths) = selection.editor {
+            self.serve(project, paths, pool)?;
+            return Ok(None);
+        }
         hiding.add_on(&mut project, Library::Answers.path(krate), calls, pool);
         add_citing(
             Library::Theorems.path(krate),

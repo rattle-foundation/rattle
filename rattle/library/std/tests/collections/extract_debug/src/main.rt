@@ -1,0 +1,19 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `Debug` of a vector's `extract_if` shows what stayed, what is left and what follows the range.
+
+#![dialect(Rust)]
+
+fn main() {
+    let mut vec = vec![1, 2, 3, 4, 5, 6, 7, 8];
+    let mut drain = vec.extract_if(1..5, |x| *x % 2 != 0);
+    println!("{drain:?}");
+    println!("{:?}", drain.next());
+    println!("{drain:?}");
+    println!("{:?}", drain.next());
+    println!("{:?}", drain.next());
+    println!("{drain:?}");
+    drop(drain);
+    println!("{vec:?}");
+}

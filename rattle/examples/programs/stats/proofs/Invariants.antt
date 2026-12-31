@@ -1,0 +1,17 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.stats.crate.given use summary-given
+from Rattle.stats.specs use highest, least, lowest, most, sum
+from native.List use length
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, ◌+◌, ◌*◌
+
+abbrev pub summary {𝓁} : summary-given {𝓁, _}
+summary = record {
+  loop-reading = λ now. (least now.low now.reading-iterator ≡ lowest now.readings.now)
+    × (most now.high now.reading-iterator ≡ highest now.readings.now)
+    × (now.sum + sum now.reading-iterator ≡ sum now.readings.now) × (now.sum + 4294967296 * length now.reading-iterator ≤ 4294967296 * length now.readings.now);
+}

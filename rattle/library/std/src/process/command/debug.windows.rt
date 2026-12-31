@@ -1,0 +1,101 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `{:?}` of a `Command`, as Rust's `std` prints it on Windows: the program and the arguments, each in quotes.
+
+use crate::ffi::{OsStr, RefOsStr};
+use crate::fmt::{self, Debug, Formatter};
+use crate::os::windows::ffi::OsStrExt;
+use crate::process::command::{Change, Command, CommandArgs, CommandEnvs};
+use crate::vec::Vec;
+
+impl Debug for Command {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Debug::fmt(&RefOsStr::from_bytes(self.program.as_slice()), f)?;
+        let mut at = 0;
+        while at < self.arguments.len() {
+            f.write_str(" ")?;
+            Debug::fmt(&RefOsStr::from_bytes(self.arguments[at].as_slice()), f)?;
+            at += 1;
+        }
+        Ok(())
+    }
+}
+
+/// An argument as Rust's holds it on Windows, where one can also be raw.
+#[derive(Drop)]
+struct Regular<'a>(RefOsStr<'a>);
+
+impl Debug for Regular<'_> {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Regular").field(&self.0).finish()
+    }
+}
+
+#[derive(Drop)]
+struct Listed<'a>(&'a [Vec<u8>]);
+
+impl Debug for Listed<'_> {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let mut list = f.debug_list();
+        let mut at = 0;
+        while at < self.0.len() {
+            list.entry(&Regular(RefOsStr::from_bytes(self.0[at].as_slice())));
+            at += 1;
+        }
+        list.finish()
+    }
+}
+
+/// A name as Rust's holds it on Windows: the text, and its UTF-16 units.
+#[derive(Drop)]
+struct Name<'a>(&'a [u8]);
+
+impl Debug for Name<'_> {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let units: Vec<u16> = OsStr::from_bytes(self.0).encode_wide().collect();
+        f.debug_struct("EnvKey").field("os_string", &RefOsStr::from_bytes(self.0)).field("utf16", &units).finish()
+    }
+}
+
+/// Each change as a name with its value, or `None`.
+#[derive(Drop)]
+struct Pairs<'a>(&'a [Change]);
+
+impl Debug for Pairs<'_> {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let mut list = f.debug_list();
+        let mut at = 0;
+        while at < self.0.len() {
+            let change = &self.0[at];
+            let value = match &change.value {
+                Some(bytes) => Some(RefOsStr::from_bytes(bytes.as_slice())),
+                None => None,
+            };
+            list.entry(&(Name(change.name.as_slice()), value));
+            at += 1;
+        }
+        list.finish()
+    }
+}
+
+/// Rust's holds the changes in a field `iter`, and prints what is left of it.
+impl Debug for CommandEnvs<'_> {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandEnvs").field("iter", &Pairs(self.rest)).finish()
+    }
+}
+
+/// Rust's holds the list in a field `inner`, and prints it so.
+impl Debug for CommandArgs<'_> {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandArgs").field("inner", &Listed(self.rest)).finish()
+    }
+}

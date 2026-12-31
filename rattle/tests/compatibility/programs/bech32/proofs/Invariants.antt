@@ -1,0 +1,36 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, ⊤, [], ◌∷◌, ◌≡◌, ◌+◌, ◌++◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.bech32.crate.given use
+    polymod-given,
+    hrp_expand-given,
+    is_valid_hrp-given
+from Rattle.bech32.specs use
+    polymod_fold, polymod_spec, hrp_hi_spec, hrp_lo_spec, all_hrp_bytes
+from native.List use drop
+
+abbrev pub polymod : polymod-given {𝓁, _}
+polymod = record {
+  loop-i = λ now.
+    polymod_fold now.acc (drop now.i now.args.values.now)
+      ≡ polymod_spec now.args.values.now;
+}
+
+abbrev pub hrp_expand : hrp_expand-given {𝓁, _}
+hrp_expand = record {
+  loop-i = λ now.
+    now.out ++ hrp_hi_spec (drop now.i now.args.hrp.now)
+      ≡ hrp_hi_spec now.args.hrp.now;
+  loop-j = λ now.
+    now.out ++ hrp_lo_spec (drop now.j now.args.hrp.now)
+      ≡ hrp_hi_spec now.args.hrp.now ++ (0 ∷ []) ++ hrp_lo_spec now.args.hrp.now;
+}
+
+abbrev pub is_valid_hrp : is_valid_hrp-given {𝓁, _}
+is_valid_hrp = record {
+  loop-i = λ now.
+    all_hrp_bytes (drop now.i now.args.hrp.now)
+      ≡ all_hrp_bytes now.args.hrp.now;
+}

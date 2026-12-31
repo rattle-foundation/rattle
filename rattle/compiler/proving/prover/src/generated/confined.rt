@@ -7,6 +7,7 @@ use crate::error::Error;
 use antt::Location;
 use base::Name;
 use goals::{Callee, Offer, Plan};
+use types::{Head, HeadRef, Implementation, ItemRef, KindRef, OwnerRef, TypeRef};
 
 /// A confined function that uses an unconfined one has no proof, so that isn't the generator's fault.
 #[never_panics]
@@ -49,10 +50,60 @@ fn confinement_error(plan: &Plan<'_>, location: Location, name: &Name) -> Option
                     return Some(Error::UnspecifiedIo(location, Name::new(path)));
                 }
                 if !does_io && !own.is_unconfined {
-                    return Some(Error::Confined(location, Name::new(path)));
+                    let why = why_a_drop_may_do_io(callee.item());
+                    return Some(Error::Confined(location, Name::new(path), why));
                 }
             }
         }
     }
     None
+}
+
+/// What the fields of a derived method's type say of why it may do IO. Another crate's private ones can't be seen.
+#[never_panics]
+fn why_a_drop_may_do_io(item: ItemRef<'_>) -> Option<Name> {
+    let mut has_hidden_fields = false;
+    if let KindRef::Function(function) = &item.kind()
+        && matches!(function.get().implementation(), Implementation::Derived)
+        && let OwnerRef::Impl(owner) = &function.owner()
+        && let HeadRef::Named(data) = &owner.self_ty().head_ref()
+    {
+        for (variant, fields) in data.variants_with_fields() {
+            has_hidden_fields = has_hidden_fields || variant.has_hidden_fields();
+            for (field, ty) in fields {
+                if reaches_a_dyn(ty) {
+                    let why = format!("its field `{}` holds a `dyn`, which hides what it does", field.name());
+                    return Some(Name::new(&why));
+                }
+            }
+        }
+    }
+    if has_hidden_fields {
+        return Some(Name::new("it has private fields, and one may hold a `dyn`, which hides what it does"));
+    }
+    None
+}
+
+#[never_panics]
+fn reaches_a_dyn(ty: TypeRef<'_>) -> bool {
+    let (mut pending, mut seen) = (vec![ty], Vec::new());
+    while let Some(ty) = pending.pop() {
+        if ty.head() == Head::Dyn {
+            return true;
+        }
+        if let HeadRef::Named(data) = &ty.head_ref()
+            && !seen.contains(&data.id())
+        {
+            seen.push(data.id());
+            for (_, fields) in data.variants_with_fields() {
+                for (_, field) in fields {
+                    pending.push(field);
+                }
+            }
+        }
+        for child in ty.children() {
+            pending.push(child);
+        }
+    }
+    false
 }

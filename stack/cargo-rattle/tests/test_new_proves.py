@@ -20,7 +20,7 @@ from test_build import Base, POSIX, write
 from test_cargo_rattle import SCRIPT, cargo_rattle
 from test_prove import Exec, ProveBase
 
-TACTIC = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic"
+TACTIC = "pub from Rattle.alloc.specs.Lemmas.Collecting use with_iterators as default_tactic"
 NO_TACTIC = ("error: `double` has goals that proofs/ doesn't answer\n"
              "    to have the default tactic try every goal, put this line in proofs/Lib.antt:\n"
              "      " + TACTIC + "\n")
@@ -106,6 +106,12 @@ class Hints(ProveBase):
         self.assertNotEqual(status, 0)
         self.assertEqual(err.count("help: make proofs/Lib.antt with the line `%s`" % TACTIC), 1, err)
         self.assertNotIn("unconfined` above", err)
+
+    def test_the_line_is_the_one_that_the_compiler_names(self):
+        # Without `alloc` it names `auto`: `with_iterators` can't be imported there.
+        core = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic"
+        _, _, err = self.fails_with(NO_TACTIC.replace(TACTIC, core))
+        self.assertEqual(err.count("help: make proofs/Lib.antt with the line `%s`" % core), 1, err)
 
     def test_a_printing_function_gets_one_line_that_says_what_to_add(self):
         status, _, err = self.fails_with(PRINTS)

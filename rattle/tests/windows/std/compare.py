@@ -15,11 +15,13 @@ Two programs differ on Windows for a reason of Windows, and each is compared wit
 
 The programs of ../programs give a fourth argument, a Python file that has the same `DIFFERENT`, a table `STATUS` of the exit statuses
 that mean on Windows what they mean on Linux (a program that panics ends with SIGILL, 132, on Linux), and a table `KNOWN` of the programs that
-fail on Windows and why (key to category and reason). A program in `KNOWN` that fails is counted as known; one that passes is an
-error, so that the table does not outlive the gap. A manifest line with `skip` (no meaning on Windows) or `build_failed` has no
+fail on Windows and why (key to category, reason and how it fails). How it fails is the exit status that run.ps1 wrote (or `build_failed` or
+`link_failed`) and the first 16 hex digits of the SHA-256 of its standard output, `-` for a program that did not build. A program in
+`KNOWN` that fails in exactly that way is counted as known. One that fails in any other way is an error, and the line says what it did; so
+is one that passes, so that the table does not outlive the gap. A manifest line with `skip` (no meaning on Windows) or `build_failed` has no
 result to compare: they are counted apart.
 """
-import base64, codecs, json, os, sys
+import base64, codecs, hashlib, json, os, sys
 from pathlib import Path
 
 DIFFERENT = {
@@ -58,13 +60,14 @@ for p in programs:
         wanted_status, change = DIFFERENT[p["key"]]
         wanted = change(wanted)
         note = " (the Windows difference)"
+    category, why, recorded = KNOWN.get(p["key"], (None, None, None))
     if p.get("build_failed"):
-        if p["key"] in KNOWN:
+        if recorded == (p["build_failed"], "-"):
             known += 1
-            print("known", p["key"], p["build_failed"], "(%s: %s)" % KNOWN[p["key"]])
+            print("known", p["key"], p["build_failed"], "(%s: %s)" % (category, why))
         else:
             failed += 1
-            print("FAIL", p["key"], p["build_failed"])
+            print("FAIL", p["key"], p["build_failed"] + ("" if recorded is None else ", which KNOWN does not record"))
         continue
     wanted_status = STATUS.get(wanted_status, wanted_status)
     if p["key"] not in seen:
@@ -77,12 +80,14 @@ for p in programs:
         problems.append(f"exit {status}, wanted {wanted_status}")
     if out != wanted:
         problems.append(f"output of {len(out)} bytes, wanted {len(wanted)}")
-    if problems and p["key"] in KNOWN:
+    did = (status, hashlib.sha256(out).hexdigest()[:16])
+    if problems and recorded == did:
         known += 1
-        print("known", p["key"], "; ".join(problems), "(%s: %s)" % KNOWN[p["key"]])
+        print("known", p["key"], "; ".join(problems), "(%s: %s)" % (category, why))
     elif problems:
         failed += 1
-        print("FAIL", p["key"], "; ".join(problems))
+        note = "" if recorded is None else "; KNOWN records another failure than exit %s, output %s" % did
+        print("FAIL", p["key"], "; ".join(problems) + note)
     elif p["key"] in KNOWN:
         failed += 1
         print("FAIL", p["key"], "passes, but KNOWN lists it")

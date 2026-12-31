@@ -1,0 +1,62 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "iterators": {
+   "iterators": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-closure-2",
+    "main-closure-2-FnMut",
+    "main-closure-2-FnMut-call_mut",
+    "main-closure-3",
+    "main-closure-3-FnMut",
+    "main-closure-3-FnMut-call_mut",
+    "main-closure-4",
+    "main-closure-4-FnMut",
+    "main-closure-4-FnMut-call_mut",
+    "main-closure-5",
+    "main-closure-5-Drop",
+    "main-closure-5-Drop-drop",
+    "main-closure-5-FnMut",
+    "main-closure-5-FnMut-call_mut",
+    "main-closure-6",
+    "main-closure-6-FnMut",
+    "main-closure-6-FnMut-call_mut",
+    "main-closure-7",
+    "main-closure-7-FnMut",
+    "main-closure-7-FnMut-call_mut",
+    "main-promoted-0",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`iterators`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "[1, 9, 25, 49, 81]\n165 ccc\n0: 1 9\n1: 9 25\n2: 25 49\n81 49 25 9 1 \n80 Some(2) true\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "[1, 9, 25, 49, 81]\n165 ccc\n0: 1 9\n1: 9 25\n2: 25 49\n81 49 25 9 1 \n80 Some(2) true\n"
+ },
+ "source": "2433019a932bd60531789049326990685328237b72459b333bdec6e0dcce01d1"
+}

@@ -14,5 +14,15 @@
     "poly_eval": {"cmd": ["build/bench-poly_eval"], "cwd": "rattle"},
     "prime_explorer": {"cmd": ["build/bench-prime_explorer"], "cwd": "rattle"},
     "sequences": {"cmd": ["build/bench-sequences"], "cwd": "rattle"}
+  },
+  "proofs": {
+    "core": {"cmd": ["bazel", "build", "--config=small-disk", "--define", "checked=off", "--noshow_progress", "--curses=no", "//library/core:core"], "cwd": "rattle", "mode": "library"},
+    "std": {"cmd": ["bazel", "build", "--config=small-disk", "--define", "checked=off", "--noshow_progress", "--curses=no", "//library/std:std"], "cwd": "rattle", "mode": "library"},
+    "bank": {"cmd": ["bazel", "build", "--config=small-disk", "--define", "checked=off", "--noshow_progress", "--curses=no", "//tests/first_programs/bank:bank"], "cwd": "rattle", "mode": "dev"},
+    "game_of_life": {"cmd": ["bazel", "build", "--config=small-disk", "--define", "checked=off", "--noshow_progress", "--curses=no", "//tests/first_programs/game_of_life:game_of_life"], "cwd": "rattle", "mode": "dev"},
+    "matmul": {"cmd": ["bazel", "build", "--config=small-disk", "--define", "checked=off", "--noshow_progress", "--curses=no", "//tests/performance/matmul:matmul"], "cwd": "rattle", "mode": "o3"},
+    "poly_eval": {"cmd": ["bazel", "build", "--config=small-disk", "--define", "checked=off", "--noshow_progress", "--curses=no", "//tests/first_programs/poly_eval:poly_eval"], "cwd": "rattle", "mode": "dev"},
+    "prime_explorer": {"cmd": ["bazel", "build", "--config=small-disk", "--define", "checked=off", "--noshow_progress", "--curses=no", "//tests/first_programs/prime_explorer:prime_explorer"], "cwd": "rattle", "mode": "dev"},
+    "sequences": {"cmd": ["bazel", "build", "--config=small-disk", "--define", "checked=off", "--noshow_progress", "--curses=no", "//tests/first_programs/sequences:sequences"], "cwd": "rattle", "mode": "dev"}
   }
 }

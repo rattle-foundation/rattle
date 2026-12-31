@@ -1,0 +1,50 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "counter": {
+   "counter": [
+    "__default_allocator-HEAP",
+    "count",
+    "count_on_two_threads",
+    "count_on_two_threads-closure-1",
+    "count_on_two_threads-closure-1-FnOnce",
+    "count_on_two_threads-closure-1-FnOnce-call_once",
+    "count_on_two_threads-closure-2",
+    "count_on_two_threads-closure-2-FnOnce",
+    "count_on_two_threads-closure-2-FnOnce-call_once",
+    "counters-count_from_zero",
+    "counters-impl-AtomicCounter-add_one",
+    "counters-impl-AtomicCounter-new",
+    "counters-impl-AtomicCounter-total",
+    "counters-impl-Tally-Brand-add_one",
+    "counters-impl-Tally-Brand-total",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once",
+    "on_new_thread"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`counter`"
+ ],
+ "proved_run": {
+  "status": 200,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 200,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "7da943e0dbe0e5976b8772a94b8ac7712ab245be2bea7eac9d46991ee1025950"
+}

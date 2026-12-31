@@ -1,0 +1,16 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Extras {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌
+use Rattle.goal_lemmas.specs.Loops as loops
+from Rattle.resolve.crate.given {𝓁} use definitions-extras-impl-Scope-gives_way-given
+from Rattle.resolve.specs.Scopes use Stays
+
+abbrev pub definitions-extras-impl-Scope-gives_way : definitions-extras-impl-Scope-gives_way-given {0}
+definitions-extras-impl-Scope-gives_way = record {
+  loop-id = λ now.
+      loops.Counted now.id-iterator-initial now.id-iterator
+        λ id-index. Stays now.self-initial.old now.self.old;
+}

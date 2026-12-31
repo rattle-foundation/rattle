@@ -1,0 +1,12 @@
+#![dialect(Rust)]
+struct W<T>(T);
+trait Name { fn name() -> u8; }
+impl Name for W<u16> { fn name() -> u8 { 10 } }
+impl Name for W<u16> as Alt { fn name() -> u8 { 3 } }
+trait Show { fn show() -> u8; }
+fn f<T: Name>() -> u8 { T::name() }
+mod m {
+    use super::{Alt, Show, W, f};
+    impl Show for W<u8> { fn show() -> u8 { f::<W<u16>>() } }
+}
+fn main() -> u8 { <W<u8> as Show>::show() }

@@ -1,0 +1,60 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "c": {
+   "a": [
+    "Tally",
+    "Tally-impl-Drop-drop",
+    "best",
+    "impl-Tally-count",
+    "impl-Tally-new",
+    "max",
+    "pause",
+    "pause-future",
+    "pause-future-impl-Drop-drop",
+    "pause-future-impl-Future-finish",
+    "pause-future-impl-Future-poll",
+    "ready",
+    "ready-future",
+    "ready-future-impl-Drop-drop",
+    "ready-future-impl-Future-finish",
+    "ready-future-impl-Future-poll"
+   ],
+   "b": [
+    "Pair",
+    "baseline",
+    "impl-Drop-for-Pair-T-drop",
+    "impl-Pair-T-new",
+    "impl-Score-for-Pair-T-score"
+   ],
+   "c": [
+    "Tree-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Score-for-Tree-score",
+    "main",
+    "node"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`a`, `b`, `c`"
+ ],
+ "proved_run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "872d5a230f61529c4ce96dabf2d88084804b07ed3050c3ada0c8eee62435a8e2"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "t15_vec_as_mut_slice_trait_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t15_vec_as_mut_slice_trait_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

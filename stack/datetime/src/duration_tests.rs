@@ -136,10 +136,19 @@ fn huge_years_and_months_are_refused_when_adding_to_a_date() {
     assert_eq!(d("P100000Y").add_to_date(date(2024, 1, 31)), Some(date(102024, 1, 31)));
     // The zero duration changes nothing, even at the ends of the
     // day-count range the calendar can count to.
-    let top = Date::from_days(i64::MAX - 719_468);
+    let top = Date::from_days(i64::MAX);
+    assert_eq!(top.days(), i64::MAX);
+    assert_eq!(d("P1D").add_to_date(top), None);
+    assert_eq!(d("P1D").add_to_date(Date::from_days(i64::MAX - 1)), Some(top));
+    // A Gregorian cycle has a whole number of weeks.
+    assert_eq!(top.weekday(), Date::from_days(i64::MAX - 146_097).weekday());
     assert_eq!(d("PT0S").add_to_date(top), Some(top));
     let bottom = Date::from_days(i64::MIN);
     assert_eq!(d("PT0S").add_to_date(bottom), Some(bottom));
+    assert_eq!(d("-P1D").add_to_date(bottom), None);
+    for days in [i64::MAX - 719_467, i64::MAX - 146_097, i64::MIN + 1, i64::MIN] {
+        assert_eq!(Date::from_days(days).days(), days);
+    }
 }
 
 #[test]

@@ -458,3 +458,13 @@ fn no_bytes_make_a_frame_reader_panic() {
     }
     assert!(events.len() > 10_000);
 }
+
+/// RFC 9110 section 9.1: the method is case-sensitive.
+#[test]
+fn only_the_method_written_connect_is_a_connect() {
+    let with = |method: &str| crate::message::Request { method: method.into(), scheme: None, authority: None, path: None, fields: Vec::new() };
+    assert!(with("CONNECT").is_connect());
+    for other in ["connect", "Connect", "CONNECT ", "CONNECT-UDP", "GET", ""] {
+        assert!(!with(other).is_connect(), "{other:?}");
+    }
+}

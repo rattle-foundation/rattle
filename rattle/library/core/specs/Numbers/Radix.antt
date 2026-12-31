@@ -7,7 +7,7 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Text.Char use digit_value
 from Rattle.core.specs.Numbers.Decimal use minus, plus
 from Rattle.core.specs.Numbers.Digits use leading_value
-from RattleGenerated.Prelude use Ok, Result
+from RattleGenerated.Prelude use Err, Ok, Result
 from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌↔◌, ◌≢◌, ◌⊎◌
@@ -44,6 +44,24 @@ ReadsAsInteger radix max text value =
 
 abbrev pub ParsesInteger : {Error : Type 0} (radix max : ℕ) → List ℕ → Result ℤ Error → Type 0
 ParsesInteger radix max text result = (value : ℤ) → result ≡ Ok value ↔ ReadsAsInteger radix max text value
+
+-- The same where 0 is refused: by an `Err` of its own, or by one of the integer's.
+abbrev pub ParsesNaturalNonZero : {Error : Type 0} (radix max : ℕ) → List ℕ → Result ℕ Error → Type 0
+ParsesNaturalNonZero {Error} radix max text result =
+    elim result [
+      | Ok it ↦ ParsesNatural {Error = Error} radix max text (Ok it) × (it ≢ 0)
+      | Err _ ↦
+          ParsesNatural {Error = Error} radix max text (Ok 0) ⊎ ((error : Error) × ParsesNatural radix max text (Err error))
+    ]
+
+abbrev pub ParsesIntegerNonZero : {Error : Type 0} (radix max : ℕ) → List ℕ → Result ℤ Error → Type 0
+ParsesIntegerNonZero {Error} radix max text result =
+    elim result [
+      | Ok it ↦ ParsesInteger {Error = Error} radix max text (Ok it) × (it ≢ pos 0)
+      | Err _ ↦
+          ParsesInteger {Error = Error} radix max text (Ok (pos 0))
+          ⊎ ((error : Error) × ParsesInteger radix max text (Err error))
+    ]
 
 -- ---- Part of the way through
 

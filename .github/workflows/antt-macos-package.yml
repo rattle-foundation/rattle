@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       version:
-        description: "The version of the package, like 0.1.0-preview.3"
+        description: "The version of the package, like 0.1.0"
         required: true
         type: string
 
@@ -46,7 +46,7 @@ jobs:
       - name: Check the inputs
         run: |
           grep -Eq '^[0-9a-f]{40}$' <<< "$INPUT_COMMIT" || { echo "commit must be 40 lower-case hex digits"; exit 1; }
-          grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' <<< "$INPUT_VERSION" || { echo "version is not like 0.1.0-preview.3"; exit 1; }
+          grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' <<< "$INPUT_VERSION" || { echo "version is not like 0.1.0"; exit 1; }
       # A commit of a fork can be reached through this repository too. Only what a maintainer has put on main or on a release branch is built.
       - name: The commit is on main or on a release branch
         env:

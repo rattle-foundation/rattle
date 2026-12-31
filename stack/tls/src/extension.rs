@@ -33,7 +33,7 @@
 //! | `application_layer_protocol_negotiation` | RFC 7301 section 3.1 | names of 1 to 255 bytes, `<2..2^16-1>` bytes in all |
 //! | `cookie` | 9846 4.3.2 | 1 byte or more |
 
-use crate::error::{Error, Result};
+use crate::error::{AlertDescription, Error, Result};
 use crate::reader::{check_u16_list, Reader, Writer, U16s};
 
 /// Extension types (section 4.3 and the IANA registry).
@@ -49,6 +49,33 @@ pub mod types {
     pub const PSK_KEY_EXCHANGE_MODES: u16 = 45;
     pub const SIGNATURE_ALGORITHMS_CERT: u16 = 50;
     pub const KEY_SHARE: u16 = 51;
+}
+
+/// Whether a type is one of [`types`].
+pub(crate) fn is_known(kind: u16) -> bool {
+    matches!(
+        kind,
+        types::SERVER_NAME
+            | types::SUPPORTED_GROUPS
+            | types::SIGNATURE_ALGORITHMS
+            | types::ALPN
+            | types::PRE_SHARED_KEY
+            | types::EARLY_DATA
+            | types::SUPPORTED_VERSIONS
+            | types::COOKIE
+            | types::PSK_KEY_EXCHANGE_MODES
+            | types::SIGNATURE_ALGORITHMS_CERT
+            | types::KEY_SHARE
+    )
+}
+
+/// The refusal of an extension that a message from the server cannot have
+/// (section 4.3). One that this crate knows is of another message:
+/// `illegal_parameter`. One that it does not know answers nothing that it
+/// sent: `unsupported_extension`.
+pub(crate) fn out_of_place(kind: u16, reason: &'static str) -> Error {
+    let alert = if is_known(kind) { AlertDescription::IllegalParameter } else { AlertDescription::UnsupportedExtension };
+    Error::new(alert, reason)
 }
 
 /// One extension: its type and the bytes of its `extension_data`.

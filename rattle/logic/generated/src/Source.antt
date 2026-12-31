@@ -19,7 +19,8 @@ pub from RattleDescriptions.Rings use copied, from_list, from_option, from_pair,
 pub from RattleGenerated.Logic use cons, nil
 pub from RattleGenerated.Logic.Claims use calling_rows
 pub from RattleGenerated.Logic.Constants use bool_parameter, signed_parameter
-pub from RattleGenerated.Logic.Contents use OptionEnds, OptionPanics, ResultEnds, ResultPanics
+pub from RattleGenerated.Logic.Contents use
+    ByValue, OptionEnds, OptionPanics, PairEnds, PairPanics, ResultEnds, ResultPanics
 pub from RattleGenerated.Logic.Members use
     Large, Unsaid, as_name, keeps_function, keeps_model, keeps_name, kept_member, kept_members,
     large, unsaid_effects

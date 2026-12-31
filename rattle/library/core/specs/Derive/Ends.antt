@@ -1,0 +1,57 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That a derived drop's calls are at smaller values than its own, by the ring's `size`. The compiler cites
+-- these in the answers that it gives by default.
+mod Ends {𝓁} where
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Derive.Recursion {𝓁} use Recursive, shape_weight
+from Rattle.core.specs.Derive.Shapes {𝓁} use Variants
+from RattleDescriptions.Rings use Nth, list_weight, option_weight, sum_of
+from RattleGenerated.Logic.Contents {𝓁} use OptionEnds
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- `y` is the variant's fields, as the value's layer has them.
+pub below_layer :
+    {leaves members : List (Type 0)} (type : Recursive leaves members) (i : ℕ)
+    {x m : Nth members i} {y : Variants (type.shape i)} {limit : ℕ}
+    → x ≡ m → type.view i m ≡ y → type.size i x ≤ limit
+    → shape_weight leaves members type.size (type.shape i) y < limit
+below_layer type i made is_layer within =
+  let path = ap (type.view i) made ∙ is_layer in
+  omega (type.is_size i _, ap (shape_weight _ _ type.size (type.shape i)) path, within)
+
+pub head_below : {one rest limit : ℕ} → sum_of one rest < limit → one < limit
+head_below within = omega within
+
+pub tail_below : {one rest limit : ℕ} → sum_of one rest < limit → rest < limit
+tail_below within = omega within
+
+pub nothing {κ} : Unit {κ}
+nothing = tt
+
+-- An element of a list weighs no more than the list.
+pub at_most :
+    {A : Type 0} (weight : A → ℕ) (items : List A) (index : ℕ)
+    → option_weight weight (get_elem? items index) ≤ list_weight weight items
+at_most weight [] index = omega
+at_most weight (x ∷ rest) zero = omega
+at_most weight (x ∷ rest) (suc index) = let tail = at_most weight rest index in omega tail
+
+-- The elements of a `Vec`, as alloc's `All` states them.
+pub list_ends :
+    {A : Type 0} {weight : A → ℕ} {limit : ℕ} {ends : A → Type 𝓁} (items : List A)
+    → list_weight weight items < limit → ((x : A) → weight x < limit → ends x)
+    → (index : ℕ) (x : A) → get_elem? items index ≡ some x → ends x
+list_ends {A} {weight} items within each index x has =
+  let found = ap (option_weight weight) has in
+  each x (omega (at_most weight items index, found, within))
+
+pub option_ends :
+    {A : Type 0} {weight : A → ℕ} {limit : ℕ} {ends : A → Type 𝓁} (value : Option A)
+    → option_weight weight value < limit → ((x : A) → weight x < limit → ends x) → OptionEnds ends value
+option_ends none _ _ = tt
+option_ends (some x) within each = each x within

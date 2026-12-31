@@ -88,7 +88,9 @@ fn copying(r: &mut Report) {
     shut(a);
     r.check(1, "the copy outlives the original", text_of(d, 2) == b"34");
     r.check(1, "and has the same inode", fstat(d).size() == 10);
+    r.check(1, "dup2 of an open descriptor onto itself gives it back", unsafe { linux::dup2(d as u32, d as u32) } == d);
     shut(d);
+    r.check(1, "dup2 of a closed descriptor onto itself is EBADF", unsafe { linux::dup2(d as u32, d as u32) } == -EBADF);
     r.check(1, "a closed copy is EBADF", linux::fcntl_dupfd_cloexec(d as u32, 1030, 3) == -EBADF);
     r.check(1, "so is 3", linux::fcntl_dupfd_cloexec(3, 1030, 3) == -EBADF);
     // The standard handles can be copied; closing the copy leaves them.

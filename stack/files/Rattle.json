@@ -2,9 +2,10 @@
   "name": "files",
   "version": "0.1.0",
   "crates": {
-    "files": {"path": ".", "deps": ["std", "http", "server", "datetime", "no_panic"]}
+    "files": {"path": ".", "deps": ["std", "foreign", "http", "server", "datetime", "no_panic"]}
   },
   "packages": {
+    "foreign": {"version": "0.1.0", "path": "../foreign"},
     "http": {"version": "0.1.0", "path": "../http"},
     "server": {"version": "0.1.0", "path": "../server"},
     "datetime": {"version": "0.1.0", "path": "../datetime"},

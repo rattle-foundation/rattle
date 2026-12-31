@@ -1,0 +1,91 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The formulas of Lib.antt on the base point G of SP 800-186, computed and compared with 2G and 3G of the curve
+-- (chord and tangent): a result (X : Y : Z) is the point (x, y) when Z is not 0, X = x Z and Y = y Z. Also
+-- G + (-G) and the point at infinity. They check the specification against typing mistakes, at these points only.
+
+mod Vectors where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌%◌, ◌-◌
+from Rattle.p256point.specs use P, add_x, add_y, add_z, curve_b, double_x, double_y, double_z, fmul
+from std.Path use refl, ◌≡◌
+
+abbrev gx : ℕ
+gx = 48439561293906451759052585252797914202762949526041747995844080717082404635286
+
+abbrev gy : ℕ
+gy = 36134250956749795798585127919587881956611106672985015071877198253568414405109
+
+abbrev x2 : ℕ
+x2 = 56515219790691171413109057904011688695424810155802929973526481321309856242040
+
+abbrev y2 : ℕ
+y2 = 3377031843712258259223711451491452598088675519751548567112458094635497583569
+
+abbrev x3 : ℕ
+x3 = 42877656971275811310262564894490210024759287182177196162425349131675946712428
+
+abbrev y3 : ℕ
+y3 = 61154801112014214504178281461992570017247172004704277041681093927569603776562
+
+pub double-g-x : double_x curve_b gx gy 1 ≡ fmul x2 (double_z curve_b gx gy 1)
+double-g-x = refl
+
+pub double-g-y : double_y curve_b gx gy 1 ≡ fmul y2 (double_z curve_b gx gy 1)
+double-g-y = refl
+
+pub add-g-g-x : add_x curve_b gx gy 1 gx gy 1 ≡ fmul x2 (add_z curve_b gx gy 1 gx gy 1)
+add-g-g-x = refl
+
+pub add-g-g-y : add_y curve_b gx gy 1 gx gy 1 ≡ fmul y2 (add_z curve_b gx gy 1 gx gy 1)
+add-g-g-y = refl
+
+-- 2G in the coordinates that doubling gives, so with Z not 1, plus G.
+
+pub add-2g-g-x : add_x curve_b (double_x curve_b gx gy 1) (double_y curve_b gx gy 1) (double_z curve_b gx gy 1) gx gy 1 ≡ fmul x3 (add_z curve_b (double_x curve_b gx gy 1) (double_y curve_b gx gy 1) (double_z curve_b gx gy 1) gx gy 1)
+add-2g-g-x = refl
+
+pub add-2g-g-y : add_y curve_b (double_x curve_b gx gy 1) (double_y curve_b gx gy 1) (double_z curve_b gx gy 1) gx gy 1 ≡ fmul y3 (add_z curve_b (double_x curve_b gx gy 1) (double_y curve_b gx gy 1) (double_z curve_b gx gy 1) gx gy 1)
+add-2g-g-y = refl
+
+-- G + (-G) is infinity: X = Z = 0, and Y is not.
+pub opposite-x : add_x curve_b gx gy 1 gx (P - gy) 1 ≡ 0
+opposite-x = refl
+
+pub opposite-z : add_z curve_b gx gy 1 gx (P - gy) 1 ≡ 0
+opposite-z = refl
+
+-- Infinity + G is G, and twice infinity is infinity.
+
+pub add-infinity-g-x : add_x curve_b 0 1 0 gx gy 1 ≡ fmul gx (add_z curve_b 0 1 0 gx gy 1)
+add-infinity-g-x = refl
+
+pub add-infinity-g-y : add_y curve_b 0 1 0 gx gy 1 ≡ fmul gy (add_z curve_b 0 1 0 gx gy 1)
+add-infinity-g-y = refl
+
+pub double-infinity : double_z curve_b 0 1 0 ≡ 0
+double-infinity = refl
+
+-- The Z of the results above, so that none of them is (0 : 0 : 0), and the rest of the two results at infinity.
+
+pub double-g-z : double_z curve_b gx gy 1 ≡ 63984819202854500337847518611391835314644579662787668416398529297494526954723
+double-g-z = refl
+
+pub add-g-g-z : add_z curve_b gx gy 1 gx gy 1 ≡ 63984819202854500337847518611391835314644579662787668416398529297494526954723
+add-g-g-z = refl
+
+pub add-2g-g-z : add_z curve_b (double_x curve_b gx gy 1) (double_y curve_b gx gy 1) (double_z curve_b gx gy 1) gx gy 1 ≡ 75154269622686359477887515138205471646667897925550632037897089089411971434165
+add-2g-g-z = refl
+
+pub opposite-y : add_y curve_b gx gy 1 gx (P - gy) 1 ≡ 29468416531536242154810423193772930342200868632530199947817229236472112149969
+opposite-y = refl
+
+pub add-infinity-g-z : add_z curve_b 0 1 0 gx gy 1 ≡ 36134250956749795798585127919587881956611106672985015071877198253568414405109
+add-infinity-g-z = refl
+
+pub double-infinity-x : double_x curve_b 0 1 0 ≡ 0
+double-infinity-x = refl
+
+pub double-infinity-y : double_y curve_b 0 1 0 ≡ 1
+double-infinity-y = refl

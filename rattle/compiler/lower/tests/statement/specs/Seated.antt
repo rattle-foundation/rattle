@@ -52,6 +52,7 @@ with parts methods = record {
   ghosts = GhostMembers.Absent;
   constants = [];
   final_methods = [];
+  one_of = [];
   inner_bounds = [];
 }
 

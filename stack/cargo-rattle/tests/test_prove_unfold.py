@@ -359,7 +359,7 @@ class Suggestions(ProveBase):
                          ("beta_spec", "Rattle.demo.specs", "proofs/Lib.antt"))
         self.assertIn("unfolding beta_spec\ndbl-returns known = grind\n", sugg["text"])
 
-    def test_library_probe_strips_then_typing(self):
+    def test_library_probe_keeps_then_typing(self):
         pkg = self.package(self.work / "p_lib", {
             "demo": ("lib", ["std"], {
                 "specs/Lib.antt": SPECS_MULTI,
@@ -375,7 +375,7 @@ class Suggestions(ProveBase):
         probe_theorem_calls = [c for c, _ in probe.calls if c[1] == "theorem"
                                and "_unfold" in Path(c[c.index("--output") + 1]).parts]
         self.assertTrue(real_theorem_calls and "--then-typing" in real_theorem_calls[0])
-        self.assertTrue(probe_theorem_calls and all("--then-typing" not in c for c in probe_theorem_calls))
+        self.assertTrue(probe_theorem_calls and all("--then-typing" in c for c in probe_theorem_calls))
 
     def test_time_budget_stops_unfolding_and_reports_untried_goals(self):
         pkg = self.make_demo()
@@ -498,7 +498,7 @@ class RealUnfold(unittest.TestCase):
                 break
         self.assertTrue(paste)
         lib = pkg / "proofs/Lib.antt"
-        lib.write_text(lib.read_text(encoding="utf-8") + "\n" + "\n".join(paste) + "\n", encoding="utf-8")
+        lib.write_text(lib.read_text(encoding="utf-8") + "\n" + "\n".join(paste) + "\n", encoding="utf-8", newline="\n")
         with _cwd(pkg):
             status2, out2, err2 = run_cargo_rattle("prove", "--compiler", os.environ["RATTLE_COMPILER"])
         self.assertEqual(status2, 0, err2)

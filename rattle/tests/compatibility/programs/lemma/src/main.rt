@@ -1,0 +1,28 @@
+#[total]
+fn keep_below(items: &[u32], limit: u32) -> Vec<u32>
+    ensures { result ≡ specs.below limit items.now }
+{
+    let mut kept = Vec::new();
+    for &x in items {
+        if x < limit {
+            kept.push(x);
+        }
+    }
+    kept
+}
+
+#[total]
+fn middle(a: u8, b: u8) -> u8
+    requires { a < 100 }
+    requires { b < 100 }
+    ensures { result ≡ (a / 2) + (b / 2) }
+{
+    let (left, right) = (a / 2, b / 2);
+    prove! { left + right < 256 };
+    left + right
+}
+
+#[unconfined]
+fn main() {
+    println!("{} {}", keep_below(&[5, 50, 8], 10).len(), middle(10, 30));
+}

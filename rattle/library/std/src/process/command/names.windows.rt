@@ -1,0 +1,19 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The order of the names of environment variables, by which `Command` keeps each name once: case is ignored, so
+//! `env("path", ..)` and then `env("PATH", ..)` set one variable, as with Rust's `std`.
+
+use crate::os::windows::process::environment::compare;
+use crate::os::windows::wide::to_wide;
+
+/// -1, 0 or 1 as `a` comes before, is, or comes after `b`, case ignored.
+#[partial]
+#[unconfined]
+pub(super) fn order(a: &[u8], b: &[u8]) -> i32 {
+    match (to_wide(a), to_wide(b)) {
+        (Ok(left), Ok(right)) => compare(left.as_slice(), right.as_slice()),
+        // A name that is not text, which `spawn` refuses: all that counts is that it is equal to itself alone.
+        _ => if a == b { 0 } else if a.len() < b.len() { -1 } else { 1 },
+    }
+}

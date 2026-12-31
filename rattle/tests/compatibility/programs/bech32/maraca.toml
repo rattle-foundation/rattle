@@ -1,0 +1,17 @@
+[package]
+name = "bech32"
+version = "0.1.0"
+edition = "2026"
+kind = "lib"
+description = "Formally verified BIP-173 Bech32 & BIP-350 Bech32m checksum, charset, bit-conversion, and encoder/decoder for Bitcoin and SegWit addresses."
+license = "Apache-2.0"
+repository = "https://github.com/apenugon/rattle-seeds"
+keywords = ["bech32", "bech32m", "bitcoin", "encoding", "verified"]
+
+[toolchain]
+rattle = "0.1.0"
+require_proved = true
+
+[dependencies]
+[policy]
+level = "full_spec"

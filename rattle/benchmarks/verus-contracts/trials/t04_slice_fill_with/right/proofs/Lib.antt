@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.alloc.specs.Vec use Makes
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.t04_slice_fill_with_right.crate.needs use
+    fill_with-loop-item-init-goal, fill_with-loop-item-preserved-goal, fill_with-returns-goal
+from native.List use lengths
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, lengths, append-nil, append_assoc)
+
+pub fill_with-loop-item-init {𝓁} : fill_with-loop-item-init-goal {𝓁}
+fill_with-loop-item-init _ known = ([], grind lengths, grind, λ _ makes. makes)
+
+pub fill_with-loop-item-preserved {𝓁} : fill_with-loop-item-preserved-goal {𝓁}
+fill_with-loop-item-preserved g known =
+    let (made, _, _, then) = known.loop-item.invariant in
+    let x = known.make-item.result in
+    (made ++ [ x ], grind lengths, grind append_assoc, λ more makes.
+      subst (Makes g.F-FnMut.post known.args.make) (sym (append_assoc made [ x ] more))
+        (then (x ∷ more) (known.borrow-make.new, known.make-item.ensures.value, makes)))
+
+pub fill_with-returns {𝓁} : fill_with-returns-goal {𝓁}
+fill_with-returns g known =
+    let (made, _, _, then) = known.loop-item.invariant in
+    (made, subst (Makes g.F-FnMut.post known.args.make) (append-nil made) (then [] tt),
+      grind append-nil, grind lengths)

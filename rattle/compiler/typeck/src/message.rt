@@ -88,18 +88,34 @@ impl Error {
                 names.trait_of(bound),
                 names.reason(cause)
             ),
-            Error::PassedOver { receiver, owner } => {
-                let owner = names.name_of(owner);
-                let method = match name {
-                    Some(it) => it.as_str(),
-                    None => "name",
-                };
-                format!(
-                    "a trait of yours has a method {}, so, as in Rust, a dot doesn't find the library's own on `{}`; to call that one, write `{owner}::{method}(..)`",
-                    quoted(name),
-                    names.of(receiver)
-                )
-            }
+            Error::PassedOver(receiver) => format!(
+                "a trait of yours has a method {}, so, as in Rust, a dot doesn't find the library's own on `{}`; to call that one, write `{}::{}(..)`",
+                quoted(name),
+                names.of(receiver),
+                names.path_to(receiver),
+                unquoted(name)
+            ),
+            Error::LacksMethod(owner) => format!(
+                "Rust calls `{owner}`'s own method {} here, which can't be called in Rattle; to call the one of your trait, write `Trait::{}(..)`",
+                quoted(name),
+                unquoted(name)
+            ),
+            Error::LacksImpl => format!(
+                "Rust calls a method {} of your trait here, by an impl that needs one that Rattle's library lacks; say which method you mean, as in `Trait::{}(..)`",
+                quoted(name),
+                unquoted(name)
+            ),
+            Error::PointerImpl => format!(
+                "Rust runs {} through your trait's impl for this pointer here, which Rattle can't follow, as that impl's parameter would be `str`, a slice or a `dyn`; to run the method of what the pointer points to, write `(*value).{}(..)`, or write it in the pointer's impl as only passing the call on, as in `(**self).{}(..)`",
+                quoted(name),
+                unquoted(name),
+                unquoted(name)
+            ),
+            Error::UnsizedImpl => format!(
+                "Rust calls a method {} of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::{}(..)`",
+                quoted(name),
+                unquoted(name)
+            ),
             Error::NoSuchField(ty) =>
                 format!("`{}` has no visible field {}", names.of(ty), quoted(name)),
             Error::CannotTry(ty) => format!(
@@ -236,6 +252,14 @@ fn quoted(name: &Option<Name>) -> String {
     }
 }
 
+/// For a path that the reader may copy.
+fn unquoted(name: &Option<Name>) -> &str {
+    match name {
+        Some(it) => it.as_str(),
+        None => "name",
+    }
+}
+
 impl Feature {
     fn plural(self) -> &'static str {
         match self {
@@ -355,6 +379,28 @@ impl Names<'_> {
         requires { CanName self × Has self.inference.now.table ty }
     {
         self.write(self.pieces_of(ty))
+    }
+
+    /// The type as a path to one of its functions starts.
+    fn path_to(self, ty: Ty) -> String
+        requires { CanName self × Has self.inference.now.table ty }
+    {
+        if let Head::Named(id) = self.inference.head(ty)
+            && around_pointee(self.items.known(id)).is_none()
+        {
+            // This is the reference to an `OsStr`, which isn't a type here.
+            return match self.items.known(id).name() {
+                "RefOsStr" => "OsStr".to_string(),
+                name => name.to_string(),
+            };
+        }
+        let whole = self.of(ty);
+        let pointee = whole.trim_start_matches("&").trim_start_matches("mut ");
+        if pointee.starts_with("[") {
+            format!("<{pointee}>")
+        } else {
+            pointee.to_string()
+        }
     }
 
     fn write(self, whole: Vec<Piece>) -> String

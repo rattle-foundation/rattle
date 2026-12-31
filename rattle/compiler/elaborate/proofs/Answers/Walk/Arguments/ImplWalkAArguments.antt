@@ -9,7 +9,7 @@ from Rattle.elaborate.crate.needs {𝓁} use
     walk-arguments-impl-Walk-a-arguments-is_used_in_place-requires-clause-known-goal,
     walk-arguments-impl-Walk-a-arguments-lent_by-requires-clause-known-goal,
     walk-arguments-impl-Walk-a-arguments-loop-reservation-preserved-goal,
-    walk-arguments-impl-Walk-a-arguments-reserve-value-requires-clause-known-goal,
+    walk-arguments-impl-Walk-a-arguments-reserve_in_turn-value-requires-clause-known-goal,
     walk-arguments-impl-Walk-a-arguments-start_operand-requires-clause-known-goal,
     walk-arguments-impl-Walk-a-arguments-then!finish_operand-requires-clause-known-goal,
     walk-arguments-impl-Walk-a-arguments-then!push-else-is_empty-requires-goal,
@@ -42,9 +42,9 @@ walk-arguments-impl-Walk-a-arguments-then!push-requires known =
     first_of
       (grind_qf, grind usual, search rules, grind (usual, common_steps), grind (usual, elements))
 
-pub walk-arguments-impl-Walk-a-arguments-reserve-value-requires-clause-known :
-    walk-arguments-impl-Walk-a-arguments-reserve-value-requires-clause-known-goal
-walk-arguments-impl-Walk-a-arguments-reserve-value-requires-clause-known known =
+pub walk-arguments-impl-Walk-a-arguments-reserve_in_turn-value-requires-clause-known :
+    walk-arguments-impl-Walk-a-arguments-reserve_in_turn-value-requires-clause-known-goal
+walk-arguments-impl-Walk-a-arguments-reserve_in_turn-value-requires-clause-known known =
     let index-loop = known.loop-index.invariant in
     let index-holds = index-loop.holds in
     let index-starts = index-loop.starts in

@@ -212,3 +212,23 @@ pub struct Keys {
 
 /// The key of a side's Finished message.
 pub struct FinishedKey([u8; HASH_LEN]);
+
+/// The length of a write key of AES-128-GCM. Its IV is as long as ChaCha20-Poly1305's.
+pub const AES_128_KEY_LEN: usize = 16;
+
+impl TrafficSecret {
+    /// The same for AES-128-GCM. The length of the key goes into its derivation, so it is not the
+    /// start of the key above.
+    #[total]
+    pub(crate) fn aes_128_keys(&self) -> ([u8; AES_128_KEY_LEN], [u8; IV_LEN])
+        ensures {
+            (result.0 ≡ specs.write_key 16 self.now.field-0) × (result.1 ≡ specs.write_iv self.now.field-0)
+        }
+    {
+        let mut short = [0u8; AES_128_KEY_LEN];
+        let mut base = [0u8; IV_LEN];
+        expand(&self.0, KEY, &[], &mut short);
+        expand(&self.0, IV, &[], &mut base);
+        (short, base)
+    }
+}

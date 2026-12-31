@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use antt_elab::session::RestedOn;
+use antt_terms::StackBudget;
 
 use crate::check::hashed::Hashed;
 use crate::check::hashed::Texts;
@@ -341,8 +342,8 @@ impl Project {
         project
     }
 
-    /// Returns the bounds that a later check may need.
-    pub(crate) fn divide_by_floor(&mut self, threads: usize) -> Floors {
+    /// Returns the bounds that a later check may need. `stack` is this thread's.
+    pub(crate) fn divide_by_floor(&mut self, threads: usize, stack: StackBudget) -> Floors {
         let mut floors = std::mem::take(&mut self.floors);
         let (mut private, mut written) = (BTreeSet::new(), BTreeSet::new());
         let mut small = BTreeSet::new();
@@ -377,7 +378,7 @@ impl Project {
             if module.item_count() <= MANY_ITEMS {
                 small.insert(library.name.clone());
             }
-            floors.add(module, &self.typed_by, threads);
+            floors.add(module, &self.typed_by, threads, stack);
             if !self.exports.contains(&library.name) {
                 private.insert(module.path.names().to_vec());
             }

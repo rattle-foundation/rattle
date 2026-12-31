@@ -23,10 +23,8 @@ use crate::render::{render_terminal, render_to_string};
 /// A folder of its own for each use, deleted when the test ends, also when it fails. The process id alone is no
 /// name of its own: every test of this binary runs in one process, side by side.
 // A build with Rattle leaves it out with the tests that compile a page (see markup.rs).
-#[cfg(panic = "unwind")]
 struct Scratch(std::path::PathBuf);
 
-#[cfg(panic = "unwind")]
 impl Scratch {
     fn new(name: &str) -> Scratch {
         static USED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -37,7 +35,6 @@ impl Scratch {
     }
 }
 
-#[cfg(panic = "unwind")]
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -45,7 +42,6 @@ impl Drop for Scratch {
 }
 
 #[test]
-#[cfg(panic = "unwind")]
 fn two_scratch_folders_of_one_name_are_two_and_go_when_dropped() {
     let (a, b) = (Scratch::new("twice"), Scratch::new("twice"));
     assert_ne!(a.0, b.0);
@@ -431,6 +427,78 @@ fn text_cannot_open_a_tag() {
     assert_eq!(html, "<p title=\"&quot;&gt;&lt;script&gt;\">&lt;script&gt;alert(1)&lt;/script&gt;</p>");
 }
 
+/// A `<script>` with these texts, inside `around` if it isn't empty.
+fn script_in(around: &str, texts: &[&str]) -> String {
+    let texts = texts.iter().map(|text| Element::text(text));
+    let mut script = Element::node(Node::new("script").unwrap().with_children(texts).unwrap());
+    if !around.is_empty() {
+        // One element between the two: the rule holds at any depth.
+        let g = Node::new("g").unwrap().child(script).unwrap();
+        script = Element::node(Node::new(around).unwrap().child(Element::node(g)).unwrap());
+    }
+    render_to_string(&script)
+}
+
+#[test]
+fn a_script_goes_in_as_written() {
+    let html = script_in("", &["if (a < b && c) ", "{ [1].forEach(x => go('<b>')); }"]);
+    assert_eq!(html, "<script>if (a < b && c) { [1].forEach(x => go('<b>')); }</script>");
+    assert_eq!(script_in("div", &["a && b"]), "<div><g><script>a && b</script></g></div>");
+    assert_eq!(script_in("", &["</scr", " x </"]), "<script></scr x </</script>");
+}
+
+#[test]
+fn a_script_that_could_end_early_or_hide_its_end_stays_escaped() {
+    let hostile: [&[&str]; 6] =
+        [&["x</script><b>"], &["x</ScRiPt >"], &["x</scr", "ipt><b>"], &["<!-- <script>"], &["<!", "--"], &["<", "/script/"]];
+    for texts in hostile {
+        let html = script_in("", texts);
+        assert_eq!(html.matches('<').count(), 2, "{html}");
+    }
+    // An element among the texts: none of it is raw.
+    let b = Element::node(Node::new("b").unwrap());
+    let script = Node::new("script").unwrap().with_children([Element::text("a < 1"), b]).unwrap();
+    assert_eq!(render_to_string(&Element::node(script)), "<script>a &lt; 1<b></b></script>");
+}
+
+#[test]
+fn a_script_stays_escaped_where_a_parser_reads_its_text_as_markup() {
+    // In `<svg>` a script's text is markup, and `<noscript>` ends at the first `</noscript>` in it.
+    let around = ["svg", "math", "title", "textarea", "style", "noscript", "iframe", "noembed", "noframes", "xmp", "frameset"];
+    for around in around {
+        let html = script_in(around, &["</", around, "><img>"]);
+        assert_eq!(html, format!("<{around}><g><script>&lt;/{around}&gt;&lt;img&gt;</script></g></{around}>"));
+    }
+    // What comes after such an element is not in it, except after a `<frameset>`: a parser takes no script there.
+    for around in ["div", "svg"] {
+        let inner = Node::new("div").unwrap().child(Element::node(Node::new("frameset").unwrap())).unwrap();
+        let frames = Node::new(around).unwrap().child(Element::node(inner)).unwrap();
+        let page = Node::new("html").unwrap().child(Element::node(frames)).unwrap();
+        let script = Element::node(Node::new("script").unwrap().child(Element::text("<html onclick>")).unwrap());
+        let html = render_to_string(&Element::node(page.child(script).unwrap()));
+        assert!(html.ends_with("<script>&lt;html onclick&gt;</script></html>"), "{html}");
+    }
+    let script = Element::node(Node::new("script").unwrap().child(Element::text("a && b")).unwrap());
+    let div = Node::new("div").unwrap().with_children([Element::node(Node::new("svg").unwrap()), script]).unwrap();
+    assert_eq!(render_to_string(&Element::node(div)), "<div><svg></svg><script>a && b</script></div>");
+}
+
+#[test]
+fn a_script_stays_escaped_in_a_template_that_has_a_col() {
+    let node = |tag: &str, children: Vec<Element>| Element::node(Node::new(tag).unwrap().with_children(children).unwrap());
+    let script = || node("script", vec![Element::text("</template><img>")]);
+    let escaped = "<script>&lt;/template&gt;&lt;img&gt;</script>";
+    let page = node("p", vec![node("template", vec![node("col", vec![]), script()])]);
+    assert_eq!(render_to_string(&page), format!("<p><template><col>{escaped}</template></p>"));
+    // At any depth, on either side of the script, and with a template in between.
+    let page = node("template", vec![script(), node("html", vec![node("col", vec![])]), node("template", vec![script()])]);
+    assert_eq!(render_to_string(&page), format!("<template>{escaped}<html><col></html><template>{escaped}</template></template>"));
+    // A `<col>` in a table with no template around it, or beside the template, changes nothing.
+    let page = node("div", vec![node("table", vec![node("col", vec![])]), node("template", vec![script()]), script()]);
+    let raw = "<script></template><img></script>";
+    assert_eq!(render_to_string(&page), format!("<div><table><col></table><template>{raw}</template>{raw}</div>"));
+}
+
 #[test]
 fn terminal_rendering_concatenates_text_in_tree_order() {
     let span = Node::new("span").unwrap().child(Element::text("world")).unwrap();
@@ -665,4 +733,108 @@ fn a_patch_sets_only_attributes_that_the_builder_would_take() {
         assert!(apply(&mut tree, &[Patch::SetAttrs { path: vec![], attrs }]).is_err(), "{list:?}");
         assert_eq!(tree, built, "{list:?}");
     }
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::element::BuildError::ScriptUrl("href".to_string())), "an attribute holds a link that would run as a script");
+}
+
+/// A name from the file system in a report: a line end, an escape sequence or a mark that reorders the line
+/// (Unicode UAX #9) is written out, and every other character is kept.
+#[test]
+fn a_shown_name_stays_on_one_line_and_in_its_order() {
+    use crate::render::shown_name;
+    assert_eq!(shown_name("caf\u{e9} \\ <a>.rs"), "caf\u{e9} \\ <a>.rs");
+    assert_eq!(shown_name(""), "");
+    assert_eq!(shown_name("a\r\nb\x1b[2J\u{2028}\u{202e}c\u{9b}"), "a\\u{d}\\u{a}b\\u{1b}[2J\\u{2028}\\u{202e}c\\u{9b}");
+}
+
+#[test]
+fn a_locale_name_is_compared_without_outer_space_case_or_the_underscore() {
+    use crate::i18n::normalize_locale;
+    assert_eq!(normalize_locale("de-DE"), "de-de");
+    assert_eq!(normalize_locale(" en_US\n"), "en-us");
+    assert_eq!(normalize_locale("   "), "");
+}
+
+/// Takes nothing, for the reason it holds.
+struct Ends(std::io::ErrorKind);
+
+impl std::io::Write for Ends {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let gone = crate::print("a\n", &mut Ends(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(gone, Ok(()));
+    let full = crate::print("a\n", &mut Ends(std::io::ErrorKind::StorageFull)).unwrap_err();
+    assert!(full.starts_with("can't write to standard output: "), "{full}");
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("ui-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("ui");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "ui", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("ui={}", libraries.join("libui.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    let bad = "#[component]\nfn A() -> Node {\n    if x {\n        use_state(|| 0);\n    }\n}\n";
+    std::fs::write(work.join("bad.rs"), bad).unwrap();
+    for (words, input, status) in [
+        (&[][..], "<p onclick=\"a()\">hi</p>\n", 0),
+        (&["fmt"], "fn a() {}\n", 0),
+        (&["lint"], bad, 1),
+        (&["lint", "bad.rs"], "", 1),
+        (&["lint", "gone.rs"], "", 2),
+        (&["component-registry", "list", "gone"], "", 1),
+        (&["component-registry"], "", 2),
+        (&["nope"], "", 2),
+    ] {
+        assert_eq!(ends(words, input), Some(status), "{words:?}");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
 }

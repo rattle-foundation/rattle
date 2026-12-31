@@ -18,7 +18,7 @@ They are welcome whatever their experience, and a mistake is fine: reviewers and
 
 ## Take a task before you start
 
-`python3 tools/tasks/free.py` lists the free issues, `python3 tools/tasks/who.py PATH` says who is working on a path. Comment `/claim` on the issue, so that nobody does the same work twice ([docs/tasks.md](docs/tasks.md)).
+`python3 tools/tasks/free.py` lists the free issues, `python3 tools/tasks/who.py PATH` says who is working on a path. Comment `/claim` on the issue, or `/join` and your part if somebody has it, so that nobody does the same work twice ([docs/tasks.md](docs/tasks.md)).
 
 ## Never
 

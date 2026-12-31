@@ -1,12 +1,12 @@
 # What is too long for a pull request, once a night on main: the compiler built from the tree, every test and proof of
 # Rattle that fits a free runner, every planted bug of stack/ (a pull request runs only those of the crates it reaches),
-# and every Lean model. It runs only if main changed since the last green run (or by hand).
+# every long test that AnTT's landing gate leaves out, and every Lean model. It runs only if main changed since the last green run (or by hand).
 #
 # A red night opens, or updates, ONE issue (tools/ci/lanes.py); the run that is green again closes it. The summary
 # of each run says which proofs did not run and why: a run that checked nothing is never reported as a success.
 #
 # Needs a pinned compiler (tools/ci/compiler.json). Until one is pinned the Rattle jobs are skipped, the summary says so
-# on its first line, and only the Lean models run.
+# on its first line, and the rest runs.
 name: nightly
 
 on:
@@ -75,7 +75,7 @@ jobs:
             echo "pinned=true" >> "$GITHUB_OUTPUT"
           else
             echo "pinned=false" >> "$GITHUB_OUTPUT"
-            echo "**NOT RUN: Rattle's tests and proofs.** No compiler is pinned yet (tools/ci/compiler.json), so only the Lean models run tonight." >> "$GITHUB_STEP_SUMMARY"
+            echo "**NOT RUN: Rattle's tests and proofs.** No compiler is pinned yet (tools/ci/compiler.json), so only what needs none runs tonight." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   compiler:
@@ -229,6 +229,48 @@ jobs:
           LIMIT: ${{ matrix.limit }}
         run: python3 -B "$TOOLS/tools/ci/bazel_select.py" run --shards "$RUNNER_TEMP/shards/shards.json" --kind proofs --index "$INDEX" --root . --limit-minutes "$LIMIT" --summary "$GITHUB_STEP_SUMMARY"
 
+  # The tests of AnTT that its landing gate leaves out as too long. The parts and their names are in tools/ci/antt_long.py, which reads
+  # what to run from the gate's own lists. After the proofs, so that the night keeps to its number of jobs. The limits are about twice
+  # what a part took on such a runner.
+  antt-long:
+    name: AnTT's long tests, ${{ matrix.part }}
+    needs: [changed, proofs]
+    if: ${{ !cancelled() && needs.changed.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.limit }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: incremental-oracle
+            limit: 95
+          - part: programs
+            limit: 65
+          - part: names-1
+            limit: 100
+          - part: names-2
+            limit: 80
+    # the same as in cache.yml: the key of the build cache is made of them
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: "true"
+          rust-key: antt-test
+      - name: Each test by itself
+        env:
+          PART: ${{ matrix.part }}
+        run: python3 -B tools/ci/antt_long.py "$PART"
+
   # A pull request runs the planted bugs of the crates its change reaches (tools/ci/stack_scope.py); this is the run of all of
   # them, so that a bug in a crate that a change did not reach shows the next night. At most 4 parts at a time.
   stack-plan:
@@ -323,7 +365,7 @@ jobs:
   # One issue for the night: opened when it is red, commented while it stays red, closed when it is green again.
   report:
     name: tell people when the night is red
-    needs: [changed, compiler, unproved, select, tests, proofs, stack-plan, stack-controls, lean]
+    needs: [changed, compiler, unproved, select, tests, antt-long, proofs, stack-plan, stack-controls, lean]
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.changed.outputs.changed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

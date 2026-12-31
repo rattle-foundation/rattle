@@ -1,0 +1,542 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Primality: Fermat's little theorem and Pocklington's criterion, with what they need of divisibility. It is what
+-- Certificate.antt checks the two primes of P-256 with.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∣◌, ◌≤◌
+from Rattle.p256point.specs use is_prime
+from native.Gcd use Coprime, dvd_of_Coprime
+from native.List use length
+from std.List use List, [], ◌∷◌
+from native.Nat use
+    add-mod, add-mod-mod, add-mul-mod_self_left, eq-zero_of_zero-dvd, mul_comm, mul-div_cancel', mul-le-mul, mul-one, mul-sub, mul-zero, zero-mod, le_trans, div-add-mod, dvd-add, dvd-mul_left, dvd-mul_right, dvd-zero, dvd_refl, dvd-sub, dvd_of_mod-eq-zero, dvd_trans, le_of_dvd, mod-eq-zero_of_dvd,
+    mod-eq_of_lt, mod-lt, mod-mod, mod-mod_of_dvd, mul-dvd-mul_left, mul-mod, mul-mod_right, pow-add, pow-suc, pow-zero
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- remainders
+
+pub cong-mul : (a b c d m : ℕ) → a % m ≡ b % m → c % m ≡ d % m → (a * c) % m ≡ (b * d) % m
+cong-mul a b c d m h k =
+    mul-mod a c m ∙ ap (λ v. v * (c % m) % m) h ∙ ap (λ v. (b % m) * v % m) k ∙ sym (mul-mod b d m)
+
+pub one-rem : (m : ℕ) → 1 < m → 1 % m ≡ 1
+one-rem m big = mod-eq_of_lt big
+
+-- A power of something that is 1 mod m is 1 mod m.
+pow-of-one : (c n m : ℕ) → 1 < m → c % m ≡ 1 → (c ^ n) % m ≡ 1
+pow-of-one c zero m big is = ap (λ v. v % m) (pow-zero c) ∙ one-rem m big
+pow-of-one c (suc n) m big is =
+    let same : (c ^ n) % m ≡ 1 % m = pow-of-one c n m big is ∙ sym (one-rem m big) in
+    let c-same : c % m ≡ 1 % m = is ∙ sym (one-rem m big) in
+    ap (λ v. v % m) (pow-suc c n) ∙ cong-mul (c ^ n) 1 c 1 m same c-same ∙ ap (λ v. v % m) (refl) ∙ one-rem m big
+
+pow-times : (a x k : ℕ) → a ^ (x * k) ≡ (a ^ x) ^ k
+pow-times a x zero =
+    let none : x * 0 ≡ 0 = omega in
+    ap (λ n. a ^ n) none ∙ pow-zero a ∙ sym (pow-zero (a ^ x))
+pow-times a x (suc k) =
+    let more : x * suc k ≡ x * k + x = grind in
+    ap (λ n. a ^ n) more ∙ pow-add a (x * k) x ∙ ap (λ v. v * a ^ x) (pow-times a x k) ∙ sym (pow-suc (a ^ x) k)
+
+-- If a^x is 1 mod m, so is a^(x k).
+pow-multiple : (a x k m : ℕ) → 1 < m → (a ^ x) % m ≡ 1 → (a ^ (x * k)) % m ≡ 1
+pow-multiple a x k m big is = ap (λ v. v % m) (pow-times a x k) ∙ pow-of-one (a ^ x) k m big is
+
+-- The order of a divides every exponent that gives 1: the common divisor that Euclid's steps reach.
+abbrev Common : ℕ → ℕ → ℕ → ℕ → Type 0
+Common a m x y = (g : ℕ) × (g ∣ x) × (g ∣ y) × ((a ^ g) % m ≡ 1)
+
+common-step : (fuel a m x y : ℕ) → 1 < m → y ≤ fuel → (a ^ x) % m ≡ 1 → (a ^ y) % m ≡ 1 → Common a m x y
+common-step fuel a m x zero big le px py = (x, dvd_refl x, dvd-zero x, px)
+common-step zero a m x (suc y) big le px py = absurd (omega le)
+common-step (suc fuel) a m x (suc y) big le px py =
+    let Y = suc y in
+    let q = x / Y in
+    let r = x % Y in
+    let split : Y * q + r ≡ x = div-add-mod x Y in
+    let whole : (a ^ (Y * q)) % m ≡ 1 = pow-multiple a Y q m big py in
+    let rest : (a ^ r) % m ≡ 1 =
+      let product : a ^ x ≡ a ^ (Y * q) * a ^ r = ap (λ n. a ^ n) (sym split) ∙ pow-add a (Y * q) r in
+      let left : (a ^ (Y * q)) % m ≡ 1 % m = whole ∙ sym (one-rem m big) in
+      let one : 1 * a ^ r ≡ a ^ r = omega in
+      let unit : (1 * a ^ r) % m ≡ (a ^ r) % m = ap (λ v. v % m) one in
+      let both : (a ^ (Y * q) * a ^ r) % m ≡ (1 * a ^ r) % m = cong-mul (a ^ (Y * q)) 1 (a ^ r) (a ^ r) m left refl in
+      sym unit ∙ sym both ∙ ap (λ v. v % m) (sym product) ∙ px in
+    let lower : r < Y = mod-lt x (omega) in
+    let next = common-step fuel a m Y r big (omega (lower, le)) py rest in
+    let g = next.0 in
+    let in-y : g ∣ Y = next.1 in
+    let in-r : g ∣ r = next.2 in
+    let in-x : g ∣ x = subst (λ n. g ∣ n) split (dvd-add g (dvd_trans g in-y (dvd-mul_right Y q)) in-r) in
+    (g, in-x, in-y, next.3)
+
+pub common : (a m x y : ℕ) → 1 < m → (a ^ x) % m ≡ 1 → (a ^ y) % m ≡ 1
+    → (g : ℕ) × (g ∣ x) × (g ∣ y) × ((a ^ g) % m ≡ 1)
+common a m x y big px py = common-step y a m x y big (omega) px py
+
+-- ---- primes
+
+-- A prime divides a product only through one of its factors.
+pub euclid-lemma : (p a b : ℕ) → is_prime p → p ∣ a * b → (p ∣ a → ⊥) → p ∣ b
+euclid-lemma p a b prime both not-a =
+    let apart : Coprime a p = λ k in-a in-p.
+      elim (prime.1 k in-p) [
+        inl one ↦ one
+      | inr same ↦ absurd (not-a (subst (λ n. n ∣ a) same in-a))
+      ] in
+    dvd_of_Coprime a p b apart both
+
+-- A search upward from k for the first number from 2 that divides d.
+abbrev Least : ℕ → Type 0
+Least d = (r : ℕ) × (2 ≤ r) × (r ∣ d) × ((j : ℕ) → 2 ≤ j → j < r → d % j ≢ 0)
+
+mod-self-zero : (d k : ℕ) → k ≡ d → d % k ≡ 0
+mod-self-zero d k same = ap (λ n. d % n) same ∙ mod-eq-zero_of_dvd d (dvd_refl d)
+
+search : (fuel d k : ℕ) → 2 ≤ k → k ≤ d → d ≤ k + fuel → ((j : ℕ) → 2 ≤ j → j < k → d % j ≢ 0) → Least d
+search zero d k two le room below = (k, two, dvd_of_mod-eq-zero k (mod-self-zero d k (omega (le, room))), below)
+search (suc fuel) d k two le room below =
+    let cases : (d % k ≡ 0) ⊎ (0 < d % k) = omega in
+    elim cases [
+      inl divides ↦ (k, two, dvd_of_mod-eq-zero k divides, below)
+    | inr not ↦
+        let at : (k < d) ⊎ (k ≡ d) = omega le in
+        let other : k < d = elim at [ inl l ↦ l | inr same ↦ absurd (omega (not, mod-self-zero d k same)) ] in
+        search fuel d (k + 1) (omega) (omega other) (omega room) (λ j low high.
+          let which : (j < k) ⊎ (j ≡ k) = omega high in
+          elim which [
+            inl lower ↦ below j low lower
+          | inr here ↦ λ rem. absurd (omega (not, ap (λ n. d % n) (sym here) ∙ rem))
+          ])
+    ]
+
+least-prime : (d : ℕ) → 2 ≤ d → (r : ℕ) × is_prime r × (r ∣ d) × (r ≤ d)
+least-prime d two =
+    let found = search d d 2 (omega) two (omega) (λ j low high. absurd (omega (low, high))) in
+    let r = found.0 in
+    let positive : 0 < d = omega two in
+    let inside : r ≤ d = le_of_dvd positive found.2 in
+    let r-pos : 0 < r = omega (found.1) in
+    let prime : is_prime r =
+      (omega (found.1), λ e in-r.
+        let low : e ≤ r = le_of_dvd r-pos in-r in
+        let in-d : e ∣ d = dvd_trans e in-r found.2 in
+        let cases : (e ≡ 0) ⊎ ((e ≡ 1) ⊎ ((2 ≤ e × e < r) ⊎ (e ≡ r))) = omega low in
+        elim cases [
+          inl none ↦
+            let zero-in : 0 ∣ r = subst (λ n. n ∣ r) none in-r in
+            absurd (omega (r-pos, eq-zero_of_zero-dvd zero-in))
+        | inr rest ↦ elim rest [
+          inl one ↦ inl one
+        | inr rest ↦ elim rest [
+          inl middle ↦ absurd (found.3 e middle.0 middle.1 (mod-eq-zero_of_dvd e in-d))
+        | inr same ↦ inr same ] ] ]) in
+    (r, prime, found.2, inside)
+
+below-root : (m e e' f : ℕ) → ((r : ℕ) → is_prime r → r ∣ m → r * r ≤ m → ⊥) → e ∣ m → 2 ≤ e → e ≤ f → e * f ≡ m → ⊥
+below-root m e e' f none in-m two le exact =
+    let found = least-prime e two in
+    let r = found.0 in
+    let square : r * r ≤ e * f = mul-le-mul found.3 (le_trans found.3 le) in
+    none r found.1 (dvd_trans r found.2 in-m) (subst (λ n. r * r ≤ n) exact square)
+
+-- A proper divisor or its cofactor is at most the square root, and so is its least prime.
+proper : (m d : ℕ) → 1 < m → ((r : ℕ) → is_prime r → r ∣ m → r * r ≤ m → ⊥) → d ∣ m → 2 ≤ d → d < m → ⊥
+proper m d big none in-m two less =
+    let c = m / d in
+    let split : d * c + m % d ≡ m = div-add-mod m d in
+    let exact : d * c ≡ m = omega (split, mod-eq-zero_of_dvd d in-m) in
+    let c-two : 2 ≤ c =
+      let cases : (c ≡ 0) ⊎ ((c ≡ 1) ⊎ (2 ≤ c)) = omega in
+      elim cases [
+        inl z ↦
+          let gone : d * c ≡ 0 = ap (λ n. d * n) z ∙ mul-zero d in
+          absurd (omega (gone, exact, big))
+      | inr rest ↦ elim rest [
+        inl o ↦
+          let same : d * c ≡ d = ap (λ n. d * n) o ∙ mul-one d in
+          absurd (omega (same, exact, less))
+      | inr t ↦ t ] ] in
+    let c-in : c ∣ m = subst (λ n. c ∣ n) exact (dvd-mul_left c d) in
+    let order : (d ≤ c) ⊎ (c ≤ d) = omega in
+    elim order [
+      inl le ↦ below-root m d d c none in-m two le exact
+    | inr ge ↦
+        let turned : c * d ≡ m = mul_comm c d ∙ exact in
+        below-root m c c d none c-in c-two ge turned
+    ]
+
+-- A number above 1 is prime if no prime whose square is at most it divides it.
+pub no-small-factor : (m : ℕ) → 1 < m → ((r : ℕ) → is_prime r → r ∣ m → r * r ≤ m → ⊥) → is_prime m
+no-small-factor m big none =
+    (big, λ d in-m.
+      let positive : 0 < m = omega big in
+      let low : d ≤ m = le_of_dvd positive in-m in
+      let cases : (d ≡ 0) ⊎ ((d ≡ 1) ⊎ ((2 ≤ d × d < m) ⊎ (d ≡ m))) = omega low in
+      elim cases [
+        inl zero-d ↦
+          let zero-in : 0 ∣ m = subst (λ n. n ∣ m) zero-d in-m in
+          absurd (omega (big, eq-zero_of_zero-dvd zero-in))
+      | inr rest ↦ elim rest [
+        inl one ↦ inl one
+      | inr rest ↦ elim rest [
+        inl middle ↦ absurd (proper m d big none in-m middle.0 middle.1)
+      | inr same ↦ inr same ] ] ])
+
+-- ---- Fermat
+
+-- n!, and the product of a list.
+abbrev pub fact : ℕ → ℕ
+fact zero = 1
+fact (suc n) = suc n * fact n
+
+abbrev prod : List ℕ → ℕ
+prod [] = 1
+prod (x ∷ rest) = x * prod rest
+
+abbrev Fresh : ℕ → List ℕ → Type 0
+Fresh x [] = Unit {0}
+Fresh x (y ∷ rest) = (x ≡ y → ⊥) × Fresh x rest
+
+abbrev Distinct : List ℕ → Type 0
+Distinct [] = Unit {0}
+Distinct (x ∷ rest) = Fresh x rest × Distinct rest
+
+abbrev Between : ℕ → List ℕ → Type 0
+Between n [] = Unit {0}
+Between n (x ∷ rest) = (1 ≤ x) × (x ≤ n) × Between n rest
+
+-- A list from 1 to n + 1 without n + 1 is a list from 1 to n.
+lower : (n : ℕ) (l : List ℕ) → Fresh (suc n) l → Between (suc n) l → Between n l
+lower n [] fresh range = tt
+lower n (y ∷ rest) fresh range =
+    let apart : y ≡ suc n → ⊥ = λ h. fresh.0 (sym h) in
+    let at : (y ≤ n) ⊎ (y ≡ suc n) = omega (range.1) in
+    let top : y ≤ n = elim at [ inl l ↦ l | inr h ↦ absurd (apart h) ] in
+    (range.0, top, lower n rest fresh.1 range.2)
+
+-- Where n + 1 is in the list: the list without it.
+abbrev Taken : ℕ → List ℕ → Type 0
+Taken n l = (rest : List ℕ) × (length l ≡ suc (length rest)) × (prod l ≡ suc n * prod rest) × Distinct rest
+    × Between n rest × ((y : ℕ) → Fresh y l → Fresh y rest)
+
+split : (n : ℕ) (l : List ℕ) → Distinct l → Between (suc n) l → Taken n l ⊎ Between n l
+split n [] distinct range = inr tt
+split n (x ∷ rest) distinct range =
+    let cases : (x ≡ suc n) ⊎ (x ≤ n) = omega (range.1) in
+    elim cases [
+      inl here ↦
+        let fresh : Fresh (suc n) rest = subst (λ v. Fresh v rest) here distinct.0 in
+        inl (rest, refl, ap (λ v. v * prod rest) here, distinct.1, lower n rest fresh range.2, λ y all. all.1)
+    | inr low ↦ elim (split n rest distinct.1 range.2) [
+        inl t ↦
+          let out = t.0 in
+          let size : length (x ∷ rest) ≡ suc (length (x ∷ out)) = ap suc t.1 in
+          let swap : x * (suc n * prod out) ≡ suc n * (x * prod out) = grind in
+          let product : prod (x ∷ rest) ≡ suc n * prod (x ∷ out) = ap (λ v. x * v) t.2 ∙ swap in
+          inl (x ∷ out, size, product, (t.5 x distinct.0, t.3), (range.0, low, t.4), λ y all. (all.0, t.5 y all.1))
+      | inr inside ↦ inr (range.0, low, inside)
+      ]
+    ]
+
+-- Distinct numbers from 1 to n are at most n, and if they are n then their product is n!.
+pub count : (n : ℕ) (l : List ℕ) → Distinct l → Between n l → length l ≤ n
+count zero [] distinct range = omega
+count zero (x ∷ rest) distinct range = absurd (omega (range.0, range.1))
+count (suc n) l distinct range =
+    elim (split n l distinct range) [
+      inl t ↦ omega (t.1, count n t.0 t.3 t.4)
+    | inr inside ↦ omega (count n l distinct inside)
+    ]
+
+full : (n : ℕ) (l : List ℕ) → Distinct l → Between n l → length l ≡ n → prod l ≡ fact n
+full zero [] distinct range long = refl
+full zero (x ∷ rest) distinct range long = absurd (omega (range.0, range.1))
+full (suc n) l distinct range long =
+    elim (split n l distinct range) [
+      inl t ↦
+        let shorter : length t.0 ≡ n = omega (t.1, long) in
+        t.2 ∙ ap (λ v. suc n * v) (full n t.0 t.3 t.4 shorter)
+    | inr inside ↦ absurd (omega (count n l distinct inside, long))
+    ]
+
+-- The multiples a i mod p for i from 1 to n.
+abbrev multiples : ℕ → ℕ → ℕ → List ℕ
+multiples a p zero = []
+multiples a p (suc n) = (a * suc n) % p ∷ multiples a p n
+
+multiples-length : (a p n : ℕ) → length (multiples a p n) ≡ n
+unfolding length
+multiples-length a p zero = refl
+multiples-length a p (suc n) = ap suc (multiples-length a p n)
+
+multiples-product : (a p n : ℕ) → prod (multiples a p n) % p ≡ (a ^ n * fact n) % p
+multiples-product a p zero =
+    let one : 1 ≡ 1 * 1 = omega in
+    ap (λ v. v % p) (one ∙ ap (λ v. v * 1) (sym (pow-zero a)))
+multiples-product a p (suc n) =
+    let head : ((a * suc n) % p) % p ≡ (a * suc n) % p = mod-mod (a * suc n) p in
+    let tail : prod (multiples a p n) % p ≡ (a ^ n * fact n) % p = multiples-product a p n in
+    let group : (a * suc n) * (a ^ n * fact n) ≡ (a ^ n * a) * (suc n * fact n) = grind in
+    let power : (a ^ n * a) * (suc n * fact n) ≡ a ^ suc n * fact (suc n) =
+      ap (λ v. v * (suc n * fact n)) (sym (pow-suc a n)) in
+    cong-mul ((a * suc n) % p) (a * suc n) (prod (multiples a p n)) (a ^ n * fact n) p head tail
+    ∙ ap (λ v. v % p) (group ∙ power)
+
+-- A prime that does not divide a or b does not divide a b.
+pub keeps-out : (p a b : ℕ) → is_prime p → (p ∣ a → ⊥) → (p ∣ b → ⊥) → p ∣ a * b → ⊥
+keeps-out p a b prime not-a not-b both = not-b (euclid-lemma p a b prime both not-a)
+
+small-not : (p k : ℕ) → 0 < k → k < p → p ∣ k → ⊥
+small-not p k positive less divides = absurd (omega (le_of_dvd positive divides, less))
+
+fact-not : (p n : ℕ) → is_prime p → n < p → p ∣ fact n → ⊥
+fact-not p zero prime less divides = small-not p 1 (omega) (prime.0) divides
+fact-not p (suc n) prime less divides =
+    keeps-out p (suc n) (fact n) prime (small-not p (suc n) (omega) less) (fact-not p n prime (omega less)) divides
+
+-- Equal remainders: the difference is divisible.
+difference : (p x y : ℕ) → x % p ≡ y % p → p ∣ x - y
+difference p x y same =
+    let px = div-add-mod x p in
+    let py = div-add-mod y p in
+    let in-x : p ∣ p * (x / p) = dvd-mul_right p (x / p) in
+    let in-y : p ∣ p * (y / p) = dvd-mul_right p (y / p) in
+    let is : p * (x / p) - p * (y / p) ≡ x - y = omega (px, py, same) in
+    subst (λ v. p ∣ v) is (dvd-sub p in-x in-y)
+
+minus-times : (x y a : ℕ) → a * x - a * y ≡ a * (x - y)
+minus-times x y a = sym (mul-sub a x y)
+
+-- a i and a j differ mod p for 1 ≤ j < i < p.
+apart : (p a i j : ℕ) → is_prime p → (p ∣ a → ⊥) → j < i → i < p → (a * i) % p ≡ (a * j) % p → ⊥
+apart p a i j prime not-a below top same =
+    let divides : p ∣ a * (i - j) = subst (λ v. p ∣ v) (minus-times i j a) (difference p (a * i) (a * j) same) in
+    keeps-out p a (i - j) prime not-a (small-not p (i - j) (omega below) (omega (below, top))) divides
+
+multiples-fresh : (p a i n : ℕ) → is_prime p → (p ∣ a → ⊥) → n < i → i < p
+    → Fresh ((a * i) % p) (multiples a p n)
+multiples-fresh p a i zero prime not-a below top = tt
+multiples-fresh p a i (suc n) prime not-a below top =
+    (λ same. apart p a i (suc n) prime not-a below top same, multiples-fresh p a i n prime not-a (omega below) top)
+
+multiples-distinct : (p a n : ℕ) → is_prime p → (p ∣ a → ⊥) → n < p → Distinct (multiples a p n)
+multiples-distinct p a zero prime not-a top = tt
+multiples-distinct p a (suc n) prime not-a top =
+    ( multiples-fresh p a (suc n) n prime not-a (omega) top
+    , multiples-distinct p a n prime not-a (omega top) )
+
+multiples-between : (p a n m : ℕ) → is_prime p → (p ∣ a → ⊥) → n < p → p ≡ suc m → Between m (multiples a p n)
+multiples-between p a zero m prime not-a top size = tt
+multiples-between p a (suc n) m prime not-a top size =
+    let positive : 0 < p = omega (prime.0) in
+    let below : (a * suc n) % p < p = mod-lt (a * suc n) positive in
+    let not-zero : (a * suc n) % p ≡ 0 → ⊥ = λ z.
+      keeps-out p a (suc n) prime not-a (small-not p (suc n) (omega) top)
+        (dvd_of_mod-eq-zero p z) in
+    let nz : ((a * suc n) % p ≡ 0) ⊎ (1 ≤ (a * suc n) % p) = omega in
+    ( elim nz [ inl z ↦ absurd (not-zero z) | inr one ↦ one ]
+    , omega (below, size)
+    , multiples-between p a n m prime not-a (omega top) size )
+
+zero-times : (x p : ℕ) → (0 * x) % p ≡ 0
+zero-times x p =
+    let none : 0 * x ≡ 0 = omega in
+    ap (λ v. v % p) none ∙ zero-mod p
+
+multiple-plus-one : (p k : ℕ) → 1 < p → (p * k + 1) % p ≡ 1
+multiple-plus-one p k big =
+    let turned : p * k + 1 ≡ 1 + p * k = omega in
+    ap (λ v. v % p) turned ∙ add-mul-mod_self_left 1 p k ∙ one-rem p big
+
+pub fermat : (p a : ℕ) → is_prime p → (p ∣ a → ⊥) → (a ^ (p - 1)) % p ≡ 1
+fermat p a prime not-a =
+    let m = p - 1 in
+    let size : p ≡ suc m = omega (prime.0) in
+    let top : m < p = omega (size) in
+    let l = multiples a p m in
+    let whole : prod l ≡ fact m =
+      full m l (multiples-distinct p a m prime not-a top) (multiples-between p a m m prime not-a top size)
+        (multiples-length a p m) in
+    let congruent : (a ^ m * fact m) % p ≡ fact m % p =
+      sym (multiples-product a p m) ∙ ap (λ v. v % p) whole in
+    let out : p ∣ a ^ m * fact m - 1 * fact m =
+      let one : 1 * fact m ≡ fact m = omega in
+      difference p (a ^ m * fact m) (1 * fact m) (congruent ∙ ap (λ v. v % p) (sym one)) in
+    let turned : a ^ m * fact m - 1 * fact m ≡ fact m * (a ^ m - 1) =
+      let left : a ^ m * fact m ≡ fact m * a ^ m = mul_comm (a ^ m) (fact m) in
+      let right : 1 * fact m ≡ fact m * 1 = mul_comm 1 (fact m) in
+      ap (λ v. v - 1 * fact m) left ∙ ap (λ v. fact m * a ^ m - v) right ∙ minus-times (a ^ m) 1 (fact m) in
+    let divides : p ∣ a ^ m - 1 =
+      euclid-lemma p (fact m) (a ^ m - 1) prime (subst (λ v. p ∣ v) turned out) (fact-not p m prime top) in
+    let positive : 0 < a ^ m =
+      let none : a ^ m ≡ 0 → ⊥ = λ z.
+        let gone : a ^ m % p ≡ 0 = ap (λ v. v % p) z ∙ zero-mod p in
+        let zero-fact : fact m % p ≡ 0 =
+          sym congruent ∙ ap (λ v. (v * fact m) % p) z ∙ zero-times (fact m) p in
+        fact-not p m prime top (dvd_of_mod-eq-zero p zero-fact) in
+      let cases : (a ^ m ≡ 0) ⊎ (0 < a ^ m) = omega in
+      elim cases [ inl z ↦ absurd (none z) | inr some ↦ some ] in
+    let back : a ^ m ≡ p * ((a ^ m - 1) / p) + 1 =
+      let exact = div-add-mod (a ^ m - 1) p in
+      omega (exact, mod-eq-zero_of_dvd p divides, positive) in
+    ap (λ v. v % p) back ∙ multiple-plus-one p ((a ^ m - 1) / p) (prime.0)
+
+-- ---- Pocklington
+
+-- a^e mod m for the exponent that the bits write, most significant first, after a^k in r.
+abbrev pub pmod : ℕ → ℕ → List ℕ → ℕ → ℕ
+pmod a m [] r = r
+pmod a m (b ∷ bits) r = pmod a m bits ((r * r * a ^ b) % m)
+
+abbrev pub bits-value : List ℕ → ℕ → ℕ
+bits-value [] k = k
+bits-value (b ∷ bits) k = bits-value bits (k + k + b)
+
+pmod-is : (a m : ℕ) (bits : List ℕ) (r k : ℕ) → r ≡ a ^ k % m → pmod a m bits r ≡ a ^ bits-value bits k % m
+pmod-is a m [] r k is = is
+pmod-is a m (b ∷ bits) r k is =
+    let here : r % m ≡ (a ^ k) % m = ap (λ v. v % m) is ∙ mod-mod (a ^ k) m in
+    let square : (r * r) % m ≡ (a ^ k * a ^ k) % m = cong-mul r (a ^ k) r (a ^ k) m here here in
+    let times : (r * r * a ^ b) % m ≡ (a ^ k * a ^ k * a ^ b) % m =
+      cong-mul (r * r) (a ^ k * a ^ k) (a ^ b) (a ^ b) m square refl in
+    let join : a ^ k * a ^ k * a ^ b ≡ a ^ (k + k + b) =
+      sym (pow-add a (k + k) b ∙ ap (λ v. v * a ^ b) (pow-add a k k)) in
+    pmod-is a m bits ((r * r * a ^ b) % m) (k + k + b) (times ∙ ap (λ v. v % m) join)
+
+-- The power that pmod computes, from 1.
+pub power-is : (a m e : ℕ) (bits : List ℕ) → 1 < m → bits-value bits 0 ≡ e → pmod a m bits 1 ≡ a ^ e % m
+power-is a m e bits big exponent =
+    let start : 1 ≡ a ^ 0 % m = sym (ap (λ v. v % m) (pow-zero a) ∙ one-rem m big) in
+    pmod-is a m bits 1 0 start ∙ ap (λ n. a ^ n % m) exponent
+
+-- One prime factor q of m - 1 also divides r - 1 for every prime r that divides m.
+pub order-factor : (m a c q u r : ℕ) → 1 < m → is_prime r → r ∣ m → is_prime q → m - 1 ≡ q * c
+    → (a ^ (m - 1)) % m ≡ 1 → (((a ^ c) % m + (m - 1)) * u) % m ≡ 1 → q ∣ r - 1
+order-factor m a c q u r big prime in-m q-prime size whole witness =
+    let r-big : 1 < r = prime.0 in
+    let full : (a ^ (m - 1)) % r ≡ 1 =
+      sym (mod-mod_of_dvd r (a ^ (m - 1)) in-m) ∙ ap (λ v. v % r) whole ∙ one-rem r r-big in
+    let not-a : r ∣ a → ⊥ = λ in-a.
+      let e = m - 1 in
+      let more : e ≡ suc (e - 1) = omega (big) in
+      let in-power : r ∣ a ^ e =
+        subst (λ v. r ∣ v) (sym (ap (λ n. a ^ n) more ∙ pow-suc a (e - 1)))
+          (dvd_trans r in-a (dvd-mul_left a (a ^ (e - 1)))) in
+      let gone : (a ^ e) % r ≡ 0 = mod-eq-zero_of_dvd r in-power in
+      absurd (omega (sym gone ∙ full)) in
+    let small : (a ^ (r - 1)) % r ≡ 1 = fermat r a prime not-a in
+    let found = common a r (m - 1) (r - 1) r-big full small in
+    let g = found.0 in
+    let cases : (g % q ≡ 0) ⊎ (0 < g % q) = omega in
+    elim cases [
+      inl divides ↦ dvd_trans q (dvd_of_mod-eq-zero q divides) found.2
+    | inr not ↦
+        let apart : Coprime q g = λ k in-q in-g.
+          elim (q-prime.1 k in-q) [
+            inl one ↦ one
+          | inr same ↦
+              let q-in : q ∣ g = subst (λ n. n ∣ g) same in-g in
+              absurd (omega (not, mod-eq-zero_of_dvd q q-in))
+          ] in
+        let in-product : g ∣ q * c = subst (λ v. g ∣ v) size found.1 in
+        let in-c : g ∣ c = dvd_of_Coprime q g c apart in-product in
+        let exact : g * (c / g) ≡ c = mul-div_cancel' g in-c in
+        let at-c : (a ^ c) % r ≡ 1 =
+          ap (λ n. a ^ n % r) (sym exact) ∙ pow-multiple a g (c / g) r r-big found.3 in
+        let x = (a ^ c) % m + (m - 1) in
+        let x-zero : x % r ≡ 0 =
+          let inner : ((a ^ c) % m) % r ≡ 1 = mod-mod_of_dvd r (a ^ c) in-m ∙ at-c in
+          let outer : x % r ≡ (((a ^ c) % m) % r + (m - 1) % r) % r = add-mod ((a ^ c) % m) (m - 1) r in
+          let joined : (1 + (m - 1) % r) % r ≡ (1 + (m - 1)) % r = add-mod-mod 1 (m - 1) r in
+          let whole-m : 1 + (m - 1) ≡ m = omega (big) in
+          outer ∙ ap (λ v. (v + (m - 1) % r) % r) inner ∙ joined ∙ ap (λ v. v % r) whole-m
+          ∙ mod-eq-zero_of_dvd r in-m in
+        let product-zero : (x * u) % r ≡ 0 =
+          mul-mod x u r ∙ ap (λ v. v * (u % r) % r) x-zero ∙ zero-times (u % r) r in
+        let product-one : (x * u) % r ≡ 1 =
+          sym (mod-mod_of_dvd r (x * u) in-m) ∙ ap (λ v. v % r) witness ∙ one-rem r r-big in
+        absurd (omega (sym product-zero ∙ product-one))
+    ]
+
+-- A prime does not divide another prime.
+pub other-prime : (q s : ℕ) → is_prime q → is_prime s → (s ≡ q → ⊥) → s ∣ q → ⊥
+other-prime q s q-prime s-prime apart in-q =
+    elim (q-prime.1 s in-q) [
+      inl one ↦ absurd (omega (s-prime.0, one))
+    | inr same ↦ apart same
+    ]
+
+-- If q and the prime s divide n, and s does not divide q, then q s divides n.
+pub both-divide : (q s n : ℕ) → is_prime s → (s ∣ q → ⊥) → q ∣ n → s ∣ n → q * s ∣ n
+both-divide q s n s-prime not-s in-q in-s =
+    let t = n / q in
+    let exact : q * t ≡ n = mul-div_cancel' q in-q in
+    let in-t : s ∣ t = euclid-lemma s q t s-prime (subst (λ v. s ∣ v) (sym exact) in-s) not-s in
+    subst (λ v. q * s ∣ v) exact (mul-dvd-mul_left s q in-t)
+
+-- Pocklington: if every prime r that divides m is 1 mod F, and F F is at least m, then m is prime.
+pub pocklington : (m f : ℕ) → 1 < m → m ≤ f * f → 0 < f → ((r : ℕ) → is_prime r → r ∣ m → f ∣ r - 1) → is_prime m
+pocklington m f big enough positive each =
+    no-small-factor m big (λ r prime in-m small.
+      let above : f ∣ r - 1 = each r prime in-m in
+      let low : f ≤ r - 1 = le_of_dvd (omega (prime.0)) above in
+      let more : f + 1 ≤ r = omega (low, prime.0) in
+      let square : (f + 1) * (f + 1) ≤ r * r = mul-le-mul more more in
+      let grown : f * f + (f + f + 1) ≡ (f + 1) * (f + 1) = grind in
+      absurd (omega (square, grown, small, enough, positive)))
+
+-- ---- Trial division, for the small primes
+
+-- How many of 2 to n + 1 divide m.
+abbrev pub divisors : ℕ → ℕ → ℕ
+divisors m zero = 0
+divisors m (suc n) = (1 - m % (n + 2)) + divisors m n
+
+none-divides : (m n j : ℕ) → divisors m n ≡ 0 → 2 ≤ j → j ≤ n + 1 → m % j ≢ 0
+none-divides m zero j clear two high = absurd (omega (two, high))
+none-divides m (suc n) j clear two high =
+    let cases : (j ≤ n + 1) ⊎ (j ≡ n + 2) = omega high in
+    elim cases [
+      inl low ↦ none-divides m n j (omega clear) two low
+    | inr here ↦ λ gone.
+        let at : m % (n + 2) ≡ 0 = ap (λ v. m % v) (sym here) ∙ gone in
+        absurd (omega (clear, at))
+    ]
+
+pub small-prime : (m n : ℕ) → 1 < m → m < (n + 2) * (n + 2) → divisors m n ≡ 0 → is_prime m
+small-prime m n big room clear =
+    no-small-factor m big (λ r prime in-m square.
+      let cases : (r ≤ n + 1) ⊎ (n + 2 ≤ r) = omega in
+      elim cases [
+        inl low ↦ none-divides m n r clear (omega (prime.0)) low (mod-eq-zero_of_dvd r in-m)
+      | inr high ↦
+          let large : (n + 2) * (n + 2) ≤ r * r = mul-le-mul high high in
+          absurd (omega (large, square, room))
+      ])
+
+-- ---- Inverses
+
+-- Fermat: z^(m - 2) is the inverse of z modulo a prime m.
+pub inverse : (m z : ℕ) → is_prime m → 0 < z → z < m → ((z ^ (m - 2) % m) * z) % m ≡ 1
+inverse m z prime positive less =
+    let big : 1 < m = prime.0 in
+    let e = m - 2 in
+    let whole : (z ^ (m - 1)) % m ≡ 1 = fermat m z prime (small-not m z positive less) in
+    let step : m - 1 ≡ suc e = omega (big) in
+    let drop : ((z ^ e % m) * z) % m ≡ (z ^ e * z) % m =
+      cong-mul (z ^ e % m) (z ^ e) z z m (mod-mod (z ^ e) m) refl in
+    drop ∙ ap (λ v. v % m) (sym (pow-suc z e)) ∙ ap (λ n. z ^ n % m) (sym step) ∙ whole
+
+-- Multiplying x i by z gives x back where i is the inverse of z.
+pub cancels : (x i z m : ℕ) → 1 < m → x < m → (i * z) % m ≡ 1 → (((x * i) % m) * z) % m ≡ x
+cancels x i z m big less unit =
+    let drop : (((x * i) % m) * z) % m ≡ ((x * i) * z) % m =
+      cong-mul ((x * i) % m) (x * i) z z m (mod-mod (x * i) m) refl in
+    let group : (x * i) * z ≡ x * (i * z) = grind in
+    let one : 1 % m ≡ 1 = one-rem m big in
+    let same : (x * (i * z)) % m ≡ (x * 1) % m = cong-mul x x (i * z) 1 m refl (unit ∙ sym one) in
+    let plain : x * 1 ≡ x = mul-one x in
+    drop ∙ ap (λ v. v % m) group ∙ same ∙ ap (λ v. v % m) plain ∙ mod-eq_of_lt less

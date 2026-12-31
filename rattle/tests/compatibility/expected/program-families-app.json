@@ -1,0 +1,56 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "app": {
+   "app": [
+    "Heap-impl-Drop-drop",
+    "Inline-impl-Drop-drop",
+    "OnHeap-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Depth-for-OnHeap-T-depth",
+    "impl-Store-for-Heap-map",
+    "impl-Store-for-Heap-newer",
+    "impl-Store-for-Heap-peek",
+    "impl-Store-for-Heap-put",
+    "impl-Store-for-Inline-map",
+    "impl-Store-for-Inline-newer",
+    "impl-Store-for-Inline-peek",
+    "impl-Store-for-Inline-put",
+    "main"
+   ],
+   "store": [
+    "file-path-0",
+    "impl-Depth-for-T-depth",
+    "impl-Depth-for-u8-depth",
+    "put_twice",
+    "replace",
+    "through",
+    "through-closure-1",
+    "through-closure-1-Fn",
+    "through-closure-1-Fn-call"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`store`, `app`"
+ ],
+ "proved_run": {
+  "status": 7,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 7,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "db2340c44d2518389df02ccbd056082062485994d0ded042a15752028d39f030"
+}

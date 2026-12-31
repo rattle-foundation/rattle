@@ -1,0 +1,17 @@
+#![dialect(Rust)]
+
+fn main() {
+    let squares: Vec<u64> = (1..=10).map(|n| n * n).filter(|n| n % 2 == 1).collect();
+    println!("{:?}", squares);
+    let total: u64 = squares.iter().sum();
+    let longest = ["a", "ccc", "bb"].iter().max_by_key(|w| w.len()).unwrap();
+    println!("{total} {longest}");
+    for (i, (a, b)) in squares.iter().zip(squares.iter().skip(1)).enumerate().take(3) {
+        println!("{i}: {a} {b}");
+    }
+    let folded = squares.iter().rev().fold(String::new(), |acc, n| acc + &n.to_string() + " ");
+    println!("{folded}");
+    let mut seen = 0;
+    squares.windows(2).for_each(|pair| seen += pair[1] - pair[0]);
+    println!("{seen} {:?} {}", squares.iter().position(|&n| n == 25), squares.iter().any(|&n| n > 80));
+}

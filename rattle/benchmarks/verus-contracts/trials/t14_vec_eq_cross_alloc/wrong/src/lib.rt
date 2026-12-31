@@ -1,0 +1,16 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use std::alloc::Allocator;
+use std::vec::Vec;
+
+ghost { from Rattle.core.specs.Traits.Cmp use list_eq };
+
+pub fn vec_eq_cross_alloc<T: PartialEq, A1: Allocator, A2: Allocator>(
+    left: &Vec<T, A1>,
+    right: &Vec<T, A2>,
+) -> bool
+    ensures { result ≡ list_eq T-PartialEq.eq left.now right.now }
+{
+    left.len() == right.len()
+}

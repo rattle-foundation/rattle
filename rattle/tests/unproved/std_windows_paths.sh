@@ -7,7 +7,7 @@
 #  * for `--target x86_64-windows`, std with the twins compiles, and the test program (which uses `Prefix`, that only the
 #    Windows `std::path` has) compiles against it, while for Linux it does not;
 #  * the twins are plain code that calls nothing of Windows, so they run here: std is built a third time, for Linux,
-#    with each twin in the place of the Linux file that it replaces (and the working directory of `absolute` a constant), and `std_windows_paths/main.rt` is linked against
+#    with each twin in the place of the Linux file that it replaces (and `absolute` without its call of Windows), and `std_windows_paths/main.rt` is linked against
 #    that and run. It answers every line of `cases.txt` and compares them with `expected.txt` (Rust's own answers on
 #    Windows, made by `table.rs`), then runs its own checks. The twins are compared with Rust, not with this script.
 set -euo pipefail
@@ -54,12 +54,12 @@ for twin in "${twins[@]}"; do
     rm "pruned/std/src/$twin"
     mv "twin/std/src/$twin" "twin/std/src/${twin%.windows.rt}.rt"
 done
-# The one change to a twin: `absolute` asks `working_dir` for the working directory, which on Linux is a path that the
-# twin does not read as absolute. Here it is the directory that `table.rs` set when it wrote expected.txt.
+# The one change to a twin: `absolute` asks Windows (`full_path`), which Linux has not. No case here asks for it:
+# tests/windows/std_against_rust compares it with Rust's on Windows.
 queries=twin/std/src/path/queries.rt
-grep -q '^    env::current_dir()$' "$queries" || { echo "queries.windows.rt has no working_dir to replace"; exit 1; }
-sed -i 's|^    env::current_dir()$|    Ok(PathBuf::from("C:\\\\work\\\\dir"))|' "$queries"
-grep -qF 'C:\\work\\dir' "$queries" || { echo "the working directory was not replaced"; exit 1; }
+grep -q '^    crate::os::windows::paths::absolute_name' "$queries" || { echo "queries.windows.rt has no full_path to replace"; exit 1; }
+sed -i 's|^    crate::os::windows::paths::absolute_name.*$|    Err(Error::with_message(message!(Unsupported, "no Windows here")))|' "$queries"
+grep -qF 'no Windows here' "$queries" || { echo "full_path was not replaced"; exit 1; }
 
 # std() COPY NAME [OPTION...] builds std from COPY, and writes the files NAME.interface, NAME.codegen-interface and NAME.object.
 std() {

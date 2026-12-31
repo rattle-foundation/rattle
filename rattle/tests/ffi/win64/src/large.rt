@@ -1,0 +1,69 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Large results where the adapter's frame is a page or more: a result of 8192 bytes, and one of 64 bytes beside an
+// argument of 4096 bytes. One of 64 bytes alone has a small frame. large.c has the C side.
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Mid { pub w: [u64; 8] }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Page { pub w: [u64; 512] }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Big { pub w: [u64; 1024] }
+
+unsafe extern "win64" {
+    safe fn make_mid(seed: u64) -> Mid;
+    safe fn make_big(seed: u64) -> Big;
+    safe fn make_mid_beside(page: Page, seed: u64) -> Mid;
+}
+
+#[unsafe(no_mangle)]
+pub extern "win64" fn r_make_big(seed: u64) -> Big {
+    let mut r = Big { w: [0; 1024] };
+    let mut i = 0;
+    while i < 1024 { r.w[i] = seed + i as u64; i += 1; }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub extern "win64" fn r_make_mid_beside(page: Page, seed: u64) -> Mid {
+    let mut r = Mid { w: [0; 8] };
+    let mut i = 0;
+    while i < 8 { r.w[i] = seed + page.w[64 * i] + page.w[511 - i]; i += 1; }
+    r
+}
+
+fn counted_from(words: &[u64], seed: u64) -> bool {
+    let mut i = 0;
+    while i < words.len() {
+        if words[i] != seed + i as u64 { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub fn run(failures: &mut u32) {
+    if !counted_from(&make_mid(3).w, 3) { println!("Rattle: make_mid: wrong"); *failures += 1; }
+    if !counted_from(&make_big(7).w, 7) { println!("Rattle: make_big: wrong"); *failures += 1; }
+    // Through a pointer, the adapter also has to keep the callee's address through the probe of its frame.
+    let pointer: extern "win64" fn(u64) -> Big = std::hint::black_box(make_big);
+    if !counted_from(&pointer(11).w, 11) { println!("Rattle: make_big by pointer: wrong"); *failures += 1; }
+    let pointer: extern "win64" fn(u64) -> Big = std::hint::black_box(r_make_big);
+    if !counted_from(&pointer(13).w, 13) { println!("Rattle: r_make_big by pointer: wrong"); *failures += 1; }
+    let mut page = Page { w: [0; 512] };
+    let mut i = 0;
+    while i < 512 { page.w[i] = 3 * i as u64; i += 1; }
+    let mid = make_mid_beside(page, 9);
+    let mut j = 0;
+    while j < 8 {
+        if mid.w[j] != 9 + page.w[64 * j] + page.w[511 - j] {
+            println!("Rattle: make_mid_beside: word {} is wrong", j);
+            *failures += 1;
+            break;
+        }
+        j += 1;
+    }
+}

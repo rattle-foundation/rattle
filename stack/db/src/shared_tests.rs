@@ -91,11 +91,9 @@ fn what_a_transaction_does_and_a_rollback_undoes_is_what_a_plain_model_says_and_
                     _ => false,
                 };
                 assert_eq!(done.is_ok(), fine, "step {step}");
-                if fine {
-                    if let [key] = hit.as_slice() {
-                        let value = working.remove(key).unwrap();
-                        working.insert(7, value);
-                    }
+                if let (true, [key]) = (fine, hit.as_slice()) {
+                    let value = working.remove(key).unwrap();
+                    working.insert(7, value);
                 }
             }
             7 => {
@@ -117,7 +115,10 @@ fn what_a_transaction_does_and_a_rollback_undoes_is_what_a_plain_model_says_and_
         }
         // A reader that opens the file sees what committed, never more.
         if step % 11 == 0 {
-            let mut reader = Database::open(&path).unwrap();
+            // (a copy of the file: the writer has the file itself open)
+            let copy = path.with_extension("reader");
+            fs::copy(&path, &copy).unwrap();
+            let mut reader = Database::open(&copy).unwrap();
             assert_eq!(all(&mut reader), committed.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>(), "step {step}: the reader");
         }
     }

@@ -10,8 +10,10 @@ Run: python3 -m unittest discover -s tests -v
 
 import hashlib
 import json
+import os
 import shutil
 import socket
+import stat
 import tempfile
 import unittest
 import urllib.error
@@ -73,6 +75,58 @@ class VendorTests(unittest.TestCase):
 
     def snippet(self, out):
         return json.loads(out)["packages"]
+
+    def test_the_printed_entry_keeps_the_address_that_the_build_compares(self):
+        write_program(self.prog, {"http": {**self.file_entry("http"), "from": "github.com/someone/http"}})
+        out, _ = self.vendor()
+        self.assertEqual(self.snippet(out)["http"]["from"], "github.com/someone/http")
+
+    def test_a_read_only_file_does_not_leave_half_a_folder(self):
+        write_program(self.prog, {"http": self.file_entry("http"), "core": self.file_entry("core")})
+        self.vendor()
+        edited, dropped = (self.prog / "vendor" / name / "src" / "lib.rt" for name in ("http", "core"))
+        edited.write_text("edited\n")
+        for path in (edited, dropped):
+            path.chmod(stat.S_IREAD)
+        write_program(self.prog, {"http": self.file_entry("http")})
+        real = os.unlink
+
+        def as_on_windows(path, *args, **kwargs):  # which removes no read-only file
+            if not os.stat(path, dir_fd=kwargs.get("dir_fd"), follow_symlinks=False).st_mode & stat.S_IWRITE:
+                raise PermissionError(13, "Access is denied", str(path))
+            real(path, *args, **kwargs)
+
+        with mock.patch.object(os, "unlink", as_on_windows):
+            self.vendor()
+        self.assertEqual(edited.read_text(), "pub fn f() {}\n")
+        self.assertFalse(dropped.parents[1].exists())
+
+    def test_a_file_that_is_held_for_a_moment_is_read_again(self):
+        write_program(self.prog, {"http": self.file_entry("http")})
+        self.vendor()
+        real, held = Path.read_bytes, [3]
+
+        def read_bytes(path):
+            if held[0]:
+                held[0] -= 1
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        with mock.patch.object(Path, "read_bytes", read_bytes), mock.patch.object(cargo_rattle.time, "sleep"):
+            _out, err = self.vendor()
+        self.assertEqual(held, [0], err)
+        self.assertIn("unchanged http", err)
+
+    def test_what_a_build_fetched_is_taken_after_its_sum_is_checked(self):
+        write_program(self.prog, {"http": self.https_entry("http")})
+        fetched = self.prog / "target" / "packages" / "http-0.1.0.zip"
+        fetched.parent.mkdir(parents=True)
+        fetched.write_bytes(b"not what the entry names")
+        _, err = self.vendor("--offline", code=1)
+        self.assertIn("--offline", err)
+        shutil.copy(self.cache / fetched.name, fetched)
+        self.vendor("--offline")
+        self.assertTrue((self.prog / "vendor" / "http" / "Rattle.json").is_file())
 
     def test_every_package_is_copied_into_its_folder_and_the_paths_are_printed(self):
         write_program(self.prog, {
@@ -141,6 +195,18 @@ class VendorTests(unittest.TestCase):
         self.assertIn("http: could not download https://example.org/http-0.1.0.zip", err)
         self.assertFalse((self.prog / "vendor").exists())
         self.assertEqual(out, "")
+
+    def test_a_failed_download_names_its_url_once(self):
+        write_program(self.prog, {"http": self.https_entry("http")})
+
+        def fail(url, most, missing_ok=False):
+            raise cargo_rattle.Refusal("dl-status", "%s answered 404" % cargo_rattle.q(url, 80))
+
+        with mock.patch.object(cargo_rattle, "fetch", fail), _cwd(self.prog):
+            code, _, err = run_cargo_rattle("vendor")
+        self.assertEqual(code, 1)
+        self.assertIn("could not download https://example.org/http-0.1.0.zip: answered 404", err)
+        self.assertEqual(err.count("example.org/http-0.1.0.zip"), 1, err)
 
     def test_offline_without_the_archive_is_refused_and_writes_nothing(self):
         write_program(self.prog, {"http": self.https_entry("http"),
@@ -294,6 +360,21 @@ class VendorTests(unittest.TestCase):
         self.vendor("--no-delete")
         self.assertTrue((self.prog / "vendor" / "mine" / "Rattle.json").is_file())
 
+    def test_a_folder_that_cargo_vendor_wrote_is_neither_replaced_nor_removed(self):
+        write_program(self.prog, {"http": self.file_entry("http")})
+        for name in ("http", "serde"):
+            folder = self.prog / "vendor" / name
+            folder.mkdir(parents=True)
+            (folder / "Cargo.toml").write_text('[package]\nname = "%s"\n' % name)
+            (folder / ".cargo-checksum.json").write_text('{"files":{},"package":"00"}')
+        _, err = self.vendor(code=1)
+        self.assertIn("was not written by `cargo rattle vendor`", err)
+        self.assertTrue((self.prog / "vendor" / "http" / "Cargo.toml").is_file())
+        write_program(self.prog, {"core": self.file_entry("core")})
+        _, err = self.vendor()
+        for name in ("http", "serde"):
+            self.assertTrue((self.prog / "vendor" / name / "Cargo.toml").is_file(), err)
+
     def test_a_folder_whose_checksum_file_names_another_archive_is_updated(self):
         write_program(self.prog, {"http": self.file_entry("http")})
         self.vendor()
@@ -343,6 +424,12 @@ class VendorTests(unittest.TestCase):
     def test_a_missing_manifest_is_refused(self):
         _, err = self.vendor(code=1)
         self.assertIn("there is no Rattle.json in this folder", err)
+
+    def test_with_nothing_to_vendor_it_is_said_and_nothing_is_to_be_changed(self):
+        write_program(self.prog, {"mine": {"version": "0.1.0", "path": "../mine"}})
+        _out, err = self.vendor()
+        self.assertIn("nothing to vendor", err)
+        self.assertNotIn("in place of", err)
 
     def test_metadata_reads_the_vendored_packages_from_their_folders(self):
         write_program(self.prog, {"http": self.file_entry("http", requires={"core": "0.1.0"}),

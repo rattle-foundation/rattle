@@ -82,6 +82,13 @@ impl Iterator for EncodeUtf16<'_> {
         self.low = low;
         Some(first)
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        // A unit takes three bytes at most, and four bytes make two units.
+        let len = self.rest.as_str().len();
+        let kept = if self.low.is_some() { 1usize } else { 0 };
+        (len.div_ceil(3).saturating_add(kept), Some(len.saturating_add(kept)))
+    }
 }
 
 impl FusedIterator for EncodeUtf16<'_> {}
@@ -121,7 +128,7 @@ impl Iterator for Escapes<'_> {
         if self.current.len() == 0 {
             let character = self.rest.next()?;
             self.current = match self.style {
-                Style::Debug => character.escape_debug_inside(),
+                Style::Debug => character.escape_debug(),
                 Style::Default => character.escape_default(),
                 Style::Unicode => character.escape_unicode(),
             };

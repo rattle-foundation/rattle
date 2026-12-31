@@ -1,0 +1,192 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- 'by_bits (reify atom) refl' proves equations of AND, OR and XOR over any
+-- words. 'by_bits_below w (reify atom) fits refl' also reads the complement
+-- '2 ^ w - 1 - x', for words below '2 ^ w'. The same LRAT proof serves every
+-- bit. It has a row for each choice of that bit in the distinct words, so
+-- eight rows for three words.
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌-◌, ◌<◌, ◌^◌
+from native.Bits use
+    bit_and-le_left, bit_not_of_lt, bit_or-lt-two-pow, bit_xor-lt-two-pow, eq_of_test_bit-eq,
+    eq_of_test_bit-eq_of_lt, test_bit, test_bit-bit_and, test_bit-bit_not, test_bit-bit_or,
+    test_bit-bit_xor, two-pow-pos, zero-test_bit
+from native.Bool use ltb-eq-true_iff
+from std.Bool use Bool, and-eq-true_iff, beq, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], length, length-map, map, ◌∷◌
+from std.Lrat.Decide use Function, agrees, decide
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub data Expr : Type 0 where
+  atom : ℕ → Expr
+  empty : Expr
+  complement : Expr → Expr
+  band bor bxor : Expr → Expr → Expr
+
+abbrev word : List ℕ → ℕ → ℕ
+word [] i = zero
+word (a ∷ rest) zero = a
+word (a ∷ rest) (suc i) = word rest i
+
+-- 'ones' is the word whose digits are all set.
+abbrev pub run : ℕ → List ℕ → Expr → ℕ
+run ones env (atom i) = word env i
+run ones env empty = 0
+run ones env (complement p) = ones - run ones env p
+run ones env (band p q) = bit_and (run ones env p) (run ones env q)
+run ones env (bor p q) = bit_or (run ones env p) (run ones env q)
+run ones env (bxor p q) = bit_xor (run ones env p) (run ones env q)
+
+abbrev input : List Bool → ℕ → Bool
+input [] i = false
+input (x ∷ xs) zero = x
+input (x ∷ xs) (suc i) = input xs i
+
+abbrev digit : Expr → Function
+digit (atom i) xs = input xs i
+digit empty xs = false
+digit (complement p) xs = not (digit p xs)
+digit (band p q) xs = digit p xs && digit q xs
+digit (bor p q) xs = digit p xs || digit q xs
+digit (bxor p q) xs = not (beq (digit p xs) (digit q xs))
+
+abbrev plain : Expr → Bool
+plain (atom i) = true
+plain empty = true
+plain (complement p) = false
+plain (band p q) = plain p && plain q
+plain (bor p q) = plain p && plain q
+plain (bxor p q) = plain p && plain q
+
+abbrev pub Equation : ℕ → ℕ → ℕ → Type 0
+Equation ones a b = (env : List ℕ) × (p q : Expr) × (run ones env p ≡ a) × (run ones env q ≡ b)
+
+abbrev pub agree : {ones a b : ℕ} → Equation ones a b → Bool
+agree e = agrees (length e.0) (digit e.1) (digit e.2)
+
+abbrev pub check : {a b : ℕ} → Equation 0 a b → Bool
+check e = (plain e.1 && plain e.2) && agree e
+
+abbrev pub Below : ℕ → List ℕ → Type 0
+Below w [] = Unit
+Below w (a ∷ rest) = (a < 2 ^ w) × Below w rest
+
+both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both a b h = (and-eq-true_iff a b).0 h
+
+mod _ (env : List ℕ) (i : ℕ) where
+  abbrev bits : List Bool
+  bits = map (λ a. test_bit a i) env
+
+  read : (xs : List ℕ) (j : ℕ) → test_bit (word xs j) i ≡ input (map (λ a. test_bit a i) xs) j
+  read [] j = zero-test_bit i
+  read (a ∷ xs) zero = refl
+  read (a ∷ xs) (suc j) = read xs j
+
+  decided :
+      (p q : Expr) → agrees (length env) (digit p) (digit q) ≡ true → digit p bits ≡ digit q bits
+  decided p q h =
+      decide (digit p) (digit q) bits
+        (ap (λ n. agrees n (digit p) (digit q)) (length-map env λ a. test_bit a i) ∙ h)
+
+  correct : (e : Expr) → plain e ≡ true → test_bit (run 0 env e) i ≡ digit e bits
+  correct (atom j) h = read env j
+  correct empty h = zero-test_bit i
+  correct (complement p) h = absurd (false≢true h)
+  correct (band p q) h =
+      let ok = both (plain p) (plain q) h in
+      test_bit-bit_and (run 0 env p) (run 0 env q) i ∙ ap₂ ◌&&◌ (correct p ok.0) (correct q ok.1)
+  correct (bor p q) h =
+      let ok = both (plain p) (plain q) h in
+      test_bit-bit_or (run 0 env p) (run 0 env q) i ∙ ap₂ ◌||◌ (correct p ok.0) (correct q ok.1)
+  correct (bxor p q) h =
+      let ok = both (plain p) (plain q) h in
+      test_bit-bit_xor (run 0 env p) (run 0 env q) i
+      ∙ ap₂ (λ a b. not (beq a b)) (correct p ok.0) (correct q ok.1)
+
+pub by_bits : {a b : ℕ} (e : Equation 0 a b) → check e ≡ true → a ≡ b
+by_bits e h =
+    let ok = both (plain e.1 && plain e.2) (agree e) h in
+    let simple = both (plain e.1) (plain e.2) ok.0 in
+    sym e.3
+    ∙ (eq_of_test_bit-eq _ _ λ i.
+        correct e.0 i e.1 simple.0 ∙ decided e.0 i e.1 e.2 ok.1 ∙ sym (correct e.0 i e.2 simple.1))
+    ∙ e.4
+
+-- Below '2 ^ w' only the digits under 'w' count, so there is a complement.
+mod _ (w : ℕ) (env : List ℕ) (fits : Below w env) where
+  abbrev ones : ℕ
+  ones = 2 ^ w - 1
+
+  word_fits : (xs : List ℕ) → Below w xs → (j : ℕ) → word xs j < 2 ^ w
+  word_fits [] h j = two-pow-pos w
+  word_fits (a ∷ xs) h zero = h.0
+  word_fits (a ∷ xs) h (suc j) = word_fits xs h.1 j
+
+  run_fits : (e : Expr) → run ones env e < 2 ^ w
+  run_fits (atom j) = word_fits env fits j
+  run_fits empty = two-pow-pos w
+  run_fits (complement p) = omega (two-pow-pos w)
+  run_fits (band p q) = omega (bit_and-le_left (run ones env p) (run ones env q), run_fits p)
+  run_fits (bor p q) = bit_or-lt-two-pow w _ _ (run_fits p) (run_fits q)
+  run_fits (bxor p q) = bit_xor-lt-two-pow w _ _ (run_fits p) (run_fits q)
+
+  correct_below : (i : ℕ) → i < w → (e : Expr) → test_bit (run ones env e) i ≡ digit e (bits env i)
+  correct_below i inside (atom j) = read env i env j
+  correct_below i inside empty = zero-test_bit i
+  correct_below i inside (complement p) =
+      ap (λ x. test_bit x i) (sym (bit_not_of_lt w (run ones env p) (run_fits p)))
+      ∙ test_bit-bit_not w (run ones env p) i
+      ∙ ap₂ (λ a b. a && not b) ((ltb-eq-true_iff i w).1 inside) (correct_below i inside p)
+  correct_below i inside (band p q) =
+      test_bit-bit_and (run ones env p) (run ones env q) i
+      ∙ ap₂ ◌&&◌ (correct_below i inside p) (correct_below i inside q)
+  correct_below i inside (bor p q) =
+      test_bit-bit_or (run ones env p) (run ones env q) i
+      ∙ ap₂ ◌||◌ (correct_below i inside p) (correct_below i inside q)
+  correct_below i inside (bxor p q) =
+      test_bit-bit_xor (run ones env p) (run ones env q) i
+      ∙ ap₂ (λ a b. not (beq a b)) (correct_below i inside p) (correct_below i inside q)
+
+pub by_bits_below :
+    (w : ℕ) {a b : ℕ} (e : Equation (2 ^ w - 1) a b) → Below w e.0 → agree e ≡ true → a ≡ b
+by_bits_below w e fits h =
+    sym e.3
+    ∙ eq_of_test_bit-eq_of_lt w _ _ (run_fits w e.0 fits e.1) (run_fits w e.0 fits e.2) (λ i inside.
+      correct_below w e.0 fits i inside e.1
+      ∙ decided e.0 i e.1 e.2 h
+      ∙ sym (correct_below w e.0 fits i inside e.2))
+    ∙ e.4
+
+absorb : (a b : ℕ) → bit_or a (bit_and a b) ≡ a
+absorb a b = by_bits (reify atom) refl
+
+cancel : (a b : ℕ) → bit_xor (bit_xor a b) (bit_xor b a) ≡ 0
+cancel a b = by_bits (reify atom) refl
+
+-- SHA-2's Maj, without its third AND.
+majority : (x y z : ℕ)
+    → bit_xor (bit_xor (bit_and x y) (bit_and x z)) (bit_and y z)
+      ≡ bit_or (bit_and x y) (bit_and z (bit_or x y))
+majority x y z = by_bits (reify atom) refl
+
+-- SHA-2's Ch, without the complement.
+choice : (w x y z : ℕ)
+    → x < 2 ^ w
+    → y < 2 ^ w
+    → z < 2 ^ w
+    → bit_xor (bit_and x y) (bit_and (2 ^ w - 1 - x) z) ≡ bit_xor z (bit_and x (bit_xor y z))
+choice w x y z x_fits y_fits z_fits = by_bits_below w (reify atom) omega refl
+
+-- Words that differ in one row of eight are told apart.
+one_row : (x y z : ℕ)
+    → check {a = bit_and (bit_and x y) z} {b = 0}
+        ([ x, y, z ], band (band (atom 0) (atom 1)) (atom 2), empty, refl, refl)
+      ≡ false
+one_row x y z = refl
+
+-- Without a width there is no complement: '0 - x' is not one.
+no_width : (x : ℕ)
+    → check {a = 0 - x} {b = 0 - x} ([ x ], complement (atom 0), complement (atom 0), refl, refl)
+      ≡ false
+no_width x = refl

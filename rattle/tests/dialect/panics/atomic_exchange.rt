@@ -1,0 +1,11 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+use core::hint::black_box;
+use core::sync::atomic::{AtomicU8, Ordering};
+
+fn main() {
+    let _ = AtomicU8::new(1).compare_exchange(1, 2, Ordering::SeqCst, black_box(Ordering::Release));
+}

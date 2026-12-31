@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 Anthropic PBC
+# Copyright 2026 Rattle Foundation contributors
 # SPDX-License-Identifier: Apache-2.0
 """python3 bench/test_measure.py: bench/measure.sh hands every file name to the checker as it
 stands, whatever characters are in it, and a checker that fails only under --timings ends the run

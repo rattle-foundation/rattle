@@ -50,4 +50,28 @@ fn main() {
         print!("{total} ");
     }
     println!(".");
+    {
+        // This closure takes nothing, so the value is dropped after it. Under rustc the closure takes it.
+        let value = Loud(7);
+        let closure = move || {
+            let _ = value;
+        };
+        closure();
+        drop(closure);
+        print!("; ");
+    }
+    println!(".");
+    {
+        // `into_iter()` gives the values, also of an array before 2021. Under rustc it lends them, and they go after "; ".
+        let array = [Loud(8), Loud(9)];
+        for value in array.into_iter() {
+            print!("{} ", value.0);
+        }
+        let boxed: Box<[Loud]> = vec![Loud(10)].into_boxed_slice();
+        for value in boxed.into_iter() {
+            print!("{} ", value.0);
+        }
+        print!("; ");
+    }
+    println!(".");
 }

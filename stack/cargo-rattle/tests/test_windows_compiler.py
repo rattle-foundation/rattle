@@ -50,7 +50,7 @@ class Panic(unittest.TestCase):
         crates = {"tiny": (Path("lib.rt"), [])}
         done = [subprocess.CompletedProcess([], 0, ""), subprocess.CompletedProcess([], PANIC, "")]
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(cargo_rattle.subprocess, "run", side_effect=done):
+            with mock.patch.object(cargo_rattle._DocProcesses, "run", side_effect=done):
                 verdict = cargo_rattle.run_doc_test(test, Path(tmp), crates, Path(tmp), 0)
         self.assertEqual(verdict, ("ok", ""))
 

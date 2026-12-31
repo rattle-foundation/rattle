@@ -467,6 +467,29 @@ class SavedDuringAnotherProgram(ForeignBase):
             code, _, err = self.build(folder)
         self.assertEqual((code, self.built()), (0, [("build", "tool")]), err)
 
+    def test_no_marker_is_left_by_a_save_that_is_undone(self):
+        """Found by oxura on #559: a program saved during its build, and put back, left `.fingerprint/NAME.foreign`,
+        and the next build asked for a C compiler."""
+        folder = self.two_programs()
+        tool = folder / "tool/src/main.rt"
+        os.environ["PATH"] = str(self.tmp / "empty")  # no C compiler
+
+        def saving(command, cwd):
+            if command[1] == "build" and command[command.index("--crate-name") + 1] == "tool":
+                tool.write_text(self.CALLS_C, encoding="utf-8")  # as the compiler is about to read it
+                self.fake.refusal = NEEDS_IMAGE
+            else:
+                self.fake.refusal = None
+            return self.fake(command, cwd)
+
+        with mock.patch.object(cargo_rattle, "run_compiler", saving):
+            code, _, err = self.build(folder)
+        self.assertNotEqual(code, 0, err)  # the text in between calls C, and there is no C compiler
+        tool.write_text(self.PLAIN, encoding="utf-8")
+        with self.compiler_saving(tool, None):
+            code, _, err = self.build(folder, "--bin", "tool")
+        self.assertEqual(code, 0, err)
+
 
 class Windows(ForeignBase):
     windows = True

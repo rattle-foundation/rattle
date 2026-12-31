@@ -2,7 +2,7 @@
   "name": "ui_pwa",
   "version": "0.1.0",
   "crates": {
-    "ui_pwa": {"path": ".", "deps": ["std", "json", "crypto"]}
+    "ui_pwa": {"path": ".", "deps": ["std", "foreign", "json", "crypto"]}
   },
   "packages": {
     "json": {"version": "0.1.0", "path": "../json"},

@@ -1,0 +1,70 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "sequences": {
+   "sequences": [
+    "Collatz-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "collatz",
+    "file-path-0",
+    "gcd",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Iterator-for-Collatz-next",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-closure-2",
+    "main-closure-2-FnMut",
+    "main-closure-2-FnMut-call_mut",
+    "main-closure-3",
+    "main-closure-3-FnMut",
+    "main-closure-3-FnMut-call_mut",
+    "main-closure-4",
+    "main-closure-4-FnMut",
+    "main-closure-4-FnMut-call_mut",
+    "main-closure-5",
+    "main-closure-5-FnMut",
+    "main-closure-5-FnMut-call_mut",
+    "main-closure-6",
+    "main-closure-6-FnMut",
+    "main-closure-6-FnMut-call_mut",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-11",
+    "main-string-12",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9",
+    "primes_up_to",
+    "primes_up_to-closure-1",
+    "primes_up_to-closure-1-FnMut",
+    "primes_up_to-closure-1-FnMut-call_mut"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`sequences`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "12 -> 6 -> 3 -> 10 -> 5 -> 16 -> 8 -> 4 -> 2 -> 1\nLongest chain below 1000 starts at 871: 179 terms, peak 190996\n25 primes up to 100, starting [2, 3, 5, 7, 11]\nTwin primes: [(3, 5), (5, 7), (11, 13), (17, 19), (29, 31), (41, 43), (59, 61), (71, 73)]\nLargest three: 97 (0b1100001) 89 (0b1011001) 83 (0b1010011)\nSmallest number divisible by 1 through 15: 360360\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "12 -> 6 -> 3 -> 10 -> 5 -> 16 -> 8 -> 4 -> 2 -> 1\nLongest chain below 1000 starts at 871: 179 terms, peak 190996\n25 primes up to 100, starting [2, 3, 5, 7, 11]\nTwin primes: [(3, 5), (5, 7), (11, 13), (17, 19), (29, 31), (41, 43), (59, 61), (71, 73)]\nLargest three: 97 (0b1100001) 89 (0b1011001) 83 (0b1010011)\nSmallest number divisible by 1 through 15: 360360\n"
+ },
+ "source": "bd503c0d7e4b519afe419e457e2b77634f14a9733897e550a9765e66feb6f896"
+}

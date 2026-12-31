@@ -1,0 +1,52 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Counts the words of a text: the runs of bytes between spaces, tabs and ends of lines.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+/// A space, a tab or the end of a line.
+#[total]
+fn is_space(byte: u8) -> bool
+    ensures { result ≡ specs.space byte }
+{
+    byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r'
+}
+
+/// The number of words: of bytes that are no space and follow one, or start the text.
+#[total]
+pub fn words(text: &[u8]) -> usize
+    ensures { result ≡ specs.starts true text.now }
+{
+    let mut count = 0;
+    let mut after_space = true;
+    for &byte in text {
+        let space = is_space(byte);
+        if after_space && !space {
+            count += 1;
+        }
+        after_space = space;
+    }
+    count
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", words(b"to be, or not to be\n"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::words;
+
+    #[test]
+    fn counts_words() {
+        assert_eq!(words(b"one two three"), 3);
+    }
+
+    #[test]
+    fn counts_no_word_in_spaces() {
+        assert_eq!(words(b"  \n "), 0);
+        assert_eq!(words(b""), 0);
+    }
+}

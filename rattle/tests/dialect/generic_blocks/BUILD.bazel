@@ -1,0 +1,12 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# Only its output is of interest, so it has no theorem.
+program_test(
+    name = "generic_blocks",
+    output = "expected.txt",
+    proved = False,
+    deps = ["//library/std"],
+)

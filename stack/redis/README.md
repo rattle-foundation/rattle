@@ -1,8 +1,53 @@
 # redis
 
-A blocking Redis client for the Rattle back end, on `std::net`. It connects over plain TCP or TLS 1.3, optionally signs in with `AUTH` and picks a database with `SELECT`, sends commands as arrays of bulk strings, and reads the replies with an incremental parser for RESP2 and RESP3 (after `HELLO 3`). Typed helpers cover `GET`, `SET` with expiry, `DEL`, `INCR` and `EXPIRE`; `pipe` sends several commands in one write and reads all the replies. Every decision lives in pure modules with no I/O (`resp`), so it can be proved; what remains in `lib.rs` is a small amount of trusted I/O (the socket and the deadlines).
+A blocking Redis client for the Rattle back end, on `std::net`. It connects over plain TCP or TLS 1.3, optionally signs in with `AUTH` and picks a database with `SELECT`, sends commands as arrays of bulk strings, and reads the replies with an incremental parser for RESP2 and RESP3 (after `HELLO 3`). Typed helpers cover `GET`, `SET` with expiry, `DEL`, `INCR`, `EXPIRE`, `EXISTS`, `PTTL`, hashes, lists and sets; `pipe` sends several commands in one write and reads all the replies. Every decision lives in pure modules with no I/O (`resp`), so it can be proved; what remains in `lib.rs` is a small amount of trusted I/O (the socket and the deadlines).
 
 **TLS is on only when you ask for it** (`Config::tls`, below). Without it everything, the password included, crosses the network readable, so use that on a private network, never across the internet.
+
+## A first key
+
+You need a Redis server. With Docker: `docker run -d -p 127.0.0.1:6379:6379 redis:7`. With `cargo rattle` installed, take the source of `redis`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/redis
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use redis::{Config, Connection, Options};
+
+#[unconfined]
+fn main() -> Result<(), redis::Error> {
+    let mut db = Connection::connect(&Config::new("127.0.0.1", 6379), &Options::default())?;
+    db.set("greeting", b"hello", None)?;
+    if let Some(value) = db.get("greeting")? {
+        println!("{}", String::from_utf8_lossy(&value));
+    }
+    db.del(&["visits"])?;
+    println!("{}", db.incr("visits")?);
+    db.close()
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+hello
+1
+```
+
+This connects without TLS, so it is for a server on this machine or a private network; see [TLS](#tls).
+
+## More
 
 ```rust
 use redis::{Config, Connection, Options};
@@ -30,7 +75,11 @@ db.expire("visits", 3600)?;
 | `set` | `SET key value`, with an optional expiry sent as `PX` milliseconds; an expiry under one millisecond is refused as `BadRequest` before anything is sent |
 | `del` | `DEL key ...`: how many keys were removed |
 | `incr` | `INCR key`: the value after the increment |
-| `expire` | `EXPIRE key seconds`: whether the expiry was set (the key exists) |
+| `expire` | `EXPIRE key seconds`: whether the expiry was set (the key exists); zero or less is refused, since it would delete the key |
+| `exists`, `ttl` | `EXISTS key`, and `PTTL key` as a `Ttl`: `Missing`, `Persistent` or `Expires(Duration)` |
+| `hset`, `hget`, `hdel`, `hgetall` | One field of a hash set, read or several removed; `hgetall` gives every field with its value |
+| `lpush`, `rpush`, `lpop`, `rpop`, `lrange` | Values put at or taken from either end of a list, and a range of it |
+| `sadd`, `srem`, `sismember`, `smembers` | Members of a set added, removed, tested and listed |
 | `resp::Parser` | The incremental parser for every RESP2 and RESP3 reply type, with limits on depth, element count, bulk size, line length and reply size |
 | `resp::command` | Writes a command as an array of bulk strings; no argument is ever concatenated into another |
 | `Error` | `Connect`, `Timeout`, `Io`, `Tls`, `Protocol`, `TooLarge`, `Server` (the server's error text; for a refused start-up `AUTH` only its code), `BadRequest`, `Unusable` |
@@ -69,7 +118,7 @@ The parser reads every reply type of RESP2 and RESP3:
 | Boolean | `#t\r\n` / `#f\r\n` | `Boolean` (RESP3) |
 | Double | `,3.14\r\n`, `,inf\r\n`, `,-inf\r\n`, `,nan\r\n` | `Double` (RESP3) |
 | Big number | `(3492890...\r\n` | `BigNumber` (RESP3) |
-| Verbatim string | `=15\r\ntxt:Some string\r\n` | `VerbatimString` (RESP3) |
+| Verbatim string | `=15\r\ntxt:Some string\r\n` | `VerbatimString` (RESP3); it holds the format too, and `as_str` gives `Some string` |
 | Map | `%1\r\n<key><value>` | `Map` (RESP3) |
 | Set | `~2\r\n...` | `Set` (RESP3) |
 | Push | `>2\r\n...` | `Push` (RESP3) |
@@ -83,22 +132,39 @@ Commands are written as an array of bulk strings, each argument with its own len
 ## After an error
 
 - A server error reply (`Error::Server`, from a simple error or a blob error) is a whole reply, so the connection is in a known state and can carry on. The next command can be sent on this connection.
-- A reply of a type a typed helper (`get`, `set`, `del`, `incr`, `expire`) does not expect is a protocol error and makes the connection unusable, like any other protocol error.
+- A reply of a type a typed helper (such as `get` or `hgetall`) does not expect is a protocol error and makes the connection unusable, like any other protocol error.
+- Before a command goes out, anything waiting that is not a push message is a reply that no command asked for: the answer is `Error::Protocol`, the command is not sent and the connection is unusable. So a command that the server answers more than once, such as `SUBSCRIBE` to two channels in RESP2, ends the connection at the next command, which would have got the wrong reply. The one exception: an error that is waiting before anything at all was sent is why the server turns the connection away (`-ERR max number of clients reached`). It is `Error::Server` with the server's words, and the connection is unusable. One that arrives after `AUTH` has gone out is read as its answer, and keeps only its code as every refusal of `AUTH` does.
+- The typed helpers are not for use between `MULTI` and `EXEC`, where the server answers `QUEUED`: `set` takes that for `OK`, and a helper that reads a value gets `Error::Protocol`, which ends the connection. Send the commands of a transaction with `command` or `pipe`.
 - A timeout, a protocol error, a reply over a limit, or an I/O error (including the server closing the connection) makes the connection **unusable**: every later call says `Error::Unusable` and sends nothing, and the socket is shut down. A late answer to a command that timed out can never be taken for the answer to the next.
+- A server that sends an error and closes (`-ERR max number of clients reached`, say) answers what the client sends next with a reset; on Windows the error can then be lost even though it had arrived, and you get `Error::Io` instead of `Error::Server`.
 - A call that our own checks refuse (`BadRequest`) sends nothing and changes nothing.
 
 ## Limits and deadlines
 
 `Options`: `connect_timeout` 10 s for connecting, the TLS handshake and the start-up commands together; `timeout` 30 s for one command or a whole `pipe` batch (writing and reading the replies under one deadline, so a server that sends a byte now and then cannot hold the caller); `limits` for the parser: `max_depth` 64, `max_elements` 1,000,000 (the most elements in one reply value: every element of every aggregate in it, a map or attribute entry counting as a key and a value), `max_bulk` 64 MiB, `max_line` 64 KiB (one line: a simple string, an error, a number or a header), `max_reply` 128 MiB (one whole reply value, headers and bodies together; keep it above `max_bulk` plus a header line, or a single bulk at the bulk limit is refused).
 
-Looking up a host name has no deadline (`std` cannot bound it); an address needs none.
+`connect_timeout` covers looking up the host name too. The system's lookup has no time limit, so it runs in a thread of its own, and one that is too slow is left to finish alone. Where a host has several addresses, each is tried for its share of the time that is left, two seconds at least, so one that never answers leaves time for the next. With two seconds or less in all there is none left.
 
 ## Not here yet
 
-A client certificate for TLS, the system's root store, addresses written as `redis://` or `rediss://` (the host, the port and TLS are set one by one), Unix domain sockets, the other start-up options of `HELLO` (such as `SETNAME`), push message delivery to a callback (a push message is read and dropped while the client waits for a reply; it is never taken for the reply), so **subscribing is not supported** (in RESP3, `SUBSCRIBE` answers only with a push and times out), `SCAN` and the typed collections, connection pooling (see `postgres` for a pool) and connecting again by itself.
+A client certificate for TLS, the system's root store, addresses written as `redis://` or `rediss://` (the host, the port and TLS are set one by one), Unix domain sockets, the other start-up options of `HELLO` (such as `SETNAME`), push message delivery to a callback (a push message is read and dropped while the client waits for a reply; it is never taken for the reply), so **subscribing is not supported** (in RESP3, `SUBSCRIBE` answers only with a push and times out), `SCAN`, typed helpers for sorted sets and streams, connection pooling (see `postgres` for a pool) and connecting again by itself.
 
 ```sh
 stack/test.sh redis
 ```
 
 The tests run a scripted fake server over loopback for the order of commands and for servers that misbehave. Every reply type is fed to the parser one byte at a time, the fake server sends its replies one byte at a time over the socket as well, and the limits and the malformed input are checked. For TLS (`src/tests/secure.rs`) the fake server speaks TLS with `tls::ServerConnection`, with certificates that the tests build and sign themselves: a good chain, a wrong name, an unknown root, no roots, a forged signature, an expired certificate, a server that does not do TLS, and a changed record. A cut in the middle of a reply and between two, a silent server, one that sends a byte now and then and one that reads nothing are run over plain TCP and over TLS, with the same result.
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh reply 1200   # from this folder
+```
+
+One libFuzzer target, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `reply` | any bytes as replies, under limits taken from the input | bytes cut into any pieces give the same values and the same error; every value is within the depth, element and length limits of a reply; a command written and read back is its arguments, and nothing is held after its last byte |
+
+**First run:** AlxcBTW, on Linux with clang 21, five minutes on one core: `reply` 5,931,399 inputs, nothing found, with U+FFFD counted as one byte of an error line.

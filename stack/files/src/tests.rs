@@ -355,9 +355,21 @@ fn several_ranges_bad_ranges_and_other_units_get_the_whole_file() {
 #[test]
 fn numbers_that_overflow_do_not_wrap_or_panic() {
     let at = |value: &str| select(value, 10_000);
+    // Reversed ranges are invalid even when both positions saturate.
+    assert_eq!(at("bytes=18446744073709551616-18446744073709551615"), Selection::Whole);
+    assert_eq!(at("bytes=100000000000000000000-099999999999999999999"), Selection::Whole);
+    assert_eq!(at("bytes=018446744073709551616-18446744073709551616"), Selection::Unsatisfiable);
+    assert_eq!(at("bytes=99999999999999999999-100000000000000000000"), Selection::Unsatisfiable);
     for value in ["bytes=18446744073709551616-", "bytes=18446744073709551615-", "bytes=99999999999999999999999999-"] {
         assert_eq!(at(value), Selection::Unsatisfiable, "{value}");
     }
+    // An invalid range is ignored; a valid one starting past the end gets 416.
+    assert_eq!(at("bytes=18446744073709551616-18446744073709551615"), Selection::Whole);
+    assert_eq!(at("bytes=18446744073709551617-00018446744073709551616"), Selection::Whole);
+    assert_eq!(at("bytes=018446744073709551616-18446744073709551616"), Selection::Unsatisfiable);
+    let large = "9".repeat(1000);
+    assert_eq!(at(&format!("bytes=1{large}-{large}")), Selection::Whole);
+    assert_eq!(at(&format!("bytes={large}-1{large}")), Selection::Unsatisfiable);
     assert_eq!(at("bytes=0-18446744073709551616"), part(0, 9999));
     assert_eq!(at("bytes=0-18446744073709551615"), part(0, 9999));
     assert_eq!(at("bytes=-18446744073709551616"), part(0, 9999));
@@ -751,8 +763,28 @@ fn a_folder_and_a_prefix_are_checked_when_files_are_made() {
     assert!(Files::new(&dir.0, "").is_ok() && Files::new(&dir.0, "/static").is_ok() && Files::new(&dir.0, "/a/b").is_ok());
     assert!(Files::new(&file, "").is_err(), "a file is not a folder");
     assert!(Files::new(dir.0.join("missing"), "").is_err());
-    for prefix in ["static", "/static/", "/", "/a%20b", "/a?b", "/a#b", "/c:"] {
+    for prefix in ["static", "/static/", "/", "/a%20b", "/a?b", "/a#b", "/c:", "/*a"] {
         assert!(Files::new(&dir.0, prefix).is_err(), "{prefix}");
+    }
+}
+
+#[test]
+fn a_mounted_folder_is_served_at_any_depth() {
+    let dir = Dir::new();
+    let deep = "d/".repeat(20);
+    dir.write(&format!("site/{deep}file.txt"), b"deep");
+    dir.write(&format!("site/{deep}index.html"), b"<p>deep</p>");
+    for prefix in ["", "/static"] {
+        let address = start(Files::new(dir.0.join("site"), prefix).unwrap());
+        for (path, body) in [("file.txt", &b"deep"[..]), ("", &b"<p>deep</p>"[..])] {
+            let (head, got) = fetch(address, "GET", &format!("{prefix}/{deep}{path}"), "");
+            assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{prefix}: {head}");
+            assert_eq!(got, body, "{prefix}");
+        }
+        // Still no empty name. The GET route also takes HEAD.
+        assert!(fetch(address, "GET", &format!("{prefix}/d//file.txt"), "").0.starts_with("HTTP/1.1 404"));
+        let (head, _) = fetch(address, "POST", &format!("{prefix}/{deep}file.txt"), "Content-Length: 0\r\n");
+        assert!(head.starts_with("HTTP/1.1 405") && header(&head, "Allow") == Some("GET, HEAD"), "{head}");
     }
 }
 
@@ -840,7 +872,7 @@ fn files_are_served_over_a_real_socket_with_etag_range_and_conditions() {
     }
     // Not a method for a file: `server` answers for the routes it has.
     let (head, _) = fetch(address, "POST", "/static/hello.txt", "Content-Length: 0\r\n");
-    assert!(head.starts_with("HTTP/1.1 405") && header(&head, "Allow") == Some("GET"), "{head}");
+    assert!(head.starts_with("HTTP/1.1 405") && header(&head, "Allow") == Some("GET, HEAD"), "{head}");
 }
 
 #[test]
@@ -1009,8 +1041,10 @@ fn field_of<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
     response.headers().iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
 
+mod links;
 mod location;
 mod redirect;
+mod replace;
 
 #[test]
 fn no_part_of_the_file_server_can_panic_by_construction() {
@@ -1021,6 +1055,7 @@ fn no_part_of_the_file_server_can_panic_by_construction() {
         ("lib.rs", include_str!("lib.rs")),
         ("location.rs", include_str!("location.rs")),
         ("mime.rs", include_str!("mime.rs")),
+        ("open.rs", include_str!("open.rs")),
         ("path.rs", include_str!("path.rs")),
         ("plan.rs", include_str!("plan.rs")),
         ("range.rs", include_str!("range.rs")),
@@ -1028,5 +1063,37 @@ fn no_part_of_the_file_server_can_panic_by_construction() {
     ] {
         let found = no_panic::sites(source);
         assert!(found.is_empty(), "{file} can panic here: {found:?}");
+    }
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::path::Refusal::Outside), "the path names nothing that is served");
+}
+
+/// The table of RFC 9110 section 8.8.3.2, each row in both orders, and two tags that only look alike.
+#[test]
+fn entity_tags_compare_as_the_table_of_rfc_9110_says() {
+    use crate::condition::{strong_match, weak_match};
+    let tag = |text: &'static str| tags(text).unwrap()[0];
+    for (a, b, strong, weak) in [
+        ("W/\"1\"", "W/\"1\"", false, true),
+        ("W/\"1\"", "W/\"2\"", false, false),
+        ("W/\"1\"", "\"1\"", false, true),
+        ("\"1\"", "\"1\"", true, true),
+        // The opaque text is compared byte for byte: no case folding, and `W/` inside the quotes is text.
+        ("\"a\"", "\"A\"", false, false),
+        ("\"W/1\"", "W/\"1\"", false, false),
+    ] {
+        for (a, b) in [(a, b), (b, a)] {
+            assert_eq!((strong_match(tag(a), tag(b)), weak_match(tag(a), tag(b))), (strong, weak), "{a} {b}");
+        }
     }
 }

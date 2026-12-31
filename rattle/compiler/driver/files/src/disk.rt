@@ -3,8 +3,8 @@
 
 use crate::Files;
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::{self, ErrorKind};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::Mutex;
 
@@ -38,6 +38,36 @@ impl Files for Disk {
         note(path, &outcome);
         outcome
     }
+}
+
+/// Reads the file like `Disk`, but gives `None` if it has more than `limit` bytes. It stops reading there, so it ends
+/// for a path like `/dev/zero` too.
+#[partial]
+#[unconfined]
+pub fn read_up_to(path: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let outcome = start_of(path, limit).map_err(simplify);
+    if matches!(&outcome, Ok(bytes) if bytes.len() > limit) {
+        return Ok(None);
+    }
+    note(path, &outcome);
+    outcome.map(|bytes| Some(bytes))
+}
+
+#[partial]
+#[unconfined]
+fn start_of(path: &str, limit: usize) -> io::Result<Vec<u8>> {
+    let (mut file, mut bytes, mut part) = (File::open(path)?, Vec::new(), vec![0; 1 << 16]);
+    while bytes.len() <= limit {
+        let count = match file.read(&mut part) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            answer => answer?,
+        };
+        match part.get(..count) {
+            Some(read) if count > 0 => bytes.extend_from_slice(read),
+            _ => break,
+        }
+    }
+    Ok(bytes)
 }
 
 #[partial]

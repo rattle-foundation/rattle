@@ -13,6 +13,8 @@ use syntax::{Input, TokenBuf};
 pub(crate) struct Arguments<'a> {
     pub(crate) tokens: Tokens,
     pub(crate) input: Input<'a>,
+    /// Whether the call is in a `.rs` file.
+    pub(crate) is_in_rs: bool,
     /// The grammar has no place for some attributes, which are erased only from what the macro writes.
     blanked: Option<TokenBuf>,
 }
@@ -28,6 +30,7 @@ impl<'a> Arguments<'a> {
         Ok(Arguments {
             tokens: Tokens::of(input)?,
             input,
+            is_in_rs: false,
             blanked: without_attributes(input),
         })
     }
@@ -50,6 +53,7 @@ impl<'a> Arguments<'a> {
         Ok(Arguments {
             tokens,
             input,
+            is_in_rs: false,
             blanked: without_attributes(input),
         })
     }

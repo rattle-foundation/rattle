@@ -117,6 +117,7 @@ pub enum Frame {
 /// Reads one frame from the front of `input`. `Ok(None)` means more bytes are
 /// needed; `Ok(Some((frame, used)))` gives the frame and the bytes it took.
 /// `max_frame_size` is the SETTINGS_MAX_FRAME_SIZE we advertised.
+#[inline]
 pub fn decode(input: &[u8], max_frame_size: u32) -> Result<Option<(Frame, usize)>, FrameError> {
     if input.len() < HEADER_LEN {
         return Ok(None);
@@ -415,3 +416,14 @@ fn push_priority(p: &Priority, out: &mut Vec<u8>) {
     out.extend_from_slice(&word.to_be_bytes());
     out.push(p.weight);
 }
+
+impl std::fmt::Display for FrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FrameError::Connection(code) => write!(f, "the connection broke a rule of HTTP/2: error code {:#x}", code.0),
+            FrameError::Stream(id, code) => write!(f, "stream {id} broke a rule of HTTP/2: error code {:#x}", code.0),
+        }
+    }
+}
+
+impl std::error::Error for FrameError {}

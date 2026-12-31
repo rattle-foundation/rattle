@@ -2,6 +2,58 @@
 
 Server functions: write a function once, call it from the client like a local one, and it runs on the server over HTTP. Each function picks its wire format: JSON, CBOR (RFC 8949) or MessagePack. Tracking: [#35](https://github.com/rattle-foundation/rattle/issues/35).
 
+## A first server function
+
+One program that serves a function and calls it. With `cargo rattle` installed, take the source of `rpc`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/rpc
+cargo rattle add --path ../rattle/stack/server
+cargo rattle add --path ../rattle/stack/http
+rm src/main.rt
+```
+
+Save this as `src/main.rs` (a `.rt` file does not take the macro):
+
+```rust
+use http::router::Router;
+use rpc::HttpTransport;
+use server::serve;
+
+rpc::server_fn! {
+    pub fn total(prices: Vec<u32>) -> Result<u32, String> {
+        prices.iter().try_fold(0u32, |sum, &p| sum.checked_add(p)).ok_or_else(|| "too large".to_string())
+    }
+}
+
+fn main() {
+    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:8080") else { return println!("the port is taken") };
+    std::thread::spawn(move || serve(listener, rpc::mount(Router::new(), vec![total::route()])));
+    match total::call(&HttpTransport::new("http://127.0.0.1:8080"), vec![3, 4, 5]) {
+        Ok(sum) => println!("{sum}"),
+        Err(_) => println!("the call failed"),
+    }
+}
+```
+
+In `Rattle.json`, add `"features": {"rpc_server": []},` on a line before `"crates"`: without it, the server's side of a function is left out.
+
+```sh
+cargo rattle run --features rpc_server
+cargo rattle prove --features rpc_server  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+12
+```
+
+## More
+
 ```rust
 rpc::server_fn! {
     pub fn total(items: Vec<Item>, limit: f64) -> Result<f64, Refused> as Cbor {
@@ -11,8 +63,8 @@ rpc::server_fn! {
 
 // client
 let sum = total::call(&HttpTransport::new("http://127.0.0.1:8080"), items, 50.0)?;
-// server (built with --cfg rpc_server)
-rpc::mount(&mut router, vec![total::route()]);
+// server (built with --cfg rpc_server, or `cargo rattle build --features rpc_server`)
+let router = rpc::mount(router, vec![total::route()]);
 ```
 
 | Module | What it holds | Notes |
@@ -21,7 +73,7 @@ rpc::mount(&mut router, vec![total::route()]);
 | `wire` | `Wire`, `wire_struct!`, `wire_enum!` (from `json`) | Turns Rust values into the shared value tree and back, refusing other shapes |
 | `context` | `Context`, `BadStatus` | What a body reads of the request and sets on its answer |
 | `format` | `Format`, `encode`, `decode`, `Malformed` | The three formats over `json::Value` |
-| `cbor` | CBOR | Shortest heads, definite lengths; reads half, single and double floats |
+| `cbor` | CBOR | Shortest heads, definite lengths; reads half, single and double floats, and refuses NaN and infinity, which JSON does not have |
 | `msgpack` | MessagePack | The smallest int, str, array and map forms |
 | `transport` | `Transport`, `HttpTransport`, `Reply` | Through `client`; a test can give its own transport |
 
@@ -48,7 +100,7 @@ The answer always carries `{"ok"|"err": …}` in the function's format, so a cli
 `Route::layer` wraps one function's handler in any `Fn(Handler) -> Handler`, which is what the `middleware` and `log` crates write (`|h| stack.wrap(h)` for a whole `middleware::Stack`); layers added first are outermost. For every function at once, wrap the router `mount` gives back. `Route::require` puts a sign-in check before the body:
 
 ```rust
-let route = balance::route().require(|cx: &Context| {
+let route = balance::route().require(move |cx: &Context| {
     let v = session::signed::read(&keys, "session", cx.cookies(), now, &policy)
         .map_err(|_| Response::text(401, "sign in first"))?;
     Ok(User { name: String::from_utf8(v.payload).map_err(|_| Response::text(401, "sign in first"))? })
@@ -87,7 +139,9 @@ rpc::form_fn! {
 }
 ```
 
-The page posts to `save_profile::action()` (`/rpc/save_profile`) with an ordinary `<form method="post" enctype="multipart/form-data" data-rpc>`, so it works with no script: the browser posts the form and the server answers `303 See Other` back to the page it came from (the `Referer` path when that page is on this host, else `/`; a body that sets `Location` chooses), or `422` with the body's error as JSON text. With a script, [`form.js`](form.js) `enhance(root)` posts every `data-rpc` form with `fetch` and `Accept: application/json` instead, and the form gets an `rpc-answer` event holding `{ok: …}` or `{err: …}` (or `rpc-error`); `send(action, formData)` does the post alone. From Rust, `save_profile::submit(&transport, &form)` posts the same way and gives the typed result. A browser posts forms across sites without asking first, so a form function refuses with 403, before the body runs, a request whose `Origin` names another host, or whose `Sec-Fetch-Site`, when sent, is neither `same-origin` nor `none`. An app that browsers reach over TLS puts `rpc::OverTls` in its `State`: an `http://` origin is then refused too, for forms and sockets. A form holds at most 1000 fields and files; the server's body limit bounds its size.
+The page posts to `save_profile::action()` (`/rpc/save_profile`) with an ordinary `<form method="post" enctype="multipart/form-data" data-rpc>`, so it works with no script: the browser posts the form and the server answers `303 See Other` back to the page it came from (the `Referer` path when that page is on this host, else `/`; a body that sets `Location` chooses), or `422` with the body's error as JSON text. With a script, [`form.js`](form.js) `enhance(root)` posts every `data-rpc` form with `fetch` and `Accept: application/json` instead, and the form gets an `rpc-answer` event holding `{ok: …}` or `{err: …}` (or `rpc-error`); `send(action, formData)` does the post alone. From Rust, `save_profile::submit(&transport, &form)` posts the same way and gives the typed result. A browser posts forms across sites without asking first, so a form function refuses with 403, before the body runs, a request whose `Origin` names another host, or whose `Sec-Fetch-Site`, when sent, is neither `same-origin` nor `none`. An app that browsers reach over TLS puts `rpc::OverTls` in its `State`: an `http://` origin is then refused too, for forms and sockets. A form holds at most 1000 fields and files; the server's body limit bounds its size. A name or a file name is written into its part as browsers write it, with `"`, CR and LF as `%22`, `%0D` and `%0A` and a `%` as it is, so a name that holds one of those three texts is read back as the character. A file without a type is sent as `application/octet-stream`.
+
+A form function and a socket refuse a page of another site with 403: a `Sec-Fetch-Site` other than `same-origin` or `none`, or an `Origin` whose host and port are not the `Host`. An `http://` origin is taken only for a loopback host (`localhost`, `127.0.0.1`, `[::1]`) or with a `Sec-Fetch-Site` of `same-origin` or `none`: a page of the same name that came over plain HTTP may be anyone's. An app that browsers reach over plain HTTP under another name puts `rpc::PlainHttp` in its `State`; `rpc::OverTls` takes no `http://` origin at all.
 
 ## Sockets
 
@@ -112,14 +166,21 @@ The body gets `Socket<In, Out>` (it receives `In`, sends `Out`) on the connectio
 `upload_fn!` declares a function whose body reads what the client sends as it arrives, so a file of any size is never whole in memory on either side.
 
 ```rust
+/// The file for `name`, which comes from the client. As a path it could stand for any file of
+/// this machine, so it may have letters and digits only.
+fn file_of(name: &str) -> Result<PathBuf, String> {
+    let is_plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric());
+    if is_plain { Ok(dir().join(name)) } else { Err("a name has letters and digits only".to_string()) }
+}
+
 rpc::upload_fn! {
     /// Stores a file under `name`, giving its length.
     pub fn store(upload: Upload, name: String) -> Result<u64, String> {
-        let mut file = std::fs::File::create(dir().join(&name)).map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::create(file_of(&name)?).map_err(|e| e.to_string())?;
         std::io::copy(&mut upload, &mut file).map_err(|e| e.to_string())
     }
 }
-// client: store::send(&transport, &mut file, &mut |sent| bar.set(sent), "a.bin".to_string())
+// client: store::send(&transport, &mut file, &mut |sent| bar.set(sent), "a1".to_string())
 ```
 
 The client sends the bytes in parts of at most 256 KiB (`upload::PART`), each one request to `POST /rpc/NAME`, after a first request with the arguments; `progress` is called with the bytes the server has after each part. The body reads `Upload` as a `Read`, on a thread of its own, so it gets no `Context`: it reads shared state with `upload.state::<T>()`, and `Route::require` checks run on every part. A part waits while the body is still reading the one before, so a few parts at most are held at once. A part at the wrong offset is refused with 409 and changes nothing. A body may return before the end (a file over its limit): the client stops sending and gets its answer. A client that goes quiet for 60 s (`upload::IDLE`) makes the body's read fail with `TimedOut`, so it ends; at most 64 uploads per function are open at once (`upload::MAX_UPLOADS`), and one for which the system has no thread is refused with 503 like one too many. The protocol is described at the top of [`src/upload.rs`](src/upload.rs), so a page can speak it with `fetch`.
@@ -130,13 +191,13 @@ The client sends the bytes in parts of at most 256 KiB (`upload::PART`), each on
 
 ```rust
 rpc::download_fn! {
-    /// The file stored under `name`.
+    /// The file stored under `name` (`file_of` is the function above).
     pub fn fetch(name: String) -> Result<Download, String> {
-        let file = std::fs::File::open(dir().join(&name)).map_err(|e| e.to_string())?;
+        let file = std::fs::File::open(file_of(&name)?).map_err(|e| e.to_string())?;
         Ok(Download::new(file))
     }
 }
-// client: std::io::copy(&mut fetch::open(&transport, "a.bin".to_string())?, &mut out)
+// client: std::io::copy(&mut fetch::open(&transport, "a1".to_string())?, &mut out)
 ```
 
 The body gives a `Download` over any `Read`; the server reads it 64 KiB at a time (`download::PIECE`) and writes each piece as a frame, then an end frame. On the client `open` gives a `Reader`, a `Read` that hands out the bytes as they arrive. A download cut before its end frame makes a read fail with `UnexpectedEof`, so a short file is never taken for a whole one; a source that fails partway sends its error's text, and the read fails with it after the bytes before. The function's own `Err` comes back from `open` as `Error::Failed`. The framing is described at the top of [`src/download.rs`](src/download.rs), so a page can read it with `fetch`.
@@ -156,7 +217,7 @@ let router = rpc::mount_with(router, vec![list::route(), save::route()], state);
 
 ## Client and server builds
 
-`server_fn!` always writes `name::call`. The route and the function body are written only under `--cfg rpc_server` (or in tests), so a client build does not hold the body, its constants or its secrets. A test compiles [`src/tests/shop.rs`](src/tests/shop.rs) both ways and looks for a secret string in each object file.
+`server_fn!` always writes `name::call`. The route and the function body are written only under `--cfg rpc_server`, under a feature `rpc_server` of your own package, or in tests, so a client build does not hold the body, its constants or its secrets. `cargo rattle` passes no `--cfg`: with it, a server declares `"features": {"rpc_server": []}` in its `Rattle.json` and is built with `cargo rattle build --features rpc_server` (`run`, `test`, `check` and `prove` take the same option; `prove` names the feature beside its answer). Imports that only a body needs go behind `#[cfg(any(rpc_server, feature = "rpc_server", test))]`. In a `.rt` file the macros are refused (``outside a `.rs` file, the only condition is `cfg(test)` ``). A test compiles [`src/tests/shop.rs`](src/tests/shop.rs) both ways and looks for a secret string in each object file.
 
 ## What it does not do
 
@@ -172,3 +233,18 @@ Integers must be within ±(2^53 - 1), since they travel as JSON numbers. The sid
 ## Tests
 
 `stack/test.sh rpc`. One function is served over a real socket in every format with equal results; the encoders are checked against bytes from the specifications; malformed, trailing, deep and duplicate-key input is refused; a refused request never runs the body; a cookie set in one call is read in the next over a real socket; a body reads headers, query and cookies and sets status, headers and cookies, within the limits above; a protected function answers 401 and never runs until the caller signs in with a signed session cookie, and a layer sees every call to its function; a stream of five events whose first connection drops after two reaches the client once each, in order, with the second call resuming after id 2; the event parser reads the same whatever the split and line ends; a form with a file reaches its function with the same values posted with no script (multipart and URL-encoded, answered by a 303 back to the page), from `form.js` in Node.js (its own `FormData` and `fetch`), and from Rust; a form from another site never runs the body; the multipart reader keeps browsers' rules for names and refuses broken parts; `enhance` itself needs a page and is not yet run by a test; and a client build is checked to hold no server body.
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh urlencoded 1200   # or multipart; from this folder
+```
+
+Two libFuzzer targets, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `urlencoded` | any bytes as an `application/x-www-form-urlencoded` body | a body carries fields and no file, at most `MAX_PARTS`; an empty pair adds nothing; a bad percent escape refuses the whole body |
+| `multipart` | any bytes as a `multipart/form-data` body, with a boundary from the input | at most `MAX_PARTS` parts; a preamble before the first boundary changes nothing; the writer's boundary is in none of the form's content, and what it writes reads back as the same form |
+
+**First run:** AlxcBTW, on Linux at `8e5bb81b4` with clang 21, ten minutes each on one core: `urlencoded` 29,931,363 inputs, `multipart` 6,615,373 inputs, nothing found.

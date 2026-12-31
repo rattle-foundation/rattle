@@ -1,0 +1,16 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Counts the minutes that two bookings have in common.
+///
+/// The contract in words: each booking includes its start and excludes its end. The answer is the time
+/// from the later start to the earlier end, or zero if the end is no later than the start. This also gives
+/// zero if a booking has its endpoints in reverse order.
+#[total]
+pub fn overlap_minutes(start_a: u32, end_a: u32, start_b: u32, end_b: u32) -> u32
+    ensures { result ≡ min end_a end_b - max start_a start_b }
+{
+    let start = if start_a > start_b { start_a } else { start_b };
+    let end = if end_a < end_b { end_a } else { end_b };
+    if start < end { end - start } else { 0 }
+}

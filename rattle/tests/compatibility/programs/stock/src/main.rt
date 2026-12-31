@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// One item at one pickup point. Held units are still on the shelf.
+#[derive(Drop)]
+struct Stock {
+    on_hand: u16,
+    held: u16,
+    ghost covered: { held ≤ on_hand },
+}
+
+#[derive(Drop)]
+enum Decision {
+    Commit,
+    Cancel,
+}
+
+#[total]
+fn reserve(stock: &mut Stock, units: u16) -> bool
+    ensures accepted { result ≡ (ltb 0 units && leb (stock.old.held + units) stock.old.on_hand) }
+    ensures refused { result ≡ false → stock.new ≡ stock.old }
+    ensures added { result ≡ true → stock.new.held ≡ stock.old.held + units }
+    ensures shelf { stock.new.on_hand ≡ stock.old.on_hand }
+{
+    if units == 0 || units > stock.on_hand - stock.held {
+        return false;
+    }
+    stock.held += units;
+    true
+}
+
+#[total]
+fn settle(stock: &mut Stock, units: u16, decision: Decision) -> bool
+    ensures accepted { result ≡ (ltb 0 units && leb units stock.old.held) }
+    ensures refused { result ≡ false → stock.new ≡ stock.old }
+    ensures released { result ≡ true → stock.new.held + units ≡ stock.old.held }
+    ensures pickup { result ≡ true → decision ≡ types.Commit → stock.new.on_hand + units ≡ stock.old.on_hand }
+    ensures cancel { decision ≡ types.Cancel → stock.new.on_hand ≡ stock.old.on_hand }
+{
+    if units == 0 || units > stock.held {
+        return false;
+    }
+    stock.held -= units;
+    match decision {
+        Decision::Commit => stock.on_hand -= units,
+        Decision::Cancel => (),
+    }
+    true
+}
+
+/// Change the pickup point without moving any goods. Keep the old hold until the new one succeeds.
+#[total]
+fn reroute(src: &mut Stock, dst: &mut Stock, units: u16) -> bool
+    ensures accepted {
+        result ≡ (ltb 0 units && leb units src.old.held && leb (dst.old.held + units) dst.old.on_hand)
+    }
+    ensures refused { result ≡ false → (src.new ≡ src.old) × (dst.new ≡ dst.old) }
+    ensures moved { result ≡ true → dst.new.held ≡ dst.old.held + units }
+    ensures conserved { src.new.held + dst.new.held ≡ src.old.held + dst.old.held }
+    ensures shelves { (src.new.on_hand ≡ src.old.on_hand) × (dst.new.on_hand ≡ dst.old.on_hand) }
+{
+    if units > src.held {
+        return false;
+    }
+    if !reserve(dst, units) {
+        return false;
+    }
+    settle(src, units, Decision::Cancel)
+}
+
+#[unconfined]
+fn main() {
+    let mut north = Stock { on_hand: 10, held: 0 };
+    let mut south = Stock { on_hand: 6, held: 2 };
+    assert!(reserve(&mut north, 7));
+    assert!(reroute(&mut north, &mut south, 4));
+    assert!(settle(&mut south, 4, Decision::Commit));
+    println!("north: {} on hand, {} held", north.on_hand, north.held);
+    println!("south: {} on hand, {} held", south.on_hand, south.held);
+}
+
+#[test]
+#[total]
+fn reserve_checks_space_before_adding() {
+    let mut s = Stock { on_hand: u16::MAX, held: 1 };
+    assert!(!reserve(&mut s, u16::MAX));
+    assert!(s.held == 1 && s.on_hand == u16::MAX);
+    assert!(reserve(&mut s, 65_534));
+    assert!(s.held == u16::MAX);
+}
+
+#[test]
+#[total]
+fn reject_zero_and_unreserved_pickups() {
+    let mut s = Stock { on_hand: 8, held: 3 };
+    assert!(!reserve(&mut s, 0));
+    assert!(!settle(&mut s, 0, Decision::Cancel));
+    assert!(!settle(&mut s, 4, Decision::Commit));
+    assert!(s.on_hand == 8 && s.held == 3);
+}
+
+#[test]
+#[total]
+fn only_cancelled_units_can_be_reserved_again() {
+    let mut s = Stock { on_hand: 8, held: 8 };
+    assert!(settle(&mut s, 3, Decision::Cancel));
+    assert!(settle(&mut s, 5, Decision::Commit));
+    assert!(s.on_hand == 3 && s.held == 0);
+    assert!(!reserve(&mut s, 4));
+    assert!(reserve(&mut s, 3));
+}
+
+#[test]
+#[total]
+fn either_point_can_refuse_a_reroute() {
+    let mut a = Stock { on_hand: 12, held: 3 };
+    let mut b = Stock { on_hand: 7, held: 5 };
+    assert!(!reroute(&mut a, &mut b, 3));
+    assert!(!reroute(&mut b, &mut a, 6));
+    assert!(a.held == 3 && b.held == 5);
+    assert!(a.on_hand == 12 && b.on_hand == 7);
+}
+
+#[test]
+#[total]
+fn combined_holds_can_exceed_u16() {
+    let mut a = Stock { on_hand: u16::MAX, held: u16::MAX };
+    let mut b = Stock { on_hand: u16::MAX, held: 65_534 };
+    assert!(reroute(&mut a, &mut b, 1));
+    assert!(a.held == 65_534 && b.held == u16::MAX);
+    assert!(a.on_hand == u16::MAX && b.on_hand == u16::MAX);
+}

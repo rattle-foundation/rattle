@@ -1,0 +1,70 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "app": {
+   "app": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "labels",
+    "main",
+    "node",
+    "rightmost",
+    "three",
+    "xor"
+   ],
+   "tasks": [
+    "discard",
+    "impl-Drop-for-Node-T-drop",
+    "impl-Queue-a-spawn",
+    "impl-Queue-a-work",
+    "impl-Queue-a-work_on_two_threads",
+    "impl-Queue-a-work_on_two_threads-closure-1",
+    "impl-Queue-a-work_on_two_threads-closure-1-FnOnce",
+    "impl-Queue-a-work_on_two_threads-closure-1-FnOnce-call_once",
+    "impl-Queue-a-work_on_two_threads-closure-2",
+    "impl-Queue-a-work_on_two_threads-closure-2-FnOnce",
+    "impl-Queue-a-work_on_two_threads-closure-2-FnOnce-call_once",
+    "no_items",
+    "pop",
+    "push",
+    "run"
+   ],
+   "tree": [
+    "Tree-impl-Drop-drop",
+    "scan",
+    "scan-closure-1",
+    "scan-closure-1-Drop",
+    "scan-closure-1-Drop-drop",
+    "scan-closure-1-FnOnce",
+    "scan-closure-1-FnOnce-call_once",
+    "shift",
+    "visit",
+    "visit-closure-1",
+    "visit-closure-1-Drop",
+    "visit-closure-1-Drop-drop",
+    "visit-closure-1-FnOnce",
+    "visit-closure-1-FnOnce-call_once"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`tasks`, `tree`, `app`"
+ ],
+ "proved_run": {
+  "status": 15,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 15,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "76297945cf90d1b3bf4398020d11e62f937bd28bdcb2a9f7b570523f256b67a4"
+}

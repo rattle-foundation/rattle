@@ -1,0 +1,24 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::Ordering::SeqCst;
+
+fn main() {
+    let atom = AtomicPtr::<i64>::new(std::ptr::null_mut());
+    println!("{} {}", atom.fetch_ptr_add(2, SeqCst).addr(), atom.fetch_byte_add(1, SeqCst).addr());
+    println!("{} {}", atom.fetch_ptr_sub(1, SeqCst).addr(), atom.fetch_byte_sub(1, SeqCst).addr());
+    println!("{}", atom.load(SeqCst).addr());
+
+    println!("{} {}", atom.fetch_or(0b0111, SeqCst).addr(), atom.load(SeqCst).addr());
+    println!("{} {}", atom.fetch_and(0b1101, SeqCst).addr(), atom.load(SeqCst).addr());
+    println!("{} {}", atom.fetch_xor(0b1111, SeqCst).addr(), atom.load(SeqCst).addr());
+
+    let mut numbers = [10u32, 20, 30];
+    let start = numbers.as_mut_ptr();
+    let first = AtomicPtr::new(start);
+    first.fetch_ptr_add(2, SeqCst);
+    println!("{}", first.load(SeqCst).addr().wrapping_sub(start.addr()));
+}

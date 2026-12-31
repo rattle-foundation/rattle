@@ -1,0 +1,6 @@
+#![dialect(Rust)]
+
+/// Stands for `count` of `src/p256.rs`, which counts the field operations in the test build and does nothing in
+/// the build that runs.
+#[total]
+pub fn count(_kind: usize) {}

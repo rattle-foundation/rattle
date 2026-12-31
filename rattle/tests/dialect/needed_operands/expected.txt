@@ -1,0 +1,75 @@
+Ok(true) Window { low: 3, width: 100 }
+Ok(3)
+Ok(28) Window { low: 4, width: 100 }
+Some(7)
+Some(10)
+Some(6)
+Some(3)
+Some(7) Some(Round(3))
+Some((3, 10))
+u8 5 1 false 3
+u8 5 false 3
+f32 2.1213202 true 3
+i64 62 true 3
+None false 3
+6 8
+Some(6) [5, 2, 3]
+Some(87) [1, 2, 3]
+Some(68) {1: 2, 3: 4}
+Some(6) [1, 2]
+true Range { first: "abc", last: "abde", size: 4 }
+5 Range { first: "b", last: "abde", size: 4 }
+4 Range { first: "a", last: "abde", size: 4 }
+a-abdeabde Range { first: "a", last: "abde", size: 4 }
+<abde>- Range { first: "a", last: "abde", size: 4 }
+4 Range { first: "x", last: "abde", size: 4 }
+Ok(()) Offset(5) Offset(-3)
+15
+4 beats 3
+5 beats 4
+9 beats 5
+4
+"words" beats "some"
+2
+end of a
+end of b
+[('a', 2), ('b', 1), ('c', 3)]
+end of 1.5
+[(1.5, 2), (2.0, 1)]
+1
+Some(3)
+4
+6
+7
+0.75 is cheaper than 1
+0.75 is cheaper than 1
+0.75 is cheaper than 1
+2.25
+again a
+again c
+again c
+["a", "a", "b", "c", "c", "c", "d"]
+Ok(())
+Window { low: 3, high: 10, most: 50 }
+Ok(())
+Window { low: 5, high: 50, most: 50 }
+Err(Order)
+Window { low: 5, high: 50, most: 50 }
+Err(Number(ParseIntError { kind: InvalidDigit }))
+Window { low: 5, high: 50, most: 50 }
+Err(Shape)
+Window { low: 5, high: 50, most: 50 }
+Some(7) Some(7) Some(0)
+true
+true
+true
+true
+Some(1)
+true
+1
+true
+text: ok
+true Names { first: "a", count: 1 }
+3
+0
+4

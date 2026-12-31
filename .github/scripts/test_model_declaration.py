@@ -22,6 +22,31 @@ class Declarations(unittest.TestCase):
             self.assertIsNotNone(M.declaration_problem(bad), bad)
 
 
+class Unversioned(unittest.TestCase):
+    """A tool that shows no version: only the listed pairs, as listed."""
+
+    def test_the_listed_pairs_pass_in_a_trailer_and_in_the_field(self):
+        both = "OpenCode (toptoolsai/Top-Tools-Ai-Pro) and Antigravity (gemini-helium)"
+        for harness, model in M.UNVERSIONED:
+            self.assertIsNone(M.declaration_problem(f"{harness} ({model})"), model)
+        self.assertEqual(M.body_problems(TICKED.format(both)), [])
+        log = [("a" * 40, DAY, "x: y\n\nAssisted-by: OpenCode (toptoolsai/Top-Tools-Ai-Pro)\n"
+                              "Assisted-by: Antigravity (gemini-helium)\n")]
+        self.assertEqual(M.problems(TICKED.format(both), log), [])
+
+    def test_no_other_name_passes_for_it(self):
+        for bad in ("Antigravity (gemini-argon)", "Antigravity (gemini-helium-pro)", "Antigravity (Gemini-Helium)",
+                    "antigravity (gemini-helium)", "Cursor (gemini-helium)", "OpenCode (gemini-helium)",
+                    "Antigravity (toptoolsai/Top-Tools-Ai-Pro)", "OpenCode (Top-Tools-Ai-Pro)",
+                    "OpenCode (toptoolsai/Top-Tools-Ai-Max)", "Antigravity (gemini)", "gemini-helium"):
+            self.assertIsNotNone(M.declaration_problem(bad), bad)
+        self.assertTrue(M.body_problems(TICKED.format("Antigravity (gemini-argon)")))
+
+    def test_each_entry_says_why(self):
+        for pair, why in M.UNVERSIONED.items():
+            self.assertGreater(len(why.split()), 5, pair)
+
+
 class Body(unittest.TestCase):
     def test_unticked_is_not_judged(self):
         self.assertIsNone(M.body_problems(UNTICKED))

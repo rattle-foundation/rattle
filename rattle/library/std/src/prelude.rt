@@ -26,6 +26,7 @@ pub mod unconfined {
 /// For code that imports the heap's types from here. It has all the other names already.
 pub mod v1 {
     pub use super::{Box, String, ToOwned, ToString, Vec};
+    pub use core::prelude::v1::*;
 }
 
 /// The names of the newest edition are in scope in every crate, so these add nothing to `v1`.
@@ -39,8 +40,10 @@ pub mod rust_2018 {
 
 pub mod rust_2021 {
     pub use super::v1::*;
+    pub use core::prelude::rust_2021::*;
 }
 
 pub mod rust_2024 {
-    pub use super::v1::*;
+    pub use super::rust_2021::*;
+    pub use core::prelude::rust_2024::*;
 }

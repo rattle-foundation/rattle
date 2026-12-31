@@ -6,14 +6,14 @@
 //! Computing usually shows that. If not, `Invariants.antt` has `NAME-size-settled`, for the function or else
 //! once for the type that it recurses on.
 
-use crate::{Callee, Library, Offer, Plan, Planned, linking};
+use crate::{Callee, Library, Offer, Plan, Planned, Reach, Use, linking};
 use antt::Term;
-use base::ItemPath;
+use base::{ItemId, ItemPath};
 use statements::{
     Binding, Error, Form, Named, Scope, Selection, Sort, Terms, Value, apply_all, list, logic,
     part_name,
 };
-use types::{Access, DataRef};
+use types::{Access, DataRef, FunctionRef};
 
 impl<'a> Plan<'a> {
     /// The definition of its `Size`. The author's `NAME-size` takes the generics that a clause sees, and
@@ -24,7 +24,7 @@ impl<'a> Plan<'a> {
         callee: &Callee<'_>,
         offer: Offer,
     ) -> Result<Term, Error> {
-        let written = function.cite(Library::Invariants, "size");
+        let written = self.written_size(function);
         let of = with_generics(own_generics(callee, offer), on_models(callee, written, 1)?);
 
         let lemma = format!("{}-size-settled", function.name());
@@ -46,6 +46,50 @@ impl<'a> Plan<'a> {
                 .with("is_settled", Term::lambda("g", is_settled))
                 .into_record(),
         )
+    }
+
+    /// The `NAME-size` that a clause would name: the author's, or the one that a derive brings.
+    pub fn written_size(&self, function: &Planned) -> Term {
+        match self.function_of(function.id()) {
+            Some(method) if self.brings_size(function) => {
+                statements::Library::Contracts.cite(method.item().path(), "size")
+            }
+            _ => function.cite(Library::Invariants, "size"),
+        }
+    }
+
+    /// Whether this is a derived `drop` or `clone` of a recursive type whose values the logic can see, and
+    /// `Invariants.antt` sizes no function of its cycle. Then the statements' size is its size.
+    pub fn brings_size(&self, function: &Planned) -> bool {
+        let (mut pending, mut seen) = (vec![function.id()], Vec::new());
+        while let Some(id) = pending.pop() {
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+
+            let (Some(planned), Some(method)) = (self.function(id), self.function_of(id)) else {
+                return false;
+            };
+            if !planned.is_recursive()
+                || !statements::is_sized_derive(method)
+                || self
+                    .in_invariants
+                    .contains(&format!("{}-size", planned.name()))
+            {
+                return false;
+            }
+            for it in planned.uses() {
+                if let Use::Calls(called, _, Reach::Cycle, _) = *it {
+                    pending.push(called);
+                }
+            }
+        }
+        true
+    }
+
+    fn function_of(&self, id: ItemId) -> Option<FunctionRef<'a>> {
+        Some(self.callee(id)?.function)
     }
 
     /// The name of a type's lemma, if `Invariants.antt` has it.

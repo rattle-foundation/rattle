@@ -198,12 +198,17 @@ impl<'src> Checker<'src> {
         }
         ensures { Continues self.old.cx self.new.cx result }
     {
-        let mut element = earlier;
-        if let Some(weaker) = self.weaker_type(earlier, field.1) {
+        let mut value = field.1;
+        if let Some(weaker) = self.weaker_type(earlier, value) {
             begun = self.with_element_type(begun, weaker);
-            element = weaker;
+
+            // The one that decides the type is moved, as in Rust, and not reborrowed.
+            if self.cx.ty(value) != weaker {
+                value = self.coerce(value, weaker);
+            }
+        } else {
+            value = self.coerce(value, earlier);
         }
-        let value = self.coerce(field.1, element);
         let fields = self.cx.fill_field(begun.fields, (field.0, value));
         self.next_element(Elements { fields, ..begun })
     }

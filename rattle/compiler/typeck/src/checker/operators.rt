@@ -92,7 +92,7 @@ impl<'src> Checker<'src> {
         ensures { Grows self.old.cx self.new.cx × HasOperand self.new.cx result }
     {
         let ty = self.cx.ty(operand);
-        self.head(ty);
+        self.needed_head(ty);
         if let Some((_, pointee)) = self.cx.as_pointer(ty) {
             self.require_unsafe(span);
             return Operand::sized(self.pointee(operand, pointee));
@@ -157,7 +157,7 @@ impl<'src> Checker<'src> {
     }
 
     /// `_` or `&_`
-    fn is_open_target(&self, ty: Ty) -> bool
+    pub(crate) fn is_open_target(&self, ty: Ty) -> bool
         requires { HasTy self.now.cx ty }
     {
         let inner = match (self.cx.head(ty), self.cx.children(ty).first()) {
@@ -283,6 +283,8 @@ impl<'src> Checker<'src> {
         requires { HasExpr self.old.cx written }
         ensures { Continues self.old.cx self.new.cx result }
     {
+        // A comparison that waits may be what shows a `&` to a number.
+        self.decide_comparisons_for(self.cx.ty(written));
         let applied = Applied {
             span,
             op,

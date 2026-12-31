@@ -48,4 +48,4 @@ It exits 1 and says what is missing if the DLL lacks a shim that `antt.shims` de
 `Cargo.lock` here was made by `build.ps1 -Relock`: it copies antt's `Cargo.lock` into the laid-out workspace and lets cargo resolve, which keeps
 every version in it and adds the two local crates (`rattle-host`, `antt-facade`); cargo drops the packages that this workspace does not use.
 It adds no crate from crates.io: every package in it with a source has the same name, version and checksum in `antt/Cargo.lock`
-(38 packages here: 36 from antt's 47, and the two local ones). Run `-Relock` again when a crate of antt changes, and read the diff.
+(39 packages here: 37 from antt, including its language server, and the two local ones). Run `-Relock` again when a crate of antt changes, and read the diff.

@@ -70,10 +70,15 @@ pub enum Error {
     },
     /// The method is one that the library's type has and Rust's lacks, and a trait of the program's has
     /// the name, so a call with a dot doesn't find it.
-    PassedOver {
-        receiver: Ty,
-        owner: ItemId,
-    },
+    PassedOver(Ty),
+    /// Rust's type of this name has its own method, which the library lacks, so a dot would find another one.
+    LacksMethod(&'static str),
+    /// An impl of the program's needs one that Rust's library has and this one lacks, so a dot would find another method.
+    LacksImpl,
+    /// The parameter of an impl of the program's would have no size, so a dot would find another method.
+    UnsizedImpl,
+    /// Such an impl is for a pointer, and what runs through it may not be what runs on what it points to.
+    PointerImpl,
 
     NoSuchField(Ty),
     PrivateField,
@@ -129,6 +134,18 @@ pub enum Error {
     /// A check failed that no program should fail.
     Internal,
     Unsupported(Feature),
+}
+
+impl Error {
+    /// A name for this kind of error, if `rattle --explain` has more to say of it.
+    pub fn code(self) -> Option<&'static str> {
+        match self {
+            Error::PrivateField => Some("private-field"),
+            Error::NeedsUnsafe => Some("missing-unsafe"),
+            Error::NoSuchMethod(_) => Some("missing-method"),
+            _ => None,
+        }
+    }
 }
 
 /// A form that parses, and that type checking doesn't handle yet.

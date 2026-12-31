@@ -89,6 +89,6 @@ try {
     await test();
     await fetch(report, {method: "POST", body: "passed"});
 } catch (error) {
-    await fetch(report, {method: "POST", body: error.stack});
+    await fetch(report, {method: "POST", body: error + " | " + error.stack});
 }
 </script>

@@ -1084,6 +1084,13 @@ mod tests {
         assert!(conn.output().is_empty(), "no answer after our close_notify");
         client.process(&closing, 1 << 20);
         assert_eq!(client.alerts, [Alert::close_notify()]);
+        // Our close, then a record that does not open: the failure is told here, and the peer gets no alert.
+        let (mut conn, _) = connected(1 << 20);
+        conn.close();
+        assert_eq!(record_types(&conn.output()), [23]);
+        let failed = feed(&mut conn, &rec(23, &[9; 40]), 1 << 20).unwrap_err();
+        assert_eq!((failed.alert.description, conn.status()), (A::BadRecordMac, Status::Failed(failed)));
+        assert!(conn.output().is_empty(), "an alert after our close_notify");
         // The peer's close_notify, then an update and data in the same offer: dropped, none answered.
         let (mut conn, mut client) = connected(1 << 20);
         let mut sent = client.protected(ContentType::Alert, &Alert::close_notify().to_bytes());

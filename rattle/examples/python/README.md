@@ -42,9 +42,10 @@ every SHA-256 digest in `.dist-info/RECORD`, installs it with `pip install
 --no-deps --no-index --target`, and runs `test_numpy.py` in a fresh Python
 subprocess importing from the installed wheel.
 
-To package a kernel library already built by Rattle via Bazel
-(`bazel build //examples/python:shared`), pass `--library`:
+To package a kernel library already built by Rattle via Bazel, pass
+`--library`. Bazel runs in the `rattle` folder, so its `bazel-bin` is there too:
 
 ```sh
-python rattle/examples/python/build_wheel.py --library bazel-bin/examples/python/shared --out-dir dist
+(cd rattle && bazel build //examples/python:shared)
+python rattle/examples/python/build_wheel.py --library rattle/bazel-bin/examples/python/shared --out-dir dist
 ```

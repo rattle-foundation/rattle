@@ -17,6 +17,7 @@ pub mod menu;
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::mem::transmute;
 use std::ptr::{null, null_mut};
 
 /// What all windows of the program share.
@@ -154,6 +155,12 @@ pub(crate) type Id = *mut c_void;
 pub(crate) type Sel = *const c_void;
 pub(crate) type Class = *mut c_void;
 type Method = *const c_void;
+// The shapes of the methods below. `transmute` makes each a `Method`: Rattle has no cast from a function to a
+// pointer yet.
+type OfTask = unsafe extern "C" fn(Id, Sel, Id, Id);
+type OfDecision = unsafe extern "C" fn(Id, Sel, Id, Id, *mut Block);
+type OfQuestion = unsafe extern "C" fn(Id, Sel, Id) -> bool;
+type OfNote = unsafe extern "C" fn(Id, Sel, Id);
 /// What a method answers as `BOOL`. On Intel it is a `signed char`, which may hold any value, and a Rust `bool` of
 /// anything but 0 and 1 is undefined.
 pub(crate) type Bool = i8;
@@ -513,21 +520,22 @@ fn delegate() -> Id {
         // SAFETY: `to` is a class being made; `code` has the arguments that `types` lists.
         unsafe { class_addMethod(to, sel(method), code, types.as_ptr()) };
     };
-    // SAFETY: a class pair is registered once, after its methods; the object has no fields to set.
+    // SAFETY: a class pair is registered once, after its methods; the object has no fields to set. A function's
+    // pointer has the size of a `Method`, and the runtime calls it with the arguments that its shape names.
     unsafe {
         if class(name).is_null() {
             let new = objc_allocateClassPair(class(c"NSObject"), name.as_ptr(), 0);
-            add(new, c"webView:startURLSchemeTask:", start_task as Method, c"v@:@@");
-            add(new, c"webView:stopURLSchemeTask:", stop_task as Method, c"v@:@@");
-            add(new, c"webView:decidePolicyForNavigationAction:decisionHandler:", decide as Method, c"v@:@@@?");
-            add(new, c"windowShouldClose:", should_close as Method, c"B@:@");
-            add(new, c"openRattleChosen:", menu::chosen as Method, c"v@:@");
-            add(new, c"windowWillClose:", will_close as Method, c"v@:@");
-            add(new, c"windowDidResize:", did_resize as Method, c"v@:@");
-            add(new, c"windowDidMove:", did_move as Method, c"v@:@");
-            add(new, c"windowDidBecomeKey:", did_focus as Method, c"v@:@");
-            add(new, c"windowDidResignKey:", did_blur as Method, c"v@:@");
-            add(new, c"applicationWillTerminate:", will_terminate as Method, c"v@:@");
+            add(new, c"webView:startURLSchemeTask:", transmute::<OfTask, Method>(start_task), c"v@:@@");
+            add(new, c"webView:stopURLSchemeTask:", transmute::<OfTask, Method>(stop_task), c"v@:@@");
+            add(new, c"webView:decidePolicyForNavigationAction:decisionHandler:", transmute::<OfDecision, Method>(decide), c"v@:@@@?");
+            add(new, c"windowShouldClose:", transmute::<OfQuestion, Method>(should_close), c"B@:@");
+            add(new, c"openRattleChosen:", transmute::<OfNote, Method>(menu::chosen), c"v@:@");
+            add(new, c"windowWillClose:", transmute::<OfNote, Method>(will_close), c"v@:@");
+            add(new, c"windowDidResize:", transmute::<OfNote, Method>(did_resize), c"v@:@");
+            add(new, c"windowDidMove:", transmute::<OfNote, Method>(did_move), c"v@:@");
+            add(new, c"windowDidBecomeKey:", transmute::<OfNote, Method>(did_focus), c"v@:@");
+            add(new, c"windowDidResignKey:", transmute::<OfNote, Method>(did_blur), c"v@:@");
+            add(new, c"applicationWillTerminate:", transmute::<OfNote, Method>(will_terminate), c"v@:@");
             objc_registerClassPair(new);
         }
         send(class(name), sel(c"new"))
@@ -757,3 +765,15 @@ pub fn quit() {
         send_id_bool(app, sel(c"postEvent:atStart:"), event, true);
     }
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotMainThread => f.write_str("a window works on the main thread only"),
+            Error::AlreadyRunning => f.write_str("the window loop runs already"),
+            Error::NoFramework => f.write_str("AppKit or WebKit cannot be opened"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

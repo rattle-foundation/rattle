@@ -1,4 +1,4 @@
-use super::{BadForm, Form, MAX_PARTS};
+use super::{find, BadForm, Form, MAX_PARTS};
 use crate::{mount, Error, HttpTransport, Transport};
 use http::request::Request;
 use http::response::Response;
@@ -193,7 +193,17 @@ fn a_plain_post_goes_back_and_a_form_from_elsewhere_never_runs() {
     let done = post(&own, b"name=x");
     assert_eq!((done.status, header(&done, "location")), (303, Some("/a/b?c=d")));
     // A page elsewhere, or no page, goes to `/`; the body may choose.
-    for referer in ["https://shop.test.evil/x", "http://shop.test:8080/x", "http://evil.test/x", "http://shop.test//evil.test/x", "/relative"] {
+    for referer in [
+        "https://shop.test.evil/x",
+        "http://shop.test:8080/x",
+        "http://evil.test/x",
+        "http://shop.test//evil.test/x",
+        "http://shop.test/\\evil.test/x",
+        "http://shop.test/a\tb",
+        "http://shop.test/a\u{b}b",
+        "http://shop.test/a\u{7f}b",
+        "/relative",
+    ] {
         let done = post(&[host, ("content-type", FORM), ("referer", referer)], b"name=x");
         assert_eq!((done.status, header(&done, "location")), (303, Some("/")), "{referer}");
     }
@@ -209,7 +219,7 @@ fn a_plain_post_goes_back_and_a_form_from_elsewhere_never_runs() {
     let json = post(&[host, ("content-type", FORM), ("accept", "text/html, application/json;q=0.9")], b"name=");
     assert_eq!((json.status, header(&json, "content-type")), (200, Some("application/json")));
     assert_eq!(json.body, b"{\"err\":\"a name is needed\"}");
-    assert_eq!(ran(), before + 9);
+    assert_eq!(ran(), before + 13);
 }
 
 struct Plain;
@@ -236,6 +246,11 @@ fn forms_read_as_browsers_write_them() {
         let (content_type, body) = form.to_multipart();
         assert_eq!(Form::read(&content_type, &body), Ok(form));
     }
+    // A quoted name keeps its blanks, so a form reads back as it was written.
+    let blanks = Form::new().with("a ", "1").with(" \t", "2").with_file("f ", "n.txt\t ", "text/plain", b"x");
+    let (content_type, body) = blanks.to_multipart();
+    assert_eq!(Form::read(&content_type, &body), Ok(blanks));
+
     // A name is written as browsers write it, with no line end or quote
     // left in the part's head.
     let (_, body) = Form::new().with("a\"b\r\nc", "").to_multipart();
@@ -328,7 +343,8 @@ fn a_form_full_of_boundaries_is_written_in_one_pass() {
 fn over_tls_a_form_takes_no_plain_http_origin() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let status = |origin: &str, over_tls: bool| {
-        let headers = [("host", "shop.test"), ("content-type", "application/x-www-form-urlencoded"), ("origin", origin)];
+        let host = origin.split_once("://").unwrap().1;
+        let headers = [("host", host), ("content-type", "application/x-www-form-urlencoded"), ("origin", origin)];
         let request = Request {
             method: "POST".to_string(),
             path: save_profile::action(),
@@ -344,5 +360,103 @@ fn over_tls_a_form_takes_no_plain_http_origin() {
     };
     assert_eq!(status("http://shop.test", true), 403);
     assert_eq!(status("https://shop.test", true), 303);
-    assert_eq!(status("http://shop.test", false), 303);
+    assert_eq!(status("http://shop.test", false), 403);
+    // Without the declaration a loopback host may use plain HTTP; with it, none may.
+    assert_eq!(status("http://127.0.0.1:3000", false), 303);
+    assert_eq!(status("http://127.0.0.1:3000", true), 403);
+}
+
+#[test]
+fn by_default_a_form_takes_a_plain_http_origin_only_for_a_loopback_host() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let status = |host: &str, scheme: &str, site: Option<&str>| {
+        let origin = format!("{scheme}://{host}");
+        let mut headers = vec![("host", host), ("content-type", "application/x-www-form-urlencoded"), ("origin", &origin)];
+        headers.extend(site.map(|site| ("sec-fetch-site", site)));
+        let request = Request {
+            method: "POST".to_string(),
+            path: save_profile::action(),
+            query: None,
+            version: (1, 1),
+            headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+        };
+        save_profile::route().answer(&Call { request: &request, params: Vec::new(), body: b"name=x", peer: None }).status
+    };
+    for host in ["shop.test", "shop.test:8080", "localhost.shop.test", "127.shop.test", "192.168.0.7:8080"] {
+        assert_eq!(status(host, "http", None), 403, "{host}");
+        assert_eq!(status(host, "https", None), 303, "{host}");
+    }
+    for host in ["localhost", "LocalHost:3000", "127.0.0.1:3000", "127.1.2.3", "[::1]:3000"] {
+        assert_eq!(status(host, "http", None), 303, "{host}");
+    }
+    // The browser says itself that the page is of this origin, scheme included.
+    assert_eq!(status("shop.test", "http", Some("same-origin")), 303);
+}
+
+#[test]
+fn a_form_refused_only_for_plain_http_says_what_to_do() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let said = |origin: &str| {
+        let headers = [("host", "shop.test"), ("content-type", "application/x-www-form-urlencoded"), ("origin", origin)];
+        let request = Request {
+            method: "POST".to_string(),
+            path: save_profile::action(),
+            query: None,
+            version: (1, 1),
+            headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+        };
+        let answer = save_profile::route().answer(&Call { request: &request, params: Vec::new(), body: b"name=x", peer: None });
+        String::from_utf8(answer.body.clone()).unwrap()
+    };
+    assert!(said("http://shop.test").contains("rpc::PlainHttp"));
+    assert_eq!(said("http://other.test"), "a form from another site");
+}
+
+#[test]
+fn an_app_that_is_served_over_plain_http_says_so() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let status = |state: crate::State| {
+        let headers = [("host", "shop.test"), ("content-type", "application/x-www-form-urlencoded"), ("origin", "http://shop.test")];
+        let request = Request {
+            method: "POST".to_string(),
+            path: save_profile::action(),
+            query: None,
+            version: (1, 1),
+            headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+        };
+        let mut route = save_profile::route();
+        route.state = std::sync::Arc::new(state);
+        route.answer(&Call { request: &request, params: Vec::new(), body: b"name=x", peer: None }).status
+    };
+    assert_eq!(status(crate::State::new().with(crate::PlainHttp)), 303);
+    assert_eq!(status(crate::State::new().with(crate::PlainHttp).with(crate::OverTls)), 403, "OverTls wins");
+}
+
+#[test]
+fn a_boundary_is_found_wherever_it_starts() {
+    // Needles that repeat their own bytes, at every place and after every kind of neighbour: there a search that moves
+    // on too far would pass one by. What it finds is what a search at each byte finds.
+    for needle in [&b"\r\n\r\n"[..], b"\r\n--abab", b"\r\n--aaaa", b"\r\n--x\r\n--y", b"x"] {
+        for before in 0..40 {
+            for filler in [&b"a"[..], b"b", b"\r\n", b"\r\n--ab", b"-"] {
+                let mut hay: Vec<u8> = filler.iter().copied().cycle().take(before).collect();
+                hay.extend_from_slice(needle);
+                hay.extend_from_slice(b"ab\r\n");
+                for from in [0, before / 2, before, before + 1] {
+                    let each = hay[from..].windows(needle.len()).position(|w| w == needle).map(|i| i + from);
+                    assert_eq!(find(&hay, needle, from), each, "{needle:?} in {hay:?} from {from}");
+                }
+            }
+        }
+    }
+    assert_eq!(find(b"ab", b"abc", 0), None);
+    assert_eq!(find(b"ab", b"a", 3), None);
+}
+
+#[test]
+fn a_file_without_a_type_is_sent_as_octet_stream() {
+    // RFC 7578 section 4.4. An empty `Content-Type` field names no type, and some readers take it for text.
+    let (_, body) = Form::new().with_file("f", "a", "", b"x").to_multipart();
+    let body = String::from_utf8(body).unwrap();
+    assert!(body.contains("\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n"), "got: {body}");
 }

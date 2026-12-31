@@ -807,3 +807,5 @@ pub fn translate(ptx: &str, name: &str) -> Result<Vec<u32>, Unsupported> {
     words.extend(&m.body);
     Ok(words)
 }
+
+impl std::error::Error for Unsupported {}

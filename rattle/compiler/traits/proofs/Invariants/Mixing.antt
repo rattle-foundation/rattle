@@ -111,6 +111,11 @@ mixing-impl-Solver-a-name_for_fixed_type = record {
         λ bound-index. Keeps now.self.now.items.now now.inference-initial.old now.inference.old;
 }
 
+abbrev pub mixing-impl-Solver-a-knows_own_nth : goal.mixing-impl-Solver-a-knows_own_nth-given {0}
+mixing-impl-Solver-a-knows_own_nth = record {
+  loop-id = λ now. loops.Counted now.id-iterator-initial now.id-iterator λ id-index. Unit;
+}
+
 abbrev pub mixing-impl-Solver-a-own_skipped_within :
     goal.mixing-impl-Solver-a-own_skipped_within-given {0}
 mixing-impl-Solver-a-own_skipped_within = record {

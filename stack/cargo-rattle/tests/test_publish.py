@@ -16,6 +16,7 @@ Run: python3 -m unittest discover -s tests -v
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -164,12 +165,6 @@ class Case(unittest.TestCase):
         manifest = json.loads((Path(source) / "Rattle.json").read_text(encoding="utf-8"))
         return manifest["name"], manifest["version"]
 
-    def other_packages_allowed(self):
-        """For the rules about `requires` that apply once crates.bzl takes it."""
-        old = cargo_rattle.CRATES_BZL_TAKES_OTHER_PACKAGES
-        cargo_rattle.CRATES_BZL_TAKES_OTHER_PACKAGES = True
-        self.addCleanup(setattr, cargo_rattle, "CRATES_BZL_TAKES_OTHER_PACKAGES", old)
-
     def refused(self, result, code, *words):
         status, out, err = result
         self.assertEqual(status, 1, out + err)
@@ -197,6 +192,231 @@ class BuilderVectors(unittest.TestCase):
                 self.assertEqual(got, case["expect"])
 
 
+class PublishFrom(Case):
+    """A `path` dependency goes into `requires` with its `from` when the index or the entry has one."""
+
+    ADDRESS = "github.com/someone/hex"
+
+    def published(self, entry_extra=None, index_from=True, name="hex", crates=None, refused=False):
+        record = {"t": "version", "vers": "0.2.0", "url": url_of(name, "0.2.0"), "sha256": "1" * 64, "size": 9,
+                  "crates": crates or [name], "requires": {}, "license": "Apache-2.0"}
+        if index_from:
+            record["from"] = self.ADDRESS
+        path = self.index / "packages" / name[:2] / (name + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"t":"owners","github":[{"id":1000001,"login":"someone"}]}\n'
+                        + json.dumps(record, separators=(",", ":")) + "\n", encoding="utf-8", newline="")
+        dep = (crates or [name])[0]
+        folder = self.package(manifest={
+            "name": "parser", "version": "0.1.0", "crates": {"parser": {"path": ".", "deps": ["std", dep]}},
+            "packages": {name: {"version": "0.2.0", "path": "../hexhere", **(entry_extra or {})}}})
+        (self.root / "hexhere").mkdir()
+        (self.root / "hexhere" / "Rattle.json").write_text(json.dumps(
+            {"name": name, "version": "0.2.0", "crates": {c: {"path": "."} for c in (crates or [name])}}),
+            encoding="utf-8")
+        status, out, err = self.publish(folder)
+        if refused:
+            return status, out, err
+        self.assertEqual(status, 0, out + err)
+        with zipfile.ZipFile(folder / "parser-0.1.0.zip") as z:
+            manifest = json.loads(z.read("parser-0.1.0/Rattle.json"))
+        self.assertNotIn("packages", manifest)
+        return manifest["requires"]
+
+    def test_the_from_of_the_index_goes_into_requires(self):
+        self.assertEqual(self.published(), {"hex": {"version": "0.2.0", "from": self.ADDRESS}})
+
+    def test_the_from_of_the_entry_goes_into_requires_and_is_held_to_the_index(self):
+        self.refused(self.published({"from": self.ADDRESS}, index_from=False, refused=True),
+                     "requires-from", self.ADDRESS)
+
+    def test_a_path_dependency_with_a_crate_of_another_name_is_published(self):
+        self.assertEqual(self.published(crates=["csr"]), {"hex": {"version": "0.2.0", "from": self.ADDRESS}})
+
+    def test_a_dep_on_a_crate_that_the_required_version_lists_passes_whatever_its_name(self):
+        record = {"t": "version", "vers": "0.2.0", "url": url_of("graph", "0.2.0"), "sha256": "1" * 64, "size": 9,
+                  "crates": ["csr"], "requires": {}, "license": "Apache-2.0"}
+        path = self.index / "packages" / "gr" / "graph.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"t":"owners","github":[{"id":1000001,"login":"someone"}]}\n'
+                        + json.dumps(record, separators=(",", ":")) + "\n", encoding="utf-8", newline="")
+        for crate, code in (("csr", 0), ("nobody", 1)):
+            folder = self.package(name="p" + crate, manifest={
+                "name": "p" + crate, "version": "0.1.0", "requires": {"graph": "0.2.0"},
+                "crates": {"p" + crate: {"path": ".", "deps": ["std", crate]}}})
+            result = self.publish(folder)
+            if code:
+                self.refused(result, "deps-other-package", "nobody")
+            else:
+                self.assertEqual(result[0], 0, result[1] + result[2])
+
+    def test_an_index_without_from_gives_a_version(self):
+        self.assertEqual(self.published(index_from=False), {"hex": "0.2.0"})
+
+
+class PublishWrite(Case):
+    """`--write` puts the lines into a folder that is your own index, and makes the search.json of its site."""
+
+    def listed(self):
+        return {e["name"]: e for e in json.loads((self.root / "search.json").read_text(encoding="utf-8"))}
+
+    def test_publish_and_yank_write_the_package_file_and_search_json(self):
+        shutil.move(str(self.index), str(self.root / "index2"))
+        self.index = self.root / "index2"
+        (self.root / "search.json").unlink(missing_ok=True)
+        folder = self.package()
+        status, out, err = self.publish(folder, "--write", "--description", "Parses text")
+        self.assertEqual(status, 0, out + err)
+        lines = (self.index / "packages" / "pa" / "parser.json").read_bytes().split(b"\n")
+        self.assertEqual(len(lines), 3)
+        self.assertIn(b'"vers":"0.1.0"', lines[1])
+        listing = {e["name"]: e for e in json.loads((self.index / "search.json").read_text(encoding="utf-8"))}
+        self.assertEqual(listing["parser"], {"name": "parser", "version": "0.1.0", "yanked": False,
+                                             "description": "Parses text"})
+        self.assertIn("ascii", listing)
+        with _cwd(self.root):
+            status, out, err = run_cargo_rattle("yank", "parser", "0.1.0", "broken", "--write",
+                                                "--index", str(self.index), "--owner", ME)
+        self.assertEqual(status, 0, out + err)
+        listing = {e["name"]: e for e in json.loads((self.index / "search.json").read_text(encoding="utf-8"))}
+        self.assertTrue(listing["parser"]["yanked"])
+        # the site of an index at https:// serves this file
+        address = "https://pkg.test/"
+        self.served[address + "search.json"] = (self.index / "search.json").read_bytes()
+        status, out, err = run_cargo_rattle("search", "parses", "--index", address)
+        self.assertEqual(status, 0, out + err)
+        self.assertIn('parser = "0.1.0"', out)
+
+    def test_a_folder_called_index_has_its_search_json_beside_it(self):
+        self.assertEqual(self.index.name, "index")
+        status, out, err = self.publish(self.package(), "--write")
+        self.assertEqual(status, 0, out + err)
+        self.assertIn("parser", self.listed())
+        self.assertFalse((self.index / "search.json").exists())
+
+    def test_a_search_json_that_cannot_be_written_leaves_the_index_as_it_was(self):
+        (self.root / "search.json").unlink(missing_ok=True)
+        (self.root / "search.json").mkdir()  # no file to write, for any user and system
+        try:
+            status, out, err = self.publish(self.package(), "--write")
+            self.assertNotEqual(status, 0, out + err)
+        except OSError:  # Linux: the words for it come from what runs `main`
+            pass
+        self.assertFalse((self.index / "packages" / "pa" / "parser.json").exists())
+        (self.root / "search.json").rmdir()
+        status, out, err = self.publish(self.package(), "--write")
+        self.assertEqual(status, 0, out + err)
+
+    def test_write_is_refused_for_an_index_at_an_address_and_with_submit(self):
+        for argv, word in ((("--write", "--submit"), "--submit"), (("--write",), "folder")):
+            index = "https://pkg.test/" if word == "folder" else None
+            for name in ("config.json", "hosts.txt", "reserved.txt"):
+                self.served["https://pkg.test/" + name] = (self.index / name).read_bytes()
+            status, out, err = self.publish(self.package(name="p" + word.strip("-")), *argv, index=index)
+            self.assertEqual(status, 1, out + err)
+            self.assertIn(word, err)
+
+
+class PublishWriteLinks(Case):
+    """`--write` writes into no place that a link inside the index folder leads to."""
+
+    def link(self, at, to):
+        try:
+            if os.name == "nt" and to.is_dir():
+                import _winapi
+                _winapi.CreateJunction(str(to), str(at))
+            else:
+                at.symlink_to(to, target_is_directory=to.is_dir())
+        except OSError as e:
+            self.skipTest("this account makes no such link: %s" % e)
+
+    def refused_through(self, part):
+        """Puts what the index has at PART, or nothing, outside, and a link there in its place."""
+        at, outside = self.index / part, self.root / "outside"
+        if part.endswith(".json") and not at.exists():
+            status, out, err = self.publish(self.package(), "--write")
+            self.assertEqual(status, 0, out + err)  # a package file that publish reads, so that it comes to the write
+        at.parent.mkdir(parents=True, exist_ok=True)
+        if at.exists():
+            shutil.move(str(at), str(outside))
+        else:
+            outside.mkdir()
+        self.link(at, outside)
+        before = self.snapshot(outside) if outside.is_dir() else outside.read_bytes()
+        status, out, err = self.publish(self.package(version="0.2.0"), "--write")
+        self.assertEqual(status, 1, out + err)
+        self.assertIn("is a link", err)
+        self.assertEqual(self.snapshot(outside) if outside.is_dir() else outside.read_bytes(), before)
+
+    def test_a_link_at_packages(self):
+        self.refused_through("packages")
+
+    def test_a_link_at_the_folder_of_the_prefix(self):
+        self.refused_through("packages/pa")
+
+    def test_a_link_at_the_package_file(self):
+        self.refused_through("packages/pa/parser.json")
+
+    def checkout(self):
+        repo = self.root / "repo"
+        (repo / ".git").mkdir(parents=True)
+        return repo
+
+    def test_a_link_at_the_index_folder_that_leads_out_of_the_checkout(self):
+        at = self.checkout() / "index"
+        self.link(at, self.index)
+        before = self.snapshot(self.index)
+        status, out, err = self.publish(self.package(), "--write", index=at)
+        self.assertEqual(status, 1, out + err)
+        self.assertIn("leads out of the git checkout", err)
+        self.assertEqual(self.snapshot(self.index), before)
+
+    def test_a_link_at_the_index_folder_that_stays_in_the_checkout_is_followed(self):
+        repo = self.checkout()
+        shutil.move(str(self.index), str(repo / "real"))
+        self.link(repo / "index", repo / "real")
+        status, out, err = self.publish(self.package(), "--write", index=repo / "index")
+        self.assertEqual(status, 0, out + err)
+
+    def test_a_link_at_the_index_folder_outside_a_checkout_is_followed(self):
+        self.link(self.root / "mine", self.index)
+        status, out, err = self.publish(self.package(), "--write", index=self.root / "mine")
+        self.assertEqual(status, 0, out + err)
+
+    def refused_search_json(self, to):
+        search = self.root / "search.json"  # the folder is called index, so it is beside it
+        if search.exists():
+            search.unlink()
+        self.link(search, to)
+        status, out, err = self.publish(self.package(), "--write")
+        self.assertEqual(status, 1, out + err)
+        self.assertIn("is a link", err)
+        self.assertNotIn("Traceback", err)
+        self.assertFalse((self.index / "packages" / "pa" / "parser.json").exists())
+
+    def test_a_link_at_search_json_is_refused_before_the_line_is_added(self):
+        mine = self.root / "mine.json"
+        mine.write_text("mine", encoding="utf-8")
+        self.refused_search_json(mine)
+        self.assertEqual(mine.read_text(encoding="utf-8"), "mine")
+
+    def test_a_search_json_that_is_a_link_to_nothing_is_refused(self):
+        self.refused_search_json(self.root / "nothing")
+        self.assertFalse((self.root / "nothing").exists())
+
+
+class NewPackageName(Case):
+    def named(self, name):
+        return self.package(name=name, manifest={"name": name, "version": "0.1.0", "crates": {"k": {"path": "."}}})
+
+    def test_the_name_of_a_new_package_is_package_or_owner_and_package(self):
+        for name in ("s___t", "a--b-c__d", "a__b__c", "ab_", "ab-"):
+            self.refused(self.publish(self.named(name)), "name-form", "[owner__]package")
+        for name in ("acme__parser", "a_b", "a-b-c"):
+            status, out, err = self.publish(self.named(name))
+            self.assertEqual(status, 0, out + err)
+
+
 class PublishGood(Case):
     def test_a_new_package_gives_its_owner_line_and_its_version_line_exactly(self):
         folder = self.package()
@@ -216,6 +436,20 @@ class PublishGood(Case):
         self.assertEqual(self.snapshot(self.index), before)  # the index folder is only read
         self.assertEqual(self.gh.calls, [])  # `--owner` was given: gh was not asked
         self.assertEqual(self.fetched, [])  # nothing was downloaded
+
+    def test_the_line_for_an_index_that_you_named_is_not_said_to_be_for_the_public_one(self):
+        _, out, err = self.publish(self.package())
+        self.assertIn("This is for the index %s: add it to packages/pa/parser.json there yourself.\nNothing was sent.\n"
+                      % self.index, out)
+        self.assertNotIn(cargo_rattle.INDEX_REPO, out + err)
+        self.assertIn("the url was not asked. Upload the archive there\n", out)
+        config = self.root / ".rattle/config.toml"  # a registry takes no --submit either
+        config.parent.mkdir()
+        config.write_text('[registries.mine]\nindex = "%s"\n' % self.index.as_posix(), encoding="utf-8")
+        with _cwd(self.root):
+            status, more, err = run_cargo_rattle("publish", str(self.package()), "--registry", "mine", "--owner", SOMEONE,
+                                                 "--license", "Apache-2.0", "--url", url_of("parser"))
+        self.assertEqual((status, "--submit" in out + more), (0, False), more + err)
 
     def test_a_new_version_of_a_package_you_own_is_one_line_at_the_end(self):
         folder = self.package(name="http", version="0.2.0")
@@ -274,8 +508,7 @@ class PublishGood(Case):
         self.assertIn('"url":"%s"' % url, out)
         self.assertIn("the url serves this archive (it was downloaded from there)", out)
 
-    def test_requires_that_exist_and_are_not_yanked_pass_once_crates_bzl_takes_them(self):
-        self.other_packages_allowed()
+    def test_requires_that_exist_and_are_not_yanked_pass(self):
         folder = self.package(manifest={"name": "parser", "version": "0.1.0",
                                         "crates": {"parser": {"path": "."}},
                                         "requires": {"ascii": "0.2.0"}})
@@ -285,20 +518,54 @@ class PublishGood(Case):
         self.assertIn("every `requires` exists in the index and is not yanked", out)
         self.assertNotIn("does not take yet", out)
 
-    def test_requires_is_refused_while_crates_bzl_refuses_it(self):
-        folder = self.package(manifest={"name": "parser", "version": "0.1.0",
-                                        "crates": {"parser": {"path": "."}},
-                                        "requires": {"ascii": "0.2.0"}})
-        before = self.snapshot(self.index)
-        self.refused(self.publish(folder), "requires-unsupported", "step 3", "Take `requires` out")
-        self.assertEqual(self.snapshot(self.index), before)
+    def test_a_dep_on_a_crate_of_a_required_package_passes(self):
+        folder = self.package(manifest={"name": "parser", "version": "0.1.0", "crates": {
+            "parser": {"path": ".", "deps": ["std", "ascii"], "test_deps": ["ascii_more"]}},
+            "requires": {"ascii": "0.2.0"}})
+        status, out, err = self.publish(folder)
+        self.assertEqual(status, 0, out + err)
 
-    def test_a_dep_on_a_crate_of_another_package_is_refused_while_crates_bzl_refuses_it(self):
+    def test_a_dep_on_an_optional_library_crate_passes_while_it_is_not_reserved(self):
+        """reserved.txt lists only the 10 names of #706/#893, but `_library(rctx)` in
+        crates.bzl still builds all eleven library crates, so `arena`, `bump`, `gpu` and
+        `half` stay valid deps (see `_LIBRARY_CRATES` in cargo-rattle)."""
+        reserved = (self.index / "reserved.txt").read_text(encoding="utf-8").splitlines()
+        for idx, (key, dep) in enumerate((("deps", "arena"), ("deps", "bump"),
+                                          ("test_deps", "gpu"), ("deps", "half"))):
+            with self.subTest(key=key, dep=dep):
+                self.assertNotIn(dep, reserved)
+                pkg = f"parser{idx}"
+                folder = self.package(
+                    name=pkg,
+                    manifest={"name": pkg, "version": "0.1.0",
+                              "crates": {pkg: {"path": ".", key: ["std", dep]}}},
+                )
+                status, out, err = self.publish(folder)
+                self.assertEqual(status, 0, out + err)
+
+    def test_a_package_may_be_named_after_an_optional_library_crate(self):
+        """arena, bump, gpu and half are free package names once reserved.txt holds only
+        the 10 names settled by #706/#893."""
+        reserved = (self.index / "reserved.txt").read_text(encoding="utf-8").splitlines()
+        for name in ("arena", "bump", "gpu", "half"):
+            with self.subTest(name):
+                self.assertNotIn(name, reserved)
+                folder = self.package(
+                    name=name,
+                    manifest={"name": name, "version": "0.1.0",
+                              "crates": {name: {"path": "."}}},
+                )
+                status, out, err = self.publish(folder)
+                self.assertEqual(status, 0, out + err)
+
+    def test_a_dep_on_a_crate_of_a_package_that_is_not_in_requires_is_refused(self):
         for key in ("deps", "test_deps"):
             with self.subTest(key):
                 folder = self.package(manifest={"name": "parser", "version": "0.1.0", "crates": {
-                    "parser": {"path": ".", key: ["std", "http"]}}})
-                self.refused(self.publish(folder), "deps-other-package", key, '"http"', "step 3")
+                    "parser": {"path": ".", key: ["std", "http"]}}, "requires": {"ascii": "0.2.0"}})
+                before = self.snapshot(self.index)
+                self.refused(self.publish(folder), "deps-other-package", key, '"http"', "`requires`")
+                self.assertEqual(self.snapshot(self.index), before)
 
     def test_deps_on_the_library_and_on_the_packages_own_crates_pass(self):
         folder = self.package(manifest={"name": "parser", "version": "0.1.0", "crates": {
@@ -338,6 +605,18 @@ class PublishGood(Case):
 
 
 class PublishRefuses(Case):
+    def test_the_library_is_known_without_reserved_txt_naming_it(self):
+        (self.index / "reserved.txt").write_text("cargo\n", encoding="utf-8", newline="\n")
+        status, out, err = self.publish(self.package(manifest={"name": "parser", "version": "0.1.0", "crates": {
+            "parser": {"path": ".", "deps": ["std"]}}}))
+        self.assertEqual(status, 0, out + err)
+
+    def test_a_new_index_folder_says_what_it_needs(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        self.refused(self.publish(self.package(), index=empty), "reserved-invalid", "reserved.txt, the names",
+                     "hosts.txt, the hosts")
+
     """One package for each rule of the index, refused with the validator's code."""
 
     def test_a_missing_license(self):
@@ -345,13 +624,35 @@ class PublishRefuses(Case):
         self.assertEqual(status, 1)
         self.assertIn("needs a license", err)
 
+    def test_everything_that_is_missing_is_named_at_once(self):
+        self.gh.no_user = True
+        status, out, err = self.publish(self.package(), owner=None, license=None, url=None)
+        self.assertEqual(status, 1, out + err)
+        for word in ("needs a license", "with --url", "needs your GitHub id"):
+            self.assertIn(word, err)
+        line = err.rstrip().splitlines()[-1].split()
+        self.assertEqual(line[:3], ["cargo", "rattle", "publish"], err)
+        given = {"LICENSE": "Apache-2.0", "ID=LOGIN": ME}
+        words = [given.get(word, word.replace("OWNER/REPO", "me/parser")) for word in line[2:]]
+        with _cwd(self.root / "pkg-parser0.1.0"):
+            status, out, err = run_cargo_rattle(*words)
+        self.assertEqual(status, 0, out + err)
+
+    def test_no_owner_is_asked_for_a_name_that_is_in_the_index(self):
+        self.gh.no_user = True
+        status, out, err = self.publish(self.package(name="http", version="0.3.0"), owner=None, url=None)
+        self.assertEqual(status, 1, out + err)
+        self.assertIn("with --url", err)
+        self.assertNotIn("--owner", err)
+        self.assertNotIn("needs a license", err)
+
     def test_a_license_that_is_not_an_spdx_expression(self):
         self.refused(self.publish(self.package(), license="Apache 2.0"), "license-form")
         self.refused(self.publish(self.package(), license="MIT OR"), "license-form")
         self.refused(self.publish(self.package(), license=" MIT"), "license-form")
 
     def test_a_name_that_is_too_short(self):
-        self.refused(self.publish(self.package(name="ab")), "manifest-name", "3 to 64")
+        self.refused(self.publish(self.package(name="a")), "manifest-name", "2 to 64")
 
     def test_a_name_that_is_too_long(self):
         self.refused(self.publish(self.package(name="a" * 65)), "manifest-name")
@@ -440,12 +741,22 @@ class PublishRefuses(Case):
                 self.refused(self.publish(self.package(), "--description", text), "text-form")
 
     def test_a_crate_that_is_not_named_after_the_package(self):
+        # RFC 0000 #965: the package name prefix is now a recommendation, not mandatory.
+        # A crate named "other" in package "parser" is accepted.
         folder = self.package(manifest={"name": "parser", "version": "0.1.0",
                                         "crates": {"other": {"path": "."}}})
-        self.refused(self.publish(folder), "crates-form", "parser_")
+        status, out, err = self.publish(folder)
+        self.assertEqual(status, 0, err)
+
+    def test_a_crate_name_that_is_invalid_syntax_is_refused(self):
+        for bad in ("0http", "_http", "http_A", "my-crate", "a" * 65, "con", "nul", "std", "core",
+                    "other___codec", "parser___", "parser____codec", "parser___a___b"):
+            with self.subTest(bad):
+                folder = self.package(manifest={"name": "parser", "version": "0.1.0",
+                                                "crates": {bad: {"path": "."}}})
+                self.refused(self.publish(folder), "crates-form")
 
     def test_a_requirement_the_index_does_not_have(self):
-        self.other_packages_allowed()
         for requires, what in (({"nothere": "0.1.0"}, "nothere"), ({"ascii": "9.9.9"}, "9.9.9")):
             with self.subTest(requires):
                 folder = self.package(manifest={"name": "parser", "version": "0.1.0",
@@ -453,7 +764,6 @@ class PublishRefuses(Case):
                 self.refused(self.publish(folder), "requires-unknown", what)
 
     def test_a_requirement_on_a_yanked_version(self):
-        self.other_packages_allowed()
         folder = self.package(manifest={"name": "parser", "version": "0.1.0",
                                         "crates": {"parser": {}}, "requires": {"http": "0.1.0"}})
         self.refused(self.publish(folder), "requires-yanked", "0.1.0")
@@ -862,7 +1172,7 @@ class AgainstTheValidator(Case):
         self.assertEqual(code, 0, said)
 
     def test_a_new_package_with_a_name_of_64_characters(self):
-        name = "p" + "a" * 63  # the longest name (RFC: 3 to 64); partners' indexes have such names
+        name = "p" + "a" * 63  # the longest name (RFC: 2 to 64); partners' indexes have such names
         status, out, err = self.publish(self.package(name=name))
         self.assertEqual(status, 0, err)
         code, said = self.validate("packages/pa/%s.json" % name, self.entry(out), 1000002, "me",
@@ -891,6 +1201,19 @@ class AgainstTheValidator(Case):
                                            1000001, "someone", False)
                 self.assertEqual(code, 0, said)
 
+
+class TheArchiveToUpload(unittest.TestCase):
+    """Without `--url`, `publish` asks for an upload, so it says of which file."""
+
+    def test_the_zip_that_was_written_or_named_is_in_the_words(self):
+        for given, words in (({"packed": Path("app-0.1.0.zip"), "source": "."}, "app-0.1.0.zip"),
+                             ({"source": "dist/app.zip"}, "dist/app.zip")):
+            with self.subTest(words=words):
+                import types
+                args = types.SimpleNamespace(owner="1=someone", index="unused", **given)
+                with self.assertRaises(SystemExit) as ended:
+                    base.cargo_rattle._publish_lacks(args, {"name": "app", "version": "0.1.0"}, "MIT", None)
+                self.assertIn("Upload %s there" % words, str(ended.exception))
 
 if __name__ == "__main__":
     unittest.main()

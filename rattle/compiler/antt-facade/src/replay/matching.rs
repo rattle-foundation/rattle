@@ -1,7 +1,8 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Refuses a pattern that seems to compare with a constant or a literal, but binds a variable.
+//! Refuses a pattern that seems to compare with a constant or a literal, or names an item of the program, but
+//! binds a variable.
 
 use antt_elab::plugin::Refusal;
 use antt_elab::session::entry::BoundBy;
@@ -17,26 +18,60 @@ const SUFFIXES: [&str; 14] = [
 ];
 
 impl<'t> Replay<'_, '_, '_, 't> {
-    /// `texts` is where the authors' text with a pattern lies. antt gives no warning, since it doesn't know the code's
-    /// constants and literals.
-    pub(super) fn check_matches(&self, built: &Built<'t>, texts: &[Span]) -> Result<(), Refusal> {
+    /// antt gives no warning for a pattern of the authors' text, since it doesn't know the code's constants and
+    /// literals.
+    pub(super) fn check_matches(&mut self, built: &Built<'t>) -> Result<(), Refusal> {
+        let texts = &self.texts_with_patterns;
         if texts.is_empty() {
             return Ok(());
         }
 
         // The compiler's own patterns lie in none.
         let is_written = |at: Span| texts.iter().any(|it| it.covers(at));
-        let mut variables = built.pattern_variables(&self.names).into_iter();
-        let value = variables.find(|it| {
-            may_seem_a_value(it.by) && reads_as_a_value(&it.name) && is_written(it.at)
+        let written = built
+            .pattern_variables(&self.names)
+            .into_iter()
+            .filter(|it| may_seem_a_value(it.by) && is_written(it.at));
+        for PatternVariable { at, name, .. } in Vec::from_iter(written) {
+            if reads_as_a_value(&name) {
+                let message = format!(
+                    "`{name}` would match anything in a pattern; compare with it by `≡`, write a variant's path, \
+                     put spaces around an operator, or rename a variable"
+                );
+                return Err(Refusal::new(at, message));
+            }
+            if let Some(item) = self.item_of_the_program(&name) {
+                let message = format!(
+                    "`{name}` would match anything in a pattern, since it is no constructor in this clause; write \
+                     `{item}` for the program's item, or rename the variable"
+                );
+                return Err(Refusal::new(at, message));
+            }
+        }
+        Ok(())
+    }
+
+    /// The constant, static, type or variant of a crate that a text's author may mean by `name`, as a clause has to
+    /// write it. A clause sees none of them by its bare name, so antt takes the name for a variable.
+    fn item_of_the_program(&mut self, name: &str) -> Option<String> {
+        let module = self.module;
+        let types = module.imports.iter().filter(|(path, _)| {
+            path.names().last().is_some_and(|last| last == "types") && module.is_generated(path)
         });
-        value.map_or(Ok(()), |PatternVariable { at, name, .. }| {
-            let message = format!(
-                "`{name}` would match anything in a pattern; compare with it by `≡`, write a variant's path, \
-                 put spaces around an operator, or rename a variable"
-            );
-            Err(Refusal::new(at, message))
-        })
+        for (_, import) in types {
+            let Some(Ok(exports)) = self.filling.import(import) else {
+                continue;
+            };
+            let mut spellings = exports.names.iter().map(|item| item.spelling.as_str());
+            let found = spellings.find(|spelling| {
+                let last = spelling.rsplit_once('.').map_or(*spelling, |(_, last)| last);
+                last == name
+            });
+            if let Some(spelling) = found {
+                return Some(format!("types.{spelling}"));
+            }
+        }
+        None
     }
 }
 

@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+pub mod affine;
+pub mod count;
+pub mod der;
+pub mod ecdh;
+pub mod ecdsa;
+pub mod element;
+pub mod key;
+pub mod nonce;
+pub mod point;
+pub mod scalar;
+pub mod sign;
+pub mod tables;

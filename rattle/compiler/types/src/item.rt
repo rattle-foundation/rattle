@@ -885,6 +885,7 @@ pub struct Trait {
     methods: List<ItemId>,
     constants: List<ItemId>,
     final_methods: List<ItemId>,
+    one_of: List<ItemId>,
     inner_bounds: List<u32>,
 }
 
@@ -903,6 +904,7 @@ impl Encode for Trait {
         self.methods.encode(out);
         self.constants.encode(out);
         self.final_methods.encode(out);
+        self.one_of.encode(out);
         self.inner_bounds.encode(out);
     }
 
@@ -917,6 +919,7 @@ impl Encode for Trait {
             methods: List::decode(input)?,
             constants: List::decode(input)?,
             final_methods: List::decode(input)?,
+            one_of: List::decode(input)?,
             inner_bounds: List::decode(input)?,
         })
     }
@@ -992,6 +995,7 @@ pub struct Impl {
     witnesses: List<(u32, Ty)>,
     unsized_trait: Option<ItemId>,
     wide_heads: List<ItemId>,
+    passing: List<ItemId>,
 }
 
 impl Encode for Impl {
@@ -1010,6 +1014,7 @@ impl Encode for Impl {
         self.witnesses.encode(out);
         self.unsized_trait.encode(out);
         self.wide_heads.encode(out);
+        self.passing.encode(out);
     }
 
     #[total]
@@ -1024,6 +1029,7 @@ impl Encode for Impl {
             witnesses: List::decode(input)?,
             unsized_trait: Option::decode(input)?,
             wide_heads: List::decode(input)?,
+            passing: List::decode(input)?,
         })
     }
 }

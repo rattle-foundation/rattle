@@ -118,3 +118,23 @@ impl Font {
         Ok(format!("@font-face {{ {decls} }}"))
     }
 }
+
+impl std::fmt::Display for AssetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AssetError::NotAnIcon(_) => f.write_str("the favicon is not .ico, .png or .svg"),
+            AssetError::NotAFont(_) => f.write_str("the font is not .woff2, .woff, .ttf or .otf"),
+            AssetError::BadFace(_) => f.write_str("the family name or weight is not allowed"),
+            AssetError::Style(_) => f.write_str("the style was refused"),
+        }
+    }
+}
+
+impl std::error::Error for AssetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            AssetError::Style(inner) => Some(inner),
+            _ => None,
+        }
+    }
+}

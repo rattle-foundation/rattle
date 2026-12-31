@@ -21,7 +21,9 @@ pub mod unconditional;
 use crate::callable::{constantly, has_traits_spec, method_arguments, no_guarantee};
 use crate::clauses::check_names;
 use crate::data::debugs::{define_debug, shows_fields};
-use crate::data::{define_clone, define_default, define_derived, goes_by_fields};
+use crate::data::{
+    define_clone, define_default, define_derived, define_derived_sizes, goes_by_fields,
+};
 use crate::functions::allowances::define_effects;
 use crate::names::{Library, Named, list, logic, sort_of};
 use crate::scope::outlives::is_relied_on;
@@ -504,6 +506,7 @@ pub(crate) fn state_impl<'a>(
     } else if is_derived {
         define_derived(written, it, stated)?;
     }
+    define_derived_sizes(written, it, stated)?;
     crate::data::drops::define_by_fields(written, stated)?;
     let shows_fields = !written
         .summaries

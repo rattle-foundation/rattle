@@ -13,3 +13,91 @@ impl<T, A: Allocator> Vec<T, A> {
         unsafe { slice::from_raw_parts_mut(start as *mut MaybeUninit<T>, self.capacity() - self.len()) }
     }
 }
+
+// Rattle: what a build without proofs calls in place of a function that trusts its caller's bound, the same
+// after a test that panics (`compiler/elaborate/src/walk/calls/twins.rt`).
+
+use core::slice::check_bound;
+use crate::vec::block::Slots;
+use crate::vec::gap::Gap;
+
+#[inline]
+pub fn at<'a, T, A: Allocator>(whole: &'a Vec<T, A>, index: usize) -> &'a T
+where
+    A: 'a,
+{
+    check_bound(index, whole.len());
+    crate::vec::at(whole, index)
+}
+
+#[inline]
+pub fn at_mut<'a, T, A: Allocator>(whole: &'a mut Vec<T, A>, index: usize) -> &'a mut T
+where
+    A: 'a,
+{
+    check_bound(index, whole.len());
+    crate::vec::at_mut(whole, index)
+}
+
+#[inline]
+pub fn gap_first_mut<T, A: Allocator>(gap: &mut Gap<T, A>) -> &mut T {
+    check_bound(0, gap.middle().len());
+    gap.first_mut()
+}
+
+#[inline]
+pub fn gap_drop_first<T, A: Allocator>(gap: &mut Gap<T, A>)
+where
+    T: Drop,
+{
+    check_bound(0, gap.middle().len());
+    gap.drop_first()
+}
+
+#[inline]
+pub fn gap_keep_first<T, A: Allocator>(gap: &mut Gap<T, A>) {
+    check_bound(0, gap.middle().len());
+    gap.keep_first()
+}
+
+// Whether a slot is full can't be tested: only the index is.
+
+#[inline]
+pub fn slots_put<T>(slots: &mut Slots<T>, index: usize, value: T) {
+    check_bound(index, slots.capacity());
+    slots.put(index, value)
+}
+
+#[inline]
+pub fn slots_at<T>(slots: &Slots<T>, index: usize) -> &T {
+    check_bound(index, slots.capacity());
+    slots.at(index)
+}
+
+#[inline]
+pub fn slots_at_mut<T>(slots: &mut Slots<T>, index: usize) -> &mut T {
+    check_bound(index, slots.capacity());
+    slots.at_mut(index)
+}
+
+#[inline]
+pub fn slots_take<T>(slots: &mut Slots<T>, index: usize) -> T {
+    check_bound(index, slots.capacity());
+    slots.take(index)
+}
+
+#[inline]
+pub fn slots_into_vec<T>(slots: Slots<T>, len: usize) -> Vec<T> {
+    if len > slots.capacity() {
+        check_bound(len, slots.capacity());
+    }
+    slots.into_vec(len)
+}
+
+#[inline]
+pub fn slots_try_grow<T>(slots: &mut Slots<T>, capacity: usize) -> Result<(), crate::alloc::AllocError> {
+    if capacity < slots.capacity() {
+        check_bound(slots.capacity(), capacity);
+    }
+    slots.try_grow(capacity)
+}

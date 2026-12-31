@@ -1,0 +1,79 @@
+error[short-lifetime]: a lifetime may not live long enough
+  --> function_names.rs:71:5
+   |
+71 |     keep(fixed, own)
+   |     ^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> function_names.rs:75:5
+   |
+75 |     keep(make::<&'a str>, own)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> function_names.rs:79:5
+   |
+79 |     keep(make, own)
+   |     ^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> function_names.rs:83:5
+   |
+83 |     keep_turned(3, make_from::<u8, &'a str>, own)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> function_names.rs:87:5
+   |
+87 |     keep(<&'a str>::default, own)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> function_names.rs:91:5
+   |
+91 |     keep_turned("given", same, own)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> function_names.rs:95:5
+   |
+95 |     keep_turned("given", str::trim, own)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> function_names.rs:99:5
+   |
+99 |     keep_turned(Named { name: "given" }, Named::name, own)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> function_names.rs:104:5
+    |
+104 |     keep_turned(GIVEN, Named::fixed_name, own)
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a generic type may not live long enough
+   --> function_names.rs:109:5
+    |
+109 |     keep_turned(|| 0, make_from::<_, T>, own)
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a generic type may not live long enough
+   --> function_names.rs:114:5
+    |
+114 |     keep_turned(hide::<T>(), make_from::<_, T>, own)
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a generic type may not live long enough
+   --> function_names.rs:125:5
+    |
+125 |     keep_turned(from, S::step, own)
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> function_names.rs:129:5
+    |
+129 |     keep_turned("given", Path::new, own)
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+found 13 errors

@@ -5,7 +5,7 @@
 //!
 //! `lang::rust` is a module of both `core` and `std`. In it, `native` lists the items that are replaced,
 //! `names` has their replacements under the same names or with `Loose` first,
-//! and `prelude` has the traits that need no import.
+//! `prelude` has the traits that need no import, and `extras` has what no glob brings.
 
 use super::{Binding, Names, Namespace, Target};
 use base::ItemId;
@@ -92,6 +92,33 @@ impl Names {
     /// Whether one of `lang::rust`'s lists has this trait.
     pub(crate) fn lists_trait(&self, which: &str, declared: &Item) -> bool {
         self.listed(which, declared.name(), Namespace::Types) == Some(Target::Item(declared.id()))
+    }
+
+    /// Whether Rust's library lacks this item of ours. No glob brings such a name into a loose module.
+    #[inline]
+    pub(super) fn is_extra(
+        &self,
+        module: ItemId,
+        name: &str,
+        namespace: Namespace,
+        target: Target,
+    ) -> bool {
+        self.may_loosen(module, target.id())
+            && (self.is_extra_of("std", name, namespace, target)
+                || self.is_extra_of("core", name, namespace, target))
+    }
+
+    fn is_extra_of(
+        &self,
+        library: &str,
+        name: &str,
+        namespace: Namespace,
+        target: Target,
+    ) -> bool {
+        match self.get(list(library, "extras"), name, namespace) {
+            Some(binding) => binding.target == target,
+            None => false,
+        }
     }
 
     fn listed(&self, which: &str, name: &str, namespace: Namespace) -> Option<Target> {

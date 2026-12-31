@@ -4,15 +4,17 @@
 -- What the tactic leaves of `vec/growing.rt`.
 from RattleGenerated.Prelude use ThisTarget
 mod Within {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc
 use Rattle.alloc.crate.needs {𝓁} as needs
 from Rattle.alloc.crate.proofs.Vec.Slots use are_full, contents_filled
+from Rattle.alloc.specs.Vec use All
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.core.specs.Traits.Clone use AreClones
 from Rattle.core.specs.Unsafe.Slot use filled
-from native.List use lengths, take_left
-from std.List use map-append, ◌++◌
+from native.List use length, lengths, take_left
+from std.List use append-nil, append_assoc, map-append, ◌++◌, ◌∷◌
 from std.Option use some
-from std.Path use subst, ◌≡◌
+from std.Path use refl, subst, ◌≡◌
 
 pub vec-growing-extended_within-values-requires :
     needs.vec-growing-extended_within-values-requires-goal
@@ -37,3 +39,12 @@ vec-growing-extended_within-returns g it =
       grind (map-append some all made) in
     (made, subst (λ source. AreClones g.T-Clone.is_clone source made) grind are_clones,
       grind (contents_filled (all ++ made), contents_filled it.into_values.result))
+
+-- The row just moved has width N; the remaining rows inherit the same bound.
+pub vec-growing-impl-Vec-T-N-into_flattened-loop-array-preserved :
+    needs.vec-growing-impl-Vec-T-N-into_flattened-loop-array-preserved-goal
+vec-growing-impl-Vec-T-N-into_flattened-loop-array-preserved g it =
+    let step : it.loop-array.array-iterator ≡ it.in-Some.field-0 ∷ it.borrow-next.new = grind in
+    let rows = subst (λ xs. All {0} xs (λ row. length row ≡ g.N)) step it.loop-array.invariant.2 in
+    let width = rows 0 it.in-Some.field-0 refl in
+    (grind (step, append-nil, append_assoc), grind (step, lengths, width), λ i row has. rows (suc i) row has)

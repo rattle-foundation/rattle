@@ -1,0 +1,45 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "collections": {
+   "collections": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-promoted-2",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`collections`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "apple 3\nfig 1\npear 2\nunique 3\nSome(36) None\n1,2,3,4,5,10,30,\n[\"apple\", \"fig\", \"pear\"] Ok(1)\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "apple 3\nfig 1\npear 2\nunique 3\nSome(36) None\n1,2,3,4,5,10,30,\n[\"apple\", \"fig\", \"pear\"] Ok(1)\n"
+ },
+ "source": "c9dcb126a46f8574272decda4b86e2d0822036e33b73923117fef659fee12dfa"
+}

@@ -17,12 +17,18 @@ use crate::ownership::values::Typed;
 use crate::terms::expr::{Braces, Expr, Exprs, Node};
 use crate::terms::instances::Type;
 use crate::terms::rewrite::Rewrite;
+use crate::walks::Pending;
 use goals::{Library, Planned};
 use statements::{Scope, Selection, Sort};
-use types::Head;
+use base::{ItemId, ItemPath};
+use types::{Head, HeadRef, ItemRef, KindRef, LangItem, OwnerRef, TypeRef};
 
 pub(crate) const ANOTHER_IMPL: &str =
     "a total recursive call that is given an impl other than the caller's own bounds";
+
+/// A derived `Drop` or `Clone` proves its own size through this many types around one of its ring's. Each
+/// is a call of `ends_of`, which is on a list of bounded recursions.
+const MOST_AROUND: u32 = 16;
 
 /// The term has no binders.
 pub(crate) fn replaced<'a>(
@@ -42,6 +48,66 @@ pub(crate) fn replaced<'a>(
         }
     }
     rewrite.result()
+}
+
+/// A `Box`'s, a `Vec`'s and a pair's written `total_if` are lifted where a container cites them through their
+/// members.
+fn lifted<'a>(x: &'a Exprs, ty: TypeRef<'a>, is_clone: bool, proof: Expr<'a>) -> Expr<'a> {
+    match ty.head_ref() {
+        HeadRef::Named(it) if is_box(it.item()) || is_vec(it.item()) => {
+            x.value(&[("lower", proof)])
+        }
+        // A pair's `clone` is derived, so its `total_if` is as its members have it.
+        HeadRef::Plain(Head::Tuple) if !is_clone => x.value(&[("lower", proof)]),
+        _ => proof,
+    }
+}
+
+/// Whether a type names one of these anywhere in it.
+fn mentions(ty: TypeRef<'_>, members: &[ItemId]) -> bool {
+    let mut pending = Pending::of(ty);
+    while let Some(part) = pending.next() {
+        if let HeadRef::Named(it) = part.head_ref()
+            && members.contains(&it.id())
+        {
+            return true;
+        }
+        pending.enter(part.children().collect());
+    }
+    false
+}
+
+fn is_vec(ty: ItemRef<'_>) -> bool {
+    ty.krate() == "alloc" && ty.name() == "Vec"
+}
+
+/// Whether a `Vec`'s second argument is `alloc`'s `Global`, or left out.
+fn is_global(allocator: Option<TypeRef<'_>>) -> bool {
+    match allocator.map(|it| it.head_ref()) {
+        None => true,
+        Some(HeadRef::Named(it)) => it.item().krate() == "alloc" && it.item().name() == "Global",
+        Some(_) => false,
+    }
+}
+
+/// Whether it is `Box`, the type whose `dyn` form is the language's `BoxDyn`.
+fn is_box(ty: ItemRef<'_>) -> bool {
+    if let KindRef::Type(data) = ty.kind()
+        && let Some(id) = data.get().dyn_form()
+        && let Some(form) = ty.items().find(id)
+    {
+        return form.lang() == Some(LangItem::BoxDyn);
+    }
+    false
+}
+
+/// What a derived method's proof looks for in a field.
+#[derive(Clone, Copy)]
+struct Around<'r> {
+    /// The types that hold each other.
+    members: &'r [ItemId],
+    /// Whether the method is `clone` rather than `drop`.
+    is_clone: bool,
 }
 
 /// How a function reaches one that it calls.
@@ -142,7 +208,7 @@ impl<'a> Builder<'a> {
             return Typed::fixed(self.unstated());
         };
 
-        let written = planned.cite(Library::Invariants, "size");
+        let written = self.plan.written_size(planned);
         let mut size = self.at_levels_of(called.function, written);
         for (_, argument) in &slots {
             size = x.apply(size, &[*argument]);
@@ -204,8 +270,13 @@ impl<'a> Builder<'a> {
             self.clause(called.function, "total_if", &called.arguments, values),
         );
         let pairs = self.limited_impls(&called.arguments, x.the("limit"));
+        let (derived, refused) = match self.derived_ends(called, values) {
+            Some(Ok(proof)) => (Some(proof), String::new()),
+            Some(Err(why)) => (None, why),
+            None => (None, String::new()),
+        };
         if pairs.is_empty() {
-            return self.ask_total_if(called, &name, claim);
+            return self.ask_total_if(called, &name, claim, &refused);
         }
 
         let limited = Typed {
@@ -213,14 +284,263 @@ impl<'a> Builder<'a> {
             path: x.function(&["limit"], replaced(x, claim.path, &pairs)),
         };
         let claim = Typed::apply(x, x.library("AtAnyLimit"), &[self.own_size(), limited]);
+        if let Some(proof) = derived {
+            let proof = x.function(&["limit", "within"], proof);
+            let asked = self.ask_ends_answered(&name, claim, proof);
+            return x.apply(asked, &[self.size_limit(), x.the("within")]);
+        }
         x.apply(
-            self.ask_total_if(called, &name, claim),
+            self.ask_total_if(called, &name, claim, &refused),
             &[self.size_limit(), x.the("within")],
         )
     }
 
-    fn ask_total_if(&mut self, called: &Called<'a>, name: &str, claim: Typed<'a>) -> Expr<'a> {
+    /// `ask_if_total`, with this proof of the claim as the answer unless the author gives one.
+    fn ask_ends_answered(&mut self, name: &str, claim: Typed<'a>, proof: Expr<'a>) -> Expr<'a> {
+        if self.must_end() {
+            return self.ask_answered(name, claim, proof);
+        }
+
+        let (x, sides) = (self.exprs, [self.own_clause("total_if", None), claim]);
+        let entails = Typed::apply(x, x.library("Entails"), &sides);
+        let asked = self.ask_answered(name, entails, x.function(&["total"], proof));
+        x.apply(asked, &[x.the("total")])
+    }
+
+    /// The proof of a derived drop's or clone's call on a field, at any limit that its own size is within, if the
+    /// field holds its ring's types in a `Box`, a `Vec`, an `Option` or a pair: core's
+    /// `specs/Derive/Ends.antt` gets the field's size below the limit from the whole's. It has `limit` and
+    /// `within` free. If the field holds
+    /// them in another way, `Err` says so.
+    fn derived_ends(
+        &mut self,
+        called: &Called<'a>,
+        values: &[Typed<'a>],
+    ) -> Option<Result<Expr<'a>, String>> {
+        if self.resources.lock_tables.why.is_some() || !self.plan.brings_size(self.own_planned()) {
+            return None;
+        }
+        let x = self.exprs;
+        let OwnerRef::Impl(owner) = called.function.declared.owner() else {
+            return None;
+        };
+        let is_clone = match owner.trait_of()?.item().lang() {
+            Some(LangItem::Drop) => false,
+            Some(LangItem::Clone) => true,
+            _ => return None,
+        };
+
+        let mut value = values.first()?.term;
+        // `clone` is given its field behind a reference, whose value now is the field.
+        if is_clone
+            && let Node::Record(_, Some(now)) = x.node(value)
+        {
+            value = now.value;
+        }
+        let OwnerRef::Impl(own) = self.own.declared.owner() else {
+            return None;
+        };
+        let HeadRef::Named(data) = own.self_ty().head_ref() else {
+            return None;
+        };
+
+        // A struct's `clone` matches nothing, so its fields are read from the receiver.
+        let is_struct = is_clone && !data.get().is_enum();
+        let mut found = None;
+        if is_struct
+            && let Node::Project(whole, _) = x.node(value)
+        {
+            let mut fields = Vec::new();
+            for (field, _) in &data.variants_with_fields().first()?.1 {
+                fields.push(x.field(whole, &statements::field_name(field)));
+            }
+            if let Some(at) = fields.iter().position(|it| *it == value) {
+                found = Some((0, at, fields));
+            }
+        } else {
+            for variant in &self.state.variants {
+                if let Some(at) = variant.fields.iter().position(|it| it.term == value) {
+                    let mut fields = Vec::new();
+                    for field in &variant.fields {
+                        fields.push(field.term);
+                    }
+                    found = Some((variant.variant as usize, at, fields));
+                }
+            }
+        }
+        let (variant, at, fields) = found?;
+        let place = statements::ring_place(data, variant)?;
+        let ty = *data.variants_with_fields().get(variant)?.1.get(at)?;
+
+        let mut made = None;
+        for entry in &self.state.entries() {
+            for part in self.asked.parts.of(*entry) {
+                if part.binder.name == x.word("is") {
+                    made = Some(part.term);
+                }
+            }
+        }
+
+        let lemmas = statements::deriving_module(owner.trait_of()?).child("Ends");
+        let contracts = statements::Library::Contracts.path(self.plan.krate());
+        let is_layer = if place.has_copy {
+            let layer = statements::part_name(
+                data.item().path(),
+                &format!("layer-{}", place.constructor),
+            );
+            x.apply(x.global(&contracts, &layer), &fields)
+        } else {
+            x.refl()
+        };
+        let ring = x.global(
+            &contracts,
+            &statements::part_name(place.leader.item().path(), "recursive"),
+        );
+        let mut within = x.apply(
+            x.global(&lemmas, "below_layer"),
+            &[
+                ring,
+                x.number(u32::try_from(place.member).ok()?),
+                if is_struct {
+                    made.unwrap_or(x.refl())
+                } else {
+                    made?
+                },
+                is_layer,
+                x.the("within"),
+            ],
+        );
+        for _ in 0..at {
+            within = x.apply(x.global(&lemmas, "tail_below"), &[within]);
+        }
+        let below = x.apply(x.global(&lemmas, "head_below"), &[within]);
+
+        let ring = Around {
+            members: &place.members,
+            is_clone,
+        };
+        if let Some(proof) = self.ends_of(&lemmas, &ring, ty.1, value, below, MOST_AROUND) {
+            return Some(Ok(proof));
+        }
+        if is_clone {
+            return Some(Err(format!(
+                "  -- `derive(Clone)` proves this itself where a field holds `{}` in a `Box`, a `Vec`, an `Option` or a pair, at most 16\n  -- of them deep. This field holds it another way, and `core`'s contracts for that way ask every value's clone\n  -- to end, so write this `impl Clone` by hand.\n",
+                data.item().name()
+            )));
+        }
+        Some(Err(format!(
+            "  -- `derive(Drop)` proves this itself where a field holds `{}` in a `Box`, an `Option`, a pair or a\n  -- `Vec`, at most 16 of them deep. This field holds it another way, so answer the goal yourself.\n",
+            data.item().name()
+        )))
+    }
+
+    /// That `value`, of the type `ty`, is dropped or cloned within the limit, given that its weight is `below`
+    /// it. It looks through this many types around a member of the ring.
+    fn ends_of(
+        &mut self,
+        lemmas: &ItemPath,
+        ring: &Around<'_>,
+        ty: TypeRef<'a>,
+        value: Expr<'a>,
+        below: Expr<'a>,
+        around: u32,
+    ) -> Option<Expr<'a>> {
+        let x = self.exprs;
+        let mut parts = ty.children();
+        let within = around.checked_sub(1);
+        match ty.head_ref() {
+            HeadRef::Named(it) if ring.members.contains(&it.id()) => Some(x.pair(x.unit(), below)),
+            HeadRef::Named(it) if is_box(it.item()) => {
+                let boxes = statements::Library::Specs
+                    .path(it.item().krate())
+                    .child("Lemmas")
+                    .child("Boxed");
+                let held = parts.next()?;
+                let inner = self.ends_of(lemmas, ring, held, value, below, within?)?;
+                if ring.is_clone {
+                    return Some(inner);
+                }
+                let inner = lifted(x, held, ring.is_clone, inner);
+                Some(x.apply(x.global(&boxes, "box_ends"), &[inner]))
+            }
+            HeadRef::Named(it) if is_vec(it.item()) => {
+                let held = parts.next()?;
+                if !is_global(parts.next()) {
+                    return None;
+                }
+                let inner = self.ends_of(
+                    lemmas,
+                    ring,
+                    held,
+                    x.the("this-item"),
+                    x.the("this-small"),
+                    within?,
+                )?;
+                let inner = lifted(x, held, ring.is_clone, inner);
+                let each = x.function(&["this-item", "this-small"], inner);
+                let elements = x.apply(x.global(lemmas, "list_ends"), &[value, below, each]);
+                let global = statements::Library::Specs
+                    .path(it.item().krate())
+                    .child("Lemmas")
+                    .child("Global");
+                if ring.is_clone {
+                    return Some(x.pair(elements, x.global(&global, "always_ends")));
+                }
+                Some(x.apply(x.global(&global, "vec_ends"), &[elements]))
+            }
+            HeadRef::Named(it) if it.item().lang() == Some(LangItem::Option) => {
+                let held = parts.next()?;
+                let inner = self.ends_of(
+                    lemmas,
+                    ring,
+                    held,
+                    x.the("this-item"),
+                    x.the("this-small"),
+                    within?,
+                )?;
+                let inner = lifted(x, held, ring.is_clone, inner);
+                let each = x.function(&["this-item", "this-small"], inner);
+                Some(x.apply(x.global(lemmas, "option_ends"), &[value, below, each]))
+            }
+            HeadRef::Plain(Head::Tuple) => {
+                let (left, right) = (parts.next()?, parts.next()?);
+                if parts.next().is_some() {
+                    return None;
+                }
+                let first = x.apply(x.global(lemmas, "head_below"), &[below]);
+                let second = x.apply(x.global(lemmas, "tail_below"), &[below]);
+                let first = self.ends_of(lemmas, ring, left, x.field(value, "0"), first, within?)?;
+                let second = self.ends_of(
+                    lemmas,
+                    ring,
+                    right,
+                    x.field(value, "1"),
+                    second,
+                    within?,
+                )?;
+                let first = lifted(x, left, ring.is_clone, first);
+                let second = lifted(x, right, ring.is_clone, second);
+                Some(x.pair(first, second))
+            }
+            // A primitive's drop has nothing to end.
+            HeadRef::Plain(_) if ty.children().next().is_none() => Some(x.global(
+                lemmas, "nothing",
+            )),
+            // A type that holds none of the ring, such as `String`: its drop asks for nothing.
+            HeadRef::Named(_) if !mentions(ty, ring.members) => Some(x.global(lemmas, "nothing")),
+            _ => None,
+        }
+    }
+
+    fn ask_total_if(
+        &mut self,
+        called: &Called<'a>,
+        name: &str,
+        claim: Typed<'a>,
+        refused: &str,
+    ) -> Expr<'a> {
         self.asked.advice = self.lock_limit_text(called.function);
+        self.asked.advice.push_str(refused);
         let answer = self.ask_if_total(name, claim);
         self.asked.advice = String::new();
         answer

@@ -1,0 +1,57 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "asyncprog": {
+   "asyncprog": [
+    "Yield-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "double",
+    "double-future",
+    "double-future-impl-Drop-drop",
+    "double-future-impl-Future-finish",
+    "double-future-impl-Future-poll",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Future-for-Yield-finish",
+    "impl-Future-for-Yield-poll",
+    "main",
+    "main-closure-1",
+    "main-closure-1-async-block",
+    "main-closure-1-async-block-future",
+    "main-closure-1-async-block-future-impl-Drop",
+    "main-closure-1-async-block-future-impl-Drop-drop",
+    "main-closure-1-async-block-future-impl-Future",
+    "main-closure-1-async-block-future-impl-Future-finish",
+    "main-closure-1-async-block-future-impl-Future-poll",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "run",
+    "sum",
+    "sum-future",
+    "sum-future-impl-Drop-drop",
+    "sum-future-impl-Future-finish",
+    "sum-future-impl-Future-poll"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`asyncprog`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "20 after 6 polls\n7\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "20 after 6 polls\n7\n"
+ },
+ "source": "2a7293000e30b9d5fb298c3f658292c84457d9b68bb4cfb26b2c13c29626dda4"
+}

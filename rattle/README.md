@@ -1,15 +1,15 @@
 # Rattle
 
-*This README is from upstream. "We" in it means the Rattle authors at Anthropic, not the maintainers of this project.*
+*Most of this README is from upstream, and "we" in it means the Rattle authors at Anthropic, not the maintainers of this project. The parts on the download and on Windows, and in "Building from source" the measured numbers, the two variables and "Less disk", are this project's.*
 
 Rattle is a Rust-like language whose programs can be proved correct. This folder contains the language: its compiler, program logic, standard library and examples. If you are new to Rattle, start with [the guide](docs/GUIDE.md). Building the compiler takes hours (see [Building from source](#building-from-source)).
 
 ## How it works
 
 - **Contracts**: Functions declare `requires` and `ensures` contracts written in AnTT. The compiler turns each function into proof obligations, discharges the routine ones from the borrow checker, and leaves the rest to a tactic or [handwritten proof](docs/BY_HAND.md).
-- **Verified unsafe code**: `unsafe` blocks are verified along with everything else, so a verified program without foreign code has no undefined behavior.
+- **Verified unsafe code**: `unsafe` blocks are verified along with everything else, so a verified program without foreign code has no undefined behavior in its MIR.
 - **A Rust dialect**: Rattle supports a Rust dialect, similar to how Rust handles editions. You can start from [ordinary Rust](tests/dialect/README.md) without contracts and get memory safety proofs, often without manual proof effort.
-- **A verified backend**: Proofs are about MIR, the compiler's intermediate representation, and [the backend's theorem](compiler/backend/refinement/README.md) carries them down to the executable for programs without foreign code. The front end, which lowers source to MIR, is proven memory safe apart from its calls into AnTT, but we trust it to be correct.
+- **A verified backend**: Proofs are about MIR, the compiler's intermediate representation, and [the backend's theorem](compiler/backend/refinement/README.md) carries them down to the executable for programs without foreign code. The front end, which lowers source to MIR, is proven memory safe apart from its calls into AnTT, but we trust it to be correct, and [it has known bugs](docs/THREAT_MODEL.md#known-bugs-in-the-front-end).
 - **Self-hosting**: The compiler is written in Rattle and [bootstraps from AnTT](#bootstrapping).
 
 ## Bootstrapping
@@ -24,15 +24,15 @@ The final `rattle` executable is not verified, since it statically links AnTT an
 
 ## Limitations
 
-Rattle proves programs for x86-64 Linux only. A preview of the compiler can also make programs for Windows: they run, and nothing about them is proved ([Rattle on Windows](docs/windows.md)). Other targets are tracked in [ROADMAP.md](../ROADMAP.md). The language and standard library are [incomplete](docs/GUIDE.md#what-is-missing).
+Rattle proves programs for x86-64 Linux only. Previews of the compiler can also make programs for Windows and for macOS on Apple silicon: they run, and nothing about their executables is proved ([Rattle on Windows](docs/windows.md), [on macOS](docs/macos.md)). Other targets are tracked in [ROADMAP.md](../ROADMAP.md). The language and standard library are [incomplete](docs/GUIDE.md#what-is-missing).
 
 A verified program can still abort by running out of stack or heap, and the backend's theorem allows a stack overflow at any call. [The threat model](docs/THREAT_MODEL.md) enumerates the trusted base and lists known holes.
 
 ## Getting started
 
-The quickest way to try Rattle is the download: [0.1.0-preview.4](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.4) holds the compiler for Linux and Windows on x86-64, with no build. The [main README](../README.md#get-started) shows how to check and run it. It is early, nobody has audited it, and on Windows it proves nothing. The rest of this section builds the compiler from source.
+The quickest way to try Rattle is the download: [0.1.0](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0) holds the compiler for Linux and Windows on x86-64 and for macOS on Apple silicon, with no build. The [main README](../README.md#get-started) shows how to check and run it. It is early and nobody has audited it. On a Mac nothing is proved. On Windows no proof covers the programs that it makes: with the proof kit, a separate optional download, `cargo rattle prove` [proves the program for Linux](docs/windows.md#cargo-rattle-prove-on-windows). The rest of this section builds the compiler from source.
 
-You will need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, network access, gcc, and [Bazelisk](https://bazel.build/install/bazelisk) installed as `bazel`. [Build the compiler from source](#building-from-source), which takes four to six hours and also needs rustup and 32 GiB of memory, and then run the following from this folder.
+You will need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, network access, gcc, and [Bazelisk](https://bazel.build/install/bazelisk) installed as `bazel`. [Build the compiler from source](#building-from-source), which takes two to six hours and also needs rustup and 32 GiB of memory, and then run the following from this folder.
 
 ```sh
 echo hello | bazel run //tests/programs/cat   # prove a program that copies its input, and run it
@@ -63,7 +63,7 @@ Bootstrapping the compiler took 2 h 15 min on 16 hardware threads, with a peak o
 ./bootstrap.sh
 ```
 
-This builds AnTT with Cargo, uses AnTT to build a first compiler, and then rebuilds the compiler with itself four times, checking that the last two builds match byte for byte. The result is in `build/rattle`. The compiler prints its version and commit in `rattle --version`, and both are compiled into it, so two builds have the same bytes only if they were given the same two values. To get the bytes of a release, export `RATTLE_VERSION` (for example `0.1.0-preview.3`) and `RATTLE_COMMIT` (the 40 digits of the commit the release was built from) before you run `./bootstrap.sh`; without them, the version is unknown and the commit is the one of your checkout. A healthy run can be silent for an hour, and it prints a harmless note that some functions aren't compiled. After editing the compiler or the logic, run `./bootstrap.sh build/rattle` to rebuild from your existing compiler in about 45 minutes.
+This builds AnTT with Cargo, uses AnTT to build a first compiler, and then rebuilds the compiler with itself four times, checking that the last two builds match byte for byte. The result is in `build/rattle`. The compiler prints its version and commit in `rattle --version`, and both are compiled into it, so two builds have the same bytes only if they were given the same two values. To get the bytes of a release, export `RATTLE_VERSION` (for example `0.1.0`) and `RATTLE_COMMIT` (the 40 digits of the commit the release was built from) before you run `./bootstrap.sh`; without them, the version is unknown and the commit is the one of your checkout. A healthy run can be silent for an hour, and it prints a harmless note that some functions aren't compiled. After editing the compiler or the logic, run `./bootstrap.sh build/rattle` to rebuild from your existing compiler in about 45 minutes.
 
 ### Less disk
 

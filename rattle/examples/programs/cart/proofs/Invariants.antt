@@ -1,0 +1,17 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cart.crate.given use bill-given
+from Rattle.cart.specs use sum
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
+from native.List use length
+from std.Path use ◌≡◌
+
+-- What is added so far plus what is left is the sum, and `total` stays small: each price is below 2^32.
+abbrev pub bill {𝓁} : bill-given {𝓁, _}
+bill = record {
+  loop-price = λ now. (now.total + sum now.price-iterator ≡ sum now.prices.now) × (now.total + 4294967296 * length now.price-iterator ≤ 4294967296 * length now.prices.now);
+}

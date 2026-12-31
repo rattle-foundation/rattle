@@ -13,6 +13,44 @@ Universally Unique Identifiers (RFC 9562) in plain Rust: parse and format the ca
 | `Uuid::new_v7` | Version 7 (Unix time plus random) | From a Unix time in milliseconds (truncated to 48 bits) and 10 random bytes: `rand_a` (12 bits) and `rand_b` (62 bits), in the layout of RFC 9562 |
 | `GeneratorV7` | A monotonic version 7 generator | Each call takes the current Unix time in milliseconds and returns a UUID strictly greater than every one before it: within one millisecond, and when the clock goes back |
 
+## A first UUID
+
+With `cargo rattle` installed, take the source of `uuid`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/uuid
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use uuid::Uuid;
+
+#[unconfined]
+fn main() {
+    let Some(id) = Uuid::parse("ABCDEF01-2345-6789-ABCD-EF0123456789") else {
+        return println!("not a UUID");
+    };
+    println!("{id}");
+    println!("version {}", id.version());
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+abcdef01-2345-6789-abcd-ef0123456789
+version 6
+```
+
 ## The text form
 
 `parse` reads exactly the canonical 8-4-4-4-12 form, in either case: no braces, no `urn:uuid:` prefix, no missing or misplaced dashes, no non-hexadecimal character. `Display` writes lower case, so `parse(&u.to_string()) == u` always holds.

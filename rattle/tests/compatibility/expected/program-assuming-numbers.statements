@@ -1,0 +1,2 @@
+"Rattle-numbers-crate-contracts.last-ensures-as-written.@abbrev" = (lam these-ghosts (lam this-call (lam all (lam result ((((def "std.Path.◌≡◌" 0) (data "Prim.Native.Nat.ℕ")) result) ((def "Rattle-numbers-specs.last") (. all now)))))))
+"Rattle-numbers-crate-contracts.last-requires-as-written.@abbrev" = (lam these-ghosts (lam this-call (lam all (((def "Prim.Native.Nat.◌<◌") (lit nat [])) (((def "native.List.length" 0) (data "Prim.Native.Nat.ℕ")) (. all now))))))

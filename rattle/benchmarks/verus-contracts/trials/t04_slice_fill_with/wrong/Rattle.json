@@ -1,0 +1,12 @@
+{
+  "name": "t04_slice_fill_with_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t04_slice_fill_with_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

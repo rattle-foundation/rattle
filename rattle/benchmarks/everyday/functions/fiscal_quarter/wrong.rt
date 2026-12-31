@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it counts the quarters that have gone by instead of numbering them, so January is quarter four of
+/// a year that starts in April.
+#[total]
+pub fn fiscal_quarter(month: u32, start: u32) -> Option<u32>
+    ensures invalid { result ≡ None ↔ ((month ≡ 0) ⊎ (12 < month) ⊎ (start ≡ 0) ⊎ (12 < start)) }
+    ensures quarter {
+        1 ≤ month → month ≤ 12 → 1 ≤ start → start ≤ 12
+            → result ≡ Some (((month + 12 - start) % 12) / 3 + 1)
+    }
+{
+    if month == 0 || month > 12 || start == 0 || start > 12 {
+        None
+    } else {
+        Some(((month + 12 - start) % 12) / 3)
+    }
+}

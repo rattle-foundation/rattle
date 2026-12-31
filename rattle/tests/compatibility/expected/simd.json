@@ -1,0 +1,34 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "simd": {
+   "simd": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`simd`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "[11, 22, 33, 44] 110\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "[11, 22, 33, 44] 110\n"
+ },
+ "source": "304349edec1de73e771bad9a7f9c3f9b9cb3c9a852383a0882c716d47e0d331c"
+}

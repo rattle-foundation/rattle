@@ -1,0 +1,76 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A to-do list. Ticking one task off changes that task and no other.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+/// A task's number, and whether it is done.
+pub type Task = (u32, bool);
+
+/// Adds an open task at the end.
+#[total]
+pub fn add(tasks: &mut Vec<Task>, number: u32)
+    ensures { tasks.new ≡ tasks.old ++ [ (number , false) ] }
+{
+    tasks.push((number, false));
+}
+
+/// Ticks off the task at `place`. Says `false`, and changes nothing, if there is none there.
+#[total]
+pub fn finish(tasks: &mut Vec<Task>, place: usize) -> bool
+    ensures found { result ≡ ltb place (length tasks.old) }
+    ensures changed { tasks.new ≡ specs.ticked place tasks.old }
+{
+    if place >= tasks.len() {
+        return false;
+    }
+    let (number, _) = tasks[place];
+    tasks[place] = (number, true);
+    true
+}
+
+/// How many tasks are still open.
+#[total]
+pub fn waiting(tasks: &[Task]) -> usize
+    ensures { result ≡ specs.pending tasks.now }
+{
+    let mut count = 0;
+    for &(_, done) in tasks {
+        if !done {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[unconfined]
+fn main() {
+    let mut tasks = Vec::new();
+    add(&mut tasks, 1);
+    add(&mut tasks, 2);
+    add(&mut tasks, 3);
+    finish(&mut tasks, 1);
+    println!("{} open", waiting(&tasks));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{add, finish, waiting};
+
+    #[test]
+    fn ticks_off_one_task() {
+        let mut tasks = Vec::new();
+        add(&mut tasks, 7);
+        assert!(finish(&mut tasks, 0));
+        assert_eq!(tasks, vec![(7, true)]);
+    }
+
+    #[test]
+    fn has_no_task_past_the_end() {
+        let mut tasks = Vec::new();
+        add(&mut tasks, 7);
+        assert!(!finish(&mut tasks, 1));
+        assert_eq!(waiting(&tasks), 1);
+    }
+}

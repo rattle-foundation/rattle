@@ -1,0 +1,25 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+fn show<I: Iterator>(mut items: I) {
+    loop {
+        print!(" {:?}", items.size_hint());
+        if items.next().is_none() {
+            break;
+        }
+    }
+    println!();
+}
+
+fn main() {
+    for text in ["", "123", "1234", "12345678", "12", "\u{101234}", "\u{101234}a", "\u{800}\u{800}"] {
+        show(text.encode_utf16());
+    }
+    let cases: [&[u16]; 6] =
+        [&[0xD800, 0xD800, 0xDC00], &[0xD800, 0xD800, 0], &[0xD800, 0x41, 0x42], &[0xD800, 0], &[0xDC00], &[0xD800]];
+    for units in cases {
+        show(char::decode_utf16(units.iter().cloned()));
+    }
+}

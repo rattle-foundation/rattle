@@ -297,5 +297,26 @@ fn time(claims: &Value, name: &str) -> Result<Option<u64>, Failure> {
     }
 }
 
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Malformed => f.write_str("the ID token is malformed"),
+            Failure::Algorithm => f.write_str("the ID token has an algorithm other than RS256 and ES256"),
+            Failure::Header => f.write_str("the header of the ID token is not taken"),
+            Failure::UnknownKey => f.write_str("no key here fits the ID token"),
+            Failure::BadSignature => f.write_str("the signature of the ID token is wrong"),
+            Failure::Claims => f.write_str("a claim of the ID token is missing or of the wrong type"),
+            Failure::Issuer => f.write_str("the ID token is from another issuer"),
+            Failure::Audience => f.write_str("the ID token is for another audience"),
+            Failure::Nonce => f.write_str("the ID token has another nonce"),
+            Failure::Expired => f.write_str("the ID token has expired"),
+            Failure::NotYet => f.write_str("the ID token is from the future"),
+            Failure::TooOld => f.write_str("the sign-in of the ID token is too old"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
 #[cfg(test)]
 mod tests;

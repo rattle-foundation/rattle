@@ -1,0 +1,148 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.cache.crate.needs use
+    get-returns-clause-same-goal, put-returns-clause-hit-goal, put-returns-clause-honest-goal,
+    put-returns-clause-sound-goal
+from Rattle.cache.specs use Sound, Unique, lookup, room, stored, without
+from Rattle.cache.types use SIZE
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    List, None, Some, [], ◌∷◌, ◌++◌, cond, drop, eqb, length, ltb, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, inl, inr, ⊤
+from std.List use append-nil, append_assoc
+from native.List use length-append
+from std.Path use ap, refl, sym, subst, ◌∙◌
+
+pub without-gone : (key : ℕ) (l : List (ℕ × ℕ)) → lookup key (without key l) ≡ None
+without-gone key [] = refl
+without-gone key (e ∷ rest) = grind (without-gone key rest)
+
+pub without-keeps : (k key : ℕ) (l : List (ℕ × ℕ)) → k ≢ key → lookup k (without key l) ≡ lookup k l
+without-keeps k key [] _ = refl
+without-keeps k key (e ∷ rest) other = grind (without-keeps k key rest other)
+
+pub append-keeps : (k key value : ℕ) (l : List (ℕ × ℕ)) → k ≢ key → lookup k (l ++ [ (key , value) ]) ≡ lookup k l
+append-keeps k key value [] other = grind
+append-keeps k key value (e ∷ rest) other = grind (append-keeps k key value rest other)
+
+pub append-finds : (key value : ℕ) (l : List (ℕ × ℕ)) → lookup key l ≡ None
+  → lookup key (l ++ [ (key , value) ]) ≡ Some value
+append-finds key value [] _ = grind
+append-finds key value (e ∷ rest) absent = grind (append-finds key value rest)
+
+pub without-absent : (k key : ℕ) (l : List (ℕ × ℕ)) → lookup k l ≡ None → lookup k (without key l) ≡ None
+without-absent k key [] _ = refl
+without-absent k key (e ∷ rest) absent = grind (without-absent k key rest)
+
+pub without-unique : (key : ℕ) (l : List (ℕ × ℕ)) → Unique l → Unique (without key l)
+without-unique key [] _ = tt
+without-unique key (e ∷ rest) unique =
+  grind (without-unique key rest unique.1, without-absent e.0 key rest unique.0)
+
+pub without-short : (key : ℕ) (l : List (ℕ × ℕ)) → length (without key l) ≤ length l
+without-short key [] = omega
+without-short key (e ∷ rest) = grind (without-short key rest)
+
+pub without-shorter : (key v : ℕ) (l : List (ℕ × ℕ)) → lookup key l ≡ Some v → length (without key l) < length l
+without-shorter key v [] found = grind
+without-shorter key v (e ∷ rest) found = grind (without-shorter key v rest, without-short key rest)
+
+pub room-unique : (l : List (ℕ × ℕ)) → Unique l → Unique (room l)
+room-unique [] _ = grind
+room-unique (e ∷ rest) unique = grind (unique.1)
+
+pub room-absent : (k : ℕ) (l : List (ℕ × ℕ)) → lookup k l ≡ None → lookup k (room l) ≡ None
+room-absent k [] _ = grind
+room-absent k (e ∷ rest) absent = grind
+
+pub room-honest : (k : ℕ) (l : List (ℕ × ℕ)) → Unique l
+  → (lookup k (room l) ≡ lookup k l) ⊎ (lookup k (room l) ≡ None)
+room-honest k [] _ = grind
+room-honest k (e ∷ rest) unique = grind (unique.0)
+
+pub append-unique : (key value : ℕ) (l : List (ℕ × ℕ)) → Unique l → lookup key l ≡ None
+  → Unique (l ++ [ (key , value) ])
+append-unique key value [] _ _ = grind
+append-unique key value (e ∷ rest) unique absent =
+  grind (append-unique key value rest unique.1, append-keeps e.0 key value rest)
+
+pub room-short : (l : List (ℕ × ℕ)) → length l ≤ SIZE → length (room l) < SIZE
+room-short [] _ = grind
+room-short (e ∷ rest) short = grind
+
+pub room-all : (l : List (ℕ × ℕ)) → length l < SIZE → room l ≡ l
+room-all l short = grind
+
+pub stored-sound : (key value : ℕ) (old : List (ℕ × ℕ)) → Sound old → Sound (stored key value old)
+stored-sound key value old sound =
+  let rest = without key old in
+  let fits : length rest ≤ SIZE = grind only (without-short key old, sound.0) in
+  let count : length (stored key value old) ≡ length (room rest) + 1 = grind (length-append (room rest) [ (key , value) ]) in
+  let small : length (stored key value old) ≤ SIZE = grind only (count, room-short rest fits) in
+  let once : Unique (stored key value old) =
+    append-unique key value (room rest) (room-unique rest (without-unique key old sound.1))
+      (room-absent key rest (without-gone key old)) in
+  (small , once)
+
+pub stored-hit : (key value : ℕ) (old : List (ℕ × ℕ)) → lookup key (stored key value old) ≡ Some value
+stored-hit key value old = append-finds key value (room (without key old))
+  (room-absent key (without key old) (without-gone key old))
+
+pub stored-honest : (k key value : ℕ) (old : List (ℕ × ℕ)) → Sound old → k ≢ key
+  → (lookup k (stored key value old) ≡ lookup k old) ⊎ (lookup k (stored key value old) ≡ None)
+stored-honest k key value old sound other =
+  let rest = without key old in
+  let skips : lookup k (stored key value old) ≡ lookup k (room rest) = append-keeps k key value (room rest) other in
+  let same : lookup k rest ≡ lookup k old = without-keeps k key old other in
+  elim (room-honest k rest (without-unique key old sound.1)) [
+    inl kept ↦ inl (skips ∙ kept ∙ same)
+  | inr gone ↦ inr (skips ∙ gone) ]
+
+-- A use of a key that is there forgets nothing and changes no value.
+pub stored-same : (key v : ℕ) (old : List (ℕ × ℕ)) → Sound old → lookup key old ≡ Some v
+  → (k : ℕ) → lookup k (stored key v old) ≡ lookup k old
+stored-same key v old sound found k =
+  let rest = without key old in
+  let fits : length rest < SIZE = grind only (without-shorter key v old found, sound.0) in
+  let whole : stored key v old ≡ rest ++ [ (key , v) ] = ap (λ l. l ++ [ (key , v) ]) (room-all rest fits) in
+  let cases : (k ≡ key) ⊎ (k ≢ key) = grind in
+  elim cases [
+    inl is ↦ grind (stored-hit key v old)
+  | inr other ↦ ap (lookup k) whole ∙ append-keeps k key v rest other ∙ without-keeps k key old other ]
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, without-gone)
+
+-- What `put` leaves is what `renewed` gave, so each claim of `put` is a law of `stored`.
+pub put-returns-clause-sound {𝓁} : put-returns-clause-sound-goal {𝓁}
+put-returns-clause-sound known =
+  let old = known.args.cache.old in
+  let is : known.args.cache.new ≡ stored known.args.key known.args.value old =
+    grind only (known.end-cache, known.renewed-cache.ensures.value, known.deref.ensures.value) in
+  subst Sound (sym is) (stored-sound known.args.key known.args.value old known.requires)
+
+pub put-returns-clause-hit {𝓁} : put-returns-clause-hit-goal {𝓁}
+put-returns-clause-hit known =
+  let old = known.args.cache.old in
+  let is : known.args.cache.new ≡ stored known.args.key known.args.value old =
+    grind only (known.end-cache, known.renewed-cache.ensures.value, known.deref.ensures.value) in
+  ap (lookup known.args.key) is ∙ stored-hit known.args.key known.args.value old
+
+pub put-returns-clause-honest {𝓁} : put-returns-clause-honest-goal {𝓁}
+put-returns-clause-honest known k other =
+  let old = known.args.cache.old in
+  let is : known.args.cache.new ≡ stored known.args.key known.args.value old =
+    grind only (known.end-cache, known.renewed-cache.ensures.value, known.deref.ensures.value) in
+  subst (λ l. (lookup k l ≡ lookup k old) ⊎ (lookup k l ≡ None)) (sym is)
+    (stored-honest k known.args.key known.args.value old known.requires other)
+
+pub get-returns-clause-same {𝓁} : get-returns-clause-same-goal {𝓁}
+get-returns-clause-same known k =
+  elim known.match-find.branch [
+    inl way ↦
+      let key = known.args.key in
+      let old = known.args.cache.old in
+      let found : lookup key old ≡ Some way.in-Some.field-0 =
+        grind only (way.in-Some.is, known.find.ensures.value, known.deref.ensures.value) in
+      ap (lookup k) way.put.ensures.order ∙ stored-same key way.in-Some.field-0 old known.requires found k
+  | inr way ↦ ap (lookup k) way.end-cache ]

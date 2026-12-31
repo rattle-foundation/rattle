@@ -1,0 +1,15 @@
+deref small, deref large, true
+deref small, deref large, false
+deref small, deref large, true
+deref small, u8, false
+deref small, u8, false
+deref small, u8, false
+deref small, u8, false
+[u8; 2], false
+String, false
+u8, false
+true
+false
+true
+false
+false

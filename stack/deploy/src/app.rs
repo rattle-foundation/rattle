@@ -149,3 +149,18 @@ impl App {
         Ok(self)
     }
 }
+
+impl std::fmt::Display for DeployError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DeployError::BadName(_) => f.write_str("the name is not a DNS label"),
+            DeployError::BadImage(_) => f.write_str("the image reference has a character that is not allowed"),
+            DeployError::BadPath(_) => f.write_str("the path is not a plain absolute path"),
+            DeployError::BadNumber(field) => write!(f, "the number is out of range: {field}"),
+            DeployError::BadRegion(_) => f.write_str("the region is not a region name"),
+            DeployError::BadField(field, _) => write!(f, "the field {field} is empty or has a character that is not allowed"),
+        }
+    }
+}
+
+impl std::error::Error for DeployError {}

@@ -361,6 +361,17 @@ jobs:
         run: ./target/release/antt check --no-cache ../rattle/reference/mounts/syntax_types/src
       - name: The proof about the first PostgreSQL message checks
         run: ./target/release/antt check --no-cache ../stack/postgres/src/framing/src
+      - name: The spec checks under everyday/ check with no axiom
+        run: |
+          ./target/release/antt check --no-cache ../rattle/benchmarks/everyday/spec-checks/src
+          ./target/release/antt report --no-cache ../rattle/benchmarks/everyday/spec-checks/src > "$RUNNER_TEMP/spec-checks.json"
+          python3 - "$RUNNER_TEMP/spec-checks.json" <<'PY'
+          import json, sys
+          said = json.load(open(sys.argv[1], encoding="utf-8"))
+          got = (said["verdict"], said["trust"]["assumed"], said["trust"]["on_trust_by_module"])
+          if got != ("accepted", [], []):
+              sys.exit(f"expected accepted with no axioms, got {got}")
+          PY
       - name: Check it again from the cache
         run: |
           ./target/release/antt check lib > out.txt 2>&1
@@ -513,7 +524,7 @@ jobs:
           # is the tip of the base branch when the pull request was opened, and main has moved since. A run that was
           # started by hand has no base: it checks everything.
           if [ "$EVENT" = pull_request ]; then range=(--base "$(git rev-parse HEAD^1)" --head HEAD); else range=(--all); fi
-          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . "${range[@]}" --budget 2700 --max-shards 16 \
+          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . "${range[@]}" --budget 2700 --max-shards 18 \
             --out "$RUNNER_TEMP/shards" \
             --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - name: Every manual test that no run reaches has a reason in rattle/tests/manual-tests.txt
@@ -521,9 +532,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           TOOLS: ${{ steps.bazel.outputs.tools }}
         run: |
-          # Only a change that can add or move a manual test (a BUILD or .bzl file of rattle/) or the list itself. A run that
-          # was started by hand checks. The base's copy of the tool is used; a base that has none yet means no check this time.
-          if [ "$EVENT" = pull_request ] && ! git diff --name-only HEAD^1 HEAD | grep -qE '^rattle/(.*/)?(BUILD\.bazel|[^/]*\.bzl|MODULE\.bazel)$|^rattle/tests/manual-tests\.txt$'; then
+          # Check manual tests and select keys when a BUILD or .bzl file of rattle/ changes, or the list itself.
+          # Let Git match the paths, including names it would quote. A rename away counts as a deletion too.
+          if [ "$EVENT" = pull_request ] && git diff --quiet --no-renames HEAD^1 HEAD -- \
+              ':(glob)rattle/**/BUILD' ':(glob)rattle/**/BUILD.bazel' ':(glob)rattle/**/*.bzl' \
+              ':(glob)rattle/**/MODULE.bazel' rattle/tests/manual-tests.txt; then
             echo "No BUILD or .bzl file and not the list: nothing to check."; exit 0
           fi
           if [ ! -f "$TOOLS/tools/ci/manual_tests.py" ]; then echo "The base has no manual_tests.py yet: not checked this time."; exit 0; fi
@@ -616,6 +629,65 @@ jobs:
           fi
           exit 0
 
+  # The same targets on BuildBuddy's machines (tools/ci/remote.py, docs/ci.md "BuildBuddy"). Off unless the repository variable
+  # BUILDBUDDY is `on`; only for a pull request from this repository (GitHub gives a fork's pull request no secret). It never
+  # decides alone: ci-ok accepts the skipped test and proof shards below only after `outcome=pass` of a run that succeeded
+  # (tools/ci/gate.py), and every other answer runs those shards as before. The one place where this workflow reads a secret;
+  # tools/ci/workflow_rules.py keeps it to this job, its `if:` and one `env:` line.
+  rattle-remote:
+    name: Rattle, the same targets on BuildBuddy
+    needs: [plan, rattle-select, rattle-stamp, rattle-compiler]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY)) && needs.rattle-select.result == 'success' && needs.rattle-stamp.result == 'success' && !fromJSON(needs.plan.outputs.plan).draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # A run that dies (the time limit, the machine) must not make the jobs below skip as after a failure: they run, and `outcome` is empty.
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      outcome: ${{ steps.remote.outputs.outcome }}
+      checked: ${{ steps.remote.outputs.checked }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.tools_sha }}
+          path: trusted
+          sparse-checkout: |
+            tools/ci
+            tools/proofs
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattle-shards
+          path: ${{ runner.temp }}/shards
+      - id: bazel
+        uses: ./.github/actions/bazel
+        with:
+          compiler: ${{ needs.rattle-compiler.result == 'success' && 'artifact' || 'cache' }}
+          compiler-key: ${{ needs.rattle-stamp.outputs.key }}
+      - id: remote
+        name: Run the targets on BuildBuddy; the answer is data, the step does not fail
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+          IMAGE: gcr.io/flame-public/rbe-ubuntu24-04@sha256:be9853fc45092d2cf2bda3abed30d22182881659a50bf35c7125161d7cfc8a75
+          TOOLS: ${{ steps.bazel.outputs.tools }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          COMPILER: ${{ steps.bazel.outputs.compiler-source }} ${{ steps.bazel.outputs.compiler-sha256 }}
+        # Bazel's remote actions use the compiler of the client (rules_rust), so the client runs in the image that the machines run.
+        # Only this step is in it: the steps above run on the runner as in the shards, so main's cached compiler is found under the
+        # path and the compression tool (zstd) that it was stored with. `--env NAME` hands a value on without putting it in a command line.
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          docker run --rm --user "$(id -u):$(id -g)" --env BUILDBUDDY_API_KEY --env RUNNER_TEMP --env HOME="$RUNNER_TEMP/home" --env USER=runner \
+            --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --volume "$RUNNER_TEMP:$RUNNER_TEMP" --volume /usr/local/bin/bazel:/usr/local/bin/bazel:ro \
+            --workdir "$GITHUB_WORKSPACE" "$IMAGE" \
+            python3 -B "$TOOLS/tools/ci/remote.py" run --root . --shards "$RUNNER_TEMP/shards/shards.json" --instance "pr-$NUMBER" \
+            --compiler "$COMPILER" --limit-minutes 45 --summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT"
+
   rattle-compiler:
     name: Rattle, the compiler built from the change
     needs: [plan, rattle-stamp, stage1-repo, stage1-workflows, stage1-scripts, stage1-rust, antt-fast, stack-tests, ci-controls]
@@ -642,8 +714,8 @@ jobs:
 
   rattle-tests:
     name: Rattle tests, shard ${{ matrix.index }} of ${{ matrix.of }}
-    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]
-    if: ${{ !cancelled() && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
+    needs: [plan, rattle-select, rattle-compiler, rattle-stamp, rattle-remote]
+    if: ${{ !cancelled() && (needs.rattle-remote.result != 'success' || needs.rattle-remote.outputs.outcome != 'pass' || vars.BUILDBUDDY_COMPARE == 'on') && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.limit }}
     permissions:
@@ -684,8 +756,8 @@ jobs:
   rattle-proofs:
     name: Rattle proofs, shard ${{ matrix.index }} of ${{ matrix.of }}
     # Not after the tests: the proofs that need the whole compiler's proofs take hours, and red tests must not hide them either.
-    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]
-    if: ${{ !cancelled() && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
+    needs: [plan, rattle-select, rattle-compiler, rattle-stamp, rattle-remote]
+    if: ${{ !cancelled() && (needs.rattle-remote.result != 'success' || needs.rattle-remote.outputs.outcome != 'pass' || vars.BUILDBUDDY_COMPARE == 'on') && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.limit }}
     permissions:
@@ -832,7 +904,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: ${{ always() }}
-    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, stack-controls, x86-run, rattle-select, rattle-stamp, rattle-compiler, rattle-tests, rattle-proofs, lean, landing, macos]
+    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, stack-controls, x86-run, rattle-select, rattle-stamp, rattle-remote, rattle-compiler, rattle-tests, rattle-proofs, lean, landing, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

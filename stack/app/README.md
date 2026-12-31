@@ -5,6 +5,39 @@ packages a desktop program as a macOS app or a Linux `.deb`. It
 uses `files` to serve, `server` for the socket and `assets` for the hashed
 names, and `compress` for a `.deb`. Standard library only.
 
+## A first web app
+
+Make a new app and bundle it for a host. With [`cargo rattle` installed](../../README.md#get-started) (without Cargo, write `cargo-rattle`), build the command in the source:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cd rattle/stack/app
+cargo rattle build --release
+```
+
+```sh
+./target/release/app new shop
+./target/release/app bundle shop
+```
+
+It prints:
+
+```text
+created ./shop; next: app serve shop
+index.html
+assets/app.js assets/app.3cd47c8964a4b7ba.js
+assets/label.js assets/label.4c92c471f382e2d7.js
+assets/style.css assets/style.a286249c3e9abaff.css
+wrote /home/you/rattle/stack/app/shop/dist
+```
+
+`./target/release/app serve shop` shows it at http://127.0.0.1:8000/.
+
+To write `app` alone, as below, install it from this folder: `cargo rattle install --path .` puts it in
+`~/.cargo/bin` (or in `bin/` of the folder that `--root DIR` names), which has to be on your `PATH`.
+
+## More
+
 ```
 app new shop                # writes shop/: index.html, assets/, README.md
 app serve shop              # http://127.0.0.1:8000/ while you change it
@@ -31,15 +64,17 @@ An app's folder has its pages at the top (`index.html` and any other
   listens on `/__app/changes`; the server looks at the folder four times a
   second. A changed style sheet is swapped in place, a changed page patches
   only the text and attributes that changed (so what your scripts did stays),
-  and any other change, or a file that comes or goes, reloads the page. Dot
-  files and `dist/` are not watched.
+  and any other change, or a file that comes or goes, reloads the page. So does
+  a style sheet that the page doesn't link itself, such as one that another
+  sheet imports. Dot files and `dist/` are not watched.
 - `bundle` writes `assets/` under hashed names, its style sheets and scripts
   minified (`assets --minify-css --minify-js`), then each page with its
-  `src` and `href` to `assets/...` pointed at the hashed files, and an import
-  map before its first script so a module's own imports find them too. A
-  page that names a missing asset stops the bundle before any page is
-  written. The bundle expects the site at the root of its host, as the
-  import map names `/assets/`.
+  `src`, `href`, `srcset`, `imagesrcset`, `poster` and `url(...)` in a `style`
+  to `assets/...` pointed at the hashed files, and an import map before its
+  first script so a module's own imports find them too. `.`, `..` and `%XX`
+  in such a name are followed, as a browser does. A page that names a missing
+  asset stops the bundle before any page is written. The bundle expects the
+  site at the root of its host, as the import map names `/assets/`.
 - `completions bash|zsh|fish` prints a script that completes the
   commands, their options, folders and the shells' names. For bash, add
   `eval "$(app completions bash)"` to `~/.bashrc`. For zsh, add
@@ -47,6 +82,11 @@ An app's folder has its pages at the top (`index.html` and any other
   write it to `~/.config/fish/completions/app.fish`.
 
 ## A macOS app
+
+`app new` writes pages and no program, so a package needs a program of yours, such as a
+[server](../server/README.md) that serves them: bundle the pages into a folder beside `app.json`, name
+it in `resources`, and let the program serve `../Resources` as seen from its own folder. The
+`package` commands, for macOS and for Linux, take the program that you built.
 
 `app package PROGRAM` makes a program you have built into an app that opens from
 Finder. It reads `app.json` (or `--config FILE`), whose paths are from the folder
@@ -93,8 +133,20 @@ signature checks, so a failure leaves the earlier app. Only an app with the same
 them or to the icon. `icon` and `resources` are places inside the folder of `app.json`: a path that starts with a slash or
 a drive, or has `..` in it, is an error (a cloned project's `app.json` is not to pull your files into an app).
 
-A link on the way to the output folder, inside the app's folder or the one you are in, is refused too, here,
-in `--deb` and in `app bundle`: the files would go where it leads. If you mean that folder, name it itself.
+A link on the way to the output folder, inside the app's folder or the one you are in (if that is `/`, any link
+on the way), is refused too, here, in `--deb` and in `app bundle`: the files would go where it leads. If you
+mean that folder, name it itself. `app bundle` also refuses a link in the place of `assets` in the output
+folder, wherever that folder is. On Linux this look at the way needs `/proc`: without it nothing is written.
+
+Two output folders are refused with nothing wrong. A new one with an accent in its name, on a Mac's older disks
+(HFS+), which spell it in their own way: the error shows both spellings, and once the folder is there a second
+run works. And one on a drive of Windows that does not say where a folder really is, as some RAM disks and
+network drives: the error says so.
+
+On Linux `app bundle` and `--deb` do not follow a link either that takes the place of a folder on that way while
+they write. On any other system they find such a link too, but not one that is put there at the very moment when
+a finished file gets its name, and an empty folder or a file that ends in `.partial` can stay where it leads.
+An `.app` is made and moved by its path, so there such a link is followed.
 
 It does not send the app to Apple to be notarised, which others' Macs ask for
 before they open it without a warning, and it does not build the program or join two
@@ -162,7 +214,7 @@ use app::template;
 
 fn main() {
     let command = args::parse(&["new", "shop"]).unwrap();
-    assert_eq!(command, Command::New { name: "shop".to_string() });
+    assert!(matches!(command, Command::New { name } if name == "shop"));
 
     assert!(template::valid_name("shop"));
     assert!(!template::valid_name("Shop"));

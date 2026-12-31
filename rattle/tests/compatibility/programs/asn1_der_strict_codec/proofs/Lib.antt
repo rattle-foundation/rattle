@@ -1,0 +1,54 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Machine-checked proofs and standalone X.690 ASN.1 DER theorems
+-- for `asn1_der_strict_codec v0.1.0`.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, eqb, false, ltb, true, ◌&&◌, ◌≡◌, ◌≥◌
+from native.Bool use leb
+from std.Bool use ◌||◌
+from Rattle.asn1_der_strict_codec.specs use
+    der_tag_encode_spec,
+    der_short_length_valid_spec,
+    der_long_length_byte_count_valid_spec,
+    der_minimal_length_canonical_spec,
+    der_boolean_canonical_spec,
+    der_integer_minimal_spec,
+    der_bitstring_unused_bits_valid_spec,
+    der_null_tlv_spec,
+    der_tlv_bounds_safe_spec,
+    der_depth_clamp_spec,
+    der_oid_first_byte_split_spec
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Theorem 1 (Tag encode always fits in a single byte: result <= 255):
+pub der_tag_encode_byte_range :
+    (tag_class tag_num : ℕ) →
+    (tag_class < 4) →
+    (tag_num < 31) →
+    (der_tag_encode_spec tag_class false tag_num ≤ 255)
+der_tag_encode_byte_range tag_class tag_num h1 h2 = grind
+
+-- Theorem 2 (Short-form length validator always returns true for b < 128):
+pub der_short_length_accepts :
+    (b : ℕ) →
+    (b < 128) →
+    (der_short_length_valid_spec b ≡ true)
+der_short_length_accepts b h = grind
+
+-- Theorem 3 (Long-form byte-count validator always accepts 129..=132):
+pub der_long_length_accepts_valid_range :
+    (fb : ℕ) →
+    (129 ≤ fb) × (fb ≤ 132) →
+    (der_long_length_byte_count_valid_spec fb ≡ true)
+der_long_length_accepts_valid_range fb h = grind
+
+-- Theorem 4 (OID first-byte split: first_arc always in 0..=2):
+pub der_oid_first_arc_in_range :
+    (b : ℕ) →
+    (b < 256) →
+    (let (a, _) = der_oid_first_byte_split_spec b in
+     (a ≤ 2))
+der_oid_first_arc_in_range b h = grind

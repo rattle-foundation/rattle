@@ -1,0 +1,11 @@
+{
+  "name": "report",
+  "version": "0.1.0",
+  "crates": {
+    "report": {"path": ".", "deps": ["std", "args", "csv"]}
+  },
+  "packages": {
+    "args": {"version": "0.1.0", "path": "../../../stack/args"},
+    "csv": {"version": "0.1.0", "path": "../../../stack/csv"}
+  }
+}

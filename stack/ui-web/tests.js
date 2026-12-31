@@ -454,6 +454,41 @@ function controlled_profile(host, wasm) {
     check(text.value === "old" && !box.checked && a.checked && !b.checked &&
           select.value === "A" && area.value === "old", "refused edits restored");
     stop();
+
+    // A radio group is the whole form, not the fieldset a radio sits in: a
+    // refused edit restores the group's choice wherever its radios are.
+    stop = mount(host, {
+        memory, ui_bytes: () => 0, ui_stop() {},
+        ui_start: () => put(["form", {}, [
+            ["fieldset", {}, [["input", {...radio, value: "first", checked: ""}, []]]],
+            ["fieldset", {}, [["input", {...radio, value: "second"}, []]]],
+        ]]),
+        ui_event: () => put([false, false, []]),
+    });
+    // `form.elements` holds the fieldsets too, so take the radios themselves.
+    const [before, after] = host.firstChild.querySelectorAll('input[type="radio"]');
+    after.click();
+    check(!after.checked && before.checked, "a refused radio edit restored the whole group");
+    stop();
+
+    // A radio can belong to a form from outside it (`form="f"`), and a browser
+    // unchecks it with the rest of the group. The restored choice sits there.
+    stop = mount(host, {
+        memory, ui_bytes: () => 0, ui_stop() {},
+        ui_start: () => put(["form", {id: "f"}, [["input", {...radio, value: "inside"}, []]]]),
+        ui_event: () => put([false, false, []]),
+    });
+    const group = host.firstChild;
+    const outside = document.createElement("input");
+    for (const [name, value] of Object.entries({"data-ui-field": "", type: "radio",
+                                               name: "group", value: "outside", checked: "", form: "f"})) {
+        outside.setAttribute(name, value);
+    }
+    host.appendChild(outside);
+    check(outside.form === group && outside.checked, "the radio outside the form is in its group");
+    group.firstChild.click();
+    check(!group.firstChild.checked && outside.checked, "a refused radio edit restored the outer radio");
+    stop();
 }
 
 // An app uses a third-party custom element and its custom event,
@@ -718,7 +753,8 @@ async function rust_calls_javascript_and_hears_back(wasm) {
     check(log()[5] === "max done 5", "Math.max got the JSON arguments: " + log());
     host.querySelector("#missing").click();
     await settled(7);
-    check(log()[6] === "max failed Cannot", "a missing function fails with its reason: " + log());
+    // The first word of the reason is the browser's own.
+    check(/^max failed \S/.test(log()[6]), "a missing function fails with its reason: " + log());
     unmount();
     host.remove();
 
@@ -798,8 +834,9 @@ async function every_standard_event_reaches_the_app(wasm) {
             kind => `Pointer(${kind}, Pointer { id: 9, kind: Pen, primary: true, x: 1.0, y: 2.0, buttons: 1, pressure: 0.25, width: 3.0, height: 4.0, ${mods} })`],
         ["dblclick:DoubleClick auxclick:AuxClick contextmenu:ContextMenu mousedown:Down mouseup:Up mousemove:Move mouseover:Over mouseout:Out -mouseenter:Enter -mouseleave:Leave",
             (t, o) => new MouseEvent(t, {...o, ...place, button: 2, buttons: 2}),
-            // Chrome gives a button only where one was pressed or let go.
-            kind => `Mouse(${kind}, Mouse { x: 1.0, y: 2.0, button: ${/Move|Over|Out|Enter|Leave/.test(kind) ? 0 : 2}, buttons: 2, ${mods} })`],
+            // Where no button was pressed or let go, Chrome says 0 and others
+            // say what the event was made with.
+            (kind, event) => `Mouse(${kind}, Mouse { x: 1.0, y: 2.0, button: ${event.button}, buttons: 2, ${mods} })`],
         ["touchstart:Start touchmove:Move touchend:End touchcancel:Cancel",
             (t, o) => new TouchEvent(t, {...o, ctrlKey: true, touches: [], changedTouches: [finger]}),
             kind => `Touch(${kind}, Touch { touches: [], changed: [${point}], ${mods} })`],
@@ -809,7 +846,8 @@ async function every_standard_event_reaches_the_app(wasm) {
             kind => `Key(${kind}, Key { key: "É", code: "KeyE", repeat: false, composing: true, ${mods} })`],
         ["-focus:Focus -blur:Blur focusin:In focusout:Out", (t, o) => new FocusEvent(t, o), kind => `Focus(${kind})`],
         ["copy:Copy cut:Cut", (t, o) => new ClipboardEvent(t, o), kind => `Clipboard(${kind}, Clipboard { text: Some("é🦊") })`],
-        ["paste:Paste", (t, o) => new ClipboardEvent(t, {...o, clipboardData: carried}),
+        // Firefox takes no clipboardData from the maker of an event: a real paste has it.
+        ["paste:Paste", (t, o) => Object.defineProperty(new ClipboardEvent(t, o), "clipboardData", {value: carried}),
             kind => `Clipboard(${kind}, Clipboard { text: Some("hi") })`],
         ["dragstart:Start drag:Drag dragend:End dragenter:Enter dragover:Over dragleave:Leave drop:Drop",
             (t, o) => new DragEvent(t, {...o, ...place, dataTransfer: carried}),
@@ -832,6 +870,14 @@ async function every_standard_event_reaches_the_app(wasm) {
         ["^reset:Reset", (t, o) => new Event(t, o), kind => `Form(${kind}, Form { value: "", files: [] })`],
     ];
     const sent = [];
+    // Firefox submits a form also for a `submit` event that a script made,
+    // which would leave the page. The window hears it after the app has.
+    let submitPrevented;
+    const stay = event => {
+        submitPrevented = event.defaultPrevented;
+        event.preventDefault();
+    };
+    window.addEventListener("submit", stay);
     for (const [names, make, print] of table) {
         for (const pair of names.split(" ")) {
             const bubbles = !pair.startsWith("-");
@@ -841,11 +887,13 @@ async function every_standard_event_reaches_the_app(wasm) {
             const before = log().length;
             const event = make(type, {bubbles, cancelable: true});
             (own ? field.form : field).dispatchEvent(event);
-            const want = (own ? ["form "] : bubbles ? ["field ", "form "] : ["field "]).map(who => who + print(kind));
+            const want = (own ? ["form "] : bubbles ? ["field ", "form "] : ["field "]).map(who => who + print(kind, event));
             check(JSON.stringify(log().slice(before)) === JSON.stringify(want), type + " arrived as " + log().slice(before));
-            check(event.defaultPrevented === (type === "wheel"), type + ": only the wheel's default is prevented");
+            const prevented = type === "submit" ? submitPrevented : event.defaultPrevented;
+            check(prevented === (type === "wheel"), type + ": only the wheel's default is prevented");
         }
     }
+    window.removeEventListener("submit", stay);
     const listened = field.getAttributeNames().map(name => name.replace("data-on-", ""));
     check(listened.length === 83 && listened.sort().join() === sent.sort().join(), "the table has every name once");
 

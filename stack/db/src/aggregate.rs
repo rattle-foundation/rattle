@@ -109,40 +109,28 @@ pub fn has_agg(expr: &Expr) -> bool {
 }
 
 /// In a grouped query, whether `expr` may be evaluated over a group: every
-/// column it names outside an aggregate must be a grouping column, or the
-/// whole expression must be one of the GROUP BY expressions, so that all
+/// column it names outside an aggregate must be a grouping column, or stand
+/// in a part of it that is one of the GROUP BY expressions, so that all
 /// rows of a group agree on it.
 pub fn check_grouped(expr: &Expr, group: &[Expr]) -> Result<(), String> {
     within_depth(expr)?;
     group.iter().try_for_each(within_depth)?;
-    fn outside<'a>(expr: &'a Expr, in_agg: bool, named: &mut Vec<&'a str>) {
+    fn outside<'a>(expr: &'a Expr, group: &[Expr]) -> Option<&'a str> {
+        // (an aggregate is never one of them: GROUP BY can't hold one)
+        if group.contains(expr) {
+            return None;
+        }
         match expr {
-            Expr::Agg(_, inner) => outside(inner, true, named),
-            Expr::Count(Some(inner)) => outside(inner, true, named),
-            Expr::Column(name) => {
-                if !in_agg {
-                    named.push(name.as_str());
-                }
-            }
-            Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => outside(inner, in_agg, named),
-            Expr::Binary(_, a, b) => {
-                outside(a, in_agg, named);
-                outside(b, in_agg, named);
-            }
-            _ => {}
+            Expr::Column(name) => Some(name.as_str()),
+            Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => outside(inner, group),
+            Expr::Binary(_, a, b) => outside(a, group).or_else(|| outside(b, group)),
+            _ => None,
         }
     }
-    if !has_agg(expr) && group.contains(expr) {
-        return Ok(());
+    match outside(expr, group) {
+        Some(name) => Err(format!("column {name} must be in GROUP BY or inside an aggregate")),
+        None => Ok(()),
     }
-    let mut named = Vec::new();
-    outside(expr, false, &mut named);
-    for name in named {
-        if !group.contains(&Expr::Column(name.to_string())) {
-            return Err(format!("column {name} must be in GROUP BY or inside an aggregate"));
-        }
-    }
-    Ok(())
 }
 
 /// In a grouped query, whether an aggregate call sits inside the argument

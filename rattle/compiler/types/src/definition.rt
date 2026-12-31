@@ -23,10 +23,11 @@ mod contents;
 mod footprint;
 
 ghost { from Rattle.types.specs.Closure.Closed use NameTraits };
-ghost { from Rattle.types.specs.Discriminants use discriminant_at };
+ghost { from Rattle.types.specs.Discriminants use discriminant_at, discriminant_type };
 ghost { from Rattle.types.specs.Known use KnowsMarkers };
 ghost { from Rattle.types.specs.Ranges use HasIndexed };
 ghost { from RattleLemmas.Options use IfSome };
+ghost { from RattleLemmas.Tests use IsTrue };
 
 use crate::{Head, IntTy, Lifetime, List, Origin, Table, Ty, Visibility};
 use base::checked::to_u32;
@@ -71,6 +72,7 @@ pub struct Definition {
     align: u32,
     footprint: Option<Footprint>,
     is_transparent: bool,
+    has_c_tag: bool,
 }
 
 impl Definition {
@@ -117,6 +119,7 @@ impl Definition {
             align: 1,
             footprint: None,
             is_transparent: false,
+            has_c_tag: false,
         }
     }
 
@@ -189,7 +192,12 @@ impl Definition {
         self.is_transparent
     }
 
-    pub fn with_repr(mut self, has_repr: bool, is_transparent: bool) -> Self
+    /// Whether its tag is C's `int`, as `repr(C)` alone makes it.
+    pub fn has_c_tag(&self) -> bool {
+        self.has_c_tag
+    }
+
+    pub fn with_repr(mut self, has_repr: bool, is_transparent: bool, has_c_tag: bool) -> Self
         ensures {
             (result.variants ≡ self.variants)
             × (result.bounds ≡ self.bounds)
@@ -198,6 +206,7 @@ impl Definition {
     {
         self.has_repr = has_repr;
         self.is_transparent = is_transparent;
+        self.has_c_tag = has_c_tag;
         self
     }
 
@@ -264,11 +273,23 @@ impl Definition {
         self
     }
 
-    /// The type in its `repr`. Without one, a discriminant is an `isize`.
+    /// The type in its `repr`. Under `repr(C)` it is an `i32` until [`Definition::widen_c_tag`] knows better.
     pub fn tag(&self) -> Option<IntTy>
         ensures { result ≡ self.now.tag }
     {
         self.tag
+    }
+
+    /// The type of its discriminants. It is an `isize` unless its `repr` names an integer, so under
+    /// `repr(C)` too, though they have to fit the tag.
+    pub fn discriminant_type(&self) -> IntTy
+        ensures { result ≡ discriminant_type self.now }
+    {
+        if self.has_c_tag {
+            IntTy::Isize
+        } else {
+            self.tag.unwrap_or(IntTy::Isize)
+        }
     }
 
     /// Each variant that writes one, in order, with its bits as a number.
@@ -291,8 +312,7 @@ impl Definition {
                     return None;
                 };
                 return self
-                    .tag
-                    .unwrap_or(IntTy::Isize)
+                    .discriminant_type()
                     .value_of(bits)
                     .checked_add((variant - written) as i128);
             }
@@ -304,14 +324,14 @@ impl Definition {
     pub fn all_discriminants(&self, table: &Table) -> Option<Vec<i128>>
         requires { HasIndexed table.now self.now.discriminants }
     {
-        let (written, tag) = (self.discriminants(), self.tag.unwrap_or(IntTy::Isize));
+        let (written, int) = (self.discriminants(), self.discriminant_type());
         let (mut all, mut value, mut next) = (Vec::new(), 0i128, 0usize);
         for variant in 0..self.variants().len() {
             if next < written.len() && written[next].0 as usize == variant {
                 let Head::Number(bits) = table.head_at(written[next].1) else {
                     return None;
                 };
-                value = tag.value_of(bits);
+                value = int.value_of(bits);
                 next += 1;
             }
             all.push(value);
@@ -352,6 +372,22 @@ impl Definition {
     {
         self.tag = tag;
         self.discriminants = List::from_vec(discriminants);
+    }
+
+    /// Gives an enum under `repr(C)` the tag that Rust gives it, once all its discriminants are numbers.
+    pub fn widen_c_tag(&mut self, table: &Table)
+        ensures {
+            (self.new.variants ≡ self.old.variants)
+            × (self.new.bounds ≡ self.old.bounds)
+            × (self.new.discriminants ≡ self.old.discriminants)
+        }
+    {
+        if self.has_c_tag
+            && has_indexed(table, self.discriminants())
+            && let Some(all) = self.all_discriminants(table)
+        {
+            self.tag = Some(c_tag_of(&all));
+        }
     }
 
     /// Only a type of an `extern "Rust"` block has one.
@@ -629,6 +665,7 @@ impl Encode for Definition {
         self.align.encode(out);
         self.footprint.encode(out);
         self.is_transparent.encode(out);
+        self.has_c_tag.encode(out);
     }
 
     #[total]
@@ -660,6 +697,7 @@ impl Encode for Definition {
             align: u32::decode(input)?,
             footprint: Option::decode(input)?,
             is_transparent: bool::decode(input)?,
+            has_c_tag: bool::decode(input)?,
         })
     }
 }
@@ -1022,6 +1060,27 @@ pub fn has_gaps(values: &[i128]) -> bool {
         }
     }
     false
+}
+
+fn has_indexed(table: &Table, all: &[(u32, Ty)]) -> bool
+    ensures { IsTrue result → HasIndexed table.now all.now }
+{
+    for index in 0..all.len() {
+        if !table.has(all[index].1) {
+            return false;
+        }
+    }
+    true
+}
+
+/// C's `int`, or its `unsigned int` if only that has them all, or else eight bytes.
+fn c_tag_of(discriminants: &[i128]) -> IntTy {
+    for int in [IntTy::I32, IntTy::U32] {
+        if discriminants.iter().all(|&it| int.bits_of(it).is_some()) {
+            return int;
+        }
+    }
+    IntTy::I64
 }
 
 /// As MIR's layouts choose a tag's size.

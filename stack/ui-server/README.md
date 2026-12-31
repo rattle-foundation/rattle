@@ -10,7 +10,7 @@ let router = Router::new()
 
 | Request | Answer |
 |---|---|
-| A path a route matches | 200 and the route's page |
+| A path a route matches, also with one `/` after it | 200 and the route's page |
 | A path no route matches (or a parameter it cannot read) | 404 and `Route::not_found` with the path |
 | A route whose `render` returns `PageError` | The error's status (400 to 599; anything else is 500) and the route's `error_view` |
 | A route whose `Route::redirect` returns another | 302 with `Location` where the redirects end; a loop is 500 |
@@ -29,7 +29,7 @@ site.regenerate(&Page::News, now)?;                       // on demand: only tha
 for link in site.due(now, 3600) { /* on a schedule: pages older than an hour */ }
 ```
 
-The link `/a/b` is `DIR/a/b/index.html`. A page is written only when its bytes change, so a regenerated page leaves every other file, and its own file when nothing changed, untouched. A page is written beside its file and then moved into place, so a host never serves half a page. A route a static host could not answer from a file is an error that names its link and writes nothing: a status other than 200, a redirect, a query, or a segment that cannot be a folder name on every system (`..`, one holding `/`, `:` or another character that Windows does not take, one that ends in a dot or a blank, or a Windows device name such as `nul`).
+The link `/a/b` is `DIR/a/b/index.html`. A page is written only when its bytes change, so a regenerated page leaves every other file, and its own file when nothing changed, untouched. A page is written beside its file and then moved into place, so a host never serves half a page, also when two processes write the same one. (One that is killed meanwhile leaves its `index.html.partial`, which a later write takes away once it is an hour old.) A route a static host could not answer from a file is an error that names its link and writes nothing: a status other than 200, a redirect, a query, or a segment that cannot be a folder name on every system (`..`, one holding `/`, `:` or another character that Windows does not take, one that ends in a dot or a blank, or a Windows device name such as `nul`).
 
 ## Tests
 
@@ -39,6 +39,6 @@ From the repository root:
 stack/test.sh ui-server
 ```
 
-The test suite starts a server on a loopback port and asks it for pages with `client`: an unknown path, a failed page, a mistaken success status, the program's own route, a POST, two pages with their own titles and descriptions, a moved route and a redirect loop. `a_three_page_site_builds_to_files_and_one_page_regenerates_alone` builds a site to a temporary folder, regenerates one page and checks that only its file changed, and that pages with no static answer are refused. Seven controls in `controls.py` check that the tests catch a wrong status, a dropped query, a page answered to POST, a description that stays the layout's and a redirect to the old path; five more catch a page rewritten when only its length matches, a schedule off by one, an error page written, a `..` folder and a page's time not updated.
+The test suite starts a server on a loopback port and asks it for pages with `client`: an unknown path, a failed page, a mistaken success status, the program's own route, a POST, two pages with their own titles and descriptions, a moved route and a redirect loop. `a_three_page_site_builds_to_files_and_one_page_regenerates_alone` builds a site to a temporary folder, regenerates one page and checks that only its file changed, and that pages with no static answer are refused. Seven controls in `controls.py` check that the tests catch a wrong status, a dropped query, a page answered to POST, a description that stays the layout's and a redirect to the old path; five more catch a page rewritten when only its length matches, a schedule off by one, an error page written, a `..` folder and a page's time not updated. Seven others catch a folder name that Windows reads as something else (three), a refused header or a panic in a page answer (two) and a page written through a link (two).
 
 A page answer returns a 500 and never panics, even when a route hands it a header value that is refused: a program built with Rattle aborts on a panic, so one such request would end the whole server. `no_page_answer_can_panic_by_construction` scans `src/` with [`no-panic`](../no-panic/README.md).

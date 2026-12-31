@@ -41,6 +41,16 @@ class OldPython(unittest.TestCase):
         for word in ("needs Python 3.11 or later", "Python 3.10.12", "python3.12 cargo-rattle"):
             self.assertIn(word, run.stderr)
 
+    def test_python_3_10_is_shown_a_newer_one_that_is_there(self):
+        run = subprocess.run(
+            [sys.executable, "-I", "-c",
+             "import shutil, sys\nsys.version_info = (3, 10, 12, 'final', 0)\n"
+             "shutil.which = lambda n: '/usr/bin/' + n if n == 'python3.11' else None\n"
+             "src = open(sys.argv[1], encoding='utf-8').read()\n"
+             "exec(compile(src[:src.index('\\nimport argparse\\n')], sys.argv[1], 'exec'), {'__name__': '__main__'})",
+             str(SCRIPT)], capture_output=True, text=True, timeout=60)
+        self.assertIn("`python3.11 cargo-rattle ...`", run.stderr)
+
     def test_the_words_begin_as_those_of_the_windows_starters(self):
         start = "cargo-rattle: this needs Python 3.11 or later"
         root = SCRIPT.parent

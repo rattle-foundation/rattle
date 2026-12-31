@@ -28,11 +28,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EVENT = "instructions:u"
+WALL_EVENT = "seconds"
+COUNTERS = ("perf", "wall")
 SCHEMA = 1
 
-# Matches a summary count (e.g. "3 functions fell back" or "fallbacks: 3") or individual fallback lines.
-FALLBACK_COUNT_RE = re.compile(r"(?:(\d+)\s+functions?\s+fell\s+back|fallbacks?\s*[:=]\s*(\d+))", re.I)
-FALLBACK_LINE_RE = re.compile(r"\b(?:fell\s+back|falling\s+back|fallback)\b", re.I)
+# Matches a summary count (e.g. "3 functions fell back", "fallbacks: 3", or
+# "O3 declined 3 of 10 functions"), whole-build optimization retry notes
+# (notes.rt: "so the library isn't optimized", "so nothing is optimized",
+# "so nothing is specialized or inlined"), or individual fallback lines
+# ("`fn` is left to the baseline generator (...)"), never CLI options like "--no-fallback".
+FALLBACK_COUNT_RE = re.compile(
+    r"(?:(\d+)\s+functions?\s+fell\s+back|(?<![-\w])fallbacks?\s*[:=]\s*(\d+)|O3\s+declined\s+(\d+)\s+of\s+\d+\s+functions?)",
+    re.I,
+)
+FALLBACK_RETRY_RE = re.compile(
+    r"so\s+(?:the\s+library\s+isn't\s+optimized|nothing\s+is\s+optimized|nothing\s+is\s+specialized\s+or\s+inlined)",
+    re.I,
+)
+FALLBACK_LINE_RE = re.compile(
+    r"(?:(?<![-\w])(?:fell\s+back|falling\s+back|fallback)(?![-\w])|is\s+left\s+to\s+the\s+baseline\s+generator)",
+    re.I,
+)
 
 
 def parse_instructions(report):
@@ -53,13 +69,19 @@ def parse_instructions(report):
 
 
 def count_fallbacks(output, pattern=None):
-    """Count functions that fell back to the slower generator in proof command output."""
+    """Count functions or whole-build optimization retries that fell back in compiler output."""
     if pattern:
         return len(re.findall(pattern, output, re.M))
+    lines = output.splitlines()
+    retry_lines = [bool(FALLBACK_RETRY_RE.search(line)) for line in lines]
+    retries = sum(retry_lines)
     summary = FALLBACK_COUNT_RE.findall(output)
     if summary:
-        return sum(int(a or b) for a, b in summary)
-    return sum(1 for line in output.splitlines() if FALLBACK_LINE_RE.search(line))
+        return retries + sum(int(next(g for g in groups if g)) for groups in summary)
+    return retries + sum(
+        1 for line, is_retry in zip(lines, retry_lines)
+        if not is_retry and FALLBACK_LINE_RE.search(line)
+    )
 
 
 def normalize_entry(entry):
@@ -131,7 +153,7 @@ def resolve_commit(root, runner=run_process):
     return sha if rc == 0 and sha else "unknown"
 
 
-def measure_perf_entry(entry, root, runs=1, perf="perf", event=EVENT, runner=run_process):
+def measure_perf_entry(entry, root, runs=1, perf="perf", event=EVENT, runner=run_process, record_fallbacks=False):
     """Measure one build or program entry under `perf stat -x , -e instructions:u`.
 
     perf writes its counts to a file of its own: the measured program prints to stderr too.
@@ -139,29 +161,61 @@ def measure_perf_entry(entry, root, runs=1, perf="perf", event=EVENT, runner=run
     cwd = str(Path(root) / entry["cwd"])
     samples = []
     seconds = []
+    fallbacks = []
     for _ in range(runs):
         with tempfile.TemporaryDirectory(prefix="bench-") as scratch:
             report = Path(scratch) / "perf.csv"
             cmd = [perf, "stat", "-x", ",", "-o", str(report), "-e", event, "--", *entry["cmd"]]
             try:
-                rc, _, stderr, elapsed = runner(cmd, cwd=cwd, env=entry.get("env", {}))
+                rc, stdout, stderr, elapsed = runner(cmd, cwd=cwd, env=entry.get("env", {}))
                 counted = report.read_text(encoding="utf-8", errors="replace") if report.is_file() else ""
             except OSError as exc:
                 return {"status": "failed", "error": str(exc)}
         if rc != 0:
-            tail = (stderr.strip().splitlines() or [""])[-1][:300]
+            tail = (stderr.strip().splitlines() or stdout.strip().splitlines() or [""])[-1][:300]
             return {"status": "failed", "exit": rc, "error": tail}
         count = parse_instructions(counted)
         if count is None:
             return {"status": "failed", "error": f"could not parse {event} from perf stat output"}
         samples.append(count)
         seconds.append(elapsed)
-    return {
+        if record_fallbacks:
+            fallbacks.append(count_fallbacks(stdout + "\n" + stderr, entry.get("fallback_pattern")))
+    res = {
         "status": "ok",
         "instructions": int(round(statistics.median(samples))),
         "samples": samples,
         "seconds": round(statistics.median(seconds), 3),
     }
+    if record_fallbacks:
+        res["fallbacks"] = max(fallbacks)
+    return res
+
+
+def measure_wall_entry(entry, root, runs=1, runner=run_process, record_fallbacks=False):
+    """Measure one build or program entry in wall-clock seconds (never forging instructions)."""
+    cwd = str(Path(root) / entry["cwd"])
+    samples = []
+    fallbacks = []
+    for _ in range(runs):
+        try:
+            rc, stdout, stderr, elapsed = runner(entry["cmd"], cwd=cwd, env=entry.get("env", {}))
+        except OSError as exc:
+            return {"status": "failed", "error": str(exc)}
+        if rc != 0:
+            tail = (stderr.strip().splitlines() or stdout.strip().splitlines() or [""])[-1][:300]
+            return {"status": "failed", "exit": rc, "error": tail}
+        samples.append(round(elapsed, 3))
+        if record_fallbacks:
+            fallbacks.append(count_fallbacks(stdout + "\n" + stderr, entry.get("fallback_pattern")))
+    res = {
+        "status": "ok",
+        "seconds": round(statistics.median(samples), 3),
+        "samples": samples,
+    }
+    if record_fallbacks:
+        res["fallbacks"] = max(fallbacks)
+    return res
 
 
 def measure_proof_entry(entry, root, runner=run_process):
@@ -180,21 +234,35 @@ def measure_proof_entry(entry, root, runner=run_process):
     return res
 
 
-def measure_suite(suite, root=ROOT, commit=None, runs=1, perf="perf", event=EVENT, runner=run_process, now=None):
-    """Run every build, program and proof in `suite` and return the commit result dict."""
+def measure_suite(suite, root=ROOT, commit=None, runs=1, perf="perf", event=None, counter="perf", runner=run_process, now=None):
+    """Run every build, program and proof in `suite` and return the commit result dict.
+
+    Proofs run in suite insertion order (so base libraries like core and std are proved and cached
+    before leaf programs); output JSON still uses sort_keys=True for deterministic serialization.
+    """
+    if counter not in COUNTERS:
+        raise ValueError(f"unsupported counter: {counter!r}")
     sha = commit or resolve_commit(root, runner=runner)
     stamp = (now or dt.datetime.now(dt.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    builds = {name: measure_perf_entry(entry, root, runs=runs, perf=perf, event=event, runner=runner)
-              for name, entry in sorted(suite.get("builds", {}).items())}
-    programs = {name: measure_perf_entry(entry, root, runs=runs, perf=perf, event=event, runner=runner)
-                for name, entry in sorted(suite.get("programs", {}).items())}
+    if counter == "wall":
+        actual_event = WALL_EVENT if event is None else event
+        builds = {name: measure_wall_entry(entry, root, runs=runs, runner=runner, record_fallbacks=True)
+                  for name, entry in sorted(suite.get("builds", {}).items())}
+        programs = {name: measure_wall_entry(entry, root, runs=runs, runner=runner)
+                    for name, entry in sorted(suite.get("programs", {}).items())}
+    else:
+        actual_event = EVENT if event is None else event
+        builds = {name: measure_perf_entry(entry, root, runs=runs, perf=perf, event=actual_event, runner=runner, record_fallbacks=True)
+                  for name, entry in sorted(suite.get("builds", {}).items())}
+        programs = {name: measure_perf_entry(entry, root, runs=runs, perf=perf, event=actual_event, runner=runner)
+                    for name, entry in sorted(suite.get("programs", {}).items())}
     proofs = {name: measure_proof_entry(entry, root, runner=runner)
-              for name, entry in sorted(suite.get("proofs", {}).items())}
+              for name, entry in suite.get("proofs", {}).items()}
     return {
         "schema": SCHEMA,
         "commit": sha,
         "timestamp": stamp,
-        "event": event,
+        "event": actual_event,
         "runs": runs,
         "builds": builds,
         "programs": programs,
@@ -230,6 +298,8 @@ def main(argv=None, runner=run_process, which=shutil.which):
     ap.add_argument("--commit", help="commit SHA to record (default: git rev-parse HEAD)")
     ap.add_argument("--runs", type=int, default=1, help="repetitions per build/program; median is kept (default: 1)")
     ap.add_argument("--perf", default="perf", help="perf executable (default: perf)")
+    ap.add_argument("--counter", choices=COUNTERS, default="perf",
+                    help="counter for builds and programs: 'perf' (instructions:u, default) or 'wall' (seconds)")
     ap.add_argument("--out", help="write result JSON to this exact file (use '-' for stdout)")
     ap.add_argument("--out-dir", help="write one file per commit (<short-sha>.json) in this folder")
     args = ap.parse_args(argv)
@@ -247,10 +317,18 @@ def main(argv=None, runner=run_process, which=shutil.which):
     if not any(suite.values()):
         print("measure.py: nothing to measure (pass --suite or --build/--program/--proof)", file=sys.stderr)
         return 2
-    if (suite["builds"] or suite["programs"]) and which is not None and not which(args.perf):
+    if args.counter == "perf" and (suite["builds"] or suite["programs"]) and which is not None and not which(args.perf):
         print(f"measure.py: {args.perf!r} is not installed; install linux-perf to count {EVENT}", file=sys.stderr)
         return 2
-    result = measure_suite(suite, root=Path(args.root), commit=args.commit, runs=args.runs, perf=args.perf, runner=runner)
+    result = measure_suite(
+        suite,
+        root=Path(args.root),
+        commit=args.commit,
+        runs=args.runs,
+        perf=args.perf,
+        counter=args.counter,
+        runner=runner,
+    )
     text = json.dumps(result, indent=2, sort_keys=True) + "\n"
     if args.out == "-":
         sys.stdout.write(text)

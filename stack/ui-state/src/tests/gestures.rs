@@ -86,6 +86,17 @@ fn a_finger_held_still_is_one_long_press_and_no_tap() {
 }
 
 #[test]
+fn a_wake_at_the_deadline_is_a_long_press_however_the_times_round() {
+    // The deadline itself, and a pair of times a browser sent.
+    for (down, wake) in [(0.2, 0.2 + LONG_PRESS), (988.8999999761581 / 1000.0, 1488.8999999761581 / 1000.0)] {
+        let mut gestures = Gestures::default();
+        let contact = |phase, at| Contact { phase, id: 1, target: 0, x: 0.0, y: 0.0, at };
+        gestures.contact(contact(Phase::Down, down));
+        assert!(gestures.contact(contact(Phase::Wake, wake)).is_some(), "down at {down}");
+    }
+}
+
+#[test]
 fn a_quick_long_move_is_a_swipe_with_a_direction() {
     let mut hand = Hand::default();
     let ways = [(-50.0, 20.0, Direction::Left), (50.0, 20.0, Direction::Right), (9.0, -40.0, Direction::Up), (9.0, 40.0, Direction::Down)];

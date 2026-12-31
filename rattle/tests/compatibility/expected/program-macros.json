@@ -1,0 +1,35 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "macros": {
+   "macros": [
+    "BASE",
+    "__default_allocator-HEAP",
+    "digit",
+    "double_of_next",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`macros`"
+ ],
+ "proved_run": {
+  "status": 20,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 20,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "4ea69eb3b0148a3486002be0d5c397dfdea24f67ed0f7a89a10a250146b0465a"
+}

@@ -312,6 +312,9 @@ impl Names {
                     meaning.visibility = most;
                 }
                 if let (Sought::Name(name, namespace), Some(target)) = (sought, meaning.target) {
+                    if self.is_extra(module, name, namespace, target) {
+                        continue;
+                    }
                     meaning.target = Some(self.loosened(
                         module,
                         Some(from),

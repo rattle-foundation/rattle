@@ -30,6 +30,7 @@ impl Trait {
             methods: List::from_vec(methods),
             constants: List::from_vec(constants),
             final_methods: List::new(),
+            one_of: List::new(),
             inner_bounds: List::new(),
         }
     }
@@ -100,6 +101,19 @@ impl Trait {
         self.final_methods = List::from_vec(methods);
     }
 
+    /// The methods of `#[rustc_must_implement_one_of(..)]`: an impl has to write one of them.
+    pub fn one_of(&self) -> &[ItemId]
+        ensures { result.now ≡ self.now.one_of }
+    {
+        self.one_of.as_slice()
+    }
+
+    pub fn set_one_of(&mut self, methods: Vec<ItemId>)
+        ensures { self.new.parts ≡ self.old.parts }
+    {
+        self.one_of = List::from_vec(methods);
+    }
+
     /// The parts that are written inside its bounds on `Self` and on its own associated types, as in
     /// `trait Show: Iterator<Item: Display>`. Its impls have to meet them, and its users may assume them.
     pub fn inner_bounds(&self) -> &[u32] {
@@ -131,6 +145,7 @@ impl Impl {
             witnesses: List::new(),
             unsized_trait: None,
             wide_heads: List::new(),
+            passing: List::new(),
         }
     }
 
@@ -173,6 +188,11 @@ impl Impl {
         self.wide_heads.as_slice()
     }
 
+    /// The methods that only call the same method on what `self` points to.
+    pub fn passing(&self) -> &[ItemId] {
+        self.passing.as_slice()
+    }
+
     /// A default impl has none.
     pub fn name(&self) -> Option<&Name> {
         self.name.as_ref()
@@ -203,7 +223,12 @@ impl Impl {
         self.namesakes = List::from_vec(namesakes);
     }
 
-    pub fn set_unsized(&mut self, unsized_trait: Option<ItemId>, wide_heads: Vec<ItemId>)
+    pub fn set_unsized(
+        &mut self,
+        unsized_trait: Option<ItemId>,
+        wide_heads: Vec<ItemId>,
+        passing: Vec<ItemId>,
+    )
         ensures {
             (self.new.self_ty ≡ self.old.self_ty)
             × (self.new.implements ≡ self.old.implements)
@@ -212,6 +237,7 @@ impl Impl {
     {
         self.unsized_trait = unsized_trait;
         self.wide_heads = List::from_vec(wide_heads);
+        self.passing = List::from_vec(passing);
     }
 
     pub fn set_members(&mut self, members: Vec<ItemId>)

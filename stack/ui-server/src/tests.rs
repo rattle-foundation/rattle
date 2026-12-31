@@ -135,6 +135,7 @@ fn an_unknown_path_is_404_with_the_not_found_page() {
         let (status, post) = get(base, "GET", "/post/7");
         assert_eq!(status, 200);
         assert!(post.ends_with("<body><div><main><h1>Page</h1><p>Post(7)</p></main></div></body></html>"), "{post}");
+        assert_eq!(get(base, "GET", "/post/7/"), (200, post));
     });
 }
 
@@ -318,6 +319,74 @@ fn a_page_is_not_written_through_a_link_in_the_folder_of_the_site() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// Another process may be writing the same page. Its unfinished file is neither touched nor put in the place of the page.
+/// One that is an hour old was left by a run that was killed, and goes.
+#[cfg(unix)]
+#[test]
+fn the_unfinished_page_of_another_process_is_left_alone() {
+    use super::site::Site;
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!("ui-server-two-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (page, theirs) = (dir.join("index.html"), dir.join("index.html.partial"));
+    fs::write(&theirs, "half of it").unwrap();
+    assert_eq!(Site::new(&dir).regenerate(&Blog::Home, 100), Ok(true));
+    assert_eq!(fs::read_to_string(&page).unwrap(), plain("<main><h1>Blog</h1><p>Home</p></main>"));
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "half of it");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+
+    assert!(std::process::Command::new("touch").args(["-t", "202001010000"]).arg(&theirs).status().unwrap().success());
+    fs::remove_file(&page).unwrap();
+    assert_eq!(Site::new(&dir).regenerate(&Blog::Home, 100), Ok(true));
+    assert!(page.exists() && !theirs.exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Whatever keeps a page from its place, such as a full disk, the part that was written is not left beside it. Here a
+/// folder has the name of the page.
+#[test]
+fn a_page_that_can_not_be_written_leaves_no_partial_file() {
+    use super::site::{Site, SiteError};
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!("ui-server-partial-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("index.html").join("kept")).unwrap();
+    assert!(matches!(Site::new(&dir).regenerate(&Blog::Home, 100), Err(SiteError::Write { .. })));
+    assert!(!dir.join("index.html.partial").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+// A limit on the size of a file stands in for a full disk: once the signal that comes with it is ignored, a write past
+// it is an error.
+#[cfg(unix)]
+#[test]
+fn a_page_that_finds_no_room_leaves_no_partial_file() {
+    use super::site::{Site, SiteError};
+    use std::fs;
+
+    if let Some(dir) = std::env::var_os("SITE_NO_ROOM_CHILD") {
+        assert!(matches!(Site::new(&dir).regenerate(&Blog::Home, 100), Err(SiteError::Write { .. })));
+        println!("left {}", fs::read_dir(&dir).unwrap().count());
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ui-server-no-room-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let out = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture", "tests::a_page_that_finds_no_room_leaves_no_partial_file"])
+        .env("SITE_NO_ROOM_CHILD", &dir)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("left 0"), "{said}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_refused_header_is_a_500_and_not_a_panic() {
     let refused = super::with_field(Response::new(302), "location", "/a\r\nSet-Cookie: x=y");
@@ -354,4 +423,16 @@ fn a_segment_that_means_something_else_on_windows_is_refused_on_every_system() {
     for name in ["console", "com10", "nulled", "aux2", "lpt", "a.b", "my page", "caf\u{e9}", ".well-known"] {
         assert_eq!(file_for(dir, "/x", &[name.into()]), Ok(dir.join(name).join("index.html")), "{name:?}");
     }
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::site::SiteError::BadLink), "a route has no link that leads back to it");
 }

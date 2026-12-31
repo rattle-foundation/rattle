@@ -1,0 +1,58 @@
+ghost { from native.List use length, set };
+
+#[total]
+fn build() -> Vec<u32>
+    ensures { result ≡ 1 ∷ 2 ∷ [] }
+{
+    let mut items = Vec::new();
+    items.push(1);
+    items.push(2);
+    items.push(3);
+    let _last = items.pop();
+    items
+}
+
+#[total]
+fn size(items: &[u32]) -> usize
+    ensures { result ≡ length items.now }
+{
+    items.len()
+}
+
+#[total]
+fn first_or_zero(items: &[u32]) -> u32
+{
+    if items.is_empty() { 0 } else { items[0] }
+}
+
+#[total]
+fn overwrite(items: &mut [u32])
+    requires { 0 < length items.old }
+    ensures { items.new ≡ set items.old 0 7 }
+{
+    items[0] = 7;
+}
+
+#[total]
+fn clamp_add(a: u32, b: u32) -> u32
+{
+    match a.checked_add(b) {
+        Some(sum) => sum,
+        None => u32::MAX,
+    }
+}
+
+#[total]
+fn wrap(a: u32) -> u32 {
+    a.wrapping_add(1)
+}
+
+#[unconfined]
+fn main() {
+    let mut items = build();
+    println!("{} {}", size(&items), first_or_zero(&items));
+    overwrite(&mut items);
+    println!("{} {}", items[0], items[1]);
+    println!("{} {}", clamp_add(4_000_000_000, 4_000_000_000), wrap(u32::MAX));
+    println!("{} {}", 3u32.max(9), 3u32.min(9));
+}

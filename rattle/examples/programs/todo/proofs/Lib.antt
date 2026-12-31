@@ -1,0 +1,27 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.todo.specs use ticked
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, Some, [], ◌∷◌, length, true, ℕ, ◌≡◌, ◌≤◌
+from native.List use get_elem?, set
+from std.Path use ap, refl
+
+-- Past the end, ticking changes nothing.
+pub ticked-past : (place : ℕ) (tasks : List (ℕ × Bool)) → length tasks ≤ place → ticked place tasks ≡ tasks
+ticked-past place [] _ = grind
+ticked-past zero (task ∷ rest) short = absurd (grind (short))
+ticked-past (suc place) (task ∷ rest) short = ap (λ l. task ∷ l) (ticked-past place rest (grind (short)))
+
+-- Writing the task back as done at its place is ticking it.
+pub ticked-set : (place : ℕ) (tasks : List (ℕ × Bool)) (task : ℕ × Bool) → get_elem? tasks place ≡ Some task
+  → set tasks place (task.0 , true) ≡ ticked place tasks
+ticked-set place [] task found = grind
+ticked-set zero (first ∷ rest) task found = grind
+ticked-set (suc place) (first ∷ rest) task found = ap (λ l. first ∷ l) (ticked-set place rest task (grind (found)))
+
+pub ruleset default_tactic = (auto, ticked-past, ticked-set)

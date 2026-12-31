@@ -211,6 +211,9 @@ impl<level m, T: Drop<m>, const N: usize> Drop<m> for [T; N] {
 
 #[lang = "deref"]
 #[default_in_dyn]
+#[dyn_form(DerefUnsized)]
+#[slice_form(DerefSlice)]
+#[str_form(DerefStr)]
 pub trait Deref {
     type Target;
 
@@ -222,6 +225,8 @@ pub trait Deref {
 
 #[lang = "deref_mut"]
 #[default_in_dyn]
+#[dyn_form(DerefUnsizedMut)]
+#[slice_form(DerefSliceMut)]
 pub trait DerefMut: Deref {
     ghost deref_mut_gives: { Self → Self-Target → Type 0 } = { λ _ _. ⊤ };
     ghost writes_back: { Self → Self-Target → (after : Self) → Type 0 } = { λ _ _ _. ⊤ };

@@ -6,39 +6,50 @@
 //! script that completes these in a shell. `app doctor` looks for the tools a
 //! build needs.
 
+use std::io::Write;
 use std::path::Path;
 
 use app::args::{self, Command};
 
 fn fail(message: String) -> ! {
-    eprintln!("app: {message}");
+    let _ = writeln!(std::io::stderr(), "app: {message}");
     std::process::exit(1);
 }
 
+/// Writes the answer.
+fn answer(text: String) {
+    if let Err(error) = app::run::print(&text, &mut std::io::stdout().lock()) {
+        fail(error);
+    }
+}
+
 fn main() {
-    let words: Vec<String> = std::env::args().skip(1).collect();
+    let words = args::words(std::env::args_os().skip(1)).unwrap_or_else(|e| {
+        let _ = writeln!(std::io::stderr(), "app: {e}");
+        std::process::exit(2);
+    });
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let command = args::parse(&words).unwrap_or_else(|e| {
-        eprintln!("app: {e}\n{}", args::USAGE);
+        let _ = writeln!(std::io::stderr(), "app: {e}\n{}", args::USAGE);
         std::process::exit(2);
     });
     match command {
-        Command::Help => println!("{}", args::USAGE),
-        Command::Completions { shell } => print!("{}", app::complete::script(shell)),
+        Command::Help => answer(format!("{}\n\n{}\n", args::USAGE, args::HELP)),
+        Command::Completions { shell } => answer(app::complete::script(shell)),
         Command::Doctor => {
             let findings = app::run::doctor().unwrap_or_else(|e| fail(e));
-            print!("{}", app::doctor::report(&findings));
+            answer(app::doctor::report(&findings));
             if !app::doctor::healthy(&findings) {
                 std::process::exit(1);
             }
         }
         Command::New { name } => {
             let folder = app::run::create(Path::new("."), &name).unwrap_or_else(|e| fail(format!("{name}: {e}")));
-            println!("created {}; next: app serve {name}", folder.display());
+            answer(format!("created {}; next: app serve {name}\n", folder.display()));
         }
         Command::Serve { dir, port } => {
             if let Err(e) = app::run::serve(Path::new(&dir), port) {
-                fail(format!("{dir}: {e}"));
+                fail(e.to_string());
             }
         }
         Command::Package { program, config, out, sign, dmg } => {
@@ -51,25 +62,25 @@ fn main() {
             };
             let made = app::run::package(&ask).unwrap_or_else(|e| fail(e));
             for path in [Some(&made.app), made.dmg.as_ref()].into_iter().flatten() {
-                println!("wrote {}", path.display());
+                answer(format!("wrote {}\n", path.display()));
             }
             if !made.signed {
-                println!("not signed: that needs macOS, and Macs with Apple silicon run only signed programs");
+                answer("not signed: that needs macOS, and Macs with Apple silicon run only signed programs\n".to_string());
             }
         }
         Command::Deb { program, config, out } => {
             let made = app::run::deb(Path::new(&program), Path::new(&config), Path::new(&out)).unwrap_or_else(|e| fail(e));
-            println!("wrote {}", made.display());
+            answer(format!("wrote {}\n", made.display()));
         }
         Command::Bundle { dir, out } => {
             let bundled = app::run::bundle(Path::new(&dir), out.as_deref().map(Path::new)).unwrap_or_else(|e| fail(e));
             for page in &bundled.pages {
-                println!("{page}");
+                answer(format!("{page}\n"));
             }
             for (name, hashed) in bundled.manifest.iter() {
-                println!("assets/{name} assets/{hashed}");
+                answer(format!("assets/{name} assets/{hashed}\n"));
             }
-            println!("wrote {}", bundled.out.display());
+            answer(format!("wrote {}\n", bundled.out.display()));
         }
     }
 }

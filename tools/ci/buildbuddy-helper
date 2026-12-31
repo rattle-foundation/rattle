@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Bazel's credential helper for BuildBuddy: `buildbuddy-helper get` reads a request on stdin and answers with the key as a header.
+
+Bazel calls it as `--credential_helper=remote.buildbuddy.io=tools/ci/buildbuddy-helper` (tools/ci/buildbuddy.bazelrc). The key
+comes from the environment of the job, so it is in no command line, no rc file, no build event file and no java.log (a
+`--remote_header` is in all of those). It prints nothing else and never prints the key to a terminal on its own: only Bazel reads it.
+"""
+import json
+import os
+import sys
+
+if len(sys.argv) != 2 or sys.argv[1] != "get":
+    sys.exit(2)
+sys.stdin.read()
+key = os.environ.get("BUILDBUDDY_API_KEY", "")
+if not key:
+    sys.stderr.write("buildbuddy-helper: BUILDBUDDY_API_KEY is empty\n")
+    sys.exit(1)
+sys.stdout.write(json.dumps({"headers": {"x-buildbuddy-api-key": [key]}}))

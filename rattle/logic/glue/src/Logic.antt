@@ -44,8 +44,8 @@ pub from RattleGenerated.Logic.Constants use
     ConstantGenerics, ConstantSource, HeldConstant, IsValue, constant_elements, constant_integer,
     constant_scalar, constant_value, constant_variant, holding_value, no_generics, with_wide_words
 pub from RattleGenerated.Logic.Contents use
-    BothShown, ByBoth, ByEither, EachEnds, NothingShown, OptionEnds, OptionPanics, ResultEnds,
-    ResultPanics, SomePanics
+    BothShown, ByBoth, ByEither, ByValue, EachEnds, NothingShown, OptionEnds, OptionPanics,
+    PairEnds, PairPanics, ResultEnds, ResultPanics, SomePanics
 pub from RattleGenerated.Logic.Drops use
     Dropping, EndsAsItIs, SomeOne, dropping, dropping_as, dropping_both, dropping_each,
     dropping_nothing

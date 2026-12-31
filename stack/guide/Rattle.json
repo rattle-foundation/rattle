@@ -2,13 +2,14 @@
   "name": "guide",
   "version": "0.1.0",
   "crates": {
-    "guide": {"path": ".", "deps": ["std", "ui", "http", "json", "server", "crypto", "session", "auth", "postgres"]}
+    "guide": {"path": ".", "deps": ["std", "ui", "http", "json", "server", "crypto", "session", "auth", "postgres", "log", "metrics", "middleware", "files", "db"]}
   },
   "packages": {
     "ui": {"version": "0.1.0", "path": "../ui"},
     "http": {"version": "0.1.0", "path": "../http"},
     "json": {"version": "0.1.0", "path": "../json"},
     "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
     "crypto": {"version": "0.1.0", "path": "../crypto"},
     "session": {"version": "0.1.0", "path": "../session"},
     "auth": {"version": "0.1.0", "path": "../auth"},
@@ -17,7 +18,13 @@
     "runtime": {"version": "0.1.0", "path": "../runtime"},
     "foreign": {"version": "0.1.0", "path": "../foreign"},
     "no_panic": {"version": "0.1.0", "path": "../no-panic"},
+    "log": {"version": "0.1.0", "path": "../log"},
+    "metrics": {"version": "0.1.0", "path": "../metrics"},
+    "middleware": {"version": "0.1.0", "path": "../middleware"},
+    "compress": {"version": "0.2.0", "path": "../compress"},
     "tls": {"version": "0.1.0", "path": "../tls"},
-    "x509": {"version": "0.1.0", "path": "../x509"}
+    "x509": {"version": "0.1.0", "path": "../x509"},
+    "files": {"version": "0.1.0", "path": "../files"},
+    "db": {"version": "0.1.0", "path": "../db"}
   }
 }

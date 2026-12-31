@@ -1,0 +1,163 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A sum or a double of triples that stand for points of the curve or for infinity stands for one again (from the
+-- cases of Chord.antt). So every point that the loops compute does, and the theorems of Chord.antt, which are
+-- about one addition or doubling, apply to each step of a run.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌/◌, ◌%◌
+from Rattle.p256point.specs use
+    P, Triple, at_infinity, base, column, comb, base_mul, coordinates, curve_b, doublings, fadd, fmul, fsub, identity,
+    is_infinity, is_point, is_the_point, lifted, multiple, negative, on_curve, point_add, point_double, quad,
+    scalar_mul, unit_z, window, windows
+from Rattle.p256point.crate.proofs.Chord use
+    add-chord, add-infinity-infinity, add-infinity-left, add-infinity-right, add-negatives, add-tangent, chord-on-curve,
+    double-infinity, double-tangent, same-x, tangent-on-curve
+from Rattle.p256point.crate.proofs.Terms use add-small
+from native.Decide use ℕ_discrete
+from native.Nat use mod-eq_of_lt
+from Prim use Dec, no, yes
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+finite : (r : Triple) (x y : ℕ) → is_point x y → is_the_point x y r → r.2 < P → on_curve r
+finite r x y on is small = inl (x, y, on, (is.0, small), is.1, is.2)
+
+infinite : (r : Triple) → is_infinity r → r.1 < P → on_curve r
+infinite r is small = inr ((is.1, small), is.0, is.2)
+
+-- ---- one addition, one doubling
+
+two-finite : (x1 y1 x2 y2 z1 z2 : ℕ) → is_point x1 y1 → is_point x2 y2 → unit_z z1 → unit_z z2 → Dec (x1 ≡ x2)
+    → on_curve (point_add (lifted x1 y1 z1) (lifted x2 y2 z2))
+two-finite x1 y1 x2 y2 z1 z2 on1 on2 unit1 unit2 (no apart) =
+    finite (point_add (lifted x1 y1 z1) (lifted x2 y2 z2)) _ _ (chord-on-curve x1 y1 x2 y2 on1 on2 apart)
+        (add-chord x1 y1 x2 y2 z1 z2 on1 on2 unit1 unit2 apart) (add-small _ _)
+two-finite x1 y1 x2 y2 z1 z2 on1 on2 unit1 unit2 (yes same-x-of) =
+    let other : is_point x1 y2 = subst⁻¹ (λ x. is_point x y2) same-x-of on2 in
+    let goal : on_curve (point_add (lifted x1 y1 z1) (lifted x1 y2 z2)) =
+      elim (same-x x1 y1 y2 on1 other) [
+          inl equal ↦
+            subst⁻¹ (λ y. on_curve (point_add (lifted x1 y1 z1) (lifted x1 y z2))) equal
+              (finite (point_add (lifted x1 y1 z1) (lifted x1 y1 z2)) _ _ (tangent-on-curve x1 y1 on1)
+                (add-tangent x1 y1 z1 z2 on1 unit1 unit2) (add-small _ _))
+        | inr opposite ↦
+            subst⁻¹ (λ y. on_curve (point_add (lifted x1 y1 z1) (lifted x1 y z2))) opposite
+              (infinite (point_add (lifted x1 y1 z1) (lifted x1 (negative y1) z2))
+                (add-negatives x1 y1 z1 z2 on1 unit1 unit2) (add-small _ _))
+      ] in
+    subst (λ x. on_curve (point_add (lifted x1 y1 z1) (lifted x y2 z2))) same-x-of goal
+
+-- A triple of each kind is the one that Chord.antt speaks of.
+as-lifted : (q : Triple) (x y : ℕ) → q.0 ≡ fmul x q.2 → q.1 ≡ fmul y q.2 → q ≡ lifted x y q.2
+as-lifted q x y is-x is-y = λ i. coordinates (is-x i) (is-y i) q.2
+
+as-infinity : (q : Triple) → q.0 ≡ 0 → q.2 ≡ 0 → q ≡ at_infinity q.1
+as-infinity q is-x is-z = λ i. coordinates (is-x i) q.1 (is-z i)
+
+pub add-closed : (p q : Triple) → on_curve p → on_curve q → on_curve (point_add p q)
+add-closed p q (inl a) (inl b) =
+    let left = as-lifted p a.0 a.1 a.4 a.5 in
+    let right = as-lifted q b.0 b.1 b.4 b.5 in
+    subst⁻¹ (λ u. on_curve (point_add u q)) left
+      (subst⁻¹ (λ v. on_curve (point_add (lifted a.0 a.1 p.2) v)) right
+        (two-finite a.0 a.1 b.0 b.1 p.2 q.2 a.2 b.2 a.3 b.3 (ℕ_discrete a.0 b.0)))
+add-closed p q (inl a) (inr b) =
+    let left = as-lifted p a.0 a.1 a.4 a.5 in
+    let right = as-infinity q b.1 b.2 in
+    subst⁻¹ (λ u. on_curve (point_add u q)) left
+      (subst⁻¹ (λ v. on_curve (point_add (lifted a.0 a.1 p.2) v)) right
+        (finite (point_add (lifted a.0 a.1 p.2) (at_infinity q.1)) a.0 a.1 a.2
+          (add-infinity-right a.0 a.1 p.2 q.1 a.2 a.3 b.0) (add-small _ _)))
+add-closed p q (inr a) (inl b) =
+    let left = as-infinity p a.1 a.2 in
+    let right = as-lifted q b.0 b.1 b.4 b.5 in
+    subst⁻¹ (λ u. on_curve (point_add u q)) left
+      (subst⁻¹ (λ v. on_curve (point_add (at_infinity p.1) v)) right
+        (finite (point_add (at_infinity p.1) (lifted b.0 b.1 q.2)) b.0 b.1 b.2
+          (add-infinity-left b.0 b.1 q.2 p.1 b.2 b.3 a.0) (add-small _ _)))
+add-closed p q (inr a) (inr b) =
+    let left = as-infinity p a.1 a.2 in
+    let right = as-infinity q b.1 b.2 in
+    subst⁻¹ (λ u. on_curve (point_add u q)) left
+      (subst⁻¹ (λ v. on_curve (point_add (at_infinity p.1) v)) right
+        (infinite (point_add (at_infinity p.1) (at_infinity q.1)) (add-infinity-infinity p.1 q.1 a.0 b.0) (add-small _ _)))
+
+pub double-closed : (p : Triple) → on_curve p → on_curve (point_double p)
+double-closed p (inl a) =
+    subst⁻¹ (λ u. on_curve (point_double u)) (as-lifted p a.0 a.1 a.4 a.5)
+      (finite (point_double (lifted a.0 a.1 p.2)) _ _ (tangent-on-curve a.0 a.1 a.2)
+        (double-tangent a.0 a.1 p.2 a.2 a.3) (add-small _ _))
+double-closed p (inr a) =
+    subst⁻¹ (λ u. on_curve (point_double u)) (as-infinity p a.1 a.2)
+      (infinite (point_double (at_infinity p.1)) (double-infinity p.1 a.0) (add-small _ _))
+
+-- ---- the loops
+
+pub identity-on : on_curve identity
+identity-on = inr ((omega, omega), refl, refl)
+
+-- The affine point (x, y) as the reading of a key gives it, with Z = 1.
+pub affine-on : (x y : ℕ) → is_point x y → on_curve (coordinates x y 1)
+affine-on x y on =
+    let one : (v : ℕ) → v < P → v ≡ fmul v 1 =
+      λ v small.
+        let times : v * 1 ≡ v = omega in
+        sym (ap (λ n. n % P) times ∙ mod-eq_of_lt small) in
+    let unit : unit_z 1 = (omega, omega) in
+    inl (x, y, on, unit, one x on.0, one y on.1)
+
+base-x : ℕ
+base-x = 48439561293906451759052585252797914202762949526041747995844080717082404635286
+
+base-y : ℕ
+base-y = 36134250956749795798585127919587881956611106672985015071877198253568414405109
+
+pub base-on : on_curve base
+unfolding base-x base-y
+base-on =
+    let on : is_point base-x base-y = (omega, omega, refl) in
+    affine-on base-x base-y on
+
+pub multiple-on : (p : Triple) → on_curve p → (n : ℕ) → on_curve (multiple p n)
+multiple-on p on zero = identity-on
+multiple-on p on (suc zero) = on
+multiple-on p on (suc (suc n)) = add-closed (multiple p (suc n)) p (multiple-on p on (suc n)) on
+
+pub quad-on : (p : Triple) → on_curve p → on_curve (quad p)
+quad-on p on =
+    let one = double-closed p on in
+    let two = double-closed (point_double p) one in
+    let three = double-closed (point_double (point_double p)) two in
+    double-closed (point_double (point_double (point_double p))) three
+
+pub windows-on : (p : Triple) → on_curve p → (k n : ℕ) (acc : Triple) → on_curve acc → on_curve (windows p k n acc)
+windows-on p on k zero acc on-acc = on-acc
+windows-on p on k (suc n) acc on-acc =
+    windows-on p on k n _
+      (add-closed (quad acc) (multiple p (window k n)) (quad-on acc on-acc) (multiple-on p on (window k n)))
+
+pub scalar_mul-on : (p : Triple) → on_curve p → (k : ℕ) → on_curve (scalar_mul p k)
+scalar_mul-on p on k = windows-on p on k 64 identity identity-on
+
+pub doublings-on : (n : ℕ) (p : Triple) → on_curve p → on_curve (doublings n p)
+doublings-on zero p on = on
+doublings-on (suc n) p on = double-closed (doublings n p) (doublings-on n p on)
+
+pub column-on : (k step i : ℕ) (acc : Triple) → on_curve acc → on_curve (column k step i acc)
+column-on k step zero acc on-acc = on-acc
+column-on k step (suc i) acc on-acc =
+    add-closed (column k step i acc) _ (column-on k step i acc on-acc)
+      (multiple-on (doublings (32 * i) base) (doublings-on (32 * i) base base-on) (window k (8 * i + step)))
+
+pub comb-on : (k n : ℕ) (acc : Triple) → on_curve acc → on_curve (comb k n acc)
+comb-on k zero acc on-acc = on-acc
+comb-on k (suc step) acc on-acc =
+    comb-on k step _ (column-on k step 8 (quad acc) (quad-on acc on-acc))
+
+pub base_mul-on : (k : ℕ) → on_curve (base_mul k)
+base_mul-on k = comb-on k 8 identity identity-on
+
+-- The sum that the verification of a signature takes the x of, for a public key that was accepted.
+pub verify-on : (u v : ℕ) (q : Triple) → on_curve q → on_curve (point_add (base_mul u) (scalar_mul q v))
+verify-on u v q on = add-closed (base_mul u) (scalar_mul q v) (base_mul-on u) (scalar_mul-on q on v)

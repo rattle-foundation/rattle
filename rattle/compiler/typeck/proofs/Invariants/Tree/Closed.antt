@@ -3,15 +3,81 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod Closed {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌-◌
+from Prim.Native.Nat use ◌-◌, ◌≤◌
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.typeck.crate.given {𝓁} as goal
 from Rattle.typeck.specs.Ids use HasExpr
+from RattleLemmas.Quantifiers use All
+
+abbrev pub tree-closed-impl-ClosedTree-a-add_fields :
+    goal.tree-closed-impl-ClosedTree-a-add_fields-given {0}
+tree-closed-impl-ClosedTree-a-add_fields = record {
+  loop-field = λ now.
+      loops.Counted now.field-iterator-initial now.field-iterator
+        λ field-index. All (HasExpr now.self.now) now.parts.old;
+}
+
+abbrev pub tree-closed-impl-ClosedTree-a-add_operands :
+    goal.tree-closed-impl-ClosedTree-a-add_operands-given {0}
+tree-closed-impl-ClosedTree-a-add_operands = record {
+  loop-arm = λ now.
+      loops.Counted now.arm-iterator-initial now.arm-iterator
+        λ arm-index. All (HasExpr now.self.now) now.parts.old;
+}
+
+abbrev pub tree-closed-impl-ClosedTree-a-add_statements :
+    goal.tree-closed-impl-ClosedTree-a-add_statements-given {0}
+tree-closed-impl-ClosedTree-a-add_statements = record {
+  loop-statement = λ now.
+      loops.Counted now.statement-iterator-initial now.statement-iterator
+        λ statement-index. All (HasExpr now.self.now) now.parts.old;
+  loop-part = λ now.
+      loops.Counted now.part-iterator-initial now.part-iterator
+        λ part-index. All (HasExpr now.self.now) now.parts.old;
+}
+
+abbrev pub tree-closed-impl-ClosedTree-a-borrowed_in :
+    goal.tree-closed-impl-ClosedTree-a-borrowed_in-given {0}
+tree-closed-impl-ClosedTree-a-borrowed_in = record {
+  loop-part = λ now. All (HasExpr now.self.now) now.part-iterator;
+}
 
 abbrev pub tree-closed-impl-ClosedTree-a-find_addressed :
     goal.tree-closed-impl-ClosedTree-a-find_addressed-given {0}
 tree-closed-impl-ClosedTree-a-find_addressed = record {
   loop-node = λ now. loops.Counted now.node-iterator-initial now.node-iterator λ node-index. Unit;
+}
+
+abbrev pub tree-closed-impl-ClosedTree-a-is_exposed :
+    goal.tree-closed-impl-ClosedTree-a-is_exposed-given {0}
+tree-closed-impl-ClosedTree-a-is_exposed = record {
+  loop-index = λ now.
+      loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
+        now.index λ index-at. Unit;
+}
+
+abbrev pub tree-closed-impl-ClosedTree-a-is_same_place :
+    goal.tree-closed-impl-ClosedTree-a-is_same_place-given {0}
+tree-closed-impl-ClosedTree-a-is_same_place = record {
+  loop-left = λ now. HasExpr now.self.now now.left × HasExpr now.self.now now.right;
+}
+
+abbrev pub tree-closed-impl-ClosedTree-a-is_within :
+    goal.tree-closed-impl-ClosedTree-a-is_within-given {0}
+tree-closed-impl-ClosedTree-a-is_within = record {
+  loop-self = λ now. HasExpr now.self.now now.current;
+}
+
+abbrev pub tree-closed-impl-ClosedTree-a-names :
+    goal.tree-closed-impl-ClosedTree-a-names-given {0}
+tree-closed-impl-ClosedTree-a-names = record {
+  loop-part = λ now. All (HasExpr now.self.now) now.part-iterator;
+}
+
+abbrev pub tree-closed-impl-ClosedTree-a-parts_of :
+    goal.tree-closed-impl-ClosedTree-a-parts_of-given {0}
+tree-closed-impl-ClosedTree-a-parts_of = record {
+  loop-parts = λ now. All (HasExpr now.self.now) now.parts;
 }
 
 abbrev pub tree-closed-impl-ClosedTree-a-root_of :

@@ -22,6 +22,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><main></main>
 <script type="module">
 import {mount} from "./ui.js";
 import "./lazy.js";
+import {define} from "./element.js";
 const run = location.hash.slice(1);
 async function requests() {
     return Number(await (await fetch("count?" + Math.random())).text());
@@ -67,9 +68,30 @@ try {
     await new Promise(done => setTimeout(done, 500));
     const kept = refused.filter(message => message.endsWith("not a relative path to a .wasm file"));
     if (kept.length !== bad.length) throw new Error("accepted a source: " + kept.length + " refused, " + refused);
+    // A part that cannot load or start says so: a file that is not there, one
+    // that is not Wasm, and an app whose first frame fails.
+    define("x-no-start", () => ({ui_start() { throw new Error("no first frame"); }, ui_stop() {}}));
+    const said = new Map();
+    // An app around the element hears it too: its listeners capture.
+    document.body.addEventListener("ui-error", event => said.set(event.target, event.detail.message), true);
+    // Each browser words a module that is not Wasm in its own way.
+    const notWasm = await WebAssembly.compile(new TextEncoder().encode("not Wasm")).catch(error => error.message);
+    const failing = [["ui-lazy", "missing.wasm", "HTTP 404"], ["ui-lazy", "broken.wasm", notWasm],
+        ["x-no-start", "", "no first frame"]].map(([tag, src, why]) => {
+        const element = document.createElement(tag);
+        element.setAttribute("src", src);
+        document.body.append(element);
+        return [element, why];
+    });
+    await new Promise(done => setTimeout(done, 1000));
+    for (const [element, why] of failing) {
+        if (!said.get(element)?.includes(why)) {
+            throw new Error("no ui-error with '" + why + "' from " + element.outerHTML + ": " + said.get(element));
+        }
+    }
     await fetch("result" + run, {method: "POST", body: "passed"});
 } catch (error) {
-    await fetch("result" + run, {method: "POST", body: error.stack});
+    await fetch("result" + run, {method: "POST", body: error + " | " + error.stack});
 }
 </script>"""
 
@@ -122,6 +144,7 @@ def run(directory):
     shutil.copyfile(HERE / "src/ui.js", site / "ui.js")
     for name in ("element.js", "lazy.js"):
         shutil.copyfile(HERE / name, site / name)
+    (site / "broken.wasm").write_bytes(b"not Wasm")
     (site / "index.html").write_text(PAGE, encoding="utf-8")
     handler = partial(Counting, directory=str(site))
     handler.extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm",

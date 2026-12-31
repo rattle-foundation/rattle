@@ -1,0 +1,37 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "dependencies": {
+   "dependencies": [
+    "__default_allocator-HEAP",
+    "four",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1"
+   ],
+   "greet": [
+    "successor"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`greet`, `dependencies`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "4\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "4\n"
+ },
+ "source": "478922dcd96fb18b07994154399092a29e1f4eceb3b97387a971cbfd91a7cdb2"
+}

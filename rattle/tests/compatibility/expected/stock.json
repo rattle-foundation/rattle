@@ -1,0 +1,54 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "stock": {
+   "stock": [
+    "Decision-impl-Drop-drop",
+    "Stock-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "reroute",
+    "reserve",
+    "settle"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`stock`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "north: 10 on hand, 3 held\nsouth: 2 on hand, 2 held\n"
+ },
+ "reject0": "refused",
+ "reject1": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "north: 10 on hand, 3 held\nsouth: 2 on hand, 2 held\n"
+ },
+ "source": "c073c2546564c5924cdcc6b63f416f9c7629a2940fe4816a8f74dd52be1f71a2",
+ "test": {
+  "lines": [
+   "test combined_holds_can_exceed_u16 ... ok",
+   "test either_point_can_refuse_a_reroute ... ok",
+   "test only_cancelled_units_can_be_reserved_again ... ok",
+   "test reject_zero_and_unreserved_pickups ... ok",
+   "test reserve_checks_space_before_adding ... ok"
+  ],
+  "status": 0,
+  "summary": [
+   "test result: ok. 5 passed; 0 failed"
+  ]
+ }
+}

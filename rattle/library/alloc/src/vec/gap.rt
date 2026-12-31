@@ -109,6 +109,20 @@ impl<T, A: Allocator> Gap<T, A> {
         run(self.slots.deref(), self.start, self.end)
     }
 
+    /// The elements in front of the gap.
+    pub(super) fn front_run(&self) -> &[T]
+        ensures { result.now ≡ self.now.front }
+    {
+        run(self.slots.deref(), 0, self.kept)
+    }
+
+    /// The elements after the gap.
+    pub(super) fn tail_run(&self) -> &[T]
+        ensures { result.now ≡ self.now.tail }
+    {
+        run(self.slots.deref(), self.tail, self.slots.len())
+    }
+
     #[inline]
     pub(super) fn first(&self) -> &T
         requires { 0 < length self.now.middle }

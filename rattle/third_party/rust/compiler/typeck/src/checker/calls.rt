@@ -736,7 +736,7 @@ pub(super) fn is_unsafe(head: Head) -> bool {
     )
 }
 
-fn is_box(cx: &Context, id: ItemId) -> bool {
+pub(super) fn is_box(cx: &Context, id: ItemId) -> bool {
     let form = dyn_form(cx.items(), id);
     form.is_some() && form == cx.lang(LangItem::BoxDyn)
 }

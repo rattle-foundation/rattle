@@ -1,0 +1,12 @@
+{
+  "name": "recursion",
+  "version": "0.1.0",
+  "crates": {
+    "recursion": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

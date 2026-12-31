@@ -30,7 +30,7 @@ pub from Rattle.types.crate.invariants.Closed.Traits {𝓁} use
     closed-traits-impl-Items-has_all_traits, closed-traits-impl-Items-parameters_name,
     closed-traits-impl-Items-parts_name
 pub from Rattle.types.crate.invariants.Definition {𝓁} use
-    definition-has_gaps, definition-impl-Definition-all_discriminants,
+    definition-has_gaps, definition-has_indexed, definition-impl-Definition-all_discriminants,
     definition-impl-Definition-discriminant_at, definition-impl-Definition-marker_conditions,
     definition-impl-Variant-shown_count
 pub from Rattle.types.crate.invariants.Family {𝓁} use family-position_of

@@ -5,9 +5,9 @@ This guide takes you from an empty folder to a small web app that runs: a page, 
 You need:
 
 - A Unix system (Linux or macOS): the commands of this guide are for its shell. On Windows, build and test the stack with `stack\test.ps1` (see the [stack README](README.md)); this guide has not been tried in WSL 2.
-- A `rustc` that knows edition 2024 (1.85 or newer), `git`, `curl` and Python 3. Check with `rustc --version`.
+- `rustc` 1.95 or newer (Debian 13's is older: take it from [rustup](https://rustup.rs)), `git`, `curl` and Python 3. Check with `rustc --version`.
 - For part 4 only, Docker, or an account with a hosted PostgreSQL 14 or newer (part 4 shows both).
-- For part 7 only, a folder with the Rattle compiler and a C compiler (see the [stack README](README.md)).
+- For part 7 and the container of part 9 only, Linux on x86-64 and the folder of the Rattle compiler: an unpacked Linux package of a [release](https://github.com/rattle-foundation/rattle/releases).
 
 A word on words. A **crate** is one unit of Rust code that compiles on its own. An **rlib** is a compiled crate that other crates link to. **The stack** is the crates in this folder. Each one has a README with the details; the last part of this guide lists them.
 
@@ -18,19 +18,24 @@ Clone the repository, and build the crates that the app uses. The script builds 
 ```sh
 git clone https://github.com/rattle-foundation/rattle
 cd rattle
-git checkout v0.1.0-preview.4    # the release that you installed: `ls ~/.rattle/versions`
 export REPO="$PWD" STACK_OUT="$PWD/out"
 STACK_RUSTFLAGS="-C opt-level=3" stack/test.sh guide
 ```
 
-`-C opt-level=3` turns the optimizer on. The app hashes passwords with 600,000 rounds of PBKDF2, which is slow without it: about five seconds for one login, instead of under one.
+This guide matches the code beside it. To build a release instead, check out its tag and read the guide of that tag. `-C opt-level=3` turns the optimizer on. The app hashes passwords with 600,000 rounds of PBKDF2, which is slow without it: about five seconds for one login, instead of under one.
 
 ```text
 == guide
 
-running 23 tests
-.......................
-test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+running 34 tests
+..................................
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+== guide/examples/accounts
+
+running 6 tests
+......
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
 ```
 
 Now make an empty folder anywhere, and write the smallest app in it. `Router` maps a method and a path to a **handler**, a function from a request to a response. `serve` takes a socket and the router, and answers requests until the program ends.
@@ -71,12 +76,14 @@ In a second terminal:
 $ curl -i 127.0.0.1:8080/
 HTTP/1.1 200 OK
 Content-Type: text/plain; charset=utf-8
+Date: Thu, 31 Dec 2026 09:00:00 GMT
 Content-Length: 6
 
 hello
 $ curl -i 127.0.0.1:8080/nothing
 HTTP/1.1 404 Not Found
 Content-Type: text/plain; charset=utf-8
+Date: Thu, 31 Dec 2026 09:00:00 GMT
 Content-Length: 9
 
 not found
@@ -98,7 +105,8 @@ The app is the crate [`guide`](guide/README.md), in `stack/guide`. It is the [`n
 | `POST /notes` | The page's form: adds a note, then goes back to `/` |
 | `GET /api/notes` | `{"notes": [...]}` |
 | `POST /api/notes` | Takes `{"text": "..."}` and adds a note. `401` without a session |
-| `GET /health` | `ok`, for load balancers |
+| `GET /health`, `GET /livez` | The program runs |
+| `GET /readyz` | It can serve: the database answers, and no stop has begun |
 
 Which stack crate does what:
 
@@ -112,6 +120,9 @@ Which stack crate does what:
 | Password hashes | [`auth`](auth/README.md) |
 | The database | [`postgres`](postgres/README.md) |
 | Random bytes | [`crypto`](crypto/README.md) |
+| One JSON log line for each request | [`log`](log/README.md) |
+| Metrics, ready and alive | [`metrics`](metrics/README.md) |
+| The limit on login tries | [`middleware`](middleware/README.md) |
 
 ## 3. Run it
 
@@ -119,8 +130,8 @@ You built the program in part 1: it is `$STACK_OUT/guide`. Start it. With no dat
 
 ```text
 $ GUIDE_PLAIN_HTTP=1 "$STACK_OUT/guide" 127.0.0.1:8080
-guide: no PGHOST, so the data stays in memory
-guide: listening on http://127.0.0.1:8080
+{"time":"...","level":"warn","msg":"store: memory (no PGHOST), so the data is gone when the program ends"}
+{"time":"...","level":"info","msg":"listening","address":"127.0.0.1:8080"}
 ```
 
 Open <http://127.0.0.1:8080/> in a browser: you see the notes (none yet) and a link to sign in. Create an account there, add a note, sign out. Or do the same with `curl`, to see what goes over the wire. Reading is open:
@@ -129,6 +140,7 @@ Open <http://127.0.0.1:8080/> in a browser: you see the notes (none yet) and a l
 $ curl -i 127.0.0.1:8080/api/notes
 HTTP/1.1 200 OK
 Content-Type: application/json
+Date: Thu, 31 Dec 2026 09:00:00 GMT
 Content-Length: 12
 
 {"notes":[]}
@@ -138,8 +150,9 @@ Writing needs a session:
 
 ```text
 $ curl -i -d '{"text": "hello"}' 127.0.0.1:8080/api/notes
-HTTP/1.1 401
+HTTP/1.1 401 Unauthorized
 Content-Type: text/plain; charset=utf-8
+Date: Thu, 31 Dec 2026 09:00:00 GMT
 Content-Length: 13
 
 sign in first
@@ -149,9 +162,10 @@ Sign up. A browser sends a form as `name=ann&password=correct+horse`; `--data-ur
 
 ```text
 $ curl -i -c cookies.txt --data-urlencode name=ann --data-urlencode 'password=correct horse' 127.0.0.1:8080/signup
-HTTP/1.1 303
+HTTP/1.1 303 See Other
 Location: /
 Set-Cookie: sid=AAAAAGsoYwVhbm4.2N4CLSJgGYYgk56Q3Y-DKbc0hKgUz9TcIcIbaqqwkIo; Max-Age=3600; Path=/; HttpOnly; SameSite=Lax
+Date: Thu, 31 Dec 2026 09:00:00 GMT
 Content-Length: 0
 
 ```
@@ -162,8 +176,9 @@ Now the same two writes, one through the API and one through the form, each with
 $ curl -b cookies.txt -d '{"text": "hello from the API"}' 127.0.0.1:8080/api/notes
 {"count":1}
 $ curl -i -b cookies.txt --data-urlencode 'text=hello from the form' 127.0.0.1:8080/notes
-HTTP/1.1 303
+HTTP/1.1 303 See Other
 Location: /
+Date: Thu, 31 Dec 2026 09:00:00 GMT
 Content-Length: 0
 
 $ curl 127.0.0.1:8080/api/notes
@@ -181,14 +196,16 @@ Two things that should fail, do. A wrong password gets a `401` with the sign-in 
 
 ```text
 $ curl -i --data-urlencode name=ann --data-urlencode 'password=wrong password' 127.0.0.1:8080/login
-HTTP/1.1 401
+HTTP/1.1 401 Unauthorized
 Content-Type: text/html; charset=utf-8
+Date: Thu, 31 Dec 2026 09:00:00 GMT
 Content-Length: 914
 
 <!DOCTYPE html>... <p role="alert">wrong name or password</p> ...
 $ curl -i -b cookies.txt -H 'Origin: http://evil.test' --data-urlencode text=x 127.0.0.1:8080/notes
-HTTP/1.1 403
+HTTP/1.1 403 Forbidden
 Content-Type: text/plain; charset=utf-8
+Date: Thu, 31 Dec 2026 09:00:00 GMT
 Content-Length: 18
 
 cross-site request
@@ -198,9 +215,10 @@ Sign out sends a cookie that has `Max-Age=0`, which tells the browser to drop it
 
 ```text
 $ curl -i -b cookies.txt -X POST 127.0.0.1:8080/logout
-HTTP/1.1 303
+HTTP/1.1 303 See Other
 Location: /
 Set-Cookie: sid=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax
+Date: Thu, 31 Dec 2026 09:00:00 GMT
 Content-Length: 0
 
 ```
@@ -228,13 +246,15 @@ The app reads the same variables that `psql` does. When `PGHOST` is set, the dat
 ```text
 $ export PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD=secret PGDATABASE=guide
 $ GUIDE_PLAIN_HTTP=1 "$STACK_OUT/guide" 127.0.0.1:8080
-guide: listening on http://127.0.0.1:8080
+{"time":"...","level":"info","msg":"store: PostgreSQL","pghost":"127.0.0.1","pgdatabase":"guide"}
+{"time":"...","level":"info","msg":"listening","address":"127.0.0.1:8080"}
 ```
 
-The app connects, signs in and makes its two tables before it listens, so a wrong password stops it at the start:
+The app connects, signs in and runs its migrations (they make its two tables) before it listens, so a wrong password stops it at the start:
 
 ```text
 $ PGPASSWORD=wrong "$STACK_OUT/guide" 127.0.0.1:8080
+{"time":"...","level":"info","msg":"store: PostgreSQL",...}
 guide: FATAL 28P01: password authentication failed for user "postgres"
 ```
 
@@ -257,14 +277,15 @@ $ export PGHOST=ep-cool-darkness-123456.us-east-2.aws.neon.tech PGUSER=neondb_ow
 $ read -rs PGPASSWORD && export PGPASSWORD
 $ export PGSSLMODE=verify-full PGSSLROOTCERT="$PWD/isrg-root-x2.pem"
 $ GUIDE_PLAIN_HTTP=1 "$STACK_OUT/guide" 127.0.0.1:8080
-guide: listening on http://127.0.0.1:8080
+{"time":"...","level":"info","msg":"listening","address":"127.0.0.1:8080"}
 ```
 
 A root that is not the server's stops the app at the start, before the password is sent:
 
 ```text
 $ PGSSLROOTCERT=other-root.pem "$STACK_OUT/guide" 127.0.0.1:8080
-guide: TLS: the certificate has no path to a trusted root (alert UnknownCa sent)
+{"time":"...","level":"info","msg":"store: PostgreSQL",...}
+guide: TLS: the certificate has no path to a trusted root (alert UnknownCa)
 ```
 
 `verify-full` is the only mode the app takes: `require` and `verify-ca` are refused, since they would encrypt without knowing who is at the other end. A free database sleeps after five idle minutes, and wakes at the next connection. `stack/guide/neon-live.sh` repeats the checks against your own project. When you are done, delete the project in the console.
@@ -303,7 +324,7 @@ The stack has TLS 1.3 ([`tls`](tls/README.md), used by [`https`](https/README.md
 
 ## 5. How the app works
 
-Six small files. Read them in this order.
+Six small files. Read them in this order; `config.rs` is in part 9.
 
 ### The data: `store.rs`
 
@@ -313,99 +334,84 @@ The routes never mention PostgreSQL. They talk to a `Store`, a **trait** (a list
 ```rust
 //! Where the app keeps its data. The routes talk to this trait only, so
 //! the same app runs on memory (tests, a first try) and on PostgreSQL.
+//!
+//! A store is used by many requests at once, so it looks after its own
+//! sharing: `Memory` with a lock, `Database` with a pool of connections.
 
 use crate::MAX_NOTES;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// A store that failed. The text is for the log, never for the browser.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreError(pub String);
 
-pub trait Store: Send {
+pub trait Store: Send + Sync {
+    /// Whether the store can be used now, for `/readyz`.
+    fn ping(&self) -> Result<(), StoreError>;
     /// The newest `MAX_NOTES` notes, oldest first.
-    fn notes(&mut self) -> Result<Vec<String>, StoreError>;
+    fn notes(&self) -> Result<Vec<String>, StoreError>;
     /// Adds a note. Past `MAX_NOTES`, the oldest is dropped.
-    fn add_note(&mut self, text: &str) -> Result<(), StoreError>;
+    fn add_note(&self, text: &str) -> Result<(), StoreError>;
     /// Adds a user. `false` when the name is taken.
-    fn add_user(&mut self, name: &str, hash: &str) -> Result<bool, StoreError>;
+    fn add_user(&self, name: &str, hash: &str) -> Result<bool, StoreError>;
     /// The stored password hash of a user.
-    fn hash_of(&mut self, name: &str) -> Result<Option<String>, StoreError>;
+    fn hash_of(&self, name: &str) -> Result<Option<String>, StoreError>;
 }
 
 /// Everything in memory, gone when the program ends.
 #[derive(Default)]
 pub struct Memory {
+    kept: Mutex<Kept>,
+}
+
+#[derive(Default)]
+struct Kept {
     notes: Vec<String>,
     users: Vec<(String, String)>,
 }
 
-impl Store for Memory {
-    fn notes(&mut self) -> Result<Vec<String>, StoreError> {
-        Ok(self.notes.clone())
+impl Memory {
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
 
-    fn add_note(&mut self, text: &str) -> Result<(), StoreError> {
-        if self.notes.len() == MAX_NOTES {
-            self.notes.remove(0);
-        }
-        self.notes.push(text.to_string());
+impl Store for Memory {
+    fn ping(&self) -> Result<(), StoreError> {
         Ok(())
     }
 
-    fn add_user(&mut self, name: &str, hash: &str) -> Result<bool, StoreError> {
-        if self.users.iter().any(|(taken, _)| taken == name) {
+    fn notes(&self) -> Result<Vec<String>, StoreError> {
+        Ok(self.kept().notes.clone())
+    }
+
+    fn add_note(&self, text: &str) -> Result<(), StoreError> {
+        let mut kept = self.kept();
+        if kept.notes.len() == MAX_NOTES {
+            kept.notes.remove(0);
+        }
+        kept.notes.push(text.to_string());
+        Ok(())
+    }
+
+    fn add_user(&self, name: &str, hash: &str) -> Result<bool, StoreError> {
+        let mut kept = self.kept();
+        if kept.users.iter().any(|(taken, _)| taken == name) {
             return Ok(false);
         }
-        self.users.push((name.to_string(), hash.to_string()));
+        kept.users.push((name.to_string(), hash.to_string()));
         Ok(true)
     }
 
-    fn hash_of(&mut self, name: &str) -> Result<Option<String>, StoreError> {
-        Ok(self.users.iter().find(|(user, _)| user == name).map(|(_, hash)| hash.clone()))
+    fn hash_of(&self, name: &str) -> Result<Option<String>, StoreError> {
+        Ok(self.kept().users.iter().find(|(user, _)| user == name).map(|(_, hash)| hash.clone()))
     }
 }
 ```
 
-### Reading a form: `form.rs`
+### Reading a form
 
-A browser sends a form as `name=ann&text=hello+world%21`. A `+` is a space and `%21` is a byte written in hex. `percent_decode` from `http` does the second; the first is one `replace`. The function refuses a body that is not valid, and one with more than 20 fields.
-
-<!-- file: stack/guide/src/form.rs -->
-```rust
-//! Reads the body of an HTML form: `application/x-www-form-urlencoded`
-//! (WHATWG URL Standard, section 5.1). Pure: bytes in, fields out.
-
-use http::router::percent_decode;
-
-/// The most fields one form may have.
-pub const MAX_FIELDS: usize = 20;
-
-/// The fields of a form body, in the order sent. `a=1&b=x+y%21` is
-/// `[("a", "1"), ("b", "x y!")]`. A `+` is a space, `%XX` is a byte, and a
-/// field with no `=` has an empty value. Empty pieces (`a=1&&b=2`) are
-/// skipped. A body that is not UTF-8, has a bad `%XX` or has more than
-/// `MAX_FIELDS` fields is not a form.
-pub fn parse(body: &[u8]) -> Result<Vec<(String, String)>, &'static str> {
-    let text = std::str::from_utf8(body).map_err(|_| "the form is not UTF-8")?;
-    let mut fields = Vec::new();
-    for piece in text.split('&').filter(|piece| !piece.is_empty()) {
-        if fields.len() == MAX_FIELDS {
-            return Err("the form has too many fields");
-        }
-        let (name, value) = piece.split_once('=').unwrap_or((piece, ""));
-        fields.push((decode(name)?, decode(value)?));
-    }
-    Ok(fields)
-}
-
-fn decode(part: &str) -> Result<String, &'static str> {
-    percent_decode(&part.replace('+', " ")).ok_or("the form has a bad %-escape")
-}
-
-/// The first field called `name`.
-pub fn get<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    fields.iter().find(|(field, _)| field == name).map(|(_, value)| value.as_str())
-}
-```
+A browser sends a form as `name=ann&text=hello+world%21`. A `+` is a space and `%21` is a byte written in hex. `http::form::parse` reads that into pairs of name and value, and `form::get` gives the first value of a name. It refuses a form with a bad `%`-escape or bytes that are not UTF-8, and one past the limits that you give it: this app takes 20 fields. The same function reads a query (`request.query`).
 
 ### The pages: `pages.rs`
 
@@ -565,40 +571,56 @@ The top of the file says what the app promises. Each line is a test in `tests.rs
 //!   `Host`, or `Sec-Fetch-Site` other than `same-origin` and `none`) gets
 //!   403 and changes nothing.
 //! - A store that fails gives 500 with no detail, and the app goes on.
+//! - A client may try to sign in or up `LOGINS_A_MINUTE` times a minute, and
+//!   then gets 429: a hash costs the server real time. A form that is refused
+//!   before any hash is not counted.
+//! - Each request to the app writes one JSON log line with a request id, and
+//!   is counted and timed. No log line holds a password, a cookie, a body or a
+//!   path.
+//! - `/livez` answers while the program runs; `/readyz` says 503 when the
+//!   store cannot be used and from the moment a stop begins.
 //!
-//! Not here: a limit on login tries (a hash costs the server real time, so
-//! put a limit in front), a way to end a session on the server before its
-//! time (the cookie is signed, not looked up), and TLS (see `server`).
+//! Not here: a way to end a session on the server before its time (the cookie
+//! is signed, not looked up), and TLS (see `server`).
 ```
 
 Then what it uses, and its limits:
 
 <!-- file: stack/guide/src/lib.rs -->
 ```rust
+pub mod config;
 pub mod database;
-pub mod form;
 pub mod pages;
 pub mod store;
 
 use auth::password;
+use http::form;
 use http::response::Response;
 use http::router::Router;
-use json::Value;
+use log::otlp::Exporter;
+use log::{field, Ctx, Level, Logger, Requests, Routed};
+use metrics::{Health, Instrument, Registry, Shutdown};
+use middleware::limit::{self, Limit};
 use server::{Call, Handler};
 use session::cookie::{Cookies, SetCookie};
 use session::signed::{self, Keys, Policy};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+use std::time::Duration;
 use store::Store;
 
 pub const MAX_NOTE: usize = 500;
 pub const MAX_NOTES: usize = 100;
+/// The tries to sign in or up that one client has in a minute.
+pub const LOGINS_A_MINUTE: u32 = 10;
+/// A form of this app has two fields at most: more than this is not one of them.
+const FORM: form::Limits = form::Limits { max_fields: 20, max_bytes: form::MAX_BYTES };
 /// How long a login lasts.
 pub const SESSION_SECONDS: u64 = 3600;
 /// The most iterations a stored hash may ask of one login check.
 const MAX_ITERATIONS: u32 = 1_000_000;
 ```
 
-A `Settings` holds what the app takes from the outside world: the keys that sign cookies, the clock and the random source. They are arguments, not calls inside the code, so a test can set the time and the "random" bytes. `App` is one store behind a `Mutex` (one request at a time uses it), and these settings.
+A `Settings` holds what the app takes from the outside world: the keys that sign cookies, the clock and the random source. They are arguments, not calls inside the code, so a test can set the time and the "random" bytes. `App` is the store, which many requests use at once, the limit on login tries, and these settings.
 
 <!-- file: stack/guide/src/lib.rs -->
 ```rust
@@ -616,10 +638,19 @@ pub struct Settings {
     pub now: Box<dyn Fn() -> u64 + Send + Sync>,
     /// Fills the buffer with random bytes; `false` when it cannot.
     pub random: Box<dyn Fn(&mut [u8]) -> bool + Send + Sync>,
+    /// Where the log lines go.
+    pub logger: Logger,
+    /// Behind a proxy: the header in which it puts the client's address, for
+    /// the limit on login tries. Without it the peer of the connection is the
+    /// client.
+    pub client_header: Option<String>,
+    /// The collector that gets a span for each request.
+    pub traces: Option<Exporter>,
 }
 
 struct App {
-    store: Mutex<Box<dyn Store>>,
+    store: Box<dyn Store>,
+    logins: Limit,
     settings: Settings,
     /// The hash that an unknown name is checked against, so that it costs
     /// the same as a known one.
@@ -629,29 +660,91 @@ struct App {
 const LOGIN_FAILED: &str = "wrong name or password";
 ```
 
-`app` makes the router. Each route is a function from the app and the call to a response, and `route` wraps it in a handler that holds the app. The **decoy** is a hash of a password that nobody has. A login for a name that does not exist is checked against it, so that it takes the same time as a login for a name that does:
+`app` makes the router. Each route is a function from the app, the call and a `Ctx` to a response. `route` wraps it in a handler that holds the app, writes one log line with a new request id, and counts and times the request. The `Ctx` carries a logger whose lines have that id. `app` also adds `/livez` and `/readyz`, and gives back the switch that turns `/readyz` to 503 when the program stops. The **decoy** is a hash of a password that nobody has. A login for a name that does not exist is checked against it, so that it takes the same time as a login for a name that does:
 
 <!-- file: stack/guide/src/lib.rs -->
 ```rust
-/// The app's routes over a store.
-pub fn app(store: Box<dyn Store>, settings: Settings) -> Result<Router<Handler>, String> {
-    let decoy = new_hash(&settings, "a password nobody has")?;
-    let app = Arc::new(App { store: Mutex::new(store), settings, decoy });
-    let router = Router::new();
-    let router = route(router, "GET", "/", &app, home);
-    let router = route(router, "GET", "/login", &app, |_, _| login_page(200, None));
-    let router = route(router, "POST", "/login", &app, log_in);
-    let router = route(router, "POST", "/signup", &app, sign_up);
-    let router = route(router, "POST", "/logout", &app, log_out);
-    let router = route(router, "POST", "/notes", &app, add_from_form);
-    let router = route(router, "GET", "/api/notes", &app, api_list);
-    let router = route(router, "POST", "/api/notes", &app, api_add);
-    Ok(router.route("GET", "/health", Box::new(|_: &Call| Response::text(200, "ok")) as Handler))
+/// The limit on login tries. Behind a proxy every peer is the proxy, so the
+/// client is read from the header that the proxy sets; a request without a
+/// readable one shares a single bucket with all such requests.
+///
+/// Only the last entry counts, of the last field of that name: a proxy that
+/// appends (as with `X-Forwarded-For`) leaves what the client wrote before
+/// its own entry, and the client writes what it likes.
+fn login_limit(settings: &Settings) -> Result<Limit, String> {
+    let mut limit = limit::Config::new(LOGINS_A_MINUTE, Duration::from_secs(60));
+    if let Some(header) = settings.client_header.clone() {
+        limit = limit.key(move |call: &Call| {
+            let (_, value) = call.request.headers.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case(&header))?;
+            Some(limit::client(value.rsplit(',').next()?.trim().parse().ok()?))
+        });
+    }
+    limit.build().map_err(|why| format!("{why:?}"))
 }
 
-fn route(router: Router<Handler>, method: &str, path: &str, app: &Arc<App>, run: fn(&App, &Call) -> Response) -> Router<Handler> {
-    let app = app.clone();
-    router.route(method, path, Box::new(move |call: &Call| run(&app, call)) as Handler)
+/// What a route of the app runs.
+type Run = fn(&App, &Ctx, &Call) -> Response;
+
+/// Adds the app's routes to a router, each with a log line and a count.
+struct Routes {
+    app: Arc<App>,
+    requests: Requests,
+    instrument: Instrument,
+    router: Router<Handler>,
+}
+
+impl Routes {
+    fn route(mut self, method: &str, path: &str, run: Run) -> Routes {
+        let app = self.app.clone();
+        let logged = self.requests.wrap(path, Box::new(move |call: &Call, ctx: &Ctx| run(&app, ctx, call)) as Routed);
+        self.router = self.router.route(method, path, self.instrument.wrap(path, logged));
+        self
+    }
+}
+
+/// The app's routes over a store, and the switch that turns `/readyz` to 503.
+/// The metrics of its requests are made in `registry`.
+pub fn app(store: Box<dyn Store>, settings: Settings, registry: &Registry) -> Result<(Router<Handler>, Shutdown), String> {
+    let decoy = new_hash(&settings, "a password nobody has")?;
+    let logins = login_limit(&settings)?;
+    let logger = settings.logger.clone();
+    let health_log = logger.clone();
+    let traces = settings.traces.clone();
+    let app = Arc::new(App { store, logins, settings, decoy });
+    let ids = app.clone();
+    // Ids for log lines: they have to differ, not to be secret, so a failed read leaves zeros.
+    let mut requests = Requests::new(logger, move |bytes: &mut [u8]| {
+        (ids.settings.random)(bytes);
+    });
+    if let Some(traces) = traces {
+        requests = requests.exporting(traces);
+    }
+    let routes = Routes {
+        app: app.clone(),
+        requests,
+        instrument: Instrument::new(registry).map_err(|why| format!("{why:?}"))?,
+        router: Router::new(),
+    };
+    let routes = routes
+        .route("GET", "/", home)
+        .route("GET", "/login", |_, _, _| login_page(200, None))
+        .route("POST", "/login", log_in)
+        .route("POST", "/signup", sign_up)
+        .route("POST", "/logout", log_out)
+        .route("POST", "/notes", add_from_form)
+        .route("GET", "/api/notes", api_list)
+        .route("POST", "/api/notes", api_add);
+    // Anyone who can reach the app can read `/readyz`, so what failed goes to the log and not into the answer.
+    let log = health_log;
+    let health = Health::new().ready_check("store", move || {
+        app.store.ping().map_err(|why| {
+            log.log(Level::Warn, "the store is not ready", || vec![field("error", why.0.clone())]);
+            "unavailable".to_string()
+        })
+    });
+    let shutdown = health.shutdown();
+    let router = health.routes(routes.router);
+    Ok((router.route("GET", "/health", Box::new(|_: &Call| Response::text(200, "ok")) as Handler), shutdown))
 }
 ```
 
@@ -662,10 +755,6 @@ A session is a cookie called `__Host-sid` (`sid` in the plain-HTTP try of part 3
 <!-- file: stack/guide/src/lib.rs -->
 ```rust
 impl App {
-    fn store(&self) -> MutexGuard<'_, Box<dyn Store>> {
-        self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn cookie_name(&self) -> &'static str {
         if self.settings.secure { "__Host-sid" } else { "sid" }
     }
@@ -704,8 +793,8 @@ fn server_error() -> Response {
 }
 
 /// Logs what failed, and tells the browser nothing about it.
-fn store_failed(why: store::StoreError) -> Response {
-    eprintln!("guide: the store failed: {}", why.0);
+fn store_failed(ctx: &Ctx, why: store::StoreError) -> Response {
+    ctx.logger.log(Level::Error, "the store failed", || vec![field("error", why.0)]);
     server_error()
 }
 
@@ -752,25 +841,33 @@ The page, the two ways to add a note, and the rule for a note. The API and the f
 
 <!-- file: stack/guide/src/lib.rs -->
 ```rust
-fn home(app: &App, call: &Call) -> Response {
-    let notes = match app.store().notes() {
+// The JSON that the API reads and writes: `json::record!` declares each type with its JSON form.
+json::record! {
+    struct NoteList { notes: Vec<String> }
+}
+json::record! {
+    struct Count { count: usize }
+}
+json::record! {
+    struct NewNote { text: String }
+}
+
+fn home(app: &App, ctx: &Ctx, call: &Call) -> Response {
+    let notes = match app.store.notes() {
         Ok(notes) => notes,
-        Err(why) => return store_failed(why),
+        Err(why) => return store_failed(ctx, why),
     };
     html(200, pages::home(&notes, app.user(call).as_deref()))
 }
 
-fn api_list(app: &App, _: &Call) -> Response {
-    match app.store().notes() {
-        Ok(notes) => {
-            let items = notes.into_iter().map(Value::String).collect();
-            with_type(Response::new(200), "application/json", json::encode(&Value::Object(vec![("notes".into(), Value::Array(items))])))
-        }
-        Err(why) => store_failed(why),
+fn api_list(app: &App, ctx: &Ctx, _: &Call) -> Response {
+    match app.store.notes() {
+        Ok(notes) => with_type(Response::new(200), "application/json", json::to_string(&NoteList { notes })),
+        Err(why) => store_failed(ctx, why),
     }
 }
 
-fn api_add(app: &App, call: &Call) -> Response {
+fn api_add(app: &App, ctx: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }
@@ -781,48 +878,45 @@ fn api_add(app: &App, call: &Call) -> Response {
         Ok(note) => note,
         Err(why) => return Response::text(400, why),
     };
-    let mut store = app.store();
-    let counted = store.add_note(&note).and_then(|()| store.notes());
+    let counted = app.store.add_note(&note).and_then(|()| app.store.notes());
     match counted {
         Ok(notes) => {
-            let count = Value::Object(vec![("count".into(), Value::Number(notes.len() as f64))]);
-            with_type(Response::new(201), "application/json", json::encode(&count))
+            let count = Count { count: notes.len() };
+            with_type(Response::new(201), "application/json", json::to_string(&count))
         }
-        Err(why) => store_failed(why),
+        Err(why) => store_failed(ctx, why),
     }
 }
 
-fn add_from_form(app: &App, call: &Call) -> Response {
+fn add_from_form(app: &App, ctx: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }
     if app.user(call).is_none() {
         return redirect("/login");
     }
-    let fields = match form::parse(call.body) {
+    let fields = match form::parse(call.body, &FORM) {
         Ok(fields) => fields,
-        Err(why) => return Response::text(400, why),
+        Err(why) => return Response::text(400, &why.to_string()),
     };
     let note = match check_note(form::get(&fields, "text").unwrap_or("")) {
         Ok(note) => note,
         Err(why) => return Response::text(400, why),
     };
-    match app.store().add_note(note) {
+    match app.store.add_note(note) {
         Ok(()) => redirect("/"),
-        Err(why) => store_failed(why),
+        Err(why) => store_failed(ctx, why),
     }
 }
 
 /// `{"text": "..."}` and nothing else.
 fn read_note(body: &[u8]) -> Result<String, &'static str> {
     let text = std::str::from_utf8(body).map_err(|_| "the body is not UTF-8")?;
-    let value = json::decode(text).map_err(|_| "the body is not JSON")?;
-    let Value::Object(entries) = value else { return Err("send {\"text\": \"...\"}") };
-    let [(key, Value::String(note))] = entries.as_slice() else { return Err("send {\"text\": \"...\"}") };
-    if key != "text" {
-        return Err("send {\"text\": \"...\"}");
-    }
-    check_note(note).map(str::to_string)
+    let NewNote { text } = json::from_str(text).map_err(|why| match why {
+        json::Unreadable::Text(_) => "the body is not JSON",
+        _ => "send {\"text\": \"...\"}",
+    })?;
+    check_note(&text).map(str::to_string)
 }
 
 fn check_note(note: &str) -> Result<&str, &'static str> {
@@ -854,7 +948,7 @@ fn valid_password(password: &str) -> bool {
 
 /// The `name` and `password` of a sign-in or sign-up form.
 fn credentials(call: &Call) -> Result<(String, String), Response> {
-    let fields = form::parse(call.body).map_err(|why| login_page(400, Some(why)))?;
+    let fields = form::parse(call.body, &FORM).map_err(|why| login_page(400, Some(&why.to_string())))?;
     let name = form::get(&fields, "name").unwrap_or("").to_string();
     let password = form::get(&fields, "password").unwrap_or("").to_string();
     Ok((name, password))
@@ -868,7 +962,7 @@ fn new_hash(settings: &Settings, password: &str) -> Result<String, String> {
     password::hash(password.as_bytes(), &salt, settings.iterations).map_err(|why| format!("cannot hash a password: {why:?}"))
 }
 
-fn sign_up(app: &App, call: &Call) -> Response {
+fn sign_up(app: &App, ctx: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }
@@ -882,15 +976,19 @@ fn sign_up(app: &App, call: &Call) -> Response {
     if !valid_password(&password) {
         return login_page(400, Some("a password is 8 to 200 bytes"));
     }
+    // Only a try that costs a hash counts.
+    if let Err(refused) = app.logins.check(call) {
+        return refused;
+    }
     let Ok(hash) = new_hash(&app.settings, &password) else { return server_error() };
-    match app.store().add_user(&name, &hash) {
+    match app.store.add_user(&name, &hash) {
         Ok(true) => app.start_session(&name),
         Ok(false) => login_page(409, Some("that name is taken")),
-        Err(why) => store_failed(why),
+        Err(why) => store_failed(ctx, why),
     }
 }
 
-fn log_in(app: &App, call: &Call) -> Response {
+fn log_in(app: &App, ctx: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }
@@ -901,9 +999,13 @@ fn log_in(app: &App, call: &Call) -> Response {
     if !valid_name(&name) || !valid_password(&password) {
         return login_page(401, Some(LOGIN_FAILED));
     }
-    let stored = match app.store().hash_of(&name) {
+    // Only a try that costs a hash counts.
+    if let Err(refused) = app.logins.check(call) {
+        return refused;
+    }
+    let stored = match app.store.hash_of(&name) {
         Ok(stored) => stored,
-        Err(why) => return store_failed(why),
+        Err(why) => return store_failed(ctx, why),
     };
     // An unknown name is checked against the decoy, so it takes as long.
     let known = stored.is_some();
@@ -912,7 +1014,7 @@ fn log_in(app: &App, call: &Call) -> Response {
         Ok(true) if known => app.start_session(&name),
         Ok(_) => login_page(401, Some(LOGIN_FAILED)),
         Err(why) => {
-            eprintln!("guide: a stored hash is not usable: {why:?}");
+            ctx.logger.log(Level::Error, "a stored hash is not usable", || vec![field("error", format!("{why:?}"))]);
             server_error()
         }
     }
@@ -921,7 +1023,7 @@ fn log_in(app: &App, call: &Call) -> Response {
 
 <!-- file: stack/guide/src/lib.rs -->
 ```rust
-fn log_out(app: &App, call: &Call) -> Response {
+fn log_out(app: &App, _: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }
@@ -938,39 +1040,41 @@ mod tests;
 
 ### PostgreSQL: `database.rs`
 
-The same `Store`, on a `postgres::Connection`. Values go beside the SQL as `$1`, `$2`, never inside it, so no input can change what a statement does. Adding a note and trimming the table to the newest 100 happen in one transaction. If the connection breaks (the server restarted, a statement took too long, a hosted server ended an idle session), the next call opens a new one, and a connection that nobody has used for 30 seconds is closed and opened again, so that a request does not have to be the one that finds out.
+The same `Store`, on a `postgres::Connection`. Values go beside the SQL as `$1`, `$2`, never inside it, so no input can change what a statement does. Adding a note and trimming the table to the newest 100 happen in one transaction. Connections come from a `Pool`: at most 8 at once, a request waits at most 5 seconds for one, a broken one is thrown away, and one that nobody has used for 30 seconds is closed, so that a request does not have to be the one that finds out. The tables come from `migrate`: numbered steps that each run once.
 
 `config_from` reads the variables that `psql` does. TLS is on only for `PGSSLMODE=verify-full` with `PGSSLROOTCERT=FILE`: the certificate has to lead to a root in that file and be for `PGHOST`. Any other `PGSSLMODE` (an empty one too), a missing or unreadable file, and a file with no certificate in it are refused with a sentence that says what to change, so the app never connects with less checking than the variables ask for. So is `PGCHANNELBINDING=require`, which some connection strings carry: the client does no channel binding, and says so instead of ignoring the word. With neither variable the connection is plain, as in the first way of part 4.
 
 <!-- file: stack/guide/src/database.rs -->
 ```rust
 //! The store on PostgreSQL. Every value goes beside the SQL as a `$1`
-//! parameter, never into it.
+//! parameter, never into it. Connections come from a pool with a limit, the
+//! tables from numbered migrations.
 
 use crate::store::{Store, StoreError};
 use crate::MAX_NOTES;
-use postgres::{Config, Connection, Options};
+use postgres::migrate::{migrate, Migration};
+use postgres::{Config, Connection, Options, Pool, PoolOptions, PooledConnection};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const SCHEMA: [&str; 2] = [
-    "CREATE TABLE IF NOT EXISTS users (name text PRIMARY KEY, hash text NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS notes (id bigserial PRIMARY KEY, text text NOT NULL)",
+/// The tables. A change to them is a new entry with the next number, never an
+/// edit of one that has run: `migrate` refuses that. `IF NOT EXISTS` takes
+/// over the tables of a version of this app from before the migrations.
+const MIGRATIONS: [Migration; 2] = [
+    Migration { version: 1, name: "users", sql: "CREATE TABLE IF NOT EXISTS users (name text PRIMARY KEY, hash text NOT NULL)" },
+    Migration { version: 2, name: "notes", sql: "CREATE TABLE IF NOT EXISTS notes (id bigserial PRIMARY KEY, text text NOT NULL)" },
 ];
 
-/// A connection that nobody has used for this long is not used again: the next
-/// statement opens a new one. A hosted database that scales to zero ends idle
-/// sessions, and a statement is better not the first thing to find out. Asking
-/// the old one first (`SELECT 1`) would not do: where a firewall dropped it
-/// without a word, the question waits for the whole limit of a statement.
+/// The longest a request waits for a connection, a new one included.
+const CHECKOUT: Duration = Duration::from_secs(5);
+
+/// A connection that nobody has used for this long is closed, not reused. A
+/// hosted database that scales to zero ends idle sessions, and a statement is
+/// better not the first thing to find out.
 const IDLE: Duration = Duration::from_secs(30);
 
-/// One connection, opened again when it is no longer usable (the server
-/// restarted, a statement timed out, it was idle and the server ended it).
 pub struct Database {
-    config: Config,
-    connection: Option<Connection>,
-    used: Instant,
+    pool: Pool,
 }
 
 fn failed(error: postgres::Error) -> StoreError {
@@ -978,33 +1082,32 @@ fn failed(error: postgres::Error) -> StoreError {
 }
 
 impl Database {
-    /// Connects, and creates the tables if they are not there. Fails when
-    /// the database cannot be reached, so a wrong password stops the
-    /// program at the start and not at the first request.
-    pub fn connect(config: Config) -> Result<Database, StoreError> {
-        let mut database = Database { config, connection: None, used: Instant::now() };
-        database.connection()?;
+    /// Connects, with at most `connections` at once, and runs the migrations
+    /// that have not run. Fails when the database cannot be reached, so a
+    /// wrong password stops the program at the start and not at the first
+    /// request.
+    pub fn connect(config: Config, connections: usize) -> Result<Database, StoreError> {
+        let limits = PoolOptions { max_size: connections, checkout_timeout: CHECKOUT, max_idle_age: Some(IDLE), ..PoolOptions::default() };
+        let database = Database { pool: Pool::new(&config, &Options::default(), &limits).map_err(failed)? };
+        // A connection of its own for this, which may take longer than `CHECKOUT`: another copy of the app
+        // can hold the lock of the migrations.
+        let mut connection = Connection::connect(&config, &Options::default()).map_err(failed)?;
+        migrate(&mut connection, &MIGRATIONS).map_err(failed)?;
         Ok(database)
     }
 
-    fn connection(&mut self) -> Result<&mut Connection, StoreError> {
-        if self.used.elapsed() > IDLE {
-            self.connection = None;
-        }
-        self.used = Instant::now();
-        if !self.connection.as_ref().is_some_and(Connection::is_usable) {
-            let mut connection = Connection::connect(&self.config, &Options::default()).map_err(failed)?;
-            for sql in SCHEMA {
-                connection.execute(sql, &[]).map_err(failed)?;
-            }
-            self.connection = Some(connection);
-        }
-        Ok(self.connection.as_mut().expect("opened above"))
+    fn connection(&self) -> Result<PooledConnection, StoreError> {
+        self.pool.get().map_err(|why| StoreError(why.to_string()))
     }
 }
 
 impl Store for Database {
-    fn notes(&mut self) -> Result<Vec<String>, StoreError> {
+    fn ping(&self) -> Result<(), StoreError> {
+        self.connection()?.query("SELECT 1", &[]).map_err(failed)?;
+        Ok(())
+    }
+
+    fn notes(&self) -> Result<Vec<String>, StoreError> {
         let keep = MAX_NOTES as i32;
         let rows = self
             .connection()?
@@ -1018,21 +1121,22 @@ impl Store for Database {
         Ok(notes)
     }
 
-    fn add_note(&mut self, text: &str) -> Result<(), StoreError> {
+    fn add_note(&self, text: &str) -> Result<(), StoreError> {
         let keep = MAX_NOTES as i32;
-        let mut transaction = self.connection()?.transaction().map_err(failed)?;
+        let mut connection = self.connection()?;
+        let mut transaction = connection.transaction().map_err(failed)?;
         transaction.execute("INSERT INTO notes (text) VALUES ($1)", &[&text]).map_err(failed)?;
         let sql = "DELETE FROM notes WHERE id NOT IN (SELECT id FROM notes ORDER BY id DESC LIMIT $1::int)";
         transaction.execute(sql, &[&keep]).map_err(failed)?;
         transaction.commit().map_err(failed)
     }
 
-    fn add_user(&mut self, name: &str, hash: &str) -> Result<bool, StoreError> {
+    fn add_user(&self, name: &str, hash: &str) -> Result<bool, StoreError> {
         let sql = "INSERT INTO users (name, hash) VALUES ($1, $2) ON CONFLICT DO NOTHING";
         Ok(self.connection()?.execute(sql, &[&name, &hash]).map_err(failed)? == 1)
     }
 
-    fn hash_of(&mut self, name: &str) -> Result<Option<String>, StoreError> {
+    fn hash_of(&self, name: &str) -> Result<Option<String>, StoreError> {
         let rows = self.connection()?.query("SELECT hash FROM users WHERE name = $1", &[&name]).map_err(failed)?;
         match rows.get(0) {
             Some(row) => Ok(row.get_text(0).map_err(failed)?.map(str::to_string)),
@@ -1068,8 +1172,11 @@ pub fn config_from(
         Some(other) => return Err(format!("PGCHANNELBINDING={other} is not one of disable, prefer, require")),
     }
     let Some(host) = var("PGHOST") else {
-        if mode.is_some() || root.is_some() {
-            return Err("PGSSLMODE or PGSSLROOTCERT is set, but PGHOST is not, so there is no database to connect to".into());
+        // Any of these says that a database was meant: in memory, the data would be lost without a word.
+        for name in ["PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGSSLMODE", "PGSSLROOTCERT"] {
+            if var(name).is_some_and(|value| !value.is_empty()) {
+                return Err(format!("{name} is set, but PGHOST is not, so there is no database to connect to"));
+            }
         }
         return Ok(None);
     };
@@ -1101,7 +1208,7 @@ pub fn config_from(
 
 ### Starting it: `main.rs`
 
-The program reads its address, makes a signing key from 32 random bytes (so a restart signs everybody out), picks the store from the variables (`config_from`) and serves.
+The program holds back the request to stop (first, before any thread), reads the settings, picks the store from the variables (`config_from`), takes the signing key from `GUIDE_SESSION_KEY` or makes one, and serves until it is asked to stop.
 
 <!-- file: stack/guide/src/main.rs -->
 ```rust
@@ -1111,41 +1218,135 @@ The program reads its address, makes a signing key from 32 random bytes (so a re
 //! The data is in PostgreSQL when `PGHOST` is set, with `PGPORT` (5432),
 //! `PGUSER`, `PGPASSWORD` and `PGDATABASE` as `psql` reads them, and in
 //! memory otherwise. `PGSSLMODE=verify-full` with `PGSSLROOTCERT=FILE` adds
-//! TLS (see `database::config_from`). `GUIDE_PLAIN_HTTP=1` turns off the
-//! `Secure` flag of the session cookie, for a try on `http://127.0.0.1`.
+//! TLS (see `database::config_from`). The other settings are in `config`.
+//!
+//! On `SIGTERM` or Ctrl-C the program stops cleanly: `/readyz` says 503 for
+//! `GUIDE_DRAIN_SECONDS`, then it takes no new connection, finishes what it
+//! has for at most `STOP_SECONDS`, and ends. A stop that comes before it
+//! listens ends it at once.
 
+use guide::config::{env_from, NAMES};
 use guide::database::{config_from, Database};
 use guide::store::{Memory, Store};
 use guide::Settings;
+use http::router::Router;
+use log::otlp::Exporter;
+use log::{field, Level, Logger, Sink};
+use metrics::{Registry, Shutdown};
+use server::{Handler, Server, Stopper};
 use session::signed::Keys;
 use std::net::TcpListener;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn store() -> Result<Box<dyn Store>, String> {
-    let var = |name: &str| std::env::var(name).ok();
-    let read = |path: &str| std::fs::read_to_string(path).map_err(|why| why.to_string());
-    let Some(config) = config_from(&var, &read)? else {
-        eprintln!("guide: no PGHOST, so the data stays in memory");
-        return Ok(Box::new(Memory::default()));
-    };
-    Ok(Box::new(Database::connect(config).map_err(|why| why.0)?))
+/// How long a stop waits for requests in hand before it cuts them off.
+const STOP_SECONDS: u64 = 5;
+
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// Looks at the names before the values are read: a value that is not UTF-8 would be read as not set.
+fn check_names(logger: &Logger) -> Result<(), String> {
+    for (name, value) in std::env::vars_os() {
+        let Some(name) = name.to_str() else { continue };
+        let ours = name.starts_with("GUIDE_");
+        if (ours || name.starts_with("PG") || name == "PORT") && value.to_str().is_none() {
+            return Err(format!("{name} is not UTF-8"));
+        }
+        if ours && !NAMES.contains(&name) {
+            logger.log(Level::Warn, "a setting that this program does not know", || vec![field("name", name)]);
+        }
+    }
+    Ok(())
+}
+
+fn listen(address: &str) -> Result<TcpListener, String> {
+    TcpListener::bind(address).map_err(|why| format!("cannot listen on {address}: {why}"))
 }
 
 fn run() -> Result<(), String> {
-    let address = std::env::args().nth(1).unwrap_or_else(|| format!("0.0.0.0:{}", std::env::var("PORT").unwrap_or_else(|_| "8080".into())));
-    let mut key = [0u8; 32];
-    crypto::random::fill(&mut key).map_err(|why| why.to_string())?;
+    // Before any thread is started: see `server::hold_stop`.
+    let stop = server::hold_stop().map_err(|why| why.to_string())?;
+    let logger = Logger::new(Sink::stderr(), Level::Info);
+    // What a stop has to stop, once the program listens. Until then there is nothing to finish: a stop ends the
+    // program at once, also while it waits for the database or for another copy's migrations.
+    let serving: Arc<Mutex<Option<(Stopper, Shutdown, Duration)>>> = Arc::new(Mutex::new(None));
+    let stopping = {
+        let (serving, log) = (serving.clone(), logger.clone());
+        std::thread::spawn(move || {
+            if let Err(why) = stop.wait() {
+                return log.log(Level::Error, "cannot wait for a stop", || vec![field("error", why.to_string())]);
+            }
+            let Some((stopper, shutdown, drain)) = serving.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+                log.log(Level::Info, "stopped before listening", Vec::new);
+                std::process::exit(0);
+            };
+            log.log(Level::Info, "stopping", || vec![field("drain_seconds", drain.as_secs())]);
+            match stopper.stop_after(|| Ok(()), drain, Duration::from_secs(STOP_SECONDS), || shutdown.begin()) {
+                Ok(report) => log.log(Level::Info, "stopped", || vec![field("cut_off", report.cut_off)]),
+                Err(why) => log.log(Level::Error, "cannot stop", || vec![field("error", why.to_string())]),
+            }
+        })
+    };
+    check_names(&logger)?;
+    let env = env_from(&var)?;
+    let read = |path: &str| std::fs::read_to_string(path).map_err(|why| why.to_string());
+    let store: Box<dyn Store> = match config_from(&var, &read)? {
+        Some(config) => {
+            logger.log(Level::Info, "store: PostgreSQL", || {
+                ["PGHOST", "PGPORT", "PGDATABASE"].iter().filter_map(|name| Some(field(&name.to_lowercase(), var(name)?))).collect()
+            });
+            Box::new(Database::connect(config, env.connections).map_err(|why| why.0)?)
+        }
+        None if env.production => return Err("GUIDE_PRODUCTION=1 needs a database, and PGHOST is not set".into()),
+        None => {
+            logger.log(Level::Warn, "store: memory (no PGHOST), so the data is gone when the program ends", Vec::new);
+            Box::new(Memory::default())
+        }
+    };
+    let key = match env.session_key {
+        Some(key) => key.into_bytes(),
+        None => {
+            let mut key = [0u8; 32];
+            crypto::random::fill(&mut key).map_err(|why| why.to_string())?;
+            key.to_vec()
+        }
+    };
+    let registry = Registry::new();
+    let traces = env.traces_address.map(|address| Exporter::new(&address, "guide")).transpose()?;
     let settings = Settings {
         keys: Keys::new(&[&key]).map_err(|why| format!("{why:?}"))?,
-        secure: std::env::var("GUIDE_PLAIN_HTTP").as_deref() != Ok("1"),
+        secure: env.secure,
         iterations: auth::password::RECOMMENDED_ITERATIONS,
         now: Box::new(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())),
         random: Box::new(|buf| crypto::random::fill(buf).is_ok()),
+        logger: logger.clone(),
+        client_header: env.client_header,
+        traces: traces.clone(),
     };
-    let router = guide::app(store()?, settings)?;
-    let listener = TcpListener::bind(&address).map_err(|why| format!("cannot listen on {address}: {why}"))?;
-    eprintln!("guide: listening on http://{}", listener.local_addr().map_err(|why| why.to_string())?);
-    server::serve(listener, router).map_err(|why| why.to_string())
+    let (router, shutdown) = guide::app(store, settings, &registry)?;
+
+    if let Some(address) = env.metrics_address {
+        let listener = listen(&address)?;
+        let private = Router::new().route("GET", "/metrics", registry.handler() as Handler);
+        std::thread::spawn(move || server::serve(listener, private));
+    }
+
+    let address = std::env::args().nth(1).unwrap_or_else(|| format!("0.0.0.0:{}", var("PORT").unwrap_or_else(|| "8080".into())));
+    let listener = listen(&address)?;
+    let bound = listener.local_addr().map_err(|why| why.to_string())?.to_string();
+    let server = Server::new(listener).map_err(|why| why.to_string())?;
+    *serving.lock().unwrap_or_else(PoisonError::into_inner) = Some((server.stopper(), shutdown, env.drain));
+    logger.log(Level::Info, "listening", || vec![field("address", bound.as_str())]);
+    server.serve(router).map_err(|why| why.to_string())?;
+    // `serve` returns without an error only after a stop, so the thread ends.
+    let _ = stopping.join();
+    // The spans of the last requests.
+    if let Some(traces) = traces {
+        traces.flush(Duration::from_secs(1));
+    }
+    Ok(())
 }
 
 fn main() {
@@ -1159,7 +1360,7 @@ fn main() {
 ## 6. Test it
 
 ```sh
-stack/test.sh guide                  # the 23 tests, with rustc
+stack/test.sh guide                  # the 34 tests, with rustc
 python3 -B stack/controls.py guide   # plant one bug at a time; the named test must fail
 python3 -B stack/guide/test.py       # this guide, and the real program, end to end
 ```
@@ -1200,9 +1401,11 @@ fn a_wrong_password_and_an_unknown_name_get_the_same_answer() {
 stack/rattle.sh PACKAGE guide
 ```
 
-It needs a C compiler, `cc`: the server's event loop calls `epoll`, so programs that stand on `server` are linked with libc.
+It runs on x86-64 Linux. It needs no C compiler for the guide's app: with Rattle, the event loop of `server` asks Linux itself and links no libc (only a program that calls C needs `cc`). The script builds and tests, and leaves the program in the folder that it names at the end (`STACK_OUT`, or a new temporary one): `$STACK_OUT/programs/guide_main`. Run it as in part 3.
 
-The guide's app builds and its tests pass, and so do `server` and the other crates below it. Seven of the crates in `stack/` do not build with Rattle yet: `ui-state`, the five `ui-` crates that stand on it (`ui-terminal`, `ui-web`, `ui-desktop`, `ui-server`, `ui-live`) and `lsp`. Some tests are listed in `rattle.sh` as not passing, each with its reason; most need a panic to be caught, which Rattle does not do, since a panic ends the process. **You need Preview 4 or later: the compiler of Preview 3 does not build `server`, so not this app either.** Nothing is proved by `rattle.sh`: every build is `--unproved`, so do not treat what runs as a theorem.
+The guide's app builds and its tests pass, and so do `server` and the other crates below it. `lsp` does not build with Rattle yet. The UI crates do: `ui`, `ui-state`, `ui-terminal`, `ui-web`, `ui-desktop`, `ui-server` and `ui-live`, though the tests of `ui-state` and `ui-web` do not build yet. Some tests are listed in `rattle.sh` as not passing, each with its reason; most need a panic to be caught, which Rattle does not do, since a panic ends the process. Nothing is proved by `rattle.sh`: every build is `--unproved`, so do not treat what runs as a theorem.
+
+That panic matters for a server: built with Rattle, one request whose handler panics ends the whole program. Answer such a request with an error status instead ([how](server/README.md#a-first-server)), and let the platform start the program again, as `--restart on-failure` does in [part 9](#a-container).
 
 ## 8. Make it your own
 
@@ -1212,7 +1415,7 @@ Copy the source out of the repository and build it where you like. This is what 
 mkdir -p ~/myapp/out && cd ~/myapp
 cp -r "$REPO/stack/guide/src" .
 EXTERNS=""
-for crate in ui http json server crypto session auth postgres; do
+for crate in ui http json server crypto session auth postgres log metrics middleware; do
   EXTERNS="$EXTERNS --extern $crate=$STACK_OUT/lib$crate.rlib"
 done
 rustc --edition 2024 -C opt-level=3 -L "$STACK_OUT" $EXTERNS \
@@ -1221,26 +1424,190 @@ rustc --edition 2024 -C opt-level=3 -L "$STACK_OUT" $EXTERNS \
   --extern guide=out/libguide.rlib src/main.rs -o out/guide
 ```
 
-Then change it. The usual first changes are a new column (one line in `SCHEMA`, one in `Store`, one in `Memory`), a new page (one function in `pages.rs`, one route in `app`) and a new rule for a note (`check_note`, and a test).
+**The same with `cargo-rattle`.** A program of your own can use the stack's crates as a [`cargo-rattle`](cargo-rattle/README.md) package, which finds what each crate needs by itself. With the compiler package on your `PATH` (part 7):
+
+```sh
+cargo-rattle new ~/myprogram && cd ~/myprogram
+cargo-rattle add --path "$REPO/stack/http"
+cargo-rattle add --path "$REPO/stack/server"
+cargo-rattle run
+```
+
+`new` writes `src/main.rt`; replace it with your program (plain Rust in `src/main.rs` works too, if you delete `main.rt`). Like the builds of part 7, this proves nothing. On x86-64 Linux, a program that uses `server` needs no C compiler.
+
+Then change it. The usual first changes are a new column (a new entry in `MIGRATIONS`, one method in `Store`, one in `Memory`), a new page (one function in `pages.rs`, one route in `app`) and a new rule for a note (`check_note`, and a test).
 
 To add a crate to the stack itself, put it in `stack/NAME`, list it in `test.sh` after the crates it uses, give each claim in its doc a test, and give each guard a control in `controls.py`. The [stack README](README.md) has the rules.
 
-## 9. What is not here
+## 9. Ready for production
 
-- **TLS.** Put a reverse proxy in front that ends TLS, and bind the app to `127.0.0.1`. The [`server`](server/README.md) README has the Caddy file. Then drop `GUIDE_PLAIN_HTTP`, so that the cookie is `Secure`.
-- **A limit on login tries.** A hash costs the server real time, so an attacker can use that. Rate-limit at the proxy.
+A service is run by something else: a container host, systemd, a load balancer. This is what the app does for them. Nothing here needs a change to the code.
+
+### Settings
+
+Everything comes from the environment and is checked before the program listens. A wrong value stops the start with a sentence, and the log says which store is used. A `GUIDE_...` name that the app does not know is logged as a warning. A `PG...` variable without `PGHOST` is refused, so a misspelled `PGHOST` does not quietly keep the data in memory, and `GUIDE_PRODUCTION=1` refuses to start without a database or without a `GUIDE_SESSION_KEY`, whatever the spelling.
+
+<!-- file: stack/guide/src/config.rs -->
+```rust
+//! The settings from the environment, all read and checked before the
+//! program listens, so that a wrong one stops the start and not a request.
+//! The `PG...` variables are `database::config_from`'s.
+
+use std::time::Duration;
+
+/// Every `GUIDE_...` variable that the program reads. Any other one is named in the log, since it is most likely
+/// a misspelling. It is no error: a container host can add variables of its own that begin the same way.
+pub const NAMES: [&str; 8] = [
+    "GUIDE_PRODUCTION",
+    "GUIDE_PLAIN_HTTP",
+    "GUIDE_SESSION_KEY",
+    "GUIDE_DATABASE_CONNECTIONS",
+    "GUIDE_DRAIN_SECONDS",
+    "GUIDE_METRICS_ADDRESS",
+    "GUIDE_CLIENT_HEADER",
+    "GUIDE_OTLP_ADDRESS",
+];
+
+/// What the environment sets, apart from the database.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Env {
+    /// `GUIDE_PRODUCTION=1`: this is the real service. It refuses to start without a database or a
+    /// `GUIDE_SESSION_KEY`, or with `GUIDE_PLAIN_HTTP=1`.
+    pub production: bool,
+    /// `false` only with `GUIDE_PLAIN_HTTP=1`.
+    pub secure: bool,
+    /// `GUIDE_SESSION_KEY`: the key that signs session cookies, 32 bytes or more. Without it, which only a
+    /// try may do, each start makes its own, so a restart signs everybody out and two copies do not know each other's sessions.
+    pub session_key: Option<String>,
+    /// `GUIDE_DATABASE_CONNECTIONS` (8): the most connections to PostgreSQL at once.
+    pub connections: usize,
+    /// `GUIDE_DRAIN_SECONDS` (3): how long `/readyz` says 503 before the program stops taking requests.
+    pub drain: Duration,
+    /// `GUIDE_METRICS_ADDRESS`: where `/metrics` is served; keep it private. Without it there is none.
+    pub metrics_address: Option<String>,
+    /// `GUIDE_CLIENT_HEADER`: behind a proxy, the header in which it puts the client's address.
+    pub client_header: Option<String>,
+    /// `GUIDE_OTLP_ADDRESS`: the OpenTelemetry collector that gets a span for each request, `host:port`.
+    pub traces_address: Option<String>,
+}
+
+/// A whole number from `name`, within `low..=high`; `default` when it is not set.
+fn number(var: &dyn Fn(&str) -> Option<String>, name: &str, default: u64, low: u64, high: u64) -> Result<u64, String> {
+    let Some(text) = var(name) else { return Ok(default) };
+    match text.parse() {
+        Ok(n) if (low..=high).contains(&n) => Ok(n),
+        _ => Err(format!("{name} is not a number from {low} to {high}")),
+    }
+}
+
+/// Reads and checks the settings; `var` gives a variable. A message never
+/// holds the value of the key.
+pub fn env_from(var: &dyn Fn(&str) -> Option<String>) -> Result<Env, String> {
+    let flag = |name: &str| match var(name).as_deref() {
+        None | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{name} is 1 or 0")),
+    };
+    let (production, secure) = (flag("GUIDE_PRODUCTION")?, !flag("GUIDE_PLAIN_HTTP")?);
+    if production && !secure {
+        return Err("GUIDE_PLAIN_HTTP=1 is not for GUIDE_PRODUCTION=1".into());
+    }
+    let session_key = var("GUIDE_SESSION_KEY");
+    if session_key.as_ref().is_some_and(|key| key.len() < 32) {
+        return Err("GUIDE_SESSION_KEY is shorter than 32 bytes".into());
+    }
+    if production && session_key.is_none() {
+        return Err("GUIDE_PRODUCTION=1 needs GUIDE_SESSION_KEY, 32 bytes or more: a key made at each start \
+                    signs everybody out at a restart, and two copies do not know each other's sessions"
+            .into());
+    }
+    let header = var("GUIDE_CLIENT_HEADER");
+    // The name of a header, not a whole line of one: a name that no request can have would give every client
+    // the same bucket.
+    let name = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if header.as_deref().is_some_and(|text| !name(text)) {
+        return Err("GUIDE_CLIENT_HEADER is not the name of a header, such as X-Real-IP".into());
+    }
+    Ok(Env {
+        production,
+        secure,
+        session_key,
+        connections: number(var, "GUIDE_DATABASE_CONNECTIONS", 8, 1, 100)? as usize,
+        drain: Duration::from_secs(number(var, "GUIDE_DRAIN_SECONDS", 3, 0, 60)?),
+        metrics_address: var("GUIDE_METRICS_ADDRESS"),
+        client_header: header,
+        traces_address: var("GUIDE_OTLP_ADDRESS"),
+    })
+}
+```
+
+### Stop
+
+On `SIGTERM` (Docker, Kubernetes, systemd) or Ctrl-C, on Windows too, `/readyz` answers 503 while the app goes on serving for `GUIDE_DRAIN_SECONDS` (3), so that a load balancer stops sending. Then it takes no new connection, finishes the requests in hand for at most 5 seconds, and ends with status 0. The two together stay under the 10 seconds that Docker and Cloud Run wait. A stop that comes before the app listens (it still waits for the database) ends it at once. A second request to stop does not hurry it. Windows gives a program about 5 seconds when its console window is closed, which is less than this.
+
+```text
+{"time":"...","level":"info","msg":"stopping","drain_seconds":3}
+{"time":"...","level":"info","msg":"stopped","cut_off":0}
+```
+
+### Health, logs, metrics
+
+- `/livez` answers while the program runs: restart it when this fails. `/readyz` also asks the database (`SELECT 1`): send traffic only when this is 200.
+- Each request to the app writes one JSON line with `request_id`, `trace_id`, method, route, status and time. What failed inside a request has the same `request_id`. The health routes are not logged. No line holds a password, a cookie, a body or a path.
+- `GUIDE_OTLP_ADDRESS=127.0.0.1:4318` sends a span for each request to an OpenTelemetry collector (OTLP over HTTP, without TLS). A collector that is slow or gone costs no request anything; see [`log`](log/README.md#traces-out).
+- `GUIDE_METRICS_ADDRESS=127.0.0.1:9100` serves `/metrics` for Prometheus on an address of its own. Keep it private.
+
+### Limits
+
+| What | Limit |
+|---|---|
+| A request body / head | 1 MiB / 16 KiB |
+| Sending one request, taking one answer, idle | 10 s each |
+| Connections open | 256, then 503 |
+| Tries to sign in or up, for each client | 10 a minute, then 429 |
+| Connections to PostgreSQL | `GUIDE_DATABASE_CONNECTIONS` (8) |
+| Waiting for one / one statement | 5 s / 30 s, then 500 |
+
+A client is the peer of the connection. Behind a proxy that is the proxy, so all clients share one count until you set `GUIDE_CLIENT_HEADER` to the header in which your proxy puts the client's address (for example `X-Real-IP`). Set it only behind a proxy that writes that header: a client can write any header itself. Of a list such as `X-Forwarded-For`, the last entry counts, the one your proxy added; with two proxies in a row, use a header that the first one sets and the second one keeps. The app keeps count of 10,000 clients; while all of them have tries that are not paid off, a new client gets 429 too.
+
+### A container
+
+[`guide/Containerfile`](guide/Containerfile) builds the app with the Rattle compiler, runs its tests, and ships the one program on a slim Debian as an unprivileged user. `PACKAGE` is the folder of the compiler, as in part 7, unpacked for Linux. Docker's BuildKit is needed (`docker buildx version` answers).
+
+The app in a container needs a database that it can reach, and `127.0.0.1` inside a container is the container itself. With the PostgreSQL of part 4 (start it again if you removed it), give both a network of their own. A hosted database needs no network: give its variables, the two for TLS included, and mount the root file.
+
+```sh
+cd "$REPO"
+docker build -f stack/guide/Containerfile --build-context rattle=PACKAGE -t guide .
+docker network create guide-net
+docker network connect guide-net guide-pg
+export PGPASSWORD=secret GUIDE_SESSION_KEY="$(head -c 32 /dev/urandom | base64)"
+docker run -d --name guide-app --network guide-net --restart on-failure --read-only --cap-drop ALL \
+  -p 127.0.0.1:8080:8080 -e PGHOST=guide-pg -e PGUSER=postgres -e PGPASSWORD -e PGDATABASE=guide \
+  -e GUIDE_SESSION_KEY guide
+curl --retry 30 --retry-delay 1 --retry-all-errors -fsS 127.0.0.1:8080/readyz
+docker stop guide-app
+docker logs guide-app
+```
+
+`curl` prints `ok` and `ok store`, and the log ends with `stopping` and `stopped`. When you are done: `docker rm -f guide-app guide-pg && docker network rm guide-net`.
+
+The image sets `GUIDE_PRODUCTION=1`. The session cookie is for HTTPS only, so put a proxy that ends TLS in front. Keep `GUIDE_SESSION_KEY` with your other secrets: with the same key, a restart and a second copy know the sessions. The app ends when the database is not there at its start, so let the platform start it again (`--restart on-failure` above). Copies that start together take turns at the migrations.
+
+### What is not here
+
+- **TLS.** Put a reverse proxy in front that ends TLS, and bind the app to `127.0.0.1`. The [`server`](server/README.md) README has the Caddy file.
 - **Ending a session on the server.** The cookie is signed, not looked up. Signing out removes it from the browser, but a copy of it works until it expires, in an hour. The [`session`](session/README.md) README says how to keep a list of live sessions.
-- **A key that survives a restart.** Each start makes a new key, so a restart signs everyone out.
-- **A pool of connections.** One connection, used by one request at a time.
-- **Migrations.** `CREATE TABLE IF NOT EXISTS` makes the tables once. A change to a table is yours to write.
+- **Sharing the login limit.** Each copy of the app counts for itself.
+- **A connection that vanished without a word** (a firewall, a pulled cable) is found only by using it, so that one request fails. A database that restarts says so, and the pool replaces those connections before it uses them.
 - **Windows.** The stack builds and passes its tests there, but the commands of this guide are for a Unix shell.
 
 ## 10. Where to go next
 
 | You want | Read |
 |---|---|
-| Logs: one JSON line each, and one for each request | [`log`](log/README.md) |
-| Counters, timings and health checks | [`metrics`](metrics/README.md) |
+| More about logs | [`log`](log/README.md) |
+| Counters and checks of your own | [`metrics`](metrics/README.md) |
 | Layers around every handler: CORS, gzip | [`middleware`](middleware/README.md) |
 | Static files, with ranges and caching | [`files`](files/README.md), [`assets`](assets/README.md) |
 | Background jobs and schedules | [`jobs`](jobs/README.md) |

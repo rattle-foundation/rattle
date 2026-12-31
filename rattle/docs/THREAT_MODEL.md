@@ -1,20 +1,28 @@
 # Threat model
 
-Given a correct trusted base, Rattle is designed so that you can trust a program without reading its proofs, even if their author is careless or looking for a shortcut. Proofs can't contain holes or add their own axioms, and specifications can't depend on `proofs/`.
+Given a correct trusted base, Rattle is designed so that you can trust a program without reading its proofs, even if their author is careless or looking for a shortcut. Proofs can't contain open goals (`?` or `?name`) or add their own axioms, and specifications can't depend on `proofs/`.
 
 You still need to review the contracts and specifications, including any `lemmas/` that they import. We don't defend against hostile source code, dependencies or build files, or against an attacker on the build machine. This page is a summary, and [the details](THREAT_MODEL_DETAILS.md) have the full assumptions and longer lists of known issues.
 
 ## What a verified build guarantees
 
-Assuming that the trusted base is correct, every run of a verified executable:
+Assuming that the trusted base is correct, every run of a verified x86-64 Linux executable:
 
 - Has no undefined behavior, for any input and any thread schedule.
 - Meets `main`'s contract, including never panicking if the contract says so.
 - Terminates if `main` is total, no thread is starved, and Linux answers the runtime's calls. A system call may block, so a total program does no IO.
 
-A verified program can still abort by running out of a resource, such as stack, heap or threads, and the backend's theorem allows a stack overflow at any call. This means that a program that overflows its stack immediately satisfies any contract, so you still need to run it to know that it makes progress. A proved executable that overflows stops with SIGTRAP and prints nothing. One built with `--unproved` also prints `thread 'main' has overflowed its stack` and `fatal runtime error: stack overflow` first; that message is no part of any theorem, since an unproved executable has none (see [the reference](REFERENCE.md)).
+A verified program can still abort by running out of a resource, such as stack, heap or threads, and the backend's theorem allows a stack overflow at any call. This means that a program that overflows its stack immediately satisfies any contract, so you still need to run it to know that it makes progress. A proved executable that overflows stops with SIGTRAP and prints nothing. One for Linux that is built with `--unproved` usually also prints `thread 'main' has overflowed its stack` and `fatal runtime error: stack overflow` first, unless `rattle build -O3` made it; that message is no part of any theorem, since an unproved executable has none (see [the reference](REFERENCE.md)).
 
-We make no claims about time, memory usage or side channels, and a contract about IO describes a program's system calls rather than what ends up on disk. Rattle makes no guarantees for a program that's built without proofs, where even safe code can corrupt memory.
+We make no claims about time, memory usage or side channels, and a contract about IO describes a program's system calls, [less those that the runtime makes for memory, threads and locks](THREAT_MODEL_DETAILS.md#contracts-that-mislead), rather than what ends up on disk. Rattle makes no guarantees for a program that's built without proofs, where even safe code can corrupt memory.
+
+## Executables for macOS on Apple silicon
+
+The guarantees above depend on the executable's target. Checking proofs for the same sources on x86-64 Linux does not establish freedom from undefined behavior, compliance with the contract or termination for the ARM64 macOS executable. The machine that builds the program alone cannot tell you which guarantees apply. Running a Linux executable in a virtual machine or emulator still requires the [machine assumptions](#the-machine) below.
+
+The [A64 model](../../arm64-model/README.md) describes a subset of the processor's instructions. A proof about particular bytes holds under the assumptions of that proof. For example, a proof up to a call to `_write` leaves open how the loader resolves the call and how many bytes the library writes. A successful test on a Mac cannot establish those facts for every run.
+
+[Issue #459](https://github.com/rattle-foundation/rattle/issues/459) tracks program startup, library calls, threads and the proof connecting the program to its ARM64 machine code.
 
 ## What is trusted
 
@@ -69,4 +77,4 @@ The front end's correctness is best effort, and it [silently miscompiles some pr
 
 ## Testing
 
-We have compared the front end against an independent compiler, fuzzed the backend against the MIR interpreter, and had AI agents [attack and audit](THREAT_MODEL_DETAILS.md#how-it-has-been-tested) nearly all of this folder. The audit, which didn't cover AnTT or the machine model, found no miscompilations in the verified backend for programs without foreign code, but it found dozens of bugs in the front end, foreign code support and contracts. Some are still open and unlisted, and since every search has found something, you should expect more.
+We have compared the front end against an independent compiler, fuzzed the backend against the MIR interpreter, and had AI agents [attack and review](THREAT_MODEL_DETAILS.md#how-it-has-been-tested) nearly all of this folder. That review, which didn't cover AnTT or the machine model, found no miscompilations in the verified backend for programs without foreign code, but it found dozens of bugs in the front end, foreign code support and contracts. Some are still open and unlisted, and since every search has found something, you should expect more.

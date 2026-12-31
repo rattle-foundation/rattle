@@ -2,6 +2,35 @@
 
 A site's static files with the hash of their content in their names, so a browser may keep each one for good, and a new build never shows a stale one. Tracking: [#40](https://github.com/rattle-foundation/rattle/issues/40). This is its build-time half: the compile-time check that a referenced file exists waits for build scripts, and AVIF comes in a later step.
 
+## A first copy
+
+Copy a folder so that each file's name holds the hash of its content. Here the folder is this crate's own `src`; give your site's folder in its place. With `cargo rattle` installed, build the command in the source:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cd rattle/stack/assets
+cargo rattle build --release
+```
+
+```sh
+./target/release/assets src site
+```
+
+It prints:
+
+```text
+css.rs css.5c531c9033399006.rs
+js.rs js.218e3b1d8d367741.rs
+lib.rs lib.b849d75f675fa06e.rs
+main.rs main.91961f02bb145255.rs
+place.rs place.c0832acf371851f5.rs
+tests.rs tests.6ee0d597d1b78868.rs
+```
+
+The copies are in `site`, with `site/assets.json` that maps each name to its new one. A hash changes when its file does.
+
+## More
+
 ```sh
 stack/test.sh assets                        # builds $STACK_OUT/assets too
 $STACK_OUT/assets public site/assets        # public/css/app.css -> site/assets/css/app.3f2a9c1e5b7d0a42.css
@@ -42,7 +71,7 @@ The references in a sheet are found by the tokenizer of CSS Syntax Level 3, so `
 
 ## Minifying style sheets
 
-With `--minify-css` (`build_with(.., Options { minify_css: true })`, which `app bundle` uses), each sheet is minified after its references are rewritten and before it is hashed. `css::minify` works on the same tokenizer and never changes a token, only what lies between them:
+With `--minify-css` (`build_with(.., Options { minify_css: true })`; `app bundle` asks for it too), each sheet is minified after its references are rewritten and before it is hashed. `css::minify` works on the same tokenizer and never changes a token, only what lies between them:
 
 | Taken out | Kept |
 |---|---|
@@ -54,7 +83,7 @@ With `--minify-css` (`build_with(.., Options { minify_css: true })`, which `app 
 
 A sheet with a string cut by a newline or a broken `url(` is left as it is: its error recovery is not worth the risk. Values are not rewritten (`0px` stays `0px`, `#ffffff` stays `#ffffff`): that would need to know each property.
 
-`test.py` checks the promise in Chrome: a sheet of awkward cases and the site's own `site/style.css` (8802 to 6954 bytes) read into the same rules, compared by `cssText`, minified or not.
+`test.py` checks the promise in Chrome: a sheet of awkward cases and the one in `ui-web/examples/profile.html` read into the same rules, compared by `cssText`, minified or not.
 
 ## Minifying scripts
 
@@ -104,8 +133,13 @@ Nothing is written when any of these holds:
 - Sheets that name each other in a circle, a sheet that names itself included (`Circle`): no order of hashing exists.
 - A name that needs escaping in a URL (`BadPath`: anything but letters, digits and `-._~`), a folder reached through a link (`LinkedFolder`), which could lead in a circle, and a link to a file (`LinkedFile`), which could put a file of yours on the site.
 - An output folder that is the source folder, or inside it, or holds it (`Overlap`).
-- A link on the way to the output folder, inside the folder that holds the source or the one you are in (`Write`): the files would go where it leads. Name that folder itself if you mean it.
+- A link on the way to the output folder, inside the folder that holds the source or the one you are in (`Write`): the files would go where it leads. Name that folder itself if you mean it. If you are in `/`, that is any link on the way.
+- On Linux, `/proc` is not there (`Read`, since the source is looked for first): only it says whether a folder is still the one that was looked at.
+- A new output folder with an accent in its name, on a Mac's older disks (HFS+), which spell it in their own way (`Write`): once it is there, a second run works.
+- A source or an output folder on a drive of Windows that does not say where a folder really is, as some RAM disks and network drives (`Read`, `Write`).
 - With `image_widths`, a PNG or JPEG that is damaged (`Image`), and a file whose name a copy would take (`Clash`: `photo.480w.jpg` beside `photo.jpg` when 480 is asked for).
+
+On Linux a link that takes the place of a folder on the way to the output folder while the files are written is not followed either: that stops the run where it is. On any other system such a link is found too, but not one that is put there at the very moment when a finished file gets its name, and an empty folder or a file that ends in `.partial` can stay where it leads.
 
 Names that start with a dot, and everything below them, are left out: `.git` and `.env` are not assets.
 

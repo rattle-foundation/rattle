@@ -8,8 +8,10 @@
 //! `mont/src/mont.rt` without its contracts (the test `proved::text_is_that_of_mont_rt` checks it), and
 //! Rattle proves those contracts (`bazel build //:mont` in `stack/crypto`): `mul(a, b, m, n0)` gives a
 //! number `r < m` with `r * 2^256 = a * b mod m`, `add` and `sub` give `a + b` and `a - b` mod `m`,
-//! for `a, b < m`, and none of them can stop. That `m` and `n0` are the right constants, and
-//! everything outside the marks (`pow`, `inv`, the conversions, timing), is not covered.
+//! for `a, b < m`, and none of them can stop. Also proved, for every modulus that [`Modulus::new`] accepts: the
+//! constants it computes, `to_mont`, `from_mont`, `reduce_once`, and that `pow` and `inv` give `a^e` and
+//! `a^(m-2)`; and `lt`, the two zero tests and the two conversions from and to bytes. Not covered: what stands
+//! outside the marks, and timing.
 //!
 //! # Why Montgomery form
 //!
@@ -34,7 +36,7 @@
 //! |---|---|---|
 //! | [`Modulus::add`], [`Modulus::sub`], [`Modulus::neg`] | `a, b < m` | `a + b`, `a - b`, `-a`, below `m` |
 //! | [`Modulus::mul`] | `a < m`, any `b < 2^256` | `a * b / R mod m`, below `m` |
-//! | [`Modulus::to_mont`] | any `x < 2^256` | `x * R mod m` (it is `mul(x, R^2 mod m)`) |
+//! | [`Modulus::to_mont`] | any `x < 2^256` | `x * R mod m` (it is `mul(R^2 mod m, x)`) |
 //! | [`Modulus::from_mont`] | `h < m` | the one `x < m` with `x * R = h` (it is `mul(h, 1)`) |
 //! | [`Modulus::pow`], [`Modulus::inv`] | `a < m`, a public exponent | `a^e`, `a^(m-2)` |
 //! | [`Modulus::reduce_once`] | any `x < 2^256` | `x mod m` |
@@ -147,6 +149,14 @@ pub const fn mask(bit: u64) -> u64 {
     0u64.wrapping_sub(bit)
 }
 
+/// All ones if `x` is 0, else all zeros.
+pub(crate) const fn zero_mask(x: u64) -> u64 {
+    // `x | -x` has its top bit set exactly when x is not 0.
+    let zero = ((x | x.wrapping_neg()) >> 63).wrapping_sub(1);
+    // Best effort, not a promise of `black_box`.
+    core::hint::black_box(zero)
+}
+
 /// `a` where `mask` is all ones, `b` where it is all zeros, limb by limb.
 pub const fn select(mask: u64, a: &Limbs, b: &Limbs) -> Limbs {
     [
@@ -212,19 +222,25 @@ pub const fn mul(a: &Limbs, b: &Limbs, m: &Limbs, n0: u64) -> Limbs {
     let t = round(&t, a, b[3], m, n0);
     final_subtract(&[t[0], t[1], t[2], t[3]], t[4], m)
 }
-// END mont/src/mont.rt
+
+/// Eight bytes as a big-endian word.
+#[inline(always)]
+fn word(b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8, b6: u8, b7: u8) -> u64 {
+    u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
+}
+
+/// The 32 bytes, big-endian, as limbs.
+pub(crate) fn from_be_bytes(b: &[u8; 32]) -> Limbs {
+    let w3 = word(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+    let w2 = word(b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    let w1 = word(b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]);
+    let w0 = word(b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]);
+    [w0, w1, w2, w3]
+}
 
 /// 1 if `a < b`, else 0, without a branch.
 pub(crate) const fn lt(a: &Limbs, b: &Limbs) -> u64 {
     sub_raw(a, b).1
-}
-
-/// All ones if `x` is 0, else all zeros.
-pub(crate) const fn zero_mask(x: u64) -> u64 {
-    // `x | -x` has its top bit set exactly when x is not 0.
-    let zero = ((x | x.wrapping_neg()) >> 63).wrapping_sub(1);
-    // Best effort, not a promise of `black_box`.
-    core::hint::black_box(zero)
 }
 
 /// All ones if the number is 0, else all zeros.
@@ -232,29 +248,31 @@ pub(crate) const fn is_zero_mask(a: &Limbs) -> u64 {
     zero_mask(a[0] | a[1] | a[2] | a[3])
 }
 
-/// The 32 bytes, big-endian, as limbs.
-pub(crate) fn from_be_bytes(b: &[u8; 32]) -> Limbs {
-    let w = |i: usize| u64::from_be_bytes(b[8 * i..8 * i + 8].try_into().unwrap());
-    [w(3), w(2), w(1), w(0)]
+/// Four words as 32 bytes: the words in the order of the arguments, each with its first byte first.
+fn join(a: [u8; 8], b: [u8; 8], c: [u8; 8], d: [u8; 8]) -> [u8; 32] {
+    [
+        a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+    ]
 }
 
 /// The limbs as 32 bytes, big-endian.
 pub(crate) fn to_be_bytes(a: &Limbs) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for i in 0..4 {
-        out[8 * i..8 * i + 8].copy_from_slice(&a[3 - i].to_be_bytes());
-    }
-    out
+    let w3 = a[3].to_be_bytes();
+    let w2 = a[2].to_be_bytes();
+    let w1 = a[1].to_be_bytes();
+    let w0 = a[0].to_be_bytes();
+    join(w3, w2, w1, w0)
 }
 
 /// A modulus `m` (odd, above `2^255`) and what Montgomery arithmetic needs of it.
 pub(crate) struct Modulus {
     /// The modulus itself.
-    pub m: Limbs,
+    pub(crate) m: Limbs,
     /// `-m^-1 mod 2^64`, the number that makes `t0 + q*m0` divisible by `2^64`.
     n0: u64,
     /// `R mod m`: the number 1 in Montgomery form.
-    pub one: Limbs,
+    pub(crate) one: Limbs,
     /// `R^2 mod m`: what [`Modulus::to_mont`] multiplies by.
     r2: Limbs,
     /// `m - 2`, the exponent of the inverse (Fermat).
@@ -273,7 +291,7 @@ impl Modulus {
         assert!(m[0].wrapping_mul(n0) == u64::MAX, "n0 is not -1/m mod 2^64");
         let mut x = [1, 0, 0, 0];
         let mut one = x;
-        let mut i = 0;
+        let mut i = 0usize;
         while i < 512 {
             // x = 2x mod m
             let (s, c) = add_raw(&x, &x);
@@ -298,27 +316,18 @@ impl Modulus {
         add(a, b, &self.m)
     }
 
-    /// `a - b` for `a, b < m`.
-    pub(crate) const fn sub(&self, a: &Limbs, b: &Limbs) -> Limbs {
-        sub(a, b, &self.m)
-    }
-
-    /// `-a` for `a < m`: 0 for 0, else `m - a`. (Only the tests need it.)
-    #[cfg(test)]
-    pub(crate) const fn neg(&self, a: &Limbs) -> Limbs {
-        self.sub(&[0; 4], a)
-    }
-
     /// The Montgomery product `a * b / R mod m`, for `a < m` and any `b < 2^256`.
     /// The module doc argues every step.
     #[inline(always)]
     pub(crate) const fn mul(&self, a: &Limbs, b: &Limbs) -> Limbs {
+        // What the theorem about `mul` requires (`mont/specs`).
+        debug_assert!(lt(a, &self.m) == 1, "the first factor must be below m");
         mul(a, b, &self.m, self.n0)
     }
 
     /// `x * R mod m` for any `x < 2^256`.
     pub(crate) const fn to_mont(&self, x: &Limbs) -> Limbs {
-        self.mul(x, &self.r2)
+        self.mul(&self.r2, x)
     }
 
     /// The `x < m` with `x * R = h mod m`, for `h < m`.
@@ -333,14 +342,19 @@ impl Modulus {
     pub(crate) fn pow(&self, a: &Limbs, e: &Limbs) -> Limbs {
         // a^0 to a^15, for four bits of the exponent at a time.
         let mut powers = [self.one; 16];
-        for i in 1..16 {
+        let mut i = 1usize;
+        while i < 16 {
             powers[i] = self.mul(&powers[i - 1], a);
+            i += 1;
         }
         let mut r = self.one;
-        for window in (0..64).rev() {
-            for _ in 0..4 {
-                r = self.mul(&r, &r);
-            }
+        let mut window = 64usize;
+        while window > 0 {
+            window -= 1;
+            r = self.mul(&r, &r);
+            r = self.mul(&r, &r);
+            r = self.mul(&r, &r);
+            r = self.mul(&r, &r);
             let digit = (e[window / 16] >> (4 * (window % 16))) & 15;
             if digit != 0 {
                 r = self.mul(&r, &powers[digit as usize]);
@@ -349,7 +363,7 @@ impl Modulus {
         r
     }
 
-    /// `1/a` as `a^(m-2)` (Fermat; `m` is prime), and 0 for 0.
+    /// `a^(m-2)`, and 0 for 0. For a prime `m` that is `1/a` (Fermat).
     pub(crate) fn inv(&self, a: &Limbs) -> Limbs {
         self.pow(a, &self.m_minus_2)
     }
@@ -357,6 +371,21 @@ impl Modulus {
     /// `x mod m` for any `x < 2^256`, by one subtraction (`m > 2^255`).
     pub(crate) const fn reduce_once(&self, x: &Limbs) -> Limbs {
         final_subtract(x, 0, &self.m)
+    }
+}
+// END mont/src/mont.rt
+
+impl Modulus {
+    /// `a - b` for `a, b < m`. (Only the tests need it: `p256` calls the proved `sub` itself.)
+    #[cfg(test)]
+    pub(crate) const fn sub(&self, a: &Limbs, b: &Limbs) -> Limbs {
+        sub(a, b, &self.m)
+    }
+
+    /// `-a` for `a < m`: 0 for 0, else `m - a`. (Only the tests need it.)
+    #[cfg(test)]
+    pub(crate) const fn neg(&self, a: &Limbs) -> Limbs {
+        self.sub(&[0; 4], a)
     }
 }
 
@@ -555,6 +584,8 @@ mod tests {
             }
             // 1 in Montgomery form.
             assert_eq!(m.to_mont(&[1, 0, 0, 0]), m.one);
+            let top = [u64::MAX; 4];
+            assert_eq!(m.from_mont(&m.to_mont(&top)), m.reduce_once(&top), "{name} to_mont, the largest");
             assert_eq!(m.from_mont(&m.one), [1, 0, 0, 0]);
         }
     }

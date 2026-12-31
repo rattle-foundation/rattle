@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌
+from Rattle.alloc.specs.Lists use concat
+from Rattle.alloc.specs.Vec use All
+from Rattle.t16_vec_into_flattened_right.crate.given use into_flattened-given
+from native.List use length
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub into_flattened {𝓁} : (g : _) → into_flattened-given {𝓁, _} g
+into_flattened g = record {
+  loop-array = λ now.
+      (now.all ++ concat (λ row. row) now.array-iterator ≡ concat (λ row. row) now.args.rows)
+      × (length now.all + length now.array-iterator * g.N ≡ length now.args.rows * g.N)
+      × All {0} now.array-iterator (λ row. length row ≡ g.N);
+  loop-element = λ now.
+      (now.all ++ now.element-iterator ≡ now.all-initial ++ now.element-iterator-initial)
+      × (length now.all + length now.element-iterator ≡ length now.all-initial + g.N);
+}

@@ -137,8 +137,8 @@ pub(crate) fn normalize_host(host: &str) -> String {
 /// A pool of idle connections, with limits and a clock. The idle list is
 /// behind a `Mutex`, so `send` takes `&self` and any number of threads can
 /// send through one shared pool at the same time; the lock is held only
-/// while the idle list changes, never while connecting, writing, reading
-/// or peeking.
+/// while the idle list changes, never while connecting, writing, reading,
+/// peeking or closing.
 pub struct Pool<C: Clock> {
     clock: C,
     limits: Limits,
@@ -236,7 +236,10 @@ impl<C: Clock> Pool<C> {
 
     /// Drops the idle connections that have been idle longer than the limit.
     fn reap(&self, now: Instant) {
-        self.lock_idle().retain(|idle| now.saturating_duration_since(idle.since) <= self.limits.idle);
+        let mut idle = self.lock_idle();
+        let old: Vec<Idle> = idle.extract_if(.., |idle| now.saturating_duration_since(idle.since) > self.limits.idle).collect();
+        drop(idle); // closing a secure connection writes to its socket
+        drop(old);
     }
 
     /// Takes an idle connection with `key`, if the pool has one that has not been idle too long and is
@@ -273,6 +276,8 @@ impl<C: Clock> Pool<C> {
         // The clock is read before the lock: the lock is held only while
         // the idle list changes.
         let since = self.clock.now();
+        // What is given up (declared before the lock, so that it is dropped after it).
+        let mut old = Vec::new();
         let mut idle = self.lock_idle();
         let per_host = idle.iter().filter(|idle| idle.key.same_host(&key)).count();
         if per_host >= self.limits.per_host {
@@ -284,9 +289,7 @@ impl<C: Clock> Pool<C> {
                 .min_by(|(_, a), (_, b)| a.since.cmp(&b.since))
                 .map(|(index, _)| index);
             match oldest {
-                Some(index) => {
-                    idle.remove(index);
-                }
+                Some(index) => old.push(idle.remove(index)),
                 None => return,
             }
         }
@@ -297,13 +300,45 @@ impl<C: Clock> Pool<C> {
                 .min_by(|(_, a), (_, b)| a.since.cmp(&b.since))
                 .map(|(index, _)| index);
             if let Some(index) = oldest {
-                idle.remove(index);
+                old.push(idle.remove(index));
             }
         }
         if idle.len() >= self.limits.total {
             return; // still full (a `total` of 0 leaves no room at all)
         }
         idle.push(Idle { conn, key, since });
+    }
+}
+
+/// Where the tests look whether the pool is free as a connection is closed.
+#[cfg(test)]
+pub(crate) mod seam {
+    use super::{Pool, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static WATCHED: Cell<Option<&'static Pool<System>>> = const { Cell::new(None) };
+        static SEEN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    /// From here to `stop`, each connection that this thread closes is counted against `pool`.
+    pub(crate) fn watch(pool: &'static Pool<System>) {
+        SEEN.set((0, 0));
+        WATCHED.set(Some(pool));
+    }
+
+    /// How many were closed, and how many of them while the lock of the pool was free.
+    pub(crate) fn stop() -> (usize, usize) {
+        WATCHED.set(None);
+        SEEN.get()
+    }
+
+    pub(crate) fn closing() {
+        if let Some(pool) = WATCHED.get() {
+            let free = usize::from(pool.idle.try_lock().is_ok());
+            let (closed, of_them_free) = SEEN.get();
+            SEEN.set((closed + 1, of_them_free + free));
+        }
     }
 }
 

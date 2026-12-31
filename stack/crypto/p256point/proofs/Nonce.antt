@@ -1,0 +1,235 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The nonce of RFC 6979 (src/nonce.rt).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Nonce ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from Rattle.hmac.specs use hmac
+from Rattle.p256point.crate.proofs.Bytes use element-bytes
+from Rattle.p256point.crate.needs use
+    nonce-nonce_mac_refused-returns-goal, nonce-nonce_mac_seed-returns-goal, nonce-nonce_mac-returns-goal,
+    nonce-nonce_seed-returns-goal, nonce-sign_digest-returns-clause-accepted-goal,
+    nonce-sign_digest-returns-clause-nonce-goal, nonce-sign_rfc6979-returns-then-ok-goal,
+    nonce-sign_rfc6979-tries-init-goal, nonce-sign_rfc6979-tries-preserved-goal
+from Rattle.p256point.crate.proofs.Signed use signed-accepted
+from Rattle.p256point.specs use
+    accepted_by, accepts, base_mul, before, big_endian, bytes_of, candidate, coordinates, draw, hm, is_scalar, matches, order,
+    outcome, point_add, refused_below, reject, s_inverse, scalar_mul, seed, sig_r, sig_s, signed_by, signed_digest,
+    signs, u1, u2, value
+from RattleGenerated.Prelude use Bool, false, true
+from Prim.Native.Nat use suc, zero, ℕ, min, ◌%◌, ◌*◌, ◌+◌, ◌<◌
+from native.List use drop, length, replicate, set, take
+from native.Nat use mod-mod, mul-mod, suc_inj
+from native.List use length-append, take-take
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub nonce-nonce_mac-returns {𝓁} : nonce-nonce_mac-returns-goal {𝓁}
+unfolding hm
+nonce-nonce_mac-returns known = grind (auto, with_lists, known.hmac_sha256.ensures.value)
+
+pub nonce-nonce_mac_refused-returns {𝓁} : nonce-nonce_mac_refused-returns-goal {𝓁}
+unfolding hm replicate
+nonce-nonce_mac_refused-returns known =
+    let message : known.borrow-checked_subslice.new ≡ known.args.v.now ++ [ 0 ] =
+      known.checked_subslice.ensures.picks.1
+      ∙ ap (λ u. u ++ drop 32 (replicate 33 0)) known.copy_from_slice.ensures.value in
+    known.hmac_sha256.ensures.value ∙ ap (hm known.args.key.now) message
+
+-- ---- the message of steps d and f
+
+set-behind : (a b : List ℕ) (n old t : ℕ) → length a ≡ n → set (a ++ old ∷ b) n t ≡ a ++ t ∷ b
+set-behind [] b zero old t len = refl
+set-behind [] b (suc n) old t len = let no : ⊥ = omega in absurd no
+set-behind (x ∷ a) b zero old t len = let no : ⊥ = omega in absurd no
+set-behind (x ∷ a) b (suc n) old t len = ap (λ l. x ∷ l) (set-behind a b n old t (suc_inj len))
+
+take-front : (a b : List ℕ) (n : ℕ) → length a ≡ n → take n (a ++ b) ≡ a
+take-front [] b zero len = refl
+take-front [] b (suc n) len = let no : ⊥ = omega in absurd no
+take-front (x ∷ a) b zero len = let no : ⊥ = omega in absurd no
+take-front (x ∷ a) b (suc n) len = ap (λ l. x ∷ l) (take-front a b n (suc_inj len))
+
+take-take-front : (a b : List ℕ) (n more : ℕ) → length a ≡ n → take n (take (n + more) (a ++ b)) ≡ a
+take-take-front a b n more len =
+    let m : min n (n + more) ≡ n = omega in
+    take-take n (n + more) (a ++ b) ∙ ap (λ k. take k (a ++ b)) m ∙ take-front a b n len
+
+pub nonce-nonce_mac_seed-returns {𝓁} : nonce-nonce_mac_seed-returns-goal {𝓁}
+unfolding hm replicate
+nonce-nonce_mac_seed-returns known =
+    let v = known.args.v.now in
+    let t = known.args.tag in
+    let x = known.args.x.now in
+    let h = known.args.h.now in
+    let lv : length v ≡ 32 = known.ranges.v-length in
+    let lx : length x ≡ 32 = known.ranges.x-length in
+    let first : known.borrow-checked_subslice.new ≡ v ++ drop 32 (replicate 97 0) =
+      known.checked_subslice.ensures.picks.1
+      ∙ ap (λ u. u ++ drop 32 (replicate 97 0)) known.copy_from_slice.ensures.value in
+    let front = v ++ t ∷ [] in
+    let tagged : set known.borrow-checked_subslice.new 32 t ≡ front ++ replicate 64 0 =
+      ap (λ u. set u 32 t) first
+      ∙ set-behind v (replicate 64 0) 32 0 t lv
+      ∙ sym (append_assoc v (t ∷ []) (replicate 64 0)) in
+    let lfront : length front ≡ 33 = length-append v (t ∷ []) ∙ (omega only (lv)) in
+    let rest = drop 65 (set known.borrow-checked_subslice.new 32 t) in
+    let second : known.borrow-checked_subslice-2.new ≡ front ++ x ++ rest =
+      known.checked_subslice-2.ensures.picks.1
+      ∙ ap (λ u. u ++ rest)
+          (ap₂ ◌++◌ (ap (λ u. take 33 (take 65 u)) tagged ∙ take-take-front front (replicate 64 0) 33 32 lfront)
+            known.copy_from_slice-2.ensures.value) in
+    let both = front ++ x in
+    let lboth : length both ≡ 65 = length-append front x ∙ (omega only (lfront, lx)) in
+    let third : take 65 known.borrow-checked_subslice-2.new ≡ both =
+      ap (take 65) second ∙ take-front both rest 65 lboth in
+    let message : known.borrow-checked_subslice-3.new ≡ v ++ t ∷ [] ++ x ++ h =
+      known.checked_subslice-3.ensures.picks.1
+      ∙ ap₂ ◌++◌ third known.copy_from_slice-3.ensures.value in
+    known.hmac_sha256.ensures.value ∙ ap (hm known.args.key.now) message
+
+pub nonce-nonce_seed-returns {𝓁} : nonce-nonce_seed-returns-goal {𝓁}
+unfolding seed hm
+nonce-nonce_seed-returns known =
+    grind (append-nil, append_assoc, known.nonce_mac_seed-k.ensures.value, known.nonce_mac-v.ensures.value,
+        known.nonce_mac_seed-k-2.ensures.value, known.nonce_mac-v-2.ensures.value)
+
+-- ---- the loop
+
+-- What is refused below n, and candidate n too, is refused below n + 1.
+pub refused-next : (d z : ℕ) (x h : List ℕ) (n : ℕ) → refused_below d z x h n
+    → (signs d z (candidate x h n) → ⊥) → refused_below d z x h (suc n)
+refused-next d z x h n earlier this m less =
+    let cases : (m < n) ⊎ (m ≡ n) = omega in
+    elim cases [
+        inl below ↦ earlier m below
+      | inr same ↦ subst (λ k. signs d z (candidate x h k) → ⊥) (sym same) this
+    ]
+
+pub nonce-sign_rfc6979-tries-init {𝓁} : nonce-sign_rfc6979-tries-init-goal {𝓁}
+nonce-sign_rfc6979-tries-init known =
+    let started = known.nonce_seed-k.ensures.value in
+    let none : refused_below (value known.args.d.now) (value known.args.z.now) known.args.x.now known.args.h.now 0 =
+      λ m less. let no : ⊥ = omega in absurd no in
+    (0, ap (λ s. s.0) started, ap (λ s. s.1) started, none)
+
+pub outcome-false : (b : Bool) (says result : Type 0) → b ≡ false → outcome b says result → says → ⊥
+outcome-false false _ _ _ refused = refused
+outcome-false true _ _ wrong _ = let no : ⊥ = grind_qf only (wrong) in absurd no
+
+pub outcome-true : (b : Bool) (says result : Type 0) → b ≡ true → outcome b says result → says × result
+outcome-true true _ _ _ answer = answer
+outcome-true false _ _ wrong _ = let no : ⊥ = grind_qf only (wrong) in absurd no
+
+pub nonce-sign_rfc6979-tries-preserved {𝓁} : nonce-sign_rfc6979-tries-preserved-goal {𝓁}
+unfolding hm
+nonce-sign_rfc6979-tries-preserved known =
+    let x = known.args.x.now in
+    let h = known.args.h.now in
+    let at = known.tries.invariant in
+    let n = at.0 in
+    let k = known.tries.k in
+    let v = known.tries.v in
+    let v1 = known.nonce_mac-v.result in
+    let k2 = known.nonce_mac_refused-k.result in
+    let v2 = known.nonce_mac-v-2.result in
+    let first : v1 ≡ hmac k v = grind (append-nil, append_assoc, known.nonce_mac-v.ensures.value) in
+    let drawn : v1 ≡ (draw (before x h n)).1 =
+        first ∙ ap (λ a. hmac a v) at.1 ∙ ap (λ b. hmac (before x h n).0 b) at.2 in
+    let same : value known.from_be_bytes-candidate.result ≡ candidate x h n =
+        known.from_be_bytes-candidate.ensures.value ∙ ap big_endian drawn in
+    let skipped : signs (value known.args.d.now) (value known.args.z.now) (candidate x h n) → ⊥ =
+        subst (λ c. signs (value known.args.d.now) (value known.args.z.now) c → ⊥) same
+            (outcome-false _ _ _ known.if-ok.is known.sign_with_k-ok.ensures.value) in
+    let key : k2 ≡ hmac k (v1 ++ [ 0 ]) = grind (append-nil, append_assoc, known.nonce_mac_refused-k.ensures.value) in
+    let next-v : v2 ≡ hmac k2 v1 = grind (append-nil, append_assoc, known.nonce_mac-v-2.ensures.value) in
+    let new-k : k2 ≡ (before x h (suc n)).0 =
+        key ∙ ap (λ a. hmac a (v1 ++ [ 0 ])) at.1 ∙ ap (λ b. hmac (before x h n).0 (b ++ [ 0 ])) drawn in
+    let new-v : v2 ≡ (before x h (suc n)).1 =
+        next-v ∙ ap (λ a. hmac a v1) new-k ∙ ap (λ b. hmac (before x h (suc n)).0 b) drawn in
+    (suc n, new-k, new-v, refused-next (value known.args.d.now) (value known.args.z.now) x h n at.3 skipped)
+
+pub nonce-sign_rfc6979-returns-then-ok {𝓁} : nonce-sign_rfc6979-returns-then-ok-goal {𝓁}
+unfolding hm
+nonce-sign_rfc6979-returns-then-ok known =
+    let x = known.args.x.now in
+    let h = known.args.h.now in
+    let d = value known.args.d.now in
+    let z = value known.args.z.now in
+    let at = known.tries.invariant in
+    let n = at.0 in
+    let k = known.tries.k in
+    let v = known.tries.v in
+    let v1 = known.nonce_mac-v.result in
+    let first : v1 ≡ hmac k v = grind (append-nil, append_assoc, known.nonce_mac-v.ensures.value) in
+    let drawn : v1 ≡ (draw (before x h n)).1 =
+        first ∙ ap (λ a. hmac a v) at.1 ∙ ap (λ b. hmac (before x h n).0 b) at.2 in
+    let same : value known.from_be_bytes-candidate.result ≡ candidate x h n =
+        known.from_be_bytes-candidate.ensures.value ∙ ap big_endian drawn in
+    let made = outcome-true _ _ _ known.if-ok.is known.sign_with_k-ok.ensures.value in
+    let r = big_endian known.sign_with_k-ok.result.1 in
+    let s = big_endian known.sign_with_k-ok.result.2 in
+    let moved = subst (λ c. signs d z c × (r ≡ sig_r c) × (s ≡ sig_s d z c)) same (made.0, made.1.0, made.1.1) in
+    (n, at.3, moved.0, moved.1, moved.2)
+
+-- ---- the signature of a digest
+
+-- verify takes the digest as a number e, and only e mod n counts in u1.
+pub u1-reduced : (e s : ℕ) → u1 (e % order) s ≡ u1 e s
+u1-reduced e s =
+    mul-mod (e % order) (s_inverse s) order
+    ∙ ap (λ a. a * (s_inverse s % order) % order) (mod-mod e order)
+    ∙ sym (mul-mod e (s_inverse s) order)
+
+pub accepted-signed : (d e r s : ℕ) → is_scalar order d → signed_digest d e r s → accepted_by d e r s
+accepted-signed d e r s key made =
+    let x = bytes_of 32 d in
+    let h = bytes_of 32 (e % order) in
+    let by = made in
+    let n = by.0 in
+    let k = candidate x h n in
+    let found = signed-accepted d (e % order) k key by.2 in
+    let X = found.0 in
+    let Y = found.1 in
+    let Q = coordinates X Y 1 in
+    let reduced : accepts (e % order) (sig_r k) (sig_s d (e % order) k) Q = found.4 in
+    let whole : accepts e (sig_r k) (sig_s d (e % order) k) Q =
+        subst (λ a. is_scalar order (sig_r k) × is_scalar order (sig_s d (e % order) k)
+                × matches (point_add (base_mul a) (scalar_mul Q (u2 (sig_r k) (sig_s d (e % order) k)))) (sig_r k))
+            (u1-reduced e (sig_s d (e % order) k)) reduced in
+    let as-r : accepts e r (sig_s d (e % order) k) Q = subst (λ a. accepts e a (sig_s d (e % order) k) Q) (sym by.3) whole in
+    let as-s : accepts e r s Q = subst (λ a. accepts e r a Q) (sym by.4) as-r in
+    (X, Y, found.2, found.3, as-s)
+
+sign-nonce : (d e r s : ℕ) (x h : List ℕ) → x ≡ bytes_of 32 d → (z : ℕ) → z ≡ e % order → h ≡ bytes_of 32 z
+    → signed_by d z x h r s → signed_digest d e r s
+sign-nonce d e r s x h x-is z reduced h-is made =
+    let h-is-e : h ≡ bytes_of 32 (e % order) = h-is ∙ ap (bytes_of 32) reduced in
+    subst (λ a. signed_by d (e % order) a (bytes_of 32 (e % order)) r s) x-is
+        (subst (λ b. signed_by d (e % order) x b r s) h-is-e
+            (subst (λ c. signed_by d c x h r s) reduced made))
+
+pub nonce-sign_digest-returns-clause-nonce {𝓁} : nonce-sign_digest-returns-clause-nonce-goal {𝓁}
+nonce-sign_digest-returns-clause-nonce known =
+    let z = value known.reduce_once-z.result in
+    let e = big_endian known.args.h1.now in
+    let reduced : z ≡ e % order =
+        known.reduce_once-z.ensures.value
+        ∙ ap (λ a. a % value known.args.n.now.m) known.from_be_bytes.ensures.value
+        ∙ ap (λ m. e % m) known.requires.order in
+    let h-bytes : known.to_be_bytes-h.result ≡ bytes_of 32 z =
+        element-bytes known.to_be_bytes-h.result z known.to_be_bytes-h.range-length known.to_be_bytes-h.range-items
+            known.to_be_bytes-h.ensures.value in
+    sign-nonce (value known.args.d.now) e (big_endian known.sign_rfc6979.result.0)
+        (big_endian known.sign_rfc6979.result.1) known.write_scalar-x.result known.to_be_bytes-h.result
+        known.write_scalar-x.ensures.canonical z reduced h-bytes known.sign_rfc6979.ensures.value
+
+pub nonce-sign_digest-returns-clause-accepted {𝓁} : nonce-sign_digest-returns-clause-accepted-goal {𝓁}
+nonce-sign_digest-returns-clause-accepted known =
+    accepted-signed (value known.args.d.now) (big_endian known.args.h1.now)
+        (big_endian known.sign_rfc6979.result.0) (big_endian known.sign_rfc6979.result.1)
+        known.requires.private_key (nonce-sign_digest-returns-clause-nonce known)

@@ -50,3 +50,24 @@ program_test(
     root = "once_local.rs",
     deps = ["//library/std"],
 )
+
+# They read /proc.
+program_test(
+    name = "naming",
+    srcs = ["naming.rs"],
+    interpret = False,
+    output = "naming.stdout",
+    root = "naming.rs",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "naming_nul",
+    srcs = ["naming_nul.rs"],
+    interpret = False,
+    root = "naming_nul.rs",
+    status = 132,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = ["//library/std"],
+)

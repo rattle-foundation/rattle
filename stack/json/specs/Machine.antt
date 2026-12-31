@@ -1,0 +1,230 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from RattleGenerated.Prelude use None, Option, Some
+from std.Path use ◌≡◌
+from std.List use reverse
+from Rattle.scan.types use
+    After, Array, Close, Colon, End, Expect, False, First, FirstKey, Member, Null, Number, Object, Refused, Text, Token,
+    True, Value
+
+-- An automaton that reads one byte at a time. It is no part of the claim: `proofs/` shows that it accepts exactly the
+-- texts of the grammar, and that the code takes its steps.
+
+pub data Mode : Type 0 where
+  -- between tokens
+  m_value : Mode
+  m_first : Mode
+  m_first_key : Mode
+  m_key : Mode
+  m_colon : Mode
+  m_after : Mode
+  -- in `true`, `false` or `null`: the bytes that are still to come
+  m_word : List ℕ → Mode
+  -- in a string: `key` tells whether it is a key of an object
+  m_string : Bool → Mode
+  m_escape : Bool → Mode
+  m_u : Bool → Mode
+  m_hex : Bool → ℕ → Mode
+  m_dee : Bool → Mode
+  m_high : Bool → ℕ → Mode
+  m_low_solidus : Bool → Mode
+  m_low_u : Bool → Mode
+  m_low_dee : Bool → Mode
+  m_low_second : Bool → Mode
+  -- in a number
+  m_minus : Mode
+  m_zero : Mode
+  m_int : Mode
+  m_point : Mode
+  m_fraction : Mode
+  m_e : Mode
+  m_sign : Mode
+  m_exponent : Mode
+  m_stop : Mode
+
+-- The mode and the open arrays and objects, the innermost first: `true` is an object.
+abbrev pub Cfg : Type 0
+Cfg = Mode × List Bool
+
+abbrev pub limit : ℕ
+limit = 128
+
+abbrev pub is_ws : ℕ → Bool
+is_ws b = cond (eqb b 32) true (cond (eqb b 9) true (cond (eqb b 10) true (eqb b 13)))
+
+abbrev pub within : ℕ → ℕ → ℕ → Bool
+within low high b = cond (leb low b) (leb b high) false
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = within 48 57 b
+
+abbrev pub is_19 : ℕ → Bool
+is_19 b = within 49 57 b
+
+abbrev pub is_hex : ℕ → Bool
+is_hex b = cond (within 48 57 b) true (cond (within 65 70 b) true (within 97 102 b))
+
+abbrev pub is_dee : ℕ → Bool
+is_dee b = cond (eqb b 68) true (eqb b 100)
+
+abbrev pub is_octal : ℕ → Bool
+is_octal b = within 48 55 b
+
+abbrev pub is_high : ℕ → Bool
+is_high b = cond (within 56 57 b) true (cond (within 65 66 b) true (within 97 98 b))
+
+abbrev pub is_low : ℕ → Bool
+is_low b = cond (within 67 70 b) true (within 99 102 b)
+
+abbrev pub is_short : ℕ → Bool
+is_short b =
+    cond (eqb b 34) true (cond (eqb b 92) true (cond (eqb b 47) true (cond (eqb b 98) true (cond (eqb b 102) true
+      (cond (eqb b 110) true (cond (eqb b 114) true (eqb b 116)))))))
+
+abbrev pub is_e : ℕ → Bool
+is_e b = cond (eqb b 101) true (eqb b 69)
+
+abbrev pub stop : Cfg
+stop = (m_stop, [])
+
+abbrev pub ended : Bool → Mode
+ended key = cond key m_colon m_after
+
+abbrev pub step_value : List Bool → ℕ → Cfg
+step_value k b =
+    cond (is_ws b) (m_value, k)
+    (cond (eqb b 34) (m_string false, k)
+    (cond (eqb b 45) (m_minus, k)
+    (cond (eqb b 48) (m_zero, k)
+    (cond (is_19 b) (m_int, k)
+    (cond (eqb b 116) (m_word [ 114, 117, 101 ], k)
+    (cond (eqb b 102) (m_word [ 97, 108, 115, 101 ], k)
+    (cond (eqb b 110) (m_word [ 117, 108, 108 ], k)
+    (cond (eqb b 91) (cond (ltb (length k) limit) (m_first, false ∷ k) stop)
+    (cond (eqb b 123) (cond (ltb (length k) limit) (m_first_key, true ∷ k) stop)
+    stop)))))))))
+
+abbrev pub step_key : List Bool → ℕ → Cfg
+step_key k b = cond (is_ws b) (m_key, k) (cond (eqb b 34) (m_string true, k) stop)
+
+abbrev pub step_close : Bool → List Bool → Cfg
+step_close _ [] = stop
+step_close object (top ∷ rest) = cond top (cond object (m_after, rest) stop) (cond object stop (m_after, rest))
+
+abbrev pub step_comma : List Bool → Cfg
+step_comma [] = stop
+step_comma (top ∷ rest) = cond top (m_key, top ∷ rest) (m_value, top ∷ rest)
+
+abbrev pub step_after : List Bool → ℕ → Cfg
+step_after k b =
+    cond (is_ws b) (m_after, k)
+    (cond (eqb b 44) (step_comma k)
+    (cond (eqb b 93) (step_close false k)
+    (cond (eqb b 125) (step_close true k)
+    stop)))
+
+abbrev pub step : Mode → List Bool → ℕ → Cfg
+step m_value k b = step_value k b
+step m_first k b = cond (is_ws b) (m_first, k) (cond (eqb b 93) (step_close false k) (step_value k b))
+step m_first_key k b = cond (is_ws b) (m_first_key, k) (cond (eqb b 125) (step_close true k) (step_key k b))
+step m_key k b = step_key k b
+step m_colon k b = cond (is_ws b) (m_colon, k) (cond (eqb b 58) (m_value, k) stop)
+step m_after k b = step_after k b
+step (m_word []) _ _ = stop
+step (m_word (c ∷ [])) k b = cond (eqb b c) (m_after, k) stop
+step (m_word (c ∷ d ∷ rest)) k b = cond (eqb b c) (m_word (d ∷ rest), k) stop
+step (m_string key) k b =
+    cond (eqb b 34) (ended key, k) (cond (eqb b 92) (m_escape key, k) (cond (leb 32 b) (m_string key, k) stop))
+step (m_escape key) k b = cond (eqb b 117) (m_u key, k) (cond (is_short b) (m_string key, k) stop)
+step (m_u key) k b = cond (is_dee b) (m_dee key, k) (cond (is_hex b) (m_hex key 3, k) stop)
+step (m_hex _ zero) _ _ = stop
+step (m_hex key (suc zero)) k b = cond (is_hex b) (m_string key, k) stop
+step (m_hex key (suc (suc n))) k b = cond (is_hex b) (m_hex key (suc n), k) stop
+step (m_dee key) k b = cond (is_octal b) (m_hex key 2, k) (cond (is_high b) (m_high key 2, k) stop)
+step (m_high _ zero) _ _ = stop
+step (m_high key (suc zero)) k b = cond (is_hex b) (m_low_solidus key, k) stop
+step (m_high key (suc (suc n))) k b = cond (is_hex b) (m_high key (suc n), k) stop
+step (m_low_solidus key) k b = cond (eqb b 92) (m_low_u key, k) stop
+step (m_low_u key) k b = cond (eqb b 117) (m_low_dee key, k) stop
+step (m_low_dee key) k b = cond (is_dee b) (m_low_second key, k) stop
+step (m_low_second key) k b = cond (is_low b) (m_hex key 2, k) stop
+step m_minus k b = cond (eqb b 48) (m_zero, k) (cond (is_19 b) (m_int, k) stop)
+step m_zero k b = cond (eqb b 46) (m_point, k) (cond (is_e b) (m_e, k) (step_after k b))
+step m_int k b = cond (is_digit b) (m_int, k) (cond (eqb b 46) (m_point, k) (cond (is_e b) (m_e, k) (step_after k b)))
+step m_point k b = cond (is_digit b) (m_fraction, k) stop
+step m_fraction k b = cond (is_digit b) (m_fraction, k) (cond (is_e b) (m_e, k) (step_after k b))
+step m_e k b = cond (eqb b 43) (m_sign, k) (cond (eqb b 45) (m_sign, k) (cond (is_digit b) (m_exponent, k) stop))
+step m_sign k b = cond (is_digit b) (m_exponent, k) stop
+step m_exponent k b = cond (is_digit b) (m_exponent, k) (step_after k b)
+step m_stop _ _ = stop
+
+-- Whether the text may end here.
+abbrev pub final : Mode → List Bool → Bool
+final m_after [] = true
+final m_zero [] = true
+final m_int [] = true
+final m_fraction [] = true
+final m_exponent [] = true
+final _ _ = false
+
+abbrev pub run : List ℕ → Cfg → Bool
+run [] c = final c.0 c.1
+run (b ∷ rest) c = run rest (step c.0 c.1 b)
+
+-- What the clauses of the code say with the automaton's words.
+
+-- Modes that white space leaves as they are.
+abbrev pub Skips : Mode → Type 0
+Skips m = (b : ℕ) (k : List Bool) → is_ws b ≡ true → step m k b ≡ (m, k)
+
+-- Modes that a digit leaves as they are.
+abbrev pub Stays : Mode → Type 0
+Stays m = (b : ℕ) (k : List Bool) → is_digit b ≡ true → step m k b ≡ (m, k)
+
+-- Whether the first `n` bytes are there and are hexadecimal digits.
+abbrev pub hexes : ℕ → List ℕ → Bool
+hexes zero _ = true
+hexes (suc _) [] = false
+hexes (suc n) (b ∷ rest) = cond (is_hex b) (hexes n rest) false
+
+abbrev pub starts : List ℕ → List ℕ → Bool
+starts [] _ = true
+starts (_ ∷ _) [] = false
+starts (a ∷ word) (b ∷ rest) = cond (eqb b a) (starts word rest) false
+
+abbrev pub starts_number : Option ℕ → Bool
+starts_number None = false
+starts_number (Some b) = cond (eqb b 45) true (is_digit b)
+
+abbrev pub mode_of : Expect → Mode
+mode_of Value = m_value
+mode_of First = m_first
+mode_of FirstKey = m_first_key
+mode_of Colon = m_colon
+mode_of After = m_after
+
+-- Where the automaton stands when a scanner does: its stack has the innermost first.
+abbrev pub cfg : Expect → List Bool → Cfg
+cfg expect stack = (mode_of expect, reverse stack)
+
+-- A token that was read: the automaton goes from `from` to `to` over it.
+abbrev pub Goes : Bool → Bool → ℕ → ℕ → ℕ → Type 0
+Goes before after from to size = (before ≡ after) × (from < to) × (to ≤ size)
+
+-- What a token says: `before` is whether the text is accepted from where it was read, `after` from where the
+-- reading stands then.
+abbrev pub Told : Token → Bool → Bool → ℕ → ℕ → ℕ → Type 0
+Told (Refused _) before _ _ _ _ = before ≡ false
+Told End before _ _ _ _ = before ≡ true
+Told Null before after from to size = Goes before after from to size
+Told True before after from to size = Goes before after from to size
+Told False before after from to size = Goes before after from to size
+Told (Number _ _) before after from to size = Goes before after from to size
+Told (Text _ _ _) before after from to size = Goes before after from to size
+Told (Member _ _ _) before after from to size = Goes before after from to size
+Told Array before after from to size = Goes before after from to size
+Told Object before after from to size = Goes before after from to size
+Told Close before after from to size = Goes before after from to size

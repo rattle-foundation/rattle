@@ -103,6 +103,7 @@ examples = [
   ("landlock_restrict_self", [ narrow 3, narrow 7 ], [ (1, 8) ]),
   ("capset", [ a, b ], [ (0, 0) ]),
   ("setpriority", [ narrow 0, narrow 0, narrow 10 ], [ (0, 1), (1, 7) ]),
+  ("sched_setaffinity", [ narrow 0, narrow 8, a ], [ (0, 1) ]),
   ("msgget", [ narrow 7, narrow 0 ], [ (0, 0), (1, 0x200) ]),
   ("msgsnd", [ narrow 3, a, wide 16, narrow 0, pointer 0x1008 ], [ (4, 0x2000) ]),
   ("msgrcv", [ narrow 3, a, wide 16, wide 1, narrow 0x800, pointer 0x1008 ],

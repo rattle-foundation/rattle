@@ -8,7 +8,7 @@ behind it are in the [FFI README](../compiler/backend/abi/ffi/README.md).
 
 ## Run it
 
-You need the [published Rattle](FIRST-PROOF.md#1-install-rattle), preview 3 or
+You need the [published Rattle](FIRST-PROOF.md#1-install-rattle), 0.1.0 or
 later, on Linux x86-64, with its folder on your `PATH`. You also need Cargo and
 a C compiler. Prove the Rattle function first, then run the Rust program:
 
@@ -16,7 +16,7 @@ a C compiler. Prove the Rattle function first, then run the Rust program:
 $ cd rattle/examples/from-rust/frames
 $ cargo-rattle prove
 ...
-      Proved `frames` (5 steps, 2.1s)
+      Proved `frames` (5 steps, 2.1s) for x86_64-linux
 ...
 $ cd ..
 $ cargo run

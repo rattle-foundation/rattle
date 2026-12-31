@@ -1,5 +1,7 @@
 # lsp
 
+**`cargo rattle` does not build this crate yet** (build it with `rustc`): the compiler's standard library cannot send a command's output into a file, and on Linux has no `CommandExt`.
+
 A language server for Rattle source files, `.rt` and `.rs`. An editor starts
 the `lsp` program and speaks the
 [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
@@ -27,9 +29,10 @@ lsp -- rattle mir src/lib.rt --crate-name hello --output {out} --interface /path
 
 - It runs when typing pauses for 300 ms. A further change stops it and starts
   again.
-- It runs in a copy of the workspace that has the editor's text of each open
-  file, so nothing has to be saved. All other files are links, so the copy is
-  cheap, but a command that writes to one of them writes to your workspace.
+- It runs in a copy of the workspace, or of the window's first folder if it has
+  more than one. The copy has the editor's text of each open file, so nothing has
+  to be saved. All other files are links, so the copy is cheap, but a command that
+  writes to one of them writes to your workspace.
 - `{out}` is a file that is thrown away with the copy.
 - It reads what the compiler prints: `error: MESSAGE` or
   `error[CODE]: MESSAGE`, then ` --> FILE:LINE:COLUMN`.
@@ -40,10 +43,16 @@ Without a command, everything else still works.
 
 ## What it reads
 
-The files below the workspace's folder, and what the editor has open. A request
-about any other path gets no answer, also if a link in the workspace leads
-there. Of an open file outside the workspace, the files beside it are not read.
-Hidden folders, `target`, `node_modules` and links are not searched.
+The files of the workspace, and what the editor has open. The workspace is every
+folder of the editor's window: a file is in it if it is in one of them. A folder
+that is added to the window counts once the server has started again, which the
+extension for VS Code sees to. A request about any other path gets no answer,
+also if a link in the workspace leads there. Of an open file outside the
+workspace, the files beside it are not read.
+So a `mod x;` leads to the file of `x` only if that is in the workspace, or open
+by the path that belongs to the name `x`. Else it leads to itself, also if the
+file is open by another path (through a link, or with other capitals). Hidden
+folders, `target`, `node_modules` and links are not searched.
 
 For a type parameter like `T` in `fn id<T>(x: T) -> T`, it looks in the nearest
 function, impl, trait or type that declares it. Completion offers these parameters
@@ -56,6 +65,8 @@ the place and the reason, as soon as one place is in doubt:
 
 - a field or method of a value, as in `p.x`, whose type only the compiler knows;
 - a name with several declarations, or one that belongs to a trait;
+- a module whose items are in another file, and one around such a module: the file or its folder would need the new
+  name too;
 - a type parameter, or a name that could also mean one;
 - `P { x }`, which is a field and a variable at once, and `"{x}"` in a string;
 - a name that a contract, a proof, a spec, an attribute or a macro's rule has;
@@ -64,9 +75,10 @@ the place and the reason, as soon as one place is in doubt:
 - a file that has the name, but is not UTF-8 or behind a link, which can make it
   part of another crate too;
 - a file longer than 8 MiB, a folder that can't be opened, or more than 20,000
-  files, as nobody can tell whether the name is there;
+  files in a folder of the window, as nobody can tell whether the name is there;
 - a file outside the workspace, or one that the editor has open by another path
-  (through a link, or with other capitals), as its unsaved text could be lost.
+  (through a link, or with other capitals), as its unsaved text could be lost;
+- a file that two folders of the window lead to by different paths.
 
 The answer has the version of each open file, so that the editor can refuse it if
 you have typed since. An editor that can't take versions gets the changes alone.
@@ -82,7 +94,7 @@ Put the command before the check, after `--goals`, and end it with `--` if a che
 lsp --goals cargo rattle prove --message-format json -- rattle mir ...
 ```
 
-- It runs when a file is saved (`.rt`, `.rs` or `.antt`), never while typing, in the workspace's folder, which
+- It runs when a file is saved (`.rt`, `.rs` or `.antt`), never while typing, in the window's first folder, which
   has to be the one with `Rattle.json`. It reads what is on the disk, so unsaved text is not proved.
 - One run at a time: a new save ends the run that is going, and everything that it started, and begins again.
   The command `rattle.goals.stop` (`workspace/executeCommand`) ends it and starts none, and `rattle.goals.run`
@@ -154,8 +166,8 @@ A workspace's settings can't change these three, and the program doesn't start i
 a workspace that you have not trusted. Without a path there is only
 highlighting. The command **Rattle language server: Restart** starts the program
 again after you have built it, and its messages are in the output **Rattle
-language server**. With more than one folder in a window, the first is the
-workspace. A contract's AnTT gets a few colors only.
+language server**. With more than one folder in a window, the check and the proof
+run start in the first. A contract's AnTT gets a few colors only.
 
 ### Editors that take a command
 

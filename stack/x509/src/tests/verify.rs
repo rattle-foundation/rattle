@@ -323,6 +323,40 @@ fn an_rsa_key_below_2048_bits_is_refused() {
 }
 
 #[test]
+fn a_server_key_that_a_handshake_cannot_use_is_refused() {
+    let with_key = |spki: Vec<u8>| {
+        let mut p = pki();
+        let mut parts = Parts::new();
+        parts.issuer = name("Inter");
+        parts.spki = spki;
+        parts.exts = Some(good_server_exts());
+        p.chain[0] = sign(&mut parts, &key(2));
+        check(&p).map(|_| ())
+    };
+    let modulus = |bytes: usize| {
+        let mut m = vec![0x5Bu8; bytes];
+        m[0] = 0xC1;
+        m[bytes - 1] = 0x0D;
+        rsa_spki(&m, &[1, 0, 1])
+    };
+    let unsupported = Err(VerifyError::UnsupportedAlgorithm);
+    assert_eq!(with_key(modulus(128)), unsupported);
+    assert_eq!(with_key(modulus(255)), unsupported);
+    assert_eq!(with_key(modulus(256)), Ok(()));
+    assert_eq!(with_key(modulus(512)), Ok(()));
+    assert_eq!(with_key(modulus(576)), unsupported);
+    assert_eq!(with_key(ec_spki(oid::SECP521R1, 133, 0x04)), unsupported);
+    let ed25519 = seq(&[&alg(oid::ED25519, None), &bits(0, &[1; 32])]);
+    assert_eq!(with_key(ed25519), unsupported);
+    let other = seq(&[&alg(&[0x2A, 0x03, 0x04], None), &bits(0, &[1; 32])]);
+    assert_eq!(with_key(other), unsupported);
+    // The right length, but not a point of the curve.
+    let off_curve = Err(VerifyError::Malformed(Error::BadPublicKey));
+    assert_eq!(with_key(ec_spki(oid::SECP256R1, 65, 0x04)), off_curve);
+    assert_eq!(with_key(ec_spki(oid::SECP384R1, 97, 0x04)), off_curve);
+}
+
+#[test]
 fn an_rsa_exponent_below_65537_is_refused_below_the_anchor() {
     let small: [&[u8]; 4] = [&[3], &[17], &[0x01, 0x01], &[0xFF, 0xFF]];
     let good: [&[u8]; 2] = [&[1, 0, 1], &[1, 0, 3]];

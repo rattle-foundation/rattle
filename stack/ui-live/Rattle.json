@@ -12,6 +12,7 @@
     "http": {"version": "0.1.0", "path": "../http"},
     "ws": {"version": "0.1.0", "path": "../ws"},
     "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
     "client": {"version": "0.1.0", "path": "../client"},
     "compress": {"version": "0.2.0", "path": "../compress"},
     "http2": {"version": "0.1.0", "path": "../http2"},

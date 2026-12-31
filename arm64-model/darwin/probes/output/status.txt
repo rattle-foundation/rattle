@@ -1,0 +1,4 @@
+build probe_syscalls exit=0
+./probe_syscalls exit=0
+build probe_write_abi exit=0
+./probe_write_abi exit=0

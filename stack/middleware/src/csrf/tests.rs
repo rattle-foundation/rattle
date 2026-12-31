@@ -100,7 +100,7 @@ fn without_sec_fetch_site_the_origin_must_have_the_host() {
     let with = |origin: &str| format!("Origin: {origin}\r\n");
     for method in OTHER {
         assert!(passes(&handler, method, &with(SITE)), "{method}");
-        assert!(passes(&handler, method, &with("http://app.example")), "the scheme is not compared, as in Go");
+        assert!(refused(&handler, method, &with("http://app.example")), "plain HTTP is not the app over TLS");
         assert!(passes(&handler, method, &with("https://APP.EXAMPLE")), "host names have no case");
     }
     let answer = send(&handler, "POST", "/x", &with("https://evil.example"));
@@ -356,4 +356,37 @@ fn the_stack_refuses_a_cross_site_post_over_a_real_socket() {
     let get = tcp(address, &format!("GET /hi HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
     assert_eq!(status(&get), "HTTP/1.1 200 OK");
     assert_eq!(ran.load(Ordering::SeqCst), 6);
+}
+
+#[test]
+fn a_plain_http_origin_is_taken_only_from_a_loopback_host_unless_the_app_says_so() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let strict = layer(Config::new()).wrap(counting(&ran));
+    let answer = send(&strict, "POST", "/x", "Origin: http://app.example\r\n");
+    assert_eq!(answer.status, 403);
+    assert_eq!(String::from_utf8(answer.body.clone()).unwrap(), Refusal::PlainHttp.message());
+    assert!(Refusal::PlainHttp.message().contains("csrf::Config::plain_http"));
+    assert!(refused(&strict, "POST", "Origin: HTTP://app.example\r\n"));
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    // A browser that says itself where the page is from covers the scheme.
+    assert!(passes(&strict, "POST", "Sec-Fetch-Site: same-origin\r\nOrigin: http://app.example\r\n"));
+
+    let open = layer(Config::new().plain_http()).wrap(counting(&Arc::default()));
+    assert!(passes(&open, "POST", "Origin: http://app.example\r\n"));
+    assert!(refused(&open, "POST", "Origin: http://evil.example\r\n"));
+
+    let check = |config: Config, host: &str| {
+        let raw = format!("POST /x HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n\r\n");
+        let Ok(Parsed::Done(request, _)) = parse(raw.as_bytes()) else { panic!("not a request: {raw:?}") };
+        layer(config).check(&request)
+    };
+    for host in ["localhost:3000", "127.0.0.1", "127.8.9.1:80", "[::1]:8080"] {
+        assert_eq!(check(Config::new(), host), Ok(()), "{host}");
+    }
+    for host in ["192.168.1.7:3000", "0.0.0.0:3000", "localhost.evil.example", "127.0.0.1.evil.example"] {
+        assert_eq!(check(Config::new(), host), Err(Refusal::PlainHttp), "{host}");
+    }
+    // What is let through anyway stays so.
+    assert!(passes(&layer(Config::new().trust_origin("http://app.example")).wrap(counting(&Arc::default())), "POST", "Origin: http://app.example\r\n"));
+    assert_eq!(send(&layer(Config::new().exempt_path("/x")).wrap(counting(&Arc::default())), "POST", "/x", "Origin: http://app.example\r\n").status, 200);
 }

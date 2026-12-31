@@ -1,0 +1,26 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from Rattle.ledger.specs use total
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, Some, None, ◌≡◌
+from native.List use elements, get_elem?, set
+
+-- Writing one balance changes the sum by the difference.
+pub total-set : (xs : List ℕ) (i a v : ℕ) → get_elem? xs i ≡ Some a → total (set xs i v) + a ≡ total xs + v
+total-set [] _ _ _ found = grind (found)
+total-set (x ∷ rest) zero a v found = grind (found)
+total-set (x ∷ rest) (suc i) a v found = grind (total-set rest i a v found)
+
+-- Writing a balance and then writing the old one back changes nothing.
+pub set-back : (xs : List ℕ) (i a v : ℕ) → get_elem? xs i ≡ Some a → set (set xs i v) i a ≡ xs
+set-back [] _ _ _ found = grind (found)
+set-back (x ∷ rest) zero a v found = grind (found)
+set-back (x ∷ rest) (suc i) a v found = grind (set-back rest i a v found)
+
+-- One balance is at most the sum.
+pub total-ge : (xs : List ℕ) (i a : ℕ) → get_elem? xs i ≡ Some a → a ≤ total xs
+total-ge [] _ _ found = grind (found)
+total-ge (x ∷ rest) zero a found = grind (found)
+total-ge (x ∷ rest) (suc i) a found = grind (total-ge rest i a found)
+
+pub ruleset default_tactic = (auto, elements, at_set_same, at_set_other, total-set, total-ge, set-back)

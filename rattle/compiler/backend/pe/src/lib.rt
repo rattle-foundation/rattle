@@ -4,7 +4,8 @@
 //! Writes a Windows executable: a PE32+ image for x86-64, console subsystem.
 //!
 //! It is the counterpart of the ELF writer in the linker, for the Windows target of `rfcs/0000-windows-target.md`.
-//! Nothing calls it yet. The format is Microsoft's "PE Format" specification
+//! `../windows` lays out an image and calls [`mapped`] and [`seal`]; only the tests and `hello/` call [`write`].
+//! The format is Microsoft's "PE Format" specification
 //! (<https://learn.microsoft.com/en-us/windows/win32/debug/pe-format>), and each constant and header says which
 //! of its sections it follows.
 //!

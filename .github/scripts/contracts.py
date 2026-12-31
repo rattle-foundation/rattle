@@ -565,6 +565,13 @@ def diff_fns(old, new, path_old, path_new, rows):
         if mark in WEAK_MARKS:
             rows.append(Row(WEAKER, "mark added #[%s]" % mark, line=new.marks[mark], after="#[%s]" % mark, change="added", **where))
     for mark in sorted(set(old.marks) - set(new.marks)):
+        # An explicit #[total] on this function also promises not to panic. Don't infer
+        # this from a surrounding default: #[partial] can opt out of #![total].
+        if (mark == "never_panics" and "total" in new.marks and not new.key.startswith("scope ")
+                and not any(m.startswith("cfg") for m in old.marks.keys() ^ new.marks.keys())):
+            rows.append(Row(NOTE, "no panic kept by #[total]", line=new.marks["total"],
+                            before="#[never_panics]", after="#[total]", **where))
+            continue
         if mark in STRONG_MARKS:
             rows.append(Row(WEAKER, "mark dropped #[%s]" % mark, line=new.line, before="#[%s]" % mark, change="removed", **where))
     if old.clauses or new.clauses or old.key.startswith("scope "):
@@ -1450,6 +1457,10 @@ def moved_signature(fn):
     return signature(fn)
 
 
+def ghost_name(key):
+    return key.split("#", 1)[0].rsplit("::", 1)[-1].removeprefix("ghost ")
+
+
 def diff_snapshots(old, new, rows):
     """Append the rows for everything that differs. Returns the changed spec definitions [(crate, name, path)]."""
     # functions; the marks a file or a module gives itself (`#![..]`) are one item, which is there on both sides or compared with an empty one
@@ -1554,15 +1565,29 @@ def diff_snapshots(old, new, rows):
         elif o and not n and o[2] and mac_new[o[0]] == 0:
             rows.append(Row(UNKNOWN, "macro with clauses removed", o[3], name, o[1], before=" ".join(o[0][:30]), base_side=True))
     # ghosts: the invariant of a type, a law of a trait, or what an impl says of its type
-    moved_ghosts = Counter((k[1], g[0]) for k, g in new.ghosts.items())  # the same ghost under another path
-    for key in sorted(set(old.ghosts) | set(new.ghosts)):
-        o, n = old.ghosts.get(key), new.ghosts.get(key)
-        path, name = key[0], key[1].split("#")[0].split("::")[-1].split(" ")[-1]
-        if o and n and o[0] != n[0]:
-            before, after = first_difference(list(o[0]), list(n[0]))
-            rows.append(Row(UNKNOWN if o[2] else NOTE, "ghost changed", path, name, n[1], before=before, after=after))
-        elif o and not n and (key[1], o[0]) not in moved_ghosts:  # also when its file is gone or was renamed
-            rows.append(Row(UNKNOWN if o[2] else NOTE, "ghost removed", path, name, o[1], before=" ".join(o[0][:40]), base_side=True))
+    # Only a new occurrence can be a move, and it can account for just one old occurrence.
+    fresh_ghosts = defaultdict(list)
+    for key in sorted(new.ghosts.keys() - old.ghosts.keys()):
+        tokens, line, declared = new.ghosts[key]
+        fresh_ghosts[key[1], tokens, declared].append((key[0], line))
+    for key, (tokens, line, declared) in sorted(old.ghosts.items()):
+        path, member = key
+        name = ghost_name(member)
+        if key in new.ghosts:
+            now, at, declaration = new.ghosts[key]
+            if declared != declaration or tokens != now:
+                if declared != declaration:
+                    tokens = ("declaration" if declared else "value", *tokens)
+                    now = ("declaration" if declaration else "value", *now)
+                before, after = first_difference(list(tokens), list(now))
+                rows.append(Row(UNKNOWN if declared or declaration else NOTE, "ghost changed", path, name, at, before=before, after=after))
+        elif places := fresh_ghosts.get((member, tokens, declared)):
+            places.pop()
+        else:
+            rows.append(Row(UNKNOWN if declared else NOTE, "ghost removed", path, name, line, before=" ".join(tokens[:40]), base_side=True))
+    for (member, tokens, _), places in fresh_ghosts.items():
+        for path, line in places:
+            rows.append(Row(NOTE, "ghost added", path, ghost_name(member), line, after=" ".join(tokens[:40])))
     # axioms: BUILD.bazel allows one by its name, so what it states is compared and not only its name.
     # Each old axiom accounts for one new one with the same statement, in its own crate first, else as a move.
     new_names = {name for (_, name) in new.axioms}

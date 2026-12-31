@@ -1,0 +1,14 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+
+-- The cells of the column COLUMN of a grid whose rows are WIDTH cells long, from the cell at INDEX to the end.
+abbrev pub sum_of_column : (width : ℕ) → (column : ℕ) → (index : ℕ) → (grid : List ℕ) → ℕ
+sum_of_column _ _ _ [] = 0
+sum_of_column width column index (cell ∷ rest) =
+    cond (eqb (index % width) column) (cell + sum_of_column width column (index + 1) rest)
+        (sum_of_column width column (index + 1) rest)

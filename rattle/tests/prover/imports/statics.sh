@@ -39,11 +39,11 @@ unsafe impl<level l> Owns for Token logic l {
     ghost Value = { ℕ }; ghost decode = { λ _ _. 0 }; ghost definition = { specs.owns_nothing };
 }
 pub struct Impossible { pub value: u8, pub ghost never: { ⊥ } }
-pub struct Table { pub token: Token, pub part: Impossible, pub bytes: [u8; $1] }
+pub struct Table { pub token: Token, pub part: Impossible, pub numbers: [u16; $1] }
 $2 static TABLE: Table = {
-    let mut bytes = [0; $1];
-    bytes[1] = 1;
-    Table { token: Token(UnsafeCell(0)), part: Impossible { value: 200 }, bytes }
+    let mut numbers = [0; $1];
+    numbers[1] = 1;
+    Table { token: Token(UnsafeCell(0)), part: Impossible { value: 200 }, numbers }
 };
 ${3-}
 END

@@ -22,3 +22,40 @@ rattle_library(
         "//library/std",
     ],
 )
+
+# Every file that a test reads by a relative path from its own folder: the programs of whole_programs (src/written.rt), by
+# package where they have one. A test that runs in its source folder (printing_test with in_source) has these as data.
+filegroup(
+    name = "corpus",
+    srcs = glob(["samples/**"]) + [
+    "//compiler/backend/tests/exposed:exposed_files",
+    "//tests/language/futures/stack:corpus_programs",
+    "//compiler/backend/build/tests/executables/copies:corpus_samples",
+    "//compiler/backend/build/tests/executables/beside:corpus_sample",
+    "//compiler/backend/passes/quick-specialize/tests/declared:corpus_samples",
+    "//compiler/backend/passes/quick-specialize/tests/cold:corpus_sample",
+    "//compiler/backend/codegen/quick/tests/fetches:corpus_sample",
+    "//tests/language/hidden/app:app_files",
+    "//tests/language/hidden/shapes:shapes_files",
+    "//tests/programs/cancel:cancel_files",
+    "//tests/programs/cat:cat_files",
+    "//tests/programs/counter:counter_files",
+    "//tests/programs/dekker:dekker_files",
+    "//tests/programs/quadratic:quadratic_files",
+    "//tests/programs/quadratic/roots:roots_files",
+    "//tests/programs/quadratic/solve:solve_files",
+    "//tests/programs/queue/app:app_files",
+    "//tests/programs/queue/tasks:tasks_files",
+    "//tests/programs/queue/tree:tree_files",
+    "//tests/programs/separate/a:a_files",
+    "//tests/programs/separate/b:b_files",
+    "//tests/programs/separate/c:c_files",
+    "//tests/programs/triples:triples_files",
+    "//tests/programs/vec/app:app_files",
+    "//tests/programs/vec/vec:vec_files",
+    "//tests/programs/destructors/layouts:layouts_files",
+    "//tests/programs/local:local_files",
+    "//tests/programs/writers:writers_files",
+    ],
+    visibility = ["//compiler:__subpackages__"],
+)

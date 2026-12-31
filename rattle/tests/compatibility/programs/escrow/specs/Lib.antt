@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌
+from native.Bool use eqb, ltb
+from std.Bool use cond
+from RattleGenerated.Prelude use List, [], ◌∷◌
+
+abbrev pub smaller : ℕ → ℕ → ℕ
+smaller x y = cond (ltb x y) x y
+
+-- One part in `n`, or nothing if `n` is 0.
+abbrev pub part : ℕ → ℕ → ℕ
+part amount n = cond (eqb n 0) 0 (amount / n)
+
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (amount ∷ rest) = amount + total rest

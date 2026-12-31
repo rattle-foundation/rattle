@@ -13,9 +13,12 @@ Run: python3 -m unittest discover -s tests -v
 """
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 import tempfile
@@ -79,6 +82,9 @@ class Outcomes(unittest.TestCase):
         self.assertFalse(self.outcome(0)[0], "a test that ends the program has not passed")
         self.assertFalse(self.outcome(51)[0])
         self.assertFalse(self.outcome(PANIC)[0])
+        for status in (0, 7, 101):  # `std::process::exit` in a test
+            self.assertEqual(self.outcome(status), (False, "note: the program ended with status %d before the test "
+                                                           "returned" % status))
         passed, note = self.outcome(-5)
         self.assertFalse(passed)
         self.assertIn("crashed", note)
@@ -104,6 +110,17 @@ class Arguments(unittest.TestCase):
             "a", ["b", "--exact", "--nocapture", "--skip", "c", "--skip=d", "--test-threads=3"])
         self.assertEqual((opts.filters, opts.skip, opts.exact, opts.nocapture, opts.threads),
                          (["a", "b"], ["c", "d"], True, True, 3))
+
+    def test_the_default_follows_the_quota_and_what_is_asked_for_wins(self):
+        def threads(*rest):
+            return cargo_rattle.parse_libtest_args(None, list(rest)).threads
+
+        with mock.patch.dict(os.environ), mock.patch.object(cargo_rattle, "_default_threads", lambda: 1234567):
+            os.environ.pop("RUST_TEST_THREADS", None)
+            self.assertEqual(threads(), 1234567)
+            os.environ["RUST_TEST_THREADS"] = "7"
+            self.assertEqual(threads(), 7)
+            self.assertEqual(threads("--test-threads=9"), 9)
 
     def test_what_is_not_supported_is_refused_and_not_ignored(self):
         for words in (["--format=json"], ["--bench"], ["--test-threads", "0"], ["--skip"]):
@@ -131,6 +148,18 @@ class Arguments(unittest.TestCase):
                             "fn b() {}\n", encoding="utf-8")
             self.assertEqual(cargo_rattle._ignored_attributes(file, 4), (False, b"", "slow"))
             self.assertEqual(cargo_rattle._ignored_attributes(file, 9), (True, b'a "b"', None))
+
+    def test_an_ignored_test_is_read_in_the_file_that_the_build_took(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write(folder, {"src/lib.rt": "mod ffi;\n", "src/ffi.rt": "#[test]\n#[ignore = \"slow\"]\nfn a() {}\n",
+                           "src/ffi.windows.rt": "#[test]\n#[ignore = \"no network\"]\nfn a() {}\n"})
+            target = argparse.Namespace(crate=argparse.Namespace(name="tiny", root=folder / "src/lib.rt", folder=folder),
+                                        tests=[("1", "ffi::a", "ignored", b"")])
+            for windows, reason in ((True, "no network"), (False, "slow")):
+                with self.subTest(windows=windows), mock.patch.object(cargo_rattle, "IS_WINDOWS", windows):
+                    self.assertEqual(cargo_rattle._ignored_of(argparse.Namespace(folder=folder), target),
+                                     {"ffi::a": (False, b"", reason)})
 
 
 # A compiler that writes each file it is asked for. `test-list` answers with the file `list` beside the
@@ -161,6 +190,137 @@ MANIFEST = json.dumps({"name": "tiny", "version": "0.1.0",
 # the last byte of an id is the status: 0x32 = 50 passed, 0x84 = 132 panicked, 0x33 = 51 returned an error
 LIST = ("132 tiny::tests::good\n" "233 tiny::tests::bad\n" "384 tiny::tests::boom panics \n"
         "432 tiny::tests::later ignored\n")
+
+
+class LeftOut(unittest.TestCase):
+    """The tests that only a build that unwinds has, found in the source."""
+
+    def behind(self, files):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            write(root, files)
+            crate = cargo_rattle.Crate("demo", root, root / "src" / "lib.rs", "lib", [], None, {})
+            return sorted(cargo_rattle._tests_behind_unwind(crate, root))
+
+    def test_those_behind_panic_unwind_are_found_in_items_modules_and_files(self):
+        self.assertEqual(self.behind({"src/lib.rs": """\
+            #[cfg(test)]
+            mod tests;
+            #[cfg(all(test, panic = "unwind"))]
+            mod unwinding;
+            """, "src/tests.rs": """\
+            #[test]
+            fn plain() {}
+            #[cfg(panic = "unwind")]
+            #[test]
+            fn caught() {}
+            #[cfg(panic = "unwind")]
+            mod inner {
+                #[test]
+                fn nested() {}
+                fn helper() {}
+            }
+            """, "src/unwinding.rs": """\
+            #![cfg(test)]
+            #[test]
+            #[should_panic]
+            fn in_a_file() {}
+            """}), ["tests::caught", "tests::inner::nested", "unwinding::in_a_file"])
+
+    def test_what_cargo_test_would_not_run_here_either_is_not_counted(self):
+        self.assertEqual(self.behind({"src/lib.rs": """\
+            #[cfg(all(panic = "unwind", target_os = "none"))]
+            #[test]
+            fn elsewhere() {}
+            #[cfg(all(panic = "unwind", feature = "extra"))]
+            #[test]
+            fn behind_a_feature() {}
+            #[cfg(panic = "abort")]
+            #[test]
+            fn aborting() {}
+            #[cfg(any(panic = "unwind", panic = "abort"))]
+            #[test]
+            fn always() {}
+            // #[cfg(panic = "unwind")] #[test] fn in_a_comment() {}
+            """}), [])
+
+    def test_the_note_counts_and_names_them_only_when_asked(self):
+        target = cargo_rattle._TestTarget("lib", "demo", None)
+        one = cargo_rattle._left_out_note([(target, "tests::a")], False)
+        self.assertEqual(one, "note: at least 1 test was left out: built with panic=abort, and it is behind "
+                              "`cfg(panic = \"unwind\")` (`-v` names it)")
+        two = cargo_rattle._left_out_note([(target, "tests::a"), (target, "tests::b")], True)
+        self.assertIn("at least 2 tests were left out", two)
+        self.assertTrue(two.endswith(":\n    --lib: tests::a\n    --lib: tests::b"), two)
+
+    def test_the_filters_choose_among_them(self):
+        target = cargo_rattle._TestTarget("lib", "demo", mock.Mock())
+        opts = cargo_rattle.parse_libtest_args(None, ["--skip", "b"])
+        with mock.patch.multiple(cargo_rattle, _tests_behind_unwind=lambda crate, folder: {"a", "b"},
+                                 _may_unwind=lambda root: True):
+            found = cargo_rattle._left_out_tests(mock.Mock(), [target], opts)
+        self.assertEqual([name for _, name in found], ["a"])
+
+    def test_a_scan_that_cannot_be_made_leaves_the_run_as_it_is_without_a_note(self):
+        for fault in (RecursionError("deep"), OSError("denied"), SystemExit("cargo rattle: a link"),
+                      IndexError(), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")):
+            with self.subTest(fault=fault):
+                out, err = self.run_listing(mock.Mock(side_effect=fault))
+                self.assertNotIn("left out", err)
+                answer = json.loads(out.splitlines()[-1])
+                self.assertTrue(answer["success"])
+                self.assertNotIn("left_out", answer)
+
+    def test_ctrl_c_during_the_scan_still_interrupts(self):
+        with self.assertRaises(SystemExit) as ended:
+            self.run_listing(mock.Mock(side_effect=KeyboardInterrupt))
+        self.assertEqual(ended.exception.code, cargo_rattle._BUILD_INTERRUPTED)
+
+    def test_sources_without_the_string_unwind_are_not_scanned(self):
+        with mock.patch.object(cargo_rattle, "_scan_crate", mock.Mock(side_effect=AssertionError("scanned"))):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                write(root, {"src/lib.rs": "#[test]\nfn plain() {}\n", "src/target/old.rs": '"unwind"', "src/notes.rs": "// catch_unwind"})
+                self.assertFalse(cargo_rattle._may_unwind(root / "src" / "lib.rs"))
+                write(root, {"src/deeper/mod.rs": "#[cfg(panic = \"unwind\")]\n"})
+                self.assertTrue(cargo_rattle._may_unwind(root / "src" / "lib.rs"))
+
+    def test_one_behind_not_panic_abort_is_looked_for_and_found(self):
+        files = {"src/lib.rs": "#[cfg(not(panic = \"abort\"))]\n#[test]\nfn caught() {}\n"}
+        self.assertEqual(self.behind(files), ["caught"])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            write(root, files)
+            self.assertTrue(cargo_rattle._may_unwind(root / "src" / "lib.rs"))
+
+    def run_listing(self, behind):
+        """What `test -- --list --json` prints where BEHIND stands for the scan of the sources."""
+        target = cargo_rattle._TestTarget("lib", "demo", mock.Mock(root=Path("src", "lib.rs")))
+        job = mock.Mock(started=0.0, quiet=False, release=False, unchecked=False)
+        job.out.__truediv__ = mock.Mock()
+        job.project.folder, job.project.crates = Path.cwd(), {}
+        args = argparse.Namespace(filter=None, rest=["--list"], quiet=False, json=True, doc=False, target=None,
+                                  workspace=False, exclude=None, package=None, lib=False, bin=[], bins=False, test=[],
+                                  tests=False, no_run=False, no_doc=True, no_fail_fast=False, unchecked=False,
+                                  verbose=True)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.multiple(cargo_rattle, Build=mock.Mock(return_value=job), _refuse_test_circles=mock.Mock(),
+                                 build_tests=mock.Mock(),
+                                 test_targets=mock.Mock(return_value=[target]), _lacks_checks=mock.Mock(return_value=False),
+                                 _one_at_a_time=mock.Mock(return_value=contextlib.nullcontext()),
+                                 _may_unwind=mock.Mock(return_value=True), _tests_behind_unwind=behind), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            cargo_rattle.run_package_tests(args)  # returns: the exit status is 0
+        return out.getvalue(), err.getvalue()
+
+    def test_a_run_says_them_after_its_result_and_in_its_json_and_does_not_fail(self):
+        out, err = self.run_listing(mock.Mock(return_value={"tests::caught"}))
+        self.assertIn("note: at least 1 test was left out: built with panic=abort", err)
+        self.assertIn("    --lib: tests::caught", err)
+        answer = json.loads(out.splitlines()[-1])
+        self.assertTrue(answer["success"])
+        self.assertEqual(answer["left_out"], {"reason": "panic=abort", "at_least": 1, "tests": [
+            {"target": "demo", "kind": "lib", "name": "tests::caught"}]})
 
 
 @unittest.skipIf(os.name == "nt", "the stand-in compiler is a shell script")
@@ -200,6 +360,50 @@ class Running(unittest.TestCase):
         self.assertIn("error: test failed, to rerun pass `--lib`", err)
         self.assertIn("nothing was proved", err)
 
+    def test_a_program_named_test_and_its_tests_have_room_for_each_other(self):
+        where = self.package / "target" / "debug"
+        self.assertIn("(target/debug/test/harness_lib_tiny)", self.run_tests("good")[2])
+        dep = self.package.parent / "dep"  # the program `test` of another package is not built here
+        write(dep, {"Rattle.json": json.dumps({"name": "dep", "version": "0.1.0", "crates": {
+            "dep": {"path": ".", "deps": []}, "test": {"path": "t", "deps": []}}}),
+            "src/lib.rt": "", "t/src/main.rt": "fn main() {}\n"})
+        with_dep = json.loads(MANIFEST)
+        with_dep["packages"] = {"dep": {"version": "0.1.0", "path": "../dep"}}
+        write(self.package, {"Rattle.json": json.dumps(with_dep)})
+        self.assertIn("(target/debug/test/harness_lib_tiny)", self.run_tests("good")[2])
+        write(self.package, {"Rattle.json": MANIFEST.replace("tiny", "test"), "src/main.rt": "fn main() {}\n",
+                             "src/test.list": "132 test::tests::good\n"})
+        code, out, err = self.run_tests()  # with a library too, and then `build` calls the program `test_main`
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("(target/debug/test.d/harness_lib_test)", err)
+        (self.package / "src" / "lib.rt").unlink()
+        for first in ("build", "test"):  # each of them came first once
+            shutil.rmtree(self.package / "target")
+            with self.subTest(first=first), _cwd(self.package):
+                for command in (first, "test", "build", "test"):
+                    code, out, err = run_cargo_rattle(command, "--compiler", str(self.compiler))
+                    self.assertEqual(code, 0, out + err)
+                self.assertTrue((where / "test").is_file())
+                self.assertIn("(target/debug/test.d/harness_bin_test)", err)
+                self.assertIn("test tests::good ... ok", out)
+
+    def test_adding_or_removing_a_library_keeps_the_program_and_harness_apart(self):
+        write(self.package, {"Rattle.json": MANIFEST.replace("tiny", "test"), "src/main.rt": "fn main() {}\n",
+                             "src/test.list": "132 test::tests::good\n"})
+        lib = self.package / "src/lib.rt"
+        for first in (True, False):
+            shutil.rmtree(self.package / "target", ignore_errors=True)
+            with self.subTest(library_first=first), _cwd(self.package):
+                for library in (first, not first):
+                    if library:
+                        lib.write_text("pub fn f() {}\n")
+                    elif lib.exists():
+                        lib.unlink()
+                    for command in ("build", "test"):
+                        code, out, err = run_cargo_rattle(command, "--compiler", str(self.compiler))
+                        self.assertEqual(code, 0, out + err)
+                    self.assertIn("test tests::good ... ok", out)
+
     def test_a_filter_that_leaves_passing_tests_exits_0_and_json_says_that_nothing_was_proved(self):
         code, out, err = self.run_tests("good", "--json")
         self.assertEqual(code, 0, out + err)
@@ -215,6 +419,13 @@ class Running(unittest.TestCase):
             self.run_tests("good", "--unchecked")
         self.assertIn("link", [call.args[1][1] for call in ran.call_args_list])
 
+    def test_a_run_without_checks_says_so(self):
+        """A test may pass with a sum that did not fit."""
+        for options, said in ((["good"], False), (["good", "--unchecked"], True), (["good", "--unchecked", "-q"], False)):
+            with self.subTest(options):
+                code, out, err = self.run_tests(*options)
+                self.assertEqual((code, cargo_rattle.UNCHECKED_NOTE in err), (0, said), out + err)
+
     def test_nocapture_still_compares_the_expected_message(self):
         # "626f6f6d" is "boom"; the stand-in says "output of 132", so only that one is expected
         for expected, code, word in (("626f6f6d", 101, "FAILED"), (b"output of".hex(), 0, "ok")):
@@ -224,6 +435,13 @@ class Running(unittest.TestCase):
             self.assertIn("test tests::boom - should panic ... %s" % word, out)
             self.assertEqual(out.splitlines().count("output of 384"), 1, "passed on as it comes, and only once")
 
+    def test_an_ignored_test_of_a_module_with_a_raw_name_still_has_to_panic(self):
+        write(self.package, {"src/lib.rt": "mod r#match;\n", "src/tiny.list": "384 tiny::r#match::boom ignored\n",
+                             "src/match.rt": "#[test]\n#[ignore]\n#[should_panic]\nfn boom() {}\n"})
+        code, out, err = self.run_tests("--", "--ignored")
+        self.assertIn("test r#match::boom ... ok", out)
+        self.assertEqual(code, 0, out + err)
+
     def test_no_fail_fast_goes_on_to_the_doc_tests(self):
         with mock.patch.object(cargo_rattle, "run_doc_command") as docs:
             self.assertEqual(self.run_tests()[0], 101)
@@ -231,14 +449,32 @@ class Running(unittest.TestCase):
             self.assertEqual(self.run_tests("--no-fail-fast")[0], 101)
             docs.assert_called_once()
 
+    def test_manifest_path_names_the_package_of_the_doc_tests_too(self):
+        with mock.patch.object(cargo_rattle, "run_doc_tests", return_value=(0, 0, 0)) as docs, \
+                _cwd(self.package.parent):
+            code, out, err = run_cargo_rattle("test", "good", "--compiler", str(self.compiler),
+                                              "--manifest-path", str(self.package / "Rattle.json"))
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([call.args[0] for call in docs.call_args_list], [self.package])
+
+    def test_a_run_of_no_test_does_not_say_that_it_runs_tests(self):
+        for words, ran in ((["good"], True), (["--no-run"], False), (["--", "--list"], False), (["nosuch"], False),
+                           (["later"], False), (["later", "--", "--ignored"], True), (["later", "--", "--include-ignored"], True)):
+            with self.subTest(words):
+                code, out, err = self.run_tests(*words)
+                self.assertEqual(code, 0, out + err)
+                self.assertIn("nothing was proved", err)
+                self.assertEqual("this runs tests" in err, ran, err)
+
     def test_a_package_with_no_test_runs_none(self):
         (self.package / "src" / "tiny.list").unlink()
         code, out, err = self.run_tests()
         self.assertEqual(code, 0, out + err)
+        self.assertNotIn("this runs tests", err)
         self.assertIn("running 0 tests", out)
 
     def test_what_is_left_out_is_refused(self):
-        for flag in ("--benches", "--examples", "--all-targets", "--workspace"):
+        for flag in ("--benches", "--examples", "--all-targets"):
             code, _, err = self.run_tests(flag)
             self.assertEqual(code, 1, flag)
             self.assertIn("not supported", err, flag)

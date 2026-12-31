@@ -10,7 +10,8 @@ states after. Issue #136. Where the code comes from: `NOTICE`.
     lake build a64-oracle                          # in arm64-model/
     python3 oracle/compare.py                      # 200 cases per form, seed 1
     python3 oracle/compare.py --form adds_ext --count 5000 --seed 7
-    python3 oracle/plant.py                        # four planted bugs, all must be found
+    python3 oracle/plant.py                        # four single-instruction faults
+    python3 oracle/plant.py --mixed                # BL clears Z (native ARM64)
 
 Run it on a machine whose processor is ARM64: Linux (`cc` builds `cpu.c`
 against `linux/libkern/OSCacheControl.h`, which stands in for the Mac header
@@ -128,6 +129,37 @@ The theorem covers this integer generator under the A64 model.
 Hardware agreement is sampled. The comparison does not establish the
 correctness of Rattle's MIR lowering, the system linker, or the processor.
 
+## Conditional branches across calls
+
+A caller compares two registers, then calls a function that branches on
+equality. A model that changes the flags on `BL` can land at the right
+address and still take the wrong branch.
+
+From `arm64-model/` on ARM64 Linux or macOS with Python 3.9+, `cc` and
+the pinned Lean toolchain on PATH, run
+
+    cd oracle
+    A64CHECK_MODEL=.. python3 -ESB -m unittest discover -s a64check -t .
+    python3 -ESB -m a64check run --model .. --profile mixed --seed 23 --functions 32 --inputs 32 --json
+    python3 -I plant.py --mixed
+
+The [runner](a64check/) builds the model and reader from source in a
+temporary directory. It checks the linked words, compares the processor
+with a Python reference, then runs the same words in Lean. The 1,024 cases
+take 19,644 model steps. The step count comes from the reference and Lean.
+A mismatch exits 1 before the runner prints JSON.
+
+The last command changes only a temporary copy of the model. It requires
+function 16, input 1 to report NZCV 11 instead of 15. The
+[workflow](../../.github/workflows/arm64-oracle.yml) runs this control on
+Linux and the clean comparison on both processors.
+
+The mixed cases and reader come from Ethan (@ethaenall) and contributors,
+[A64 Crosscheck 0.1.0](https://github.com/ethaenall/a64-crosscheck/tree/f129aa7a1f51e968fbae4ca7dfbbd17ad068f4e6),
+commit `f129aa7a1f51e968fbae4ca7dfbbd17ad068f4e6`, under Apache-2.0.
+This copy requires a model and leaves out recording and playback. Review
+updates here alongside the model. CI uses the files in this tree.
+
 ## Read back the Mac error table (#459)
 
 Given a Rattle ARM64 Mach-O and the address of its `write` stub, check the
@@ -138,13 +170,18 @@ Use its target (the frame save, before ASLR), which varies with the build.
 ```sh
 # From arm64-model, substituting your call target for this example.
 python3 -I oracle/map_errno.py ./app 0x10000c7dc
-python3 -I oracle/test_functions.py TestMapErrno
+python3 -I oracle/test_functions.py TestMapErrno TestCappedWrite
 ```
 
-The reader checks the two X27-relative calls against the import slots for
+The reader accepts two byte-table layouts. The original stub has 51 words.
+The 55-word stub adds four instructions to cap the count in X2 at `0x7ffff000`.
+A stub with a halfword table will fail this check.
+
+It checks the two X27-relative calls against the import slots for
 `_write` and `___error` reported by `xcrun dyld_info -fixups`. It checks the
 instructions around the table and all 108 bytes from `map_errno` in the
-Mac backend's `runtime.rt`. For example, byte 60 is 110. The unsigned
+Mac backend's [`runtime.rt`](https://github.com/rattle-foundation/rattle/blob/1940ed03f991212b02ed3c80e7adab3115756113/rattle/compiler/backend/arm64/src/runtime.rt#L55-L92).
+For example, byte 60 is 110. The unsigned
 branch after `cmp x0, #107` skips the load for 108, so the following
 instruction cannot supply an extra byte. The stub negates the result.
 

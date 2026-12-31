@@ -1,0 +1,161 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A number together with the expression that stands for it mod p, so that `identity` (Poly.antt) applies to the
+-- operations of the field; and what a field gives beyond the identities: cancelling, and no zero products.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌∣◌
+from native.Nat use dvd_of_mod-eq-zero, le_of_dvd, mod-eq_of_lt, mod-lt, mod-mod, mul-mod
+from Rattle.p256point.crate.proofs.Certificate use p-prime
+from Rattle.p256point.crate.proofs.Field use cong-add, cong-mul, mod-cancel
+from Rattle.p256point.crate.proofs.Poly use Expr, atom, eval, identity, lit, monomial, plus, reduced, times
+from Rattle.p256point.crate.proofs.Primes use inverse, keeps-out
+from Rattle.p256point.specs use P, fadd, fmul, fsub, reciprocal
+from std.List use List
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub T : List ℕ → Type 0
+T point = (v : ℕ) × (e : Expr) × (v % P ≡ eval point e % P)
+
+abbrev pub var : (point : List ℕ) (v : ℕ) (es : List ℕ) → v ≡ monomial point es → T point
+var point v es is = (v, atom es, ap (λ n. n % P) is)
+
+abbrev pub num : (point : List ℕ) → ℕ → T point
+num point c = (c, lit c, refl)
+
+pub add-ok : (point : List ℕ) (u w : T point) → fadd u.0 w.0 % P ≡ eval point (plus u.1 w.1) % P
+add-ok point u w =
+    mod-mod (u.0 + w.0) P ∙ cong-add u.0 (eval point u.1) w.0 (eval point w.1) P u.2 w.2
+
+pub mul-ok : (point : List ℕ) (u w : T point) → fmul u.0 w.0 % P ≡ eval point (times u.1 w.1) % P
+mul-ok point u w =
+    mod-mod (u.0 * w.0) P ∙ cong-mul u.0 (eval point u.1) w.0 (eval point w.1) P u.2 w.2
+
+-- -w is (p - 1) w.
+pub negated : (w e : ℕ) → w % P ≡ e % P → (P - w % P) % P ≡ ((P - 1) * e) % P
+negated w e same =
+    let small : w % P < P = mod-lt w omega in
+    let back : P - w % P + w % P ≡ P = omega small in
+    let itself : P % P ≡ 0 = refl in
+    let zero-left : (P - w % P + e) % P ≡ 0 =
+      cong-add (P - w % P) (P - w % P) e (w % P) P refl (sym same ∙ sym (mod-mod w P))
+      ∙ ap (λ n. n % P) back
+      ∙ itself in
+    let whole : (P - 1) * e + e ≡ e * P = grind in
+    let none : (e % P) * 0 ≡ 0 = omega in
+    let multiple : (e * P) % P ≡ 0 =
+      mul-mod e P P ∙ ap (λ n. (e % P) * n % P) itself ∙ ap (λ n. n % P) none in
+    let zero-right : ((P - 1) * e + e) % P ≡ 0 = ap (λ n. n % P) whole ∙ multiple in
+    mod-cancel (P - w % P) ((P - 1) * e) e P omega (zero-left ∙ sym zero-right)
+
+pub sub-ok : (point : List ℕ) (u w : T point)
+    → fsub u.0 w.0 % P ≡ eval point (plus u.1 (times (lit (P - 1)) w.1)) % P
+sub-ok point u w =
+    mod-mod (u.0 + (P - w.0 % P)) P
+    ∙ cong-add u.0 (eval point u.1) (P - w.0 % P) ((P - 1) * eval point w.1) P u.2
+        (negated w.0 (eval point w.1) w.2)
+
+abbrev pub add : (point : List ℕ) → T point → T point → T point
+add point u w = (fadd u.0 w.0, plus u.1 w.1, add-ok point u w)
+
+abbrev pub mul : (point : List ℕ) → T point → T point → T point
+mul point u w = (fmul u.0 w.0, times u.1 w.1, mul-ok point u w)
+
+abbrev pub sub : (point : List ℕ) → T point → T point → T point
+sub point u w = (fsub u.0 w.0, plus u.1 (times (lit (P - 1)) w.1), sub-ok point u w)
+
+pub add-small : (a b : ℕ) → fadd a b < P
+add-small a b = mod-lt (a + b) omega
+
+pub mul-small : (a b : ℕ) → fmul a b < P
+mul-small a b = mod-lt (a * b) omega
+
+pub sub-small : (a b : ℕ) → fsub a b < P
+sub-small a b = mod-lt (a + (P - b % P)) omega
+
+-- Two numbers below p whose expressions differ by multiples of two terms that are 0 are equal.
+pub solve : (point : List ℕ) (l r e1 e2 : T point) (c1 c2 : Expr)
+    → e1.0 ≡ 0
+    → e2.0 ≡ 0
+    → l.0 < P
+    → r.0 < P
+    → reduced P l.1 ≡ reduced P (plus r.1 (plus (times c1 e1.1) (times c2 e2.1)))
+    → l.0 ≡ r.0
+solve point l r e1 e2 c1 c2 z1 z2 small-l small-r checked =
+    let by = identity P point l.1 (plus r.1 (plus (times c1 e1.1) (times c2 e2.1))) checked in
+    let gone : (c : Expr) (e : T point) → e.0 ≡ 0 → (eval point c * eval point e.1) % P ≡ 0 =
+      λ c e z.
+        let none : eval point e.1 % P ≡ 0 % P = sym e.2 ∙ ap (λ n. n % P) z in
+        let times-zero : eval point c * 0 ≡ 0 = omega in
+        cong-mul (eval point c) (eval point c) (eval point e.1) 0 P refl none
+        ∙ ap (λ n. n % P) times-zero in
+    let both : (eval point c1 * eval point e1.1 + eval point c2 * eval point e2.1) % P ≡ 0 % P =
+      cong-add (eval point c1 * eval point e1.1) 0 (eval point c2 * eval point e2.1) 0 P
+        (gone c1 e1 z1) (gone c2 e2 z2) in
+    let plus-zero : eval point r.1 + 0 ≡ eval point r.1 = omega in
+    let right : eval point (plus r.1 (plus (times c1 e1.1) (times c2 e2.1))) % P
+        ≡ eval point r.1 % P =
+      cong-add (eval point r.1) (eval point r.1)
+        (eval point c1 * eval point e1.1 + eval point c2 * eval point e2.1) 0 P refl both
+      ∙ ap (λ n. n % P) plus-zero in
+    sym (mod-eq_of_lt small-l) ∙ l.2 ∙ by ∙ right ∙ sym r.2 ∙ mod-eq_of_lt small-r
+
+-- ---- the field
+
+pub fsub-self : (a : ℕ) → a < P → fsub a a ≡ 0
+fsub-self a small =
+    let kept : a % P ≡ a = mod-eq_of_lt small in
+    let back : a + (P - a) ≡ P = omega small in
+    let itself : P % P ≡ 0 = refl in
+    ap (λ v. (a + (P - v)) % P) kept ∙ ap (λ n. n % P) back ∙ itself
+
+pub same-of-difference : (a b : ℕ) → a < P → b < P → fsub a b ≡ 0 → a ≡ b
+same-of-difference a b small-a small-b none =
+    let kept : b % P ≡ b = mod-eq_of_lt small-b in
+    let whole : (a + (P - b)) % P ≡ 0 = ap (λ v. (a + (P - v)) % P) (sym kept) ∙ none in
+    let back : P - b + b ≡ P = omega small-b in
+    let moved : a + (P - b) + b ≡ a + P = omega back in
+    let itself : P % P ≡ 0 = refl in
+    let zero-plus : 0 + b ≡ b = omega in
+    let plus-zero : a + 0 ≡ a = omega in
+    let left : (a + (P - b) + b) % P ≡ b % P =
+      cong-add (a + (P - b)) 0 b b P whole refl ∙ ap (λ n. n % P) zero-plus in
+    let right : (a + (P - b) + b) % P ≡ a % P =
+      ap (λ n. n % P) moved ∙ cong-add a a P 0 P refl itself ∙ ap (λ n. n % P) plus-zero in
+    sym (mod-eq_of_lt small-a) ∙ sym right ∙ left ∙ kept
+
+pub one-times : (a : ℕ) → a < P → fmul 1 a ≡ a
+one-times a small = let one : 1 * a ≡ a = omega in ap (λ n. n % P) one ∙ mod-eq_of_lt small
+
+pub times-zero : (a : ℕ) → fmul a 0 ≡ 0
+times-zero a =
+    let none : a * 0 ≡ 0 = omega in let itself : 0 % P ≡ 0 = refl in ap (λ n. n % P) none ∙ itself
+
+not-divides : (a : ℕ) → 0 < a → a < P → P ∣ a → ⊥
+not-divides a positive small divides = absurd (omega (le_of_dvd positive divides, small))
+
+pub product-positive : (a b : ℕ) → 0 < a → a < P → 0 < b → b < P → 0 < fmul a b
+product-positive a b pa sa pb sb = go (fmul a b) refl
+  where
+    go : (n : ℕ) → fmul a b ≡ n → 0 < n
+    go zero is = absurd (
+        keeps-out P a b p-prime (not-divides a pa sa) (not-divides b pb sb)
+          (dvd_of_mod-eq-zero P is))
+    go (suc n) _ = omega
+
+-- 1 / a is what multiplies a to 1.
+pub inverted : (a : ℕ) → 0 < a → a < P → fmul (reciprocal a) a ≡ 1
+inverted a positive small = inverse P a p-prime positive small
+
+-- `solve` for two terms that end in a reduction mod p, as every sum, product and difference does.
+pub equal : (point : List ℕ) (l r e1 e2 : T point) (c1 c2 : Expr)
+    → e1.0 ≡ 0
+    → e2.0 ≡ 0
+    → (a b : ℕ) → l.0 ≡ a % P
+    → r.0 ≡ b % P
+    → reduced P l.1 ≡ reduced P (plus r.1 (plus (times c1 e1.1) (times c2 e2.1)))
+    → l.0 ≡ r.0
+equal point l r e1 e2 c1 c2 z1 z2 a b is-a is-b checked =
+    let small : (v n : ℕ) → v ≡ n % P → v < P =
+      λ v n is. subst (λ u. u < P) (sym is) (mod-lt n omega) in
+    solve point l r e1 e2 c1 c2 z1 z2 (small l.0 a is-a) (small r.0 b is-b) checked

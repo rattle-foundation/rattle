@@ -20,6 +20,7 @@ use antt_elab::plugin::BuiltUse;
 use antt_elab::plugin::Stretch;
 use antt_elab::session::entry::LeafForm;
 use antt_elab::span::Handle;
+use antt_terms::StackBudget;
 use antt_terms::level::Level;
 use antt_terms::level::LevelParam;
 use antt_terms::store::FixedState;
@@ -127,11 +128,11 @@ impl Definition {
     }
 
     /// Whether it has a further level, or a snippet that names the logic's, by a word or through an import.
-    pub fn names_a_level(&self, imports: &Imports) -> bool {
+    pub fn names_a_level(&self, imports: &Imports, stack: StackBudget) -> bool {
         let is_break = |it: char| !it.is_alphanumeric() && it != '_';
         let names = |it: &Snippet| {
             !it.level.is_empty() && it.text.split(is_break).any(|word| word == it.level)
-                || imports.give_logic_level(it)
+                || imports.give_logic_level(it, stack)
         };
         !self.signature.further.is_empty() || self.snippets.iter().any(names)
     }
@@ -217,6 +218,11 @@ pub struct Module {
     pub(crate) passed_on_with_no_level: BTreeSet<String>,
     /// Other modules' items that each of this one's bodies sees through.
     pub(crate) unfolded: Vec<(Path, String)>,
+    /// Those that a body sees through as well once its goal has failed, each with antt's name for its module.
+    unfolded_for_values: BTreeMap<(Path, String), String>,
+    /// Whether it is only for the values at which its goals fail, and so runs only the first call of a `first_of`,
+    /// which is the one that antt reports.
+    pub(crate) looks_for_values: bool,
     /// The names that the snippet with each location id gets from no opened module.
     pub(crate) withheld: BTreeSet<(u32, String)>,
     pub(crate) authors_imports: Arc<Imports>,
@@ -269,6 +275,26 @@ impl Module {
     pub fn unfold(&mut self, module: Path, item: &str) {
         self.imports.entry(module.clone()).or_default();
         self.unfolded.push((module, item.to_string()));
+    }
+
+    /// Has the check look for values at which a goal of this module fails, once it has failed: then each function
+    /// has the line `unfolding item` too. antt computes a goal at trial values, and can't where an item is shut.
+    pub fn unfold_for_values(&mut self, module: Path, item: &str) {
+        self.unfolded_for_values.insert((module, item.to_string()), String::new());
+    }
+
+    pub(crate) fn may_look_for_values(&self) -> bool {
+        !self.unfolded_for_values.is_empty()
+    }
+
+    /// Leaves only the definitions whose location ids are `refused`, and unfolds what is for them.
+    pub(crate) fn look_for_values(&mut self, refused: impl Fn(u32) -> bool) {
+        self.looks_for_values = true;
+        for ((module, item), name) in std::mem::take(&mut self.unfolded_for_values) {
+            self.imports.insert(module.clone(), name);
+            self.unfolded.push((module, item));
+        }
+        self.definitions.retain(|it| refused(it.location_id));
     }
 
     /// Keeps an opened module's item of this name out of one snippet's scope.
@@ -429,6 +455,9 @@ impl Module {
         for (import, name) in &mut self.imports {
             *name = module_name(import);
         }
+        for ((module, _), name) in &mut self.unfolded_for_values {
+            *name = module_name(module);
+        }
     }
 
     /// Returns a module in which a definition has the same scope as in this one, but for `below`,
@@ -453,6 +482,8 @@ impl Module {
             passed_on: BTreeSet::new(),
             passed_on_with_no_level: BTreeSet::new(),
             unfolded: self.unfolded.clone(),
+            unfolded_for_values: self.unfolded_for_values.clone(),
+            looks_for_values: self.looks_for_values,
             withheld: BTreeSet::new(),
             authors_imports: Arc::default(),
             definitions: Vec::new(),

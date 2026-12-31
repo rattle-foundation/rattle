@@ -1,0 +1,21 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: allows for the offset when counting bytes but starts writing at zero.
+#[total]
+pub fn copy_into(buffer: &mut [u8], offset: usize, message: &[u8]) -> usize
+    ensures count { result ≡ min (length message.now) (length buffer.old - offset) }
+    ensures contents {
+        buffer.new ≡ take offset buffer.old ++ (take result message.now ++ drop (offset + result) buffer.old)
+    }
+{
+    if offset >= buffer.len() {
+        return 0;
+    }
+    let room = buffer.len() - offset;
+    let count = if message.len() < room { message.len() } else { room };
+    for i in 0..count {
+        buffer[i] = message[i];
+    }
+    count
+}

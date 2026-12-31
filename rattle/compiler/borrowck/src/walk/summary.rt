@@ -9,6 +9,7 @@ ghost { from Rattle.types.specs.Table use Has };
 ghost { from RattleLemmas.Quantifiers use All };
 
 use crate::context::Scope;
+use crate::regions::Relations;
 use crate::regions::shapes::finding::is_value_of_impl;
 use std::marker::Model;
 use types::{Head, Item, ItemKind, Items, Lifetime, Parameter, Table, Ty};
@@ -45,12 +46,12 @@ impl Summary {
     }
 
     /// A type's parts come before it, so one pass is enough.
-    pub fn fill(&mut self, scope: &Scope<'_>)
+    pub fn fill(&mut self, relations: &Relations, scope: &Scope<'_>)
         ensures { self.new ≡ count scope.now.table.now }
     {
         self.clear();
         for index in 0..scope.table.len() {
-            let flags = self.compute(scope, Ty::from_index(index));
+            let flags = self.compute(relations, scope, Ty::from_index(index));
             self.push(flags);
         }
     }
@@ -125,7 +126,7 @@ impl Summary {
         flags
     }
 
-    fn compute(&self, scope: &Scope<'_>, ty: Ty) -> u8
+    fn compute(&self, relations: &Relations, scope: &Scope<'_>, ty: Ty) -> u8
         requires has { Has scope.now.table.now ty }
         requires next { ty.index ≡ self.now }
     {
@@ -136,6 +137,9 @@ impl Summary {
             | match scope.head(scope.home(), ty) {
                 Head::Reference(_) if parts & HAS_LIFETIME == 0 => HAS_LIFETIME,
                 _ if has_lifetime => HAS_LIFETIME | IS_DEEP,
+                // Its shape has a family, which counts as a lifetime.
+                head if relations.is_hiding(scope, head)
+                    && !scope.table.children_at(ty).is_empty() => { HAS_LIFETIME | IS_DEEP }
                 Head::Part(_) if is_value_of_impl(scope.table, ty) => HAS_LIFETIME | IS_DEEP,
                 Head::Apply(_) => HAS_BOUND,
                 Head::Parameter(_) => IS_GENERIC,

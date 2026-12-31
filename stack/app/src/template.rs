@@ -36,7 +36,7 @@ pub fn files(name: &str) -> Option<Vec<(&'static str, String)>> {
 <body>
 <main>
 <h1>{name}</h1>
-<p>Change <code>assets/app.js</code> and reload.</p>
+<p>Change <code>assets/app.js</code> and save: <code>app serve</code> reloads the page.</p>
 <button id="count" type="button">Clicked 0 times</button>
 </main>
 <script type="module" src="assets/app.js"></script>
@@ -48,7 +48,7 @@ pub fn files(name: &str) -> Option<Vec<(&'static str, String)>> {
     let script = "import { label } from \"./label.js\";\n\nconst button = document.getElementById(\"count\");\nlet clicks = 0;\nbutton.addEventListener(\"click\", () => {\n  clicks += 1;\n  button.textContent = label(clicks);\n});\n";
     let label = "export function label(clicks) {\n  return `Clicked ${clicks} ${clicks === 1 ? \"time\" : \"times\"}`;\n}\n";
     let readme = format!(
-        "# {name}\n\n- `app serve {name}` serves it at http://127.0.0.1:8000/ while you change it.\n- `app bundle {name}` writes `{name}/dist`, to put on a host: the assets get\n  their content's hash in their names, so a browser may keep them for good.\n"
+        "# {name}\n\n- `app serve {name}` serves it at http://127.0.0.1:8000/ while you change it.\n- `app bundle {name}` writes `{name}/dist`, to put on a host: the assets get\n  their content's hash in their names, so a browser may keep them for good.\n\n`app` is the program that wrote this folder. If your shell does not find it,\nwrite the path to it, or put the folder that holds it on your `PATH`.\n"
     );
     Some(vec![
         ("index.html", page),

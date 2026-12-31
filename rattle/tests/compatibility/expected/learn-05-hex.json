@@ -1,0 +1,36 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "hex": {
+   "hex": [
+    "__default_allocator-HEAP",
+    "from_hex",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "round_trip",
+    "to_hex"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`hex`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "167\n255\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "167\n255\n"
+ },
+ "source": "f71021bc0d08478571ea5c575c426d5ee05db4ea3ad9f3d97107cb6179e723bf"
+}

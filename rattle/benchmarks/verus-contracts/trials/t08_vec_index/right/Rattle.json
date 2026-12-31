@@ -1,0 +1,12 @@
+{
+  "name": "t08_vec_index_right",
+  "version": "0.1.0",
+  "crates": {
+    "t08_vec_index_right": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

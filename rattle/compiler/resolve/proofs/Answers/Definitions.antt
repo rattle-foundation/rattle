@@ -3,6 +3,7 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod Definitions {𝓁} ⦃this_target : ThisTarget⦄ where
+pub mod Extras
 pub mod Paths
 pub mod Supertraits
 pub mod NamedTraits

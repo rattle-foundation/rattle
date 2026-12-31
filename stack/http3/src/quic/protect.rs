@@ -300,3 +300,21 @@ pub fn retry_tag(original_dcid: &[u8], packet: &[u8]) -> Option<[u8; TAG_LEN]> {
     pseudo.extend_from_slice(packet);
     Aes128Gcm::new(&RETRY_KEY).seal(&RETRY_NONCE, &pseudo, b"").ok()?.try_into().ok()
 }
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::Discard(_) => f.write_str("the packet is dropped"),
+            OpenError::Close(_) => f.write_str("the peer broke a rule of QUIC"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            OpenError::Discard(inner) => Some(inner),
+            OpenError::Close(inner) => Some(inner),
+        }
+    }
+}

@@ -8,52 +8,63 @@ from Rattle.head.specs.Host use is_address_byte, is_name_byte
 from Rattle.head.specs.Scan use Scanned
 from Rattle.head.specs.Trim use Backed
 from Rattle.head.specs.Boundary use Searched
-from RattleGenerated.Prelude use length, ◌-◌
+from RattleGenerated.Prelude use List, length, ℕ, ◌-◌
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.head.types use Line
 -- the imports above
 
 abbrev pub tchar_end {𝓁} : tchar_end-given {𝓁, _}
 tchar_end = record {
   loop-i = λ now. Scanned is_tchar now.text.now now.start now.i;
+  loop-i-measure = λ now. length now.text - now.i;
 }
 
 abbrev pub vchar_end {𝓁} : vchar_end-given {𝓁, _}
 vchar_end = record {
   loop-i = λ now. Scanned is_vchar now.text.now now.start now.i;
+  loop-i-measure = λ now. length now.text - now.i;
 }
 
 abbrev pub field_end {𝓁} : field_end-given {𝓁, _}
 field_end = record {
   loop-i = λ now. Scanned is_field_byte now.text.now now.start now.i;
+  loop-i-measure = λ now. length now.text - now.i;
 }
 
 abbrev pub blank_end {𝓁} : blank_end-given {𝓁, _}
 blank_end = record {
   loop-i = λ now. Scanned is_blank now.text.now now.start now.i;
+  loop-i-measure = λ now. length now.text - now.i;
 }
 
 abbrev pub name_end {𝓁} : name_end-given {𝓁, _}
 name_end = record {
   loop-i = λ now. Scanned is_name_byte now.text.now now.start now.i;
+  loop-i-measure = λ now. length now.text - now.i;
 }
 
 abbrev pub address_end {𝓁} : address_end-given {𝓁, _}
 address_end = record {
   loop-i = λ now. Scanned is_address_byte now.text.now now.start now.i;
+  loop-i-measure = λ now. length now.text - now.i;
 }
 
 abbrev pub digits_end {𝓁} : digits_end-given {𝓁, _}
 digits_end = record {
   loop-i = λ now. Scanned is_digit now.text.now now.start now.i;
+  loop-i-measure = λ now. length now.text - now.i;
 }
 
 abbrev pub number_from {𝓁} : number_from-given {𝓁, _}
 number_from = record {
   loop-i = λ now. Carried now.text.now now.at now.end now.acc now.i now.n;
+  loop-i-measure = λ now. now.end - now.i;
 }
 
 abbrev pub blank_start {𝓁} : blank_start-given {𝓁, _}
 blank_start = record {
   loop-end = λ now. Backed is_blank now.text.now now.end;
+  loop-end-measure = λ now. now.end;
 }
 
 abbrev pub find_end {𝓁} : find_end-given {𝓁, _}
@@ -63,3 +74,22 @@ find_end = record {
   loop-rest-2 = λ now. Searched now.text.now now.from now.rest.now (length now.text.now - length now.rest.now);
   loop-rest-2-measure = λ now. length now.rest;
 }
+
+-- What gets smaller in each call that a function makes to itself.
+abbrev pub field_lines-size {𝓁} : RefValue (List ℕ) → ℕ → ℕ → ℕ → MutValue (List Line) → ℕ
+field_lines-size text at most limit fields = most
+
+abbrev pub no_host-size {𝓁} : RefValue (List ℕ) → RefValue (List Line) → ℕ
+no_host-size text fields = length fields.now
+
+abbrev pub host_rule-size {𝓁} : RefValue (List ℕ) → ℕ → ℕ → RefValue (List Line) → ℕ
+host_rule-size text major minor fields = length fields.now
+
+abbrev pub ci_eq-size {𝓁} : RefValue (List ℕ) → ℕ → ℕ → RefValue (List ℕ) → ℕ → ℕ
+ci_eq-size text at end lit k = end - at
+
+abbrev pub content_length-size {𝓁} : RefValue (List ℕ) → RefValue (List Line) → ℕ
+content_length-size text fields = length fields.now
+
+abbrev pub coding_state-size {𝓁} : RefValue (List ℕ) → RefValue (List Line) → ℕ
+coding_state-size text fields = length fields.now

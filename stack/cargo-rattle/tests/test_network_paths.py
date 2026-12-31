@@ -66,8 +66,12 @@ class NetworkPaths(unittest.TestCase):
                       "_named_functions", "_load_record", "read_recipe", "load",
                       "read_releases",  # the list of releases, as it came over https
                       "_contract_lines",  # the contracts that the compiler lists; none of their paths is opened
+                      "_lsp_message",  # a JSON-RPC frame on the editor or compiler pipe, not a project file
                       "_prove_done",  # the JSON lines that `cargo rattle prove` printed, read by `watch --prove`
                       "_compiler_facts",  # the sums of the compiler, written by cargo-rattle itself in the user's own folder
+                      "take_entry",  # the kept result of a library, in the folder of `--proved`: it opens only names that `prove`
+                      # makes itself, and refuses an entry that lists others
+                      "warn_edited_vendor",  # the sums that `vendor` wrote: it opens only the files that the folder lists
                       "restore"}  # the seal of a kept proof cache: written by `prove` itself, in the user's own folder
 
     def test_no_manifest_is_read_in_a_way_that_skips_the_check(self):

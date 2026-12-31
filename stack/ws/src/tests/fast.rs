@@ -23,6 +23,17 @@ fn random_text(rng: &mut Rng, chars: u64) -> String {
 }
 
 #[test]
+fn the_mask_restarts_at_the_same_key_byte_after_whole_words() {
+    for len in 128..132 {
+        let mut out = vec![0xff];
+        mask(&vec![0; len], [1, 2, 3, 4], 3, &mut out);
+        let expected: Vec<_> = [4, 1, 2, 3].into_iter().cycle().take(len).collect();
+        assert_eq!(out[0], 0xff);
+        assert_eq!(out[1..], expected);
+    }
+}
+
+#[test]
 fn the_mask_is_the_key_byte_by_byte_wherever_the_payload_starts() {
     let mut rng = Rng(0x1234_5678_9abc_def1);
     for _ in 0..20_000 {

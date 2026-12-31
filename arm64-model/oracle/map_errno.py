@@ -21,6 +21,9 @@ LINUX_ERRORS = bytes([
      61,  67,  63,  60,  71,  62,  95,  38, 131, 130, 105,   1,
 ])
 
+# runtime.rt cap_count(X2) clamps the byte count to 0x7ffff000 before _write.
+CAP_COUNT = (0xd29e0009, 0xf2afffe9, 0xeb09005f, 0x9a899042)
+
 
 def read_stub(data, entry):
     """Resolve a preferred virtual address in __TEXT,__text. Never search for a matching table."""
@@ -63,7 +66,13 @@ def read_stub(data, entry):
     base, addr, off, length = section
     if entry % 4 or not addr <= entry <= addr + length - 51 * 4:
         raise ValueError("write stub outside text or misaligned")
-    return base, struct.unpack_from("<51I", data, off + entry - addr)
+    start = off + entry - addr
+    # The first MOVZ after the frame selects the size. check() validates every word.
+    if struct.unpack_from("<I", data, start + 8)[0] == CAP_COUNT[0]:
+        if entry + 55 * 4 > addr + length:
+            raise ValueError("capped write stub outside text")
+        return base, struct.unpack_from("<55I", data, start)
+    return base, struct.unpack_from("<51I", data, start)
 
 
 def import_slots(fixups):
@@ -91,7 +100,8 @@ def import_call(base, slots, symbol):
 def check(data, entry, fixups):
     base, words = read_stub(data, entry)
     slots = import_slots(fixups)
-    before = (0xa9bf7bfd, 0x910003fd, *import_call(base, slots, "_write"),
+    cap = CAP_COUNT if len(words) == 55 else ()
+    before = (0xa9bf7bfd, 0x910003fd, *cap, *import_call(base, slots, "_write"),
               0xb100041f, 0x54000521,  # CMN X0,#1; B.NE to frame restore
               *import_call(base, slots, "___error"), 0xb9400000,  # LDR W0,[X0]
               0xf101ac1f, 0x54000408,  # CMP X0,#107; B.HI past the load

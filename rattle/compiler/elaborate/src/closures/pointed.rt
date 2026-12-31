@@ -259,8 +259,14 @@ pub(crate) fn add_items(cx: &mut Context<'_>, calls: &[PointedCall], items: &mut
         let Some(item) = item_of(cx, index, calls[index]) else {
             return cx.wrong_shape();
         };
-        if !calls[index].is_upcast && foreign::check(cx.types.items(), &item).is_err() {
-            cx.report(calls[index].span, Error::CannotCross);
+        if !calls[index].is_upcast
+            && let Err(refusal) = foreign::check(cx.types.items(), &item)
+        {
+            let error = match refusal {
+                foreign::Refusal::WideResult => Error::WideResult,
+                _ => Error::CannotCross,
+            };
+            cx.report(calls[index].span, error);
         }
         items.push(item);
     }

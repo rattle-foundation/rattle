@@ -240,3 +240,16 @@ fn frame(opcode: Opcode, fin: bool, rsv1: bool, payload: &[u8], key: Option<[u8;
     }
     out
 }
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SendError::Closed => f.write_str("a close frame was sent already"),
+            SendError::PeerClosed => f.write_str("the peer has closed"),
+            SendError::Interleaved => f.write_str("a message of another type is unfinished"),
+            SendError::TooLong => f.write_str("the body of a control frame is too long"),
+        }
+    }
+}
+
+impl std::error::Error for SendError {}

@@ -1,7 +1,58 @@
 # bindgen
 
+**On Windows, `cargo rattle` does not build this crate yet** (build it with `rustc`): it runs the C compiler in a job object, `foreign::job`, which the `foreign` crate has only for `rustc` on Windows, because Rattle's standard library does not give the system's handles there. On Linux it does.
+
 The `bindgen` command writes Rattle's declarations for a C header, as bindgen does for Rust: its functions, and the structs, enums,
 typedefs and constants that go with them.
+
+## A first declaration
+
+Write Rattle's declarations for a C header. The command runs your C compiler (`cc`) to read the header. With `cargo rattle` installed, build the command in the source:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cd rattle/stack/bindgen
+cargo rattle build --release
+```
+
+Save this as `point.h` in that folder:
+
+```c
+#define LIMIT 100
+
+struct point { int x; int y; };
+
+int add(struct point a, struct point b);
+```
+
+```sh
+./target/release/bindgen point.h
+```
+
+It prints:
+
+```text
+//! Made by bindgen from `point.h`. Change the header, and not this file.
+
+#![allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
+
+use std::ffi::c_int;
+
+pub const LIMIT: c_int = 100;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct point {
+    pub x: c_int,
+    pub y: c_int,
+}
+
+unsafe extern "C" {
+    pub fn add(a: point, b: point) -> c_int;
+}
+```
+
+## More
 
 ```
 bindgen zlib.h -o src/zlib.rs
@@ -13,11 +64,17 @@ called in `unsafe` as any other foreign ones
 ([Calling C and Rust](../../rattle/compiler/backend/abi/ffi/README.md)).
 
 - The C compiler (`$CC`, or `cc`) preprocesses the header. What follows `--`
-  goes to it as it is.
+  goes to it as it is. A run that takes more than 120 seconds or writes more
+  than 64 MiB is stopped. On Windows it is stopped with everything it started,
+  and together they may commit 8 GB of memory (a job object, from
+  [`foreign`](../foreign/README.md)).
 - Only what the header itself declares is written, and the types that this
   needs from the headers that it includes. `--allowlist-file FILE` adds the
   declarations of an included file, by the end of its path.
 - A C pointer to a function can be null, so it is an `Option`.
+- A block, which Apple's headers use, is a `*mut c_void`: it can be passed on, but not called or made.
+  A program can lay one out by hand: `a_block_made_by_hand_is_called_by_macos` in [the tests](src/tests.rs)
+  does, for `qsort_b`.
 - An enum is an integer type and a constant for each name, since C may put
   any number in one.
 - A macro is a constant if its text is an integer, a float or a string.

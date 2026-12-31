@@ -164,3 +164,15 @@ fn the_icc_profile_is_kept_and_the_shape_is_kept_by_height_for() {
     assert_eq!(height_for(&image, 7), 5);
     assert_eq!(height_for(&picture(1000, 1, |_, _| [0; 4]), 10), 1);
 }
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::Error::Invalid("no header")), "not a valid image: no header");
+}

@@ -1,0 +1,2114 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Written by `generate-linux-checks.py`. What a build without proofs calls in place of a function of `os::linux`:
+//! the same, after a test of the lengths, the strings' ends and the optional buffers that the contract asks for.
+//! What `may_pass` and `may_start` ask is not tested. A build with proofs never calls these.
+//!
+//! They have no text of their own: an executable holds each of the library's texts, so a new one would change a
+//! proved build's bytes. So each panics as an index out of bounds does.
+
+#[inline]
+fn check(is_wrong: bool) {
+    if is_wrong {
+        core::slice::check_bound(0, 0);
+    }
+}
+
+/// It ends with its only zero.
+#[inline]
+fn is_string(text: &[u8]) -> bool {
+    let mut index = 0;
+    while index < text.len() {
+        if text[index] == 0 {
+            return index == text.len() - 1;
+        }
+        index += 1;
+    }
+    false
+}
+
+#[partial]
+#[unconfined]
+pub fn getxattrat(directory: u32, path: &[u8], options: u32, name: &[u8], value: &mut [u8]) -> isize {
+    check(!is_string(path));
+    check(!is_string(name));
+    check(value.len() == 0);
+    check(value.len() as u64 >= 1u64 << 32);
+    super::getxattrat(directory, path, options, name, value)
+}
+
+#[partial]
+#[unconfined]
+pub fn setxattrat(directory: u32, path: &[u8], options: u32, name: &[u8], value: &[u8], flags: u32) -> isize {
+    check(!is_string(path));
+    check(!is_string(name));
+    check(value.len() == 0);
+    check(value.len() as u64 >= 1u64 << 32);
+    super::setxattrat(directory, path, options, name, value, flags)
+}
+
+#[partial]
+#[unconfined]
+pub fn open(string_1: &[u8], number_2: u32, number_3: u32) -> isize {
+    check(!is_string(string_1));
+    super::open(string_1, number_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn openat(number_1: u32, string_2: &[u8], number_3: u32, number_4: u32) -> isize {
+    check(!is_string(string_2));
+    super::openat(number_1, string_2, number_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn openat2(number_1: u32, string_2: &[u8], bytes_3: &[u8], number_4: usize) -> isize {
+    check(!is_string(string_2));
+    check(number_4 == 0);
+    check(bytes_3.len() != number_4 as usize);
+    super::openat2(number_1, string_2, bytes_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn sendfile(number_1: u32, number_2: u32, buffer_3: Option<&mut [u8]>, number_4: usize) -> isize {
+    if let Some(given) = &buffer_3 {
+        check(given.len() != 8);
+    }
+    super::sendfile(number_1, number_2, buffer_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn copy_file_range(number_1: u32, buffer_2: Option<&mut [u8]>, number_3: u32, buffer_4: Option<&mut [u8]>, number_5: usize, number_6: u32) -> isize {
+    if let Some(given) = &buffer_2 {
+        check(given.len() != 8);
+    }
+    if let Some(given) = &buffer_4 {
+        check(given.len() != 8);
+    }
+    super::copy_file_range(number_1, buffer_2, number_3, buffer_4, number_5, number_6)
+}
+
+#[partial]
+#[unconfined]
+pub fn splice(number_1: u32, buffer_2: Option<&mut [u8]>, number_3: u32, buffer_4: Option<&mut [u8]>, number_5: usize, number_6: u32) -> isize {
+    if let Some(given) = &buffer_2 {
+        check(given.len() != 8);
+    }
+    if let Some(given) = &buffer_4 {
+        check(given.len() != 8);
+    }
+    super::splice(number_1, buffer_2, number_3, buffer_4, number_5, number_6)
+}
+
+#[partial]
+#[unconfined]
+pub fn stat(string_1: &[u8], buffer_2: &mut [u8]) -> isize {
+    check(!is_string(string_1));
+    check(buffer_2.len() != 144);
+    super::stat(string_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn lstat(string_1: &[u8], buffer_2: &mut [u8]) -> isize {
+    check(!is_string(string_1));
+    check(buffer_2.len() != 144);
+    super::lstat(string_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn fstat(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() != 144);
+    super::fstat(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn newfstatat(number_1: u32, string_2: &[u8], buffer_3: &mut [u8], number_4: u32) -> isize {
+    check(!is_string(string_2));
+    check(buffer_3.len() != 144);
+    super::newfstatat(number_1, string_2, buffer_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn statx(number_1: u32, string_2: &[u8], number_3: u32, number_4: u32, buffer_5: &mut [u8]) -> isize {
+    check(!is_string(string_2));
+    check(buffer_5.len() != 256);
+    super::statx(number_1, string_2, number_3, number_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn statfs(string_1: &[u8], buffer_2: &mut [u8]) -> isize {
+    check(!is_string(string_1));
+    check(buffer_2.len() != 120);
+    super::statfs(string_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn fstatfs(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() != 120);
+    super::fstatfs(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn access(string_1: &[u8], number_2: u32) -> isize {
+    check(!is_string(string_1));
+    super::access(string_1, number_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn faccessat(number_1: u32, string_2: &[u8], number_3: u32) -> isize {
+    check(!is_string(string_2));
+    super::faccessat(number_1, string_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn faccessat2(number_1: u32, string_2: &[u8], number_3: u32, number_4: u32) -> isize {
+    check(!is_string(string_2));
+    super::faccessat2(number_1, string_2, number_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn readlink(string_1: &[u8], buffer_2: &mut [u8], number_3: u32) -> isize {
+    check(!is_string(string_1));
+    check(number_3 == 0);
+    check(buffer_2.len() != number_3 as usize);
+    super::readlink(string_1, buffer_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn readlinkat(number_1: u32, string_2: &[u8], buffer_3: &mut [u8], number_4: u32) -> isize {
+    check(!is_string(string_2));
+    check(number_4 == 0);
+    check(buffer_3.len() != number_4 as usize);
+    super::readlinkat(number_1, string_2, buffer_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn cachestat(number_1: u32, bytes_2: Option<&[u8]>, buffer_3: &mut [u8], number_4: u32) -> isize {
+    if let Some(given) = &bytes_2 {
+        check(given.len() != 16);
+    }
+    check(buffer_3.len() != 40);
+    super::cachestat(number_1, bytes_2, buffer_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn name_to_handle_at(number_1: u32, string_2: &[u8], buffer_3: &mut [u8], buffer_4: &mut [u8], number_5: u32, number_6: usize) -> isize {
+    check(!is_string(string_2));
+    check(buffer_3.len() != 128);
+    check(buffer_4.len() != 4);
+    super::name_to_handle_at(number_1, string_2, buffer_3, buffer_4, number_5, number_6)
+}
+
+#[partial]
+#[unconfined]
+pub fn file_getattr(number_1: u32, string_2: &[u8], buffer_3: Option<&mut [u8]>, number_4: usize, number_5: u32) -> isize {
+    check(!is_string(string_2));
+    if buffer_3.is_some() {
+        check(number_4 == 0);
+    }
+    if buffer_3.is_none() {
+        check(number_4 != 0);
+    }
+    if let Some(given) = &buffer_3 {
+        check(given.len() != number_4 as usize);
+    }
+    super::file_getattr(number_1, string_2, buffer_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getxattr(string_1: &[u8], string_2: &[u8], buffer_3: &mut [u8]) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_2));
+    check(buffer_3.len() == 0);
+    super::getxattr(string_1, string_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn lgetxattr(string_1: &[u8], string_2: &[u8], buffer_3: &mut [u8]) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_2));
+    check(buffer_3.len() == 0);
+    super::lgetxattr(string_1, string_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn fgetxattr(number_1: u32, string_2: &[u8], buffer_3: &mut [u8]) -> isize {
+    check(!is_string(string_2));
+    check(buffer_3.len() == 0);
+    super::fgetxattr(number_1, string_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn listxattr(string_1: &[u8], buffer_2: &mut [u8]) -> isize {
+    check(!is_string(string_1));
+    check(buffer_2.len() == 0);
+    super::listxattr(string_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn llistxattr(string_1: &[u8], buffer_2: &mut [u8]) -> isize {
+    check(!is_string(string_1));
+    check(buffer_2.len() == 0);
+    super::llistxattr(string_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn flistxattr(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() == 0);
+    super::flistxattr(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn listxattrat(number_1: u32, string_2: &[u8], number_3: u32, buffer_4: &mut [u8]) -> isize {
+    check(!is_string(string_2));
+    check(buffer_4.len() == 0);
+    super::listxattrat(number_1, string_2, number_3, buffer_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn getcwd(buffer_1: &mut [u8]) -> isize {
+    check(buffer_1.len() == 0);
+    super::getcwd(buffer_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn getdents(number_1: u32, buffer_2: &mut [u8], number_3: u32) -> isize {
+    check(number_3 == 0);
+    check(buffer_2.len() != number_3 as usize);
+    super::getdents(number_1, buffer_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn getdents64(number_1: u32, buffer_2: &mut [u8], number_3: u32) -> isize {
+    check(number_3 == 0);
+    check(buffer_2.len() != number_3 as usize);
+    super::getdents64(number_1, buffer_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn rename(string_1: &[u8], string_2: &[u8]) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_2));
+    super::rename(string_1, string_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn renameat(number_1: u32, string_2: &[u8], number_3: u32, string_4: &[u8]) -> isize {
+    check(!is_string(string_2));
+    check(!is_string(string_4));
+    super::renameat(number_1, string_2, number_3, string_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn renameat2(number_1: u32, string_2: &[u8], number_3: u32, string_4: &[u8], number_5: u32) -> isize {
+    check(!is_string(string_2));
+    check(!is_string(string_4));
+    super::renameat2(number_1, string_2, number_3, string_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn unlink(string_1: &[u8]) -> isize {
+    check(!is_string(string_1));
+    super::unlink(string_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn unlinkat(number_1: u32, string_2: &[u8], number_3: u32) -> isize {
+    check(!is_string(string_2));
+    super::unlinkat(number_1, string_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn mkdir(string_1: &[u8], number_2: u32) -> isize {
+    check(!is_string(string_1));
+    super::mkdir(string_1, number_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn mkdirat(number_1: u32, string_2: &[u8], number_3: u32) -> isize {
+    check(!is_string(string_2));
+    super::mkdirat(number_1, string_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn rmdir(string_1: &[u8]) -> isize {
+    check(!is_string(string_1));
+    super::rmdir(string_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn link(string_1: &[u8], string_2: &[u8]) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_2));
+    super::link(string_1, string_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn linkat(number_1: u32, string_2: &[u8], number_3: u32, string_4: &[u8], number_5: u32) -> isize {
+    check(!is_string(string_2));
+    check(!is_string(string_4));
+    super::linkat(number_1, string_2, number_3, string_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn symlink(string_1: &[u8], string_2: &[u8]) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_2));
+    super::symlink(string_1, string_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn symlinkat(string_1: &[u8], number_2: u32, string_3: &[u8]) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_3));
+    super::symlinkat(string_1, number_2, string_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn mknod(string_1: &[u8], number_2: u32, number_3: u32) -> isize {
+    check(!is_string(string_1));
+    super::mknod(string_1, number_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn mknodat(number_1: u32, string_2: &[u8], number_3: u32, number_4: u32) -> isize {
+    check(!is_string(string_2));
+    super::mknodat(number_1, string_2, number_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn truncate(string_1: &[u8], number_2: usize) -> isize {
+    check(!is_string(string_1));
+    super::truncate(string_1, number_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn chmod(string_1: &[u8], number_2: u32) -> isize {
+    check(!is_string(string_1));
+    super::chmod(string_1, number_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn fchmodat(number_1: u32, string_2: &[u8], number_3: u32) -> isize {
+    check(!is_string(string_2));
+    super::fchmodat(number_1, string_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn fchmodat2(number_1: u32, string_2: &[u8], number_3: u32, number_4: u32) -> isize {
+    check(!is_string(string_2));
+    super::fchmodat2(number_1, string_2, number_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn chown(string_1: &[u8], number_2: u32, number_3: u32) -> isize {
+    check(!is_string(string_1));
+    super::chown(string_1, number_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn lchown(string_1: &[u8], number_2: u32, number_3: u32) -> isize {
+    check(!is_string(string_1));
+    super::lchown(string_1, number_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn fchownat(number_1: u32, string_2: &[u8], number_3: u32, number_4: u32, number_5: u32) -> isize {
+    check(!is_string(string_2));
+    super::fchownat(number_1, string_2, number_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn removexattr(string_1: &[u8], string_2: &[u8]) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_2));
+    super::removexattr(string_1, string_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn lremovexattr(string_1: &[u8], string_2: &[u8]) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_2));
+    super::lremovexattr(string_1, string_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn fremovexattr(number_1: u32, string_2: &[u8]) -> isize {
+    check(!is_string(string_2));
+    super::fremovexattr(number_1, string_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn removexattrat(number_1: u32, string_2: &[u8], number_3: u32, string_4: &[u8]) -> isize {
+    check(!is_string(string_2));
+    check(!is_string(string_4));
+    super::removexattrat(number_1, string_2, number_3, string_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn utime(string_1: &[u8], bytes_2: Option<&[u8]>) -> isize {
+    check(!is_string(string_1));
+    if let Some(given) = &bytes_2 {
+        check(given.len() != 16);
+    }
+    super::utime(string_1, bytes_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn utimes(string_1: &[u8], bytes_2: Option<&[u8]>) -> isize {
+    check(!is_string(string_1));
+    if let Some(given) = &bytes_2 {
+        check(given.len() != 32);
+    }
+    super::utimes(string_1, bytes_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn futimesat(number_1: u32, string_2: &[u8], bytes_3: Option<&[u8]>) -> isize {
+    check(!is_string(string_2));
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 32);
+    }
+    super::futimesat(number_1, string_2, bytes_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn setxattr(string_1: &[u8], string_2: &[u8], bytes_3: Option<&[u8]>, number_4: usize, number_5: u32) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_2));
+    if bytes_3.is_some() {
+        check(number_4 == 0);
+    }
+    if bytes_3.is_none() {
+        check(number_4 != 0);
+    }
+    if let Some(given) = &bytes_3 {
+        check(given.len() != number_4 as usize);
+    }
+    super::setxattr(string_1, string_2, bytes_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn lsetxattr(string_1: &[u8], string_2: &[u8], bytes_3: Option<&[u8]>, number_4: usize, number_5: u32) -> isize {
+    check(!is_string(string_1));
+    check(!is_string(string_2));
+    if bytes_3.is_some() {
+        check(number_4 == 0);
+    }
+    if bytes_3.is_none() {
+        check(number_4 != 0);
+    }
+    if let Some(given) = &bytes_3 {
+        check(given.len() != number_4 as usize);
+    }
+    super::lsetxattr(string_1, string_2, bytes_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn fsetxattr(number_1: u32, string_2: &[u8], bytes_3: Option<&[u8]>, number_4: usize, number_5: u32) -> isize {
+    check(!is_string(string_2));
+    if bytes_3.is_some() {
+        check(number_4 == 0);
+    }
+    if bytes_3.is_none() {
+        check(number_4 != 0);
+    }
+    if let Some(given) = &bytes_3 {
+        check(given.len() != number_4 as usize);
+    }
+    super::fsetxattr(number_1, string_2, bytes_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn file_setattr(number_1: u32, string_2: &[u8], bytes_3: Option<&[u8]>, number_4: usize, number_5: u32) -> isize {
+    check(!is_string(string_2));
+    if bytes_3.is_some() {
+        check(number_4 == 0);
+    }
+    if bytes_3.is_none() {
+        check(number_4 != 0);
+    }
+    if let Some(given) = &bytes_3 {
+        check(given.len() != number_4 as usize);
+    }
+    super::file_setattr(number_1, string_2, bytes_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn utimensat(number_1: u32, string_2: &[u8], bytes_3: Option<&[u8]>, number_4: u32) -> isize {
+    check(!is_string(string_2));
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 32);
+    }
+    super::utimensat(number_1, string_2, bytes_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn chdir(string_1: &[u8]) -> isize {
+    check(!is_string(string_1));
+    super::chdir(string_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn chroot(string_1: &[u8]) -> isize {
+    check(!is_string(string_1));
+    super::chroot(string_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn pipe(buffer_1: &mut [u8]) -> isize {
+    check(buffer_1.len() != 8);
+    super::pipe(buffer_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn pipe2(buffer_1: &mut [u8], number_2: u32) -> isize {
+    check(buffer_1.len() != 8);
+    super::pipe2(buffer_1, number_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn landlock_create_ruleset(bytes_1: Option<&[u8]>, number_2: usize, number_3: u32) -> isize {
+    if bytes_1.is_some() {
+        check(number_2 == 0);
+    }
+    if bytes_1.is_none() {
+        check(number_2 != 0);
+    }
+    if let Some(given) = &bytes_1 {
+        check(given.len() != number_2 as usize);
+    }
+    super::landlock_create_ruleset(bytes_1, number_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn memfd_create(string_1: &[u8], number_2: u32) -> isize {
+    check(!is_string(string_1));
+    super::memfd_create(string_1, number_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn inotify_add_watch(number_1: u32, string_2: &[u8], number_3: u32) -> isize {
+    check(!is_string(string_2));
+    super::inotify_add_watch(number_1, string_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn timerfd_gettime(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() != 32);
+    super::timerfd_gettime(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn epoll_wait(number_1: u32, buffer_2: &mut [u8], number_3: u32, number_4: u32) -> isize {
+    check(number_3 == 0);
+    check(buffer_2.len() % 12 != 0 || buffer_2.len() / 12 != number_3 as usize);
+    super::epoll_wait(number_1, buffer_2, number_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn timerfd_settime(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>, buffer_4: &mut [u8]) -> isize {
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 32);
+    }
+    check(buffer_4.len() != 32);
+    super::timerfd_settime(number_1, number_2, bytes_3, buffer_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn epoll_ctl_add(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>) -> isize {
+    if let Some(given) = &bytes_4 {
+        check(given.len() != 12);
+    }
+    super::epoll_ctl_add(number_1, number_2, number_3, bytes_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn epoll_ctl_mod(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>) -> isize {
+    if let Some(given) = &bytes_4 {
+        check(given.len() != 12);
+    }
+    super::epoll_ctl_mod(number_1, number_2, number_3, bytes_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn signalfd4(number_1: u32, bytes_2: &[u8], number_3: usize, number_4: u32) -> isize {
+    check(bytes_2.len() != 8);
+    super::signalfd4(number_1, bytes_2, number_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn bind(number_1: u32, bytes_2: Option<&[u8]>, number_3: u32) -> isize {
+    if bytes_2.is_some() {
+        check(number_3 == 0);
+    }
+    if bytes_2.is_none() {
+        check(number_3 != 0);
+    }
+    if let Some(given) = &bytes_2 {
+        check(given.len() != number_3 as usize);
+    }
+    super::bind(number_1, bytes_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn connect(number_1: u32, bytes_2: Option<&[u8]>, number_3: u32) -> isize {
+    if bytes_2.is_some() {
+        check(number_3 == 0);
+    }
+    if bytes_2.is_none() {
+        check(number_3 != 0);
+    }
+    if let Some(given) = &bytes_2 {
+        check(given.len() != number_3 as usize);
+    }
+    super::connect(number_1, bytes_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn socketpair(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8]) -> isize {
+    check(buffer_4.len() != 8);
+    super::socketpair(number_1, number_2, number_3, buffer_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn accept(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8]) -> isize {
+    check(buffer_2.len() != 128);
+    check(buffer_3.len() != 4);
+    check(buffer_3.len() != 4 || buffer_3[0] != 128 || buffer_3[1] != 0 || buffer_3[2] != 0 || buffer_3[3] != 0);
+    super::accept(number_1, buffer_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn accept4(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8], number_4: u32) -> isize {
+    check(buffer_2.len() != 128);
+    check(buffer_3.len() != 4);
+    check(buffer_3.len() != 4 || buffer_3[0] != 128 || buffer_3[1] != 0 || buffer_3[2] != 0 || buffer_3[3] != 0);
+    super::accept4(number_1, buffer_2, buffer_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn recvfrom(number_1: u32, buffer_2: &mut [u8], number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::recvfrom(number_1, buffer_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn sendto(number_1: u32, bytes_2: &[u8], number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::sendto(number_1, bytes_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockname(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8]) -> isize {
+    check(buffer_2.len() != 128);
+    check(buffer_3.len() != 4);
+    check(buffer_3.len() != 4 || buffer_3[0] != 128 || buffer_3[1] != 0 || buffer_3[2] != 0 || buffer_3[3] != 0);
+    super::getsockname(number_1, buffer_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn getpeername(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8]) -> isize {
+    check(buffer_2.len() != 128);
+    check(buffer_3.len() != 4);
+    check(buffer_3.len() != 4 || buffer_3[0] != 128 || buffer_3[1] != 0 || buffer_3[2] != 0 || buffer_3[3] != 0);
+    super::getpeername(number_1, buffer_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn time(buffer_1: &mut [u8]) -> isize {
+    check(buffer_1.len() != 8);
+    super::time(buffer_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn getrandom(buffer_1: &mut [u8], number_2: u32) -> isize {
+    check(buffer_1.len() == 0);
+    super::getrandom(buffer_1, number_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn uname(buffer_1: &mut [u8]) -> isize {
+    check(buffer_1.len() != 390);
+    super::uname(buffer_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn clock_gettime(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() != 16);
+    super::clock_gettime(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn clock_getres(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() != 16);
+    super::clock_getres(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn gettimeofday(buffer_1: &mut [u8], buffer_2: &mut [u8]) -> isize {
+    check(buffer_1.len() != 16);
+    check(buffer_2.len() != 8);
+    super::gettimeofday(buffer_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn getcpu(buffer_1: &mut [u8], buffer_2: &mut [u8]) -> isize {
+    check(buffer_1.len() != 4);
+    check(buffer_2.len() != 4);
+    super::getcpu(buffer_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn getrusage(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() != 144);
+    super::getrusage(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn times(buffer_1: &mut [u8]) -> isize {
+    check(buffer_1.len() != 32);
+    super::times(buffer_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn getresuid(buffer_1: &mut [u8], buffer_2: &mut [u8], buffer_3: &mut [u8]) -> isize {
+    check(buffer_1.len() != 4);
+    check(buffer_2.len() != 4);
+    check(buffer_3.len() != 4);
+    super::getresuid(buffer_1, buffer_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn getresgid(buffer_1: &mut [u8], buffer_2: &mut [u8], buffer_3: &mut [u8]) -> isize {
+    check(buffer_1.len() != 4);
+    check(buffer_2.len() != 4);
+    check(buffer_3.len() != 4);
+    super::getresgid(buffer_1, buffer_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn capget(buffer_1: Option<&mut [u8]>, buffer_2: Option<&mut [u8]>) -> isize {
+    if let Some(given) = &buffer_1 {
+        check(given.len() != 8);
+    }
+    if let Some(given) = &buffer_2 {
+        check(given.len() != 24);
+    }
+    super::capget(buffer_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn lsm_list_modules(buffer_1: &mut [u8], buffer_2: &mut [u8], number_3: u32) -> isize {
+    check(buffer_1.len() != 128);
+    check(buffer_2.len() != 4);
+    check(buffer_2.len() != 4 || buffer_2[0] != 128 || buffer_2[1] != 0 || buffer_2[2] != 0 || buffer_2[3] != 0);
+    super::lsm_list_modules(buffer_1, buffer_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn lsm_get_self_attr(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8], number_4: u32, number_5: usize) -> isize {
+    check(buffer_2.len() != 128);
+    check(buffer_3.len() != 4);
+    check(buffer_3.len() != 4 || buffer_3[0] != 128 || buffer_3[1] != 0 || buffer_3[2] != 0 || buffer_3[3] != 0);
+    super::lsm_get_self_attr(number_1, buffer_2, buffer_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn statmount(bytes_1: &[u8], buffer_2: &mut [u8], number_3: usize, number_4: u32, number_5: usize) -> isize {
+    check(bytes_1.len() != 128);
+    check(number_3 == 0);
+    check(buffer_2.len() != number_3 as usize);
+    super::statmount(bytes_1, buffer_2, number_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn listmount(bytes_1: &[u8], buffer_2: &mut [u8], number_3: usize, number_4: u32, number_5: usize) -> isize {
+    check(bytes_1.len() != 128);
+    check(number_3 == 0);
+    check(buffer_2.len() % 8 != 0 || buffer_2.len() / 8 != number_3 as usize);
+    super::listmount(bytes_1, buffer_2, number_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getgroups(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(number_1 == 0);
+    check(buffer_2.len() % 4 != 0 || buffer_2.len() / 4 != number_1 as usize);
+    super::getgroups(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn sched_getparam(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() != 4);
+    super::sched_getparam(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn sched_getattr(number_1: u32, buffer_2: Option<&mut [u8]>, number_3: u32, number_4: u32) -> isize {
+    if buffer_2.is_some() {
+        check(number_3 == 0);
+    }
+    if buffer_2.is_none() {
+        check(number_3 != 0);
+    }
+    if let Some(given) = &buffer_2 {
+        check(given.len() != number_3 as usize);
+    }
+    super::sched_getattr(number_1, buffer_2, number_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn sched_setaffinity(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>) -> isize {
+    if bytes_3.is_some() {
+        check(number_2 == 0);
+    }
+    if bytes_3.is_none() {
+        check(number_2 != 0);
+    }
+    if let Some(given) = &bytes_3 {
+        check(given.len() != number_2 as usize);
+    }
+    super::sched_setaffinity(number_1, number_2, bytes_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn sched_getaffinity(number_1: u32, number_2: u32, buffer_3: &mut [u8]) -> isize {
+    check(number_2 == 0);
+    check(buffer_3.len() != number_2 as usize);
+    super::sched_getaffinity(number_1, number_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn sched_rr_get_interval(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() != 16);
+    super::sched_rr_get_interval(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn syslog_read_all(number_1: u32, buffer_2: &mut [u8], number_3: u32) -> isize {
+    check(number_3 == 0);
+    check(buffer_2.len() != number_3 as usize);
+    super::syslog_read_all(number_1, buffer_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn quotactl_get_user(number_1: u32, string_2: &[u8], number_3: u32, buffer_4: &mut [u8]) -> isize {
+    check(!is_string(string_2));
+    check(buffer_4.len() != 72);
+    super::quotactl_get_user(number_1, string_2, number_3, buffer_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn quotactl_fd_get_user(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8]) -> isize {
+    check(buffer_4.len() != 72);
+    super::quotactl_fd_get_user(number_1, number_2, number_3, buffer_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn capset(bytes_1: &[u8], bytes_2: &[u8]) -> isize {
+    check(bytes_1.len() != 8);
+    check(bytes_2.len() != 24);
+    super::capset(bytes_1, bytes_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn landlock_add_rule_path_beneath(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>, number_4: u32) -> isize {
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 12);
+    }
+    super::landlock_add_rule_path_beneath(number_1, number_2, bytes_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn landlock_add_rule_net_port(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>, number_4: u32) -> isize {
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 16);
+    }
+    super::landlock_add_rule_net_port(number_1, number_2, bytes_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn clock_settime(number_1: u32, bytes_2: Option<&[u8]>) -> isize {
+    if let Some(given) = &bytes_2 {
+        check(given.len() != 16);
+    }
+    super::clock_settime(number_1, bytes_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn settimeofday(bytes_1: Option<&[u8]>, bytes_2: Option<&[u8]>) -> isize {
+    if let Some(given) = &bytes_1 {
+        check(given.len() != 16);
+    }
+    if let Some(given) = &bytes_2 {
+        check(given.len() != 8);
+    }
+    super::settimeofday(bytes_1, bytes_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn adjtimex(buffer_1: Option<&mut [u8]>) -> isize {
+    if let Some(given) = &buffer_1 {
+        check(given.len() != 208);
+    }
+    super::adjtimex(buffer_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn clock_adjtime(number_1: u32, buffer_2: Option<&mut [u8]>) -> isize {
+    if let Some(given) = &buffer_2 {
+        check(given.len() != 208);
+    }
+    super::clock_adjtime(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn sethostname(bytes_1: Option<&[u8]>, number_2: u32) -> isize {
+    if bytes_1.is_some() {
+        check(number_2 == 0);
+    }
+    if bytes_1.is_none() {
+        check(number_2 != 0);
+    }
+    if let Some(given) = &bytes_1 {
+        check(given.len() != number_2 as usize);
+    }
+    super::sethostname(bytes_1, number_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn setdomainname(bytes_1: Option<&[u8]>, number_2: u32) -> isize {
+    if bytes_1.is_some() {
+        check(number_2 == 0);
+    }
+    if bytes_1.is_none() {
+        check(number_2 != 0);
+    }
+    if let Some(given) = &bytes_1 {
+        check(given.len() != number_2 as usize);
+    }
+    super::setdomainname(bytes_1, number_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn semop(number_1: u32, bytes_2: Option<&[u8]>, number_3: u32) -> isize {
+    if bytes_2.is_some() {
+        check(number_3 == 0);
+    }
+    if bytes_2.is_none() {
+        check(number_3 != 0);
+    }
+    if let Some(given) = &bytes_2 {
+        check(given.len() % 6 != 0 || given.len() / 6 != number_3 as usize);
+    }
+    super::semop(number_1, bytes_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn semtimedop(number_1: u32, bytes_2: Option<&[u8]>, number_3: u32, bytes_4: Option<&[u8]>) -> isize {
+    if bytes_2.is_some() {
+        check(number_3 == 0);
+    }
+    if bytes_2.is_none() {
+        check(number_3 != 0);
+    }
+    if let Some(given) = &bytes_2 {
+        check(given.len() % 6 != 0 || given.len() / 6 != number_3 as usize);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != 16);
+    }
+    super::semtimedop(number_1, bytes_2, number_3, bytes_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn msgsnd(number_1: u32, message_2: &[u8], number_3: usize, number_4: u32) -> isize {
+    check(number_3 == 0);
+    check(message_2.len() < 8 || message_2.len() - 8 != number_3 as usize);
+    super::msgsnd(number_1, message_2, number_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn msgrcv(number_1: u32, buffer_2: &mut [u8], number_3: usize, number_4: usize, number_5: u32) -> isize {
+    check(number_3 == 0);
+    check(buffer_2.len() < 8 || buffer_2.len() - 8 != number_3 as usize);
+    super::msgrcv(number_1, buffer_2, number_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn mq_unlink(string_1: &[u8]) -> isize {
+    check(!is_string(string_1));
+    super::mq_unlink(string_1)
+}
+
+#[partial]
+#[unconfined]
+pub fn mq_timedsend(number_1: u32, bytes_2: Option<&[u8]>, number_3: usize, number_4: u32, bytes_5: Option<&[u8]>) -> isize {
+    if bytes_2.is_some() {
+        check(number_3 == 0);
+    }
+    if bytes_2.is_none() {
+        check(number_3 != 0);
+    }
+    if let Some(given) = &bytes_2 {
+        check(given.len() != number_3 as usize);
+    }
+    if let Some(given) = &bytes_5 {
+        check(given.len() != 16);
+    }
+    super::mq_timedsend(number_1, bytes_2, number_3, number_4, bytes_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn mq_timedreceive(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8], bytes_4: Option<&[u8]>) -> isize {
+    check(buffer_2.len() == 0);
+    check(buffer_3.len() != 4);
+    if let Some(given) = &bytes_4 {
+        check(given.len() != 16);
+    }
+    super::mq_timedreceive(number_1, buffer_2, buffer_3, bytes_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn mq_getsetattr(number_1: u32, bytes_2: Option<&[u8]>, buffer_3: &mut [u8]) -> isize {
+    if let Some(given) = &bytes_2 {
+        check(given.len() != 64);
+    }
+    check(buffer_3.len() != 64);
+    super::mq_getsetattr(number_1, bytes_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn semctl_stat(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8]) -> isize {
+    check(buffer_4.len() != 104);
+    super::semctl_stat(number_1, number_2, number_3, buffer_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn msgctl_stat(number_1: u32, number_2: u32, buffer_3: &mut [u8]) -> isize {
+    check(buffer_3.len() != 120);
+    super::msgctl_stat(number_1, number_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn mq_open(string_1: &[u8], number_2: u32, number_3: u32, bytes_4: Option<&[u8]>) -> isize {
+    check(!is_string(string_1));
+    if let Some(given) = &bytes_4 {
+        check(given.len() != 64);
+    }
+    super::mq_open(string_1, number_2, number_3, bytes_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn keyctl_read(number_1: u32, number_2: u32, buffer_3: Option<&mut [u8]>, number_4: usize) -> isize {
+    if buffer_3.is_some() {
+        check(number_4 == 0);
+    }
+    if buffer_3.is_none() {
+        check(number_4 != 0);
+    }
+    if let Some(given) = &buffer_3 {
+        check(given.len() != number_4 as usize);
+    }
+    super::keyctl_read(number_1, number_2, buffer_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_getlk(number_1: u32, number_2: u32, buffer_3: Option<&mut [u8]>) -> isize {
+    if let Some(given) = &buffer_3 {
+        check(given.len() != 32);
+    }
+    super::fcntl_getlk(number_1, number_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_setlk(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>) -> isize {
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 32);
+    }
+    super::fcntl_setlk(number_1, number_2, bytes_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_setlkw(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>) -> isize {
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 32);
+    }
+    super::fcntl_setlkw(number_1, number_2, bytes_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_ofd_getlk(number_1: u32, number_2: u32, buffer_3: Option<&mut [u8]>) -> isize {
+    if let Some(given) = &buffer_3 {
+        check(given.len() != 32);
+    }
+    super::fcntl_ofd_getlk(number_1, number_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_ofd_setlk(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>) -> isize {
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 32);
+    }
+    super::fcntl_ofd_setlk(number_1, number_2, bytes_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_ofd_setlkw(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>) -> isize {
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 32);
+    }
+    super::fcntl_ofd_setlkw(number_1, number_2, bytes_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn ioctl_tcgets(number_1: u32, number_2: u32, buffer_3: &mut [u8]) -> isize {
+    check(buffer_3.len() != 36);
+    super::ioctl_tcgets(number_1, number_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn ioctl_tiocgwinsz(number_1: u32, number_2: u32, buffer_3: &mut [u8]) -> isize {
+    check(buffer_3.len() != 8);
+    super::ioctl_tiocgwinsz(number_1, number_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn ioctl_fionread(number_1: u32, number_2: u32, buffer_3: &mut [u8]) -> isize {
+    check(buffer_3.len() != 4);
+    super::ioctl_fionread(number_1, number_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn ioctl_tiocoutq(number_1: u32, number_2: u32, buffer_3: &mut [u8]) -> isize {
+    check(buffer_3.len() != 4);
+    super::ioctl_tiocoutq(number_1, number_2, buffer_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn ioctl_fionbio(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>) -> isize {
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 4);
+    }
+    super::ioctl_fionbio(number_1, number_2, bytes_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_reuseaddr(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_reuseaddr(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_broadcast(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_broadcast(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_keepalive(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_keepalive(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_rcvtimeo(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_rcvtimeo(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_sndtimeo(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_sndtimeo(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_nodelay(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_nodelay(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_sndbuf(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_sndbuf(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_rcvbuf(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_rcvbuf(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_reuseport(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_reuseport(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_keepidle(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_keepidle(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_keepintvl(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_keepintvl(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_keepcnt(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_keepcnt(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_quickack(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_quickack(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_user_timeout(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_user_timeout(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_rto_max_ms(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_rto_max_ms(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_rto_min_us(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_rto_min_us(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_ttl(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ip_ttl(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_multicast_ttl(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ip_multicast_ttl(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_multicast_loop(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ip_multicast_loop(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_add_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ip_add_membership(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_drop_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ip_drop_membership(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_unicast_hops(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ipv6_unicast_hops(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_multicast_hops(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ipv6_multicast_hops(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_multicast_loop(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ipv6_multicast_loop(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_add_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ipv6_add_membership(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_drop_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ipv6_drop_membership(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_v6only(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize {
+    if bytes_4.is_some() {
+        check(number_5 == 0);
+    }
+    if bytes_4.is_none() {
+        check(number_5 != 0);
+    }
+    if let Some(given) = &bytes_4 {
+        check(given.len() != number_5 as usize);
+    }
+    super::setsockopt_ipv6_v6only(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_linger(number_1: u32, number_2: u32, number_3: u32, bytes_4: &[u8], number_5: u32) -> isize {
+    check(number_5 == 0);
+    check(bytes_4.len() != number_5 as usize);
+    super::setsockopt_linger(number_1, number_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_reuseaddr(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_reuseaddr(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_type(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_type(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_error(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_error(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_broadcast(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_broadcast(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_keepalive(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_keepalive(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_peercred(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_peercred(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_rcvtimeo(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_rcvtimeo(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_sndtimeo(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_sndtimeo(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_nodelay(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_nodelay(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_sndbuf(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_sndbuf(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_rcvbuf(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_rcvbuf(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_linger(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_linger(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_reuseport(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_reuseport(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_keepidle(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_keepidle(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_keepintvl(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_keepintvl(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_keepcnt(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_keepcnt(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_tcp_info(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 512);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 0 || buffer_5[1] != 2 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_tcp_info(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_quickack(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_quickack(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_user_timeout(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_user_timeout(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_rto_max_ms(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_rto_max_ms(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_rto_min_us(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_rto_min_us(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ip_ttl(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_ip_ttl(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ip_multicast_ttl(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_ip_multicast_ttl(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ip_multicast_loop(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_ip_multicast_loop(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ipv6_unicast_hops(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_ipv6_unicast_hops(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ipv6_multicast_hops(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_ipv6_multicast_hops(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ipv6_multicast_loop(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_ipv6_multicast_loop(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ipv6_v6only(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize {
+    check(buffer_4.len() != 128);
+    check(buffer_5.len() != 4);
+    check(buffer_5.len() != 4 || buffer_5[0] != 128 || buffer_5[1] != 0 || buffer_5[2] != 0 || buffer_5[3] != 0);
+    super::getsockopt_ipv6_v6only(number_1, number_2, number_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn nanosleep(bytes_1: Option<&[u8]>, buffer_2: Option<&mut [u8]>) -> isize {
+    if let Some(given) = &bytes_1 {
+        check(given.len() != 16);
+    }
+    if let Some(given) = &buffer_2 {
+        check(given.len() != 16);
+    }
+    super::nanosleep(bytes_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn clock_nanosleep(number_1: u32, number_2: u32, bytes_3: Option<&[u8]>, buffer_4: Option<&mut [u8]>) -> isize {
+    if let Some(given) = &bytes_3 {
+        check(given.len() != 16);
+    }
+    if let Some(given) = &buffer_4 {
+        check(given.len() != 16);
+    }
+    super::clock_nanosleep(number_1, number_2, bytes_3, buffer_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn poll(buffer_1: &mut [u8], number_2: u32, number_3: u32) -> isize {
+    check(number_2 == 0);
+    check(buffer_1.len() % 8 != 0 || buffer_1.len() / 8 != number_2 as usize);
+    super::poll(buffer_1, number_2, number_3)
+}
+
+#[partial]
+#[unconfined]
+pub fn ppoll(buffer_1: &mut [u8], number_2: u32, buffer_3: Option<&mut [u8]>, number_4: usize) -> isize {
+    check(number_2 == 0);
+    check(buffer_1.len() % 8 != 0 || buffer_1.len() / 8 != number_2 as usize);
+    if let Some(given) = &buffer_3 {
+        check(given.len() != 16);
+    }
+    super::ppoll(buffer_1, number_2, buffer_3, number_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn select(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8], buffer_4: &mut [u8], buffer_5: Option<&mut [u8]>) -> isize {
+    check(buffer_2.len() != 128);
+    check(buffer_3.len() != 128);
+    check(buffer_4.len() != 128);
+    if let Some(given) = &buffer_5 {
+        check(given.len() != 16);
+    }
+    super::select(number_1, buffer_2, buffer_3, buffer_4, buffer_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn pselect6(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8], buffer_4: &mut [u8], buffer_5: Option<&mut [u8]>, number_6: usize) -> isize {
+    check(buffer_2.len() != 128);
+    check(buffer_3.len() != 128);
+    check(buffer_4.len() != 128);
+    if let Some(given) = &buffer_5 {
+        check(given.len() != 16);
+    }
+    super::pselect6(number_1, buffer_2, buffer_3, buffer_4, buffer_5, number_6)
+}
+
+#[partial]
+#[unconfined]
+pub fn epoll_pwait(number_1: u32, buffer_2: &mut [u8], number_3: u32, number_4: u32, number_5: usize) -> isize {
+    check(number_3 == 0);
+    check(buffer_2.len() % 12 != 0 || buffer_2.len() / 12 != number_3 as usize);
+    super::epoll_pwait(number_1, buffer_2, number_3, number_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn epoll_pwait2(number_1: u32, buffer_2: &mut [u8], number_3: u32, bytes_4: Option<&[u8]>, number_5: usize) -> isize {
+    check(number_3 == 0);
+    check(buffer_2.len() % 12 != 0 || buffer_2.len() / 12 != number_3 as usize);
+    if let Some(given) = &bytes_4 {
+        check(given.len() != 16);
+    }
+    super::epoll_pwait2(number_1, buffer_2, number_3, bytes_4, number_5)
+}
+
+#[partial]
+#[unconfined]
+pub fn prlimit64(number_1: u32, number_2: u32, number_3: usize, buffer_4: &mut [u8]) -> isize {
+    check(buffer_4.len() != 16);
+    super::prlimit64(number_1, number_2, number_3, buffer_4)
+}
+
+#[partial]
+#[unconfined]
+pub fn prctl_get_name(number_1: u32, buffer_2: &mut [u8]) -> isize {
+    check(buffer_2.len() != 16);
+    super::prctl_get_name(number_1, buffer_2)
+}
+
+#[partial]
+#[unconfined]
+pub fn prctl_set_name(number_1: u32, string_2: &[u8]) -> isize {
+    check(!is_string(string_2));
+    super::prctl_set_name(number_1, string_2)
+}

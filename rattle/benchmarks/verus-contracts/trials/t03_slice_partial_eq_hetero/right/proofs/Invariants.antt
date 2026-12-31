@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌
+from Rattle.core.specs.Lemmas.Traits.CmpLoops use RestDecides
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.t03_slice_partial_eq_hetero_right.crate.given use slice_eq_hetero-given
+
+abbrev pub slice_eq_hetero {𝓁} : (g : _) → slice_eq_hetero-given {𝓁, _} g
+slice_eq_hetero g = record {
+  loop-index = λ now.
+      RestDecides (list_eq g.T-HeteroPartialEq.eq) now.left.now now.right.now now.index;
+  loop-index-measure = λ now. now.len - now.index;
+}

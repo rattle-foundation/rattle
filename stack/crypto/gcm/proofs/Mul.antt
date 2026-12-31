@@ -19,6 +19,7 @@ from native.Bits use eq_of_test_bit-eq_of_lt, test_bit, test_bit_def, test_bit_o
 from Rattle.gcm.crate.proofs.Clmul use mod-pow-suc, mul-pow-suc
 from native.Nat use div-div-eq-div-mul, mod-eq_of_lt, mul_comm, pow-suc
 from native.Bits use bit_xor-div-two-pow, bit_xor-mul-two-pow, bit_xor_assoc, bit_xor_comm, bit_xor_self, bit_xor_step, bit_xor-zero, digit_laws, eq_of_test_bit-eq, mul-two-pow-bit_xor, zero-bit_xor
+from native.BitEq use atom, by_bits
 from native.Bits use two-pow-le-two-pow, two-pow-pos, bit_xor-lt-two-pow, bit_xor-mod-two-pow, mul-two-pow-lt-two-pow
 from native.Bool use eqb, ltb
 from std.Bool use ◌&&◌
@@ -30,7 +31,7 @@ from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 
 -- Four numbers XORed in the other grouping.
 pub xor-swap : (p u q v : ℕ) → bit_xor (bit_xor p u) (bit_xor q v) ≡ bit_xor (bit_xor p q) (bit_xor u v)
-xor-swap p u q v = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf
+xor-swap p u q v = by_bits (reify atom) refl
 
 -- The low bit of a number picks `y` or nothing; two such picks XOR to the pick of the XORed numbers.
 pub pick-xor : (m n y : ℕ) → m < 2 → n < 2
@@ -197,7 +198,7 @@ fold c = bit_xor (bit_xor (c % 2 ^ 128) (E (c / 2 ^ 128) % 2 ^ 128)) (E (E (c / 
 
 pub xor-six : (a b c d e f : ℕ) → bit_xor (bit_xor (bit_xor a b) (bit_xor c d)) (bit_xor e f)
     ≡ bit_xor (bit_xor (bit_xor a c) e) (bit_xor (bit_xor b d) f)
-xor-six a b c d e f = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf
+xor-six a b c d e f = by_bits (reify atom) refl
 
 pub fold-xor : (a b : ℕ) → fold (bit_xor a b) ≡ bit_xor (fold a) (fold b)
 unfolding fold
@@ -220,7 +221,7 @@ xt a = bit_xor (a * 2 % 2 ^ 128) (E (a / 2 ^ 127))
 
 pub xor-fin : (a b e d f : ℕ) → bit_xor (bit_xor a (bit_xor b e)) (bit_xor d f)
     ≡ bit_xor (bit_xor (bit_xor a b) d) (bit_xor e f)
-xor-fin a b e d f = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf
+xor-fin a b e d f = by_bits (reify atom) refl
 
 pub fd-lhs : (c : ℕ) → fold (c * 2)
     ≡ bit_xor (bit_xor (c * 2 % 2 ^ 128) (bit_xor (E (c / 2 ^ 128) * 2 % 2 ^ 128) (E (c % 2 ^ 128 / 2 ^ 127))))

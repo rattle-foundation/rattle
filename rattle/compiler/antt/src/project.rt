@@ -664,12 +664,33 @@ impl Project {
         Ok(all)
     }
 
-    fn run(
-        self,
-        cache: &str,
-        threads: usize,
-        mut ahead: Ahead,
-    ) -> Result<facade::Report, Vec<Error>>
+    /// Serve one immutable set of imports. The caller owns the documents, not a proof result.
+    #[partial]
+    pub fn serve(mut self, paths: &BTreeMap<u32, String>, cache: &str, pool: &Pool) -> Result<(), Vec<Error>>
+        panics_only_if { AnttMayPanic }
+    {
+        let ahead = self.send_ahead(pool);
+        pool.dismiss_workers();
+        let (raw, locations, _) = self.send(ahead);
+        let mut documents = facade::documents(&raw);
+        for index in 0..facade::document_count(&documents) {
+            let id = facade::document_location(&documents, index);
+            if let Some(location) = locations.find(id)
+                && let Some(path) = paths.get(&location.file())
+            {
+                facade::place_document(&mut documents, index, path);
+            }
+        }
+        drop(locations);
+        let errors = facade::serve(raw, documents, cache);
+        if facade::name_count(&errors) > 0 {
+            let message = String::from(facade::name_at(&errors, 0));
+            return Err(vec![Error::Other { message }]);
+        }
+        Ok(())
+    }
+
+    fn send(self, mut ahead: Ahead) -> (facade::Project, Locations, Locations)
         total_if { bounds-end }
         panics_only_if { AnttMayPanic }
     {
@@ -734,6 +755,19 @@ impl Project {
         // The heap keeps what was freed for later blocks, but antt has an allocator of its own.
         heap::release_kept();
 
+        (raw, locations, large_locations)
+    }
+
+    fn run(
+        self,
+        cache: &str,
+        threads: usize,
+        ahead: Ahead,
+    ) -> Result<facade::Report, Vec<Error>>
+        total_if { bounds-end }
+        panics_only_if { AnttMayPanic }
+    {
+        let (raw, locations, large_locations) = self.send(ahead);
         let report = facade::check(raw, cache, threads);
         if facade::is_accepted(&report) {
             return Ok(report);

@@ -1,0 +1,85 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Value-level AnTT specifications for X.690 ASN.1 Strict Canonical DER
+-- Length & Tag Codec (`asn1_der_strict_codec v0.1.0`).
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, eqb, false, ltb, true, ◌&&◌, ◌≡◌
+from native.Bool use leb
+from std.Bool use ◌||◌
+
+-- 1. Bijective single-byte DER tag encode: tag_class 0..=3, constructed bool, tag_num 0..=30.
+--    tag byte = (tag_class * 64) + (if constructed then 32 else 0) + tag_num
+abbrev pub der_tag_encode_spec : ℕ → Bool → ℕ → ℕ
+der_tag_encode_spec tag_class constructed tag_num =
+  cond constructed
+    (tag_class * 64 + 32 + tag_num)
+    (tag_class * 64 + tag_num)
+
+-- 2. Short-form definite length validator: b <= 127; rejects 0x80 (= 128, BER indefinite).
+abbrev pub der_short_length_valid_spec : ℕ → Bool
+der_short_length_valid_spec b =
+  leb b 127
+
+-- 3. Long-form definite length byte-count validator: first_byte 129..=132.
+--    Rejects 0x80 (indefinite) and 0xFF (> 4 octets).
+abbrev pub der_long_length_byte_count_valid_spec : ℕ → Bool
+der_long_length_byte_count_valid_spec first_byte =
+  leb 129 first_byte && leb first_byte 132
+
+-- 4. Strict DER minimal-length canonical check:
+--    1-byte long form requires len >= 128; 2-byte requires len >= 256;
+--    3-byte requires len >= 65536; 4-byte requires len >= 16777216.
+abbrev pub der_minimal_length_canonical_spec : ℕ → ℕ → Bool
+der_minimal_length_canonical_spec num_octets len =
+  cond (eqb num_octets 1) (leb 128 len)
+    (cond (eqb num_octets 2) (leb 256 len)
+      (cond (eqb num_octets 3) (leb 65536 len)
+        (leb 16777216 len)))
+
+-- 5. DER BOOLEAN canonical encoding validator: only 0x00 or 0xFF allowed in DER.
+abbrev pub der_boolean_canonical_spec : ℕ → Bool
+der_boolean_canonical_spec b =
+  eqb b 0 || eqb b 255
+
+-- 6. DER INTEGER minimal two's-complement leading-byte check:
+--    forbids redundant 0x00 followed by < 0x80, or 0xFF followed by >= 0x80.
+abbrev pub der_integer_minimal_spec : ℕ → ℕ → Bool
+der_integer_minimal_spec leading_byte second_byte =
+  (leb 0 leading_byte && leb leading_byte 255) &&
+  (cond (eqb leading_byte 0)
+    (cond (ltb second_byte 128) false true)
+    (cond (eqb leading_byte 255)
+      (cond (leb 128 second_byte) false true)
+      true))
+
+-- 7. DER BIT STRING unused-bits count validator: 0..=7, and 0 when empty.
+abbrev pub der_bitstring_unused_bits_valid_spec : ℕ → Bool → Bool
+der_bitstring_unused_bits_valid_spec unused is_empty =
+  cond is_empty (eqb unused 0) (leb unused 7)
+
+-- 8. DER NULL exact TLV check: tag == 5 && len == 0.
+abbrev pub der_null_tlv_spec : ℕ → ℕ → Bool
+der_null_tlv_spec tag len =
+  eqb tag 5 && eqb len 0
+
+-- 9. DER TLV overflow-free slice bounds guard: hdr_len >= 2 && hdr_len + val_len <= buf_len.
+abbrev pub der_tlv_bounds_safe_spec : ℕ → ℕ → ℕ → Bool
+der_tlv_bounds_safe_spec hdr_len val_len buf_len =
+  leb 2 hdr_len && leb (hdr_len + val_len) buf_len
+
+-- 10. DER nesting depth clamping [1..=32] returning (val, was_clamped).
+abbrev pub der_depth_clamp_spec : ℕ → (ℕ × Bool)
+der_depth_clamp_spec val =
+  cond (ltb val 1) (1, true)
+    (cond (ltb val 32) (val, false)
+      (32, leb 32 val))
+
+-- 11. DER OID first-byte sub-identifier split:
+--     first_arc = b / 40 when b < 80 else 2, second_arc = b % 40 or b - 80.
+abbrev pub der_oid_first_byte_split_spec : ℕ → (ℕ × ℕ)
+der_oid_first_byte_split_spec b =
+  cond (ltb b 80)
+    (b / 40, b % 40)
+    (2, b - 80)

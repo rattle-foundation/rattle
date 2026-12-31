@@ -2,30 +2,28 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `load URL [options]` and `load soak URL --pid PID --duration TIME [options]`. See `load --help`.
 
-use load::args::{parse, Args, USAGE};
+use std::io::Write;
+use load::args::{command, read, Args};
 use load::run::{run, Config, Schedule};
 use load::soak::{soak, ProcessMeter};
 use load::spec::{check_target, Spec};
 use std::net::ToSocketAddrs;
 
-fn main() {
-    let words: Vec<String> = std::env::args().skip(1).collect();
-    if words.iter().any(|w| w == "-h" || w == "--help") {
-        println!("{USAGE}");
-        return;
+/// Writes the answer.
+fn answer(text: String) {
+    if let Err(error) = load::print(&text, &mut std::io::stdout().lock()) {
+        let _ = writeln!(std::io::stderr(), "load: {error}");
+        std::process::exit(1);
     }
-    let args = match parse(&words) {
-        Ok(args) => args,
-        Err(e) => {
-            eprintln!("load: {e}\n\n{USAGE}");
-            std::process::exit(2);
-        }
-    };
+}
+
+fn main() {
+    let args = read(&command().parse_env()).unwrap_or_else(|stop| stop.exit());
     match go(&args) {
         Ok(true) => {}
         Ok(false) => std::process::exit(1),
         Err(e) => {
-            eprintln!("load: {e}");
+            let _ = writeln!(std::io::stderr(), "load: {e}");
             std::process::exit(2);
         }
     }
@@ -54,17 +52,17 @@ fn go(args: &Args) -> Result<bool, String> {
         timeout: args.timeout,
     };
     config.check()?;
-    println!(
-        "load: {} {} with {} connections, {}{}",
+    answer(format!(
+        "load: {} {} with {} connections, {}{}\n",
         args.method,
         args.url,
         args.connections,
         if args.keep_alive { "kept" } else { "a new one for each request" },
         args.rate.map_or(String::new(), |r| format!(", {r} requests/s"))
-    );
+    ));
     if !args.soak {
         let report = run(config).map_err(|e| format!("could not start the threads: {e}"))?;
-        print!("{}", report.render());
+        answer(report.render());
         return Ok(true);
     }
     let bounds = load::soak::Bounds {
@@ -76,25 +74,25 @@ fn go(args: &Args) -> Result<bool, String> {
     let pid = args.pid.ok_or("soak needs --pid")?;
     let (report, points, verdict) = soak(config, &bounds, args.interval, &mut ProcessMeter::new(pid))
         .map_err(|e| format!("could not start the threads: {e}"))?;
-    print!("{}", report.render());
-    println!("process {pid}");
+    answer(report.render());
+    answer(format!("process {pid}\n"));
     for p in &points {
-        println!(
-            "  {:>9.1} s  memory {}  open files {}  failed {}",
+        answer(format!(
+            "  {:>9.1} s  memory {}  open files {}  failed {}\n",
             p.at.as_secs_f64(),
             p.sample.rss.map_or("-".to_string(), |b| format!("{:.1} MiB", b as f64 / 1048576.0)),
             p.sample.fds.map_or("-".to_string(), |n| n.to_string()),
             p.failed
-        );
+        ));
     }
     for note in &verdict.notes {
-        println!("note: {note}");
+        answer(format!("note: {note}\n"));
     }
     for problem in &verdict.problems {
-        println!("FAILED: {problem}");
+        answer(format!("FAILED: {problem}\n"));
     }
     if verdict.passed() {
-        println!("soak passed");
+        answer("soak passed\n".to_string());
     }
     Ok(verdict.passed())
 }

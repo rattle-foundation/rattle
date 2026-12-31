@@ -1,7 +1,7 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""A package name has 3 to 64 characters in the index (it was 32 until preview 3), and a name of 64
+"""A package name has 2 to 64 characters in the index (it was 32 until preview 3), and a name of 64
 characters adds no length to any path that a user's machine writes. No test opens a connection.
 
 Run: python3 -m unittest discover -s tests -v
@@ -26,23 +26,23 @@ TOO_LONG = LONGEST + "a"
 
 class TheLimit(unittest.TestCase):
     def test_the_index_takes_3_to_64_characters(self):
-        self.assertEqual((cargo_rattle.SHORTEST_NAME, cargo_rattle.LONGEST_NAME), (3, 64))
+        self.assertEqual((cargo_rattle.SHORTEST_NAME, cargo_rattle.LONGEST_NAME), (2, 64))
         self.assertEqual(len(LONGEST), 64)
         self.assertIsNone(cargo_rattle.check_new_name(LONGEST, [], []))
         with self.assertRaises(cargo_rattle.Refusal) as caught:
             cargo_rattle.check_new_name(TOO_LONG, [], [])
         self.assertEqual(caught.exception.code, "name-form")
-        self.assertIn("3 to 64", caught.exception.detail)
+        self.assertIn("2 to 64", caught.exception.detail)
         with self.assertRaises(cargo_rattle.Refusal):
-            cargo_rattle.check_new_name("ab", [], [])
+            cargo_rattle.check_new_name("a", [], [])
 
     def test_the_validator_of_the_index_has_the_same_limit_in_the_same_words(self):
         validator = Path(__file__).resolve().parents[3] / ".github" / "scripts" / "crate_index.py"
         if not validator.is_file():
             self.skipTest("the validator is not in this tree")
         text = validator.read_text(encoding="utf-8")
-        self.assertIn("SHORTEST_NAME, LONGEST_NAME = 3, 64", text)
-        self.assertIn("a name is not 3 to 64 lowercase", text)
+        self.assertIn("SHORTEST_NAME, LONGEST_NAME = 2, 64", text)
+        self.assertIn("a name is not 2 to 64 lowercase", text)
 
     def test_the_rfc_says_64(self):
         rfc = Path(__file__).resolve().parents[3] / "rfcs" / "0000-package-index.md"
@@ -50,7 +50,13 @@ class TheLimit(unittest.TestCase):
             self.skipTest("the RFC is not in this tree")
         text = rfc.read_text(encoding="utf-8")
         self.assertNotIn("3 to 32", text)
-        self.assertIn("3 to 64", text)
+        self.assertIn("2 to 64", text)
+
+    def test_the_page_of_the_crates_says_64(self):
+        page = Path(__file__).resolve().parents[2] / "README.md"
+        if not page.is_file():
+            self.skipTest("stack/README.md is not in this tree")
+        self.assertIn("A name in the index has two to %d characters." % cargo_rattle.LONGEST_NAME, page.read_text(encoding="utf-8"))
 
 
 class ByName(unittest.TestCase):
@@ -88,7 +94,7 @@ class ByName(unittest.TestCase):
         self.index.add(LONGEST, {"0.1.0": {}})
         self.index.add("tiny", {"0.1.0": {LONGEST: "0.1.0"}})
         out, _ = self.run_cr("add", "tiny")
-        self.assertIn("it requires %s 0.1.0" % LONGEST, out)
+        self.assertIn("added %s 0.1.0, which tiny needs" % LONGEST, out)
 
 
 def archive_with(folder, name, version, rest_names):

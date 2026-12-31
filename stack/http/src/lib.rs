@@ -10,6 +10,7 @@
 //! them today; contracts come when a file is renamed to `.rt`.
 
 pub mod chunked;
+pub mod form;
 pub mod negotiate;
 pub mod origin;
 // `head.rt` beside it is the same text with contracts, and Rattle refuses a module that has two files.
@@ -20,6 +21,8 @@ pub mod response;
 pub mod router;
 pub mod sfv;
 
+#[cfg(test)]
+mod form_tests;
 #[cfg(test)]
 mod negotiate_tests;
 #[cfg(test)]

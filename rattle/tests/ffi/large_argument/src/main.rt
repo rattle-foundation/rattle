@@ -17,6 +17,9 @@ unsafe extern "C" {
 /// The value takes 3 MiB, and the call needs room for more than one copy of it.
 fn main() -> u8 {
     let fits = std::env::args().nth(1).as_deref() == Some("fits");
+    // The call takes about 6 MiB of the thread's stack: the closure and the call each hold the 3 MiB value.
+    // `past` (4 MiB) holds only the first. By arithmetic it would fit with one copy saved, and that case would then
+    // fail.
     let stack = if fits { 16 << 20 } else { 4 << 20 };
     let mut large = Box::new(Large {
         words: [7; 393_216],

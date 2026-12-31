@@ -115,6 +115,7 @@ Put `ap suc (plus_zero n)` back and the check passes again.
 
 ## Where next
 
+- [Your second proof](second-proof.md) puts two lists together and counts the items, by the same kind of induction.
 - [Reading an AnTT error](reading-errors.md) shows ten small mistakes and how to fix each one.
 - [The primer](primer.md) covers the language properly: data, records, paths, cubes and tactics.
 - [Pitfalls](primer-pitfalls.md) lists the mistakes people make most.

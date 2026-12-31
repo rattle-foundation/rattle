@@ -1,0 +1,41 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "closures": {
+   "closures": [
+    "__default_allocator-HEAP",
+    "apply_next",
+    "apply_next-closure-1",
+    "apply_next-closure-1-Fn",
+    "apply_next-closure-1-Fn-call",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-Fn",
+    "main-closure-1-Fn-call",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "twice"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`closures`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "5 16\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "5 16\n"
+ },
+ "source": "6691b99b03f767b863f79548daebfe4c150a1cb6f45c1b5131afdabbd10d6dba"
+}

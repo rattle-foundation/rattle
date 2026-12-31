@@ -114,6 +114,10 @@ pub from Rattle.borrowck.crate.invariants.Regions {𝓁} use
     regions-impl-Relations-lifetimes, regions-impl-Relations-outlive,
     regions-impl-Relations-refuse_list, regions-impl-Relations-require_static_before,
     regions-impl-Relations-reserve_arguments, regions-impl-Relations-tied_origin
+pub from Rattle.borrowck.crate.invariants.Regions.Hidden {𝓁} use
+    regions-hidden-impl-Relations-are_alike, regions-hidden-impl-Relations-enter_held,
+    regions-hidden-impl-Relations-enter_types, regions-hidden-impl-Relations-held_in,
+    regions-hidden-impl-Relations-note_future
 pub from Rattle.borrowck.crate.invariants.Regions.Noting {𝓁} use
     regions-noting-impl-Relations-note_lifetime_bounds,
     regions-noting-impl-Relations-note_outliving, regions-noting-impl-Relations-note_part_bounds,
@@ -144,7 +148,7 @@ pub from Rattle.borrowck.crate.invariants.Regions.Shapes.Finding {𝓁} use
 pub from Rattle.borrowck.crate.invariants.Regions.Terms {𝓁} use
     regions-terms-impl-Relations-run, regions-terms-impl-Relations-run_inner
 pub from Rattle.borrowck.crate.invariants.Regions.Unheld {𝓁} use
-    regions-unheld-impl-Relations-held_like, regions-unheld-impl-Unheld-add,
+    regions-unheld-held_by_name, regions-unheld-impl-Relations-held_like, regions-unheld-impl-Unheld-add,
     regions-unheld-impl-Unheld-add_copy, regions-unheld-impl-Unheld-add_uncaptured,
     regions-unheld-is_among, regions-unheld-may_capture
 pub from Rattle.borrowck.crate.invariants.Rules {𝓁} use

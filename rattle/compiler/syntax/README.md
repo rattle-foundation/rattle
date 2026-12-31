@@ -13,7 +13,7 @@ This crate parses Rattle source, and is proved to agree with the grammar in `spe
 
 ## Making a faulty program small
 
-`reduce CHECK FILE.rt` deletes items, statements and branches for as long as the script `CHECK` still sees the fault. `CHECK` is given the path of a `.rt` file and exits with 0 if the file shows the fault, so a script for a wrong result also has to fail on a program that does not build. From `rattle/`:
+`reduce CHECK FILE.rt` deletes items, statements and branches for as long as the script `CHECK` still sees the fault, and then tries smaller changes: a field, a parameter, a call or a value. `CHECK` is given the path of a `.rt` file and exits with 0 if the file shows the fault, so a script for a wrong result also has to fail on a program that does not build. From `rattle/`:
 
 ```sh
 bazel build //compiler/syntax/reduce
@@ -22,7 +22,7 @@ bazel-bin/compiler/syntax/reduce/reduce ./check.sh program.rt
 
 A `CHECK` that hangs stops everything, so where the fault is a hang it has to bring its own limit, as `timeout 10 ./program` does (`timeout` exits with 124: test for that).
 
-The result is in `program.reduced.rt`. [The program](reduce/src/main.rt) says what it tries.
+The result is in `program.reduced.rt`. [The program](reduce/src/main.rt) says what it tries. [Report a bug](../../../docs/bugs.md) has a `CHECK` to start from, and how to build `reduce` without Bazel.
 
 ## Reading order
 

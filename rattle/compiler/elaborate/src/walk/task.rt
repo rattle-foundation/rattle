@@ -58,7 +58,7 @@ pub(crate) enum Task<'a> {
     // Conditions and jumps
     Branch(Destination, Span, Name, Expr, Expr),
     Condition(Expr, Depth),
-    LetCondition(Pattern, Expr, Depth),
+    LetCondition(Pattern, Depth),
     GoOnIf(Span, Name, Option<Depth>),
     ReturnValue(Span, Expr),
     Return(Span, Ty),
@@ -119,10 +119,10 @@ pub(crate) enum Task<'a> {
     PlaceForFields(Expr, Need),
     Field(u32, Ty),
     Deref(Ty),
-    Index(Span, Expr, Expr, Ty),
+    Index(Span, Expr, Expr, Ty, usize),
     Element(Place, Ty),
     CheckIndex(Span),
-    CheckRowsAgain(Span, Place, Expr),
+    CheckRowsAgain(Span, Expr, Place, Expr, usize),
     Thaw(Span, Vec<Place>),
     Temporary(ScopeId, Place),
     Holder(Place),
@@ -381,9 +381,9 @@ impl<'a> Walk<'a> {
                 self.branch(todo, destination, span, name, value, on_true, on_false);
             }
             Task::Condition(condition, otherwise) => self.condition(todo, condition, otherwise),
-            Task::LetCondition(pattern, scrutinee, otherwise) => {
+            Task::LetCondition(pattern, otherwise) => {
                 let place = todo.take_place(self);
-                self.let_condition(todo, pattern, scrutinee, place, otherwise);
+                self.let_condition(todo, pattern, place, otherwise);
             }
             Task::GoOnIf(span, name, otherwise) => {
                 let value = todo.take_value(self);
@@ -588,9 +588,9 @@ impl<'a> Walk<'a> {
                 let result = self.step(place, Step::Deref, ty);
                 todo.give_place(self, result);
             }
-            Task::Index(span, base, index, ty) => {
+            Task::Index(span, base, index, ty, start) => {
                 let place = todo.take_place(self);
-                self.indexed(todo, span, base, place, index, ty);
+                self.indexed(todo, span, base, place, index, ty, start);
             }
             Task::Element(position, ty) => {
                 let found = todo.take_place(self);
@@ -604,7 +604,9 @@ impl<'a> Walk<'a> {
                 self.check_index(span, element);
                 todo.give_place(self, element);
             }
-            Task::CheckRowsAgain(span, whole, index) => self.check_rows_again(span, whole, index),
+            Task::CheckRowsAgain(span, base, whole, index, start) => {
+                self.check_rows_again(span, base, whole, index, start)
+            }
             Task::Thaw(span, holders) => self.thaw(span, &holders),
             Task::Temporary(scope, place) => {
                 self.release_later(scope, place);

@@ -77,6 +77,9 @@ def check_text():
         lines = (STACK.parent / path).read_text().split("\n")
         missing = [i + 1 for i, line in enumerate(lines) if line.strip() and i not in covered.get(path, set())]
         check(not missing, f"{path}: lines {missing[:10]} are not in GUIDE.md")
+    # The server dates every answer, so each sample answer shows the line.
+    for answer in re.findall(r"^HTTP/1\.1 .*?(?=\n\n|\n```|\n\$ )", text, re.M | re.S):
+        check("\nDate: " in answer, f"a sample answer of GUIDE.md has no Date line:\n{answer}")
     tests = (HERE / "src/tests.rs").read_text().count("#[test]")
     check(f"the {tests} tests" in text and f"running {tests} tests" in text, f"GUIDE.md does not say there are {tests} tests")
     # every link to a file of the stack points at a file
@@ -186,7 +189,7 @@ def own_build(out, work):
     shutil.copytree(HERE / "src", mine / "src")
     (mine / "src/tests.rs").unlink()
     externs = []
-    for crate in ["ui", "http", "json", "server", "crypto", "session", "auth", "postgres"]:
+    for crate in ["ui", "http", "json", "server", "crypto", "session", "auth", "postgres", "log", "metrics", "middleware"]:
         externs += ["--extern", f"{crate}={out}/lib{crate}.rlib"]
     base = ["rustc", "--edition", "2024", *OPT, "-L", out, *externs]
     subprocess.run([*base, "--crate-type", "rlib", "--crate-name", "guide", "src/lib.rs", "-o", "out/libguide.rlib"], check=True, cwd=mine)
@@ -197,7 +200,7 @@ def own_build(out, work):
 
 def memory(program):
     """Part 3."""
-    env = {k: v for k, v in os.environ.items() if k not in ("PGHOST", "PGSSLMODE", "PGSSLROOTCERT")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "GUIDE_"))}
     app = Program([program], {**env, "GUIDE_PLAIN_HTTP": "1"}).wait()
     try:
         check(app.get("/api/notes")[0::2] == (200, '{"notes":[]}'), "the list is not empty")
@@ -224,9 +227,50 @@ def memory(program):
         status, headers, _ = app.post("/logout", "", mine)
         check(status == 303 and "Max-Age=0" in headers["set-cookie"], "sign-out does not delete the cookie")
         check(len(re.findall(r"<li>", app.get("/")[2])) == 2, "a refused post changed the list")
+        check(app.get("/readyz")[0] == 200, "the app is not ready")
+        tries = [app.post("/login", {"name": "ann", "password": "wrong password"})[0] for _ in range(10)]
+        check(tries[-1] == 429, f"login tries are not limited: {tries}")
     finally:
-        app.stop()
+        log = app.stop()
+    # `terminate` is SIGTERM: the app ends by itself, after its drain.
+    if os.name == "posix":
+        check(app.process.returncode == 0 and '"msg":"stopped"' in log, f"no clean stop: {app.process.returncode} {log}")
+    for line in log.splitlines():
+        check(line.startswith('{"time":') and "correct horse" not in line, f"not a log line without secrets: {line}")
+    refusals = [
+        ({"GUIDE_PRODUCTION": "1", "GUIDE_SESSION_KEY": "k" * 32}, "needs a database"),
+        ({"GUIDE_PRODUCTION": "1", "PGHOST": "db", "PGUSER": "x"}, "needs GUIDE_SESSION_KEY"),
+        ({"PGHOTS": "db", "PGUSER": "x"}, "PGHOST is not"),
+    ]
+    if os.name == "posix":
+        refusals.append(({"GUIDE_SESSION_KEY": "\udcff" * 40}, "GUIDE_SESSION_KEY is not UTF-8"))
+    for extra, words in refusals:
+        run = subprocess.run([program, f"127.0.0.1:{free_port()}"], env={**env, **extra}, capture_output=True, text=True, timeout=60)
+        check(run.returncode == 1 and words in run.stderr, f"{extra} did not stop the start: {run}")
+    app = Program([program], {**env, "GUIDE_PLAIN_HTTP": "1", "GUIDE_SESION_KEY": "k" * 32, "GUIDE_DRAIN_SECONDS": "0"}).wait()
+    said = app.stop()
+    check('"name":"GUIDE_SESION_KEY"' in said and "k" * 32 not in said, f"a misspelled setting is not named: {said}")
+    if os.name == "posix":
+        early_stop(program, env)
     print("ok: part 3, a page, an API, a form, a login")
+
+
+def early_stop(program, env):
+    """A stop before the app listens ends it at once: here it waits for a database that never answers."""
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen()
+        silent.settimeout(30)
+        place = {"PGHOST": "127.0.0.1", "PGPORT": str(silent.getsockname()[1]), "PGUSER": "x"}
+        process = subprocess.Popen([program, f"127.0.0.1:{free_port()}"], env={**env, **place}, stderr=subprocess.PIPE, text=True)
+        held, _ = silent.accept()
+        begun = time.monotonic()
+        process.terminate()
+        _, said = process.communicate(timeout=60)
+        held.close()
+    took = time.monotonic() - begun
+    check(process.returncode == 0 and took < 5 and "stopped before listening" in said,
+          f"a stop while it connects: status {process.returncode} after {took:.1f} s: {said}")
 
 
 def postgres(program):
@@ -250,7 +294,7 @@ def postgres(program):
         check(app.post("/signup", {"name": user, "password": "other password"})[0] == 409, "a taken name was let in")
     finally:
         log = app.stop()
-        if log.strip().count("\n"):
+        if '"level":"error"' in log:
             print(log)
     app = Program([program], env).wait()
     try:
@@ -292,7 +336,7 @@ def tls(program):
     refused({"PGHOST": "127.0.0.1"}, "certificate")
     other = os.environ.get("GUIDE_OTHER_ROOT")
     if other:
-        said = refused({"PGSSLROOTCERT": other}, "certificate").strip()
+        said = refused({"PGSSLROOTCERT": other}, "certificate").strip().splitlines()[-1]
         check(said in guide_text, f"the guide does not show what the program says for another root: {said}")
     print("ok: part 4 over TLS, the refusals")
 

@@ -1,0 +1,4 @@
+== probe_syscalls
+(the program itself) probe_syscalls
+== probe_write_abi
+(the program itself) probe_write_abi

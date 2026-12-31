@@ -1,0 +1,13 @@
+error: a `"win64"` function can't return a 128-bit integer yet: pass a `*mut` for it, or return it in a struct
+ --> wide_result_call.rt:8:5
+  |
+8 |     callee(1)
+  |     ^^^^^^^^^
+
+error: a `"win64"` function can't return a 128-bit integer yet: pass a `*mut` for it, or return it in a struct
+  --> wide_result_call.rt:12:5
+   |
+12 |     callee()
+   |     ^^^^^^^^
+
+found 2 errors

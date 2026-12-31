@@ -1,0 +1,63 @@
+#![dialect(Rust)]
+
+#[derive(Clone, Debug)]
+struct Order {
+    count: u32,
+    note: String,
+}
+
+enum Size {
+    Small,
+    Large,
+}
+
+impl Order {
+    fn new(spare: u32, count: u32) -> Order {
+        Order { count, note: String::from("none") }
+    }
+
+    fn total(&self) -> u32 {
+        let price = 3 + 4;
+        fault(self.count, price)
+    }
+}
+
+impl AsRef<u32> for Order {
+    fn as_ref(&self) -> &u32 {
+        &self.count
+    }
+}
+
+struct Shop {
+    label: u32,
+}
+
+impl Shop {
+    fn new(size: u32) -> Shop {
+        let label = size + 1;
+        Shop { label }
+    }
+
+    fn grow(&self, by: u32, unused: u32) -> u32 {
+        by
+    }
+}
+
+macro_rules! discard {
+    ($($rest:tt)*) => {};
+}
+
+fn long_text() -> String {
+    let mut text = String::new();
+    for _ in 0..3 {
+        text.push('x');
+    }
+    text
+}
+
+fn main() {
+    let order = Order::new(long_text().len() as u32, 2 * 3);
+    println!("{}", order.total() + Shop::new(5).label);
+    println!("{}", Shop::grow(&Shop::new(5), 7, 8));
+    discard!({ fn hidden() { let = ; } });
+}

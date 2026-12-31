@@ -3,6 +3,7 @@ use client::websocket::{connect, connect_with};
 use client::Options;
 use http::router::Router;
 use json::Value;
+use std::io::Cursor;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread;
@@ -11,7 +12,9 @@ use ui::diff::{apply, Patch};
 use ui::element::{Element, Node};
 use ui_state::runtime::{App, Outbox};
 use ws::blocking::Socket;
-use ws::decode::Message;
+use ws::close::{Close, CloseCode};
+use ws::connection::Connection;
+use ws::decode::{Limits, Message};
 
 struct Counter;
 
@@ -209,6 +212,25 @@ fn an_unknown_or_expired_session_gets_a_new_one() {
 }
 
 #[test]
+fn without_random_bytes_a_visitor_is_turned_away_and_the_next_one_with_them_is_served() {
+    let (address, live) = serve(Live::new(|| 0));
+    // This visitor's hello and close are there from the start, so the stream holds what the server says.
+    let mut visitor = Connection::client(Limits::new(1024), Box::new(|| [1, 2, 3, 4]));
+    let sent = [visitor.text("{}", true).unwrap(), visitor.close(CloseCode::NORMAL, "").unwrap()].concat();
+    let mut socket = Socket::new(Cursor::new(Vec::new()), Connection::server(Limits::new(1024)), sent);
+    live.drive_with(&mut socket, || Err(crypto::random::Error::Unsupported));
+    let said = socket.into_inner().into_inner();
+    // The close comes first and is all: no id was handed out.
+    let close = Close { code: CloseCode::INTERNAL_ERROR, reason: "no session can be made".to_owned() };
+    assert_eq!(visitor.receive(&said), Ok((said.len(), Some(ws::decode::Event::Close(Some(close))))));
+    assert_eq!(live.sessions(), 0, "and no session is kept");
+
+    let mut next = Browser::open(&address, None);
+    next.click(&ADD).unwrap();
+    assert_eq!((next.shown, live.sessions()), (Counter::view(&1), 1));
+}
+
+#[test]
 fn sessions_that_nobody_is_connected_to_lock_nobody_out() {
     let (address, live) = serve(Live::new(|| 0).limits(Duration::from_secs(60), 2));
     let mut dropped = Vec::new();
@@ -223,6 +245,49 @@ fn sessions_that_nobody_is_connected_to_lock_nobody_out() {
     // The one that left first made way; the other one is still there to come back to.
     assert_eq!(Browser::open(&address, Some(&dropped[1])).session, dropped[1]);
     assert!(!dropped.contains(&third.session));
+}
+
+#[test]
+fn a_socket_without_a_hello_in_time_is_closed() {
+    use std::io::{Read, Write};
+    let (address, live) = serve(Live::new(|| 0));
+    let url = format!("ws://{address}/live");
+    let open = || {
+        let socket = connect(&url, &[], &Options::default()).unwrap().socket;
+        socket.get_ref().set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        socket.into_inner()
+    };
+    let (mut silent, mut dripping) = (open(), open());
+    let born = std::time::Instant::now();
+    // The head of a masked text message of 16 KiB, which then comes a byte at a time and never ends.
+    let mut head = [0x81u8, 0xfe, 0x40, 0x00].iter().copied().chain(std::iter::repeat(0));
+    let (mut silent_open, mut dripping_open) = (true, true);
+    while (silent_open || dripping_open) && born.elapsed() < server::TIMEOUT + Duration::from_secs(5) {
+        let mut one = [0u8];
+        if dripping_open {
+            let _ = dripping.write(&[head.next().unwrap()]);
+        }
+        for (socket, still) in [(&mut silent, &mut silent_open), (&mut dripping, &mut dripping_open)] {
+            if *still {
+                match socket.read(&mut one) {
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                    _ => *still = false,
+                }
+            }
+        }
+    }
+    assert_eq!((silent_open, dripping_open), (false, false), "after {:?}", born.elapsed());
+    assert!(born.elapsed() > server::TIMEOUT / 2, "closed before the time for a hello was up");
+    assert_eq!(live.sessions(), 0);
+}
+
+#[test]
+fn after_its_hello_a_socket_may_be_quiet() {
+    let (address, _live) = serve(Live::new(|| 0));
+    let mut browser = Browser::open(&address, None);
+    thread::sleep(server::TIMEOUT + Duration::from_secs(1));
+    browser.click(&ADD).expect("still connected");
+    assert_eq!(browser.shown, Counter::view(&1));
 }
 
 #[test]
@@ -271,7 +336,10 @@ fn a_socket_is_refused_by_what_the_browser_says_of_its_page() {
     for site in ["cross-site", "same-site"] {
         assert!(!open(&[("origin", &over_tls), ("sec-fetch-site", site)]), "{site}");
     }
-    assert!(open(&[("origin", &over_tls), ("sec-fetch-site", "same-origin")]));
+    // The browser says `none` of what its user opened, which no page asked for.
+    for site in ["same-origin", "none"] {
+        assert!(open(&[("origin", &over_tls), ("sec-fetch-site", site)]), "{site}");
+    }
 }
 
 #[test]
@@ -472,6 +540,10 @@ fn an_app_that_starts_slowly_holds_up_only_its_own_visitor() {
     assert_eq!(live.sessions(), 2);
 }
 
+/// The two ways in which the session of a visitor who left ends when the next one comes: it is too
+/// old, or it makes way because there is no room beside it.
+const ENDS: [(Duration, usize); 2] = [(Duration::from_millis(50), 10), (Duration::from_secs(60), 1)];
+
 /// Its state asks how many sessions there are when it is dropped.
 struct Asks;
 
@@ -502,16 +574,18 @@ impl App for Asks {
 
 #[test]
 fn a_state_may_ask_for_the_sessions_while_it_is_dropped() {
-    let place = Arc::new(std::sync::OnceLock::new());
-    let state = Arc::clone(&place);
-    let live = Live::<Asks>::new(move || Asking(Arc::clone(&state)));
-    let (address, live) = serve_app(live.limits(Duration::from_millis(50), 10));
-    let _ = place.set(Arc::clone(&live));
-    drop(Browser::open(&address, None));
-    thread::sleep(Duration::from_millis(200));
-    // This connection finds the one before too old, which drops its state.
-    let _next = Browser::open(&address, None);
-    assert_eq!(live.sessions(), 1);
+    for (keep, max) in ENDS {
+        let place = Arc::new(std::sync::OnceLock::new());
+        let state = Arc::clone(&place);
+        let live = Live::<Asks>::new(move || Asking(Arc::clone(&state)));
+        let (address, live) = serve_app(live.limits(keep, max));
+        let _ = place.set(Arc::clone(&live));
+        drop(Browser::open(&address, None));
+        thread::sleep(Duration::from_millis(200));
+        // This connection ends the session of the one before, which drops its state.
+        let _next = Browser::open(&address, None);
+        assert_eq!(live.sessions(), 1);
+    }
 }
 
 /// Its first state panics when it is dropped.
@@ -542,14 +616,83 @@ impl App for Fails {
 
 #[test]
 fn a_state_that_panics_while_it_is_dropped_ends_no_other_connection() {
-    let first = std::sync::atomic::AtomicBool::new(true);
-    let live = Live::<Fails>::new(move || Failing(first.swap(false, std::sync::atomic::Ordering::Relaxed)));
-    let (address, live) = serve_app(live.limits(Duration::from_millis(50), 10));
-    drop(Browser::open(&address, None));
-    thread::sleep(Duration::from_millis(200));
-    // This connection finds the one before too old.
-    drop(Browser::open(&address, None));
-    thread::sleep(Duration::from_millis(200));
-    let _next = Browser::open(&address, None);
-    assert_eq!(live.sessions(), 1, "and the one after it expired as any other");
+    for (keep, max) in ENDS {
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let live = Live::<Fails>::new(move || Failing(first.swap(false, std::sync::atomic::Ordering::Relaxed)));
+        let (address, live) = serve_app(live.limits(keep, max));
+        drop(Browser::open(&address, None));
+        thread::sleep(Duration::from_millis(200));
+        // This connection ends the session of the one before.
+        drop(Browser::open(&address, None));
+        thread::sleep(Duration::from_millis(200));
+        let _next = Browser::open(&address, None);
+        assert_eq!(live.sessions(), 1, "and the one after it ended as any other");
+    }
+}
+
+/// The status of the handshake of a page `scheme://host`, asked of the handler itself.
+fn shaken(live: Live<Counter>, host: &str, scheme: &str, site: Option<&str>) -> u16 {
+    let origin = format!("{scheme}://{host}");
+    let mut headers = vec![("host", host), ("origin", &origin), ("upgrade", "websocket"), ("connection", "Upgrade")];
+    headers.extend([("sec-websocket-version", "13"), ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")]);
+    headers.extend(site.map(|site| ("sec-fetch-site", site)));
+    let request = http::request::Request {
+        method: "GET".to_string(),
+        path: "/live".to_string(),
+        query: None,
+        version: (1, 1),
+        headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+    };
+    Arc::new(live).handler()(&server::Call { request: &request, params: Vec::new(), body: b"", peer: None }).status
+}
+
+#[test]
+fn by_default_a_socket_takes_a_plain_http_origin_only_for_a_loopback_host() {
+    let new = || Live::new(|| 0);
+    for host in ["app.test", "app.test:8080", "127.app.test"] {
+        assert_eq!(shaken(new(), host, "http", None), 403, "{host}");
+        assert_eq!(shaken(new(), host, "https", None), 101, "{host}");
+    }
+    for host in ["localhost:3000", "127.0.0.1:3000", "[::1]"] {
+        assert_eq!(shaken(new(), host, "http", None), 101, "{host}");
+    }
+    assert_eq!(shaken(new(), "app.test", "http", Some("same-origin")), 101);
+}
+
+#[test]
+fn a_socket_of_an_app_that_is_served_over_plain_http_says_so() {
+    let new = || Live::new(|| 0);
+    assert_eq!(shaken(new().plain_http(), "app.test", "http", None), 101);
+    assert_eq!(shaken(new().plain_http().over_tls(), "app.test", "http", None), 403, "over_tls wins");
+    assert_eq!(shaken(new().over_tls().plain_http(), "app.test", "http", None), 403, "over_tls wins");
+}
+
+#[test]
+fn a_socket_refused_only_for_plain_http_says_what_to_do() {
+    let said = |origin: &str| {
+        let headers = [("host", "app.test"), ("origin", origin)];
+        let request = http::request::Request {
+            method: "GET".to_string(),
+            path: "/live".to_string(),
+            query: None,
+            version: (1, 1),
+            headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+        };
+        let live: Live<Counter> = Live::new(|| 0);
+        let answer = Arc::new(live).handler()(&server::Call { request: &request, params: Vec::new(), body: b"", peer: None });
+        String::from_utf8(answer.body.clone()).unwrap() // Rattle moves no field out of another crate's struct
+    };
+    assert!(said("http://app.test").contains("Live::plain_http"));
+    assert_eq!(said("http://other.test"), "a socket from a page of another site");
+}
+
+/// Ids are written as 32 lowercase hex digits, and only that form is looked up.
+#[test]
+fn only_an_id_in_the_form_that_is_written_is_looked_up() {
+    use crate::id::is_id;
+    assert!(is_id("0123456789abcdef0123456789abcdef"));
+    for other in ["0123456789ABCDEF0123456789abcdef", "0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdef0",
+        "0123456789abcdef0123456789abcdeg", "../3456789abcdef0123456789abcdef", ""] {
+        assert!(!is_id(other), "{other:?}");
+    }
 }

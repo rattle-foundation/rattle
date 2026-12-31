@@ -1,0 +1,15 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.wordcount.crate.given use words-given
+from Rattle.wordcount.specs use starts
+from native.List use length
+from RattleGenerated.Prelude use true, ◌≡◌, ◌≤◌, ◌+◌
+
+abbrev pub words {𝓁} : words-given {𝓁, _}
+words = record {
+  loop-byte = λ now. (now.count + starts now.after_space now.byte-iterator ≡ starts true now.text.now) × (now.count + length now.byte-iterator ≤ length now.text.now);
+}

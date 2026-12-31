@@ -1,0 +1,28 @@
+#[total]
+fn count_above(readings: &[u32], limit: u32) -> usize
+    ensures { result ≡ specs.above limit readings.now }
+{
+    let mut count = 0;
+    for &x in readings {
+        if x > limit {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[total]
+fn count_down(mut n: u32) -> u32
+    ensures { result ≡ 0 }
+{
+    while n > 0 {
+        n -= 1;
+    }
+    n
+}
+
+#[unconfined]
+fn main() {
+    let readings = [3, 11, 7, 20];
+    println!("{} {}", count_above(&readings, 5), count_down(9));
+}

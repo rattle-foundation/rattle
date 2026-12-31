@@ -22,6 +22,11 @@ A change that touches no contract prints nothing.
 | `.antt` in a `specs/` folder or in `rattle/logic` | each top-level definition, as tokens without comments; every `axiom` or `postulate` in any `.antt` |
 | `BUILD.bazel` | `srcs`, `root` and `src` of any target (a file or glob that left, `exclude` added, a variable); a library added under the name of an existing one; `proved`, `proves_on_build`, `unproved`, `unproved_tests`, `axioms`, `tags` (`manual`), and for tests `status`, `expected`, `deps`, `srcs`, `data`, `args`; a rule or a list item (`for name in [...]`) taken out |
 
+A new `ghost` member is a note: a value in an `impl` can replace a trait default, but the
+comparison doesn't know which promises more. Moving a member to another file makes no
+row if the qualified name, declaration or value, and tokens match. Each new occurrence
+accounts for only one old one. A member that stayed in place doesn't count as a move.
+
 A changed `specs/` definition lists the contracts that cite it (at most six, and a count), also
 through other spec definitions that use it, in this crate or in a crate whose name the citing file
 mentions. It reads the base's contracts for that, so a contract that the same change adds is a row of its own.
@@ -35,7 +40,7 @@ definition that now shadows an imported name, is a row.
 |---|---|---|
 | weaker | an `ensures` removed or shortened, a premise added to one, made trivial; a `requires` added; a mark gained (`partial`, `unconfined`, `ignore`) or lost (`total`, `never_panics`); `proved = False`; `unproved`, `axioms` grew; a new axiom | yes |
 | unknown | a clause changed in a way it cannot order; a spec definition that a contract cites, or in `specs/Allows.antt` and `specs/Impls.antt`, which the compiler reads; a clause other than `requires`, `ensures` and `always`; the invariant of a type; a clause of more than 300 conjuncts; a link; a function, test, macro, file or target removed; a file too large or too odd to read | yes |
-| note | stronger (a premise dropped, a `requires` removed); a spec nobody cites; an axiom in a test folder or removed | no |
+| note | stronger (a premise dropped, a `requires` removed, `#[never_panics]` replaced by `#[total]` on the same function); a spec nobody cites; an axiom in a test folder or removed | no |
 | added | an `ensures` or a function with contracts added | no |
 
 A row is named when the `## Contracts` section of the pull request text says its function or

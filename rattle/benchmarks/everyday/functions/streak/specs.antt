@@ -1,0 +1,12 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+
+-- How many readings stand at the start of VALUES before the first zero.
+abbrev pub run_at_start : (values : List ℕ) → ℕ
+run_at_start [] = 0
+run_at_start (value ∷ rest) = cond (eqb value 0) 0 (1 + run_at_start rest)

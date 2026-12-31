@@ -1,0 +1,226 @@
+-- What the automaton does with an escape, whose bytes the code reads by their places.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.scan.specs.Machine use
+    Cfg, hexes, is_dee, is_hex, is_high, is_low, is_octal, is_short, m_dee, m_escape, m_hex, m_high, m_low_dee, m_low_second,
+    m_low_solidus, m_low_u, m_string, m_u, run, step, stop
+from Rattle.scan.specs use
+    Char, Dee, HighSecond, Octal, backspace, big_d, char_text, chars, dee, form_feed, new_line, pair, plain, quote,
+    return_key, reverse_solidus, short, small_d, solidus, tabulation, unicode, unicode_d
+from Rattle.scan.crate.proofs.Complete use hex_true
+from Rattle.scan.crate.proofs.Sound use guard, stopped, to_dee, to_low, two_hex, uncons, unicode_escape
+from std.Logic use inl, inr
+
+-- A step, with what it gives written out for `rw`.
+pub said : (a b : Cfg) → a ≡ b → a ≡ b
+said _ _ e = e
+
+pub and_true : (t x : Bool) → cond t x false ≡ true → (t ≡ true) × (x ≡ true)
+and_true true _ h = (refl, h)
+and_true false _ h = absurd (cc h)
+
+-- The four bytes at a place that has four.
+pub four_at : (s : List ℕ) (i : ℕ) → i + 4 ≤ length s
+    → (a : ℕ) × (b : ℕ) × (c : ℕ) × (d : ℕ) × (drop i s ≡ a ∷ b ∷ c ∷ d ∷ drop (i + 4) s) × (get_elem? s i ≡ Some a)
+      × (get_elem? s (i + 1) ≡ Some b)
+four_at [] i h = absurd (omega h)
+four_at (_ ∷ []) zero h = absurd (omega h)
+four_at (_ ∷ _ ∷ []) zero h = absurd (omega h)
+four_at (_ ∷ _ ∷ _ ∷ []) zero h = absurd (omega h)
+four_at (a ∷ b ∷ c ∷ d ∷ rest) zero _ = (a, b, c, d, refl, refl, refl)
+four_at (x ∷ rest) (suc n) h =
+    let r = four_at rest n (omega h) in
+    let past : suc (n + 4) ≡ suc n + 4 = omega in
+    let one : suc (n + 1) ≡ suc n + 1 = omega in
+    (r.0, r.1, r.2, r.3, r.4 ∙ ap (λ l. r.0 ∷ r.1 ∷ r.2 ∷ r.3 ∷ l) (ap (λ j. drop j (x ∷ rest)) past),
+        r.5, subst (λ j. get_elem? (x ∷ rest) j ≡ Some r.1) one r.6)
+
+pub bad : (s : List ℕ) (b : ℕ) (key : Bool) (k : List Bool) → eqb b 117 ≡ false → is_short b ≡ false
+    → run (b ∷ s) (m_escape key, k) ≡ false
+bad s b key k not_u not_short = ap (run s) (rw (not_u, not_short) refl) ∙ stopped s
+
+pub short_one : (s : List ℕ) (b : ℕ) (key : Bool) (k : List Bool) → eqb b 117 ≡ false → is_short b ≡ true
+    → run (b ∷ s) (m_escape key, k) ≡ run s (m_string key, k)
+short_one s b key k not_u yes_short = ap (run s) (rw (not_u, yes_short) refl)
+
+-- Four bytes after `\u`.
+pub hex_tail : (s : List ℕ) (c d : ℕ) (key : Bool) (k : List Bool) → is_hex c ≡ true → is_hex d ≡ true
+    → run (c ∷ d ∷ s) (m_hex key 2, k) ≡ run s (m_string key, k)
+hex_tail s c d key k hc hd =
+    ap (run (d ∷ s)) (said (step (m_hex key 2) k c) (m_hex key 1, k) (rw hc refl)) ∙ ap (run s) (said (step (m_hex key 1) k d) (m_string key, k) (rw hd refl))
+
+pub u_plain : (s : List ℕ) (a b c d : ℕ) (key : Bool) (k : List Bool) → is_dee a ≡ false → is_hex a ≡ true
+    → is_hex b ≡ true → is_hex c ≡ true → is_hex d ≡ true → run (a ∷ b ∷ c ∷ d ∷ s) (m_u key, k) ≡ run s (m_string key, k)
+u_plain s a b c d key k nd ha hb hc hd =
+    let one : step (m_u key) k a ≡ (m_hex key 3, k) = rw (nd, ha) refl in
+    let two : step (m_hex key 3) k b ≡ (m_hex key 2, k) = rw hb refl in
+    ap (run (b ∷ c ∷ d ∷ s)) one ∙ ap (run (c ∷ d ∷ s)) two ∙ hex_tail s c d key k hc hd
+
+pub u_octal : (s : List ℕ) (a b c d : ℕ) (key : Bool) (k : List Bool) → is_dee a ≡ true → is_octal b ≡ true
+    → is_hex c ≡ true → is_hex d ≡ true → run (a ∷ b ∷ c ∷ d ∷ s) (m_u key, k) ≡ run s (m_string key, k)
+u_octal s a b c d key k yd ob hc hd =
+    let one : step (m_u key) k a ≡ (m_dee key, k) = rw yd refl in
+    let two : step (m_dee key) k b ≡ (m_hex key 2, k) = rw ob refl in
+    ap (run (b ∷ c ∷ d ∷ s)) one ∙ ap (run (c ∷ d ∷ s)) two ∙ hex_tail s c d key k hc hd
+
+pub u_high : (s : List ℕ) (a b c d : ℕ) (key : Bool) (k : List Bool) → is_dee a ≡ true → is_octal b ≡ false
+    → is_high b ≡ true → is_hex c ≡ true → is_hex d ≡ true
+    → run (a ∷ b ∷ c ∷ d ∷ s) (m_u key, k) ≡ run s (m_low_solidus key, k)
+u_high s a b c d key k yd ob high hc hd =
+    let one : step (m_u key) k a ≡ (m_dee key, k) = rw yd refl in
+    let two : step (m_dee key) k b ≡ (m_high key 2, k) = rw (ob, high) refl in
+    let three : step (m_high key 2) k c ≡ (m_high key 1, k) = rw hc refl in
+    let four : step (m_high key 1) k d ≡ (m_low_solidus key, k) = rw hd refl in
+    ap (run (b ∷ c ∷ d ∷ s)) one ∙ ap (run (c ∷ d ∷ s)) two ∙ ap (run (d ∷ s)) three ∙ ap (run s) four
+
+pub u_lone_low : (s : List ℕ) (a b : ℕ) (key : Bool) (k : List Bool) → is_dee a ≡ true → is_octal b ≡ false
+    → is_high b ≡ false → run (a ∷ b ∷ s) (m_u key, k) ≡ false
+u_lone_low s a b key k yd ob high =
+    let one : step (m_u key) k a ≡ (m_dee key, k) = rw yd refl in
+    let two : step (m_dee key) k b ≡ stop = rw (ob, high) refl in
+    ap (run (b ∷ s)) one ∙ ap (run s) two ∙ stopped s
+
+-- After a high surrogate, anything but `\u` is refused.
+pub no_solidus : (s : List ℕ) (x : ℕ) (key : Bool) (k : List Bool) → eqb x 92 ≡ false
+    → run (x ∷ s) (m_low_solidus key, k) ≡ false
+no_solidus s x key k off = ap (run s) (said (step (m_low_solidus key) k x) stop (rw off refl)) ∙ stopped s
+
+pub no_u : (s : List ℕ) (x y : ℕ) (key : Bool) (k : List Bool) → eqb x 92 ≡ true → eqb y 117 ≡ false
+    → run (x ∷ y ∷ s) (m_low_solidus key, k) ≡ false
+no_u s x y key k hit off =
+    ap (run (y ∷ s)) (said (step (m_low_solidus key) k x) (m_low_u key, k) (rw hit refl))
+      ∙ ap (run s) (said (step (m_low_u key) k y) stop (rw off refl)) ∙ stopped s
+
+pub short_tail : (s : List ℕ) (key : Bool) (k : List Bool) → length s < 2 → run s (m_low_solidus key, k) ≡ false
+short_tail [] _ _ _ = refl
+short_tail (x ∷ []) key k _ = go (eqb x 92) refl
+  where
+    go : (t : Bool) → eqb x 92 ≡ t → run [] (step (m_low_solidus key) k x) ≡ false
+    go true e = rw e refl
+    go false e = rw e refl
+short_tail (_ ∷ _ ∷ _) _ _ h = absurd (omega h)
+
+pub low_one : (s : List ℕ) (a b c d : ℕ) (key : Bool) (k : List Bool) → is_dee a ≡ true → is_low b ≡ true
+    → is_hex c ≡ true → is_hex d ≡ true → run (a ∷ b ∷ c ∷ d ∷ s) (m_low_dee key, k) ≡ run s (m_string key, k)
+low_one s a b c d key k yd low hc hd =
+    let one : step (m_low_dee key) k a ≡ (m_low_second key, k) = rw yd refl in
+    let two : step (m_low_second key) k b ≡ (m_hex key 2, k) = rw low refl in
+    ap (run (b ∷ c ∷ d ∷ s)) one ∙ ap (run (c ∷ d ∷ s)) two ∙ hex_tail s c d key k hc hd
+
+pub not_low_first : (s : List ℕ) (a : ℕ) (key : Bool) (k : List Bool) → is_dee a ≡ false
+    → run (a ∷ s) (m_low_dee key, k) ≡ false
+not_low_first s a key k off = ap (run s) (said (step (m_low_dee key) k a) stop (rw off refl)) ∙ stopped s
+
+pub not_low_second : (s : List ℕ) (a b : ℕ) (key : Bool) (k : List Bool) → is_dee a ≡ true → is_low b ≡ false
+    → run (a ∷ b ∷ s) (m_low_dee key, k) ≡ false
+not_low_second s a b key k yd off =
+    ap (run (b ∷ s)) (said (step (m_low_dee key) k a) (m_low_second key, k) (rw yd refl))
+      ∙ ap (run s) (said (step (m_low_second key) k b) stop (rw off refl)) ∙ stopped s
+
+-- Fewer than four hexadecimal digits are refused, after `\u` and after the `\u` of a low surrogate.
+pub hexes4 : (a b c d : ℕ) (r : List ℕ) → is_hex a ≡ true → is_hex b ≡ true → is_hex c ≡ true → is_hex d ≡ true
+    → hexes 4 (a ∷ b ∷ c ∷ d ∷ r) ≡ true
+hexes4 a b c d r ha hb hc hd = rw (ha, hb, hc, hd) refl
+
+pub dee_hex : (b : ℕ) → is_dee b ≡ true → is_hex b ≡ true
+dee_hex b p = elim (to_dee b p).0 as (λ x. dee x ≡ b → is_hex b ≡ true)
+    [ big_d ↦ λ e. subst (λ y. is_hex y ≡ true) e refl
+    | small_d ↦ λ e. subst (λ y. is_hex y ≡ true) e refl ] (to_dee b p).1
+
+pub low_hex : (b : ℕ) → is_low b ≡ true → is_hex b ≡ true
+low_hex b p =
+    let l = to_low b p in
+    subst (λ y. is_hex y ≡ true) l.1 (hex_true (l.0.0, elim l.0.1
+      [ inl u ↦ inr (inl (omega u.0, omega u.1))
+      | inr s ↦ inr (inr (omega s.0, omega s.1)) ]))
+
+pub high_hex : (h : HighSecond) → is_hex h.0 ≡ true
+high_hex h = hex_true (h.0, elim h.1
+    [ inl d ↦ inl (omega d.0, omega d.1)
+    | inr later ↦ elim later
+        [ inl u ↦ inr (inl (omega u.0, omega u.1))
+        | inr l ↦ inr (inr (omega l.0, omega l.1)) ] ])
+
+pub octal_hex : (o : Octal) → is_hex o.0 ≡ true
+octal_hex o = hex_true (o.0, inl (omega o.1, omega o.2))
+
+pub dee_of : (d : Dee) → is_hex (dee d) ≡ true
+dee_of big_d = refl
+dee_of small_d = refl
+
+-- What is accepted after `\u` starts with four hexadecimal digits.
+pub u_hexes : (l : List ℕ) (key : Bool) (k : List Bool) → run l (m_u key, k) ≡ true → hexes 4 l ≡ true
+u_hexes l key k p =
+    let e = unicode_escape l key k p in
+    of e.0 e.1 e.2
+  where
+    of : (c : Char) (rest : List ℕ) → 92 ∷ 117 ∷ l ≡ char_text c ++ rest → hexes 4 l ≡ true
+    of (plain b _ _ not_solidus) rest same = absurd (not_solidus (sym (cc same)))
+    of (short quote) _ same = absurd (cc same)
+    of (short reverse_solidus) _ same = absurd (cc same)
+    of (short solidus) _ same = absurd (cc same)
+    of (short backspace) _ same = absurd (cc same)
+    of (short form_feed) _ same = absurd (cc same)
+    of (short new_line) _ same = absurd (cc same)
+    of (short return_key) _ same = absurd (cc same)
+    of (short tabulation) _ same = absurd (cc same)
+    of (unicode a b c d) rest same =
+        let is : l ≡ a.0.0 ∷ b.0 ∷ c.0 ∷ d.0 ∷ rest = cc same in
+        subst (λ x. hexes 4 x ≡ true) (sym is) (hexes4 a.0.0 b.0 c.0 d.0 rest (hex_true a.0) (hex_true b) (hex_true c) (hex_true d))
+    of (unicode_d a b c d) rest same =
+        let is : l ≡ dee a ∷ b.0 ∷ c.0 ∷ d.0 ∷ rest = cc same in
+        subst (λ x. hexes 4 x ≡ true) (sym is) (hexes4 (dee a) b.0 c.0 d.0 rest (dee_of a) (octal_hex b) (hex_true c) (hex_true d))
+    of (pair a b c d e f g h) rest same =
+        let tail = 92 ∷ 117 ∷ dee e ∷ f.0 ∷ g.0 ∷ h.0 ∷ rest in
+        let is : l ≡ dee a ∷ b.0 ∷ c.0 ∷ d.0 ∷ tail = cc same in
+        subst (λ x. hexes 4 x ≡ true) (sym is) (hexes4 (dee a) b.0 c.0 d.0 tail (dee_of a) (high_hex b) (hex_true c) (hex_true d))
+
+pub low_hexes : (l : List ℕ) (key : Bool) (k : List Bool) → run l (m_low_dee key, k) ≡ true → hexes 4 l ≡ true
+low_hexes l key k p =
+    let a = uncons l (m_low_dee key) k refl p in
+    let ag = guard a.1 (is_dee a.0) (m_low_second key, k) a.3 in
+    let b = uncons a.1 (m_low_second key) k refl ag.1 in
+    let bg = guard b.1 (is_low b.0) (m_hex key 2, k) b.3 in
+    let t = two_hex b.1 key k bg.1 in
+    let is : l ≡ a.0 ∷ b.0 ∷ t.0.0 ∷ t.1.0 ∷ t.2 = a.2 ∙ ap (λ x. a.0 ∷ x) (b.2 ∙ ap (λ x. b.0 ∷ x) t.3) in
+    subst (λ x. hexes 4 x ≡ true) (sym is)
+      (hexes4 a.0 b.0 t.0.0 t.1.0 t.2 (dee_hex a.0 ag.0) (low_hex b.0 bg.0) (hex_true t.0) (hex_true t.1))
+
+pub u_reject : (l : List ℕ) → hexes 4 l ≡ false → (key : Bool) (k : List Bool) → run l (m_u key, k) ≡ false
+u_reject l short_of key k = go (run l (m_u key, k)) refl
+  where
+    go : (t : Bool) → run l (m_u key, k) ≡ t → run l (m_u key, k) ≡ false
+    go true e = absurd (cc (u_hexes l key k e, short_of))
+    go false e = e
+
+pub low_reject : (l : List ℕ) → hexes 4 l ≡ false → (key : Bool) (k : List Bool) → run l (m_low_dee key, k) ≡ false
+low_reject l short_of key k = go (run l (m_low_dee key, k)) refl
+  where
+    go : (t : Bool) → run l (m_low_dee key, k) ≡ t → run l (m_low_dee key, k) ≡ false
+    go true e = absurd (cc (low_hexes l key k e, short_of))
+    go false e = e
+
+-- Four bytes at a place, all hexadecimal digits.
+abbrev pub Quad : List ℕ → ℕ → Type 0
+Quad s i =
+    (a : ℕ) × (b : ℕ) × (c : ℕ) × (d : ℕ) × (drop i s ≡ a ∷ b ∷ c ∷ d ∷ drop (i + 4) s) × (get_elem? s i ≡ Some a)
+      × (get_elem? s (i + 1) ≡ Some b) × (is_hex a ≡ true) × (is_hex b ≡ true) × (is_hex c ≡ true) × (is_hex d ≡ true)
+
+pub quad : (s : List ℕ) (i : ℕ) → i + 4 ≤ length s → hexes 4 (drop i s) ≡ true → Quad s i
+
+quad s i room all =
+    let f = four_at s i room in
+    let h : hexes 4 (f.0 ∷ f.1 ∷ f.2 ∷ f.3 ∷ drop (i + 4) s) ≡ true = subst (λ l. hexes 4 l ≡ true) f.4 all in
+    let one = and_true (is_hex f.0) _ h in
+    let two = and_true (is_hex f.1) _ one.1 in
+    let three = and_true (is_hex f.2) _ two.1 in
+    let four = and_true (is_hex f.3) _ three.1 in
+    (f.0, f.1, f.2, f.3, f.4, f.5, f.6, one.0, two.0, three.0, four.0)
+
+pub some_same : (a b : ℕ) → Some a ≡ Some b → a ≡ b
+some_same a b e = cc e

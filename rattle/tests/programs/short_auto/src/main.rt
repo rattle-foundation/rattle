@@ -1,0 +1,31 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The end of this loop needs that nothing is left after the last byte. The default tactic is `auto` itself, which
+//! finds that; with the laws of `with_reads` added to it, it does not.
+
+#![targets("x86_64-linux")]
+
+/// The number that decimal digits write, kept modulo 2^64. `None` at a byte that is no digit, and for no bytes.
+#[total]
+fn number(bytes: &[u8]) -> Option<u64>
+    ensures { result ≡ specs.written bytes.now }
+{
+    let n = bytes.len();
+    if n == 0 {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for i in 0..n {
+        let b = bytes[i];
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        acc = acc.wrapping_mul(10).wrapping_add((b - b'0') as u64);
+    }
+    Some(acc)
+}
+
+fn main() {
+    let _number = number(b"120");
+}

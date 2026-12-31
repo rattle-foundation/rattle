@@ -1,0 +1,11 @@
+error[borrow-conflict]: this is moved while it is borrowed
+  --> function_names_dropped.rs:30:5
+   |
+30 |     drop(byte);
+   |     ^^^^^^^^^^
+note: the borrow is at function_names_dropped.rs:29:32
+   |
+29 |     let kept = keep(nothing, &*byte);
+   |                                ^^^^
+
+found 1 error

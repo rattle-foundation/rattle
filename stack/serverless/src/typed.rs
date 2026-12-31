@@ -8,7 +8,7 @@ use json::Wire;
 
 /// Why a handler has no answer. Whoever invoked the function reads this text,
 /// unlike that of `server::Failure`, so keep internal details out of it. It is
-/// `'static`, so nothing from the event can get into it.
+/// `'static`, so nothing from the event gets into it by accident.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandlerError(pub &'static str);
 
@@ -18,3 +18,13 @@ pub(crate) fn call<I: Wire, O: Wire>(event: &str, handler: impl Fn(I) -> Result<
     let output = handler(input).map_err(|HandlerError(reason)| failure("HandlerError", reason))?;
     Ok(json::to_string(&output))
 }
+
+impl std::fmt::Display for HandlerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HandlerError(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for HandlerError {}

@@ -37,7 +37,24 @@ use crate::os::windows::kernel32::{
 };
 use crate::os::windows::types::{Handle, ProcessInformation, SecurityAttributes, StartupInfoEx};
 use crate::os::windows::wide::to_wide;
+use crate::process::Command;
 use crate::vec::Vec;
+
+/// What Windows adds to `std::process::Command`.
+pub trait CommandExt {
+    /// Flags for `CreateProcessW`, besides those that `std` sets itself. As with Rust, a program that asks for
+    /// `CREATE_SUSPENDED` has to let the child's thread run by other means.
+    fn creation_flags(&mut self, flags: u32) -> &mut Command;
+}
+
+impl CommandExt for Command {
+    #[partial]
+    #[unconfined]
+    fn creation_flags(&mut self, flags: u32) -> &mut Command {
+        self.creation_flags = flags;
+        self
+    }
+}
 
 /// The pipe's buffer, as Linux's.
 const PIPE_SIZE: u32 = 65536;
@@ -168,6 +185,7 @@ pub fn create(
     input: Option<u32>,
     output: Option<u32>,
     errors: Option<u32>,
+    asked: u32,
 ) -> Result<(u32, u32), u16> {
     // The handles that the child may have: those of its streams.
     let mut listed: Vec<usize> = Vec::new();
@@ -203,7 +221,7 @@ pub fn create(
         std_error: streams[2],
         attribute_list: 0 as *mut u8,
     };
-    let mut flags = CREATE_UNICODE_ENVIRONMENT;
+    let mut flags = CREATE_UNICODE_ENVIRONMENT | asked;
     if listed.len() > 0 {
         info.flags = STARTF_USESTDHANDLES;
     }

@@ -1,0 +1,35 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.mont.crate.given use impl-Modulus-new-given, impl-Modulus-pow-given
+from Rattle.mont.specs use value
+from native.List use get_or, length
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub impl-Modulus-new {𝓁} : impl-Modulus-new-given {𝓁, _}
+impl-Modulus-new = record {
+  loop-i = λ now.
+      (now.i ≤ 512) × (value now.x ≡ 2 ^ now.i % value now.m) × (value now.x < value now.m)
+      × (256 ≤ now.i → value now.one ≡ 2 ^ 256 % value now.m);
+  loop-i-measure = λ now. 512 - now.i;
+}
+
+abbrev pub impl-Modulus-pow {𝓁} : impl-Modulus-pow-given {𝓁, _}
+impl-Modulus-pow = record {
+  loop-i = λ now.
+      (1 ≤ now.i) × (now.i ≤ 16) × (length now.powers ≡ 16)
+      × ((j : ℕ) → j < now.i → value (get_or now.powers j []) < value now.self.now.m)
+      × ((x : ℕ) → value now.a.now ≡ (x * 2 ^ 256) % value now.self.now.m → (j : ℕ) → j < now.i
+          → value (get_or now.powers j []) ≡ (x ^ j * 2 ^ 256) % value now.self.now.m);
+  loop-i-measure = λ now. 16 - now.i;
+  loop-window = λ now.
+      (now.window ≤ 64) × (value now.r < value now.self.now.m)
+      × ((x : ℕ) → value now.a.now ≡ (x * 2 ^ 256) % value now.self.now.m
+          → value now.r ≡ (x ^ (value now.e.now / 16 ^ now.window) * 2 ^ 256) % value now.self.now.m);
+  loop-window-measure = λ now. now.window;
+}

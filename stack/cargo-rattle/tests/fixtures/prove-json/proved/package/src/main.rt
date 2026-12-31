@@ -1,0 +1,41 @@
+/// The number halfway between `a` and `b`, rounded down.
+#[total]
+fn midpoint(a: u32, b: u32) -> u32
+    requires { a ≤ b }
+    ensures lower { a ≤ result }
+    ensures upper { result ≤ b }
+{
+    a + (b - a) / 2
+}
+
+#[derive(Clone, Copy)]
+pub struct Counter {
+    pub count: u8,
+}
+
+impl Counter {
+    pub fn left(&self) -> u8 {
+        255 - self.count
+    }
+}
+
+// A foreign function's contract is taken on trust: no proof checks it.
+unsafe extern "C" {
+    pub safe fn getpid() -> i32;
+}
+
+#[unconfined]
+fn main() {
+    let counter = Counter { count: 3 };
+    println!("{} {}", midpoint(2, 9), counter.left());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halfway() {
+        assert_eq!(midpoint(2, 9), 5);
+    }
+}

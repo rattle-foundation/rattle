@@ -98,6 +98,18 @@ fn runs_python(file: &Path, first: &[&str]) -> bool {
     python_behind(file, first).is_some()
 }
 
+/// Whether `file` starts any Python at all, however old.
+fn starts_a_python(file: &Path, first: &[&str]) -> bool {
+    Command::new(file)
+        .args(first)
+        .args(["-c", ""])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|done| done.success())
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
     /// Is such a file there? Starts nothing.
@@ -261,12 +273,19 @@ fn main() {
     };
     console::outlive_ctrl_c();
     let status = Command::new(&python)
-        .args(first)
+        .args(&first)
         .arg(&script)
         .args(env::args_os().skip(1))
         .status();
     match status {
-        Ok(status) => exit(status.code().unwrap_or(1)),
+        Ok(status) => {
+            // A `py` with no Python behind it says only "No installed Python found!", not what to get. (Asked
+            // after a run that failed, never before the real run: a program of yours is not run twice.)
+            if !first.is_empty() && !status.success() && !starts_a_python(&python, &first) {
+                eprintln!("cargo-rattle: this needs Python 3.11 or later, and `py` starts none. Install it from https://www.python.org/downloads/, or unpack Python into the folder `python` beside cargo-rattle.exe.");
+            }
+            exit(status.code().unwrap_or(1))
+        }
         Err(e) => {
             eprintln!("cargo-rattle: could not start {}: {e}", python.display());
             exit(1)

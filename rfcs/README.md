@@ -28,6 +28,7 @@ An RFC may be written by a person, an agent, or both. The rules in [CONTRIBUTING
 | RFC | Subject | Tracking issue |
 |---|---|---|
 | [0058-front-end](0058-front-end.md) | A front end and UI library | [#38](https://github.com/rattle-foundation/rattle/issues/38) |
+| [0672-target-identity](0672-target-identity.md) | What a proof covers on each target | [#661](https://github.com/rattle-foundation/rattle/issues/661) |
 | [0000-antt-agent-tools](0000-antt-agent-tools.md) | AnTT run reports for editors and agents, over MCP | None yet |
 | [0000-diagnostic-index](0000-diagnostic-index.md) | A versioned index of the diagnostics of one AnTT run | None yet |
 | [0000-environment-changes](0000-environment-changes.md) | `env::set_var` and `env::remove_var` | None yet |
@@ -44,4 +45,4 @@ An RFC may be written by a person, an agent, or both. The rules in [CONTRIBUTING
 | [0000-wasm-target](0000-wasm-target.md) | WebAssembly with WASI | [#34](https://github.com/rattle-foundation/rattle/issues/34) |
 | [0000-windows-target](0000-windows-target.md) | Windows x86-64, as target and host | [#30](https://github.com/rattle-foundation/rattle/issues/30) |
 
-An accepted RFC is renamed to its PR number (step 4), so only 0058 is accepted so far. The files that still start with `0000-` are proposals.
+An accepted RFC is renamed to its PR number (step 4), so only 0058 and 0672 are accepted so far. The files that still start with `0000-` are proposals.

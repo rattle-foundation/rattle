@@ -5,10 +5,12 @@
 """python3 tools/test_files.py: the tools stay inside the folders they were given (antt_files.py and its users).
 Linux and macOS: the cases make symbolic links."""
 
+import collections
 import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+TRUE = shutil.which("true", path=os.defpath) or "/bin/true"
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 import antt_files  # noqa: E402
@@ -203,7 +206,7 @@ class Files(unittest.TestCase):
 
     def test_match_faults_removes_no_tree_under_the_work_folder(self):
         self.put("w/texts/tree/keep")
-        said = self.run_tool("match-faults/run.py", "--tree", self.at("w/texts/tree"), "--work", self.at("w"), "--antt", "/bin/true")
+        said = self.run_tool("match-faults/run.py", "--tree", self.at("w/texts/tree"), "--work", self.at("w"), "--antt", TRUE)
         self.assertIn("--tree lies inside", said.stdout)
         self.assertEqual(self.got("w/texts/tree/keep"), "mine\n")
 
@@ -230,7 +233,7 @@ class Files(unittest.TestCase):
         self.addCleanup(os.chmod, self.at("w/texts"), 0o700)
         if os.getuid() == 0:
             self.skipTest("root removes what nobody else can")
-        said = self.run_tool("statement-faults/run.py", "--tree", self.at("tree"), "--work", self.at("w"), "--antt", "/bin/true")
+        said = self.run_tool("statement-faults/run.py", "--tree", self.at("tree"), "--work", self.at("w"), "--antt", TRUE)
         self.assertNotEqual(said.returncode, 0, said.stdout)
         self.assertEqual(self.got("victim"), "mine\n")
 
@@ -241,7 +244,7 @@ class Files(unittest.TestCase):
         self.link("other/sub", "tree/link")
         # the system reads this as 'other'; dropping 'link/..' from the text would give 'tree'
         work = self.at("tree/link") + "/.."
-        self.run_tool("sketch-sweep/sweep.py", "--tree", self.at("tree"), "--work", work, "--base", "/bin/true", "--head", "/bin/true", "--only", "*", "--text", "t.antt")
+        self.run_tool("sketch-sweep/sweep.py", "--tree", self.at("tree"), "--work", work, "--base", TRUE, "--head", TRUE, "--only", "*", "--text", "t.antt")
         self.assertEqual(self.got("tree/sketches/keep"), "mine\n")
 
     def test_sketch_sweep_reads_texts_that_are_regular_files_only(self):
@@ -258,7 +261,7 @@ class Files(unittest.TestCase):
     def test_second_reading_writes_its_control_project_through_no_link(self):
         self.put("victim/Lib.antt")
         self.link("victim", "out/empty")
-        tool("second-reading/run.py").controls(pathlib.Path("/bin/true"), pathlib.Path(self.at("out")))
+        tool("second-reading/run.py").controls(pathlib.Path(TRUE), pathlib.Path(self.at("out")))
         self.assertEqual(self.got("victim/Lib.antt"), "mine\n")
         self.assertEqual(os.listdir(self.at("victim")), ["Lib.antt"])
 
@@ -293,7 +296,7 @@ class Files(unittest.TestCase):
             if os.getuid() == 0:
                 self.skipTest("root removes what nobody else can")
             self.put("tree/keep")
-            said = self.run_tool(tool_, "--tree", self.at("tree"), "--work", self.at(work), "--antt", "/bin/true", *words)
+            said = self.run_tool(tool_, "--tree", self.at("tree"), "--work", self.at(work), "--antt", TRUE, *words)
             self.assertNotEqual(said.returncode, 0, said.stdout)
             self.assertTrue(self.got(work + "/out/line.txt").startswith(tag + "COULD NOT RUN"), said.stdout + said.stderr)
 
@@ -325,6 +328,56 @@ class Files(unittest.TestCase):
             self.assertEqual(self.got("root/A.antt"), text)
             os.unlink(self.at("root/src/" + name))
         self.assertIn(": done: ", migrate(self.at("root"), refusal, "pub", False)[0])
+
+    def test_over_hands_each_name_to_the_dump_as_one_argument(self):
+        # stand-ins for everything that over.sh runs; the dump writes down the arguments that it was given
+        port = os.path.join(HERE, "..", "mathlib", "tools", "port", "over.sh")
+        self.put("top/tools/port/tables.sh", "mkdir -p tables/seal; : > tables/env; : > tables/seal/list\n")
+        self.put("top/tools/port/seal.sh", "mkdir -p seal; : > seal/list\n")
+        self.put("top/tools/port/link.py", "")
+        self.put("work/.mathlib-antt", "")
+        for name, body in (
+            ("work/lean/dump", 'printf "%s\\0" "$@" > argv'),
+            ("work/target-port/release/tr", ":"),
+            ("bin/cargo", ":"),
+        ):
+            os.chmod(self.put(name, "#!/bin/sh\n" + body + "\n"), 0o700)
+        names = ["a -l " + self.at("evil"), "«b c»", "*"]
+        env = dict(os.environ, PATH=self.at("bin") + os.pathsep + os.environ["PATH"])
+        said = subprocess.run(
+            ["bash", port, self.at("top"), self.at("work"), *names],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=env,
+        )
+        self.assertEqual(said.returncode, 0, said.stderr)
+        given = self.got("work/argv").split("\0")[:-1]
+        after = given[given.index("tables/roots.txt") + 1 :]
+        self.assertEqual(after, [it for name in names for it in ("-r", name)])
+
+    def mutual_blocks(self, size):
+        """mkconv's answer for two mutual blocks of 'size' definitions, of which the first two are one group."""
+        lines = []
+        for block in "ab":
+            lines.append("mutual")
+            for k in range(size):
+                lines += ["  %s%d : ℕ → ℕ" % (block, k), "  %s%d n = n" % (block, k)]
+        self.put("in/Lib.antt", "\n".join(lines) + "\n")
+        self.put("in/antt-project.json", "{}\n")
+        mkconv = tool("match-laws/law1/mkconv.py")
+        stat = collections.Counter()
+        mkconv.one_folder(self.at("in"), self.at("out"), {"g": ["a0", "b0"]}, {}, stat)
+        return json.loads(self.got("out/law-index.json")), self.got("out/Lib.antt")
+
+    def test_match_laws_copies_no_mutual_block_that_is_long(self):
+        asked, _ = self.mutual_blocks(32)
+        self.assertEqual((len(asked["pairs"]), asked["notasked"]), (1, []))
+        asked, text = self.mutual_blocks(33)
+        self.assertEqual(asked["pairs"], [])
+        self.assertIn("a mutual block of more than 32 definitions", asked["notasked"][0]["why"])
+        # no copy of a block was written
+        self.assertNotIn("lawh", text)
 
 
 if __name__ == "__main__":

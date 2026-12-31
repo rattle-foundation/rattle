@@ -67,7 +67,7 @@ fn at_cursor<T>(files: &[(&str, &str)], ask: impl FnOnce(&mut Workspace, &Path, 
     files[0].1 = &text;
     let folder = Folder::new(&files);
     let mut workspace = Workspace::default();
-    workspace.root = folder.0.clone();
+    workspace.folders = vec![folder.0.clone()];
     ask(&mut workspace, &folder.0.join(path), cursor)
 }
 
@@ -117,9 +117,54 @@ fn columns_count_utf_16_units() {
     assert_eq!(lines.place(text, z), (1, 3));
     assert_eq!(lines.offset(text, 1, 3), z);
     assert_eq!(lines.line(text, 0), "a");
+    // Both bytes of CRLF are at the end of the same line.
+    assert_eq!(lines.place(text, 2), (0, 1));
     // Past the end of a line, and of the file.
     assert_eq!(lines.offset(text, 0, 99), 1);
     assert_eq!(lines.offset(text, 99, 0), text.len());
+}
+
+#[test]
+fn line_endings_keep_comments_and_positions_on_the_same_line() {
+    let text = "// heading\rfn f() {}\r\né𝄞z\n\r";
+    let lines = Lines::new(text);
+    let z = text.find('z').unwrap();
+    assert_eq!(lines.place(text, z), (2, 3));
+    assert_eq!(lines.offset(text, 2, 3), z);
+    assert_eq!(lines.line(text, 1), "fn f() {}");
+    assert_eq!(lines.offset(text, 3, 1), text.len() - 1);
+    assert_eq!(lines.place(text, text.len()), (4, 0));
+    let source = "// old file\rstruct P {\r    a: u8,\r}\rfn f() { <|>P; }";
+    let matches = found(&[("src/lib.rt", source)]);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].code, "struct P {\n    a: u8,\n}");
+}
+
+#[test]
+fn an_incomplete_escape_stops_at_the_end_of_its_line() {
+    for end in ["\r", "\n", "\r\n"] {
+        for start in ["'\\x", "'\\"] {
+            let text = format!("{start}{end}struct P;");
+            let lexed = lex(&text);
+            let words: Vec<&str> = lexed.tokens.iter().filter(|t| t.kind == Kind::Word).map(|t| &text[t.start..t.end]).collect();
+            assert_eq!(words, ["struct", "P"], "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_hover_counts_lines_separated_by_cr() {
+    for fields in [38, 39] {
+        let mut item = String::from("struct P {\r");
+        for i in 0..fields {
+            item.push_str(&format!("    field{i}: u8,\r"));
+        }
+        item.push('}');
+        let text = format!("{item}\rfn f() {{ <|>P; }}");
+        let matches = found(&[("src/lib.rt", &text)]);
+        let wanted = if fields == 38 { item.replace('\r', "\n") } else { String::from("struct P") };
+        assert_eq!(matches[0].code, wanted);
+    }
 }
 
 #[test]
@@ -226,8 +271,8 @@ fn dots_in_a_windows_uri_stay_on_the_drive_or_share() {
     assert_eq!(path_of("file:///c%3Ax/a.rt"), None);
     assert_eq!(path_of("file:///%3F%3F/UNC/other/share/x"), None);
     let mut workspace = Workspace::default();
-    workspace.root = env::temp_dir();
-    assert!(workspace.may_read(&workspace.root.join("a.rt")));
+    workspace.folders = vec![env::temp_dir()];
+    assert!(workspace.may_read(&workspace.root().join("a.rt")));
     assert!(!workspace.may_read(Path::new(r"\\host.invalid\share\a.rt")));
 }
 
@@ -392,7 +437,7 @@ fn used(files: &[(&str, &str)]) -> Vec<String> {
         };
         let uses = references(workspace, path, offset);
         let shown = uses.iter().map(|u| {
-            let name = slashed(u.path.strip_prefix(&workspace.root).unwrap().display().to_string());
+            let name = slashed(u.path.strip_prefix(workspace.root()).unwrap().display().to_string());
             format!("{name}:{}{}", line(workspace, &u.path, u.at.start), if u.is_declaration { "!" } else { "" })
         });
         shown.collect()
@@ -425,7 +470,7 @@ fn renamed(files: &[(&str, &str)], new: &str) -> Result<Vec<String>, String> {
         let edits = rename(workspace, path, offset, Some(new)).map_err(slashed)?;
         let mut texts = Vec::new();
         for (path, _) in files.iter().filter(|(path, _)| !path.ends_with(".antt")) {
-            let path = workspace.root.join(path);
+            let path = workspace.root().join(path);
             let mut text = workspace.source(&path).unwrap().text.clone();
             for at in edits.iter().filter(|(of, _)| *of == path).flat_map(|(_, places)| places.iter().rev()) {
                 text.replace_range(at.clone(), new);
@@ -583,6 +628,39 @@ fn a_crate_comes_before_the_rest_of_the_workspace() {
     assert_eq!(paths("mod <|>part;"), ["part.rt<src<a"]);
     assert_eq!(paths("mod part; fn f() { <|>part::go(); }"), ["part.rt<src<a"]);
     assert_eq!(paths("mod part; fn go() {} fn f() { <|>go(); }"), ["lib.rt<src<a"]);
+}
+
+#[test]
+fn the_file_of_a_module_is_in_the_folders_of_the_modules_around_it() {
+    for (path, text, file) in [
+        ("src/lib.rt", "mod b;\nmod a { mod <|>b; }", "src/a/b.rt"),
+        ("src/lib.rt", "mod a { mod b; }\nmod <|>b;", "src/b.rt"),
+        ("src/lib.rt", "mod a { mod c {} mod b { mod <|>b; } }", "src/a/b/b.rt"),
+        ("src/part.rt", "mod a { mod <|>b; }", "src/part/a/b.rt"),
+    ] {
+        let mut files = vec![(path, text)];
+        files.extend(["src/b.rt", "src/a/b.rt", "src/a/b/b.rt", "src/part/b.rt", "src/part/a/b.rt"].map(|file| (file, "")));
+        let [one] = &found(&files)[..] else { panic!("{text}") };
+        assert!(one.path.ends_with(file), "{text}: {one:?}");
+    }
+}
+
+#[test]
+fn a_module_with_a_file_of_its_own_and_one_around_it_keep_their_names() {
+    let own = "is a module with a file of its own";
+    for (path, text, file, why) in [
+        ("src/lib.rt", "mod a { mod <|>b; }", "src/a/b.rt", own),
+        ("src/lib.rt", "mod <|>a { mod c { mod b; } }", "src/a/c/b.rt", "is around a module with a file of its own"),
+        // Its file is not where the server looks: this is the root of a crate, this brace has no end, and this has a path.
+        ("tests/it.rs", "mod <|>common;", "tests/common.rs", own),
+        ("src/lib.rt", "mod a {\nmod <|>b;", "src/b.rt", own),
+        ("src/lib.rt", "#[path = \"far.rt\"]\nmod <|>b;", "src/far.rt", own),
+    ] {
+        let refused = renamed(&[(path, text), (file, "")], "n").unwrap_err();
+        assert!(refused.contains(why), "{text}: {refused}");
+    }
+    // The braces of these have all that they name.
+    assert_eq!(renamed(&[("src/lib.rt", "mod <|>a { mod c {} }\nmod b;"), ("src/b.rt", "")], "n").unwrap()[0], "mod n { mod c {} }\nmod b;");
 }
 
 #[test]
@@ -1512,6 +1590,20 @@ fn a_goal_that_is_outside_the_workspace_or_has_no_text_is_not_shown() {
 
 #[cfg(unix)]
 #[test]
+fn a_goal_after_a_lone_cr_reaches_the_editor() {
+    let text = "fn f() {}\rfn g() {}";
+    let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", text), ("goals.jsonl", "")], "{}");
+    let goals = format!("{}\n{}\n", goal_line("src/lib.rt", 2, 4, "open", "second", false), finished("refused"));
+    write(&editor, "goals.jsonl", &goals);
+    editor.open("src/lib.rt", text);
+    editor.tell("textDocument/didSave", "src/lib.rt", "}");
+    let shown = run_ends(&mut editor).into_iter().find(|m| m.contains("publishDiagnostics")).unwrap();
+    assert!(shown.contains(r#""code":"second""#), "{shown}");
+    assert!(shown.contains(r#""range":{"start":{"line":1,"character":3},"end":{"line":1,"character":9}}"#), "{shown}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_column_counts_characters_and_the_protocol_units() {
     let text = "fn f(a: u8) -> u8 {\n    let 𝄞 = a + 1;\n}\n";
     let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", text), ("goals.jsonl", "")], "{}");
@@ -1536,7 +1628,8 @@ fn the_lines_of_the_page_are_read_and_what_is_not_understood_is_counted() {
     assert_eq!((goal.file.as_str(), goal.line, goal.column), ("src/main.rt", 8, 5));
     assert_eq!(goal.facts[0], ("this-call".to_owned(), "ThisCall".to_owned()));
     assert_eq!(goal.facts.len(), 4);
-    assert!(goal.notes[0].contains("does not follow"));
+    assert!(goal.notes[0].ends_with("the goal fails, at a = 2147483648, b = 2147483648"));
+    assert!(goal.notes[1].contains("does not follow"));
     assert_eq!(goal.paste[0].purpose, "answer");
     assert!(goal.paste[0].text.ends_with("midpoint-overflow_add-result known = grind_qf\n"));
 
@@ -1647,6 +1740,197 @@ fn an_open_file_that_a_link_leads_out_is_read_alone() {
     }
 }
 
+/// The place of a name for a request, with a new name for a rename.
+#[cfg(unix)]
+fn place_in(uri: &str, line: usize, character: usize) -> String {
+    format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}},"newName":"new"}}"#)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_module_whose_file_is_outside_leads_to_its_declaration_unless_that_file_is_open() {
+    use std::os::unix::fs::symlink;
+    let text = "mod part;\nfn f() { part::go(); }";
+    let files = [("lib.rt", text), ("part.rt", "pub fn go() {}"), ("mod.rt", "pub fn go() {}")];
+    // A link leads out: the open file, the file of its module, or that file's folder. Or the editor opened a file outside.
+    for (link, to, opened) in [("linked", "", "linked/lib.rt"), ("src/part.rt", "part.rt", "src/lib.rt"), ("src/part", "", "src/lib.rt"), ("", "", "lib.rt")] {
+        let other = Folder::new(&files);
+        let mut editor = Editor::new(&[], &[("src/lib.rt", text)]);
+        let uri = if link.is_empty() { other.uri(opened) } else { editor.folder.uri(opened) };
+        if !link.is_empty() {
+            symlink(other.0.join(to), editor.folder.0.join(link)).unwrap();
+        }
+        let open = |editor: &mut Editor, uri: &str| {
+            let text = json::encode(&Value::String(text.to_owned()));
+            let open = format!(r#"{{"method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","text":{text}}}}}}}"#);
+            editor.server.read(open.as_bytes());
+        };
+        open(&mut editor, &uri);
+        // `part` where it is declared, and where it is used.
+        for (line, character) in [(0, 5), (1, 10)] {
+            let asked = place_in(&uri, line, character);
+            let answer = editor.ask("textDocument/definition", &asked);
+            let own = r#""range":{"start":{"line":0,"character":4},"end":{"line":0,"character":8}}"#;
+            assert!(answer.contains(&format!(r#""result":[{{"uri":"{uri}",{own}}}]"#)), "{link}: {answer}");
+            assert!(editor.ask("textDocument/hover", &asked).contains("```rust\\nmod part\\n```"));
+            for method in ["hover", "references", "completion", "documentSymbol"] {
+                let answer = editor.ask(&format!("textDocument/{method}"), &asked);
+                assert!(!answer.contains("part.rt") && !answer.contains("mod.rt"), "{link}: {method}: {answer}");
+            }
+            // The file would need the new name too, wherever it is.
+            for method in ["prepareRename", "rename"] {
+                let answer = editor.ask(&format!("textDocument/{method}"), &asked);
+                assert!(answer.contains("a module with a file of its own"), "{link}: {method}: {answer}");
+            }
+        }
+        // What the editor has open by the module's path is named, wherever it is.
+        let file = if link == "src/part" { format!("{}/part/mod.rt", uri.strip_suffix("/lib.rt").unwrap()) } else { uri.replace("lib.rt", "part.rt") };
+        open(&mut editor, &file);
+        let answer = editor.ask("textDocument/definition", &place_in(&uri, 0, 5));
+        assert!(answer.contains(&format!(r#""result":[{{"uri":"{file}""#)), "{link}: {answer}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_workspace_or_from_one_place_in_it_to_another_leads_to_a_modules_file() {
+    use std::os::unix::fs::symlink;
+    let files = [("a/src/lib.rt", "mod part;\nmod shared;"), ("a/src/part.rt", ""), ("b/src/shared.rt", "")];
+    let mut editor = Editor::new(&[], &files);
+    symlink("../../b/src/shared.rt", editor.folder.0.join("a/src/shared.rt")).unwrap();
+    symlink("a", editor.folder.0.join("other")).unwrap();
+    let is_named = |editor: &mut Editor, uri: &str| {
+        for (line, module) in ["part.rt", "shared.rt"].into_iter().enumerate() {
+            let answer = editor.ask("textDocument/definition", &place_in(uri, line, 5));
+            let file = uri.replace("lib.rt", module);
+            assert!(answer.contains(&format!(r#""result":[{{"uri":"{file}""#)), "{answer}");
+        }
+    };
+    let lib = editor.folder.uri("a/src/lib.rt");
+    is_named(&mut editor, &lib);
+    // The same crate by a link in the workspace.
+    let linked = editor.folder.uri("other/src/lib.rt");
+    is_named(&mut editor, &linked);
+
+    // The whole workspace by a link that is the editor's folder.
+    let beside = Folder::new(&[]);
+    symlink(&editor.folder.0, beside.0.join("workspace")).unwrap();
+    let root = beside.uri("workspace");
+    let mut other = Editor { server: Server::new(Vec::new()), folder: beside, now: Instant::now() };
+    other.ask("initialize", &format!(r#"{{"rootUri":"{root}"}}"#));
+    is_named(&mut other, &format!("{root}/a/src/lib.rt"));
+}
+
+/// An editor whose window has these folders of `folder`, in this order.
+#[cfg(unix)]
+fn window(folder: Folder, names: &[&str]) -> Editor {
+    let folders: Vec<_> = names.iter().map(|name| format!(r#"{{"uri":"{}","name":"{name}"}}"#, folder.uri(name))).collect();
+    let goals = PROVE.map(str::to_owned).to_vec();
+    let mut editor = Editor { server: Server::new(Vec::new()).with_goals(goals), folder, now: Instant::now() };
+    editor.ask("initialize", &format!(r#"{{"rootUri":null,"workspaceFolders":[{}]}}"#, folders.join(",")));
+    editor
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_in_any_folder_of_the_window_is_in_the_workspace() {
+    let text = "mod part;\nfn f() { part::go(); }";
+    let files = [
+        ("one/src/lib.rt", text),
+        ("one/src/part.rt", "pub fn go() {}\npub fn stay() {}"),
+        ("two/src/lib.rt", text),
+        ("two/src/part.rt", "pub fn go() { one::part::stay(); }"),
+        ("three/src/lib.rt", text),
+        ("three/src/part.rt", "pub fn go() {}"),
+    ];
+    for order in [["one", "two"], ["two", "one"]] {
+        let mut editor = window(Folder::new(&files), &order);
+        for name in order {
+            let [lib, part] = ["lib", "part"].map(|file| editor.folder.uri(&format!("{name}/src/{file}.rt")));
+            for is_open in [true, false] {
+                if is_open {
+                    editor.open(&format!("{name}/src/lib.rt"), text);
+                } else {
+                    editor.tell("textDocument/didClose", &format!("{name}/src/lib.rt"), "}");
+                }
+                for (line, character) in [(0, 5), (1, 10), (1, 16)] {
+                    let answer = editor.ask("textDocument/definition", &place_in(&lib, line, character));
+                    let is_part = answer.matches(r#""uri""#).count() == 1 && answer.contains(&part);
+                    assert!(is_part, "{order:?} {name} {is_open} {line}: {answer}");
+                }
+            }
+            let answer = editor.ask("textDocument/rename", &place_in(&lib, 1, 16));
+            assert!(answer.matches("newText").count() == 2 && answer.contains(&lib) && answer.contains(&part), "{order:?} {name}: {answer}");
+        }
+        // Both are searched before a public name is changed: the crate `two` has this one of `one`.
+        let stay = place_in(&editor.folder.uri("one/src/part.rt"), 1, 8);
+        let answer = editor.ask("textDocument/rename", &stay);
+        assert!(answer.contains("another crate has it"), "{order:?}: {answer}");
+        // A third place is in neither. The editor has one file there open, and nothing else is read.
+        let lib = editor.folder.uri("three/src/lib.rt");
+        let part = place_in(&lib, 0, 5);
+        assert!(editor.ask("textDocument/definition", &part).contains(r#""result":null"#));
+        editor.open("three/src/lib.rt", text);
+        let answer = editor.ask("textDocument/definition", &part);
+        assert!(answer.contains(&lib) && !answer.contains("part.rt"), "{order:?}: {answer}");
+        let answer = editor.ask("textDocument/rename", &place_in(&lib, 1, 3));
+        assert!(answer.contains("not a file of the workspace"), "{order:?}: {answer}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_of_the_window_can_lie_in_another() {
+    let files = [
+        ("one/src/lib.rt", "mod part;\nfn f() { part::go(); }"),
+        ("one/src/part.rt", "pub fn go() {}\npub fn stay() {}\nfn own() {}"),
+        ("one/specs/Lib.antt", "a = own"),
+        ("two/src/lib.rt", "fn f() { one::part::stay(); }"),
+    ];
+    for order in [["", "one/src"], ["one/src", ""]] {
+        let mut editor = window(Folder::new(&files), &order);
+        let [lib, part, two] = ["one/src/lib.rt", "one/src/part.rt", "two/src/lib.rt"].map(|path| editor.folder.uri(path));
+        // Its files are in both, and each is named and changed once.
+        let answer = editor.ask("textDocument/definition", &place_in(&two, 0, 20));
+        assert!(answer.matches(r#""uri""#).count() == 1 && answer.contains(&part), "{order:?}: {answer}");
+        let answer = editor.ask("textDocument/rename", &place_in(&part, 0, 7));
+        assert!(answer.matches("newText").count() == 2 && answer.contains(&lib) && answer.contains(&part), "{order:?}: {answer}");
+        // The proofs of its crate are beside it, in the other one.
+        let answer = editor.ask("textDocument/rename", &place_in(&part, 2, 3));
+        assert!(answer.contains("a proof or spec has it"), "{order:?}: {answer}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_goal_in_another_folder_of_the_window_is_answered_in_its_crate() {
+    let mut editor = window(Folder::new(&[("one/src/lib.rt", ""), ("two/src/lib.rt", LIB), ("two/proofs/Lib.antt", "")]), &["one", "two"]);
+    let goals = format!("{}\n{}\n", goal_line("../two/src/lib.rt", 2, 5, "open", "overflow_add-result", true), finished("refused"));
+    write(&editor, "one/goals.jsonl", &goals);
+    editor.tell("textDocument/didSave", "one/src/lib.rt", "}");
+    let messages = run_ends(&mut editor);
+    let lib = editor.folder.uri("two/src/lib.rt");
+    assert!(last_shown(&messages).contains(&lib), "{messages:?}");
+    let on_its_line = format!(r#"{{"textDocument":{{"uri":"{lib}"}},"range":{{"start":{{"line":1,"character":0}},"end":{{"line":1,"character":0}}}}}}"#);
+    let answer = editor.ask("textDocument/codeAction", &on_its_line);
+    assert!(answer.contains(&format!(r#""changes":{{"{}":"#, editor.folder.uri("two/proofs/Lib.antt"))), "{answer}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_with_two_names_in_the_window_is_not_changed() {
+    use std::os::unix::fs::symlink;
+    let folder = Folder::new(&[("one/lib.rt", "fn go() {}"), ("two/lib.rt", "fn go() {}")]);
+    symlink("one", folder.0.join("other")).unwrap();
+    let mut editor = window(folder, &["one", "other", "two"]);
+    for (name, is_sure) in [("one", false), ("other", false), ("two", true)] {
+        let lib = editor.folder.uri(&format!("{name}/lib.rt"));
+        let answer = ask_rename(&mut editor, &lib, 3);
+        assert_eq!(answer.contains("newText"), is_sure, "{name}: {answer}");
+        assert_eq!(answer.contains("not a file of the workspace"), !is_sure, "{name}: {answer}");
+    }
+}
+
 #[test]
 fn a_raw_string_with_very_many_marks_is_read_at_once() {
     let text = format!("r{}\"{}", "#".repeat(200_000), "\"".repeat(200_000));
@@ -1661,4 +1945,67 @@ fn the_members_of_a_block_share_its_name() {
     let owners: Vec<_> = source.decls.iter().filter_map(|decl| decl.owner.clone()).collect();
     let shared = owners.chunks(2).filter(|two| std::rc::Rc::ptr_eq(&two[0], &two[1])).count();
     assert_eq!((owners.len(), shared), (6, 3), "{owners:?}");
+}
+
+/// Takes nothing, for the reason it holds.
+struct Ends(std::io::ErrorKind);
+
+impl std::io::Write for Ends {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let gone = crate::print("a\n", &mut Ends(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(gone, Ok(()));
+    let full = crate::print("a\n", &mut Ends(std::io::ErrorKind::StorageFull)).unwrap_err();
+    assert!(full.starts_with("can't write to standard output: "), "{full}");
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("lsp-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("lsp");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "lsp", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("lsp={}", libraries.join("liblsp.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    for (words, status) in [(&["--help"][..], 0), (&["--nope"], 2)] {
+        assert_eq!(ends(words, ""), Some(status), "{words:?}");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
 }

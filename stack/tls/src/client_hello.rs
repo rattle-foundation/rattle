@@ -28,6 +28,7 @@
 //! | an extension twice, a `pre_shared_key` that is not the last extension | `illegal_parameter` (4.3) |
 //! | a malformed extension body | `decode_error` (4.3); see `extension` |
 //! | a key share for a group that is not in `supported_groups`, for a group twice, or out of the order of `supported_groups` | `illegal_parameter` (4.3.8) |
+//! | a hello that offers TLS 1.3 and has a `pre_shared_key` without `psk_key_exchange_modes` | `missing_extension` (4.2.9) |
 //! | a hello that offers TLS 1.3 and has no `signature_algorithms` or no `supported_groups` without a `pre_shared_key`, or has only one of `supported_groups` and `key_share` | `missing_extension` (9.2) |
 //!
 //! A hello with no `supported_versions` extension, or without 0x0304 in it,
@@ -210,6 +211,10 @@ impl<'a> ClientHello<'a> {
             if self.supported_groups.is_none() {
                 return Err(missing("no supported_groups"));
             }
+        }
+        let has_modes = self.extensions.is_some_and(|list| list.iter().any(|e| e.kind == types::PSK_KEY_EXCHANGE_MODES));
+        if self.pre_shared_key && !has_modes {
+            return Err(missing("a pre_shared_key without psk_key_exchange_modes"));
         }
         if self.supported_groups.is_some() != self.key_shares.is_some() {
             return Err(missing("supported_groups and key_share come together"));
@@ -470,6 +475,7 @@ mod tests {
         h.remove(types::SIGNATURE_ALGORITHMS);
         h.remove(types::SUPPORTED_GROUPS);
         h.remove(types::KEY_SHARE);
+        h.set(types::PSK_KEY_EXCHANGE_MODES, vec![1, 1]);
         h.extensions.push((types::PRE_SHARED_KEY, vec![0; 10]));
         let body = h.body();
         let c = ClientHello::parse(&body).unwrap();
@@ -487,6 +493,7 @@ mod tests {
     #[test]
     fn pre_shared_key_must_be_the_last_extension() {
         let mut h = Hello::tls13();
+        h.set(types::PSK_KEY_EXCHANGE_MODES, vec![1, 1]);
         h.extensions.push((types::PRE_SHARED_KEY, vec![1, 2, 3]));
         let body = h.body();
         let c = ClientHello::parse(&body).unwrap();
@@ -557,6 +564,15 @@ mod tests {
     }
 
     #[test]
+    fn a_pre_shared_key_without_the_modes_for_it_is_a_missing_extension() {
+        let mut h = Hello::tls13();
+        h.extensions.push((types::PRE_SHARED_KEY, vec![]));
+        assert_eq!(alert_of(&h), A::MissingExtension);
+        h.extensions.insert(0, (types::PSK_KEY_EXCHANGE_MODES, vec![1, 1]));
+        assert!(ClientHello::parse(&h.body()).is_ok());
+    }
+
+    #[test]
     fn a_broken_extension_body_is_a_decode_error() {
         for (kind, bad) in [
             (types::SUPPORTED_VERSIONS, vec![3, 3, 4, 3]),
@@ -598,15 +614,17 @@ mod tests {
     #[test]
     fn the_smallest_hello_is_read_and_written_back() {
         // one suite, an empty session id, and only the two extensions that a TLS 1.3 hello needs when
-        // it has a pre_shared_key: supported_versions (7 bytes) and an empty pre_shared_key (4 bytes)
+        // it has a pre_shared_key: supported_versions (7 bytes), psk_key_exchange_modes (6 bytes) and an
+        // empty pre_shared_key (4 bytes)
         let mut h = Hello::tls13();
         h.session_id = vec![];
         h.suites = vec![0x13, 0x01];
         h.extensions.clear();
         h.extensions.push((types::SUPPORTED_VERSIONS, extension::write_supported_versions(&[0x0304]).unwrap()));
+        h.extensions.push((types::PSK_KEY_EXCHANGE_MODES, vec![1, 1]));
         h.extensions.push((types::PRE_SHARED_KEY, vec![]));
         let body = h.body();
-        assert_eq!(body.len(), 2 + 32 + 1 + 2 + 2 + 1 + 1 + 2 + 7 + 4);
+        assert_eq!(body.len(), 2 + 32 + 1 + 2 + 2 + 1 + 1 + 2 + 7 + 6 + 4);
         let c = ClientHello::parse(&body).unwrap();
         assert!(c.offers_tls13() && c.pre_shared_key);
         assert_eq!(c.to_body().unwrap(), body);

@@ -497,3 +497,14 @@ fn a_client_may_not_send_a_servers_parameters() {
         assert!(params::decode(&bytes, Side::Server).is_ok() && params::decode(&bytes, Side::Client).is_err());
     }
 }
+
+/// A length that the bytes do not hold is not read at all, so that the same place can be read again when more
+/// has come. A length of 2^62 - 1 is refused without room made for it.
+#[test]
+fn a_counted_string_that_is_not_all_there_takes_nothing() {
+    for (bytes, whole) in [(&[2u8, b'h', b'i'][..], Some(&b"hi"[..])), (&[0], Some(&[])), (&[3, b'h', b'i'], None), (&[0xff; 8], None), (&[0x40], None)] {
+        let mut reader = Reader::new(bytes);
+        assert_eq!(reader.counted(), whole, "{bytes:?}");
+        assert_eq!(reader.rest().len(), if whole.is_some() { 0 } else { bytes.len() }, "{bytes:?}");
+    }
+}

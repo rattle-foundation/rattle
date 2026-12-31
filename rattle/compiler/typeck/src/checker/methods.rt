@@ -8,6 +8,7 @@ mod boxing;
 mod missing;
 mod objects;
 mod opening;
+mod passed;
 mod pinned;
 mod pointers;
 mod probing;
@@ -32,6 +33,7 @@ use super::steps::{Rest, Step, done};
 use crate::context::Context;
 use crate::{Callee, Error, Expr, ExprKind, Feature};
 use base::{SmallVec, Span};
+pub(super) use passed::Passed;
 pub(super) use pointers::dyn_form;
 use pointers::holder_of;
 use resolve::Method;
@@ -85,15 +87,17 @@ impl<'src> Checker<'src> {
     {
         let (mut place, mut is_unsized) = (receiver.expr, receiver.is_unsized);
         let (written_ty, name_span) = (self.cx.ty(place), self.at(method.name().span()));
+        self.decide_comparisons_for(written_ty);
 
         let name = method.name().as_str();
         let is_crowded = self.cx.scope().is_crowded(name);
         let mut in_scope = self.methods_if(!is_crowded, name);
         self.lookup_result = self.telling_head(site.expected);
+        self.lookup_passed = Passed::nothing();
         let mut derefs = Derefs::new();
         loop {
             let ty = self.cx.ty(place);
-            if self.head(ty) == Head::Error
+            if self.needed_head(ty) == Head::Error
                 || self.cx.unknown_kind(ty) == Some(types::UnknownKind::Any)
             {
                 break;
@@ -223,7 +227,13 @@ impl<'src> Checker<'src> {
         }
 
         match found {
-            Ok(Some(pick)) => Ok(Some((pick, doubt.is_some()))),
+            Ok(Some(pick)) => {
+                let at = self.cx.head(pick.self_ty);
+                match self.lookup_passed.refuses(self.cx.items(), pick.method, at) {
+                    Some(error) => Err(error),
+                    None => Ok(Some((pick, doubt.is_some()))),
+                }
+            }
             Ok(None) => Ok(None),
             Err(error) => Err(Error::Unresolved(error)),
         }
@@ -237,7 +247,7 @@ impl<'src> Checker<'src> {
         let Some((pointee, _)) = self.referent(ty) else {
             return false;
         };
-        matches!(self.head(pointee), Head::Unknown(_))
+        matches!(self.needed_head(pointee), Head::Unknown(_))
             && self.cx.unknown_kind(pointee) == Some(types::UnknownKind::Any)
     }
 

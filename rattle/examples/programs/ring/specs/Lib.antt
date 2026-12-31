@@ -1,0 +1,11 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌
+from RattleGenerated.Prelude use List, [], ◌∷◌
+from native.List use get_or
+
+-- What the queue holds, oldest first: `n` values of the array `buf`, from `head` on, round the end.
+abbrev pub contents : List ℕ → ℕ → ℕ → List ℕ
+contents _ _ zero = []
+contents buf head (suc n) = get_or buf head 0 ∷ contents buf ((head + 1) % 8) n

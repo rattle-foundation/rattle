@@ -1,0 +1,14 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: lets a one in `show` turn on a layer outside the mask.
+#[total]
+pub fn edit_layers(visible: &mut u8, mask: u8, show: u8) -> u8
+    ensures selected { bit_and visible.new mask ≡ bit_and show mask }
+    ensures kept { bit_and visible.new (255 - mask) ≡ bit_and visible.old (255 - mask) }
+    ensures changed { result ≡ bit_xor visible.old visible.new }
+{
+    let before = *visible;
+    *visible = (before & !mask) | show;
+    before ^ *visible
+}

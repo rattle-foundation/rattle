@@ -14,6 +14,7 @@ ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Quantifiers use All };
 
 mod opening;
+mod twins;
 
 use crate::Error;
 use crate::context::lang::TraitMethod;
@@ -58,6 +59,7 @@ impl<'a> Walk<'a> {
         let arguments = self.tree.exprs(arguments);
         let target = match callee {
             typeck::Callee::Item(id, types) => {
+                let id = self.twin_of(id);
                 self.check_orderings(id, arguments);
                 self.check_transmute(to.expr, id, types);
                 if !arguments.is_empty()
@@ -109,6 +111,11 @@ impl<'a> Walk<'a> {
             && let Some(opened) = self.open_receiver(span, callee, operands)
         {
             operands = opened;
+        }
+        if let Callee::Dyn(..) = callee
+            && let Some(lent) = self.lend_receiver(span, operands)
+        {
+            operands = lent;
         }
         let place = self.or_temporary(to.destination, to.expr);
         self.open

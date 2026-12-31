@@ -1,0 +1,39 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "model": {
+   "model": [
+    "Counter",
+    "Counter-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Counter-left",
+    "impl-Counter-new",
+    "impl-Counter-step",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`model`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "true true false 0\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "true true false 0\n"
+ },
+ "source": "3fd7e7fd644789a94d1bd3040edc237b79088dc4158656dab40e3451af818de3"
+}

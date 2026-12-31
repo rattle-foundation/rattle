@@ -144,6 +144,91 @@ fn the_worker_deletes_only_its_own_older_caches_and_keeps_other_origins_out() {
     assert!(sw.contains(r#"cache: "reload""#), "{sw}");
 }
 
+/// A worker of the site `https://a.test/app/` in Node: its cache holds what it
+/// asked for when it installed, under the whole address, as a browser's does.
+const PAGE: &str = r#"
+const base = "https://a.test/app/sw.js";
+const kept = new Map();
+// A host that sends `moved.html` on to `/app/moved`: the cache keeps what it answered there.
+const answered = (url) => url.endsWith("/moved.html") ? { redirected: true, status: 200, body: "copy of " + url } : "kept " + url;
+const key = (it) => new URL(typeof it === "string" ? it : it.url, base).href;
+const cache = {
+  addAll: async (all) => { for (const one of all) kept.set(key(one), answered(key(one))); },
+  // The host says `Vary: Origin`, and no request here is like the one of the install.
+  match: async (it, how) => how?.ignoreVary ? kept.get(key(it)) : undefined,
+};
+globalThis.caches = { open: async () => cache };
+globalThis.Request = class { constructor(url) { this.url = new URL(url, base).href; } };
+globalThis.fetch = async (request) => { if (offline) throw new Error("offline"); return "fetched " + request.url; };
+let offline = false;
+const heard = {};
+globalThis.self = {
+  registration: { scope: "https://a.test/app/" },
+  location: { origin: "https://a.test" },
+  addEventListener: (type, listener) => { heard[type] = listener; },
+};
+const ask = async (url, mode = "navigate") => {
+  let answer = "left alone";
+  heard.fetch({ request: { url, mode, method: "GET" }, respondWith: (it) => { answer = it; } });
+  answer = await answer;
+  console.log(answer instanceof Response && !answer.redirected ? await answer.text() : answer);
+};
+"#;
+
+/// Runs the worker in Node.
+#[test]
+fn a_page_asked_for_by_its_folder_or_with_a_query_is_the_kept_one() {
+    let files = ["index.html", "docs/index.html", "about.html", "app.js", "moved.html"].map(String::from);
+    let program = format!(
+        "{PAGE}{}\n(async () => {{\n\
+         await new Promise((done) => heard.install({{ waitUntil: (it) => it.then(done) }}));\n\
+         await ask(\"https://a.test/app/\");\n\
+         await ask(\"https://a.test/app/?from=mail\");\n\
+         await ask(\"https://a.test/app/docs/\");\n\
+         await ask(\"https://a.test/app/about.html?a=/\");\n\
+         await ask(\"https://a.test/app/moved.html\");\n\
+         await ask(\"https://a.test/app/blog/\");\n\
+         await ask(\"https://a.test//[/\");\n\
+         await ask(\"https://a.test/app/app.js\", \"cors\");\n\
+         await ask(\"https://a.test/app/app.js?v=2\", \"cors\");\n\
+         await ask(\"https://a.test/app/docs/\", \"cors\");\n\
+         await ask(\"https://b.test/app/\");\n\
+         offline = true;\n\
+         await ask(\"https://a.test/app/docs/\");\n\
+         await ask(\"https://a.test/app/blog/\");\n\
+         await ask(\"https://a.test//[/\");\n\
+         }})();\n",
+        worker("1", &files, "moved.html")
+    );
+    let dir = folder("node");
+    fs::write(dir.join("worker.js"), program).unwrap();
+    let run = std::process::Command::new("node").arg(dir.join("worker.js")).output().expect("node runs (the stack tests need Node.js)");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let answers = String::from_utf8(run.stdout).unwrap();
+    let want = [
+        "kept https://a.test/app/index.html",
+        "kept https://a.test/app/index.html",
+        "kept https://a.test/app/docs/index.html",
+        "kept https://a.test/app/about.html",
+        // A browser takes no redirected answer for a page, so this one is a copy.
+        "copy of https://a.test/app/moved.html",
+        // Not one of the files: the server knows.
+        "fetched https://a.test/app/blog/",
+        // Read without its host, this path would name another one, which is no address.
+        "fetched https://a.test//[/",
+        // What a page loads is asked for as it is written: a query may be there to pass a cache by.
+        "kept https://a.test/app/app.js",
+        "fetched https://a.test/app/app.js?v=2",
+        "fetched https://a.test/app/docs/",
+        "left alone",
+        "kept https://a.test/app/docs/index.html",
+        "copy of https://a.test/app/moved.html",
+        "copy of https://a.test/app/moved.html",
+    ];
+    assert_eq!(answers.lines().collect::<Vec<_>>(), want);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_where_a_file_is_made_is_replaced_and_not_followed() {
@@ -200,24 +285,196 @@ fn a_junction_that_leads_out_of_the_site_is_refused() {
     assert!(!dir.join(WORKER).exists() && !dir.join(MANIFEST).exists());
     // Past the first check, as after a junction was put there: the open refuses it.
     let root = fs::canonicalize(&dir).unwrap();
-    assert!(pinned::hold(&root.join("sub")).is_err());
-    assert!(pinned::open_here(&root.join("sub").join("secret.txt")).is_err());
+    let got = open_inside(&root.join("sub").join("secret.txt"), &root, "sub/secret.txt");
+    assert!(matches!(got, Err(PwaError::BadPath { .. })), "{got:?}");
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&outside);
 }
 
+
+// Another writer puts a link where a folder of the site was, and takes it away again, between any two steps.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_file_of_the_site_is_judged_by_what_was_opened() {
+    let dir = folder("swap");
+    let outside = folder("swap-target");
+    let (sub, aside) = (dir.join("sub"), dir.join("sub.aside"));
+    fs::write(dir.join("index.html"), "<p>hi</p>").unwrap();
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("file.js"), "1").unwrap();
+    fs::write(outside.join("file.js"), "secret").unwrap();
+    let (at, there) = (sub.clone(), outside.clone());
+    let mut swapped = false;
+    seam::set(move |step| match step {
+        "checked" | "looked" if !swapped => {
+            fs::rename(&at, &aside).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&there, &at).unwrap();
+            #[cfg(windows)]
+            junction(&there, &at);
+            swapped = true;
+        }
+        "held" | "opened" if swapped => {
+            #[cfg(unix)]
+            fs::remove_file(&at).unwrap();
+            #[cfg(windows)]
+            fs::remove_dir(&at).unwrap();
+            fs::rename(&aside, &at).unwrap();
+            swapped = false;
+        }
+        _ => {}
+    });
+    // The first file is inside and stays so; the second is the one that is led away.
+    let got = write(&dir, &Manifest::new("Hi"), "index.html", &["sub/file.js", "index.html"]);
+    seam::set(|_| {});
+    assert!(got.is_err(), "{got:?}");
+    assert!(!dir.join(WORKER).exists() && !dir.join(MANIFEST).exists());
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&outside);
+}
+
+// The site's folder itself is swapped for a link after the first file, and stays so.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_site_folder_swapped_between_two_files_is_refused() {
+    let dir = folder("swap-root");
+    let outside = folder("swap-root-target");
+    let aside = dir.with_extension("aside");
+    let _ = fs::remove_dir_all(&aside);
+    for (site, text) in [(&dir, "<p>hi</p>"), (&outside, "secret")] {
+        fs::write(site.join("index.html"), text).unwrap();
+        fs::write(site.join("file.js"), text).unwrap();
+    }
+    let (at, there, away) = (dir.clone(), outside.clone(), aside.clone());
+    let mut files = 0;
+    seam::set(move |step| {
+        files += usize::from(step == "next");
+        if step == "next" && files == 2 {
+            fs::rename(&at, &away).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&there, &at).unwrap();
+            #[cfg(windows)]
+            junction(&there, &at);
+        }
+    });
+    let got = write(&dir, &Manifest::new("Hi"), "index.html", &["index.html", "file.js"]);
+    seam::set(|_| {});
+    assert!(matches!(got, Err(PwaError::BadPath { .. })), "{got:?}");
+    assert!(!outside.join(WORKER).exists() && !outside.join(MANIFEST).exists());
+    #[cfg(unix)]
+    fs::remove_file(&dir).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(&dir).unwrap();
+    let _ = fs::remove_dir_all(&aside);
+    let _ = fs::remove_dir_all(&outside);
+}
+
+// Windows: what people's folders are like still works.
 #[cfg(windows)]
 #[test]
-fn a_held_folder_and_the_one_above_it_stay_where_they_are() {
-    let dir = folder("held");
-    fs::create_dir_all(dir.join("a/b")).unwrap();
-    let root = fs::canonicalize(&dir).unwrap();
-    let inner = root.join("a").join("b");
-    let held = pinned::hold(&inner).unwrap();
-    for at in inner.ancestors().take(2) {
-        assert!(fs::rename(at, at.with_extension("moved")).is_err(), "renamed {}", at.display());
+fn a_site_with_long_paths_and_read_only_files_or_on_a_share_is_written() {
+    let work = folder("usual");
+    let mut deep = fs::canonicalize(&work).unwrap();
+    while deep.as_os_str().len() < 300 {
+        deep.push("a-folder-with-a-long-name-0123456789");
     }
-    drop(held);
-    fs::rename(&inner, inner.with_extension("moved")).unwrap();
-    fs::remove_dir_all(&dir).unwrap();
+    fs::create_dir_all(&deep).unwrap();
+    let page = deep.join("index.html");
+    fs::write(&page, "<p>hi</p>").unwrap();
+    let mut only_read = fs::metadata(&page).unwrap().permissions();
+    only_read.set_readonly(true);
+    fs::set_permissions(&page, only_read.clone()).unwrap();
+    write(&deep, &Manifest::new("Hi"), "index.html", &["index.html"]).unwrap();
+    only_read.set_readonly(false);
+    fs::set_permissions(&page, only_read).unwrap();
+
+    // By a share's name (the system's own share of the drive, for administrators).
+    let plain = work.to_str().unwrap();
+    let share = PathBuf::from(format!(r"\\localhost\{}${}", &plain[..1], &plain[2..]));
+    if share.is_dir() {
+        fs::write(share.join("index.html"), "<p>hi</p>").unwrap();
+        write(&share, &Manifest::new("Hi"), "index.html", &["index.html"]).unwrap();
+        eprintln!("share: checked");
+    } else {
+        eprintln!("share: not reachable, not checked");
+    }
+    fs::remove_dir_all(fs::canonicalize(&work).unwrap()).unwrap();
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::PwaError::NoFiles), "no file is listed");
+}
+
+/// Takes nothing, for the reason it holds.
+struct Ends(std::io::ErrorKind);
+
+impl std::io::Write for Ends {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let gone = crate::print("a\n", &mut Ends(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(gone, Ok(()));
+    let full = crate::print("a\n", &mut Ends(std::io::ErrorKind::StorageFull)).unwrap_err();
+    assert!(full.starts_with("can't write to standard output: "), "{full}");
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("ui-pwa-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("ui_pwa");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "ui_pwa", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("ui_pwa={}", libraries.join("libui_pwa.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    std::fs::create_dir(work.join("site")).unwrap();
+    std::fs::write(work.join("site/index.html"), "<p>x</p>\n").unwrap();
+    for (words, status) in [(&["site", "n", "index.html", "index.html"][..], 0), (&["gone", "n", "a", "a"], 1), (&[], 2)] {
+        assert_eq!(ends(words, ""), Some(status), "{words:?}");
+    }
+    assert!(work.join("site/sw.js").is_file());
+    std::fs::remove_dir_all(&work).unwrap();
 }

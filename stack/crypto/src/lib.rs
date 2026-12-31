@@ -4,9 +4,10 @@
 //! Plain Rust, tested: each module is checked against the published test
 //! vectors and, for the larger sets, against Python's `hashlib` and `hmac`.
 //! Only SHA-256, SHA-384, SHA-512, HMAC-SHA-256, HKDF-SHA-256,
-//! PBKDF2-HMAC-SHA-256, ChaCha20, Poly1305 and the AEAD built from them are proved,
-//! equal to FIPS 180-4, FIPS 198-1, RFC 5869, RFC 8018 and RFC 8439 (the README says what that
-//! covers); no theorem covers the rest. It has had no outside review, and
+//! PBKDF2-HMAC-SHA-256, ChaCha20, Poly1305, the AEAD built from them, AES-GCM and the function
+//! `x25519(k, u)` (not `public_key` or `shared_secret` around it) are proved, against FIPS 180-4,
+//! FIPS 198-1, RFC 5869, RFC 8018, RFC 8439, NIST SP 800-38D and RFC 7748 (the README says what
+//! that covers); no theorem covers the rest. It has had no outside review, and
 //! nothing checks by machine that the running time is independent of secrets.
 //! Do not put it in front of the internet on the strength of these tests. The
 //! tests are in a `mod tests` at the bottom of each source file.
@@ -45,3 +46,18 @@ pub use sha2::{sha256, sha384, sha512};
 pub use hmac::{hmac_sha1, HmacSha1, hmac_sha256, hmac_sha384, hmac_sha512, HmacSha256, HmacSha384, HmacSha512};
 pub use ct::eq;
 pub use pbkdf2::pbkdf2_sha256;
+
+#[cfg(test)]
+mod question_mark {
+    #[test]
+    fn an_error_goes_through_question_mark() {
+        fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+            Err::<(), E>(error)?;
+            Ok(())
+        }
+        fn text<E: std::error::Error + 'static>(error: E) -> String {
+            through(error).unwrap_err().to_string()
+        }
+        assert_eq!(text(crate::pbkdf2::Error::NoOutput), "the output is empty");
+    }
+}

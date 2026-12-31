@@ -34,7 +34,7 @@ use types::{FAMILY_TYPE, Family, ItemKind, Items, Lifetime, Outlives};
 /// One such type, with an origin that stands for all the lifetimes in it.
 #[derive(Clone, Copy)]
 pub struct Projection {
-    origin: OriginId,
+    pub origin: OriginId,
     /// For the lifetimes that it has at any arguments.
     pub family: OriginId,
     pub arguments: Regions,
@@ -163,6 +163,10 @@ impl Relations {
             self.flow(promised, it.origin);
             return IdRange::empty();
         }
+        if self.is_of_hidden(it.family) {
+            let captures = self.captures_of(it);
+            return self.held_in(captures.unwrap_or(it.arguments));
+        }
         self.flow(it.family, it.origin);
         it.arguments
     }
@@ -263,7 +267,11 @@ fn assume_if_same(
     requires other { IsProjection relations.old.tables other }
     ensures { Grows relations.old.tables relations.new.tables }
 {
-    if other.origin.index() < placeholder.index() || other.family != known.family {
+    if other.origin.index() < placeholder.index()
+        || !relations
+            .equal_families
+            .contains(other.family, known.family)
+    {
         return;
     }
     if !are_tied(relations, known.arguments, other.arguments) {
@@ -274,9 +282,13 @@ fn assume_if_same(
 }
 
 fn assumes_of(relations: &Relations, family: OriginId) -> bool {
+    // The call that makes it may come later.
+    if relations.is_of_block(family) {
+        return true;
+    }
     let mut index: u32 = 0;
     while let Some(it) = relations.tables.assumed(index) {
-        if it.family == family {
+        if relations.may_be_equal(it.family, family) {
             return true;
         }
         index += 1;
@@ -568,13 +580,13 @@ pub fn is_projection_at(
 
     let first = regions.at(position);
     regions.split_front(position + 1);
-    let mut is_same = relations.tables.region(first)
-        == (Region::Applied {
-            family,
-            count: arguments.len(),
-        });
+    let count = arguments.len();
+    let mut is_same = relations.are_equal(
+        relations.tables.region(first),
+        Region::Applied { family, count },
+    );
     while let (Some(own), Some(other)) = (arguments.pop_front(), regions.pop_front()) {
-        is_same &= relations.tables.region(own) == relations.tables.region(other);
+        is_same &= relations.are_equal(relations.tables.region(own), relations.tables.region(other));
     }
     is_same
 }
@@ -616,7 +628,9 @@ fn find_assumed(
     let mut position: u32 = 0;
     loop {
         let assumed = relations.tables.assumed(position)?;
-        if assumed.family == family && are_tied(relations, assumed.arguments, arguments) {
+        if relations.equal_families.contains(assumed.family, family)
+            && are_tied(relations, assumed.arguments, arguments)
+        {
             return Some(assumed);
         }
         position += 1;
@@ -640,7 +654,7 @@ fn are_tied(relations: &mut Relations, mut left: Regions, mut right: Regions) ->
             (Region::Origin(a), Region::Origin(b)) => {
                 flows_to(relations, a, b) && flows_to(relations, b, a)
             }
-            (a, b) => a == b,
+            (a, b) => relations.are_equal(a, b),
         };
         if !is_equal {
             return false;

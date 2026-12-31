@@ -22,6 +22,8 @@ allowances = [
   ("disk::append_from", calls_named [ "close", "fstat", "lseek", "openat", "read" ]),
   ("disk::append_tail", calls_named [ "close", "fstat", "lseek", "openat", "read" ]),
   ("disk::begin_executable", calls_named [ "newfstatat", "openat", "statx" ]),
+  ("disk::check_left_by_rattle",
+      calls_named [ "close", "fstat", "newfstatat", "openat", "read", "statx" ]),
   ("disk::create", calls_named [ "openat" ]),
   ("disk::create_executable", calls_named [ "openat" ]),
   ("disk::end_executable",

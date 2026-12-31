@@ -3,11 +3,14 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod Boxes {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌-◌
+from Prim.Native.Nat use ◌-◌, ◌≤◌
 from Rattle.elaborate.crate.given {𝓁} use
     walk-boxes-impl-Walk-a-box_place-given, walk-boxes-impl-Walk-a-content_of-given,
-    walk-boxes-impl-Walk-a-plain_steps_to-given, walk-boxes-impl-Walk-a-steps_to-given
-from Rattle.elaborate.specs.Internal.Walking use Has, HasExpr, Keeps
+    walk-boxes-impl-Walk-a-lends-given, walk-boxes-impl-Walk-a-may_lead_a_pointer_to-given,
+    walk-boxes-impl-Walk-a-plain_steps_to-given, walk-boxes-impl-Walk-a-shows_raw_pointer-given,
+    walk-boxes-impl-Walk-a-steps_to-given
+from Rattle.elaborate.specs.Internal.Walking use Has, HasExpr, HasTy, Keeps
+use Rattle.goal_lemmas.specs.Loops as loops
 from RattleLemmas.Quantifiers use All
 
 abbrev pub walk-boxes-impl-Walk-a-box_place : walk-boxes-impl-Walk-a-box_place-given {0}
@@ -26,9 +29,33 @@ walk-boxes-impl-Walk-a-content_of = record {
       × All (HasExpr now.args.self.old) now.step-iterator;
 }
 
+abbrev pub walk-boxes-impl-Walk-a-lends :
+    walk-boxes-impl-Walk-a-lends-given {0}
+walk-boxes-impl-Walk-a-lends = record {
+  loop-argument = λ now.
+      loops.Counted now.argument-iterator-initial now.argument-iterator λ argument-index. Unit;
+}
+
+abbrev pub walk-boxes-impl-Walk-a-may_lead_a_pointer_to :
+    walk-boxes-impl-Walk-a-may_lead_a_pointer_to-given {0}
+walk-boxes-impl-Walk-a-may_lead_a_pointer_to = record {
+  loop-index = λ now.
+      loops.Ranged now.index-initial
+        (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end) now.index
+        λ index-at. Keeps now.self-initial.old now.self.old;
+}
+
 abbrev pub walk-boxes-impl-Walk-a-plain_steps_to : walk-boxes-impl-Walk-a-plain_steps_to-given {0}
 walk-boxes-impl-Walk-a-plain_steps_to = record {
   loop-self = λ now. HasExpr now.self.now now.current × All (HasExpr now.self.now) now.steps;
+}
+
+abbrev pub walk-boxes-impl-Walk-a-shows_raw_pointer :
+    walk-boxes-impl-Walk-a-shows_raw_pointer-given {0}
+walk-boxes-impl-Walk-a-shows_raw_pointer = record {
+  loop-argument = λ now.
+      loops.Counted now.argument-iterator-initial now.argument-iterator
+        λ argument-index. All (HasTy now.self.old) now.types;
 }
 
 abbrev pub walk-boxes-impl-Walk-a-steps_to : walk-boxes-impl-Walk-a-steps_to-given {0}

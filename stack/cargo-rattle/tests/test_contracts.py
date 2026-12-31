@@ -82,6 +82,19 @@ class Case(Base):
 
 
 class ContractsTests(Case):
+    def test_a_source_that_leads_out_of_the_package_is_not_read(self):
+        folder = self.project()
+        (self.tmp / "outside.rt").write_text("fn main() {}\n", encoding="utf-8")
+        (folder / "src/main.rt").unlink()
+        try:
+            (folder / "src/main.rt").symlink_to(self.tmp / "outside.rt")
+        except OSError as error:
+            self.skipTest("no links here: %s" % error)
+        code, _, err = self.contracts(folder)
+        self.assertNotEqual(code, 0, err)
+        self.assertIn("leads out of the package", err)
+        self.assertNotIn("contract-list", self.fake.steps())
+
     def test_the_whole_list_of_the_real_compiler_passes_through(self):
         folder = self.project()
         self.fake.lists["hello"] = [dict(line, crate="hello") if "crate" in line and line["reason"] != "type" else line

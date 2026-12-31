@@ -208,3 +208,11 @@ fn an_exhausted_slot_never_revives_a_dropped_handle() {
     assert_eq!(signals.drop_signal(first), Err(Dropped(first)));
     assert_eq!(signals.peek(replacement), Some(&3));
 }
+
+impl std::fmt::Display for Dropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the signal is gone")
+    }
+}
+
+impl std::error::Error for Dropped {}

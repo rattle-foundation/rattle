@@ -33,6 +33,24 @@ macro_rules! signed {
                 self.get().trailing_zeros()
             }
 
+            /// The place of the highest bit, which for a negative number is the sign's.
+            #[inline]
+            pub const fn highest_one(self) -> u32
+                ensures {
+                    $at usize_bits λ bits.
+                    specs.unsigned.IsLog (Some result) (0 < specs.int.unsigned bits self) 2 (specs.int.unsigned bits self)
+                }
+            {
+                self.cast_unsigned().highest_one()
+            }
+
+            #[inline]
+            pub const fn lowest_one(self) -> u32
+                ensures { $at usize_bits λ bits. specs.bits.TrailingZeros bits (specs.int.unsigned bits self) result }
+            {
+                self.cast_unsigned().lowest_one()
+            }
+
             #[inline]
             pub const fn isolate_lowest_one(self) -> Self
                 ensures { $at usize_bits λ bits. result ≡ specs.int.signed bits (specs.bits.lowest_bit (specs.int.unsigned bits self)) }

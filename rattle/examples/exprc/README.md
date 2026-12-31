@@ -81,7 +81,7 @@ interpret-returns it =
 
 ## Connecting to the x86 Model
 
-It remains to define what it means for a file to print a string. We do not define any machine semantics in this example: `Prints` in `specs/Process.antt` is an instance of `Correct` from the user-level x86 model, which covers loading the ELF file, decoding and executing instructions, and servicing system calls. However Linux loads the file, every fair execution writes the text to standard output, performs no other visible action, and exits with status zero.
+It remains to define what it means for a file to print a string. We do not define any machine semantics in this example: `Prints` in `specs/Process.antt` is an instance of `Correct` from the user-level x86 model, which covers loading the ELF file, decoding and executing instructions, and servicing system calls. If writes succeed, then however Linux loads the file, every fair execution writes the text to standard output, performs no other visible action, and exits with status zero.
 
 ```antt
 pub record Ready (host : Host) (launch : Launch) : Type 0 where

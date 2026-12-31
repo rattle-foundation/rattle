@@ -1,0 +1,36 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use
+    List, [], cond, ltb, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤, ℕ, ◌+◌
+
+-- Every reading lies from `low` to `high`.
+abbrev pub Within : ℕ → ℕ → List ℕ → Type 0
+Within _ _ [] = ⊤
+Within low high (x ∷ rest) = (low ≤ x) × (x ≤ high) × Within low high rest
+
+-- The value is one of the readings.
+abbrev pub Has : ℕ → List ℕ → Type 0
+Has _ [] = ⊥
+Has value (x ∷ rest) = (value ≡ x) ⊎ Has value rest
+
+-- The smallest of `m` and the readings, and the largest.
+abbrev pub least : ℕ → List ℕ → ℕ
+least m [] = m
+least m (x ∷ rest) = least (cond (ltb x m) x m) rest
+
+abbrev pub most : ℕ → List ℕ → ℕ
+most m [] = m
+most m (x ∷ rest) = most (cond (ltb m x) x m) rest
+
+abbrev pub lowest : List ℕ → ℕ
+lowest [] = 0
+lowest (x ∷ rest) = least x (x ∷ rest)
+
+abbrev pub highest : List ℕ → ℕ
+highest [] = 0
+highest (x ∷ rest) = most x (x ∷ rest)
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (x ∷ rest) = x + sum rest

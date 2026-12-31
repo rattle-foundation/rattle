@@ -302,3 +302,25 @@ pub fn uri(issuer: &str, account: &str, secret: &[u8], totp: &Totp) -> Result<St
         totp.period,
     ))
 }
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Secret => f.write_str("the secret is too short or too long"),
+            Refused::Digits => f.write_str("the number of digits is out of range"),
+            Refused::Period => f.write_str("the period is out of range"),
+            Refused::Window => f.write_str("the window is too large"),
+            Refused::Label => f.write_str("the issuer or the account cannot be written in a link"),
+            Refused::Random(_) => f.write_str("the system gave no random bytes"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Refused::Random(inner) => Some(inner),
+            _ => None,
+        }
+    }
+}

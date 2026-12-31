@@ -2,11 +2,12 @@
   "name": "server",
   "version": "0.1.0",
   "crates": {
-    "server": {"path": ".", "deps": ["std", "http", "http2", "runtime"]}
+    "server": {"path": ".", "deps": ["std", "http", "http2", "runtime", "datetime"]}
   },
   "packages": {
     "http": {"version": "0.1.0", "path": "../http"},
     "http2": {"version": "0.1.0", "path": "../http2"},
-    "runtime": {"version": "0.1.0", "path": "../runtime"}
+    "runtime": {"version": "0.1.0", "path": "../runtime"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"}
   }
 }

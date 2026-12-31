@@ -256,7 +256,7 @@ class Workflow(unittest.TestCase):
         cond = self.job_if("command")
         self.assertIn("github.event.comment.user.type != 'Bot'", cond)
         self.assertIn("!github.event.issue.pull_request", cond)
-        for word in ("/claim", "/release", "/assign", "/split", "@rustbot", "/Git/"):
+        for word in ("/claim", "/release", "/assign", "/split", "/join", "/leave", "/remove", "@rustbot", "/Git/"):
             self.assertIn(word, cond)
 
     def test_the_scheduled_run_only_runs_from_the_default_branch(self):

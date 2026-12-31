@@ -1,0 +1,38 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Covering {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.goal_lemmas.specs.Loops as loops
+use Rattle.traits.crate.given {𝓁} as goal
+
+abbrev pub covering-asks_for : goal.covering-asks_for-given {0}
+covering-asks_for = record {
+  loop-parameter = λ now.
+      loops.Counted now.parameter-iterator-initial now.parameter-iterator λ parameter-index. Unit;
+  loop-asked = λ now. Unit;
+}
+
+abbrev pub covering-impl-Solver-covers_within : goal.covering-impl-Solver-covers_within-given {0}
+covering-impl-Solver-covers_within = record {
+  loop-id = λ now. loops.Counted now.id-iterator-initial now.id-iterator λ id-index. Unit;
+}
+
+abbrev pub covering-impl-Solver-may_have_unsized_impl :
+    goal.covering-impl-Solver-may_have_unsized_impl-given {0}
+covering-impl-Solver-may_have_unsized_impl = record {
+  loop-id = λ now. loops.Counted now.id-iterator-initial now.id-iterator λ id-index. Unit;
+}
+
+abbrev pub covering-impl-Solver-passes_calls_on :
+    goal.covering-impl-Solver-passes_calls_on-given {0}
+covering-impl-Solver-passes_calls_on = record {
+  loop-id = λ now. loops.Counted now.id-iterator-initial now.id-iterator λ id-index. Unit;
+}
+
+abbrev pub covering-impl-Solver-target_meets_bounds :
+    goal.covering-impl-Solver-target_meets_bounds-given {0}
+covering-impl-Solver-target_meets_bounds = record {
+  loop-parameter = λ now.
+      loops.Counted now.parameter-iterator-initial now.parameter-iterator λ parameter-index. Unit;
+}

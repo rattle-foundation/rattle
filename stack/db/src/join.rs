@@ -1,7 +1,7 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `JOIN ... ON` and qualified column names. Pure.
+//! `[LEFT] JOIN ... ON` and qualified column names. Pure.
 //!
 //! A joined table's columns are called `q.col`, where `q` is the table's
 //! alias, or its name when it has none. A name that SQL creates never holds
@@ -157,10 +157,10 @@ pub fn joined(
     exprs.each().try_for_each(|expr| within_depth(expr))?;
     let find = |name: &str| tables.get(name).ok_or_else(|| format!("no table {name}"));
     let mut sources: Vec<Source> = Vec::new();
-    let mut out = Table { columns: Vec::new(), rows: Vec::new() };
+    let mut out = Table { columns: Vec::new(), rows: Vec::new(), index: Default::default() };
     let mut spent = 0usize;
     let first = std::iter::once((name, alias, None));
-    for (name, alias, on) in first.chain(joins.iter().map(|j| (j.table.as_str(), j.alias.as_deref(), Some(&j.on)))) {
+    for (name, alias, on) in first.chain(joins.iter().map(|j| (j.table.as_str(), j.alias.as_deref(), Some((&j.on, j.left))))) {
         let table = find(name)?;
         let qualifier = alias.unwrap_or(name);
         if sources.iter().any(|s| s.qualifier == qualifier) {
@@ -176,7 +176,7 @@ pub fn joined(
             primary_key: false,
             ..c.clone()
         }));
-        let Some(on) = on else {
+        let Some((on, left_join)) = on else {
             out.rows = table.rows.clone();
             continue;
         };
@@ -195,7 +195,9 @@ pub fn joined(
             }
             None => out.rows.len().saturating_mul(table.rows.len()),
         };
-        spent = spent.saturating_add(pairs.saturating_mul(width));
+        // A row that a LEFT JOIN keeps without a partner is built as a pair is.
+        let looked = if left_join { pairs.saturating_add(out.rows.len()) } else { pairs };
+        spent = spent.saturating_add(looked.saturating_mul(width));
         if spent > MAX_JOIN_WORK {
             return Err(format!("the joins look at {MAX_JOIN_WORK} values at most"));
         }
@@ -204,9 +206,13 @@ pub fn joined(
         let mut kept = 0usize;
         for left in &out.rows {
             let matching: &[&Vec<Value>] = match key {
-                Some((old, _)) => by_value.get(&left[old]).map_or(&[], Vec::as_slice),
+                Some((old, _)) => match by_value.get(&left[old]) {
+                    Some(found) => found.as_slice(),
+                    None => &[],
+                },
                 None => &every,
             };
+            let before = rows.len();
             for right in matching {
                 // Before the copy is made.
                 let bytes = text_bytes(left).saturating_add(text_bytes(right));
@@ -223,6 +229,20 @@ pub fn joined(
                     kept += bytes;
                     rows.push(row);
                 }
+            }
+            if left_join && rows.len() == before {
+                let bytes = text_bytes(left);
+                if bytes > MAX_JOIN_TEXT - kept {
+                    return Err(format!("a join copies {MAX_JOIN_TEXT} bytes of text at most"));
+                }
+                if rows.len() == MAX_JOIN_ROWS {
+                    return Err(format!("a join builds {MAX_JOIN_ROWS} rows at most"));
+                }
+                kept += bytes;
+                let mut row = Vec::with_capacity(out.columns.len());
+                row.extend_from_slice(left);
+                row.resize(out.columns.len(), Value::Null);
+                rows.push(row);
             }
         }
         out.rows = rows;

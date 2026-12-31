@@ -1,0 +1,78 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A closure's contract assumes what its captures imply. None of that lets a borrow live longer (issue #1156).
+
+#![dialect(Rust)]
+
+trait Show {}
+impl Show for u8 {}
+
+fn call(f: impl FnOnce()) {
+    f()
+}
+
+pub fn too_short<'a, 'b>(slot: &mut &'a mut dyn Show, x: &'b mut u8) {
+    call(|| *slot = x);
+}
+
+pub fn through_a_closure<'c>(x: &'c u8) -> &'static u8 {
+    let f = |_: &'static &'c (), v: &'c u8| -> &'static u8 { v };
+    f(&&(), x)
+}
+
+static UNIT: &'static &'static () = &&();
+
+fn second<'a, 'b>(_: &'a &'b (), v: &'b u8) -> &'a u8 {
+    v
+}
+
+pub fn through_a_pointer<'c>(x: &'c u8) -> &'static u8 {
+    let f: for<'x> fn(_, &'x u8) -> &'static u8 = second;
+    f(UNIT, x)
+}
+
+fn every<F: for<'x> Fn(&'x u8) -> &'x u8>(f: F) -> F {
+    f
+}
+
+pub fn through_every_lifetime<'c>(x: &'c u8) -> &'static u8 {
+    let f = every(|v| v);
+    f(x)
+}
+
+// The same attempts through a `dyn` type.
+fn second_of<'q, 'b>(_: &'q (dyn Show + 'b), v: &'b u8) -> &'q u8 {
+    v
+}
+
+static ONE: u8 = 1;
+
+pub fn through_a_dyn_pointer<'c>(x: &'c u8) -> &'static u8 {
+    let f: fn(&'static (dyn Show + 'c), &'c u8) -> &'static u8 = second_of;
+    f(&ONE, x)
+}
+
+fn nothing<'c>(_: &'c u8) -> Option<&'static mut (dyn Show + 'c)> {
+    None
+}
+
+fn kept<'c>(x: &'c u8) -> &'static u8 {
+    let n = nothing(x);
+    let f = move || -> &'static u8 {
+        let _k = &n;
+        x
+    };
+    f()
+}
+
+fn through_a_second<'q, 'b>(x: &'b u8, p: &'q (dyn Show + 'b)) -> &'q u8 {
+    let f = |_p: &'q (dyn Show + 'b), v: &'b u8| -> &'q u8 { v };
+    f(p, x)
+}
+
+pub fn through_two_closures<'c>(x: &'c u8) -> &'static u8 {
+    through_a_second(x, &ONE)
+}
+
+fn main() {}

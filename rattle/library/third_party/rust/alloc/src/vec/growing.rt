@@ -113,8 +113,10 @@ impl<T> Vec<T> {
 }
 
 impl<T: Drop, const N: usize> Vec<[T; N]> {
-    /// It moves the elements to a new buffer.
+    /// Moves the elements to a new buffer, one array at a time, in order.
     pub fn into_flattened(self) -> Vec<T>
+        ensures items { result ≡ specs.lists.concat (λ row. row) self }
+        ensures len { length result ≡ length self * N }
         panics_only_if { 2 ^ usize_bits ≤ length self * N ⊎ bounds-panic }
     {
         let mut all = Vec::with_capacity(self.len().checked_mul(N).expect("vec len overflow"));

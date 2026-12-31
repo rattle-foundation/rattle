@@ -133,8 +133,11 @@ impl<T: LooseOrd> BinaryHeap<T> {
         if self.0.is_empty() {
             return None;
         }
+        // The elements leave the heap meanwhile, so a forgotten `PeekMut` leaks them and leaves a heap.
+        let elements = mem::replace(&mut self.0, Vec::new());
         Some(PeekMut(Guard::new(Peeked {
             heap: self,
+            elements,
             is_touched: false,
         })))
     }
@@ -197,10 +200,14 @@ pub struct PeekMut<'a, T>(Guard<Peeked<'a, T>>);
 struct Peeked<'a, T> {
     heap: &'a mut BinaryHeap<T>,
 
+    /// It holds the elements meanwhile.
+    elements: Vec<T>,
+
     /// Whether the first element may have changed.
     is_touched: bool,
 
-    ghost has_first: { 0 < length heap.old.field-0 },
+    ghost empty: { length heap.old.field-0 ≡ 0 },
+    ghost has_first: { 0 < length elements },
 }
 
 impl<'a, T: LooseOrd> PeekMut<'a, T> {
@@ -210,10 +217,12 @@ impl<'a, T: LooseOrd> PeekMut<'a, T> {
         let PeekMut(guard) = this;
         let Peeked {
             heap,
+            mut elements,
             is_touched: _,
         } = guard.into_inner();
-        let greatest = heap.0.swap_remove(0);
-        sink(heap.0.as_mut_slice(), 0, &mut ByAtMost);
+        let greatest = elements.swap_remove(0);
+        sink(elements.as_mut_slice(), 0, &mut ByAtMost);
+        mem::replace(&mut heap.0, elements).destroy_empty();
         greatest
     }
 }
@@ -229,10 +238,11 @@ impl<T: LooseOrd> Finish for Peeked<'_, T> {
     #[partial]
     #[never_panics]
     fn finish(self) {
-        let Peeked { heap, is_touched } = self;
+        let Peeked { heap, mut elements, is_touched } = self;
         if is_touched {
-            sink(heap.0.as_mut_slice(), 0, &mut ByAtMost);
+            sink(elements.as_mut_slice(), 0, &mut ByAtMost);
         }
+        mem::replace(&mut heap.0, elements).destroy_empty();
     }
 }
 
@@ -241,7 +251,7 @@ impl<T> Deref for PeekMut<'_, T> {
 
     #[inline]
     fn deref(&self) -> &T {
-        &self.0.heap.0[0]
+        &self.0.elements[0]
     }
 }
 
@@ -249,7 +259,7 @@ impl<T> DerefMut for PeekMut<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
         self.0.is_touched = true;
-        &mut self.0.heap.0[0]
+        &mut self.0.elements[0]
     }
 }
 

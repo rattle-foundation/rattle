@@ -1,0 +1,153 @@
+-- What the automaton does where a value may stand.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, ltb
+from native.List use drop, get_elem?, length, length-drop
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], reverse, reverse-append, ◌++◌, ◌∷◌
+from RattleGenerated.Prelude use Some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.scan.specs.Machine use
+    Cfg, Mode, is_19, is_digit, is_ws, m_after, m_first, m_first_key, m_value, m_word, run, starts, step, step_value, stop
+from Rattle.scan.crate.proofs.Sound use bounds, stopped
+from Rattle.scan.crate.proofs.Complete use within_true
+from Rattle.scan.crate.proofs.Escapes use and_true, said
+from Rattle.scan.crate.proofs.Steps use at_step
+
+-- The rest of `true`, `false` or `null`, from a place inside the word.
+pub word_run : (c : ℕ) (w l : List ℕ) (k : List Bool) → starts (c ∷ w) l ≡ true
+    → run l (m_word (c ∷ w), k) ≡ run (drop (suc (length w)) l) (m_after, k)
+word_run c _ [] _ h = absurd (cc h)
+word_run c [] (b ∷ rest) k h =
+    let same = and_true (eqb b c) _ h in
+    ap (run rest) (said (step (m_word (c ∷ [])) k b) (m_after, k) (rw same.0 refl))
+word_run c (d ∷ w) (b ∷ rest) k h =
+    let same = and_true (eqb b c) (starts (d ∷ w) rest) h in
+    ap (run rest) (said (step (m_word (c ∷ d ∷ w)) k b) (m_word (d ∷ w), k) (rw same.0 refl))
+      ∙ word_run d w rest k same.1
+
+pub word_fail : (c : ℕ) (w l : List ℕ) (k : List Bool) → starts (c ∷ w) l ≡ false → run l (m_word (c ∷ w), k) ≡ false
+word_fail c _ [] _ _ = refl
+word_fail c [] (b ∷ rest) k h = go (eqb b c) refl
+  where
+    go : (t : Bool) → eqb b c ≡ t → run (b ∷ rest) (m_word (c ∷ []), k) ≡ false
+    go true e = absurd (cc (ap (λ t. cond t true false) (sym e) ∙ h))
+    go false e = ap (run rest) (said (step (m_word (c ∷ [])) k b) stop (rw e refl)) ∙ stopped rest
+word_fail c (d ∷ w) (b ∷ rest) k h = go (word_fail d w rest k) (eqb b c) refl
+  where
+    go : (starts (d ∷ w) rest ≡ false → run rest (m_word (d ∷ w), k) ≡ false) → (t : Bool) → eqb b c ≡ t
+        → run (b ∷ rest) (m_word (c ∷ d ∷ w), k) ≡ false
+    go later true e =
+        let none : starts (d ∷ w) rest ≡ false = sym (ap (λ t. cond t (starts (d ∷ w) rest) false) e) ∙ h in
+        ap (run rest) (said (step (m_word (c ∷ d ∷ w)) k b) (m_word (d ∷ w), k) (rw e refl)) ∙ later none
+    go _ false e = ap (run rest) (said (step (m_word (c ∷ d ∷ w)) k b) stop (rw e refl)) ∙ stopped rest
+
+pub drop_more : (s : List ℕ) (i n : ℕ) → drop n (drop i s) ≡ drop (i + n) s
+drop_more s zero n = ap (λ j. drop j s) (the_same n)
+  where
+    the_same : (m : ℕ) → m ≡ zero + m
+    the_same m = omega
+drop_more [] (suc i) n = nil_drop n ∙ sym (nil_drop (suc i + n))
+  where
+    nil_drop : (m : ℕ) → drop {A = ℕ} m [] ≡ []
+    nil_drop zero = refl
+    nil_drop (suc _) = refl
+drop_more (x ∷ rest) (suc i) n =
+    let next : suc (i + n) ≡ suc i + n = omega in
+    drop_more rest i n ∙ ap (λ j. drop j (x ∷ rest)) next
+
+pub long_enough : (w l : List ℕ) → starts w l ≡ true → length w ≤ length l
+long_enough [] _ _ = omega
+long_enough (_ ∷ _) [] h = absurd (cc h)
+long_enough (a ∷ word) (b ∷ rest) h =
+    omega (long_enough word rest (and_true (eqb b a) (starts word rest) h).1)
+
+-- A word that is spelled out from `at` is read to its end.
+pub spelled_word : (s : List ℕ) (at c d : ℕ) (w : List ℕ) (k : List Bool) → at ≤ length s → starts (c ∷ d ∷ w) (drop at s) ≡ true
+    → ((j : List Bool) → step_value j c ≡ (m_word (d ∷ w), j))
+    → (run (drop at s) (m_value, k) ≡ run (drop (at + suc (suc (length w))) s) (m_after, k))
+        × (at < at + suc (suc (length w))) × (at + suc (suc (length w)) ≤ length s)
+spelled_word s at c d w k inside all first = go (drop at s) refl
+  where
+    go : (l : List ℕ) → drop at s ≡ l
+        → (run (drop at s) (m_value, k) ≡ run (drop (at + suc (suc (length w))) s) (m_after, k))
+            × (at < at + suc (suc (length w))) × (at + suc (suc (length w)) ≤ length s)
+    go [] e = absurd (cc (ap (starts (c ∷ d ∷ w)) (sym e) ∙ all))
+    go (b ∷ rest) e =
+        let here : starts (c ∷ d ∷ w) (b ∷ rest) ≡ true = ap (starts (c ∷ d ∷ w)) (sym e) ∙ all in
+        let same = and_true (eqb b c) (starts (d ∷ w) rest) here in
+        let is : b ≡ c = (eqb-eq-true_iff b c).0 same.0 in
+        let room = long_enough (c ∷ d ∷ w) (b ∷ rest) here in
+        let left : length (b ∷ rest) ≡ length s - at = ap length (sym e) ∙ length-drop at s in
+        (ap (λ l. run l (m_value, k)) e
+            ∙ ap (run rest) (said (step m_value k b) (m_word (d ∷ w), k) (ap (step_value k) is ∙ first k))
+            ∙ word_run d w rest k same.1
+            ∙ ap (λ l. run l (m_after, k)) (ap (λ t. drop (suc (suc (length w))) t) (sym e) ∙ drop_more s at _),
+            omega, omega (room, left, inside))
+
+pub not_nineteen : (b : ℕ) → is_digit b ≡ false → is_19 b ≡ false
+not_nineteen b h = go (is_19 b) refl
+  where
+    go : (t : Bool) → is_19 b ≡ t → is_19 b ≡ false
+    go false e = e
+    go true e =
+        let r = bounds 49 57 b e in
+        absurd (cc (sym (within_true 48 57 b (omega r.0) r.1) ∙ h))
+
+pub not_zero : (b : ℕ) → is_digit b ≡ false → eqb b 48 ≡ false
+not_zero b h = (eqb-eq-false_iff b 48).1 (λ e. absurd (cc (ap is_digit (sym e) ∙ h)))
+
+-- No value starts here.
+pub other_value : (s : List ℕ) (at b : ℕ) (k : List Bool) → get_elem? s at ≡ Some b → is_ws b ≡ false
+    → eqb b 34 ≡ false → eqb b 45 ≡ false → is_digit b ≡ false → eqb b 91 ≡ false → eqb b 123 ≡ false
+    → starts [ 116, 114, 117, 101 ] (drop at s) ≡ false → starts [ 102, 97, 108, 115, 101 ] (drop at s) ≡ false
+    → starts [ 110, 117, 108, 108 ] (drop at s) ≡ false → run (drop at s) (m_value, k) ≡ false
+other_value s at b k found ws q minus digit array object no_true no_false no_null =
+    at_step s at b m_value k found ∙ go (eqb b 116) refl (eqb b 102) refl (eqb b 110) refl
+  where
+    rest_is : (c : ℕ) (w : List ℕ) → eqb b c ≡ true → starts (c ∷ w) (drop at s) ≡ false
+        → starts w (drop (at + 1) s) ≡ false
+    rest_is c w same none =
+        let split : drop at s ≡ b ∷ drop (at + 1) s = drop_next s at found in
+        sym (ap (λ t. cond t (starts w (drop (at + 1) s)) false) same) ∙ ap (starts (c ∷ w)) (sym split) ∙ none
+    worded : (c d : ℕ) (w : List ℕ) → eqb b c ≡ true → starts (c ∷ d ∷ w) (drop at s) ≡ false
+        → step m_value k b ≡ (m_word (d ∷ w), k) → run (drop (at + 1) s) (step m_value k b) ≡ false
+    worded c d w same none step_is =
+        ap (run (drop (at + 1) s)) step_is ∙ word_fail d w (drop (at + 1) s) k (rest_is c (d ∷ w) same none)
+    go : (t : Bool) → eqb b 116 ≡ t → (f : Bool) → eqb b 102 ≡ f → (n : Bool) → eqb b 110 ≡ n
+        → run (drop (at + 1) s) (step m_value k b) ≡ false
+    go true e _ _ _ _ =
+        worded 116 114 [ 117, 101 ] e no_true
+            (ap (step_value k) ((eqb-eq-true_iff b 116).0 e)
+              ∙ said (step_value k 116) (m_word [ 114, 117, 101 ], k) refl)
+    go false _ true e _ _ =
+        worded 102 97 [ 108, 115, 101 ] e no_false
+            (ap (step_value k) ((eqb-eq-true_iff b 102).0 e)
+              ∙ said (step_value k 102) (m_word [ 97, 108, 115, 101 ], k) refl)
+    go false _ false _ true e =
+        worded 110 117 [ 108, 108 ] e no_null
+            (ap (step_value k) ((eqb-eq-true_iff b 110).0 e)
+              ∙ said (step_value k 110) (m_word [ 117, 108, 108 ], k) refl)
+    go false t false f false n =
+        ap (run (drop (at + 1) s))
+            (said (step m_value k b) stop
+              (rw (ws, q, minus, not_zero b digit, not_nineteen b digit, t, f, n, array, object) refl))
+          ∙ stopped (drop (at + 1) s)
+
+pub not_below : (n : ℕ) → 128 ≤ n → ltb n 128 ≡ false
+not_below n h = grind
+
+pub below : (n : ℕ) → n < 128 → ltb n 128 ≡ true
+below n h = grind
+
+pub rev_push : (xs : List Bool) (x : Bool) → reverse (xs ++ [ x ]) ≡ x ∷ reverse xs
+rev_push xs x = reverse-append xs [ x ]
+
+pub length_push : (xs : List Bool) (x : Bool) → length (xs ++ [ x ]) ≡ length xs + 1
+length_push [] _ = refl
+length_push (_ ∷ rest) x = omega (length_push rest x)
+
+pub length_back : (xs : List Bool) → length (reverse xs) ≡ length xs
+length_back [] = refl
+length_back (x ∷ rest) =
+    ap length (reverse-append [ x ] rest) ∙ length_push (reverse rest) x ∙ omega (length_back rest)

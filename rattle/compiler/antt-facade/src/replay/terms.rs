@@ -178,6 +178,13 @@ impl<'t> Replay<'_, '_, '_, 't> {
             Term::Record(fields) => self.record(group, Vec::new(), term.fields(fields), at)?,
             Term::Project(_, field) => Step::Needs(Waiting::Projected(field), first),
             Term::Snippet(snippet) => Step::Built(self.snippet(group, snippet)?),
+            Term::Tactic(tactic, fields)
+                if self.module.looks_for_values
+                    && tactic == "first_of"
+                    && let Some((_, call)) = term.fields(fields).next() =>
+            {
+                Step::Is(call)
+            }
             Term::Tactic(tactic, fields) => {
                 let tactic = self.tactic(tactic, at)?;
                 self.call(group, tactic, Vec::new(), term.fields(fields), at)?

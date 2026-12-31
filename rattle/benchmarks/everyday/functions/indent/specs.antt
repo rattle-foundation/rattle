@@ -1,0 +1,12 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, ◌||◌
+from std.List use List, [], ◌∷◌
+
+-- How many ASCII spaces and tabs stand at the start of TEXT, before the first other byte.
+abbrev pub leading : (text : List ℕ) → ℕ
+leading [] = 0
+leading (byte ∷ rest) = cond (eqb byte 32 || eqb byte 9) (1 + leading rest) 0

@@ -47,6 +47,7 @@ fn text() {
     let (least, most) = left.size_hint();
     check(9, least <= 3 && most.map_or(false, |most| most >= 3));
     check(10, left.clone().collect::<Vec<u16>>() == [0xDD1E, 0x61, 0x62] && left.count() == 3);
+    check(11, format!("{:?}", OsStr::new("a").encode_wide()) == "EncodeWide { .. }");
 }
 
 fn offsets() {

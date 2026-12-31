@@ -13,13 +13,24 @@ from Rattle.elaborate.crate.needs {𝓁} use
     context-impl-Context-a-add_size-loop-walk-preserved-goal,
     context-impl-Context-a-has_all-loop-lang-preserved-goal,
     context-impl-Context-a-may_hold_raw_pointer-loop-pending-preserved-goal,
-    context-impl-Context-a-parts_but_pointers-loop-variant-preserved-goal
+    context-impl-Context-a-parts_but_pointers-loop-variant-preserved-goal,
+    context-impl-Context-a-raw_pointees-loop-pending-preserved-2-goal,
+    context-impl-Context-a-raw_pointees-loop-pending-preserved-3-goal,
+    context-impl-Context-a-raw_pointees-loop-pending-preserved-goal,
+    context-impl-Context-a-raw_pointees-loop-variant-init-goal,
+    context-impl-Context-a-raw_pointees-loop-variant-preserved-goal,
+    context-impl-Context-a-raw_pointees-returns-clause-typed-goal,
+    context-impl-Context-a-written-loop-pending-preserved-goal
+from Rattle.elaborate.specs.Internal.Typing use HasTy, HasTys
+from Rattle.elaborate.specs.Lemmas.Asking use extends_twice, keeps_types
 use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
+from RattleLemmas.Proofs.Quantifiers use All-append, All-pop, All-push
 from RattleLemmas.Proofs.Rules use bounds, common_steps, elements
 from std.List use ◌∷◌
-from std.Path use ◌≡◌
+from std.Logic use inl, inr
+from std.Path use refl, ◌≡◌
 
 pub context-impl-Context-a-add_size-loop-walk-preserved :
     context-impl-Context-a-add_size-loop-walk-preserved-goal
@@ -72,3 +83,141 @@ context-impl-Context-a-parts_but_pointers-loop-variant-preserved known =
           first_of (grind_qf, grind usual, search bounds, grind (usual, common_steps),
             grind (usual, elements));
     })
+
+pub context-impl-Context-a-raw_pointees-loop-pending-preserved :
+    context-impl-Context-a-raw_pointees-loop-pending-preserved-goal
+context-impl-Context-a-raw_pointees-loop-pending-preserved known =
+    let (extends, pending, pointees) = known.loop-pending.invariant.holds in
+    let has = HasTy known.loop-pending.self.types in
+    let popped =
+      All-pop has _ _ _ (bridge.popped _ known.pop-ty.ensures.last known.pop-ty.ensures.rest)
+        pending in
+    loops.ranged_at (known.loop-pending.for-counter + 1) (first_of (grind_qf, grind usual)) (
+      record { starts = omega; stays = grind_qf; holds = (extends, popped.0, pointees); })
+
+pub context-impl-Context-a-raw_pointees-loop-pending-preserved-2 :
+    context-impl-Context-a-raw_pointees-loop-pending-preserved-2-goal
+context-impl-Context-a-raw_pointees-loop-pending-preserved-2 known =
+    let (extends, pending, pointees) = known.loop-pending.invariant.holds in
+    let has = HasTy known.loop-pending.self.types in
+    let popped =
+      All-pop has _ _ _ (bridge.popped _ known.pop-ty.ensures.last known.pop-ty.ensures.rest)
+        pending in
+    loops.ranged_at (known.loop-pending.for-counter + 1) (first_of (grind_qf, grind usual)) (
+      record {
+        starts = omega;
+        stays = grind_qf;
+        holds =
+            (extends, popped.0,
+              rw known.push.ensures.value
+                (All-push has _ _ pointees known.child.ensures.value));
+      })
+
+pub context-impl-Context-a-raw_pointees-loop-variant-init :
+    context-impl-Context-a-raw_pointees-loop-variant-init-goal
+context-impl-Context-a-raw_pointees-loop-variant-init known =
+    let (_, pending, _) = known.loop-pending.invariant.holds in
+    let has = HasTy known.loop-pending.self.types in
+    let popped =
+      All-pop has _ _ _ (bridge.popped _ known.pop-ty.ensures.last known.pop-ty.ensures.rest)
+        pending in
+    let grown : HasTys known.loop-pending.self.types known.after-match-head-3.pending =
+      elim known.after-match-head-3.branch [
+        | inl way ↦
+          let captured : HasTys known.loop-pending.self.types way.as_slice.result.now =
+            first_of (grind_qf, grind usual, search bounds, grind (usual, common_steps),
+              grind (usual, elements)) in
+          rw way.pending-is
+            (rw (bridge.appended way.extend_from_slice.ensures.value)
+              (All-append has _ _ popped.0 captured))
+        | inr way ↦
+          rw way.pending-is (
+            elim way.if-matches.branch [
+              | inl at ↦
+                rw at.pending-is
+                  (rw (bridge.appended at.extend_from_slice-then-matches.ensures.value)
+                    (All-append has _ _ popped.0 at.children.ensures.value))
+              | inr at ↦ rw at.pending-is popped.0
+            ])
+      ] in
+    record { starts = omega; stays = grind_qf; holds = ((refl, omega, refl), grown); }
+
+pub context-impl-Context-a-raw_pointees-loop-variant-preserved :
+    context-impl-Context-a-raw_pointees-loop-variant-preserved-goal
+context-impl-Context-a-raw_pointees-loop-variant-preserved known =
+    let (extends, pending) = known.loop-variant.invariant.holds in
+    let more = known.fields.ensures.typed in
+    let kept = keeps_types _ _ more.0 _ pending in
+    let added = bridge.appended known.extend_from_slice-then-is_none_or.ensures.value in
+    loops.ranged_at (known.loop-variant.variant + 1) (first_of (grind_qf, grind usual)) (
+      record {
+        starts = omega;
+        stays = grind_qf;
+        holds =
+            (extends_twice _ _ _ extends more.0,
+              rw added (All-append (HasTy known.borrow-fields.new.types) _ _ kept (grind_qf)));
+      })
+
+pub context-impl-Context-a-raw_pointees-loop-pending-preserved-3 :
+    context-impl-Context-a-raw_pointees-loop-pending-preserved-3-goal
+context-impl-Context-a-raw_pointees-loop-pending-preserved-3 known =
+    let (extends, pending, pointees) = known.loop-pending.invariant.holds in
+    let has = HasTy known.loop-pending.self.types in
+    let popped =
+      All-pop has _ _ _ (bridge.popped _ known.pop-ty.ensures.last known.pop-ty.ensures.rest)
+        pending in
+    let grown : HasTys known.loop-pending.self.types known.after-match-head-3.pending =
+      elim known.after-match-head-3.branch [
+        | inl way ↦
+          let captured : HasTys known.loop-pending.self.types way.as_slice.result.now =
+            first_of (grind_qf, grind usual, search bounds, grind (usual, common_steps),
+              grind (usual, elements)) in
+          rw way.pending-is
+            (rw (bridge.appended way.extend_from_slice.ensures.value)
+              (All-append has _ _ popped.0 captured))
+        | inr way ↦
+          rw way.pending-is (
+            elim way.if-matches.branch [
+              | inl at ↦
+                rw at.pending-is
+                  (rw (bridge.appended at.extend_from_slice-then-matches.ensures.value)
+                    (All-append has _ _ popped.0 at.children.ensures.value))
+              | inr at ↦ rw at.pending-is popped.0
+            ])
+      ] in
+    loops.ranged_at (known.loop-pending.for-counter + 1) (first_of (grind_qf, grind usual)) (
+      record {
+        starts = omega;
+        stays = grind_qf;
+        holds =
+            elim known.after-match-head-5.branch [
+              | inl way ↦
+                let (more, inside) = way.loop-variant.invariant.holds in
+                rw (way.self-is, way.pending-is)
+                  (extends_twice _ _ _ extends more, inside, keeps_types _ _ more _ pointees)
+              | inr way ↦ rw (way.self-is, way.pending-is) (extends, grown, pointees)
+            ];
+      })
+
+pub context-impl-Context-a-raw_pointees-returns-clause-typed :
+    context-impl-Context-a-raw_pointees-returns-clause-typed-goal
+context-impl-Context-a-raw_pointees-returns-clause-typed known =
+    let (extends, pending, pointees) = known.loop-pending.invariant.holds in
+    rw (known.end-self, known.append.ensures.elements)
+      (extends, All-append (HasTy known.loop-pending.self.types) _ _ pointees pending)
+
+pub context-impl-Context-a-written-loop-pending-preserved :
+    context-impl-Context-a-written-loop-pending-preserved-goal
+context-impl-Context-a-written-loop-pending-preserved known =
+    let pending = known.loop-pending.invariant.holds in
+    let has = HasTy known.args.self.now.types in
+    let popped =
+      All-pop has _ _ _ (bridge.popped _ known.pop-ty.ensures.last known.pop-ty.ensures.rest)
+        pending in
+    let added = bridge.appended known.extend_from_slice.ensures.value in
+    loops.ranged_at (known.loop-pending.for-counter + 1) (first_of (grind_qf, grind usual)) (
+      record {
+        starts = omega;
+        stays = grind_qf;
+        holds = rw added (All-append has _ _ popped.0 known.children-parts.ensures.value);
+      })

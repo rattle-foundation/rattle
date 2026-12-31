@@ -192,14 +192,15 @@ class Keeping(CacheBase):
         status, err = self.again(pkg)
         self.assertEqual(self.exec.restored(), [False, False, False])
 
-    @unittest.skipIf(os.name == "nt", "the cache and the lock of a proof are POSIX files; `prove` refuses on Windows")
     def test_clean_removes_it_but_clean_release_does_not(self):
+        os.environ[cargo_rattle.RECORD_HOME_ENV] = str(self.tmp / "records")  # one place, whatever system `clean` runs on
+        self.store = self.tmp / "records" / cargo_rattle.PROVE_CACHE_LEAF
         pkg = self.program()
         self.again(pkg)
         self.assertTrue(self.entries())
-        self.run_in(pkg, "clean", "--release")
+        self.clean(pkg, "--release")
         self.assertTrue(self.entries())
-        self.run_in(pkg, "clean")
+        self.clean(pkg)
         self.assertEqual(self.entries(), [])
 
     def test_another_project_does_not_see_it(self):
@@ -654,6 +655,29 @@ fn main() {
     }
 
 
+def notice(text):
+    """The contract says that the notice starts with 'h' (byte 104)."""
+    return {
+        "Rattle.json": manifest("notice"), ".gitignore": "target/\n",
+        "src/notice.txt": text,
+        "src/main.rt": HEAD + """const NOTICE: &str = include_str!("notice.txt");
+
+#[total]
+pub fn first_byte() -> u8
+    ensures { result ≡ 104 }
+{
+    NOTICE.as_bytes()[0]
+}
+
+#[unconfined]
+fn main() {
+    println!("{} {}", NOTICE, first_byte());
+}
+""",
+        "proofs/Lib.antt": AUTO,
+    }
+
+
 def many(count=60, edit=None, variant=0, per=20):
     """`count` small functions in modules of `per`, as the generator of #16 makes them; function `edit` has a
     line more. Every third of ten calls the one three before it."""
@@ -779,7 +803,7 @@ class Real(unittest.TestCase):
     def prove(self, folder, *extra, cache=True):
         env = dict(os.environ, CARGO_RATTLE_HOME=str(self.home), RATTLE_COMPILER=REAL)
         argv = [sys.executable, str(SCRIPT), "rattle", "prove"] + ([] if cache else ["--no-cache"]) + list(extra)
-        done = subprocess.run(argv, cwd=str(folder), env=env, capture_output=True, text=True, timeout=3000)
+        done = subprocess.run(argv, cwd=str(folder), env=env, capture_output=True, text=True, encoding="utf-8", timeout=3000)
         return done.returncode, done.stderr
 
     def hashes(self, folder, name):
@@ -874,6 +898,9 @@ class Real(unittest.TestCase):
 
     def test_a_changed_constant_makes_the_function_that_rests_on_it_refused(self):
         self.refused_after(constants(), constants(limit="1000"), "constants", "cap")
+
+    def test_a_change_to_the_included_file_alone_can_break_a_contract(self):
+        self.refused_after(notice("hello"), notice("world"), "notice", "first_byte")
 
     def test_a_broken_body_among_many_proved_ones_is_refused(self):
         before = many()

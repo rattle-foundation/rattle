@@ -365,6 +365,37 @@ mod tests {
             assert_eq!(expand_label(&[1; 32], b"key", b"", &mut long), Err(Error::OutputTooLong));
         }
     }
+    /// A file that `wycheproof.py --all` wrote into `WYCHEPROOF_DIR`: the count of its `# total` line and its cases.
+    fn whole_file(name: &str) -> (usize, Vec<Vec<String>>) {
+        let dir = std::env::var("WYCHEPROOF_DIR").expect("set WYCHEPROOF_DIR to the folder that `wycheproof.py --all` wrote");
+        let text = std::fs::read_to_string(format!("{dir}/{name}")).unwrap();
+        let total = text.lines().find_map(|line| line.strip_prefix("# total ")).expect("the total").parse().unwrap();
+        let cases = text.lines().filter(|line| !line.starts_with('#'))
+            .map(|line| line.split(' ').map(|f| if f == "-" { String::new() } else { f.to_owned() }).collect())
+            .collect();
+        (total, cases)
+    }
+
+    #[test]
+    #[ignore]
+    fn the_whole_wycheproof_hkdf_sha256_file_passes() {
+        let (total, cases) = whole_file("hkdf_sha256.txt");
+        for f in &cases {
+            let (id, result) = (&f[0], f[1].as_str());
+            let mut out = vec![0; f[5].parse().unwrap()];
+            let got = expand(&extract(&unhex(&f[3]), &unhex(&f[2])), &unhex(&f[4]), &mut out);
+            match result {
+                "valid" => {
+                    got.expect(id);
+                    assert_eq!(out, unhex(&f[6]), "tc {id}");
+                }
+                "invalid" => assert!(got.is_err(), "tc {id} was accepted"),
+                other => panic!("tc {id}: result {other}"),
+            }
+        }
+        println!("{} HKDF-SHA-256 cases", cases.len());
+        assert_eq!(cases.len(), total);
+    }
 }
 
 /// The test that ties the rustc text of HKDF to the proved one. It is not in `mod tests`, which

@@ -9,6 +9,7 @@ Run: python3 -m unittest discover -s tests -v
 
 import email.message
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -83,7 +84,9 @@ class ConfigTests(unittest.TestCase):
 
         with mock.patch.object(cargo_rattle, "IndexSource", source):
             self.run_in("yank", "http", "0.1.0", "broken", "--owner", "1=me")
-        self.assertEqual(asked, [cargo_rattle.INDEX])
+            # the address of the public index, however it ends, is no other index
+            self.run_in("yank", "http", "0.1.0", "broken", "--owner", "1=me", "--submit", "--index", cargo_rattle.INDEX[:-1])
+        self.assertEqual(asked, [cargo_rattle.INDEX, cargo_rattle.INDEX[:-1]])
 
     def test_the_nearest_file_wins_key_by_key_and_home_is_last(self):
         self.config(self.home, '[alias]\nc = "home"\n')
@@ -122,10 +125,11 @@ class ConfigTests(unittest.TestCase):
                 mock.patch.object(cargo_rattle, "IndexSource", never):
             for argv in (["publish"], ["yank", "secret", "0.1.0", "broken"],
                          ["unyank", "secret", "0.1.0"]):
-                for flag in ([], ["--registry", "mine"]):
+                for flag in ([], ["--registry", "mine"], ["--index", "https://packages.corp.example/index/"]):
                     with self.subTest(argv=argv, flag=flag):
                         self.refused(*argv, *flag, "--submit",
-                                     words=["--submit opens a pull request on", '"mine"',
+                                     words=["--submit opens a pull request on",
+                                            '"https://packages.corp.example/index/"' if "--index" in flag else '"mine"',
                                             "Nothing was sent"])
         self.assertEqual(sorted(os.listdir(self.dir)), [".rattle", "private"])
 
@@ -198,7 +202,7 @@ class ConfigTests(unittest.TestCase):
         self.config(self.dir, '[alias]\nb = ["toolchain", "default", "a&calc"]\n')
         err = self.run_in("b", code=1)[1]
         self.assertIn("cargo rattle toolchain ...", err)
-        self.assertNotIn("calc", err)
+        self.assertNotIn("&calc", err)  # with the `&`: the folder of the test has a random name, once "tmpcalcfqxq"
 
     def test_a_project_alias_is_held_to_its_rules_through_an_alias_of_yours(self):
         self.config(self.home, '[alias]\nt = "toolchain"\np = "publish --submit"\n')
@@ -222,6 +226,15 @@ class ConfigTests(unittest.TestCase):
     def test_an_index_of_a_project_reads_nothing_through_a_link_to_another_computer(self):
         share = "//attacker.invalid/share"
         self.config(self.dir, '[registry]\ndefault = "x"\n[registries.x]\nindex = "idx"\n')
+        (self.dir / "Rattle.json").write_text(json.dumps({
+            "packages": {
+                "tiny": {
+                    "version": "0.1.0",
+                    "url": "https://example.org/tiny-0.1.0.zip",
+                    "sha256": "0" * 64,
+                }
+            }
+        }) + "\n", encoding="utf-8")
         links = ("idx", "idx/packages", "idx/packages/ti", "idx/packages/ti/tiny.json")
         for link in links:
             with self.subTest(link=link):
@@ -234,8 +247,24 @@ class ConfigTests(unittest.TestCase):
                     self.skipTest("no links here: %s" % error)
                 argv = ("search",) if link != links[-1] else ("add", "tiny")
                 self.assertIn("is a link to another computer", self.run_in(*argv, code=1)[1])
+                self.assertIn("is a link to another computer", self.run_in("audit", code=1)[1])
                 if path.is_symlink():
                     path.rmdir() if os.name == "nt" and not link.endswith(".json") else path.unlink()
+
+    def test_a_link_in_an_index_of_a_project_that_leads_nowhere_is_no_package(self):
+        self.index(self.dir / "idx", "http")
+        self.config(self.dir, '[registry]\ndefault = "x"\n[registries.x]\nindex = "idx"\n')
+        for name, to in (("gone", "nothing.json"), ("round", "round.json")):  # to no file, and to itself
+            with self.subTest(name=name):
+                link = self.dir / "idx/packages" / name[:2] / (name + ".json")
+                link.parent.mkdir()
+                try:
+                    os.symlink(to, link)
+                except OSError as error:
+                    self.skipTest("no links here: %s" % error)
+                self.assertEqual(self.run_in("search")[0], 'http = "0.1.0"\n')
+                self.assertIn('the index has no package "%s"' % name, self.run_in("add", name, code=1)[1])
+                link.unlink()
 
     def test_a_project_does_not_replace_your_alias(self):
         self.two_indexes()

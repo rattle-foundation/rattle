@@ -3,7 +3,7 @@
 //! when a path fails.
 
 use crate::verify::{ServerName, TrustAnchor, Verifier, VerifyError, MAX_CANDIDATES};
-use super::verify::{anchor_of, ca, ca_exts, good_server_exts, key, pki, run, server, spki, Pki, NOW};
+use super::verify::{anchor_of, ca, ca_exts, good_server_exts, key, pki, run, server, sign, spki, Pki, NOW};
 use super::*;
 use std::time::Instant;
 
@@ -164,6 +164,29 @@ fn a_critical_name_constraint_of_another_kind_fails_the_chain_whatever_the_names
     };
     assert_eq!(with(true), Err(VerifyError::UnsupportedConstraint));
     assert_eq!(with(false), Ok(()));
+}
+
+#[test]
+fn a_subject_in_an_excluded_directory_subtree_or_with_a_limited_email_address_fails_the_chain() {
+    let root = ca("Root", "Root", &key(1), &key(1), ca_exts(None));
+    let under = |constraint: Vec<u8>, subject: Vec<u8>| {
+        let nc = ext(crate::oid::NAME_CONSTRAINTS, false, &seq(&[&tlv(0xA1, &seq(&[&constraint]))]));
+        let mut exts = ca_exts(Some(0));
+        exts.push(nc);
+        let inter = ca("Inter", "Root", &key(2), &key(1), exts);
+        let mut parts = Parts::new();
+        parts.issuer = name("Inter");
+        parts.subject = subject;
+        parts.exts = Some(good_server_exts());
+        let leaf = sign(&mut parts, &key(2));
+        verify_with(&[anchor_of(&root)], &[], &[leaf, inter]).map(|_| ())
+    };
+    let excluded = tlv(0xA4, &name("example.com"));
+    assert_eq!(under(excluded.clone(), name("EXAMPLE.com")), Err(VerifyError::ConstraintViolated));
+    assert_eq!(under(excluded, name("other.com")), Ok(()));
+    let address = seq(&[&oid_el(crate::oid::EMAIL_ADDRESS), &tlv(0x16, b"a@corp.example")]);
+    let with_address = seq(&[&set(&[&address])]);
+    assert_eq!(under(tlv(0x81, b"corp.example"), with_address), Err(VerifyError::UnsupportedConstraint));
 }
 
 #[test]

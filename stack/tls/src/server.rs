@@ -122,6 +122,19 @@ pub fn write_hello_retry_request(
     handshake::write_message(handshake_types::SERVER_HELLO, &body)
 }
 
+/// How the `random` of a server ends that selects an older version than it speaks (section 4.2.3): TLS 1.2, where it
+/// speaks 1.3, and anything older, where it speaks 1.2 or 1.3.
+const DOWNGRADE: [&[u8; 8]; 2] = [b"DOWNGRD\x01", b"DOWNGRD\x00"];
+
+/// The refusal of a ServerHello of TLS 1.2 or an older version. If the end of its `random` says that the server speaks
+/// a newer one, then the server did not get the hello that the client sent: `illegal_parameter`.
+fn older_version(random: &[u8]) -> Error {
+    if DOWNGRADE.iter().any(|end| random.ends_with(*end)) {
+        return Error::illegal("the server selected an older version than it speaks");
+    }
+    Error::new(AlertDescription::ProtocolVersion, "the server selected TLS 1.2 or an older version")
+}
+
 /// The key share that a server sends, by the kind of hello.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerKeyShare<'a> {
@@ -138,7 +151,7 @@ pub struct ServerHello<'a> {
     pub legacy_session_id_echo: &'a [u8],
     pub cipher_suite: u16,
     pub extensions: Extensions<'a>,
-    /// From `supported_versions`.
+    /// From `supported_versions`: TLS 1.3, since `parse` takes no other.
     pub selected_version: u16,
     pub key_share: Option<ServerKeyShare<'a>>,
     pub pre_shared_key: Option<u16>,
@@ -159,37 +172,57 @@ impl<'a> ServerHello<'a> {
         ServerHello::parse(body)
     }
 
-    /// Reads the body. Alerts as for a client that receives it: a
-    /// `legacy_version` other than 0x0303 is `protocol_version`; a compression
-    /// method other than 0 is `illegal_parameter`; a missing
-    /// `supported_versions` is `missing_extension`; an extension that a
-    /// ServerHello cannot have is `unsupported_extension` (sections 4.2.3,
-    /// 4.2.4 and 4.3).
+    /// Reads the body. Alerts as for a client that receives it (sections 4.2.3,
+    /// 4.2.4 and 4.3). The version is judged first, by `supported_versions`:
+    /// another than TLS 1.3 is `illegal_parameter`; a hello that names none is
+    /// of TLS 1.2 or older, `protocol_version`, or `illegal_parameter` if its
+    /// `random` says that the server speaks TLS 1.3; a retry request that names
+    /// none is `missing_extension`. A hello of TLS 1.3 with a `legacy_version`
+    /// other than 0x0303 is `protocol_version` (section 4.2.3). A compression
+    /// method other than 0 is `illegal_parameter`, and so is an extension of
+    /// another message; one that this crate does not know is
+    /// `unsupported_extension`.
     pub fn parse(body: &'a [u8]) -> Result<ServerHello<'a>> {
         let mut r = Reader::new(body);
-        if r.u16()? != TLS_1_2 {
-            return Err(Error::new(AlertDescription::ProtocolVersion, "legacy_version is not 0x0303"));
-        }
+        let legacy_version = r.u16()?;
         let random = r.take(32)?;
         let legacy_session_id_echo = r.vec8()?;
         if legacy_session_id_echo.len() > 32 {
             return Err(Error::decode("a legacy_session_id_echo over 32 bytes"));
         }
         let cipher_suite = r.u16()?;
-        if r.u8()? != 0 {
-            return Err(Error::illegal("a compression method other than 0"));
-        }
-        let extensions = Extensions::read(&mut r)?;
+        let compression = r.u8()?;
+        // (TLS 1.2 may leave out the whole block)
+        let extensions = if r.is_empty() { Extensions::parse(&[])? } else { Extensions::read(&mut r)? };
         r.finish()?;
         let is_retry = random == HELLO_RETRY_REQUEST_RANDOM;
 
-        let mut selected_version = None;
+        // Section 4.3.1: the version comes before the rest, which is read by the rules of TLS 1.3.
+        let selected_version = match extensions.get(types::SUPPORTED_VERSIONS) {
+            Some(data) => extension::parse_selected_version(data)?,
+            None if is_retry => {
+                return Err(Error::new(
+                    AlertDescription::MissingExtension,
+                    "no supported_versions in a HelloRetryRequest",
+                ));
+            }
+            None => return Err(older_version(random)),
+        };
+        if selected_version != TLS_1_3 {
+            return Err(Error::illegal("the server selected a version that was not offered"));
+        }
+        if legacy_version != TLS_1_2 {
+            return Err(Error::new(AlertDescription::ProtocolVersion, "legacy_version is not 0x0303"));
+        }
+        if compression != 0 {
+            return Err(Error::illegal("a compression method other than 0"));
+        }
         let mut key_share = None;
         let mut pre_shared_key = None;
         let mut cookie = None;
         for e in extensions.iter() {
             match e.kind {
-                types::SUPPORTED_VERSIONS => selected_version = Some(extension::parse_selected_version(e.data)?),
+                types::SUPPORTED_VERSIONS => {}
                 types::KEY_SHARE if is_retry => {
                     key_share = Some(ServerKeyShare::Group(extension::parse_key_share_retry(e.data)?))
                 }
@@ -198,16 +231,9 @@ impl<'a> ServerHello<'a> {
                     pre_shared_key = Some(extension::parse_selected_version(e.data)?)
                 }
                 types::COOKIE if is_retry => cookie = Some(extension::parse_cookie(e.data)?),
-                _ => {
-                    return Err(Error::new(
-                        AlertDescription::UnsupportedExtension,
-                        "an extension a ServerHello cannot have",
-                    ));
-                }
+                kind => return Err(extension::out_of_place(kind, "an extension a ServerHello cannot have")),
             }
         }
-        let selected_version = selected_version
-            .ok_or_else(|| Error::new(AlertDescription::MissingExtension, "no supported_versions in a ServerHello"))?;
         Ok(ServerHello {
             random,
             legacy_session_id_echo,
@@ -484,21 +510,34 @@ mod tests {
         let at = compression.len() - VERSIONS.len() - 3;
         compression[at] = 1;
         assert_eq!(ServerHello::parse(&compression).unwrap_err().alert(), A::IllegalParameter);
-        // no supported_versions
+        // no supported_versions, so an older version: whatever else is there, in an empty block, and with no block
         let other = [0u8, 41, 0, 2, 0, 0];
-        assert_eq!(ServerHello::parse(&server_hello(&[], &other)).unwrap_err().alert(), A::MissingExtension);
-        assert_eq!(ServerHello::parse(&server_hello(&[], &[])).unwrap_err().alert(), A::MissingExtension);
-        // an extension that a ServerHello cannot carry
+        assert_eq!(ServerHello::parse(&server_hello(&[], &other)).unwrap_err().alert(), A::ProtocolVersion);
+        assert_eq!(ServerHello::parse(&server_hello(&[], &[])).unwrap_err().alert(), A::ProtocolVersion);
+        let mut none = server_hello(&[], &[]);
+        none.truncate(none.len() - 2);
+        assert_eq!(ServerHello::parse(&none).unwrap_err().alert(), A::ProtocolVersion);
+        // of TLS 1.1 from a server that speaks TLS 1.3
+        none[1] = 2;
+        none[26..34].copy_from_slice(b"DOWNGRD\x00");
+        assert_eq!(ServerHello::parse(&none).unwrap_err().alert(), A::IllegalParameter);
+        // a retry request is of TLS 1.3 by its random
+        let mut retry = server_hello(&[], &[]);
+        retry[2..34].copy_from_slice(&HELLO_RETRY_REQUEST_RANDOM);
+        assert_eq!(ServerHello::parse(&retry).unwrap_err().alert(), A::MissingExtension);
+        // an extension that a ServerHello cannot carry: one that nobody knows, and one of another message
+        let unknown = [&[0xfau8, 0xfa, 0, 0][..], &VERSIONS].concat();
+        assert_eq!(ServerHello::parse(&server_hello(&[], &unknown)).unwrap_err().alert(), A::UnsupportedExtension);
         let sni = [&[0u8, 0, 0, 0][..], &VERSIONS].concat();
-        assert_eq!(ServerHello::parse(&server_hello(&[], &sni)).unwrap_err().alert(), A::UnsupportedExtension);
+        assert_eq!(ServerHello::parse(&server_hello(&[], &sni)).unwrap_err().alert(), A::IllegalParameter);
         // a cookie only in a HelloRetryRequest
         let cookie = [&[0u8, 44, 0, 3, 0, 1, 7][..], &VERSIONS].concat();
-        assert_eq!(ServerHello::parse(&server_hello(&[], &cookie)).unwrap_err().alert(), A::UnsupportedExtension);
+        assert_eq!(ServerHello::parse(&server_hello(&[], &cookie)).unwrap_err().alert(), A::IllegalParameter);
         // in a retry request a psk is not allowed
         let psk = [&[0u8, 41, 0, 2, 0, 0][..], &VERSIONS].concat();
         let mut body = server_hello(&[], &psk);
         body[2..34].copy_from_slice(&HELLO_RETRY_REQUEST_RANDOM);
-        assert_eq!(ServerHello::parse(&body).unwrap_err().alert(), A::UnsupportedExtension);
+        assert_eq!(ServerHello::parse(&body).unwrap_err().alert(), A::IllegalParameter);
         // a type twice
         let twice = [&VERSIONS[..], &VERSIONS].concat();
         assert_eq!(ServerHello::parse(&server_hello(&[], &twice)).unwrap_err().alert(), A::IllegalParameter);
@@ -513,6 +552,31 @@ mod tests {
         // the selected version is two bytes
         let long_version = [0u8, 43, 0, 3, 3, 4, 0];
         assert!(ServerHello::parse(&server_hello(&[], &long_version)).is_err());
+    }
+
+    #[test]
+    fn the_version_of_a_server_hello_is_that_of_supported_versions_and_is_judged_before_the_rest() {
+        let tls_1_2 = [0u8, 43, 0, 2, 3, 3];
+        // (`renegotiation_info`, which TLS 1.3 does not have)
+        let and_more = [&tls_1_2[..], &[0xff, 1, 0, 1, 0]].concat();
+        for (legacy_version, end_of_random, compression, extensions, alert) in [
+            // a version that was not offered (section 4.3.1), whatever else is there
+            ([3, 3], [7; 8], 0, &tls_1_2[..], A::IllegalParameter),
+            ([3, 3], [7; 8], 0, &and_more, A::IllegalParameter),
+            ([3, 2], [7; 8], 0, &and_more, A::IllegalParameter),
+            // TLS 1.3 with another legacy_version (section 4.2.3), also with the random of a downgrade
+            ([3, 2], [7; 8], 0, &VERSIONS, A::ProtocolVersion),
+            ([3, 2], *b"DOWNGRD\x01", 0, &VERSIONS, A::ProtocolVersion),
+            // an older version that also compresses
+            ([3, 3], [7; 8], 1, &[], A::ProtocolVersion),
+        ] {
+            let mut body = server_hello(&[], extensions);
+            body[..2].copy_from_slice(&legacy_version);
+            body[26..34].copy_from_slice(&end_of_random);
+            body[37] = compression;
+            let error = ServerHello::parse(&body).map(|hello| hello.selected_version).unwrap_err();
+            assert_eq!(error.alert(), alert, "{legacy_version:?} {extensions:?}: {}", error.reason());
+        }
     }
 
     #[test]

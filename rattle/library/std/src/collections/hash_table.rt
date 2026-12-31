@@ -106,6 +106,7 @@ impl HashTable {
     #[inline(always)]
     pub(crate) fn room(&self) -> usize
         ensures { result ≡ self.now.capacity - self.now.len }
+        ensures fits { self.now.len + result < 2 ^ usize_bits }
     {
         if self.block.is_none() {
             return 0;

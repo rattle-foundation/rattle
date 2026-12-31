@@ -1,0 +1,298 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the proofs of the AES-128-GCM records take from the AEAD, proved from the specification of //gcm (FIPS 197 and
+-- SP 800-38D), so that they have no premise: under a 16 byte key, counter mode applied twice gives the input back and
+-- keeps the length, a tag is 16 bytes, what is sealed opens, and only what sealing makes opens.
+
+from Prim.Native.Nat use bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.gcm.specs use aes_encrypt, be_bytes, be_num, ghash_blocks, ghash_input, hash_key, block, bytes_eq, counter_block, full_rounds, gcm_open, gcm_seal, gcm_tag, gctr, gctr_blocks, ghash, key_words, next_word, rcon, rot_word, round_key, rounds_of, shift_rows, sub_bytes, sub_word, xor_bytes
+from Rattle.tls.specs use header, nonce, seal_record_aes128_gcm
+from RattleGenerated.Prelude use None, Some
+from native.Bits use bit_xor_cancel_right
+from native.List use drop, take, length, drop-append_of_le, drop_left, length-append, length-drop, length-take, length-take_of_le, take-add, take-append-drop, take_left, take_of_length-le
+from std.List use List, [], ◌++◌, ◌∷◌, append-nil, append_assoc
+from std.Logic use inl, inr, ◌⊎◌
+from std.Bool use Bool, cond, false, true
+from native.Bool use eqb, ltb
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- XOR of two byte strings
+
+pub xor_len : (a e : List ℕ) → length a ≤ length e → length (xor_bytes a e) ≡ length a
+xor_len [] [] h = refl
+xor_len [] (y ∷ e) h = refl
+xor_len (x ∷ a) [] h = absurd (omega only h)
+xor_len (x ∷ a) (y ∷ e) h = omega (xor_len a e (omega only h))
+
+pub xor_twice : (a e : List ℕ) → length a ≤ length e → xor_bytes (xor_bytes a e) e ≡ a
+xor_twice [] [] h = refl
+xor_twice [] (y ∷ e) h = refl
+xor_twice (x ∷ a) [] h = absurd (omega only h)
+xor_twice (x ∷ a) (y ∷ e) h = rw (bit_xor_cancel_right x y, xor_twice a e (omega only h)) refl
+
+-- ---- Lengths: a block of AES under a 16 byte key has 16 bytes, whatever block goes in
+
+pub xor_len16 : (a e : List ℕ) → length a ≡ 16 → length e ≡ 16 → length (xor_bytes a e) ≡ 16
+xor_len16 a e ha he = xor_len a e (omega only (ha, he)) ∙ ha
+
+pub xor_len16_4 : (a e : List ℕ) → length a ≡ 4 → length e ≡ 4 → length (xor_bytes a e) ≡ 4
+xor_len16_4 a e ha he = xor_len a e (omega only (ha, he)) ∙ ha
+
+-- The key schedule of AES-128 (FIPS 197, 5.2) has 4 bytes a word.
+pub sub_len : (w : List ℕ) → length (sub_bytes w) ≡ length w
+sub_len [] = refl
+sub_len (a ∷ w) = omega (sub_len w)
+
+pub word_len : (ws : List ℕ) (i : ℕ) → length ws ≡ 4 * i → 4 ≤ i → length (next_word ws 4 i) ≡ 4
+unfolding next_word
+word_len ws i hl h =
+    let prev : List ℕ = take 4 (drop (4 * (i - 1)) ws) in
+    let lp : length prev ≡ 4 = length-take_of_le 4 (drop (4 * (i - 1)) ws) (omega only (length-drop (4 * (i - 1)) ws, hl, h)) in
+    let old : length (take 4 (drop (4 * (i - 4)) ws)) ≡ 4 =
+        length-take_of_le 4 (drop (4 * (i - 4)) ws) (omega only (length-drop (4 * (i - 4)) ws, hl, h)) in
+    let turned : length (xor_bytes (sub_word (rot_word prev)) (rcon (i / 4))) ≡ 4 =
+        xor_len16_4 (sub_word (rot_word prev)) (rcon (i / 4)) (sub_len (rot_word prev)) refl in
+    let temp : length (cond (eqb (i % 4) 0) (xor_bytes (sub_word (rot_word prev)) (rcon (i / 4))) prev) ≡ 4 =
+        elim (eqb (i % 4) 0) as (λ c. length (cond c (xor_bytes (sub_word (rot_word prev)) (rcon (i / 4))) prev) ≡ 4)
+          [ true ↦ turned | false ↦ lp ] in
+    xor_len16_4 (take 4 (drop (4 * (i - 4)) ws)) _ old temp
+
+pub schedule_len : (key : List ℕ) (i : ℕ) → length key ≡ 16 → length (key_words key 4 i) ≡ 4 * i
+schedule_len key zero h = refl
+schedule_len key (suc i) h =
+    let ws : List ℕ = key_words key 4 i in
+    let ih : length ws ≡ 4 * i = schedule_len key i h in
+    let hw : length (cond (ltb i 4) (take 4 (drop (4 * i) key)) (next_word ws 4 i)) ≡ 4 =
+        elim (ltb i 4) as (λ c. ltb i 4 ≡ c → length (cond c (take 4 (drop (4 * i) key)) (next_word ws 4 i)) ≡ 4)
+          [ true ↦ λ e. length-take_of_le 4 (drop (4 * i) key) (grind_qf only (e, h, length-drop (4 * i) key))
+          | false ↦ λ e. word_len ws i ih (grind_qf only (e)) ] refl in
+    length-append ws (cond (ltb i 4) (take 4 (drop (4 * i) key)) (next_word ws 4 i)) ∙ grind_qf only (ih, hw)
+
+pub round10_len : (key : List ℕ) → length key ≡ 16 → length (round_key (key_words key 4 44) 10) ≡ 16
+unfolding round_key
+round10_len key h =
+    let w : length (key_words key 4 44) ≡ 4 * 44 = schedule_len key 44 h in
+    omega only (w, length-take 16 (drop 160 (key_words key 4 44)), length-drop 160 (key_words key 4 44))
+
+-- The last round: ShiftRows gives 16 bytes, and they are XORed with a round key.
+pub last_round_len : (s k : List ℕ) → length k ≡ 16 → length (xor_bytes (shift_rows s) k) ≡ 16
+last_round_len s k h = xor_len16 (shift_rows s) k refl h
+
+pub aes_len : (key input : List ℕ) → length key ≡ 16 → length (aes_encrypt key input) ≡ 16
+unfolding aes_encrypt
+aes_len key input h =
+    let words : List ℕ = key_words key (length key / 4) (4 * (rounds_of key + 1)) in
+    let start : List ℕ = xor_bytes input (round_key words 0) in
+    let k10 : length (round_key words (rounds_of key)) ≡ 16 =
+        ap (λ l. length (round_key (key_words key (l / 4) (4 * (l / 4 + 6 + 1))) (l / 4 + 6))) h ∙ round10_len key h in
+    last_round_len (sub_bytes (full_rounds words start (rounds_of key - 1))) (round_key words (rounds_of key)) k10
+
+pub be_len : (count n : ℕ) → length (be_bytes count n) ≡ count
+be_len zero n = refl
+be_len (suc count) n = omega (be_len count n)
+
+-- ---- Counter mode
+
+pub block_len : (x : List ℕ) (j : ℕ) → length (block x j) ≡ min 16 (length x - 16 * j)
+block_len x j = length-take 16 (drop (16 * j) x) ∙ ap (λ n. min 16 n) (length-drop (16 * j) x)
+
+pub block_short : (x : List ℕ) (j : ℕ) → length (block x j) ≤ 16
+block_short x j = omega only (block_len x j)
+
+pub gctr_blocks_len : (key nonce : List ℕ) (i : ℕ) (x : List ℕ) (j : ℕ) → length key ≡ 16
+    → length (gctr_blocks key nonce i x j) ≡ min (16 * j) (length x)
+gctr_blocks_len key nonce i x zero h = omega
+gctr_blocks_len key nonce i x (suc j) h =
+    let e = aes_encrypt key (counter_block nonce (i + j)) in
+    let le : length e ≡ 16 = aes_len key _ h in
+    let lx : length (xor_bytes (block x j) e) ≡ length (block x j) = xor_len (block x j) e (omega only (block_short x j, le)) in
+    omega only (length-append (gctr_blocks key nonce i x j) (xor_bytes (block x j) e), gctr_blocks_len key nonce i x j h, lx, block_len x j)
+
+-- The first j blocks are the front of any longer run.
+pub gctr_prefix : (key nonce : List ℕ) (i : ℕ) (x : List ℕ) (j d : ℕ)
+    → (rest : List ℕ) × (gctr_blocks key nonce i x (d + j) ≡ gctr_blocks key nonce i x j ++ rest)
+gctr_prefix key nonce i x j zero =
+    let z : zero + j ≡ j = omega in
+    ([], ap (gctr_blocks key nonce i x) z ∙ sym (append-nil (gctr_blocks key nonce i x j)))
+gctr_prefix key nonce i x j (suc d) =
+    let ih = gctr_prefix key nonce i x j d in
+    let s : suc d + j ≡ suc (d + j) = omega in
+    let more = xor_bytes (block x (d + j)) (aes_encrypt key (counter_block nonce (i + (d + j)))) in
+    ( ih.0 ++ more,
+      ap (gctr_blocks key nonce i x) s ∙ ap (λ l. l ++ more) ih.1 ∙ append_assoc (gctr_blocks key nonce i x j) ih.0 more )
+
+pub length_zero : (l : List ℕ) → length l ≡ 0 → l ≡ []
+length_zero [] h = refl
+length_zero (x ∷ l) h = absurd (omega only h)
+
+-- Block j of what m blocks of the input give is block j of the input XORed with the keystream.
+pub gctr_block_of : (key nonce : List ℕ) (i : ℕ) (x : List ℕ) (m j : ℕ) → length key ≡ 16
+    → suc j ≤ m → 16 * j < length x
+    → block (gctr_blocks key nonce i x m) j ≡ xor_bytes (block x j) (aes_encrypt key (counter_block nonce (i + j)))
+gctr_block_of key nonce i x m j h hm hx =
+    let e = aes_encrypt key (counter_block nonce (i + j)) in
+    let le : length e ≡ 16 = aes_len key _ h in
+    let B = xor_bytes (block x j) e in
+    let lB : length B ≡ min 16 (length x - 16 * j) =
+        xor_len (block x j) e (omega only (block_short x j, le)) ∙ block_len x j in
+    let front = gctr_blocks key nonce i x j in
+    let lf : length front ≡ 16 * j = omega only (gctr_blocks_len key nonce i x j h, hx) in
+    let pre = gctr_prefix key nonce i x (suc j) (m - suc j) in
+    let back : (m - suc j) + suc j ≡ m = omega only hm in
+    let split : gctr_blocks key nonce i x m ≡ front ++ (B ++ pre.0) =
+        sym (ap (gctr_blocks key nonce i x) back) ∙ pre.1 ∙ append_assoc front B pre.0 in
+    let dr : drop (16 * j) (gctr_blocks key nonce i x m) ≡ B ++ pre.0 =
+        ap (drop (16 * j)) split ∙ sym (ap (λ n. drop n (front ++ (B ++ pre.0))) lf) ∙ drop_left front (B ++ pre.0) in
+    let tk : take 16 (B ++ pre.0) ≡ B =
+        let cases : (16 * j + 16 ≤ length x) ⊎ (length x < 16 * j + 16) = omega in
+        elim cases [
+          | inl full ↦
+              let l16 : length B ≡ 16 = omega only (lB, full) in
+              sym (ap (λ n. take n (B ++ pre.0)) l16) ∙ take_left B pre.0
+          | inr last ↦
+              let whole : length (gctr_blocks key nonce i x m) ≡ length x =
+                  omega only (gctr_blocks_len key nonce i x m h, hm, last) in
+              let parts : length (front ++ (B ++ pre.0)) ≡ length front + (length B + length pre.0) =
+                  length-append front (B ++ pre.0) ∙ ap (λ n. length front + n) (length-append B pre.0) in
+              let none : length pre.0 ≡ 0 = omega only (ap length split, parts, whole, lf, lB, hx, last) in
+              let nil : pre.0 ≡ [] = length_zero pre.0 none in
+              ap (λ r. take 16 (B ++ r)) nil ∙ ap (take 16) (append-nil B) ∙ take_of_length-le B {i = 16} (omega only (lB))
+        ] in
+    ap (take 16) dr ∙ tk
+
+-- Counter mode over its own output gives the front of the input back, block by block.
+pub gctr_back : (key nonce : List ℕ) (i : ℕ) (x : List ℕ) (m j : ℕ) → length key ≡ 16
+    → j ≤ m → 16 * m < length x + 16
+    → gctr_blocks key nonce i (gctr_blocks key nonce i x m) j ≡ take (16 * j) x
+gctr_back key nonce i x m zero h hm hx =
+    let z : 16 * zero ≡ zero = omega in
+    sym (ap (λ n. take n x) z)
+gctr_back key nonce i x m (suc j) h hm hx =
+    let y = gctr_blocks key nonce i x m in
+    let e = aes_encrypt key (counter_block nonce (i + j)) in
+    let le : length e ≡ 16 = aes_len key _ h in
+    let inside : 16 * j < length x = omega only (hm, hx) in
+    let by : block y j ≡ xor_bytes (block x j) e = gctr_block_of key nonce i x m j h hm inside in
+    let undo : xor_bytes (block y j) e ≡ block x j =
+        ap (λ b. xor_bytes b e) by ∙ xor_twice (block x j) e (omega only (block_short x j, le)) in
+    let ih = gctr_back key nonce i x m j h (omega only hm) hx in
+    let s : 16 * suc j ≡ 16 * j + 16 = omega in
+    ap (λ l. l ++ xor_bytes (block y j) e) ih ∙ ap (λ b. take (16 * j) x ++ b) undo
+    ∙ sym (ap (λ n. take n x) s ∙ take-add (16 * j) 16 x)
+
+pub gctr_len : (key nonce : List ℕ) (i : ℕ) (x : List ℕ) → length key ≡ 16 → length (gctr key nonce i x) ≡ length x
+unfolding gctr
+gctr_len key nonce i x h =
+    let m = (length x + 15) / 16 in
+    let covers : length x ≤ 16 * m = omega in
+    omega only (gctr_blocks_len key nonce i x m h, covers)
+
+pub gctr_twice : (key nonce : List ℕ) (i : ℕ) (x : List ℕ) → length key ≡ 16
+    → gctr key nonce i (gctr key nonce i x) ≡ x
+unfolding gctr
+gctr_twice key nonce i x h =
+    let m = (length x + 15) / 16 in
+    let covers : length x ≤ 16 * m = omega in
+    let tight : 16 * m < length x + 16 = omega in
+    let same : length (gctr_blocks key nonce i x m) ≡ length x = omega only (gctr_blocks_len key nonce i x m h, covers) in
+    ap (λ n. gctr_blocks key nonce i (gctr_blocks key nonce i x m) ((n + 15) / 16)) same
+    ∙ gctr_back key nonce i x m m h omega tight
+    ∙ take_of_length-le x {i = 16 * m} covers
+
+-- ---- The tag and the two directions
+
+pub ghash_len : (h aad c : List ℕ) → length (ghash h aad c) ≡ 16
+unfolding ghash
+ghash_len h aad c =
+    let x : List ℕ = ghash_input aad c in
+    be_len 16 (ghash_blocks (be_num h) x (length x / 16))
+
+pub tag_len : (key nonce aad c : List ℕ) → length key ≡ 16 → length (gcm_tag key nonce aad c) ≡ 16
+unfolding gcm_tag
+tag_len key nonce aad c h = gctr_len key nonce 1 (ghash (hash_key key) aad c) h ∙ ghash_len (hash_key key) aad c
+
+pub bytes_same : (x : List ℕ) → bytes_eq x x ≡ true
+bytes_same [] = refl
+bytes_same (a ∷ x) = grind_qf (bytes_same x)
+
+pub bytes_true : (x y : List ℕ) → bytes_eq x y ≡ true → x ≡ y
+bytes_true [] [] h = refl
+bytes_true [] (b ∷ y) h = grind_qf
+bytes_true (a ∷ x) [] h = grind_qf
+bytes_true (a ∷ x) (b ∷ y) h = grind_qf (bytes_true x y)
+
+pub open_parts : (key nonce aad s p : List ℕ) → gcm_open key nonce aad s ≡ Some p
+    → (16 ≤ length s) × (bytes_eq (drop (length s - 16) s) (gcm_tag key nonce aad (take (length s - 16) s)) ≡ true)
+    × (p ≡ gctr key nonce 2 (take (length s - 16) s))
+open_parts key nonce aad s p h = grind_qf
+
+pub open_of : (key nonce aad s : List ℕ) → 16 ≤ length s
+    → bytes_eq (drop (length s - 16) s) (gcm_tag key nonce aad (take (length s - 16) s)) ≡ true
+    → gcm_open key nonce aad s ≡ Some (gctr key nonce 2 (take (length s - 16) s))
+open_of key nonce aad s h1 h2 = grind_qf
+
+pub sealed_len : (key nonce aad p : List ℕ) → length key ≡ 16 → length (gcm_seal key nonce aad p) ≡ length p + 16
+unfolding gcm_seal
+sealed_len key nonce aad p h =
+    let c = gctr key nonce 2 p in
+    omega only (length-append c (gcm_tag key nonce aad c), tag_len key nonce aad c h, gctr_len key nonce 2 p h)
+
+-- What is sealed opens.
+pub open_sealed : (key nonce aad p : List ℕ) → length key ≡ 16
+    → gcm_open key nonce aad (gcm_seal key nonce aad p) ≡ Some p
+unfolding gcm_seal
+open_sealed key nonce aad p h =
+    let c = gctr key nonce 2 p in
+    let t = gcm_tag key nonce aad c in
+    let s = c ++ t in
+    let n : length s - 16 ≡ length c = omega only (length-append c t, tag_len key nonce aad c h) in
+    let front : take (length s - 16) s ≡ c = ap (λ k. take k s) n ∙ take_left c t in
+    let back : drop (length s - 16) s ≡ t = ap (λ k. drop k s) n ∙ drop_left c t in
+    let ok : bytes_eq (drop (length s - 16) s) (gcm_tag key nonce aad (take (length s - 16) s)) ≡ true =
+        ap (λ d. bytes_eq d (gcm_tag key nonce aad (take (length s - 16) s))) back
+        ∙ ap (λ f. bytes_eq t (gcm_tag key nonce aad f)) front ∙ bytes_same t in
+    open_of key nonce aad s (omega only (length-append c t, tag_len key nonce aad c h)) ok
+    ∙ ap (λ f. Some (gctr key nonce 2 f)) front ∙ ap Some (gctr_twice key nonce 2 p h)
+
+-- Only what sealing makes opens.
+pub only_sealed : (key nonce aad s p : List ℕ) → length key ≡ 16 → gcm_open key nonce aad s ≡ Some p
+    → (16 ≤ length s) × (length p ≡ length s - 16) × (s ≡ gcm_seal key nonce aad p)
+unfolding gcm_seal
+only_sealed key nonce aad s p h opens =
+    let parts = open_parts key nonce aad s p opens in
+    let c = take (length s - 16) s in
+    let lc : length c ≡ length s - 16 = omega only (length-take (length s - 16) s) in
+    let lp : length p ≡ length s - 16 = ap length parts.2 ∙ gctr_len key nonce 2 c h ∙ lc in
+    let again : gctr key nonce 2 p ≡ c = ap (gctr key nonce 2) parts.2 ∙ gctr_twice key nonce 2 c h in
+    let tag : drop (length s - 16) s ≡ gcm_tag key nonce aad c = bytes_true _ _ parts.1 in
+    let whole : s ≡ c ++ gcm_tag key nonce aad c =
+        sym (take-append-drop (length s - 16) s) ∙ ap (λ t. c ++ t) tag in
+    ( parts.0, lp, whole ∙ sym (ap (λ d. d ++ gcm_tag key nonce aad d) again) )
+
+-- ---- A sealed record, taken apart and put together
+
+-- A record that the sealer made: its header, the length of its body, and it opens to what went in.
+pub record_taken_apart : (key iv : List ℕ) (a b n : ℕ) (i : List ℕ) → length key ≡ 16
+    → (take 5 (seal_record_aes128_gcm key iv [ a, b ] n i) ≡ header [ a, b ] (length i + 16))
+    × (length (drop 5 (seal_record_aes128_gcm key iv [ a, b ] n i)) ≡ length i + 16)
+    × (gcm_open key (nonce iv n) (take 5 (seal_record_aes128_gcm key iv [ a, b ] n i))
+          (drop 5 (seal_record_aes128_gcm key iv [ a, b ] n i)) ≡ Some i)
+unfolding seal_record_aes128_gcm header
+record_taken_apart key iv a b n i h =
+    ( refl, sealed_len key (nonce iv n) (header [ a, b ] (length i + 16)) i h,
+      open_sealed key (nonce iv n) (header [ a, b ] (length i + 16)) i h )
+
+-- A record with the right tag is the one that sealing its plaintext makes.
+pub record_put_together : (key iv : List ℕ) (r0 r1 r2 r3 r4 n : ℕ) (body p : List ℕ) → length key ≡ 16
+    → r0 ≡ 23 → r4 < 256 → r3 * 256 + r4 ≡ length body
+    → gcm_open key (nonce iv n) [ r0, r1, r2, r3, r4 ] body ≡ Some p
+    → r0 ∷ r1 ∷ r2 ∷ r3 ∷ r4 ∷ body ≡ seal_record_aes128_gcm key iv [ r1, r2 ] n p
+unfolding seal_record_aes128_gcm header
+record_put_together key iv r0 r1 r2 r3 r4 n body p h e0 lt4 len opens =
+    let o = only_sealed key (nonce iv n) [ r0, r1, r2, r3, r4 ] body p h opens in
+    let d3 : (length p + 16) / 256 ≡ r3 = omega only (o.0, o.1, len, lt4) in
+    let d4 : (length p + 16) % 256 ≡ r4 = omega only (o.0, o.1, len, lt4) in
+    let hd : header [ r1, r2 ] (length p + 16) ≡ [ r0, r1, r2, r3, r4 ] = rw (d3, d4, ← e0) refl in
+    ap (λ t. r0 ∷ r1 ∷ r2 ∷ r3 ∷ r4 ∷ t) o.2
+    ∙ sym (ap (λ x. x ++ gcm_seal key (nonce iv n) x p) hd)

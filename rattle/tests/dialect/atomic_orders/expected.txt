@@ -1,0 +1,22 @@
+load Relaxed: 1 false
+exchange: Ok(1)
+exchange: Err(2)
+update: Ok(2)
+load Acquire: 3 false
+exchange: Err(3)
+exchange: Ok(3)
+update: Err(4)
+load SeqCst: 4 false
+exchange: Err(4)
+exchange: Err(4)
+update: Err(4)
+store Relaxed: true 7
+store Release: false 7
+store SeqCst: true 7
+both Relaxed: 7 8
+both Release: 9 10
+both Acquire: 9 10
+both AcqRel: 9 10
+both SeqCst: 9 10
+pointer: 2
+by its path: 5

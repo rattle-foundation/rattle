@@ -785,3 +785,32 @@ fn accepting_any_audience_has_to_be_asked_for_by_name() {
     assert_eq!(read(KEY_A, r#"{"aud":"web","exp":10}"#), Err(Failure::Expired));
     assert_eq!(read(KEY_A, r#"{"aud":"web"}"#), Err(Failure::Invalid));
 }
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::base32::NotCanonical), "not canonical base32");
+    assert_eq!(text(crate::bearer::Refused::Missing), "the request has no Authorization field");
+    assert_eq!(text(crate::bearer::Error::InvalidToken), "the token is not valid");
+    assert_eq!(text(crate::discovery::Refused::Issuer), "the discovery document is about another issuer");
+    assert_eq!(text(crate::id_token::Failure::Expired), "the ID token has expired");
+    assert_eq!(text(crate::jwk::SetError::TooLarge), "the key set is too large");
+    assert_eq!(text(crate::jwk::SignatureError::BadSignature), "the signature does not match the key");
+    assert_eq!(text(crate::oauth::Refused::TooLong), "a value is longer than its limit");
+    assert_eq!(text(crate::oauth::RedirectRefused::State), "the state of the redirect does not match");
+    assert_eq!(text(crate::oauth::ReadRefused::Json), "the answer is not a JSON object");
+    assert_eq!(text(crate::oauth::OAuthError { error: "invalid_grant".to_string(), description: Some("secret".to_string()), uri: None }), "the authorization server refused: invalid_grant");
+    assert_eq!(text(crate::oauth::OAuthError { error: "Bearer s3cret".to_string(), description: None, uri: None }), "the authorization server refused the request");
+    assert_eq!(text(crate::otp::Refused::Digits), "the number of digits is out of range");
+    assert_eq!(text(crate::password::Refused::Salt), "the salt is too short or too long");
+    assert_eq!(text(crate::recovery::Refused::Code), "the text is not a recovery code");
+    assert_eq!(text(crate::token::KeyError::TooShort(1)), "key number 1 is too short");
+    assert_eq!(text(crate::token::IssueError::Time), "the token would expire too far in the future");
+    assert_eq!(text(crate::token::Failure::Expired), "the token has expired");
+}

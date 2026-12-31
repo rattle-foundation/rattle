@@ -1,14 +1,19 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Fields ⦃this_target : ThisTarget⦄ where
 
-from Rattle.head.crate.needs use field_line-returns-goal, field_lines-returns-goal, field_lines-returns-then-crlf_at-goal
-from Rattle.head.specs.FieldLines use fields_of, fields_of_append, lines_done, lines_more, prepend
-from Rattle.head.specs.FieldLine use field_line_of, field_of
+from Rattle.head.crate.needs use
+    field_line-returns-goal, field_line-returns-then-not-byte_at-clause-missing-goal,
+    field_line-returns-then-not-crlf_at-clause-missing-goal, field_lines-returns-clause-missing-goal,
+    field_lines-returns-else-field_line-clause-missing-goal, field_lines-returns-goal,
+    field_lines-returns-then-crlf_at-goal, field_lines-returns-then-len-limit-clause-missing-goal
+from Rattle.head.specs.FieldLines use
+    fields_of, fields_of_append, lines_done, lines_first, lines_later, lines_more, lines_no_line, lines_no_more, prepend
+from Rattle.head.specs.FieldLine use field_line_no_colon, field_line_no_end, field_line_no_name, field_line_of, field_of
 from Rattle.head.specs.Grammar use Field
 from Rattle.head.specs.Grammar use crlf, is_field_byte, is_tchar
-from Rattle.head.specs.Reading use field_line as read_field_line, trimmed
+from Rattle.head.specs.Reading use after, field_line as read_field_line, field_lines as read_field_lines, trimmed
 from Rattle.head.specs.Scan use count
-from native.List use drop, length, length-drop, length-take, take
+from native.List use drop, length, length-drop, length-take, lengths, take
 from Rattle.head.types use Line
 from std.Path use ap, subst, sym, ◌∙◌
 from Prim.Native.Nat use suc, zero
@@ -75,3 +80,66 @@ field_lines-returns known used is =
     let st : q.0.start ≡ at = known.field_line-line.ensures.unnamed-2 q known.in-Some.is in
     let more : known.args.most ≡ suc (known.args.most - 1) = omega only known.if-most-eq0.is in
     rw more (lines_more (known.args.most - 1) (drop at T) (drop q.1 T) (drop used T) _ _ _ none line (rw (rw st at pushed) at later))
+
+-- ---- `None`: the grammar reads nothing there either
+
+pub field_line-returns-then-not-byte_at-clause-missing {𝓁} : field_line-returns-then-not-byte_at-clause-missing-goal {𝓁}
+field_line-returns-then-not-byte_at-clause-missing known _ =
+    let T = known.args.text.now in
+    let at = known.args.at in
+    let ne = known.tchar_end-name_end.result in
+    let c : ne ≡ at + count is_tchar (drop at T) = known.tchar_end-name_end.ensures.value in
+    elim known.after-if-name_end-at-2.branch [
+    | inl way ↦ field_line_no_name T at (omega only (c, way.if-name_end-at.is))
+    | inr way ↦
+        let colon = rw way.if-not-byte_at.is at way.byte_at.ensures.value in
+        field_line_no_colon T at ne (omega only (c, way.if-name_end-at.is)) c colon
+    ]
+
+pub field_line-returns-then-not-crlf_at-clause-missing {𝓁} : field_line-returns-then-not-crlf_at-clause-missing-goal {𝓁}
+field_line-returns-then-not-crlf_at-clause-missing known _ =
+    let T = known.args.text.now in
+    let at = known.args.at in
+    let ne = known.tchar_end-name_end.result in
+    let end = known.field_end-end.result in
+    let c : ne ≡ at + count is_tchar (drop at T) = known.tchar_end-name_end.ensures.value in
+    let colon = rw known.if-not-byte_at.is at known.byte_at.ensures.value in
+    let end_is : end ≡ ne + 1 + count is_field_byte (drop (ne + 1) T) =
+        rw (known.body.is) at known.field_end-end.ensures.value in
+    let crlf = rw known.if-not-crlf_at.is at known.crlf_at.ensures.value in
+    field_line_no_end T at ne end (omega only (c, known.if-name_end-at.is)) c colon end_is crlf
+
+-- `most` or `limit` is used up, and there is another line.
+pub field_lines-returns-then-len-limit-clause-missing {𝓁} : field_lines-returns-then-len-limit-clause-missing-goal {𝓁}
+field_lines-returns-then-len-limit-clause-missing known _ r is =
+    let T = known.args.text.now in
+    let at = known.args.at in
+    let empty = rw known.if-crlf_at.is at known.crlf_at.ensures.value in
+    elim known.after-if-most-eq0-2.branch [
+    | inl way ↦ absurd (cc only (rw way.if-most-eq0.is at is, lines_no_more (drop at T) empty))
+    | inr way ↦
+        let one = lines_first known.args.most (drop at T) r empty is in
+        omega only (one, way.if-len-limit.is, way.len.ensures.value)
+    ]
+
+pub field_lines-returns-else-field_line-clause-missing {𝓁} : field_lines-returns-else-field_line-clause-missing-goal {𝓁}
+field_lines-returns-else-field_line-clause-missing known _ r is =
+    let T = known.args.text.now in
+    let at = known.args.at in
+    let empty = rw known.if-crlf_at.is at known.crlf_at.ensures.value in
+    let line = known.field_line-line.ensures.missing known.in-None.is in
+    absurd (cc only (is, lines_no_line known.args.most (drop at T) empty line))
+
+pub field_lines-returns-clause-missing {𝓁} : field_lines-returns-clause-missing-goal {𝓁}
+field_lines-returns-clause-missing known nothing r is =
+    let T = known.args.text.now in
+    let at = known.args.at in
+    let empty = rw known.if-crlf_at.is at known.crlf_at.ensures.value in
+    let q = known.in-Some.field-0 in
+    let line = known.field_line-line.ensures.value q known.in-Some.is in
+    let more : known.args.most ≡ suc (known.args.most - 1) = omega only known.if-most-eq0.is in
+    let later = lines_later (known.args.most - 1) (drop at T) (drop q.1 T) _ r empty line (rw more at is) in
+    let beyond = known.field_lines.ensures.missing nothing later.0 later.1 in
+    let pushed : length known.borrow-push.new ≡ length known.args.fields.old + 1 =
+        grind only (known.push.ensures.value, lengths) in
+    omega only (beyond, pushed, later.2)

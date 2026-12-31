@@ -46,3 +46,16 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl std::fmt::Display for ServerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the storage service refused with status {}", self.status)?;
+        let code = self.code.as_str();
+        if !code.is_empty() && code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            write!(f, " ({code})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ServerError {}

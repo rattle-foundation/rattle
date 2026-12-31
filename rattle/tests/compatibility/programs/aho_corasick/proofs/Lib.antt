@@ -1,0 +1,49 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Machine-checked proofs and standalone Aho-Corasick automaton theorems
+-- for `aho_corasick v0.2.0`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, eqb, false, ltb, true, ◌&&◌, ◌≡◌
+from native.Bool use leb
+from std.Bool use ◌||◌
+from Rattle.aho_corasick.specs use
+    ac_valid_state_id_spec, ac_encode_transition_key_spec,
+    ac_decode_transition_key_spec, ac_failure_depth_decreasing_spec,
+    ac_root_failure_invariant_spec, ac_match_span_valid_spec,
+    ac_leftmost_first_better_spec, ac_leftmost_longest_better_spec,
+    ac_next_non_overlapping_pos_spec, ac_pattern_len_bounds_spec,
+    ac_dfa_table_entries_spec, ac_ascii_fold_lower_spec
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Theorem 1 (Quantified Flat DFA Transition Key Round-Trip):
+pub ac_transition_key_round_trip :
+    (state byte key : ℕ) →
+    ac_encode_transition_key_spec state byte ≡ Some key →
+    ac_decode_transition_key_spec key ≡ (state, byte)
+ac_transition_key_round_trip state byte key henc = grind
+
+-- Theorem 2 (Quantified Match Span Bounds Soundness):
+pub ac_match_span_bounds_soundness :
+    (hlen end_pos plen s e : ℕ) →
+    ac_match_span_valid_spec hlen end_pos plen ≡ Some (s, e) →
+    (s < e) × (e ≤ hlen) × (s + plen ≡ e)
+ac_match_span_bounds_soundness hlen end_pos plen s e hm = grind
+
+-- Theorem 3 (Quantified ASCII Case-Folding Idempotence Algebraic Law):
+pub ac_ascii_fold_idempotent_algebraic :
+    (b : ℕ) →
+    ac_ascii_fold_lower_spec (ac_ascii_fold_lower_spec b) ≡ ac_ascii_fold_lower_spec b
+ac_ascii_fold_idempotent_algebraic b = grind
+
+-- Theorem 4 (Quantified Failure-Link Depth Termination Soundness):
+pub ac_failure_depth_termination_soundness :
+    (sd fd : ℕ) →
+    ac_failure_depth_decreasing_spec sd fd ≡ true →
+    (fd < sd) × (1 ≤ sd)
+ac_failure_depth_termination_soundness sd fd h = grind

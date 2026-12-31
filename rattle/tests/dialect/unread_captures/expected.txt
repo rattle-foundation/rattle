@@ -1,0 +1,60 @@
+reference: 64 bytes
+drop b
+drop a
+drop p
+drop target
+drop kept
+field behind it: 64 bytes
+drop b
+drop a
+drop p
+drop target
+drop kept
+raw pointer: 64 bytes
+drop b
+drop a
+drop p
+drop target
+drop kept
+match: 64 bytes
+drop b
+drop a
+drop p
+drop target
+drop kept
+pattern of wildcards: 64 bytes
+drop b
+drop a
+drop p
+drop target
+drop kept
+between two uses: 64 bytes
+drop b
+drop p
+drop a
+drop target
+drop kept
+a pattern that binds: 64 bytes
+drop a
+drop b
+drop p
+drop target
+drop kept
+a borrow: 64 bytes
+drop a
+drop b
+drop p
+drop target
+drop kept
+if let: 64 bytes
+drop a
+drop b
+drop p
+drop target
+drop kept
+alone: 40 bytes
+drop b
+drop p
+drop a
+drop target
+drop kept

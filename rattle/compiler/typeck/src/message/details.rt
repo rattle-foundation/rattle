@@ -72,7 +72,7 @@ impl Error {
             Error::MismatchedTypes { expected, found } => (Some(expected), Some(found)),
             Error::InvalidCast { from, to } => (Some(from), Some(to)),
             Error::UnmetMethod { receiver, .. } => (Some(receiver), None),
-            Error::PassedOver { receiver, .. } => (Some(receiver), None),
+            Error::PassedOver(receiver) => (Some(receiver), None),
             Error::UnsatisfiedBound(bound) => (Some(bound), None),
             _ => (None, None),
         }

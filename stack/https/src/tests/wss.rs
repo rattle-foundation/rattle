@@ -114,8 +114,24 @@ fn upgrade(mut pipe: Pipe, port: u16, target: &str) -> (u16, Option<Socket<Pipe>
     (status, Some(Socket::new(pipe, Connection::client(Limits::new(1 << 22), keys), Vec::new())))
 }
 
+/// The same server with `serve_async`.
+#[cfg(any(unix, windows))]
+fn start_async(pki: &Pki) -> Up {
+    super::asynch::up_with(pki, router(), super::asynch::config(LIMIT))
+}
+
 #[test]
 fn a_websocket_upgrade_over_tls_echoes_text_and_a_large_binary_message_both_ways_and_closes_cleanly() {
+    echoes(start)
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_websocket_upgrade_over_tls_echoes_the_same_in_the_async_mode() {
+    echoes(start_async)
+}
+
+fn echoes(start: fn(&Pki) -> Up) {
     if !installed("openssl") {
         return;
     }
@@ -168,6 +184,16 @@ fn a_route_that_does_not_switch_answers_over_tls_and_the_connection_is_plain_htt
 
 #[test]
 fn a_switched_connection_over_tls_waits_for_a_silent_client_until_a_stop_cuts_it_at_its_deadline() {
+    silent_switched(start)
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_switched_connection_of_the_async_mode_waits_for_a_silent_client_until_a_stop_cuts_it() {
+    silent_switched(start_async)
+}
+
+fn silent_switched(start: fn(&Pki) -> Up) {
     if !installed("openssl") {
         return;
     }

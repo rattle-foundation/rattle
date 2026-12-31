@@ -249,7 +249,7 @@ pub collections-hash_map-map-impl-HashMap-K-V-S-3-try_reserve-invariant_of-self 
 collections-hash_map-map-impl-HashMap-K-V-S-3-try_reserve-invariant_of-self g it = record {
   is_valid = λ fixed.
       rehashed g.K-Eq.laws (it.invariant_of-self-field-0.is_valid fixed)
-        it.try_reserve.ensures.value;
+        it.try_reserve.ensures.keeps;
 }
 
 pub collections-hash_map-map-impl-HashMap-K-V-S-3-try_reserve-returns :
@@ -257,7 +257,7 @@ pub collections-hash_map-map-impl-HashMap-K-V-S-3-try_reserve-returns :
 collections-hash_map-map-impl-HashMap-K-V-S-3-try_reserve-returns g it fixed =
     rw (it.fields_of-self.is, it.fields_of-self-field-0.is, it.end-self)
       (moved g.K-Eq.laws (it.invariant_of-self-field-0.is_valid fixed).is_map
-        it.try_reserve.ensures.value.moves)
+        it.try_reserve.ensures.keeps.moves)
 
 pub collections-hash_map-map-impl-HashMap-K-V-S-4-shrink_to-invariant_of-self :
     needs.collections-hash_map-map-impl-HashMap-K-V-S-4-shrink_to-invariant_of-self-goal

@@ -1,0 +1,16 @@
+word name
+tree raw word
+word name
+("word", "gen") ("name", "r#gen")
+("word", "gen") ("name", "r#gen")
+same different
+different same
+word raw word
+gen(r#gen).r#gen + gen
+r#gen, r#gen r#gen+r#gen::r#gen, ghost, x ghost
+Seeded { gen: 3 } 3
+word name r#gen, gen  |
+["name", "word", "name"]
+r#gen | r#gen + 1 | f(r#gen).r#gen
+r#gen | a::r#gen::b
+a.r#gen::<u8>() | r#gen, r#gen r#gen+r#gen

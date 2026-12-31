@@ -222,6 +222,7 @@ fn check_header<'a>(
     // A returned type may capture more than it holds. `require_promise` meets the real type's witness.
     let keeps_promises = !matches!(it.origin(), Origin::Opaque(_));
     relations.unheld.is_tracked = !keeps_promises;
+    relations.hides_arguments = !keeps_promises;
 
     let (scope, id) = (Scope::of_item(items, item), item.id());
     relations.start(&scope);

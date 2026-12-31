@@ -1,0 +1,19 @@
+{
+  "name": "dependencies",
+  "version": "0.1.0",
+  "crates": {
+    "dependencies": {
+      "path": ".",
+      "deps": [
+        "std",
+        "greet"
+      ]
+    }
+  },
+  "packages": {
+    "greet": {
+      "version": "0.1.0",
+      "path": "greet"
+    }
+  }
+}

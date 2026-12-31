@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ledger.crate.given use main-given
+from Rattle.ledger.specs use total
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleGenerated.Prelude use ◌^◌
+
+-- The transfers of `main` keep the sum, so each one may ask for a sum below 2^64.
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-from = λ now. total now.balances < 2 ^ 64;
+}

@@ -1,0 +1,8 @@
+7
+true
+"a" "b" "c"
+true false
+true
+true
+Ok([1, 2, 3])
+Err([1, 2, 3])

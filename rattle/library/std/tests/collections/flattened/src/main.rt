@@ -54,6 +54,30 @@ fn of_others(results: &[Result<u8, u8>], list: Option<Vec<u8>>, pair: Option<[u8
     seen
 }
 
+fn rows(a: u8, b: u8, c: u8, d: u8) -> Vec<u8>
+    ensures { result ≡ [ a, b, c, d ] }
+{
+    vec![[a, b], [c, d]].into_flattened()
+}
+
+fn size(pairs: Vec<[u8; 2]>) -> usize
+    ensures { result ≡ length pairs * 2 }
+{
+    pairs.into_flattened().len()
+}
+
+fn no_columns(rows: Vec<[u8; 0]>) -> usize
+    ensures { result ≡ 0 }
+{
+    rows.into_flattened().len()
+}
+
+fn no_rows() -> Vec<u8>
+    ensures { result ≡ [] }
+{
+    Vec::<[u8; 3]>::new().into_flattened()
+}
+
 #[partial]
 fn main() -> u8 {
     let mut lists = BTreeMap::new();
@@ -67,6 +91,10 @@ fn main() -> u8 {
         && had_seven
         && !has_seven(&slots)
         && of_array([Some(1), None, Some(4)]) == 5
+        && rows(1, 2, 3, 4).as_slice() == &[1, 2, 3, 4]
+        && size(vec![[1, 2], [3, 4]]) == 4
+        && no_columns(vec![[], []]) == 0
+        && no_rows().is_empty()
         && of_others(&[Ok(1), Err(2)], Some(vec![4]), Some([8, 16])) == 29;
     if is_right { 0 } else { 1 }
 }

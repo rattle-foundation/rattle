@@ -52,13 +52,40 @@ fn connect(address: std::net::SocketAddr) -> TcpStream {
 }
 
 #[test]
+fn a_switched_connection_and_a_handler_learn_of_the_stop_from_the_stopper() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = Server::new(listener).unwrap();
+    let stopper = server.stopper();
+    let watch = stopper.clone();
+    let up = move |_: &Call| {
+        let watch = watch.clone();
+        Response::new(101).switching(move |mut socket, _| {
+            while !watch.is_stopping() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = socket.write_all(b"bye");
+        })
+    };
+    let served = std::thread::spawn(move || server.serve(Router::new().route("GET", "/up", Box::new(up) as Handler)));
+    let mut stream = connect(address);
+    stream.write_all(b"GET /up HTTP/1.1\r\nHost: h\r\n\r\n").unwrap();
+    read_head(&mut stream);
+    assert_eq!(stopper.stop(LONG).cut_off, 0);
+    let mut said = Vec::new();
+    stream.read_to_end(&mut said).unwrap();
+    assert_eq!(said, b"bye");
+    served.join().unwrap().unwrap();
+}
+
+#[test]
 fn a_101_hands_the_socket_over_with_the_bytes_read_past_the_request() {
     let address = start(router());
     let mut stream = connect(address);
     // The request and the first bytes of the new protocol in one write.
     stream.write_all(b"GET /up HTTP/1.1\r\nHost: h\r\n\r\nearly ").unwrap();
     let head = read_head(&mut stream);
-    assert_eq!(head, "HTTP/1.1 101 \r\nUpgrade: upper\r\n\r\n");
+    assert_eq!(head, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: upper\r\n\r\n");
     let mut early = [0u8; 6];
     stream.read_exact(&mut early).unwrap();
     assert_eq!(&early, b"EARLY ");

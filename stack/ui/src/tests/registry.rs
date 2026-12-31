@@ -22,7 +22,6 @@ fn fixture(registry: &Path) {
 }
 
 /// Makes a folder link without requiring Windows' symbolic-link privilege.
-#[cfg(panic = "unwind")]
 fn make_folder_link(target: &Path, link: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
@@ -87,7 +86,6 @@ fn a_local_registry_lists_only_components_and_rejects_bad_names() {
 }
 
 #[test]
-#[cfg(panic = "unwind")]
 fn a_source_link_outside_the_registry_is_refused() {
     let work = folder("source-link");
     let registry = work.join("registry");
@@ -110,7 +108,6 @@ fn a_source_link_outside_the_registry_is_refused() {
 }
 
 #[test]
-#[cfg(panic = "unwind")]
 fn a_components_link_outside_the_project_is_refused() {
     let work = folder("components-link");
     let registry = work.join("registry");
@@ -129,7 +126,6 @@ fn a_components_link_outside_the_project_is_refused() {
 }
 
 #[test]
-#[cfg(panic = "unwind")]
 fn a_destination_link_outside_the_project_is_refused() {
     let work = folder("destination-link");
     let registry = work.join("registry");
@@ -199,17 +195,23 @@ fn a_link_put_in_place_after_the_check_is_seen_at_the_open() {
 
     std::os::unix::fs::symlink(outside.join("card.rs"), root.join("swapped.rs")).unwrap();
     let error = open_inside(&root.join("swapped.rs"), &root).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    // (macOS itself refuses a link anywhere in the path, with ELOOP)
+    let refused = if cfg!(target_os = "macos") {
+        io::Error::from_raw_os_error(62).kind()
+    } else {
+        io::ErrorKind::PermissionDenied
+    };
+    assert_eq!(error.kind(), refused, "{error}");
 
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
         let error = open_inside(&root.join("sub/card.rs"), &root).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert_eq!(error.kind(), refused, "{error}");
 
         let root = fs::canonicalize(&project).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("components")).unwrap();
         let error = create_inside(&root.join("components/new.rs"), &root).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert_eq!(error.kind(), refused, "{error}");
         assert!(!outside.join("new.rs").exists());
     }
     fs::remove_dir_all(&work).unwrap();
@@ -229,6 +231,8 @@ fn the_program_keeps_each_name_on_its_line() {
     let built = Command::new("rustc")
         .args(["--edition", "2024", "--crate-name", "ui", "-o"])
         .arg(&program)
+        .arg("-L")
+        .arg(rlib.parent().unwrap())
         .arg("--extern")
         .arg(format!("ui={}", rlib.display()))
         .arg(folder_of_ui.join("src/main.rs"))
@@ -255,12 +259,12 @@ fn the_program_keeps_each_name_on_its_line() {
 #[test]
 #[cfg(all(windows, panic = "unwind"))]
 fn a_held_folder_and_those_above_it_stay_where_they_are() {
-    use crate::registry::pinned::hold;
+    use crate::registry::hold;
     let work = folder("held");
     fs::create_dir_all(work.join("a/b/c")).unwrap();
     let root = fs::canonicalize(&work).unwrap();
     let inner = root.join("a").join("b").join("c");
-    let held = hold(&inner).unwrap();
+    let held = hold(&inner, &root).unwrap();
     for at in inner.ancestors().take(3) {
         assert!(fs::rename(at, at.with_extension("moved")).is_err(), "renamed {}", at.display());
     }
@@ -274,7 +278,7 @@ fn a_held_folder_and_those_above_it_stay_where_they_are() {
 #[test]
 #[cfg(all(windows, panic = "unwind"))]
 fn a_junction_put_in_place_after_the_check_is_seen_at_the_open() {
-    use crate::registry::{create_inside, open_inside, pinned::create_here};
+    use crate::registry::{create_inside, open_inside};
     let work = folder("junctions");
     let registry = work.join("registry");
     let project = work.join("project");
@@ -299,9 +303,168 @@ fn a_junction_put_in_place_after_the_check_is_seen_at_the_open() {
     let error = create_inside(&new, &root).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
     assert!(!outside.join("new.rs").exists());
-    // The look after the file is made, for a folder that became a junction while it was held.
-    let error = create_here(&new).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
-    assert!(!outside.join("new.rs").exists(), "left behind");
     let _ = fs::remove_dir_all(&work);
+}
+
+/// Removes a link to a folder, not what it leads to.
+fn remove_folder_link(link: &Path) {
+    #[cfg(unix)]
+    fs::remove_file(link).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(link).unwrap();
+}
+
+/// Makes the empty folder `folder` a link to `target`, or a plain folder again (`None`). On Windows it
+/// is changed where it stands, which also a handle that holds it does not stop.
+fn turn(folder: &Path, target: Option<&Path>) {
+    #[cfg(unix)]
+    match target {
+        Some(target) => {
+            fs::remove_dir(folder).unwrap();
+            std::os::unix::fs::symlink(target, folder).unwrap();
+        }
+        None => {
+            fs::remove_file(folder).unwrap();
+            fs::create_dir(folder).unwrap();
+        }
+    }
+    #[cfg(windows)]
+    {
+        let script = std::env::temp_dir().join(format!("ui-registry-{}-turn.ps1", std::process::id()));
+        fs::write(&script, include_str!("junction.ps1")).unwrap();
+        let mut command = std::process::Command::new("powershell");
+        command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).arg("-Folder").arg(folder);
+        if let Some(target) = target {
+            command.arg("-Target").arg(target);
+        }
+        let done = command.output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    }
+}
+
+// Another writer puts a link where the registry was, and takes it away again, between any two steps.
+#[test]
+fn the_source_that_was_opened_is_the_one_that_is_judged() {
+    let work = folder("swap-read");
+    let (registry, project, outside) = (work.join("registry"), work.join("project"), work.join("outside"));
+    let aside = work.join("registry.aside");
+    fixture(&registry);
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("card.rs"), "secret").unwrap();
+    let (at, there) = (registry.clone(), outside.clone());
+    let mut swapped = false;
+    crate::registry::seam::set(move |step| match step {
+        "checked" | "again" if !swapped => {
+            fs::rename(&at, &aside).unwrap();
+            make_folder_link(&there, &at);
+            swapped = true;
+        }
+        "held" | "back" | "opened" if swapped => {
+            remove_folder_link(&at);
+            fs::rename(&aside, &at).unwrap();
+            swapped = false;
+        }
+        _ => {}
+    });
+    let got = install(&registry, "card", &project);
+    crate::registry::seam::set(|_| {});
+    assert!(got.is_err(), "{got:?}");
+    assert!(!project.join("components").join("card.rs").exists());
+    fs::remove_dir_all(&work).unwrap();
+}
+
+// The components folder becomes a link after it was found to be in the project.
+#[test]
+fn a_new_file_is_made_in_the_folder_that_was_judged() {
+    let work = folder("swap-write");
+    let (registry, project, outside) = (work.join("registry"), work.join("project"), work.join("outside"));
+    fixture(&registry);
+    fs::create_dir_all(project.join("components")).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let (components, there) = (project.join("components"), outside.clone());
+    let mut turned = false;
+    crate::registry::seam::set(move |step| match step {
+        "held" | "looked" if !turned => {
+            turn(&components, Some(&there));
+            turned = true;
+        }
+        "made" if turned => {
+            turn(&components, None);
+            // Another writer's own file, so that a look at the path by its name finds one.
+            if !components.join("card.rs").exists() {
+                fs::write(components.join("card.rs"), "decoy").unwrap();
+            }
+            turned = false;
+        }
+        _ => {}
+    });
+    let _ = install(&registry, "card", &project);
+    crate::registry::seam::set(|_| {});
+    assert!(!outside.join("card.rs").exists(), "written outside the project");
+    let _ = fs::remove_dir_all(&work);
+}
+
+// The project becomes a link before its missing components folder is made.
+#[test]
+#[cfg(all(any(target_os = "linux", windows), panic = "unwind"))]
+fn a_missing_components_folder_is_made_in_the_project_that_was_judged() {
+    let work = folder("swap-project");
+    let (registry, project, outside) = (work.join("registry"), work.join("project"), work.join("outside"));
+    fixture(&registry);
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let (at, there) = (project.clone(), outside.clone());
+    crate::registry::seam::set(move |step| {
+        if step == "project" {
+            turn(&at, Some(&there));
+        }
+    });
+    let _ = install(&registry, "card", &project);
+    crate::registry::seam::set(|_| {});
+    assert!(!outside.join("components").exists(), "made outside the project");
+    let _ = fs::remove_dir_all(&work);
+}
+
+// Windows: what people's folders are like still works.
+#[test]
+#[cfg(all(windows, panic = "unwind"))]
+fn long_paths_shares_read_only_sources_and_links_within_the_project_work() {
+    let work = folder("usual");
+    let mut deep = fs::canonicalize(&work).unwrap();
+    while deep.as_os_str().len() < 300 {
+        deep.push("a-folder-with-a-long-name-0123456789");
+    }
+    let (registry, project) = (deep.join("registry"), deep.join("project"));
+    fixture(&registry);
+    fs::create_dir(&project).unwrap();
+    let source = registry.join("card.rs");
+    let mut only_read = fs::metadata(&source).unwrap().permissions();
+    only_read.set_readonly(true);
+    fs::set_permissions(&source, only_read.clone()).unwrap();
+    let installed = install(&registry, "card", &project).unwrap();
+    assert_eq!(fs::read_to_string(installed).unwrap(), CARD);
+    only_read.set_readonly(false);
+    fs::set_permissions(&source, only_read).unwrap();
+
+    // Components may be a link to another folder of the same project.
+    let linked = work.join("linked");
+    fs::create_dir_all(linked.join("inner")).unwrap();
+    make_folder_link(&linked.join("inner"), &linked.join("components"));
+    install(&registry, "card", &linked).unwrap();
+    assert_eq!(fs::read_to_string(linked.join("inner").join("card.rs")).unwrap(), CARD);
+
+    // The same folders by a share's name (the system's own share of the drive, for administrators).
+    let plain = work.to_str().unwrap();
+    let share = PathBuf::from(format!(r"\\localhost\{}${}", &plain[..1], &plain[2..]));
+    if share.is_dir() {
+        fixture(&share.join("r"));
+        fs::create_dir(share.join("p")).unwrap();
+        let installed = install(&share.join("r"), "card", &share.join("p")).unwrap();
+        assert_eq!(fs::read_to_string(installed).unwrap(), CARD);
+        eprintln!("share: checked");
+    } else {
+        eprintln!("share: not reachable, not checked");
+    }
+    fs::remove_dir_all(fs::canonicalize(&work).unwrap()).unwrap();
 }

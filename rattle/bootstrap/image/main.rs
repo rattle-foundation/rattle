@@ -17,3 +17,9 @@ unsafe extern "C" {}
 
 #[global_allocator]
 static ALLOCATOR: allocator::Allocator = allocator::Allocator;
+
+/// `build_image dev-image` sets this. release.sh looks for the text, so that no release has such an image.
+#[cfg(dev_image)]
+#[used]
+#[unsafe(no_mangle)]
+static MARK: [u8; 24] = *b"AnTT's development image";

@@ -13,6 +13,7 @@ pub mod Handles
 pub mod Joining
 pub mod Latch
 pub mod Levels
+pub mod Names
 pub mod Parts
 pub mod Passing
 pub mod Running

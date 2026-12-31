@@ -1,0 +1,7 @@
+{
+  "name": "calculator",
+  "version": "0.1.0",
+  "crates": {
+    "calculator": {"path": ".", "deps": ["std"]}
+  }
+}

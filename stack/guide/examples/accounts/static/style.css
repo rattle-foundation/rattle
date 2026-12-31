@@ -1,0 +1,8 @@
+:root { color-scheme: light dark }
+body { font: 1rem/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 32rem; padding: 0 1rem }
+h1 { font-size: 1.5rem; line-height: 1.2 }
+form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin-block: 2rem }
+label { display: grid; gap: .25rem }
+input, button { font: inherit; min-height: 2.5rem; box-sizing: border-box }
+button { padding-inline: 1rem }
+li, p { overflow-wrap: break-word }

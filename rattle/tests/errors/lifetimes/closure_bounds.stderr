@@ -1,0 +1,43 @@
+error[short-lifetime]: a lifetime may not live long enough
+  --> closure_bounds.rt:16:10
+   |
+16 |     call(|| *slot = x);
+   |          ^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> closure_bounds.rt:20:13
+   |
+20 |     let f = |_: &'static &'c (), v: &'c u8| -> &'static u8 { v };
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[not-every-lifetime]: this has to work for every lifetime, and doesn't
+  --> closure_bounds.rt:31:51
+   |
+31 |     let f: for<'x> fn(_, &'x u8) -> &'static u8 = second;
+   |                                                   ^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> closure_bounds.rt:41:5
+   |
+41 |     f(x)
+   |     ^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> closure_bounds.rt:52:9
+   |
+52 |     let f: fn(&'static (dyn Show + 'c), &'c u8) -> &'static u8 = second_of;
+   |         ^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> closure_bounds.rt:61:13
+   |
+61 |     let n = nothing(x);
+   |             ^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> closure_bounds.rt:75:5
+   |
+75 |     through_a_second(x, &ONE)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+found 7 errors

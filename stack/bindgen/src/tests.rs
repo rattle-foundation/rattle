@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
 use crate::lex;
@@ -89,6 +90,24 @@ fn a_pointer_to_a_function_may_be_null() {
     has(header, "pub fn set(next: Option<extern \"C\" fn(c_int)>, by: compare) -> Option<extern \"C\" fn(c_int)>;");
     // Its arguments can't be said, so it is an address.
     has("void on(int (*print)(const char *, ...));", "pub fn on(print: *const c_void);");
+}
+
+#[test]
+fn a_block_is_an_address() {
+    // As in Apple's glob.h: the block in the struct used to take `find` with it.
+    let header = "typedef struct { int (^on_block)(const char *, int); const int *(^last)(void); } found;
+int find(const char *, found *);
+int find_with(const char *, int (^by)(const char *, ...), found *);
+typedef void (^handler)(int token);
+const char *watch(handler, void (^const *all)(void));";
+    let written = module(header);
+    assert!(written.left_out.is_empty(), "{:?}", written.left_out);
+    has(header, "pub on_block: *mut c_void,");
+    has(header, "pub last: *mut c_void,");
+    has(header, "pub fn find(arg1: *const c_char, arg2: *mut found) -> c_int;");
+    has(header, "pub fn find_with(arg1: *const c_char, by: *mut c_void, arg3: *mut found) -> c_int;");
+    has(header, "pub type handler = *mut c_void;");
+    has(header, "pub fn watch(arg1: handler, all: *const *mut c_void) -> *const c_char;");
 }
 
 #[test]
@@ -378,6 +397,81 @@ fn main() {
     fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Passes a block made by hand to `qsort_b` of macOS, which calls it. The runtime of blocks also copies it, by the size
+/// in it: the copy keeps what the block held then.
+#[cfg(all(target_os = "macos", panic = "unwind"))]
+#[test]
+fn a_block_made_by_hand_is_called_by_macos() {
+    use std::process::Command;
+    let folder = folder("block");
+    let mut options = options(&folder, "#include <Block.h>\n#include <dlfcn.h>\n#include <stdlib.h>\n", &[]);
+    options.allowlist = ["Block.h", "dlfcn.h", "stdlib.h", "_stdlib.h"].map(String::from).to_vec();
+    // `qsort_b` is in the last file. The SDKs before 15 don't have that file, and `stdlib.h` declares it.
+    let written = run::generate(&options).or_else(|_| {
+        options.allowlist.pop();
+        run::generate(&options)
+    });
+    fs::write(folder.join("sample.rs"), written.unwrap().rattle).unwrap();
+    fs::write(
+        folder.join("main.rs"),
+        "mod sample;
+use sample::*;
+use std::ffi::{c_int, c_ulong, c_void};
+/// A block, as https://clang.llvm.org/docs/Block-ABI-Apple.html lays it out. What it holds comes last.
+#[repr(C)]
+struct Block {
+    class: *const c_void,
+    flags: c_int,
+    reserved: c_int,
+    invoke: extern \"C\" fn(*const Block, *const c_void, *const c_void) -> c_int,
+    about: *const About,
+    sign: c_int,
+}
+#[repr(C)]
+struct About {
+    reserved: c_ulong,
+    size: c_ulong,
+}
+extern \"C\" fn in_order(block: *const Block, a: *const c_void, b: *const c_void) -> c_int {
+    // SAFETY: whoever calls a block passes the block itself, which is a `Block` that lives through the call. `qsort_b`
+    // passes two of the numbers it sorts, which are aligned `c_int`s.
+    unsafe { (*block).sign * (*a.cast::<c_int>() - *b.cast::<c_int>()) }
+}
+/// `block` has to be a `Block`, or a copy of one, that lives through the call.
+fn sorted(block: *mut c_void) -> [c_int; 3] {
+    let mut numbers = [1, 3, 2];
+    // SAFETY: `numbers` holds 3 numbers of 4 bytes each and nothing else uses it during the call. The caller answers for
+    // `block`, whose function takes what `qsort_b` passes, gives one order for the same two numbers and never panics.
+    unsafe { qsort_b(numbers.as_mut_ptr().cast(), 3, 4, block) };
+    numbers
+}
+fn main() {
+    let about = About { reserved: 0, size: size_of::<Block>() as c_ulong };
+    // -2 is RTLD_DEFAULT. Rattle can't name the class itself, which is a variable.
+    // SAFETY: the name ends in a zero byte, and `dlsym` takes RTLD_DEFAULT in place of a handle.
+    let class = unsafe { dlsym(-2isize as *mut c_void, c\"_NSConcreteStackBlock\".as_ptr()) };
+    assert!(!class.is_null());
+    let mut block = Block { class, flags: 0, reserved: 0, invoke: in_order, about: &about, sign: -1 };
+    // SAFETY: `block` is laid out as the runtime reads it and `about` states its size. It holds nothing that needs a
+    // helper to be copied. The copy points to `about` too, which lives until the end of `main`.
+    let copy = unsafe { _Block_copy((&raw const block).cast()) };
+    assert!(!copy.is_null() && copy != (&raw mut block).cast());
+    block.sign = 1;
+    assert_eq!(sorted((&raw mut block).cast()), [1, 2, 3]);
+    assert_eq!(sorted(copy), [3, 2, 1]);
+    // SAFETY: `copy` is from `_Block_copy`, is released once and is not used after this.
+    unsafe { _Block_release(copy) };
+}
+",
+    )
+    .unwrap();
+    let done = Command::new("rustc").args(["--edition=2024", "main.rs", "-o", "main"]).current_dir(&folder).output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let done = Command::new(folder.join("main")).output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Runs `work` and fails the test if it takes more than a minute, as a loop would.
 fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -548,4 +642,104 @@ fn a_compiler_that_does_not_end_is_stopped_with_what_it_started() {
     let done = shell("echo out; echo errors >&2; exit 3", 30).unwrap();
     assert_eq!((done.status.code(), done.stdout.as_slice(), done.stderr.as_slice()), (Some(3), "out\n".as_bytes(), "errors\n".as_bytes()));
     fs::remove_dir_all(&folder).unwrap();
+}
+
+// Windows: what the program starts ends with it, also when this process is in a job already.
+#[cfg(all(windows, panic = "unwind"))]
+#[test]
+fn what_a_stopped_compiler_started_ends_with_it() {
+    use std::path::Path;
+    use std::time::Duration;
+    // A program that starts another one, which holds a file open, and then both wait.
+    let stopped = |folder: &Path| {
+        let script = "@start \"\" /b cmd /c \"ping -n 40 127.0.0.1 > held.txt\"\r\n@ping -n 40 127.0.0.1 > nul\r\n";
+        fs::write(folder.join("slow.cmd"), script).unwrap();
+        let got = run::bounded("cmd", &["/c", "slow.cmd"], Some(folder), Duration::from_secs(5), 1000);
+        assert!(got.is_err_and(|reason| reason.contains("did not end")));
+        let held = folder.join("held.txt");
+        assert!(held.is_file());
+        // A file that a process holds open can't be removed.
+        for _ in 0..200 {
+            if fs::remove_file(&held).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("what the program started still runs");
+    };
+    if Path::new("in-a-job").is_file() {
+        stopped(&std::env::current_dir().unwrap());
+        return;
+    }
+    stopped(folder("job").as_path());
+    // Again from a process that is in a job: this test, run by itself through the same function.
+    let inner = folder("job-inner");
+    fs::write(inner.join("in-a-job"), "").unwrap();
+    let program = std::env::current_exe().unwrap();
+    let arguments = ["--exact", "tests::what_a_stopped_compiler_started_ends_with_it"];
+    let done = run::bounded(program.to_str().unwrap(), &arguments, Some(inner.as_path()), Duration::from_secs(60), 1 << 20).unwrap();
+    let said = String::from_utf8_lossy(&done.stdout).to_string();
+    assert!(done.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// A reader that goes, or a disk that is full, once it has `left` more bytes. With `late` it only says so at the flush.
+struct Ends {
+    left: usize,
+    late: bool,
+    kind: ErrorKind,
+}
+
+impl Write for Ends {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = bytes.len().min(self.left);
+        self.left -= taken;
+        if taken > 0 || self.late { Ok(if self.late { bytes.len() } else { taken }) } else { Err(self.kind.into()) }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.late { Err(self.kind.into()) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let mut out = Vec::new();
+    run::print("two\nlines\n", &mut out).unwrap();
+    assert_eq!(out, b"two\nlines\n");
+    for left in 0..10 {
+        for late in [false, true] {
+            assert_eq!(run::print("two\nlines\n", &mut Ends { left, late, kind: ErrorKind::BrokenPipe }), Ok(()), "gone after {left} bytes");
+            let full = run::print("two\nlines\n", &mut Ends { left, late, kind: ErrorKind::StorageFull }).unwrap_err();
+            assert!(full.starts_with("can't write to standard output: "), "full after {left} bytes: {full}");
+        }
+    }
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::Command;
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let library = std::env::current_exe().unwrap().with_file_name("libbindgen.rlib");
+    let work = folder("gone");
+    let program = work.join("bindgen");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "bindgen", "-o"])
+        .arg(&program)
+        .arg("--extern")
+        .arg(format!("bindgen={}", library.display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    fs::write(work.join("a.h"), "static inline int left(int a) { return a; }\nint ok(void);\n").unwrap();
+    for (words, status) in [(&["--help"][..], 0), (&["a.h"], 0), (&["a.h", "-o", "a.rs"], 0), (&["gone.h"], 1), (&[], 2)] {
+        let gone = || std::io::pipe().unwrap().1;
+        let ended = Command::new(&program).args(words).current_dir(&work).stdout(gone()).stderr(gone()).status().unwrap();
+        assert_eq!(ended.code(), Some(status), "{words:?}");
+    }
+    // It has something to say about `left`, and nobody to say it to: the file is written all the same.
+    assert!(fs::read_to_string(work.join("a.rs")).unwrap().contains("fn ok("));
+    fs::remove_dir_all(&work).unwrap();
 }

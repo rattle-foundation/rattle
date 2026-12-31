@@ -143,6 +143,7 @@ impl CrateSettings {
         let mut settings = self.picked(names, module);
         settings.lossy_casts |= self.configuration.has_lossy_casts;
         settings.checked_operations |= self.configuration.has_checks;
+        settings.checked_bounds = self.configuration.has_checks;
         settings
     }
 

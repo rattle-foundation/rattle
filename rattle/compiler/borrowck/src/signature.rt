@@ -36,6 +36,7 @@ use crate::families::{Clauses, Families};
 use crate::ids::{OriginId, StepId, key};
 use crate::origins::{Holder, static_origin};
 use crate::range::IdRange;
+use crate::regions::hidden::EqualFamilies;
 use crate::regions::open::{add_unmet, split_open};
 use crate::regions::shapes::{Implied, Shape, shorter_region};
 use crate::regions::terms::{Frame, Next, OnRegions, Task, Term, Value};
@@ -95,6 +96,9 @@ impl Relations {
             open_count: 0,
             shortcuts: Shortcuts::Forbidden,
             limits: Vec::new(),
+            hides_arguments: false,
+            equal_families: EqualFamilies::new(),
+            futures: Vec::new(),
         }
     }
 
@@ -244,6 +248,10 @@ impl Relations {
     /// queues their origins. It gives `false` for any other origin.
     pub fn enter_arguments(&self, origins: &mut Preorder<OriginId>, longer: OriginId) -> bool {
         if let Some(it) = assumed_projection(self, longer) {
+            if self.is_of_hidden(it.family) {
+                self.enter_held(origins, it.arguments);
+                return true;
+            }
             self.enter_origins(origins, it.arguments, IdRange::empty());
             origins.push(it.family);
             return true;
@@ -268,7 +276,7 @@ impl Relations {
     }
 
     /// It leaves out those of a `for<..>`, which an associated type has as its arguments.
-    fn enter_origins(
+    pub fn enter_origins(
         &self,
         origins: &mut Preorder<OriginId>,
         regions: Regions,
@@ -276,6 +284,9 @@ impl Relations {
     )
         requires { regions.end ≤ self.now.tables.regions }
     {
+        if self.hides_arguments {
+            return self.enter_types(origins, regions, binder);
+        }
         for offset in (0..regions.len()).rev() {
             if let Region::Origin(origin) | Region::Applied { family: origin, .. } = self
                 .tables
@@ -448,6 +459,8 @@ fn start_with(relations: &mut Relations, scope: &Scope<'_>, lifetime_count: usiz
     relations.holding.clear();
     relations.lasting.clear();
     relations.shortcuts = Shortcuts::Forbidden;
+    relations.equal_families.clear();
+    relations.futures.clear();
     if !relations.projections.is_empty() {
         relations.projections.clear();
     }

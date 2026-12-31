@@ -9,16 +9,16 @@ use Rattle.goal_lemmas.specs.Loops as loops
 from std.List use ◌∷◌
 from std.Path use ◌≡◌
 
-pub edits-build_from-loop-function-preserved : goal.edits-build_from-loop-function-preserved-goal
-edits-build_from-loop-function-preserved known =
+pub edits-checked-loop-function-preserved : goal.edits-checked-loop-function-preserved-goal
+edits-checked-loop-function-preserved known =
     let function-loop = known.loop-function.invariant in
     let function-steps : known.loop-function.function-iterator ≡ known.in-Some-next.field-0.now
           ∷ known.borrow-next-2.new =
       rw known.in-Some-next.is at known.next-2.ensures.value.lower in
     loops.counted_step function-loop function-steps grind_qf
 
-pub edits-build_from-loop-declaration-preserved : goal.edits-build_from-loop-declaration-preserved-goal
-edits-build_from-loop-declaration-preserved known =
+pub edits-checked-loop-declaration-preserved : goal.edits-checked-loop-declaration-preserved-goal
+edits-checked-loop-declaration-preserved known =
     let declaration-loop = known.loop-declaration.invariant in
     let declaration-steps : known.loop-declaration.declaration-iterator
         ≡ known.in-Some-next-2.field-0.now ∷ known.borrow-next-3.new =

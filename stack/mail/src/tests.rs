@@ -4,10 +4,11 @@
 
 use crate::encoding::{base64, base64_wrapped, encoded_word, extended_value, quoted_printable};
 use crate::message::{Attachment, Error as MessageError, Message};
-use crate::smtp::{Client, Error as SmtpError, Options};
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::time::Duration;
+use crate::secure::Transport;
+use crate::smtp::{first_to_answer, resolve, share, unresolved, Client, Error as SmtpError, Options};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::time::{Duration, Instant};
 
 mod secure;
 
@@ -79,6 +80,17 @@ fn encoded_words_are_capped_at_75_characters() {
 }
 
 #[test]
+fn encoded_words_split_only_when_both_forms_are_full() {
+    // 57 plain bytes and a two-byte character fill the Q form exactly.
+    let a = "a".repeat(57);
+    assert_eq!(encoded_word(&format!("{a}éz")), format!("=?UTF-8?Q?{a}=C3=A9?= =?UTF-8?Q?z?="));
+    // Fifteen three-byte characters fill the B form. Never split the next character.
+    let full = "界".repeat(15);
+    assert_eq!(encoded_word(&format!("{full}𝄞")),
+               format!("=?UTF-8?B?{}?= =?UTF-8?B?{}?=", base64(full.as_bytes()), base64("𝄞".as_bytes())));
+}
+
+#[test]
 fn q_encoding_escapes_underscore_and_question_mark() {
     // Long enough ASCII that the Q form is the shorter one.
     let text = format!("{}_? \u{e9}", "a".repeat(30));
@@ -142,7 +154,15 @@ fn a_simple_message_has_the_required_headers() {
 
 #[test]
 fn header_injection_is_refused() {
-    for bad in ["evil\r\nBcc: victim@example.com", "evil\nBcc: victim@example.com", "evil\0Bcc: x"] {
+    for bad in [
+        "evil\r\nBcc: victim@example.com",
+        "evil\nBcc: victim@example.com",
+        "evil\0Bcc: x",
+        "evil\u{1}Bcc: x",
+        "evil\u{b}Bcc: x",
+        "evil\u{c}Bcc: x",
+        "evil\u{7f}Bcc: x",
+    ] {
         let mut msg = basic_message();
         msg.subject = bad.to_string();
         assert!(msg.build().is_err(), "subject {:?} was not refused", bad);
@@ -170,6 +190,25 @@ fn non_ascii_subject_becomes_an_encoded_word() {
     let bytes = msg.build().unwrap();
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("Subject: =?UTF-8?"), "got: {text}");
+}
+
+#[test]
+fn a_subject_that_looks_like_an_encoded_word_is_shown_as_it_was_written() {
+    // "=?UTF-8?B?SGk=?=" as it is would be shown as "Hi".
+    let mut msg = basic_message();
+    msg.subject = "What is =?UTF-8?B?SGk=?= for?".to_string();
+    let text = String::from_utf8(msg.build().unwrap()).unwrap();
+    assert!(!text.contains("=?UTF-8?B?SGk=?="), "got: {text}");
+    assert!(text.contains("\r\nSubject: =?UTF-8?B?V2hhdCBpcyA9P1VURi04P0I/U0drPT89IGZvcj8=?=\r\n"), "got: {text}");
+    // A `=` and a `?` apart start no encoded-word.
+    assert_eq!(encoded_word("1 + 1 = 2? Yes?="), "1 + 1 = 2? Yes?=");
+
+    // The space fills the first Q word. The apparent word after it is literal text.
+    let prefix = "a".repeat(62);
+    msg.subject = format!("{prefix} =?UTF-8?Q?yes?=");
+    let text = String::from_utf8(msg.build().unwrap()).unwrap();
+    let folded = format!("\r\nSubject:\r\n =?UTF-8?Q?{prefix}_?=\r\n =?UTF-8?B?PT9VVEYtOD9RP3llcz89?=\r\n");
+    assert!(text.contains(&folded), "got: {text}");
 }
 
 #[test]
@@ -251,7 +290,7 @@ fn a_single_text_part_in_mixed_keeps_its_exact_content() {
 
 #[test]
 fn attachment_fields_cannot_inject_headers() {
-    for bad in ["a.txt\"\r\nBcc: victim@example.com", "a.txt\nBcc: x", "a\0.txt"] {
+    for bad in ["a.txt\"\r\nBcc: victim@example.com", "a.txt\nBcc: x", "a\0.txt", "a\u{b}.txt", "a\u{7f}.txt"] {
         let mut msg = basic_message();
         msg.attachments.push(Attachment {
             filename: bad.to_string(),
@@ -260,13 +299,15 @@ fn attachment_fields_cannot_inject_headers() {
         });
         assert!(msg.build().is_err(), "filename {:?} was not refused", bad);
     }
-    let mut msg = basic_message();
-    msg.attachments.push(Attachment {
-        filename: "a.txt".to_string(),
-        content_type: "text/plain\"\r\nBcc: victim@example.com".to_string(),
-        data: b"x".to_vec(),
-    });
-    assert!(msg.build().is_err(), "content type was not refused");
+    for bad in ["text/plain\"\r\nBcc: victim@example.com", "text/plain\nBcc: x", "text/plain\0", "text/plain\u{b}", "text/plain\u{7f}"] {
+        let mut msg = basic_message();
+        msg.attachments.push(Attachment {
+            filename: "a.txt".to_string(),
+            content_type: bad.to_string(),
+            data: b"x".to_vec(),
+        });
+        assert!(msg.build().is_err(), "content type {:?} was not refused", bad);
+    }
 }
 
 #[test]
@@ -280,6 +321,29 @@ fn quotes_in_a_filename_are_escaped() {
     let text = String::from_utf8(msg.build().unwrap()).unwrap();
     assert!(text.contains("filename=\"a\\\"b\\\\c.txt\""), "got: {text}");
     assert!(text.contains("name=\"a\\\"b\\\\c.txt\""), "got: {text}");
+}
+
+#[test]
+fn text_that_looks_like_an_encoded_word_is_encoded() {
+    // A reader decodes `=?...?=` wherever it stands, and would show other text than was given.
+    assert_eq!(encoded_word("=?"), "=?UTF-8?B?PT8=?=");
+    assert_eq!(encoded_word("a = b?"), "a = b?");
+    let mut msg = basic_message();
+    msg.subject = "=?UTF-8?Q?boss?=".to_string();
+    let out = String::from_utf8(msg.build().unwrap()).unwrap();
+    assert!(!out.contains("=?UTF-8?Q?boss?="), "got: {out}");
+}
+
+#[test]
+fn a_filename_that_looks_encoded_is_an_extended_parameter() {
+    let mut msg = basic_message();
+    msg.attachments = vec![Attachment {
+        filename: "=?UTF-8?Q?x?=.txt".to_string(),
+        content_type: "text/plain".to_string(),
+        data: b"x".to_vec(),
+    }];
+    let out = String::from_utf8(msg.build().unwrap()).unwrap();
+    assert!(out.contains("filename*=utf-8''%3D%3FUTF-8%3FQ%3Fx%3F%3D.txt\r\n"), "got: {out}");
 }
 
 #[test]
@@ -452,6 +516,22 @@ fn a_boundary_collision_in_attachment_data_gets_a_longer_boundary() {
     let text = String::from_utf8(msg.build().unwrap()).unwrap();
     // Five underscores: one more than the four the data has after the prefix.
     assert!(text.contains("boundary=\"=_mail_mixed_boundary_=_____\""), "got: {text}");
+}
+
+#[test]
+fn default_message_id_ignores_angle_brackets_in_quoted_display_name() {
+    let mut msg = basic_message();
+    msg.from = "\"a<b@evil.tld>\" <alice@example.com>".to_string();
+    let text = String::from_utf8(msg.build().unwrap()).unwrap();
+    let id = text.lines().find(|l| l.starts_with("Message-ID: <")).unwrap_or_default();
+    assert!(id.ends_with("@example.com>"), "got: {id}");
+    assert!(!id.contains("evil.tld"), "got: {id}");
+    // Nor those in a comment, or behind an escaped quote.
+    for from in ["(<b@evil.tld>) <alice@example.com>", "\"a\\\"<b@evil.tld>\" <alice@example.com>"] {
+        msg.from = from.to_string();
+        let text = String::from_utf8(msg.build().unwrap()).unwrap();
+        assert!(!text.lines().any(|l| l.starts_with("Message-ID: <") && l.contains("evil.tld")), "{from}: {text}");
+    }
 }
 
 #[test]
@@ -766,6 +846,102 @@ fn a_server_error_is_returned_with_its_code() {
     assert_eq!(err.code(), Some(550), "got: {:?}", err);
 }
 
+// On Windows the reset drops what the client had not read yet.
+#[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
+#[test]
+fn the_reason_that_a_server_gave_before_it_closed_is_read_after_the_reset() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    listener.accept().unwrap().0.write_all(b"421 idle for too long\r\n").unwrap(); // and closes
+    let mut transport = Transport::Plain(stream);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    transport.write_all(b"M", deadline).unwrap();
+    std::thread::sleep(Duration::from_millis(50)); // the reset comes back
+    let mut reply = [0u8; 64];
+    let n = transport.read(&mut reply, deadline).unwrap();
+    assert_eq!(&reply[..n], b"421 idle for too long\r\n");
+    // A write says that the connection is over, and not that a timeout was refused. On a Mac it can take a few.
+    let kind = loop {
+        match transport.write_all(b"M", deadline) {
+            Ok(()) => std::thread::sleep(Duration::from_millis(10)),
+            Err(SmtpError::Io(kind)) => break kind,
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    assert!(Instant::now() < deadline, "the connection is over");
+    assert_ne!(kind, std::io::ErrorKind::InvalidInput);
+}
+
+// On Windows the reset drops what the client had not read yet.
+#[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
+#[test]
+fn a_server_that_closes_with_a_421_has_not_taken_the_message() {
+    // While the connection was idle, and after `DATA`.
+    for (commands, last) in [(1, "250 hello\r\n421 idle for too long\r\n"), (4, "354 go ahead\r\n421 shutting down\r\n")] {
+        for _ in 0..20 {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.write_all(b"220 ready\r\n").unwrap();
+                for _ in 1..commands {
+                    read_line(&mut stream, &mut Vec::new());
+                    stream.write_all(b"250 OK\r\n").unwrap();
+                }
+                read_line(&mut stream, &mut Vec::new());
+                stream.write_all(last.as_bytes()).unwrap();
+            });
+            let mut client = Client::connect("127.0.0.1", port, Options::default()).unwrap();
+            if commands == 1 {
+                server.join().unwrap(); // It has closed before the client asks for anything.
+            }
+            let sent = client.send("a@b.c", &["d@e.f".to_string()], b"test");
+            assert_eq!(sent.map_err(|e| e.code()), Err(Some(421)), "after {commands} commands");
+        }
+    }
+}
+
+// On Windows the reset drops what the client had not read yet.
+#[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
+#[test]
+fn a_refusal_that_comes_before_the_end_of_the_message_is_read() {
+    // Too large for the buffers of the two sockets: the client is still writing when the server closes.
+    let message = b"0123456789\r\n".repeat(1_400_000);
+    for (last, wanted) in [
+        ("552-5.3.4 Too large,\r\n552 5.3.4 the limit is 1 MB\r\n", Some((552, "5.3.4 Too large, 5.3.4 the limit is 1 MB"))),
+        ("421 closing\r\n", Some((421, "closing"))),
+        // None of these says that the message was refused.
+        ("250 accepted\r\n", None),
+        ("354 go on\r\n", None),
+        ("552 5.3.4 Too", None),
+        ("", None),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 ready\r\n").unwrap();
+            for reply in ["250 hello", "250 OK", "250 OK", "354 go ahead"] {
+                read_line(&mut stream, &mut Vec::new());
+                stream.write_all(format!("{reply}\r\n").as_bytes()).unwrap();
+            }
+            stream.read_exact(&mut [0u8; 65536]).unwrap();
+            stream.write_all(last.as_bytes()).unwrap();
+        });
+        let mut client = Client::connect("127.0.0.1", port, Options::default()).unwrap();
+        let sent = client.send("a@b.c", &["d@e.f".to_string()], &message);
+        server.join().unwrap();
+        match wanted {
+            Some((code, text)) => {
+                assert_eq!(sent, Err(SmtpError::Server(code, text.to_string())));
+                // The rest of the message is missing, so nothing else may go out on this connection.
+                assert!(matches!(client.send("a@b.c", &["d@e.f".to_string()], b"test"), Err(SmtpError::Protocol(_))));
+            }
+            None => assert!(matches!(sent, Err(SmtpError::Io(_))), "{last:?}: {sent:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_quote_in_a_domain_literal_cannot_hide_a_second_address() {
     for value in [
@@ -799,7 +975,7 @@ fn addresses_with_injection_characters_are_refused() {
     let (addr, _handle) = fake_server("220 ready", vec!["250 hello"]);
     let port = addr.port();
     let mut client = Client::connect("127.0.0.1", port, Options::default()).unwrap();
-    for bad in ["a@b.c\r\nRCPT TO:<evil@x.y>", "a b@c.d", "a<b>@c.d", "a@b.c\n"] {
+    for bad in ["a@b.c\r\nRCPT TO:<evil@x.y>", "a b@c.d", "a<b>@c.d", "a@b.c\n", "a\tb@c.d", "a\u{b}b@c.d", "a\u{7f}b@c.d"] {
         let result = client.send(bad, &["good@example.com".to_string()], b"test");
         assert!(result.is_err(), "address {:?} was not refused", bad);
     }
@@ -861,6 +1037,75 @@ fn multiline_replies_are_read_correctly() {
     assert!(client.is_ok(), "multiline replies should work: {:?}", client.err());
 }
 
+/// A host may have an address that nothing answers on: a machine that is down, an IPv6 route that leads nowhere. It
+/// must not use up the time that the others need.
+#[test]
+fn an_address_that_does_not_answer_leaves_time_for_the_next() {
+    let addresses: Vec<SocketAddr> = ["[::1]:1", "127.0.0.1:1", "127.0.0.1:2"].map(|a| a.parse().unwrap()).to_vec();
+    // Tries them in an hour, with a `connect` that says at once what it would say in the end. Gives the answer and the
+    // minutes that each address got, rounded up.
+    let tried = |said: [Result<(), ErrorKind>; 3]| {
+        let mut given = Vec::new();
+        let answer = first_to_answer(&addresses, Instant::now() + Duration::from_secs(3600), |address, time| {
+            let at = given.len();
+            assert_eq!(*address, addresses[at]);
+            given.push(time.as_secs().div_ceil(60));
+            said[at].map(|()| *address).map_err(Into::into)
+        });
+        (answer, given)
+    };
+    let (silent, refused) = (Err(ErrorKind::TimedOut), Err(ErrorKind::ConnectionRefused));
+    assert_eq!(tried([silent, silent, Ok(())]), (Ok(addresses[2]), vec![20, 30, 60]));
+    assert_eq!(tried([Ok(()), silent, silent]), (Ok(addresses[0]), vec![20]));
+    // Where none takes the connection, one that did not answer says why, and else the last one.
+    let unreachable = Err(ErrorKind::NetworkUnreachable);
+    for said in [[silent, refused, unreachable], [refused, silent, refused], [unreachable, refused, silent]] {
+        assert_eq!(tried(said).0, Err(SmtpError::Connect(ErrorKind::TimedOut)), "{said:?}");
+    }
+    assert_eq!(tried([refused, refused, unreachable]).0, Err(SmtpError::Connect(ErrorKind::NetworkUnreachable)));
+    // Each gets two seconds at least, and none more than there is.
+    let seconds = Duration::from_secs;
+    assert_eq!([share(seconds(9), 3), share(seconds(9), 9), share(seconds(1), 9)], [3, 2, 1].map(seconds));
+}
+
+/// A name server that does not answer would hold the caller past `timeout`.
+#[test]
+fn a_lookup_that_does_not_answer_ends_at_the_deadline() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let found = resolve(Instant::now() + Duration::from_millis(50), move || {
+            let _ = held.recv();
+            Ok(Vec::new())
+        });
+        done.send(found).unwrap();
+    });
+    let found = answer.recv_timeout(Duration::from_secs(20));
+    drop(release);
+    assert_eq!(found.expect("the lookup held the caller"), Err(SmtpError::Timeout));
+}
+
+/// What the user of a wrong name reads. (No host can have this one: a part of a name has at most 63 characters. So the
+/// lookup fails at once and asks no server.)
+#[test]
+fn a_host_without_an_address_is_told_as_that() {
+    let error = Client::connect(&"a".repeat(64), 25, Options::default()).err().unwrap();
+    assert_eq!(error, SmtpError::Connect(ErrorKind::NotFound));
+    assert_eq!(error.to_string(), "cannot connect: no address was found for the host");
+}
+
+/// Nobody would look at the open files of a program that says that the host has no address.
+#[test]
+fn a_lookup_that_failed_for_another_reason_is_told_as_that() {
+    let told = |code| unresolved(std::io::Error::from_raw_os_error(code));
+    assert_eq!(told(24), SmtpError::Connect(std::io::Error::from_raw_os_error(24).kind())); // too many open files
+    assert!(!told(24).to_string().contains("address"), "{}", told(24));
+    // "uncategorized error" is what std calls one that it has no kind for.
+    assert!(told(9999).to_string().ends_with("perhaps too many open files"), "{}", told(9999));
+    // Windows has codes for a name without an address.
+    assert_eq!([11001, 11004].map(told), [SmtpError::Connect(ErrorKind::NotFound), SmtpError::Connect(ErrorKind::NotFound)]);
+}
+
 #[test]
 fn a_reply_to_auth_other_than_235_is_not_a_sign_in() {
     // 334 asks for more, 250 is not an answer to AUTH: neither is "authenticated".
@@ -882,7 +1127,9 @@ fn a_connection_whose_reply_was_not_understood_is_not_used_again() {
     let mut client = Client::connect("127.0.0.1", addr.port(), Options::default()).unwrap();
     let to = ["bob@example.com".to_string()];
     assert!(matches!(client.send("alice@example.com", &to, b"one"), Err(SmtpError::Protocol(_))));
-    assert!(matches!(client.send("alice@example.com", &to, b"two"), Err(SmtpError::Protocol(_))));
+    let later = client.send("alice@example.com", &to, b"two");
+    let not_understood = "an earlier `send` left the connection unusable; connect again";
+    assert_eq!(later, Err(SmtpError::Protocol(not_understood)));
     drop(client);
     let received = String::from_utf8_lossy(&handle.join().unwrap()).to_string();
     assert_eq!(received.matches("MAIL FROM").count(), 1, "{received}");
@@ -1027,8 +1274,58 @@ fn a_server_error_with_non_utf8_text_keeps_its_code() {
     });
     let mut client = Client::connect("127.0.0.1", address.port(), Options::default()).unwrap();
     let error = client.send("a@b.c", &["d@e.f".to_string()], b"x").unwrap_err();
-    assert_eq!(error, crate::smtp::Error::Server(550, "not \u{fffd} allowed".to_string()));
+    assert_eq!(error, crate::smtp::Error::Server(550, "caf\u{fffd} not \u{fffd} allowed".to_string()));
     handle.join().unwrap();
+}
+
+#[test]
+fn a_connection_whose_reset_is_refused_is_not_used_again() {
+    let (addr, handle) = fake_server("220 ready", vec!["250 hello", "250 sender ok", "550 no such user", "421 closing"]);
+    let mut client = Client::connect("127.0.0.1", addr.port(), Options::default()).unwrap();
+    assert_eq!(client.send("a@b.c", &["d@e.f".to_string()], b"x"), Err(SmtpError::Server(550, "no such user".to_string())));
+    assert!(matches!(client.send("a@b.c", &["d@e.f".to_string()], b"x"), Err(SmtpError::Protocol(_))));
+    drop(client);
+    let received = String::from_utf8(handle.join().unwrap()).unwrap();
+    assert_eq!(received.matches("MAIL FROM").count(), 1, "{received}");
+}
+
+#[test]
+fn a_refusal_of_several_lines_keeps_them_all_up_to_a_limit() {
+    let refused = |reply: String| {
+        let (addr, _handle) = fake_server("220 ready", vec!["250-hello\r\n250 SIZE 1000", "250 sender ok", reply.leak()]);
+        let mut client = Client::connect("127.0.0.1", addr.port(), Options::default()).unwrap();
+        let error = client.send("a@b.c", &["d@e.f".to_string()], b"x").unwrap_err();
+        // The whole reply was read: the next answer is the one to the next command.
+        client.send("a@b.c", &["d@e.f".to_string()], b"x").unwrap();
+        error
+    };
+    let error = refused("550-5.7.1 This message looks\r\n550-\r\n550-5.7.1 like spam. See\r\n550 5.7.1 https://example.test/help".to_string());
+    assert_eq!(error, SmtpError::Server(550, "5.7.1 This message looks 5.7.1 like spam. See 5.7.1 https://example.test/help".to_string()));
+    // 100 lines of 100 bytes: 41 of them, with the spaces between, are the first to reach 4096.
+    let line = "x".repeat(100);
+    let error = refused(format!("{}550 the end", format!("550-{line}\r\n").repeat(100)));
+    assert_eq!(error, SmtpError::Server(550, vec![line; 41].join(" ")));
+    // One byte short of the limit there is room for another line, and at the limit there is not.
+    let lines = |last: usize| [vec!["x".repeat(500); 8], vec!["x".repeat(last)]].concat();
+    for (last, more) in [(87, true), (88, false)] {
+        let error = refused(format!("550-{}\r\n550 the end", lines(last).join("\r\n550-")));
+        let kept = lines(last).join(" ");
+        assert_eq!(kept.len(), if more { 4095 } else { 4096 });
+        assert_eq!(error, SmtpError::Server(550, if more { kept + " the end" } else { kept }));
+    }
+}
+
+#[test]
+fn a_multiline_reply_cannot_change_codes() {
+    for reply in ["550-no mailbox\r\n250 ok", "250-hi\r\n450-try again\r\n250 ok"] {
+        let (addr, _handle) = fake_server("220 ready", vec![reply]);
+        let result = Client::connect("127.0.0.1", addr.port(), Options::default());
+        assert!(matches!(result, Err(SmtpError::Protocol(_))), "{reply:?}");
+    }
+    // Postfix's postscreen can begin a greeting and end it with a refusal.
+    let (addr, _handle) = fake_server("220-hi\r\n521 no", vec![]);
+    let result = Client::connect("127.0.0.1", addr.port(), Options::default());
+    assert!(matches!(&result, Err(SmtpError::Server(521, text)) if text == "no"));
 }
 
 #[test]
@@ -1112,4 +1409,63 @@ fn a_quoted_display_name_is_encoded_without_its_syntax() {
     let text = String::from_utf8(msg.build().unwrap()).unwrap();
     let expected = "To: =?UTF-8?B?TcO8bGxlciwgSsO2cmc=?= <j@example.com>, =?UTF-8?B?SsO2cmc=?=\r\n <jorg@example.com>\r\n";
     assert!(text.contains(expected), "got: {text}");
+}
+
+/// A reply that no command asked for would be read as the answer to the next one: here a refused recipient could
+/// look like a message that was taken.
+#[test]
+fn a_reply_that_nobody_asked_for_stops_the_message() {
+    let (addr, handle) = fake_server("220 ready", vec!["250 hello", "250 sender ok\r\n250 stray"]);
+    let mut client = Client::connect("127.0.0.1", addr.port(), Options::default()).unwrap();
+    let send = client.send("a@b.c", &["d@e.f".to_string()], b"hi\r\n");
+    assert!(matches!(send, Err(SmtpError::Protocol(_))), "{send:?}");
+    drop(client);
+    let received = String::from_utf8(handle.join().unwrap()).unwrap();
+    assert!(!received.contains("RCPT"), "{received}");
+
+    // After the 354 it would be taken for the answer to the message.
+    let (addr, handle) = fake_server("220 ready", vec!["250 hello", "250 ok", "250 ok", "354 go\r\n250 early"]);
+    let mut client = Client::connect("127.0.0.1", addr.port(), Options::default()).unwrap();
+    let send = client.send("a@b.c", &["d@e.f".to_string()], b"hi\r\n");
+    assert!(matches!(send, Err(SmtpError::Protocol(_))), "{send:?}");
+    drop(client);
+    let received = String::from_utf8(handle.join().unwrap()).unwrap();
+    assert!(!received.contains("hi"), "{received}");
+}
+
+#[test]
+fn quit_after_a_reply_that_nobody_asked_for_says_nothing() {
+    let (addr, handle) = fake_server("220 ready", vec!["250 hello\r\n421 going down", "221 bye"]);
+    let mut client = Client::connect("127.0.0.1", addr.port(), Options::default()).unwrap();
+    assert!(client.send("a@b.c", &["d@e.f".to_string()], b"hi\r\n").is_err());
+    let quit = client.quit();
+    assert!(matches!(quit, Err(SmtpError::Protocol(_))), "{quit:?}");
+    let received = String::from_utf8(handle.join().unwrap()).unwrap();
+    assert!(!received.contains("QUIT"), "{received}");
+}
+
+/// A server may close the channel at any time, and says so with 421: that stays the answer, and nothing more is
+/// sent.
+#[test]
+fn a_421_that_waits_is_told_as_that() {
+    let (addr, handle) = fake_server("220 ready", vec!["250 hello\r\n421 going down"]);
+    let mut client = Client::connect("127.0.0.1", addr.port(), Options::default()).unwrap();
+    let send = client.send("a@b.c", &["d@e.f".to_string()], b"hi\r\n");
+    assert_eq!(send.unwrap_err().code(), Some(421));
+    assert!(matches!(client.send("a@b.c", &["d@e.f".to_string()], b"hi\r\n"), Err(SmtpError::Protocol(_))));
+    drop(client);
+    let received = String::from_utf8(handle.join().unwrap()).unwrap();
+    assert!(!received.contains("MAIL") && !received.contains("RSET"), "{received}");
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::MessageError::Empty("subject")), "subject is empty");
 }

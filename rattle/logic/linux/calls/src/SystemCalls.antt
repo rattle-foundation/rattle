@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by the Open Rattle contributors, 2026.
 
 -- Linux's system calls, as MIR sees them. The linker has to prove that Linux does no more.
 
@@ -127,6 +128,7 @@ may_pass Sysno.mq_open (flags ∷ mode ∷ _) = has_flag flags 0x40 || eqb mode 
 -- A process may close itself to debuggers, but not open itself again.
 may_pass Sysno.prctl (option ∷ value ∷ _) = not (eqb option Abi.PR_SET_DUMPABLE) || eqb value 0
 may_pass Sysno.setpriority (which ∷ who ∷ _) = eqb which 0 && eqb who 0  -- the calling thread
+may_pass Sysno.sched_setaffinity (pid ∷ _) = eqb pid 0  -- the calling thread
 may_pass Sysno.splice (_ ∷ _ ∷ _ ∷ _ ∷ size ∷ _) = ltb 0 size
 may_pass Sysno.tee (_ ∷ _ ∷ size ∷ _) = ltb 0 size
 may_pass Sysno.select (count ∷ _) = is_plain_select count 0

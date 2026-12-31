@@ -1,0 +1,82 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.p256point.crate.given use
+    affine-power-given, der-push_integer-given, nonce-sign_rfc6979-given, scalar-generator_tables-given, scalar-lookup-given, scalar-mul_point-given,
+    scalar-mul_with_tables-given, scalar-table-given
+from Rattle.p256point.specs use
+    P, base, base_mul, before, column, comb, doublings, el, entry, fe_at, identity, is_table, multiple, pt,
+    refused_below, row, scalar_mul, strip, value, windows
+from native.List use drop, length
+from std.Path use ◌≡◌
+
+abbrev pub affine-power {𝓁} : affine-power-given {𝓁, _}
+affine-power = record {
+  loop-i = λ now.
+      (1 ≤ now.i) × (now.i ≤ 16) × (length now.powers ≡ 16)
+      × ((j : ℕ) → j < now.i → fe_at now.powers j ≡ el now.z.limbs ^ j % P);
+  loop-i-measure = λ now. 16 - now.i;
+  loop-window = λ now.
+      (now.window ≤ 64) × (el now.r.limbs ≡ el now.z.limbs ^ (value now.e.now / 16 ^ now.window) % P);
+  loop-window-measure = λ now. now.window;
+}
+
+abbrev pub scalar-lookup {𝓁} : scalar-lookup-given {𝓁, _}
+scalar-lookup = record {
+  loop-i = λ now.
+      (now.i ≤ 16) × (now.index < now.i → pt now.out ≡ entry now.table.now now.index)
+      × (now.i ≤ now.index → pt now.out ≡ identity);
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub scalar-table {𝓁} : scalar-table-given {𝓁, _}
+scalar-table = record {
+  loop-i = λ now.
+      (2 ≤ now.i) × (now.i ≤ 16) × (length now.entries ≡ 16)
+      × ((j : ℕ) → j < now.i → entry now.entries j ≡ multiple (pt now.point.now) j);
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub scalar-mul_point {𝓁} : scalar-mul_point-given {𝓁, _}
+scalar-mul_point = record {
+  loop-window = λ now.
+      (now.window ≤ 64)
+      × (windows (pt now.point.now) (value now.k.now) now.window (pt now.acc)
+          ≡ scalar_mul (pt now.point.now) (value now.k.now));
+  loop-window-measure = λ now. now.window;
+}
+
+abbrev pub scalar-generator_tables {𝓁} : scalar-generator_tables-given {𝓁, _}
+scalar-generator_tables = record {
+  loop-i = λ now.
+      (now.i ≤ 8) × (length now.tables ≡ 8) × (pt now.point ≡ doublings (32 * now.i) base)
+      × ((t : ℕ) → t < now.i → is_table (doublings (32 * t) base) (row now.tables t));
+  loop-i-measure = λ now. 8 - now.i;
+  loop-j = λ now. (now.j ≤ 32) × (pt now.point ≡ doublings (32 * now.i + now.j) base);
+  loop-j-measure = λ now. 32 - now.j;
+}
+
+abbrev pub scalar-mul_with_tables {𝓁} : scalar-mul_with_tables-given {𝓁, _}
+scalar-mul_with_tables = record {
+  loop-step = λ now.
+      (now.step ≤ 8) × (comb (value now.k.now) now.step (pt now.acc) ≡ base_mul (value now.k.now));
+  loop-step-measure = λ now. now.step;
+  loop-i = λ now. (now.i ≤ 8) × (pt now.acc ≡ column (value now.k.now) now.step now.i (pt now.acc-initial));
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub nonce-sign_rfc6979 {𝓁} : nonce-sign_rfc6979-given {𝓁, _}
+nonce-sign_rfc6979 = record {
+  tries = λ now.
+      (n : ℕ) × (now.k ≡ (before now.x.now now.h.now n).0) × (now.v ≡ (before now.x.now now.h.now n).1)
+      × refused_below (value now.d.now) (value now.z.now) now.x.now now.h.now n;
+}
+
+abbrev pub der-push_integer {𝓁} : der-push_integer-given {𝓁, _}
+der-push_integer = record {
+  zeros = λ now. (now.from ≤ 31) × (strip (drop now.from now.x.now) ≡ strip now.x.now);
+}

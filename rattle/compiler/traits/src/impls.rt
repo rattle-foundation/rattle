@@ -84,6 +84,8 @@ const WIDE: Head = Head::Binding(0);
 const UNSIZED: Head = Head::Binding(1);
 /// And this one lists the named impls, which are under no other key.
 const NAMED: Head = Head::Binding(2);
+/// This one lists the impls outside the library that have their own `nth` or `nth_back`.
+const OWN_NTH: Head = Head::Binding(3);
 
 impl Impls {
     pub fn new(items: &Items) -> Self {
@@ -293,6 +295,11 @@ impl Impls {
         }
     }
 
+    /// The trait's impls for `str` and for slices.
+    pub(crate) fn for_unsized(&self, trait_id: ItemId) -> &[ItemId] {
+        self.get(key_of(trait_id, UNSIZED))
+    }
+
     /// Whether the trait has an impl for `str` or for slices.
     pub(crate) fn has_for_unsized(&self, items: &Items, trait_id: ItemId) -> bool {
         for &id in self.get(key_of(trait_id, UNSIZED)) {
@@ -316,6 +323,23 @@ impl Impls {
         requires { IsClosed items.now }
     {
         any_implements(items, self.blanket(trait_id), trait_id)
+    }
+
+    /// The impls outside the library that have their own `nth` or `nth_back`, whatever trait they are of.
+    pub(crate) fn with_own_nth(&self) -> &[ItemId] {
+        self.get(own_nth_key())
+    }
+
+    /// Whether `with_own_nth` lists this item.
+    pub fn has_own_nth(item: &Item) -> bool {
+        let ItemKind::Impl(it) = item.kind() else {
+            return false;
+        };
+        let id = item.path().id();
+        !item.is_in_library()
+            && it.implements().is_some()
+            && (it.members().contains(&id.child("nth"))
+                || it.members().contains(&id.child("nth_back")))
     }
 
     /// Whether solving one trait by its impls can lead to a goal of the other.
@@ -364,6 +388,10 @@ pub(crate) fn push_entries(item: &Item, entries: &mut Vec<(ItemId, ItemId)>) {
         && !item.is_impl_for_dyn()
     {
         entries.push((key_of(trait_id, UNSIZED), item.path().id()));
+    }
+
+    if Impls::has_own_nth(item) {
+        entries.push((own_nth_key(), item.path().id()));
     }
 
     let table = item.own_table();
@@ -518,6 +546,10 @@ fn any_wide_key() -> ItemId {
     key_of(ItemId::from_bits(0), WIDE)
 }
 
+fn own_nth_key() -> ItemId {
+    key_of(ItemId::from_bits(0), OWN_NTH)
+}
+
 pub(crate) fn key_of(trait_id: ItemId, head: Head) -> ItemId {
     let code = match head {
         Head::Named(id) => id.to_bits(),
@@ -540,7 +572,8 @@ pub(crate) fn key_of(trait_id: ItemId, head: Head) -> ItemId {
         Head::DynTable => 12,
         Head::Binding(0) => 14,
         Head::Binding(1) => 15,
-        Head::Binding(_) => 16,
+        Head::Binding(2) => 16,
+        Head::Binding(_) => 17,
         // No impl is for one of these.
         _ => 11,
     };

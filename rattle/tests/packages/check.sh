@@ -96,6 +96,10 @@ echo '-- new folder' > larger/lemmas/New.antt
 bazel build :seen 2> /dev/null
 takes '-- new folder' cat bazel-bin/seen.txt
 ! grep -qF '// text' bazel-bin/seen.txt || { echo 'should not see new.txt'; failed=1; }
+# One that a source names is there, as for `include_str!("new.txt")`.
+echo '// "new.txt"' >> larger/src/new.rt
+bazel build :seen 2> /dev/null
+takes '// text' cat bazel-bin/seen.txt
 
 # The same package as a zip, with a `file:` URL, gives the same targets and sources.
 again
@@ -148,7 +152,6 @@ refuses 'unknown key `proved`' 'crate proved false'
 refuses 'unknown key `cc_deps`' 'crate cc_deps "[]"'
 refuses 'unknown key `rust_deps`' 'crate rust_deps "[]"'
 refuses 'unknown key `packages`' 'package packages "{}"'
-refuses 'has `requires`, which cargo rattle does not support yet' 'package requires "{}"'
 refuses 'unknown key `url`' 'package url '\''"https://example.com/larger.zip"'\'
 refuses 'unknown key `sha256`' 'package sha256 '\''"'"$zeros"'"'\'
 refuses 'needs `path`' 'crate path'
@@ -205,12 +208,138 @@ refuses 'Rattle.json is a symbolic link' 'mv larger/Rattle.json larger/moved.jso
 refuses 'needs a `path` in its package' 'crate path '\''"../src"'\''; by_url'
 refuses 'again is a symbolic link' 'mv larger/again larger/moved; ln -s moved larger/again; by_url'
 
+# A package that requires another: its crates may name the other's, and the program has to list it.
+# needs VERSION: larger requires base 0.1.0, and the program lists VERSION of it.
+needs() {
+  mkdir -p base/src
+  echo 'pub fn one() -> u32 { 1 }' > base/src/lib.rt
+  echo '{"name": "base", "version": "'"$1"'", "crates": {"base": {"path": "."}}}' > base/Rattle.json
+  set_key Rattle.json "packages" base '{"version": "'"$1"'", "path": "base"}'
+  package requires '{"base": "0.1.0"}'
+  crate deps '["std", "base"]'
+  sed -i 's/^use_repo(crates, "larger")$/use_repo(crates, "base", "larger")/' MODULE.bazel
+}
+for version in 0.1.0 0.1.7; do
+  again
+  needs "$version"
+  takes '  deps = ["@rattle//library/core:core", "@rattle//library/std:std", "@base//base:base"],' bazel query --output=build @larger//larger
+  bazel build --nobuild @larger//larger 2> "$work/errors" || { echo "should analyze larger with base $version"; tail -20 "$work/errors"; failed=1; }
+done
+listed='and `packages` of @@//:Rattle.json has'
+refuses "requires base 0.1.0, $listed no such package" 'needs 0.1.0; set_key Rattle.json "packages" base
+  sed -i "s/^use_repo(crates, \"base\", /use_repo(crates, /" MODULE.bazel'
+refuses "requires base 0.1.0, $listed version 0.0.9" 'needs 0.0.9'
+refuses "requires base 0.1.0, $listed version 0.2.0" 'needs 0.2.0'
+refuses "requires base 0.1.0, $listed version 1.1.0" 'needs 1.1.0'
+refuses '`requires` of' 'needs 0.1.0; package requires "[]"'
+refuses 'has to name other packages' 'needs 0.1.0; package requires '\''{"larger": "0.1.0"}'\'
+refuses 'has to name other packages' 'needs 0.1.0; package requires '\''{"../base": "0.1.0"}'\'
+refuses 'a version of three numbers' 'needs 0.1.0; package requires '\''{"base": "0.1"}'\'
+refuses 'nor of a package in `requires`' 'needs 0.1.0; package requires "{}"'
+refuses 'nor of a package in `requires`' 'needs 0.1.0; crate deps '\''["std", "base", "basement"]'\'
+refuses 'nor of a package in `requires`' 'needs 0.1.0; crate deps '\''["std", "base", "base_x:y"]'\'
+# Two packages that require each other for their tests can't be built by Bazel, as each library names its tests. The
+# message says which crates, packages and field. The names of the crates are read without the other's build files, so
+# there is no cycle of repositories, which would hide the message.
+# mutual A B: larger requires base and names it in A, and base requires larger and names it in B.
+mutual() {
+  needs 0.1.0
+  crate deps '["std"]'
+  crate "$1" '["base"]'
+  set_key base/Rattle.json "" requires '{"larger": "0.1.0"}'
+  set_key base/Rattle.json "crates base" "$2" '["larger"]'
+}
+refuses 'in `test_deps`, and they lead back to each other' 'mutual test_deps test_deps'
+refuses 'the crate `larger` of the package `larger` names `base` of the package `base` in `test_deps`' 'mutual test_deps deps'
+refuses 'the crate `base` of the package `base` names `larger` of the package `larger` in `test_deps`' 'mutual deps test_deps'
+
+# As in Cargo, a crate may be named in `deps` and in `test_deps`: the tests' target takes it once.
+again
+needs 0.1.0
+crate deps '["std", "base"]'
+crate test_deps '["base", "std"]'
+bazel build --nobuild @larger//larger:larger @larger//larger:larger.tests 2> "$work/errors" || { echo 'should analyze a crate that is in `deps` and in `test_deps`'; tail -20 "$work/errors"; failed=1; }
+
+# A requirement that says which project it means, `{"version", "from"}`, as `cargo rattle publish` writes it.
+again
+needs 0.1.0
+package requires '{"base": {"version": "0.1.0", "from": "github.com/someone/base"}}'
+takes '  deps = ["@rattle//library/core:core", "@rattle//library/std:std", "@base//base:base"],' bazel query --output=build @larger//larger
+set_key Rattle.json "packages base" from '"github.com/someone/base"'
+takes '  deps = ["@rattle//library/core:core", "@rattle//library/std:std", "@base//base:base"],' bazel query --output=build @larger//larger
+from='needs 0.1.0; package requires '\''{"base": {"version": "0.1.0", "from": "github.com/someone/base"}}'\'
+refuses 'requires base from github.com/someone/base, and `packages` of @@//:Rattle.json has it from github.com/other/base' \
+  "$from"'; set_key Rattle.json "packages base" from '\''"github.com/other/base"'\'
+refuses 'requires base 0.1.0, and `packages` of @@//:Rattle.json has version 0.2.0' \
+  'needs 0.2.0; package requires '\''{"base": {"version": "0.1.0", "from": "github.com/someone/base"}}'\'
+# An archive says nothing about its project, so its entry needs the `from`. A `path` entry without one was taken above.
+refuses 'has it by a `url` without `from`. Add the line `"from": "github.com/someone/base"` to its entry' \
+  "$from"'
+  mv base base-0.1.0; python3 -m zipfile -c "$work/base.zip" base-0.1.0; rm -r base-0.1.0
+  set_key Rattle.json "packages base" path
+  set_key Rattle.json "packages base" url "\"file://$work/base.zip\""
+  set_key Rattle.json "packages base" sha256 "\"$(sha256sum "$work/base.zip" | cut -d" " -f1)\""'
+refuses 'needs `from`' 'needs 0.1.0; package requires '\''{"base": {"version": "0.1.0"}}'\'
+refuses 'unknown key `url`' 'needs 0.1.0; package requires '\''{"base": {"version": "0.1.0", "from": "github.com/someone/base", "url": "x"}}'\'
+refuses 'cannot include a protocol' 'needs 0.1.0; package requires '\''{"base": {"version": "0.1.0", "from": "https://github.com/someone/base"}}'\'
+refuses 'has `requires`, which a Bazel build does not support yet' 'set_key Rattle.json "" requires "{}"'
+
+# A required package's crate need not be named after it, and two requirements can't both bring the one that is named.
+# brings CRATE: base, which larger requires, has the crate CRATE, and larger names it.
+brings() {
+  needs 0.1.0
+  echo '{"name": "base", "version": "0.1.0", "crates": {"'"$1"'": {"path": "."}}}' > base/Rattle.json
+  crate deps '["std", "'"$1"'"]'
+}
+again
+brings csr
+takes '  deps = ["@rattle//library/core:core", "@rattle//library/std:std", "@base//csr:csr"],' bazel query --output=build @larger//larger
+bazel build --nobuild @larger//larger 2> "$work/errors" || { echo 'should analyze larger with the crate csr of base'; tail -20 "$work/errors"; failed=1; }
+refuses 'nor of a package in `requires`' 'brings csr; crate deps '\''["std", "base"]'\'
+refuses 'a crate of Rattle'"'"'s library and also one of the package `base`' 'brings arena'
+refuses 'which the packages `base` and `other` of `requires` both have' 'brings csr
+  mkdir -p other/src; echo "pub fn two() -> u32 { 2 }" > other/src/lib.rt
+  echo '\''{"name": "other", "version": "0.1.0", "crates": {"csr": {"path": "."}}}'\'' > other/Rattle.json
+  set_key Rattle.json "packages" other '\''{"version": "0.1.0", "path": "other"}'\''
+  package requires '\''{"base": "0.1.0", "other": "0.1.0"}'\''
+  sed -i "s/^use_repo(crates, \"base\", /use_repo(crates, \"base\", \"other\", /" MODULE.bazel'
+refuses 'requires base from github.com/' 'needs 0.1.0
+  package requires '\''{"base": {"version": "0.1.0", "from": "github.com/someone/base"}}'\''
+  mkdir -p other/src; echo "pub fn two() -> u32 { 2 }" > other/src/lib.rt
+  echo '\''{"name": "other", "version": "0.1.0", "crates": {"other": {"path": "."}}, "requires": {"base": {"version": "0.1.0", "from": "github.com/other/base"}}}'\'' > other/Rattle.json
+  set_key Rattle.json "packages" other '\''{"version": "0.1.0", "path": "other"}'\''
+  sed -i "s/^use_repo(crates, \"base\", /use_repo(crates, \"base\", \"other\", /" MODULE.bazel'
+
 # Names and versions
 refuses 'neither a crate of its package nor of Rattle' 'crate deps '\''["@evil//:x"]'\'
 refuses 'neither a crate of its package nor of Rattle' 'crate test_deps '\''["compiler"]'\'
-refuses 'has to be named `larger`' 'package crates '\''{"other": {"path": "."}}'\'
-refuses 'has to be named `larger`' 'package crates '\''{"larger2": {"path": "."}}'\'
-refuses 'has to be named `larger`' 'package crates '\''{"larger_/../../x": {"path": "."}}'\'
+# A package's crates do not need the package name as a prefix (RFC 0000 / #706).
+again
+package crates '{"other": {"path": ".", "deps": ["std"]}, "larger___again": {"path": "again", "deps": ["std", "other"]}}'
+takes '@larger//other:other' bazel query @larger//...
+takes '@larger//larger___again:larger___again' bazel query @larger//...
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"larger_/../../x": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"_other": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"2other": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"Other": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"other-one": {"path": "."}}'\'
+refuses 'the name of a device of Windows' 'package crates '\''{"con": {"path": "."}}'\'
+refuses 'the name of a device of Windows' 'package crates '\''{"nul": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"http___codec": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger___": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger____codec": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger___a___b": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger___a__b": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger___a_": {"path": "."}}'\'
+# A package whose normalized name contains `___` can still declare its own and qualified crates.
+again
+rename owner---parser
+package name '"owner---parser"'
+package crates '{"owner___parser": {"path": ".", "deps": ["std"]}, "owner___parser___codec": {"path": "again", "deps": ["std", "owner___parser"]}}'
+takes '@owner---parser//owner___parser:owner___parser' bazel query @owner---parser//...
+takes '@owner---parser//owner___parser___codec:owner___parser___codec' bazel query @owner---parser//...
+refuses 'before `___`' 'rename owner---parser; package name '\''"owner---parser"'\''; package crates '\''{"owner___other": {"path": "."}}'\'
 refuses 'asks for larger' 'package name '\''"other"'\'
 refuses 'asks for 0.2.0' 'program version '\''"0.2.0"'\'
 refuses 'a version of three numbers' 'program version '\''"0.1"'\'
@@ -237,13 +366,80 @@ refuses 'invalid user-provided repo name' 'rename -larger'
 refuses 'a name of lowercase letters, digits, underscores and dashes' 'rename Larger'
 refuses 'a name of lowercase letters, digits, underscores and dashes' 'rename 2larger'
 refuses 'both normalize to the crate name `a_b`' 'set_key Rattle.json "packages" "a-b" '\''{"version": "0.1.0", "path": "larger"}'\''; set_key Rattle.json "packages" "a_b" '\''{"version": "0.1.0", "path": "larger"}'\'''
-refuses "has the name of a crate in Rattle's library" 'rename core'
+for std_name in access alloc core global heap os std; do
+  refuses "has the name of a crate in Rattle's standard library" "rename $std_name"
+  refuses "has the name of a crate in Rattle's standard library" "package crates '{\"larger\": {\"path\": \".\"}, \"$std_name\": {\"path\": \".\"}}'"
+done
+# Optional library crates (`arena`, `bump`, `gpu`, `half`) stay free to use as
+# package/crate names, and packages can still depend on `//library/*` crates.
+for opt_name in arena bump gpu half; do
+  again
+  rename "$opt_name"
+  package name "\"$opt_name\""
+  package crates "{\"$opt_name\": {\"path\": \".\", \"deps\": [\"std\"]}}"
+  takes "@$opt_name//$opt_name:$opt_name" bazel query "@$opt_name//..."
+done
+# When an external package crate (`arena`) and `@rattle//library/arena` meet in
+# the same program, `rules.bzl` stops analysis and names both targets (#706).
+again
+rename arena
+package name '"arena"'
+package crates '{"arena": {"path": ".", "deps": ["std"]}}'
+sed -i 's|"@larger//larger"|"@arena//arena"|; /"@larger\/\/larger_again"/d' BUILD.bazel
+bazel build --nobuild :program 2> "$work/errors" || { echo 'should analyze :program with @arena//arena'; tail -20 "$work/errors"; failed=1; }
+sed -i 's|"@rattle//library/std",|"@rattle//library/std", "@rattle//library/arena",|' BUILD.bazel
+! bazel build --nobuild :program > "$work/out" 2> "$work/errors" && grep -qF 'are both crates named `arena`, so rename one' "$work/errors" ||
+  { echo 'should refuse @arena//arena alongside @rattle//library/arena'; cat "$work/out"; grep -E '^ERROR|Error in' "$work/errors" || true; failed=1; }
+again
+crate deps '["std", "arena"]'
+takes '  deps = ["@rattle//library/core:core", "@rattle//library/std:std", "@rattle//library/arena:arena"],' \
+  bazel query --output=build @larger//larger
 refuses 'has the name of a device of Windows' 'rename con'
 refuses 'so use `crates.from_file` once' 'echo '\''crates.from_file(file = "//:Rattle.json")'\'' >> MODULE.bazel'
 refuses 'the module `other` uses cargo rattle' 'mkdir other
   sed "s/^\"\"\".*/module(name = \"other\")/; /^use_repo/d" MODULE.bazel > other/MODULE.bazel
   cp BUILD.bazel Rattle.json other
   printf "bazel_dep(name = \"other\")\nlocal_path_override(module_name = \"other\", path = \"other\")\n" >> MODULE.bazel'
+
+# Project addresses (`from`, rfcs/0000-packages.md). The shared list of valid and invalid string
+# addresses is addresses.json beside this script, which .github/scripts/test_crate_index.py and
+# stack/cargo-rattle/tests/test_rfc723_requires_from.py read too, so the three address validators
+# (crates.bzl, crate_index.py, cargo-rattle) cannot drift apart.
+# Write the lists to files under $work first (not process substitution) so any Python or JSON
+# error stops the script under `set -e` instead of silently running zero iterations.
+python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1], encoding="utf-8"))["valid"]))' "$here/addresses.json" > "$work/valid_addresses"
+python3 -c 'import json, sys; [print(json.dumps(it["address"]) + "\t" + it["refusal"]) for it in json.load(open(sys.argv[1], encoding="utf-8"))["invalid"]]' "$here/addresses.json" > "$work/invalid_addresses"
+[ -s "$work/valid_addresses" ] && [ -s "$work/invalid_addresses" ]
+while IFS= read -r addr; do
+  again
+  program from "\"$addr\""
+  takes '@larger//larger:larger' bazel query @larger//...
+done < "$work/valid_addresses"
+# One line per vector: the address as a JSON string literal (quotes included) and the fixed text
+# the error has to contain.
+while IFS=$'\t' read -r json_addr refusal; do
+  refuses "$refusal" "program from '$json_addr'"
+done < "$work/invalid_addresses"
+
+# A valid `from` does not change the generated targets, and never reaches the lock file.
+again
+program from '"github.com/someone/larger"'
+takes '@larger//larger:larger' bazel query @larger//...
+bazel query --output=build @larger//... > "$work/from.build" 2> /dev/null
+cmp -s "$work/folder.build" "$work/from.build" || { echo '`from` should not change generated targets'; diff "$work/folder.build" "$work/from.build" || true; failed=1; }
+
+again
+by_url
+program from '"example.org/seeds/larger_v1~a.b"'
+takes '@larger//larger:larger' bazel query @larger//...
+! grep -qF 'example.org/seeds/larger_v1~a.b' MODULE.bazel.lock || { echo 'the lock file should not have `from`'; failed=1; }
+
+# The types around `from`: it has to be text, not a number or a boolean. addresses.json holds strings only.
+refuses 'unknown key `from`' 'package from '\''"github.com/someone/larger"'\'''
+refuses 'non-empty package address' 'program from 1'
+refuses 'non-empty package address' 'program from 1.5'
+refuses 'non-empty package address' 'program from true'
+refuses 'non-empty package address' 'program from false'
 
 [ "$failed" = 0 ]
 echo "cargo rattle takes the package, and refused $refused others."

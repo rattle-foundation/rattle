@@ -6,13 +6,14 @@
 //! (`ws`).
 
 use crate::id;
-use http::origin::is_this_site;
+use http::origin::{is_this_site, needs_https};
 use http::request::Request;
-use http::response::Response;
+use http::response::{Response, Wire};
 use json::{quote, Value};
 use server::{Call, Handler};
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -42,6 +43,8 @@ pub struct Live<A: App> {
     max: usize,
     /// Browsers reach the app over TLS.
     over_tls: bool,
+    /// Browsers reach the app over plain HTTP.
+    plain_http: bool,
     /// Locked for a look-up alone, never while an app's code runs or while
     /// waiting for a session: one visitor's slow handler holds up nobody else.
     sessions: Mutex<HashMap<String, Kept<A>>>,
@@ -91,7 +94,7 @@ where
 {
     /// An app whose sessions each start with `start()`.
     pub fn new(start: impl Fn() -> A::State + Send + Sync + 'static) -> Live<A> {
-        Live { start: Box::new(start), keep: KEEP, max: MAX_SESSIONS, over_tls: false, sessions: Mutex::new(HashMap::new()), connections: AtomicU64::new(0) }
+        Live { start: Box::new(start), keep: KEEP, max: MAX_SESSIONS, over_tls: false, plain_http: false, sessions: Mutex::new(HashMap::new()), connections: AtomicU64::new(0) }
     }
 
     /// Keep a dropped session for `keep`, and hold at most `max` at once.
@@ -103,9 +106,19 @@ where
 
     /// Say that browsers reach the app over TLS (served with `https`, or
     /// behind a proxy that ends it): a socket then takes no `http://`
-    /// origin.
+    /// origin. Without this and without [`Live::plain_http`], an `http://`
+    /// origin is taken only for a loopback host (`localhost`, `127.0.0.1`,
+    /// `[::1]`) or with a `Sec-Fetch-Site` of `same-origin` or `none`.
     pub fn over_tls(mut self) -> Live<A> {
         self.over_tls = true;
+        self
+    }
+
+    /// Say that browsers reach the app over plain HTTP under another name
+    /// than a loopback one: a socket then takes its `http://` origin.
+    /// [`Live::over_tls`] wins over it.
+    pub fn plain_http(mut self) -> Live<A> {
+        self.plain_http = true;
         self
     }
 
@@ -123,8 +136,14 @@ where
     fn answer(self: &Arc<Self>, call: &Call) -> Response {
         // A page of another site could open the socket in a visitor's
         // browser, with the visitor's cookies.
-        if from_elsewhere(call.request, self.over_tls) {
-            return Response::text(403, "a socket from a page of another site");
+        if from_elsewhere(call.request, self.over_tls, self.plain_http) {
+            // (refused only for the default about plain HTTP: say what to do)
+            let why = if from_elsewhere(call.request, false, true) || self.over_tls {
+                "a socket from a page of another site"
+            } else {
+                "a socket over plain HTTP: if this app is meant to be reached that way, see Live::plain_http"
+            };
+            return Response::text(403, why);
         }
         let handshake = match accept(call.request, &[]) {
             Ok(handshake) => handshake,
@@ -133,17 +152,32 @@ where
         };
         let live = Arc::clone(self);
         handshake.response().switching(move |stream, early| {
+            let stream = Awaited { stream, until: Cell::new(Some(Instant::now() + server::TIMEOUT)) };
             let mut socket = Socket::new(stream, Connection::server(Limits::new(MAX_MESSAGE)), early);
-            live.drive(&mut socket);
+            let Some(hello) = greet(&mut socket) else { return };
+            socket.get_ref().arrived();
+            live.run(&mut socket, &hello, crypto::random::array::<16>);
         })
     }
 
-    /// Runs one connection: the hello, then events until it closes.
+    /// Runs one connection: the hello, then events until it closes. It waits for the hello as long as the stream
+    /// does; [`Live::handler`] gives it `server::TIMEOUT`.
     pub fn drive<S: Read + Write>(&self, socket: &mut Socket<S>) {
+        self.drive_with(socket, crypto::random::array::<16>)
+    }
+
+    /// The steps of `drive`, so that a test can pass a random source that fails.
+    pub(crate) fn drive_with<S: Read + Write>(&self, socket: &mut Socket<S>, random: id::Random) {
+        if let Some(hello) = greet(socket) {
+            self.run(socket, &hello, random);
+        }
+    }
+
+    /// The connection from its hello on.
+    fn run<S: Read + Write>(&self, socket: &mut Socket<S>, hello: &str, random: id::Random) {
         let owner = self.connections.fetch_add(1, Ordering::Relaxed);
-        let Ok(Some(Message::Text(hello))) = socket.recv() else { return };
-        let asked = json::decode(&hello).ok().and_then(|v| v.get("session").and_then(Value::as_str).map(str::to_owned));
-        let (id, first) = match self.open(asked.as_deref(), owner) {
+        let asked = json::decode(hello).ok().and_then(|v| v.get("session").and_then(Value::as_str).map(str::to_owned));
+        let (id, first) = match self.open(asked.as_deref(), owner, random) {
             Opened::Session(id, first) => (id, first),
             Opened::Moved => {
                 let _ = socket.close(CloseCode::NORMAL, MOVED);
@@ -184,7 +218,7 @@ where
 
     /// The session `asked` for if it is still kept, now held by `owner`, or
     /// a new one if there is room.
-    fn open(&self, asked: Option<&str>, owner: u64) -> Opened {
+    fn open(&self, asked: Option<&str>, owner: u64, random: id::Random) -> Opened {
         if let Some(id) = asked.filter(|id| id::is_id(id))
             && let Some(session) = self.take_over(id, owner)
         {
@@ -201,7 +235,7 @@ where
         if !self.with_sessions(|sessions| self.has_room(sessions)) {
             return Opened::Full;
         }
-        let Ok(id) = id::new() else { return Opened::NoId };
+        let Ok(id) = id::new(random) else { return Opened::NoId };
         let session = Session { runtime: Runtime::new((self.start)()), seq: 0 };
         let frame = tree_frame(Some(&id), &session);
         let mut new = Some(Kept { session: Arc::new(Mutex::new(session)), owner, left: None });
@@ -307,6 +341,53 @@ where
     }
 }
 
+/// The first message of a connection, if it is a text.
+fn greet<S: Read + Write>(socket: &mut Socket<S>) -> Option<String> {
+    match socket.recv() {
+        Ok(Some(Message::Text(hello))) => Some(hello),
+        _ => None,
+    }
+}
+
+/// The stream of a socket. Until the hello is there, `until` bounds the whole wait for it, and not each read
+/// alone: a peer that sends nothing, or a byte now and then, would else hold one of the server's `MAX_UPGRADED`
+/// places for as long as it likes.
+struct Awaited {
+    stream: Box<dyn Wire>,
+    until: Cell<Option<Instant>>,
+}
+
+impl Awaited {
+    /// The hello came: from here on the peer may be quiet as long as it likes.
+    fn arrived(&self) {
+        self.until.set(None);
+        let _ = self.stream.set_read_timeout(None);
+    }
+}
+
+impl Read for Awaited {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(until) = self.until.get() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(ErrorKind::TimedOut, "no hello came in time"));
+            }
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Awaited {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 /// Drops a session that is out of the map. That runs the app's code, so call this with the map not
 /// locked; a panic there is no reason to end the connection that came by, which may hold a session by now.
 fn discard<A: App>(kept: Option<Kept<A>>) {
@@ -329,13 +410,15 @@ fn tree_frame<A: App>(id: Option<&str>, session: &Session<A>) -> String {
 /// Whether the browser says the page that opened the socket is of
 /// another site: a `Sec-Fetch-Site` that is neither `same-origin` nor
 /// `none`, or an `Origin` whose host and port are not this `Host`, or,
-/// `over_tls`, that is not `https://`.
-fn from_elsewhere(request: &Request, over_tls: bool) -> bool {
-    if request.header("sec-fetch-site").is_some_and(|site| !matches!(site.trim(), "same-origin" | "none")) {
+/// where only `https://` is taken (see [`Live::over_tls`]), that is not.
+fn from_elsewhere(request: &Request, over_tls: bool, plain_http: bool) -> bool {
+    let site = request.header("sec-fetch-site");
+    if site.is_some_and(|site| !matches!(site.trim(), "same-origin" | "none")) {
         return true;
     }
     let Some(origin) = request.header("origin") else { return false };
-    !request.header("host").is_some_and(|host| is_this_site(origin, host, over_tls))
+    let by_default = !plain_http && needs_https(request.header("host"), site);
+    !request.header("host").is_some_and(|host| is_this_site(origin, host, over_tls || by_default))
 }
 
 /// The sessions, even after a panic elsewhere: a session a panic could

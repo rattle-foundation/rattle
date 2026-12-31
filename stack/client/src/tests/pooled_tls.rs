@@ -454,6 +454,26 @@ fn an_https_url_without_roots_is_refused_even_when_a_plain_connection_is_idle() 
     assert_eq!(pool.len(), 1);
 }
 
+// On Windows the reset that the close sends drops the answer the client had not read yet.
+#[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
+#[test]
+fn an_answer_sent_before_the_body_was_read_still_counts_over_tls() {
+    let pki = Pki::new();
+    let roots = pki.roots();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = std::thread::spawn(move || {
+        let mut secure = Secure::new(listener.accept().unwrap().0, &pki);
+        secure.handshake().unwrap();
+        read_head(&mut secure).unwrap();
+        secure.write_all(b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n").unwrap();
+        // Closes here, with most of the request unread: more than any socket buffers.
+    });
+    let request = Request::new("POST", &format!("https://{address}/")).unwrap().body(&vec![b'x'; 64 << 20]);
+    assert_eq!(crate::send(&request, &options_with(roots)).map(|r| r.status), Ok(413));
+    peer.join().unwrap();
+}
+
 #[test]
 fn a_connection_cut_without_close_notify_is_an_error_and_goes_nowhere() {
     let pki = Pki::new();
@@ -592,4 +612,29 @@ fn the_pool_keeps_a_tunnel_for_its_own_target_and_proxy() {
     // And the direct request takes neither tunnel.
     assert_eq!(body(None), "connection 2 request 0");
     assert_eq!((seen_first.lock().unwrap().len(), seen_second.lock().unwrap().len()), (1, 1));
+}
+
+/// Closing a secure connection writes to its socket, which can wait, so none is closed while the pool is locked:
+/// another thread can use the pool meanwhile. Each closing asks for the lock as it starts, so no clock is read.
+#[test]
+fn the_pool_is_free_while_an_old_connection_is_closed() {
+    let pki = Pki::new();
+    let options = options_with(pki.roots());
+    let server = serve(pki, Mode::Answer);
+    let long = Duration::from_secs(60);
+    // The old connection has been idle for too long, or the place of its host is needed for a new one, or the pool's.
+    for limits in [
+        Limits { idle: Duration::from_millis(1), ..Limits::default() },
+        Limits { per_host: 1, idle: long, ..Limits::default() },
+        Limits { total: 1, idle: long, ..Limits::default() },
+    ] {
+        // Leaked, so that the seam can hold it.
+        let pool: &'static Pool<crate::pool::System> = Box::leak(Box::new(Pool::new(limits)));
+        pool.send(&get(&server.url("https")), &options).unwrap();
+        std::thread::sleep(Duration::from_millis(5)); // past the shortest `idle`
+        crate::pool::seam::watch(pool);
+        pool.send(&get(&server.url("http")), &options).unwrap(); // the old one has to go
+        assert_eq!(crate::pool::seam::stop(), (1, 1), "(closed, of them with the pool free) ({limits:?})");
+        assert_eq!(pool.len(), 1);
+    }
 }

@@ -329,7 +329,7 @@ impl Relations {
     }
 }
 
-/// Splits an entry's own lifetimes off its regions.
+/// Splits an entry's own lifetimes off its regions, and drops the family that a returned type may have first.
 #[inline]
 pub fn take_lifetimes(
     relations: &mut Relations,
@@ -344,6 +344,7 @@ pub fn take_lifetimes(
     ensures valid { result.end ≤ relations.new.tables.regions }
     ensures len { len result ≡ length (node_at scope.now.table.now ty).lifetimes }
 {
+    relations.cut_family(scope, scope.table.head_at(ty), regions);
     relations.cut(regions, scope.table.lifetimes_at(ty).len() as u32)
 }
 

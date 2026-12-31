@@ -1,0 +1,16 @@
+# What a Bazel call needs to run on BuildBuddy (tools/ci/remote.py passes this file with --bazelrc; it holds no key).
+# The key reaches Bazel through tools/ci/buildbuddy-helper, set on the command line by remote.py.
+build:buildbuddy --remote_executor=grpcs://remote.buildbuddy.io
+build:buildbuddy --remote_timeout=3600
+build:buildbuddy --jobs=80
+build:buildbuddy --remote_download_minimal
+# The client writes no result into the action cache: only the executors do, for the actions they ran themselves. With a key that may
+# only write the content store (BuildBuddy's CAS-only kind) this is also the only way left; the flag makes it so for any key.
+build:buildbuddy --noremote_upload_local_results
+build:buildbuddy --spawn_strategy=remote,local
+# The default machine image is Ubuntu 16.04. rules_rust takes the compiler of the client, so the client runs in this image too.
+build:buildbuddy --remote_default_exec_properties=container-image=docker://gcr.io/flame-public/rbe-ubuntu24-04@sha256:be9853fc45092d2cf2bda3abed30d22182881659a50bf35c7125161d7cfc8a75
+build:buildbuddy --remote_default_exec_properties=OSFamily=linux
+# BuildBuddy's own machines only, also where the organization has registered machines of its own.
+build:buildbuddy --remote_default_exec_properties=use-self-hosted-executors=false
+build:buildbuddy --noshow_progress --curses=no --color=no

@@ -2,35 +2,47 @@
 
 This guide takes you from an empty folder to a Rattle package that you can pack, use in a program and publish. It uses only commands that `cargo rattle` has on `main`, and it says where each one stops. [The README](README.md) is the reference for every option; this page is the order to read in.
 
-The outputs below are real, with long paths and hashes shortened. They come from running `cargo-rattle` (v0.1.0) on 21 December 2026 with Python 3.14 on Windows, in a scratch folder. Commands that need Bazel or a compiler were not run to the end here; each says so.
+The outputs below are real, with long paths and hashes shortened. They come from running `cargo-rattle` (v0.1.0) in scratch folders, on Windows with Python 3.14 and on Linux with Python 3.13, in December 2026. For a command that needs Bazel or a compiler, this page shows no output.
 
 ## What exists today
 
 | You want to | Command | Needs |
 |---|---|---|
-| Start a package, build it, run it | `new`, `init`, `build`, `run`, `check`, `clean` | Python, and a [compiler package](README.md#start-a-program) |
+| Start a package, build it, run it | `new`, `init`, `build`, `run`, `check`, `watch`, `clean` | Python, and a [compiler package](README.md#start-a-program) |
+| Prove it, and see whether each contract fixes the result | `prove`, `strength` | A compiler package for Linux |
+| Edit a proof with its goals and errors in the editor | [`antt-lsp`](README.md#edit-a-handwritten-proof) | A compiler package for Linux |
+| List what each function stands on | `status` | The source, and `target/prove` if `prove` ran |
+| List the contracts | `contracts` | A compiler |
+| Read the package's items and contracts as pages | `doc` | A compiler |
+| Say where `Rattle.json` is, for tools | `locate-project` | |
 | Make an archive of a package | `pack` | Python |
 | Use a package in a program | `add URL`, `add NAME` | Python, the network for an `https://` URL, and the index for a `NAME` |
 | Use a folder in place of a package | `add --path DIR` | Python |
+| Take a package out again | `remove` | Python |
 | See the dependencies | `metadata`, `tree` | Python |
 | Pin and copy them | `lock`, `vendor` | Python |
-| Check a package against the index's rules | `publish`, `yank`, `unyank` | Python; `gh` only for `--submit` |
-| Find and update packages | `search`, `update` | Python and a [filled index](#what-is-not-there-yet) |
+| Check a package against the index's rules, or change what the index says of it | `publish`, `yank`, `unyank`, `owners`, `move` | Python, and a signed-in `gh` or `--owner ID=LOGIN`; `--submit` needs `gh` |
+| Find, update and check packages | `search`, `update`, `audit` | Python and a [filled index](#what-is-not-there-yet) |
 | Use your own index, or short names for commands | [`.rattle/config.toml`](README.md#settings) | Python |
-| Run tests | `test` | Bazel (`--doc`: a compiler) |
-| Time programs | `bench` | A compiler |
+| Run tests | `test` | A compiler (in a Bazel module: Bazel) |
+| Time programs, or feed them generated inputs | `bench`, `fuzz` | A compiler |
+| Lay out the source | `fmt` | `rattle_format`, which a compiler package holds |
+| See how much of a Cargo project builds | `try` | A compiler |
+| Make `Rattle.json` for a Bazel project | `import-bazel` | Python |
 | Install a program | `install --path DIR`, `uninstall` | Bazel |
-| Keep and choose compilers | `toolchain` | Python; a compiler that you built or were given |
+| Keep and choose compilers | `toolchain` | Python; the network for `install VERSION`, `update` and `list --available` |
+| See what is missing on your computer | `doctor` | Python |
+| Complete commands in your shell | `completions` | Python |
+| Print the guide for coding agents | `guide` | Python |
 | Show a `proved` mark | `proof-status` | A `rattle.toml` |
-| List what each function stands on | `status` | The source, and `target/prove` if `prove` ran |
 
 `new` starts a package and `run` builds it with a downloaded compiler and runs it, with no proofs ([Start a program](README.md#start-a-program) says how; it never starts a compiler that lies in the current folder or above it, only one that you name or that is on `PATH`, beside the script or in `~/.rattle`, `~/Downloads` or `~`). What `new` writes already proves: `cargo rattle prove` in the new folder ends in `Proved`. The sections below write a package by hand, which is what `new` does for you, and publish it. Bazel builds and proves it ([Use a package](#use-a-package)).
 
 ## Install
 
-`cargo rattle` is the Python script [`cargo-rattle`](cargo-rattle) in this folder. It needs Python 3.11 or later and nothing else. Put it on `PATH` as `cargo-rattle`, and Cargo runs it as `cargo rattle`.
+`cargo rattle` is in the [compiler package](README.md#start-a-program) that you download: put the unpacked folder on `PATH`. In a checkout it is the Python script [`cargo-rattle`](cargo-rattle) in this folder. It needs Python 3.11 or later and nothing else. Cargo runs a `cargo-rattle` on `PATH` as `cargo rattle`, and without Cargo you write `cargo-rattle`.
 
-On Windows, Cargo only finds `cargo-rattle.exe`: [the README](README.md#install) says how to make one, or run the script with Python instead. The first argument `rattle` that Cargo adds is optional:
+On Windows, Cargo only finds a `cargo-rattle.exe`. The package holds one; for a checkout, [the README](README.md#install) says how to make it, or run the script with Python. The first argument `rattle` that Cargo adds is optional:
 
 ```console
 > python path\to\cargo-rattle pack
@@ -88,16 +100,17 @@ pub fn add(a: u32, b: u32) -> u32 {
 }
 ```
 
-The rules that `pack` and the index apply, so that you meet them here and not later:
+The rules of a package. `pack` checks a few of them (the size, the form of the name, the options in `packages`, links that lead out of the package), and a build those that it needs. The index and Bazel refuse the rest, so keep to all of them from the start:
 
-- **A name** is lowercase letters, digits, `-` and `_`, and starts with a letter: `tiny` or `tiny-text`, not `Tiny`. In code each `-` is a `_`: the crate of `tiny-text` is `tiny_text`. So `tiny-text` and `tiny_text` are one name, and a program can use only one of them. The index wants 3 to 64 characters and refuses a few reserved names. A name cannot be the name of a crate in Rattle's own library.
+- **A name** is lowercase letters, digits, `-` and `_`, and starts with a letter: `tiny` or `tiny-text`, not `Tiny`. In code each `-` is a `_`: the crate of `tiny-text` is `tiny_text`. So `tiny-text` and `tiny_text` are one name, and a program can use only one of them. The index wants 2 to 64 characters and refuses a few reserved names. A name cannot be the name of a crate in Rattle's standard library (`std`, `core`, `alloc`, `heap`, `os`, `access`, `global`); `arena`, `bump`, `gpu` and `half` are free.
 - **A version** is three numbers, like `0.1.0`.
+- **`requires` is not Cargo's.** It is the least version that will do, with the same first number (the first two if that is 0), so `"0.0.1"` accepts 0.0.2, which Cargo would not. And `cargo rattle add` takes the least versions that are asked for: it does not try a newer release of a dependency to get round a conflict.
 - **Crates are named after the package**: `tiny`, or `tiny_` and more. A crate is known by its name alone, so two packages cannot share one.
-- **Only some files are seen.** Below each crate's `src/`, `specs/`, `lemmas/` and `proofs/`, the build sees `.rt`, `.rs` and `.antt` files. A build file (`BUILD.bazel`, a `.bzl` file) or a symbolic link there is an error, and `pack` leaves build files out. The build writes its own.
-- **The other keys of a crate** are `deps`, `test_deps`, `axioms`, `const_eval` (`prove` accepts it, and does it for every crate), `sliced`, `unproved`, `unproved_tests` and the limits on memory and threads. Any other key is an error. A package cannot have foreign code (`cc_deps`, `rust_deps`).
-- **A library and a program in one crate**, `src/lib.rt` and `src/main.rt`, as in Cargo: `cargo rattle` reads it as the library `tiny` and the program `tiny_main` above it, which names `tiny` and reads the same `src/`. Everything that you do on the package works on both: `check`, `build`, `run`, `prove` and `status`. The program is `target/debug/tiny_main`, and `--bin tiny` or `--bin tiny_main` picks it. The `specs/`, `lemmas/` and `proofs/` of the folder are the library's. `prove` proves the program with the default tactic and without them, so a program that needs contracts or proofs of its own, or that declares the library's modules again with `mod`, gets a crate of its own (its own `path`, with `tiny` in `deps`). A package that others use is used by its library; its program is not built for them. **Bazel reads such a package differently:** its rules make one `rattle_library` from `src/lib.rt` and leave `src/main.rt` as a file that nothing compiles, so a Bazel proof of the package does not cover the program, and `cargo rattle prove` does.
+- **Only some files are seen.** Below each crate's `src/`, `specs/`, `lemmas/` and `proofs/`, a proof and a build with Bazel see the `.rt`, `.rs` and `.antt` files, and each other file of `src/` whose name a source has in a string, as in `include_str!("notice.txt")`. A build file (`BUILD.bazel`, a `.bzl` file) or a symbolic link there is an error, and `pack` leaves build files out. The build writes its own.
+- **The other keys of a crate** are `deps`, `test_deps`, `axioms`, `const_eval` (`prove` accepts it, and does it for every crate), `sliced`, `unproved`, `unproved_tests` and the limits on memory and threads. Nothing reads any other key: Bazel refuses it, and `cargo rattle build`, `check`, `prove`, `pack` and `publish` warn of it. A package cannot have foreign code (`cc_deps`, `rust_deps`).
+- **A library and a program in one crate**, `src/lib.rt` and `src/main.rt`, as in Cargo: `cargo rattle` reads it as the library `tiny` and the program `tiny_main` above it, which names `tiny` and reads the same `src/`. Everything that you do on the package works on both: `check`, `build`, `run`, `prove` and `status`. The program's file is `target/debug/tiny`, as in Cargo, and `--bin tiny` or `--bin tiny_main` picks it. The `specs/`, `lemmas/` and `proofs/` of the folder are the library's. `prove` proves the program with the default tactic and without them, so a program that needs contracts or proofs of its own, or that declares the library's modules again with `mod`, gets a crate of its own (its own `path`, with `tiny` in `deps`). A package that others use is used by its library; its program is not built for them. **Bazel reads such a package differently:** its rules make one `rattle_library` from `src/lib.rt` and leave `src/main.rt` as a file that nothing compiles, so a Bazel proof of the package does not cover the program, and `cargo rattle prove` does.
 - **At most 32 MiB** as an archive.
-- **No other package yet**: see [below](#what-is-not-there-yet).
+- **A package can use other packages.** List each in `packages` by its folder; `pack` writes its version into the archive as `requires`, and `publish` refuses a `requires` that the index does not have.
 
 Pack it, from inside the folder:
 
@@ -126,6 +139,10 @@ apart: `check` (the code reads), `run` and `test` (with `--run`, `--test`) and `
 `--prove` the proof runs by itself when you stop typing (Linux). Editors use
 `--message-format json`. The README has the details.
 
+A library such as `tiny` has no program, so there `--run` only says that nothing can run. After `prove` said `Proved` of a library alone,
+`status` says `proved-alone` and `watch` keeps saying that it is not proved: rely on a library's contracts through
+a program that uses it and is proved.
+
 ## Try your own Rust project
 
 Before you port anything by hand, ask how much of a Rust project builds with Rattle. In the folder with its
@@ -150,30 +167,29 @@ In a package from `new`, `test` needs the compiler and nothing else. `new` write
 $ cargo rattle test                         # the #[test] functions, then the doc tests
 $ cargo rattle test doubles                 # those whose name has this text
 $ cargo rattle test -- --nocapture          # show what passing tests print
-$ cargo rattle test --doc --compiler DIR    # only the examples in /// comments
-$ cargo rattle bench --compiler DIR         # the programs in benches/
+$ cargo rattle test --doc                   # only the examples in /// comments
+$ cargo rattle bench                        # the programs in benches/
 ```
 
 - `test` runs `#[test]` functions in `src/` and `tests/`, each in a process of its own, and prints what `cargo test` prints. It proves nothing: `prove` proves, your own package's test functions too. [The README](README.md#running-tests) has the flags.
 - In a Bazel module (a `MODULE.bazel` above the current folder), it runs the `rattle_test` targets with `bazel test`. There a filter picks a test target, not a single test.
-- Doc tests build each example with `rattle build --unproved`. `DIR` holds `rattle` and `std/`, and `$RATTLE_COMPILER` names it too. `cargo rattle toolchain link NAME DIR` and `toolchain default NAME` save typing it ([the README](README.md#toolchains)). Without a compiler, the command refuses and exits 1:
-
-      cargo rattle: 1 doc test in `tiny`, and no compiler to run them: name a compiler package (`rattle` and `std/`) with --compiler or $RATTLE_COMPILER, choose one with `cargo rattle toolchain`, or leave them out with --no-doc
-
+- Doc tests build each example with `rattle build --unproved` and run it. `--no-doc` leaves them out.
+- The compiler is the one that `build` takes ([which one](README.md#start-a-program)). `--compiler DIR` names another, and with `cargo rattle toolchain link NAME DIR` and `toolchain default NAME` you need not type it each time ([the README](README.md#toolchains)).
 - `bench` times whole programs, `benches/NAME.rt` or `benches/NAME/main.rt`, with criterion's lines. Nothing is proved there. The README says what is measured and what is not.
 
 ## Use a package
 
-Say you have an archive with a URL and a hash. In the folder of your program, next to its `MODULE.bazel`, run:
+Say you have an archive with a URL and a hash. In the folder of your program, run:
 
 ```console
 $ cargo rattle add file:///C:/work/tiny/tiny-0.1.0.zip
 cargo rattle: added tiny 0.1.0
+cargo rattle: named tiny in the `deps` of the crate program
   sha256: 988fe8332fb4ff57673225e499b78956ea88dd8690d0401fd23258222424c8ba
-  wrote the entry into Rattle.json; Bazel fetches the archive and checks the hash at build time, so nothing here has to be believed
+  wrote the entry into Rattle.json; from now on each build checks the archive against this sha256
 ```
 
-`add` takes an `https://` or a `file:///` URL. It downloads the archive, checks its manifest and writes `Rattle.json`:
+`add` takes an `https://` or a `file:///` URL. It downloads the archive, checks its manifest, writes `Rattle.json` and names the package's crate in the `deps` of yours:
 
 ```json
 {
@@ -189,9 +205,11 @@ cargo rattle: added tiny 0.1.0
 
 A name from an index does the same without a download: `cargo rattle add tiny --index maraca` writes the entry of the newest version that is not yanked, and `cargo rattle add tiny@0.1.0 --index maraca` that of one version. There is no default index: without `--index`, the command lists the known ones and shows the one line, `registry.default = "maraca"` in `.rattle/config.toml`, that chooses for good. [The README](README.md#choosing-an-index) has the output.
 
-That file is also the lock file: a build reads nothing else, and it checks the hash. A new release by someone else cannot change your build. While you work on a package and its user together, give a folder instead of a URL. `cargo rattle add --path ../tiny` writes `"tiny": {"version": "0.1.0", "path": "../tiny"}`, in place of the entry that was there.
+That file already pins what you have: a build reads nothing else (but with `--locked`), and it checks the hash. A new release by someone else cannot change your build. While you work on a package and its user together, give a folder instead of a URL. `cargo rattle add --path ../tiny` writes `"tiny": {"version": "0.1.0", "path": "../tiny"}`, in place of the entry that was there.
 
 `cargo rattle remove tiny` takes the entry out again, unless another listed package requires it.
+
+In a package with `crates` of its own, a crate of yours uses `tiny` because its `deps` name it: `"deps": ["std", "tiny"]`. `cargo rattle build`, `run`, `test` and `prove` take it. Bazel refuses a manifest with both `crates` and `packages`: there a BUILD file names the crate, as follows.
 
 Tell Bazel about the file once in `MODULE.bazel`, and list each package you use:
 
@@ -212,7 +230,7 @@ rattle_binary(
 
 A working copy of all this, with a package that has two crates, is [`rattle/tests/packages`](../../rattle/tests/packages). `check.sh` there tests it and the refusals. Building `program` proves the package's crates from their source, like your own. The package's author is not believed.
 
-**What to read before you trust a package.** Its contracts and `specs/`, not `proofs/`. A package with a weak `ensures` still builds and proves.
+**What to read before you trust a package.** Read what `prove` prints beside `Proved`: it names each package whose [proofs it did not check](README.md#proofs-of-another-package-that-are-not-checked). Then its contracts and `specs/`, not `proofs/`. A package with a weak `ensures` still builds and proves.
 
 ### See and pin what you have
 
@@ -220,7 +238,7 @@ All of these read local files. `metadata` and `tree` never download.
 
 ```console
 $ cargo rattle tree
-program (/work/app)
+program v0.1.0 (/work/app)
 └── tiny v0.1.0
 
 $ cargo rattle metadata --pretty    # the same graph as JSON, format_version 1
@@ -230,7 +248,7 @@ $ cargo rattle lock --locked
 cargo rattle: Rattle.lock.json is up to date
 ```
 
-`lock` writes what the archives say but `Rattle.json` does not: which packages each one `requires`. A build never reads `Rattle.lock.json`. It exists so that `--locked` can fail when it is out of date.
+`lock` writes what the archives say but `Rattle.json` does not: which packages each one `requires`. A build without `--locked` does not read `Rattle.lock.json`. It exists so that `--locked` can fail when it is out of date.
 
 Vendor the sources, so that a build needs no network:
 
@@ -252,14 +270,14 @@ It copies each package into `vendor/`, after checking its hash and the index's r
 
 ## Publish a package
 
-The index is a Git repository, `rattle-foundation/crates-index`, with one JSON Lines file for each package. Publishing is adding one line to one file, by pull request. A bot validates it and merges. Read [the RFC](../../rfcs/0000-package-index.md) for every rule. `cargo rattle` checks the same rules on your machine first, so that a refusal comes before the pull request.
+An index is a Git repository with one JSON Lines file for each package. This project's is to be `rattle-foundation/crates-index`, which does not exist yet: until then `publish` and `yank` say so and stop, unless `--index` or `--registry` names another index. Publishing is adding one line to one file, by pull request, which a bot validates and merges. Read [the RFC](../../rfcs/0000-package-index.md) for every rule. `cargo rattle` checks the same rules on your machine first, so that a refusal comes before the pull request.
 
 1. **Upload the archive** that `pack` made, as an asset of a release of your repository. GitHub's own archive of a tag is not the same bytes and is refused. The URL looks like `https://github.com/you/tiny/releases/download/v0.1.0/tiny-0.1.0.zip`. The index takes archives only from the hosts in its `hosts.txt`: `github.com` to begin with.
 
-2. **Check it.** Nothing is sent:
+2. **Check it.** Nothing is sent. `publish` needs an index to check against, and ours does not exist yet, so without `--index` it says that and stops. To try the step, make a folder `idx` beside `tiny` with a file `hosts.txt` that holds `github.com` and a file `reserved.txt` that holds `std`, `core` and `alloc`, one a line:
 
    ```console
-   $ cargo rattle publish --url https://github.com/you/tiny/releases/download/v0.1.0/tiny-0.1.0.zip
+   $ cargo rattle publish --index ../idx --url https://github.com/you/tiny/releases/download/v0.1.0/tiny-0.1.0.zip
    cargo rattle: wrote tiny-0.1.0.zip (759 bytes); upload exactly this file
    cargo rattle: publish tiny 0.1.0 (sha256 988fe83..., 759 bytes)
      ok    the record is valid, and is the one that the validator builds from the manifest in the archive
@@ -272,21 +290,23 @@ The index is a Git repository, `rattle-foundation/crates-index`, with one JSON L
 
    {"t":"owners","github":[{"id":1000001,"login":"you"}]}
    {"t":"version","vers":"0.1.0","url":"https://github.com/you/tiny/releases/download/v0.1.0/tiny-0.1.0.zip","sha256":"988fe83...",...}
+   ...
+   This is for the index ../idx: add it to packages/ti/tiny.json there yourself.
    Nothing was sent.
    ```
 
-   It needs a license (`--license`, or `license` in `rattle.toml`). `--description` and `--repository` are optional. `publish` also takes a `.zip` that `pack` made, or the URL of an uploaded archive. It learns your numeric GitHub id from `gh api user`, a read. Without a signed-in `gh` it stops with `refused (owner-author)`; `--owner ID=LOGIN` gives the id yourself. Give `--owner ID=LOGIN` to work without `gh`. `--index FOLDER` checks against a checkout of the index.
+   It needs a license (`--license`, or `license` in `rattle.toml`). `--description` and `--repository` are optional. `publish` also takes a `.zip` that `pack` made, or the URL of an uploaded archive. It learns your numeric GitHub id from `gh api user`, a read, or takes it from `--owner ID=LOGIN`. With neither, a new name is refused (`owner-author`). `--index FOLDER` checks against a checkout of the index.
 
-3. **Send it.** The same command with `--submit` asks the URL for the archive, refuses if the bytes differ from the ones it hashed, and then, with your own `gh` login, forks the index, adds the line on a branch and opens the pull request. It prints those four steps before it takes the first. Or add the printed lines to the printed file yourself.
+3. **Send it.** This is for our own index, once it exists. The same command without `--index` and with `--submit` asks the URL for the archive, refuses if the bytes differ from the ones it hashed, and then, with your own `gh` login, forks the index, adds the line on a branch and opens the pull request. It prints those four steps before it takes the first. Or add the printed lines to the printed file yourself.
 
-4. **Yank a bad version.** A yank is a new line, since no line of the index is ever changed. Locks that name the version keep building; `add` and `update` skip it:
+4. **Yank a bad version.** A yank is a new line, since no line of the index is ever changed. Locks that name the version keep building; `add` and `update` skip it. It needs the version in the index: in your own folder, `publish --write` puts it there.
 
    ```console
-   $ cargo rattle yank tiny 0.1.0 "wrong sum for large numbers"
-   $ cargo rattle yank tiny 0.1.0 --undo      # or: cargo rattle unyank tiny 0.1.0
+   $ cargo rattle yank tiny 0.1.0 "wrong sum for large numbers" --index ../idx --write
+   $ cargo rattle yank tiny 0.1.0 --undo --index ../idx --write   # or: cargo rattle unyank tiny 0.1.0 ...
    ```
 
-   A yank prints its line and sends nothing unless you add `--submit`.
+   As with `publish`, add `--owner ID=LOGIN` where `gh` is not signed in. Without `--write` it prints its line and changes nothing. It sends nothing unless you add `--submit`, and without `--index` it says that our index does not exist yet.
 
 To bump a version, change `version` in `Rattle.json`, pack again and publish the new archive. An existing version never changes.
 
@@ -298,7 +318,7 @@ $ cargo rattle update --dry-run
 $ cargo rattle update              # moves each package to its newest compatible version
 ```
 
-`search` reads `search.json` of the index's website, or a checkout of the index with `--index FOLDER`. `update` moves each entry of `Rattle.json` to the newest version that is not yanked and compatible with the one you have: the same first number, or the same first two while the first is 0. It writes `Rattle.json` and `Rattle.lock.json`. `--precise VERSION` sets one package, and `--dry-run` writes nothing. It never removes an entry. Both read the index; see the next section for what that gives today.
+`search` reads `search.json` of the index's website, or a checkout of the index with `--index FOLDER`. `update` moves each entry of `Rattle.json` to the newest version that is not yanked and compatible with the one you have: the same first number, or the same first two while the first is 0. It writes `Rattle.json` and `Rattle.lock.json`. `--precise VERSION` sets one package, and `--dry-run` writes nothing. It never removes an entry. Both read the index that you choose; without one they stop and say how to choose ([What is not there yet](#what-is-not-there-yet)).
 
 ## Install a program
 
@@ -314,18 +334,17 @@ $ cargo rattle uninstall NAME
 
 | Missing | What happens today |
 |---|---|
-| `doc` | Not a command. The [`docs` command](../docs/README.md) writes API pages |
 | Installing a package by name | `cargo rattle install tiny` is refused: `cannot install tiny from the index yet: a package archive holds crates and no build file ...`. Only `--path DIR` works. `--git` and `--registry` are not there |
-| A package that needs another package | A manifest with `requires`, or a `deps` entry that names a crate of another package, is refused by `publish` and by `crates.bzl`, so no such package can be built. Only `std` and the crates of the package itself can be named |
+| A package with `requires`, built by Bazel | The program's `packages` has to list each required package at a version that will do: Bazel chooses none. `cargo rattle add NAME` lists them |
 | An index of our own | This project runs no index. `add NAME`, `search` and `update` read an index that you choose (`--index maraca`, run by others); `publish` and `yank` write for `rattle-foundation/crates-index`, which does not exist yet, and say so. |
-| `audit`, `review`, `owners` | Planned in the RFCs, not commands |
-| Lock file in the build | A build never reads `Rattle.lock.json` |
-| Test of one test | The unit is a Bazel target |
+| `review` | Planned in the RFC for packages, not a command |
+| Lock file in the build | A build reads `Rattle.lock.json` only with `--locked`, to compare it with `Rattle.json` |
+| One test alone in a Bazel module | There the unit is a Bazel target. In a package, `test NAME` runs one |
 | `bench` of one call | A sample is one run of a whole program |
 | `proof-status` as a proof | It prints the `proved` mark and the `[proof]` table of `rattle.toml`. It checks nothing |
-| `status` as a proof | It reads the source and `target/prove`, and starts no compiler. A verdict counts only while the SHA-256 of every file that the proof read, of the verdict, of the compiler and of the proof kit is the one that `prove` recorded; file times are never looked at. It lists no function that a macro writes, and it cannot say which functions the tests run, so it never says "tested" |
+| `status` as a proof | It reads the source and `target/prove`, and starts no compiler. A verdict counts only while the SHA-256 of every file that the proof read, of the verdict, of the compiler and of the proof kit is the one that `prove` recorded; the times of your package's files are never looked at (the compiler and the kit are read whole once, and later compared by the size and times of their files). It lists no function that a macro writes, and it cannot say which functions the tests run, so it never says "tested" |
 
-Packages are unproved as shipped: a build proves them from their source on your machine, and the mark on a website would only be a statement by whoever runs it.
+Packages are unproved as shipped: `cargo rattle prove` or a Bazel build proves them from their source on your machine (`cargo rattle build` proves nothing), and the mark on a website would only be a statement by whoever runs it.
 
 ## Tests of the tool
 

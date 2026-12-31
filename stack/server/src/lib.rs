@@ -33,7 +33,9 @@
 //! and then a clean end: the write side is shut down, and what comes is read
 //! and dropped for at most `DRAIN_TIME` and `MAX_DRAIN` bytes (`Drain`,
 //! the tests in `tests/drain.rs`);
-//! `HEAD` is answered as `GET` without the body. An HTTP/1.1 request with
+//! every final answer has one `Date`, the handler's own if it sets one;
+//! `HEAD` takes the first matching `HEAD` or `GET` route. The server
+//! sends the headers but not the body. An HTTP/1.1 request with
 //! `Expect: 100-continue` gets `100 Continue` before its body is read, unless
 //! it is answered at once with its final status (413, 404, 405) or some of
 //! its body has come already, so a client that waits for the 100 never
@@ -72,7 +74,8 @@
 //! `Connection: close` (pipelined requests behind it are not started), and
 //! cuts off what is still open at `deadline`, saying how many in its
 //! `Report`. `serve` returns after that. How it wakes `accept`: a connection
-//! to the listener's own address (loopback for 0.0.0.0 and ::). That fails
+//! to the listener's own address (loopback for 0.0.0.0 and ::) for each thread
+//! that may be in `accept`. That fails
 //! only when nothing can connect there, and `Report::woken` says so. A full
 //! connection limit does not matter, the stop is checked before the limit.
 //!
@@ -92,16 +95,23 @@
 //! `Server::serve_async` (`asynch.rs`) serves the same requests with the same answers, limits and
 //! timeouts on a fixed number of threads, `loops + workers` of its `AsyncConfig`, however many connections are
 //! open: the event loops of `runtime` wait for all of them, and a handler runs on a worker. `serve` stays as it is,
-//! one thread per connection. Plain HTTP only, since a `Transport` sets a connection up with blocking calls.
+//! one thread per connection. A transport other than `Plain` is served there through its `Session` (`session.rs`):
+//! 4 more threads (or `loops`, if that is more) run the handshakes, at most `MAX_ASYNC_HANDSHAKES` connections are in one. A session that agreed on HTTP/2 gets it, with its
+//! requests answered side by side (`asynch/h2io.rs`), where `serve` answers them in turn.
 
 #[cfg(any(unix, windows))]
 mod asynch;
 #[cfg(any(unix, windows))]
-pub use asynch::{serve_async, AsyncConfig, MAX_ASYNC_CONNECTIONS};
+pub use asynch::{
+    serve_async, AsyncConfig, MAX_ASYNC_BODIES, MAX_ASYNC_CONNECTIONS, MAX_ASYNC_HANDLERS, MAX_ASYNC_HANDSHAKES, MAX_ASYNC_RESETS,
+};
 
 mod h2;
 
 pub use h2::MAX_STREAMS;
+
+mod session;
+pub use session::Session;
 
 use http::chunked::{self, Decoder};
 use http::request::{blank_line_from, parse, Framing, Parsed, Refused, Request, MAX_HEAD};
@@ -109,14 +119,21 @@ use http::response::{Response, Takeover, Wire, LAST_CHUNK};
 use http::router::{Found, Router};
 use std::cell::Cell;
 use std::io::{self, ErrorKind, Read, Write};
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown as How, SocketAddr, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// How long a thread that has served a connection waits for another one before it ends.
+/// How long a thread that has served a connection, and finds `ACCEPTORS` others in `accept`, waits to be needed there
+/// before it ends.
 const THREAD_IDLE: Duration = Duration::from_secs(1);
+/// How many threads of `serve` wait in `accept` at once. A thread that accepts a connection serves it itself: to wake
+/// another one for it costs more than a short connection does. With two, the one that is left keeps listening, and
+/// under load a thread that is done takes the free place before anyone has to be woken for it. (More than two were not
+/// faster: `LOAD.md`.)
+const ACCEPTORS: usize = 2;
 
 thread_local! {
     /// Whether what this thread has just done leaves it unfit to serve another connection: a panic was caught on it,
@@ -182,6 +199,124 @@ const MAX_DRAIN: usize = 8 * MAX_BODY;
 /// open ones, so they have this limit of their own; one more is closed after what has already come is read.
 const MAX_DRAINS: usize = 64;
 
+/// The default of `Server::max_bodies`.
+const MAX_BODIES: usize = 1024 * 1024 * 1024;
+
+/// How long an address that was refused for lack of room counts as one that waits for it.
+const WAITS: Duration = Duration::from_secs(5);
+
+/// What the HTTP/1 request bodies of one server hold together: of each body the bytes beyond its first `MAX_BODY`,
+/// and at most `most` of them (`Server::max_bodies`).
+struct Budget {
+    held: Mutex<Held>,
+    most: AtomicUsize,
+}
+
+/// The bytes that count now: all of them, those of each address that holds some, and who was last refused for lack
+/// of room. An address is what `h2::address_of` says: of an IPv6 one the first 64 bits.
+#[derive(Default)]
+struct Held {
+    all: usize,
+    by: BTreeMap<IpAddr, usize>,
+    /// The last two addresses that were refused for lack of room, the later one first. Two, so that the refusal of
+    /// one never hides from it that another one waits.
+    refused: [Option<(IpAddr, Instant)>; 2],
+}
+
+impl Held {
+    fn of(&self, address: IpAddr) -> usize {
+        self.by.get(&address).copied().unwrap_or(0)
+    }
+
+    /// Whether another address holds something, or waits for room.
+    fn others(&self, address: IpAddr) -> bool {
+        let waits = |&(who, when): &(IpAddr, Instant)| who != address && when.elapsed() < WAITS;
+        self.all > self.of(address) || self.refused.iter().flatten().any(waits)
+    }
+
+    fn refuse(&mut self, address: IpAddr) {
+        if !matches!(self.refused[0], Some((who, _)) if who == address) {
+            self.refused[1] = self.refused[0];
+        }
+        self.refused[0] = Some((address, Instant::now()));
+    }
+
+    fn give_back(&mut self, address: IpAddr, bytes: usize) {
+        self.all -= bytes;
+        match self.of(address) - bytes {
+            0 => self.by.remove(&address),
+            left => self.by.insert(address, left),
+        };
+    }
+}
+
+/// What one body holds of a `Budget`, given back when it is dropped. None: nothing is counted (`handle`).
+struct Share {
+    budget: Option<Arc<Budget>>,
+    address: IpAddr,
+    bytes: usize,
+    /// This body started to count while its address already held something and another address held or waited:
+    /// then it is held to the address's share, half of the bound, for as long as that other one does.
+    bounded: bool,
+}
+
+impl Budget {
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Share {
+    fn new(budget: Option<&Arc<Budget>>, peer: Option<SocketAddr>) -> Share {
+        Share { budget: budget.cloned(), address: h2::address_of(peer), bytes: 0, bounded: false }
+    }
+
+    /// Counts a body that has `len` bytes by now. False when there is no room for what it has grown by: nobody
+    /// waits for room, so two bodies that each hold a part never wait for each other.
+    fn grow(&mut self, len: usize) -> bool {
+        let Some(budget) = &self.budget else { return true };
+        let want = len.saturating_sub(MAX_BODY);
+        if want <= self.bytes {
+            return true;
+        }
+        let more = want - self.bytes;
+        let most = budget.most.load(Ordering::SeqCst);
+        let mut held = budget.held();
+        let own = held.of(self.address);
+        if self.bytes == 0 {
+            self.bounded = own > 0 && held.others(self.address);
+        }
+        let full = more > most.saturating_sub(held.all);
+        if full {
+            held.refuse(self.address);
+        }
+        if full || (self.bounded && own.saturating_add(more) > most / 2 && held.others(self.address)) {
+            // A refused body gives back what it holds under the same lock: otherwise every other body that grows
+            // before this one is dropped would find no room either, and all of them would be refused.
+            held.give_back(self.address, self.bytes);
+            self.bytes = 0;
+            return false;
+        }
+        held.all += more;
+        held.by.insert(self.address, own + more);
+        self.bytes = want;
+        true
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        if let Some(budget) = &self.budget {
+            budget.held().give_back(self.address, self.bytes);
+        }
+    }
+}
+
+/// The answer to a body that `Server::max_bodies` has no room for now.
+fn no_room() -> Response {
+    Response::text(503, "too many request bodies at once").header("Retry-After", "1").expect("tokens")
+}
+
 /// What a handler is given.
 pub struct Call<'a> {
     pub request: &'a Request,
@@ -206,6 +341,10 @@ pub type Handler = Box<dyn Fn(&Call) -> Response + Send + Sync>;
 mod fallible;
 pub use fallible::{fallible, Failure};
 
+/// The system's request to stop, for `Stopper::stop_after`.
+#[cfg(any(unix, windows))]
+pub use runtime::stop::{hold as hold_stop, Stop};
+
 /// How often a connection that waits for a new request looks at whether the
 /// server is stopping. This is the longest an idle connection outlives a stop.
 const IDLE_TICK: Duration = Duration::from_millis(50);
@@ -218,8 +357,8 @@ const WAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Report {
     /// Connections that were still open at the deadline and were cut off.
     pub cut_off: usize,
-    /// The accept loop ended. False only when `stop` could not connect to the
-    /// listener, so the loop waits for the next connection from anyone.
+    /// No thread is in `accept` any more. False only when `stop` could not connect to
+    /// the listener, so each of them (at most `ACCEPTORS`) waits for the next connection from anyone.
     pub woken: bool,
 }
 
@@ -230,7 +369,7 @@ struct State {
     /// Of `open`, the ones that a `101` handed over (or is about to): what
     /// `MAX_UPGRADED` limits.
     switched: usize,
-    /// The accept loop still owns the listener.
+    /// The listener is open: threads accept connections from it.
     accepting: bool,
     next: u64,
     /// Of `open`, the ones that are being set up by `Transport::accept`: what `MAX_HANDSHAKES` limits.
@@ -273,6 +412,12 @@ impl Conn {
 
 struct Shared {
     stopping: AtomicBool,
+    /// `Server::max_body`.
+    max_body: AtomicUsize,
+    /// `Server::max_bodies`, and how much of it is taken.
+    budget: Arc<Budget>,
+    /// The bytes of request bodies that HTTP/2 connections hold now.
+    bodies: Arc<h2::Bodies>,
     /// How many `Transport::accept` calls failed, and how many connections were closed at once for
     /// `MAX_HANDSHAKES`.
     failed: AtomicU64,
@@ -284,6 +429,8 @@ struct Shared {
     /// The accept tasks of the async mode (`serve_async`), which `stop` wakes without a connection.
     #[cfg(any(unix, windows))]
     acceptors: Mutex<Vec<Arc<asynch::Gate>>>,
+    /// The threads of `serve`.
+    pool: Threads,
     /// Threads that the async mode runs now.
     threads: AtomicUsize,
     /// Connections that were turned away and are being drained: what `MAX_DRAINS` limits.
@@ -294,6 +441,12 @@ struct Shared {
     fail_accepts: std::sync::atomic::AtomicU32,
     #[cfg(test)]
     fail_code: std::sync::atomic::AtomicI32,
+    /// Test seam: each thread of `serve` begins this many milliseconds late.
+    #[cfg(test)]
+    slow_threads: AtomicU64,
+    /// Test seam: the event loops of the async mode start this long after one another.
+    #[cfg(test)]
+    slow_loops: AtomicBool,
     /// Test seam: no thread can be started for a switched connection of the async mode.
     #[cfg(test)]
     fail_switches: AtomicBool,
@@ -302,6 +455,16 @@ struct Shared {
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// What is read and thrown away after a last answer: enough for the rest of a body that was just over the limit,
+    /// or its sender gets a broken connection in place of the 413.
+    fn max_drain(&self) -> usize {
+        MAX_DRAIN.max(self.max_body.load(Ordering::SeqCst).saturating_mul(2))
+    }
+
+    fn max_body(&self) -> usize {
+        self.max_body.load(Ordering::SeqCst).min(self.budget.most.load(Ordering::SeqCst))
     }
 
     fn stopping(&self) -> bool {
@@ -357,6 +520,13 @@ pub trait Transport: Send + Sync + 'static {
     /// nothing is missing. So after this call the write side of the socket is shut down, and only then is the stream
     /// dropped.
     fn cut(&self, _stream: &mut Self::Stream) {}
+
+    /// A new connection's protocol as bytes in and bytes out, for `Server::serve_async`, which has no thread that
+    /// `accept` could block. The default is none: a `RAW` transport then needs none (the stream is the socket), and
+    /// any other one is served with `serve` only.
+    fn session(&self) -> Option<Box<dyn Session>> {
+        None
+    }
 }
 
 /// Plain HTTP: the socket as it is.
@@ -450,6 +620,9 @@ impl<T: Transport> Server<T> {
         let state = State { open: 0, switched: 0, handshaking: 0, accepting: true, next: 0, conns: Vec::new(), report: None };
         let shared = Shared {
             stopping: AtomicBool::new(false),
+            max_body: AtomicUsize::new(MAX_BODY),
+            budget: Arc::new(Budget { held: Mutex::default(), most: AtomicUsize::new(MAX_BODIES) }),
+            bodies: Arc::default(),
             failed: AtomicU64::new(0),
             refused: AtomicU64::new(0),
             state: Mutex::new(state),
@@ -457,6 +630,7 @@ impl<T: Transport> Server<T> {
             wake,
             #[cfg(any(unix, windows))]
             acceptors: Mutex::new(Vec::new()),
+            pool: Threads::default(),
             threads: AtomicUsize::new(0),
             drains: AtomicUsize::new(0),
             #[cfg(test)]
@@ -464,9 +638,33 @@ impl<T: Transport> Server<T> {
             #[cfg(test)]
             fail_code: std::sync::atomic::AtomicI32::new(0),
             #[cfg(test)]
+            slow_threads: AtomicU64::new(0),
+            #[cfg(test)]
+            slow_loops: AtomicBool::new(false),
+            #[cfg(test)]
             fail_switches: AtomicBool::new(false),
         };
         Ok(Server { listener, shared: Arc::new(shared), transport: Arc::new(transport) })
+    }
+
+    /// The largest request body that this server takes, in place of `MAX_BODY`. A longer one is answered 413: from
+    /// its `Content-Length` before any of it is read, or as soon as it passes the limit, and no handler runs. A
+    /// handler gets the whole body in memory: `max_bodies` bounds what HTTP/1 bodies take together.
+    pub fn max_body(self, bytes: usize) -> Server<T> {
+        self.shared.max_body.store(bytes, Ordering::SeqCst);
+        self
+    }
+
+    /// How many bytes all HTTP/1 request bodies of this server may hold together, beyond the first `MAX_BODY` of
+    /// each: 1 GiB unless set. A body that there is no room for gets 503 with `Retry-After` and no handler runs; it
+    /// does not wait. One address can take all of it while nobody else wants any; while another holds some, or was
+    /// just refused, what an address starts beside what it holds already stays within half. One that is longer than
+    /// this whole bound gets 413, as one over `max_body` does. The bytes are counted while the body is read and until
+    /// its handler returns. So bodies take at most this and `MAX_BODY` for each connection. HTTP/2 does not count
+    /// here: it has a bound of its own (`MAX_ASYNC_BODIES`, or twice `max_body` if that is more), in both modes.
+    pub fn max_bodies(self, bytes: usize) -> Server<T> {
+        self.shared.budget.most.store(bytes, Ordering::SeqCst);
+        self
     }
 
     pub fn stopper(&self) -> Stopper {
@@ -481,14 +679,13 @@ impl<T: Transport> Server<T> {
     /// Serves `router` until `Stopper::stop` has finished (then `Ok`), or
     /// until `ACCEPT_FAILURES` accepts in a row have failed for another reason
     /// than a lack of room (then the last error is returned: the listener is
-    /// broken). One thread per connection.
+    /// broken, or the system had no thread to begin with). One thread per
+    /// connection, and `ACCEPTORS` that wait for one.
     pub fn serve(self, router: Router<Handler>) -> io::Result<()> {
         let Server { listener, shared, transport } = self;
-        let router = Arc::new(router);
-        let result = accept_loop(&listener, &router, &shared, &transport);
-        // Close the listener before telling anyone: from here on a new
+        // This closes the listener before anyone is told: from here on a new
         // connection is refused by the system, not left in its queue.
-        drop(listener);
+        let result = accept_loop(listener, router, &shared, transport);
         shared.state().accepting = false;
         shared.changed.notify_all();
         result?;
@@ -500,80 +697,150 @@ impl<T: Transport> Server<T> {
     }
 }
 
-/// Starts a thread for one connection: `Err` when the system has none to give.
-type Spawn<'a> = &'a dyn Fn(Box<dyn FnOnce() + Send>) -> io::Result<()>;
+/// Serves one connection, on this thread or another: `Err` when the system has no thread to give.
+type Spawn<'a> = &'a dyn Fn(Box<dyn FnOnce() + Send>) -> io::Result<Next>;
+
+/// What the accept loop of a thread does after a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// Takes another one.
+    Accept,
+    /// Ends: other threads accept, and this one is not needed or not fit any more.
+    Leave,
+}
 
 fn new_thread(job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
     std::thread::Builder::new().spawn(job).map(drop)
 }
 
-/// The threads of the connections. One that has served its connection waits `THREAD_IDLE` for the next, since to
-/// start a thread costs more than a short connection does. A job never waits behind another: it is queued only for
-/// a thread that waits, and gets a new one otherwise.
+/// The threads of `serve`. Each runs the accept loop. Up to `ACCEPTORS` have a place in `accept`, and at least one has
+/// until the server ends. A thread that gets a connection while another one is in `accept` serves it itself. Else it
+/// gives the connection to a thread that waits, or to a new one, and takes the next: `accept` never waits for a thread
+/// to be woken, which on a busy machine takes long (on Windows Server, a fifth of a second), with the connections in
+/// the system's queue, where no time limit of the server ends them.
+/// A thread that has served its connection takes a free place, or waits `THREAD_IDLE` for one.
 #[derive(Default)]
 struct Threads {
-    idle: Mutex<Idle>,
-    ready: Condvar,
+    places: Mutex<Places>,
+    /// Threads that are inside `accept` right now.
+    ready: AtomicUsize,
+    /// Told when a connection was given over, or nobody will need the threads that wait.
+    given: Condvar,
+    /// Told when `Places::ended` is set.
+    ended: Condvar,
 }
 
+/// One connection, to be served.
+type Job = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
-struct Idle {
-    /// Threads that wait, not counting those that a job in `jobs` is for.
+struct Places {
+    /// Threads that are in `accept`, or on the way there.
+    accepting: usize,
+    /// Threads that wait, not counting those that a connection in `jobs` is for.
     waiting: usize,
-    jobs: Vec<Box<dyn FnOnce() + Send>>,
-    closed: bool,
+    /// Connections given to threads that wait, and that none has taken yet.
+    jobs: VecDeque<Job>,
+    /// A thread gave up its place since `accept` kept failing, and none has succeeded since: nobody takes a new one,
+    /// so that the failures of the others are not counted from the start again.
+    broken: bool,
+    /// How the last thread left `accept`. None is there any more, and none comes back.
+    ended: Option<io::Result<()>>,
 }
 
 impl Threads {
-    fn idle(&self) -> MutexGuard<'_, Idle> {
-        self.idle.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn places(&self) -> MutexGuard<'_, Places> {
+        self.places.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn start(self: &Arc<Threads>, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
-        let mut idle = self.idle();
-        if idle.waiting > 0 {
-            idle.waiting -= 1;
-            idle.jobs.push(job);
-            self.ready.notify_one();
-            return Ok(());
+    /// Serves `job`, a connection that this thread has accepted: here, if another thread is in `accept`, else on a
+    /// thread that waits or on a new one that `start` starts with it. `Err` when there is none: the job has not run,
+    /// and this thread still has its place.
+    fn serve(&self, job: Job, stopping: &AtomicBool, start: &dyn Fn(Job) -> io::Result<()>) -> io::Result<Next> {
+        let mut places = self.places();
+        places.broken = false;
+        if self.ready.load(Ordering::SeqCst) == 0 || places.accepting < 2 {
+            if places.waiting > 0 {
+                places.waiting -= 1;
+                places.jobs.push_back(job);
+                drop(places);
+                self.given.notify_one();
+            } else {
+                drop(places);
+                start(job)?;
+            }
+            return Ok(Next::Accept);
         }
-        drop(idle);
-        let threads = Arc::clone(self);
-        new_thread(Box::new(move || {
-            let mut job = job;
-            loop {
+        places.accepting -= 1;
+        drop(places);
+        Ok(self.run(job, stopping))
+    }
+
+    /// Serves `job` on this thread, and then what comes next for it.
+    fn run(&self, job: Job, stopping: &AtomicBool) -> Next {
+        job();
+        if TAINTED.replace(false) {
+            return Next::Leave;
+        }
+        self.come_back(stopping)
+    }
+
+    /// A place for a thread that has served its connection; it serves those that are given to it meanwhile. `Leave`
+    /// when none was free in time, or the server stops: `stop` connects once for each place that is taken when it has
+    /// set the flag, so none may be taken after that.
+    fn come_back(&self, stopping: &AtomicBool) -> Next {
+        let mut until = Instant::now() + THREAD_IDLE;
+        let mut places = self.places();
+        places.waiting += 1;
+        loop {
+            // (Counted out of `waiting` already, and in `open`: it is served even when the server stops.)
+            if let Some(job) = places.jobs.pop_front() {
+                drop(places);
                 job();
                 if TAINTED.replace(false) {
-                    return;
+                    return Next::Leave;
                 }
-                let Some(next) = threads.next() else { return };
-                job = next;
-            }
-        }))
-    }
-
-    /// The next job for a thread that has done its own; None when none came in time, or the server has ended.
-    fn next(&self) -> Option<Box<dyn FnOnce() + Send>> {
-        let mut idle = self.idle();
-        idle.waiting += 1;
-        let until = Instant::now() + THREAD_IDLE;
-        loop {
-            if let Some(job) = idle.jobs.pop() {
-                return Some(job);
+                until = Instant::now() + THREAD_IDLE;
+                places = self.places();
+                places.waiting += 1;
+                continue;
             }
             let left = until.saturating_duration_since(Instant::now());
-            if idle.closed || left.is_zero() {
-                idle.waiting -= 1;
-                return None;
+            if places.ended.is_some() || stopping.load(Ordering::SeqCst) || left.is_zero() {
+                places.waiting -= 1;
+                return Next::Leave;
             }
-            idle = self.ready.wait_timeout(idle, left).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+            if places.accepting < ACCEPTORS && !places.broken {
+                places.waiting -= 1;
+                places.accepting += 1;
+                return Next::Accept;
+            }
+            places = self.given.wait_timeout(places, left).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
         }
     }
 
-    /// The threads that wait end now.
-    fn close(&self) {
-        self.idle().closed = true;
-        self.ready.notify_all();
+    /// This thread leaves `accept` for good.
+    fn leave(&self, result: io::Result<()>) {
+        let mut places = self.places();
+        places.accepting -= 1;
+        places.broken |= result.is_err();
+        if places.accepting == 0 {
+            places.ended = Some(result);
+            drop(places);
+            self.given.notify_all();
+            self.ended.notify_all();
+        }
+    }
+
+    /// Waits until no thread is in `accept`, and says how the last one left. The threads that wait end then.
+    fn ended(&self) -> io::Result<()> {
+        let mut places = self.places();
+        loop {
+            if let Some(result) = &mut places.ended {
+                return std::mem::replace(result, Ok(()));
+            }
+            places = self.ended.wait(places).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
     }
 }
 
@@ -594,7 +861,7 @@ struct Patience {
 /// the client are unread sends a reset, and a reset makes the client's system throw away what it has not taken
 /// yet: the end of the answer, or all of it. So the write side is shut down first, which tells the client that no
 /// more comes, and what still arrives is read and thrown away until the client closes, or `DRAIN_TIME` or
-/// `MAX_DRAIN` is used up, whichever is first. A stop shortens it to one `IDLE_TICK`.
+/// `MAX_DRAIN` bytes (or twice the server's body limit, if that is more) are used up, whichever is first. A stop shortens it to one `IDLE_TICK`.
 struct Drain {
     until: Instant,
     /// How many bytes may still be read.
@@ -622,12 +889,12 @@ impl Drain {
 }
 
 /// Ends `socket` as `Drain` says. The caller closes it afterwards.
-fn drain(socket: &TcpStream, stopping: &AtomicBool) {
+fn drain(socket: &TcpStream, stopping: &AtomicBool, most: usize) {
     if socket.shutdown(How::Write).is_ok() {
         let set_timeout = |wait| {
             let _ = socket.set_read_timeout(Some(wait));
         };
-        discard(&mut &*socket, &set_timeout, stopping, Drain::new(DRAIN_TIME, MAX_DRAIN));
+        discard(&mut &*socket, &set_timeout, stopping, Drain::new(DRAIN_TIME, most));
     }
 }
 
@@ -687,30 +954,78 @@ fn turn_away<T: Transport>(socket: &Arc<TcpStream>, response: Response, shared: 
         return;
     }
     // (This short answer fits in the empty buffer of a new connection, so it cannot wait for a slow reader.)
-    let _ = (&**socket).write_all(&closing(response).to_bytes());
+    let _ = (&**socket).write_all(&closing(dated(response)).to_bytes());
     if shared.stopping() {
-        return drain(socket, &shared.stopping);
+        return drain(socket, &shared.stopping, MAX_DRAIN);
     }
     let drained = DrainPlace::take(shared).is_some_and(|place| {
         let socket = Arc::clone(socket);
-        new_thread(Box::new(move || drain(&socket, &place.0.stopping))).is_ok()
+        new_thread(Box::new(move || drain(&socket, &place.0.stopping, MAX_DRAIN))).is_ok()
     });
     if !drained {
         sweep(socket);
     }
 }
 
-fn accept_loop<T: Transport>(listener: &TcpListener, router: &Arc<Router<Handler>>, shared: &Arc<Shared>, transport: &Arc<T>) -> io::Result<()> {
-    let patience = Patience { wait: ACCEPT_WAIT, failures: ACCEPT_FAILURES };
-    let threads = Arc::new(Threads::default());
-    let result = accept_connections(&mut || listener.accept().map(|(stream, _)| stream), &|job| threads.start(job), patience, router, shared, transport);
-    threads.close();
+/// What each thread of `serve` works with.
+struct Acceptor<T: Transport> {
+    /// Read by the threads that are in `accept`. It is taken out, which closes it, when none is there any more: the
+    /// threads that still serve a connection must not keep it open.
+    listener: RwLock<Option<TcpListener>>,
+    router: Arc<Router<Handler>>,
+    shared: Arc<Shared>,
+    transport: Arc<T>,
+}
+
+impl<T: Transport> Acceptor<T> {
+    fn accept(&self) -> io::Result<TcpStream> {
+        match &*self.listener.read().unwrap_or_else(|poisoned| poisoned.into_inner()) {
+            Some(listener) => listener.accept().map(|(stream, _)| stream),
+            None => Err(ErrorKind::NotConnected.into()),
+        }
+    }
+
+    /// A new thread: it serves `first` and then takes a place in `accept` if one is free. With no `first`, its place
+    /// is counted already.
+    fn start(self: &Arc<Self>, first: Option<Job>) -> io::Result<()> {
+        let acceptor = Arc::clone(self);
+        new_thread(Box::new(move || {
+            let Acceptor { router, shared, transport, .. } = &*acceptor;
+            #[cfg(test)]
+            std::thread::sleep(Duration::from_millis(shared.slow_threads.load(Ordering::SeqCst)));
+            if first.is_some_and(|job| shared.pool.run(job, &shared.stopping) == Next::Leave) {
+                return;
+            }
+            let patience = Patience { wait: ACCEPT_WAIT, failures: ACCEPT_FAILURES };
+            let serve = |job| shared.pool.serve(job, &shared.stopping, &|job| acceptor.start(Some(job)));
+            let mut accept = || {
+                shared.pool.ready.fetch_add(1, Ordering::SeqCst);
+                let accepted = acceptor.accept();
+                shared.pool.ready.fetch_sub(1, Ordering::SeqCst);
+                accepted
+            };
+            match accept_connections(&mut accept, &serve, patience, router, shared, transport) {
+                // (Its place went to another thread before.)
+                Ok(Next::Leave) => {}
+                Ok(Next::Accept) => shared.pool.leave(Ok(())),
+                Err(e) => shared.pool.leave(Err(e)),
+            }
+        }))
+    }
+}
+
+/// Runs the threads of `serve` until none accepts any more, and closes the listener.
+fn accept_loop<T: Transport>(listener: TcpListener, router: Router<Handler>, shared: &Arc<Shared>, transport: Arc<T>) -> io::Result<()> {
+    let acceptor = Arc::new(Acceptor { listener: RwLock::new(Some(listener)), router: Arc::new(router), shared: Arc::clone(shared), transport });
+    shared.pool.places().accepting = 1;
+    let result = acceptor.start(None).and_then(|()| shared.pool.ended());
+    drop(acceptor.listener.write().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
     result
 }
 
-/// Takes connections from `accept` and gives each a thread from `spawn`, until
-/// the server stops. A shortage of the system never ends the server: an
-/// `accept` that fails is tried again after `patience.wait`, and a connection
+/// Takes connections from `accept` and has each served by `spawn`, until `spawn` says that this thread is to leave
+/// (then `Next::Leave`) or the server stops (`Next::Accept`: it would have taken another one). A shortage of the
+/// system never ends the server: an `accept` that fails is tried again after `patience.wait`, and a connection
 /// that gets no thread is answered 503 (turned away, for a transport that is
 /// not raw). Only `patience.failures` failed `accept`s in a row that were not
 /// for lack of room (`out_of_room`) end the loop, with the last error.
@@ -721,7 +1036,7 @@ fn accept_connections<T: Transport>(
     router: &Arc<Router<Handler>>,
     shared: &Arc<Shared>,
     transport: &Arc<T>,
-) -> io::Result<()> {
+) -> io::Result<Next> {
     let mut failed = 0;
     loop {
         let stream = match accept() {
@@ -730,7 +1045,7 @@ fn accept_connections<T: Transport>(
             Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset) => continue,
             Err(e) => {
                 if shared.stopping() {
-                    return Ok(());
+                    return Ok(Next::Accept);
                 }
                 if !out_of_room(&e) {
                     failed += 1;
@@ -742,7 +1057,7 @@ fn accept_connections<T: Transport>(
                 // A `stop` that found no descriptor for its wake-up connection is seen here: the next `accept`
                 // may find room, and then it would wait for a client.
                 if shared.stopping() {
-                    return Ok(());
+                    return Ok(Next::Accept);
                 }
                 continue;
             }
@@ -764,7 +1079,7 @@ fn accept_connections<T: Transport>(
             drop(state);
             // This is `stop`'s own wake-up, or a client that came too late.
             turn_away::<T>(&socket, Response::text(503, "shutting down"), shared);
-            return Ok(());
+            return Ok(Next::Accept);
         }
         if state.open.saturating_sub(state.switched) >= MAX_CONNECTIONS {
             drop(state);
@@ -786,7 +1101,9 @@ fn accept_connections<T: Transport>(
         state.conns.push(Conn { id, handle: Handle::Socket(cut), handshaking: !T::RAW });
         drop(state);
         let (router, shared, transport) = (Arc::clone(router), Arc::clone(shared), Arc::clone(transport));
-        let (refuse, server) = (Arc::clone(&socket), Arc::clone(&shared));
+        let server = Arc::clone(&shared);
+        // (The socket goes with the job, which closes it: no other handle to it may live on here, since `spawn` can
+        // come back long after the connection has ended.)
         let job = move || {
             let reserved = serve_connection(&socket, &router, &shared, &*transport, id);
             let mut state = shared.state();
@@ -798,19 +1115,25 @@ fn accept_connections<T: Transport>(
             drop(state);
             shared.changed.notify_all();
         };
-        if spawn(Box::new(job)).is_err() {
-            // No thread to serve it: give its place back (a stop waits for the
-            // open ones to end; the handshake was never begun) and tell the
-            // client, as for a full house.
-            let mut state = server.state();
-            state.open -= 1;
-            if !T::RAW {
-                state.handshaking -= 1;
+        match spawn(Box::new(job)) {
+            Ok(Next::Accept) => {}
+            Ok(Next::Leave) => return Ok(Next::Leave),
+            Err(_) => {
+                // No thread to serve it: give its place back (a stop waits for the
+                // open ones to end; the handshake was never begun) and tell the
+                // client, as for a full house.
+                let mut state = server.state();
+                state.open -= 1;
+                if !T::RAW {
+                    state.handshaking -= 1;
+                }
+                let refused = state.conns.iter().position(|conn| conn.id == id).map(|at| state.conns.remove(at));
+                drop(state);
+                server.changed.notify_all();
+                if let Some(Conn { handle: Handle::Socket(socket), .. }) = refused {
+                    turn_away::<T>(&socket, Response::text(503, "busy"), &server);
+                }
             }
-            state.conns.retain(|conn| conn.id != id);
-            drop(state);
-            server.changed.notify_all();
-            turn_away::<T>(&refuse, Response::text(503, "busy"), &server);
         }
     }
 }
@@ -846,6 +1169,9 @@ fn serve_connection<T: Transport>(socket: &Arc<TcpStream>, router: &Router<Handl
         can_switch: true,
         prior_knowledge: T::RAW,
         reserve: Some(&reserve),
+        max_body: shared.max_body(),
+        budget: Some(&shared.budget),
+        bodies: Some((&shared.bodies, h2::most_bodies(shared.max_body()))),
     };
     // (HTTP/2 ends with its last answer or its GOAWAY, as it does when `run` finds the preface.)
     let ran = if transport.speaks_http2(&stream) { h2::serve(&mut stream, router, &life, Vec::new()).map(|()| End::Answered) } else { run(&mut stream, router, &life) };
@@ -866,12 +1192,12 @@ fn serve_connection<T: Transport>(socket: &Arc<TcpStream>, router: &Router<Handl
             // The transport says goodbye first (TLS: its `close_notify`), while the socket can still be written.
             // The connection keeps its place meanwhile, and a stop that cuts it ends the wait.
             drop(stream);
-            drain(socket, &shared.stopping);
+            drain(socket, &shared.stopping, shared.max_drain());
         }
         // (`drain` shuts the write side down first: see `Transport::cut`.)
         Ok(End::Cut) => {
             transport.cut(&mut stream);
-            drain(socket, &shared.stopping);
+            drain(socket, &shared.stopping, shared.max_drain());
             drop(stream);
         }
         // The same, with nobody to wait for.
@@ -921,7 +1247,8 @@ impl Stopper {
         self.0.stopping()
     }
 
-    /// How many threads the async mode (`serve_async`) runs now: its event loops, its workers and one for each
+    /// How many threads the async mode (`serve_async`) runs now: its event loops, its workers, for a transport with a
+    /// `Session` its handshake threads (4, or as many as loops if that is more), and one for each
     /// connection that a `101` handed over. Zero for the mode of one thread per connection.
     pub fn async_threads(&self) -> usize {
         self.0.threads.load(Ordering::SeqCst)
@@ -931,6 +1258,25 @@ impl Stopper {
     /// `MAX_HANDSHAKES`, since the server started. (Always zero for plain HTTP.)
     pub fn handshakes(&self) -> Handshakes {
         Handshakes { failed: self.0.failed.load(Ordering::SeqCst), refused: self.0.refused.load(Ordering::SeqCst) }
+    }
+
+    /// The clean end of a service, in order: waits in `wait` (the request to stop: `Stop::wait` of
+    /// `hold_stop`), calls `begin` (make the readiness check fail), goes on serving for `drain` so that a load
+    /// balancer sees that and sends no more, then does `stop(deadline)`. So the whole end takes at most `drain`
+    /// and `deadline` together; give the platform more than that before it kills (Docker: 10 s by default).
+    /// Run it on a thread of its own beside `serve`, and join the thread after `serve` returns. When `wait`
+    /// fails, nothing is stopped and its error is returned.
+    pub fn stop_after<T>(
+        &self,
+        wait: impl FnOnce() -> io::Result<T>,
+        drain: Duration,
+        deadline: Duration,
+        begin: impl FnOnce(),
+    ) -> io::Result<Report> {
+        wait()?;
+        begin();
+        std::thread::sleep(drain);
+        Ok(self.stop(deadline))
     }
 
     /// Stops the server and waits up to `deadline` for it to finish.
@@ -979,7 +1325,11 @@ impl Stopper {
         let nudged = !shared.acceptors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty();
         #[cfg(not(any(unix, windows)))]
         let nudged = false;
-        let reached = accepting && !nudged && shared.wake.iter().any(|address| TcpStream::connect_timeout(address, WAKE_TIMEOUT).is_ok());
+        // One connection for each thread that may be in `accept`: with the flag set each takes one and ends, and no
+        // other goes there (`Threads::come_back`). (At least one, for a `serve` that has yet to begin.)
+        let threads = shared.pool.places().accepting.max(1);
+        let wake = || shared.wake.iter().any(|address| TcpStream::connect_timeout(address, WAKE_TIMEOUT).is_ok());
+        let reached = accepting && !nudged && (0..threads).all(|_| wake());
         // Not reached can also mean that a client came first: it ended the
         // loop, and the listener is closed. The loop says so in a moment.
         let patience = Instant::now() + WAKE_TIMEOUT;
@@ -1035,6 +1385,13 @@ struct Life<'a> {
     /// Asked before a `101` is written: whether there is a place for one more
     /// switched connection, which this call then holds. None: no limit.
     reserve: Option<&'a dyn Fn() -> bool>,
+    /// The largest request body (`Server::max_body`).
+    max_body: usize,
+    /// What the body of an HTTP/1 request counts in. None: no bound but `max_body`.
+    budget: Option<&'a Arc<Budget>>,
+    /// What the request bodies of an HTTP/2 connection count in, together with those of the other connections of
+    /// the server, and how many bytes all of them may hold. None: no limit beside `max_body` for each stream.
+    bodies: Option<(&'a Arc<h2::Bodies>, usize)>,
 }
 
 /// The most that one `write` is given. The timeout of a socket is meant for
@@ -1093,13 +1450,39 @@ fn put(stream: &mut impl Write, life: &Life, mut bytes: &[u8]) -> io::Result<()>
 /// stream, and must not end it as it ends one whose answer is whole (with TLS:
 /// no `close_notify`), since an HTTP/1.0 client has only the end to go by.
 pub fn handle(stream: &mut (impl Read + Write), router: &Router<Handler>) -> io::Result<()> {
+    handle_from(stream, router, None)
+}
+
+/// [`handle`] for a caller that knows who the client is: `peer` is what `Call::peer` gives the handlers.
+pub fn handle_from(stream: &mut (impl Read + Write), router: &Router<Handler>, peer: Option<SocketAddr>) -> io::Result<()> {
     let never = AtomicBool::new(false);
-    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: TIMEOUT, peer: None, can_switch: false, prior_knowledge: true, reserve: None };
+    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: TIMEOUT, peer, can_switch: false, prior_knowledge: true, reserve: None, max_body: MAX_BODY, budget: None, bodies: None };
     match run(stream, router, &life)? {
         End::Cut => Err(io::Error::other("the answer stopped short")),
         // (`Switch` is not reached: there is no socket to switch)
         End::Quiet | End::Answered | End::Switch(..) => Ok(()),
     }
+}
+
+/// What `router` answers to one request, with no socket: for a program's tests. `target` is the path, with `?query`
+/// if it has one. A route that is not there answers 404, another method 405, as `serve` does. The request is not
+/// parsed and no limit of a server holds for it (use `handle` to test those), and a `HEAD` answer keeps its body.
+/// The layers of `middleware` sit in the router, so they all run; `Call::peer` gives `None`.
+pub fn answer(router: &Router<Handler>, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> Response {
+    let (path, query) = match target.split_once('?') {
+        Some((path, query)) => (path, Some(query.to_string())),
+        None => (target, None),
+    };
+    let headers = headers.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+    let request = Request { method: method.to_string(), path: path.to_string(), query, version: (1, 1), headers };
+    h2::call(router, &request, body, None)
+}
+
+/// A handler that is given `state`, so that the routes that share one struct need no closure of their own:
+/// `.route("GET", "/notes", server::with(&app, list))`.
+pub fn with<T: Send + Sync + 'static>(state: &Arc<T>, handler: fn(&T, &Call) -> Response) -> Handler {
+    let state = Arc::clone(state);
+    Box::new(move |call: &Call| handler(&state, call))
 }
 
 /// How a connection ended without an error.
@@ -1126,8 +1509,10 @@ fn run(stream: &mut (impl Read + Write), router: &Router<Handler>, life: &Life) 
             h2::Sniff::Http1 => {}
         }
     }
+    // The requests on a connection share one read buffer.
+    let mut chunk = [0u8; 4096];
     for served in 1..=MAX_REQUESTS {
-        let Some(answer) = answer(stream, router, &mut buffer, life)? else { return Ok(End::Quiet) };
+        let Some(answer) = next_answer(stream, router, &mut buffer, &mut chunk, life)? else { return Ok(End::Quiet) };
         // A stop closes the connection after the request in hand; pipelined
         // requests behind it are not answered (RFC 9112 section 9.3.2: the
         // client may send them again).
@@ -1150,13 +1535,14 @@ fn run(stream: &mut (impl Read + Write), router: &Router<Handler>, life: &Life) 
                     return Ok(answer.response.take_over().map_or(End::Answered, |then| End::Switch(then, buffer)));
                 }
             };
-            let refusal = closing(refusal);
+            let refusal = closing(dated(refusal));
             // A refused switch still answers a `HEAD` with no body.
             put(stream, life, &if answer.head { refusal.to_head_bytes() } else { refusal.to_bytes() })?;
             stream.flush()?;
             return Ok(End::Answered);
         }
-        let response = if keep { answer.response } else { closing(answer.response) };
+        let response = dated(answer.response);
+        let response = if keep { response } else { closing(response) };
         if response.is_streamed() {
             match send_streamed(stream, life, &response, answer.head)? {
                 Sent::Whole if keep => continue,
@@ -1198,11 +1584,30 @@ fn parse_more(buffer: &[u8], seen: &mut usize) -> Result<Parsed, Refused> {
     parse(buffer)
 }
 
+/// Takes one empty line off the front of `buffer`, once for each request: a server should ignore one before a
+/// request line (RFC 9112 section 2.2), as some clients send one after a body.
+fn skip_empty_line(buffer: &mut Vec<u8>, seen: &mut usize, skipped: &mut bool) {
+    if !*skipped && buffer.starts_with(b"\r\n") {
+        buffer.drain(..2);
+        (*seen, *skipped) = (0, true);
+    }
+}
+
+/// Keep the bytes after the head in place while they still take up most
+/// of the buffer. A short tail should not hold a large allocation, and
+/// an idle connection with no bytes left should give it all back.
+fn discard_head(buffer: &mut Vec<u8>, used: usize) {
+    if buffer.len() - used > buffer.capacity() / 2 {
+        buffer.drain(..used);
+    } else {
+        *buffer = buffer.split_off(used);
+    }
+}
+
 /// Reads one request, leaving what follows it in `buffer`. None when the
 /// client left, or sat idle, between requests.
-fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &mut Vec<u8>, life: &Life) -> io::Result<Option<Answer>> {
+fn next_answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &mut Vec<u8>, chunk: &mut [u8], life: &Life) -> io::Result<Option<Answer>> {
     let end = |response| Ok(Some(Answer { response, head: false, keep: false }));
-    let mut chunk = [0u8; 4096];
     // Waiting for the first byte of a request: look up every `IDLE_TICK`.
     let idle_since = Instant::now();
     let mut ticking = buffer.is_empty() && life.set_timeout.is_some();
@@ -1212,15 +1617,23 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
     if let (true, Some(set)) = (ticking, life.set_timeout) {
         set(IDLE_TICK);
     }
-    let mut seen = 0;
+    let (mut seen, mut skipped) = (0, false);
     let (request, used) = loop {
+        skip_empty_line(buffer, &mut seen, &mut skipped);
+        if skipped && buffer.is_empty() && deadline.is_some() {
+            // Only the empty line has come: the connection still waits for a request, and a stop ends the wait.
+            (deadline, ticking) = (None, life.set_timeout.is_some());
+            if let Some(set) = life.set_timeout {
+                set(IDLE_TICK);
+            }
+        }
         match parse_more(buffer, &mut seen) {
             Ok(Parsed::Done(request, used)) => break (request, used),
             Ok(Parsed::Incomplete) => {}
             Err(refused) => return end(refusal(refused)),
         }
         before_read(life, deadline)?;
-        let n = match stream.read(&mut chunk) {
+        let n = match stream.read(chunk) {
             Ok(n) => n,
             Err(e) if buffer.is_empty() && matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
                 let again = ticking || e.kind() == ErrorKind::Interrupted;
@@ -1238,7 +1651,7 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
         if n == 0 {
             return end(Response::text(400, "the request ended early"));
         }
-        if buffer.is_empty() {
+        if deadline.is_none() {
             // A request has begun: the slow-client timeout applies, and a stop
             // waits for it.
             deadline = Instant::now().checked_add(life.timeout);
@@ -1246,7 +1659,7 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
         buffer.extend_from_slice(&chunk[..n]);
         ticking = false;
     };
-    *buffer = buffer.split_off(used);
+    discard_head(buffer, used);
     let framing = request.framing().expect("parse checked it");
     let length = if let Framing::Length(n) = framing { n } else { 0 };
     // Past this line the body counts as unread, so each early answer below
@@ -1259,11 +1672,10 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
     // panicked. `end` above is only for errors before the method could be
     // read.
     let failed = |response| Ok(Some(Answer { response, head, keep: false }));
-    if length > MAX_BODY {
+    if length > life.max_body {
         return Ok(Some(Answer { response: Response::text(413, "body too large"), head, keep: false }));
     }
-    let method = if head { "GET" } else { request.method.as_str() };
-    let (found, params) = match router.find(method, &request.path) {
+    let (found, params) = match router.find_request(&request) {
         Found::Route(handler, params) => (handler, params),
         Found::NotFound => return answer(Response::text(404, "not found")),
         Found::NotAllowed(methods) => {
@@ -1280,17 +1692,23 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
         put(stream, life, CONTINUE)?;
         stream.flush()?;
     }
+    // Held until the handler has returned.
+    let mut share = Share::new(life.budget, life.peer);
     let body = if framing == Framing::Chunked {
-        match read_chunked(stream, buffer, life, deadline)? {
+        match read_chunked(stream, buffer, chunk, &mut share, life, deadline)? {
             Ok(body) => body,
             Err(response) => return failed(response),
         }
+    } else if length == 0 {
+        // Everything left in the buffer belongs to what follows this request.
+        Vec::new()
     } else {
         let mut body = std::mem::take(buffer);
         *buffer = if body.len() > length { body.split_off(length) } else { Vec::new() };
         while body.len() < length {
             before_read(life, deadline)?;
-            let n = match stream.read(&mut chunk[..(length - body.len()).min(4096)]) {
+            let want = (length - body.len()).min(chunk.len());
+            let n = match stream.read(&mut chunk[..want]) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 read => read?,
             };
@@ -1298,6 +1716,9 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
                 return failed(Response::text(400, "the body ended early"));
             }
             body.extend_from_slice(&chunk[..n]);
+            if !share.grow(body.len()) {
+                return failed(no_room());
+            }
         }
         body
     };
@@ -1314,9 +1735,8 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
 
 /// Reads a chunked body, leaving what follows it in `buffer`. The answer to
 /// send instead when it is refused, too large or ends early.
-fn read_chunked(stream: &mut impl Read, buffer: &mut Vec<u8>, life: &Life, deadline: Option<Instant>) -> io::Result<Result<Vec<u8>, Response>> {
-    let mut decoder = Decoder::new(chunked::Limits::new(MAX_BODY));
-    let mut chunk = [0u8; 4096];
+fn read_chunked(stream: &mut impl Read, buffer: &mut Vec<u8>, chunk: &mut [u8], share: &mut Share, life: &Life, deadline: Option<Instant>) -> io::Result<Result<Vec<u8>, Response>> {
+    let mut decoder = Decoder::new(chunked::Limits::new(life.max_body));
     loop {
         match decoder.feed(buffer) {
             Ok(used) => buffer.drain(..used),
@@ -1324,11 +1744,14 @@ fn read_chunked(stream: &mut impl Read, buffer: &mut Vec<u8>, life: &Life, deadl
             Err(chunked::Error::BodyTooLarge) => return Ok(Err(Response::text(413, "body too large"))),
             Err(chunked::Error::LineTooLong) => return Ok(Err(Response::text(431, "chunk line or trailers too large"))),
         };
+        if !share.grow(decoder.body().len()) {
+            return Ok(Err(no_room()));
+        }
         if decoder.is_done() {
             return Ok(Ok(decoder.into_body()));
         }
         before_read(life, deadline)?;
-        let n = match stream.read(&mut chunk) {
+        let n = match stream.read(chunk) {
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             read => read?,
         };
@@ -1342,6 +1765,18 @@ fn read_chunked(stream: &mut impl Read, buffer: &mut Vec<u8>, life: &Life, deadl
 /// The next piece of a streamed body; a panic in the producer is an error.
 fn pull(response: &Response) -> Option<io::Result<Vec<u8>>> {
     caught(AssertUnwindSafe(|| response.next_piece())).unwrap_or_else(|_| Some(Err(io::Error::other("a piece panicked"))))
+}
+
+/// The first piece shares a write with the head. Later, a piece that
+/// needs no framing can go out in the buffer the producer gave us.
+fn append_piece(out: &mut Vec<u8>, piece: Vec<u8>, chunked: bool) {
+    if chunked {
+        http::response::append_chunk(out, &piece);
+    } else if out.is_empty() {
+        *out = piece;
+    } else {
+        out.extend_from_slice(&piece);
+    }
 }
 
 /// What became of a streamed response.
@@ -1359,7 +1794,7 @@ fn send_streamed(stream: &mut impl Write, life: &Life, response: &Response, head
     let has_body = !head && response.has_body();
     let mut next = if has_body { Some(pull(response)) } else { None };
     if let Some(Some(Err(_))) = next {
-        put(stream, life, &closing(Response::text(500, "internal server error")).to_bytes())?;
+        put(stream, life, &closing(dated(Response::text(500, "internal server error"))).to_bytes())?;
         stream.flush()?;
         return Ok(Sent::Refused);
     }
@@ -1371,6 +1806,7 @@ fn send_streamed(stream: &mut impl Write, life: &Life, response: &Response, head
         return Ok(Sent::Whole);
     }
     let promised = response.promised_length();
+    let chunked = response.is_chunked();
     let mut sent: u64 = 0;
     loop {
         match next.take().unwrap_or_else(|| pull(response)) {
@@ -1378,12 +1814,17 @@ fn send_streamed(stream: &mut impl Write, life: &Life, response: &Response, head
                 sent += piece.len() as u64;
                 let too_long = promised.is_some_and(|promised| sent > promised);
                 if !too_long {
-                    out.extend(if response.is_chunked() { http::response::chunk(&piece) } else { piece });
+                    append_piece(&mut out, piece, chunked);
                 }
                 if !out.is_empty() {
                     put(stream, life, &out)?;
                     stream.flush()?;
+                }
+                // Keep only our own scratch space, not the producer's allocation.
+                if chunked {
                     out.clear();
+                } else {
+                    out = Vec::new();
                 }
                 if too_long {
                     return Ok(Sent::Cut);
@@ -1391,7 +1832,7 @@ fn send_streamed(stream: &mut impl Write, life: &Life, response: &Response, head
             }
             None => {
                 let whole = !promised.is_some_and(|promised| sent < promised);
-                if whole && response.is_chunked() {
+                if whole && chunked {
                     out.extend_from_slice(LAST_CHUNK);
                 }
                 if !out.is_empty() {
@@ -1423,6 +1864,28 @@ fn ends_at_close(response: &Response, head: bool) -> bool {
 
 fn closing(response: Response) -> Response {
     response.header("Connection", "close").expect("valid header")
+}
+
+/// The second that was last written out, and its `Date`.
+static DATE: Mutex<(u64, String)> = Mutex::new((u64::MAX, String::new()));
+
+/// The `Date` of the second `now`, from `cache` if it holds that second.
+fn date_of(cache: &mut (u64, String), now: u64) -> &str {
+    if cache.0 != now {
+        *cache = (now, datetime::http::format(i64::try_from(now).unwrap_or(i64::MAX)));
+    }
+    &cache.1
+}
+
+/// `response` with a `Date` (RFC 9110 section 6.6.1), unless the handler set one, or the answer is interim.
+fn dated(response: Response) -> Response {
+    if response.status < 200 || response.headers().iter().any(|(name, _)| name.eq_ignore_ascii_case("date")) {
+        return response;
+    }
+    let mut cache = DATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Read under the lock: a thread that read the clock before another must not put an older second back.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    response.header("Date", date_of(&mut cache, now)).expect("a date is a valid header value")
 }
 
 #[cfg(test)]

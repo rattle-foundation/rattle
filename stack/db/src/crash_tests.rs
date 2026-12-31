@@ -6,6 +6,8 @@
 //! leaves for the next, and not what a power cut leaves of the disk:
 //! `docs/CRASH.md` says what is known of that.
 
+#[cfg(unix)]
+use crate::lock_tests::reopened;
 use crate::store::Database;
 use crate::value::Value;
 use std::io::{BufRead, BufReader, Write};
@@ -90,7 +92,7 @@ fn a_commit_whose_folder_cant_be_flushed_is_an_error() {
     if let Some(path) = std::env::var_os("DB_NO_FLUSH_CHILD") {
         // The folder of the path, or the one that this process runs in.
         let mut db = Database::open(Path::new(&path)).unwrap();
-        let error = db.execute("CREATE TABLE b (x INTEGER)", &[]).unwrap_err();
+        let error = db.execute("CREATE TABLE b (x INTEGER)", &[]).unwrap_err().to_string();
         assert!(error.contains("may not be durable"), "{error}");
         // This handle has the old tables still.
         assert!(db.execute("SELECT x FROM b", &[]).is_err());
@@ -130,6 +132,210 @@ fn a_commit_whose_folder_cant_be_flushed_is_an_error() {
         assert!(db.execute("SELECT x FROM a", &[]).is_ok());
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A disk that is full: the commit is an error and changes nothing, and what it wrote is taken away, or the disk would
+/// stay full, for every program on it. A limit on the size of a file stands in for the full disk.
+#[cfg(unix)]
+#[test]
+fn a_commit_that_finds_no_room_leaves_nothing_behind() {
+    if let Some(path) = std::env::var_os("DB_NO_ROOM_CHILD") {
+        let path = Path::new(&path);
+        let mut db = Database::open(path).unwrap();
+        let long = Value::Text("x".repeat(100_000));
+        let error = db.execute("INSERT INTO a VALUES (?)", &[long]).unwrap_err().to_string();
+        assert!(!path.with_extension("db.rattle-partial").exists(), "after: {error}");
+        // Both the handle and the file have the row that was there, and the next commit goes through.
+        for db in [&mut db, &mut reopened(path)] {
+            assert_eq!(db.execute("SELECT x FROM a", &[]).unwrap().rows, [[Value::Text("old".into())]]);
+        }
+        db.execute("INSERT INTO a VALUES ('new')", &[]).unwrap();
+        println!("done 1");
+        return;
+    }
+    let folder = Folder::new("no-room");
+    let mut db = Database::open(&folder.file()).unwrap();
+    db.execute("CREATE TABLE a (x TEXT)", &[]).unwrap();
+    db.execute("INSERT INTO a VALUES ('old')", &[]).unwrap();
+    // The child opens the file.
+    drop(db);
+    // 32 blocks of 512 or 1,024 bytes. Past them a write is an error once the signal that comes with it is ignored.
+    let out = Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 32; exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture", "crash_tests::a_commit_that_finds_no_room_leaves_nothing_behind"])
+        .env("DB_NO_ROOM_CHILD", folder.file())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("done 1"), "{said}");
+}
+
+/// A rename that failed leaves the old file, and the new one is taken away. But where a rename is more than one step,
+/// as on some network drives, the old file may be gone by then: the new one is all there is, so it stays and the error
+/// names it.
+#[cfg(unix)]
+#[test]
+fn a_rename_that_failed_leaves_the_old_file_or_else_the_new_one() {
+    let (folder, _) = with_table("rename-failed");
+    let (path, partial, other) = (folder.file(), folder.0.join("a.db.rattle-partial"), folder.0.join("b.db"));
+    let mut db = Database::open(&other).unwrap();
+    db.execute("CREATE TABLE a (x INTEGER)", &[]).unwrap();
+    db.execute("INSERT INTO a VALUES (7)", &[]).unwrap();
+    let tables = crate::file::decode(&std::fs::read(&other).unwrap()).unwrap();
+    let refused = || Err(std::io::ErrorKind::PermissionDenied.into());
+
+    let error = Database::save_with(&path, &tables, &mut false, &mut held(&path), |_| {}, |_, _| refused()).unwrap_err();
+    assert!(!partial.exists() && !error.contains("gone"), "{error}");
+    assert_eq!(in_the_file(&folder), []);
+
+    let error = Database::save_with(&path, &tables, &mut false, &mut held(&path), |_| {}, |_, to| {
+        std::fs::remove_file(to).unwrap();
+        refused()
+    });
+    let error = error.unwrap_err();
+    assert!(!path.exists() && error.ends_with(&format!("the new one is {}", partial.display())), "{error}");
+    std::fs::rename(&partial, &path).unwrap();
+    assert_eq!(in_the_file(&folder), [7]);
+
+    // The first commit of a database has no old file, so none is gone.
+    std::fs::remove_file(&path).unwrap();
+    let error = Database::save_with(&path, &tables, &mut false, &mut held(&path), |_| {}, |_, _| refused()).unwrap_err();
+    assert!(!partial.exists() && !error.contains("gone"), "{error}");
+}
+
+/// Another process that commits at the same moment has a lock on its new file. A commit neither takes that away nor puts
+/// it in the place of the database, and doesn't wait for it either: it writes a new file of its own.
+#[cfg(unix)]
+#[test]
+fn two_commits_at_the_same_moment_write_two_new_files() {
+    let (folder, mut db) = with_table("two-files");
+    let partial = folder.0.join("a.db.rattle-partial");
+    let mut other = std::fs::File::create(&partial).unwrap();
+    other.write_all(b"half of it").unwrap();
+    // As it is for a database that nobody may write to: the new file gets the permissions of the old one.
+    other.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
+    other.lock().unwrap();
+    db.execute("INSERT INTO a VALUES (7)", &[]).unwrap();
+    assert_eq!((in_the_file(&folder), std::fs::read(&partial).unwrap()), (vec![7], b"half of it".to_vec()));
+    assert!(!folder.0.join("a.db.rattle-partial1").exists());
+    // The other process dies, and what it has written is a leftover now. The next commit takes it away; here a later one
+    // may, since a program that another test starts at this moment has the lock too until it runs.
+    drop(other);
+    let mut rows = vec![7];
+    while partial.exists() {
+        rows.push(rows[rows.len() - 1] + 1);
+        assert!(rows.len() < 1000, "the leftover stays");
+        db.execute("INSERT INTO a VALUES (?)", &[Value::Int(rows[rows.len() - 1])]).unwrap();
+    }
+    assert_eq!(in_the_file(&folder), rows);
+}
+
+/// The new file of another user can't be opened until it has the permissions of the old one. It is no leftover either.
+#[cfg(unix)]
+#[test]
+fn the_new_file_of_another_user_is_left_alone() {
+    let (folder, mut db) = with_table("another-user");
+    let partial = folder.0.join("a.db.rattle-partial");
+    std::fs::write(&partial, b"").unwrap();
+    std::fs::set_permissions(&partial, std::os::unix::fs::PermissionsExt::from_mode(0o0)).unwrap();
+    // Root can open it.
+    if std::fs::File::open(&partial).is_err() {
+        db.execute("INSERT INTO a VALUES (7)", &[]).unwrap();
+        assert_eq!((in_the_file(&folder), partial.exists()), (vec![7], true));
+    }
+}
+
+/// Without a free descriptor a commit can't see whose the file there is. It is an error, and takes nothing away.
+#[cfg(unix)]
+#[test]
+fn a_commit_without_a_free_descriptor_takes_nothing_away() {
+    if let Some(path) = std::env::var_os("DB_NO_DESCRIPTOR_CHILD") {
+        let mut db = Database::open(Path::new(&path)).unwrap();
+        let mut held = Vec::new();
+        while let Ok(one) = std::fs::File::open(&path) {
+            held.push(one);
+        }
+        let error = db.execute("INSERT INTO a VALUES (7)", &[]).unwrap_err().to_string();
+        held.clear();
+        println!("done {}: {error}", std::fs::read_to_string(Path::new(&path).with_extension("db.rattle-partial")).unwrap());
+        return;
+    }
+    let (folder, _) = with_table("no-descriptor");
+    std::fs::write(folder.0.join("a.db.rattle-partial"), "whose").unwrap();
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -n 64; exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture", "crash_tests::a_commit_without_a_free_descriptor_takes_nothing_away"])
+        .env("DB_NO_DESCRIPTOR_CHILD", folder.file())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("done whose"), "{said}");
+}
+
+/// Whoever opens a pipe waits until somebody writes to it, perhaps for good. One in the place of the new file is
+/// removed and not opened.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_the_place_of_the_new_file_is_not_waited_for() {
+    let (folder, mut db) = with_table("pipe");
+    let partial = folder.0.join("a.db.rattle-partial");
+    assert!(Command::new("mkfifo").arg(&partial).status().unwrap().success());
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(db.execute("INSERT INTO a VALUES (7)", &[]).map(|_| ()));
+    });
+    assert_eq!(result.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+    assert_eq!((in_the_file(&folder), partial.exists()), (vec![7], false));
+}
+
+/// While a commit has its new file nobody takes that away, however the steps of several fall together. (So many rounds
+/// that also one processor for all four threads finds what could go wrong.)
+#[cfg(unix)]
+#[test]
+fn a_new_file_stays_for_as_long_as_its_commit_has_it() {
+    let folder = Folder::new("several");
+    let commit = || {
+        for round in 0..10_000 {
+            let (ours, name) = crate::store::create_private(&folder.file()).unwrap();
+            std::thread::yield_now();
+            assert!(crate::store::still_ours(&ours, &name).is_ok(), "in round {round}");
+            std::fs::remove_file(&name).unwrap();
+        }
+    };
+    std::thread::scope(|threads| (0..4).for_each(|_| drop(threads.spawn(commit))));
+}
+
+/// On a file system without locks the other's file may stand in the place of ours, half written. It is not put in the
+/// place of the database, but left to the other.
+#[cfg(unix)]
+#[test]
+fn the_unfinished_file_of_another_commit_is_not_put_in_place() {
+    let (folder, mut db) = with_table("two-commits");
+    db.execute("INSERT INTO a VALUES (7)", &[]).unwrap();
+    let tables = crate::file::decode(&std::fs::read(folder.file()).unwrap()).unwrap();
+    let partial = folder.0.join("a.db.rattle-partial");
+    for half in [Some("half of it"), None] {
+        let other = |ours: &Path| {
+            std::fs::remove_file(ours).unwrap();
+            if let Some(half) = half {
+                std::fs::write(ours, half).unwrap();
+            }
+        };
+        let mut unsettled = false;
+        let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
+        let done = Database::save_with(&folder.file(), &tables, &mut unsettled, &mut held(&folder.file()), other, rename);
+        assert_eq!(in_the_file(&folder), [7]);
+        assert!(done.unwrap_err().contains("another process") && !unsettled);
+        assert_eq!(std::fs::read_to_string(&partial).ok().as_deref(), half);
+    }
+}
+
+/// The stamp of the file that is there, as a handle that has just opened it holds it.
+#[cfg(unix)]
+fn held(path: &Path) -> Vec<crate::store::Stamp> {
+    vec![crate::store::stamp(path).unwrap()]
 }
 
 /// A path with no folder part is in the folder that the process runs in.
@@ -191,13 +397,13 @@ fn with_table(name: &str) -> (Folder, Database) {
 /// What a new `Database` reads from the file: the rows of `a`.
 #[cfg(unix)]
 fn in_the_file(folder: &Folder) -> Vec<i64> {
-    let rows = Database::open(&folder.file()).unwrap().execute("SELECT x FROM a", &[]).unwrap().rows;
+    let rows = reopened(&folder.file()).execute("SELECT x FROM a", &[]).unwrap().rows;
     rows.into_iter().map(|row| if let Value::Int(n) = row[0] { n } else { panic!("{row:?}") }).collect()
 }
 
 #[cfg(unix)]
-fn not_durable(result: Result<crate::engine::Output, String>) {
-    let error = result.unwrap_err();
+fn not_durable(result: Result<crate::engine::Output, crate::Error>) {
+    let error = result.unwrap_err().to_string();
     assert!(error.contains("may not be durable"), "{error}");
 }
 
@@ -277,6 +483,21 @@ fn a_statement_that_changes_nothing_writes_over_the_file_when_the_disk_is_back()
     folder.heal();
     db.execute("DROP TABLE IF EXISTS nothing", &[]).unwrap();
     assert_eq!(in_the_file(&folder), Vec::<i64>::new());
+    // The same for an UPDATE whose SET leaves the row as it was: the engine says that nothing differs in memory, and
+    // the file is written all the same while it may hold tables that this handle does not.
+    {
+        let (folder, mut db) = with_table("update-healed");
+        db.execute("INSERT INTO a VALUES (1)", &[]).unwrap();
+        if !folder.stop() {
+            return;
+        }
+        // The file has the row 2 by now, and this handle has not.
+        not_durable(db.execute("INSERT INTO a VALUES (2)", &[]));
+        folder.heal();
+        // The row is read and put back as it was, so nothing differs here, and the file is put right all the same.
+        assert_eq!(db.execute("UPDATE a SET x = x", &[]).unwrap().changed, 1);
+        assert_eq!(in_the_file(&folder), vec![1]);
+    }
 }
 
 /// ROLLBACK forgets every change since BEGIN, also the one that the file has.

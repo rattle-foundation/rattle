@@ -1,16 +1,80 @@
 {
+  "add_to_all": {
+    "call": "{ let mut prices = [1, 2, 3]; (add_to_all(&mut prices, 10), prices) }",
+    "right": "(3, [11, 12, 13])",
+    "wrong": "(3, [11, 12, 3])"
+  },
+  "balanced_parens": {"call": "balanced_parens(\"2)(3\")", "right": "false", "wrong": "true"},
+  "caret_allows": {"call": "caret_allows((0, 0, 3), (0, 0, 4))", "right": "false", "wrong": "true"},
+  "carry_forward": {
+    "call": "carry_forward(&[None, Some(5), None, None, Some(0)])",
+    "right": "[None, Some(5), Some(5), Some(5), Some(0)]",
+    "wrong": "[None, Some(5), Some(5), None, Some(0)]"
+  },
+  "cell_index": {"call": "cell_index(2, 1, 4)", "right": "Some(9)", "wrong": "Some(6)"},
+  "character_count": {"call": "character_count(\"naïve\")", "right": "5", "wrong": "6"},
+  "checked_sum": {"call": "checked_sum(&[4294967295, 1])", "right": "None", "wrong": "Some(4294967295)"},
   "clamp": {"call": "clamp(15, 10, 20)", "right": "15", "wrong": "20"},
+  "column_sum": {"call": "column_sum(&[1, 2, 3, 4, 5, 6], 3, 2)", "right": "Some(9)", "wrong": "Some(5)"},
+  "common_prefix": {"call": "common_prefix(&[10, 20, 30], &[10, 25])", "right": "1", "wrong": "2"},
+  "copy_into": {
+    "call": "{ let mut bytes = [1, 2, 3, 4]; (copy_into(&mut bytes, 2, &[7, 8, 9]), bytes) }",
+    "right": "(2, [1, 2, 7, 8])",
+    "wrong": "(2, [7, 8, 3, 4])"
+  },
+  "count_ones": {"call": "count_ones(1)", "right": "1", "wrong": "0"},
   "count_words": {"call": "count_words(\"two  words\")", "right": "2", "wrong": "3"},
   "day_of_year": {"call": "day_of_year(2000, 12, 31)", "right": "Some(366)", "wrong": "Some(365)"},
+  "edit_layers": {
+    "call": "{ let mut visible = 5; (edit_layers(&mut visible, 3, 10), visible) }",
+    "right": "(3, 6)",
+    "wrong": "(11, 14)"
+  },
+  "first_index": {"call": "first_index(&[8, 3, 8], 8)", "right": "Some(0)", "wrong": "Some(2)"},
+  "first_line_len": {"call": "first_line_len(\"ab\\ncd\")", "right": "2", "wrong": "3"},
+  "fiscal_quarter": {"call": "fiscal_quarter(1, 4)", "right": "Some(4)", "wrong": "Some(3)"},
+  "flag_on": {"call": "flag_on(1, 1)", "right": "Some(false)", "wrong": "Some(true)"},
+  "frame_size": {"call": "frame_size(&[0, 1, 65, 0, 0])", "right": "Ok(3)", "wrong": "Err(Payload)"},
   "has_digit": {"call": "has_digit(\"pass9\")", "right": "true", "wrong": "false"},
+  "heating_on": {"call": "heating_on(true, 19, 18, 20)", "right": "Some(true)", "wrong": "Some(false)"},
+  "hex_digit": {"call": "hex_digit(b'f')", "right": "Some(15)", "wrong": "Some(5)"},
+  "indent": {"call": "indent(\"\\tx\")", "right": "1", "wrong": "0"},
+  "is_power_of_two": {"call": "is_power_of_two(1)", "right": "true", "wrong": "false"},
+  "is_sorted": {"call": "is_sorted(&[10, 10, 12])", "right": "true", "wrong": "false"},
+  "join_bytes": {"call": "join_bytes(1, 2)", "right": "258", "wrong": "513"},
+  "key_length": {"call": "key_length(\"user=1\")", "right": "Some(4)", "wrong": "Some(5)"},
   "largest": {"call": "largest(&[-7, -3, -12])", "right": "Some(-3)", "wrong": "Some(0)"},
+  "matrix_times": {
+    "call": "matrix_times(&Matrix { a: 0, b: -1, c: 1, d: 0 }, 1, 0)",
+    "right": "(0, 1)",
+    "wrong": "(0, 0)"
+  },
   "merge": {"call": "merge(&[1, 4], &[2, 5, 6])", "right": "[1, 2, 4, 5, 6]", "wrong": "[1, 2, 4]"},
+  "next_track": {"call": "next_track(3, 4)", "right": "Some(0)", "wrong": "Some(1)"},
+  "normalize_lines": {"call": "normalize_lines(\"a\\r\\nb\\rc\")", "right": "\"a\\nb\\nc\"", "wrong": "\"a\\n\\nb\\nc\""},
+  "overlap_minutes": {"call": "overlap_minutes(60, 120, 90, 150)", "right": "30", "wrong": "60"},
+  "page_count": {"call": "page_count(21, 10)", "right": "Some(3)", "wrong": "Some(2)"},
   "parse_number": {"call": "parse_number(\"\")", "right": "None", "wrong": "Some(0)"},
+  "percent_of": {"call": "percent_of(1, 3)", "right": "Some(33)", "wrong": "Some(34)"},
   "reverse_text": {"call": "reverse_text(\"né\")", "right": "\"én\"", "wrong": "\"©Ãn\""},
+  "round_dollars": {"call": "round_dollars(250)", "right": "3", "wrong": "2"},
+  "scale": {"call": "scale(&[10, 20], 3)", "right": "[30, 60]", "wrong": "[60]"},
+  "shortest_turn": {"call": "shortest_turn(350, 170)", "right": "Some(Right(180))", "wrong": "Some(Left(180))"},
+  "split_bill": {"call": "split_bill(100, 3)", "right": "Some((33, 1))", "wrong": "Some((33, 0))"},
+  "split_stereo": {
+    "call": "split_stereo(&[10, 20, -1, -2])",
+    "right": "Some(([10, -1], [20, -2]))",
+    "wrong": "Some(([10, 20], [20, -1]))"
+  },
+  "streak": {"call": "streak(&[2, 0, 3])", "right": "1", "wrong": "2"},
+  "strip_spaces": {"call": "strip_spaces(\"A B-C\")", "right": "\"AB-C\"", "wrong": "\"ABC\""},
+  "timer_press": {"call": "timer_press(Timer::Paused, true)", "right": "Idle", "wrong": "Paused"},
   "to_clock": {"call": "to_clock(3700)", "right": "(1, 1, 40)", "wrong": "(1, 61, 40)"},
   "transfer": {
     "call": "{ let (mut payer, mut payee) = (100, u64::MAX); (transfer(&mut payer, &mut payee, 30), payer, payee) }",
     "right": "(Err(NoRoom), 100, 18446744073709551615)",
     "wrong": "(Err(NoRoom), 70, 18446744073709551615)"
-  }
+  },
+  "until_zero": {"call": "until_zero(&[1, 0, 2])", "right": "Some(1)", "wrong": "Some(3)"},
+  "wrap_add": {"call": "wrap_add(50, 70, 60)", "right": "Some(0)", "wrong": "Some(120)"}
 }

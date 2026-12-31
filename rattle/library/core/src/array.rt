@@ -46,11 +46,24 @@ pub const fn from_mut<T>(item: &mut T) -> &mut [T; 1]
     crate::slice::array_of_one(item)
 }
 
-/// The last element is the value itself.
+/// Each element is a clone except the last, which is the value itself.
 #[partial]
-pub fn repeat<T: Clone + Drop, const N: usize>(value: T) -> [T; N] {
+pub fn repeat<T: Clone + Drop, const N: usize>(value: T) -> [T; N]
+    ensures {
+        (index : ℕ) (item : T) → specs.slice.HasAt result index item
+        → (index + 1 < N → T-Clone.is_clone value item) × (index + 1 ≡ N → item ≡ value)
+    }
+{
     let mut value = Some(value);
-    from_fn(|index| if index == N.wrapping_sub(1) { value.take().unwrap() } else { value.clone().unwrap() })
+    from_fn(|index: usize| -> T
+        ensures {
+            (x : T) → value.old ≡ Some x
+            → (index + 1 < N → T-Clone.is_clone x result × (after.value.old ≡ Some x))
+            × (index + 1 ≡ N → result ≡ x)
+        }
+    {
+        if index == N.wrapping_sub(1) { value.take().unwrap() } else { value.clone().unwrap() }
+    })
 }
 
 struct Counting<'a, F, const N: usize> {

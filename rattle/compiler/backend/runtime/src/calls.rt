@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! The system calls that a program may make. The proof checks these against the logic's `allowed`.
 
@@ -164,6 +165,7 @@ pub const CALLS: &[(&str, u16, u8)] = &[
     ("sched_getparam", 143, 1),
     ("sched_getscheduler", 145, 1),
     ("sched_getattr", 315, 13),
+    ("sched_setaffinity", 203, 3),
     ("sched_getaffinity", 204, 3),
     ("sched_rr_get_interval", 148, 1),
     ("sched_get_priority_max", 146, 1),

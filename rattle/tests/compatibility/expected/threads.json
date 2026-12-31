@@ -1,0 +1,45 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "threads": {
+   "threads": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once",
+    "main-closure-2",
+    "main-closure-2-FnOnce",
+    "main-closure-2-FnOnce-call_once",
+    "main-closure-3",
+    "main-closure-3-FnOnce",
+    "main-closure-3-FnOnce-call_once",
+    "main-closure-4",
+    "main-closure-4-FnOnce",
+    "main-closure-4-FnOnce-call_once",
+    "main-string-0",
+    "main-string-1"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`threads`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "20400\n15\n[0, 1, 4, 9, 16]\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "20400\n15\n[0, 1, 4, 9, 16]\n"
+ },
+ "source": "aa5758726e4060e41b762593a92249872d497fc4711567fa1727c3b671bff1b7"
+}

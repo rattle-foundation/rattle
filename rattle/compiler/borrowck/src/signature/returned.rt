@@ -25,6 +25,7 @@ use crate::context::{Context, Known, Scope};
 use crate::families::members::limits_of;
 use crate::ids::OriginId;
 use crate::origins::Holder;
+use crate::regions::hidden::names_hidden;
 use crate::regions::{Instance, Relations};
 use crate::signature::promised::find_named;
 use crate::signature::{Unmet, at_home, lifetime_of, open_index, still_unmet};
@@ -180,6 +181,7 @@ impl Scratch {
     {
         self.forgive();
         self.walk.relations.unheld.is_tracked = true;
+        self.walk.relations.hides_arguments = true;
         let mut errors = Diagnostics::new();
         if let Err(error) = self.first_broken_promise(tested, local, witnesses) {
             errors.report(Span::new(0, 0), error);
@@ -282,8 +284,8 @@ impl Scratch {
     }
 }
 
-/// Whether the usual check starts as this one does, and the function returns one such type, at its
-/// own lifetimes in order.
+/// Whether the usual check is one pass that starts as this one does, and the function returns one such type,
+/// at its own lifetimes in order.
 fn is_usual(
     known: Known<'_>,
     bodies: &[(ItemId, Ranged<'_>)],
@@ -300,6 +302,7 @@ fn is_usual(
     function.generics().lifetimes().len() == inherited
         && lifetimes.all(|(index, it)| *it == Lifetime::Declared(index as u32))
         && limits_of(known.items(), bodies).is_empty()
+        && !names_hidden(known.items(), bodies)
 }
 
 /// Whether one of its lifetimes is still to be chosen.

@@ -1,27 +1,36 @@
 //! `gpu FILE.ptx [COUNT]`: runs the kernel `vector_add(a: *const f32, b: *const f32, out: *mut f32, n: u32)` of a
 //! module on the first GPU, such as one that `emit_ptx` wrote from Rattle, and compares each sum with the host's.
 
+use std::io::Write;
 use gpu_core::{Arg, Launch};
 use std::process::ExitCode;
+
+/// Writes the answer.
+fn answer(text: String) {
+    if let Err(error) = gpu::print(&text, &mut std::io::stdout().lock()) {
+        let _ = writeln!(std::io::stderr(), "gpu: {error}");
+        std::process::exit(1);
+    }
+}
 
 fn main() -> ExitCode {
     let mut words = std::env::args().skip(1);
     let (Some(path), count) = (words.next(), words.next()) else {
-        eprintln!("usage: gpu FILE.ptx [COUNT]");
+        let _ = writeln!(std::io::stderr(), "usage: gpu FILE.ptx [COUNT]");
         return ExitCode::from(2);
     };
     let count = count.map_or(Ok(1 << 20), |word| word.parse::<u32>());
     let Ok(count) = count else {
-        eprintln!("gpu: COUNT is a number");
+        let _ = writeln!(std::io::stderr(), "gpu: COUNT is a number");
         return ExitCode::from(2);
     };
     match run(&path, count) {
         Ok(line) => {
-            println!("{line}");
+            answer(format!("{line}\n"));
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("gpu: {error}");
+            let _ = writeln!(std::io::stderr(), "gpu: {error}");
             ExitCode::FAILURE
         }
     }

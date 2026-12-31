@@ -1,0 +1,21 @@
+arm 2
+drop arm
+after arm
+arm 11
+drop arm
+after arm
+element 2 11
+drop element
+after element
+earlier arms 2 3 11
+earlier arms 11 2 12
+earlier arms 21 2 11
+written type 2
+written type 11
+written type 3
+after written type
+drop written type
+shared 1
+shared 10
+after shared
+drop shared

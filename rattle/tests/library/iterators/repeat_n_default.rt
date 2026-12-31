@@ -1,0 +1,9 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+fn main() {
+    let mut items = std::iter::RepeatN::<i32>::default();
+    println!("{:?} {:?}", items.size_hint(), items.next());
+}

@@ -1,0 +1,7 @@
+{
+  "name": "todo",
+  "version": "0.1.0",
+  "crates": {
+    "todo": {"path": ".", "deps": ["std"]}
+  }
+}

@@ -1,0 +1,826 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From the tokens of a request to the request
+
+from Rattle.sql.crate.proofs.Lexing use both_true
+from Rattle.sql.crate.proofs.Parts use emits, qualify, qualify_append, one_pair, pair_up, on_tokens, outer_tokens, qorder_tokens, comma_tokens, more_tokens, fold_token,
+    changed_tokens, condition_tokens, direction_tokens, filter_tokens, firsts, firsts_of_numbered, given_are_names, items, one_change, one_field,
+    one_mark, one_name, one_order, option_tokens, order_tokens, request_tokens, rule_tokens
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Numbers.Decimal use is_numeral
+from Rattle.core.specs.Numbers.Decimal use AreDigits, of_natural, value_after
+from Rattle.sql.specs.Grammar use dot, JOIN, LEFT, ON, is_qualified, read_pair, all_of, split, read_of, read_outer, strip, read_tail, read_joined, read_rest, read_tuple, read_fold,
+    Fixed, opening, closing, comma, star, SUM, MIN, MAX, AND, ASC, BY, COUNT, DELETE, DESC, FIRST, FROM, INSERT, INTO, IS, CREATE, EXISTS, IF, KEY, PRIMARY, TABLE, TRUE,
+    LAST, LIMIT, NOT, NULL, NULLS, OFFSET, OR, ORDER, SELECT, SET, UPDATE, VALUES, WHERE, Token, fixed, word, name,
+    mark, comparison, State, between, in_word, in_name, in_quotes, after_quotes, after_at, before_number, in_number,
+    after_less, after_greater, Next, more, done, over, wrong, Asks, Reader, Tokens, and_then, begin, code,
+    emit, word_token, ended, find, finish, follow, keywords, listed, next, optional, paired, read, read_change,
+    read_condition, read_create, read_field, read_rule, read_type, read_changed, read_count, read_delete, read_filter, read_needed, read_insert, read_list, read_offset, read_mark, read_name,
+    read_order, read_ordering, read_request, read_second, read_select, read_test, read_update, same, skip,
+    skip_equals, skip_nulls, starts, tokens
+from Rattle.sql.specs.Request use joined, insert_many, number_row, number_rows, values_rows, all_long,
+    Condition, Field, Request, Rule, compare, create, key_rule, not_null_rule, no_rule, is_null, negation, both, either, insert, select, count, folded, update, delete,
+    Given, Ordering, all_bytes, all_different, in_word_byte, is_given, is_one_of, is_type, keyword_texts, all_fields, all_given, all_names, all_order, can_ask, fits, fits_filter, in_name_byte,
+    is_between, is_digit, is_name, is_plain, is_some_of, is_window, is_upper, map_cells, map_condition, map_option,
+    map_request, most_levels, number_cells, number_condition, number_filter, number_option, number_request,
+    reserved, same_text, starts_name, unref, unref_append, value_at, values_cells, values_condition,
+    values_filter, values_option, values_request
+from Rattle.sql.specs.Text use
+    changed_text, create_text, fields_text, rule_text, type_text, changes_text, columns_text, comma_text, condition_text, direction_text, filter_text, mark_text,
+    marks_text, name_text, names_text, op_text, option_text, order_text, request_text, rows_text
+from Rattle.sql.types use Aggregate, Dialect, Names, Op, Places
+from native.Bool use eqb, eqb-eq-true_iff, leb
+from native.List use length, length-append
+from native.Nat use add_assoc
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use not as negated
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+
+-- ---- Lists
+
+abbrev every : {A : Type 0} → (A → Bool) → List A → Bool
+every p [] = true
+every p (x ∷ xs) = p x && every p xs
+
+-- `item` reads back what `one` writes for each good `x`, if what follows is a comma or `)`, or if that does not matter.
+abbrev Reads : {A : Type 0} → (List Token → Bool) → Reader A → (A → List Token) → (A → Bool) → Type 0
+Reads {A} fine item one good =
+    (x : A) (rest : List Token) → fine rest ≡ true → good x ≡ true → item (one x ++ rest) ≡ some (x, rest)
+
+listed_reads : {A : Type 0} (fine : List Token → Bool) (item : Reader A) (one : A → List Token) (good : A → Bool)
+    → ((rest : List Token) → fine (fixed comma ∷ rest) ≡ true) → Reads fine item one good
+    → (xs : List A) (x : A) (most : ℕ) (rest : List Token)
+    → every good (x ∷ xs) ≡ true → fine rest ≡ true → starts comma rest ≡ false → length xs < most
+    → listed most item (one x ++ (items one true xs ++ rest)) ≡ some (x ∷ xs, rest)
+unfolding listed and_then skip starts
+listed_reads fine item one good commas step xs x zero rest h f e small = absurd omega
+listed_reads fine item one good commas step [] x (suc most) rest h f e small =
+    let hs = both_true (good x) (every good []) h in
+    rw (step x rest f hs.0, e) refl
+listed_reads fine item one good commas step (y ∷ ys) x (suc most) rest h f e small =
+    let hs = both_true (good x) (every good (y ∷ ys)) h in
+    let later : listed most item (one y ++ (items one true ys ++ rest)) ≡ some (y ∷ ys, rest) =
+        listed_reads fine item one good commas step ys y most rest hs.1 f e omega in
+    rw (step x (items one true (y ∷ ys) ++ rest) (commas _) hs.0, append_assoc (one y) (items one true ys) rest, later) refl
+
+items_long : {A : Type 0} (one : A → List Token) (xs : List A) (rest : List Token)
+    → length xs ≤ length (items one true xs ++ rest)
+items_long one [] rest = omega
+items_long one (x ∷ xs) rest =
+    let inner = items_long one xs rest in
+    let whole : length ((one x ++ items one true xs) ++ rest) ≡ length (one x) + length (items one true xs ++ rest) =
+        ap length (append_assoc (one x) (items one true xs) rest) ∙ length-append (one x) (items one true xs ++ rest) in
+    omega only (inner, whole)
+
+list_reads : {A : Type 0} (fine : List Token → Bool) (item : Reader A) (one : A → List Token) (good : A → Bool)
+    → ((rest : List Token) → fine (fixed comma ∷ rest) ≡ true) → Reads fine item one good
+    → ((x : A) → 1 ≤ length (one x))
+    → (xs : List A) (rest : List Token) → is_some_of xs ≡ true → every good xs ≡ true → fine rest ≡ true
+    → starts comma rest ≡ false → read_list item (items one false xs ++ rest) ≡ some (xs, rest)
+unfolding read_list
+list_reads fine item one good commas step long [] rest some_of h f e = absurd (cc only some_of)
+list_reads fine item one good commas step long (x ∷ xs) rest some_of h f e =
+    let text = one x ++ (items one true xs ++ rest) in
+    let same_text' : items one false (x ∷ xs) ++ rest ≡ text = append_assoc (one x) (items one true xs) rest in
+    let size : length text ≡ length (one x) + length (items one true xs ++ rest) =
+        length-append (one x) (items one true xs ++ rest) in
+    let enough : length xs < length text = omega only (size, long x, items_long one xs rest) in
+    ap (λ t. listed (length t) item t) same_text' ∙ listed_reads fine item one good commas step xs x (length text) rest h f e enough
+
+names_every : (cs : List (List ℕ)) → every is_name cs ≡ all_names cs
+names_every [] = refl
+names_every (c ∷ cs) = ap (λ r. is_name c && r) (names_every cs)
+
+given_every : (cells : List (Given ℕ)) → every (λ c. is_name c.0) cells ≡ all_given cells
+given_every [] = refl
+given_every (c ∷ cells) = ap (λ r. is_name c.0 && r) (given_every cells)
+
+order_every : (os : List Ordering) → every (λ o. is_name o.0) os ≡ all_order os
+order_every [] = refl
+order_every (o ∷ os) = ap (λ r. is_name o.0 && r) (order_every os)
+
+anything : {A : Type 0} (xs : List A) → every (λ _. true) xs ≡ true
+anything [] = refl
+anything (x ∷ xs) = anything xs
+
+name_step : Reads (λ _. true) read_name one_name is_name
+unfolding read_name
+name_step c rest f h = rw h refl
+
+mark_step : Reads (λ _. true) read_mark one_mark (λ _. true)
+unfolding read_mark
+mark_step k rest f h = refl
+
+change_step : Reads (λ _. true) read_change one_change (λ c. is_name c.0)
+unfolding read_change read_name read_mark skip_equals and_then
+change_step c rest f h = rw h refl
+
+order_by : (d : Dialect) (q descending : Bool) (c : List ℕ) (rest : List Token) → d.orders_nulls ≡ q → is_name c ≡ true
+    → read_ordering d ((name c ∷ cond descending ([ fixed DESC ] ++ cond q [ fixed NULLS, fixed LAST ] [])
+          ([ fixed ASC ] ++ cond q [ fixed NULLS, fixed FIRST ] [])) ++ rest)
+      ≡ some ((c, descending), rest)
+unfolding read_ordering read_name skip_nulls skip starts and_then
+order_by d true true c rest is h = rw (h, is) refl
+order_by d true false c rest is h = rw (h, is) refl
+order_by d false true c rest is h = rw (h, is) refl
+order_by d false false c rest is h = rw (h, is) refl
+
+order_step : (d : Dialect) → Reads (λ _. true) (read_ordering d) (one_order d) (λ o. is_name o.0)
+order_step d o rest f h = order_by d d.orders_nulls o.1 o.0 rest refl h
+
+-- A column of a new table may have no rule, so what follows it must not begin one.
+abbrev no_rule_follows : List Token → Bool
+no_rule_follows (fixed comma ∷ _) = true
+no_rule_follows (fixed closing ∷ _) = true
+no_rule_follows _ = false
+
+rule_reads : (r : Rule) (rest : List Token) → no_rule_follows rest ≡ true
+    → read_rule (rule_tokens r ++ rest) ≡ some (r, rest)
+unfolding read_rule and_then skip starts
+rule_reads key_rule rest f = refl
+rule_reads not_null_rule rest f = refl
+rule_reads no_rule (fixed comma ∷ rest) f = refl
+rule_reads no_rule (fixed closing ∷ rest) f = refl
+rule_reads no_rule _ f = absurd (cc only f)
+
+field_step : Reads no_rule_follows read_field one_field (λ f. is_name f.column && is_type f.sql_type)
+unfolding read_field read_name read_type and_then
+field_step f rest follows h =
+    rw ((both_true (is_name f.column) (is_type f.sql_type) h).0, rule_reads f.rule rest follows) refl
+
+fields_every : (fs : List Field) → every (λ f. is_name f.column && is_type f.sql_type) fs ≡ all_fields fs
+fields_every [] = refl
+fields_every (f ∷ fs) = ap (λ r. (is_name f.column && is_type f.sql_type) && r) (fields_every fs)
+
+fields_read : (fs : List Field) (rest : List Token) → is_some_of fs ≡ true → all_fields fs ≡ true
+    → no_rule_follows rest ≡ true → starts comma rest ≡ false
+    → read_list read_field (items one_field false fs ++ rest) ≡ some (fs, rest)
+fields_read fs rest s h f e =
+    list_reads no_rule_follows read_field one_field (λ f. is_name f.column && is_type f.sql_type) (λ _. refl) field_step (λ _. omega) fs rest s
+      (fields_every fs ∙ h) f e
+
+-- ---- A condition
+
+first_is_no_word : (c : Condition ℕ) (rest : List Token) → starts NOT (condition_tokens c ++ rest) ≡ false
+unfolding starts
+first_is_no_word (compare c op k) rest = refl
+first_is_no_word (is_null c) rest = refl
+first_is_no_word (negation a) rest = refl
+first_is_no_word (both a b) rest = refl
+first_is_no_word (either a b) rest = refl
+
+condition_reads : (levels : ℕ) (c : Condition ℕ) (rest : List Token) → fits levels c ≡ true
+    → read_condition levels (condition_tokens c ++ rest) ≡ some (c, rest)
+unfolding read_condition read_test read_name read_second skip starts and_then
+condition_reads zero c rest h = absurd (cc only h)
+condition_reads (suc m) (compare c op k) rest h = rw h refl
+condition_reads (suc m) (is_null c) rest h = rw h refl
+condition_reads (suc m) (negation a) rest h =
+    rw (append_assoc (condition_tokens a) [ fixed closing ] rest, condition_reads m a (fixed closing ∷ rest) h) refl
+condition_reads (suc m) (both a b) rest h =
+    let hs = both_true (fits m a) (fits m b) h in
+    let ta = condition_tokens a in
+    let tb = condition_tokens b in
+    let after = fixed AND ∷ (tb ++ (fixed closing ∷ rest)) in
+    let shape : (ta ++ (fixed AND ∷ (tb ++ [ fixed closing ]))) ++ rest ≡ ta ++ after =
+        append_assoc ta _ rest ∙ ap (λ x. ta ++ (fixed AND ∷ x)) (append_assoc tb [ fixed closing ] rest) in
+    rw (shape, first_is_no_word a after, condition_reads m a after hs.0, condition_reads m b (fixed closing ∷ rest) hs.1) refl
+condition_reads (suc m) (either a b) rest h =
+    let hs = both_true (fits m a) (fits m b) h in
+    let ta = condition_tokens a in
+    let tb = condition_tokens b in
+    let after = fixed OR ∷ (tb ++ (fixed closing ∷ rest)) in
+    let shape : (ta ++ (fixed OR ∷ (tb ++ [ fixed closing ]))) ++ rest ≡ ta ++ after =
+        append_assoc ta _ rest ∙ ap (λ x. ta ++ (fixed OR ∷ x)) (append_assoc tb [ fixed closing ] rest) in
+    rw (shape, first_is_no_word a after, condition_reads m a after hs.0, condition_reads m b (fixed closing ∷ rest) hs.1) refl
+
+-- ---- The clauses after the table
+
+filter_reads : (w : Option (Condition ℕ)) (rest : List Token) → fits_filter w ≡ true → starts WHERE rest ≡ false
+    → read_filter (filter_tokens w ++ rest) ≡ some (w, rest)
+unfolding read_filter optional and_then skip starts
+filter_reads none rest h e = no_clause rest e
+  where
+    no_clause : (rest : List Token) → starts WHERE rest ≡ false
+        → optional WHERE (read_condition most_levels) rest ≡ some (none, rest)
+    no_clause rest e = rw e refl
+filter_reads (some c) rest h e = rw (condition_reads most_levels c rest h) refl
+
+order_reads : (d : Dialect) (os : List Ordering) (rest : List Token) → all_order os ≡ true
+    → starts ORDER rest ≡ false → starts comma rest ≡ false
+    → read_order d (order_tokens d os ++ rest) ≡ some (os, rest)
+unfolding read_order and_then skip starts
+order_reads d [] rest h e c = no_order rest e
+  where
+    no_order : (rest : List Token) → starts ORDER rest ≡ false → read_order d rest ≡ some ([], rest)
+    no_order rest e = rw e refl
+order_reads d (o ∷ os) rest h e c =
+    list_reads (λ _. true) (read_ordering d) (one_order d) (λ o. is_name o.0) (λ _. refl) (order_step d) (λ o. omega) (o ∷ os)
+      rest refl (order_every (o ∷ os) ∙ h) refl c
+
+option_reads : (w : Fixed) (o : Option ℕ) (rest : List Token) → same w w ≡ true → starts w rest ≡ false
+    → optional w read_mark (option_tokens w o ++ rest) ≡ some (o, rest)
+unfolding optional and_then skip starts read_mark
+option_reads w none rest s e = no_option rest e
+  where
+    no_option : (rest : List Token) → starts w rest ≡ false → optional w read_mark rest ≡ some (none, rest)
+    no_option rest e = rw e refl
+option_reads w (some k) rest s e = rw s refl
+
+after_filter : (d : Dialect) (os : List Ordering) (l s : Option ℕ)
+    → starts WHERE (order_tokens d os ++ (option_tokens LIMIT l ++ option_tokens OFFSET s)) ≡ false
+unfolding starts
+after_filter d [] none none = refl
+after_filter d [] none (some k) = refl
+after_filter d [] (some k) s = refl
+after_filter d (o ∷ os) l s = refl
+
+after_order : (l s : Option ℕ)
+    → (starts ORDER (option_tokens LIMIT l ++ option_tokens OFFSET s) ≡ false)
+    × (starts comma (option_tokens LIMIT l ++ option_tokens OFFSET s) ≡ false)
+unfolding starts
+after_order none none = (refl, refl)
+after_order none (some k) = (refl, refl)
+after_order (some k) s = (refl, refl)
+
+after_limit : (s : Option ℕ) → starts LIMIT (option_tokens OFFSET s) ≡ false
+unfolding starts
+after_limit none = refl
+after_limit (some k) = refl
+
+no_comma : (q : Bool) → starts comma (cond q [ fixed WHERE, fixed TRUE ] []) ≡ false
+unfolding starts
+no_comma true = refl
+no_comma false = refl
+
+after_changes : (d : Dialect) (w : Option (Condition ℕ)) → starts comma (changed_tokens d w) ≡ false
+unfolding starts
+after_changes d none = no_comma d.needs_where
+after_changes d (some c) = refl
+
+-- ---- Whole requests
+
+paired_back : (cells : List (Given ℕ)) → paired (firsts cells) (values_cells cells) ≡ some cells
+unfolding paired and_then
+paired_back [] = refl
+paired_back (c ∷ cells) = rw (paired_back cells) refl
+
+some_firsts : (cells : List (Given ℕ)) → is_some_of cells ≡ true → is_some_of (firsts cells) ≡ true
+some_firsts [] h = h
+some_firsts (c ∷ cells) h = refl
+
+some_values : (cells : List (Given ℕ)) → is_some_of cells ≡ true → is_some_of (values_cells cells) ≡ true
+some_values [] h = h
+some_values (c ∷ cells) h = refl
+
+no_word : (k : Fixed) (cs : List (List ℕ)) (rest : List Token) → is_some_of cs ≡ true
+    → starts k (items one_name false cs ++ rest) ≡ false
+unfolding starts
+no_word k [] rest h = absurd (cc only h)
+no_word k (c ∷ cs) rest h = refl
+
+no_rest : (starts WHERE [] ≡ false) × (starts comma [] ≡ false) × (starts OFFSET [] ≡ false)
+unfolding starts
+no_rest = (refl, refl, refl)
+
+names_read : (cs : List (List ℕ)) (rest : List Token) → is_some_of cs ≡ true → all_names cs ≡ true
+    → starts comma rest ≡ false → read_list read_name (items one_name false cs ++ rest) ≡ some (cs, rest)
+names_read cs rest s h e =
+    list_reads (λ _. true) read_name one_name is_name (λ _. refl) name_step (λ _. omega) cs rest s (names_every cs ∙ h) refl e
+
+marks_read : (ks : List ℕ) (rest : List Token) → is_some_of ks ≡ true → starts comma rest ≡ false
+    → read_list read_mark (items one_mark false ks ++ rest) ≡ some (ks, rest)
+marks_read ks rest s e =
+    list_reads (λ _. true) read_mark one_mark (λ _. true) (λ _. refl) mark_step (λ _. omega) ks rest s (anything ks) refl e
+
+changes_read : (cells : List (Given ℕ)) (rest : List Token) → is_some_of cells ≡ true → all_given cells ≡ true
+    → starts comma rest ≡ false → read_list read_change (items one_change false cells ++ rest) ≡ some (cells, rest)
+changes_read cells rest s h e =
+    list_reads (λ _. true) read_change one_change (λ c. is_name c.0) (λ _. refl) change_step (λ _. omega) cells rest s
+      (given_every cells ∙ h) refl e
+
+filter_ends : (w : Option (Condition ℕ)) → fits_filter w ≡ true → read_filter (filter_tokens w) ≡ some (w, [])
+filter_ends w h = ap read_filter (sym (append-nil (filter_tokens w))) ∙ filter_reads w [] h no_rest.0
+
+first_is_not_true : (c : Condition ℕ) → starts TRUE (condition_tokens c) ≡ false
+unfolding starts
+first_is_not_true (compare c op k) = refl
+first_is_not_true (is_null c) = refl
+first_is_not_true (negation a) = refl
+first_is_not_true (both a b) = refl
+first_is_not_true (either a b) = refl
+
+changed_by : (d : Dialect) (q : Bool) (w : Option (Condition ℕ)) → d.needs_where ≡ q → fits_filter w ≡ true
+    → read_changed d (changed_tokens d w) ≡ some (w, [])
+unfolding read_changed read_needed skip starts and_then
+changed_by d false none is h = rw is (filter_ends none refl)
+changed_by d true none is h = rw is refl
+changed_by d false (some c) is h = rw is (filter_ends (some c) h)
+changed_by d true (some c) is h =
+    let reads : read_condition most_levels (condition_tokens c) ≡ some (c, []) =
+        ap (read_condition most_levels) (sym (append-nil (condition_tokens c))) ∙ condition_reads most_levels c [] h in
+    rw (is, first_is_not_true c, reads) refl
+
+changed_ends : (d : Dialect) (w : Option (Condition ℕ)) → fits_filter w ≡ true → read_changed d (changed_tokens d w) ≡ some (w, [])
+changed_ends d w h = changed_by d d.needs_where w refl h
+
+create_reads : (t : List ℕ) (fs : List Field) → is_name t ≡ true → is_some_of fs ≡ true → all_fields fs ≡ true
+    → read_create (fixed TABLE ∷ fixed IF ∷ fixed NOT ∷ fixed EXISTS ∷ name t ∷ fixed opening
+        ∷ (items one_field false fs ++ [ fixed closing ]))
+      ≡ some (create t fs)
+unfolding read_create read_name skip starts and_then ended
+create_reads t fs ht hs hf = rw (ht, fields_read fs [ fixed closing ] hs hf refl refl) refl
+
+tuple_step : (r : List ℕ) (rest : List Token) → is_some_of r ≡ true
+    → read_tuple (fixed opening ∷ (items one_mark false r ++ (fixed closing ∷ rest))) ≡ some (r, rest)
+unfolding read_tuple skip starts and_then
+tuple_step r rest s = rw (marks_read r (fixed closing ∷ rest) s refl) refl
+
+abbrev one_tuple : List ℕ → List Token
+one_tuple r = [ fixed opening ] ++ (items one_mark false r ++ [ fixed closing ])
+
+tuples_after : (rows : List (List ℕ)) → more_tokens rows ≡ items one_tuple true rows
+tuples_after [] = refl
+tuples_after (r ∷ rows) =
+    ap (λ x. fixed comma ∷ fixed opening ∷ x)
+      (ap (λ y. items one_mark false r ++ (fixed closing ∷ y)) (tuples_after rows)
+        ∙ sym (append_assoc (items one_mark false r) [ fixed closing ] (items one_tuple true rows)))
+
+tuple_reads : Reads (λ _. true) read_tuple one_tuple is_some_of
+tuple_reads r rest f h =
+    ap (λ x. read_tuple (fixed opening ∷ x)) (append_assoc (items one_mark false r) [ fixed closing ] rest) ∙ tuple_step r rest h
+
+rows_read : (rows : List (List ℕ)) → is_some_of rows ≡ true → every is_some_of rows ≡ true
+    → read_list read_tuple (items one_tuple false rows ++ []) ≡ some (rows, [])
+rows_read rows s h =
+    list_reads (λ _. true) read_tuple one_tuple is_some_of (λ _. refl) tuple_reads (λ _. omega) rows [] s h refl no_rest.1
+
+long_rows_have_marks : (n : ℕ) (rows : List (List ℕ)) → all_long (suc n) rows ≡ true → every is_some_of rows ≡ true
+long_rows_have_marks n [] h = refl
+long_rows_have_marks n ([] ∷ rows) h =
+    let none : 0 ≡ suc n = (eqb-eq-true_iff 0 (suc n)).0 (both_true (eqb 0 (suc n)) (all_long (suc n) rows) h).0 in
+    absurd (cc only none)
+long_rows_have_marks n ((k ∷ r) ∷ rows) h =
+    long_rows_have_marks n rows (both_true (eqb (length (k ∷ r)) (suc n)) (all_long (suc n) rows) h).1
+
+rest_reads : (t : List ℕ) (cs : List (List ℕ)) (cells : List (Given ℕ)) (rows : List (List ℕ))
+    → is_some_of rows ≡ true → every is_some_of rows ≡ true → all_long (length cs) rows ≡ true
+    → read_rest t cs cells (more_tokens rows) ≡ some (insert_many t cells rows)
+unfolding read_rest skip starts and_then ended
+rest_reads t cs cells [] s e l = absurd (cc only s)
+rest_reads t cs cells (r ∷ rows) s e l =
+    let text : items one_tuple false (r ∷ rows) ++ [] ≡ fixed opening ∷ ((items one_mark false r ++ [ fixed closing ]) ++ items one_tuple true rows) =
+        append-nil _ in
+    let read : read_list read_tuple (fixed opening ∷ (items one_mark false r ++ (fixed closing ∷ more_tokens rows))) ≡ some (r ∷ rows, []) =
+        ap (λ x. read_list read_tuple (fixed opening ∷ (items one_mark false r ++ (fixed closing ∷ x)))) (tuples_after rows)
+        ∙ ap (λ x. read_list read_tuple (fixed opening ∷ x))
+            (sym (append_assoc (items one_mark false r) [ fixed closing ] (items one_tuple true rows)))
+        ∙ ap (read_list read_tuple) (sym text) ∙ rows_read (r ∷ rows) s e in
+    rw (read, l) refl
+
+length_firsts : (cells : List (Given ℕ)) → length (firsts cells) ≡ length cells
+length_firsts [] = refl
+length_firsts (c ∷ cells) = ap (λ k. suc k) (length_firsts cells)
+
+insert_many_reads : (t : List ℕ) (cells : List (Given ℕ)) (rows : List (List ℕ))
+    → is_name t ≡ true → is_some_of cells ≡ true → all_given cells ≡ true → is_some_of rows ≡ true
+    → all_long (length cells) rows ≡ true
+    → read_insert (fixed INTO ∷ name t ∷ fixed opening ∷ (items one_name false (firsts cells)
+        ++ (fixed closing ∷ fixed VALUES ∷ fixed opening ∷ (items one_mark false (values_cells cells)
+          ++ (fixed closing ∷ more_tokens rows)))))
+      ≡ some (insert_many t cells rows)
+unfolding read_insert read_name skip starts and_then ended
+insert_many_reads t [] rows ht hs hg hm hl = absurd (cc only hs)
+insert_many_reads t (c ∷ cells) rows ht hs hg hm hl =
+    let all = c ∷ cells in
+    let long : all_long (length (firsts all)) rows ≡ true = ap (λ n. all_long n rows) (length_firsts all) ∙ hl in
+    let marked = long_rows_have_marks (length cells) rows hl in
+    rw (ht, names_read (firsts all) _ (some_firsts all hs) (sym (given_are_names all) ∙ hg) refl,
+        marks_read (values_cells all) (fixed closing ∷ more_tokens rows) (some_values all hs) refl, paired_back all,
+        rest_reads t (firsts all) all rows hm marked long)
+      refl
+
+insert_reads : (t : List ℕ) (cells : List (Given ℕ)) → is_name t ≡ true → is_some_of cells ≡ true → all_given cells ≡ true
+    → read_insert (fixed INTO ∷ name t ∷ fixed opening ∷ (items one_name false (firsts cells)
+        ++ (fixed closing ∷ fixed VALUES ∷ fixed opening ∷ (items one_mark false (values_cells cells) ++ [ fixed closing ]))))
+      ≡ some (insert t cells)
+unfolding read_insert read_rest read_name skip starts and_then ended
+insert_reads t cells ht hs hg =
+    rw (ht, names_read (firsts cells) _ (some_firsts cells hs) (sym (given_are_names cells) ∙ hg) refl,
+        marks_read (values_cells cells) [ fixed closing ] (some_values cells hs) refl, paired_back cells)
+      refl
+
+offset_reads : (l s : Option ℕ) → is_window l s ≡ true → read_offset l (option_tokens OFFSET s) ≡ some (s, [])
+unfolding read_offset
+offset_reads none none h = refl
+offset_reads none (some k) h = absurd (cc only h)
+offset_reads (some _) s h =
+    ap (optional OFFSET read_mark) (sym (append-nil (option_tokens OFFSET s))) ∙ option_reads OFFSET s [] refl no_rest.2
+
+select_reads : (d : Dialect) (t : List ℕ) (cs : List (List ℕ)) (w : Option (Condition ℕ)) (os : List Ordering)
+    (l s : Option ℕ)
+    → is_name t ≡ true → is_some_of cs ≡ true → all_names cs ≡ true → fits_filter w ≡ true → all_order os ≡ true
+    → is_window l s ≡ true
+    → read_select d (items one_name false cs ++ (fixed FROM ∷ name t ∷ (filter_tokens w
+        ++ (order_tokens d os ++ (option_tokens LIMIT l ++ option_tokens OFFSET s)))))
+      ≡ some (select t cs w os l s)
+unfolding read_select read_name skip starts and_then ended
+select_reads d t cs w os l s ht hs hc hw ho hl =
+    let last = offset_reads l s hl in
+    rw (names_read cs _ hs hc refl, ht, filter_reads w _ hw (after_filter d os l s),
+        order_reads d os _ ho (after_order l s).0 (after_order l s).1,
+        option_reads LIMIT l (option_tokens OFFSET s) refl (after_limit s), last)
+      refl
+
+-- A SELECT of two tables
+
+same_itself : (a : List ℕ) → same_text a a ≡ true
+same_itself [] = refl
+same_itself (b ∷ rest) =
+    let here : eqb b b ≡ true = (eqb-eq-true_iff b b).1 refl in
+    rw (here, same_itself rest) refl
+
+of_one : (t : List ℕ) (cs : List (List ℕ)) → all_of t (pair_up t cs) ≡ some cs
+unfolding all_of and_then
+of_one t [] = refl
+of_one t (c ∷ cs) = rw (same_itself t, of_one t cs) refl
+
+split_reads : (t x : List ℕ) (cs xs : List (List ℕ)) → same_text x t ≡ false
+    → split t x (pair_up t cs ++ pair_up x xs) ≡ some (cs, xs)
+unfolding split all_of and_then
+split_reads t x [] [] h = refl
+split_reads t x [] (c ∷ xs) h = rw (h, same_itself x, of_one x xs) refl
+split_reads t x (c ∷ cs) xs h = rw (same_itself t, split_reads t x cs xs h) refl
+
+pair_step : Reads (λ _. true) read_pair one_pair (λ p. is_name p.0 && is_name p.1)
+unfolding read_pair read_name skip and_then
+pair_step p rest f h =
+    let hs = both_true (is_name p.0) (is_name p.1) h in
+    rw (hs.0, hs.1) refl
+
+every_append : {A : Type 0} (p : A → Bool) (a b : List A) → every p a ≡ true → every p b ≡ true → every p (a ++ b) ≡ true
+every_append p [] b h e = e
+every_append p (x ∷ a) b h e =
+    let hs = both_true (p x) (every p a) h in
+    rw (hs.0, every_append p a b hs.1 e) refl
+
+pairs_every : (t : List ℕ) (cs : List (List ℕ)) → is_name t ≡ true → all_names cs ≡ true
+    → every (λ p. is_name p.0 && is_name p.1) (pair_up t cs) ≡ true
+pairs_every t [] ht h = refl
+pairs_every t (c ∷ cs) ht h =
+    let hs = both_true (is_name c) (all_names cs) h in
+    rw (ht, hs.0, pairs_every t cs ht hs.1) refl
+
+items_append : {A : Type 0} (one : A → List Token) (q : Bool) (x : A) (a b : List A)
+    → items one q ((x ∷ a) ++ b) ≡ items one q (x ∷ a) ++ items one true b
+items_append one q x [] b =
+    sym (append_assoc (comma_tokens q) (one x ++ []) (items one true b)
+      ∙ ap (λ r. comma_tokens q ++ r) (append_assoc (one x) [] (items one true b)))
+items_append one q x (y ∷ a) b =
+    let later = items_append one true y a b in
+    ap (λ r. comma_tokens q ++ (one x ++ r)) later
+    ∙ sym (append_assoc (comma_tokens q) (one x ++ items one true (y ∷ a)) (items one true b)
+      ∙ ap (λ r. comma_tokens q ++ r) (append_assoc (one x) (items one true (y ∷ a)) (items one true b)))
+
+pairs_read : (t x : List ℕ) (cs xs : List (List ℕ)) (rest : List Token)
+    → is_name t ≡ true → is_name x ≡ true → is_some_of cs ≡ true → all_names cs ≡ true → is_some_of xs ≡ true → all_names xs ≡ true
+    → read_list read_pair (items one_pair false (pair_up t cs) ++ (items one_pair true (pair_up x xs) ++ (fixed FROM ∷ rest)))
+      ≡ some (pair_up t cs ++ pair_up x xs, fixed FROM ∷ rest)
+unfolding starts
+pairs_read t x [] xs rest ht hx hs h hsx hxs = absurd (cc only hs)
+pairs_read t x (c ∷ cs) xs rest ht hx hs h hsx hxs =
+    let all = pair_up t (c ∷ cs) ++ pair_up x xs in
+    let good = every_append (λ p. is_name p.0 && is_name p.1) (pair_up t (c ∷ cs)) (pair_up x xs)
+          (pairs_every t (c ∷ cs) ht h) (pairs_every x xs hx hxs) in
+    let text : items one_pair false all ++ (fixed FROM ∷ rest)
+          ≡ items one_pair false (pair_up t (c ∷ cs)) ++ (items one_pair true (pair_up x xs) ++ (fixed FROM ∷ rest)) =
+        ap (λ r. r ++ (fixed FROM ∷ rest)) (items_append one_pair false (t, c) (pair_up t cs) (pair_up x xs))
+        ∙ append_assoc (items one_pair false (pair_up t (c ∷ cs))) (items one_pair true (pair_up x xs)) (fixed FROM ∷ rest) in
+    ap (read_list read_pair) (sym text)
+    ∙ list_reads (λ _. true) read_pair one_pair (λ p. is_name p.0 && is_name p.1) (λ _. refl) pair_step (λ _. omega) all (fixed FROM ∷ rest)
+        refl good refl refl
+
+strip_qualified : (t : List ℕ) (ts extra : List Token)
+    → strip t (qualify t ts ++ extra) ≡ emits ts (strip t extra)
+unfolding strip
+strip_qualified t [] extra = refl
+strip_qualified t (name c ∷ ts) extra = rw (same_itself t, strip_qualified t ts extra) refl
+strip_qualified t (fixed v ∷ ts) extra = ap (emit (fixed v)) (strip_qualified t ts extra)
+strip_qualified t (word w ∷ ts) extra = ap (emit (word w)) (strip_qualified t ts extra)
+strip_qualified t (mark k ∷ ts) extra = ap (emit (mark k)) (strip_qualified t ts extra)
+strip_qualified t (comparison o ∷ ts) extra = ap (emit (comparison o)) (strip_qualified t ts extra)
+
+strip_window : (t : List ℕ) (l s : Option ℕ)
+    → strip t (option_tokens LIMIT l ++ option_tokens OFFSET s) ≡ some (option_tokens LIMIT l ++ option_tokens OFFSET s)
+unfolding strip
+strip_window t none none = refl
+strip_window t none (some k) = refl
+strip_window t (some j) none = refl
+strip_window t (some j) (some k) = refl
+
+emits_some : (a b : List Token) → emits a (some b) ≡ some (a ++ b)
+emits_some [] b = refl
+emits_some (t ∷ a) b = ap (emit t) (emits_some a b)
+
+direction_bare : (t : List ℕ) (nulls descending : Bool)
+    → qualify t (cond descending ([ fixed DESC ] ++ cond nulls [ fixed NULLS, fixed LAST ] [])
+          ([ fixed ASC ] ++ cond nulls [ fixed NULLS, fixed FIRST ] []))
+      ≡ cond descending ([ fixed DESC ] ++ cond nulls [ fixed NULLS, fixed LAST ] [])
+          ([ fixed ASC ] ++ cond nulls [ fixed NULLS, fixed FIRST ] [])
+direction_bare t true true = refl
+direction_bare t true false = refl
+direction_bare t false true = refl
+direction_bare t false false = refl
+
+later_ordered : (d : Dialect) (t : List ℕ) (os : List Ordering)
+    → qorder_tokens d true t os ≡ qualify t (items (one_order d) true os)
+later_ordered d t [] = refl
+later_ordered d t (o ∷ os) =
+    let D = direction_tokens d o.1 in
+    let rest = items (one_order d) true os in
+    let here : qualify t (D ++ rest) ≡ D ++ qorder_tokens d true t os =
+        qualify_append t D rest ∙ ap (λ r. r ++ qualify t rest) (direction_bare t d.orders_nulls o.1)
+        ∙ ap (λ r. D ++ r) (sym (later_ordered d t os)) in
+    ap (λ r. fixed comma ∷ name t ∷ fixed dot ∷ name o.0 ∷ r) (sym here)
+
+ordered : (d : Dialect) (t : List ℕ) (os : List Ordering) → qorder_tokens d false t os ≡ qualify t (order_tokens d os)
+ordered d t [] = refl
+ordered d t (o ∷ os) =
+    let D = direction_tokens d o.1 in
+    let rest = items (one_order d) true os in
+    let here : qualify t (D ++ rest) ≡ D ++ qorder_tokens d true t os =
+        qualify_append t D rest ∙ ap (λ r. r ++ qualify t rest) (direction_bare t d.orders_nulls o.1)
+        ∙ ap (λ r. D ++ r) (sym (later_ordered d t os)) in
+    ap (λ r. fixed ORDER ∷ fixed BY ∷ name t ∷ fixed dot ∷ name o.0 ∷ r) (sym here)
+
+tail_reads : (d : Dialect) (w : Option (Condition ℕ)) (os : List Ordering) (l s : Option ℕ)
+    → fits_filter w ≡ true → all_order os ≡ true → is_window l s ≡ true
+    → read_tail d (filter_tokens w ++ (order_tokens d os ++ (option_tokens LIMIT l ++ option_tokens OFFSET s)))
+      ≡ some (w, (os, (l, s)))
+unfolding read_tail and_then ended
+tail_reads d w os l s hw ho hl =
+    let last = offset_reads l s hl in
+    rw (filter_reads w _ hw (after_filter d os l s),
+        order_reads d os _ ho (after_order l s).0 (after_order l s).1,
+        option_reads LIMIT l (option_tokens OFFSET s) refl (after_limit s), last)
+      refl
+
+read_of_reads : (t c : List ℕ) (rest : List Token) → is_name t ≡ true → is_name c ≡ true
+    → read_of t (name t ∷ fixed dot ∷ name c ∷ rest) ≡ some (c, rest)
+unfolding read_of read_pair read_name skip and_then
+read_of_reads t c rest ht hc = rw (ht, hc, same_itself t) refl
+
+joined_reads : (d : Dialect) (u : Bool) (t x : List ℕ) (cs xs : List (List ℕ)) (on : List ℕ × List ℕ)
+    (w : Option (Condition ℕ)) (os : List Ordering) (l s : Option ℕ)
+    → is_name t ≡ true → is_name x ≡ true → same_text x t ≡ false
+    → is_some_of cs ≡ true → all_names cs ≡ true → is_some_of xs ≡ true → all_names xs ≡ true
+    → is_name on.0 ≡ true → is_name on.1 ≡ true
+    → fits_filter w ≡ true → all_order os ≡ true → is_window l s ≡ true
+    → read_joined d (items one_pair false (pair_up t cs) ++ (items one_pair true (pair_up x xs) ++ (on_tokens u t x on
+        ++ ((qualify t (filter_tokens w) ++ qorder_tokens d false t os) ++ (option_tokens LIMIT l ++ option_tokens OFFSET s)))))
+      ≡ some (joined u t x cs xs on w os l s)
+unfolding read_joined read_of read_pair read_outer read_name skip skip_equals starts and_then
+joined_reads d true t x cs xs on w os l s ht hx apart hs hc hsx hcx ha hb hw ho hl =
+    let window = option_tokens LIMIT l ++ option_tokens OFFSET s in
+    let F = filter_tokens w in
+    let O = order_tokens d os in
+    let tail = (qualify t F ++ qorder_tokens d false t os) ++ window in
+    let shape : tail ≡ qualify t (F ++ O) ++ window =
+        ap (λ r. (qualify t F ++ r) ++ window) (ordered d t os) ∙ ap (λ r. r ++ window) (sym (qualify_append t F O)) in
+    let bare : strip t tail ≡ some (F ++ (O ++ window)) =
+        ap (strip t) shape ∙ strip_qualified t (F ++ O) window ∙ ap (emits (F ++ O)) (strip_window t l s)
+        ∙ emits_some (F ++ O) window ∙ ap some (append_assoc F O window) in
+    let both = pairs_read t x cs xs in
+    rw (pairs_read t x cs xs _ ht hx hs hc hsx hcx, ht, hx, split_reads t x cs xs apart, read_of_reads t on.0 _ ht ha, read_of_reads x on.1 _ hx hb, bare, tail_reads d w os l s hw ho hl) refl
+joined_reads d false t x cs xs on w os l s ht hx apart hs hc hsx hcx ha hb hw ho hl =
+    let window = option_tokens LIMIT l ++ option_tokens OFFSET s in
+    let F = filter_tokens w in
+    let O = order_tokens d os in
+    let tail = (qualify t F ++ qorder_tokens d false t os) ++ window in
+    let shape : tail ≡ qualify t (F ++ O) ++ window =
+        ap (λ r. (qualify t F ++ r) ++ window) (ordered d t os) ∙ ap (λ r. r ++ window) (sym (qualify_append t F O)) in
+    let bare : strip t tail ≡ some (F ++ (O ++ window)) =
+        ap (strip t) shape ∙ strip_qualified t (F ++ O) window ∙ ap (emits (F ++ O)) (strip_window t l s)
+        ∙ emits_some (F ++ O) window ∙ ap some (append_assoc F O window) in
+    let both = pairs_read t x cs xs in
+    rw (pairs_read t x cs xs _ ht hx hs hc hsx hcx, ht, hx, split_reads t x cs xs apart, read_of_reads t on.0 _ ht ha, read_of_reads x on.1 _ hx hb, bare, tail_reads d w os l s hw ho hl) refl
+
+-- A name with no dot after it starts a plain SELECT.
+unqualified : (cs : List (List ℕ)) (rest : List Token) → is_some_of cs ≡ true
+    → is_qualified (items one_name false cs ++ (fixed FROM ∷ rest)) ≡ false
+unfolding is_qualified
+unqualified [] rest h = absurd (cc only h)
+unqualified (c ∷ []) rest h = refl
+unqualified (c ∷ e ∷ cs) rest h = refl
+
+qualified_first : (t : List ℕ) (cs : List (List ℕ)) (rest : List Token) → is_some_of cs ≡ true
+    → is_qualified (items one_pair false (pair_up t cs) ++ rest) ≡ true
+unfolding is_qualified
+qualified_first t [] rest h = absurd (cc only h)
+qualified_first t (c ∷ cs) rest h = refl
+
+not_count : (t : List ℕ) (cs : List (List ℕ)) (rest : List Token) → is_some_of cs ≡ true
+    → starts COUNT (items one_pair false (pair_up t cs) ++ rest) ≡ false
+unfolding starts
+not_count t [] rest h = absurd (cc only h)
+not_count t (c ∷ cs) rest h = refl
+
+not_sum : (t : List ℕ) (cs : List (List ℕ)) (rest : List Token) → is_some_of cs ≡ true
+    → starts SUM (items one_pair false (pair_up t cs) ++ rest) ≡ false
+unfolding starts
+not_sum t [] rest h = absurd (cc only h)
+not_sum t (c ∷ cs) rest h = refl
+
+not_min : (t : List ℕ) (cs : List (List ℕ)) (rest : List Token) → is_some_of cs ≡ true
+    → starts MIN (items one_pair false (pair_up t cs) ++ rest) ≡ false
+unfolding starts
+not_min t [] rest h = absurd (cc only h)
+not_min t (c ∷ cs) rest h = refl
+
+not_max : (t : List ℕ) (cs : List (List ℕ)) (rest : List Token) → is_some_of cs ≡ true
+    → starts MAX (items one_pair false (pair_up t cs) ++ rest) ≡ false
+unfolding starts
+not_max t [] rest h = absurd (cc only h)
+not_max t (c ∷ cs) rest h = refl
+
+not_true : (b : Bool) → negated b ≡ true → b ≡ false
+not_true false h = refl
+not_true true h = absurd (cc only h)
+
+count_reads : (t : List ℕ) (w : Option (Condition ℕ)) → is_name t ≡ true → fits_filter w ≡ true
+    → read_count (fixed opening ∷ fixed star ∷ fixed closing ∷ fixed FROM ∷ name t ∷ filter_tokens w) ≡ some (count t w)
+unfolding read_count read_name skip starts and_then ended
+count_reads t w ht hw = rw (ht, filter_ends w hw) refl
+
+fold_reads : (g : Aggregate) (t c : List ℕ) (w : Option (Condition ℕ)) → is_name t ≡ true → is_name c ≡ true → fits_filter w ≡ true
+    → read_fold g (fixed opening ∷ name c ∷ fixed closing ∷ fixed FROM ∷ name t ∷ filter_tokens w) ≡ some (folded t g c w)
+unfolding read_fold read_name skip starts and_then ended
+fold_reads g t c w ht hc hw = rw (hc, ht, filter_ends w hw) refl
+
+update_reads : (d : Dialect) (t : List ℕ) (cells : List (Given ℕ)) (w : Option (Condition ℕ))
+    → is_name t ≡ true → is_some_of cells ≡ true → all_given cells ≡ true → fits_filter w ≡ true
+    → read_update d (name t ∷ fixed SET ∷ (items one_change false cells ++ changed_tokens d w)) ≡ some (update t cells w)
+unfolding read_update read_name skip starts and_then ended
+update_reads d t cells w ht hs hg hw =
+    rw (ht, changes_read cells (changed_tokens d w) hs hg (after_changes d w), changed_ends d w hw) refl
+
+delete_reads : (d : Dialect) (t : List ℕ) (w : Option (Condition ℕ)) → is_name t ≡ true → fits_filter w ≡ true
+    → read_delete d (fixed FROM ∷ name t ∷ changed_tokens d w) ≡ some (delete t w)
+unfolding read_delete read_name skip starts and_then ended
+delete_reads d t w ht hw = rw (ht, changed_ends d w hw) refl
+
+pub tokens_read : (d : Dialect) (r : Request ℕ) → can_ask r ≡ true → read_request d (request_tokens d r) ≡ some r
+unfolding read_request and_then skip starts
+tokens_read d (create t fields) h =
+    let h0 = both_true (is_name t) _ h in
+    let h1 = both_true (is_some_of fields) (all_fields fields) h0.1 in
+    create_reads t fields h0.0 h1.0 h1.1
+tokens_read d (insert t cells) h =
+    let h0 = both_true (is_name t) _ h in
+    let h1 = both_true (is_some_of cells) (all_given cells) (both_true (is_some_of cells && all_given cells) _ h0.1).0 in
+    insert_reads t cells h0.0 h1.0 h1.1
+tokens_read d (insert_many t cells extra) h =
+    let h0 = both_true (is_name t) _ h in
+    let h1 = both_true (is_some_of cells && all_given cells) _ h0.1 in
+    let h2 = both_true (is_some_of cells) (all_given cells) h1.0 in
+    let h3 = both_true (all_different cells) _ h1.1 in
+    let h4 = both_true (is_some_of extra) (all_long (length cells) extra) h3.1 in
+    insert_many_reads t cells extra h0.0 h2.0 h2.1 h4.0 h4.1
+tokens_read d (select t cs w o l s) h =
+    let h0 = both_true (is_name t) _ h in
+    let h1 = both_true (is_some_of cs && all_names cs) _ h0.1 in
+    let h2 = both_true (is_some_of cs) (all_names cs) h1.0 in
+    let h3 = both_true (fits_filter w) _ h1.1 in
+    let h4 = both_true (all_order o) (is_window l s) h3.1 in
+    let ends = option_tokens LIMIT l ++ option_tokens OFFSET s in
+    let names = items one_name false cs in
+    let rest = fixed FROM ∷ name t ∷ (filter_tokens w ++ (order_tokens d o ++ ends)) in
+    let shape : (names ++ (fixed FROM ∷ name t ∷ (filter_tokens w ++ order_tokens d o))) ++ ends ≡ names ++ rest =
+        append_assoc names _ ends
+        ∙ ap (λ x. names ++ (fixed FROM ∷ name t ∷ x)) (append_assoc (filter_tokens w) (order_tokens d o) ends) in
+    rw (shape, no_word COUNT cs rest h2.0, no_word SUM cs rest h2.0, no_word MIN cs rest h2.0, no_word MAX cs rest h2.0, unqualified cs _ h2.0) (select_reads d t cs w o l s h0.0 h2.0 h2.1 h3.0 h4.0 h4.1)
+tokens_read d (joined u t x cs xs on w o l s) h =
+    let h0 = both_true (is_name t) _ h in
+    let h1 = both_true (is_name x) _ h0.1 in
+    let h2 = both_true (negated (same_text x t)) _ h1.1 in
+    let h3 = both_true (is_some_of cs && all_names cs) _ h2.1 in
+    let h4 = both_true (is_some_of cs) (all_names cs) h3.0 in
+    let h5 = both_true (is_some_of xs && all_names xs) _ h3.1 in
+    let h6 = both_true (is_some_of xs) (all_names xs) h5.0 in
+    let h7 = both_true (is_name on.0) _ h5.1 in
+    let h8 = both_true (is_name on.1) _ h7.1 in
+    let h9 = both_true (fits_filter w) _ h8.1 in
+    let h10 = both_true (all_order o) (is_window l s) h9.1 in
+    let inner = qualify t (filter_tokens w) ++ qorder_tokens d false t o in
+    let window = option_tokens LIMIT l ++ option_tokens OFFSET s in
+    let pairs = items one_pair false (pair_up t cs) in
+    let others = items one_pair true (pair_up x xs) in
+    let on_words = on_tokens u t x on in
+    let shape : (pairs ++ (others ++ (on_words ++ inner))) ++ window ≡ pairs ++ (others ++ (on_words ++ (inner ++ window))) =
+        append_assoc pairs _ window ∙ ap (λ r. pairs ++ r) (append_assoc others _ window
+          ∙ ap (λ r. others ++ r) (append_assoc on_words inner window)) in
+    let plain : is_qualified (pairs ++ (others ++ (on_words ++ (inner ++ window)))) ≡ true = qualified_first t cs _ h4.0 in
+    rw (shape, plain, not_count t cs _ h4.0, not_sum t cs _ h4.0, not_min t cs _ h4.0, not_max t cs _ h4.0)
+      (joined_reads d u t x cs xs on w o l s h0.0 h1.0 (not_true _ h2.0) h4.0 h4.1 h6.0 h6.1 h7.0 h8.0 h9.0 h10.0 h10.1)
+tokens_read d (count t w) h =
+    let h0 = both_true (is_name t) (fits_filter w) h in
+    counted (count_reads t w h0.0 h0.1)
+  where
+    counted : {text : List Token} {o : Option (Request ℕ)} → read_count text ≡ o
+        → read_request d (fixed SELECT ∷ fixed COUNT ∷ text) ≡ o
+    counted is = is
+tokens_read d (folded t g c w) h =
+    let h0 = both_true (is_name t) _ h in
+    let h1 = both_true (is_name c) (fits_filter w) h0.1 in
+    chosen g (fold_reads g t c w h0.0 h1.0 h1.1)
+  where
+    chosen : (g : Aggregate) {text : List Token} {o : Option (Request ℕ)} → read_fold g text ≡ o
+        → read_request d (fixed SELECT ∷ fixed (fold_token g) ∷ text) ≡ o
+    chosen Aggregate.Sum is = is
+    chosen Aggregate.Min is = is
+    chosen Aggregate.Max is = is
+tokens_read d (update t cells w) h =
+    let h0 = both_true (is_name t) _ h in
+    let h1 = both_true (is_some_of cells && all_given cells) _ h0.1 in
+    let h2 = both_true (is_some_of cells) (all_given cells) h1.0 in
+    update_reads d t cells w h0.0 h2.0 h2.1 (both_true (all_different cells) (fits_filter w) h1.1).1
+tokens_read d (delete t w) h =
+    let h0 = both_true (is_name t) (fits_filter w) h in
+    delete_reads d t w h0.0 h0.1
+
+-- ---- Numbering changes nothing of what can be asked
+
+fits_numbered : {V : Type 0} (m n : ℕ) (c : Condition V) → fits m (number_condition n c) ≡ fits m c
+fits_numbered zero n c = refl
+fits_numbered (suc m) n (compare c op v) = refl
+fits_numbered (suc m) n (is_null c) = refl
+fits_numbered (suc m) n (negation a) = fits_numbered m n a
+fits_numbered (suc m) n (both a b) = rw (fits_numbered m n a, fits_numbered m (n + length (values_condition a)) b) refl
+fits_numbered (suc m) n (either a b) = rw (fits_numbered m n a, fits_numbered m (n + length (values_condition a)) b) refl
+
+filter_numbered : {V : Type 0} (n : ℕ) (w : Option (Condition V)) → fits_filter (number_filter n w) ≡ fits_filter w
+filter_numbered n none = refl
+filter_numbered n (some c) = fits_numbered most_levels n c
+
+given_numbered : {V : Type 0} (n : ℕ) (cells : List (Given V)) → all_given (number_cells n cells) ≡ all_given cells
+given_numbered n [] = refl
+given_numbered n (c ∷ cells) = ap (λ r. is_name c.0 && r) (given_numbered (suc n) cells)
+
+some_numbered : {V : Type 0} (n : ℕ) (cells : List (Given V)) → is_some_of (number_cells n cells) ≡ is_some_of cells
+some_numbered n [] = refl
+some_numbered n (c ∷ cells) = refl
+
+is_given_numbered : {V : Type 0} (m : List ℕ) (n : ℕ) (cells : List (Given V)) → is_given m (number_cells n cells) ≡ is_given m cells
+is_given_numbered m n [] = refl
+is_given_numbered m n (c ∷ cells) = ap (λ r. same_text c.0 m || r) (is_given_numbered m (suc n) cells)
+
+different_numbered : {V : Type 0} (n : ℕ) (cells : List (Given V)) → all_different (number_cells n cells) ≡ all_different cells
+different_numbered n [] = refl
+different_numbered n (c ∷ cells) = rw (is_given_numbered c.0 (suc n) cells, different_numbered (suc n) cells) refl
+
+window_numbered : {V : Type 0} (n m : ℕ) (l s : Option V)
+    → is_window (number_option n l) (number_option m s) ≡ is_window l s
+window_numbered n m none none = refl
+window_numbered n m none (some v) = refl
+window_numbered n m (some v) s = refl
+
+length_numbered : {V : Type 0} (n : ℕ) (cells : List (Given V)) → length (number_cells n cells) ≡ length cells
+length_numbered n [] = refl
+length_numbered n (c ∷ cells) = ap (λ k. suc k) (length_numbered (suc n) cells)
+
+row_numbered : {V : Type 0} (n : ℕ) (vs : List V) → length (number_row n vs) ≡ length vs
+row_numbered n [] = refl
+row_numbered n (v ∷ vs) = ap (λ k. suc k) (row_numbered (suc n) vs)
+
+some_rows_numbered : {V : Type 0} (n : ℕ) (rows : List (List V)) → is_some_of (number_rows n rows) ≡ is_some_of rows
+some_rows_numbered n [] = refl
+some_rows_numbered n (r ∷ rows) = refl
+
+long_numbered : {V : Type 0} (long n : ℕ) (rows : List (List V)) → all_long long (number_rows n rows) ≡ all_long long rows
+long_numbered long n [] = refl
+long_numbered long n (r ∷ rows) = rw (row_numbered n r, long_numbered long (n + length r) rows) refl
+
+pub can_ask_numbered : {V : Type 0} (r : Request V) → can_ask (number_request r) ≡ can_ask r
+can_ask_numbered (create t fields) = refl
+can_ask_numbered (insert t cells) = rw (some_numbered 0 cells, given_numbered 0 cells, different_numbered 0 cells) refl
+can_ask_numbered (insert_many t cells extra) =
+    let n = length (values_cells cells) in
+    rw (some_numbered 0 cells, given_numbered 0 cells, different_numbered 0 cells, some_rows_numbered n extra,
+        length_numbered 0 cells, long_numbered (length cells) n extra) refl
+can_ask_numbered (select t cs w o l s) =
+    let n = length (values_filter w) in
+    rw (filter_numbered 0 w, window_numbered n (n + length (values_option l)) l s) refl
+can_ask_numbered (joined u t x cs xs on w o l s) =
+    let n = length (values_filter w) in
+    rw (filter_numbered 0 w, window_numbered n (n + length (values_option l)) l s) refl
+can_ask_numbered (count t w) = rw (filter_numbered 0 w) refl
+can_ask_numbered (folded t g c w) = rw (filter_numbered 0 w) refl
+can_ask_numbered (update t cells w) =
+    rw (some_numbered 0 cells, given_numbered 0 cells, different_numbered 0 cells, filter_numbered (length (values_cells cells)) w) refl
+can_ask_numbered (delete t w) = rw (filter_numbered 0 w) refl

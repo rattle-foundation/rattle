@@ -1,42 +1,78 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! A derived drop may end and panic just as that of what it holds.
+//! A derived drop, or the derived `clone` of an `Option` or a pair, may end and panic just as that of what it holds.
 
 use crate::Written;
 use crate::terms::{boolean, generated, variable, word};
 use crate::traits::at_own_variables;
 use antt::Term;
-use types::{FunctionRef, HeadRef, Implementation, LangItem, OwnerRef};
+use types::{FunctionRef, Head, HeadRef, Implementation, LangItem, OwnerRef, TypeRef};
 
-/// Its `total_if` or its `allows`, as a function of the call and the receiver. `drop` is any total drop.
-pub fn by_contents(drop: FunctionRef<'_>, kind: &str) -> Option<Term> {
+/// Its `total_if` or its `allows`, as a function of the call and the receiver. `method` is any total drop
+/// or derived `clone`.
+pub fn by_contents(method: FunctionRef<'_>, kind: &str) -> Option<Term> {
     let (OwnerRef::Impl(owner), Implementation::Derived) = (
-        drop.owner(),
-        drop.get().implementation(),
+        method.owner(),
+        method.get().implementation(),
     ) else {
         return None;
     };
+    let is_clone = match owner.trait_of()?.item().lang()? {
+        LangItem::Drop => false,
+        LangItem::Clone if method.item().name() == "clone" => true,
+        _ => return None,
+    };
+    let ends = kind == "total_if";
+    if is_clone && is_pair(owner.self_ty()) {
+        let condition = word(if ends { "PairEnds" } else { "PairPanics" })
+            .apply(word("ByValue").apply(member("A-Clone", "clone", kind)))
+            .apply(word("ByValue").apply(member("B-Clone", "clone", kind)));
+        return Some(by_call(condition, is_clone, ends));
+    }
+
     let HeadRef::Named(ty) = owner.self_ty().head_ref() else {
         return None;
     };
-
-    let ends = kind == "total_if";
     let condition = match ty.item().lang()? {
-        LangItem::Option => word(if ends { "OptionEnds" } else { "OptionPanics" }).apply(member(
-            "T-Drop", kind,
-        )),
-        LangItem::Result => word(if ends { "ResultEnds" } else { "ResultPanics" })
-            .apply(member("T-Drop", kind))
-            .apply(member("E-Drop", kind)),
+        LangItem::Option => {
+            let held = if is_clone {
+                word("ByValue").apply(member("T-Clone", "clone", kind))
+            } else {
+                member("T-Drop", "drop", kind)
+            };
+            word(if ends { "OptionEnds" } else { "OptionPanics" }).apply(held)
+        }
+        LangItem::Result if !is_clone => word(if ends { "ResultEnds" } else { "ResultPanics" })
+            .apply(member("T-Drop", "drop", kind))
+            .apply(member("E-Drop", "drop", kind)),
         _ => return None,
     };
+    Some(by_call(condition, is_clone, ends))
+}
 
-    let mut claim = condition.apply(variable("self"));
+/// Whether this is a tuple of two, whose `clone` asks only about its two fields.
+pub fn is_pair(ty: TypeRef<'_>) -> bool {
+    // Not `count`, which may overflow.
+    let mut parts = ty.children();
+    matches!(ty.head_ref(), HeadRef::Plain(Head::Tuple))
+        && parts.next().is_some()
+        && parts.next().is_some()
+        && parts.next().is_none()
+}
+
+fn by_call(condition: Term, is_clone: bool, ends: bool) -> Term {
+    // `clone` takes its receiver by reference, and what it holds is the reference's value now.
+    let receiver = if is_clone {
+        Term::project(variable("self"), "now")
+    } else {
+        variable("self")
+    };
+    let mut claim = condition.apply(receiver);
     if !ends {
         claim = word("panics_only_if").apply(claim);
     }
-    Some(Term::lambda("this-call", Term::lambda("self", claim)))
+    Term::lambda("this-call", Term::lambda("self", claim))
 }
 
 /// Any other type's, as a function of the guarantee that its marks give. Untrusted code says what the fields
@@ -69,6 +105,6 @@ pub fn by_fields(written: Written<'_>, drop: FunctionRef<'_>, kind: &str) -> Opt
     )
 }
 
-fn member(bound: &str, kind: &str) -> Term {
-    Term::project(variable(bound), &format!("drop-{kind}")).apply(variable("this-call"))
+fn member(bound: &str, method: &str, kind: &str) -> Term {
+    Term::project(variable(bound), &format!("{method}-{kind}")).apply(variable("this-call"))
 }

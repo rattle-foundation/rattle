@@ -65,7 +65,8 @@ pub enum Error {
     /// need more type depth.
     GeneratorBug(Location, Name, String),
     /// A confined function uses this unconfined one.
-    Confined(Location, Name),
+    /// With what to say of its type's fields, if the one it uses is a derived method.
+    Confined(Location, Name, Option<Name>),
     /// A function with clauses about IO uses this one, which is unconfined and has none.
     UnspecifiedIo(Location, Name),
     /// The program needs an item that its crate's theorem left out. It may be only because a library that

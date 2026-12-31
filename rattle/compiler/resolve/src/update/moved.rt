@@ -98,7 +98,8 @@ impl Moved {
         }
         self.is_empty = false;
         match (&mut self.types, table.head_at(it.self_ty())) {
-            (Some(types), Head::Named(_)) => {
+            // A call of `nth` on any `dyn` asks whether there is such an impl.
+            (Some(types), Head::Named(_)) if !Impls::has_own_nth(item) => {
                 let mut named = Vec::new();
                 push_trait_arguments(item, &mut named);
                 types.extend(named);

@@ -39,3 +39,48 @@ pub mod native {
     pub use core::cmp::{Eq, Ord, PartialEq, PartialOrd};
     pub use core::hash::Hash;
 }
+
+/// What Rust's library lacks, as in `core`'s module.
+pub mod extras {
+    pub use crate::alloc::{
+        Heap, allocate, allocate_bytes, allocate_one, allocate_zeroed, checked_size, deallocate,
+        deallocate_bytes, deallocate_one, max_count, out_of_memory, program, release_kept, sum,
+        try_allocate_bytes,
+    };
+    pub use crate::borrow::{BorrowMutSlice, CowSized, CowSlice, CowStr, IntoOwned, Like, Reference};
+    pub use crate::boxed::{BoxSlice, BoxStr, IntoString};
+    pub use crate::collections::{HashKey, HashQuery, OrdKey, OrdQuery, halves, set_operations};
+    pub use crate::env::{try_args, var_bytes};
+    pub use crate::error::DynError;
+    pub use crate::ffi::{AsOsStr, CowCStr, CowOsStr, IntoOsStr, RefCStr, RefOsStr};
+    pub use crate::fmt::{DynDebug, DynDisplay, derived, eager, pieces, printing};
+    pub use crate::fs::{AsBytes, logged};
+    pub use crate::io::{
+        DynBufRead, DynRead, DynSeek, DynWrite, Errno, Received, StdinSession, StdoutSession, read,
+        read_vectored, read_vectored_at, read_vectored_with, receive_message, send_message,
+        stdin_session, stdout_session, write, write_all, write_vectored, write_vectored_at,
+        write_vectored_with,
+    };
+    pub use crate::net::dns;
+    pub use crate::os::unproved;
+    pub use crate::path::{ArcPath, AsPath, BoxPath, CowPath, RcPath, RefPath};
+    pub use crate::pin::{PinBox, PinBoxDyn, Pinnable, ToUnpin};
+    pub use crate::rc::{RcDyn, RcSlice, RcStr, RcTail, RcWeakSlice, RcWeakStr, WeakDyn, WeakTail};
+    pub use crate::slice::{JoinSlices, Repeat, Separator, Sort, ToAsciiCase, ToVec};
+    pub use crate::string::{Join, StrExt};
+    pub use crate::sync::{
+        ArcDyn, ArcSlice, ArcStr, ArcTail, ArcWeakSlice, ArcWeakStr, KeyedMutex, Leveled, Listener,
+        MutexGuardDyn, RefMutex, RefRwLock, RwLockReadGuardDyn, RwLockWriteGuardDyn, Unleveled,
+        promise,
+    };
+    pub use crate::task::FromRawWaker;
+    pub use crate::thread::{
+        Deferred, join, join_with_stack, local_key, spawn_detached, spawn_detached_with_stack,
+        spawn_endless, spawn_with_stack, try_sleep,
+    };
+    pub use crate::vec::{
+        ExtendZeroed, Literal, Splicing, Zeroable, at, at_mut, extend_from_own, from_array,
+        from_zero,
+    };
+    pub use crate::{algebra, object, signal, slot};
+}

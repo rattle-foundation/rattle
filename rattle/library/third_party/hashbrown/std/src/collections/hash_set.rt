@@ -226,6 +226,7 @@ impl<K: Hash + Eq, S: BuildHasher> HashSet<K, S> {
             let hashes = specs.hash.Hashes S-BuildHasher.starts K-Hash.hash in
             specs.hash.IsFunction hashes → specs.hashed.IsSameMap K-PartialEq.eq hashes self.old self.new
         }
+        ensures fits { result ≡ Ok tt → specs.hashed.size self.old + additional < 2 ^ usize_bits }
     {
         self.map.try_reserve(additional)
     }

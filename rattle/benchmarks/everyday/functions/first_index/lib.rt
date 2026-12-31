@@ -1,0 +1,22 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Finds the first row with a given ID in a search result.
+///
+/// The contract in words: the answer is a zero-based index of the ID with no earlier match. It is `None`
+/// if the ID is absent, including when there are no rows.
+#[total]
+pub fn first_index(ids: &[u32], key: u32) -> Option<usize>
+    ensures hit { (i : ℕ) → result ≡ Some i → get_elem? ids.now i ≡ Some key }
+    ensures first { (i j : ℕ) → result ≡ Some i → j < i → get_elem? ids.now j ≢ Some key }
+    ensures miss { result ≡ None → (i : ℕ) → get_elem? ids.now i ≢ Some key }
+{
+    for i in 0..ids.len() {
+        if ids[i] == key {
+            return Some(i);
+        }
+    }
+    None
+}

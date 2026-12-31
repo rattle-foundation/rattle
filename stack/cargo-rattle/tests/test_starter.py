@@ -16,11 +16,46 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from importlib.util import MAGIC_NUMBER, source_hash
 from pathlib import Path
 
 TOOL = Path(__file__).resolve().parent.parent
 TAG = sys.implementation.cache_tag
+
+
+class TheProgramsSum(unittest.TestCase):
+    """`program_sum` as the starter runs the program: what is kept of a proof is named by it."""
+
+    def setUp(self):
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        self.folder = Path(base.name).resolve()
+        shutil.copyfile(TOOL / "starter.py", self.folder / "cargo-rattle")
+        self.program = self.folder / "cargo_rattle.py"
+        shutil.copyfile(TOOL / "cargo-rattle", self.program)
+
+    def loaded(self):
+        """The globals of the program, run as the starter runs it, without its `main`."""
+        starter = {"__name__": "starter"}
+        exec(compile((TOOL / "starter.py").read_bytes(), "starter.py", "exec"), starter)
+        names = {"__name__": "behind_the_starter", "__file__": str(self.folder / "cargo-rattle")}
+        with unittest.mock.patch.object(sys, "dont_write_bytecode", True):
+            exec(starter["_program"](str(self.folder)), names)
+        return names
+
+    def test_it_changes_with_the_program_behind_the_same_starter(self):
+        one = self.loaded()["program_sum"]()
+        with self.program.open("a", encoding="utf-8") as f:
+            f.write("# another\n")
+        two = self.loaded()["program_sum"]()
+        self.assertTrue(one and two)
+        self.assertNotEqual(one, two)
+
+    def test_it_is_none_once_the_program_is_gone(self):
+        program_sum = self.loaded()["program_sum"]
+        self.program.unlink()
+        self.assertIsNone(program_sum())
 
 
 class Package(unittest.TestCase):
@@ -159,6 +194,50 @@ class Starter(Package):
         words = [text[text.index("if sys.version_info"):].split("\n\n")[0] for text in
                  ((TOOL / name).read_text(encoding="utf-8") for name in ("starter.py", "cargo-rattle"))]
         self.assertEqual(*(" ".join(it.split()) for it in words))
+
+
+class CtrlC(Package):
+    """Ctrl+C while the program loads: no traceback, and the status of a command that it stopped."""
+
+    # Starts the program in argv[1] as Python would, and presses Ctrl+C where argv[2] says.
+    PRESS = (
+        "import builtins, runpy, signal, sys\n"
+        "script, at, sys.argv = sys.argv[1], sys.argv[2], [sys.argv[1], 'tree']\n"
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+        "def press(): signal.raise_signal(signal.SIGINT)\n"
+        "if at == 'import':\n"
+        "    real = builtins.__import__\n"
+        "    def one(name, *rest):\n"
+        # the program's own `import zlib`: a Python whose library is a zip file imports it before the program starts
+        "        if name == 'zlib' and rest and rest[0].get('__name__') == '__main__': press()\n"
+        "        return real(name, *rest)\n"
+        "    builtins.__import__ = one\n"
+        "else:\n"
+        "    import argparse\n"
+        "    add = argparse.ArgumentParser.add_argument\n"
+        "    def one(*a, **k):\n"
+        "        press()\n"
+        "        return add(*a, **k)\n"
+        "    argparse.ArgumentParser.add_argument = one\n"
+        "runpy.run_path(script, run_name='__main__')\n")
+
+    def press(self, script, at):
+        done = subprocess.run([sys.executable, "-c", self.PRESS, str(script), at], text=True, capture_output=True,
+                              timeout=60, env=self.env(), cwd=self.folder)
+        return done.returncode, done.stdout, done.stderr
+
+    def test_while_the_program_imports_and_reads_its_command_line(self):
+        for at in ("import", "arguments"):
+            with self.subTest(at):
+                self.assertEqual(self.press(TOOL / "cargo-rattle", at), (130, "", ""))
+
+    def test_while_the_starter_loads_the_program(self):
+        self.program.write_text("raise KeyboardInterrupt\n", encoding="utf-8")
+        self.assertEqual(self.run_it(status=130), "")
+
+    def test_the_starter_keeps_every_other_error(self):
+        self.program.write_text("raise ValueError('broken')\n", encoding="utf-8")
+        self.assertIn("ValueError: broken", self.run_it(status=1))
 
 
 class TheRealProgram(Package):

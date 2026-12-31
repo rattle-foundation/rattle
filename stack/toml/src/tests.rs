@@ -538,6 +538,39 @@ fn a_key_is_found_again_in_a_table_of_any_size() {
 }
 
 #[test]
+fn lookups_in_a_large_root_keep_written_order_and_quoted_paths() {
+    let mut text = String::from("\"z.α\".port = 5\n");
+    for i in (0..40).rev() {
+        text.push_str(&format!("k{i} = {i}\n"));
+    }
+    let doc = ok(&text);
+    assert_eq!(doc.entries()[0].0, "z.α");
+    assert_eq!(doc.entries()[1].0, "k39");
+    assert_eq!(doc.get_integer("\"z.α\".port"), Some(5));
+    assert_eq!(doc.get_integer("z.α.port"), None);
+    for i in 0..40 {
+        assert_eq!(doc.get_integer(&format!("k{i}")), Some(i));
+    }
+    assert_eq!(doc.get("k4a"), None);
+    assert_eq!(doc.get("k4.port"), None);
+}
+
+#[test]
+fn a_dotted_key_returns_to_its_table_after_the_index_grows() {
+    let mut text = String::new();
+    for i in 0..20 {
+        text.push_str(&format!("t{i}.a = {i}\n"));
+    }
+    for i in (0..20).rev() {
+        text.push_str(&format!("t{i}.b = {i}\n"));
+    }
+    let doc = ok(&text);
+    for i in 0..20 {
+        assert_eq!(doc.get_integer(&format!("t{i}.b")), Some(i));
+    }
+}
+
+#[test]
 fn limits_are_enforced() {
     // Input size.
     let big = "#".repeat(MAX_SIZE + 1);
@@ -683,4 +716,27 @@ fn keys_from_the_file_are_kept_in_no_map_with_a_fixed_hash() {
             assert!(!code.contains("HashMap") && !code.contains("HashSet"), "{file}:{}: {line}", n + 1);
         }
     }
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::Refused { line: 1, column: 2, why: "a value is missing" }), "line 1, column 2: a value is missing");
+}
+
+#[test]
+fn a_list_of_strings_is_read_and_anything_else_there_is_an_error_that_names_the_key() {
+    let doc = ok("a = [\"x\", \"y\"]\nempty = []\nmixed = [\"x\", 2]\nplain = \"x\"\n[t]\nb = [\"z\"]\n");
+    assert_eq!(doc.get_strings("a"), Ok(Some(vec!["x", "y"])));
+    assert_eq!(doc.get_strings("t.b"), Ok(Some(vec!["z"])));
+    assert_eq!(doc.get_strings("empty"), Ok(Some(Vec::new())));
+    assert_eq!(doc.get_strings("no"), Ok(None));
+    assert_eq!(doc.get_strings("mixed").unwrap_err().to_string(), "`mixed`: item 2 is not a string");
+    assert_eq!(doc.get_strings("plain").unwrap_err().to_string(), "`plain` is not a list of strings");
 }

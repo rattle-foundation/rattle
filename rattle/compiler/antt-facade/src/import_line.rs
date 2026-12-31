@@ -121,9 +121,9 @@ pub(crate) fn parts(name: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The parts of each name that a term takes from the scope around it. Any name in a pattern may be one.
-pub(crate) fn free_words(term: &Snippet) -> Option<Words> {
-    let text = placed(term);
-    on_large_stack(move |stack| free_words_in(&text, stack))
+/// `stack` is this thread's: a check asks, on threads of its own that have a large one.
+pub(crate) fn free_words(term: &Snippet, stack: StackBudget) -> Option<Words> {
+    free_words_in(&placed(term), stack)
 }
 
 fn placed(term: &Snippet) -> String {

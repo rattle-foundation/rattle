@@ -39,6 +39,49 @@ fn written(socket: Socket<Pipe>) -> Vec<u8> {
     socket.into_inner().output
 }
 
+/// Gives `rest` one byte at a time, with a read that times out before each.
+struct Slow {
+    rest: Vec<u8>,
+    ready: bool,
+}
+
+impl Read for Slow {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.ready = !self.ready;
+        if self.ready {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        buf[0] = self.rest.remove(0);
+        Ok(1)
+    }
+}
+
+impl Write for Slow {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_read_that_times_out_inside_a_frame_is_taken_up_again() {
+    let stream = Slow { rest: client(TEXT, b"one"), ready: false };
+    let mut socket = Socket::new(stream, Connection::server(Limits::new(1 << 20)), Vec::new());
+    let mut timeouts = 0;
+    let message = loop {
+        match socket.recv() {
+            Ok(message) => break message,
+            Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock),
+        }
+        timeouts += 1;
+        assert!(timeouts < 100);
+    };
+    assert_eq!(message, Some(Message::Text("one".into())));
+    assert!(timeouts > 3);
+}
+
 #[test]
 fn recv_gives_messages_in_order_and_answers_pings_and_the_close() {
     let frames = [
@@ -76,6 +119,29 @@ fn a_fault_or_an_early_end_is_an_error_and_a_fault_sends_its_close() {
     for cut in [client(TEXT, b"cut")[..4].to_vec(), Vec::new()] {
         let mut socket = server_over(cut, 0);
         assert_eq!(socket.recv().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+    }
+}
+
+#[test]
+fn recv_does_not_replay_early_bytes_after_a_failed_read() {
+    // The bytes from the handshake can be more than one read would bring.
+    let data = vec![42; 9000];
+    let frame = client(BINARY, &data);
+    let mut socket = server_over(frame, usize::MAX);
+    assert_eq!(socket.recv().unwrap(), Some(Message::Binary(data)));
+    assert_eq!(socket.recv().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+    assert_eq!(socket.recv().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn close_continues_where_recv_stopped_in_the_buffer() {
+    let frames = [client(TEXT, b"one"), client(TEXT, b"in flight"), client(CLOSE, b"")].concat();
+    for early in [12, frames.len()] {
+        let mut socket = server_over(frames.clone(), early);
+        assert_eq!(socket.recv().unwrap(), Some(Message::Text("one".into())));
+        socket.close(CloseCode::NORMAL, "").unwrap();
+        assert_eq!(socket.state(), State::Closed);
+        assert_eq!(written(socket), unmasked(CLOSE, b"\x03\xE8"));
     }
 }
 
@@ -129,4 +195,83 @@ fn nothing_is_written_after_a_write_that_failed() {
     assert_eq!(socket.send_text("first").unwrap_err().kind(), ErrorKind::TimedOut);
     assert_eq!(socket.send_text("second").unwrap_err().kind(), ErrorKind::BrokenPipe);
     assert_eq!(socket.into_inner().output.len(), 2, "a second frame went into the middle of the first");
+}
+
+/// Gives `frame` over and over, `times` times, then ends.
+struct Flood {
+    frame: Vec<u8>,
+    at: usize,
+    times: usize,
+}
+
+impl Read for Flood {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut n = 0;
+        while n < buf.len() && self.times > 0 {
+            let take = (self.frame.len() - self.at).min(buf.len() - n);
+            buf[n..n + take].copy_from_slice(&self.frame[self.at..self.at + take]);
+            n += take;
+            self.at += take;
+            if self.at == self.frame.len() {
+                self.at = 0;
+                self.times -= 1;
+            }
+        }
+        Ok(n)
+    }
+}
+
+impl Write for Flood {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A peer that goes on sending and sends no close would hold `close` for ever. The floods here end, so that a
+/// `close` without a limit fails with `UnexpectedEof` and not by hanging.
+#[test]
+fn close_gives_up_on_a_peer_that_sends_no_close() {
+    let pings = Flood { frame: client(PING, b""), at: 0, times: crate::blocking::CLOSE_MAX_FRAMES as usize + 1000 };
+    let big = client(BINARY, &vec![0; 1 << 19]);
+    let large = Flood { times: crate::blocking::CLOSE_MAX_BYTES / big.len() + 8, frame: big, at: 0 };
+    for flood in [pings, large] {
+        let mut socket = Socket::new(flood, Connection::server(Limits::new(1 << 20)), Vec::new());
+        let error = socket.close(CloseCode::NORMAL, "").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+        assert_eq!(socket.close(CloseCode::NORMAL, "").unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(socket.recv().unwrap_err().kind(), ErrorKind::InvalidData, "nothing more is read");
+    }
+}
+
+/// What a peer sent before it went: its bytes can be read, and nothing can be written.
+struct Gone(Cursor<Vec<u8>>);
+
+impl Read for Gone {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for Gone {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(ErrorKind::BrokenPipe.into())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_close_from_a_peer_that_is_gone_ends_the_messages_and_a_ping_from_it_is_an_error() {
+    let over = |frames: Vec<u8>| Socket::new(Gone(Cursor::new(frames)), Connection::server(Limits::new(1 << 20)), Vec::new());
+    let mut socket = over([client(TEXT, b"last"), client(CLOSE, b"\x03\xE9")].concat());
+    assert_eq!(socket.recv().unwrap(), Some(Message::Text("last".into())));
+    assert_eq!(socket.recv().unwrap(), None);
+    assert_eq!(socket.state(), State::Closed);
+    assert_eq!(socket.recv().unwrap(), None);
+    // Nothing says that this one was done.
+    assert_eq!(over(client(PING, b"")).recv().unwrap_err().kind(), ErrorKind::BrokenPipe);
 }

@@ -1,0 +1,216 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The addition formula is associative on points of the curve. No case is told apart: the formula is complete, so
+-- (P + Q) + R and P + (Q + R) are the same polynomials up to a factor, which is the two identities
+-- X Z' = X' Z and Y Z' = Y' Z in six variables, modulo the three curve equations. `Curved.identity` computes both
+-- sides and applies y^2 = x^3 - 3x + b after each product.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from Rattle.p256point.crate.proofs.Chord use on-curve, rhs, t3, tax, tay, taz
+from Rattle.p256point.crate.proofs.Curved use Holds, equal-by-test, normal, same-terms
+from Rattle.p256point.crate.proofs.Field use cong-mul
+from Rattle.p256point.crate.proofs.Poly use Expr, atom, clean, eval, lit, monomial, plus, times, value
+from Rattle.p256point.specs use P, coordinates, curve_b, fmul, is_point, point_add, fsub
+from Rattle.p256point.crate.proofs.Terms use T, add, mul, num, same-of-difference, sub, var
+from native.Nat use mod-mod
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev rules : List (List ℕ × List (List ℕ × ℕ))
+rules = (0 ∷ 2 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], ((0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 41058363725152142129326129780047268409114441015993725554835256314039467401291) ∷ (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 115792089210356248762697446949407573530086143415290314195533631308867097853948) ∷ (3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 1) ∷ [])) ∷ (0 ∷ 0 ∷ 0 ∷ 2 ∷ 0 ∷ 0 ∷ [], ((0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 41058363725152142129326129780047268409114441015993725554835256314039467401291) ∷ (0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ [], 115792089210356248762697446949407573530086143415290314195533631308867097853948) ∷ (0 ∷ 0 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ [], 1) ∷ [])) ∷ (0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 2 ∷ [], ((0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 41058363725152142129326129780047268409114441015993725554835256314039467401291) ∷ (0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ [], 115792089210356248762697446949407573530086143415290314195533631308867097853948) ∷ (0 ∷ 0 ∷ 0 ∷ 0 ∷ 3 ∷ 0 ∷ [], 1) ∷ [])) ∷ []
+
+abbrev pub xadd : Expr → Expr → Expr
+xadd a b = plus a b
+
+abbrev pub xmul : Expr → Expr → Expr
+xmul a b = times a b
+
+abbrev pub xsub : Expr → Expr → Expr
+xsub a b = plus a (times (lit (P - 1)) b)
+
+abbrev pub xt3 : Expr → Expr
+xt3 a = xadd a (xadd a a)
+
+abbrev pub xtcross : (a1 b1 a2 b2 : Expr) → Expr
+xtcross a1 b1 a2 b2 = xadd (xmul a1 b2) (xmul a2 b1)
+
+abbrev pub xtu : (b yy s zz : Expr) → Expr
+xtu b yy s zz = xsub (xadd yy (xt3 s)) (xt3 (xmul b zz))
+
+abbrev pub xtv : (b yy s zz : Expr) → Expr
+xtv b yy s zz = xadd (xsub yy (xt3 s)) (xt3 (xmul b zz))
+
+abbrev pub xtw : (b xx s zz : Expr) → Expr
+xtw b xx s zz = xsub (xsub (xt3 (xmul b s)) (xt3 xx)) (xt3 (xt3 zz))
+
+abbrev pub xtt : (xx zz : Expr) → Expr
+xtt xx zz = xsub (xt3 xx) (xt3 zz)
+
+abbrev pub xtax : (b x1 y1 z1 x2 y2 z2 : Expr) → Expr
+xtax b x1 y1 z1 x2 y2 z2 =
+    xsub (xmul (xtcross x1 y1 x2 y2) (xtu b (xmul y1 y2) (xtcross x1 z1 x2 z2) (xmul z1 z2)))
+      (xmul (xtcross y1 z1 y2 z2) (xtw b (xmul x1 x2) (xtcross x1 z1 x2 z2) (xmul z1 z2)))
+
+abbrev pub xtay : (b x1 y1 z1 x2 y2 z2 : Expr) → Expr
+xtay b x1 y1 z1 x2 y2 z2 =
+    xadd
+      (xmul (xtt (xmul x1 x2) (xmul z1 z2))
+        (xtw b (xmul x1 x2) (xtcross x1 z1 x2 z2) (xmul z1 z2)))
+      (xmul (xtv b (xmul y1 y2) (xtcross x1 z1 x2 z2) (xmul z1 z2))
+        (xtu b (xmul y1 y2) (xtcross x1 z1 x2 z2) (xmul z1 z2)))
+
+abbrev pub xtaz : (b x1 y1 z1 x2 y2 z2 : Expr) → Expr
+xtaz b x1 y1 z1 x2 y2 z2 =
+    xadd (xmul (xtcross y1 z1 y2 z2) (xtv b (xmul y1 y2) (xtcross x1 z1 x2 z2) (xmul z1 z2)))
+      (xmul (xtcross x1 y1 x2 y2) (xtt (xmul x1 x2) (xmul z1 z2)))
+
+abbrev v-x1 : Expr
+v-x1 = atom (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+
+abbrev v-y1 : Expr
+v-y1 = atom (0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+
+abbrev v-x2 : Expr
+v-x2 = atom (0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+
+abbrev v-y2 : Expr
+v-y2 = atom (0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ [])
+
+abbrev v-x3 : Expr
+v-x3 = atom (0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ [])
+
+abbrev v-y3 : Expr
+v-y3 = atom (0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ [])
+
+abbrev B : Expr
+B = lit curve_b
+
+abbrev one : Expr
+one = lit 1
+
+abbrev X12 : Expr
+X12 = xtax B v-x1 v-y1 one v-x2 v-y2 one
+
+abbrev Y12 : Expr
+Y12 = xtay B v-x1 v-y1 one v-x2 v-y2 one
+
+abbrev Z12 : Expr
+Z12 = xtaz B v-x1 v-y1 one v-x2 v-y2 one
+
+abbrev X23 : Expr
+X23 = xtax B v-x2 v-y2 one v-x3 v-y3 one
+
+abbrev Y23 : Expr
+Y23 = xtay B v-x2 v-y2 one v-x3 v-y3 one
+
+abbrev Z23 : Expr
+Z23 = xtaz B v-x2 v-y2 one v-x3 v-y3 one
+
+abbrev XL : Expr
+XL = xtax B X12 Y12 Z12 v-x3 v-y3 one
+
+abbrev ZL : Expr
+ZL = xtaz B X12 Y12 Z12 v-x3 v-y3 one
+
+abbrev XR : Expr
+XR = xtax B v-x1 v-y1 one X23 Y23 Z23
+
+abbrev ZR : Expr
+ZR = xtaz B v-x1 v-y1 one X23 Y23 Z23
+
+abbrev YL : Expr
+YL = xtay B X12 Y12 Z12 v-x3 v-y3 one
+
+abbrev YR : Expr
+YR = xtay B v-x1 v-y1 one X23 Y23 Z23
+
+cross-x : same-terms (clean P (normal P rules (times XL ZR))) (clean P (normal P rules (times XR ZL))) ≡ true
+cross-x = refl
+
+cross-y : same-terms (clean P (normal P rules (times YL ZR))) (clean P (normal P rules (times YR ZL))) ≡ true
+cross-y = refl
+
+-- y^2 = x^3 - 3x + b, with - 3x written as (p - 3) x.
+curve-rule : (x y : ℕ) → is_point x y → (y * y) % P ≡ (x * x * x + (P - 3) * x + curve_b) % P
+curve-rule x y on =
+    let point : List ℕ = x ∷ curve_b ∷ [] in
+    let X = var point x (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let B = var point curve_b (0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let right = add point (sub point (mul point (mul point X X) X) (t3 point X)) B in
+    let spelled = plus (plus (times (times X.1 X.1) X.1) (times (lit (P - 3)) X.1)) B.1 in
+    let same = Rattle.p256point.crate.proofs.Poly.identity P point right.1 spelled refl in
+    let worth : eval point spelled ≡ x * x * x + (P - 3) * x + curve_b = omega in
+    let kept : right.0 % P ≡ right.0 = mod-mod _ P in
+    on.2 ∙ sym kept ∙ right.2 ∙ same ∙ ap (λ v. v % P) worth
+
+rules-hold : (x1 y1 x2 y2 x3 y3 : ℕ) → is_point x1 y1 → is_point x2 y2 → is_point x3 y3
+    → Holds P (x1 ∷ y1 ∷ x2 ∷ y2 ∷ x3 ∷ y3 ∷ []) rules
+rules-hold x1 y1 x2 y2 x3 y3 on1 on2 on3 =
+    let point : List ℕ = x1 ∷ y1 ∷ x2 ∷ y2 ∷ x3 ∷ y3 ∷ [] in
+    let lead1 : monomial point (0 ∷ 2 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) ≡ y1 * y1 = omega in
+    let tail1 : x1 * x1 * x1 + (P - 3) * x1 + curve_b ≡ value point ((0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 41058363725152142129326129780047268409114441015993725554835256314039467401291) ∷ (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 115792089210356248762697446949407573530086143415290314195533631308867097853948) ∷ (3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 1) ∷ []) = grind in
+    let holds1 : monomial point (0 ∷ 2 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) % P ≡ value point ((0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 41058363725152142129326129780047268409114441015993725554835256314039467401291) ∷ (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 115792089210356248762697446949407573530086143415290314195533631308867097853948) ∷ (3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 1) ∷ []) % P =
+      ap (λ v. v % P) lead1 ∙ curve-rule x1 y1 on1 ∙ ap (λ v. v % P) tail1 in
+    let lead2 : monomial point (0 ∷ 0 ∷ 0 ∷ 2 ∷ 0 ∷ 0 ∷ []) ≡ y2 * y2 = omega in
+    let tail2 : x2 * x2 * x2 + (P - 3) * x2 + curve_b ≡ value point ((0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 41058363725152142129326129780047268409114441015993725554835256314039467401291) ∷ (0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ [], 115792089210356248762697446949407573530086143415290314195533631308867097853948) ∷ (0 ∷ 0 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ [], 1) ∷ []) = grind in
+    let holds2 : monomial point (0 ∷ 0 ∷ 0 ∷ 2 ∷ 0 ∷ 0 ∷ []) % P ≡ value point ((0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 41058363725152142129326129780047268409114441015993725554835256314039467401291) ∷ (0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ [], 115792089210356248762697446949407573530086143415290314195533631308867097853948) ∷ (0 ∷ 0 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ [], 1) ∷ []) % P =
+      ap (λ v. v % P) lead2 ∙ curve-rule x2 y2 on2 ∙ ap (λ v. v % P) tail2 in
+    let lead3 : monomial point (0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 2 ∷ []) ≡ y3 * y3 = omega in
+    let tail3 : x3 * x3 * x3 + (P - 3) * x3 + curve_b ≡ value point ((0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 41058363725152142129326129780047268409114441015993725554835256314039467401291) ∷ (0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ [], 115792089210356248762697446949407573530086143415290314195533631308867097853948) ∷ (0 ∷ 0 ∷ 0 ∷ 0 ∷ 3 ∷ 0 ∷ [], 1) ∷ []) = grind in
+    let holds3 : monomial point (0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 2 ∷ []) % P ≡ value point ((0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [], 41058363725152142129326129780047268409114441015993725554835256314039467401291) ∷ (0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ [], 115792089210356248762697446949407573530086143415290314195533631308867097853948) ∷ (0 ∷ 0 ∷ 0 ∷ 0 ∷ 3 ∷ 0 ∷ [], 1) ∷ []) % P =
+      ap (λ v. v % P) lead3 ∙ curve-rule x3 y3 on3 ∙ ap (λ v. v % P) tail3 in
+    (holds1, (holds2, (holds3, tt)))
+
+-- A point of the formulas as three terms.
+abbrev Terms : List ℕ → Type 0
+Terms p = T p × T p × T p
+
+abbrev added : (p : List ℕ) → T p → Terms p → Terms p → Terms p
+added p b u v = (tax p b u.0 u.1 u.2 v.0 v.1 v.2, tay p b u.0 u.1 u.2 v.0 v.1 v.2, taz p b u.0 u.1 u.2 v.0 v.1 v.2)
+
+-- a d = c b as numbers, from the two products having one list. The lists are computed from closed expressions,
+-- which have no value in them, so that the checker computes them once and compares only the results.
+cross : (point : List ℕ) → Holds P point rules → (a b c d : T point) (e f : Expr)
+    → times a.1 d.1 ≡ e → times c.1 b.1 ≡ f
+    → same-terms (clean P (normal P rules e)) (clean P (normal P rules f)) ≡ true → fmul a.0 d.0 ≡ fmul c.0 b.0
+cross point holds a b c d e f is-e is-f same =
+    let left = mul point a d in
+    let right = mul point c b in
+    let kept : (u v : ℕ) → fmul u v % P ≡ fmul u v = λ u v. mod-mod (u * v) P in
+    sym (kept a.0 d.0) ∙ left.2 ∙ ap (λ g. eval point g % P) is-e ∙ equal-by-test P point rules holds e f same
+    ∙ sym (ap (λ g. eval point g % P) is-f) ∙ sym right.2 ∙ kept c.0 b.0
+
+pub assoc-affine : (x1 y1 x2 y2 x3 y3 : ℕ) → is_point x1 y1 → is_point x2 y2 → is_point x3 y3
+    → (fmul (point_add (point_add (coordinates x1 y1 1) (coordinates x2 y2 1)) (coordinates x3 y3 1)).0
+            (point_add (coordinates x1 y1 1) (point_add (coordinates x2 y2 1) (coordinates x3 y3 1))).2
+        ≡ fmul (point_add (coordinates x1 y1 1) (point_add (coordinates x2 y2 1) (coordinates x3 y3 1))).0
+            (point_add (point_add (coordinates x1 y1 1) (coordinates x2 y2 1)) (coordinates x3 y3 1)).2)
+      × (fmul (point_add (point_add (coordinates x1 y1 1) (coordinates x2 y2 1)) (coordinates x3 y3 1)).1
+            (point_add (coordinates x1 y1 1) (point_add (coordinates x2 y2 1) (coordinates x3 y3 1))).2
+        ≡ fmul (point_add (coordinates x1 y1 1) (point_add (coordinates x2 y2 1) (coordinates x3 y3 1))).1
+            (point_add (point_add (coordinates x1 y1 1) (coordinates x2 y2 1)) (coordinates x3 y3 1)).2)
+assoc-affine x1 y1 x2 y2 x3 y3 on1 on2 on3 =
+    let point : List ℕ = x1 ∷ y1 ∷ x2 ∷ y2 ∷ x3 ∷ y3 ∷ [] in
+    let holds = rules-hold x1 y1 x2 y2 x3 y3 on1 on2 on3 in
+    let X1 = var point x1 (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let Y1 = var point y1 (0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let X2 = var point x2 (0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let Y2 = var point y2 (0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let X3 = var point x3 (0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ []) (omega) in
+    let Y3 = var point y3 (0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ []) (omega) in
+    let one = num point 1 in
+    let B = num point curve_b in
+    let first : Terms point = (X1, Y1, one) in
+    let second : Terms point = (X2, Y2, one) in
+    let third : Terms point = (X3, Y3, one) in
+    let left = added point B (added point B first second) third in
+    let right = added point B first (added point B second third) in
+    let spelled-x : (times left.0.1 right.2.1 ≡ times XL ZR) = refl in
+    let spelled-x2 : (times right.0.1 left.2.1 ≡ times XR ZL) = refl in
+    let spelled-y : (times left.1.1 right.2.1 ≡ times YL ZR) = refl in
+    let spelled-y2 : (times right.1.1 left.2.1 ≡ times YR ZL) = refl in
+    (cross point holds left.0 left.2 right.0 right.2 (times XL ZR) (times XR ZL) spelled-x spelled-x2 cross-x,
+     cross point holds left.1 left.2 right.1 right.2 (times YL ZR) (times YR ZL) spelled-y spelled-y2 cross-y)

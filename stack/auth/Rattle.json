@@ -12,6 +12,7 @@
     "no_panic": {"version": "0.1.0", "path": "../no-panic"},
     "foreign": {"version": "0.1.0", "path": "../foreign"},
     "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
     "http2": {"version": "0.1.0", "path": "../http2"},
     "runtime": {"version": "0.1.0", "path": "../runtime"}
   }

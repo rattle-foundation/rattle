@@ -1,0 +1,11 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+use core::hint::black_box;
+use core::sync::atomic::{Ordering, fence};
+
+fn main() {
+    fence(black_box(Ordering::Relaxed));
+}

@@ -1,0 +1,12 @@
+{
+  "name": "tests",
+  "version": "0.1.0",
+  "crates": {
+    "testsprog": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

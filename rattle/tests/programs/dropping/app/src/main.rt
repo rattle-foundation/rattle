@@ -1,0 +1,14 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A confined program drops values of a crate in Rust.
+
+fn lose_record(record: shapes::Record) {}
+
+fn lose_failure(failure: shapes::Failure) {}
+
+fn lose_kind(kind: shapes::Kind) {}
+
+fn lose_text(held: shapes::Holds<String>) {}
+
+fn main() {}

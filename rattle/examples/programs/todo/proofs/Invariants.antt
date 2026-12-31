@@ -1,0 +1,16 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.todo.crate.given use waiting-given
+from Rattle.todo.specs use pending
+from native.List use length
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, ◌+◌
+
+-- The open tasks counted so far and those still to come are all of them.
+abbrev pub waiting {𝓁} : waiting-given {𝓁, _}
+waiting = record {
+  loop-done = λ now. (now.count + pending now.done-iterator ≡ pending now.tasks.now) × (now.count + length now.done-iterator ≤ length now.tasks.now);
+}

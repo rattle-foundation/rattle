@@ -1,0 +1,95 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "grocery_receipt": {
+   "grocery_receipt": [
+    "Category-impl-Clone-clone",
+    "Category-impl-Clone-clone_in_bulk",
+    "Category-impl-LoosePartialEq-eq",
+    "Item-impl-Drop-drop",
+    "TAX_PERCENT",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Item-from_line",
+    "impl-Item-from_line-closure-1",
+    "impl-Item-from_line-closure-1-Fn",
+    "impl-Item-from_line-closure-1-Fn-call",
+    "impl-Item-from_line-closure-1-FnMut",
+    "impl-Item-from_line-closure-1-FnMut-call_mut",
+    "impl-Item-from_line-string-0",
+    "impl-Item-from_line-string-1",
+    "impl-Item-from_line-string-2",
+    "impl-Item-total",
+    "impl-crate-fmt-Debug-for-Category-fmt",
+    "impl-crate-fmt-Debug-for-Category-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Category-fmt-string-1",
+    "impl-fmt-Display-for-Item-fmt",
+    "impl-fmt-Display-for-Item-fmt-string-0",
+    "impl-fmt-Display-for-Item-fmt-string-1",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "money",
+    "money-string-0",
+    "money-string-1",
+    "print_receipt",
+    "print_receipt-closure-1",
+    "print_receipt-closure-1-FnMut",
+    "print_receipt-closure-1-FnMut-call_mut",
+    "print_receipt-closure-2",
+    "print_receipt-closure-2-Fn",
+    "print_receipt-closure-2-Fn-call",
+    "print_receipt-closure-2-FnMut",
+    "print_receipt-closure-2-FnMut-call_mut",
+    "print_receipt-closure-3",
+    "print_receipt-closure-3-FnMut",
+    "print_receipt-closure-3-FnMut-call_mut",
+    "print_receipt-closure-4",
+    "print_receipt-closure-4-FnMut",
+    "print_receipt-closure-4-FnMut-call_mut",
+    "print_receipt-promoted-0",
+    "print_receipt-promoted-1",
+    "print_receipt-promoted-2",
+    "print_receipt-promoted-3",
+    "print_receipt-string-0",
+    "print_receipt-string-1",
+    "print_receipt-string-2",
+    "print_receipt-string-3",
+    "print_receipt-string-4"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`grocery_receipt`"
+ ],
+ "proved_run": {
+  "status": -4,
+  "stderr": [
+   "panicked at target/prove/in/grocery_receipt/src/main.rt:",
+   "index out of bounds: the len is 3 but the index is 3"
+  ],
+  "stdout": "CORNER MARKET\n 6 x apples             2.70\n 2 x orange juice       6.38\n 1 x dish soap          2.75\nSubtotal               11.83\nTax                     0.22\nTotal                  12.05\n\nHILLTOP GROCER\n"
+ },
+ "run": {
+  "status": -4,
+  "stderr": [
+   "panicked at src/main.rt:",
+   "index out of bounds: the len is 3 but the index is 3"
+  ],
+  "stdout": "CORNER MARKET\n 6 x apples             2.70\n 2 x orange juice       6.38\n 1 x dish soap          2.75\nSubtotal               11.83\nTax                     0.22\nTotal                  12.05\n\nHILLTOP GROCER\n"
+ },
+ "source": "f9b4ad4b7b17116b20f9394d5ac48d72370053d8ca6f90ecf1848c4df536284f"
+}

@@ -1,8 +1,8 @@
 //! `middleware`: layers around handlers.
 //!
 //! Owns: `Layer`, `Stack` (an ordered list of layers), the CORS layer, the
-//! gzip layer (`compress`), the rate limit (`limit`) and protection against
-//! cross-site request forgery (`csrf`).
+//! gzip layer (`compress`), the rate limit (`limit`), protection against
+//! cross-site request forgery (`csrf`) and the security headers (`security`).
 //! Never absorbs: the router or the socket, which stay in `http` and `server`.
 //! Logging is not here: it is one more `Layer` (a closure from handler to
 //! handler), written by `stack/log` or by hand. Nor is a time limit for a
@@ -30,7 +30,9 @@
 //!   and `Retry-After`, and see that module;
 //! - protection against cross-site request forgery (`csrf`) refuses a request
 //!   that a browser says came from another site, with 403, and needs no
-//!   secret, and see that module.
+//!   secret, and see that module;
+//! - the security headers (`security`) are added where the handler did not set
+//!   them itself, and see that module.
 //!
 //! One change in `http` was needed: `Router::fallback`, because a route
 //! pattern cannot match every method and path, and without it a request that
@@ -41,6 +43,7 @@ pub mod cors;
 pub mod csrf;
 mod headers;
 pub mod limit;
+pub mod security;
 
 use http::response::Response;
 use http::router::{Found, Router};
@@ -94,10 +97,8 @@ impl Stack {
 /// What the server does with a request: find its route, or answer 404 or 405
 /// (these two answers must stay the same as `server`'s).
 fn dispatch(router: &Router<Handler>, call: &Call) -> Response {
-    // `HEAD` is routed as `GET`, as the server does.
     let request = call.request;
-    let method = if request.method == "HEAD" { "GET" } else { request.method.as_str() };
-    match router.find(method, &request.path) {
+    match router.find_request(request) {
         Found::Route(handler, params) => handler(&Call { request, params, body: call.body, peer: call.peer }),
         Found::NotFound => Response::text(404, "not found"),
         Found::NotAllowed(methods) => {

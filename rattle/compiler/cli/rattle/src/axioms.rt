@@ -4,17 +4,13 @@
 //! The axioms of a program: one contract for each import of foreign code, and those of the logic that its
 //! build accepts.
 
+use cli::disk::{EXECUTABLE_LINE, HEADING, LOGIC_HEADING};
 use cli::render::printable;
 use object::Rope;
 use prover::Import;
 
-const HEADING: &str =
-    "this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold";
-
 const TRUSTED: &str =
     "Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.\nNo theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.\n";
-
-const LOGIC_HEADING: &str = "this verdict is conditional: its proofs may use these axioms";
 
 /// One of the paths has to allow each import.
 #[never_panics]
@@ -107,7 +103,7 @@ pub fn of_executable(bytes: &Rope, list: &str) -> String {
         second = second.wrapping_mul(power(PRIME_2, zeros));
     }
     format!(
-        "executable: {} bytes, hash {first:016x}{second:016x}\n{list}",
+        "{EXECUTABLE_LINE}{} bytes, hash {first:016x}{second:016x}\n{list}",
         bytes.len()
     )
 }

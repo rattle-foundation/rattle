@@ -1,0 +1,115 @@
+#![dialect(Rust)]
+
+//! The number `k` of an ECDSA signature as RFC 6979 section 3.2 derives it, for HMAC-SHA-256 and P-256. The order
+//! has 256 bits, as the hash does, so one output of HMAC is one candidate and `bits2int` is the number it writes.
+
+use crate::key::write_scalar;
+use crate::point::Point;
+use crate::sign::sign_with_k;
+use hmac::hmac_sha256;
+use mont::{from_be_bytes, to_be_bytes, Limbs, Modulus};
+
+/// `V = HMAC_K(V)`.
+#[total]
+pub fn nonce_mac(key: &[u8; 32], v: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ specs.hm key.now v.now }
+{
+    hmac_sha256(key, v)
+}
+
+/// `HMAC_K(V || 0x00)`, the new key after a refused candidate.
+#[total]
+pub fn nonce_mac_refused(key: &[u8; 32], v: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ specs.hm key.now (v.now ++ [ 0 ]) }
+{
+    let mut message = [0u8; 33];
+    message[..32].copy_from_slice(v);
+    hmac_sha256(key, &message)
+}
+
+/// `HMAC_K(V || tag || x || h)`, for steps d and f. The message is put together in an array on the stack, so that
+/// the private key `x` is not copied to the heap on the way to the hash.
+#[total]
+pub fn nonce_mac_seed(key: &[u8; 32], v: &[u8; 32], tag: u8, x: &[u8; 32], h: &[u8; 32]) -> [u8; 32]
+    ensures { result ≡ specs.hm key.now (v.now ++ [ tag ] ++ x.now ++ h.now) }
+{
+    let mut message = [0u8; 97];
+    message[..32].copy_from_slice(v);
+    message[32] = tag;
+    message[33..65].copy_from_slice(x);
+    message[65..].copy_from_slice(h);
+    hmac_sha256(key, &message)
+}
+
+/// Steps b to g, for `x` the 32 bytes of the private key and `h` those of `bits2octets(h1)`: the first `(K, V)`.
+#[total]
+pub fn nonce_seed(x: &[u8; 32], h: &[u8; 32]) -> ([u8; 32], [u8; 32])
+    ensures { (result.0, result.1) ≡ specs.seed x.now h.now }
+{
+    let v = [0x01u8; 32];
+    let k = [0x00u8; 32];
+    let k = nonce_mac_seed(&k, &v, 0x00, x, h);
+    let v = nonce_mac(&k, &v);
+    let k = nonce_mac_seed(&k, &v, 0x01, x, h);
+    let v = nonce_mac(&k, &v);
+    (k, v)
+}
+
+/// ECDSA signing with the nonce of RFC 6979: the candidates are tried in the order of the RFC, and the signature
+/// is that of the first one that `sign_with_k` takes. The loop has no bound, and that it ends is not proved: it
+/// would not end if every candidate were refused.
+#[never_panics]
+pub fn sign_rfc6979(
+    n: &Modulus,
+    tables: &[[Point; 16]; 8],
+    d: &Limbs,
+    z: &Limbs,
+    x: &[u8; 32],
+    h: &[u8; 32],
+) -> ([u8; 32], [u8; 32])
+    requires order { specs.value n.now.m ≡ specs.order }
+    requires from_generator { specs.are_generator_tables tables.now }
+    ensures {
+        specs.signed_by (specs.value d.now) (specs.value z.now) x.now h.now (specs.big_endian result.0)
+            (specs.big_endian result.1)
+    }
+{
+    let (mut k, mut v) = nonce_seed(x, h);
+    'tries: loop {
+        v = nonce_mac(&k, &v);
+        let candidate = from_be_bytes(&v);
+        let (ok, r, s) = sign_with_k(n, tables, d, z, &candidate);
+        if ok {
+            return (r, s);
+        }
+        k = nonce_mac_refused(&k, &v);
+        v = nonce_mac(&k, &v);
+    }
+}
+
+/// ECDSA signing of the digest `h1` with the private key `d`, deterministic as RFC 6979 says: `z = h1 mod n`, the
+/// nonce from the 32 bytes of `d` and of `z`, then `sign_rfc6979`. The loop has no bound (see there).
+#[never_panics]
+pub fn sign_digest(
+    n: &Modulus,
+    tables: &[[Point; 16]; 8],
+    d: &Limbs,
+    h1: &[u8; 32],
+) -> ([u8; 32], [u8; 32])
+    requires order { specs.value n.now.m ≡ specs.order }
+    requires from_generator { specs.are_generator_tables tables.now }
+    requires private_key { specs.is_scalar specs.order (specs.value d.now) }
+    ensures nonce {
+        specs.signed_digest (specs.value d.now) (specs.big_endian h1.now) (specs.big_endian result.0)
+            (specs.big_endian result.1)
+    }
+    ensures accepted {
+        specs.accepted_by (specs.value d.now) (specs.big_endian h1.now) (specs.big_endian result.0)
+            (specs.big_endian result.1)
+    }
+{
+    let z = n.reduce_once(&from_be_bytes(h1));
+    let x = write_scalar(d);
+    let h = to_be_bytes(&z);
+    sign_rfc6979(n, tables, d, &z, &x, &h)
+}

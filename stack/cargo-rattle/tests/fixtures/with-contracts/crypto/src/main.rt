@@ -1,0 +1,18 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+// A bucket from 0 to 15 by the SHA-256 of a key.
+use crypto::sha2::sha256;
+
+pub fn bucket(key: &[u8]) -> u8
+    ensures { result < 16 }
+{
+    let digest = sha256(key);
+    digest[0] % 16
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", bucket(b"a key"));
+}

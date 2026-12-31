@@ -8,6 +8,7 @@ pub mod Supertraits
 pub mod Parts
 pub mod NamedTraits
 pub mod Members
+pub mod Extras
 from Prim.Native.Nat use ◌-◌
 use Rattle.goal_lemmas.specs.Loops as loops
 from Rattle.resolve.crate.given {𝓁} use

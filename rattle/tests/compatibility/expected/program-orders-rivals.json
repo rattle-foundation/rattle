@@ -1,0 +1,35 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "rivals": {
+   "rivals": [
+    "__default_allocator-HEAP",
+    "by_key",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Show-for-Point-show",
+    "impl-Show-for-T-show",
+    "main"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`rivals`"
+ ],
+ "proved_run": {
+  "status": 121,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 121,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "3e69b8f1cffcfbb1557a02343d7e9d70cad82c87d952e247ff495bac77c7da05"
+}

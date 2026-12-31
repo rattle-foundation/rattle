@@ -130,6 +130,7 @@ allowances = [
   ("contract_list::resolved", unrestricted),
   ("contract_list::run", unrestricted),
   ("expand::run", unrestricted),
+  ("from_file", calls_named [ "close", "openat", "read" ]),
   ("hosted::compile", unrestricted),
   ("hosted::executable", unrestricted),
   ("hosted::write_executable", unrestricted),

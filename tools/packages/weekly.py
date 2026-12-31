@@ -6,9 +6,9 @@
     python3 tools/packages/weekly.py merge   --manifest M.jsonl --release TAG --out DIR ROWS.jsonl...
     python3 tools/packages/weekly.py summary --current DIR [--previous DIR]
 
-`merge` writes DIR/merged.jsonl (one row per package, by name) and DIR/meta.json, and says which packages of the manifest have
-no row (a shard that died): status 1 then. `summary` prints Markdown for the run's summary: the counts, then what newly fails
-since the last run, by name. A package that passed last time and does not now is a thing for us to look at, and the text
+`merge` writes DIR/merged.jsonl (one row per package) and DIR/meta.json. Missing, duplicate or wrong-version rows
+make it exit 1; only unambiguous results are kept. `summary` prints Markdown for the run's summary: the counts, then what newly fails
+since the last run on the same package version. A version that passed last time and does not now is a thing for us to look at, and the text
 says so: the cause may be the compiler's, not the package's. Nothing here is a verdict on a package or its author.
 Standard library only.
 """
@@ -28,12 +28,9 @@ def name_of(name):
     return name if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", str(name)) else clean(name, 64)
 
 
-def merge(files):
-    rows = {}
-    for f in files:
-        for row in crater.load_jsonl(f):
-            rows[row["name"]] = row
-    return [rows[k] for k in sorted(rows)]
+def merge(files, expected):
+    rows, bad = crater.index_rows((row for f in files for row in crater.load_jsonl(f)), expected)
+    return [rows[k] for k in sorted(rows)], bad
 
 
 def missing(manifest, rows):
@@ -56,12 +53,17 @@ def load(folder):
     return crater.load_jsonl(folder / "merged.jsonl"), meta
 
 
-def newly_failing(previous, current):
-    """(name, what it was, what it is, cause) for packages that were ok and are not; in both runs, by name."""
-    before = {r["name"]: r for r in previous}
-    found = []
+def paired(previous, current):
+    """Each current row with the last run's result for that package version, if any."""
+    before = {(r["name"], r["version"]): r for r in previous}
     for row in current:
-        old = before.get(row["name"])
+        yield before.get((row["name"], row["version"])), row
+
+
+def newly_failing(previous, current):
+    """(name, what it was, what it is, cause) for versions that were ok and are not."""
+    found = []
+    for old, row in paired(previous, current):
         if old and old["verdict"] == "ok" and row["verdict"] != "ok":
             now = row["verdict"] if row["verdict"] in ("sha256", "unpack", "error") else row.get("summary", row["verdict"])
             found.append((row["name"], old.get("summary", "ok"), now, row.get("cause", row["verdict"])))
@@ -69,8 +71,7 @@ def newly_failing(previous, current):
 
 
 def newly_passing(previous, current):
-    before = {r["name"]: r for r in previous}
-    return [r["name"] for r in current if r["name"] in before and before[r["name"]]["verdict"] != "ok" and r["verdict"] == "ok"]
+    return [row["name"] for old, row in paired(previous, current) if old and old["verdict"] != "ok" and row["verdict"] == "ok"]
 
 
 def summary(current, meta, previous=None, previous_meta=None):
@@ -86,7 +87,7 @@ def summary(current, meta, previous=None, previous_meta=None):
         lines += ["The last run used release `%s`; this one uses `%s`." % (clean(previous_meta.get("release", "?")), clean(meta.get("release", "?"))), ""]
     bad = newly_failing(previous, current)
     lines += ["### What newly fails (%d)" % len(bad), "",
-              "These packages passed in the last run and do not pass now. We list them so that we look; a failure here may well be "
+              "These package versions passed in the last run and do not pass now. We list them so that we look; a failure here may well be "
               "ours (the compiler, the library or the checker) and not the package's, and nobody should read it as a fault of the package "
               "or its author until we have looked.", ""]
     lines += ["- `%s`: %s, now %s (%s)" % (name_of(n), a, clean(b), clean(c)) for n, a, b, c in bad] or ["- none"]
@@ -116,14 +117,16 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "merge":
         manifest = crater.load_jsonl(a.manifest)
-        rows = merge(a.rows)
+        expected = {e["name"]: e["vers"] for e in crater.select(manifest)}
+        rows, bad = merge(a.rows, expected)
         lost = missing(manifest, rows)
-        write_merged(a.out, rows, a.release, len(crater.select(manifest)))
-        print("%d rows, %d expected" % (len(rows), len(crater.select(manifest))))
+        write_merged(a.out, rows, a.release, len(expected))
+        print("%d rows, %d expected" % (len(rows), len(expected)))
+        if bad:
+            print("duplicate results or an unexpected package version: " + " ".join(map(name_of, bad[:50])))
         if lost:
-            print("no row for: " + " ".join(lost[:50]))
-            return 1
-        return 0
+            print("no row for: " + " ".join(map(name_of, lost[:50])))
+        return 1 if bad or lost else 0
     current, meta = load(a.current)
     previous, previous_meta = load(a.previous) if a.previous and (Path(a.previous) / "merged.jsonl").exists() else (None, None)
     sys.stdout.write(summary(current, meta, previous, previous_meta))

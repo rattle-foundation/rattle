@@ -15,8 +15,12 @@
     {"merged": 15, "claims": 5}
   ],
   "member_claims": 10,
+  "team_helpers": 4,
+  "helps": 2,
   "split_max": 10,
   "split_min_merged": 1,
   "overlap_pr_limit": 100,
-  "suggestions": 3
+  "suggestions": 3,
+  "shared_by_all": ["FORK-CHANGES.yaml"],
+  "alike": {"days": 1, "issues": 0.3, "issues_of_one_author": 0.6, "pull_requests": 0.45, "pull_requests_with_files": 0.25, "files": 0.5}
 }

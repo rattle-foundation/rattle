@@ -1,0 +1,12 @@
+{
+  "name": "t19_result_ok_right",
+  "version": "0.1.0",
+  "crates": {
+    "t19_result_ok_right": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

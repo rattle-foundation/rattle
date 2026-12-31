@@ -28,30 +28,30 @@ is_below _ [] _ _ _ found = absurd (cc only found)
 is_below _ (_ ∷ _) zero _ all found = grind only (all, found)
 is_below bound (_ ∷ rest) (suc index) x all found = is_below bound rest index x (grind only all) found
 
-pages : are_below 31 third_party-unicode-properties-PAGE_OF-value.now ≡ true
+pages : are_below 33 third_party-unicode-properties-PAGE_OF-value.now ≡ true
 pages = refl
 
-rows : are_below 253 third_party-unicode-properties-ROW_OF-value.now ≡ true
+rows : are_below 259 third_party-unicode-properties-ROW_OF-value.now ≡ true
 rows = refl
 
-cells : are_below 654 third_party-unicode-properties-CELL_OF-value.now ≡ true
+cells : are_below 660 third_party-unicode-properties-CELL_OF-value.now ≡ true
 cells = refl
 
 pub third_party-unicode-properties-properties-in_bounds-value-2 : needs.third_party-unicode-properties-properties-in_bounds-value-2-goal
 third_party-unicode-properties-properties-in_bounds-value-2 it =
-    let fits = is_below 31 third_party-unicode-properties-PAGE_OF-value.now (it.code.result / 4096) _ pages it.element-value.is in
+    let fits = is_below 33 third_party-unicode-properties-PAGE_OF-value.now (it.code.result / 4096) _ pages it.element-value.is in
     omega only (fits, it.page.is)
 
 pub third_party-unicode-properties-properties-in_bounds-value-3 : needs.third_party-unicode-properties-properties-in_bounds-value-3-goal
 third_party-unicode-properties-properties-in_bounds-value-3 it =
     let index = it.page.result * 32 + it.code.result / 128 % 32 in
-    let fits = is_below 253 third_party-unicode-properties-ROW_OF-value.now index _ rows it.element-value-2.is in
+    let fits = is_below 259 third_party-unicode-properties-ROW_OF-value.now index _ rows it.element-value-2.is in
     omega only (fits, it.row.is)
 
 pub third_party-unicode-properties-properties-in_bounds-value-4 : needs.third_party-unicode-properties-properties-in_bounds-value-4-goal
 third_party-unicode-properties-properties-in_bounds-value-4 it =
     let index = it.row.result * 8 + it.code.result / 16 % 8 in
-    let fits = is_below 654 third_party-unicode-properties-CELL_OF-value.now index _ cells it.element-value-3.is in
+    let fits = is_below 660 third_party-unicode-properties-CELL_OF-value.now index _ cells it.element-value-3.is in
     omega only (fits, it.cell.is)
 
 pub third_party-unicode-properties-properties-cast-result-2 :

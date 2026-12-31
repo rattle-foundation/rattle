@@ -1,0 +1,10 @@
+[seed]
+name = "asn1_der_strict_codec"
+version = "0.1.0"
+edition = "2026"
+description = "Formally verified X.690 ASN.1 Strict Canonical DER Length & Tag Codec: bijective tag encode/decode, short-form length validator, long-form byte-count validator, strict minimal-length canonical check, BOOLEAN canonical validator, INTEGER minimal two's-complement check, BIT STRING unused-bits validator, NULL TLV check, TLV bounds guard, nesting depth clamp, OID first-byte split (CVE-2016-2108 / CVE-2021-3712 / CVE-2023-0286)"
+license = "Apache-2.0"
+repository = "https://github.com/apenugon/maraca"
+keywords = ["asn1", "der", "x509", "certificate", "codec", "verified"]
+
+[dependencies]

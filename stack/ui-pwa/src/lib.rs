@@ -14,7 +14,8 @@
 //!   change to any one of them gives a new worker, which the browser installs
 //!   beside the old one and `pwa.js` offers as an update;
 //! - the worker caches every listed file when it installs, answers them from
-//!   that cache, falls back to the shell page for a navigation it cannot
+//!   that cache, also a page asked for by its folder (`/` is `index.html`) or
+//!   with a query, falls back to the shell page for a navigation it cannot
 //!   fetch, and on activation deletes only the caches of its own older
 //!   versions;
 //! - a listed path that could reach outside the site's folder, by its name or
@@ -180,7 +181,9 @@ pub fn version(files: &[(String, Vec<u8>)]) -> String {
 }
 
 /// The worker's text for `version`, caching `files` (paths relative to the
-/// worker) and answering a navigation it cannot fetch with `shell`.
+/// worker) and answering a navigation it cannot fetch with `shell`. A
+/// navigation to a folder gets the `index.html` of that folder, if it is one
+/// of `files`, and a query in its address changes nothing.
 pub fn worker(version: &str, files: &[String], shell: &str) -> String {
     let quoted = |s: &str| json::encode(&Value::String(s.to_owned()));
     let list = json::encode(&Value::Array(files.iter().map(|f| Value::String(format!("./{f}"))).collect()));
@@ -190,6 +193,12 @@ const OWN = {prefix} + self.registration.scope + \" \";\n\
 const CACHE = OWN + {version};\n\
 const FILES = {list};\n\
 const SHELL = {shell};\n\
+// The file of a page: `/docs/` is `/docs/index.html`, as a host reads it, and a query names no other file.\n\
+const page = (url) => url.replace(/[?#].*/, \"\").replace(/\\/$/, \"/index.html\");\n\
+// Some hosts send `/index.html` on to `/`, and a browser refuses such an answer for a page: a copy has no redirect.\n\
+const plain = (kept) => kept?.redirected ? new Response(kept.body, kept) : kept;\n\
+// A host may say `Vary: Origin`: a page and its script send other headers than the install did, for the same file.\n\
+const ANY = {{ ignoreVary: true }};\n\
 self.addEventListener(\"install\", (event) => {{\n\
   event.waitUntil(caches.open(CACHE).then((cache) =>\n\
     cache.addAll(FILES.map((file) => new Request(file, {{ cache: \"reload\" }})))));\n\
@@ -206,12 +215,12 @@ self.addEventListener(\"fetch\", (event) => {{\n\
   const request = event.request;\n\
   if (request.method !== \"GET\" || new URL(request.url).origin !== self.location.origin) return;\n\
   event.respondWith(caches.open(CACHE).then(async (cache) => {{\n\
-    const kept = await cache.match(request);\n\
-    if (kept) return kept;\n\
+    const kept = await cache.match(request.mode === \"navigate\" ? page(request.url) : request, ANY);\n\
+    if (kept) return request.mode === \"navigate\" ? plain(kept) : kept;\n\
     try {{\n\
       return await fetch(request);\n\
     }} catch (error) {{\n\
-      const shell = request.mode === \"navigate\" && await cache.match(SHELL);\n\
+      const shell = request.mode === \"navigate\" && plain(await cache.match(SHELL, ANY));\n\
       if (shell) return shell;\n\
       throw error;\n\
     }}\n\
@@ -230,15 +239,19 @@ pub fn write(dir: &Path, manifest: &Manifest, shell: &str, files: &[&str]) -> Re
     if files.is_empty() {
         return Err(PwaError::NoFiles);
     }
+    // The site's real folder, asked once: a link put in its place between two files does not move it.
+    let root = fs::canonicalize(dir);
     let mut read: Vec<(String, Vec<u8>)> = Vec::new();
     for &path in files {
+        between("next");
         if !plain_path(path) || path == WORKER {
             return Err(PwaError::BadPath { path: path.to_owned() });
         }
         if read.iter().any(|(seen, _)| seen == path) {
             return Err(PwaError::Twice { path: path.to_owned() });
         }
-        let bytes = read_inside(dir, path)?;
+        let root = root.as_ref().map_err(|e| PwaError::Read { path: path.to_owned(), error: e.to_string() })?;
+        let bytes = read_inside(root, path)?;
         read.push((path.to_owned(), bytes));
     }
     if !files.contains(&shell) {
@@ -262,23 +275,28 @@ pub fn write(dir: &Path, manifest: &Manifest, shell: &str, files: &[&str]) -> Re
     Ok(written)
 }
 
-/// The bytes of the listed file `path` in the site's folder `dir`. A link in the
+/// The bytes of the listed file `path` in the site's folder, `root` its canonical path. A link in the
 /// site may lead to another of its files, never out of it: the worker's version,
 /// and with it what a visitor can learn, is made from these bytes.
-fn read_inside(dir: &Path, path: &str) -> Result<Vec<u8>, PwaError> {
+fn read_inside(root: &Path, path: &str) -> Result<Vec<u8>, PwaError> {
     let error = |e: std::io::Error| PwaError::Read { path: path.to_owned(), error: e.to_string() };
-    let root = fs::canonicalize(dir).map_err(error)?;
     let real = fs::canonicalize(root.join(path)).map_err(error)?;
-    if !real.starts_with(&root) {
+    if !real.starts_with(root) {
         return Err(PwaError::BadPath { path: path.to_owned() });
     }
-    #[cfg(windows)]
-    let _held = pinned::hold(real.parent().unwrap_or(&root)).map_err(error)?;
-    #[cfg(windows)]
-    let mut file = pinned::open_here(&real).map_err(error)?;
-    #[cfg(not(windows))]
+    let mut file = open_inside(&real, root, path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(error)?;
+    Ok(bytes)
+}
+
+/// Opens `real`, a canonical path in `root`. Who can write the folder can put a
+/// link there between the check of the path and the open: macOS refuses that as
+/// it opens, and Linux and Windows are asked where the opened file is.
+fn open_inside(real: &Path, root: &Path, path: &str) -> Result<fs::File, PwaError> {
+    let error = |e: std::io::Error| PwaError::Read { path: path.to_owned(), error: e.to_string() };
+    #[allow(unused_mut)]
     let mut open = fs::OpenOptions::new();
-    #[cfg(not(windows))]
     open.read(true);
     // macOS: no link anywhere in the path, which is canonical and so has none (`O_NOFOLLOW_ANY`).
     #[cfg(unix)]
@@ -288,77 +306,60 @@ fn read_inside(dir: &Path, path: &str) -> Result<Vec<u8>, PwaError> {
             open.custom_flags(0x2000_0000);
         }
     }
-    #[cfg(not(windows))]
-    let mut file = open.open(&real).map_err(error)?;
-    // Who can write the folder can put a link there between the check and the
-    // open: macOS refuses that above, and Linux, which can name what was opened, looks at it.
+    between("checked");
+    let file = open.open(real).map_err(error)?;
+    between("opened");
     #[cfg(target_os = "linux")]
-    {
+    let held = {
         use std::os::fd::AsRawFd;
-        let held = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(error)?;
-        if !held.starts_with(&root) {
-            return Err(PwaError::BadPath { path: path.to_owned() });
-        }
+        fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(error)?
+    };
+    #[cfg(windows)]
+    let held = foreign::files::final_path(&file).map_err(error)?;
+    #[cfg(any(target_os = "linux", windows))]
+    if !held.starts_with(root) {
+        return Err(PwaError::BadPath { path: path.to_owned() });
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(error)?;
-    Ok(bytes)
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = root;
+    Ok(file)
 }
 
-/// Windows has no open that refuses a link anywhere in a path. So the folder is held by a handle that
-/// does not share deletion, which keeps it and each folder above it from being renamed or removed, and
-/// then the path, a canonical one, is looked at again. An empty folder can still be made a junction
-/// while it is held, so a file is looked at once more after it is opened: a folder with a file in it
-/// cannot be made one.
-#[cfg(windows)]
-pub(crate) mod pinned {
-    use std::fs::{self, File, OpenOptions};
-    use std::io;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::path::Path;
+/// Where the tests act as another writer, between two steps.
+fn between(_step: &str) {
+    #[cfg(test)]
+    seam::at(_step);
+}
 
-    const SHARE_READ: u32 = 1;
-    const SHARE_WRITE: u32 = 2;
-    const OPEN_A_FOLDER: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
-    const OPEN_A_LINK_ITSELF: u32 = 0x0020_0000; // FILE_FLAG_OPEN_REPARSE_POINT
-    const IS_A_LINK: u32 = 0x400; // FILE_ATTRIBUTE_REPARSE_POINT
+/// Writes `text` to `out`. A reader that has gone, such as `head` when it has its lines, has what it
+/// wanted: that is no error.
+pub fn print(text: &str, out: &mut impl std::io::Write) -> Result<(), String> {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("can't write to standard output: {error}")),
+        _ => Ok(()),
+    }
+}
 
-    /// Holds the folder of the canonical path `folder` for as long as the handle lives.
-    pub(crate) fn hold(folder: &Path) -> io::Result<File> {
-        let held = OpenOptions::new()
-            .read(true)
-            .share_mode(SHARE_READ | SHARE_WRITE)
-            .custom_flags(OPEN_A_FOLDER)
-            .open(folder)?;
-        there(folder)?;
-        Ok(held)
+#[cfg(test)]
+pub(crate) mod seam {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// Leaked: a proof has no drop at the end of the thread for a closure of any type.
+        static ACT: RefCell<Option<&'static mut dyn FnMut(&str)>> = const { RefCell::new(None) };
     }
 
-    /// Refuses a path that was canonical and no longer is.
-    fn there(path: &Path) -> io::Result<()> {
-        if fs::canonicalize(path)? == path {
-            Ok(())
-        } else {
-            Err(refused())
-        }
+    pub(crate) fn set(act: impl FnMut(&str) + 'static) {
+        let act: &'static mut dyn FnMut(&str) = Box::leak(Box::new(act));
+        ACT.with(|slot| *slot.borrow_mut() = Some(act));
     }
 
-    fn refused() -> io::Error {
-        io::Error::new(io::ErrorKind::PermissionDenied, "a link leads elsewhere, perhaps outside")
-    }
-
-    /// Opens the file `source` for reading, in a held folder. A link there is refused.
-    pub(crate) fn open_here(source: &Path) -> io::Result<File> {
-        let file = OpenOptions::new()
-            .read(true)
-            .share_mode(SHARE_READ | SHARE_WRITE)
-            .custom_flags(OPEN_A_LINK_ITSELF)
-            .open(source)?;
-        if file.metadata()?.file_attributes() & IS_A_LINK != 0 {
-            return Err(refused());
-        }
-        there(source)?;
-        Ok(file)
+    pub(crate) fn at(step: &str) {
+        ACT.with(|slot| {
+            if let Some(act) = slot.borrow_mut().as_mut() {
+                act(step);
+            }
+        });
     }
 }
 
@@ -384,6 +385,21 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), PwaError> {
         error(e)
     })
 }
+
+impl std::fmt::Display for PwaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PwaError::NoFiles => f.write_str("no file is listed"),
+            PwaError::ShellNotListed { shell } => write!(f, "the shell page {shell} is not listed"),
+            PwaError::BadPath { path } => write!(f, "{path}: not a plain path below the folder"),
+            PwaError::Twice { path } => write!(f, "{path} is listed twice"),
+            PwaError::Read { path, error } => write!(f, "cannot read {path}: {error}"),
+            PwaError::Write { path, error } => write!(f, "cannot write {}: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for PwaError {}
 
 #[cfg(test)]
 mod tests;

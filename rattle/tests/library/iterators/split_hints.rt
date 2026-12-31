@@ -1,0 +1,34 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+fn show<I: Iterator>(mut items: I) {
+    loop {
+        print!(" {:?}", items.size_hint());
+        if items.next().is_none() {
+            break;
+        }
+    }
+    println!();
+}
+
+fn main() {
+    for len in 0..3 {
+        let mut v: Vec<u8> = (0..len).collect();
+        for every in [false, true] {
+            show(v.split(|_| every));
+            show(v.split_mut(|_| every));
+            show(v.split_inclusive(|_| every));
+            show(v.split_inclusive_mut(|_| every));
+            show(v.rsplit(|_| every));
+            show(v.rsplit_mut(|_| every));
+            for n in 0..3 {
+                show(v.splitn(n, |_| every));
+                show(v.splitn_mut(n, |_| every));
+                show(v.rsplitn(n, |_| every));
+                show(v.rsplitn_mut(n, |_| every));
+            }
+        }
+    }
+}

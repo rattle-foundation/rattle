@@ -139,8 +139,9 @@ impl Client {
 
     /// Answered over bytes a few at a time and over all at once: the same.
     fn answer(&self, router: &Router<Handler>) -> Out {
-        let slow = self.run(router, 7);
-        let fast = self.run(router, usize::MAX);
+        // The two runs may fall in different seconds.
+        let slow = self.run(router, 7).undated();
+        let fast = self.run(router, usize::MAX).undated();
         // The frames may come in another order, and the windows be given back in other pieces.
         assert_eq!(format!("{:?}", slow.replies), format!("{:?}", fast.replies));
         assert_eq!(slow.goaway, fast.goaway);
@@ -223,6 +224,14 @@ impl Out {
         &mut self.replies.iter_mut().find(|(id, _)| *id == stream).unwrap().1
     }
 
+    /// Without the `date` fields, which say when the test ran.
+    fn undated(mut self) -> Out {
+        for (_, reply) in &mut self.replies {
+            reply.fields.retain(|(name, _)| name != "date");
+        }
+        self
+    }
+
     fn on(&self, stream: u32) -> &Reply {
         &self.replies.iter().find(|(id, _)| *id == stream).unwrap_or_else(|| panic!("no frame on stream {stream}: {:?}", self.frames)).1
     }
@@ -253,7 +262,7 @@ fn a_read_that_a_signal_interrupts_is_made_again_in_http2() {
     for step in [7, usize::MAX] {
         let mut stream = Signals::new(&client.sent, step, true);
         handle(&mut stream, &router).unwrap();
-        assert_eq!(format!("{:?}", Out::new(&stream.pipe.output).replies), format!("{:?}", expected.replies), "{step}");
+        assert_eq!(format!("{:?}", Out::new(&stream.pipe.output).undated().replies), format!("{:?}", expected.replies), "{step}");
     }
 }
 
@@ -273,6 +282,15 @@ fn a_get_gets_its_response_over_http2() {
     assert!(reply.ended && reply.reset.is_none());
     // Nothing is left to say when the client has gone.
     assert_eq!(out.goaway, None);
+}
+
+#[test]
+fn an_answer_over_http2_has_one_date() {
+    let (_, router) = counted();
+    let out = Client::new().get(1, "/hi").run(&router, usize::MAX);
+    let reply = out.on(1);
+    let dates: Vec<&str> = reply.fields.iter().filter(|(name, _)| name == "date").map(|(_, value)| value.as_str()).collect();
+    assert!(matches!(dates[..], [date] if date.len() == 29 && date.ends_with(" GMT")), "{dates:?}");
 }
 
 #[test]
@@ -567,10 +585,13 @@ fn the_server_answers_errors_as_over_http_1() {
     client.get(1, "/nope").get(3, "/echo/x").get(5, "/boom").get(7, "/hi");
     client.headers(9, &[(":method", "HEAD"), (":scheme", "http"), (":path", "/hi"), (":authority", "a")], true);
     client.get(11, "/nocontent").get(13, "/unchanged");
+    client.headers(15, &[(":method", "PUT"), (":scheme", "http"), (":path", "/hi"), (":authority", "a")], true);
     let out = client.answer(&router);
     assert_eq!(out.on(1).status, 404);
     assert_eq!(out.on(3).status, 405);
     assert_eq!(out.on(3).field("allow"), Some("POST"));
+    assert_eq!(out.on(15).status, 405);
+    assert_eq!(out.on(15).field("allow"), Some("GET, HEAD"));
     // The panic is a 500 on its stream, and the connection goes on.
     assert_eq!(out.on(5).status, 500);
     assert_eq!(out.on(7).text(), "hi");
@@ -656,7 +677,7 @@ fn a_stream_that_the_client_resets_before_it_is_answered_is_dropped() {
 fn a_stop_ends_the_connection_after_what_is_in_hand() {
     let (_, router) = counted();
     let stopping = AtomicBool::new(true);
-    let life = Life { stopping: &stopping, set_timeout: None, set_write_timeout: None, timeout: Duration::from_secs(10), peer: None, can_switch: false, prior_knowledge: true, reserve: None };
+    let life = Life { stopping: &stopping, set_timeout: None, set_write_timeout: None, timeout: Duration::from_secs(10), peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None };
     // The client stays, so a server that did not look at the stop would wait for it.
     let mut stalled = Stalled::new(&Client::new().get(1, "/hi").sent, Duration::from_secs(3));
     run(&mut stalled, &router, &life).map(drop).unwrap();
@@ -707,7 +728,7 @@ impl Write for Stalled {
 /// What `run` makes of `client`, with `timeout` for a request, a wait and idling.
 fn serve_stalled(client: &mut Stalled, router: &Router<Handler>, timeout: Duration) -> std::io::Result<()> {
     let never = AtomicBool::new(false);
-    run(client, router, &Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout, peer: None, can_switch: false, prior_knowledge: true, reserve: None }).map(drop)
+    run(client, router, &Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout, peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None }).map(drop)
 }
 
 const SHORT: Duration = Duration::from_millis(300);
@@ -864,7 +885,7 @@ fn a_client_that_opens_the_window_a_byte_at_a_time_ends_the_connection() {
     let first = Cursor::new(Client::new().get(1, "/big").sent.clone());
     let mut client = Dripping { first, drip, every: SHORT / 10, output: Vec::new(), born: Instant::now(), limit: 10 * SHORT };
     let never = AtomicBool::new(false);
-    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None };
+    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None };
     let start = Instant::now();
     let error = run(&mut client, &router, &life).map(drop).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
@@ -881,11 +902,92 @@ fn a_client_that_reads_steadily_gets_an_answer_that_takes_longer_than_the_timeou
     let first = Cursor::new(Client::new().get(1, "/big").sent.clone());
     let mut client = Dripping { first, drip, every: SHORT / 4, output: Vec::new(), born: Instant::now(), limit: 100 * SHORT };
     let never = AtomicBool::new(false);
-    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None };
+    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None };
     let start = Instant::now();
     let _ = run(&mut client, &router, &life);
     assert!(Out::new(&client.output).on(1).ended, "cut after {:?}", start.elapsed());
     assert!(start.elapsed() > SHORT, "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_request_that_is_not_complete_in_time_is_reset_while_an_answer_is_sent() {
+    let (calls, router) = counted();
+    let mut drip = Vec::new();
+    frame::encode(&Frame::WindowUpdate { stream: 0, increment: STEP }, &mut drip);
+    frame::encode(&Frame::WindowUpdate { stream: 1, increment: STEP }, &mut drip);
+    // The answer on stream 1 takes longer than `SHORT`, and the body of stream 3 never ends.
+    let first = Cursor::new(Client::new().get(1, "/big").post(3, "/echo/x", &[]).data(3, b"part", false).sent.clone());
+    let mut client = Dripping { first, drip, every: SHORT / 4, output: Vec::new(), born: Instant::now(), limit: 100 * SHORT };
+    let never = AtomicBool::new(false);
+    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None };
+    let _ = run(&mut client, &router, &life);
+    let out = Out::new(&client.output);
+    assert!(out.on(1).ended);
+    assert_eq!(out.on(3).reset, Some(ErrorCode::CANCEL));
+    let reset = out.frames.iter().position(|f| matches!(f, Frame::RstStream { stream: 3, .. })).unwrap();
+    let end = out.frames.iter().position(|f| matches!(f, Frame::Data { stream: 1, end_stream: true, .. })).unwrap();
+    assert!(reset < end, "stream 3 was held until the answer was sent");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_bodies_of_a_blocking_connection_count_against_the_servers_bound() {
+    let (calls, router) = counted();
+    let sent = Client::new().post(1, "/echo/x", &[]).data(1, &[b'a'; 400], false).post(3, "/echo/x", &[]).data(3, &[b'b'; 400], false).sent.clone();
+    let mut client = Stalled::new(&sent, PATIENCE);
+    let never = AtomicBool::new(false);
+    let bodies = Arc::default();
+    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: Some((&bodies, 1000)), budget: None };
+    let _ = run(&mut client, &router, &life);
+    let out = Out::new(&client.output);
+    // One address holds at most what is then still free, half of the bound.
+    assert_eq!(out.on(3).reset, Some(ErrorCode::REFUSED_STREAM), "{:?}", out.frames);
+    assert_eq!(out.on(1).reset, Some(ErrorCode::CANCEL), "{:?}", out.frames);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_blocking_server_bounds_the_bodies_that_its_connections_hold_together() {
+    use std::io::{Read, Write};
+    let (_, router) = counted();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || crate::serve(listener, router));
+    // Three connections of 12 MiB each, from one address, which may hold 32 MiB of the 64.
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let mut client = Client::new();
+        for stream in (1..24).step_by(2) {
+            client.post(stream, "/ignore", &[]);
+            for _ in 0..64 {
+                client.data(stream, &[0; 16 * 1024], false);
+            }
+        }
+        let mut socket = TcpStream::connect(address).unwrap();
+        socket.write_all(&client.sent).unwrap();
+        held.push(socket);
+    }
+    let last = held.last_mut().unwrap();
+    last.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    let (mut got, mut chunk) = (Vec::new(), [0u8; 4096]);
+    let refused = loop {
+        let n = last.read(&mut chunk).unwrap_or(0);
+        if n == 0 {
+            break false;
+        }
+        got.extend_from_slice(&chunk[..n]);
+        let mut at = 0;
+        let mut found = false;
+        while let Ok(Some((f, used))) = frame::decode(&got[at..], frame::LARGEST_MAX_FRAME_SIZE) {
+            found |= matches!(f, Frame::RstStream { code: ErrorCode::REFUSED_STREAM, .. });
+            at += used;
+        }
+        got.drain(..at);
+        if found {
+            break true;
+        }
+    };
+    assert!(refused, "no stream was refused");
 }
 
 #[test]
@@ -897,7 +999,7 @@ fn requests_that_never_reach_a_handler_do_not_hold_the_connection() {
         let (_, router) = counted();
         let mut client = Asking { first: Cursor::new(Client::new().sent.clone()), stream: 1, flags, fields, every: SHORT / 2, born: Instant::now(), limit: 12 * SHORT };
         let never = AtomicBool::new(false);
-        let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None };
+        let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None };
         let start = Instant::now();
         let _ = run(&mut client, &router, &life);
         assert!(start.elapsed() < 6 * SHORT, "{fields:?}: {:?}", start.elapsed());
@@ -915,7 +1017,7 @@ fn an_answer_in_many_pieces_gives_a_slow_client_no_more_time() {
     frame::encode(&Frame::WindowUpdate { stream: 1, increment: 100 }, &mut drip);
     let mut client = Dripping { first: Cursor::new(sent.get(1, "/s").sent.clone()), drip, every: SHORT / 2, output: Vec::new(), born: Instant::now(), limit: 12 * SHORT };
     let never = AtomicBool::new(false);
-    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None };
+    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None };
     let start = Instant::now();
     let _ = run(&mut client, &router, &life);
     assert!(start.elapsed() < 6 * SHORT, "{:?}", start.elapsed());
@@ -953,7 +1055,7 @@ fn a_client_with_a_wide_window_that_reads_steadily_gets_all_of_a_long_answer() {
     sent.frame(Frame::WindowUpdate { stream: 0, increment: 1 << 24 }).get(1, "/long");
     let mut client = Slow { first: Cursor::new(sent.sent.clone()), every: SHORT / 6, output: Vec::new() };
     let never = AtomicBool::new(false);
-    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None };
+    let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: SHORT, peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None };
     let start = Instant::now();
     let _ = run(&mut client, &router, &life);
     assert_eq!(Out::new(&client.output).on(1).body.len(), LONG, "cut after {:?}", start.elapsed());
@@ -1258,6 +1360,30 @@ fn start_agreed(agreed: bool, router: Router<Handler>) -> std::net::SocketAddr {
 }
 
 #[test]
+fn the_body_limit_of_the_server_holds_over_http2() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = crate::Server::new(listener).unwrap().max_body(1000);
+    let (_, router) = counted();
+    std::thread::spawn(move || server.serve(router));
+    let mut wire = Wire::open(address);
+    wire.client.post(1, "/ignore", &[("content-length", "1001")]);
+    wire.send();
+    assert_eq!(wire.status(1), 413);
+    wire.client.post(3, "/ignore", &[]).data(3, &[b'x'; 1001], false);
+    wire.send();
+    assert_eq!(wire.status(3), 413);
+}
+
+#[test]
+fn a_body_of_the_largest_size_fits_the_share_of_one_address() {
+    for max in [1, crate::MAX_BODY, 48 << 20, 1 << 30] {
+        let bodies = Arc::new(crate::h2::Bodies::default());
+        assert!(bodies.charge(None).add(max, crate::h2::most_bodies(max)), "{max}");
+    }
+}
+
+#[test]
 fn a_transport_that_agreed_on_http2_is_served_it_with_the_same_handlers() {
     let (_, router) = counted();
     let address = start_agreed(true, router);
@@ -1313,4 +1439,66 @@ fn a_connection_that_agreed_on_http2_and_is_given_up_reads_the_last_frames_and_a
     let mut out = Vec::new();
     let end = stream.read_to_end(&mut out);
     assert!(end.is_ok() && !out.is_empty(), "{end:?} after {} bytes", out.len());
+}
+
+#[cfg(any(unix, windows))]
+#[path = "h2_async.rs"]
+mod side_by_side;
+
+#[test]
+fn a_trailer_that_rfc_9113_does_not_allow_resets_the_stream() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let router = router(Arc::clone(&calls));
+    // RFC 9113 sections 8.1 and 8.2.
+    let bad = [
+        (":method", "GET"),
+        ("X-A", "1"),
+        ("x y", "1"),
+        ("connection", "close"),
+        ("transfer-encoding", "chunked"),
+        ("te", "trailers"),
+        ("x", "a\r\nb"),
+        ("x", "a\0"),
+        ("x", " a"),
+        ("x", "a\t"),
+    ];
+    for field in bad {
+        let mut client = Client::new();
+        client.post(1, "/ignore", &[]).data(1, b"abc", false).headers(1, &[field], true);
+        let out = client.answer(&router);
+        assert_eq!(out.replies.len(), 1, "{field:?}");
+        assert_eq!(out.replies[0].1.reset, Some(ErrorCode::PROTOCOL_ERROR), "{field:?}");
+        assert_eq!(out.goaway, None, "{field:?}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let mut client = Client::new();
+    client.post(1, "/ignore", &[]).data(1, b"abc", false).headers(1, &[("x-sum", "a b")], true);
+    assert_eq!(client.answer(&router).replies[0].1.status, 200);
+}
+
+#[test]
+fn expect_100_continue_gets_100_before_the_body_over_http2() {
+    let router = router(Arc::new(AtomicUsize::new(0)));
+    // RFC 9110 section 10.1.1. The body never comes, so nothing but the 100 is answered.
+    let mut client = Client::new();
+    client.post(1, "/ignore", &[("expect", "100-continue"), ("content-length", "3")]);
+    let out = client.run(&router, usize::MAX);
+    assert_eq!(out.replies[0].1.status, 100);
+    assert!(!out.replies[0].1.ended);
+    let mut client = Client::new();
+    client.post(1, "/ignore", &[("content-length", "3")]);
+    assert!(client.run(&router, usize::MAX).replies.is_empty());
+    // A request that is whole, and one that is refused for its length, get the final answer only.
+    for (length, status) in [("0", 200), ("2000000", 413)] {
+        let mut client = Client::new();
+        let fields = [("expect", "100-continue"), ("content-length", length)];
+        client.post(1, "/ignore", &fields);
+        if status == 200 {
+            client.data(1, b"", true);
+        }
+        let interim = client.run(&router, usize::MAX);
+        let statuses: Vec<_> = interim.frames.iter().filter(|f| matches!(f, Frame::Headers { .. })).collect();
+        assert_eq!(statuses.len(), if status == 200 { 2 } else { 1 }, "{length}");
+        assert_eq!(interim.replies[0].1.status, status, "{length}");
+    }
 }

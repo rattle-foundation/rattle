@@ -1,0 +1,10 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {},
+ "prove": "proved",
+ "proved": [
+  "`channel`"
+ ],
+ "source": "ce0b3aa3af2e8e8fcb56889a49f07fa0422267f94c48e007dafcf543474c3445"
+}

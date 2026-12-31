@@ -505,8 +505,8 @@ impl Method {
         position
     }
 
-    /// A temporary with the value's bytes, as an unsigned integer of this one's size. It copies the
-    /// value even if its type isn't `Copy`, since it owns nothing.
+    /// A temporary with the value's bytes, as an integer of this type. It copies the value even if its
+    /// type isn't `Copy`, since it owns nothing.
     fn raw_tag_of(&mut self, cx: &mut Context<'_>, value: Place, int: IntTy) -> Place
         requires value { Has self.old.draft value }
         requires known { Fits cx.old.types self.old.draft }
@@ -518,7 +518,7 @@ impl Method {
         }
     {
         let ty = self.draft.places().ty(value);
-        let number = cx.types.leaf(Head::Scalar(Scalar::Int(unsigned(int))));
+        let number = cx.types.leaf(Head::Scalar(Scalar::Int(int)));
         let tag = self.draft.add_temporary(self.span, number);
         if let Some(id) = cx.required(self.span, LangItem::RawTag) {
             let callee = Callee::Item(id, cx.list_types(&mut self.draft, &[ty, number]));

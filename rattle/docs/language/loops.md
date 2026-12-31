@@ -62,7 +62,7 @@ r[for.once]
 The expression after `in` is evaluated once, before the first pass.
 
 r[for.pattern]
-The pattern has to match every item. `for 1 in 0..3` is refused with `this pattern may not match`.
+The pattern has to match every item. `for 1 in 0..3` is refused with `error[refutable-pattern]: this pattern may not match`.
 
 r[for.value]
 A `for` has the value `()`.

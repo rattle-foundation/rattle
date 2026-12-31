@@ -13,7 +13,7 @@ ghost {
 ghost { from Rattle.elaborate.specs.Internal.Ends use op_terms, place_end, value_terms };
 ghost { from Rattle.elaborate.specs.Internal.Typing use Extends, Fits, HasTy };
 
-use super::{Method, derives, has_type_parameter, step_to, variants_with_fields};
+use super::{Method, derives, has_type_parameter, step_to, unsigned, variants_with_fields};
 use crate::context::Context;
 use crate::draft::Draft;
 use crate::op::{Name, Op, Rvalue, Value};
@@ -131,8 +131,8 @@ impl Comparison {
         if self.lang.lawful() == LangItem::PartialEq
             && let Some(int) = cx.bare_tag(ty)
         {
-            let left = self.method.raw_tag_of(cx, self.method.this, int);
-            let right = self.method.raw_tag_of(cx, self.other, int);
+            let left = self.method.raw_tag_of(cx, self.method.this, unsigned(int));
+            let right = self.method.raw_tag_of(cx, self.other, unsigned(int));
             let are_same = self.test(cx, BinaryOp::Eq, left, right);
             return self.method.draft.push(self.span, Op::Return(are_same));
         }

@@ -340,12 +340,23 @@ pub enum Maker {
     OnceClosure,
 }
 
+/// What a closure that isn't written is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Unwritten {
+    /// It is the value of a function's name, and so may never be called.
+    Name,
+    /// It calls the function or constructor whose name is here.
+    CalledName,
+    /// It is called at once, to box what a call gives.
+    Call,
+}
+
 /// A closure, an `async` block, or the function itself.
 #[derive(Clone, Copy)]
 pub struct Closure {
     ty: Ty,
     is_move: bool,
-    is_name: bool,
+    unwritten: Option<Unwritten>,
     maker: Maker,
     expected: Option<LangItem>,
     parameters: Run,
@@ -365,7 +376,7 @@ impl Closure {
         Closure {
             ty,
             is_move,
-            is_name: false,
+            unwritten: None,
             maker: Maker::Any,
             expected,
             parameters,
@@ -373,13 +384,13 @@ impl Closure {
         }
     }
 
-    pub fn unwritten(ty: Ty, is_name: bool, parameters: Run, body: Expr) -> Self
+    pub fn unwritten(ty: Ty, use_for: Unwritten, parameters: Run, body: Expr) -> Self
         ensures { (result.ty ≡ ty) × (result.parameters ≡ parameters) × (result.body ≡ body) }
     {
         Closure {
             ty,
             is_move: false,
-            is_name,
+            unwritten: Some(use_for),
             maker: Maker::Any,
             expected: None,
             parameters,
@@ -401,9 +412,14 @@ impl Closure {
         self.maker
     }
 
-    /// Whether it stands for a function's name, and so may never be called.
+    /// Whether it is the value of a function's name, and so may never be called.
     pub fn is_name(&self) -> bool {
-        self.is_name
+        self.unwritten == Some(Unwritten::Name)
+    }
+
+    /// Whether it stands for the name of a function or of a constructor.
+    pub fn stands_for_name(&self) -> bool {
+        matches!(self.unwritten, Some(Unwritten::Name | Unwritten::CalledName))
     }
 
     pub fn ty(&self) -> Ty

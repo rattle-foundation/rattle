@@ -12,6 +12,11 @@ const HOW_TO_ASK: &str = "to have the default tactic try every goal, put this li
   pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 ";
 
+/// With `alloc`, the rule set that knows what iterators give too.
+const HOW_TO_ASK_WITH_ITERATORS: &str = "to have the default tactic try every goal, put this line in proofs/Lib.antt:
+  pub from Rattle.alloc.specs.Lemmas.Collecting use with_iterators as default_tactic
+";
+
 /// `first_of (grind_qf, grind default_tactic)`
 ///
 /// If `proofs/` exports no `default_tactic` for the function, antt can't build this call, and so runs
@@ -26,7 +31,9 @@ pub fn default_tactic(krate: &str, function: &str) -> Term {
 pub fn how_to_ask(plan: &Plan<'_>) -> Option<&'static str> {
     let items = plan.items();
     let has_core = items.find(items.lang(LangItem::Drop)?)?.krate() == "core";
-    has_core.then_some(HOW_TO_ASK)
+    // `BoxDyn` is `alloc`'s, so it is there if the crate or a dependency of it has `alloc`.
+    let has_alloc = items.lang(LangItem::BoxDyn).is_some();
+    has_core.then_some(if has_alloc { HOW_TO_ASK_WITH_ITERATORS } else { HOW_TO_ASK })
 }
 
 /// For `m-f`, the first that exists of `m-f-default_tactic`, `m-default_tactic` and `default_tactic`.

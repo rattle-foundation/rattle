@@ -67,8 +67,16 @@ fn date_text_form_and_its_limits() {
     assert!(Date::new(1900, 2, 29).is_err(), "1900 divides by 100 but not 400");
     assert!(Date::new(2000, 2, 29).is_ok());
     assert!(Date::new(0, 2, 29).is_ok(), "the year 0 (1 BC) is a leap year");
-    assert!(Date::new(-4713, 1, 1).is_err(), "before 4713 BC");
-    assert!(Date::new(-4712, 1, 1).is_ok(), "4713 BC is the first date");
+    assert!(Date::new(-4713, 11, 23).is_err(), "before the server's first day");
+    assert!(Date::new(-4713, 1, 1).is_err(), "earlier in its year");
+    assert!(Date::new(-4714, 12, 31).is_err(), "the year before");
+    assert!(Date::new(-4713, 11, 24).is_ok(), "4714-11-24 BC is the server's first day");
+    assert!(Date::new(-4713, 12, 1).is_ok());
+    assert!(Date::new(-4712, 1, 1).is_ok());
+    assert_eq!(Date::new(-4713, 11, 24).unwrap().to_param(), Some("4714-11-24 BC".to_string()));
+    assert_eq!(Date::from_text("4714-11-24 BC").unwrap(), Date::new(-4713, 11, 24).unwrap());
+    assert!(refused(Date::from_text("4714-11-23 BC")));
+    assert!(refused(Date::from_text("4715-12-31 BC")));
     assert!(Date::new(5_874_897, 12, 31).is_ok());
     assert!(Date::new(5_874_898, 1, 1).is_err(), "after 5874897 AD");
 }
@@ -129,6 +137,20 @@ fn timestamptz_text_form_and_its_limits() {
     assert!(TimestampTz::new(2024, 1, 15, 8, 30, 0, 0, -86_400).is_err());
     assert!(TimestampTz::new(0, 1, 15, 8, 30, 0, 0, 0).is_err(), "BC is not read");
     assert!(TimestampTz::new(2024, 2, 30, 8, 30, 0, 0, 0).is_err());
+}
+
+#[test]
+fn a_date_in_another_style_of_the_server_is_refused_and_not_misread() {
+    // The 2 January 2024 with `DateStyle` German, SQL and Postgres, the last two with the day and with the month first.
+    for text in ["02.01.2024", "02/01/2024", "01/02/2024", "02-01-2024", "01-02-2024"] {
+        assert!(refused(Date::from_text(text)), "{text:?}");
+    }
+    for text in [
+        "02.01.2024 08:30:00 CET", "02/01/2024 08:30:00 CET", "01/02/2024 08:30:00 CET",
+        "Tue 02 Jan 08:30:00 2024 CET", "Tue Jan 02 08:30:00 2024 CET",
+    ] {
+        assert!(refused(TimestampTz::from_text(text)), "{text:?}");
+    }
 }
 
 #[test]
@@ -500,6 +522,16 @@ fn f64_reading_accepts_rusts_own_spellings_too() {
     assert_eq!(f64::from_text(".5").unwrap(), 0.5);
     assert_eq!(f64::from_text("5.").unwrap(), 5.0);
     assert_eq!(f64::from_text("+1.5").unwrap(), 1.5);
+}
+
+#[test]
+fn escaped_array_text_is_neither_a_null_nor_padding() {
+    let row = Row::new(vec![Some(br"{\NULL,N\ull,NULL,\ ,a\   ,b  ,c\,d}".to_vec())]);
+    let values = row.get_array::<String>(0).unwrap().unwrap();
+    assert_eq!(values, vec![Some("NULL".into()), Some("Null".into()), None, Some(" ".into()),
+                            Some("a ".into()), Some("b".into()), Some("c,d".into())]);
+    let text = Row::new(vec![Some(br"{NUL\L}".to_vec())]);
+    assert!(refused(text.get_array::<i32>(0)));
 }
 
 #[test]

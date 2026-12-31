@@ -6,7 +6,7 @@ mod Objects {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌, ◌≤◌
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.typeck.crate.given {𝓁} as goal
-from Rattle.typeck.specs.Ids use Grows, HasTys
+from Rattle.typeck.specs.Ids use Grows, HasTy, HasTys
 from Rattle.types.specs.Table use Has
 from RattleLemmas.Quantifiers use All
 
@@ -42,6 +42,12 @@ checker-methods-objects-impl-Checker-src-dyn_arguments = record {
   loop-index = λ now.
       loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
         now.index λ index-at. Grows now.self-initial.old.cx now.self.old.cx;
+}
+
+abbrev pub checker-methods-objects-impl-Checker-src-innermost_dyn :
+    goal.checker-methods-objects-impl-Checker-src-innermost_dyn-given {0}
+checker-methods-objects-impl-Checker-src-innermost_dyn = record {
+  inward = λ now. HasTy now.self.now.cx now.pointer;
 }
 
 abbrev pub checker-methods-objects-names_inherited :

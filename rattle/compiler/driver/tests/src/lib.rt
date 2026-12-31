@@ -31,6 +31,8 @@ mod paths;
 #[cfg(test)]
 mod printed;
 #[cfg(test)]
+mod selection;
+#[cfg(test)]
 mod statics;
 #[cfg(test)]
 mod windows_build;

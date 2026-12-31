@@ -13,7 +13,7 @@
 //! code. Every read and write stops at a deadline.
 //!
 //! The properties kept, tested in `tests.rs`:
-//! - An address with CR, LF, spaces or angle brackets is refused
+//! - An address with control characters, spaces or angle brackets is refused
 //!   (command injection);
 //! - A message with a CR or LF outside a CRLF is refused: a server that
 //!   takes one as a line end would read what follows as commands (SMTP
@@ -24,7 +24,7 @@
 //!   is loopback or the caller set `allow_cleartext_auth`;
 //! - With `Options::tls`, only `EHLO` and `STARTTLS` ever go out in plain
 //!   text, whatever the server says (tested in `tests/secure.rs`);
-//! - Multiline replies are read correctly;
+//! - Every line of a multiline reply must have the same code (RFC 5321 section 4.2.1);
 //! - A reply is judged by its code, whatever its text: there may be none,
 //!   or bytes that are not UTF-8.
 
@@ -32,6 +32,7 @@ use crate::encoding::base64;
 use crate::secure::{self, Tls, TlsMode, Transport};
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tls::client::ClientConfig;
@@ -82,7 +83,7 @@ impl Default for Options {
 /// Why an SMTP operation failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The host did not resolve or nothing accepted the connection.
+    /// No address was found for the host (`NotFound`), or nothing accepted the connection.
     Connect(io::ErrorKind),
     /// The deadline passed.
     Timeout,
@@ -92,8 +93,9 @@ pub enum Error {
     /// that neither completes nor refuses the command.
     Protocol(&'static str),
     /// The server refused a command. The code and the text are the
-    /// server's own, with U+FFFD for bytes that are not UTF-8. For
-    /// `AUTH PLAIN` the text is ours.
+    /// server's own, with U+FFFD for bytes that are not UTF-8 and the lines
+    /// of a longer reply joined by a space. For `AUTH PLAIN` the text is
+    /// ours.
     Server(u16, String),
     /// `STARTTLS` was asked for, and the greeting or the first `EHLO` was
     /// refused with this code, 400 or more. That was before TLS, so the
@@ -132,6 +134,11 @@ impl Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Error::Connect(io::ErrorKind::NotFound) => f.write_str("cannot connect: no address was found for the host"),
+            // std has no kind for some errors of the system, and Rattle's std has none for too many open files.
+            Error::Connect(k) if k.to_string() == "uncategorized error" => {
+                f.write_str("cannot connect: an error of the system without a name here, perhaps too many open files")
+            }
             Error::Connect(k) => write!(f, "cannot connect: {k}"),
             Error::Timeout => f.write_str("timed out"),
             Error::Io(k) => write!(f, "connection failed: {k}"),
@@ -153,14 +160,19 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+const OUT_OF_STEP: &str = "an earlier `send` left the connection unusable; connect again";
+
+/// No further line of a reply is kept once their text has this many bytes.
+const MOST_TEXT: usize = 4096;
+
 /// A blocking SMTP connection.
 pub struct Client {
     stream: Transport,
     peer: SocketAddr,
     options: Options,
     deadline: Instant,
-    /// A reply was cut off, too long or not a reply: what the server still has to say would be read as the
-    /// answer to the next command, so nothing more is sent on this connection.
+    /// The connection failed, a reply was not understood, or `RSET` was not accepted: the server is gone, or
+    /// would take the next command for something else, or its answers are out of step. Nothing more is sent.
     broken: bool,
 }
 
@@ -177,19 +189,10 @@ impl Client {
             None => None,
         };
         let deadline = Instant::now().checked_add(options.timeout).ok_or(Error::BadRequest("the timeout is too long"))?;
-        let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs().map_err(|e| Error::Connect(e.kind()))?.collect();
-        let mut last_error = None;
-        for addr in addrs {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Error::Timeout);
-            }
-            match TcpStream::connect_timeout(&addr, left) {
-                Ok(stream) => return Client::begin(stream, addr, options, secure, deadline),
-                Err(e) => last_error = Some(e),
-            }
-        }
-        Err(Error::Connect(last_error.map_or(io::ErrorKind::NotFound, |e| e.kind())))
+        let name = host.to_string();
+        let addrs = resolve(deadline, move || (name.as_str(), port).to_socket_addrs().map(Iterator::collect))?;
+        let (stream, addr) = first_to_answer(&addrs, deadline, |addr, time| Ok((TcpStream::connect_timeout(addr, time)?, *addr)))?;
+        Client::begin(stream, addr, options, secure, deadline)
     }
 
     /// The conversation up to the point where a message can be sent, on a
@@ -241,7 +244,9 @@ impl Client {
     /// Sends one message: `MAIL FROM`, `RCPT TO` for each recipient,
     /// `DATA` with the message bytes (dot-stuffed). Every CR and LF of
     /// `message` must be part of a CRLF. After a refusal of the server
-    /// the transaction is reset, so the connection can send again.
+    /// the transaction is reset, so the connection can send again. If the
+    /// reset fails, as it does when the server has closed the connection,
+    /// each later `send` is an `Error::Protocol`: connect again.
     ///
     /// `Ok` says that the server has taken the message. `Error::Server` and
     /// `Error::BadRequest` say that it has not. After any other error, such
@@ -250,7 +255,7 @@ impl Client {
     /// it. Sending the message again can then deliver it twice.
     pub fn send(&mut self, from: &str, to: &[String], message: &[u8]) -> Result<(), Error> {
         if self.broken {
-            return Err(Error::Protocol("an earlier reply was not understood, so the answers are out of step; connect again"));
+            return Err(Error::Protocol(OUT_OF_STEP));
         }
         check_address("MAIL FROM", from)?;
         for recipient in to {
@@ -264,9 +269,9 @@ impl Client {
         }
         let result = self.transaction(from, to, message);
         match &result {
-            Err(Error::Server(..)) => {
+            Err(Error::Server(..)) if !self.broken => {
                 // The refusal is what the caller needs to see, not how this goes.
-                if matches!(self.command("RSET"), Err(e) if e.code().is_none()) {
+                if self.command("RSET").is_err() {
                     self.broken = true;
                 }
             }
@@ -282,6 +287,7 @@ impl Client {
             self.command(&format!("RCPT TO:<{recipient}>"))?;
         }
         // The one command whose good reply is not a 2xx.
+        self.in_step()?;
         self.write_all(b"DATA\r\n")?;
         if self.read_reply()? != 354 {
             return Err(Error::Protocol("a reply to DATA other than 354"));
@@ -291,22 +297,31 @@ impl Client {
         // (RFC 5321 section 4.1.1.4): the message is first made to end
         // with CRLF, then `.\r\n` is sent, so a message that already
         // ends with CRLF does not gain a blank line.
-        let stuffed = dot_stuff(message);
-        self.write_all(&stuffed)?;
-        if stuffed.ends_with(b"\r\n") {
-            self.write_all(b".\r\n")?;
-        } else {
-            self.write_all(b"\r\n.\r\n")?;
+        // The end goes out with the message, for the reason that `command` gives.
+        let mut stuffed = dot_stuff(message);
+        let end: &[u8] = if stuffed.ends_with(b"\r\n") { b".\r\n" } else { b"\r\n.\r\n" };
+        stuffed.extend_from_slice(end);
+        self.in_step()?;
+        match self.write_all(&stuffed) {
+            // A server that refuses the message before the end of it, because
+            // it is too large for example, can say so and close. What it said
+            // can still be read then.
+            Err(cut @ Error::Io(_)) => match self.read_completion() {
+                Err(refusal @ Error::Server(..)) => Err(refusal),
+                _ => Err(cut),
+            },
+            Err(other) => Err(other),
+            Ok(()) => self.read_completion().map(drop),
         }
-        self.read_completion()?;
-        Ok(())
     }
 
     /// Says `QUIT` and closes the connection. An error here says that the
     /// connection did not end in order, and nothing about the messages: each
-    /// `send` that gave `Ok` was taken by the server.
+    /// `send` that gave `Ok` was taken by the server. After an error that left
+    /// the answers out of step, `QUIT` is not said: the connection is closed
+    /// and this is `Error::Protocol`.
     pub fn quit(mut self) -> Result<(), Error> {
-        let result = self.command("QUIT").map(drop);
+        let result = if self.broken { Err(Error::Protocol(OUT_OF_STEP)) } else { self.command("QUIT").map(drop) };
         self.stream.shut_down();
         result
     }
@@ -314,6 +329,7 @@ impl Client {
     /// `EHLO` with this crate's name as the domain. Whether the server lists
     /// `STARTTLS` is the answer, and nothing else of its list is kept.
     fn ehlo(&mut self) -> Result<bool, Error> {
+        self.in_step()?;
         self.write_all(b"EHLO rattle.mail\r\n")?;
         let mut lines = 0;
         let mut starttls = false;
@@ -362,10 +378,27 @@ impl Client {
         }
     }
 
-    /// Sends one command line and reads the reply that completes it.
+    /// Before anything goes out, the server has nothing to say: a reply that is waiting was not asked for, and it
+    /// would be read as the answer to what goes out now. (This client does not send commands ahead of replies.)
+    fn in_step(&mut self) -> Result<(), Error> {
+        let mut waiting = [0u8; 512];
+        let n = self.stream.read_waiting(&mut waiting)?;
+        if n == 0 {
+            return Ok(());
+        }
+        self.broken = true;
+        // A server may say that it is closing the channel at any time (RFC 5321 section 3.8): that is its answer.
+        if waiting[..n].starts_with(b"421") {
+            return Err(Error::Server(421, "the server is closing the connection".to_string()));
+        }
+        Err(Error::Protocol("a reply that no command asked for was waiting; nothing more was sent"))
+    }
+
+    /// Sends one command line and reads the reply that completes it. The line goes out in one write: if
+    /// the server has closed, a second one could fail before what the server said last is read.
     fn command(&mut self, line: &str) -> Result<u16, Error> {
-        self.write_all(line.as_bytes())?;
-        self.write_all(b"\r\n")?;
+        self.in_step()?;
+        self.write_all(format!("{line}\r\n").as_bytes())?;
         self.read_completion()
     }
 
@@ -379,16 +412,21 @@ impl Client {
     /// Reads a reply, which may span several lines: each line is a
     /// three-digit code, a separator (space for the last line, dash for
     /// continuation) and text. The last line may be the code alone (RFC
-    /// 5321 section 4.2). Its code of 400 or more is an `Error::Server`
-    /// with its code and text.
+    /// 5321 section 4.2). A code of 400 or more there is an `Error::Server`
+    /// with that code and the text of each line with such a code, up to
+    /// `MOST_TEXT`. Otherwise the lines must have one code.
     fn read_reply(&mut self) -> Result<u16, Error> {
         self.read_reply_lines(|_| {})
     }
 
     /// `read_reply`, with the text of each line given to `each` as it comes.
-    /// The lines are not kept: their number has no limit but the deadline.
+    /// The number of lines has no limit but the deadline, so their text is
+    /// kept only until it reaches `MOST_TEXT`.
     fn read_reply_lines(&mut self, mut each: impl FnMut(&str)) -> Result<u16, Error> {
-        let (code, text) = loop {
+        let mut said = String::new();
+        let mut reply_code = None;
+        let mut changed = false;
+        let code = loop {
             let line = self.read_line()?;
             let bytes = line.as_bytes();
             if bytes.len() < 3 || !bytes[..3].iter().all(|b| b.is_ascii_digit()) {
@@ -402,14 +440,24 @@ impl Client {
             // there is one, is ASCII, so the code and the text start and
             // end on char boundaries.
             let code: u16 = line[..3].parse().map_err(|_| Error::Protocol("a reply code that is not a number"))?;
-            let text = line.get(4..).unwrap_or("").to_string();
-            each(&text);
+            changed |= *reply_code.get_or_insert(code) != code;
+            let text = line.get(4..).unwrap_or("");
+            each(text);
+            if code >= 400 && !text.is_empty() && said.len() < MOST_TEXT {
+                if !said.is_empty() {
+                    said.push(' ');
+                }
+                said.push_str(text);
+            }
             if separator == b' ' {
-                break (code, text);
+                break code;
             }
         };
         if code >= 400 {
-            return Err(Error::Server(code, text));
+            return Err(Error::Server(code, said));
+        }
+        if changed {
+            return Err(Error::Protocol("the reply code changed between lines"));
         }
         Ok(code)
     }
@@ -444,6 +492,60 @@ impl Client {
     }
 }
 
+/// The system's lookup has no time limit of its own, so it runs in a thread: one that is too slow is left to finish
+/// alone, and `timeout` holds.
+pub(crate) fn resolve(
+    deadline: Instant,
+    look: impl FnOnce() -> io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> Result<Vec<SocketAddr>, Error> {
+    let (done, answer) = channel();
+    std::thread::Builder::new().spawn(move || drop(done.send(look()))).map_err(|e| Error::Connect(e.kind()))?;
+    match answer.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(found) => found.map_err(unresolved),
+        Err(RecvTimeoutError::Timeout) => Err(Error::Timeout),
+        Err(RecvTimeoutError::Disconnected) => Err(Error::Connect(io::ErrorKind::Other)),
+    }
+}
+
+/// What a lookup that failed is told as. For a name without an address, std gives no code of the system (on Windows one
+/// from 11001 to 11004) and the kind "uncategorized", which tells nobody what to look at. An error that has another code
+/// keeps its kind, such as too many open files. (glibc gives no code either if the first lookup of a program finds no
+/// file left to open.)
+pub(crate) fn unresolved(e: io::Error) -> Error {
+    match e.raw_os_error() {
+        None | Some(11001..=11004) => Error::Connect(io::ErrorKind::NotFound),
+        Some(_) => Error::Connect(e.kind()),
+    }
+}
+
+/// Connects to the first of `addresses` that answers by `deadline`. `connect` tries one, for so long at most: for its
+/// share of the time that is left, or one that never answers would leave the others none.
+pub(crate) fn first_to_answer<T>(addresses: &[SocketAddr], deadline: Instant, mut connect: impl FnMut(&SocketAddr, Duration) -> io::Result<T>) -> Result<T, Error> {
+    let mut failed = io::ErrorKind::NotFound;
+    for (tried, address) in addresses.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            failed = io::ErrorKind::TimedOut;
+            break;
+        }
+        match connect(address, share(left, addresses.len() - tried)) {
+            Ok(stream) => return Ok(stream),
+            // That one did not answer counts more than what the others said, whatever their order.
+            Err(_) if failed == io::ErrorKind::TimedOut => {}
+            Err(e) => failed = e.kind(),
+        }
+    }
+    // Not `Error::Timeout`: after that one nobody can tell whether the server has the message, and here none was sent.
+    Err(Error::Connect(failed))
+}
+
+/// What one address gets of the time that is `left`, where `waiting` of them, itself too, have not been tried: as much
+/// as the others, but two seconds at least, so that a long list leaves enough for a server that is far away. Go's
+/// `net.Dialer` shares it like this too.
+pub(crate) fn share(left: Duration, waiting: usize) -> Duration {
+    (left / waiting as u32).max(Duration::from_secs(2)).min(left)
+}
+
 /// A refusal that came before `STARTTLS`: its code, without its text.
 fn before_tls(error: Error) -> Error {
     match error {
@@ -472,14 +574,14 @@ pub(crate) fn cleartext_auth_allowed(peer: IpAddr, allow_cleartext: bool) -> boo
     loopback || allow_cleartext
 }
 
-/// Refuses an address with CR, LF, spaces or angle brackets: they could
+/// Refuses an address with control characters, spaces or angle brackets: they could
 /// inject a new SMTP command.
 fn check_address(command: &'static str, address: &str) -> Result<(), Error> {
     if address.is_empty() {
         return Err(Error::BadRequest("an address is empty"));
     }
     for c in address.chars() {
-        if matches!(c, '\r' | '\n' | ' ' | '<' | '>' | '\0') {
+        if c.is_ascii_control() || matches!(c, ' ' | '<' | '>') {
             return Err(Error::BadRequest(match command {
                 "MAIL FROM" => "the sender address contains a character that could inject a command",
                 _ => "a recipient address contains a character that could inject a command",

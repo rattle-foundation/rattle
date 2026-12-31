@@ -1,0 +1,18 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A limit on `main` through `io::write_all`: apart from the runtime's and the heap's, its only system calls
+//! are writes to standard output.
+
+use std::io;
+
+#[unconfined]
+fn main() -> u8
+    spec { λ run. limited_to (λ _. call_on "write" 1 ∪ runs_out_of_heap ∪ maps_pages ∪ unmaps_pages ∪ futexes) this-clauses run }
+{
+    let line = [b'o', b'k', b'\n'];
+    match io::write_all(1, &line) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

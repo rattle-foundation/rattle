@@ -38,8 +38,10 @@ mod shares;
 mod stacks;
 mod term;
 mod threads;
+mod values;
 
 pub use check::check;
+pub use check::editor::{Documents, documents, serve};
 pub use import_line::names_in_import;
 pub use import_line::whole_paths;
 pub use levels::Level;
@@ -72,6 +74,14 @@ pub use term::Term;
 
 /// Who antt says made a generated name or module.
 const HOST: &str = "the host";
+
+/// Starts the thread that reads texts. If the system refuses it, this gives the one reason, for the host to report. The
+/// functions that read a text can't report it, so without this the first of them would abort. Each later check ends the
+/// thread and starts it again, and a refusal then is the check's error.
+pub fn reserve_thread() -> Names {
+    let refused = stacks::reserve().err();
+    Names(refused.iter().map(stacks::refusal).collect())
+}
 
 /// Whether `hash` is the SHA-256, in hexadecimal, of the length as 8 little-endian bytes and then
 /// the bytes.

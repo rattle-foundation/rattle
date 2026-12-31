@@ -14,8 +14,8 @@ use db::value::Value;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-/// The database said no, or the file could not be written. The reason is
-/// not passed on: a client has no use for it.
+/// The database said no, or the file could not be written. The reason is in
+/// the log and not passed on: a client has no use for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure;
 
@@ -54,9 +54,9 @@ pub struct Store {
 impl Store {
     /// Opens the file (or starts a new one) and makes the tables.
     pub fn open(path: &Path, max_users: usize, max_notes: usize) -> Result<Store, String> {
-        let mut db = Database::open(path)?;
+        let mut db = Database::open(path).map_err(|e| e.to_string())?;
         for sql in SCHEMA {
-            db.execute(sql, &[])?;
+            db.execute(sql, &[]).map_err(|e| e.to_string())?;
         }
         Ok(Store { db: Mutex::new(db), max_users, max_notes })
     }
@@ -182,12 +182,18 @@ fn note_of(row: &[Value]) -> Option<Note> {
     }
 }
 
+/// Logs why the database failed. Quoted, so that nothing in it can start a line of its own.
+fn failed(why: db::Error) -> Failure {
+    crate::log_line(&format!("the database failed: {:?}", why.to_string()));
+    Failure
+}
+
 fn run(db: &mut Database, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Failure> {
-    db.execute(sql, params).map(|out| out.rows).map_err(|_| Failure)
+    db.execute(sql, params).map(|out| out.rows).map_err(failed)
 }
 
 fn changed(db: &mut Database, sql: &str, params: &[Value]) -> Result<usize, Failure> {
-    db.execute(sql, params).map(|out| out.changed).map_err(|_| Failure)
+    db.execute(sql, params).map(|out| out.changed).map_err(failed)
 }
 
 fn count(db: &mut Database, sql: &str, params: &[Value]) -> Result<i64, Failure> {

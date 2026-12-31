@@ -192,6 +192,23 @@ logic_test(
 )
 
 logic_test(
+    name = "requires_list_test",
+    size = "medium",
+    compiler = "//bazel:rattle",
+    data = [
+        "//:docs/REQUIRES.md",
+        "//library/access:access_files",
+        "//library/alloc:alloc_files",
+        "//library/core:core_files",
+        "//library/global:global_files",
+        "//library/heap:heap_files",
+        "//library/os:os_files",
+        "//library/std:std_files",
+    ],
+    program = "requires_list.sh",
+)
+
+logic_test(
     name = "refusals_test",
     size = "small",
     compiler = "//bazel:rattle",
@@ -311,6 +328,20 @@ logic_test(
     compiler = "//bazel:rattle",
     data = ["//library/core"],
     program = "checks.sh",
+    tags = ["runs_program"],
+)
+
+logic_test(
+    name = "bounds_test",
+    size = "small",
+    compiler = "//bazel:rattle",
+    data = [
+        ":std",
+        "//library/alloc:alloc_files",
+        "//library/core:core_files",
+        "//library/std:std_files",
+    ],
+    program = "bounds.sh",
     tags = ["runs_program"],
 )
 

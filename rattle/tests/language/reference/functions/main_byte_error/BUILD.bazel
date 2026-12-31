@@ -1,0 +1,14 @@
+# Copyright 2026 Rattle Foundation contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+program_test(
+    name = "main_byte_error",
+    srcs = ["main.rt"],
+    error = "Error: 7",
+    output = "main.stdout",
+    root = "main.rt",
+    status = 1,
+    deps = ["//library/std"],
+)

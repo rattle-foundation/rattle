@@ -1,0 +1,37 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Which part of the first frame still needs bytes.
+#[derive(Clone, Copy, Debug)]
+pub enum Incomplete {
+    /// Fewer than two bytes have arrived.
+    Header,
+    /// The header is complete but the data is short.
+    Payload,
+}
+
+/// Finds how many bytes to take from a stream buffer for the first complete frame.
+///
+/// The contract in words: the first two bytes give the payload length, high byte first. Report a short header
+/// or a short payload separately. Otherwise give the size including the header, ignoring any bytes after the
+/// frame. A zero-length payload makes a two-byte frame.
+#[total]
+pub fn frame_size(bytes: &[u8]) -> Result<usize, Incomplete>
+    ensures header { length bytes.now < 2 → result ≡ Err types.Header }
+    ensures payload {
+        (hi lo : ℕ) → get_elem? bytes.now 0 ≡ Some hi → get_elem? bytes.now 1 ≡ Some lo
+            → length bytes.now < 2 + 256 * hi + lo → result ≡ Err types.Payload
+    }
+    ensures complete {
+        (hi lo : ℕ) → get_elem? bytes.now 0 ≡ Some hi → get_elem? bytes.now 1 ≡ Some lo
+            → 2 + 256 * hi + lo ≤ length bytes.now → result ≡ Ok (2 + 256 * hi + lo)
+    }
+{
+    if bytes.len() < 2 {
+        return Err(Incomplete::Header);
+    }
+    let size = 2 + 256 * bytes[0] as usize + bytes[1] as usize;
+    if bytes.len() < size { Err(Incomplete::Payload) } else { Ok(size) }
+}

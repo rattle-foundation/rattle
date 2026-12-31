@@ -1,0 +1,22 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Counts the readings at the start of a series that are there, up to the first gap.
+///
+/// The contract in words: a reading of zero is a gap, and the first gap ends the count. A series with no gap is counted
+/// whole, and one that starts with a gap has none. `specs.antt` counts the same way.
+#[total]
+pub fn streak(readings: &[u32]) -> usize
+    ensures { result ≡ specs.run_at_start readings.now }
+{
+    let mut count = 0;
+    for &reading in readings {
+        if reading == 0 {
+            return count;
+        }
+        count += 1;
+    }
+    count
+}

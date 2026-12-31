@@ -1,0 +1,46 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Contracts and additions that only the clause of `try_reserve` on its `Ok` can prove.
+
+use std::alloc::AllocError;
+use std::collections::{HashMap, HashSet};
+
+fn reserve_map(map: &mut HashMap<u32, u32>, more: usize) -> Result<(), AllocError>
+    ensures { result ≡ Ok tt → length map.old + more < 2 ^ usize_bits }
+{
+    map.try_reserve(more)
+}
+
+fn reserve_set(set: &mut HashSet<u32>, more: usize) -> Result<(), AllocError>
+    ensures { result ≡ Ok tt → length set.old + more < 2 ^ usize_bits }
+{
+    set.try_reserve(more)
+}
+
+fn entries_after(map: &mut HashMap<u32, u32>, more: usize) -> usize {
+    let len = map.len();
+    match map.try_reserve(more) {
+        Ok(()) => len + more,
+        Err(_) => len,
+    }
+}
+
+fn keys_after(set: &mut HashSet<u32>, more: usize) -> usize {
+    let len = set.len();
+    match set.try_reserve(more) {
+        Ok(()) => len + more,
+        Err(_) => len,
+    }
+}
+
+fn main() {
+    let mut map = HashMap::new();
+    map.insert(1, 2);
+    let mut set = HashSet::new();
+    set.insert(1);
+    drop(reserve_map(&mut map, 10));
+    drop(reserve_set(&mut set, 10));
+    entries_after(&mut map, usize::MAX);
+    keys_after(&mut set, usize::MAX);
+}

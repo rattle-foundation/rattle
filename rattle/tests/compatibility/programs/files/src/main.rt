@@ -1,0 +1,26 @@
+#![dialect(Rust)]
+
+use std::fs;
+use std::io::{self, Read, Write};
+
+fn work() -> io::Result<()> {
+    let path = "scratch.txt";
+    let mut file = fs::File::create(path)?;
+    writeln!(file, "one")?;
+    writeln!(file, "two")?;
+    drop(file);
+    let mut text = String::new();
+    fs::File::open(path)?.read_to_string(&mut text)?;
+    println!("{} lines, {} bytes", text.lines().count(), text.len());
+    fs::write(path, "three\n")?;
+    print!("{}", fs::read_to_string(path)?);
+    fs::remove_file(path)?;
+    println!("{}", fs::read_to_string(path).is_err());
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = work() {
+        println!("error: {e}");
+    }
+}

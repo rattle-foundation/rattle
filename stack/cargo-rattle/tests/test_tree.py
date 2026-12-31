@@ -37,6 +37,42 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         return out.splitlines()[1:]  # the first line holds the folder
 
+    def test_what_a_build_fetched_into_target_is_read(self):
+        """A build keeps the archive of an https: entry in target/packages; `tree` needs no --archives for it."""
+        http = self.archive("http", "0.1.0", {"ascii": "0.1.0"})
+        ascii_ = self.archive("ascii", "0.1.0")
+        write_program(self.prog, {"http": http, "ascii": ascii_})
+        fetched = self.prog / "target" / "packages"
+        fetched.mkdir(parents=True)
+        for name in ("http", "ascii"):
+            (fetched / (name + "-0.1.0.zip")).write_bytes((self.cache / (name + "-0.1.0.zip")).read_bytes())
+        code, out, err = run_cargo_rattle("tree", str(self.prog), "--charset", "utf8")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("manifest not available", out)
+        self.assertIn("ascii v0.1.0", out.split("http v0.1.0")[1])
+        (fetched / "http-0.1.0.zip").write_bytes(b"other bytes")  # not the entry's sha256: not read
+        code, out, err = run_cargo_rattle("tree", str(self.prog), "--charset", "utf8")
+        self.assertIn("http v0.1.0 (manifest not available: not fetched)", out)
+
+    def test_what_a_member_of_a_workspace_fetched_is_read(self):
+        """Each member of a workspace keeps its own `target`: `tree` and `vendor` read what a build of one fetched."""
+        http = self.archive("http", "0.1.0")
+        member = self.prog / "app"
+        member.mkdir()
+        (self.prog / "Rattle.json").write_text(json.dumps({"workspace": {"members": ["app"]}}))
+        write_program(member, {"http": http})
+        fetched = member / "target" / "packages"
+        fetched.mkdir(parents=True)
+        (fetched / "http-0.1.0.zip").write_bytes((self.cache / "http-0.1.0.zip").read_bytes())
+        for where in (self.prog, member):
+            code, out, err = run_cargo_rattle("tree", str(where), "--charset", "utf8")
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("manifest not available", out)
+        code, out, err = run_cargo_rattle("vendor", str(self.dir / "vendored"), "--offline", "--manifest-path",
+                                          str(self.prog / "Rattle.json"))
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue((self.dir / "vendored" / "http" / "Rattle.json").is_file())
+
     def test_the_tree_is_drawn_like_cargo_tree(self):
         write_program(self.prog, {
             "app": self.archive("app", "1.0.0", {"core": "0.1.0", "web": "0.2.0"}),

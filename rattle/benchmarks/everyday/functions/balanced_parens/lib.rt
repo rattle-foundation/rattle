@@ -1,0 +1,28 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Checks the parentheses in a formula before a calculator tries to read it.
+///
+/// The contract in words: there must be as many opening parentheses as closing ones, and in every prefix there
+/// must be at least as many opening ones as closing ones. Only ASCII '(' and ')' (bytes 40 and 41) count.
+/// An empty formula passes this check.
+#[total]
+pub fn balanced_parens(text: &str) -> bool
+    ensures {
+        result ≡ true ↔ ((specs.count 40 text.now ≡ specs.count 41 text.now)
+            × ((i : ℕ) → specs.count 41 (take i text.now) ≤ specs.count 40 (take i text.now)))
+    }
+{
+    let mut depth: usize = 0;
+    for byte in text.bytes() {
+        if byte == b'(' {
+            depth += 1;
+        } else if byte == b')' {
+            if depth == 0 {
+                return false;
+            }
+            depth -= 1;
+        }
+    }
+    depth == 0
+}

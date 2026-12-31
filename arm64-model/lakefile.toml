@@ -3,7 +3,7 @@
 # A64Test, checked when `lake build` builds them, in the style of
 # x86-model's example library.
 name = "a64-model"
-defaultTargets = ["A64", "A64Test"]
+defaultTargets = ["A64", "A64Test", "Darwin"]
 leanOptions = { autoImplicit = false }
 
 [[lean_lib]]
@@ -14,6 +14,11 @@ globs = ["A64.*"]
 name = "A64Test"
 srcDir = "test"
 globs = ["A64Test.+"]
+
+[[lean_lib]]
+name = "Darwin"
+srcDir = "darwin"
+globs = ["Darwin.*"]
 
 # The model half of the comparison with a processor, oracle/compare.py.
 # It is not a default target: `lake build a64-oracle`.

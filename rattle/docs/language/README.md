@@ -50,20 +50,27 @@ The first fails when a statement has no test, when a test names a statement that
 | [`let` and patterns](let-and-patterns.md) | bindings, shadowing, late assignment, `let else`, the patterns |
 | [`if` and `match`](if-and-match.md) | conditions, `if let`, arms, exhaustiveness, guards |
 | [Integers and overflow](integers.md) | ranges, the methods that wrap, division, shifts, casts, panics, proofs |
+| [Floats](floats.md) | literals, NaN and infinity, comparing and sorting, printing and parsing, rounding, casts |
 | [`while`, `loop` and `for`](loops.md) | the three loops, labels, and their invariants in a proof |
-| [Functions and contracts](functions.md) | calls, returns, `requires` and `ensures` |
+| [Functions and contracts](functions.md) | calls, returns, what `main` returns, `requires` and `ensures` |
 | [Structs and enums](structs-and-enums.md) | fields, update syntax, methods, variants, discriminants, contracts over fields |
+| [Constants, statics and `const fn`](constants.md) | what a use of each is, what can run while compiling, faults, lengths, const parameters |
 | [References and borrowing](references.md) | `&`, `&mut`, reborrowing, lifetimes, `old`, `new` and `now` in a contract |
 | [`Option`, `Result` and `?`](option-and-result.md) | the two enums, their methods, `?` and `From`, panics of `unwrap` |
 | [Traits and generics](traits-and-generics.md) | impls, defaults, bounds, `dyn`, `impl Trait`, contracts of a trait's methods |
+| [When a value is dropped](drop.md) | the order at the end of a block, fields, temporaries, `forget`, a panic, what a destructor rules out |
 | [Closures](closures.md) | capture, `move`, the three traits, returning closures, contracts |
 | [Arrays, slices and `Vec`](slices-and-vectors.md) | indexing, ranges, `get`, the `Vec` methods, panics, bounds in a proof |
+| [Maps, sets, queues and heaps](collections.md) | what maps and sets share, the order of an iteration, the seed of a `HashMap`, ranges, `VecDeque`, `BinaryHeap`, `LinkedList` |
 | [Strings and text](strings.md) | `&str` and `String`, UTF-8, slicing, searching, parsing, formatting |
 | [Modules, paths and visibility](modules.md) | `mod`, files, `pub`, `use`, constants and statics |
 | [`unsafe`](unsafe.md) | raw pointers, `unsafe fn` and `unsafe impl`, `static mut`, contracts of an `unsafe fn` |
 | [Iterators](iterators.md) | the trait, adapters, consumers, `collect`, sources |
+| [Macros](macros.md) | `macro_rules!`: the rules, repetitions, what a call becomes, hygiene, where a macro can be called, `derive` rules |
+| [Threads, locks and channels](threads.md) | `spawn`, `scope`, a panic in a thread, `Send` and `Sync`, `Mutex`, `RwLock`, `Condvar`, `mpsc`, atomics, `Arc`, thread locals |
+| [`async` and futures](async.md) | when a future runs and is dropped, `async` blocks and closures, traits, `Send`, pinning, writing a future and an executor |
 
-Still to write, in the order that people meet them: crates and packages, collections other than `Vec`, `async`, threads, and macros.
+Still to write, in the order that people meet them: crates and packages.
 
 ## Adding a statement
 

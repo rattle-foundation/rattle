@@ -127,6 +127,17 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.versions(), {"http": "0.1.9"})
         self.assertIn("http stays at 0.1.9 (latest: 0.2.0, which is not within bounds)", out)
 
+    def test_a_version_within_bounds_whose_needs_are_not_is_not_called_out_of_bounds(self):
+        self.index.add("http", {"0.1.0": {"ascii": "0.1.0"}, "0.1.1": {"ascii": "0.2.0"}, "0.2.0": {}})
+        self.index.add("ascii", {"0.1.0": {}, "0.2.0": {}})
+        self.program({"http": entry("http", "0.1.0"), "ascii": entry("ascii", "0.1.0")})
+        out, _ = self.run_update()
+        self.assertEqual(self.versions(), {"http": "0.1.0", "ascii": "0.1.0"})
+        self.assertIn("http stays at 0.1.0 (0.1.1 is within bounds, but it or what it requires does not fit with "
+                      "the rest)", out)
+        self.assertIn("http stays at 0.1.0 (latest: 0.2.0, which is not within bounds)", out)
+        self.assertNotIn("0.1.1, which is not within bounds", out)
+
     def test_from_one_on_the_first_number_is_the_bound(self):
         self.index.add("http", {"1.2.0": {}, "1.9.3": {}, "2.0.0": {}})
         self.program({"http": entry("http", "1.2.0")})
@@ -230,6 +241,14 @@ class UpdateTests(unittest.TestCase):
         self.program({"http": entry("http", "0.1.0"), "ascii": entry("ascii", "0.2.0")})
         self.run_update()
         self.assertEqual(self.versions(), {"http": "0.1.1", "ascii": "0.2.1"})
+
+    def test_a_version_that_brings_a_package_that_cannot_be_had_is_skipped(self):
+        # 0.1.1 wants a new package, whose only version wants one that the index lacks
+        self.index.add("http", {"0.1.0": {}, "0.1.1": {"ascii": "0.2.0"}})
+        self.index.add("ascii", {"0.2.0": {"core": "0.1.0"}})
+        self.program({"http": entry("http", "0.1.0")})
+        self.run_update()
+        self.assertEqual(self.versions(), {"http": "0.1.0"})
 
     def test_a_version_that_needs_a_fixed_package_to_move_is_skipped(self):
         self.index.add("http", {"0.1.0": {"ascii": "0.1.0"}, "0.1.1": {"ascii": "0.2.0"}})
@@ -347,6 +366,23 @@ class UpdateTests(unittest.TestCase):
         self.run_update()
         self.assertEqual(self.packages()["mine"], {"version": "0.1.0", "path": "../mine"})
         self.assertEqual(self.lock()["packages"][1]["source"], {"kind": "path", "path": "../mine"})
+
+    def test_what_a_path_package_needs_with_no_version_has_to_be_listed(self):
+        """A lock file cannot say it, and every build stops."""
+        (self.dir / "mine").mkdir()
+        (self.dir / "mine" / "Rattle.json").write_text(json.dumps(
+            {"name": "mine", "version": "0.1.0", "crates": {"mine": {"path": "."}}, "requires": {"tiny": {}}}))
+        self.index.add("http", {"0.1.0": {}, "0.1.1": {}})
+        mine = {"http": entry("http", "0.1.0"), "mine": {"version": "0.1.0", "path": "../mine"}}
+        self.program(mine)
+        before = self.manifest.read_text()
+        _, err = self.run_update(code=1)
+        self.assertIn("mine requires tiny, and `packages` has no tiny", err)
+        self.assert_untouched(before)
+        self.index.add("tiny", {"0.1.0": {}})
+        self.program(dict(mine, tiny=entry("tiny", "0.1.0")))
+        self.run_update()
+        self.assertEqual(self.versions(), {"http": "0.1.1", "mine": "0.1.0", "tiny": "0.1.0"})
 
     def test_a_path_package_does_not_ask_the_index(self):
         self.index.add("mine", {"0.1.0": {}, "0.1.1": {}})

@@ -15,14 +15,16 @@ Run: python3 -m unittest discover -s tests -v
 
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from test_cargo_rattle import _cwd, cargo_rattle, run_cargo_rattle
+from test_cargo_rattle import _cwd, cargo_rattle, no_compiler_to_find, run_cargo_rattle
 
 MANIFEST = '{"name": "tiny", "version": "0.1.0", "crates": {"tiny": {"path": ".", "deps": ["std"]}}}'
 
@@ -390,11 +392,23 @@ class Running(unittest.TestCase):
     def test_without_a_compiler_it_is_refused_before_any_output_even_with_no_run(self):
         self.benches(fib="fn main() {}\n")
         for extra in ([], ["--no-run"]):
-            code, out, err = self.bench(*extra, compiler=False)
+            with no_compiler_to_find():
+                code, out, err = self.bench(*extra, compiler=False)
             self.assertEqual(code, 1)
             self.assertIn("no compiler to build them", err)
             self.assertEqual(out, "")
         self.assertEqual(self.calls("build"), [])
+
+    def test_the_compiler_is_found_as_build_finds_it(self):
+        """On PATH; and `--compiler` names its folder or its program."""
+        self.benches(fib="fn main() {}\n")
+        on_path = os.pathsep.join([str(self.compiler), os.environ["PATH"]])
+        with no_compiler_to_find():
+            for path, option in ((on_path, []), (os.environ["PATH"], ["--compiler", str(self.compiler / "rattle")])):
+                with self.subTest(option=option), mock.patch.dict(os.environ, {"PATH": path}):
+                    code, out, err = self.bench("--no-run", *option, compiler=False)
+                    self.assertEqual(code, 0, out + err)
+                    self.assertIn("  Executable benches/fib.rt", out)
 
     def test_a_dependency_outside_the_package_and_the_compiler_is_refused(self):
         write(self.package, {"Rattle.json": MANIFEST.replace('"std"', '"serde"'),
@@ -402,6 +416,90 @@ class Running(unittest.TestCase):
         code, out, err = self.bench()
         self.assertEqual(code, 1)
         self.assertIn("depends on serde", err)
+
+    def test_invalid_crates_container_is_refused_before_any_output_or_folder(self):
+        for label, value in (("null", "null"), ("list", "[]"),
+                             ("text", '"tiny"'), ("number", "5"), ("bool", "true")):
+            with self.subTest(container=label):
+                self.benches(fib="fn main() {}\n")
+                text = '{"name": "tiny", "version": "0.1.0", "crates": %s}' % value
+                write(self.package, {"Rattle.json": text})
+                shutil.rmtree(self.package / "target", ignore_errors=True)
+                self.log.write_text("")
+                code, out, err = self.bench("--no-run")
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("`crates` of", err)
+                self.assertIn("has to be an object with at least one crate", err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(self.calls("build"), [])
+                self.assertFalse((self.package / "target").exists())
+
+    def test_invalid_crate_entries_are_refused_before_any_output_or_folder(self):
+        for label, crates, files, where, detail in (
+                ("number", '{"tiny": 5}', {"src/lib.rt": "pub fn f() {}\n"},
+                 "the crate `tiny` of", "has to be an object, named"),
+                ("null", '{"tiny": null}', {"src/lib.rt": "pub fn f() {}\n"},
+                 "the crate `tiny` of", "has to be an object, named"),
+                ("list", '{"tiny": []}', {"src/lib.rt": "pub fn f() {}\n"},
+                 "the crate `tiny` of", "has to be an object, named"),
+                ("text", '{"tiny": "tiny"}', {"src/lib.rt": "pub fn f() {}\n"},
+                 "the crate `tiny` of", "has to be an object, named"),
+                ("bad name", '{"Bad": {"path": ".", "deps": ["std"]}}',
+                 {"src/lib.rt": "pub fn f() {}\n"},
+                 "the crate `Bad` of", "has to be an object, named"),
+                ("no root", '{"tiny": {"path": ".", "deps": ["std"]}}',
+                 {"src/other.rt": "pub fn f() {}\n"},
+                 "the crate `tiny` of", "has no src/main.rt and no src/lib.rt in")):
+            with self.subTest(entry=label):
+                shutil.rmtree(self.package, ignore_errors=True)
+                write(self.package, {"Rattle.json": '{"name": "tiny", "version": "0.1.0", '
+                                                   '"crates": %s}' % crates,
+                                     "benches/fib.rt": "fn main() {}\n", **files})
+                shutil.rmtree(self.package / "target", ignore_errors=True)
+                self.log.write_text("")
+                code, out, err = self.bench("--no-run")
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn(where, err)
+                self.assertIn(detail, err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(self.calls("build"), [])
+                self.assertFalse((self.package / "target").exists())
+
+    def test_a_malformed_manifest_is_refused_when_no_benchmark_is_selected(self):
+        for label, manifest, files, argv, where, detail in (
+                ("no benches, non-object crate",
+                 '{"name": "tiny", "version": "0.1.0", "crates": {"tiny": 5}}', {}, (),
+                 "the crate `tiny` of", "has to be an object, named"),
+                ("filter matches nothing, list crates",
+                 '{"name": "tiny", "version": "0.1.0", "crates": []}',
+                 {"src/lib.rt": "pub fn f() {}\n", "benches/fib.rt": "fn main() {}\n"}, ("zzz",),
+                 "`crates` of", "has to be an object with at least one crate"),
+                ("filter matches nothing, empty crate",
+                 '{"name": "tiny", "version": "0.1.0", "crates": {"tiny": {"path": "empty"}}}',
+                 {"benches/fib.rt": "fn main() {}\n"}, ("zzz",),
+                 "the crate `tiny` of", "is no folder")):
+            with self.subTest(label=label):
+                shutil.rmtree(self.package, ignore_errors=True)
+                write(self.package, {"Rattle.json": manifest, **files})
+                self.log.write_text("")
+                code, out, err = self.bench("--no-run", *argv)
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn(where, err)
+                self.assertIn(detail, err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(self.calls("build"), [])
+                self.assertFalse((self.package / "target").exists())
+
+    def test_a_list_of_dependencies_that_is_none_is_refused_without_a_traceback(self):
+        for value in ("5", '"std"', '["std", 5]', "null"):
+            with self.subTest(value=value):
+                write(self.package, {"Rattle.json": MANIFEST.replace('"deps": ["std"]', '"deps": %s' % value),
+                                     "src/lib.rt": "/// ```\n/// assert!(true);\n/// ```\npub fn f() {}\n",
+                                     "benches/fib.rt": "fn main() {}\n"})
+                code, out, err = self.bench("--no-run")
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("`deps` of the crate `tiny`", err)
+                self.assertNotIn("Traceback", err)
 
     def test_outside_a_package_it_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp, _cwd(Path(tmp).resolve()):
@@ -448,8 +546,8 @@ class Running(unittest.TestCase):
 REAL = os.environ.get("RATTLE_COMPILER")
 
 
-@unittest.skipUnless(REAL and sys.platform.startswith("linux"),
-                     "set RATTLE_COMPILER to a compiler package (rattle and std/) to run these")
+@unittest.skipUnless(REAL and sys.platform.startswith(("linux", "win32")),
+                     "needs $RATTLE_COMPILER, a compiler package for this system (rattle and std/)")
 class WithTheRealCompiler(unittest.TestCase):
     """A real build and a real timing of a program that uses the package's library."""
 

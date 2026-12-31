@@ -96,6 +96,7 @@ class TestMapErrno(unittest.TestCase):
         0x484a3d54, 0x3c3f433d, 0x265f3e47, 0x01698283, 0x8b000129, 0x39400120,
         0xcb0003e0, 0xa8c17bfd, 0xd65f03c0,
     )
+    count_words = 0
     base = 0x100000000
     entry = base + 0x400
     fixups = """__DATA __got 0x100010008 bind libSystem/___error
@@ -117,22 +118,30 @@ __DATA __got 0x100010018 bind libSystem/_write"""
             self.assertEqual(len(table), 108)
             self.assertEqual((table[35], table[60], table[107]), (11, 110, 1))
 
+    def test_single_bit_changes(self):
+        # Cover every instruction, including the count cap when present.
+        for bit in range(len(self.stub) * 8):
+            with self.subTest(bit=bit), self.assertRaises(ValueError):
+                bad = self.image.copy()
+                bad[0x400 + bit // 8] ^= 1 << (bit % 8)
+                map_errno.check(bad, self.entry, self.fixups)
+
     def test_each_linked_byte(self):
         for i in range(108):
             with self.subTest(i=i), self.assertRaisesRegex(ValueError, f"errno {i}:"):
                 bad = self.image.copy()
-                bad[0x400 + len(self.stub) + 76 + i] ^= 1
+                bad[0x400 + len(self.stub) + 76 + 4 * self.count_words + i] ^= 1
                 map_errno.check(bad, self.entry + len(self.stub), self.fixups)
 
     def test_wrong_call_or_bounds(self):
-        # _read is one changed bit in the first MOVZ. Changing CMP to
-        # #108 or shortening B.HI by one word would allow a load for 108.
-        for index, word in [(2, 0xd2800210), (3, 0xf2a00050), (15, 0xf101b01f),
-                            (16, 0x540003e8), (17, 0x10000069), (18, 0x1400001b),
-                            (47, 0x39400520)]:
+        # Redirect either call to _read. Changing CMP to #108 or shortening
+        # B.HI by one word would allow a load for 108.
+        for index, word in [(2, 0xd2800210), (3, 0xf2a00050), (9, 0xd2800210),
+                            (15, 0xf101b01f), (16, 0x540003e8), (17, 0x10000069),
+                            (18, 0x1400001b), (47, 0x39400520)]:
             with self.subTest(index=index), self.assertRaisesRegex(ValueError, "unexpected write"):
                 bad = self.image.copy()
-                struct.pack_into("<I", bad, 0x400 + 4 * index, word)
+                struct.pack_into("<I", bad, 0x400 + 4 * (index + self.count_words), word)
                 map_errno.check(bad, self.entry, self.fixups)
 
     def test_wrong_bindings(self):
@@ -151,18 +160,38 @@ __DATA __got 0x100010018 bind libSystem/_write"""
                 map_errno.check(bad, self.entry, self.fixups)
 
     def test_wrong_address_or_truncated_image(self):
-        for delta in (-4, 1, len(self.stub) + 4):
+        # Leave just 50 words at the last address.
+        for delta in (-4, 1, 2 * len(self.stub) - 50 * 4):
             with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "outside text"):
                 map_errno.check(self.image, self.entry + delta, self.fixups)
         with self.assertRaisesRegex(ValueError, "text section"):
             map_errno.check(self.image[:-1], self.entry, self.fixups)
 
 
+class TestCappedWrite(TestMapErrno):
+    # The same two stubs and import slots, now with cap_count(X2).
+    count_words = 4
+    cap = struct.pack("<4I", 0xd29e0009, 0xf2afffe9, 0xeb09005f, 0x9a899042)
+    stub = TestMapErrno.stub[:8] + cap + TestMapErrno.stub[8:]
+
+    def test_cannot_read_past_text(self):
+        # The file still holds the entire second stub, including its return.
+        for words in range(51, 55):
+            with self.subTest(words=words), self.assertRaisesRegex(ValueError, "outside text"):
+                struct.pack_into("<Q", self.image, 144, len(self.stub) + 4 * words)
+                map_errno.check(self.image, self.entry + len(self.stub), self.fixups)
+
+    def test_entry_at_the_count_or_call(self):
+        for delta in (4, 8, 24):
+            with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "unexpected write"):
+                map_errno.check(self.image, self.entry + delta, self.fixups)
+
+
 # A successful build is required. A type error or missing tool cannot count
 # as a detected fault. Only the Lean model changes, never the native code.
 BUGS = [
     ("BL skips the instruction at the return site",
-     "30 (s.pc + 4)", "30 (s.pc + 8)", "step failed"),
+     "branchTarget s.pc imm } 30 (s.pc + 4)", "branchTarget s.pc imm } 30 (s.pc + 8)", "step failed"),
     ("LDP loses the post-index writeback",
      "if idx.val == 2 then s' else writeRegSP s' rn (base + pairOffset imm)\n  | .str",
      "s'\n  | .str", "sp: spec="),

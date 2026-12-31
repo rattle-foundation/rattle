@@ -13,7 +13,10 @@ Open Rattle (https://github.com/openrattleorg/rattle) is a modified version of R
 maintained by the Open Rattle contributors, whose work this repository builds on. It is not
 affiliated with or endorsed by Anthropic PBC.
 
-This repository (https://github.com/rattle-foundation/rattle)
+Rattle Foundation (https://github.com/rattle-foundation/rattle)
+Copyright 2026 Rattle Foundation contributors
+This product includes software developed by the Rattle Foundation contributors
+(https://github.com/rattle-foundation/rattle).
 This is a modified version of Anthropic's Rattle and of Open Rattle, maintained by a group
 of volunteers, the contributors of this repository. It is not affiliated with or endorsed by
 Anthropic PBC or by the Open Rattle contributors. The original files it changes are listed,
@@ -25,3 +28,10 @@ stack/google/src/checksum.rs, storage.rs, storage_tests.rs and token.rs are adap
 stack/google-storage of Open Rattle (https://github.com/openrattleorg/rattle) at commit
 85039c6ca956e3b4fa5d3ab92443ca5730f3dad2, written by noler-projects, under the Apache
 License 2.0.
+
+Verus standard library specifications
+rattle/benchmarks/verus-contracts/tables/ and rattle/benchmarks/verus-contracts/trials/
+compare and translate specifications from Verus (https://github.com/verus-lang/verus) at
+commit ee52eaca819fcd2198b85fc5a058343fb9dff561
+(source/vstd/std_specs/{option,result,slice,vec}.rs), Copyright (c) 2021 The Verus
+Contributors, under the MIT License (rattle/benchmarks/verus-contracts/LICENSE-VERUS).

@@ -1,5 +1,7 @@
 # vulkan
 
+**`cargo rattle` does not build this crate yet** (build it with `rustc`): it loads the Vulkan loader at run time (`FreeLibrary`), which the compiler does not let a program import on Windows.
+
 Zero-dependency SPIR-V 1.0 compute shader emitter and dynamic Vulkan 1.0
 compute launcher (tracking:
 [#41](https://github.com/rattle-foundation/rattle/issues/41),
@@ -37,8 +39,8 @@ kernel has been run ([#264](https://github.com/rattle-foundation/rattle/issues/2
 - Emits SPIR-V 1.0 directly for three compute kernels; it is not yet a
   general Rattle compiler backend.
 - Running the launcher requires a Vulkan 1.0 driver.
-- `Launch: example runs` is marked Works based on one machine (NVIDIA GeForce
-  RTX 5070, Windows); the Linux `libvulkan.so.1` runtime path is untested.
+- The launcher has run on one machine only (NVIDIA GeForce RTX 5070,
+  Windows); the Linux `libvulkan.so.1` runtime path is untested.
 - Verified with Khronos `spirv-val --target-env vulkan1.0` and live execution
   on an NVIDIA GeForce RTX 5070 (Windows). On headless CI without a Vulkan
   driver or `spirv-val`, the runtime tests return early after checking SPIR-V

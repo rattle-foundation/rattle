@@ -45,3 +45,44 @@ descriptors in the child: {"0 1 2 3 "}
 signals: blocked 0000000000000000 ignored 0
 
 descriptors kept: true
+cd "dir é" && env -u T_R T_A="1\"" T_B="2 é" "p é \"q\"\t" "" "a b" "é\n'" "\u{7f}" "<string-with-nul>"
+Command {
+    program: "p é \"q\"\t",
+    args: [
+        "p é \"q\"\t",
+        "",
+        "a b",
+        "é\n\'",
+        "\x7f",
+        "<string-with-nul>",
+    ],
+    env: CommandEnv {
+        clear: false,
+        vars: {
+            "T_A": Some(
+                "1\"",
+            ),
+            "T_B": Some(
+                "2 é",
+            ),
+            "T_R": None,
+        },
+    },
+    cwd: Some(
+        "dir é",
+    ),
+    stdin: Some(
+        MakePipe,
+    ),
+    stdout: Some(
+        Null,
+    ),
+    stderr: Some(
+        Inherit,
+    ),
+    create_pidfd: false,
+}
+CommandArgs { inner: ["", "a b", "é\n\'", "\x7f", "<string-with-nul>"] }
+CommandEnvs { iter: [("T_A", Some("1\"")), ("T_B", Some("2 é")), ("T_R", None)] }
+[("T_B", Some("2"))]
+env -i T_B="2" "x"

@@ -1,0 +1,192 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified (`full_spec`)** Aho-Corasick Multi-Pattern
+//! Automaton Core (`aho_corasick v0.2.0`):
+//! - Automaton state ID bounds & flat DFA `(state, byte)` transition key bijection
+//! - Strict failure-link depth decrease & root-failure termination invariants
+//! - Match span reconstruction, Leftmost-First & Leftmost-Longest tie-breaking
+//! - Pattern length envelope updates, DFA sizing & idempotent ASCII case folding
+
+#![targets("x86_64-linux")]
+
+ghost {
+    from Rattle.aho_corasick.specs use
+        ac_valid_state_id_spec, ac_encode_transition_key_spec,
+        ac_decode_transition_key_spec, ac_failure_depth_decreasing_spec,
+        ac_root_failure_invariant_spec, ac_match_span_valid_spec,
+        ac_leftmost_first_better_spec, ac_leftmost_longest_better_spec,
+        ac_next_non_overlapping_pos_spec, ac_pattern_len_bounds_spec,
+        ac_dfa_table_entries_spec, ac_ascii_fold_lower_spec
+};
+
+#[total]
+pub fn ac_valid_state_id(state: u32, num_states: u32) -> bool
+    ensures { result ≡ ac_valid_state_id_spec state num_states }
+{
+    num_states >= 1 && state < num_states
+}
+
+#[total]
+pub fn ac_encode_transition_key(state: u32, byte: u8) -> Option<u32>
+    ensures { result ≡ ac_encode_transition_key_spec state byte }
+{
+    if state <= 16777215 {
+        Some((state * 256) + (byte as u32))
+    } else {
+        None
+    }
+}
+
+#[total]
+pub fn ac_decode_transition_key(key: u32) -> (u32, u8)
+    ensures { result ≡ ac_decode_transition_key_spec key }
+{
+    (key / 256, (key % 256) as u8)
+}
+
+#[total]
+pub fn ac_failure_depth_decreasing(state_depth: u32, fail_depth: u32) -> bool
+    ensures { result ≡ ac_failure_depth_decreasing_spec state_depth fail_depth }
+{
+    state_depth >= 1 && fail_depth < state_depth
+}
+
+#[total]
+pub fn ac_root_failure_invariant(state: u32, fail_target: u32) -> bool
+    ensures { result ≡ ac_root_failure_invariant_spec state fail_target }
+{
+    if state == 0 { fail_target == 0 } else { true }
+}
+
+#[total]
+pub fn ac_match_span_valid(haystack_len: u32, end_pos: u32, pat_len: u32) -> Option<(u32, u32)>
+    ensures { result ≡ ac_match_span_valid_spec haystack_len end_pos pat_len }
+{
+    if pat_len >= 1 && pat_len <= end_pos && end_pos <= haystack_len {
+        Some((end_pos - pat_len, end_pos))
+    } else {
+        None
+    }
+}
+
+#[total]
+pub fn ac_leftmost_first_better(s1: u32, p1: u32, s2: u32, p2: u32) -> bool
+    ensures { result ≡ ac_leftmost_first_better_spec s1 p1 s2 p2 }
+{
+    s1 < s2 || (s1 == s2 && p1 < p2)
+}
+
+#[total]
+pub fn ac_leftmost_longest_better(s1: u32, e1: u32, s2: u32, e2: u32) -> bool
+    ensures { result ≡ ac_leftmost_longest_better_spec s1 e1 s2 e2 }
+{
+    s1 < s2 || (s1 == s2 && e2 < e1)
+}
+
+#[total]
+pub fn ac_next_non_overlapping_pos(match_end: u32, haystack_len: u32) -> Option<u32>
+    ensures { result ≡ ac_next_non_overlapping_pos_spec match_end haystack_len }
+{
+    if match_end <= haystack_len {
+        Some(match_end)
+    } else {
+        None
+    }
+}
+
+#[total]
+pub fn ac_pattern_len_bounds(
+    min_len: u32,
+    max_len: u32,
+    pat_len: u32,
+) -> Option<(u32, u32, bool)>
+    ensures { result ≡ ac_pattern_len_bounds_spec min_len max_len pat_len }
+{
+    if min_len >= 1 && min_len <= max_len && pat_len >= 1 {
+        if pat_len < min_len {
+            Some((pat_len, max_len, true))
+        } else if pat_len > max_len {
+            Some((min_len, pat_len, true))
+        } else {
+            Some((min_len, max_len, false))
+        }
+    } else {
+        None
+    }
+}
+
+#[total]
+pub fn ac_dfa_table_entries(num_states: u32) -> Option<u32>
+    ensures { result ≡ ac_dfa_table_entries_spec num_states }
+{
+    if num_states >= 1 && num_states <= 65536 {
+        Some(num_states * 256)
+    } else {
+        None
+    }
+}
+
+#[total]
+pub fn ac_ascii_fold_lower(b: u8) -> u8
+    ensures { result ≡ ac_ascii_fold_lower_spec b }
+{
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+#[test]
+#[unconfined]
+pub fn test_ac_state_and_transition_codec() {
+    assert!(ac_valid_state_id(0, 10));
+    assert!(!ac_valid_state_id(10, 10));
+    assert!(!ac_valid_state_id(0, 0));
+    assert_eq!(ac_encode_transition_key(5, 97), Some(1377));
+    assert_eq!(ac_decode_transition_key(1377), (5, 97));
+    assert!(ac_encode_transition_key(16777216, 0).is_none());
+}
+
+#[test]
+#[unconfined]
+pub fn test_ac_failure_invariants() {
+    assert!(ac_failure_depth_decreasing(3, 2));
+    assert!(!ac_failure_depth_decreasing(3, 3));
+    assert!(!ac_failure_depth_decreasing(0, 0));
+    assert!(ac_root_failure_invariant(0, 0));
+    assert!(!ac_root_failure_invariant(0, 1));
+    assert!(ac_root_failure_invariant(2, 1));
+}
+
+#[test]
+#[unconfined]
+pub fn test_ac_match_spans_and_tiebreakers() {
+    assert_eq!(ac_match_span_valid(20, 10, 4), Some((6, 10)));
+    assert!(ac_match_span_valid(20, 3, 4).is_none());
+    assert!(ac_leftmost_first_better(2, 5, 3, 0));
+    assert!(ac_leftmost_first_better(2, 1, 2, 3));
+    assert!(!ac_leftmost_first_better(2, 3, 2, 1));
+    assert!(ac_leftmost_longest_better(2, 8, 2, 5));
+    assert!(!ac_leftmost_longest_better(2, 5, 2, 8));
+}
+
+#[test]
+#[unconfined]
+pub fn test_ac_non_overlapping_and_envelope() {
+    assert_eq!(ac_next_non_overlapping_pos(12, 20), Some(12));
+    assert!(ac_next_non_overlapping_pos(21, 20).is_none());
+    assert_eq!(ac_pattern_len_bounds(3, 8, 2), Some((2, 8, true)));
+    assert_eq!(ac_pattern_len_bounds(3, 8, 5), Some((3, 8, false)));
+    assert_eq!(ac_pattern_len_bounds(3, 8, 12), Some((3, 12, true)));
+    assert!(ac_pattern_len_bounds(5, 3, 4).is_none());
+}
+
+#[test]
+#[unconfined]
+pub fn test_ac_dfa_sizing_and_ascii_fold() {
+    assert_eq!(ac_dfa_table_entries(16), Some(4096));
+    assert!(ac_dfa_table_entries(0).is_none());
+    assert!(ac_dfa_table_entries(65537).is_none());
+    assert_eq!(ac_ascii_fold_lower(65), 97);
+    assert_eq!(ac_ascii_fold_lower(90), 122);
+    assert_eq!(ac_ascii_fold_lower(97), 97);
+    assert_eq!(ac_ascii_fold_lower(48), 48);
+}

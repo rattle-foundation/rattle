@@ -51,10 +51,15 @@ IsValueOf int value =
 abbrev pub tag_type : Definition → IntTy
 tag_type it = get_or it.tag IntTy.Isize
 
+-- Under `repr(C)` the tag is C's `int`, but a discriminant is still written as an `isize`.
+abbrev pub discriminant_type : Definition → IntTy
+discriminant_type it = cond it.has_c_tag IntTy.Isize (tag_type it)
+
 mod _ (table : Table) (it : Definition) (variant : ℕ) where
   abbrev pub counted_from : (written : ℕ × Ty) → Option ℤ
   counted_from written = elim (node_at table written.1).head [
-    | Head.Number bits ↦ Some (value_of (tag_type it) bits +ℤ pos (variant - written.0))
+    | Head.Number bits ↦
+        Some (value_of (discriminant_type it) bits +ℤ pos (variant - written.0))
     | _ ↦ None
   ]
 

@@ -1914,6 +1914,11 @@ impl Term {
         &self.nodes[id.0 as usize]
     }
 
+    /// Whether the display of a [`Node::Proj`] leaves out its label, as that of a parent whose fields are open.
+    pub fn leaves_out_label(&self, id: NodeId) -> bool {
+        matches!(self.node(id), Node::Proj(..)) && self.is_quiet(Syntax::Surface, id)
+    }
+
     /// Every node of the term, in no order that means anything.
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
         self.nodes.iter()

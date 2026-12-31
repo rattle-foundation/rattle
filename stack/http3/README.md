@@ -4,6 +4,46 @@ HTTP/3 for the Rattle back end. So far its two ends and one part between them: t
 
 All code here is pure (no sockets, no clocks, no threads, no `unsafe`, only the standard library, [`crypto`](../crypto/README.md) and the Huffman code of [`http2`](../http2/README.md)) so it can be verified in AnTT when moved from `.rs` to `.rt`. Today it is tested, not proved.
 
+## A first number
+
+QUIC, under HTTP/3, writes its numbers in 1, 2, 4 or 8 bytes. This crate has the parts of HTTP/3 but not a connection, so it serves nothing yet. With `cargo rattle` installed, take the source of `http3`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/http3
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use http3::quic::varint;
+
+#[unconfined]
+fn main() {
+    let mut bytes = Vec::new();
+    for number in [37, 15293] {
+        if varint::write(number, &mut bytes).is_err() {
+            return println!("too large");
+        }
+    }
+    let mut reader = varint::Reader::new(&bytes);
+    println!("{} bytes: {:?} {:?}", bytes.len(), reader.varint(), reader.varint());
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+3 bytes: Some(37) Some(15293)
+```
+
 ## Current scope: packets
 
 | Module | What it does |

@@ -1,0 +1,27 @@
+#![dialect(Rust)]
+
+use std::env;
+use std::io::{self, BufRead};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let Some(pattern) = args.first() else {
+        eprintln!("usage: find PATTERN [-n]");
+        return ExitCode::from(2);
+    };
+    let numbered = args.iter().any(|a| a == "-n");
+    let mut found = 0;
+    for (number, line) in io::stdin().lock().lines().enumerate() {
+        let line = line.expect("read");
+        if line.contains(pattern.as_str()) {
+            found += 1;
+            if numbered {
+                println!("{}:{line}", number + 1);
+            } else {
+                println!("{line}");
+            }
+        }
+    }
+    if found == 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}

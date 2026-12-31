@@ -1,0 +1,52 @@
+use std::marker::Model;
+
+#[derive(Drop)]
+pub struct Counter {
+    value: u32,
+    limit: u32,
+    ghost within: { value ≤ limit },
+}
+
+impl Model for Counter {
+    ghost Value = { ℕ × ℕ };
+    ghost Counter = { λ value limit. (value, limit) };
+}
+
+impl Counter {
+    #[total]
+    pub fn new(limit: u32) -> Counter
+        ensures { result ≡ (0 , limit) }
+    {
+        Counter { value: 0, limit }
+    }
+
+    #[total]
+    pub fn step(&mut self) -> bool
+        ensures kept { self.new.1 ≡ self.old.1 }
+        ensures moved { result ≡ true → self.new.0 ≡ self.old.0 + 1 }
+        ensures full { result ≡ false → self.new.0 ≡ self.old.0 }
+    {
+        if self.value < self.limit {
+            self.value += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[total]
+    pub fn left(&self) -> u32
+        ensures { result ≡ self.now.1 - self.now.0 }
+    {
+        self.limit - self.value
+    }
+}
+
+#[unconfined]
+fn main() {
+    let mut counter = Counter::new(2);
+    let a = counter.step();
+    let b = counter.step();
+    let c = counter.step();
+    println!("{} {} {} {}", a, b, c, counter.left());
+}

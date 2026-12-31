@@ -1,0 +1,28 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.limiter.specs use Calm, Upto, recent, within
+from Rattle.limiter.types use LIMIT, WINDOW
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌++◌, cond, leb, ltb, ◌≡◌, ◌≤◌, ◌⊎◌, inl, inr, ⊤
+from std.Path use refl
+
+pub within-push : (start time : ℕ) (log : List ℕ)
+  → within start (log ++ [ time ]) ≡ within start log + within start [ time ]
+within-push start time [] = omega
+within-push start time (t ∷ rest) = grind (within-push start time rest)
+
+-- A window that reaches `time` holds no more of the earlier requests than `recent` counts.
+pub within-recent : (start time : ℕ) (log : List ℕ) → Upto time log → time < start + WINDOW
+  → within start log ≤ recent time log
+within-recent start time [] _ _ = omega
+within-recent start time (t ∷ rest) upto near = grind (within-recent start time rest upto.1 near)
+
+pub calm-push : (log : List ℕ) (time : ℕ) → Calm log → Upto time log → recent time log < LIMIT
+  → Calm (log ++ [ time ])
+calm-push log time calm upto room start =
+  let split = within-push start time log in
+  let cases : (time < start + WINDOW) ⊎ (start + WINDOW ≤ time) = omega in
+  elim cases [
+    inl near ↦ grind (split, within-recent start time log upto near)
+  | inr far ↦ grind (split, calm start) ]
+
+pub ruleset default_tactic = (auto, calm-push)

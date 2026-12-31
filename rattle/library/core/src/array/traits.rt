@@ -1,4 +1,5 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
 //! Making, hashing and indexing arrays.
@@ -85,6 +86,7 @@ impl<'a, T, const N: usize> TryFrom<&'a mut [T]> for &'a mut [T; N] {
     ghost try_from_gives = {
         λ items result. elim result [
           | Ok it ↦ (it.old ≡ items.old) × (length it.old ≡ N)
+              × (length it.new ≡ N → items.new ≡ it.new)
           | Err _ ↦ (length items.old ≢ N) × (items.new ≡ items.old)
         ]
     };
@@ -103,20 +105,31 @@ impl<T: Hash, const N: usize> Hash for [T; N] {
     }
 }
 
-// ---- These only meet bounds. `array[index]` is built in.
+// ---- Calls through the traits. `array[index]` is built in.
 
 impl<T, const N: usize> Index<usize> for [T; N] {
     type Output = T;
 
-    #[partial]
-    fn index(&self, index: usize) -> &T {
+    ghost index_gives = { specs.slice.HasAt };
+
+    fn index(&self, index: usize) -> &T
+        total_if { ⊤ }
+        panics_only_if { N ≤ index }
+    {
         checked_index(self, index)
     }
 }
 
 impl<T, const N: usize> IndexMut<usize> for [T; N] {
-    #[partial]
-    fn index_mut(&mut self, index: usize) -> &mut T {
+    ghost index_mut_gives = {
+        λ before index found last after.
+            specs.slice.HasAt before index found × (after ≡ specs.slice.set before index last)
+    };
+
+    fn index_mut(&mut self, index: usize) -> &mut T
+        total_if { ⊤ }
+        panics_only_if { N ≤ index }
+    {
         checked_index_mut(self, index)
     }
 }

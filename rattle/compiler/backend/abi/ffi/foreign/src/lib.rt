@@ -39,6 +39,9 @@ pub enum Refusal {
     Parameter(usize),
     Result,
     Generic,
+    /// An `extern "win64"` function returns a 128-bit integer, which C gives back in a vector register.
+    /// No adapter reads or writes one yet.
+    WideResult,
 }
 
 /// Any item but a function at the border passes. It doesn't look inside structs.

@@ -86,3 +86,14 @@ pub(crate) fn in_page_event<T>(handle: impl FnOnce() -> T) -> T {
 pub(crate) fn take() -> Vec<String> {
     QUEUE.take()
 }
+
+impl std::fmt::Display for ScriptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScriptError::BadChannel(_) => f.write_str("the channel name is not valid"),
+            ScriptError::NoPage => f.write_str("no browser runs this app"),
+        }
+    }
+}
+
+impl std::error::Error for ScriptError {}

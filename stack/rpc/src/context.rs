@@ -25,6 +25,14 @@ const RESERVED: [&str; 5] = ["content-type", "content-length", "transfer-encodin
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BadStatus(pub u16);
 
+impl std::fmt::Display for BadStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "an answer cannot have the status {}", self.0)
+    }
+}
+
+impl std::error::Error for BadStatus {}
+
 pub struct Context<'a> {
     call: &'a Call<'a>,
     cookies: Cookies,

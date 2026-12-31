@@ -236,3 +236,28 @@ fn name_constraints_say_whether_they_were_critical() {
     let plain = Certificate::parse(leak(Parts::new().build())).unwrap().extensions;
     assert!(plain.name_constraints.is_none() && !plain.name_constraints_critical);
 }
+
+/// The value that `openssl req -addext 'nameConstraints=permitted;DNS:example.com,excluded;IP:10.0.0.0/255.0.0.0'`
+/// (OpenSSL 3.5.5) puts into the extension, as a trust anchor keeps it.
+#[test]
+fn name_constraints_kept_for_an_anchor_are_read_again() {
+    use crate::extensions::{name_constraints_of_value as read, MAX_NAMES};
+    let openssl = [
+        0x30, 0x1F, 0xA0, 0x0F, 0x30, 0x0D, 0x82, 0x0B, b'e', b'x', b'a', b'm', b'p', b'l', b'e', b'.', b'c', b'o', b'm',
+        0xA1, 0x0C, 0x30, 0x0A, 0x87, 0x08, 10, 0, 0, 0, 255, 0, 0, 0,
+    ];
+    let c = read(&openssl).unwrap();
+    assert_eq!(c.permitted, vec![GeneralName::DnsName(b"example.com")]);
+    assert_eq!(c.excluded, vec![GeneralName::IpAddress(&[10, 0, 0, 0, 255, 0, 0, 0])]);
+    // Neither list.
+    assert_eq!(read(&[0x30, 0x00]).unwrap_err(), Error::BadExtension);
+    // A byte after the SEQUENCE, a cut value, nothing at all, and more names than are kept.
+    let mut longer = openssl.to_vec();
+    longer.push(0);
+    assert_eq!(read(&longer).unwrap_err(), Error::TrailingData);
+    assert_eq!(read(&openssl[..openssl.len() - 1]).unwrap_err(), Error::Truncated);
+    assert_eq!(read(&[]).unwrap_err(), Error::Truncated);
+    let many = |n: usize| seq(&[&tlv(0xA0, &subtree(&dns("a.example")).repeat(n))]);
+    assert_eq!(read(&many(MAX_NAMES)).unwrap().permitted.len(), MAX_NAMES);
+    assert_eq!(read(&many(MAX_NAMES + 1)).unwrap_err(), Error::TooLarge);
+}

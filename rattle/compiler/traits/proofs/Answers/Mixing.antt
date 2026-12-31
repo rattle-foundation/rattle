@@ -170,6 +170,14 @@ pub mixing-impl-Solver-a-mixing_within-loop-walk-preserved :
     goal.mixing-impl-Solver-a-mixing_within-loop-walk-preserved-goal
 mixing-impl-Solver-a-mixing_within-loop-walk-preserved known = grind (usual, common_steps)
 
+pub mixing-impl-Solver-a-knows_own_nth-loop-id-preserved :
+    goal.mixing-impl-Solver-a-knows_own_nth-loop-id-preserved-goal
+mixing-impl-Solver-a-knows_own_nth-loop-id-preserved known =
+    let id-loop = known.loop-id.invariant in
+    let id-steps : known.loop-id.id-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    loops.counted_step id-loop id-steps grind_qf
+
 pub mixing-impl-Solver-a-own_skipped_within-loop-walk-preserved :
     goal.mixing-impl-Solver-a-own_skipped_within-loop-walk-preserved-goal
 mixing-impl-Solver-a-own_skipped_within-loop-walk-preserved known = grind (usual, common_steps)

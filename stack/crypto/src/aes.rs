@@ -7,9 +7,10 @@
 //! 4 blocks is held as 8 words of 64 bits, word `b` holding bit `b` of each of the 64 state bytes. Every
 //! step is then a fixed list of AND, XOR and shifts on whole words, the same for any input.
 //!
-//! * **State layout.** Lane `16 * block + 4 * column + row` of a word is one byte of one block, the order
-//!   in which FIPS 197 section 3.4 reads the 16 input bytes. ShiftRows is then a fixed rearrangement of
-//!   the bits inside each group of 16 lanes, and MixColumns a rotation inside each group of 4.
+//! * **State layout.** Byte `4 * column + row` of block `block` (FIPS 197 section 3.4 reads the 16 input
+//!   bytes down the columns) is in lane `16 * row + 4 * column + block` of a word, so a row of the 4 states
+//!   is 16 lanes next to each other. ShiftRows is then a fixed rearrangement of the bits inside each group
+//!   of 16 lanes, and MixColumns takes the next row by a rotation of the whole word.
 //! * **SubBytes** (section 5.1.1) is the circuit of Boyar and Peralta for the S-box, 115 gates of AND and XOR
 //!   on all 64 lanes at once (ePrint 2009/191). No line of it can be read against the standard, so all of it
 //!   is: the proof and a test compare it with the S-box of the standard for each of the 256 bytes.
@@ -35,7 +36,7 @@ const fn row_mask(r: usize, from: usize, to: usize) -> u64 {
     while block < 4 {
         let mut column = from;
         while column < to {
-            mask |= 1u64 << (16 * block + 4 * column + r);
+            mask |= 1u64 << (16 * r + 4 * column + block);
             column += 1;
         }
         block += 1;
@@ -52,6 +53,7 @@ type Planes = [u64; 8];
 /// SubBytes on all 64 lanes (FIPS 197 section 5.1.1): the inverse in GF(2^8) and the affine map, as the circuit of 115 gates
 /// that Boyar and Peralta found (ePrint 2009/191, with the names of the paper, whose bit 0 is the top one). The proof checks
 /// it against the S-box of the standard for all 256 bytes.
+#[inline(always)]
 fn sub_bytes(q: &mut Planes) {
     let x0 = q[7];
     let x1 = q[6];
@@ -189,21 +191,22 @@ fn sub_bytes(q: &mut Planes) {
     q[7] = s0;
 }
 
-/// The lanes of row 0 (0 to 3) in every block: lane `16 * block + 4 * column + row`.
-const ROW0: u64 = 0x1111_1111_1111_1111;
+/// Row 0 in all 4 columns of every block: the lane of a byte is `16 * row + 4 * column + block`.
+const ROW0: u64 = 0x0000_0000_0000_ffff;
 /// Row 1, columns 0 to 2, and column 3.
-const ROW1_STAY: u64 = 0x0222_0222_0222_0222;
-const ROW1_WRAP: u64 = 0x2000_2000_2000_2000;
+const ROW1_STAY: u64 = 0x0000_0000_0fff_0000;
+const ROW1_WRAP: u64 = 0x0000_0000_f000_0000;
 /// Row 2, columns 0 and 1, and columns 2 and 3.
-const ROW2_STAY: u64 = 0x0044_0044_0044_0044;
-const ROW2_WRAP: u64 = 0x4400_4400_4400_4400;
+const ROW2_STAY: u64 = 0x0000_00ff_0000_0000;
+const ROW2_WRAP: u64 = 0x0000_ff00_0000_0000;
 /// Row 3, column 0, and columns 1 to 3.
-const ROW3_STAY: u64 = 0x0008_0008_0008_0008;
-const ROW3_WRAP: u64 = 0x8880_8880_8880_8880;
+const ROW3_STAY: u64 = 0x000f_0000_0000_0000;
+const ROW3_WRAP: u64 = 0xfff0_0000_0000_0000;
 
 /// ShiftRows (section 5.1.2): row `r` of the state moves left by `r` columns, so the byte of column `c`
 /// comes from column `c + r`, wrapping. A column `4 * r` lanes up is a shift right by `4 * r`; the
 /// columns that wrap come from `16 - 4 * r` lanes down.
+#[inline(always)]
 fn shift_rows(q: &mut Planes) {
     let mut i = 0usize;
     while i < 8 {
@@ -217,76 +220,84 @@ fn shift_rows(q: &mut Planes) {
     }
 }
 
-/// Swaps the bit at row `m`, column `b` of an 8 by 8 bit matrix (bit `8 * m + b`) with the one at row
-/// `b`, column `m`. It is its own inverse.
-fn transpose8(x: u64) -> u64 {
-    let t = (x ^ (x >> 7)) & 0x00aa_00aa_00aa_00aa;
-    let x = x ^ t ^ (t << 7);
-    let t = (x ^ (x >> 14)) & 0x0000_cccc_0000_cccc;
-    let x = x ^ t ^ (t << 14);
-    let t = (x ^ (x >> 28)) & 0x0000_0000_f0f0_f0f0;
-    x ^ t ^ (t << 28)
+/// Exchanges the bits of `b` at `mask` with those `shift` places higher in `a`.
+#[inline(always)]
+fn swap_bits(a: u64, b: u64, shift: u32, mask: u64) -> (u64, u64) {
+    let t = ((a >> shift) ^ b) & mask;
+    (a ^ (t << shift), b ^ t)
 }
 
-/// 64 bytes into planes: lane `j` of word `b` is bit `b` of byte `j`.
+/// Bit `8 * m + b` of word `n` and bit `8 * m + n` of word `b` change places.
+#[inline(always)]
+fn ortho(q: &mut Planes) {
+    let (a, b) = swap_bits(q[0], q[1], 1, 0x5555_5555_5555_5555);
+    let (c, d) = swap_bits(q[2], q[3], 1, 0x5555_5555_5555_5555);
+    let (e, f) = swap_bits(q[4], q[5], 1, 0x5555_5555_5555_5555);
+    let (g, h) = swap_bits(q[6], q[7], 1, 0x5555_5555_5555_5555);
+    let (a, c) = swap_bits(a, c, 2, 0x3333_3333_3333_3333);
+    let (b, d) = swap_bits(b, d, 2, 0x3333_3333_3333_3333);
+    let (e, g) = swap_bits(e, g, 2, 0x3333_3333_3333_3333);
+    let (f, h) = swap_bits(f, h, 2, 0x3333_3333_3333_3333);
+    let (a, e) = swap_bits(a, e, 4, 0x0f0f_0f0f_0f0f_0f0f);
+    let (b, f) = swap_bits(b, f, 4, 0x0f0f_0f0f_0f0f_0f0f);
+    let (c, g) = swap_bits(c, g, 4, 0x0f0f_0f0f_0f0f_0f0f);
+    let (d, h) = swap_bits(d, h, 4, 0x0f0f_0f0f_0f0f_0f0f);
+    *q = [a, b, c, d, e, f, g, h];
+}
+
+/// Four blocks into planes: bit `16 * row + 4 * column + block` of plane `b` is bit `b` of that byte, so that a row of
+/// the four states is 16 bits next to each other.
+#[inline(always)]
 fn to_planes(bytes: &[u8; 64]) -> Planes {
     let mut q = [0u64; 8];
-    let mut k = 0usize;
-    while k < 8 {
+    let mut n = 0usize;
+    while n < 8 {
         let mut x = 0u64;
-        let mut r = 0usize;
-        while r < 8 {
-            x |= (bytes[8 * k + r] as u64) << (8 * r);
-            r += 1;
+        let mut m = 0usize;
+        while m < 8 {
+            let j = 8 * m + n;
+            x |= (bytes[16 * (j % 4) + 4 * (j / 4 % 4) + j / 16] as u64) << (8 * m);
+            m += 1;
         }
-        let t = transpose8(x);
-        let mut b = 0usize;
-        while b < 8 {
-            q[b] |= ((t >> (8 * b)) & 0xff) << (8 * k);
-            b += 1;
-        }
-        k += 1;
+        q[n] = x;
+        n += 1;
     }
+    ortho(&mut q);
     q
 }
 
 /// The inverse of [`to_planes`].
+#[inline(always)]
 fn from_planes(q: &Planes) -> [u8; 64] {
+    let mut words = *q;
+    ortho(&mut words);
     let mut bytes = [0u8; 64];
-    let mut k = 0usize;
-    while k < 8 {
-        let mut t = 0u64;
-        let mut b = 0usize;
-        while b < 8 {
-            t |= ((q[b] >> (8 * k)) & 0xff) << (8 * b);
-            b += 1;
+    let mut n = 0usize;
+    while n < 8 {
+        let mut m = 0usize;
+        while m < 8 {
+            let j = 8 * m + n;
+            bytes[16 * (j % 4) + 4 * (j / 4 % 4) + j / 16] = ((words[n] >> (8 * m)) & 0xff) as u8;
+            m += 1;
         }
-        let o = transpose8(t);
-        let mut r = 0usize;
-        while r < 8 {
-            bytes[8 * k + r] = ((o >> (8 * r)) & 0xff) as u8;
-            r += 1;
-        }
-        k += 1;
+        n += 1;
     }
     bytes
 }
 
-/// The value of the next row down inside each column (a rotation of every group of 4 lanes).
+/// The value of the next row down in the same column: the rows are 16 lanes apart, so this rotates the whole word.
 fn rotate_rows_1(x: u64) -> u64 {
-    ((x >> 1) & 0x7777_7777_7777_7777) | ((x << 3) & 0x8888_8888_8888_8888)
+    (x >> 16) | (x << 48)
 }
 
 fn rotate_rows_2(x: u64) -> u64 {
-    ((x >> 2) & 0x3333_3333_3333_3333) | ((x << 2) & 0xcccc_cccc_cccc_cccc)
-}
-
-fn rotate_rows_3(x: u64) -> u64 {
-    ((x << 1) & 0xeeee_eeee_eeee_eeee) | ((x >> 3) & 0x1111_1111_1111_1111)
+    (x >> 32) | (x << 32)
 }
 
 /// MixColumns (section 5.1.3). Row `r` of a column becomes
 /// `2 * a_r ^ 3 * a_(r+1) ^ a_(r+2) ^ a_(r+3)`, which is `2 * (a_r ^ a_(r+1)) ^ a_(r+1) ^ a_(r+2) ^ a_(r+3)`.
+/// The last two are `a_r ^ a_(r+1)` of two rows down, so one rotation gives both.
+#[inline(always)]
 fn mix_columns(q: &mut Planes) {
     let x0 = q[0];
     let x1 = q[1];
@@ -312,14 +323,14 @@ fn mix_columns(q: &mut Planes) {
     let t5 = x5 ^ n5;
     let t6 = x6 ^ n6;
     let t7 = x7 ^ n7;
-    let r0 = n0 ^ rotate_rows_2(x0) ^ rotate_rows_3(x0);
-    let r1 = n1 ^ rotate_rows_2(x1) ^ rotate_rows_3(x1);
-    let r2 = n2 ^ rotate_rows_2(x2) ^ rotate_rows_3(x2);
-    let r3 = n3 ^ rotate_rows_2(x3) ^ rotate_rows_3(x3);
-    let r4 = n4 ^ rotate_rows_2(x4) ^ rotate_rows_3(x4);
-    let r5 = n5 ^ rotate_rows_2(x5) ^ rotate_rows_3(x5);
-    let r6 = n6 ^ rotate_rows_2(x6) ^ rotate_rows_3(x6);
-    let r7 = n7 ^ rotate_rows_2(x7) ^ rotate_rows_3(x7);
+    let r0 = n0 ^ rotate_rows_2(t0);
+    let r1 = n1 ^ rotate_rows_2(t1);
+    let r2 = n2 ^ rotate_rows_2(t2);
+    let r3 = n3 ^ rotate_rows_2(t3);
+    let r4 = n4 ^ rotate_rows_2(t4);
+    let r5 = n5 ^ rotate_rows_2(t5);
+    let r6 = n6 ^ rotate_rows_2(t6);
+    let r7 = n7 ^ rotate_rows_2(t7);
     // Multiplication by 2 (xtime): shift the bits up, and fold the top bit in as 0x1b.
     q[0] = t7 ^ r0;
     q[1] = t0 ^ t7 ^ r1;
@@ -332,6 +343,7 @@ fn mix_columns(q: &mut Planes) {
 }
 
 /// AddRoundKey (section 5.1.4): the round key goes into all four states at once, because it is in all four slots.
+#[inline(always)]
 fn add_round_key(q: &mut Planes, key: &Planes) {
     let mut i = 0usize;
     while i < 8 {
@@ -619,25 +631,36 @@ mod tests {
     }
 
     #[test]
-    fn the_packing_and_the_bit_transpose_undo_each_other() {
+    fn the_conversion_to_planes_and_back_gives_the_bytes() {
         for seed in 0..50 {
             let data: [u8; 64] = bytes(seed, 64).try_into().unwrap();
             assert_eq!(from_planes(&to_planes(&data)), data);
         }
-        // Lane j of word b is bit b of byte j.
+        // Lane `16 * row + 4 * column + block` of word b is bit b of that byte.
         let data: [u8; 64] = bytes(7, 64).try_into().unwrap();
         let q = to_planes(&data);
-        for j in 0..64 {
-            for b in 0..8 {
-                assert_eq!((q[b] >> j) & 1, ((data[j] >> b) & 1) as u64, "lane {j} bit {b}");
+        for block in 0..4 {
+            for column in 0..4 {
+                for row in 0..4 {
+                    for b in 0..8 {
+                        let byte = data[16 * block + 4 * column + row];
+                        let lane = 16 * row + 4 * column + block;
+                        assert_eq!((q[b] >> lane) & 1, ((byte >> b) & 1) as u64, "byte {byte:#04x} lane {lane} bit {b}");
+                    }
+                }
             }
         }
-        for seed in 0..50u64 {
-            let x = u64::from_le_bytes(bytes(seed, 8).try_into().unwrap());
-            let t = transpose8(x);
-            for m in 0..8 {
+        // Bit `8 * m + b` of word n and bit `8 * m + n` of word b change places.
+        let mut words = [0u64; 8];
+        for (n, word) in words.iter_mut().enumerate() {
+            *word = u64::from_le_bytes(bytes(n as u64, 8).try_into().unwrap());
+        }
+        let mut turned = words;
+        ortho(&mut turned);
+        for m in 0..8 {
+            for n in 0..8 {
                 for b in 0..8 {
-                    assert_eq!((t >> (8 * b + m)) & 1, (x >> (8 * m + b)) & 1);
+                    assert_eq!((turned[b] >> (8 * m + n)) & 1, (words[n] >> (8 * m + b)) & 1);
                 }
             }
         }

@@ -63,18 +63,60 @@ impl Drop for Ready {
     }
 }
 
+/// One non-blocking socket call that `retry` makes until it need not wait. A trait and not a closure: the compiler
+/// cannot yet prove a program over a crate whose `async fn` bounded by `Fn` is waited for in another of its own.
+trait Operation {
+    type Done;
+    fn attempt(&mut self) -> io::Result<Self::Done>;
+}
+
+struct Accept<'a>(&'a std::net::TcpListener);
+
+impl Operation for Accept<'_> {
+    type Done = (std::net::TcpStream, SocketAddr);
+    fn attempt(&mut self) -> io::Result<Self::Done> {
+        accept_now(self.0)
+    }
+}
+
+struct Receive<'a, S>(&'a S, &'a mut [u8]);
+
+impl<'a, S> Operation for Receive<'a, S>
+where
+    &'a S: Read,
+{
+    type Done = usize;
+    fn attempt(&mut self) -> io::Result<usize> {
+        let mut stream = self.0;
+        stream.read(self.1)
+    }
+}
+
+struct Transmit<'a, S>(&'a S, &'a [u8]);
+
+impl<'a, S> Operation for Transmit<'a, S>
+where
+    &'a S: Write,
+{
+    type Done = usize;
+    fn attempt(&mut self) -> io::Result<usize> {
+        let mut stream = self.0;
+        stream.write(self.1)
+    }
+}
+
 /// Runs `op` until it does not block, waiting for `interest` between tries.
 /// With a socket that is always ready, `op` never blocks and the task would
 /// never wait: after some operations it lets the timers and the other tasks go
 /// on, before `op`, so that a `timeout` which ends it there loses no bytes.
-async fn retry<T>(fd: Raw, interest: Interest, mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+async fn retry<O: Operation>(fd: Raw, interest: Interest, mut op: O) -> io::Result<O::Done> {
     let mut may_operate = true;
     with_current(|core| may_operate = core.may_operate());
     if !may_operate {
         yield_now().await;
     }
     loop {
-        match op() {
+        match op.attempt() {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 Ready { fd, interest, key: None }.await;
             }
@@ -132,7 +174,7 @@ impl TcpListener {
 
     /// The next connection, once one arrives.
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
-        let (stream, peer) = retry(raw(&self.inner), Interest::Read, || accept_now(&self.inner)).await?;
+        let (stream, peer) = retry(raw(&self.inner), Interest::Read, Accept(&self.inner)).await?;
         stream.set_nonblocking(true)?;
         Ok((TcpStream { inner: stream }, peer))
     }
@@ -206,7 +248,7 @@ impl TcpStream {
     /// Reads what has arrived, waiting until something has; `Ok(0)` at
     /// the end of the stream.
     pub async fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        retry(raw(&self.inner), Interest::Read, || (&self.inner).read(buffer)).await
+        retry(raw(&self.inner), Interest::Read, Receive(&self.inner, buffer)).await
     }
 
     /// Fills `buffer`, or fails with `UnexpectedEof`.
@@ -234,7 +276,7 @@ impl TcpStream {
 
     /// Writes what the socket takes now, waiting until it takes something.
     pub async fn write(&self, bytes: &[u8]) -> io::Result<usize> {
-        retry(raw(&self.inner), Interest::Write, || (&self.inner).write(bytes)).await
+        retry(raw(&self.inner), Interest::Write, Transmit(&self.inner, bytes)).await
     }
 
     /// Writes all of `bytes`.
@@ -251,5 +293,18 @@ impl TcpStream {
     /// Shuts down reading, writing or both; does not block.
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         self.inner.shutdown(how)
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) struct TestSocket(pub(crate) std::os::unix::net::UnixStream);
+
+#[cfg(all(test, unix))]
+impl TestSocket {
+    pub(crate) async fn read(&self, bytes: &mut [u8]) -> io::Result<usize> {
+        retry(raw(&self.0), Interest::Read, Receive(&self.0, bytes)).await
+    }
+    pub(crate) async fn write(&self, bytes: &[u8]) -> io::Result<usize> {
+        retry(raw(&self.0), Interest::Write, Transmit(&self.0, bytes)).await
     }
 }

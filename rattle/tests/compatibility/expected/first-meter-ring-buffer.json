@@ -1,0 +1,75 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "meter_ring_buffer": {
+   "meter_ring_buffer": [
+    "Reading-impl-Drop-drop",
+    "RingBuffer-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Measure-for-Reading-amount",
+    "impl-RingBuffer-T-2-average",
+    "impl-RingBuffer-T-2-average-closure-1",
+    "impl-RingBuffer-T-2-average-closure-1-FnMut",
+    "impl-RingBuffer-T-2-average-closure-1-FnMut-call_mut",
+    "impl-RingBuffer-T-2-peak",
+    "impl-RingBuffer-T-2-peak-closure-1",
+    "impl-RingBuffer-T-2-peak-closure-1-FnMut",
+    "impl-RingBuffer-T-2-peak-closure-1-FnMut-call_mut",
+    "impl-RingBuffer-T-new",
+    "impl-RingBuffer-T-newest",
+    "impl-RingBuffer-T-push",
+    "impl-crate-fmt-Debug-for-Reading-fmt",
+    "impl-crate-fmt-Debug-for-Reading-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Reading-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Reading-fmt-string-2",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-11",
+    "main-string-12",
+    "main-string-13",
+    "main-string-14",
+    "main-string-15",
+    "main-string-16",
+    "main-string-17",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`meter_ring_buffer`"
+ ],
+ "proved_run": {
+  "status": -4,
+  "stderr": [
+   "panicked at target/prove/in/meter_ring_buffer/src/main.rt:",
+   "attempt to subtract with overflow"
+  ],
+  "stdout": "Mon:  120 L (+0) ######\n  average 120.0 L, peak on Mon\nTue:  135 L (+15) ######\n  average 127.5 L, peak on Tue\nWed:  135 L (+0) ######\n  average 130.0 L, peak on Wed\nThu:  160 L (+25) ########\n  dropped Reading { day: \"Mon\", liters: 120 }\n  average 143.3 L, peak on Thu\nFri:  182 L (+22) #########\n  dropped Reading { day: \"Tue\", liters: 135 }\n  average 159.0 L, peak on Fri\nSat:  240 L (+58) ############\n  dropped Reading { day: \"Wed\", liters: 135 }\n  average 194.0 L, peak on Sat\n"
+ },
+ "run": {
+  "status": -4,
+  "stderr": [
+   "panicked at src/main.rt:",
+   "attempt to subtract with overflow"
+  ],
+  "stdout": "Mon:  120 L (+0) ######\n  average 120.0 L, peak on Mon\nTue:  135 L (+15) ######\n  average 127.5 L, peak on Tue\nWed:  135 L (+0) ######\n  average 130.0 L, peak on Wed\nThu:  160 L (+25) ########\n  dropped Reading { day: \"Mon\", liters: 120 }\n  average 143.3 L, peak on Thu\nFri:  182 L (+22) #########\n  dropped Reading { day: \"Tue\", liters: 135 }\n  average 159.0 L, peak on Fri\nSat:  240 L (+58) ############\n  dropped Reading { day: \"Wed\", liters: 135 }\n  average 194.0 L, peak on Sat\n"
+ },
+ "source": "ade72efa20460346991626c5ec07ef0fd102e2d3aabde227b521daffb6e148b7"
+}

@@ -1,0 +1,23 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Decides whether a thermostat should leave the heating on after a temperature reading.
+///
+/// The contract in words: the start temperature must be below the stop temperature, or the answer is `None`.
+/// Turn the heating on at or below the start temperature and off at or above the stop temperature. In between,
+/// keep the previous setting so that small changes don't keep switching the heating on and off.
+#[total]
+pub fn heating_on(was_on: bool, temperature: i32, start: i32, stop: i32) -> Option<bool>
+    ensures invalid { stop ≤ℤ start → result ≡ None }
+    ensures cold { start <ℤ stop → temperature ≤ℤ start → result ≡ Some true }
+    ensures warm { start <ℤ stop → stop ≤ℤ temperature → result ≡ Some false }
+    ensures between { start <ℤ temperature → temperature <ℤ stop → result ≡ Some was_on }
+{
+    if start >= stop {
+        None
+    } else if was_on {
+        Some(temperature < stop)
+    } else {
+        Some(temperature <= start)
+    }
+}

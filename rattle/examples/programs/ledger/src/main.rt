@@ -1,0 +1,89 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A ledger of accounts. An account is its place in the list, and holds a balance in cents.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+ghost { from native.List use get_elem? };
+
+/// Moves `amount` from one account to another. Says `true` exactly if both accounts exist and the payer
+/// holds the amount, and `false`, changing nothing, in every other case. Moving money from an account to
+/// itself changes nothing either. The sum of all balances stays what it was.
+#[total]
+pub fn transfer(balances: &mut Vec<u64>, from: usize, to: usize, amount: u64) -> bool
+    requires { specs.total balances.old < 2 ^ 64 }
+    ensures kept { specs.total balances.new ≡ specs.total balances.old }
+    ensures accounts { length balances.new ≡ length balances.old }
+    ensures refused { result ≡ false → balances.new ≡ balances.old }
+    ensures others { (k : ℕ) → k ≢ from → k ≢ to → get_elem? balances.new k ≡ get_elem? balances.old k }
+    ensures payer {
+        (a : ℕ) → result ≡ true → from ≢ to → get_elem? balances.old from ≡ Some a
+            → get_elem? balances.new from ≡ Some (a - amount)
+    }
+    ensures payee {
+        (b : ℕ) → result ≡ true → from ≢ to → get_elem? balances.old to ≡ Some b
+            → get_elem? balances.new to ≡ Some (b + amount)
+    }
+    ensures itself { result ≡ true → from ≡ to → balances.new ≡ balances.old }
+    ensures accepts {
+        (a : ℕ) → get_elem? balances.old from ≡ Some a → amount ≤ a → to < length balances.old → result ≡ true
+    }
+    ensures existing { result ≡ true → (from < length balances.old) × (to < length balances.old) }
+    ensures covered { (a : ℕ) → result ≡ true → get_elem? balances.old from ≡ Some a → amount ≤ a }
+{
+    if from >= balances.len() || to >= balances.len() {
+        return false;
+    }
+    if balances[from] < amount {
+        return false;
+    }
+    balances[from] -= amount;
+    balances[to] += amount;
+    true
+}
+
+#[unconfined]
+fn main() {
+    let mut balances = vec![10_000, 2_500, 0];
+    let orders = [(0, 1, 1_200), (1, 2, 9_000), (2, 0, 0), (1, 1, 500), (0, 7, 1)];
+    for (from, to, amount) in orders {
+        let done = transfer(&mut balances, from, to, amount);
+        println!("{} -> {}: {} {}", from, to, amount, if done { "done" } else { "refused" });
+    }
+    println!("{:?}", balances);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::transfer;
+
+    #[test]
+    fn moves_money() {
+        let mut balances = vec![100, 50];
+        assert!(transfer(&mut balances, 0, 1, 30));
+        assert_eq!(balances, vec![70, 80]);
+    }
+
+    #[test]
+    fn moves_all_that_is_there() {
+        let mut balances = vec![100, 50];
+        assert!(transfer(&mut balances, 1, 0, 50));
+        assert_eq!(balances, vec![150, 0]);
+    }
+
+    #[test]
+    fn refuses_more_than_is_there() {
+        let mut balances = vec![100, 50];
+        assert!(!transfer(&mut balances, 1, 0, 51));
+        assert_eq!(balances, vec![100, 50]);
+    }
+
+    #[test]
+    fn refuses_an_account_that_does_not_exist() {
+        let mut balances = vec![100, 50];
+        assert!(!transfer(&mut balances, 0, 2, 1));
+        assert!(!transfer(&mut balances, 2, 0, 1));
+        assert_eq!(balances, vec![100, 50]);
+    }
+}

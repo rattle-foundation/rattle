@@ -1,0 +1,172 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The rest of the group laws, and the group as one statement. The addition formula gives the same triple with its
+-- arguments swapped; (x, -y) is the inverse of (x, y).
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌%◌
+from Rattle.p256point.specs use
+    P, Triple, affine_of, at_infinity, coordinates, curve_b, fmul, fsub, identity, inverse_of, is_group, is_point,
+    lifted, negative, on_curve, point_add, stands_for_infinity, unit_z
+from Rattle.p256point.crate.proofs.Assoc use xtax, xtay, xtaz
+from Rattle.p256point.crate.proofs.Chord use add-negatives, tax, tay, taz
+from Rattle.p256point.crate.proofs.Closure use add-closed, identity-on
+from Rattle.p256point.crate.proofs.Curved use equal-by-test, normal, same-terms
+from Rattle.p256point.crate.proofs.Group use add-assoc, add-cong, of-infinity, two-infinities, zero-left
+from Rattle.p256point.crate.proofs.Poly use Expr, atom, clean, eval, lit, plus, times
+from Rattle.p256point.crate.proofs.Terms use T, add-small, mul, num, sub, sub-small, var
+from native.Nat use mod-eq_of_lt, mod-lt, mod-mod
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- commutativity
+
+abbrev none : List (List ℕ × List (List ℕ × ℕ))
+none = []
+
+abbrev v-x1 : Expr
+v-x1 = atom (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+
+abbrev v-y1 : Expr
+v-y1 = atom (0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+
+abbrev v-z1 : Expr
+v-z1 = atom (0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+
+abbrev v-x2 : Expr
+v-x2 = atom (0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ [])
+
+abbrev v-y2 : Expr
+v-y2 = atom (0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ [])
+
+abbrev v-z2 : Expr
+v-z2 = atom (0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ [])
+
+abbrev B : Expr
+B = lit curve_b
+
+abbrev X12 : Expr
+X12 = xtax B v-x1 v-y1 v-z1 v-x2 v-y2 v-z2
+
+abbrev X21 : Expr
+X21 = xtax B v-x2 v-y2 v-z2 v-x1 v-y1 v-z1
+
+test-x : same-terms (clean P (normal P none X12)) (clean P (normal P none X21)) ≡ true
+test-x = refl
+
+abbrev Y12 : Expr
+Y12 = xtay B v-x1 v-y1 v-z1 v-x2 v-y2 v-z2
+
+abbrev Y21 : Expr
+Y21 = xtay B v-x2 v-y2 v-z2 v-x1 v-y1 v-z1
+
+test-y : same-terms (clean P (normal P none Y12)) (clean P (normal P none Y21)) ≡ true
+test-y = refl
+
+abbrev Z12 : Expr
+Z12 = xtaz B v-x1 v-y1 v-z1 v-x2 v-y2 v-z2
+
+abbrev Z21 : Expr
+Z21 = xtaz B v-x2 v-y2 v-z2 v-x1 v-y1 v-z1
+
+test-z : same-terms (clean P (normal P none Z12)) (clean P (normal P none Z21)) ≡ true
+test-z = refl
+
+-- Two reduced numbers that are the values of expressions with one list are equal.
+agree : (point : List ℕ) (u v : T point) (e f : Expr) → u.1 ≡ e → v.1 ≡ f → u.0 < P → v.0 < P
+    → same-terms (clean P (normal P none e)) (clean P (normal P none f)) ≡ true → u.0 ≡ v.0
+agree point u v e f is-e is-f small-u small-v same =
+    sym (mod-eq_of_lt small-u) ∙ u.2 ∙ ap (λ g. eval point g % P) is-e ∙ equal-by-test P point none tt e f same
+    ∙ sym (ap (λ g. eval point g % P) is-f) ∙ sym v.2 ∙ mod-eq_of_lt small-v
+
+pub add-comm : (p q : Triple) → point_add p q ≡ point_add q p
+add-comm p q =
+    let point : List ℕ = p.0 ∷ p.1 ∷ p.2 ∷ q.0 ∷ q.1 ∷ q.2 ∷ [] in
+    let X1 = var point (p.0) (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let Y1 = var point (p.1) (0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let Z1 = var point (p.2) (0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let X2 = var point (q.0) (0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let Y2 = var point (q.1) (0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ []) (omega) in
+    let Z2 = var point (q.2) (0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ []) (omega) in
+    let C = num point curve_b in
+    let lx = tax point C X1 Y1 Z1 X2 Y2 Z2 in
+    let rx = tax point C X2 Y2 Z2 X1 Y1 Z1 in
+    let sx : lx.1 ≡ X12 = refl in
+    let tx : rx.1 ≡ X21 = refl in
+    let ly = tay point C X1 Y1 Z1 X2 Y2 Z2 in
+    let ry = tay point C X2 Y2 Z2 X1 Y1 Z1 in
+    let sy : ly.1 ≡ Y12 = refl in
+    let ty : ry.1 ≡ Y21 = refl in
+    let lz = taz point C X1 Y1 Z1 X2 Y2 Z2 in
+    let rz = taz point C X2 Y2 Z2 X1 Y1 Z1 in
+    let sz : lz.1 ≡ Z12 = refl in
+    let tz : rz.1 ≡ Z21 = refl in
+    let by-x : lx.0 ≡ rx.0 = agree point lx rx X12 X21 sx tx (sub-small _ _) (sub-small _ _) test-x in
+    let by-y : ly.0 ≡ ry.0 = agree point ly ry Y12 Y21 sy ty (add-small _ _) (add-small _ _) test-y in
+    let by-z : lz.0 ≡ rz.0 = agree point lz rz Z12 Z21 sz tz (add-small _ _) (add-small _ _) test-z in
+    λ i. coordinates (by-x i) (by-y i) (by-z i)
+
+-- ---- inverses
+
+-- (-y)^2 = y^2 and -(y z) = (-y) z, mod p.
+squared : (y : ℕ) → fmul (negative y) (negative y) ≡ fmul y y
+squared y =
+    let point : List ℕ = y ∷ [] in
+    let Y = var point y (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let N = sub point (num point 0) Y in
+    let same = Rattle.p256point.crate.proofs.Poly.identity P point (times N.1 N.1) (times Y.1 Y.1) refl in
+    let left : fmul N.0 N.0 % P ≡ eval point (times N.1 N.1) % P = (mul point N N).2 in
+    let right : fmul y y % P ≡ eval point (times Y.1 Y.1) % P = (mul point Y Y).2 in
+    let kept : (a b : ℕ) → fmul a b % P ≡ fmul a b = λ a b. mod-mod (a * b) P in
+    sym (kept N.0 N.0) ∙ left ∙ same ∙ sym right ∙ kept y y
+
+moved : (y z : ℕ) → negative (fmul y z) ≡ fmul (negative y) z
+moved y z =
+    let point : List ℕ = y ∷ z ∷ [] in
+    let Y = var point y (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let Z = var point z (0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) (omega) in
+    let O = num point 0 in
+    let L = sub point O (mul point Y Z) in
+    let R = mul point (sub point O Y) Z in
+    let same = Rattle.p256point.crate.proofs.Poly.identity P point L.1 R.1 refl in
+    let kept : R.0 % P ≡ R.0 = mod-mod _ P in
+    let reduced-left : L.0 % P ≡ L.0 = mod-eq_of_lt (sub-small _ _) in
+    sym reduced-left ∙ L.2 ∙ same ∙ sym R.2 ∙ kept
+
+positive : (k : ℕ) → 0 < k → k < P → 0 < negative k
+positive k low high =
+    let kept : k % P ≡ k = mod-eq_of_lt high in
+    let value : (0 + (P - k % P)) % P ≡ P - k =
+      let inside : 0 + (P - k % P) ≡ P - k = ap (λ v. 0 + (P - v)) kept ∙ (let none : 0 + (P - k) ≡ P - k = omega in none) in
+      let small : P - k < P = omega (low, high) in
+      ap (λ v. v % P) inside ∙ mod-eq_of_lt small in
+    let above : 0 < P - k = omega (low, high) in
+    subst⁻¹ (λ v. 0 < v) value above
+
+negated-point : (x y : ℕ) → is_point x y → is_point x (negative y)
+negated-point x y on = (on.0, sub-small 0 y, squared y ∙ on.2)
+
+pub inverse : (p : Triple) → on_curve p → on_curve (inverse_of p) × stands_for_infinity (point_add p (inverse_of p))
+inverse p (inl a) =
+    let other = negated-point a.0 a.1 a.2 in
+    let y-is : negative p.1 ≡ fmul (negative a.1) p.2 = ap negative a.5 ∙ moved a.1 p.2 in
+    let spelled : p ≡ lifted a.0 a.1 p.2 = λ i. coordinates (a.4 i) (a.5 i) p.2 in
+    let opposite : inverse_of p ≡ lifted a.0 (negative a.1) p.2 = λ i. coordinates (a.4 i) (y-is i) p.2 in
+    let onI : on_curve (inverse_of p) = inl (a.0, negative a.1, other, a.3, a.4, y-is) in
+    let sum : stands_for_infinity (point_add (lifted a.0 a.1 p.2) (lifted a.0 (negative a.1) p.2)) =
+      of-infinity _ (add-negatives a.0 a.1 p.2 p.2 a.2 a.3 a.3).2 in
+    (onI, (λ i. affine_of (point_add (spelled i) (opposite i))) ∙ sum)
+inverse p (inr a) =
+    let other : unit_z (negative p.1) = (positive p.1 a.0.0 a.0.1, sub-small 0 p.1) in
+    let onI : on_curve (inverse_of p) = inr (other, a.1, a.2) in
+    let spelled : p ≡ at_infinity p.1 = λ i. coordinates (a.1 i) p.1 (a.2 i) in
+    let opposite : inverse_of p ≡ at_infinity (negative p.1) = λ i. coordinates (a.1 i) (negative p.1) (a.2 i) in
+    (onI,
+     (λ i. affine_of (point_add (spelled i) (opposite i))) ∙ two-infinities p.1 (negative p.1) a.0 other)
+
+-- ---- the group
+
+pub group-law : is_group
+group-law = (identity-on, add-closed, add-cong, add-assoc, zero-left, inverse, add-comm)

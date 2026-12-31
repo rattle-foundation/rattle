@@ -22,12 +22,23 @@ fn the_calls_that_cannot_panic_are_not_found() {
 
 #[test]
 fn the_macros_that_panic_are_found_and_the_others_are_not() {
-    let source = "panic!(\"a\");\nunreachable!();\ntodo!();\nunimplemented!();\nassert!(x);\nassert_eq!(a, b);\nassert_ne!(a, b);\ndebug_assert!(x);\ndebug_assert_eq!(a, b);\ndebug_assert_ne!(a, b);\nformat!(\"x\"); vec![1]; println!(\"y\"); matches!(a, B);";
+    let source = "panic!(\"a\");\nunreachable!();\ntodo!();\nunimplemented!();\nassert!(x);\nassert_eq!(a, b);\nassert_ne!(a, b);\ndebug_assert!(x);\ndebug_assert_eq!(a, b);\ndebug_assert_ne!(a, b);\nformat!(\"x\"); vec![1]; write!(out, \"y\"); writeln!(out); matches!(a, B);";
     let found = kinds(source);
     assert_eq!(found.len(), 10, "{found:?}");
     assert!(found.iter().all(|(_, kind, _)| *kind == Kind::Macro));
     assert_eq!(found[0].2, "panic!");
     assert_eq!(found[9].0, 10);
+}
+
+/// They panic when nobody takes what they write: the disk is full, or the program that read the pipe has ended.
+#[test]
+fn the_macros_that_print_are_found() {
+    let source = "print!(\"a\");\nprintln!();\neprint!(\"b\");\neprintln!(\"c {d}\");\nstd::println!();\ndbg!(x);\nlet print = 1; fn println() {}";
+    let found = kinds(source);
+    assert_eq!(found.iter().map(|(line, _, text)| (*line, text.as_str())).collect::<Vec<_>>(), [
+        (1, "print!"), (2, "println!"), (3, "eprint!"), (4, "eprintln!"), (5, "println!"), (6, "dbg!"),
+    ]);
+    assert!(found.iter().all(|(_, kind, _)| *kind == Kind::Macro));
 }
 
 #[test]

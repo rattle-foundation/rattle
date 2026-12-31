@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.bookings.crate.given use book-given, main-given
+from Rattle.bookings.specs use Apart, NoClash
+from Rattle.bookings.types use Booking
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Some, ◌≡◌
+from native.List use get_elem?, length
+
+abbrev pub book {𝓁} : book-given {𝓁, _}
+book = record {
+  loop-i = λ now.
+    (now.list.old ≡ now.args.list.old) × (now.i ≤ length now.list.old)
+      × ((j : ℕ) (b : Booking) → j < now.i → get_elem? now.list.old j ≡ Some b → Apart b now.request);
+  loop-i-measure = λ now. length now.list - now.i;
+}
+
+-- The list that `main` fills stays free of clashes from one request to the next.
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-name = λ now. NoClash now.list;
+}

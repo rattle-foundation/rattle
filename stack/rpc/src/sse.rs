@@ -45,6 +45,14 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadField(pub &'static str);
 
+impl std::fmt::Display for BadField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a field that an event cannot hold: {}", self.0)
+    }
+}
+
+impl std::error::Error for BadField {}
+
 impl Event {
     /// The event with this data and nothing else.
     pub fn data(data: &str) -> Event {
@@ -90,6 +98,18 @@ pub enum TooLarge {
     /// The events of one `feed` would hold more than `MAX_IDS` bytes of ids.
     Ids,
 }
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TooLarge::Line => f.write_str("a line of the event stream is too long"),
+            TooLarge::Data => f.write_str("the data of an event is too large"),
+            TooLarge::Ids => f.write_str("the ids of the events are too large"),
+        }
+    }
+}
+
+impl std::error::Error for TooLarge {}
 
 /// Reads events from bytes as they arrive.
 #[derive(Debug, Default)]
@@ -190,7 +210,7 @@ impl Parser {
             "event" => self.event = Some(value.to_string()),
             "id" if !value.contains('\0') => self.id = Some(value.to_string()),
             "retry" if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
-                self.retry = value.parse().ok();
+                self.retry = Some(value.parse().unwrap_or(u64::MAX));
             }
             _ => {}
         }

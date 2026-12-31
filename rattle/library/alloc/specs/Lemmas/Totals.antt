@@ -1,0 +1,35 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The sum of a list of numbers, and what a loop that adds up needs to know of it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.List use get_elem?, replicate, set, take, take_of_length-le
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (x ∷ rest) = x + sum rest
+
+-- `vec![0; n]` adds up to nothing.
+pub sum_replicate : (n : ℕ) → sum (replicate n 0) ≡ 0
+unfolding replicate
+sum_replicate zero = grind
+sum_replicate (suc n) = grind (sum_replicate n)
+
+-- `totals[g] = t + a`, where `t` was there.
+pub sum_set : (xs : List ℕ) (g t a : ℕ) → get_elem? xs g ≡ some t → sum (set xs g (t + a)) ≡ sum xs + a
+sum_set [] _ _ _ found = grind
+sum_set (x ∷ rest) zero t a found = grind
+sum_set (x ∷ rest) (suc g) t a found = grind (sum_set rest g t a)
+
+-- One turn of a loop over an index.
+pub sum_take_next : (xs : List ℕ) (i a : ℕ) → get_elem? xs i ≡ some a → sum (take (suc i) xs) ≡ sum (take i xs) + a
+sum_take_next [] _ _ found = grind
+sum_take_next (x ∷ rest) zero a found = grind
+sum_take_next (x ∷ rest) (suc i) a found = grind (sum_take_next rest i a)
+
+-- For a loop that adds up, beside the rules of its loop, as `with_iterators`. The last one is for the loop's
+-- end, where `take` has all of the list.
+pub ruleset with_sums = (sum_replicate, sum_set, sum_take_next, take_of_length-le)

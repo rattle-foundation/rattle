@@ -134,6 +134,8 @@ fn compile(body: &str) -> (bool, String) {
     std::fs::write(&source, source_text).unwrap();
     let output = std::process::Command::new("rustc")
         .args(["--edition", "2024", "--crate-type", "lib", "--error-format", "short"])
+        .arg("-L")
+        .arg(rlib.parent().unwrap())
         .arg("--extern")
         .arg(format!("ui={}", rlib.display()))
         .arg("--out-dir")

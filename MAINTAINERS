@@ -77,6 +77,9 @@ S:	Maintained
 L:	area: ui
 F:	/stack/crypto/
 F:	/stack/tls/
+F:	/stack/x509/
+F:	/stack/https/
+F:	/stack/http3/
 F:	/stack/controls.py
 
 ANTT KERNELS AND CORE
@@ -84,14 +87,21 @@ M:	@rattle-foundation/core
 S:	Odd fixes
 L:	area: proofs
 F:	/antt/kernels/
+F:	/antt/crates/antt/
+F:	/antt/crates/antt-cli/
 F:	/antt/crates/antt-core/
 F:	/antt/crates/antt-terms/
 F:	/antt/crates/antt-formats/
 F:	/antt/lib/
+F:	/antt/port/
 F:	/antt/tools/
 F:	/antt/devloop.sh
 F:	/antt/Cargo.lock
+F:	/antt/Cargo.toml
 F:	/antt/rust-toolchain.toml
+F:	**/rust-toolchain
+F:	**/rust-toolchain.toml
+F:	**/.cargo/
 
 ANTT ELABORATOR AND NATIVE EXTENSIONS
 M:	@rattle-foundation/core
@@ -99,6 +109,18 @@ S:	Odd fixes
 L:	area: proofs
 F:	/antt/crates/antt-elab/
 F:	/antt/crates/antt-native/
+F:	/antt/crates/antt-appendvec/
+F:	/antt/crates/antt-bytes/
+F:	/antt/crates/antt-ide/
+F:	/antt/crates/antt-lsp/
+F:	/antt/crates/antt-matches/
+F:	/antt/crates/antt-meter/
+F:	/antt/crates/antt-process-sys/
+F:	/antt/crates/antt-refiner/
+F:	/antt/crates/antt-tactics/
+F:	/antt/crates/antt-text/
+F:	/antt/crates/antt-tree/
+F:	/antt/crates/antt-values/
 
 ANTT TOOLS, LIBRARY AND DOCS
 S:	Orphan
@@ -122,6 +144,18 @@ L:	area: compiler
 F:	/rattle/compiler/
 F:	/rattle/bootstrap/
 F:	/rattle/bazel/
+F:	/rattle/antt/
+F:	/rattle/BUILD.bazel
+F:	/rattle/bootstrap.sh
+F:	/rattle/MODULE.bazel
+F:	/rattle/MODULE.bazel.lock
+F:	/rattle/REPO.bazel
+F:	/rattle/.bazelrc
+F:	/rattle/.bazelversion
+F:	/rattle/.bazelignore
+F:	/rattle/.bazeliskrc
+F:	/rattle/user.bazelrc
+F:	/rattle/tools/
 F:	/rattle/reference/
 
 RATTLE EXAMPLES, TESTS AND DOCS
@@ -138,6 +172,7 @@ L:	area: proofs
 F:	/x86-model/x86/
 F:	/x86-model/x86-user/
 F:	/x86-model/lakefile.lean
+F:	/x86-model/lake-manifest.json
 F:	**/lean-toolchain
 F:	**/third_party/
 

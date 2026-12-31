@@ -1,6 +1,14 @@
 == pointer
 pointer made
 exit=0
+== large_result
+mid true
+beside true
+big true
+exit=0
+== wide
+wide 17 4
+exit=0
 == self_call
 six 589500 half 3.5
 exit=0

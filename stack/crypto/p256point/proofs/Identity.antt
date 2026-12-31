@@ -1,0 +1,253 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where the code's order of operations differs from the paper's polynomials, the two are the same function of the
+-- field elements: each side becomes a pair of polynomials (see Field.antt), and `omega` compares them.
+
+mod Identity where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from native.Nat use mod-lt
+from Rattle.p256point.crate.proofs.Field use d-add, d-close, d-mul, d-sub, d-var
+from Rattle.p256point.specs use
+    P, cross, fadd, fmul, formula_t, formula_u, formula_v, formula_w, fsub, triple, twice
+from std.Path use ◌≡◌
+
+pub cross-id : (a1 b1 a2 b2 : ℕ)
+    → fsub (fmul (fadd a1 b1) (fadd a2 b2)) (fadd (fmul a1 a2) (fmul b1 b2))
+    ≡ cross a1 b1 a2 b2
+cross-id a1 b1 a2 b2 =
+    let pos : 0 < P = omega in
+    let h-a1 = d-var P a1 in
+    let h-b1 = d-var P b1 in
+    let h-a2 = d-var P a2 in
+    let h-b2 = d-var P b2 in
+    let g1 = d-add P _ _ _ _ _ _ h-a1 h-b1 in
+    let g2 = d-add P _ _ _ _ _ _ h-a2 h-b2 in
+    let g3 = d-mul P _ _ _ _ _ _ g1 g2 in
+    let g4 = d-mul P _ _ _ _ _ _ h-a1 h-a2 in
+    let g5 = d-mul P _ _ _ _ _ _ h-b1 h-b2 in
+    let g6 = d-add P _ _ _ _ _ _ g4 g5 in
+    let g7 = d-sub P _ _ _ _ _ _ pos g3 g6 in
+    let g8 = d-mul P _ _ _ _ _ _ h-a1 h-b2 in
+    let g9 = d-mul P _ _ _ _ _ _ h-a2 h-b1 in
+    let g10 = d-add P _ _ _ _ _ _ g8 g9 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g7 g10 omega
+
+pub add-u-id : (b yy s zz : ℕ)
+    → fadd yy (fadd (fsub s (fmul b zz)) (fadd (fsub s (fmul b zz)) (fsub s (fmul b zz))))
+    ≡ formula_u b yy s zz
+add-u-id b yy s zz =
+    let pos : 0 < P = omega in
+    let h-b = d-var P b in
+    let h-yy = d-var P yy in
+    let h-s = d-var P s in
+    let h-zz = d-var P zz in
+    let g1 = d-mul P _ _ _ _ _ _ h-b h-zz in
+    let g2 = d-sub P _ _ _ _ _ _ pos h-s g1 in
+    let g3 = d-add P _ _ _ _ _ _ g2 g2 in
+    let g4 = d-add P _ _ _ _ _ _ g2 g3 in
+    let g5 = d-add P _ _ _ _ _ _ h-yy g4 in
+    let g6 = d-add P _ _ _ _ _ _ h-s h-s in
+    let g7 = d-add P _ _ _ _ _ _ h-s g6 in
+    let g8 = d-add P _ _ _ _ _ _ h-yy g7 in
+    let g9 = d-add P _ _ _ _ _ _ g1 g1 in
+    let g10 = d-add P _ _ _ _ _ _ g1 g9 in
+    let g11 = d-sub P _ _ _ _ _ _ pos g8 g10 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g5 g11 omega
+
+pub add-v-id : (b yy s zz : ℕ)
+    → fsub yy (fadd (fsub s (fmul b zz)) (fadd (fsub s (fmul b zz)) (fsub s (fmul b zz))))
+    ≡ formula_v b yy s zz
+add-v-id b yy s zz =
+    let pos : 0 < P = omega in
+    let h-b = d-var P b in
+    let h-yy = d-var P yy in
+    let h-s = d-var P s in
+    let h-zz = d-var P zz in
+    let g1 = d-mul P _ _ _ _ _ _ h-b h-zz in
+    let g2 = d-sub P _ _ _ _ _ _ pos h-s g1 in
+    let g3 = d-add P _ _ _ _ _ _ g2 g2 in
+    let g4 = d-add P _ _ _ _ _ _ g2 g3 in
+    let g5 = d-sub P _ _ _ _ _ _ pos h-yy g4 in
+    let g6 = d-add P _ _ _ _ _ _ h-s h-s in
+    let g7 = d-add P _ _ _ _ _ _ h-s g6 in
+    let g8 = d-sub P _ _ _ _ _ _ pos h-yy g7 in
+    let g9 = d-add P _ _ _ _ _ _ g1 g1 in
+    let g10 = d-add P _ _ _ _ _ _ g1 g9 in
+    let g11 = d-add P _ _ _ _ _ _ g8 g10 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g5 g11 omega
+
+pub add-w-id : (b xx s zz : ℕ)
+    → fadd (fadd (fsub (fsub (fmul b s) (fadd (fadd zz zz) zz)) xx) (fsub (fsub (fmul b s) (fadd (fadd zz zz) zz)) xx)) (fsub (fsub (fmul b s) (fadd (fadd zz zz) zz)) xx)
+    ≡ formula_w b xx s zz
+add-w-id b xx s zz =
+    let pos : 0 < P = omega in
+    let h-b = d-var P b in
+    let h-xx = d-var P xx in
+    let h-s = d-var P s in
+    let h-zz = d-var P zz in
+    let g1 = d-mul P _ _ _ _ _ _ h-b h-s in
+    let g2 = d-add P _ _ _ _ _ _ h-zz h-zz in
+    let g3 = d-add P _ _ _ _ _ _ g2 h-zz in
+    let g4 = d-sub P _ _ _ _ _ _ pos g1 g3 in
+    let g5 = d-sub P _ _ _ _ _ _ pos g4 h-xx in
+    let g6 = d-add P _ _ _ _ _ _ g5 g5 in
+    let g7 = d-add P _ _ _ _ _ _ g6 g5 in
+    let g8 = d-add P _ _ _ _ _ _ g1 g1 in
+    let g9 = d-add P _ _ _ _ _ _ g1 g8 in
+    let g10 = d-add P _ _ _ _ _ _ h-xx h-xx in
+    let g11 = d-add P _ _ _ _ _ _ h-xx g10 in
+    let g12 = d-sub P _ _ _ _ _ _ pos g9 g11 in
+    let g13 = d-add P _ _ _ _ _ _ h-zz g2 in
+    let g14 = d-add P _ _ _ _ _ _ g13 g13 in
+    let g15 = d-add P _ _ _ _ _ _ g13 g14 in
+    let g16 = d-sub P _ _ _ _ _ _ pos g12 g15 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g7 g16 omega
+
+pub add-t-id : (xx zz : ℕ)
+    → fsub (fadd (fadd xx xx) xx) (fadd (fadd zz zz) zz)
+    ≡ formula_t xx zz
+add-t-id xx zz =
+    let pos : 0 < P = omega in
+    let h-xx = d-var P xx in
+    let h-zz = d-var P zz in
+    let g1 = d-add P _ _ _ _ _ _ h-xx h-xx in
+    let g2 = d-add P _ _ _ _ _ _ g1 h-xx in
+    let g3 = d-add P _ _ _ _ _ _ h-zz h-zz in
+    let g4 = d-add P _ _ _ _ _ _ g3 h-zz in
+    let g5 = d-sub P _ _ _ _ _ _ pos g2 g4 in
+    let g6 = d-add P _ _ _ _ _ _ h-xx g1 in
+    let g7 = d-add P _ _ _ _ _ _ h-zz g3 in
+    let g8 = d-sub P _ _ _ _ _ _ pos g6 g7 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g5 g8 omega
+
+pub add-y-id : (u v t w : ℕ)
+    → fadd (fmul u v) (fmul t w)
+    ≡ fadd (fmul t w) (fmul v u)
+add-y-id u v t w =
+    let pos : 0 < P = omega in
+    let h-u = d-var P u in
+    let h-v = d-var P v in
+    let h-t = d-var P t in
+    let h-w = d-var P w in
+    let g1 = d-mul P _ _ _ _ _ _ h-u h-v in
+    let g2 = d-mul P _ _ _ _ _ _ h-t h-w in
+    let g3 = d-add P _ _ _ _ _ _ g1 g2 in
+    let g4 = d-mul P _ _ _ _ _ _ h-v h-u in
+    let g5 = d-add P _ _ _ _ _ _ g2 g4 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g3 g5 omega
+
+pub double-u-id : (b yy s zz : ℕ)
+    → fsub yy (fadd (fadd (fsub (fmul b zz) s) (fsub (fmul b zz) s)) (fsub (fmul b zz) s))
+    ≡ formula_u b yy s zz
+double-u-id b yy s zz =
+    let pos : 0 < P = omega in
+    let h-b = d-var P b in
+    let h-yy = d-var P yy in
+    let h-s = d-var P s in
+    let h-zz = d-var P zz in
+    let g1 = d-mul P _ _ _ _ _ _ h-b h-zz in
+    let g2 = d-sub P _ _ _ _ _ _ pos g1 h-s in
+    let g3 = d-add P _ _ _ _ _ _ g2 g2 in
+    let g4 = d-add P _ _ _ _ _ _ g3 g2 in
+    let g5 = d-sub P _ _ _ _ _ _ pos h-yy g4 in
+    let g6 = d-add P _ _ _ _ _ _ h-s h-s in
+    let g7 = d-add P _ _ _ _ _ _ h-s g6 in
+    let g8 = d-add P _ _ _ _ _ _ h-yy g7 in
+    let g9 = d-add P _ _ _ _ _ _ g1 g1 in
+    let g10 = d-add P _ _ _ _ _ _ g1 g9 in
+    let g11 = d-sub P _ _ _ _ _ _ pos g8 g10 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g5 g11 omega
+
+pub double-v-id : (b yy s zz : ℕ)
+    → fadd yy (fadd (fadd (fsub (fmul b zz) s) (fsub (fmul b zz) s)) (fsub (fmul b zz) s))
+    ≡ formula_v b yy s zz
+double-v-id b yy s zz =
+    let pos : 0 < P = omega in
+    let h-b = d-var P b in
+    let h-yy = d-var P yy in
+    let h-s = d-var P s in
+    let h-zz = d-var P zz in
+    let g1 = d-mul P _ _ _ _ _ _ h-b h-zz in
+    let g2 = d-sub P _ _ _ _ _ _ pos g1 h-s in
+    let g3 = d-add P _ _ _ _ _ _ g2 g2 in
+    let g4 = d-add P _ _ _ _ _ _ g3 g2 in
+    let g5 = d-add P _ _ _ _ _ _ h-yy g4 in
+    let g6 = d-add P _ _ _ _ _ _ h-s h-s in
+    let g7 = d-add P _ _ _ _ _ _ h-s g6 in
+    let g8 = d-sub P _ _ _ _ _ _ pos h-yy g7 in
+    let g9 = d-add P _ _ _ _ _ _ g1 g1 in
+    let g10 = d-add P _ _ _ _ _ _ g1 g9 in
+    let g11 = d-add P _ _ _ _ _ _ g8 g10 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g5 g11 omega
+
+pub double-w-id : (b xx s zz : ℕ)
+    → fadd (fsub (fsub (fmul b s) (fadd zz (fadd zz zz))) xx) (fadd (fsub (fsub (fmul b s) (fadd zz (fadd zz zz))) xx) (fsub (fsub (fmul b s) (fadd zz (fadd zz zz))) xx))
+    ≡ formula_w b xx s zz
+double-w-id b xx s zz =
+    let pos : 0 < P = omega in
+    let h-b = d-var P b in
+    let h-xx = d-var P xx in
+    let h-s = d-var P s in
+    let h-zz = d-var P zz in
+    let g1 = d-mul P _ _ _ _ _ _ h-b h-s in
+    let g2 = d-add P _ _ _ _ _ _ h-zz h-zz in
+    let g3 = d-add P _ _ _ _ _ _ h-zz g2 in
+    let g4 = d-sub P _ _ _ _ _ _ pos g1 g3 in
+    let g5 = d-sub P _ _ _ _ _ _ pos g4 h-xx in
+    let g6 = d-add P _ _ _ _ _ _ g5 g5 in
+    let g7 = d-add P _ _ _ _ _ _ g5 g6 in
+    let g8 = d-add P _ _ _ _ _ _ g1 g1 in
+    let g9 = d-add P _ _ _ _ _ _ g1 g8 in
+    let g10 = d-add P _ _ _ _ _ _ h-xx h-xx in
+    let g11 = d-add P _ _ _ _ _ _ h-xx g10 in
+    let g12 = d-sub P _ _ _ _ _ _ pos g9 g11 in
+    let g13 = d-add P _ _ _ _ _ _ g3 g3 in
+    let g14 = d-add P _ _ _ _ _ _ g3 g13 in
+    let g15 = d-sub P _ _ _ _ _ _ pos g12 g14 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g7 g15 omega
+
+pub double-t-id : (xx zz : ℕ)
+    → fsub (fadd (fadd xx xx) xx) (fadd zz (fadd zz zz))
+    ≡ formula_t xx zz
+double-t-id xx zz =
+    let pos : 0 < P = omega in
+    let h-xx = d-var P xx in
+    let h-zz = d-var P zz in
+    let g1 = d-add P _ _ _ _ _ _ h-xx h-xx in
+    let g2 = d-add P _ _ _ _ _ _ g1 h-xx in
+    let g3 = d-add P _ _ _ _ _ _ h-zz h-zz in
+    let g4 = d-add P _ _ _ _ _ _ h-zz g3 in
+    let g5 = d-sub P _ _ _ _ _ _ pos g2 g4 in
+    let g6 = d-add P _ _ _ _ _ _ h-xx g1 in
+    let g7 = d-sub P _ _ _ _ _ _ pos g6 g4 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g5 g7 omega
+
+pub double-x-id : (u v : ℕ)
+    → fmul u v
+    ≡ fmul v u
+double-x-id u v =
+    let pos : 0 < P = omega in
+    let h-u = d-var P u in
+    let h-v = d-var P v in
+    let g1 = d-mul P _ _ _ _ _ _ h-u h-v in
+    let g2 = d-mul P _ _ _ _ _ _ h-v h-u in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g1 g2 omega
+
+pub double-z-id : (yy p : ℕ)
+    → fadd (fadd (fmul (fadd p p) yy) (fmul (fadd p p) yy)) (fadd (fmul (fadd p p) yy) (fmul (fadd p p) yy))
+    ≡ twice (twice (twice (fmul yy p)))
+double-z-id yy p =
+    let pos : 0 < P = omega in
+    let h-yy = d-var P yy in
+    let h-p = d-var P p in
+    let g1 = d-add P _ _ _ _ _ _ h-p h-p in
+    let g2 = d-mul P _ _ _ _ _ _ g1 h-yy in
+    let g3 = d-add P _ _ _ _ _ _ g2 g2 in
+    let g4 = d-add P _ _ _ _ _ _ g3 g3 in
+    let g5 = d-mul P _ _ _ _ _ _ h-yy h-p in
+    let g6 = d-add P _ _ _ _ _ _ g5 g5 in
+    let g7 = d-add P _ _ _ _ _ _ g6 g6 in
+    let g8 = d-add P _ _ _ _ _ _ g7 g7 in
+    d-close P _ _ _ _ _ _ pos (mod-lt _ pos) (mod-lt _ pos) g4 g8 omega

@@ -1,0 +1,22 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Says which quarter of its fiscal year a month falls in, for a report whose year starts in a chosen month.
+///
+/// The contract in words: months run from 1 to 12, and so does the month that the fiscal year starts in. The first
+/// quarter is the three months from that start, every three months after it makes the next quarter, and the numbering
+/// comes back to one after twelve. A month or a start outside 1 to 12 gives `None`.
+#[total]
+pub fn fiscal_quarter(month: u32, start: u32) -> Option<u32>
+    ensures invalid { result ≡ None ↔ ((month ≡ 0) ⊎ (12 < month) ⊎ (start ≡ 0) ⊎ (12 < start)) }
+    ensures quarter {
+        1 ≤ month → month ≤ 12 → 1 ≤ start → start ≤ 12
+            → result ≡ Some (((month + 12 - start) % 12) / 3 + 1)
+    }
+{
+    if month == 0 || month > 12 || start == 0 || start > 12 {
+        None
+    } else {
+        Some(((month + 12 - start) % 12) / 3 + 1)
+    }
+}

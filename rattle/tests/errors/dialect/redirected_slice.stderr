@@ -1,0 +1,21 @@
+error[borrow-conflict]: this is read while it is mutably borrowed
+  --> redirected_slice.rs:28:24
+   |
+28 |     set(all, hand.turn(all[1]));
+   |                        ^^^^^^
+note: the borrow is at redirected_slice.rs:28:9
+   |
+28 |     set(all, hand.turn(all[1]));
+   |         ^^^
+
+error[borrow-conflict]: this is borrowed while it is mutably borrowed
+  --> redirected_slice.rs:43:13
+   |
+43 |     all.add(all.count() + turn(slot, to));
+   |             ^^^
+note: the borrow is at redirected_slice.rs:43:5
+   |
+43 |     all.add(all.count() + turn(slot, to));
+   |     ^^^
+
+found 2 errors

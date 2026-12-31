@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+use antt_terms::StackBudget;
 use antt_terms::store::FixedState;
 
 use crate::levels::Level;
@@ -56,8 +57,15 @@ impl Floors {
         }
     }
 
-    /// Gives the module's definitions their bounds, given those of the modules that it imports.
-    pub(crate) fn add(&mut self, module: &mut Module, typed_by: &[TypedBy], threads: usize) {
+    /// Gives the module's definitions their bounds, given those of the modules that it imports. `stack` is this
+    /// thread's.
+    pub(crate) fn add(
+        &mut self,
+        module: &mut Module,
+        typed_by: &[TypedBy],
+        threads: usize,
+        stack: StackBudget,
+    ) {
         for (from, item) in &module.passed_on {
             if let Some(floor) = self.of(from, item).cloned() {
                 if floor.takes_no_level {
@@ -75,7 +83,7 @@ impl Floors {
         let by_name = module.by_name();
         for cycle in module.groups(threads) {
             let (mut floor, mut uses_levels) = (Floor::default(), false);
-            if self.needs_no_level(module, &by_name, &cycle) {
+            if self.needs_no_level(module, &by_name, &cycle, stack) {
                 floor.takes_no_level = true;
                 for name in cycle.iter().map(|it| &it.name) {
                     self.insert(module.path.names(), name, floor.clone());
@@ -121,6 +129,7 @@ impl Floors {
         module: &Module,
         by_name: &Map<&String, Vec<usize>>,
         cycle: &[&Definition],
+        stack: StackBudget,
     ) -> bool {
         let is_marked =
             |from: &Path, item: &str| self.of(from, item).is_some_and(|it| it.takes_no_level);
@@ -143,7 +152,7 @@ impl Floors {
         cycle.iter().all(|it| {
             let mut cited = it.cited();
             it.signature.may_be_empty
-                && !it.names_a_level(&module.authors_imports)
+                && !it.names_a_level(&module.authors_imports, stack)
                 && cited.all(|(from, item, written)| written.is_none() && takes_none(from, item))
         })
     }

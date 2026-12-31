@@ -3,17 +3,34 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod Closed {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌-◌
+from Prim.Native.Nat use ℕ, ◌-◌
 use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.typeck.crate.needs {𝓁} as goal
 from Rattle.typeck.specs.Closed use IsClosedAt
-from Rattle.typeck.specs.Ids use size
+from Rattle.typeck.specs.Ids use HasArm, HasExpr, HasField, HasStatement, size
 use Rattle.typeck.types as typeck-types
-from RattleLemmas.Proofs.Rules use common_steps
-from std.List use ◌∷◌
-from std.Path use refl, sym, ◌≡◌
+from RattleLemmas.Options use IfSome
+from RattleLemmas.Proofs.Quantifiers use
+    All-append, All-cons, All-get_or, All-nil, All-push, All-tail_of_eq
+from RattleLemmas.Proofs.Rules use bounds, common_steps, elements
+from RattleLemmas.Quantifiers use All
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a loop over a list comes to has what all of the list has.
+item_holds : {A : Type 0} {items rest source later : List A} {item : A} {Q : ℕ → Type 0}
+    (P : A → Type 0)
+    (it : loops.Counted items rest Q)
+    → items ≡ source
+    → rest ≡ item ∷ later
+    → All P source
+    → P item
+item_holds {item} P it same steps each =
+    subst P (sym (loops.counted_item it same steps item))
+      (All-get_or P _ it.index item (loops.counted_inside it same steps) each)
 
 pub tree-closed-impl-ClosedTree-a-annotations-returns :
     goal.tree-closed-impl-ClosedTree-a-annotations-returns-goal
@@ -44,7 +61,7 @@ tree-closed-impl-ClosedTree-a-closure-returns known =
         (record {
           ty = record { index = 0 };
           is_move = bridge.no;
-          is_name = bridge.no;
+          unwritten = bridge.none;
           maker = typeck-types.Any;
           expected = bridge.none;
           parameters = record { start = 0; end = 0 };
@@ -260,3 +277,248 @@ tree-closed-impl-ClosedTree-a-written_type-loop-other-preserved known =
           ∷ known.borrow-next.new =
       rw known.in-Some.is at known.next.ensures.value.lower in
     loops.counted_step other-loop other-steps grind_qf
+
+pub tree-closed-impl-ClosedTree-a-names-loop-part-preserved :
+    goal.tree-closed-impl-ClosedTree-a-names-loop-part-preserved-goal
+tree-closed-impl-ClosedTree-a-names-loop-part-preserved known =
+    first_of
+      (grind_qf, grind usual, search bounds, grind (usual, common_steps), grind (usual, elements))
+
+pub tree-closed-impl-ClosedTree-a-add_fields-loop-field-preserved :
+    goal.tree-closed-impl-ClosedTree-a-add_fields-loop-field-preserved-goal
+tree-closed-impl-ClosedTree-a-add_fields-loop-field-preserved known =
+    let field-same : known.into_iter.result ≡ known.fields.result.now = grind_qf in
+    let field-loop = known.loop-field.invariant in
+    let field-steps : known.loop-field.field-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let has =
+      item_holds (HasField known.args.self.now) field-loop field-same field-steps
+        known.fields.ensures.value in
+    loops.counted_step field-loop field-steps
+      (rw known.push.ensures.value
+        (All-push (HasExpr known.args.self.now) _ _ field-loop.holds has))
+
+pub tree-closed-impl-ClosedTree-a-add_operands-loop-arm-init :
+    goal.tree-closed-impl-ClosedTree-a-add_operands-loop-arm-init-goal
+tree-closed-impl-ClosedTree-a-add_operands-loop-arm-init known =
+    let has = rw known.in-Match.is at known.kind.ensures.value in
+    record {
+      index = 0;
+      fits = omega;
+      rest_is = refl;
+      holds =
+          rw known.push-in-Match.ensures.value
+            (All-push (HasExpr known.args.self.now) _ _ known.requires.1 has.0);
+    }
+
+pub tree-closed-impl-ClosedTree-a-add_operands-loop-arm-preserved :
+    goal.tree-closed-impl-ClosedTree-a-add_operands-loop-arm-preserved-goal
+tree-closed-impl-ClosedTree-a-add_operands-loop-arm-preserved known =
+    let P = HasExpr known.args.self.now in
+    let arm-same : known.into_iter.result ≡ known.arms.result.now = grind_qf in
+    let arm-loop = known.loop-arm.invariant in
+    let arm-steps : known.loop-arm.arm-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let has =
+      item_holds (HasArm known.args.self.now) arm-loop arm-same arm-steps
+        known.arms.ensures.value in
+    let guard = subst (λ it. IfSome it P) (sym known.guard.ensures.value) has.1 in
+    let guarded : All P known.after-match-guard.parts =
+      elim known.after-match-guard.branch [
+        | inl way ↦
+          rw way.parts-is
+            (rw way.push-in-Some.ensures.value
+              (All-push P _ _ arm-loop.holds (rw way.in-Some-guard.is at guard)))
+        | inr way ↦ rw way.parts-is arm-loop.holds
+      ] in
+    let body = subst P (sym known.body-in-Match.ensures.value) has.2 in
+    loops.counted_step arm-loop arm-steps
+      (rw known.push-in-Match-2.ensures.value (All-push P _ _ guarded body))
+
+pub tree-closed-impl-ClosedTree-a-add_operands-returns :
+    goal.tree-closed-impl-ClosedTree-a-add_operands-returns-goal
+tree-closed-impl-ClosedTree-a-add_operands-returns known =
+    let P = HasExpr known.args.self.now in
+    let has = known.kind.ensures.value in
+    let before = known.requires.1 in
+    elim known.after-match-kind.branch [
+      | inl way ↦
+        let one : P way.after-match-kind-in-Field-2.it =
+          elim way.after-match-kind-in-Field-2.branch [
+            | inl at ↦ rw at.it-is (rw at.in-Field-kind.is at has)
+            | inr (inl at) ↦ rw at.it-is (rw at.in-Deref.is at has)
+            | inr (inr (inl at)) ↦ rw at.it-is (rw at.in-OverloadedDeref.is at has)
+            | inr (inr (inr (inl at))) ↦ rw at.it-is (rw at.in-Elements.is at has)
+            | inr (inr (inr (inr (inl at)))) ↦ rw at.it-is (rw at.in-Borrow.is at has)
+            | inr (inr (inr (inr (inr (inl at))))) ↦ rw at.it-is (rw at.in-Reserve.is at has)
+            | inr (inr (inr (inr (inr (inr (inl at)))))) ↦ rw at.it-is (rw at.in-Address.is at has)
+            | inr (inr (inr (inr (inr (inr (inr (inl at))))))) ↦
+              rw at.it-is (rw at.in-Unary.is at has)
+            | inr (inr (inr (inr (inr (inr (inr (inr (inl at)))))))) ↦
+              rw at.it-is (rw at.in-Cast.is at has)
+            | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl at))))))))) ↦
+              rw at.it-is (rw at.in-Value.is at has)
+            | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl at)))))))))) ↦
+              rw at.it-is (rw at.in-Unpack.is at has)
+            | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl at))))))))))) ↦
+              rw at.it-is (rw at.in-Called.is at has)
+            | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr more))))))))))) ↦
+              elim more [
+              | inl at ↦ rw at.it-is (rw at.in-Ascribe.is at has).0
+              | inr (inl at) ↦ rw at.it-is (rw at.in-Repeat.is at has).0
+              | inr (inr (inl at)) ↦ rw at.it-is (rw at.in-Await.is at has).0
+              | inr (inr (inr (inl at))) ↦ rw at.it-is (rw at.in-NeverToAny.is at has)
+              | inr (inr (inr (inr (inl at)))) ↦ rw at.it-is (rw at.in-ToSlice.is at has).0
+              | inr (inr (inr (inr (inr (inl at))))) ↦ rw at.it-is (rw at.in-Reborrow.is at has)
+              | inr (inr (inr (inr (inr (inr (inl at)))))) ↦
+                rw at.it-is (rw at.in-Labeled.is at has)
+              | inr (inr (inr (inr (inr (inr (inr (inl at))))))) ↦
+                rw at.it-is (rw at.in-Let.is at has).1
+              | inr (inr (inr (inr (inr (inr (inr (inr (inl at)))))))) ↦
+                rw at.it-is (rw at.in-Loop.is at has)
+              | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl at))))))))) ↦
+                rw at.it-is (rw at.in-Break.is at has)
+              | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr at))))))))) ↦
+                rw at.it-is (rw at.in-Return.is at has)
+            ]
+          ] in
+        rw way.push.ensures.value (All-push P _ _ before one)
+      | inr (inl way) ↦
+        let both : P way.after-match-kind-in-Index-2.one
+              × P way.after-match-kind-in-Index-2.other =
+          elim way.after-match-kind-in-Index-2.branch [
+            | inl at ↦
+              rw (at.one-is, at.other-is) (rw at.in-Index-kind.is at has)
+            | inr (inl at) ↦
+              rw (at.one-is, at.other-is) (rw at.in-OverloadedIndex.is at has)
+            | inr (inr (inl at)) ↦
+              rw (at.one-is, at.other-is) (rw at.in-Subslice.is at has)
+            | inr (inr (inr (inl at))) ↦
+              rw (at.one-is, at.other-is) (rw at.in-Binary.is at has)
+            | inr (inr (inr (inr (inl at)))) ↦
+              rw (at.one-is, at.other-is) (rw at.in-And.is at has)
+            | inr (inr (inr (inr (inr (inl at))))) ↦
+              rw (at.one-is, at.other-is) (rw at.in-Or.is at has)
+            | inr (inr (inr (inr (inr (inr (inl at)))))) ↦
+              rw (at.one-is, at.other-is) (rw at.in-Assign.is at has)
+            | inr (inr (inr (inr (inr (inr (inr at)))))) ↦
+              rw (at.one-is, at.other-is) (rw at.in-Finally.is at has)
+          ] in
+        let one = way.after-match-kind-in-Index-2.one in
+        let other = way.after-match-kind-in-Index-2.other in
+        let added : known.args.parts.new ≡ known.args.parts.old ++ (one ∷ (other ∷ [])) =
+          bridge.appended way.extend_from_slice.ensures.value in
+        rw added
+          (All-append P _ _ before
+            (All-cons P one (other ∷ []) both.0 (All-cons P other [] both.1 (All-nil P))))
+      | inr (inr (inl way)) ↦
+        let all = rw way.in-If.is at has in
+        let first = way.in-If.field-0 in
+        let second = way.in-If.field-1 in
+        let third = way.in-If.field-2 in
+        let added : known.args.parts.new ≡ known.args.parts.old
+              ++ (first ∷ (second ∷ (third ∷ []))) =
+          bridge.appended way.extend_from_slice-in-If.ensures.value in
+        rw added
+          (All-append P _ _ before
+            (All-cons P first (second ∷ (third ∷ [])) all.0
+              (All-cons P second (third ∷ []) all.1 (All-cons P third [] all.2 (All-nil P)))))
+      | inr (inr (inr (inl way))) ↦
+        let callee = (rw way.in-Call.is at has).0 in
+        let started : All P way.after-match-callee-in-Call.parts =
+          elim way.after-match-callee-in-Call.branch [
+            | inl at ↦
+              let called : P at.after-match-callee-in-Call-3.it =
+                elim at.after-match-callee-in-Call-3.branch [
+                  | inl by ↦ rw by.it-is (rw by.in-Pointer.is at callee)
+                  | inr by ↦ rw by.it-is (rw by.in-Value-callee.is at callee)
+                ] in
+              rw at.parts-is (rw at.push-in-Call.ensures.value (All-push P _ _ before called))
+            | inr at ↦ rw at.parts-is before
+          ] in
+        let added : known.args.parts.new ≡ way.after-match-callee-in-Call.parts
+              ++ way.exprs.result.now =
+          bridge.appended way.extend_from_slice-in-Call.ensures.value in
+        rw added
+          (All-append P _ _ started way.exprs.ensures.value)
+      | inr (inr (inr (inr (inl way)))) ↦ way.add_fields.ensures.value
+      | inr (inr (inr (inr (inr (inl way))))) ↦
+        rw way.push-in-Update.ensures.value
+          (All-push P _ _ way.add_fields-in-Update.ensures.value (rw way.in-Update.is at has).1)
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦
+        rw way.push-in-Closure.ensures.value
+          (All-push P _ _ before
+            (subst P (sym way.body.ensures.value) way.closure.ensures.value.2))
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦
+        rw way.push-in-Block.ensures.value
+          (All-push P _ _ way.add_statements.ensures.value (rw way.in-Block.is at has).1)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦
+        rw way.end-parts way.loop-arm.invariant.holds
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))) ↦ rw way.end-parts before
+    ]
+
+pub tree-closed-impl-ClosedTree-a-add_statements-loop-part-preserved :
+    goal.tree-closed-impl-ClosedTree-a-add_statements-loop-part-preserved-goal
+tree-closed-impl-ClosedTree-a-add_statements-loop-part-preserved known =
+    let P = HasExpr known.args.self.now in
+    let statement-same : known.into_iter.result ≡ known.statements.result.now = grind_qf in
+    let statement-loop = known.loop-statement.invariant in
+    let statement-steps : known.loop-statement.statement-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let statement =
+      rw known.in-Let.is at
+        (item_holds (HasStatement known.args.self.now) statement-loop statement-same
+          statement-steps known.statements.ensures.value) in
+    let part-same : known.into_iter-in-Let.result ≡ known.in-Let.value
+          ∷ (known.in-Let.otherwise ∷ []) =
+      grind_qf in
+    let part-loop = known.loop-part.invariant in
+    let part-steps : known.loop-part.part-iterator ≡ known.in-Some-next.field-0
+          ∷ known.borrow-next-in-Let.new =
+      grind_qf in
+    let part =
+      item_holds (λ it. IfSome it P) part-loop part-same part-steps
+        (All-cons (λ it. IfSome it P) known.in-Let.value (known.in-Let.otherwise ∷ [])
+          statement.2
+          (All-cons (λ it. IfSome it P) known.in-Let.otherwise [] statement.3
+            (All-nil (λ it. IfSome it P)))) in
+    loops.counted_step part-loop part-steps (
+      elim known.after-match-part.branch [
+        | inl way ↦
+          rw way.parts-is
+            (rw way.push-in-Some.ensures.value
+              (All-push P _ _ part-loop.holds (rw way.in-Some-part.is at part)))
+        | inr way ↦ rw way.parts-is part-loop.holds
+      ])
+
+pub tree-closed-impl-ClosedTree-a-add_statements-loop-statement-preserved :
+    goal.tree-closed-impl-ClosedTree-a-add_statements-loop-statement-preserved-goal
+tree-closed-impl-ClosedTree-a-add_statements-loop-statement-preserved known =
+    let P = HasExpr known.args.self.now in
+    let statement-same : known.into_iter.result ≡ known.statements.result.now = grind_qf in
+    let statement-loop = known.loop-statement.invariant in
+    let statement-steps : known.loop-statement.statement-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let statement =
+      item_holds (HasStatement known.args.self.now) statement-loop statement-same
+        statement-steps known.statements.ensures.value in
+    loops.counted_step statement-loop statement-steps (
+      elim known.match-statement.branch [
+        | inl way ↦
+          rw way.parts-is
+            (rw way.push.ensures.value
+              (All-push P _ _ statement-loop.holds (rw way.in-Expr.is at statement)))
+        | inr way ↦ rw way.parts-is way.loop-part.invariant.holds
+      ])
+
+pub tree-closed-impl-ClosedTree-a-borrowed_in-loop-part-preserved :
+    goal.tree-closed-impl-ClosedTree-a-borrowed_in-loop-part-preserved-goal
+tree-closed-impl-ClosedTree-a-borrowed_in-loop-part-preserved known =
+    let part-steps : known.loop-part.part-iterator ≡ known.in-Some.field-0
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    All-tail_of_eq (HasExpr known.args.self.now) _ _ _ part-steps known.loop-part.invariant

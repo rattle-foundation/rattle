@@ -1,0 +1,13 @@
+error: not supported yet: a trait's default in its impl for `str` or a slice
+  --> pointer_defaults.rs:35:14
+   |
+35 |         text.over()
+   |              ^^^^
+
+error: not supported yet: a trait's default in its impl for `str` or a slice
+  --> pointer_defaults.rs:77:14
+   |
+77 |         text.top()
+   |              ^^^
+
+found 2 errors

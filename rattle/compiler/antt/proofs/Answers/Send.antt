@@ -136,3 +136,12 @@ send-without_definitions-loop-from-2-preserved known =
           ∷ known.borrow-next-4.new =
       rw known.in-Some-next-4.is at known.next-4.ensures.value.lower in
     loops.counted_step from-2-loop from-2-steps grind_qf
+
+pub send-without_definitions-loop-from-3-preserved :
+    goal.send-without_definitions-loop-from-3-preserved-goal
+send-without_definitions-loop-from-3-preserved known =
+    let from-3-loop = known.loop-from-3.invariant in
+    let from-3-steps : known.loop-from-3.from-iterator ≡ known.in-Some-next-5.field-0.now
+          ∷ known.borrow-next-5.new =
+      rw known.in-Some-next-5.is at known.next-5.ensures.value.lower in
+    loops.counted_step from-3-loop from-3-steps grind_qf

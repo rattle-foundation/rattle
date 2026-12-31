@@ -1,0 +1,29 @@
+#![dialect(Rust)]
+
+use crate::affine::{invert, to_limbs};
+use crate::count::count;
+use crate::point::Point;
+use crate::scalar::mul_point;
+use mont::{is_zero_mask, to_be_bytes, Limbs};
+
+/// The `x` of `k * q` as 32 bytes, with 0; or 1 if `k * q` is the point at infinity, or 2 if the `x` is zero.
+#[total]
+pub fn shared_point_x(k: &Limbs, q: &Point) -> (u64, [u8; 32])
+    ensures {
+        specs.shared result.0 result.1 (specs.scalar_mul (specs.pt q.now) (specs.value k.now))
+    }
+{
+    let r = mul_point(q, k);
+    if is_zero_mask(&r.z.limbs) != 0 {
+        (1, [0u8; 32])
+    } else {
+        count(2); // the inversion, as one operation
+        let x = to_limbs(r.x * invert(r.z));
+        let z = to_be_bytes(&x);
+        if is_zero_mask(&x) != 0 {
+            (2, z)
+        } else {
+            (0, z)
+        }
+    }
+}

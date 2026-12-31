@@ -79,6 +79,17 @@ fn accept_parameters_must_match_the_offer() {
 }
 
 #[test]
+fn a_charset_matches_in_any_case_and_another_value_as_it_is() {
+    // RFC 9110 section 8.3.2: charset names are matched case-insensitively.
+    let accept = parse("text/plain;charset=UTF-8");
+    assert_eq!(choose_media(&accept, &["text/plain; charset=utf-8"]), Some("text/plain; charset=utf-8"));
+    assert_eq!(media_weight(&accept, "text/plain;Charset=\"Utf-8\""), w(1000));
+    assert_eq!(media_weight(&accept, "text/plain; charset=utf-16"), w(0));
+    // Section 8.3.1 leaves that of any other value to its parameter.
+    assert_eq!(media_weight(&parse("text/html;profile=A"), "text/html;profile=a"), w(0));
+}
+
+#[test]
 fn the_rfc_accept_encoding_example_handles_identity_and_wildcard() {
     let accept = parse("gzip, identity;q=0.5, *;q=0");
     assert_eq!(encoding_weight(&accept, "gzip"), w(1000));

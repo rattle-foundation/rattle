@@ -44,6 +44,7 @@
 
 pub mod field;
 pub mod logger;
+pub mod otlp;
 pub mod requests;
 pub mod sink;
 pub mod time;

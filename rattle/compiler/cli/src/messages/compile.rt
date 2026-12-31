@@ -26,7 +26,7 @@ pub fn compile_error(error: &Error) -> String {
         ),
         Error::Resolve(error) => error.message(),
         Error::Traits(error, about) => with_name(trait_error(*error), about),
-        Error::Types(message) => message.clone(),
+        Error::Types(message, _) => message.clone(),
         Error::Elaborate(error, about) => with_name(elaborate_error(*error), about),
         Error::MissingVariants {
             names,
@@ -192,6 +192,9 @@ fn syntax_error(error: syntax::Error) -> String {
         Error::UnclosedBrace => "this brace is never closed",
         Error::UnendedItem => "this item has no `;` or braces at its end",
         Error::UnknownCharacter => "no token starts with this character",
+        Error::UnclosedString => "this string is never closed",
+        Error::UnclosedCharacter =>
+            "this `'` starts no character: one stands between two `'`, and more than one is a string, in `\"`",
         Error::ForbiddenCharacter => "a source file can't hold this character",
 
         Error::TooLong => "this is too long once its macros are expanded",
@@ -343,6 +346,8 @@ fn elaborate_error(error: elaborate::Error) -> &'static str {
             "this needs a discriminant that depends on itself, or can't be computed here",
         Error::CannotCross =>
             "this call passes a value that foreign code can't take, or whose type is generic",
+        Error::WideResult =>
+            "a `\"win64\"` function can't return a 128-bit integer yet: pass a `*mut` for it, or return it in a struct",
         Error::NotPromoted => "C reads a variadic argument as `int`, `long` or `double` at the least, so cast this to `c_int`, `c_uint` or `c_double`",
         Error::StoreAcquires => "a store can't acquire; use `Release` or `SeqCst`, or call `swap`",
         Error::LoadReleases => "this orders a load, which can't release; use `Acquire` or `SeqCst`",

@@ -36,6 +36,9 @@ impl Checker<'_> {
             return expr;
         }
 
+        self.decide_comparisons_for(from);
+        self.decide_comparisons_for(to);
+
         // Only a coercion to a pointer or a named type depends on what it starts from.
         let found = match self.cx.head(to) {
             Head::Unknown(_) | Head::Scalar(_) | Head::Array | Head::Tuple => self.head_so_far(

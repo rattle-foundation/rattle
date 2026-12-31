@@ -196,6 +196,21 @@ impl Node {
     }
 }
 
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BuildError::BadTag(_) => f.write_str("not a tag name"),
+            BuildError::BadAttribute(_) => f.write_str("not an attribute name"),
+            BuildError::ScriptUrl(_) => f.write_str("an attribute holds a link that would run as a script"),
+            BuildError::DuplicateAttribute(_) => f.write_str("an attribute is set twice"),
+            BuildError::DuplicateKey(_) => f.write_str("two children have the same key"),
+            BuildError::ChildOfVoid(_) => f.write_str("a void element cannot have a child"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -62,6 +62,34 @@ class LockTests(unittest.TestCase):
         write_program(self.prog, {"http": http, "core": core})
         return {"http": http, "core": core}
 
+    def test_what_an_ended_command_left_beside_a_file_is_removed_by_the_next(self):
+        self.program()
+        left = [self.prog / ".Rattle.json.u5ipgfsc.fmt", self.prog / ".Rattle.lock.json.0a_1b2c3.fmt"]
+        yours = [self.prog / ".Rattle.json.mine.fmt", self.prog / ".other.json.u5ipgfsc.fmt",
+                 self.prog / "Rattle.json.u5ipgfsc.fmt", self.prog / ".Rattle.json.u5ipgfsc.fmt.bak"]
+        for path in left + yours:
+            path.write_text("{")
+        folder = self.prog / ".Rattle.json.aaaaaaaa.fmt"
+        folder.mkdir()
+        self.run_lock()
+        self.assertEqual([p.name for p in left if p.exists()], [])
+        self.assertEqual([p.name for p in yours if not p.exists()], [])
+        self.assertTrue(folder.is_dir())
+
+    def test_a_new_lock_file_is_there_whole_or_not_at_all(self):
+        """Ended between the bytes and the name: no empty Rattle.lock.json, which `kill` on Windows left."""
+        self.program()
+
+        def ended(new, path):
+            raise KeyboardInterrupt
+
+        with mock.patch.object(cargo_rattle, "_replace", ended), self.assertRaises(KeyboardInterrupt), _cwd(self.prog):
+            cargo_rattle.write_plain(self.lock_path, "{}\n")
+        self.assertFalse(self.lock_path.exists())
+        self.assertEqual(sorted(p.name for p in self.prog.iterdir()), ["Rattle.json"])
+        self.run_lock()
+        self.assertEqual(len(self.lock()["packages"]), 2)
+
     def test_the_lock_names_every_package_with_its_source_and_requirements(self):
         entries = self.program()
         out, _ = self.run_lock()
@@ -279,12 +307,57 @@ class LockTests(unittest.TestCase):
         _, err = self.run_lock("--locked", code=1)
         self.assertIn("http: requires is {} in the lock", err)
 
-    def test_locked_trusts_the_lock_for_an_archive_that_is_not_here(self):
+    def serve(self, url, most, missing_ok=False):
+        return (self.cache / url.rsplit("/", 1)[1]).read_bytes()
+
+    def edited_requires(self):
+        """A lock of http, which requires core, edited to say that it requires nothing, and no archive of http here."""
+        entry = self.https_entry("http", requires={"core": "0.1.0"})
+        core = self.file_entry("core")
+        write_program(self.prog, {"http": entry, "core": core})
+        self.run_lock("--archives", str(self.cache))
+        lock = self.lock()
+        lock["packages"][1]["requires"] = {}
+        self.lock_path.write_text(json.dumps(lock))
+        return entry
+
+    def test_locked_downloads_what_it_needs_to_read_and_writes_nothing(self):
         entry = self.https_entry("http", requires={"core": "0.1.0"})
         core = self.https_entry("core")
         write_program(self.prog, {"http": entry, "core": core})
         self.run_lock("--archives", str(self.cache))
-        self.run_lock("--locked")  # no archive here, and no connection: no_network fails
+        before = sorted(p.name for p in self.prog.iterdir())
+        with mock.patch.object(cargo_rattle, "fetch", self.serve), _cwd(self.prog):
+            code, out, err = run_cargo_rattle("lock", "--locked")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(p.name for p in self.prog.iterdir()), before)
+
+    def test_locked_refuses_an_edited_requires_of_an_archive_that_is_not_here(self):
+        self.edited_requires()
+        text = self.lock_path.read_text()
+        with mock.patch.object(cargo_rattle, "fetch", self.serve), _cwd(self.prog):
+            code, out, err = run_cargo_rattle("lock", "--locked")
+        self.assertEqual(code, 1, out)
+        self.assertIn('http: requires is {} in the lock, and {"core": "0.1.0"} in its archive', err)
+        self.assertEqual(self.lock_path.read_text(), text)
+
+    def test_locked_offline_without_an_archive_says_that_it_cannot_tell(self):
+        self.edited_requires()
+        for flags in (("--locked", "--offline"), ("--frozen",)):
+            _, err = self.run_lock(*flags, code=1)
+            self.assertIn("cannot tell whether Rattle.lock.json is up to date: the archive of http is not here", err)
+        self.run_lock("--locked", "--offline", "--archives", str(self.cache), code=1)
+
+    def test_a_download_beside_the_archives_folder_loses_neither(self):
+        core = self.https_entry("core")
+        http = self.https_entry("http", requires={"core": "0.1.0"})
+        write_program(self.prog, {"http": http, "core": core})
+        only = self.dir / "only"
+        only.mkdir()
+        shutil.copy(self.cache / "core-0.1.0.zip", only)
+        with mock.patch.object(cargo_rattle, "fetch", self.serve), _cwd(self.prog):
+            code, _, err = run_cargo_rattle("lock", "--archives", str(only))
+        self.assertEqual(code, 0, err)
 
     def test_locked_refuses_a_lock_that_does_not_resolve(self):
         entry = self.https_entry("http", requires={"core": "0.1.0"})
@@ -301,11 +374,22 @@ class LockTests(unittest.TestCase):
         for text, words in (("{", "not valid JSON"), ("[]", "not a lock file"),
                             ('{"format_version": 2}', "not a lock file"),
                             ('{"format_version": 1, "packages": 3, "requires": {}}',
-                             "not a lock file that this command wrote")):
+                             "not a lock file that this command wrote"),
+                            ('{"format_version": true, "packages": [], "requires": {}}', "not a lock file")):
             self.lock_path.write_text(text)
             _, err = self.run_lock("--locked", code=1)
             self.assertIn(words, err)
             self.assertIn("Rattle.lock.json", err)
+
+    def test_a_lock_file_with_one_package_twice_is_refused(self):
+        self.program()
+        self.run_lock()
+        lock = self.lock()
+        forged = dict(lock["packages"][0], requires={"other": "9.9.9"})
+        lock["packages"].insert(0, forged)  # the last of a name is the one that would be compared
+        self.lock_path.write_text(json.dumps(lock))
+        _, err = self.run_lock("--locked", code=1)
+        self.assertIn("twice", err)
 
     # vendor
 

@@ -2,7 +2,7 @@
 
 For tools that install a Rattle or AnTT release: what is in the download, where, and what will not change from preview 2 on. (In preview 1 the Linux
 Rattle package was a `.tar.gz` with the same files.) The release page is
-`https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.N` (`N` is the number of the preview).
+`https://github.com/rattle-foundation/rattle/releases/tag/vVERSION` (`VERSION` is like `0.1.0`, or `0.1.0-preview.4` for a preview).
 
 ## The files of a release
 
@@ -21,16 +21,18 @@ The name of a file never changes, only the tag does. The sums on the release pag
 
 Every archive has one folder at the top, named like the archive without its ending (`rattle-x86_64-linux`, ...). No other path comes first.
 The archives keep which files are executable. There are no hard links, no absolute names and no `..`. The only symbolic links are in the Linux Rattle package:
-`std/NAME.rts -> NAME.rto`, for each of the seven crates, a relative link to the file beside it (the Windows package has no `.rts` files).
+`std/NAME.rts -> NAME.rto`, for each of the seven crates, a relative link to the file beside it (in the Windows package each `NAME.rts` is a file of its own).
 
 **`rattle-x86_64-linux`**
 
 | Path | What |
 |---|---|
 | `rattle` | the compiler (an x86-64 Linux executable) |
-| `cargo-rattle` | the tool for projects: `new`, `build`, `run`, `prove`, ...; a Python 3.11 script |
+| `cargo-rattle`, `cargo_rattle.py` | the tool for projects: `new`, `build`, `run`, `prove`, ...; two Python 3.11 scripts, the second is started by the first |
+| `fill.py` | what `cargo-rattle prove --fill` runs to guess loop invariants (preview 4 or later) |
 | `antt`, `antt-core`, `lib/` | AnTT: the checker, its second kernel and the library that it checks, the same files as in `antt-x86_64-linux.tar.gz` of the release, with `NOTICE-antt.md`. Only in the Linux package |
-| `std/` | the standard library as the compiler reads it: `NAME.rtb .rtc .rtg .rti .rto .rts` for each of `access alloc core global heap os std` |
+| `rattle_format` | lays out Rattle source, for `cargo-rattle fmt` |
+| `std/` | the standard library as the compiler reads it: `NAME.rtb .rtc .rtg .rti .rto .rts` for each of `access alloc core global heap os std`; and `contracts.jsonl`, which `cargo-rattle contracts` reads |
 | `prove/source/` | the sources that the proofs of the standard library read |
 | `prove/prebuilt/` | the checked proofs of the standard library and the logic: `library/`, `checked_logic/`, `checked_linux_logic/` |
 | `prove/KIT.json` | every file of `prove/` with its size and SHA-256; `cargo-rattle prove` checks them first and refuses a kit that differs |
@@ -39,9 +41,10 @@ The archives keep which files are executable. There are no hard links, no absolu
 | `licenses/`, `LICENSE`, `NOTICE` | the licenses of everything in the package |
 | `README.md`, `BUILD-INFO.md`, `VERSION`, `SHA256SUMS` | see below |
 
-**`rattle-x86_64-windows`** has the same `std/` (without `.rtg` and `.rts` files), `licenses/`, `LICENSE`, `NOTICE`, the four text files and `examples/`, but:
-`rattle.exe` instead of `rattle`, `rattle_host.dll` beside it, `cargo-rattle.exe` (a launcher that starts `cargo-rattle` with the Python beside it or on the
-path), `cargo-rattle` and `cargo-rattle.cmd`, `build.cmd`, and **no `prove/`**: nothing is proved on Windows, and `cargo-rattle prove` says so and exits with 1.
+**`rattle-x86_64-windows`** has the same `cargo-rattle`, `cargo_rattle.py`, `licenses/`, `LICENSE`, `NOTICE` and the four text files, two `examples/` of its own, and a `std/` that was compiled for Windows (without the `.rtg` files), but:
+`rattle.exe` and `rattle_format.exe` instead of `rattle` and `rattle_format`, `rattle_host.dll` beside them, `cargo-rattle.exe` (a launcher that starts `cargo-rattle` with the Python beside it or on the
+path), `cargo-rattle.cmd`, `build.cmd`, and **no `prove/`** and no `fill.py`: `cargo-rattle prove` says so and exits with 1. With a proof kit that
+[was made for its `rattle.exe`](windows.md#cargo-rattle-prove-on-windows) it proves the program for x86-64 Linux.
 A tool must not expect `prove/` there.
 
 **`antt-x86_64-linux`, `antt-x86_64-windows`, `antt-aarch64-macos`:** `antt` or `antt.exe` (the checker), `antt-core` or `antt-core.exe` (the second, slow kernel), `lib/` (the
@@ -54,17 +57,17 @@ with `curl`), `xattr -dr com.apple.quarantine antt-aarch64-macos` takes the mark
 
 ## Version and integrity
 
-- `VERSION` is a text file of three lines: `version 0.1.0-preview.N`, `commit <40 hex>`, `repository https://github.com/rattle-foundation/rattle`.
-  Its first line is the version of the package. `cargo-rattle --version` prints `cargo rattle 0.1.0-preview.N+<12 hex of the commit>` (`cargo-rattle` in place of `cargo rattle` where `PATH` has no Cargo),
-  `antt --version` prints `antt 0.1.0-preview.N+<12 hex>` and then build data. `rattle --version` prints the version, the commit and the target.
-- `SHA256SUMS` inside a package lists every file of the package but itself, in `sha256sum` format with paths below the package folder. `BUILD-INFO.md` says how the
+- `VERSION` is a text file of three lines: `version VERSION`, `commit <40 hex>`, `repository https://github.com/rattle-foundation/rattle`.
+  Its first line is the version of the package. `cargo-rattle --version` prints `cargo rattle VERSION+<12 hex of the commit>` (`cargo-rattle` in place of `cargo rattle` where `PATH` has no Cargo),
+  `antt --version` prints `antt VERSION+<12 hex>` and then build data. `rattle --version` prints the version, the commit and the target.
+- `SHA256SUMS` inside a package lists every file of the package but itself and the links, in `sha256sum` format with paths below the package folder. `BUILD-INFO.md` says how the
   package was made.
 - The Linux Rattle package asks for a CPU with AVX2, Bash for `build.sh`, and Python 3.11 or newer (as `python3`) for `cargo-rattle`.
 
 ## The `.tar.xz`
 
-The Linux Rattle package is **one xz stream** (`xz -lv` says `Streams: 1`) of 13 independent blocks, with a CRC-64 check. A reader that stops at the end of the first
-stream therefore takes all of it. Tested to list or unpack all 11,758 members: GNU tar 1.35 (`tar xJf`), bsdtar, 7-Zip (`7z t`), Python 3.12 `tarfile` and
+The Linux Rattle package is **one xz stream** (`xz -lv` says `Streams: 1`) of independent blocks (14 in preview 3), with a CRC-64 check. A reader that stops at the end of the first
+stream therefore takes all of it. Tested to list or unpack every member (11,758 in preview 2, 12,141 in preview 3): GNU tar 1.35 (`tar xJf`), bsdtar, 7-Zip (`7z t`), Python 3.12 `tarfile` and
 `python3 -m tarfile -e`, `xz -t`, and Python's `lzma.LZMADecompressor` (a decoder for one stream: it reaches the end, with no bytes left over). Unpacking needs about
 130 MB of memory (a 128 MiB window) and 20 to 70 seconds. Minimal container images often have no `xz` program, so `tar xJf` fails there;
 `python3 -m tarfile -e rattle-x86_64-linux.tar.xz .` works wherever Python 3.11 is, which `cargo-rattle` needs anyway. A tool should read it with a library, not with `tar`.

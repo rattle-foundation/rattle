@@ -1,0 +1,72 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "lunar_lander": {
+   "lunar_lander": [
+    "Asleep-impl-Drop-drop",
+    "Braker-impl-Drop-drop",
+    "GRAVITY",
+    "Lander-impl-Drop-drop",
+    "MAX_THRUST",
+    "Pilot-throttle",
+    "TIME_STEP",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "fly",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Pilot-for-Asleep-name",
+    "impl-Pilot-for-Asleep-name-string-0",
+    "impl-Pilot-for-Braker-name",
+    "impl-Pilot-for-Braker-name-string-0",
+    "impl-Pilot-for-Braker-name-string-1",
+    "impl-Pilot-for-Braker-throttle",
+    "impl-Pilot-for-Braker-throttle-string-0",
+    "impl-Pilot-for-Braker-throttle-string-1",
+    "impl-Pilot-for-Braker-throttle-string-2",
+    "impl-crate-fmt-Debug-for-Lander-fmt",
+    "impl-crate-fmt-Debug-for-Lander-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Lander-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Lander-fmt-string-2",
+    "impl-crate-fmt-Debug-for-Lander-fmt-string-3",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-promoted-2",
+    "main-promoted-3",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-11",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`lunar_lander`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "Brake at 150 m: ignition at 33.7 m/s\nBrake at 200 m: ignition at 31.1 m/s\nBrake at 220 m: ignition at 30.1 m/s\nBrake at 400 m: ignition at 18.0 m/s\n\nPilot               Time   Speed    Fuel  Outcome\n------------------------------------------------------\nBrake at 220 m      51.6    1.41     9.5  soft landing\nBrake at 200 m      31.0    3.02    18.2  bent a leg\nBrake at 150 m      26.3   20.61    24.5  new crater\nBrake at 400 m      91.8   28.72     0.0  new crater\nAsleep              24.8   40.18    30.0  new crater\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "Brake at 150 m: ignition at 33.7 m/s\nBrake at 200 m: ignition at 31.1 m/s\nBrake at 220 m: ignition at 30.1 m/s\nBrake at 400 m: ignition at 18.0 m/s\n\nPilot               Time   Speed    Fuel  Outcome\n------------------------------------------------------\nBrake at 220 m      51.6    1.41     9.5  soft landing\nBrake at 200 m      31.0    3.02    18.2  bent a leg\nBrake at 150 m      26.3   20.61    24.5  new crater\nBrake at 400 m      91.8   28.72     0.0  new crater\nAsleep              24.8   40.18    30.0  new crater\n"
+ },
+ "source": "1eac87f149216814e99e1718d43e39c00f37250a1aef4568cbcac619c55765d5"
+}

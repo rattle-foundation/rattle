@@ -7,8 +7,10 @@ from RattleDescriptions.Calls use panic
 from RattleDescriptions.Mode {𝓁} use Effects
 from RattleGenerated.Logic.Claims {𝓁} use AllOf, AnyOf, KeepsDefaults
 from RattleGenerated.Logic.Contents {𝓁} use
-    ByBoth, ByEither, EachEnds, OptionEnds, OptionPanics, ResultEnds, ResultPanics, SomePanics
+    ByBoth, ByEither, ByValue, EachEnds, OptionEnds, OptionPanics, PairEnds, PairPanics, ResultEnds,
+    ResultPanics, SomePanics
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleOwnership.References use RefValue
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr
 from std.Path use subst, sym, ◌≡◌
@@ -48,6 +50,40 @@ result_defaults _ _ _ _ (Ok value) = record {
 result_defaults _ _ _ _ (Err error) = record {
   ends = λ all. (all.1.0).0 error;
   panics = λ cause. inr (inl (inl (error, cause)));
+}
+
+pub pair_ends : {A B : Type 0} {first : A → Type 𝓁} {second : B → Type 𝓁} (it : A × B)
+    → ((value : A) → first value) → ((value : B) → second value)
+    → PairEnds first second it
+pair_ends it each other = (each it.0, other it.1)
+
+-- What `clone` is guaranteed takes a reference, and `clone`'s claims are about the value that it has now.
+pub option_clone_defaults : {T : Type 0} (ends : RefValue T → Type 𝓁) (allows : RefValue T → Effects)
+    (it : Option T)
+    → KeepsDefaults (AllOf [ EachEnds ends ]) (OptionEnds (ByValue ends) it) (AnyOf [ SomePanics allows ])
+        (OptionPanics (ByValue allows) it)
+option_clone_defaults _ allows it = record {
+  ends = λ all. option_ends it (λ value. (all.0).0 (record { now = value }));
+  panics = λ cause.
+      let found = option_panics (ByValue allows) it cause
+      in inl (inl (record { now = found.0 }, found.1));
+}
+
+pub pair_defaults : {A B : Type 0} (first_ends : RefValue A → Type 𝓁)
+    (second_ends : RefValue B → Type 𝓁) (first_allows : RefValue A → Effects)
+    (second_allows : RefValue B → Effects) (it : A × B)
+    → KeepsDefaults (AllOf [ EachEnds first_ends, EachEnds second_ends ])
+        (PairEnds (ByValue first_ends) (ByValue second_ends) it)
+        (AnyOf [ SomePanics first_allows, SomePanics second_allows ])
+        (PairPanics (ByValue first_allows) (ByValue second_allows) it)
+pair_defaults _ _ first_allows second_allows it = record {
+  ends = λ all. pair_ends it (λ value. (all.0).0 (record { now = value }))
+      (λ value. (all.1.0).0 (record { now = value }));
+  panics = λ cause.
+      elim cause [
+        | inl first ↦ inl (inl (record { now = it.0 }, first))
+        | inr second ↦ inr (inl (inl (record { now = it.1 }, second)))
+      ];
 }
 
 -- ---- Any other type's claims are generated, in these words.

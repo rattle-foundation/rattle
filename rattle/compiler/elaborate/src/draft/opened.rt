@@ -4,6 +4,7 @@
 //! The boxes whose value has been borrowed mutably, so that another of its fields can be borrowed too.
 
 ghost { from Rattle.elaborate.specs.Internal.Drafting use Has, HasAny, Keeps };
+ghost { from RattleLemmas.Options use IfSome };
 
 use crate::draft::scopes::has_another_way;
 use crate::draft::{Depth, Draft, Ending, Frame, Kind, ScopeId};
@@ -65,13 +66,23 @@ impl Draft {
     pub fn opened_content(&self, boxed: Place, is_written: bool) -> Option<Place>
         ensures { HasAny self.now result }
     {
-        let it = *self.opened.iter().find(|it| it.boxed == boxed)?;
+        let it = self.last_opening(boxed)?;
         let is_usable = it.loops == self.open_loops() && (is_written || self.is_still_lent(it));
         if is_usable && it.content.index() < self.places.len() as usize {
             Some(it.content)
         } else {
             None
         }
+    }
+
+    fn last_opening(&self, boxed: Place) -> Option<OpenedBox> {
+        let mut last = None;
+        for &it in &self.opened {
+            if it.boxed == boxed {
+                last = Some(it);
+            }
+        }
+        last
     }
 
     /// Whether nothing can have used up the first borrow yet. Only then does a read go through the
@@ -88,22 +99,50 @@ impl Draft {
         true
     }
 
-    /// The box that this place is inside. Its borrow is the op just before the call that opened it.
+    /// Whether any code has run since the box was opened, but for opening more boxes.
+    pub fn has_run_since_opening(&self, boxed: Place) -> bool {
+        let Some(it) = self.last_opening(boxed) else {
+            return true;
+        };
+        for index in it.position..self.ops.len() {
+            let next = index + 1;
+            if matches!(
+                self.ops[index].0,
+                Op::Call(..) | Op::Store(..) | Op::Release(_) | Op::Await { .. }
+            ) && !self.opened.iter().any(|other| other.position == next)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The box that this place is inside.
     pub fn lender_of(&self, inside: Place) -> Option<Place>
         requires { Has self.now inside }
         ensures { HasAny self.now result }
     {
+        Some(self.opening_of(inside, 0)?.1)
+    }
+
+    /// Likewise, after the position of the call that opened it, if that is from `start` on. Its borrow is the op
+    /// just before that.
+    pub fn opening_of(&self, inside: Place, start: usize) -> Option<(usize, Place)>
+        requires { Has self.now inside }
+        ensures { IfSome result (λ it. Has self.now it.1) }
+    {
         let holder = self.places.root(inside);
         let mut position = self.ops.len();
-        loop {
-            position = position.checked_sub(1)?;
+        while position > start {
+            position -= 1;
             if matches!(self.op(position)?.0, Op::Call(result, ..) if result == holder) {
                 return match self.op(position.checked_sub(1)?)?.0 {
-                    Op::Assign(_, Rvalue::Borrow(_, boxed)) => Some(boxed),
+                    Op::Assign(_, Rvalue::Borrow(_, boxed)) => Some((position, boxed)),
                     _ => None,
                 };
             }
         }
+        None
     }
 
     pub fn close_boxes(&mut self, ending: Ending)
@@ -117,7 +156,7 @@ impl Draft {
 }
 
 fn check_until(opened: &mut Vec<OpenedBox>, boxed: Place, end: usize) -> Option<usize> {
-    for index in 0..opened.len() {
+    for index in (0..opened.len()).rev() {
         if let Some(it) = opened.get_mut(index)
             && it.boxed == boxed
         {

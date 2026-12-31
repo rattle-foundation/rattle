@@ -67,9 +67,10 @@ pub(crate) use clones::{clone_word, define_clone};
 pub use clones::{cloned_contents, clones_by_copy, relates_fields};
 pub(crate) use defaults::define_default;
 pub use defaults::{DefaultSays, default_says, is_default_variant};
-pub(crate) use derived::define_derived;
+pub(crate) use derived::{define_derived, define_derived_sizes};
 pub use derived::{
-    constructors, deriving_module, discriminants, goes_by_fields, variants_in_order,
+    constructors, deriving_module, discriminants, goes_by_fields, is_sized_derive, ring_place,
+    RingPlace, variants_in_order,
 };
 pub use facts::type_with_facts;
 pub use held::described_in;

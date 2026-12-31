@@ -212,3 +212,11 @@ impl<A: App> Runtime<A> {
         self.run(VecDeque::from(outbox.queued), handled)
     }
 }
+
+impl std::fmt::Display for Runaway {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the handlers send messages without end")
+    }
+}
+
+impl std::error::Error for Runaway {}

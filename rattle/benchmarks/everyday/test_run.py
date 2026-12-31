@@ -123,13 +123,33 @@ class Files(unittest.TestCase):
 
     def test_the_readme_lists_each_function_and_its_block_is_what_run_py_prints_for_that_table(self):
         text = read(HERE / "README.md")
-        rows = re.findall(r"^\| \[`(\w+)`\]\(functions/(\w+)/lib\.rt\) \|[^|]*\| (yes|no) \| [^|]* \|$", text, re.M)
-        self.assertEqual([r[0] for r in rows], R.names())
-        self.assertEqual([r[0] for r in rows], [r[1] for r in rows])
+        names = []
+        for section in text.split("\n## "):
+            rows = re.findall(
+                r"^\| \[`(\w+)`\]\(functions/(\w+)/lib\.rt\) \| [^|\n]+ \| \d+ \| ([^|\n]+) \| ([^|\n]+) \| [^|\n]+ \|$",
+                section, re.M)
+            if rows:
+                batch = [r[0] for r in rows]
+                self.assertEqual(batch, [r[1] for r in rows])
+                self.assertEqual(batch, sorted(batch))
+                names.extend(batch)
+                self.check_summary(section, rows)
+        self.assertEqual(sorted(names), R.names())
+
+    def check_summary(self, text, rows):
         read_as = lambda name, plan: R.open_goals(name, plan["status"], "\n".join(map(json.dumps, plan["lines"])).replace("NAME", name), "found 1 error\n")  # noqa: E731
         results = {}
-        for name, _, proved in rows:
-            right, wrong = (YES, SUGGESTED) if proved == "yes" else (WHILE, WHILE) if name == "merge" else (LOOP, LOOP)
+        # A refusal need not suggest values, and a missing invariant is only one reason a proof can fail.
+        plans = {
+            ("proved", "with values"): (YES, SUGGESTED),
+            ("proved", "without values"): (YES, NO),
+            ("no invariant", "both unproved"): (LOOP, LOOP),
+            ("no measure", "both unproved"): (WHILE, WHILE),
+            ("no proof", "both unproved"): (NO, NO),
+        }
+        for name, _, outcome, mistake in rows:
+            self.assertIn((outcome, mistake), plans, name)
+            right, wrong = plans[outcome, mistake]
             results[name] = {"right": read_as(name, right), "wrong": read_as(name, wrong)}
         self.assertIn("\n" + R.summary(results) + "\n```\n", text)
 
@@ -267,6 +287,7 @@ class Runs(unittest.TestCase):
             "a last line with a key that this doesn't know": {"lines": [end("proved", 0, sampled=True)], "status": 0},
             "a last line with a message": {"lines": [end("proved", 0) | {"message": "only half of it"}], "status": 0},
             "another library that was proved alone": {"lines": [end("proved", 0, alone=["other"])], "status": 0},
+            "a proof about another system": {"lines": [end("proved", 0, target="aarch64-linux")], "status": 0},
             "an exit status that is no number": {"lines": [end("proved", False)], "status": 0},
             "a kind of line that this doesn't know": {"lines": [{"reason": "skipped", "version": 1}, end("proved", 0)], "status": 0},
             "an error of a severity that this doesn't know": {"lines": [error("fatal"), end("proved", 0, 0, 1)], "status": 0},
@@ -307,7 +328,7 @@ class Runs(unittest.TestCase):
 
     def test_what_takes_nothing_from_a_result(self):
         """A warning, a proof of a library that no program uses, and a text that would close a goal but is not in proofs/."""
-        for lines in ([error("warning"), end("proved", 0, 0, 1)], [end("proved", 0, alone=["NAME"])]):
+        for lines in ([error("warning"), end("proved", 0, 0, 1)], [end("proved", 0, alone=["NAME"])], [end("proved", 0, target="x86_64-linux")]):
             code, out, _ = self.main({"lines": lines, "status": 0}, NO)
             self.assertEqual(code, 0)
             self.assertIn("    1  proved by the default tactic alone\n", out)

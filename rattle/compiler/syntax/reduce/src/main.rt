@@ -9,12 +9,15 @@
 //!
 //! The parser finds what can go: items, statements and match arms, alone or in runs of neighbours; an
 //! `if`, a `match` or a loop, which one of its branches can replace; and the braces of a block inside a
-//! block. A change is kept if the text is shorter, still parses, and CHECK still sees the fault. This
-//! goes on until no change is kept. The result so far is always in `FILE.reduced.rt`, beside FILE.
+//! block. When none of that helps any more, it tries the smaller changes that [`finer`] lists. A change is
+//! kept if the text gets smaller, still parses, and CHECK still sees the fault. This goes on until no change
+//! is kept. The result so far is always in `FILE.reduced.rt`, beside FILE.
 //!
 //! Only FILE is read: a fault that needs several files has to be put into one first.
 
 #![dialect(Rust)]
+
+mod finer;
 
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
@@ -27,35 +30,76 @@ use syntax::{AnyNode, Form, Input, Nonterminal, Scratch};
 /// How deep bodies and items in bodies may nest.
 const MAX_NESTING: usize = 64;
 
-/// Puts `with` where the bytes from `start` to `end` are.
+/// Puts each text where the bytes from its start to its end are.
 struct Edit {
-    start: usize,
-    end: usize,
-    with: String,
+    parts: Vec<(usize, usize, String)>,
 }
 
 impl Edit {
-    fn apply(&self, text: &str) -> String {
-        format!("{}{}{}", &text[..self.start], self.with, &text[self.end..])
+    fn one(start: usize, end: usize, with: String) -> Edit {
+        Edit { parts: vec![(start, end, with)] }
     }
 
-    fn removes(&self) -> usize {
-        (self.end - self.start).saturating_sub(self.with.len())
+    /// Of two parts that overlap, such as a call in another's argument, only the first counts.
+    fn new(mut parts: Vec<(usize, usize, String)>) -> Edit {
+        parts.sort_by_key(|part| part.0);
+        let mut last = 0;
+        parts.retain(|part| {
+            let is_apart = part.0 >= last;
+            if is_apart {
+                last = part.1;
+            }
+            is_apart
+        });
+        Edit { parts }
+    }
+
+    fn apply(&self, text: &str) -> String {
+        let mut out = String::new();
+        let mut done = 0;
+        for (start, end, with) in &self.parts {
+            out.push_str(&text[done..*start]);
+            out.push_str(with);
+            done = *end;
+        }
+        out.push_str(&text[done..]);
+        out
+    }
+
+    fn removes(&self, text: &str) -> usize {
+        let (mut old, mut new) = (0, 0);
+        for (start, end, with) in &self.parts {
+            old += size(&text[*start..*end]);
+            new += size(with);
+        }
+        old.saturating_sub(new)
     }
 }
 
+/// The changes that a walk finds.
+struct Found {
+    edits: Vec<Edit>,
+    /// `None` if only the changes to whole items, statements and branches are wanted.
+    names: Option<finer::Names>,
+}
+
 /// Every change to try, the one that removes the most first. It is `None` if the text does not parse.
-fn edits(text: &str) -> Option<Vec<Edit>> {
+fn edits(text: &str, is_finer: bool) -> Option<Vec<Edit>> {
     let file = syntax::parse_file(text);
     if !file.errors().is_empty() {
         return None;
     }
-    let mut found = Vec::new();
+    let mut found = Found { edits: Vec::new(), names: is_finer.then(finer::Names::default) };
     if !walk(file.root(), 0, text, 0, &mut found) {
         return None;
     }
-    found.sort_by_key(|edit| usize::MAX - edit.removes());
-    Some(found)
+    let mut edits = found.edits;
+    if let Some(names) = found.names {
+        names.edits(&mut edits);
+    }
+    edits.retain(|edit| edit.removes(text) > 0);
+    edits.sort_by_key(|edit| usize::MAX - edit.removes(text));
+    Some(edits)
 }
 
 fn range(node: AnyNode<'_>, base: usize) -> (usize, usize) {
@@ -66,7 +110,7 @@ fn range(node: AnyNode<'_>, base: usize) -> (usize, usize) {
 
 /// Adds the changes to the tree below `root`, whose offsets start at `base` in `text`. It is false if
 /// a body or an item in a body does not parse.
-fn walk(root: AnyNode<'_>, base: usize, text: &str, nesting: usize, found: &mut Vec<Edit>) -> bool {
+fn walk(root: AnyNode<'_>, base: usize, text: &str, nesting: usize, found: &mut Found) -> bool {
     if nesting > MAX_NESTING {
         return true;
     }
@@ -95,7 +139,10 @@ fn walk(root: AnyNode<'_>, base: usize, text: &str, nesting: usize, found: &mut 
                 for index in 0..list.len() {
                     statements.push(range(list.element(index), at));
                 }
-                runs(&statements, text, found);
+                runs(&statements, text, &mut found.edits);
+                if let Some(names) = &mut found.names {
+                    names.add_variables(&finer::elements(top), at, at + body.span().len() as usize, text);
+                }
             }
             if !walk(top, at, text, nesting + 1, found) {
                 return false;
@@ -118,19 +165,35 @@ fn walk(root: AnyNode<'_>, base: usize, text: &str, nesting: usize, found: &mut 
                 .filter(|it| form == Form::Block || it.form() == Form::Item || it.form() == Form::Arm)
                 .map(|it| range(*it, base))
                 .collect();
-            runs(&ranges, text, found);
+            runs(&ranges, text, &mut found.edits);
         }
         if form == Form::Block {
             for child in &parts {
                 if child.form() == Form::Block {
                     let (from, to) = range(*child, base);
                     if to >= from + 2 && text[from..to].starts_with('{') && text[from..to].ends_with('}') {
-                        found.push(Edit { start: from, end: to, with: text[from + 1..to - 1].to_string() });
+                        found.edits.push(Edit::one(from, to, text[from + 1..to - 1].to_string()));
                     }
                 }
             }
         }
-        branches(form, &parts, base, (start, end), text, found);
+        branches(form, &parts, base, (start, end), text, &mut found.edits);
+        if let Some(names) = &mut found.names {
+            finer::node(node, &parts, base, text, names, &mut found.edits);
+            if form == Form::Macro {
+                for (at, to) in finer::arguments(node, base, text) {
+                    let written = Input::source(&text[at..to]);
+                    let Ok(piece) = syntax::parse_piece(Nonterminal::Expression, written) else {
+                        continue;
+                    };
+                    // The macro may drop an item whose body does not parse. Such an argument stays as it is.
+                    let mut coarse = Found { edits: Vec::new(), names: None };
+                    if walk(piece.root(), at, text, nesting + 1, &mut coarse) {
+                        walk(piece.root(), at, text, nesting + 1, found);
+                    }
+                }
+            }
+        }
 
         for child in parts {
             pending.push(child);
@@ -149,17 +212,20 @@ fn runs(ranges: &[(usize, usize)], text: &str, found: &mut Vec<Edit>) {
             let last = (first + size).min(count) - 1;
             let (start, mut end) = (ranges[first].0, ranges[last].1);
             // An arm's comma goes with it.
-            let rest = text[end..].trim_start();
-            if rest.starts_with(',') {
-                end = text.len() - rest.len() + 1;
-            }
+            end = with_comma(end, text);
             if start < end {
-                found.push(Edit { start, end, with: String::new() });
+                found.push(Edit::one(start, end, String::new()));
             }
             first += size;
         }
         size = if size == 1 { 0 } else { size.div_ceil(2) };
     }
+}
+
+/// The end of what ends at `end`, with the comma that follows it, if any.
+fn with_comma(end: usize, text: &str) -> usize {
+    let rest = text[end..].trim_start();
+    if rest.starts_with(',') { text.len() - rest.len() + 1 } else { end }
 }
 
 /// Puts one of its branches in the place of an `if`, a `match` or a loop.
@@ -174,7 +240,7 @@ fn branches(
     let (start, end) = whole;
     let mut replace = |with: (usize, usize)| {
         if with.0 < with.1 {
-            found.push(Edit { start, end, with: text[with.0..with.1].to_string() });
+            found.push(Edit::one(start, end, text[with.0..with.1].to_string()));
         }
     };
     match form {
@@ -204,6 +270,12 @@ fn branches(
         }
         _ => {}
     }
+}
+
+/// How long the text is, where a `Default::default()` counts as one byte. So it can stand for a shorter value,
+/// and yet each change that is kept makes this less.
+fn size(text: &str) -> usize {
+    text.len() - text.matches(finer::VALUE).count() * (finer::VALUE.len() - 1)
 }
 
 /// Without blank lines and lines that are only a comment.
@@ -293,7 +365,7 @@ fn main() {
         Ok(text) => text,
         Err(error) => stop(&format!("cannot read {}: {error}", arguments[1])),
     };
-    if edits(&current).is_none() {
+    if edits(&current, false).is_none() {
         stop("FILE does not parse, so there is nothing to delete");
     }
     let Some(name) = file.file_name() else {
@@ -309,26 +381,26 @@ fn main() {
     save(&result, &current);
 
     let tidied = tidy(&current);
-    let tidies = edits(&tidied).is_some() && check.sees_fault(&tidied);
+    let tidies = edits(&tidied, false).is_some() && check.sees_fault(&tidied);
     if tidies {
         current = tidied;
         save(&result, &current);
     }
 
     let mut rejected: HashSet<u64> = HashSet::new();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let mut list = edits(&current).unwrap_or_default();
+    let mut is_finer = false;
+    loop {
+        let mut changed = false;
+        let mut list = edits(&current, is_finer).unwrap_or_default();
         let mut index = 0;
         while index < list.len() {
             let mut candidate = list[index].apply(&current);
             if tidies {
                 candidate = tidy(&candidate);
             }
-            if candidate.len() < current.len()
+            if size(&candidate) < size(&current)
                 && rejected.insert(hash(&candidate))
-                && let Some(next) = edits(&candidate)
+                && let Some(next) = edits(&candidate, is_finer)
                 && check.sees_fault(&candidate)
             {
                 current = candidate;
@@ -340,6 +412,11 @@ fn main() {
             }
         }
         eprintln!("reduce: {} lines after {} runs of CHECK", current.lines().count(), check.runs);
+        // The smaller changes are many, so they wait until the others are done, and give way to them again.
+        if !changed && is_finer {
+            break;
+        }
+        is_finer = !changed;
     }
     // Only a copy of the text is in the folder.
     let _ = std::fs::remove_dir_all(&folder);

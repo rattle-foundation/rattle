@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from Rattle.core.specs.Text.Characters use characters_of };
+
+/// Counts the characters of a text, for the "120 left" line under a text field.
+///
+/// The contract in words: the answer is how many characters the text has, which is fewer than its bytes when a
+/// character takes more than one byte. An empty text has no characters.
+#[total]
+pub fn character_count(text: &str) -> usize
+    ensures { result ≡ length (characters_of text.now) }
+{
+    let mut count = 0;
+    for _ in text.chars() {
+        count += 1;
+    }
+    count
+}

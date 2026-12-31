@@ -281,3 +281,21 @@ fn is_host(host: &str) -> bool {
                 && !label.ends_with('-')
         })
 }
+
+impl std::fmt::Display for Invalid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Invalid::Name => f.write_str("the cookie name is not a token"),
+            Invalid::Value => f.write_str("the cookie value has a byte that is not allowed"),
+            Invalid::TooLong => f.write_str("the cookie is too long"),
+            Invalid::MaxAge => f.write_str("the lifetime of the cookie is too long"),
+            Invalid::Path => f.write_str("the cookie path is not valid"),
+            Invalid::Domain => f.write_str("the cookie domain is not a host name"),
+            Invalid::Prefix => f.write_str("the cookie does not keep the promise of its prefix"),
+            Invalid::SameSiteNone => f.write_str("SameSite=None needs Secure"),
+            Invalid::Response => f.write_str("the response refused the cookie"),
+        }
+    }
+}
+
+impl std::error::Error for Invalid {}

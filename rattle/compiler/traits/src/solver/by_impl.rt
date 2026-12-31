@@ -453,8 +453,9 @@ impl<'a> Solver<'a> {
                         if self_fit == Fit::Yes && self.impls.rule(trait_id) == Some(Rule::Call) =>
                         { inferable = Some(item) }
                     // Lookup has left the type's witnesses open, but the impl's bounds still count.
-                    Fit::Maybe if others_fit == Fit::Yes && self.pretense == Pretense::AnyWitness =>
-                        { inferable = Some(item) }
+                    Fit::Maybe if others_fit == Fit::Yes && self.pretense.takes_any_witness() => {
+                        inferable = Some(item)
+                    }
                     Fit::Maybe => {}
                 }
                 possible = possible.saturating_add(1);

@@ -58,7 +58,8 @@ pub type Arguments<'a> = &'a dyn pieces::AnyArguments;
 
 pub type Result = core::result::Result<(), Error>;
 
-/// `{}`. An impl has to give one of the two methods, and total code needs it to give `fmt`.
+/// `{}`. An impl has to write `fmt` or `fmt_to`, and total code needs it to write `fmt`. One that writes neither is
+/// accepted for now, and recurses until the stack ends.
 #[default_in_dyn]
 pub trait Display {
     /// What holds of the bytes that a plain `{}` writes, if the impl says.

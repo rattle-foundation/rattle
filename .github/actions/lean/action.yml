@@ -17,7 +17,8 @@ runs:
         SHA256: 890afd185370f85666025b883914ab4f4b339136f8c96167b69cfb62aecaf235
         MODEL: ${{ inputs.model }}
       run: |
-        want=$(find "$MODEL" -name lean-toolchain -not -path '*/.lake/*' -print0 | xargs -0 cat | sort -u)
+        # dmoracle runs DeepMind's Arm64 model, which needs that project's own Lean. It is built by hand, never here.
+        want=$(find "$MODEL" -name lean-toolchain -not -path '*/.lake/*' -not -path 'arm64-model/crosscheck/dmoracle/*' -print0 | xargs -0 cat | sort -u)
         if [ "$want" != "leanprover/lean4:v$VERSION" ]; then
           echo "::error::$MODEL asks for '$want', .github/actions/lean installs v$VERSION: change both, with the new release's sha256"
           exit 1

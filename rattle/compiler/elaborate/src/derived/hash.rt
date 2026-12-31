@@ -2,22 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A derived `Hash`.
+//!
+//! The lawful one tells variants apart by their position. Rust's hashes the discriminant, in the type that
+//! the enum gives it.
 
 ghost { from Rattle.elaborate.specs.Internal.Deriving use HasThis };
 ghost { from Rattle.elaborate.specs.Internal.Drafting use Has, HasValue, IsWhole, Keeps };
-ghost { from Rattle.elaborate.specs.Internal.Ends use value_terms };
+ghost { from Rattle.elaborate.specs.Internal.Ends use ty_end, value_terms };
 ghost { from Rattle.elaborate.specs.Internal.Typing use Extends, Fits, HasTy };
 
 use super::{Method, variants_with_fields};
+use crate::Error;
 use crate::context::Context;
 use crate::draft::Draft;
 use crate::op::{Name, Op, Rvalue, Value};
 use crate::place::{Place, Step};
 use crate::walk::unnamed;
 use base::Span;
-use types::{Access, LangItem, Ty};
+use body::BinaryOp;
+use types::{Access, Head, IntTy, LangItem, Scalar, Ty, has_gaps};
 
-/// Hashes the variant's position, if there are several, and then each field in written order.
+/// Hashes what tells the variants apart, if there are several, and then each field in written order.
 /// `lent_hasher` is the type of the method's last parameter.
 pub(crate) fn hash_method(
     cx: &mut Context<'_>,
@@ -56,11 +61,12 @@ impl Method {
             Extends cx.old.types cx.new.types × (self.new.draft.terms ≤ cx.new.types.terms)
         }
     {
-        let narrow = Value::Move(self.variant_of(cx, self.this));
-        let position = self.draft.add_temporary(self.span, cx.types.index());
-        self.draft
-            .push(self.span, Op::Assign(position, Rvalue::Cast(narrow)));
-        self.hash(cx, lang, position, hasher);
+        let key = if lang == LangItem::LooseHash {
+            self.discriminant(cx, ty)
+        } else {
+            self.position_as(cx, cx.types.index())
+        };
+        self.hash(cx, lang, key, hasher);
 
         let with_fields = variants_with_fields(cx, ty);
         if with_fields.is_empty() {
@@ -78,6 +84,95 @@ impl Method {
             self.end_hashing(cx, hasher);
         }
         self.draft.close(self.span);
+    }
+
+    fn position_as(&mut self, cx: &mut Context<'_>, number: Ty) -> Place
+        requires is_open { HasThis self.old }
+        requires known { (self.old.draft.terms ≤ cx.old.types.terms) × HasTy cx.old.types number }
+        ensures keeps { Keeps self.old.draft self.new.draft }
+        ensures same { self.new.this ≡ self.old.this }
+        ensures has { Has self.new.draft result }
+        ensures typed {
+            Extends cx.old.types cx.new.types × (self.new.draft.terms ≤ cx.new.types.terms)
+        }
+    {
+        let position = self.variant_of(cx, self.this);
+        self.cast(position, number)
+    }
+
+    fn cast(&mut self, value: Place, number: Ty) -> Place
+        requires value { Has self.old.draft value }
+        ensures keeps { Keeps self.old.draft self.new.draft }
+        ensures same { self.new.this ≡ self.old.this }
+        ensures has { Has self.new.draft result }
+        ensures typed { self.new.draft.terms ≤ max self.old.draft.terms (ty_end number) }
+    {
+        let converted = self.draft.add_temporary(self.span, number);
+        self.draft
+            .push(self.span, Op::Assign(converted, Rvalue::Cast(Value::Move(value))));
+        converted
+    }
+
+    /// In the type that the enum gives it.
+    fn discriminant(&mut self, cx: &mut Context<'_>, ty: Ty) -> Place
+        requires is_open { HasThis self.old }
+        requires known { (self.old.draft.terms ≤ cx.old.types.terms) × HasTy cx.old.types ty }
+        ensures keeps { Keeps self.old.draft self.new.draft }
+        ensures same { self.new.this ≡ self.old.this }
+        ensures has { Has self.new.draft result }
+        ensures typed {
+            Extends cx.old.types cx.new.types × (self.new.draft.terms ≤ cx.new.types.terms)
+        }
+    {
+        let int = match cx.definition(ty) {
+            Some(it) => it.discriminant_type(),
+            None => IntTy::Isize,
+        };
+        let number = cx.types.leaf(Head::Scalar(Scalar::Int(int)));
+        let Some(all) = cx.discriminants(ty) else {
+            cx.report(self.span, Error::UncomputedDiscriminant);
+            return self.position_as(cx, number);
+        };
+
+        if let Some(stored) = cx.bare_tag(ty) {
+            let read = self.raw_tag_of(cx, self.this, stored);
+            return if stored == int { read } else { self.cast(read, number) };
+        }
+        if has_gaps(&all) {
+            return self.picked_by_variant(number, int, &all);
+        }
+        let position = self.position_as(cx, number);
+        match all.first().and_then(|&first| int.bits_of(first)) {
+            None | Some(0) => position,
+            Some(first) => {
+                let sum = self.draft.add_temporary(self.span, number);
+                let last = Value::Constant(number, first);
+                let added = Rvalue::Binary(BinaryOp::Add, Value::Move(position), last);
+                self.draft.push(self.span, Op::Assign(sum, added));
+                sum
+            }
+        }
+    }
+
+    /// The number that goes with the variant, of these in the type `int`.
+    fn picked_by_variant(&mut self, number: Ty, int: IntTy, all: &[i128]) -> Place
+        requires is_open { HasThis self.old }
+        ensures keeps { Keeps self.old.draft self.new.draft }
+        ensures same { self.new.this ≡ self.old.this }
+        ensures has { Has self.new.draft result }
+        ensures typed { self.new.draft.terms ≤ max self.old.draft.terms (ty_end number) }
+    {
+        let picked = self.draft.add_temporary(self.span, number);
+        self.draft
+            .open(self.span, Name::None, Op::Switch(self.this));
+        for variant in 0..all.len() {
+            self.draft.arm(self.span, &[variant as u64]);
+            let value = Value::Constant(number, int.bits_of(all[variant]).unwrap_or(0));
+            self.draft
+                .push(self.span, Op::Assign(picked, Rvalue::Value(value)));
+        }
+        self.draft.close(self.span);
+        picked
     }
 
     fn hash_fields(&mut self, cx: &mut Context<'_>, lang: LangItem, variant: u32, hasher: Place)

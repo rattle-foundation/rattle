@@ -217,12 +217,24 @@ pub struct Keys {
 
 /// The key of a side's Finished message.
 pub struct FinishedKey([u8; HASH_LEN]);
-// END tls/src/schedule.rt
 
-// Below this mark nothing is proved: the second suite, whose keys differ from the first only in length.
 /// The length of a write key of AES-128-GCM. Its IV is as long as ChaCha20-Poly1305's.
 pub const AES_128_KEY_LEN: usize = 16;
 
+impl TrafficSecret {
+    /// The same for AES-128-GCM. The length of the key goes into its derivation, so it is not the
+    /// start of the key above.
+    pub(crate) fn aes_128_keys(&self) -> ([u8; AES_128_KEY_LEN], [u8; IV_LEN]) {
+        let mut short = [0u8; AES_128_KEY_LEN];
+        let mut base = [0u8; IV_LEN];
+        expand(&self.0, KEY, &[], &mut short);
+        expand(&self.0, IV, &[], &mut base);
+        (short, base)
+    }
+}
+// END tls/src/schedule.rt
+
+// Below this mark nothing is proved. The second suite has keys of another length (`aes_128_keys`, above).
 /// A cipher suite. Both hash with SHA-256, so there is one key schedule; the records differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suite {
@@ -248,18 +260,6 @@ impl Suite {
             0x1301 => Some(Suite::Aes128Gcm),
             _ => None,
         }
-    }
-}
-
-impl TrafficSecret {
-    /// The same for AES-128-GCM. The length of the key goes into its derivation, so it is not the
-    /// start of the key above.
-    pub(crate) fn aes_128_keys(&self) -> ([u8; AES_128_KEY_LEN], [u8; IV_LEN]) {
-        let mut short = [0u8; AES_128_KEY_LEN];
-        let mut base = [0u8; IV_LEN];
-        expand(&self.0, KEY, &[], &mut short);
-        expand(&self.0, IV, &[], &mut base);
-        (short, base)
     }
 }
 
@@ -722,8 +722,10 @@ mod tests {
 }
 
 /// The test that ties the rustc text above to the proved one. It is not in `mod tests`, which
-/// `stack/controls.py` reads for the failures that a planted bug causes.
+/// `stack/controls.py` reads for the failures that a planted bug causes. It reads a file outside `src`, which Rattle's
+/// `include_str!` does not, so only rustc builds it.
 #[cfg(test)]
+#[cfg(panic = "unwind")]
 mod proved {
     #[test]
     fn text_is_that_of_schedule_rt() {

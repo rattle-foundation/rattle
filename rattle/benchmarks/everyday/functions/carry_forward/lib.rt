@@ -1,0 +1,31 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Fills gaps in a series of sensor readings with the last known reading.
+///
+/// The contract in words: there is one output for every input, in order. Keep every reading, including zero.
+/// A missing reading gets the previous output. Before the first reading all entries stay missing, even if the
+/// whole series is missing.
+#[total]
+pub fn carry_forward(readings: &[Option<u32>]) -> Vec<Option<u32>>
+    ensures size { length result ≡ length readings.now }
+    ensures measured {
+        (i n : ℕ) → get_elem? readings.now i ≡ Some (Some n) → get_elem? result i ≡ Some (Some n)
+    }
+    ensures first { get_elem? readings.now 0 ≡ Some None → get_elem? result 0 ≡ Some None }
+    ensures missing {
+        (i : ℕ) → get_elem? readings.now (i + 1) ≡ Some None → get_elem? result (i + 1) ≡ get_elem? result i
+    }
+{
+    let mut filled = Vec::new();
+    let mut last = None;
+    for &reading in readings {
+        if let Some(value) = reading {
+            last = Some(value);
+        }
+        filled.push(last);
+    }
+    filled
+}

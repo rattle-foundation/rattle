@@ -1,0 +1,1091 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, length, true, ℕ, ◌+◌, ◌-◌, ◌++◌, ◌<◌, ◌∷◌,
+    ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.scan.crate.needs use
+    next-returns-goal, next-returns-then-ahead-ne58-goal, after-returns-goal, key-returns-goal, key-returns-then-bytes-ne34-goal, value-returns-goal, value-returns-then-spelled-2-goal, value-returns-then-spelled-3-goal, value-returns-then-spelled-goal, value-returns-then-b-eq123-goal, value-returns-then-b-eq34-goal, value-returns-then-b-eq91-goal, value-returns-then-len-ge128-goal,
+    number-check_bound-allowed-goal, number-returns-clause-ok-goal, number-returns-then-bytes-eq48-clause-bad-goal, number-returns-then-end-add-clause-bad-goal, number-returns-then-end-i-clause-bad-goal, number-returns-then-i-start-clause-bad-goal,
+    digits-loop-i-preserved-goal, digits-returns-clause-past-goal, hex4-returns-clause-no-goal,
+    hex4-returns-clause-yes-goal, space-loop-i-preserved-goal, space-returns-clause-blank-goal,
+    spelled-loop-i-preserved-goal, spelled-returns-then-bytes-word-goal, spelled-returns-then-sub-len-goal,
+    top-returns-clause-some-goal, valid-returns-in-End-clause-sound-goal,
+    valid-returns-in-Refused-clause-complete-goal
+from Rattle.scan.specs.Machine use
+    Mode, Skips, Stays, Told, cfg, hexes, is_digit, is_hex, is_ws, is_e, m_after, m_exponent, m_fraction, m_first, m_first_key, m_int, m_key, m_colon, m_string, m_value, step_value, run, starts, starts_number, step
+from std.List use reverse
+from Rattle.scan.types use Expect
+from Rattle.scan.specs.Machine use mode_of
+from Rattle.scan.crate.proofs.Numbers use from_here
+from Rattle.scan.crate.proofs.Steps use at_end
+from Rattle.scan.specs.Machine use step_close
+from RattleGenerated.Prelude use cond, take
+from Rattle.scan.crate.proofs.Tokens use
+    Ahead, after_empty, after_refused, ahead_found, ahead_other, skips_after, skips_colon, skips_first, skips_first_key,
+    skips_key, skips_value, told_from
+from Rattle.scan.crate.proofs.Values use
+    length_back, not_below, below, other_value, rev_push, spelled_word
+from Rattle.scan.crate.proofs.Numbers use
+    Done, SignAt, done_end, done_fraction, done_int, exponent_part, exponent_stays, finish_exponent, fraction_stays, int_part,
+    int_stays, leading_zero, no_digit, no_exponent, no_fraction, none_at, start_of, to_exponent
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff
+from native.List use drop, get_elem?, length-drop
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.scan.crate.proofs.Escapes use
+    bad, four_at, low_one, low_reject, no_solidus, no_u, not_low_first, not_low_second, short_one, short_tail, u_high,
+    u_lone_low, u_octal, u_plain, u_reject, and_true, said, quad
+from Rattle.scan.crate.needs use
+    escape-returns-clause-ok-goal, escape-returns-then-bytes-ne117-clause-bad-goal,
+    escape-returns-then-letter-ne117-clause-bad-goal, escape-returns-then-not-dee_byte-clause-ok-goal,
+    escape-returns-then-not-hex4-2-clause-bad-goal, escape-returns-then-not-hex4-clause-bad-goal,
+    escape-returns-then-not-high_byte-clause-bad-goal, escape-returns-then-not-low_byte-clause-bad-goal,
+    escape-returns-then-octal_byte-clause-ok-goal, escape-returns-then-short_byte-clause-ok-goal,
+    string-loop-i-preserved-goal, string-returns-in-Err-clause-bad-goal, string-returns-then-b-eq34-clause-ok-goal,
+    string-returns-then-b-lt32-clause-bad-goal
+from Rattle.scan.specs.Machine use
+    ended, is_dee, is_high, is_low, is_octal, is_short, m_escape, m_low_dee, m_low_solidus, m_low_u, m_string, m_u, stop
+from Rattle.scan.crate.proofs.Sound use stopped
+from Rattle.scan.crate.proofs.Steps use at_step, drop_past, hexes_short, starts_short, top_of
+from Rattle.scan.crate.proofs.Complete use complete
+from Rattle.scan.crate.proofs.Sound use sound
+
+pub mod Steps
+pub mod Escapes
+pub mod Numbers
+pub mod Tokens
+pub mod Values
+pub mod Complete
+pub mod Sound
+
+pub ruleset default_tactic = (auto)
+
+pub space-loop-i-preserved {𝓁} : space-loop-i-preserved-goal {𝓁}
+space-loop-i-preserved known =
+    let b = known.element-bytes.value in
+    let s = known.args.bytes.now in
+    let i = known.loop-i.i in
+    let white : is_ws b ≡ true = sym known.space_byte.ensures.value ∙ known.if-space_byte.is in
+    let inside : i < length s = at_bound s i known.element-bytes.is in
+    rw known.i.is
+      (omega known.loop-i.invariant.0, omega inside,
+          λ m k skips. known.loop-i.invariant.2 m k skips ∙ at_step s i b m k known.element-bytes.is
+              ∙ ap (run (drop (i + 1) s)) (skips b k white))
+
+pub space-returns-clause-blank {𝓁} : space-returns-clause-blank-goal {𝓁}
+space-returns-clause-blank known = λ b found. elim known.not-then-i-len.branch
+    [ inl way ↦ absurd (omega (at_bound known.args.bytes.now known.loop-i.i found, way.if-i-len.is, known.len.ensures.value))
+    | inr way ↦
+        let same : b ≡ way.element-bytes.value = cc (found, way.element-bytes.is) in
+        ap is_ws same ∙ sym way.space_byte.ensures.value ∙ way.if-space_byte.is ]
+
+pub digits-loop-i-preserved {𝓁} : digits-loop-i-preserved-goal {𝓁}
+digits-loop-i-preserved known =
+    let b = known.element-bytes.value in
+    let s = known.args.bytes.now in
+    let i = known.loop-i.i in
+    let from = known.args.from in
+    let digit : is_digit b ≡ true = sym known.digit_byte.ensures.value ∙ known.if-digit_byte.is in
+    let inside : i < length s = at_bound s i known.element-bytes.is in
+    let at : (j c : ℕ) → j ≡ i → get_elem? s j ≡ Some c → is_digit c ≡ true =
+        λ j c here found.
+          let same : c ≡ b = cc (subst (λ x. get_elem? s x ≡ Some c) here found, known.element-bytes.is) in
+          ap is_digit same ∙ digit in
+    rw known.i.is
+      (omega known.loop-i.invariant.0, omega inside,
+          λ c lt found.
+            let cases : (from < i) ⊎ (from ≡ i) = omega (known.loop-i.invariant.0, lt) in
+            elim cases [ inl before ↦ known.loop-i.invariant.2 c before found | inr here ↦ at from c here found ],
+          λ c lt found.
+            let cases : (from + 1 < i) ⊎ (from + 1 ≡ i) = omega (lt) in
+            elim cases [ inl before ↦ known.loop-i.invariant.3 c before found | inr here ↦ at (from + 1) c here found ],
+          λ m k stays. known.loop-i.invariant.4 m k stays ∙ at_step s i b m k known.element-bytes.is
+              ∙ ap (run (drop (i + 1) s)) (stays b k digit))
+
+pub digits-returns-clause-past {𝓁} : digits-returns-clause-past-goal {𝓁}
+digits-returns-clause-past known = λ b found. elim known.not-then-i-len.branch
+    [ inl way ↦ absurd (omega (at_bound known.args.bytes.now known.loop-i.i found, way.if-i-len.is, known.len.ensures.value))
+    | inr way ↦
+        let same : b ≡ way.element-bytes.value = cc (found, way.element-bytes.is) in
+        ap is_digit same ∙ sym way.digit_byte.ensures.value ∙ way.if-digit_byte.is ]
+
+-- The next byte, taken off the text.
+pub take_byte : (s : List ℕ) (i b : ℕ) → get_elem? s i ≡ Some b → drop i s ≡ b ∷ drop (i + 1) s
+take_byte s i b found = drop_next s i found
+
+pub hex4-returns-clause-yes {𝓁} : hex4-returns-clause-yes-goal {𝓁}
+hex4-returns-clause-yes known = λ yes_all. elim known.after-if-sub-ge4.branch
+    [ inl way ↦
+        let s = known.args.bytes.now in
+        let at = known.args.at in
+        let a = way.element-bytes.value in
+        let b = way.element-bytes-2.value in
+        let c = way.element-bytes-3.value in
+        let d = way.element-bytes-4.value in
+        let four : drop at s ≡ a ∷ b ∷ c ∷ d ∷ drop (at + 1 + 1 + 1 + 1) s =
+            take_byte s at a way.element-bytes.is
+              ∙ ap (λ l. a ∷ l)
+                (take_byte s (at + 1) b way.element-bytes-2.is
+                  ∙ ap (λ l. b ∷ l)
+                    (take_byte s (at + 1 + 1) c (subst (λ j. get_elem? s j ≡ Some c) omega way.element-bytes-3.is)
+                      ∙ ap (λ l. c ∷ l) (take_byte s (at + 1 + 1 + 1) d (subst (λ j. get_elem? s j ≡ Some d) omega way.element-bytes-4.is)))) in
+        let ha : is_hex a ≡ true = sym way.hex_digit.ensures.value ∙ way.if-hex_digit.is in
+        let hb : is_hex b ≡ true = sym way.hex_digit-then-hex_digit.ensures.value ∙ way.if-hex_digit-then-hex_digit.is in
+        let hc : is_hex c ≡ true = sym way.hex_digit-then-hex_digit-2.ensures.value ∙ way.if-hex_digit-then-hex_digit-2.is in
+        let hd : is_hex d ≡ true = sym way.hex_digit-then-hex_digit-3.ensures.value ∙ way.if-hex_digit-then-hex_digit-3.is in
+        (omega (way.if-sub-ge4.is, known.len.ensures.value),
+            ap (hexes 4) four ∙ rw (ha, hb, hc, hd) refl)
+    | inr way ↦ absurd (cc (yes_all, way.value-is)) ]
+
+pub hex4-returns-clause-no {𝓁} : hex4-returns-clause-no-goal {𝓁}
+hex4-returns-clause-no known = λ not_all.
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    elim known.after-if-sub-ge4.branch
+      [ inl way ↦ absurd (cc (not_all, way.value-is))
+      | inr way ↦ elim way.not-then-sub-ge4.branch
+        [ inl short ↦ hexes_short 4 (drop at s) (omega (length-drop at s, short.if-sub-ge4.is, known.len.ensures.value))
+        | inr (inl w) ↦
+            let a = w.element-bytes.value in
+            ap (hexes 4) (take_byte s at a w.element-bytes.is)
+              ∙ rw (sym w.hex_digit.ensures.value ∙ w.if-hex_digit.is) refl
+        | inr (inr (inl w)) ↦
+            let a = w.element-bytes.value in
+            let b = w.element-bytes-2.value in
+            ap (hexes 4) (take_byte s at a w.element-bytes.is ∙ ap (λ l. a ∷ l) (take_byte s (at + 1) b w.element-bytes-2.is))
+              ∙ rw (sym w.hex_digit.ensures.value ∙ w.if-hex_digit.is, sym w.hex_digit-then-hex_digit.ensures.value ∙ w.if-hex_digit-then-hex_digit.is) refl
+        | inr (inr (inr (inl w))) ↦
+            let a = w.element-bytes.value in
+            let b = w.element-bytes-2.value in
+            let c = w.element-bytes-3.value in
+            ap (hexes 4)
+              (take_byte s at a w.element-bytes.is
+                ∙ ap (λ l. a ∷ l)
+                  (take_byte s (at + 1) b w.element-bytes-2.is
+                    ∙ ap (λ l. b ∷ l) (take_byte s (at + 1 + 1) c (subst (λ j. get_elem? s j ≡ Some c) omega w.element-bytes-3.is))))
+              ∙ rw (sym w.hex_digit.ensures.value ∙ w.if-hex_digit.is, sym w.hex_digit-then-hex_digit.ensures.value ∙ w.if-hex_digit-then-hex_digit.is, sym w.hex_digit-then-hex_digit-2.ensures.value ∙ w.if-hex_digit-then-hex_digit-2.is) refl
+        | inr (inr (inr (inr w))) ↦
+            let a = w.element-bytes.value in
+            let b = w.element-bytes-2.value in
+            let c = w.element-bytes-3.value in
+            let d = w.element-bytes-4.value in
+            ap (hexes 4)
+              (take_byte s at a w.element-bytes.is
+                ∙ ap (λ l. a ∷ l)
+                  (take_byte s (at + 1) b w.element-bytes-2.is
+                    ∙ ap (λ l. b ∷ l)
+                      (take_byte s (at + 1 + 1) c (subst (λ j. get_elem? s j ≡ Some c) omega w.element-bytes-3.is)
+                        ∙ ap (λ l. c ∷ l) (take_byte s (at + 1 + 1 + 1) d (subst (λ j. get_elem? s j ≡ Some d) omega w.element-bytes-4.is)))))
+              ∙ rw (sym w.hex_digit.ensures.value ∙ w.if-hex_digit.is, sym w.hex_digit-then-hex_digit.ensures.value ∙ w.if-hex_digit-then-hex_digit.is, sym w.hex_digit-then-hex_digit-2.ensures.value ∙ w.if-hex_digit-then-hex_digit-2.is, sym w.hex_digit-then-hex_digit-3.ensures.value ∙ w.if-hex_digit-then-hex_digit-3.is) refl ] ]
+
+pub spelled-returns-then-sub-len {𝓁} : spelled-returns-then-sub-len-goal {𝓁}
+spelled-returns-then-sub-len known =
+    sym (starts_short known.args.word.now (drop known.args.at known.args.bytes.now)
+      (omega (length-drop known.args.at known.args.bytes.now, known.if-sub-len.is, known.len.ensures.value)))
+
+pub spelled-returns-then-bytes-word {𝓁} : spelled-returns-then-bytes-word-goal {𝓁}
+spelled-returns-then-bytes-word known =
+    let s = known.args.bytes.now in
+    let word = known.args.word.now in
+    let i = known.loop-i.i in
+    let at = known.args.at in
+    let b = known.element-bytes.value in
+    let w = known.element-word.value in
+    let differ : eqb b w ≡ false = (eqb-eq-false_iff b w).1 known.if-bytes-word.is in
+    sym (known.loop-i.invariant.2
+      ∙ ap (λ x. starts x (drop (at + i) s)) (drop_next word i known.element-word.is)
+      ∙ ap (λ l. starts (w ∷ drop (i + 1) word) l) (drop_next s (at + i) known.element-bytes.is)
+      ∙ rw differ refl)
+
+pub assoc_one : (a b : ℕ) → a + b + 1 ≡ a + (b + 1)
+assoc_one a b = omega
+
+pub spelled-loop-i-preserved {𝓁} : spelled-loop-i-preserved-goal {𝓁}
+spelled-loop-i-preserved known =
+    let s = known.args.bytes.now in
+    let word = known.args.word.now in
+    let i = known.loop-i.i in
+    let at = known.args.at in
+    let b = known.element-bytes.value in
+    let w = known.element-word.value in
+    let same : eqb b w ≡ true = (eqb-eq-true_iff b w).1 known.if-bytes-word.is in
+    let inside : i < length word = at_bound word i known.element-word.is in
+    let step_on : starts word (drop at s) ≡ starts (drop (i + 1) word) (drop (at + (i + 1)) s) =
+        known.loop-i.invariant.2
+          ∙ ap (λ x. starts x (drop (at + i) s)) (drop_next word i known.element-word.is)
+          ∙ ap (λ l. starts (w ∷ drop (i + 1) word) l) (drop_next s (at + i) known.element-bytes.is)
+          ∙ rw same refl
+          ∙ ap (λ j. starts (drop (i + 1) word) (drop j s)) (assoc_one at i) in
+    rw known.i.is (omega inside, known.loop-i.invariant.1, step_on)
+
+pub top-returns-clause-some {𝓁} : top-returns-clause-some-goal {𝓁}
+top-returns-clause-some known = λ t here.
+    let open_ = known.args.open.now in
+    let n = length open_ - 1 in
+    let same : known.element-open.value ≡ t = cc here in
+    let found : get_elem? open_ n ≡ Some t =
+        subst (λ x. get_elem? open_ n ≡ Some x) same
+          (subst (λ j. get_elem? open_ j ≡ Some known.element-open.value) (omega (known.len-2.ensures.value))
+            known.element-open.is) in
+    top_of open_ n t (omega (known.len.ensures.value, known.if-len-eq0.is)) found
+
+pub valid-returns-in-End-clause-sound {𝓁} : valid-returns-in-End-clause-sound-goal {𝓁}
+valid-returns-in-End-clause-sound known = λ _.
+    let accepted = subst (λ r. Told r (run (drop known.loop-bytes.s.at known.args.bytes.now) (cfg known.loop-bytes.s.expect known.loop-bytes.s.open)) (run (drop known.borrow-next.new.at known.args.bytes.now) (cfg known.borrow-next.new.expect known.borrow-next.new.open)) known.loop-bytes.s.at known.borrow-next.new.at (length known.args.bytes.now)) known.in-End.is known.next.ensures.value in
+    sound known.args.bytes.now (known.loop-bytes.invariant.1 ∙ accepted)
+
+pub valid-returns-in-Refused-clause-complete {𝓁} : valid-returns-in-Refused-clause-complete-goal {𝓁}
+valid-returns-in-Refused-clause-complete known = λ json.
+    let refused = subst (λ r. Told r (run (drop known.loop-bytes.s.at known.args.bytes.now) (cfg known.loop-bytes.s.expect known.loop-bytes.s.open)) (run (drop known.borrow-next.new.at known.args.bytes.now) (cfg known.borrow-next.new.expect known.borrow-next.new.open)) known.loop-bytes.s.at known.borrow-next.new.at (length known.args.bytes.now)) known.in-Refused.is known.next.ensures.value in
+    absurd (cc (complete known.args.bytes.now json, known.loop-bytes.invariant.1, refused))
+
+-- Escapes. `from` stands at the byte after `\`.
+
+pub escape-returns-then-short_byte-clause-ok {𝓁} : escape-returns-then-short_byte-clause-ok-goal {𝓁}
+escape-returns-then-short_byte-clause-ok known = λ end is.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let letter = known.element-bytes.value in
+    let same : known.at.result ≡ end = cc is in
+    let next : end ≡ from + 1 = sym same ∙ known.at.is in
+    (omega next, omega (next, known.if-from-len.is, known.len.ensures.value),
+        λ key k. at_step s from letter (m_escape key) k known.element-bytes.is
+            ∙ ap (λ c. run (drop (from + 1) s) c)
+                (said (step (m_escape key) k letter) (m_string key, k)
+                    (rw ((eqb-eq-false_iff letter 117).1 known.if-letter-ne117.is,
+                          sym known.short_byte.ensures.value ∙ known.if-short_byte.is) refl))
+            ∙ ap (λ j. run (drop j s) (m_string key, k)) (sym next))
+
+pub take_bad : (s : List ℕ) (i b : ℕ) (key : Bool) (k : List Bool) → get_elem? s i ≡ Some b → eqb b 117 ≡ false
+    → is_short b ≡ false → run (drop i s) (m_escape key, k) ≡ false
+take_bad s i b key k found off short_not =
+    ap (λ l. run l (m_escape key, k)) (drop_next s i found) ∙ bad (drop (i + 1) s) b key k off short_not
+
+pub escape-returns-then-letter-ne117-clause-bad {𝓁} : escape-returns-then-letter-ne117-clause-bad-goal {𝓁}
+escape-returns-then-letter-ne117-clause-bad known = λ e _ key k.
+    take_bad known.args.bytes.now known.args.from known.element-bytes.value key k known.element-bytes.is
+      ((eqb-eq-false_iff known.element-bytes.value 117).1 known.if-letter-ne117.is)
+      (sym known.short_byte.ensures.value ∙ known.if-short_byte.is)
+
+-- The `u` of `\u`, taken.
+pub past_u : (s : List ℕ) (i b at : ℕ) → get_elem? s i ≡ Some b → b ≡ 117 → at ≡ i + 1
+    → (key : Bool) (k : List Bool) → run (drop i s) (m_escape key, k) ≡ run (drop at s) (m_u key, k)
+past_u s i b at found u next key k =
+    at_step s i b (m_escape key) k found
+      ∙ ap (λ c. run (drop (i + 1) s) c) (said (step (m_escape key) k b) (m_u key, k) (rw u refl))
+      ∙ ap (λ j. run (drop j s) (m_u key, k)) (sym next)
+
+pub escape-returns-then-not-hex4-clause-bad {𝓁} : escape-returns-then-not-hex4-clause-bad-goal {𝓁}
+escape-returns-then-not-hex4-clause-bad known = λ e _ key k.
+    let letter : known.element-bytes.value ≡ 117 = cc known.if-letter-ne117.is in
+    past_u known.args.bytes.now known.args.from known.element-bytes.value known.at.result known.element-bytes.is letter
+        known.at.is key k
+      ∙ u_reject (drop known.at.result known.args.bytes.now) (known.hex4.ensures.no known.if-not-hex4.is) key k
+
+-- The place of the first of four digits, their values and that they are digits.
+pub escape-returns-then-not-dee_byte-clause-ok {𝓁} : escape-returns-then-not-dee_byte-clause-ok-goal {𝓁}
+escape-returns-then-not-dee_byte-clause-ok known = λ end is.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let at = known.at.result in
+    let four = known.hex4.ensures.yes known.if-not-hex4.is in
+    let q = quad s at four.0 four.1 in
+    let first : q.0 ≡ known.element-bytes-2.value = cc (q.5, known.element-bytes-2.is) in
+    let plain_first : is_dee q.0 ≡ false = ap is_dee first ∙ sym known.dee_byte.ensures.value ∙ known.if-not-dee_byte.is in
+    let same : at + 4 ≡ end = cc is in
+    let letter : known.element-bytes.value ≡ 117 = cc known.if-letter-ne117.is in
+    (omega (same, known.at.is), omega (same, four.0),
+        λ key k. past_u s from known.element-bytes.value at known.element-bytes.is letter known.at.is key k
+            ∙ ap (λ l. run l (m_u key, k)) q.4
+            ∙ u_plain (drop (at + 4) s) q.0 q.1 q.2 q.3 key k plain_first q.7 q.8 q.9 q.10
+            ∙ ap (λ j. run (drop j s) (m_string key, k)) same)
+
+pub escape-returns-then-octal_byte-clause-ok {𝓁} : escape-returns-then-octal_byte-clause-ok-goal {𝓁}
+escape-returns-then-octal_byte-clause-ok known = λ end is.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let at = known.at.result in
+    let four = known.hex4.ensures.yes known.if-not-hex4.is in
+    let q = quad s at four.0 four.1 in
+    let first : q.0 ≡ known.element-bytes-2.value = cc (q.5, known.element-bytes-2.is) in
+    let second : q.1 ≡ known.element-bytes-3.value = cc (q.6, known.element-bytes-3.is) in
+    let dee_first : is_dee q.0 ≡ true = ap is_dee first ∙ sym known.dee_byte.ensures.value ∙ known.if-not-dee_byte.is in
+    let oct : is_octal q.1 ≡ true = ap is_octal second ∙ sym known.octal_byte.ensures.value ∙ known.if-octal_byte.is in
+    let same : at + 4 ≡ end = cc is in
+    let letter : known.element-bytes.value ≡ 117 = cc known.if-letter-ne117.is in
+    (omega (same, known.at.is), omega (same, four.0),
+        λ key k. past_u s from known.element-bytes.value at known.element-bytes.is letter known.at.is key k
+            ∙ ap (λ l. run l (m_u key, k)) q.4
+            ∙ u_octal (drop (at + 4) s) q.0 q.1 q.2 q.3 key k dee_first oct q.9 q.10
+            ∙ ap (λ j. run (drop j s) (m_string key, k)) same)
+
+pub escape-returns-then-not-high_byte-clause-bad {𝓁} : escape-returns-then-not-high_byte-clause-bad-goal {𝓁}
+escape-returns-then-not-high_byte-clause-bad known = λ e _ key k.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let at = known.at.result in
+    let four = known.hex4.ensures.yes known.if-not-hex4.is in
+    let q = quad s at four.0 four.1 in
+    let first : q.0 ≡ known.element-bytes-2.value = cc (q.5, known.element-bytes-2.is) in
+    let second : q.1 ≡ known.element-bytes-3.value = cc (q.6, known.element-bytes-3.is) in
+    let dee_first : is_dee q.0 ≡ true = ap is_dee first ∙ sym known.dee_byte.ensures.value ∙ known.if-not-dee_byte.is in
+    let oct : is_octal q.1 ≡ false = ap is_octal second ∙ sym known.octal_byte.ensures.value ∙ known.if-octal_byte.is in
+    let high : is_high q.1 ≡ false = ap is_high second ∙ sym known.high_byte.ensures.value ∙ known.if-not-high_byte.is in
+    let letter : known.element-bytes.value ≡ 117 = cc known.if-letter-ne117.is in
+    past_u s from known.element-bytes.value at known.element-bytes.is letter known.at.is key k
+      ∙ ap (λ l. run l (m_u key, k)) q.4
+      ∙ u_lone_low (q.2 ∷ q.3 ∷ drop (at + 4) s) q.0 q.1 key k dee_first oct high
+
+-- A high surrogate is read, from the `\` on.
+pub to_low_half : (s : List ℕ) (from letter at next : ℕ) → get_elem? s from ≡ Some letter → letter ≡ 117 → at ≡ from + 1
+    → at + 4 ≤ length s → hexes 4 (drop at s) ≡ true → (va vb : ℕ) → get_elem? s at ≡ Some va → get_elem? s (at + 1) ≡ Some vb
+    → is_dee va ≡ true → is_octal vb ≡ false → is_high vb ≡ true → next ≡ at + 4
+    → (key : Bool) (k : List Bool) → run (drop from s) (m_escape key, k) ≡ run (drop next s) (m_low_solidus key, k)
+to_low_half s from letter at next found u here room all va vb ga gb dee_a oct high past key k =
+    let q = quad s at room all in
+    let first : q.0 ≡ va = cc (q.5, ga) in
+    let second : q.1 ≡ vb = cc (q.6, gb) in
+    past_u s from letter at found u here key k
+      ∙ ap (λ l. run l (m_u key, k)) q.4
+      ∙ u_high (drop (at + 4) s) q.0 q.1 q.2 q.3 key k (ap is_dee first ∙ dee_a) (ap is_octal second ∙ oct)
+          (ap is_high second ∙ high) q.9 q.10
+      ∙ ap (λ j. run (drop j s) (m_low_solidus key, k)) (sym past)
+
+pub over_solidus : (s : List ℕ) (next low x y : ℕ) → get_elem? s next ≡ Some x → get_elem? s (next + 1) ≡ Some y
+    → x ≡ 92 → y ≡ 117 → low ≡ next + 2
+    → (key : Bool) (k : List Bool) → run (drop next s) (m_low_solidus key, k) ≡ run (drop low s) (m_low_dee key, k)
+over_solidus s next low x y gx gy slash u past key k =
+    let two : next + 1 + 1 ≡ low = omega past in
+    at_step s next x (m_low_solidus key) k gx
+      ∙ ap (λ c. run (drop (next + 1) s) c)
+          (said (step (m_low_solidus key) k x) (m_low_u key, k) (ap (step (m_low_solidus key) k) slash))
+      ∙ at_step s (next + 1) y (m_low_u key) k gy
+      ∙ ap (λ c. run (drop (next + 1 + 1) s) c)
+          (said (step (m_low_u key) k y) (m_low_dee key, k) (ap (step (m_low_u key) k) u))
+      ∙ ap (λ j. run (drop j s) (m_low_dee key, k)) two
+
+pub escape-returns-then-bytes-ne117-clause-bad {𝓁} : escape-returns-then-bytes-ne117-clause-bad-goal {𝓁}
+escape-returns-then-bytes-ne117-clause-bad known = λ e _ key k.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let at = known.at.result in
+    let next = known.next.result in
+    let letter : known.element-bytes.value ≡ 117 = cc known.if-letter-ne117.is in
+    let four = known.hex4.ensures.yes known.if-not-hex4.is in
+    let half = to_low_half s from known.element-bytes.value at next known.element-bytes.is letter known.at.is four.0 four.1
+        known.element-bytes-2.value known.element-bytes-3.value known.element-bytes-2.is known.element-bytes-3.is
+        (sym known.dee_byte.ensures.value ∙ known.if-not-dee_byte.is)
+        (sym known.octal_byte.ensures.value ∙ known.if-octal_byte.is)
+        (sym known.high_byte.ensures.value ∙ known.if-not-high_byte.is) known.next.is in
+    half key k ∙ elim known.after-if-sub-lt2-2.branch
+        [ inl way ↦ elim way.after-if-sub-lt2-3.branch
+          [ inl w ↦ short_tail (drop next s) key k (omega (length-drop next s, w.if-sub-lt2.is, known.len-2.ensures.value))
+          | inr w ↦
+              let x = w.element-bytes-4.value in
+              ap (λ l. run l (m_low_solidus key, k)) (take_byte s next x w.element-bytes-4.is)
+                ∙ no_solidus (drop (next + 1) s) x key k ((eqb-eq-false_iff x 92).1 w.if-bytes-ne92.is) ]
+        | inr w ↦
+            let x = w.element-bytes-4.value in
+            let y = w.element-bytes-5.value in
+            ap (λ l. run l (m_low_solidus key, k))
+              (take_byte s next x w.element-bytes-4.is ∙ ap (λ l. x ∷ l) (take_byte s (next + 1) y w.element-bytes-5.is))
+              ∙ no_u (drop (next + 1 + 1) s) x y key k ((eqb-eq-true_iff x 92).1 (cc w.if-bytes-ne92.is))
+                  ((eqb-eq-false_iff y 117).1 w.if-bytes-ne117.is) ]
+
+pub escape-returns-then-not-hex4-2-clause-bad {𝓁} : escape-returns-then-not-hex4-2-clause-bad-goal {𝓁}
+escape-returns-then-not-hex4-2-clause-bad known = λ e _ key k.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let at = known.at.result in
+    let next = known.next.result in
+    let letter : known.element-bytes.value ≡ 117 = cc known.if-letter-ne117.is in
+    let four = known.hex4.ensures.yes known.if-not-hex4.is in
+    let half = to_low_half s from known.element-bytes.value at next known.element-bytes.is letter known.at.is four.0 four.1
+        known.element-bytes-2.value known.element-bytes-3.value known.element-bytes-2.is known.element-bytes-3.is
+        (sym known.dee_byte.ensures.value ∙ known.if-not-dee_byte.is)
+        (sym known.octal_byte.ensures.value ∙ known.if-octal_byte.is)
+        (sym known.high_byte.ensures.value ∙ known.if-not-high_byte.is) known.next.is in
+    let low = known.low.result in
+    let over = over_solidus s next low known.element-bytes-4.value known.element-bytes-5.value known.element-bytes-4.is
+        known.element-bytes-5.is (cc known.if-bytes-ne92.is) (cc known.if-bytes-ne117.is) known.low.is in
+    half key k ∙ over key k ∙ low_reject (drop low s) (known.hex4-2.ensures.no known.if-not-hex4-2.is) key k
+
+pub escape-returns-then-not-low_byte-clause-bad {𝓁} : escape-returns-then-not-low_byte-clause-bad-goal {𝓁}
+escape-returns-then-not-low_byte-clause-bad known = λ e _ key k.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let at = known.at.result in
+    let next = known.next.result in
+    let letter : known.element-bytes.value ≡ 117 = cc known.if-letter-ne117.is in
+    let four = known.hex4.ensures.yes known.if-not-hex4.is in
+    let half = to_low_half s from known.element-bytes.value at next known.element-bytes.is letter known.at.is four.0 four.1
+        known.element-bytes-2.value known.element-bytes-3.value known.element-bytes-2.is known.element-bytes-3.is
+        (sym known.dee_byte.ensures.value ∙ known.if-not-dee_byte.is)
+        (sym known.octal_byte.ensures.value ∙ known.if-octal_byte.is)
+        (sym known.high_byte.ensures.value ∙ known.if-not-high_byte.is) known.next.is in
+    let low = known.low.result in
+    let over = over_solidus s next low known.element-bytes-4.value known.element-bytes-5.value known.element-bytes-4.is
+        known.element-bytes-5.is (cc known.if-bytes-ne92.is) (cc known.if-bytes-ne117.is) known.low.is in
+    let more = known.hex4-2.ensures.yes known.if-not-hex4-2.is in
+    let r = quad s low more.0 more.1 in
+    let first : r.0 ≡ known.element-bytes-6.value = cc (r.5, known.element-bytes-6.is) in
+    half key k ∙ over key k ∙ ap (λ l. run l (m_low_dee key, k)) r.4
+      ∙ elim known.after-if-not-dee_byte-2.branch
+        [ inl way ↦
+            not_low_first (r.1 ∷ r.2 ∷ r.3 ∷ drop (low + 4) s) r.0 key k
+              (ap is_dee first ∙ sym known.dee_byte-2.ensures.value ∙ way.if-not-dee_byte-2.is)
+        | inr way ↦
+            let second : r.1 ≡ way.element-bytes-7.value = cc (r.6, way.element-bytes-7.is) in
+            not_low_second (r.2 ∷ r.3 ∷ drop (low + 4) s) r.0 r.1 key k
+              (ap is_dee first ∙ sym known.dee_byte-2.ensures.value ∙ way.if-not-dee_byte-2.is)
+              (ap is_low second ∙ sym way.low_byte.ensures.value ∙ way.if-not-low_byte.is) ]
+
+pub escape-returns-clause-ok {𝓁} : escape-returns-clause-ok-goal {𝓁}
+escape-returns-clause-ok known = λ end is.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let at = known.at.result in
+    let next = known.next.result in
+    let letter : known.element-bytes.value ≡ 117 = cc known.if-letter-ne117.is in
+    let four = known.hex4.ensures.yes known.if-not-hex4.is in
+    let half = to_low_half s from known.element-bytes.value at next known.element-bytes.is letter known.at.is four.0 four.1
+        known.element-bytes-2.value known.element-bytes-3.value known.element-bytes-2.is known.element-bytes-3.is
+        (sym known.dee_byte.ensures.value ∙ known.if-not-dee_byte.is)
+        (sym known.octal_byte.ensures.value ∙ known.if-octal_byte.is)
+        (sym known.high_byte.ensures.value ∙ known.if-not-high_byte.is) known.next.is in
+    let low = known.low.result in
+    let over = over_solidus s next low known.element-bytes-4.value known.element-bytes-5.value known.element-bytes-4.is
+        known.element-bytes-5.is (cc known.if-bytes-ne92.is) (cc known.if-bytes-ne117.is) known.low.is in
+    let more = known.hex4-2.ensures.yes known.if-not-hex4-2.is in
+    let r = quad s low more.0 more.1 in
+    let first : r.0 ≡ known.element-bytes-6.value = cc (r.5, known.element-bytes-6.is) in
+    let second : r.1 ≡ known.element-bytes-7.value = cc (r.6, known.element-bytes-7.is) in
+    let same : low + 4 ≡ end = cc is in
+    (omega (same, known.low.is, known.next.is, known.at.is), omega (same, more.0),
+        λ key k. half key k ∙ over key k ∙ ap (λ l. run l (m_low_dee key, k)) r.4
+            ∙ low_one (drop (low + 4) s) r.0 r.1 r.2 r.3 key k
+                (ap is_dee first ∙ sym known.dee_byte-2.ensures.value ∙ known.if-not-dee_byte-2.is)
+                (ap is_low second ∙ sym known.low_byte.ensures.value ∙ known.if-not-low_byte.is) r.9 r.10
+            ∙ ap (λ j. run (drop j s) (m_string key, k)) same)
+
+-- Strings.
+
+pub string-returns-then-b-eq34-clause-ok {𝓁} : string-returns-then-b-eq34-clause-ok-goal {𝓁}
+string-returns-then-b-eq34-clause-ok known = λ sp is.
+    let s = known.args.bytes.now in
+    let i = known.loop-i.i in
+    let stop_ : i + 1 ≡ sp.stop = ap (λ r. r) (cc is) in
+    let quote_ : known.element-bytes.value ≡ 34 = cc known.if-b-eq34.is in
+    (omega (stop_, known.loop-i.invariant.0), omega (stop_, at_bound s i known.element-bytes.is),
+        λ key k. known.loop-i.invariant.2 key k ∙ at_step s i known.element-bytes.value (m_string key) k known.element-bytes.is
+            ∙ ap (λ c. run (drop (i + 1) s) c)
+                (said (step (m_string key) k known.element-bytes.value) (ended key, k) (ap (step (m_string key) k) quote_))
+            ∙ ap (λ j. run (drop j s) (ended key, k)) stop_)
+
+-- A `\` in a string.
+pub at_escape : (s : List ℕ) (i b : ℕ) → get_elem? s i ≡ Some b → b ≡ 92 → (key : Bool) (k : List Bool)
+    → run (drop i s) (m_string key, k) ≡ run (drop (i + 1) s) (m_escape key, k)
+at_escape s i b found slash key k =
+    at_step s i b (m_string key) k found
+      ∙ ap (λ c. run (drop (i + 1) s) c) (said (step (m_string key) k b) (m_escape key, k) (ap (step (m_string key) k) slash))
+
+pub string-returns-in-Err-clause-bad {𝓁} : string-returns-in-Err-clause-bad-goal {𝓁}
+string-returns-in-Err-clause-bad known = λ e _ key k.
+    known.loop-i.invariant.2 key k
+      ∙ at_escape known.args.bytes.now known.loop-i.i known.element-bytes.value known.element-bytes.is (cc known.if-b-eq92.is) key k
+      ∙ known.escape.ensures.bad known.in-Err.field-0 known.in-Err.is key k
+
+pub control_stops : (b : ℕ) → b < 32 → (key : Bool) (k : List Bool) → step (m_string key) k b ≡ stop
+control_stops b low key k =
+    rw ((eqb-eq-false_iff b 34).1 (omega_ne b 34 low omega), (eqb-eq-false_iff b 92).1 (omega_ne b 92 low omega),
+          (leb-eq-false_iff 32 b).1 low) refl
+  where
+    omega_ne : (a c : ℕ) → a < 32 → 32 ≤ c → a ≡ c → ⊥
+    omega_ne a c x y z = absurd omega
+
+pub plain_stays : (b : ℕ) → 32 ≤ b → eqb b 34 ≡ false → eqb b 92 ≡ false → (key : Bool) (k : List Bool)
+    → step (m_string key) k b ≡ (m_string key, k)
+plain_stays b high q slash key k = rw (q, slash, (leb-eq-true_iff 32 b).1 high) refl
+
+pub string-returns-then-b-lt32-clause-bad {𝓁} : string-returns-then-b-lt32-clause-bad-goal {𝓁}
+string-returns-then-b-lt32-clause-bad known = λ e _ key k.
+    let s = known.args.bytes.now in
+    let i = known.loop-i.i in
+    let b = known.element-bytes.value in
+    known.loop-i.invariant.2 key k ∙ at_step s i b (m_string key) k known.element-bytes.is
+      ∙ ap (λ c. run (drop (i + 1) s) c) (control_stops b known.if-b-lt32.is key k) ∙ stopped (drop (i + 1) s)
+
+pub string-loop-i-preserved {𝓁} : string-loop-i-preserved-goal {𝓁}
+string-loop-i-preserved known =
+    let s = known.args.bytes.now in
+    let i = known.loop-i.i in
+    let b = known.element-bytes.value in
+    elim known.if-b-eq92.branch
+      [ inl way ↦
+          let more = way.escape.ensures.ok way.in-Ok.field-0 way.in-Ok.is in
+          rw way.i-is (omega (more.0, known.loop-i.invariant.0), more.1,
+              λ key k. known.loop-i.invariant.2 key k
+                  ∙ at_escape s i b known.element-bytes.is (cc way.if-b-eq92.is) key k ∙ more.2 key k)
+      | inr way ↦
+          rw (way.i-is, way.i.is) (omega known.loop-i.invariant.0, omega (at_bound s i known.element-bytes.is),
+              λ key k. known.loop-i.invariant.2 key k ∙ at_step s i b (m_string key) k known.element-bytes.is
+                  ∙ ap (λ c. run (drop (i + 1) s) c)
+                      (plain_stays b way.if-b-lt32.is ((eqb-eq-false_iff b 34).1 known.if-b-eq34.is)
+                        ((eqb-eq-false_iff b 92).1 way.if-b-eq92.is) key k)) ]
+
+-- Numbers.
+
+pub number-check_bound-allowed {𝓁} : number-check_bound-allowed-goal {𝓁}
+number-check_bound-allowed known = λ h.
+    absurd (cc (ap starts_number (sym (none_at known.args.bytes.now known.args.from h)) ∙ known.requires.first))
+
+pub number-returns-then-i-start-clause-bad {𝓁} : number-returns-then-i-start-clause-bad-goal {𝓁}
+number-returns-then-i-start-clause-bad known = λ e _ k.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let start = known.if-bytes-eq45.start in
+    let i = known.digits-i.result in
+    let which = start_of s from start known.element-bytes.value known.element-bytes.is (elim known.if-bytes-eq45.branch
+          [ inl way ↦ inl (way.if-bytes-eq45.is, way.start-is)
+          | inr way ↦ inr (way.if-bytes-eq45.is, way.start-is) ]) in
+    no_digit s from start known.requires.first which
+        (λ b h. known.digits-i.ensures.past b (subst (λ j. get_elem? s j ≡ Some b) (sym known.if-i-start.is) h)) k
+
+pub number-returns-then-bytes-eq48-clause-bad {𝓁} : number-returns-then-bytes-eq48-clause-bad-goal {𝓁}
+number-returns-then-bytes-eq48-clause-bad known = λ e _ k.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let start = known.if-bytes-eq45.start in
+    let i = known.digits-i.result in
+    let which = start_of s from start known.element-bytes.value known.element-bytes.is (elim known.if-bytes-eq45.branch
+          [ inl way ↦ inl (way.if-bytes-eq45.is, way.start-is)
+          | inr way ↦ inr (way.if-bytes-eq45.is, way.start-is) ]) in
+    leading_zero s from start i which (omega known.if-sub-gt1.is) known.digits-i.ensures.high
+        (known.element-bytes-2.is ∙ ap (λ x. Some x) known.if-bytes-eq48.is) known.digits-i.ensures.second k
+
+pub number-returns-then-end-add-clause-bad {𝓁} : number-returns-then-end-add-clause-bad-goal {𝓁}
+number-returns-then-end-add-clause-bad known = λ e _ k.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let start = known.if-bytes-eq45.start in
+    let i = known.digits-i.result in
+    let which = start_of s from start known.element-bytes.value known.element-bytes.is (elim known.if-bytes-eq45.branch
+          [ inl way ↦ inl (way.if-bytes-eq45.is, way.start-is)
+          | inr way ↦ inr (way.if-bytes-eq45.is, way.start-is) ]) in
+    let intmid = int_part s from start i which known.digits-i.ensures.low known.digits-i.ensures.high known.if-i-start.is
+        known.digits-i.ensures.first
+        (λ long found. elim known.not-then-sub-gt1.branch
+            [ inl way ↦ absurd (omega (long, way.if-sub-gt1.is))
+            | inr way ↦ way.if-bytes-eq48.is (cc (way.element-bytes-2.is, found)) ])
+        (λ k. known.digits-i.ensures.same m_int k int_stays) in
+    no_fraction s from i intmid (known.element-bytes-2.is ∙ ap (λ x. Some x) known.if-bytes-eq46.is)
+        (λ b h. known.digits-end.ensures.past b
+            (subst (λ j. get_elem? s j ≡ Some b) (sym known.if-end-add.is) h)) k
+
+pub number-returns-then-end-i-clause-bad {𝓁} : number-returns-then-end-i-clause-bad-goal {𝓁}
+number-returns-then-end-i-clause-bad known = λ e _ k.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let start = known.if-bytes-eq45.start in
+    let i = known.digits-i.result in
+    let which = start_of s from start known.element-bytes.value known.element-bytes.is (elim known.if-bytes-eq45.branch
+          [ inl way ↦ inl (way.if-bytes-eq45.is, way.start-is)
+          | inr way ↦ inr (way.if-bytes-eq45.is, way.start-is) ]) in
+    let intmid = int_part s from start i which known.digits-i.ensures.low known.digits-i.ensures.high known.if-i-start.is
+        known.digits-i.ensures.first
+        (λ long found. elim known.not-then-sub-gt1.branch
+            [ inl way ↦ absurd (omega (long, way.if-sub-gt1.is))
+            | inr way ↦ way.if-bytes-eq48.is (cc (way.element-bytes-2.is, found)) ])
+        (λ k. known.digits-i.ensures.same m_int k int_stays) in
+    let p = known.after-if-i-len.i in
+    let done : Done s from p = elim known.after-if-i-len.branch
+          [ inl way ↦
+              done_fraction s from i way.digits-end.result p intmid
+                (way.element-bytes-2.is ∙ ap (λ x. Some x) way.if-bytes-eq46.is) way.digits-end.ensures.low
+                way.digits-end.ensures.high way.if-end-add.is way.digits-end.ensures.first way.digits-end.ensures.past
+                (λ k. way.digits-end.ensures.same m_fraction k fraction_stays) way.i-is
+          | inr way ↦
+              done_int s from i p intmid known.digits-i.ensures.past
+                (λ b h. elim way.not-then-i-len.branch
+                    [ inl w ↦ absurd (omega (at_bound s i h, w.if-i-len.is, known.len.ensures.value))
+                    | inr w ↦
+                        let is : w.element-bytes-2.value ≡ b = cc (w.element-bytes-2.is, h) in
+                        (eqb-eq-false_iff b 46).1 (λ e. w.if-bytes-eq46.is (is ∙ e)) ]) way.i-is ] in
+    let e = known.element-bytes-2.value in
+    let yes_e : is_e e ≡ true = sym known.e_byte.ensures.value ∙ known.if-e_byte.is in
+    let q = known.after-if-i-len-then-e_byte.i in
+    let signed : SignAt s (p + 1) q = elim known.after-if-i-len-then-e_byte.branch
+          [ inl way ↦
+              let v = way.element-bytes-3.value in
+              inl (v, subst (λ j. get_elem? s j ≡ Some v) known.i.is way.element-bytes-3.is,
+                  elim way.after-if-bytes-eq43.branch
+                    [ inl w ↦ inl w.if-bytes-eq43.is | inr w ↦ inr w.if-bytes-eq45-else-bytes-eq43.is ],
+                  omega (way.i-is, way.i-2.is, known.i.is))
+          | inr way ↦
+              inr (λ b h.
+                  let here : get_elem? s known.i.result ≡ Some b = subst (λ j. get_elem? s j ≡ Some b) (sym known.i.is) h in
+                  elim way.not-then-i-len-then-e_byte.branch
+                    [ inl w ↦ absurd (omega (at_bound s known.i.result here, w.if-i-len-then-e_byte.is,
+                          known.len-then-e_byte.ensures.value))
+                    | inr w ↦
+                        let is : w.element-bytes-3.value ≡ b = cc (w.element-bytes-3.is, here) in
+                        ((eqb-eq-false_iff b 43).1 (λ x. w.if-bytes-eq43.is (is ∙ x)),
+                            (eqb-eq-false_iff b 45).1 (λ x. w.if-bytes-eq45-else-bytes-eq43.is (is ∙ x))) ],
+                  omega (way.i-is, known.i.is)) ] in
+    let to = to_exponent s from p q e done.0 known.element-bytes-2.is yes_e signed in
+    no_exponent s from q to
+        (λ b h. known.digits-end-then-e_byte.ensures.past b
+            (subst (λ j. get_elem? s j ≡ Some b) (sym known.if-end-i.is) h)) k
+
+pub number-returns-clause-ok {𝓁} : number-returns-clause-ok-goal {𝓁}
+number-returns-clause-ok known = λ end is.
+    let s = known.args.bytes.now in
+    let from = known.args.from in
+    let start = known.if-bytes-eq45.start in
+    let i = known.digits-i.result in
+    let which = start_of s from start known.element-bytes.value known.element-bytes.is (elim known.if-bytes-eq45.branch
+          [ inl way ↦ inl (way.if-bytes-eq45.is, way.start-is)
+          | inr way ↦ inr (way.if-bytes-eq45.is, way.start-is) ]) in
+    let intmid = int_part s from start i which known.digits-i.ensures.low known.digits-i.ensures.high known.if-i-start.is
+        known.digits-i.ensures.first
+        (λ long found. elim known.not-then-sub-gt1.branch
+            [ inl way ↦ absurd (omega (long, way.if-sub-gt1.is))
+            | inr way ↦ way.if-bytes-eq48.is (cc (way.element-bytes-2.is, found)) ])
+        (λ k. known.digits-i.ensures.same m_int k int_stays) in
+    let p = known.after-if-i-len.i in
+    let done : Done s from p = elim known.after-if-i-len.branch
+          [ inl way ↦
+              done_fraction s from i way.digits-end.result p intmid
+                (way.element-bytes-2.is ∙ ap (λ x. Some x) way.if-bytes-eq46.is) way.digits-end.ensures.low
+                way.digits-end.ensures.high way.if-end-add.is way.digits-end.ensures.first way.digits-end.ensures.past
+                (λ k. way.digits-end.ensures.same m_fraction k fraction_stays) way.i-is
+          | inr way ↦
+              done_int s from i p intmid known.digits-i.ensures.past
+                (λ b h. elim way.not-then-i-len.branch
+                    [ inl w ↦ absurd (omega (at_bound s i h, w.if-i-len.is, known.len.ensures.value))
+                    | inr w ↦
+                        let is : w.element-bytes-2.value ≡ b = cc (w.element-bytes-2.is, h) in
+                        (eqb-eq-false_iff b 46).1 (λ e. w.if-bytes-eq46.is (is ∙ e)) ]) way.i-is ] in
+    let start_from : from ≤ start = elim known.if-bytes-eq45.branch
+          [ inl way ↦ omega way.start-is | inr way ↦ omega way.start-is ] in
+    let past_int : i ≤ p = elim known.after-if-i-len.branch
+          [ inl way ↦ omega (way.digits-end.ensures.low, way.i-is) | inr way ↦ omega way.i-is ] in
+    let high_p : p ≤ length s = elim known.after-if-i-len.branch
+          [ inl way ↦ omega (way.digits-end.ensures.high, way.i-is)
+          | inr way ↦ omega (known.digits-i.ensures.high, way.i-is) ] in
+    let same : known.after-if-i-len-2.i ≡ end = cc is in
+    elim known.after-if-i-len-2.branch
+      [ inl outer ↦
+          let e = outer.element-bytes-2.value in
+          let yes_e : is_e e ≡ true = sym outer.e_byte.ensures.value ∙ outer.if-e_byte.is in
+          let q = outer.after-if-i-len-then-e_byte.i in
+          let signed : SignAt s (p + 1) q = elim outer.after-if-i-len-then-e_byte.branch
+                [ inl way ↦
+                    let v = way.element-bytes-3.value in
+                    inl (v, subst (λ j. get_elem? s j ≡ Some v) outer.i.is way.element-bytes-3.is,
+                        elim way.after-if-bytes-eq43.branch
+                          [ inl w ↦ inl w.if-bytes-eq43.is | inr w ↦ inr w.if-bytes-eq45-else-bytes-eq43.is ],
+                        omega (way.i-is, way.i-2.is, outer.i.is))
+                | inr way ↦
+                    inr (λ b h.
+                        let here : get_elem? s outer.i.result ≡ Some b = subst (λ j. get_elem? s j ≡ Some b) (sym outer.i.is) h in
+                        elim way.not-then-i-len-then-e_byte.branch
+                          [ inl w ↦ absurd (omega (at_bound s outer.i.result here, w.if-i-len-then-e_byte.is,
+                                outer.len-then-e_byte.ensures.value))
+                          | inr w ↦
+                              let is : w.element-bytes-3.value ≡ b = cc (w.element-bytes-3.is, here) in
+                              ((eqb-eq-false_iff b 43).1 (λ x. w.if-bytes-eq43.is (is ∙ x)),
+                                  (eqb-eq-false_iff b 45).1 (λ x. w.if-bytes-eq45-else-bytes-eq43.is (is ∙ x))) ],
+                        omega (way.i-is, outer.i.is)) ] in
+          let to = to_exponent s from p q e done.0 outer.element-bytes-2.is yes_e signed in
+          let d = outer.digits-end-then-e_byte.result in
+          let last : d ≡ end = sym outer.i-is ∙ same in
+          let after_p : p + 1 ≤ q = elim signed [ inl w ↦ omega w.3 | inr w ↦ omega w.1 ] in
+          (omega (known.digits-i.ensures.low, known.if-i-start.is, past_int, after_p, outer.digits-end-then-e_byte.ensures.low, last,
+                  start_from),
+              omega (outer.digits-end-then-e_byte.ensures.high, last),
+              λ k. exponent_part s from q d to outer.digits-end-then-e_byte.ensures.low outer.digits-end-then-e_byte.ensures.high
+                    outer.if-end-i.is outer.digits-end-then-e_byte.ensures.first
+                    (λ j. outer.digits-end-then-e_byte.ensures.same m_exponent j exponent_stays) k
+                  ∙ finish_exponent s d outer.digits-end-then-e_byte.ensures.past k
+                  ∙ ap (λ j. run (drop j s) (m_after, k)) last)
+      | inr outer ↦
+          let no_e : (b : ℕ) → get_elem? s p ≡ Some b → is_e b ≡ false = λ b h. elim outer.not-then-i-len-2.branch
+                [ inl w ↦ absurd (omega (at_bound s p h, w.if-i-len-2.is, known.len-2.ensures.value))
+                | inr w ↦
+                    let is : w.element-bytes-2.value ≡ b = cc (w.element-bytes-2.is, h) in
+                    sym (ap is_e is) ∙ sym w.e_byte.ensures.value ∙ w.if-e_byte.is ] in
+          let last : end ≡ p = sym same ∙ outer.i-is in
+          (omega (known.digits-i.ensures.low, known.if-i-start.is, past_int, last, start_from),
+              omega (high_p, last), λ k. done_end s from p end done no_e last k) ]
+
+-- Where a value may stand.
+
+pub value-returns-then-b-eq34 {𝓁} : value-returns-then-b-eq34-goal {𝓁}
+value-returns-then-b-eq34 known =
+    elim known.match-string.branch
+      [ inl way ↦
+          let s = known.args.bytes.now in
+          let at = known.args.at in
+          let b = known.element-bytes.value in
+          let k = reverse known.args.s.old.open in
+          let sp = way.in-Ok.field-0 in
+          let more = known.string.ensures.ok sp way.in-Ok.is in
+          let quote_ : b ≡ 34 = cc known.if-b-eq34.is in
+          let goes : run (drop at s) (m_value, k) ≡ run (drop sp.stop s) (m_after, k) =
+              at_step s at b m_value k known.element-bytes.is
+                ∙ ap (run (drop (at + 1) s))
+                    (said (step m_value k b) (m_string false, k)
+                      (ap (step_value k) quote_ ∙ said (step_value k 34) (m_string false, k) refl))
+                ∙ more.2 false k ∙ refl in
+          rw (known.end-s, way.value-is, way.s-at-is, way.s-expect-is) (goes, omega more.0, more.1)
+      | inr way ↦
+          let s = known.args.bytes.now in
+          let at = known.args.at in
+          let b = known.element-bytes.value in
+          let k = reverse known.args.s.old.open in
+          let quote_ : b ≡ 34 = cc known.if-b-eq34.is in
+          let no : run (drop at s) (m_value, k) ≡ false =
+              at_step s at b m_value k known.element-bytes.is
+                ∙ ap (run (drop (at + 1) s))
+                    (said (step m_value k b) (m_string false, k)
+                      (ap (step_value k) quote_ ∙ said (step_value k 34) (m_string false, k) refl))
+                ∙ known.string.ensures.bad way.in-Err.field-0 way.in-Err.is false k in
+          rw (way.value-is) no ]
+
+pub value-returns-then-len-ge128 {𝓁} : value-returns-then-len-ge128-goal {𝓁}
+value-returns-then-len-ge128 known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let b = known.element-bytes.value in
+    let k = reverse known.args.s.old.open in
+    let n = known.len-then-b-eq123.result in
+    let long : 128 ≤ length k = omega (known.if-len-ge128.is, known.len-then-b-eq123.ensures.value, length_back known.args.s.old.open) in
+    let open_ : (b ≡ 91) ⊎ (b ≡ 123) = elim known.after-if-b-eq91-2.branch
+          [ inl w ↦ inl (cc w.if-b-eq91.is) | inr w ↦ inr (cc w.if-b-eq123.is) ] in
+    let stops : step m_value k b ≡ stop = elim open_
+          [ inl e ↦ said (step m_value k b) stop (ap (step_value k) e ∙ rw (not_below (length k) long) refl)
+          | inr e ↦ said (step m_value k b) stop (ap (step_value k) e ∙ rw (not_below (length k) long) refl) ] in
+    let no : run (drop at s) (m_value, k) ≡ false =
+        at_step s at b m_value k known.element-bytes.is ∙ ap (run (drop (at + 1) s)) stops ∙ stopped (drop (at + 1) s) in
+    rw (known.refuse-then-len-ge128.ensures.value) no
+
+
+pub value-returns-then-b-eq91 {𝓁} : value-returns-then-b-eq91-goal {𝓁}
+value-returns-then-b-eq91 known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let b = known.element-bytes.value in
+    let k = reverse known.args.s.old.open in
+    let is : b ≡ 91 = cc known.if-b-eq91-then-b-eq123.is in
+    let room : length k < 128 = omega (known.if-len-ge128.is, known.len-then-b-eq123.ensures.value, length_back known.args.s.old.open) in
+    let flag : eqb b 123 ≡ false = ap (λ x. eqb x 123) is ∙ refl in
+    let pushed : reverse known.borrow-push.new ≡ false ∷ k =
+        ap reverse known.push.ensures.value ∙ rev_push known.args.s.old.open (eqb b 123) ∙ ap (λ t. t ∷ k) flag in
+    let goes : run (drop at s) (m_value, k) ≡ run (drop (at + 1) s) (m_first, reverse known.borrow-push.new) =
+        at_step s at b m_value k known.element-bytes.is
+          ∙ ap (run (drop (at + 1) s))
+              (said (step m_value k b) (m_first, false ∷ k)
+                (ap (step_value k) is ∙ rw (below (length k) room) refl))
+          ∙ ap (λ j. run (drop (at + 1) s) (m_first, j)) (sym pushed) in
+    rw known.end-s (goes, omega, omega (at_bound s at known.element-bytes.is))
+
+pub value-returns-then-b-eq123 {𝓁} : value-returns-then-b-eq123-goal {𝓁}
+value-returns-then-b-eq123 known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let b = known.element-bytes.value in
+    let k = reverse known.args.s.old.open in
+    let is : b ≡ 123 = elim known.after-if-b-eq91-2.branch
+          [ inl w ↦ absurd (known.if-b-eq91-then-b-eq123.is w.if-b-eq91.is) | inr w ↦ cc w.if-b-eq123.is ] in
+    let room : length k < 128 = omega (known.if-len-ge128.is, known.len-then-b-eq123.ensures.value, length_back known.args.s.old.open) in
+    let flag : eqb b 123 ≡ true = ap (λ x. eqb x 123) is ∙ refl in
+    let pushed : reverse known.borrow-push.new ≡ true ∷ k =
+        ap reverse known.push.ensures.value ∙ rev_push known.args.s.old.open (eqb b 123) ∙ ap (λ t. t ∷ k) flag in
+    let goes : run (drop at s) (m_value, k) ≡ run (drop (at + 1) s) (m_first_key, reverse known.borrow-push.new) =
+        at_step s at b m_value k known.element-bytes.is
+          ∙ ap (run (drop (at + 1) s))
+              (said (step m_value k b) (m_first_key, true ∷ k)
+                (ap (step_value k) is ∙ rw (below (length k) room) refl))
+          ∙ ap (λ j. run (drop (at + 1) s) (m_first_key, j)) (sym pushed) in
+    rw known.end-s (goes, omega, omega (at_bound s at known.element-bytes.is))
+
+pub value-returns-then-spelled {𝓁} : value-returns-then-spelled-goal {𝓁}
+value-returns-then-spelled known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let k = reverse known.args.s.old.open in
+    let all : starts [ 116, 114, 117, 101 ] (drop at s) ≡ true = sym known.spelled.ensures.value ∙ known.if-spelled.is in
+    let done = spelled_word s at 116 114 [ 117, 101 ] k known.requires.unnamed-1 all (λ _. refl) in
+    rw known.end-s (done.0, omega done.1, omega done.2)
+
+pub value-returns-then-spelled-2 {𝓁} : value-returns-then-spelled-2-goal {𝓁}
+value-returns-then-spelled-2 known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let k = reverse known.args.s.old.open in
+    let all : starts [ 102, 97, 108, 115, 101 ] (drop at s) ≡ true = sym known.spelled-2.ensures.value ∙ known.if-spelled-2.is in
+    let done = spelled_word s at 102 97 [ 108, 115, 101 ] k known.requires.unnamed-1 all (λ _. refl) in
+    rw known.end-s (done.0, omega done.1, omega done.2)
+
+pub value-returns-then-spelled-3 {𝓁} : value-returns-then-spelled-3-goal {𝓁}
+value-returns-then-spelled-3 known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let k = reverse known.args.s.old.open in
+    let all : starts [ 110, 117, 108, 108 ] (drop at s) ≡ true = sym known.spelled-3.ensures.value ∙ known.if-spelled-3.is in
+    let done = spelled_word s at 110 117 [ 108, 108 ] k known.requires.unnamed-1 all (λ _. refl) in
+    rw known.end-s (done.0, omega done.1, omega done.2)
+
+pub value-returns {𝓁} : value-returns-goal {𝓁}
+value-returns known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let b = known.element-bytes.value in
+    let k = reverse known.args.s.old.open in
+    let no : run (drop at s) (m_value, k) ≡ false =
+        other_value s at b k known.element-bytes.is (known.requires.blank b known.element-bytes.is)
+            ((eqb-eq-false_iff b 34).1 known.if-b-eq34.is) ((eqb-eq-false_iff b 45).1 known.if-b-eq45.is)
+            (sym known.digit_byte.ensures.value ∙ known.if-digit_byte.is)
+            ((eqb-eq-false_iff b 91).1 known.if-b-eq91.is) ((eqb-eq-false_iff b 123).1 known.if-b-eq123.is)
+            (sym known.spelled.ensures.value ∙ known.if-spelled.is)
+            (sym known.spelled-2.ensures.value ∙ known.if-spelled-2.is)
+            (sym known.spelled-3.ensures.value ∙ known.if-spelled-3.is) in
+    rw (known.refuse-2.ensures.value) no
+
+-- Keys and what follows a value.
+
+pub key-returns-then-bytes-ne34 {𝓁} : key-returns-then-bytes-ne34-goal {𝓁}
+key-returns-then-bytes-ne34 known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let k = reverse known.args.s.old.open in
+    let no : run (drop at s) (m_key, k) ≡ false = elim known.after-if-at-len-2.branch
+          [ inl way ↦ at_end s at m_key k (omega (way.if-at-len.is, known.len.ensures.value))
+          | inr way ↦
+              let b = way.element-bytes.value in
+              let ws = known.requires.blank b way.element-bytes.is in
+              at_step s at b m_key k way.element-bytes.is
+                ∙ ap (run (drop (at + 1) s))
+                    (said (step m_key k b) stop (rw (ws, (eqb-eq-false_iff b 34).1 way.if-bytes-ne34.is) refl))
+                ∙ stopped (drop (at + 1) s) ] in
+    rw (known.refuse.ensures.value) no
+
+pub key-returns {𝓁} : key-returns-goal {𝓁}
+key-returns known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let k = reverse known.args.s.old.open in
+    let b = known.element-bytes.value in
+    let quote_ : b ≡ 34 = cc known.if-bytes-ne34.is in
+    let opens : run (drop at s) (m_key, k) ≡ run (drop (at + 1) s) (m_string true, k) =
+        at_step s at b m_key k known.element-bytes.is
+          ∙ ap (run (drop (at + 1) s))
+              (said (step m_key k b) (m_string true, k)
+                (ap (step m_key k) quote_ ∙ said (step m_key k 34) (m_string true, k) refl)) in
+    elim known.match-string.branch
+      [ inl way ↦
+          let sp = way.in-Ok.field-0 in
+          let more = known.string.ensures.ok sp way.in-Ok.is in
+          let goes : run (drop at s) (m_key, k) ≡ run (drop sp.stop s) (m_colon, k) = opens ∙ more.2 true k ∙ refl in
+          rw (known.end-s, way.value-is, way.s-at-is, way.s-expect-is) (goes, omega more.0, more.1)
+      | inr way ↦
+          let no : run (drop at s) (m_key, k) ≡ false =
+              opens ∙ known.string.ensures.bad way.in-Err.field-0 way.in-Err.is true k in
+          rw (way.value-is) no ]
+
+pub after-returns {𝓁} : after-returns-goal {𝓁}
+after-returns known =
+    let s = known.args.bytes.now in
+    let at = known.args.at in
+    let old = known.args.s.old.open in
+    let k = reverse old in
+    let b = known.element-bytes.value in
+    let ws : is_ws b ≡ false = known.requires.blank b known.element-bytes.is in
+    let read : (j : List Bool) → run (drop at s) (m_after, j) ≡ run (drop (at + 1) s) (step m_after j b) =
+        λ j. at_step s at b m_after j known.element-bytes.is in
+    let dead : step m_after k b ≡ stop → run (drop at s) (m_after, k) ≡ false =
+        λ e. read k ∙ ap (run (drop (at + 1) s)) e ∙ stopped (drop (at + 1) s) in
+    let same_open : known.deref.result.now ≡ old = known.deref.ensures.value in
+    elim known.match-inner-2.branch
+      [ inl way ↦
+          let empty : k ≡ [] = ap reverse (sym same_open) ∙ known.top-inner.ensures.none way.in-None-inner.is in
+          let no : run (drop at s) (m_after, k) ≡ false =
+              dead (ap (λ j. step m_after j b) empty ∙ after_empty b ws) in
+          rw (way.value-is, way.refuse-in-None.ensures.value) no
+      | inr way ↦
+          let t = way.in-Some-inner.field-0 in
+          let rest = reverse (take (length old - 1) old) in
+          let topped : k ≡ t ∷ rest =
+              ap reverse (sym same_open) ∙ known.top-inner.ensures.some t way.in-Some-inner.is
+                ∙ ap (λ o. t ∷ reverse (take (length o - 1) o)) same_open in
+          elim way.if-b-eq44.branch
+            [ inl comma ↦
+                let next = comma.space-next.result in
+                let is : b ≡ 44 = cc comma.if-b-eq44.is in
+                let over : (m : Mode) → Skips m → step m_after k b ≡ (m, k)
+                    → run (drop at s) (m_after, k) ≡ run (drop next s) (m, k) =
+                    λ m skip e. read k ∙ ap (run (drop (at + 1) s)) e ∙ comma.space-next.ensures.same m k skip in
+                let commas : step m_after k b ≡ cond t (m_key, t ∷ rest) (m_value, t ∷ rest) =
+                    ap (λ j. step m_after j b) topped ∙ ap (step m_after (t ∷ rest)) is
+                      ∙ said (step m_after (t ∷ rest) 44) (cond t (m_key, t ∷ rest) (m_value, t ∷ rest)) refl in
+                elim comma.if-object-then-b-eq44.branch
+                  [ inl object ↦
+                      let e : step m_after k b ≡ (m_key, k) =
+                          commas ∙ ap (λ x. cond x (m_key, t ∷ rest) (m_value, t ∷ rest)) object.if-object-then-b-eq44.is
+                            ∙ ap (λ j. (m_key, j)) (sym topped) in
+                      rw (way.value-is, comma.value-is, object.value-is)
+                        (told_from object.key.result _ _ _ next at _ (length s) (over m_key skips_key e) (omega comma.space-next.ensures.low)
+                            object.key.ensures.value)
+                  | inr list ↦
+                      let e : step m_after k b ≡ (m_value, k) =
+                          commas ∙ ap (λ x. cond x (m_key, t ∷ rest) (m_value, t ∷ rest)) list.if-object-then-b-eq44.is
+                            ∙ ap (λ j. (m_value, j)) (sym topped) in
+                      rw (way.value-is, comma.value-is, list.value-is)
+                        (told_from list.value.result _ _ _ next at _ (length s) (over m_value skips_value e) (omega comma.space-next.ensures.low)
+                            list.value.ensures.value) ]
+            | inr other ↦
+                elim other.after-if-b-eq93.branch
+                  [ inl close ↦
+                      let shut : step m_after k b ≡ (m_after, rest) =
+                          ap (λ j. step m_after j b) topped ∙ elim close.after-if-b-eq93-else-b-eq44.branch
+                            [ inl w ↦
+                                let exact : b ≡ 93 = cc w.if-b-eq93.is in
+                                ap (step m_after (t ∷ rest)) exact
+                                  ∙ said (step m_after (t ∷ rest) 93) (step_close false (t ∷ rest)) refl
+                                  ∙ ap (λ x. step_close false (x ∷ rest)) w.if-not-object.is ∙ refl
+                            | inr w ↦
+                                let exact : b ≡ 125 = cc w.if-b-eq125.is in
+                                ap (step m_after (t ∷ rest)) exact
+                                  ∙ said (step m_after (t ∷ rest) 125) (step_close true (t ∷ rest)) refl
+                                  ∙ ap (λ x. step_close true (x ∷ rest)) w.if-object-then-b-eq125.is ∙ refl ] in
+                      let popped : reverse close.borrow-pop.new ≡ rest = ap reverse close.pop.ensures.rest in
+                      let goes : run (drop at s) (m_after, k) ≡ run (drop (at + 1) s) (m_after, reverse close.borrow-pop.new) =
+                          read k ∙ ap (run (drop (at + 1) s)) shut ∙ ap (λ j. run (drop (at + 1) s) (m_after, j)) (sym popped) in
+                      rw (way.value-is, other.value-is, close.value-is, other.end-s, close.s-at-is, close.s-expect-is,
+                            close.s-open-is)
+                        (goes, omega, omega (at_bound s at known.element-bytes.is))
+                  | inr bad ↦
+                      let square : eqb b 93 ≡ true → t ≡ true = λ x. elim bad.not-then-b-eq93.branch
+                            [ inl w ↦ absurd (w.if-b-eq93.is ((eqb-eq-true_iff b 93).0 x))
+                            | inr w ↦ w.if-not-object.is ] in
+                      let curly : eqb b 125 ≡ true → t ≡ false = λ x. elim bad.not-then-b-eq125.branch
+                            [ inl w ↦ absurd (w.if-b-eq125.is ((eqb-eq-true_iff b 125).0 x))
+                            | inr w ↦ w.if-object-then-b-eq125.is ] in
+                      let no : run (drop at s) (m_after, k) ≡ false =
+                          dead (ap (λ j. step m_after j b) topped
+                            ∙ after_refused t rest b ws ((eqb-eq-false_iff b 44).1 other.if-b-eq44.is) square curly) in
+                      rw (way.value-is, other.value-is, bad.value-is, bad.refuse-else-b-eq125.ensures.value) no ] ] ]
+
+-- The next token.
+
+pub next-returns-then-ahead-ne58 {𝓁} : next-returns-then-ahead-ne58-goal {𝓁}
+next-returns-then-ahead-ne58 known =
+    let s = known.args.bytes.now in
+    let from = known.args.s.old.at in
+    let at = known.space-at.result in
+    let k = reverse known.args.s.old.open in
+    let ahead = known.if-at-len.ahead in
+    let looked : Ahead s at ahead = elim known.if-at-len.branch
+          [ inl w ↦ inl (w.element-bytes.value, w.element-bytes.is, w.ahead-is)
+          | inr w ↦ inr (omega (w.if-at-len.is, known.len.ensures.value), w.ahead-is) ] in
+    let skipped : run (drop from s) (m_colon, k) ≡ run (drop at s) (m_colon, k) =
+        known.space-at.ensures.same m_colon k skips_colon in
+    let stuck : run (drop at s) (m_colon, k) ≡ false = elim known.if-at-len.branch
+          [ inr w ↦ at_end s at m_colon k (omega (w.if-at-len.is, known.len.ensures.value))
+          | inl w ↦
+              let b = w.element-bytes.value in
+              let ws = known.space-at.ensures.blank b w.element-bytes.is in
+              let other : eqb b 58 ≡ false = ahead_other s at ahead 58 b looked w.element-bytes.is
+                    known.if-ahead-ne58.is in
+              at_step s at b m_colon k w.element-bytes.is
+                ∙ ap (run (drop (at + 1) s)) (said (step m_colon k b) stop (rw (ws, other) refl))
+                ∙ stopped (drop (at + 1) s) ] in
+    let no : run (drop from s) (cfg known.args.s.old.expect known.args.s.old.open) ≡ false =
+        ap (λ e. run (drop from s) (cfg e known.args.s.old.open)) known.in-Colon.is ∙ skipped ∙ stuck in
+    rw (known.refuse.ensures.value) no
+
+pub next-returns {𝓁} : next-returns-goal {𝓁}
+next-returns known =
+    let s = known.args.bytes.now in
+    let from = known.args.s.old.at in
+    let at = known.space-at.result in
+    let k = reverse known.args.s.old.open in
+    let ahead = known.if-at-len.ahead in
+    let looked : Ahead s at ahead = elim known.if-at-len.branch
+          [ inl w ↦ inl (w.element-bytes.value, w.element-bytes.is, w.ahead-is)
+          | inr w ↦ inr (omega (w.if-at-len.is, known.len.ensures.value), w.ahead-is) ] in
+    let old = known.args.s.old.open in
+    let low : from ≤ at = known.space-at.ensures.low in
+    let skipped : (m : Mode) → Skips m → run (drop from s) (m, k) ≡ run (drop at s) (m, k) =
+        λ m skip. known.space-at.ensures.same m k skip in
+    let before = run (drop from s) (cfg known.args.s.old.expect old) in
+    let standing : (e : Expect) → known.args.s.old.expect ≡ e → before ≡ run (drop from s) (mode_of e, k) =
+        λ e is. ap (λ x. run (drop from s) (cfg x old)) is ∙ refl in
+    elim known.match-expect.branch
+      [ inl way ↦
+          let same : before ≡ run (drop at s) (m_value, k) = standing _ way.in-Value.is ∙ skipped m_value skips_value in
+          rw way.value-is (told_from way.value.result before _ _ at from _ (length s) same low way.value.ensures.value)
+      | inr (inl way) ↦
+          let first : before ≡ run (drop at s) (m_first, k) = standing _ way.in-First.is ∙ skipped m_first skips_first in
+          elim way.if-ahead-eq93.branch
+            [ inl shut ↦
+                let found : get_elem? s at ≡ Some 93 = ahead_found s at ahead 93 looked refl shut.if-ahead-eq93.is in
+                let same : before ≡ run (drop at s) (m_after, k) =
+                    first ∙ at_step s at 93 m_first k found
+                      ∙ ap (run (drop (at + 1) s)) (said (step m_first k 93) (step m_after k 93) refl)
+                      ∙ sym (at_step s at 93 m_after k found) in
+                rw (way.value-is, shut.value-is)
+                  (told_from shut.after.result before _ _ at from _ (length s) same low shut.after.ensures.value)
+            | inr other ↦
+                let same : before ≡ run (drop at s) (m_value, k) =
+                    first ∙ from_here s at m_first m_value (λ _. refl)
+                      (λ b found j.
+                          let ws = known.space-at.ensures.blank b found in
+                          let not93 : eqb b 93 ≡ false = ahead_other s at ahead 93 b looked found
+                                other.if-ahead-eq93.is in
+                          said (step m_first j b) (step m_value j b) (rw (ws, not93) refl)) k in
+                rw (way.value-is, other.value-is)
+                  (told_from other.value-else-ahead-eq93.result before _ _ at from _ (length s) same low
+                      other.value-else-ahead-eq93.ensures.value) ]
+      | inr (inr (inl way)) ↦
+          let first : before ≡ run (drop at s) (m_first_key, k) =
+              standing _ way.in-FirstKey.is ∙ skipped m_first_key skips_first_key in
+          elim way.if-ahead-eq125.branch
+            [ inl shut ↦
+                let found : get_elem? s at ≡ Some 125 = ahead_found s at ahead 125 looked refl shut.if-ahead-eq125.is in
+                let same : before ≡ run (drop at s) (m_after, k) =
+                    first ∙ at_step s at 125 m_first_key k found
+                      ∙ ap (run (drop (at + 1) s)) (said (step m_first_key k 125) (step m_after k 125) refl)
+                      ∙ sym (at_step s at 125 m_after k found) in
+                rw (way.value-is, shut.value-is)
+                  (told_from shut.after-then-ahead-eq125.result before _ _ at from _ (length s) same low
+                      shut.after-then-ahead-eq125.ensures.value)
+            | inr other ↦
+                let same : before ≡ run (drop at s) (m_key, k) =
+                    first ∙ from_here s at m_first_key m_key (λ _. refl)
+                      (λ b found j.
+                          let ws = known.space-at.ensures.blank b found in
+                          let not125 : eqb b 125 ≡ false = ahead_other s at ahead 125 b looked found
+                                other.if-ahead-eq125.is in
+                          said (step m_first_key j b) (step m_key j b) (rw (ws, not125) refl)) k in
+                rw (way.value-is, other.value-is)
+                  (told_from other.key.result before _ _ at from _ (length s) same low other.key.ensures.value) ]
+      | inr (inr (inr (inl way))) ↦
+          let next = way.space-next.result in
+          let found : get_elem? s at ≡ Some 58 = ahead_found s at ahead 58 looked refl way.if-ahead-ne58.is in
+          let same : before ≡ run (drop next s) (m_value, k) =
+              standing _ way.in-Colon.is ∙ skipped m_colon skips_colon ∙ at_step s at 58 m_colon k found
+                ∙ ap (run (drop (at + 1) s)) (said (step m_colon k 58) (m_value, k) refl)
+                ∙ way.space-next.ensures.same m_value k skips_value in
+          rw way.value-is
+            (told_from way.value-in-Colon.result before _ _ next from _ (length s) same
+                (omega (low, way.space-next.ensures.low)) way.value-in-Colon.ensures.value)
+      | inr (inr (inr (inr way))) ↦
+          let same : before ≡ run (drop at s) (m_after, k) = standing _ way.in-After.is ∙ skipped m_after skips_after in
+          rw way.value-is
+            (told_from way.after-in-After.result before _ _ at from _ (length s) same low
+                way.after-in-After.ensures.value) ]

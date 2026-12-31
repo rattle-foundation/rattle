@@ -353,6 +353,42 @@ fn aws_put_log_events_takes_events_of_the_same_moment() {
     thread.join().unwrap();
 }
 
+#[test]
+fn aws_put_log_events_says_which_events_were_dropped() {
+    // The answer has status 200, whatever was dropped. The ends are exclusive, the start is inclusive.
+    let dropped = |too_old, too_new| Err(Error::Rejected { too_old, too_new });
+    for (info, expected) in [
+        (r#"{"tooOldLogEventEndIndex":1}"#, dropped(1, 0)),
+        (r#"{"expiredLogEventEndIndex":2}"#, dropped(2, 0)),
+        (r#"{"tooOldLogEventEndIndex":1,"expiredLogEventEndIndex":2,"tooNewLogEventStartIndex":4}"#, dropped(2, 1)),
+        (r#"{"tooNewLogEventStartIndex":3}"#, dropped(0, 2)),
+        (r#"{"tooOldLogEventEndIndex":2,"expiredLogEventEndIndex":1}"#, dropped(2, 0)),
+        (r#"{"tooNewLogEventStartIndex":0}"#, dropped(0, 5)),
+        // The two may touch, and then no event was stored. An answer in which they overlap makes no sense.
+        (r#"{"tooOldLogEventEndIndex":2,"tooNewLogEventStartIndex":2}"#, dropped(2, 3)),
+        (r#"{"tooOldLogEventEndIndex":4,"tooNewLogEventStartIndex":2}"#, Err(Error::Client("overlapping CloudWatch rejection ranges"))),
+        (r#"{"tooOldLogEventEndIndex":9}"#, dropped(5, 0)),
+        (r#"{"tooOldLogEventEndIndex":0,"tooNewLogEventStartIndex":5}"#, Ok(())),
+        ("null", Ok(())),
+        ("{}", Ok(())),
+    ] {
+        let body = format!(r#"{{"nextSequenceToken":"1","rejectedLogEventsInfo":{info}}}"#);
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let (addr, thread) = fake_server(answer.into_bytes());
+        let aws = AwsClient::new(AwsConfig {
+            endpoint: http_endpoint(addr),
+            region: "us-east-1".to_string(),
+            namespace: "Rattle/App".to_string(),
+            credentials: Credentials::new("AKID-not-a-secret", "secret-not-a-secret"),
+        });
+        let entries = [0, 1, 2, 3, 4].map(|n| LogEntry { timestamp: time_at(1_700_000_000 + n), ..sample_log() });
+        assert_eq!(aws.put_log_events("/rattle/app", "stream-1", &entries, &sample_date()), expected, "{info}");
+        thread.join().unwrap();
+    }
+    let text = Error::Rejected { too_old: 2, too_new: 1 }.to_string();
+    assert_eq!(text, "log events not stored: the first 2 (too old) and the last 1 (too new)");
+}
+
 /// Signs again what the server received, as AWS does, and compares: a header that was
 /// signed and not sent, or a target or body that is not the signed one, gives another
 /// `Authorization`.
@@ -714,4 +750,39 @@ fn aws_temporary_credentials_send_security_token_and_loopback_parses_ip() {
     let req = String::from_utf8_lossy(&raw);
     assert!(req.contains("X-Amz-Security-Token: not-a-secret-sts-token"), "{req}");
     assert!(req.contains("x-amz-security-token"), "{req}");
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::ServerError { status: 500, code: String::new(), message: "s3cret".to_string() }), "server returned status 500");
+}
+
+/// A name goes into a request body and an identifier into one segment of a URL path: neither carries a control
+/// character, and an identifier no separator of either kind (the WHATWG URL Standard reads `\` as `/`).
+#[test]
+fn names_and_identifiers_carry_no_control_character_and_no_way_out_of_their_place() {
+    use crate::point::{validate_name, validate_segment};
+    assert!(validate_name("/aws/lambda/fn").is_ok());
+    assert!(validate_segment("my-project.v2").is_ok());
+    for bad in ["a\nb", "a\0", "a\u{7f}", "a/../b", "//a", ""] {
+        assert!(validate_name(bad).is_err(), "{bad:?}");
+    }
+    for bad in ["a\r\nHost: evil", "a\0", "a\\b", "..\\a", "..", ".", "a/b", ""] {
+        assert!(validate_segment(bad).is_err(), "{bad:?}");
+    }
+}
+
+/// The services refuse an empty batch, so none is sent.
+#[test]
+fn a_batch_of_no_log_entries_is_refused_and_one_entry_is_taken() {
+    use crate::point::validate_logs;
+    assert!(validate_logs(&[sample_log()]).is_ok());
+    assert!(validate_logs(&[]).is_err());
 }

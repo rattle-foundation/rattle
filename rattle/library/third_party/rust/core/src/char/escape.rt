@@ -8,7 +8,6 @@ use super::is_escaped;
 use crate::iter::FusedIterator;
 use crate::marker::Model;
 use crate::str::Bytes;
-use crate::third_party::unicode::marks;
 
 pub type EscapeDebug = Escape;
 pub type EscapeDefault = Escape;
@@ -22,17 +21,6 @@ impl char {
         match self {
             '\0' => Escape::after("\\", '0'),
             _ if self.is_ascii() || is_escaped(self) => self.escape_default(),
-            _ => Escape::after("", self),
-        }
-    }
-
-    /// The same for a character that follows another, which a combining mark can join.
-    pub(crate) fn escape_debug_inside(self) -> Escape
-        ensures { specs.escape.IsDebug self result }
-    {
-        match self {
-            _ if self.is_ascii() => self.escape_debug(),
-            _ if is_escaped(self) && !marks::is_mark(self) => self.escape_unicode(),
             _ => Escape::after("", self),
         }
     }

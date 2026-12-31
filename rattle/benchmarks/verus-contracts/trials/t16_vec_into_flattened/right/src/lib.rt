@@ -1,0 +1,20 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use std::vec::Vec;
+
+ghost { from Rattle.alloc.specs.Lists use concat };
+
+pub fn into_flattened<T: Drop, const N: usize>(rows: Vec<[T; N]>) -> Vec<T>
+    ensures items { result ≡ concat (λ row. row) rows }
+    ensures len { length result ≡ length rows * N }
+    panics_only_if { 2 ^ usize_bits ≤ length rows * N ⊎ bounds-panic }
+{
+    let mut all = Vec::with_capacity(rows.len().checked_mul(N).unwrap());
+    for array in rows {
+        for element in array {
+            all.push(element);
+        }
+    }
+    all
+}

@@ -1,6 +1,6 @@
 # The standard library's program tests, run on Windows
 
-`library/std/tests` has 56 programs that Bazel runs on Linux (`program_test`): each ends with a status and prints an expected
+`library/std/tests` has 62 programs that Bazel runs on Linux (`program_test`): each ends with a status and prints an expected
 output. This folder links each of them for Windows, runs it on a Windows machine and compares it with the same status and
 output. It needs the compiler's objects of `std` for Windows, which `../build_check.sh` writes.
 

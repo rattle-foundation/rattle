@@ -1,0 +1,17 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], ◌∷◌, cond, false, true, ℕ, ◌+◌
+
+-- The list with the task at this place done. Past the end nothing changes.
+abbrev pub ticked : ℕ → List (ℕ × Bool) → List (ℕ × Bool)
+ticked _ [] = []
+ticked zero (task ∷ rest) = (task.0 , true) ∷ rest
+ticked (suc place) (task ∷ rest) = task ∷ ticked place rest
+
+-- How many tasks are not done.
+abbrev pub pending : List (ℕ × Bool) → ℕ
+pending [] = 0
+pending (task ∷ rest) = cond task.1 0 1 + pending rest

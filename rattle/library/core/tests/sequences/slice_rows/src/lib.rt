@@ -1,9 +1,11 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
 //! Callers that rely on what a slice's arrays and a `NonZero` promise.
 #![total]
 
+use core::mem;
 use core::num::NonZero;
 
 pub fn front(bytes: &[u8]) -> [u8; 2]
@@ -11,6 +13,77 @@ pub fn front(bytes: &[u8]) -> [u8; 2]
     ensures { result ≡ take 2 bytes.now }
 {
     *bytes.first_chunk::<2>().unwrap()
+}
+
+pub fn whole(a: u8, b: u8) -> [u8; 2]
+    ensures { result ≡ [ b, b ] }
+{
+    let mut bytes = [a, b];
+    let pair = bytes.as_mut_slice().as_mut_array::<2>().unwrap();
+    pair[0] = pair[1];
+    bytes
+}
+
+pub fn replace_array<T, const N: usize>(items: &mut [T], replacement: [T; N]) -> [T; N]
+    requires { length items.old ≡ N }
+    ensures taken { result ≡ items.old }
+    ensures left { items.new ≡ replacement }
+{
+    let array: &mut [T; N] = items.try_into().unwrap();
+    mem::replace(array, replacement)
+}
+
+pub fn wrong_length<T, const N: usize>(items: &mut [T]) -> bool
+    requires { length items.old ≢ N }
+    ensures refused { result ≡ true }
+    ensures kept { items.new ≡ items.old }
+{
+    <&mut [T; N]>::try_from(items).is_err()
+}
+
+pub fn write_ends(middle: u8) -> [u8; 5]
+    ensures { result ≡ [ 6, 7, middle, 8, 9 ] }
+{
+    let mut bytes = [1, 2, middle, 4, 5];
+    *bytes.as_mut_slice().first_chunk_mut::<2>().unwrap() = [6, 7];
+    *bytes.as_mut_slice().last_chunk_mut::<2>().unwrap() = [8, 9];
+    bytes
+}
+
+pub fn swap_from_front(a: u8, b: u8) -> [u8; 5]
+    ensures { result ≡ [ 1, b, 3, a, 5 ] }
+{
+    let mut bytes = [1, a, 3, b, 5];
+    let (pair, rest) = bytes.as_mut_slice().split_first_chunk_mut::<2>().unwrap();
+    mem::swap(&mut pair[1], &mut rest[1]);
+    bytes
+}
+
+pub fn swap_from_back(a: u8, b: u8) -> [u8; 5]
+    ensures { result ≡ [ b, 2, 3, 4, a ] }
+{
+    let mut bytes = [a, 2, 3, 4, b];
+    let (rest, pair) = bytes.as_mut_slice().split_last_chunk_mut::<2>().unwrap();
+    mem::swap(&mut rest[0], &mut pair[1]);
+    bytes
+}
+
+pub fn empty_chunks(a: u8, b: u8) -> [u8; 2]
+    ensures { result ≡ [ a, 7 ] }
+{
+    let mut bytes = [a, b];
+    let (_, rest) = bytes.as_mut_slice().split_first_chunk_mut::<0>().unwrap();
+    let (all, _) = rest.split_last_chunk_mut::<0>().unwrap();
+    all[1] = 7;
+    bytes
+}
+
+pub fn too_short(a: u8, b: u8) -> (bool, [u8; 2])
+    ensures { result ≡ (true, [ a, b ]) }
+{
+    let mut bytes = [a, b];
+    let failed = bytes.as_mut_slice().split_last_chunk_mut::<3>().is_none();
+    (failed, bytes)
 }
 
 pub fn pairs(bytes: &[u8]) -> (usize, usize)

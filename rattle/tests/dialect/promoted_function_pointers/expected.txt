@@ -1,0 +1,15 @@
+1.0
+1
+4
+0
+1
+1.0
+7
+elided
+named
+Some("maybe")
+1.0
+usage: tool [help|version]
+behind 1
+usage: tool [help|version]
+1.0

@@ -1,0 +1,39 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "dekker": {
+   "dekker": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once",
+    "main-closure-2",
+    "main-closure-2-FnOnce",
+    "main-closure-2-FnOnce-call_once",
+    "set_up",
+    "tear_down",
+    "try_to_visit"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`dekker`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "source": "be04d37074bf41ca57b00283572a9684a2c06aac5739f4d6e8b089c79151b3a1"
+}

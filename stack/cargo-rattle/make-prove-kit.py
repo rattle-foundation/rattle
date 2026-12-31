@@ -200,6 +200,42 @@ def copy_tree(source, target):
             copy_file(os.path.join(base, name), os.path.join(target, os.path.relpath(base, source), name))
 
 
+def copy_results(bin_dir, out):
+    """What the steps made in BIN_DIR, as far as `cargo rattle prove` reads it, into the kit OUT."""
+    pre = os.path.join(out, "prebuilt")
+    for name in ("checked_logic", "checked_linux_logic"):
+        copy_tree(os.path.join(bin_dir, "bazel", name), os.path.join(pre, name))
+    for crate in LIBRARY:
+        for ext in KEPT:
+            name = "%s/%s.%s" % (crate, crate, ext)
+            copy_file(os.path.join(bin_dir, "library", name), os.path.join(pre, "library", name))
+
+
+def seal(out, compiler_sha256, commit):
+    """Writes KIT.json of the kit OUT: the hash of the compiler whose results it holds, and each file with its size and hash."""
+    files = {}
+    paths = []
+    for base, _, names in os.walk(out):
+        for name in names:
+            paths.append(os.path.join(base, name))
+    paths.sort()
+    with ThreadPoolExecutor(8) as pool:
+        sums = list(pool.map(sha256_of, paths))
+    for path, digest in zip(paths, sums):
+        files[os.path.relpath(path, out).replace(os.sep, "/")] = [os.path.getsize(path), digest]
+    kit = {
+        "format": FORMAT,
+        "compiler_sha256": compiler_sha256,
+        "commit": commit,
+        "library": LIBRARY,
+        "files": files,
+    }
+    with open(os.path.join(out, "KIT.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(kit, f, indent=1, sort_keys=True)
+        f.write("\n")
+    print("%d files, %d bytes" % (len(files), sum(v[0] for v in files.values())))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--execroot", required=True)
@@ -236,40 +272,13 @@ def main():
     for name in ("logic.hashes", "linux_logic.hashes"):
         copy_file(os.path.join(root, BIN + "bazel", name), os.path.join(out, name))
 
-    pre = os.path.join(out, "prebuilt")
-    copy_tree(os.path.join(root, BIN + "bazel/checked_logic"), os.path.join(pre, "checked_logic"))
-    copy_tree(os.path.join(root, BIN + "bazel/checked_linux_logic"), os.path.join(pre, "checked_linux_logic"))
-    for crate in LIBRARY:
-        for ext in KEPT:
-            name = "%s/%s.%s" % (crate, crate, ext)
-            copy_file(os.path.join(root, BIN + "library", name), os.path.join(pre, "library", name))
+    copy_results(os.path.join(root, BIN), out)
 
     recipe = [{k: v for k, v in s.items() if k not in ("reads",)} for s in steps]
     with open(os.path.join(out, "recipe.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(recipe, f, indent=1)
         f.write("\n")
-
-    files = {}
-    paths = []
-    for base, _, names in os.walk(out):
-        for name in names:
-            paths.append(os.path.join(base, name))
-    paths.sort()
-    with ThreadPoolExecutor(8) as pool:
-        sums = list(pool.map(sha256_of, paths))
-    for path, digest in zip(paths, sums):
-        files[os.path.relpath(path, out).replace(os.sep, "/")] = [os.path.getsize(path), digest]
-    kit = {
-        "format": FORMAT,
-        "compiler_sha256": sha256_of(args.compiler),
-        "commit": args.commit,
-        "library": LIBRARY,
-        "files": files,
-    }
-    with open(os.path.join(out, "KIT.json"), "w", encoding="utf-8", newline="\n") as f:
-        json.dump(kit, f, indent=1, sort_keys=True)
-        f.write("\n")
-    print("%d files, %d bytes" % (len(files), sum(v[0] for v in files.values())))
+    seal(out, sha256_of(args.compiler), args.commit)
 
 
 if __name__ == "__main__":

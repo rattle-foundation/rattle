@@ -1,0 +1,21 @@
+#[total]
+fn apply_next(n: u8) -> u8
+    requires { n < 9 }
+    ensures { result ≡ n + 1 }
+{
+    let next = |k: u8| -> u8
+        requires { k < 9 }
+        ensures { result ≡ k + 1 }
+    { k + 1 };
+    next(n)
+}
+
+fn twice(f: impl Fn(u8) -> u8 + Drop + Unconditional, n: u8) -> u8 {
+    f(f(n))
+}
+
+#[unconfined]
+fn main() {
+    let offset = 3u8;
+    println!("{} {}", apply_next(4), twice(move |k| k.wrapping_add(offset), 10));
+}

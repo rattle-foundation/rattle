@@ -1,0 +1,33 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "recursion": {
+   "recursion": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "triangle"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`recursion`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "5050\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "5050\n"
+ },
+ "source": "31430e00f5dddfdacc6077b5ab365d2e073a1bf5970ef2ae7cc7fb58ddabdfb8"
+}

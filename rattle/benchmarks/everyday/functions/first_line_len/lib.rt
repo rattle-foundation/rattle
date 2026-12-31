@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Measures the first line of a text, for a table that shows only that line.
+///
+/// The contract in words: the answer counts the bytes before the first line feed (byte 10), which is not counted. A
+/// text with no line feed is one line, and an empty text has no bytes. `specs.antt` keeps the bytes before the line feed.
+#[total]
+pub fn first_line_len(text: &str) -> usize
+    ensures { result ≡ length (specs.before_newline text.now) }
+{
+    let mut len = 0;
+    for byte in text.bytes() {
+        if byte == b'\n' {
+            return len;
+        }
+        len += 1;
+    }
+    len
+}

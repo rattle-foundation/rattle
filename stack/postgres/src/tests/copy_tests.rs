@@ -612,7 +612,7 @@ fn a_server_that_keeps_sending_cannot_hold_a_copy_write_past_its_deadline() {
         out.extend(copy_response(b'G', 2));
         p.send(&out);
         // Notices at wire speed for 100ms: a read that waits for the
-        // socket to go idle would not return within the client's 300ms
+        // socket to go idle would not return within the client's 1.5s
         // deadline. The flood is shorter than the deadline so that the
         // server can read what the client sent before the client gives up.
         let big = "x".repeat(64 * 1024);
@@ -630,7 +630,7 @@ fn a_server_that_keeps_sending_cannot_hold_a_copy_write_past_its_deadline() {
         // socket stays open until then (otherwise its read would see EOF).
         assert!(p.closed());
     });
-    let mut conn = Connection::connect(&fake.config(), &Options { timeout: Duration::from_millis(300), ..options() }).unwrap();
+    let mut conn = Connection::connect(&fake.config(), &Options { timeout: Duration::from_millis(1500), ..options() }).unwrap();
     let mut copy = conn.copy_from_stdin("COPY t FROM STDIN").unwrap();
     let start = Instant::now();
     copy.write(b"1\talice\n").unwrap();

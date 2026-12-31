@@ -874,3 +874,117 @@ pub fn seven() -> u8
 {
     7
 }
+
+// ---- A variable may be named like a field, a method or an associated item: accepted
+
+pub struct Sizes {
+    pub x: u8,
+    pub n: u8,
+    pub value: u8,
+    pub i: u8,
+    pub len: u8,
+    pub rest: u8,
+}
+
+pub enum Span {
+    Range { start: u8, end: u8 },
+}
+
+pub const small: u8 = 1;
+pub static lower: u8 = 1;
+
+pub mod inner {
+    pub static sunk: u8 = 1;
+}
+
+impl Sizes {
+    pub const assoc: u8 = 1;
+
+    pub fn meth(&self) -> u8 {
+        self.x
+    }
+}
+
+pub fn keeps_x(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some x ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_n(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some n ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_value(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some value ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_i(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some i ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_len(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some len ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_rest(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some rest ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_start(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some start ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_end(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some end ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_assoc(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some assoc ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_meth(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some meth ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_inner(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some inner ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_sunk(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some sunk ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_lower(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some lower ↦ ⊤ ] }
+{
+    o
+}
+
+pub fn keeps_small(o: Option<u8>) -> Option<u8>
+    ensures { elim result [ None ↦ ⊤ | Some small ↦ ⊤ ] }
+{
+    o
+}

@@ -183,3 +183,26 @@ pub fn read(keys: &Keys, name: &str, cookies: &Cookies, now: u64, policy: &Polic
 pub fn issue(keys: &Keys, name: &str, payload: &[u8], now: u64, policy: &Policy) -> Result<SetCookie, Invalid> {
     Ok(SetCookie::new(name, &sign(keys, name, payload, now)?).max_age(policy.max_age))
 }
+
+impl std::fmt::Display for KeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeyError::Count => f.write_str("there are no keys, or too many"),
+            KeyError::TooShort(n) => write!(f, "key number {n} is too short"),
+        }
+    }
+}
+
+impl std::error::Error for KeyError {}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Absent => f.write_str("the request has no session cookie"),
+            Failure::Expired => f.write_str("the session has expired"),
+            Failure::Invalid => f.write_str("the session cookie is not valid"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}

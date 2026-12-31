@@ -1,0 +1,12 @@
+#![total]
+#![targets("x86_64-linux")]
+
+pub fn option_ok_or<T, E: Drop>(opt: Option<T>, error: E) -> Result<T, E>
+    ensures chooses { result ≡ elim opt [ Some value ↦ Ok value | None ↦ Err error ] }
+    ensures drops_unused { (value : T) → opt ≡ Some value → E-Drop.dropped error }
+{
+    match opt {
+        Some(value) => Ok(value),
+        None => Err(error),
+    }
+}

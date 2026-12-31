@@ -1,0 +1,29 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The arithmetic of the report: no amount is lost, doubled or wrapped.
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.alloc.specs.Lemmas.Totals use sum };
+
+/// Adds each amount to the total of its group. `None` when a total would
+/// pass `u64::MAX`, or a group is not below `count`, or there is not one
+/// amount for each group.
+#[total]
+pub fn tally(groups: &[usize], amounts: &[u64], count: usize) -> Option<Vec<u64>>
+    ensures shape { (t : List ℕ) → result ≡ Some t → length t ≡ count }
+    ensures kept { (t : List ℕ) → result ≡ Some t → sum t ≡ sum amounts.now }
+{
+    if groups.len() != amounts.len() {
+        return None;
+    }
+    let mut totals = vec![0u64; count];
+    for i in 0..groups.len() {
+        let group = groups[i];
+        if group >= count {
+            return None;
+        }
+        totals[group] = totals[group].checked_add(amounts[i])?;
+    }
+    Some(totals)
+}

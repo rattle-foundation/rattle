@@ -1,0 +1,10 @@
+#![dialect(Rust)]
+trait Name { fn name() -> u8; }
+impl Name for u8 { fn name() -> u8 { 1 } }
+impl Name for u8 as Two { fn name() -> u8 { 2 } }
+use std::marker::PhantomData;
+trait Tr<T> { fn own(&self) -> u8; fn m(&self) -> u8 where T: Name; }
+struct S<T>(fn() -> u8, PhantomData<T>);
+impl<T> Tr<T> for S<T> { fn own(&self) -> u8 { (self.0)() } fn m(&self) -> u8 where T: Name { T::name() } }
+fn make<T: Name + 'static>() -> Box<dyn Tr<T>> { Box::new(S::<T>(T::name, PhantomData)) }
+fn main() -> u8 { let d: Box<dyn Tr<u8>> = make::<Two>(); d.own() * 10 + d.m() }

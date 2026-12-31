@@ -65,7 +65,7 @@ impl<'src> Checker<'src> {
         requires { HasTy self.old.cx ty }
         ensures { Grows self.old.cx self.new.cx × IfSome result (λ it. HasTy self.new.cx it.1) }
     {
-        self.head(ty);
+        self.needed_head(ty);
         self.cx.as_slice(ty)
     }
 

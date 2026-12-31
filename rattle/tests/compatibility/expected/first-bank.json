@@ -1,0 +1,68 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "bank": {
+   "bank": [
+    "Account-impl-Drop-drop",
+    "Bank-impl-Default-default",
+    "Bank-impl-Drop-drop",
+    "BankError-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "dollars",
+    "dollars-string-0",
+    "dollars-string-1",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Bank-account_mut",
+    "impl-Bank-account_mut-closure-1",
+    "impl-Bank-account_mut-closure-1-FnMut",
+    "impl-Bank-account_mut-closure-1-FnMut-call_mut",
+    "impl-Bank-open",
+    "impl-Bank-transfer",
+    "impl-crate-fmt-Debug-for-BankError-fmt",
+    "impl-crate-fmt-Debug-for-BankError-fmt-string-0",
+    "impl-crate-fmt-Debug-for-BankError-fmt-string-1",
+    "impl-crate-fmt-Debug-for-BankError-fmt-string-2",
+    "impl-crate-fmt-Debug-for-BankError-fmt-string-3",
+    "impl-crate-fmt-Debug-for-BankError-fmt-string-4",
+    "impl-fmt-Display-for-BankError-fmt",
+    "impl-fmt-Display-for-BankError-fmt-string-0",
+    "impl-fmt-Display-for-BankError-fmt-string-1",
+    "impl-fmt-Display-for-BankError-fmt-string-2",
+    "impl-fmt-Display-for-BankError-fmt-string-3",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`bank`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "transfer failed: needed 900.00 but had 55.25\ntransfer failed: no account with id 7\nmoved 0.05 from #2 to #1\n#1 Ines        95.30\n#2 Tomas       55.20\ntotal: 150.50\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "transfer failed: needed 900.00 but had 55.25\ntransfer failed: no account with id 7\nmoved 0.05 from #2 to #1\n#1 Ines        95.30\n#2 Tomas       55.20\ntotal: 150.50\n"
+ },
+ "source": "e611f489e638f939cde1540056c37ab06e1571a0654e75abe6905ce46d713455"
+}

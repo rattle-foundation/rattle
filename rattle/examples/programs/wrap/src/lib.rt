@@ -1,0 +1,50 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Cuts a line into pieces that fit a width.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+/// The line in pieces of `width` bytes; only the last one may be shorter. No byte is lost, added or
+/// moved. An empty line has no piece.
+#[total]
+pub fn wrap(line: &[u8], width: usize) -> Vec<Vec<u8>>
+    requires { 0 < width }
+    ensures kept { specs.joined result ≡ line.now }
+    ensures cut { specs.Cut width result }
+{
+    let mut pieces = Vec::new();
+    let mut piece = Vec::new();
+    for &byte in line {
+        if piece.len() == width {
+            pieces.push(piece);
+            piece = Vec::new();
+        }
+        piece.push(byte);
+    }
+    if !piece.is_empty() {
+        pieces.push(piece);
+    }
+    pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap;
+
+    #[test]
+    fn cuts_a_long_line() {
+        assert_eq!(wrap(b"abcdefgh", 3), vec![b"abc".to_vec(), b"def".to_vec(), b"gh".to_vec()]);
+    }
+
+    #[test]
+    fn keeps_a_line_that_fits() {
+        assert_eq!(wrap(b"abc", 3), vec![b"abc".to_vec()]);
+        assert_eq!(wrap(b"ab", 72), vec![b"ab".to_vec()]);
+    }
+
+    #[test]
+    fn has_no_piece_for_an_empty_line() {
+        assert!(wrap(b"", 3).is_empty());
+    }
+}

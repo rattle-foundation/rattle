@@ -13,7 +13,7 @@ ghost { from RattleLemmas.Quantifiers use All };
 use super::is_unsafe;
 use crate::checker::Checker;
 use crate::tree::count;
-use crate::{Callee, Closure, Error, Expr, ExprKind, Run, reads_variant};
+use crate::{Callee, Closure, Error, Expr, ExprKind, Run, Unwritten, reads_variant};
 use base::{ItemId, SmallVec, Span};
 use limits::TUPLE_WIDTH;
 use types::location::takes_location;
@@ -47,7 +47,7 @@ impl Checker<'_> {
         let body = self.construct_as_written(span, ty, index, fields.as_slice());
 
         let signature = self.function_of(0, types.as_slice(), ty);
-        self.unwritten_closure(signature, parameters, body, false)
+        self.unwritten_closure(signature, parameters, body, Unwritten::CalledName)
     }
 
     /// A function's name that is passed for an `Fn` bound. As a closure it takes no space, and needs no
@@ -84,7 +84,12 @@ impl Checker<'_> {
         let (whole, _) = self.called_type(span, id, instance);
         let called = self.written_signature(self.cx.item(id), whole);
         self.expect(span, called, signature);
-        Some(self.closure_calling(name, Callee::Item(id, instance), signature, false))
+        Some(self.closure_calling(
+            name,
+            Callee::Item(id, instance),
+            signature,
+            Unwritten::CalledName,
+        ))
     }
 
     /// A pointer takes its arguments by value, and those past `TUPLE_WIDTH` in a tuple. So the name of a
@@ -114,7 +119,12 @@ impl Checker<'_> {
             is_unsafe: false,
         };
         let signature = self.cx.make(safe, &[], types.as_slice());
-        let closure = self.closure_calling(name, Callee::Item(id, instance), signature, false);
+        let closure = self.closure_calling(
+            name,
+            Callee::Item(id, instance),
+            signature,
+            Unwritten::CalledName,
+        );
         let pointee = self.cx.make(head, &[], types.as_slice());
         let ty = self.cx.pointer_to(pointee);
         let pointer = self.cx.add(ExprKind::Cast(closure), ty, span);
@@ -158,7 +168,12 @@ impl Checker<'_> {
             return None;
         }
 
-        let closure = self.closure_calling(name, Callee::Item(id, instance), general, false);
+        let closure = self.closure_calling(
+            name,
+            Callee::Item(id, instance),
+            general,
+            Unwritten::CalledName,
+        );
         let ty = self.cx.pointer_to(general);
         let pointer = self.cx.add(ExprKind::Cast(closure), ty, span);
         self.long_names.push(pointer);
@@ -207,7 +222,7 @@ impl Checker<'_> {
         let ExprKind::Function(id, instance) = self.cx.kind(name) else {
             return name;
         };
-        self.closure_calling(name, Callee::Item(id, instance), self.cx.ty(name), true)
+        self.closure_calling(name, Callee::Item(id, instance), self.cx.ty(name), Unwritten::Name)
     }
 
     fn takes_in_place(&self, signature: Ty) -> bool
@@ -263,7 +278,7 @@ impl Checker<'_> {
         name: Expr,
         function: Callee,
         signature: Ty,
-        is_name: bool,
+        use_for: Unwritten,
     ) -> Expr
         requires {
             HasExpr self.old.cx name × HasCallee self.old.cx function × HasTy self.old.cx signature
@@ -278,7 +293,7 @@ impl Checker<'_> {
         let body = self.cx.add(call, self.cx.child(signature, 0), span);
         let written = self.cx.written_instance(name);
         self.cx.set_written_instance(body, written);
-        self.unwritten_closure(signature, parameters, body, is_name)
+        self.unwritten_closure(signature, parameters, body, use_for)
     }
 
     /// Like `function_as_closure` for `Trait::method`, where the bound's first parameter is a pointer to a `dyn`.
@@ -310,7 +325,7 @@ impl Checker<'_> {
         let (parameters, values) = self.unnamed_parameters(span, &[given]);
         let operands = self.cx.add_exprs(values.as_slice());
         let body = self.cx.add(ExprKind::Call(callee, operands), result, span);
-        Some(self.unwritten_closure(signature, parameters, body, false))
+        Some(self.unwritten_closure(signature, parameters, body, Unwritten::CalledName))
     }
 
     /// `str::to_string` or `ToString::to_string`, as `|text| (&text).to_string()`. A reference to text or to a
@@ -382,7 +397,7 @@ impl Checker<'_> {
         let lent = self.borrow(Access::Shared, values.as_slice()[0]);
         let call = ExprKind::Call(function, self.cx.add_exprs(&[lent]));
         let body = self.cx.add(call, output, span);
-        self.unwritten_closure(signature, parameters, body, false)
+        self.unwritten_closure(signature, parameters, body, Unwritten::CalledName)
     }
 
     /// Whether a type is a pointer to a `dyn` with a `for<..>`, behind any number of references.
@@ -646,7 +661,7 @@ impl Checker<'_> {
         signature: Ty,
         parameters: Run,
         body: Expr,
-        is_name: bool,
+        use_for: Unwritten,
     ) -> Expr
         requires {
             HasTy self.old.cx signature
@@ -659,7 +674,7 @@ impl Checker<'_> {
         let ty = self.cx.make(head, &[], &[signature]);
         let index = self
             .cx
-            .add_closure(Closure::unwritten(ty, is_name, parameters, body));
+            .add_closure(Closure::unwritten(ty, use_for, parameters, body));
         self.cx
             .add(ExprKind::Closure(index), ty, self.cx.span(body))
     }

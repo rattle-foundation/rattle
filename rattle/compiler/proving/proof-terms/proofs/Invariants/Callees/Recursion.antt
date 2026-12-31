@@ -9,7 +9,7 @@ from Rattle.proof_terms.crate.given {𝓁} use
     callees-recursion-impl-Builder-a-below_limit-given,
     callees-recursion-impl-Builder-a-impls_in-given,
     callees-recursion-impl-Builder-a-limited_members-given,
-    callees-recursion-impl-Builder-a-members_below-given
+    callees-recursion-impl-Builder-a-members_below-given, callees-recursion-mentions-given
 
 abbrev pub callees-recursion-impl-Builder-a-below_limit :
     callees-recursion-impl-Builder-a-below_limit-given {0}
@@ -41,3 +41,6 @@ abbrev pub callees-recursion-impl-Builder-a-members_below :
 callees-recursion-impl-Builder-a-members_below = record {
   loop-slot = λ now. loops.Counted now.slot-iterator-initial now.slot-iterator λ slot-index. Unit;
 }
+
+abbrev pub callees-recursion-mentions : callees-recursion-mentions-given {0}
+callees-recursion-mentions = record { loop-pending = λ now. Unit }

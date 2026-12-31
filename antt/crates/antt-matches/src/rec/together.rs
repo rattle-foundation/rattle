@@ -689,8 +689,21 @@ fn some_choice_serves<S: Sem>(
         at[call.callee()].push(call);
     }
     let sizes: Vec<usize> = candidates.iter().map(Vec::len).collect();
+    // What one look through the calls of a member can compare: each call, and each column that it descends or repeats at.
+    let looks: Vec<usize> = (at.iter())
+        .map(|calls| {
+            let compared = calls
+                .iter()
+                .map(|call| 1 + call.descends.len() + call.repeats.len());
+            compared.sum::<usize>() / 16
+        })
+        .collect();
     let Ok(choice) = first_choice::<Infallible>(&sizes, |chosen, gone_back| {
         let last = chosen.len() - 1;
+        // (told before the calls are looked through, for each column that is tried: of few calls in few columns it is nothing)
+        if looks[last] > 0 {
+            s.takes_steps(looks[last]);
+        }
         if gone_back {
             s.takes_steps(1 + at[last].len());
         }

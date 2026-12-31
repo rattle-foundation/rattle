@@ -53,12 +53,13 @@ fn verdict(case: &Case) -> Result<(), VerifyError> {
 
 /// The cases where this crate and the case differ on purpose, each listed by its exact id with its
 /// reason. A difference that is not listed is a fault, so a new fault in a family that has a listed
-/// case cannot hide behind it.
+/// case cannot hide behind it. So is a listed case that no longer differs: its entry would hide the
+/// next fault in that case.
 fn allowed(case: &Case, _ours: &Result<(), VerifyError>) -> Option<&'static str> {
     const NOT_A_SERVER: &str = "a server certificate that is a CA, or whose key usage has no digitalSignature, is refused (as rustls-webpki does; RFC 8446 section 4.4.2.2)";
     const BASELINE: &str = "a rule of the CA/Browser Forum's Baseline Requirements about how a certificate is written, which no client has to check to decide trust";
     const ANCHOR: &str = "what is in a trust anchor besides its name, key and name constraints is not read (a decision, see the README)";
-    const KEY_IN_HANDSHAKE: &str = "the key of the server is used and refused by the handshake, not looked at here";
+    const MODULUS_BITS: &str = "that a modulus is a multiple of 8 bits is a rule for issuing certificates: any of 2048 to 4096 bits is taken";
     const KEY_IDS: &str = "key identifiers are not needed to decide trust, and are not required";
     const NO_CN: &str = "the common name is never read, so what it holds cannot matter";
     const EKU: &str = "a server certificate without a purpose, or with any purpose, or a critical one, is taken as allowed (a decision, see the README)";
@@ -103,11 +104,8 @@ fn allowed(case: &Case, _ours: &Result<(), VerifyError>) -> Option<&'static str>
         ("webpki::eku::ee-critical-eku", EKU),
         ("webpki::eku::ee-without-eku", EKU),
         ("webpki::eku::root-has-eku", ANCHOR),
-        ("webpki::forbidden-dsa-leaf", KEY_IN_HANDSHAKE),
-        ("webpki::forbidden-p192-leaf", KEY_IN_HANDSHAKE),
-        ("webpki::forbidden-rsa-key-not-divisible-by-8-in-leaf", KEY_IN_HANDSHAKE),
-        ("webpki::forbidden-rsa-not-divisible-by-8-in-root", KEY_IN_HANDSHAKE),
-        ("webpki::forbidden-weak-rsa-in-leaf", KEY_IN_HANDSHAKE),
+        ("webpki::forbidden-rsa-key-not-divisible-by-8-in-leaf", MODULUS_BITS),
+        ("webpki::forbidden-rsa-not-divisible-by-8-in-root", MODULUS_BITS),
         ("webpki::malformed-aia", "extensions that are not read are skipped (the parser's rule)"),
         ("webpki::san::public-suffix-multi-label-wildcard-san", "there is no list of public suffixes here"),
         ("webpki::san::san-critical-with-nonempty-subject", BASELINE),
@@ -123,6 +121,9 @@ fn run(text: &str) -> (Vec<String>, BTreeMap<String, usize>, Vec<String>) {
     for case in cases(text) {
         let ours = verdict(&case);
         let family: Vec<&str> = case.id.split("::").take(2).collect();
+        if ours.is_ok() == case.accepted && allowed(&case, &ours).is_some() {
+            faults.push(format!("{} is listed as a difference and agrees with the suite: take it off the list", case.id));
+        }
         let what = match (&ours, case.accepted) {
             (Ok(()), true) => "agrees: accepted".to_string(),
             (Err(e), false) => format!("agrees: refused as {}", format!("{e:?}").split(['(', ' ']).next().unwrap_or("")),

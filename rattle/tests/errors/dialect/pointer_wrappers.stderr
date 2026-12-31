@@ -1,0 +1,49 @@
+error[missing-method]: `Option<BoxSlice<u8>>` has no method `own` in scope
+  --> pointer_wrappers.rs:15:11
+   |
+15 |         v.own()
+   |           ^^^
+
+error[missing-method]: `Option<BoxStr>` has no method `own` in scope
+  --> pointer_wrappers.rs:25:11
+   |
+25 |         v.own()
+   |           ^^^
+
+error: `BoxSlice<u8>` doesn't implement `Pinnable`
+  --> pointer_wrappers.rs:35:16
+   |
+35 |         let v: Pin<Box<[u8]>> = Pin::new(Box::from(vec![1u8]));
+   |                ^^^^^^^^^^^^^^
+
+error: `BoxStr` doesn't implement `Pinnable`
+  --> pointer_wrappers.rs:46:16
+   |
+46 |         let v: Pin<Box<str>> = Pin::new(Box::from("a"));
+   |                ^^^^^^^^^^^^^
+
+error: `BoxSlice<u8>` doesn't implement `Pinnable`
+  --> pointer_wrappers.rs:57:16
+   |
+57 |         let v: Pin<Box<[u8]>> = Pin::new(Box::from(vec![1u8]));
+   |                ^^^^^^^^^^^^^^
+
+error: `BoxStr` doesn't implement `Pinnable`
+  --> pointer_wrappers.rs:68:16
+   |
+68 |         let v: Pin<Box<str>> = Pin::new(Box::from("a"));
+   |                ^^^^^^^^^^^^^
+
+error: this has no size, so it has to be behind a reference, or in a type such as `Box`
+  --> pointer_wrappers.rs:81:18
+   |
+81 |         let v: W<[u8]> = W(Box::from(vec![1u8]));
+   |                  ^^^^
+
+error: this has no size, so it has to be behind a reference, or in a type such as `Box`
+  --> pointer_wrappers.rs:94:18
+   |
+94 |         let v: W<str> = W(Box::from("a"));
+   |                  ^^^
+
+found 8 errors

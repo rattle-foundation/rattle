@@ -13,6 +13,14 @@ and never extracts it, and `Download` fetches one, with the network behind two f
 Today nothing calls this program (no workflow does). It will decide what a bot merges, so every refusal has a stable code (`--explain`
 prints them all with the rule that gives each) and hostile input is refused with a reason and never ends in a traceback.
 
+Note on `from`, `commit`, `folder`, `repository_id` and `moved`: this program checks their format, `folder`/`from`
+consistency, one-name-one-address, `requires` target `from` equality, left-address exclusivity for `moved`, and holds
+for a maintainer on `repository-id-changed` and on every `moved` record. Live verification that the archive's bytes
+match the upstream repository's `commit`, `folder`, and `repository_id` over the network is not implemented here yet. Do
+not open a live index on that `ok` until repository verification lands, and do not add a `moved` record to a live index
+before a `cargo rattle` release that reads `moved` ships (older readers skip unknown record types and refuse a package
+whose address changes).
+
   crate_index.py check OLD NEW --author ID [--approved ID]... [--approved-login ID=LOGIN]... [--recent-new-names N]
                           [--author-login LOGIN] [--json]
       V1 to V3 for one pull request, and the host of V4 and `requires` for a new version. OLD and NEW are index
@@ -23,8 +31,9 @@ prints them all with the rule that gives each) and hostile input is refused with
       history and its open pull requests); it is required when the change adds a new name.
   crate_index.py lint INDEX
       Check a whole index folder on its own: every package file, the names, and the names against each other.
-  crate_index.py build MANIFEST --url URL --sha256 HEX --size BYTES --license SPDX [--description TEXT]
-                                   [--repository URL]
+  crate_index.py build MANIFEST --url URL --sha256 HEX --size BYTES --license SPDX [--from ADDRESS]
+                                   [--commit HEX] [--folder PATH] [--repository-id ID]
+                                   [--description TEXT] [--repository URL]
       Print the index line (with its final newline) of the version that the archive's manifest describes.
   crate_index.py archive NAME RECORD (--file ZIP | --download --index MAIN) [--number N --head SHA] [--json]
       V4 to V6 for one `version` record of the package NAME (RECORD is a file with its one line). With --file the
@@ -81,7 +90,15 @@ MOST_MANIFEST = 1 << 20  # bytes of a manifest that `build` reads
 MOST_MANIFEST_DEPTH = 16
 MOST_NEW_NAMES = 3  # new names an account may add in 24 hours (V2), counting its open pull requests
 MOST_REQUIRES = 32  # names in `requires`: each one is a file that the validator reads
-SHORTEST_NAME, LONGEST_NAME = 3, 64  # V2, in the index only
+MOST_ADDRESS = 200  # characters of an address (host + path), rfcs/0000-packages.md#which-project-a-requires-means
+SHORTEST_NAME, LONGEST_NAME = 2, 64  # V2, in the index only
+
+
+def _length_ok(name):
+    """Whether NAME is as long as the index takes. A dash or underscore at the end does not count: `a-` reads as
+    `a`."""
+    return len(name.rstrip("-_")) >= SHORTEST_NAME and len(name) <= LONGEST_NAME
+
 
 # Every code: (rule, status, words). A reason says more (the file, the line, the field); the code and the rule are
 # fixed. The test checks that this table, the code and the vectors agree.
@@ -102,7 +119,8 @@ CODES = {
     "json-constant": ("V1", "refuse", "NaN, Infinity or -Infinity"),
     "json-number": ("V1", "refuse", "a number that is not a whole number of at most 18 digits"),
     "not-object": ("V1", "refuse", "a record is not a JSON object"),
-    "record-type": ("V1", "refuse", "`t` is missing or is not owners, version, yank or unyank"),
+    "record-type": ("V1", "refuse", "`t` is missing or is not owners, version, yank, unyank or moved"),
+    "moved-same": ("V1", "refuse", "a `moved` record whose `to` is the address the package is already at"),
     "key-unknown": ("V1", "refuse", "a key that the record type does not have"),
     "key-missing": ("V1", "refuse", "a key that the record type needs"),
     "key-order": ("V1", "refuse", "the keys are not in the order of the RFC's table"),
@@ -133,7 +151,7 @@ CODES = {
     "not-append": ("V1", "refuse", "the file after the change does not begin with the exact bytes of the file before"),
     "lines-combo": ("V1", "refuse", "the added lines are not one allowed set of records"),
     # The name (V2).
-    "name-form": ("V2", "refuse", "a name is not 3 to 64 lowercase letters, digits, underscores and dashes starting with a letter"),
+    "name-form": ("V2", "refuse", "a name is not 2 to 64 lowercase letters, digits, underscores and dashes starting with a letter"),
     "name-reserved": ("V2", "refuse", "a name in reserved.txt, or a device name of Windows"),
     "name-confusable": ("V2", "refuse", "a name whose confusable key is another name's"),
     "name-near": ("V2", "hold", "a name one edit away from another name"),
@@ -149,8 +167,16 @@ CODES = {
     # What a version asks of the rest of the index (V3 for `requires`, V4 for the host: the parts of them that need no network).
     "requires-unknown": ("V3", "refuse", "a `requires` that names a package or a version that the index does not have"),
     "requires-yanked": ("V3", "refuse", "a `requires` that names a version that is yanked"),
+    "address-form": ("V1", "refuse", "`from` or `to` is not a valid address (host + path, lowercase)"),
+    "from-mismatch": ("V3", "refuse", "a `version` record, `moved` record or `requires` entry names an address that differs from the name's address"),
+    "moved-claimed": ("V3", "refuse", "an address left by a `moved` record is listed under another name"),
     "hosts-invalid": ("V4", "refuse", "hosts.txt is missing or is not one lowercase host name per line"),
     "url-host": ("V4", "refuse", "the host of `url` is not in hosts.txt"),
+    "commit-form": ("V1", "refuse", "`commit` is not 40 or 64 lowercase hex digits"),
+    "folder-form": ("V1", "refuse", "`folder` is not a valid relative repository path: 1 to 200 characters, no leading or trailing `/`, no empty/./.. segments, only [A-Za-z0-9._~-]"),
+    "repository-id-form": ("V1", "refuse", "`repository_id` is not a positive whole number from 1 to 9007199254740991"),
+    "repository-id-changed": ("V3", "hold", "a new version names a repository_id that differs from the one before it"),
+    "moved-needs-human": ("V3", "hold", "a `moved` record: every one waits for a maintainer"),
     # The builder (section 1: "The validator builds the record from [the manifest]").
     "manifest-form": ("build", "refuse", "a manifest that is not an object of the keys crates.bzl takes"),
     "manifest-name": ("build", "refuse", "the name in the manifest is not a name of the index"),
@@ -162,10 +188,11 @@ STATUS_EXIT = {"ok": 0, "refuse": 1, "hold": 2}
 EXIT_UNREADABLE, EXIT_BUG = 3, 4
 
 OWNERS_KEYS = ["t", "github"]
-VERSION_KEYS = ["t", "vers", "url", "sha256", "size", "crates", "requires", "rattle", "description", "license", "repository"]
+VERSION_KEYS = ["t", "vers", "from", "commit", "folder", "repository_id", "url", "sha256", "size", "crates", "requires", "rattle", "description", "license", "repository"]
 VERSION_REQUIRED = ["t", "vers", "url", "sha256", "size", "crates", "requires", "license"]
 YANK_KEYS = ["t", "vers", "reason"]
 UNYANK_KEYS = ["t", "vers"]
+MOVED_KEYS = ["t", "from", "to"]
 
 # `[0-9]`, never `\d`, which takes other scripts' digits. A number has at most 9 digits: well inside Starlark's range.
 _NUMBER = r"(?:0|[1-9][0-9]{0,8})"
@@ -179,6 +206,7 @@ _CRATE_TAIL = re.compile(r"[a-z0-9_]*")
 # unreserved characters of RFC 3986 and `/`, with `%XX` for any other byte. One spelling for one URL.
 _URL = re.compile(r"https://([a-z0-9.-]+)((?:/[A-Za-z0-9._~%-]*)*)")
 _ESCAPE = re.compile(r"%([0-9A-F]{2})")
+_ADDRESS_SEGMENT = re.compile(r"[a-z0-9._~-]+")
 _UNRESERVED = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 _PACKAGE_PATH = re.compile(r"packages/([^/]*)/([^/]*)")
 # Characters that no text of a record may have: controls, format controls (zero width, direction), line and
@@ -397,6 +425,102 @@ def _url_problem(text):
     return None
 
 
+def from_address_problem(text):
+    """Why this is not a valid project address (host + path, lowercase, rfcs/0000-packages.md), or None."""
+    if not text:
+        return "is empty"
+    if len(text) > MOST_ADDRESS:
+        return "is longer than %d characters" % MOST_ADDRESS
+    if "://" in text or text.lower().startswith(("http:", "https:")):
+        return "cannot include a protocol like `https://`"
+    if "/" not in text:
+        return "has to be a lowercase host name followed by `/` and a path"
+    host, path = text.split("/", 1)
+    if ":" in host:
+        return "cannot include a port in its host"
+    if not re.fullmatch(r"[a-z0-9.-]+", host):
+        return "has a host with characters that are not lowercase letters, digits, `.` or `-`"
+    labels = host.split(".")
+    if (len(labels) < 2 or len(host) > 253 or any(
+            not it or len(it) > 63 or it[0] == "-" or it[-1] == "-" for it in labels)):
+        return "has a host that is not a domain name with a dot in it"
+    if not labels[-1][0].isalpha():
+        return "has a host that looks like an IP address"
+    if path.endswith("/"):
+        return "has a path that ends in `/`"
+    parts = path.split("/")
+    for part in parts:
+        if not part or part in (".", ".."):
+            return "has a path with an empty, `.` or `..` part"
+        if not _ADDRESS_SEGMENT.fullmatch(part):
+            return ("has a path with characters that are not lowercase letters, "
+                    "digits, `-._~` or `/`")
+        if part.endswith(".git"):
+            return "has a path part that ends in `.git`"
+    return None
+
+
+def _address(value, field, where):
+    """A validated project address or a refusal (rfcs/0000-packages.md)."""
+    text = _string(value, field, where)
+    problem = from_address_problem(text)
+    if problem:
+        raise refuse("address-form", "%s: `%s` %s: %s" % (where, field, problem, q(text)))
+    return text
+
+
+def _commit(value, field, where):
+    """A commit hash: 40 or 64 lowercase hex digits."""
+    text = _string(value, field, where)
+    if not _COMMIT.fullmatch(text):
+        raise refuse("commit-form", "%s: `%s` has to be 40 or 64 lowercase hex digits: %s" % (where, field, q(text)))
+    return text
+
+
+def _folder(value, field, where):
+    """A relative repository folder path: 1 to 200 characters, no leading or trailing `/`, no empty/./.. segments,
+    only safe path characters [A-Za-z0-9._~-]."""
+    text = _string(value, field, where)
+    if not 1 <= len(text) <= 200:
+        raise refuse("folder-form", "%s: `%s` has %d characters, and has to have 1 to 200" % (where, field, len(text)))
+    if text.startswith("/") or text.endswith("/"):
+        raise refuse("folder-form", "%s: `%s` starts or ends with a slash" % (where, field))
+    if "\\" in text:
+        raise refuse("folder-form", "%s: `%s` has a backslash" % (where, field))
+    parts = text.split("/")
+    for part in parts:
+        if not part or part == "." or part == "..":
+            raise refuse("folder-form", "%s: `%s` has an empty, `.` or `..` part" % (where, field))
+        if not re.fullmatch(r"[A-Za-z0-9._~-]+", part):
+            raise refuse("folder-form", "%s: `%s` has characters outside [A-Za-z0-9._~-]" % (where, field))
+    return text
+
+
+def _repository_id(value, field, where):
+    """A positive whole number from 1 to MOST_ID (same exact-JSON bound as GitHub owner ids), not a bool."""
+    if type(value) is bool or type(value) is not int:
+        raise refuse("repository-id-form", "%s: `%s` has to be a whole number" % (where, field))
+    if value < 1 or value > MOST_ID:
+        raise refuse("repository-id-form", "%s: `%s` is %d, and has to be from 1 to %d" % (where, field, value, MOST_ID))
+    return value
+
+
+def _folder_from(folder, from_address):
+    """Check that `folder` is a subfolder of the repository path in `from_address`.
+    `from_address` is the repository's address followed by `folder` in lowercase. On `github.com`
+    both owner and repository stay in front of `folder` (at least 3 slashes remaining); on other
+    hosts at least the host and repository segment stay in front (at least 2 slashes remaining)."""
+    suffix = "/" + folder.lower()
+    if not from_address.lower().endswith(suffix):
+        return False
+    host = from_address.split("/", 1)[0]
+    remaining_slashes = from_address.count("/") - folder.count("/")
+    min_slashes = 3 if host == "github.com" else 2
+    if remaining_slashes < min_slashes:
+        return False
+    return True
+
+
 def _license(value, where):
     text = _string(value, "license", where)
     if not 1 <= len(text) <= MOST_LICENSE or not _spdx(text):
@@ -492,21 +616,41 @@ def _owners_list(value, where):
     return value
 
 
+# The seven core std crates: reserved names, not available as crate names (#706 / #893).
+_CORE_STDCRATES = frozenset(["access", "alloc", "core", "global", "heap", "os", "std"])
+
+# A valid crate name: lowercase letter, then lowercase letters/digits/underscores.
+_CRATE_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
+
+
 def _crate_ok(crate, name):
-    """crates.bzl: a crate is named `CRATE`, or `CRATE_` and more lowercase letters, digits and underscores,
-    where `CRATE` is the package name with dashes turned into underscores."""
-    prefix = name.replace("-", "_")
-    return crate == prefix or (crate.startswith(prefix + "_") and _CRATE_TAIL.fullmatch(crate[len(prefix) + 1:]) is not None)
+    """RFC 0000 (#965, #972): a crate name matches `[a-z][a-z0-9_]*` (<= 64 chars), is not a
+    Windows device name or one of the seven core std crates (when distinct from the package's own
+    name, which `check_name` already guards), and if it contains `___`, must begin with this
+    package's normalized name followed by a non-empty suffix without leading/trailing `_` or `__`."""
+    if not _CRATE_NAME.fullmatch(crate) or len(crate) > 64:
+        return False
+    own_crate = name.replace("-", "_")
+    if crate != own_crate and (crate in _WINDOWS_DEVICES or crate in _CORE_STDCRATES):
+        return False
+    if "___" in crate and crate != own_crate:
+        if not crate.startswith(own_crate + "___"):
+            return False
+        tail = crate[len(own_crate) + 3:]
+        if not tail or tail.startswith("_") or tail.endswith("_") or "__" in tail:
+            return False
+    return True
 
 
 def _crates(value, name, where):
     if type(value) is not list or not value or any(type(it) is not str for it in value):
         raise refuse("crates-form", "%s: `crates` has to be a list of one or more crate names" % where)
-    prefix = name.replace("-", "_")
+    own_crate = name.replace("-", "_")
     for crate in value:
-        if len(crate) > 64 or not _crate_ok(crate, name):
-            raise refuse("crates-form", "%s: the crate %s has to be named %s, or %s and more lowercase letters, digits and underscores" % (
-                where, q(crate), q(prefix), q(prefix + "_")))
+        if not _crate_ok(crate, name):
+            raise refuse("crates-form", "%s: the crate %s has to be lowercase letters, digits and underscores "
+                "starting with a letter (at most 64 characters), not a Windows device or core std crate, "
+                "and if it uses `___` must start with %s" % (where, q(crate), q(own_crate)))
     if value != sorted(set(value)):
         raise refuse("crates-form", "%s: `crates` has to be sorted, with no name twice" % where)
     return value
@@ -527,8 +671,24 @@ def _requires(value, name, where):
             raise refuse("requires-form", "%s: `requires` names both %s and %s, which share the crate name %s" % (
                 where, q(seen[crate_key]), q(key), q(crate_key)))
         seen[crate_key] = key
-        if type(version) is not str or not _VERS.fullmatch(version):
-            raise refuse("requires-form", "%s: `requires` asks for %s of %s, and has to ask for a version like \"0.1.0\"" % (where, q(version), q(key)))
+        # RFC #723: legacy string form or new object form with `{"version", "from"}`
+        if type(version) is str:
+            # Legacy form: just a version string
+            if not _VERS.fullmatch(version):
+                raise refuse("requires-form", "%s: `requires` asks for %s of %s, and has to ask for a version like \"0.1.0\"" % (where, q(version), q(key)))
+        elif type(version) is dict:
+            # New RFC #723 object form: {"version": str, "from": str}
+            if set(version.keys()) != {"version", "from"}:
+                raise refuse("requires-form", "%s: `requires` entry for %s has to be a version string or an object with `version` and `from`" % (where, q(key)))
+            if list(version) != ["version", "from"]:
+                raise refuse("requires-form", "%s: `requires` entry for %s has to put `version` before `from`" % (where, q(key)))
+            if type(version["version"]) is not str or not _VERS.fullmatch(version["version"]):
+                raise refuse("requires-form", "%s: `requires` asks for %s of %s, and has to ask for a version like \"0.1.0\"" % (where, q(version["version"]), q(key)))
+            if type(version["from"]) is not str:
+                raise refuse("requires-form", "%s: `requires` entry for %s has a `from` that is not text" % (where, q(key)))
+            _address(version["from"], "from", where)
+        else:
+            raise refuse("requires-form", "%s: `requires` entry for %s has to be a version string or an object" % (where, q(key)))
     if list(value) != sorted(value):
         raise refuse("requires-form", "%s: `requires` has to be sorted by name" % where)
     return value
@@ -540,14 +700,40 @@ def check_record(value, name, where):
     if type(value) is not dict:
         raise refuse("not-object", "%s is not a JSON object" % where)
     kind = value.get("t")
-    if list(value)[:1] != ["t"] or type(kind) is not str or kind not in ("owners", "version", "yank", "unyank"):
-        raise refuse("record-type", "%s has no `t` first, or has %s, and `t` is one of owners, version, yank and unyank" % (where, q(kind)))
+    if list(value)[:1] != ["t"] or type(kind) is not str or kind not in ("owners", "version", "yank", "unyank", "moved"):
+        raise refuse("record-type", "%s has no `t` first, or has %s, and `t` is one of owners, version, yank, unyank and moved" % (where, q(kind)))
     if kind == "owners":
         _keys(value, OWNERS_KEYS, OWNERS_KEYS, where)
         _owners_list(value["github"], where)
+    elif kind == "moved":
+        _keys(value, MOVED_KEYS, MOVED_KEYS, where)
+        _address(value["from"], "from", where)
+        _address(value["to"], "to", where)
+        if value["from"] == value["to"]:
+            raise refuse("moved-same", "%s: `to` is %s, the same address as `from`" % (where, q(value["to"])))
     elif kind == "version":
         _keys(value, VERSION_KEYS, VERSION_REQUIRED, where)
         _vers(value["vers"], "vers", where)
+        if "from" in value:
+            _address(value["from"], "from", where)
+        # V1 form checks for commit, folder, repository_id
+        if "commit" in value:
+            _commit(value["commit"], "commit", where)
+            # If commit is present but no from, that's an error
+            if "from" not in value:
+                raise refuse("commit-form", "%s: `%s` requires `from` but `from` is missing" % (where, "commit"))
+        if "folder" in value:
+            _folder(value["folder"], "folder", where)
+            if "from" not in value:
+                raise refuse("folder-form", "%s: `folder` requires `from` but `from` is missing" % where)
+            if "commit" not in value:
+                raise refuse("folder-form", "%s: `folder` requires `commit` but `commit` is missing" % where)
+            if not _folder_from(value["folder"], value["from"]):
+                raise refuse("folder-form", "%s: `folder` %s is not a subfolder of the repository path in `from`" % (where, q(value["folder"])))
+        if "repository_id" in value:
+            _repository_id(value["repository_id"], "repository_id", where)
+            if "from" not in value:
+                raise refuse("repository-id-form", "%s: `repository_id` requires `from` but `from` is missing" % (where))
         _url(value["url"], "url", where)
         _sha256(value["sha256"], where)
         _whole_number(value["size"], LEAST_ARCHIVE, MOST_ARCHIVE, "size-range", "size", where)
@@ -589,6 +775,13 @@ class State:
         self.owners = []  # the latest `owners` list
         self.versions = {}  # vers -> its record
         self.yanked = set()
+        self.address = None  # the package's address, once any version sets it (or `to` of its latest `moved`)
+        self.moved_from = set()  # every address left behind by a `moved` record of this file
+        self.repository_id = None  # the latest repository_id under the current address, once any version sets it
+
+    def addresses(self):
+        """Every address ever listed under this package (its current address plus any left by `moved`)."""
+        return ({self.address} if self.address is not None else set()) | self.moved_from
 
     def add(self, record, where):
         kind = record["t"]
@@ -599,7 +792,35 @@ class State:
         elif kind == "version":
             if record["vers"] in self.versions:
                 raise refuse("version-duplicate", "%s: the version %s has a record already" % (where, q(record["vers"])))
+            # RFC #723 V3: once any version has `from`, every subsequent version must have the same `from`
+            if "from" in record:
+                if self.address is not None and record["from"] != self.address:
+                    raise refuse("from-mismatch", "%s: version %s has `from` %s, but the package's address is %s (one name in an index belongs to one address)" % (
+                        where, q(record["vers"]), q(record["from"]), q(self.address)))
+                self.address = record["from"]
+            else:
+                # A version without `from` is legal only if no previous version set an address
+                if self.address is not None:
+                    raise refuse("from-mismatch", "%s: version %s omits `from`, but the package's address is %s (one name in an index belongs to one address)" % (
+                        where, q(record["vers"]), q(self.address)))
             self.versions[record["vers"]] = record
+            # V3: track repository_id for each version
+            if "repository_id" in record:
+                self.repository_id = record["repository_id"]
+        elif kind == "moved":
+            # RFC, section 1 "For `moved`": `from` is the name's address until then, and every later version has `to`
+            # as its `from`. The left address stays in `moved_from` so no other name may list it. Moving changes the
+            # address, so `repository_id` resets: RFC compares `repository_id` only "under the same address".
+            if self.address is None:
+                raise refuse("from-mismatch", "%s: a `moved` record has no address to move from; a version carrying `from` has to come before it" % where)
+            if record["from"] != self.address:
+                raise refuse("from-mismatch", "%s: a `moved` record moves from %s, but the package's address is %s" % (
+                    where, q(record["from"]), q(self.address)))
+            if record["to"] == self.address:
+                raise refuse("moved-same", "%s: a `moved` record moves to %s, where the package already is" % (where, q(record["to"])))
+            self.moved_from.add(self.address)
+            self.address = record["to"]
+            self.repository_id = None
         else:
             if record["vers"] not in self.versions:
                 raise refuse("yank-unknown", "%s: %s has no `version` record before this line" % (where, q(record["vers"])))
@@ -846,8 +1067,14 @@ def _check_host(record, hosts, where):
 
 def _check_requires(tree, record, where):
     """V3, `requires`: every package and version that a new `version` asks for is in the index (at main, `tree`), and not
-    yanked. So a requirement can only name what exists when it is merged, and no cycle can be made."""
-    for dep, vers in record["requires"].items():
+    yanked. So a requirement can only name what exists when it is merged, and no cycle can be made.
+    RFC #723: object-form `requires` entries also have to name the same `from` as the target package's record."""
+    for dep, want in record["requires"].items():
+        # Extract version and optional `from` from legacy or new form
+        if type(want) is str:
+            vers, want_from = want, None
+        else:
+            vers, want_from = want["version"], want.get("from")
         path = "packages/%s/%s.json" % (dep[:2], dep)
         if path not in tree.files:
             raise refuse("requires-unknown", "%s: `requires` names the package %s, which the index does not have" % (where, q(dep)))
@@ -861,15 +1088,56 @@ def _check_requires(tree, record, where):
             raise refuse("requires-unknown", "%s: `requires` asks for %s of %s, which the index does not have" % (where, q(vers), q(dep)))
         if vers in state.yanked:
             raise refuse("requires-yanked", "%s: `requires` asks for %s of %s, which is yanked" % (where, q(vers), q(dep)))
+        # RFC #723: an addressed `requires` entry must match the target version's `from` address.
+        # Legacy records without `from` stay valid in the index, but no addressed `requires` can name them.
+        if want_from is not None:
+            target_from = state.versions[vers].get("from")
+            if target_from is None:
+                raise refuse("from-mismatch", "%s: `requires` asks for %s of %s from %s, but that version has no `from` address in the index" % (
+                    where, q(vers), q(dep), q(want_from)))
+            if target_from != want_from:
+                raise refuse("from-mismatch", "%s: `requires` asks for %s of %s from %s, but the index lists it from %s" % (
+                    where, q(vers), q(dep), q(want_from), q(target_from)))
 
 
 def _all_names(tree):
     return sorted(filter(None, (package_name(path) for path in tree.files)))
 
 
+def _check_moved_claims(tree, changed_path, changed_state):
+    """RFC, section 1 "For `moved`": "The address it leaves can't be listed under another name, since archives that
+    name it mean this project." Checks both directions against every other package file in `tree`:
+    1. `changed_state` cannot list any address that another package's `moved` record left behind.
+    2. `changed_state`'s `moved_from` cannot contain any address already listed under another package."""
+    changed_addresses = changed_state.addresses()
+    if not changed_addresses:
+        return
+    for other_path in sorted(tree.files):
+        if other_path == changed_path:
+            continue
+        other_name = package_name(other_path)
+        if other_name is None:
+            continue
+        if tree.files[other_path][0] > MOST_FILE:
+            raise refuse("file-size", "%s at main has more than %d bytes" % (other_path, MOST_FILE))
+        try:
+            other_state = parse_file(tree.read(other_path, MOST_FILE + 1), other_name, "%s at main" % other_path)
+        except Stop as stop:
+            raise Stop(stop.status, stop.code, "the index itself is not valid: " + stop.detail) from None
+        claimed = sorted(changed_addresses & other_state.moved_from)
+        if claimed:
+            raise refuse("moved-claimed", "%s: the address %s was left by a `moved` record of %s, so no other name may list it" % (
+                changed_path, q(claimed[0]), q(other_name)))
+        if changed_state.moved_from:
+            taken = sorted(changed_state.moved_from & other_state.addresses())
+            if taken:
+                raise refuse("moved-claimed", "%s: the address %s left by `moved` is listed under %s, so no other name may list it" % (
+                    changed_path, q(taken[0]), q(other_name)))
+
+
 def check_name(name, others, reserved):
     """V2 for a new `name`, given the names that exist and the reserved ones. Returns nothing, or raises."""
-    if not _NAME.fullmatch(name) or not SHORTEST_NAME <= len(name) <= LONGEST_NAME:
+    if not _NAME.fullmatch(name) or not _length_ok(name):
         raise refuse("name-form", "the name %s is not %d to %d lowercase letters, digits, underscores and dashes, starting with a letter" % (
             q(name), SHORTEST_NAME, LONGEST_NAME))
     if name in reserved or name in _WINDOWS_DEVICES:
@@ -903,9 +1171,9 @@ class Verdict:
 
 def _added_kinds(old_exists, added):
     kinds = [it["t"] for it in added]
-    allowed = [["owners", "version"]] if not old_exists else [["version"], ["yank"], ["unyank"], ["owners"]]
+    allowed = [["owners", "version"]] if not old_exists else [["version"], ["yank"], ["unyank"], ["owners"], ["moved"]]
     if kinds not in allowed:
-        wanted = "owners and version, for a new name" if not old_exists else "one `version`, one `yank`, one `unyank` or one `owners`"
+        wanted = "owners and version, for a new name" if not old_exists else "one `version`, one `yank`, one `unyank`, one `owners` or one `moved`"
         raise refuse("lines-combo", "the change adds %s, and an allowed change adds %s" % (
             "no line" if not kinds else ", ".join(kinds), wanted))
 
@@ -965,7 +1233,7 @@ def _check(old, new, author, approved, recent_new_names, author_login, logins):
     if not shape or not shape.group(2).endswith(".json"):
         raise refuse("path-form", "the changed file %s is not packages/XX/NAME.json" % q(path, 80))
     name = shape.group(2)[:-5]
-    if not _NAME.fullmatch(name) or not SHORTEST_NAME <= len(name) <= LONGEST_NAME:
+    if not _NAME.fullmatch(name) or not _length_ok(name):
         raise refuse("name-form", "the name %s in the path is not %d to %d lowercase letters, digits, underscores and dashes, starting with a letter" % (
             q(name), SHORTEST_NAME, LONGEST_NAME))
     if shape.group(1) != name[:2]:
@@ -1013,11 +1281,25 @@ def _check(old, new, author, approved, recent_new_names, author_login, logins):
         _check_owner_record(added[0], old_state.owners, author, approved, logins, where)
         return Verdict("ok", "", "a new `owners` record for %s" % name)
 
-    # What a new version asks of the rest of the index: the host of its archive (V4) and its requirements (V3).
+    # What a new version or moved record asks of the rest of the index (V3 and the host of V4).
     for record in added:
+        if record["t"] == "moved":
+            _check_moved_claims(old, where, new_state)
+            raise hold("moved-needs-human", "%s: the project at %s continues at %s, and every `moved` record waits for a maintainer" % (
+                where, q(record["from"]), q(record["to"])))
         if record["t"] == "version":
             _check_host(record, read_hosts(old), where)
             _check_requires(old, record, where)
+            if "from" in record and new_state.address not in old_state.addresses():
+                _check_moved_claims(old, where, new_state)
+            # V3: repository_id change or omission check (hold for maintainer, not refuse)
+            if old_state.repository_id is not None:
+                if "repository_id" not in record:
+                    raise hold("repository-id-changed", "%s: version %s omits `repository_id`, but the previous version had %d (a maintainer decides)" % (
+                        where, q(record["vers"]), old_state.repository_id))
+                if record["repository_id"] != old_state.repository_id:
+                    raise hold("repository-id-changed", "%s: version %s has `repository_id` %d, but the previous version had %d (the repository may be another one; a maintainer decides)" % (
+                        where, q(record["vers"]), record["repository_id"], old_state.repository_id))
     if not exists:
         return Verdict("ok", "", "the new package %s, owned by %d, with its first version %s" % (name, author, added[1]["vers"]))
     record = added[0]
@@ -1035,7 +1317,7 @@ def lint(tree):
         name = package_name(path)
         if name is None:
             raise refuse("path-form", "the file %s is not packages/XX/NAME.json" % q(path, 80))
-        if not SHORTEST_NAME <= len(name) <= LONGEST_NAME:
+        if not _length_ok(name):
             raise refuse("name-form", "the name %s is not %d to %d characters" % (q(name), SHORTEST_NAME, LONGEST_NAME))
         if name in reserved or name in _WINDOWS_DEVICES:
             raise refuse("name-reserved", "the name %s is reserved" % q(name))
@@ -1044,9 +1326,32 @@ def lint(tree):
     for name, state in sorted(names.items()):
         for record in state.versions.values():
             where = "packages/%s/%s.json version %s" % (name[:2], name, record["vers"])
-            for dep, vers in record["requires"].items():
+            for dep, want in record["requires"].items():
+                if type(want) is str:
+                    vers, want_from = want, None
+                else:
+                    vers, want_from = want["version"], want["from"]
                 if dep not in names or vers not in names[dep].versions:
                     raise refuse("requires-unknown", "%s: `requires` asks for %s of %s, which the index does not have" % (where, q(vers), q(dep)))
+                if want_from is not None:
+                    target_from = names[dep].versions[vers].get("from")
+                    if target_from is None:
+                        raise refuse("from-mismatch", "%s: `requires` asks for %s of %s from %s, but that version has no `from` address in the index" % (
+                            where, q(vers), q(dep), q(want_from)))
+                    if target_from != want_from:
+                        raise refuse("from-mismatch", "%s: `requires` asks for %s of %s from %s, but the index lists it from %s" % (
+                            where, q(vers), q(dep), q(want_from), q(target_from)))
+    by_address = {}
+    for name, state in sorted(names.items()):
+        for address in state.addresses():
+            by_address.setdefault(address, []).append(name)
+    for name, state in sorted(names.items()):
+        for address in sorted(state.moved_from):
+            others = [other for other in by_address.get(address, ()) if other != name]
+            if others:
+                other = others[0]
+                raise refuse("moved-claimed", "packages/%s/%s.json: the address %s was left by a `moved` record of %s, so no other name may list it" % (
+                    other[:2], other, q(address), q(name)))
     keys = {}
     for other in list(reserved) + sorted(names):
         key = confusable_key(other)
@@ -1094,7 +1399,8 @@ def read_manifest(text):
     return value
 
 
-def build_version(manifest, *, url, sha256, size, license, description=None, repository=None):
+def build_version(manifest, *, url, sha256, size, license, from_address=None, description=None, repository=None,
+                   commit=None, folder=None, repository_id=None):
     """The index line (bytes, with its newline) of one version. `manifest` is what the archive's Rattle.json says,
     as crates.bzl reads it (its keys are name, version, crates and rattle, plus `requires`, which the RFC for
     packages adds in its step 3). The rest is what the author gives. The line is checked by the validator's own
@@ -1108,16 +1414,32 @@ def build_version(manifest, *, url, sha256, size, license, description=None, rep
         if key not in manifest:
             raise refuse("manifest-form", "the manifest has no `%s`" % key)
     name = manifest["name"]
-    if type(name) is not str or not _NAME.fullmatch(name) or not SHORTEST_NAME <= len(name) <= LONGEST_NAME:
+    if type(name) is not str or not _NAME.fullmatch(name) or not _length_ok(name):
         raise refuse("manifest-name", "the manifest's name %s is not %d to %d lowercase letters, digits, underscores and dashes, starting with a letter" % (
             q(name), SHORTEST_NAME, LONGEST_NAME))
     crates = manifest["crates"]
     if type(crates) is not dict or not crates:
         raise refuse("manifest-form", "`crates` of the manifest has to be an object with at least one crate")
-    record = {"t": "version", "vers": manifest["version"], "url": url, "sha256": sha256, "size": size,
-              "crates": sorted(crates), "requires": manifest.get("requires", {})}
+    record = {"t": "version", "vers": manifest["version"]}
+    if from_address is not None:
+        record["from"] = from_address
+    if commit is not None:
+        record["commit"] = commit
+    if folder is not None:
+        record["folder"] = folder
+    if repository_id is not None:
+        record["repository_id"] = repository_id
+    record.update({"url": url, "sha256": sha256, "size": size,
+                   "crates": sorted(crates), "requires": manifest.get("requires", {})})
     if type(record["requires"]) is dict:
-        record["requires"] = {key: record["requires"][key] for key in sorted(record["requires"])}
+        normalized_requires = {}
+        for key in sorted(record["requires"]):
+            entry = record["requires"][key]
+            if type(entry) is dict and set(entry.keys()) == {"version", "from"}:
+                normalized_requires[key] = {"version": entry["version"], "from": entry["from"]}
+            else:
+                normalized_requires[key] = entry
+        record["requires"] = normalized_requires
     if "rattle" in manifest:
         record["rattle"] = manifest["rattle"]
     if description is not None:
@@ -1145,6 +1467,13 @@ def build_yank(vers, reason):
 def build_unyank(vers):
     record = {"t": "unyank", "vers": vers}
     check_record(record, "x", "the `unyank` record")
+    return line_bytes(record)
+
+
+def build_moved(from_address, to_address):
+    """A `moved` line: the project at `from_address` continues at `to_address` (section 1, "For `moved`")."""
+    record = {"t": "moved", "from": from_address, "to": to_address}
+    check_record(record, "x", "the `moved` record")
     return line_bytes(record)
 
 
@@ -1541,7 +1870,8 @@ def check_manifest(manifest, name, vers, record):
         raise _no("manifest-identity", "the manifest is for %s %s, and the package is %s %s" % (
             q(manifest.get("name")), q(manifest.get("version")), q(name), q(vers)))
     built = build_version(manifest, url=record["url"], sha256=record["sha256"], size=record["size"], license=record["license"],
-                          description=record.get("description"), repository=record.get("repository"))
+                          from_address=record.get("from"), description=record.get("description"), repository=record.get("repository"),
+                          commit=record.get("commit"), folder=record.get("folder"), repository_id=record.get("repository_id"))
     if built != line_bytes(record):
         different = _differences(loads(built[:-1].decode("utf-8")), record)
         raise _no("manifest-mismatch", "the record is not the one made from the manifest: %s differ" % ", ".join(q(it) for it in different))
@@ -2030,8 +2360,12 @@ def main(argv=None):
     p.add_argument("--sha256", required=True)
     p.add_argument("--size", type=_number, required=True)
     p.add_argument("--license", required=True)
+    p.add_argument("--from", dest="from_address")
     p.add_argument("--description")
     p.add_argument("--repository")
+    p.add_argument("--commit")
+    p.add_argument("--folder")
+    p.add_argument("--repository-id", type=_number)
     args = parser.parse_args(argv)
     if args.explain or args.explain_archive:
         print(explain() if args.explain else explain_archive())
@@ -2052,7 +2386,8 @@ def main(argv=None):
             except UnicodeDecodeError:
                 raise refuse("utf8", "the manifest is not UTF-8") from None
             line = build_version(read_manifest(text), url=args.url, sha256=args.sha256, size=args.size, license=args.license,
-                                 description=args.description, repository=args.repository)
+                                 from_address=args.from_address, description=args.description, repository=args.repository,
+                                 commit=args.commit, folder=args.folder, repository_id=args.repository_id)
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
             return 0

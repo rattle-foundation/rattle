@@ -23,3 +23,14 @@ fixture exceeds the compiler's size limit for staying on one thread, so the
 when comparing thread counts. This is a CI regression check, not a second
 machine's bootstrap. See issue [#141](https://github.com/rattle-foundation/rattle/issues/141)
 for that separate requirement.
+
+To compare two release archives with each other instead, run:
+
+```sh
+python3 tools/release/compare_archives.py first-release.tar.xz second-release.tar.xz
+```
+
+It compares member names, types, contents, link targets and executable bits (ignoring
+member order, timestamps and owners), prints **same** (exit 0) or the first difference in
+sorted member name order (exit 1), and reports archive errors on stderr (exit 2). Nothing
+is extracted to disk.

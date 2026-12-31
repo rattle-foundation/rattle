@@ -1,0 +1,99 @@
+#![targets("x86_64-linux")]
+
+use asn1_der_strict_codec::{
+    der_tag_encode, der_short_length_valid, der_long_length_byte_count_valid,
+    der_minimal_length_canonical, der_boolean_canonical, der_integer_minimal,
+    der_bitstring_unused_bits_valid, der_null_tlv, der_tlv_bounds_safe,
+    der_depth_clamp, der_oid_first_byte_split, der_oid_first_arc, der_oid_second_arc,
+};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_tag_length() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        acc = acc.wrapping_add(der_tag_encode((i % 4) as u8, (i & 1) == 1, (i % 31) as u8) as u64);
+        acc = acc.wrapping_add(if der_short_length_valid((i % 256) as u8) { 1 } else { 0 });
+        acc = acc.wrapping_add(if der_long_length_byte_count_valid((i % 256) as u8) { 1 } else { 0 });
+    }
+    if acc == 0 { println!("never"); }
+    print_bench("tag_length", start.elapsed().as_nanos() as u64, ITERS);
+}
+
+#[unconfined]
+fn bench_minimal_canonical() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        acc = acc.wrapping_add(if der_minimal_length_canonical((i % 5) as u8, (i % 200) as u32) { 1 } else { 0 });
+        acc = acc.wrapping_add(if der_boolean_canonical((i % 256) as u8) { 1 } else { 0 });
+        acc = acc.wrapping_add(if der_integer_minimal((i % 256) as u8, ((i >> 1) % 256) as u8) { 1 } else { 0 });
+    }
+    if acc == 0 { println!("never"); }
+    print_bench("minimal_canonical", start.elapsed().as_nanos() as u64, ITERS);
+}
+
+#[unconfined]
+fn bench_bitstring_null_tlv() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        acc = acc.wrapping_add(if der_bitstring_unused_bits_valid((i % 9) as u8, (i & 1) == 1) { 1 } else { 0 });
+        acc = acc.wrapping_add(if der_null_tlv((i % 8) as u8, (i % 3) as u8) { 1 } else { 0 });
+        acc = acc.wrapping_add(if der_tlv_bounds_safe((i % 10) as u32, (i % 50) as u32, (i % 100) as u32) { 1 } else { 0 });
+    }
+    if acc == 0 { println!("never"); }
+    print_bench("bitstring_null_tlv", start.elapsed().as_nanos() as u64, ITERS);
+}
+
+#[unconfined]
+fn bench_depth_clamp() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let (clamped, was_clamped) = der_depth_clamp((i % 100) as u32);
+        acc = acc.wrapping_add(clamped as u64);
+        if was_clamped { acc = acc.wrapping_add(1); }
+    }
+    if acc == 0 { println!("never"); }
+    print_bench("depth_clamp", start.elapsed().as_nanos() as u64, ITERS);
+}
+
+#[unconfined]
+fn bench_oid() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let (first, second) = der_oid_first_byte_split((i % 256) as u8);
+        acc = acc.wrapping_add(first as u64);
+        acc = acc.wrapping_add(second as u64);
+        acc = acc.wrapping_add(der_oid_first_arc((i % 256) as u8) as u64);
+        acc = acc.wrapping_add(der_oid_second_arc((i % 256) as u8) as u64);
+    }
+    if acc == 0 { println!("never"); }
+    print_bench("oid", start.elapsed().as_nanos() as u64, ITERS);
+}
+
+#[unconfined]
+fn main() {
+    bench_tag_length();
+    bench_minimal_canonical();
+    bench_bitstring_null_tlv();
+    bench_depth_clamp();
+    bench_oid();
+}

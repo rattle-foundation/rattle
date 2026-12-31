@@ -1,0 +1,12 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+
+-- The sum of the readings of VALUES before the first zero, which is left out.
+abbrev pub sum_before_zero : (values : List ℕ) → ℕ
+sum_before_zero [] = 0
+sum_before_zero (value ∷ rest) = cond (eqb value 0) 0 (value + sum_before_zero rest)

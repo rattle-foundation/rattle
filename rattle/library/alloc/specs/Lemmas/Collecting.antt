@@ -9,9 +9,13 @@ from Rattle.core.contracts {𝓁} use ops-range-Range-Value as Range
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Lists use map_same
 from Rattle.core.specs.Lemmas.Text.Characters use characters_back, length-encode_all
+from Rattle.core.specs.Lemmas.Traits.Choosing use
+    largest, largest_refs, largest_signed, largest_signed_refs,
+    smallest, smallest_refs, smallest_signed, smallest_signed_refs
 from Rattle.core.specs.Lemmas.Traits.Draining use
     chains_both, clones_each, copies_so_far, counted, ended, finds_some, from_first, from_last,
-    keeps_some, maps_each, numbers_each, pairs_up, so_far
+    keeps_some, maps_each, numbers_each, pairs_up, so_far, summed, summed_refs, summed_signed,
+    summed_signed_refs, multiplied, multiplied_refs, multiplied_signed, multiplied_signed_refs
 from Rattle.core.specs.Lemmas.Traits.Iterator use
     count_from, drains_copies, drains_range, length-count_from, pushes_all
 from Rattle.core.specs.Text.Characters use characters_of
@@ -49,4 +53,7 @@ from_text text characters drains =
 
 pub ruleset with_iterators = (auto, pushes_all, ended, counted, from_first, from_last, so_far, from_range,
     from_text, drains_copies, copies_so_far, clones_each, numbers_each, pairs_up, chains_both, maps_each, keeps_some,
-    finds_some, map_same)
+    finds_some, map_same, summed, summed_refs, summed_signed, summed_signed_refs,
+    multiplied, multiplied_refs, multiplied_signed, multiplied_signed_refs,
+    largest, largest_refs, largest_signed, largest_signed_refs,
+    smallest, smallest_refs, smallest_signed, smallest_signed_refs)

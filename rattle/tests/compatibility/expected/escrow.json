@@ -1,0 +1,94 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "escrow": {
+   "escrow": [
+    "Escrow",
+    "Escrow-impl-Drop-drop",
+    "Flat-impl-Clone-clone",
+    "Flat-impl-Clone-clone_in_bulk",
+    "OneIn-impl-Clone-clone",
+    "OneIn-impl-Clone-clone_in_bulk",
+    "__default_allocator-HEAP",
+    "count_where",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Escrow-deposit",
+    "impl-Escrow-new",
+    "impl-Escrow-release",
+    "impl-Fee-for-Flat-fee",
+    "impl-Fee-for-OneIn-N-fee",
+    "main",
+    "main-closure-1",
+    "main-closure-1-Fn",
+    "main-closure-1-Fn-call",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-promoted-2",
+    "main-promoted-3",
+    "main-promoted-4",
+    "main-promoted-5",
+    "main-promoted-6",
+    "main-promoted-7",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-11",
+    "main-string-12",
+    "main-string-13",
+    "main-string-14",
+    "main-string-15",
+    "main-string-16",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9",
+    "settle",
+    "settle-string-0",
+    "settle-string-1",
+    "settle-string-2",
+    "settle-string-3",
+    "settle-string-4",
+    "settle-string-5",
+    "settle-string-6",
+    "sum"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`escrow`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "flat: 1000 in, 970 out\nsmall: 12 in, 0 out\npercent: 1999 in, 1980 out\nfree: 5 in, 5 out\nhuge: no room for 4294967295\nback home: 70 out\ntaken 3016 = held 0 + fees 61 + paid 2955\nsum Some(3016), 2 above 100\nsum None\n"
+ },
+ "reject0": "refused",
+ "reject1": "refused",
+ "reject2": "refused",
+ "reject3": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "flat: 1000 in, 970 out\nsmall: 12 in, 0 out\npercent: 1999 in, 1980 out\nfree: 5 in, 5 out\nhuge: no room for 4294967295\nback home: 70 out\ntaken 3016 = held 0 + fees 61 + paid 2955\nsum Some(3016), 2 above 100\nsum None\n"
+ },
+ "source": "e2977a356a0dd9d370106dfd8455b8c9b535315979791d7d05bdd1399b42b717",
+ "test": {
+  "lines": [
+   "test a_ticket_pays_once_and_the_fee_stays ... ok",
+   "test an_empty_escrow_hands_a_ticket_back ... ok",
+   "test full_books_refuse_a_deposit ... ok"
+  ],
+  "status": 0,
+  "summary": [
+   "test result: ok. 3 passed; 0 failed"
+  ]
+ }
+}

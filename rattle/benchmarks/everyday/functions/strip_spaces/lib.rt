@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Removes the spaces in a code pasted from a letter.
+///
+/// The contract in words: delete every ASCII space (byte 32) and leave all other bytes in order, including
+/// tabs and nonbreaking spaces. `specs.antt` describes the result byte by byte.
+#[total]
+pub fn strip_spaces(text: &str) -> String
+    ensures { result ≡ specs.without_spaces text.now }
+{
+    let mut code = String::new();
+    for c in text.chars() {
+        if c != ' ' {
+            code.push(c);
+        }
+    }
+    code
+}

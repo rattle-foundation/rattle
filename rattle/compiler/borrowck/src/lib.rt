@@ -56,6 +56,7 @@ pub use impls::{copies_fields, witnesses_fit_self};
 use known::{Admitted, Listing, admit, are_in_range};
 use loans::Loans;
 use moves::Moves;
+use regions::hidden::names_hidden;
 use regions::nth;
 use signature::lifetime_of;
 pub use solution::{Atom, LocalLifetime, Moment, Origin, Solution, Solved};
@@ -118,6 +119,7 @@ impl Scratch {
         self.walk.relations.tables.forgive();
         self.walk.relations.limits.clear();
         self.walk.relations.unheld.is_tracked = false;
+        self.walk.relations.hides_arguments = false;
         self.errors.clear();
     }
 
@@ -186,13 +188,22 @@ impl Scratch {
     {
         let (known, bodies, inherited) = admitted.parts();
         self.walk.relations.limits = limits_of(known.items(), bodies);
-        let mut diagnostics = self.check_all(known, bodies, inherited, solutions);
-
-        // A proof needs all of a type's lifetimes to last as long as it does, so that is tried first.
-        if !diagnostics.is_empty() {
-            self.walk.relations.unheld.is_tracked = true;
-            solutions.clear();
+        // A proof needs all of a type's lifetimes to last as long as it does, so that is tried first. A
+        // returned `impl Trait` doesn't promise that, so where there is one, the second pass decides.
+        let is_hiding = names_hidden(known.items(), bodies);
+        let (mut diagnostics, mut was_refused) = (Diagnostics::new(), false);
+        if self.wants_solutions || !is_hiding {
             diagnostics = self.check_all(known, bodies, inherited, solutions);
+            was_refused = !diagnostics.is_empty();
+        }
+        if was_refused || is_hiding {
+            self.walk.relations.unheld.is_tracked = true;
+            self.walk.relations.hides_arguments = true;
+            let mut lenient = Vec::new();
+            diagnostics = self.check_all(known, bodies, inherited, &mut lenient);
+            if was_refused {
+                *solutions = lenient;
+            }
         }
         self.report_fault(&mut diagnostics);
         diagnostics

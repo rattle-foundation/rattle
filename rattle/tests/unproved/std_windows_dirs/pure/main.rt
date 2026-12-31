@@ -236,7 +236,7 @@ fn main() -> u8 {
     c.is(rename_errno(145, true, true, true, false) == 39 && rename_errno(183, false, false, false, false) == 17 && rename_errno(17, true, false, false, false) == 18, "the table's rows: not empty, exists, other volume");
     c.is(removal_refusal(0x10, false, true) == 0 && removal_refusal(0x20, false, true) == 20, "rmdir: a directory goes on, a file is ENOTDIR");
     c.is(removal_refusal(0x10, false, false) == 21 && removal_refusal(0x20, false, false) == 0, "unlink: a directory is EISDIR, a file goes on");
-    c.is(removal_refusal(0x410, true, true) == 20 && removal_refusal(0x410, true, false) == 0, "a directory link: rmdir says ENOTDIR, unlink takes it");
+    c.is(removal_refusal(0x410, true, true) == 0 && removal_refusal(0x410, true, false) == 0, "a directory link: rmdir and unlink take it");
     c.is(removal_refusal(0x420, true, true) == 20 && removal_refusal(0x420, true, false) == 0, "a file link is a name like a file");
     c.is(removal_refusal(0x410, false, true) == 0 && removal_refusal(0x410, false, false) == 21, "a directory with a reparse point that is no link is a directory");
     c.is(AT_REMOVEDIR == 0x200 && RENAME_NOREPLACE == 1, "the flags of Linux");

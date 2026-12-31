@@ -1,0 +1,31 @@
+#![dialect(Rust)]
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+fn main() {
+    let mut words = vec!["pear", "apple", "fig", "apple", "pear", "apple"];
+    let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+    for word in &words {
+        *counts.entry(word).or_insert(0) += 1;
+    }
+    for (word, count) in &counts {
+        println!("{word} {count}");
+    }
+    let unique: HashSet<&str> = words.iter().copied().collect();
+    println!("unique {}", unique.len());
+    let mut ages = HashMap::new();
+    ages.insert("ada".to_string(), 36);
+    ages.insert("bo".to_string(), 7);
+    println!("{:?} {:?}", ages.get("ada"), ages.get("cy"));
+    let mut queue: VecDeque<u32> = (1..6).collect();
+    while let Some(front) = queue.pop_front() {
+        if front % 2 == 1 && front < 5 {
+            queue.push_back(front * 10);
+        }
+        print!("{front},");
+    }
+    println!();
+    words.sort();
+    words.dedup();
+    println!("{:?} {:?}", words, words.binary_search(&"fig"));
+}

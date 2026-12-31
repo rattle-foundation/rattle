@@ -1,4 +1,5 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
 //! A slice on the heap.
@@ -107,6 +108,9 @@ impl<T> AsSlice<T> for BoxSlice<T> {
 }
 
 impl<T> AsMutSlice<T> for BoxSlice<T> {
+    ghost as_mut_gives = { λ it items. items ≡ it };
+    ghost writes_back = { λ _ items after. after ≡ items };
+
     fn as_mut(&mut self) -> &mut [T] {
         BoxSlice::as_mut(self)
     }
@@ -231,6 +235,25 @@ impl<T, const N: usize> FromArray<Box<[T; N]>> for BoxSlice<T> {
 
     fn from_array(boxed: Box<[T; N]>) -> BoxSlice<T> {
         in_same_block(boxed).into_boxed_slice()
+    }
+}
+
+/// It gives the box back if its length isn't `N`.
+impl<T: Drop, const N: usize> TryFrom<BoxSlice<T>> for Box<[T; N]> {
+    type Error = BoxSlice<T>;
+
+    ghost try_from_gives = {
+        λ elements result. elim result [
+          | Ok array ↦ (array ≡ elements) × (length array ≡ N)
+          | Err same ↦ (same ≡ elements) × (length elements ≢ N)
+        ]
+    };
+
+    fn try_from(boxed: BoxSlice<T>) -> Result<Box<[T; N]>, BoxSlice<T>> {
+        match <[T; N]>::try_from(boxed.into_vec()) {
+            Ok(array) => Ok(Box::new(array)),
+            Err(elements) => Err(elements.into_boxed_slice()),
+        }
     }
 }
 

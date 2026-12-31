@@ -1,4 +1,4 @@
-use crate::{Error, adler32, crc32, deflate, gunzip, gzip, inflate, unzlib, zlib};
+use crate::{Error, adler32, crc32, deflate, deflate_sync, gunzip, gzip, inflate, unzlib, zlib};
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
@@ -116,6 +116,29 @@ fn broken_streams_are_refused() {
     // A fixed block whose first code is a distance back from nothing: the
     // length code 257 (0000001), then distance code 0.
     assert_eq!(inflate(&[0x03, 0x02, 0x00], 10), Err(Error::Distance));
+}
+
+#[test]
+fn incomplete_code_tables_are_refused_as_zlib_refuses_them() {
+    // A dynamic block of one "a", with each of its three tables left incomplete in turn.
+    let incomplete = [
+        // two distance codes of two bits
+        "05e1010400000080200000000000000000000000000800000000000000000000000000000000000000e805",
+        // two literal codes of two bits
+        "05e001040000004000000000000000000000000000080000000000000000000000000000000000000084",
+        // two code length codes of two bits
+        "05e0010800000000200000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000000000000000088",
+    ];
+    for stream in incomplete {
+        assert_eq!(inflate(&hex(stream), 10), Err(Error::Invalid), "{stream}");
+    }
+    // No distance code, and a single one of one bit, are allowed (RFC 1951 section 3.2.7).
+    for stream in [
+        "05e001040000000010000000000000000000000000080000000000000000000000000000000000000024",
+        "05e00104000000001000000000000000000000000008000000000000000000000000000000000000002c",
+    ] {
+        assert_eq!(inflate(&hex(stream), 10), Ok(b"a".to_vec()), "{stream}");
+    }
 }
 
 #[test]
@@ -289,20 +312,13 @@ fn stream(parts: impl IntoIterator<Item = (u32, u32)>) -> Vec<u8> {
 
 #[test]
 fn a_fixed_block_costs_no_new_tables() {
-    const MANY: usize = 100_000;
-    let time = |data: &[u8], size: usize| {
-        let start = std::time::Instant::now();
-        assert_eq!(inflate(data, size), Ok(vec![0; size]));
-        start.elapsed()
-    };
+    const MANY: usize = 1000;
     // Each is ten bits: not the last block, the fixed code, the end.
-    let empty = std::iter::repeat_n((0b010, 10), MANY).chain([(0b011, 10)]);
-    // One block with as many zero bytes.
-    let zeros = [(0b011, 3)].into_iter().chain(std::iter::repeat_n((0b0000_1100, 8), MANY)).chain([(0, 7)]);
-    let (empty, zeros) = (stream(empty), stream(zeros));
-    let fair = (0..3).map(|_| time(&zeros, MANY)).min().unwrap();
-    let blocks = (0..3).map(|_| time(&empty, 0)).min().unwrap();
-    assert!(blocks < fair * 8, "{blocks:?} for empty blocks, {fair:?} for zeros");
+    let empty = stream(std::iter::repeat_n((0b010, 10), MANY).chain([(0b011, 10)]));
+    // Counted, not timed: a clock fails on a busy machine. The count is this thread's own.
+    let before = crate::inflate::FIXED_BUILT.get();
+    assert_eq!(inflate(&empty, 0), Ok(Vec::new()));
+    assert_eq!(crate::inflate::FIXED_BUILT.get() - before, 1);
 }
 
 #[test]
@@ -311,5 +327,32 @@ fn every_short_length_round_trips_on_both_sides_of_the_direct_search() {
     for len in 0..600 {
         let data: Vec<u8> = words.iter().cycle().take(len).copied().collect();
         assert_eq!(crate::inflate(&crate::deflate(&data), 1 << 20).unwrap(), data, "{len}");
+    }
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::Error::Truncated), "the compressed data ends too early");
+}
+
+#[test]
+fn a_sync_flush_leaves_the_stream_open() {
+    // The example of RFC 7692 section 7.2.3.1 with its BFINAL clear: the header of the empty block is there.
+    assert_eq!(deflate_sync(b"Hello"), [0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]);
+    // One shape for each kind of block: stored (noise), fixed (short) and dynamic (skewed letters).
+    let skewed: Vec<u8> = noise(20_000, 3).iter().map(|b| b"aaaaaaaaabbbbccd"[usize::from(b % 16)]).collect();
+    // Four 9-bit literals leave two bits of the last byte: the header does not fit in them.
+    for data in [Vec::new(), b"Hello".to_vec(), vec![200, 201, 202, 203], noise(70_000, 1), skewed] {
+        let mut stream = deflate_sync(&data);
+        stream.extend_from_slice(&[0x00, 0x00, 0xff, 0xff]);
+        stream.extend(deflate(b"next"));
+        assert_eq!(inflate(&stream, 1 << 20), Ok([&data[..], b"next"].concat()), "{} bytes", data.len());
     }
 }

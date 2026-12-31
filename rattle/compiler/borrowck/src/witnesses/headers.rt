@@ -42,7 +42,12 @@ pub fn assume_impl_header(relations: &mut Relations, scope: &Scope<'_>, around: 
     let Some(header) = it.implements() else {
         return;
     };
-    let Some(implied) = implied_by(scope.items.items(), item.table(), header) else {
+    let types = Types {
+        items: scope.items.items(),
+        table: item.table(),
+        hides_arguments: relations.hides_arguments,
+    };
+    let Some(implied) = implied_by(types, header) else {
         return relations.tables.refuse();
     };
     for &bound in implied.as_slice() {
@@ -61,38 +66,32 @@ enum Longer {
 /// The first outlives the second.
 type Implied = (Longer, Lifetime);
 
+/// The impl's types, and how to read them.
+#[derive(Clone, Copy)]
+struct Types<'a> {
+    items: &'a Items,
+    table: &'a Table,
+    /// As in [`Relations`].
+    hides_arguments: bool,
+}
+
 /// `None` if the header is ill formed. No entry has tested the impl, unless the body names it.
-fn implied_by(items: &Items, table: &Table, header: Ty) -> Option<Vec<Implied>> {
+fn implied_by(types: Types<'_>, header: Ty) -> Option<Vec<Implied>> {
     let mut found = Vec::new();
-    for part in parts_of(items, table, header, true)?.as_slice() {
-        add_outermost(items, table, part, &mut found)?;
+    for part in parts_of(types, header, true)?.as_slice() {
+        add_outermost(types, part, &mut found)?;
     }
     Some(found)
 }
 
-fn add_outermost(
-    items: &Items,
-    table: &Table,
-    part: &Part<'_>,
-    found: &mut Vec<Implied>,
-) -> Option<()> {
+fn add_outermost(types: Types<'_>, part: &Part<'_>, found: &mut Vec<Implied>) -> Option<()> {
     match (part.head, part.lifetimes, part.children) {
-        (Head::Reference(_), &[shorter], &[pointee]) => add_type(
-            items, table, pointee, shorter, found,
-        ),
+        (Head::Reference(_), &[shorter], &[pointee]) => add_type(types, pointee, shorter, found),
         (Head::Reference(_), ..) => None,
         // A function's own types aren't among these, and their bounds aren't assumed.
-        (Head::Named(id), ..) if let Some(item) = items.find(id) => {
+        (Head::Named(id), ..) if let Some(item) = types.items.find(id) => {
             for &bound in item.generics().outlives() {
-                add_declared(
-                    items,
-                    item,
-                    bound,
-                    table,
-                    part.lifetimes,
-                    part.children,
-                    found,
-                )?;
+                add_declared(types, item, bound, part.lifetimes, part.children, found)?;
             }
             Some(())
         }
@@ -102,10 +101,9 @@ fn add_outermost(
 
 /// One of an item's bounds, at these arguments.
 fn add_declared(
-    items: &Items,
+    types: Types<'_>,
     item: &Item,
     bound: Outlives,
-    table: &Table,
     lifetimes: &[Lifetime],
     arguments: &[Ty],
     found: &mut Vec<Implied>,
@@ -123,12 +121,12 @@ fn add_declared(
         Outlives::Type(ty, Lifetime::Declared(index))
             if let Head::Parameter(parameter) = item.table().head_at(ty) => {
             let longer = *arguments.get(parameter as usize)?;
-            add_type(items, table, longer, *lifetimes.get(index as usize)?, found)
+            add_type(types, longer, *lifetimes.get(index as usize)?, found)
         }
         Outlives::Type(ty, Lifetime::Static)
             if let Head::Parameter(parameter) = item.table().head_at(ty) => {
             let longer = *arguments.get(parameter as usize)?;
-            add_type(items, table, longer, Lifetime::Static, found)
+            add_type(types, longer, Lifetime::Static, found)
         }
         _ => Some(()),
     }
@@ -136,13 +134,12 @@ fn add_declared(
 
 /// What an inner reference points to outlives that reference, so its bounds follow by a chain.
 fn add_type(
-    items: &Items,
-    table: &Table,
+    types: Types<'_>,
     longer: Ty,
     shorter: Lifetime,
     found: &mut Vec<Implied>,
 ) -> Option<()> {
-    for part in parts_of(items, table, longer, false)?.as_slice() {
+    for part in parts_of(types, longer, false)?.as_slice() {
         for &lifetime in part.lifetimes {
             found.push((Longer::Lifetime(lifetime), shorter));
         }
@@ -182,22 +179,17 @@ fn part_at(table: &Table, ty: Ty) -> Part<'_>
 
 /// The type and its parts, but for witnesses. Without `wants_all`, it stops at a reference, and leaves out a
 /// type that may outlive its arguments.
-fn parts_of<'a>(
-    items: &Items,
-    table: &'a Table,
-    whole: Ty,
-    wants_all: bool,
-) -> Option<Vec<Part<'a>>> {
+fn parts_of<'a>(types: Types<'a>, whole: Ty, wants_all: bool) -> Option<Vec<Part<'a>>> {
     let (mut found, mut seen) = (Vec::with_capacity(limits::USUAL_FRAMES), Seen::new());
     let mut pending = Vec::with_capacity(limits::USUAL_FRAMES);
     pending.push(whole);
     while let Some(ty) = pending.pop() {
-        if !table.has(ty) {
+        if !types.table.has(ty) {
             return None;
         }
-        let part = part_at(table, ty);
+        let part = part_at(types.table, ty);
         if !is_witness(part.head)
-            && (wants_all || !may_outlive_arguments(items, part.head))
+            && (wants_all || !may_outlive_arguments(types, part.head))
             && !is_among_first(&found, ty)
             && seen.is_new(ty.index())
         {
@@ -227,14 +219,20 @@ fn is_named_reference(part: Part<'_>) -> bool {
 }
 
 /// A returned `impl Trait + 'a` may, and so may a function's own types, which are its closures and `async` blocks.
-fn may_outlive_arguments(items: &Items, head: Head) -> bool {
+fn may_outlive_arguments(types: Types<'_>, head: Head) -> bool {
     let Head::Named(id) = head else {
         return false;
     };
-    let Some(item) = items.find(id) else {
+    let Some(item) = types.items.find(id) else {
         return true;
     };
-    matches!(item.kind(), ItemKind::Type(definition) if definition.promised().is_some())
+    is_hiding(types, id)
+        || matches!(item.kind(), ItemKind::Type(definition) if definition.promised().is_some())
+}
+
+/// As [`Relations::is_hiding`].
+fn is_hiding(types: Types<'_>, id: ItemId) -> bool {
+    types.hides_arguments && types.items.is_returned(id)
 }
 
 fn is_witness(head: Head) -> bool {

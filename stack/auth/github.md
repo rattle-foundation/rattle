@@ -23,7 +23,7 @@ GitHub refuses a request to `api.github.com` that has no `User-Agent`, and `clie
 
 1. GitHub, Settings, Developer settings, OAuth Apps, New OAuth App.
 2. Name, homepage, and as the callback address the route that calls `check_redirect` (for a test: `http://localhost:8080/back`).
-3. For the second way tick "Enable Device Flow". For the first, make a client secret and hand it to the program as [a secret](../deploy/github/secrets.md), never in the code.
+3. For the second way tick "Enable Device Flow". For the first, make a client secret and hand it to the program as [a secret](../deploy/src/github/secrets.md), never in the code.
 
 ## What has run
 

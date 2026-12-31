@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Says whether a number of items is a power of two, for the sizes of buffers and of hash tables.
+///
+/// The contract in words: the answer is yes exactly when the number is two raised to some whole number, that is `1`,
+/// `2`, `4` and so on. Zero is not a power of two.
+#[total]
+pub fn is_power_of_two(items: u32) -> bool
+    ensures yes { result ≡ true → (i : ℕ) × (items ≡ 2 ^ i) }
+    ensures no { result ≡ false → (i : ℕ) → items ≢ (2 ^ i) }
+{
+    if items == 0 {
+        return false;
+    }
+    let below = items & (items - 1);
+    below == 0
+}

@@ -15,6 +15,7 @@ pub mod Identity
 pub mod Int
 pub mod List
 pub mod Logic
+pub mod Lrat
 pub mod M
 pub mod Mu
 pub mod Nat

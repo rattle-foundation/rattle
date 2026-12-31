@@ -59,7 +59,7 @@ const SPACE: u8 = b' ';
 const COLON: u8 = b':';
 
 /// RFC 5234 `DIGIT`.
-#[never_panics]
+#[total]
 fn is_digit(b: u8) -> bool
     ensures { result ≡ digit b }
 {
@@ -67,7 +67,7 @@ fn is_digit(b: u8) -> bool
 }
 
 /// RFC 5234 `VCHAR`.
-#[never_panics]
+#[total]
 fn is_vchar(b: u8) -> bool
     ensures { result ≡ vchar b }
 {
@@ -75,7 +75,7 @@ fn is_vchar(b: u8) -> bool
 }
 
 /// SP and HTAB (RFC 9110 section 5.6.3).
-#[never_panics]
+#[total]
 fn is_blank(b: u8) -> bool
     ensures { result ≡ blank b }
 {
@@ -83,7 +83,7 @@ fn is_blank(b: u8) -> bool
 }
 
 /// RFC 9110 section 5.5: `field-vchar`, or a blank.
-#[never_panics]
+#[total]
 fn is_field_byte(b: u8) -> bool
     ensures { result ≡ fbyte b }
 {
@@ -91,7 +91,7 @@ fn is_field_byte(b: u8) -> bool
 }
 
 /// RFC 9110 section 5.6.2, a `tchar`.
-#[never_panics]
+#[total]
 fn is_tchar(b: u8) -> bool
     ensures { result ≡ tchar b }
 {
@@ -103,7 +103,7 @@ fn is_tchar(b: u8) -> bool
 }
 
 /// A byte of a host name: letters, digits and `- . _ ~`.
-#[never_panics]
+#[total]
 fn is_name_byte(b: u8) -> bool
     ensures { result ≡ nbyte b }
 {
@@ -112,7 +112,7 @@ fn is_name_byte(b: u8) -> bool
 }
 
 /// A byte inside the brackets of an IP-literal: hex digits, `:` and `.`.
-#[never_panics]
+#[total]
 fn is_address_byte(b: u8) -> bool
     ensures { result ≡ abyte b }
 {
@@ -120,7 +120,7 @@ fn is_address_byte(b: u8) -> bool
 }
 
 /// Where the run of `tchar`s that starts at `start` ends.
-#[never_panics]
+#[total]
 fn tchar_end(text: &[u8], start: usize) -> usize
     requires { start ≤ length text.now }
     ensures { result ≡ start + count tchar (drop start text.now) }
@@ -133,7 +133,7 @@ fn tchar_end(text: &[u8], start: usize) -> usize
 }
 
 /// Where the run of visible characters that starts at `start` ends.
-#[never_panics]
+#[total]
 fn vchar_end(text: &[u8], start: usize) -> usize
     requires { start ≤ length text.now }
     ensures { result ≡ start + count vchar (drop start text.now) }
@@ -146,7 +146,7 @@ fn vchar_end(text: &[u8], start: usize) -> usize
 }
 
 /// Where the run of bytes of a field value (or blanks) that starts at `start` ends.
-#[never_panics]
+#[total]
 fn field_end(text: &[u8], start: usize) -> usize
     requires { start ≤ length text.now }
     ensures { result ≡ start + count fbyte (drop start text.now) }
@@ -159,7 +159,7 @@ fn field_end(text: &[u8], start: usize) -> usize
 }
 
 /// Where the run of blanks that starts at `start` ends.
-#[never_panics]
+#[total]
 fn blank_end(text: &[u8], start: usize) -> usize
     requires { start ≤ length text.now }
     ensures { result ≡ start + count blank (drop start text.now) }
@@ -172,7 +172,7 @@ fn blank_end(text: &[u8], start: usize) -> usize
 }
 
 /// Where the run of bytes of a host name that starts at `start` ends.
-#[never_panics]
+#[total]
 fn name_end(text: &[u8], start: usize) -> usize
     requires { start ≤ length text.now }
     ensures { result ≡ start + count nbyte (drop start text.now) }
@@ -185,7 +185,7 @@ fn name_end(text: &[u8], start: usize) -> usize
 }
 
 /// Where the run of bytes of an address that starts at `start` ends.
-#[never_panics]
+#[total]
 fn address_end(text: &[u8], start: usize) -> usize
     requires { start ≤ length text.now }
     ensures { result ≡ start + count abyte (drop start text.now) }
@@ -198,7 +198,7 @@ fn address_end(text: &[u8], start: usize) -> usize
 }
 
 /// Where the run of digits that starts at `start` ends.
-#[never_panics]
+#[total]
 fn digits_end(text: &[u8], start: usize) -> usize
     requires { start ≤ length text.now }
     ensures { result ≡ start + count digit (drop start text.now) }
@@ -211,7 +211,7 @@ fn digits_end(text: &[u8], start: usize) -> usize
 }
 
 /// Whether the byte at `at` is `want`.
-#[never_panics]
+#[total]
 fn byte_at(text: &[u8], at: usize, want: u8) -> bool
     ensures { after [ want ] (drop at text.now) ≡ cond result (some (drop (at + 1) text.now)) none }
     ensures { result ≡ true → at < length text.now }
@@ -221,7 +221,7 @@ fn byte_at(text: &[u8], at: usize, want: u8) -> bool
 }
 
 /// Whether CR LF is at `at`.
-#[never_panics]
+#[total]
 fn crlf_at(text: &[u8], at: usize) -> bool
     ensures { after crlf (drop at text.now) ≡ cond result (some (drop (at + 2) text.now)) none }
     ensures { result ≡ true → at + 2 ≤ length text.now }
@@ -231,7 +231,7 @@ fn crlf_at(text: &[u8], at: usize) -> bool
 }
 
 /// Whether `HTTP/` is at `at`.
-#[never_panics]
+#[total]
 fn http_at(text: &[u8], at: usize) -> bool
     ensures { result ≡ true → after [ 72, 84, 84, 80, 47 ] (drop at text.now) ≡ some (drop (at + 5) text.now) }
     ensures { result ≡ true → at + 5 ≤ length text.now }
@@ -252,7 +252,7 @@ fn http_at(text: &[u8], at: usize) -> bool
 }
 
 /// A digit at `at`, as its number.
-#[never_panics]
+#[total]
 fn digit_at(text: &[u8], at: usize) -> Option<u8>
     ensures { (d : _) → result ≡ Some d → read_digit (drop at text.now) ≡ some (d, drop (at + 1) text.now) }
     ensures { (d : _) → result ≡ Some d → at < length text.now }
@@ -261,7 +261,7 @@ fn digit_at(text: &[u8], at: usize) -> Option<u8>
 }
 
 /// `HTTP/` and two digits with a dot between them, at `at`.
-#[never_panics]
+#[total]
 fn version_at(text: &[u8], at: usize) -> Option<(u8, u8)>
     ensures { (v : _) → result ≡ Some v → version (drop at text.now) ≡ some ((v.0, v.1), drop (at + 8) text.now) }
 {
@@ -277,7 +277,7 @@ fn version_at(text: &[u8], at: usize) -> Option<(u8, u8)>
 }
 
 /// Where the blanks at the end of `text` begin.
-#[never_panics]
+#[total]
 fn blank_start(text: &[u8]) -> usize
     ensures { result ≡ length text.now - count blank (reverse text.now) }
 {
@@ -289,7 +289,7 @@ fn blank_start(text: &[u8]) -> usize
 }
 
 /// Where a field value, with no blanks around it, is in `line`.
-#[never_panics]
+#[total]
 fn trim(line: &[u8]) -> (usize, usize)
     ensures { trimmed line.now ≡ take (result.1 - result.0) (drop result.0 line.now) }
     ensures { result.0 ≤ result.1 }
@@ -301,7 +301,7 @@ fn trim(line: &[u8]) -> (usize, usize)
 }
 
 /// A field line at `at`, and where the next begins.
-#[never_panics]
+#[total]
 fn field_line(text: &[u8], at: usize) -> Option<(Line, usize)>
     requires { at ≤ length text.now }
     ensures { (p : _) → result ≡ Some p → read_field_line (drop at text.now) ≡ some (field_of text.now at p.0.name_end p.0.value_start p.0.value_end, drop p.1 text.now) }
@@ -309,6 +309,7 @@ fn field_line(text: &[u8], at: usize) -> Option<(Line, usize)>
     ensures { (p : _) → result ≡ Some p → p.1 ≤ length text.now }
     ensures { (p : _) → result ≡ Some p → line_ok text.now p.0.start p.0.name_end p.0.value_start p.0.value_end ≡ true }
     ensures { (p : _) → result ≡ Some p → 2 ≤ p.1 × get_elem? text.now (p.1 - 2) ≡ Some 13 × get_elem? text.now (p.1 - 1) ≡ Some 10 }
+    ensures missing { result ≡ None → read_field_line (drop at text.now) ≡ none }
 {
     let name_end = tchar_end(text, at);
     if name_end == at || !byte_at(text, name_end, COLON) {
@@ -325,7 +326,7 @@ fn field_line(text: &[u8], at: usize) -> Option<(Line, usize)>
 
 /// The field lines from `at`, and the blank line after them, if there are at most `most` of them and `limit` in all.
 /// It pushes each to `fields` and gives the position after the blank line.
-#[never_panics]
+#[total]
 fn field_lines(text: &[u8], at: usize, most: usize, limit: usize, fields: &mut Vec<Line>) -> Option<usize>
     requires { at ≤ length text.now }
     requires { 2 ≤ at × get_elem? text.now (at - 2) ≡ Some 13 × get_elem? text.now (at - 1) ≡ Some 10 }
@@ -333,6 +334,7 @@ fn field_lines(text: &[u8], at: usize, most: usize, limit: usize, fields: &mut V
     ensures { (used : _) → result ≡ Some used → all_ok fields.old (λ l. line_ok text.now l.start l.name_end l.value_start l.value_end) ≡ true → all_ok fields.new (λ l. line_ok text.now l.start l.name_end l.value_start l.value_end) ≡ true }
     ensures { (used : _) → result ≡ Some used → EndsAt text.now used }
     ensures within { (used : _) → result ≡ Some used → length fields.old ≤ limit → length fields.new ≤ limit }
+    ensures missing { result ≡ None → (r : _) → read_field_lines most (drop at text.now) ≡ some r → limit < length fields.old + length r.0 }
 {
     if crlf_at(text, at) {
         return Some(at + 2);
@@ -346,7 +348,7 @@ fn field_lines(text: &[u8], at: usize, most: usize, limit: usize, fields: &mut V
 }
 
 /// `[ ":" port ]` at `at`: whether what follows is nothing, or a colon and digits alone.
-#[never_panics]
+#[total]
 fn is_port_part(value: &[u8], at: usize) -> bool
     requires { at ≤ length value.now }
     ensures { result ≡ hport (drop at value.now) }
@@ -361,7 +363,7 @@ fn is_port_part(value: &[u8], at: usize) -> bool
 }
 
 /// `Host = uri-host [ ":" port ]` (RFC 9110 section 7.2), with the host as `Host.antt` has it.
-#[never_panics]
+#[total]
 fn is_host_value(value: &[u8]) -> bool
     ensures { result ≡ hvalue value.now }
 {
@@ -376,7 +378,7 @@ fn is_host_value(value: &[u8]) -> bool
 }
 
 /// A byte, in lower case if it is a letter of ASCII.
-#[never_panics]
+#[total]
 fn lower_byte(b: u8) -> u8
     ensures { result ≡ lower b }
 {
@@ -384,7 +386,7 @@ fn lower_byte(b: u8) -> u8
 }
 
 /// Whether a field is named `Host`, in any case.
-#[never_panics]
+#[total]
 fn is_host_name(text: &[u8], line: &Line) -> bool
     requires { line.now.start ≤ line.now.name_end }
     requires { line.now.name_end ≤ length text.now }
@@ -400,7 +402,7 @@ fn is_host_name(text: &[u8], line: &Line) -> bool
 }
 
 /// Whether none of `fields` is named `Host`.
-#[never_panics]
+#[total]
 fn no_host(text: &[u8], fields: &[Line]) -> bool
     requires { all_ok fields.now (λ l. line_ok text.now l.start l.name_end l.value_start l.value_end) ≡ true }
     ensures { result ≡ true → host_values (fields_of fields.now (λ l. field_of text.now l.start l.name_end l.value_start l.value_end)) ≡ [] }
@@ -416,7 +418,7 @@ fn no_host(text: &[u8], fields: &[Line]) -> bool
 
 /// The rule for `Host` of RFC 9112 section 3.2: an HTTP/1.1 request has one, any request has at most one, and its value is
 /// a host and perhaps a port.
-#[never_panics]
+#[total]
 fn host_rule(text: &[u8], major: u8, minor: u8, fields: &[Line]) -> bool
     requires { all_ok fields.now (λ l. line_ok text.now l.start l.name_end l.value_start l.value_end) ≡ true }
     ensures { result ≡ true → host_allowed major minor (host_values (fields_of fields.now (λ l. field_of text.now l.start l.name_end l.value_start l.value_end))) ≡ true }
@@ -432,7 +434,7 @@ fn host_rule(text: &[u8], major: u8, minor: u8, fields: &[Line]) -> bool
 }
 
 /// Whether `text[at..end]` is `lit[k..]` when its letters are in lower case.
-#[never_panics]
+#[total]
 fn ci_eq(text: &[u8], at: usize, end: usize, lit: &[u8], k: usize) -> bool
     requires { at ≤ end }
     requires { end ≤ length text.now }
@@ -452,7 +454,7 @@ fn ci_eq(text: &[u8], at: usize, end: usize, lit: &[u8], k: usize) -> bool
 }
 
 /// Whether a field is named `Transfer-Encoding`, in any case.
-#[never_panics]
+#[total]
 fn is_coding_name(text: &[u8], line: &Line) -> bool
     requires { line.now.start ≤ line.now.name_end }
     requires { line.now.name_end ≤ length text.now }
@@ -462,7 +464,7 @@ fn is_coding_name(text: &[u8], line: &Line) -> bool
 }
 
 /// Whether a field is named `Content-Length`, in any case.
-#[never_panics]
+#[total]
 fn is_length_name(text: &[u8], line: &Line) -> bool
     requires { line.now.start ≤ line.now.name_end }
     requires { line.now.name_end ≤ length text.now }
@@ -472,7 +474,7 @@ fn is_length_name(text: &[u8], line: &Line) -> bool
 }
 
 /// Whether the value of a field is `chunked`, in any case.
-#[never_panics]
+#[total]
 fn is_chunked_value(text: &[u8], line: &Line) -> bool
     requires { line.now.value_start ≤ line.now.value_end }
     requires { line.now.value_end ≤ length text.now }
@@ -482,7 +484,7 @@ fn is_chunked_value(text: &[u8], line: &Line) -> bool
 }
 
 /// The number that the digits of `text[at..end]` write after `acc`, if they are digits and it fits in 64 bits.
-#[never_panics]
+#[total]
 fn number_from(text: &[u8], at: usize, end: usize, acc: u64) -> Option<u64>
     requires { at ≤ end }
     requires { end ≤ length text.now }
@@ -507,7 +509,7 @@ fn number_from(text: &[u8], at: usize, end: usize, acc: u64) -> Option<u64>
 }
 
 /// The value of a field as a number: one digit or more, and it fits in 64 bits.
-#[never_panics]
+#[total]
 fn field_number(text: &[u8], line: &Line) -> Option<u64>
     requires { line.now.value_start ≤ line.now.value_end }
     requires { line.now.value_end ≤ length text.now }
@@ -521,7 +523,7 @@ fn field_number(text: &[u8], line: &Line) -> Option<u64>
 
 /// What the `Content-Length` fields say: whether there is one, and the length that all of them give. `None` if one is
 /// not a number, or two give different lengths.
-#[never_panics]
+#[total]
 fn content_length(text: &[u8], fields: &[Line]) -> Option<(bool, u64)>
     requires { all_ok fields.now (λ l. line_ok text.now l.start l.name_end l.value_start l.value_end) ≡ true }
     ensures { (p : _) → result ≡ Some p → Counted (values_of length_name (fields_of fields.now (λ l. field_of text.now l.start l.name_end l.value_start l.value_end))) p.0 p.1 }
@@ -542,7 +544,7 @@ fn content_length(text: &[u8], fields: &[Line]) -> Option<(bool, u64)>
 }
 
 /// What the `Transfer-Encoding` fields say: 0 for none, 1 for exactly one that is `chunked`, 2 for anything else.
-#[never_panics]
+#[total]
 fn coding_state(text: &[u8], fields: &[Line]) -> u8
     requires { all_ok fields.now (λ l. line_ok text.now l.start l.name_end l.value_start l.value_end) ≡ true }
     ensures { result ≡ 0 → values_of coding_name (fields_of fields.now (λ l. field_of text.now l.start l.name_end l.value_start l.value_end)) ≡ [] }
@@ -564,7 +566,7 @@ fn coding_state(text: &[u8], fields: &[Line]) -> u8
 
 /// Where the body ends (RFC 9112 section 6.3): chunked, or this many bytes. A request that has two readings of it, or
 /// a `Transfer-Encoding` that is not a lone `chunked` of HTTP/1.1, or a `Content-Length` with it, has none.
-#[never_panics]
+#[total]
 fn framing(text: &[u8], major: u8, minor: u8, fields: &[Line]) -> Option<(bool, u64)>
     requires { all_ok fields.now (λ l. line_ok text.now l.start l.name_end l.value_start l.value_end) ≡ true }
     ensures { (p : _) → result ≡ Some p → Framed major minor (fields_of fields.now (λ l. field_of text.now l.start l.name_end l.value_start l.value_end)) p.0 p.1 }
@@ -661,7 +663,7 @@ pub fn blank_line_from(text: &[u8], from: usize) -> bool
 
 /// Reads the request head at the start of `text`: it is the grammar's `request`, and stricter (HTTP/1.0 and 1.1 only, a
 /// target that starts with `/`, at most `limit` field lines), with one reading of where the body ends or none.
-#[never_panics]
+#[total]
 pub fn read(text: &[u8], limit: usize) -> Option<Read>
     ensures { (r : _) → result ≡ Some r → request text.now ≡ some (head_of text.now r.method_end r.target_start r.target_end r.major r.minor (fields_of r.fields (λ l. field_of text.now l.start l.name_end l.value_start l.value_end)), drop r.used text.now) }
     ensures { (r : _) → result ≡ Some r → Framed r.major r.minor (fields_of r.fields (λ l. field_of text.now l.start l.name_end l.value_start l.value_end)) r.chunked r.length }

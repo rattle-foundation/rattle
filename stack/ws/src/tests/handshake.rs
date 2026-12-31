@@ -46,7 +46,7 @@ fn every_example_of_the_readme_checks_the_origin_before_it_takes_the_socket() {
         assert!(origin.is_some_and(|at| accepted < at && at < answered), "no check of the origin before the 101:\n{example}");
         checked += 1;
     }
-    assert_eq!(checked, 2, "the examples that accept a handshake");
+    assert_eq!(checked, 3, "the examples that accept a handshake");
 }
 
 /// The good request, and these headers as well.
@@ -91,7 +91,7 @@ fn the_rfc_example_is_accepted_and_answered() {
     let answer = String::from_utf8(handshake.response().to_bytes()).unwrap();
     assert_eq!(
         answer,
-        "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
          Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: chat\r\n\r\n"
     );
     // With no subprotocol in common, there is no field and no failure.

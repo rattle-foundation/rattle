@@ -1,0 +1,14 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.short_auto.crate.given use number-given
+from Rattle.short_auto.specs use go, written
+from RattleGenerated.Prelude use drop, ◌≡◌
+
+abbrev pub number {𝓁} : number-given {𝓁, _}
+number = record {
+  loop-i = λ now. go now.acc (drop now.i now.bytes.now) ≡ written now.bytes.now;
+}

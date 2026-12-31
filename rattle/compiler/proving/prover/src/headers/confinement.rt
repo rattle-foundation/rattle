@@ -12,11 +12,13 @@ use codegen::Unit;
 use mir::{Declaration, PackedDeclaration};
 use statements::{Located, Summaries};
 use std::collections::{BTreeMap, BTreeSet};
+use types::{Head, HeadRef, ItemRef, KindRef, OwnerRef};
 
 /// The crate's items, with `names_unconfined` filled in.
 #[never_panics]
 pub fn infer<'a>(
     own: &[Located<'a>],
+    crate_is_unconfined: bool,
     computed: &Computed,
     summaries: &Summaries,
     below: &[Contracts],
@@ -35,6 +37,7 @@ pub fn infer<'a>(
 
     let graph = Graph {
         own: &by_id,
+        crate_is_unconfined,
         computed,
         summaries,
         impls_below: &impls_below,
@@ -61,6 +64,7 @@ pub fn add_impls(mir: &Unit, impls: &mut BTreeMap<ItemId, PackedDeclaration>) {
 #[derive(Clone, Copy)]
 struct Graph<'g, 'a> {
     own: &'g BTreeMap<ItemId, Located<'a>>,
+    crate_is_unconfined: bool,
     computed: &'g Computed,
     summaries: &'g Summaries,
     impls_below: &'g BTreeMap<ItemId, PackedDeclaration>,
@@ -89,7 +93,13 @@ impl Graph<'_, '_> {
     #[never_panics]
     fn is_marked(&self, id: ItemId) -> bool {
         match (self.own.get(&id), self.summaries.find(id)) {
-            (Some(own), _) => own.is_marked_unconfined(),
+            // In an unconfined crate, each function that somebody wrote counts, whatever its clauses say.
+            (Some(own), _) => {
+                own.is_marked_unconfined()
+                    || self.crate_is_unconfined
+                        && matches!(own.item.kind(), KindRef::Function(_))
+                        && (!own.is_unwritten_method() || has_a_dyn(own.item))
+            }
             (None, Some(summary)) => summary.is_unconfined,
             (None, None) => false,
         }
@@ -114,4 +124,20 @@ impl Graph<'_, '_> {
         }
         named
     }
+}
+
+/// Whether a method's type holds a `dyn`. That hides what a call does, and code in Rust casts to it unchecked.
+#[never_panics]
+fn has_a_dyn(item: ItemRef<'_>) -> bool {
+    if let KindRef::Function(function) = &item.kind()
+        && let OwnerRef::Impl(owner) = &function.owner()
+        && let HeadRef::Named(data) = &owner.self_ty().head_ref()
+    {
+        for ty in data.item().types() {
+            if ty.head() == Head::Dyn {
+                return true;
+            }
+        }
+    }
+    false
 }

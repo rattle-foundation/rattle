@@ -1,0 +1,16 @@
+#![dialect(Rust)]
+
+use crate::point::Fe;
+use mont::{Limbs, Modulus};
+
+impl Fe {
+    /// The element for `x < 2^256`, which is reduced mod `p`. (Only the tests make elements like this.)
+    #[total]
+    pub const fn element(field: &Modulus, x: &Limbs) -> Fe
+        requires field_is { specs.value field.now.m ≡ specs.P }
+        ensures { specs.value result.limbs < specs.P }
+        ensures is_x { specs.el result.limbs ≡ specs.value x.now % specs.P }
+    {
+        Fe { limbs: field.to_mont(x) }
+    }
+}

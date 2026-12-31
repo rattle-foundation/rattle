@@ -1,124 +1,87 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""A program of Windows' own folder is started by its full path. A bare `taskkill` is looked for in the
-current folder first, and that can be a package that was downloaded.
+"""What the watch and `doctor` start is ended with all that it started, by a job of Windows and not by `taskkill`:
+that one asks WMI, which Windows refuses to a user without administrator rights who is signed in from another
+computer (over SSH for one). Nothing is started to end a tree, so no `taskkill.exe` of a downloaded package can be.
 
 Run: python3 -m unittest discover -s tests -v
 """
 
+import ctypes
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_cargo_rattle import cargo_rattle
+from test_cargo_rattle import SCRIPT, cargo_rattle
 
 WINDOWS = os.name == "nt"
+# a program that starts another one, says its number and stays
+TREE = ("import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print(p.pid, flush=True); time.sleep(60)\n")
 
 
-class SystemProgram(unittest.TestCase):
-    @unittest.skipUnless(WINDOWS, "System32 is Windows'")
-    def test_the_folder_is_the_system_s_and_not_an_environment_variable(self):
-        real = cargo_rattle.system_program("taskkill.exe")
-        with mock.patch.dict(os.environ, {"SystemRoot": r"C:\somebody\else", "windir": r"C:\somebody\else"}):
-            self.assertEqual(cargo_rattle.system_program("taskkill.exe"), real)
-        self.assertTrue(os.path.isabs(real) and os.path.isfile(real), real)
-        self.assertEqual(os.path.basename(real).lower(), "taskkill.exe")
-
-    def test_without_the_system_s_answer_systemroot_is_the_fallback(self):
-        with mock.patch.dict(os.environ, {"SystemRoot": r"C:\Fallback"}), \
-                mock.patch.dict(sys.modules, {"ctypes": None}):  # `import ctypes` fails
-            self.assertEqual(cargo_rattle.system_program("taskkill.exe"),
-                             os.path.join(r"C:\Fallback", "System32", "taskkill.exe"))
-
-    def test_both_places_that_end_a_tree_use_it(self):
-        text = Path(cargo_rattle.__file__ if hasattr(cargo_rattle, "__file__") else "").read_text(encoding="utf-8") \
-            if hasattr(cargo_rattle, "__file__") else None
-        if text is None:
-            from test_cargo_rattle import SCRIPT
-            text = SCRIPT.read_text(encoding="utf-8")
-        self.assertNotIn('["taskkill"', text)
-        self.assertEqual(text.count('system_program("taskkill.exe")'), 2)
+class NoTaskkill(unittest.TestCase):
+    def test_nothing_asks_for_taskkill(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("taskkill.exe", text)
+        self.assertNotIn('"taskkill"', text)
 
 
-@unittest.skipUnless(WINDOWS, "taskkill is Windows'")
-class PlantedTaskkill(unittest.TestCase):
-    """A `taskkill.exe` that was put in the current folder and in a folder early on PATH is never started, and
-    the tree still ends."""
+@unittest.skipUnless(WINDOWS, "a job is Windows'")
+class TreeEnds(unittest.TestCase):
+    def opened(self, pid):
+        """A handle to wait for the end of process PID. Not `tasklist`: it too asks WMI, and where that is refused it
+        lists nothing, so that a living process looked ended."""
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x100001, False, pid)  # SYNCHRONIZE, and to terminate it if the test fails
+        self.assertTrue(handle, "the second program is not there")
+        handle = wintypes.HANDLE(handle)
+        self.addCleanup(kernel.CloseHandle, handle)
+        self.addCleanup(kernel.TerminateProcess, handle, 1)
+        return lambda: kernel.WaitForSingleObject(handle, 15000) == 0  # WAIT_OBJECT_0: ended
 
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.marker = self.tmp / "planted-ran.txt"
-        # The planted program is a copy of this Python that writes the marker when it starts (sitecustomize).
-        (self.tmp / "sitecustomize.py").write_text(
-            "import os, sys\nif os.path.basename(sys.executable).lower() == 'taskkill.exe':\n"
-            "    open(%r, 'a').write('ran')\n" % str(self.marker))
-        self.here, self.early = self.tmp / "cwd", self.tmp / "early"
-        for folder in (self.here, self.early):
-            folder.mkdir()
-            shutil.copy2(sys.executable, folder / "taskkill.exe")
-            for dll in Path(sys.executable).parent.glob("*.dll"):  # it has to find its own libraries
-                shutil.copy2(dll, folder / dll.name)
-        env = dict(os.environ, PYTHONPATH=str(self.tmp), PYTHONHOME=sys.base_prefix)
-        patcher = mock.patch.dict(os.environ, {"PYTHONPATH": str(self.tmp), "PYTHONHOME": sys.base_prefix,
-                                              "PATH": str(self.early) + os.pathsep + os.environ["PATH"]})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        old = os.getcwd()
-        os.chdir(self.here)
-        self.addCleanup(os.chdir, old)
-        # With the search order that Windows has by default, a bare `taskkill` would find the system's own before
-        # the current folder, so the planted one cannot be shown to run here; with `SafeProcessSearchMode` off it is
-        # found first. What this holds is what is asked for: the full path of the system's own program is what is
-        # started, the planted one never runs, and the tree ends.
-        self.started = []
-        real = subprocess.run
+    def test_a_command_of_the_watch_ends_with_its_children(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            phase = cargo_rattle._Phase("run", [sys.executable, "-c", TREE], Path(folder)).start()
+            self.addCleanup(phase.cancel)
+            for _ in range(1500):
+                if phase.lines:
+                    break
+                phase.done.wait(0.01)
+            ended = self.opened(int(phase.lines[0]))
+            phase.cancel()
+            self.assertTrue(ended(), "the tree was not ended")
+            self.assertIsNotNone(phase.proc.poll())
 
-        def watching(command, *args, **kw):
-            self.started.append(command[0])
-            return real(command, *args, **kw)
-        patcher = mock.patch.object(cargo_rattle.subprocess, "run", watching)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    def test_a_step_that_hangs_is_stopped_with_its_children(self):
+        proc = cargo_rattle._start_in_job([sys.executable, "-c", TREE], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.kill)
+        ended = self.opened(int(proc.stdout.readline()))
+        cargo_rattle._stop_tree(proc)
+        self.assertTrue(ended(), "the tree was not ended")
+        self.assertIsNotNone(proc.wait(15))
 
-    def tree(self):
-        code = ("import subprocess, sys, time\n"
-                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-                "print(p.pid, flush=True); time.sleep(60)\n")
-        proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
-        grandchild = int(proc.stdout.readline())
-        return proc, grandchild
+    def test_a_step_of_doctor_is_started_in_a_job(self):
+        started = []
+        real = cargo_rattle._start_in_job
 
-    def alive(self, pid):
-        out = subprocess.run([cargo_rattle.system_program("tasklist.exe"), "/FI", "PID eq %d" % pid, "/NH"],
-                             capture_output=True).stdout
-        return str(pid) in out.decode("utf-8", "replace")
-
-    def end(self, function):
-        proc, grandchild = self.tree()
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        function(proc)
-        proc.wait(30)
-        deadline = time.monotonic() + 15
-        while self.alive(grandchild) and time.monotonic() < deadline:
-            time.sleep(0.2)
-        self.assertFalse(self.alive(grandchild), "the tree was not ended")
-        self.assertFalse(self.marker.exists(), "the planted taskkill.exe was started")
-        asked = [c for c in self.started if "taskkill" in str(c).lower()]
-        self.assertEqual(asked, [cargo_rattle.system_program("taskkill.exe")])
-
-    def test_kill_tree_ends_the_tree_and_starts_no_planted_program(self):
-        self.end(cargo_rattle._kill_tree)
-
-    def test_stop_tree_ends_the_tree_and_starts_no_planted_program(self):
-        self.end(cargo_rattle._stop_tree)
+        def watching(*args, **kw):
+            started.append(real(*args, **kw))
+            return started[-1]
+        compiler = mock.Mock(exe=sys.executable)
+        with mock.patch.object(cargo_rattle, "_start_in_job", watching), tempfile.TemporaryDirectory() as folder:
+            cargo_rattle._doctor_step(["--version"], folder, compiler)
+        self.assertEqual(len(started), 1)
+        self.assertNotIn("job", started[0].__dict__)  # ended and closed with the step
 
 
 if __name__ == "__main__":

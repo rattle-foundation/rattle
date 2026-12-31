@@ -1,0 +1,441 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a call gives has to last as long as what is called and the arguments do. Rust has that from the
+//! type of a function's name, which holds the function's type arguments. But here a name is a closure,
+//! whose signature has a lifetime of its own in each place.
+//!
+//! So where the function declares the same for its result and a parameter, the result gets the
+//! parameter's lifetime. And the closure holds what is in the result by way of a type argument, unless
+//! an argument holds that too. Like Rust, it leaves out a lifetime that the function declares for its
+//! result alone, though that isn't sound (rust-lang/rust#84366).
+
+ghost { from Rattle.elaborate.specs.Internal.Typing use Extends, HasCaptures };
+
+use crate::closures::captures::{Captures, Named};
+use crate::closures::shapes::{is_in_a_bound, shape_as_called};
+use crate::context::Context;
+use crate::context::known::Known;
+use crate::writer::Writer;
+use base::checked::to_u32;
+use base::SmallVec;
+use types::{DropUse, Head, Item, ItemKind, Lifetime, Origin, Parameter, Table, Ty};
+use walk::{Postorder, Preorder, Step as Visit};
+
+/// A lifetime in a signature, by its number, and what the function declares in its place.
+#[derive(Clone, Copy)]
+struct Placed {
+    number: u32,
+    declared: Declared,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Declared {
+    Lifetime(Lifetime),
+    /// The one with this index in what stands for a type parameter or an associated type.
+    Within(Ty, u32),
+}
+
+/// What a function or a constructor declares, in the table of its item.
+#[derive(Drop)]
+struct Signature<'a> {
+    item: &'a Item,
+    /// A constructor makes its type at the type's own parameters.
+    result: Option<Ty>,
+    parameters: Vec<Ty>,
+}
+
+/// `parts` has the result and then the parameters.
+pub(super) fn tie_to_arguments(cx: &mut Context<'_>, closure: Ty, parts: &mut Vec<Ty>)
+    ensures typed { Extends cx.old.types cx.new.types }
+{
+    let (Some(named), Some((&result, parameters))) = (named_by(cx, closure), parts.split_first())
+    else {
+        return;
+    };
+    let Some(signature) = signature_of(cx, named) else {
+        return;
+    };
+    let writer = &mut cx.memory.writer;
+    let mut given = Places::new(signature.item, &[], true);
+    for (&declared, &shape) in signature.parameters.iter().zip(parameters) {
+        given.add(writer, declared, shape);
+    }
+    let mut returned = Places::new(signature.item, &[], true);
+    returned.add_result(writer, &signature, result);
+
+    let mut ties = Vec::new();
+    for it in &returned.found {
+        if let Some(first) = first_declared(&given.found, it.declared)
+            && first != it.number
+        {
+            ties.push((it.number, first));
+        }
+    }
+    if !ties.is_empty() {
+        parts[0] = renumbered(&mut cx.memory.writer, result, &ties);
+    }
+}
+
+fn named_by(cx: &Context<'_>, closure: Ty) -> Option<Named> {
+    if !cx.types.has(closure) {
+        return None;
+    }
+    let Head::Closure(index) = cx.types.head(closure) else {
+        return None;
+    };
+    cx.types.captures(index)?.named
+}
+
+fn signature_of<'a>(cx: &Context<'a>, named: Named) -> Option<Signature<'a>> {
+    let (Named::Function(id) | Named::Constructor(id, _)) = named;
+    let item = cx.types.find(id)?;
+    let (mut result, mut parameters) = (None, Vec::new());
+    match (named, item.kind()) {
+        (Named::Constructor(_, variant), ItemKind::Type(it)) => {
+            for field in it.variants().get(variant as usize)?.fields() {
+                parameters.push(field.ty());
+            }
+        }
+        (Named::Constructor(..), _) => return None,
+        (Named::Function(_), _) => {
+            let ty = item.ty()?;
+            if !item.table().has(ty) {
+                return None;
+            }
+            let (&first, others) = item.table().children_at(ty).split_first()?;
+            result = Some(first);
+            parameters.extend_from_slice(others);
+        }
+    }
+    Some(Signature {
+        item,
+        result,
+        parameters,
+    })
+}
+
+/// The lifetimes of some types, with what an item declares in their places.
+#[derive(Drop)]
+struct Places<'a> {
+    table: &'a Table,
+    /// Types to leave out.
+    given: &'a [Ty],
+    /// Whether to look into an associated type too. It may be the value of another one, and then what
+    /// this finds is wrong.
+    guesses: bool,
+    found: Vec<Placed>,
+}
+
+impl<'a> Places<'a> {
+    fn new(item: &'a Item, given: &'a [Ty], guesses: bool) -> Self {
+        Places {
+            table: item.table(),
+            given,
+            guesses,
+            found: Vec::new(),
+        }
+    }
+
+    fn add_result(&mut self, writer: &mut Writer, signature: &Signature<'_>, shape: Ty) {
+        if let Some(declared) = signature.result {
+            return self.add(writer, declared, shape);
+        }
+        let root = writer.shape_root(shape);
+        for (index, &numbered) in root.lifetimes.as_slice().iter().enumerate() {
+            self.push(numbered, Declared::Lifetime(Lifetime::Declared(to_u32(index))));
+        }
+        for (position, &part) in root.parts.as_slice().iter().enumerate() {
+            self.add_within(writer, Ty::from_index(to_u32(position)), part);
+        }
+    }
+
+    /// `shape` stands where the item declares `declared`.
+    fn add(&mut self, writer: &mut Writer, declared: Ty, shape: Ty) {
+        let (table, mut pending) = (self.table, vec![(declared, shape)]);
+        while let Some((own, part)) = pending.pop() {
+            if self.given.contains(&part) {
+                continue;
+            }
+            let root = writer.shape_root(part);
+            if !table.has(own)
+                || !self.is_written(table.head_at(own), root.head)
+                || table.lifetimes_at(own).len() != root.lifetimes.len()
+                || table.children_at(own).len() < root.parts.len()
+            {
+                self.add_within(writer, own, part);
+                continue;
+            }
+            let lifetimes = table.lifetimes_at(own).iter();
+            for (&lifetime, &numbered) in lifetimes.zip(root.lifetimes.as_slice()) {
+                self.push(numbered, Declared::Lifetime(lifetime));
+            }
+            for (&child, &inner) in table.children_at(own).iter().zip(root.parts.as_slice()) {
+                pending.push((child, inner));
+            }
+        }
+    }
+
+    /// Whether the item itself writes this type. A reference to a `dyn` or to text has a head of its own.
+    fn is_written(&self, declared: Head, found: Head) -> bool {
+        match declared {
+            Head::Parameter(_) => false,
+            Head::Part(_) if !self.guesses => false,
+            Head::Reference(_) if matches!(found, Head::Named(_)) => true,
+            _ => declared == found,
+        }
+    }
+
+    fn add_within(&mut self, writer: &mut Writer, declared: Ty, shape: Ty) {
+        let (mut walk, mut index) = (Preorder::new(shape), 0u32);
+        while let Some(part) = walk.next() {
+            if self.given.contains(&part) {
+                continue;
+            }
+            let root = writer.shape_root(part);
+            for &numbered in root.lifetimes.as_slice() {
+                self.push(numbered, Declared::Within(declared, index));
+                index = index.saturating_add(1);
+            }
+            walk.enter(root.parts.as_slice());
+        }
+    }
+
+    fn push(&mut self, lifetime: Lifetime, declared: Declared) {
+        if let Lifetime::Declared(number) = lifetime {
+            self.found.push(Placed { number, declared });
+        }
+    }
+}
+
+fn first_declared(given: &[Placed], declared: Declared) -> Option<u32> {
+    for it in given {
+        if it.declared == declared {
+            return Some(it.number);
+        }
+    }
+    None
+}
+
+/// Puts the second number of a pair in place of the first.
+fn renumbered(writer: &mut Writer, shape: Ty, ties: &[(u32, u32)]) -> Ty {
+    let mut walk = Postorder::new(shape);
+    loop {
+        match walk.step() {
+            Visit::Enter(part) if writer.is_bare_shape(part) => walk.finish(part),
+            Visit::Enter(part) => {
+                let root = writer.shape_root(part);
+                walk.open(part, root.parts.as_slice());
+            }
+            Visit::Leave(part) => {
+                let root = writer.shape_root(part);
+                let mut lifetimes = SmallVec::new();
+                for &lifetime in root.lifetimes.as_slice() {
+                    lifetimes.push(tied(lifetime, ties));
+                }
+                let made = writer.make_shape(root.head, lifetimes.as_slice(), walk.results());
+                walk.finish(made);
+            }
+            Visit::Done => return walk.result(),
+        }
+    }
+}
+
+fn tied(lifetime: Lifetime, ties: &[(u32, u32)]) -> Lifetime {
+    for &(number, first) in ties {
+        if lifetime == Lifetime::Declared(number) {
+            return Lifetime::Declared(first);
+        }
+    }
+    lifetime
+}
+
+/// Marks what the closure of a name holds, among the uses of its lifetimes and then of its parameters.
+pub(crate) fn hold_result(
+    cx: &mut Context<'_>,
+    it: &Captures,
+    lifetime_count: usize,
+    uses: &mut Vec<DropUse>,
+)
+    requires known { HasCaptures cx.old.types it.now }
+    ensures typed { Extends cx.old.types cx.new.types }
+{
+    let Some(named) = it.named else {
+        return;
+    };
+    let (Some((arguments, result)), Some(signature)) =
+        (shape_as_called(cx, it).call, signature_of(cx, named))
+    else {
+        return hold_each(uses, 0, uses.len());
+    };
+    let given = held_by(&cx.types, &mut cx.memory.writer, arguments);
+    let mut holds = Holds {
+        lifetime_count,
+        uses,
+    };
+
+    let mut returned = Places::new(signature.item, &given.types, false);
+    returned.add_result(&mut cx.memory.writer, &signature, result);
+    for it in &returned.found {
+        if !is_left_out(&signature, it.declared) && !given.lifetimes.contains(&it.number) {
+            holds.lifetime(it.number);
+        }
+    }
+    let parameters = parameters_in(&mut cx.memory.writer, result, &given.types);
+    hold_parameters(cx.header(), parameters, &given, &mut holds);
+}
+
+/// Whether Rust leaves it out of the name's type. If a bound has it, it may be tied to an argument here.
+fn is_left_out(signature: &Signature<'_>, declared: Declared) -> bool {
+    match declared {
+        Declared::Lifetime(own @ Lifetime::Declared(_)) => !is_in_a_bound(signature.item, own),
+        _ => false,
+    }
+}
+
+/// What the arguments of a call hold.
+#[derive(Drop)]
+struct Given {
+    types: Vec<Ty>,
+    /// The function's parameters among them, and the free lifetimes of all.
+    parameters: Vec<u32>,
+    lifetimes: Vec<u32>,
+}
+
+fn held_by(types: &Known<'_>, writer: &mut Writer, arguments: Ty) -> Given {
+    let mut given = Given {
+        types: Vec::new(),
+        parameters: Vec::new(),
+        lifetimes: Vec::new(),
+    };
+    let mut walk = Preorder::new(arguments);
+    while let Some(part) = walk.next() {
+        if given.types.contains(&part) {
+            continue;
+        }
+        given.types.push(part);
+        let root = writer.shape_root(part);
+        if may_hold_less(types, root.head) {
+            continue;
+        }
+        if let Head::Parameter(index) = root.head {
+            given.parameters.push(index);
+        }
+        for &lifetime in root.lifetimes.as_slice() {
+            if let Lifetime::Declared(number) = lifetime {
+                given.lifetimes.push(number);
+            }
+        }
+        walk.enter(root.parts.as_slice());
+    }
+    given
+}
+
+/// Whether a type may mention what its values don't hold: an associated type does, and so do those that
+/// `borrowck/src/regions/unheld.rt` knows.
+fn may_hold_less(types: &Known<'_>, head: Head) -> bool {
+    let id = match head {
+        Head::Named(id) => id,
+        Head::Part(_) => return true,
+        _ => return false,
+    };
+    match types.find(id) {
+        Some(item) => match item.kind() {
+            ItemKind::Type(it) => {
+                it.promised().is_some()
+                    || matches!(it.origin(), Origin::Closure(_) | Origin::Coroutine(_))
+            }
+            _ => true,
+        },
+        // A closure in the same body.
+        None => true,
+    }
+}
+
+/// The parameters that a type mentions, but for those inside of a type that is `given`.
+fn parameters_in(writer: &mut Writer, shape: Ty, given: &[Ty]) -> Vec<u32> {
+    let (mut walk, mut found, mut seen) = (Preorder::new(shape), Vec::new(), Vec::new());
+    while let Some(part) = walk.next() {
+        if given.contains(&part) || seen.contains(&part) {
+            continue;
+        }
+        seen.push(part);
+        let root = writer.shape_root(part);
+        if let Head::Parameter(index) = root.head {
+            found.push(index);
+        }
+        walk.enter(root.parts.as_slice());
+    }
+    found
+}
+
+/// Holds these parameters of the function that the name is in. An associated type may hold whatever its
+/// bound mentions.
+fn hold_parameters(
+    function: &Item,
+    mut pending: Vec<u32>,
+    given: &Given,
+    holds: &mut Holds<'_>,
+) {
+    let (table, mut seen) = (function.table(), Vec::new());
+    while let Some(index) = pending.pop() {
+        if given.parameters.contains(&index) || seen.contains(&index) {
+            continue;
+        }
+        seen.push(index);
+        let Some(Parameter::Witness(bound)) = function.generics().parameters().get(index as usize)
+        else {
+            holds.parameter(index);
+            continue;
+        };
+        let mut walk = Preorder::new(*bound);
+        while let Some(ty) = walk.next() {
+            if !table.has(ty) {
+                continue;
+            }
+            if let Head::Parameter(inner) = table.head_at(ty) {
+                pending.push(inner);
+            }
+            for &lifetime in table.lifetimes_at(ty) {
+                if let Lifetime::Declared(number) = lifetime
+                    && !given.lifetimes.contains(&number)
+                {
+                    holds.lifetime(number);
+                }
+            }
+            walk.enter(table.children_at(ty));
+        }
+    }
+}
+
+/// The uses of a closure's lifetimes, and then of its parameters.
+#[derive(Drop)]
+struct Holds<'u> {
+    lifetime_count: usize,
+    uses: &'u mut Vec<DropUse>,
+}
+
+impl Holds<'_> {
+    /// A larger number is of a lifetime that each call picks.
+    fn lifetime(&mut self, number: u32) {
+        if (number as usize) < self.lifetime_count {
+            hold(self.uses, number as usize);
+        }
+    }
+
+    fn parameter(&mut self, index: u32) {
+        hold(self.uses, self.lifetime_count.saturating_add(index as usize));
+    }
+}
+
+fn hold_each(uses: &mut Vec<DropUse>, start: usize, end: usize) {
+    for slot in start..end {
+        hold(uses, slot);
+    }
+}
+
+fn hold(uses: &mut Vec<DropUse>, slot: usize) {
+    if slot < uses.len() {
+        uses[slot] = DropUse::Drops;
+    }
+}

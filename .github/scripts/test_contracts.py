@@ -17,7 +17,6 @@ import contracts as c
 LIB = """\
 use x::specs;
 
-#[total]
 #[never_panics]
 pub fn get(v: &Vec<u8>, i: usize) -> u8
     requires { i < length v.now }
@@ -226,8 +225,7 @@ HARMLESS = {
                                  (SPECP, "max = 100", "max   =   100")],
     "BUILD comment and attribute order": [(BUILDP, '    srcs = glob(["src/**/*.rt"]),\n    deps = ["//y"],', '    # what it needs\n    deps = ["//y"],\n    srcs = glob(["src/**/*.rt"]),')],
     "file outside every contract": [("README.md", "x\n", "y\n")],
-    "function moved to another file": [(LIBP, """#[total]
-#[never_panics]
+    "function moved to another file": [(LIBP, """#[never_panics]
 pub fn get(v: &Vec<u8>, i: usize) -> u8
     requires { i < length v.now }
     ensures { result ≡ at v.now i }
@@ -237,7 +235,6 @@ pub fn get(v: &Vec<u8>, i: usize) -> u8
 
 """, ""), ("stack/x/src/other.rt", "pub fn nothing() {}\n", """pub fn nothing() {}
 
-#[total]
 #[never_panics]
 pub fn get(v: &Vec<u8>, i: usize) -> u8
     requires { i < length v.now }
@@ -276,6 +273,23 @@ class Reading(unittest.TestCase):
         rows = run(head)
         self.assertEqual(kinds(rows), [(c.ADDED, "ensures added")])
         self.assertEqual(c.unnamed(rows, ""), [])
+
+    def test_total_keeps_the_no_panic_promise_but_not_the_other_way_round(self):
+        before = {LIBP: "#[never_panics] fn read() {}"}
+        after = {LIBP: "#[total] fn read() {}"}
+        self.assertEqual([r.tier for r in run(after, before)], [c.NOTE])
+        self.assertEqual(kinds(run(before, after)), [(c.WEAKER, "mark dropped #[total]")])
+        both = {LIBP: "#[total] #[never_panics] fn read() {}"}
+        self.assertFalse(any(r.risky for r in run(after, both)))
+
+    def test_total_cannot_cover_a_changed_condition_a_lost_clause_or_an_inherited_default(self):
+        for old, new in (
+                ("#[never_panics] fn f() {}", "#[cfg(any())] #[total] fn f() {}"),
+                ("#[never_panics] fn f() ensures { x } {}", "#[total] fn f() {}"),
+                ("#![never_panics]\n#[partial] fn f() {}", "#![total]\n#[partial] fn f() {}"),
+                ("#[never_panics] fn f() {}", "#![total(derives)]\nfn f() {}"),
+                ("#[never_panics] fn f() {}", "#[cfg_attr(flag, total)] fn f() {}")):
+            self.assertTrue(any(r.risky for r in run({LIBP: new}, {LIBP: old})), new)
 
     def test_a_stronger_ensures_is_a_note(self):
         head = edit((LIBP, "{ result ≡ at v.now i }", "{ result ≡ at v.now i × result ≤ 255 }"))
@@ -740,6 +754,36 @@ class EveryPromise(unittest.TestCase):
     def test_a_ghost_with_a_plain_value_is_compared_as_a_note(self):
         rows = run({LIBP: "trait T { ghost i = q; }"}, {LIBP: "trait T { ghost i = p; }"})
         self.assertEqual([r.kind for r in rows if r.subject == "i"], ["ghost changed"])
+
+    def test_a_new_impl_value_shows_what_replaced_the_default(self):
+        rows = run({LIBP: "impl Extend for Queue {\n    ghost extend_gives = { KeepsFront };\n}"},
+                   {LIBP: "impl Extend for Queue {}"})
+        self.assertEqual(kinds(rows), [(c.NOTE, "ghost added")])
+        finding = rows[0].as_json(0)
+        self.assertEqual((finding["subject"], finding["kind"], finding["after"]), ("extend_gives", "added", "KeepsFront"))
+        self.assertEqual((finding["side"], finding["line"]), ("head", 2))
+
+    def test_a_ghost_that_stayed_put_cannot_account_for_one_that_went(self):
+        a, b = "stack/x/src/a.rt", "stack/x/src/b.rt"
+        text = "struct Entry { ghost valid: { p } }\n"
+        rows = run({a: text + "\n"}, {a: text, b: text})
+        self.assertEqual(kinds(rows), [(c.UNKNOWN, "ghost removed")])
+        self.assertEqual((rows[0].path, rows[0].subject, rows[0].base_side), (b, "valid", True))
+
+    def test_each_new_copy_accounts_for_only_one_move(self):
+        a, b, dest = "stack/x/src/a.rt", "stack/x/src/b.rt", "stack/x/src/dest.rt"
+        text = "struct Entry { ghost valid: { p } }\n"
+        one, two = {dest: text}, {a: text, b: text}
+        self.assertEqual(kinds(run(one, two)), [(c.UNKNOWN, "ghost removed")])
+        self.assertEqual(kinds(run(two, one)), [(c.NOTE, "ghost added")])
+        self.assertEqual(run(one, {a: text}), [])
+
+    def test_a_ghost_value_is_not_a_moved_declaration_with_the_same_words(self):
+        old = {LIBP: "impl T for S { ghost x: { P }; }"}
+        for path in (LIBP, "stack/x/src/other.rt"):
+            with self.subTest(path):
+                rows = run({path: "impl T for S { ghost x = { P }; }"}, old)
+                self.assertEqual([r.subject for r in rows if r.risky], ["x"])
 
     def test_a_weakening_in_each_form_is_risky(self):
         long = " × ".join("a%d" % i for i in range(400))

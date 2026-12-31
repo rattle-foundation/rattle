@@ -1,0 +1,12 @@
+{
+  "name": "t01_array_index_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t01_array_index_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

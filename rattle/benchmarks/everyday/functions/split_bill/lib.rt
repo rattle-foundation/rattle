@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Splits a bill between the people at a table, for the line under the total.
+///
+/// The contract in words: every person pays the whole share in cents, and as many of the people as there are cents
+/// left over pay one cent more, so that the shares add up to the bill and nobody splits a cent. A table of no people
+/// cannot pay, which gives `None`.
+#[total]
+pub fn split_bill(total: u32, people: u32) -> Option<(u32, u32)>
+    ensures invalid { result ≡ None ↔ people ≡ 0 }
+    ensures same { (share extra : ℕ) → result ≡ Some (share, extra) → share * people + extra ≡ total }
+    ensures few { (share extra : ℕ) → result ≡ Some (share, extra) → extra < people }
+{
+    if people == 0 {
+        None
+    } else {
+        Some((total / people, total % people))
+    }
+}

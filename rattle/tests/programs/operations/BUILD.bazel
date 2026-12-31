@@ -1,9 +1,26 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
 
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tests:defs.bzl", "program_test")
 
 program_test(
     name = "operations",
     status = 7,
+)
+
+sh_test(
+    name = "editor_test",
+    size = "medium",
+    srcs = ["editor.sh"],
+    args = [
+        "$(rootpath :operations.dev)",
+        "$(rootpath //bazel:rattle)",
+        "$(rootpath proofs/Lib.antt)",
+    ],
+    data = [
+        "proofs/Lib.antt",
+        ":operations.dev",
+        "//bazel:rattle",
+    ],
 )

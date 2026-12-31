@@ -1,0 +1,83 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for src/ecdh.rt: the shared secret is the x of k Q, and infinity and zero are told apart.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ecdh ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.p256point.crate.needs as needs
+from RattleGenerated.Prelude use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.p256point.crate.proofs.Key use same-stored
+from Rattle.p256point.specs use
+    P, R_inverse, affine, big_endian, el, fmul, pt, scalar_mul, shared, value
+
+pub ecdh-shared_point_x-returns {𝓁} : needs.ecdh-shared_point_x-returns-goal {𝓁}
+ecdh-shared_point_x-returns known =
+    let S = scalar_mul (pt known.args.q.now) (value known.args.k.now) in
+    let at : pt known.mul_point-r.result ≡ S = known.mul_point-r.ensures.value in
+    let z = value known.mul_point-r.result.z.limbs in
+    elim known.if-is_zero_mask-ne0.branch [
+      inl way ↦
+        let cases : (z ≡ 0) ⊎ (0 < z) = omega in
+        let none : z ≡ 0 =
+          elim cases [
+            inl h0 ↦ h0
+          | inr some ↦
+              let zero-mask : known.is_zero_mask.result ≡ 0 =
+                known.is_zero_mask.ensures.value.1 (λ is. absurd (omega (some, is))) in
+              absurd (way.if-is_zero_mask-ne0.is zero-mask)
+          ] in
+        let infinite : S.2 ≡ 0 = sym (ap (λ t. t.2) at) ∙ ap (λ v. v * R_inverse % P) none in
+        subst (λ t. shared t.0 t.1 S) (sym way.value-is) infinite
+    | inr way ↦
+        let finite : 0 < S.2 =
+          let cases : (el known.mul_point-r.result.z.limbs ≡ 0) ⊎ (0 < el known.mul_point-r.result.z.limbs) = omega in
+          let some : 0 < el known.mul_point-r.result.z.limbs =
+            elim cases [
+              inr h0 ↦ h0
+            | inl none ↦
+                let positive : 0 < P = omega in
+                let stored-zero : z ≡ 0 =
+                  same-stored z 0 known.mul_point-r.range-z-invariant.reduced positive none in
+                let all : known.is_zero_mask.result ≡ 2 ^ 64 - 1 = known.is_zero_mask.ensures.value.0 stored-zero in
+                absurd (omega (all, way.if-is_zero_mask-ne0.is))
+            ] in
+          subst (λ n. 0 < n) (ap (λ t. t.2) at) some in
+        let A = affine S.0 S.2 in
+        let x-is : value way.to_limbs-x.result ≡ A =
+          let product : el way.mul.result.limbs ≡ affine (el known.mul_point-r.result.x.limbs) (el known.mul_point-r.result.z.limbs) =
+            way.mul.ensures.value ∙ ap (λ v. fmul (el known.mul_point-r.result.x.limbs) v) way.invert.ensures.value in
+          way.to_limbs-x.ensures.value ∙ product ∙ (λ i. affine (at i).0 (at i).2) in
+        let bytes : big_endian way.to_be_bytes-z.result ≡ A = way.to_be_bytes-z.ensures.value ∙ x-is in
+        let x = value way.to_limbs-x.result in
+        elim way.if-is_zero_mask-ne0-else-is_zero_mask-ne0.branch [
+          inl low ↦
+            let cases : (x ≡ 0) ⊎ (0 < x) = omega in
+            let none : x ≡ 0 =
+              elim cases [
+                inl h0 ↦ h0
+              | inr some ↦
+                  let zero-mask : way.is_zero_mask-else-is_zero_mask-ne0.result ≡ 0 =
+                    way.is_zero_mask-else-is_zero_mask-ne0.ensures.value.1 (λ is. absurd (omega (some, is))) in
+                  absurd (low.if-is_zero_mask-ne0-else-is_zero_mask-ne0.is zero-mask)
+              ] in
+            let answer : shared 2 way.to_be_bytes-z.result S = (finite, sym x-is ∙ none) in
+            subst (λ t. shared t.0 t.1 S) (sym (way.value-is ∙ low.value-is)) answer
+        | inr low ↦
+            let cases : (x ≡ 0) ⊎ (0 < x) = omega in
+            let some : 0 < x =
+              elim cases [
+                inr h0 ↦ h0
+              | inl none ↦
+                  let all : way.is_zero_mask-else-is_zero_mask-ne0.result ≡ 2 ^ 64 - 1 =
+                    way.is_zero_mask-else-is_zero_mask-ne0.ensures.value.0 none in
+                  absurd (omega (all, low.if-is_zero_mask-ne0-else-is_zero_mask-ne0.is))
+              ] in
+            let answer : shared 0 way.to_be_bytes-z.result S = (finite, subst (λ n. 0 < n) x-is some, bytes) in
+            subst (λ t. shared t.0 t.1 S) (sym (way.value-is ∙ low.value-is)) answer
+        ]
+    ]

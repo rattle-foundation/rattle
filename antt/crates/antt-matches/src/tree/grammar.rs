@@ -97,3 +97,53 @@ fn names_and_hypotheses<T: Types>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::held_to_the_grammar;
+    use crate::model::prelude::Prelude;
+    use crate::model::{M, Span};
+    use crate::text::{
+        Body, Clause, ClauseId, Form, Function, FunctionId, Labels, Pat, PatVar, Plicity,
+    };
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    /// 4.1: the names of a left-hand side are counted once. Comparing each of these with each would be 10^12 comparisons,
+    /// which is not done in the minute that is waited; counting them takes well under a second.
+    #[test]
+    fn a_long_left_hand_side_is_checked_in_time_by_its_length() {
+        let (done, ended) = channel();
+        std::thread::spawn(move || {
+            let names = (0..1_000_000).map(|n| Pat::<M>::Variable {
+                name: PatVar(n),
+                at: Span(0),
+            });
+            let tuple = Pat::Tuple {
+                parts: names.collect::<Vec<_>>().into(),
+                labels: Labels::places(),
+                at: Span(0),
+            };
+            let mut s = Prelude::new();
+            // (nothing of the grammar reads the type)
+            let ty = s.nat;
+            let f = Function {
+                id: FunctionId(0),
+                at: Span(0),
+                ty,
+                binders: vec![Plicity::Explicit],
+                explicit: 1,
+                clauses: vec![Clause {
+                    id: ClauseId(0),
+                    at: Span(0),
+                    explicit: vec![tuple],
+                    named: Vec::new(),
+                    body: Body::Term,
+                    calls: Vec::new(),
+                }],
+            };
+            done.send(held_to_the_grammar(&mut s.m, Form::Clauses, &f).is_ok())
+        });
+        assert_eq!(ended.recv_timeout(Duration::from_secs(60)), Ok(true));
+    }
+}

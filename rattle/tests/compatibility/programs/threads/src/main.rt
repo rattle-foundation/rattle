@@ -1,0 +1,38 @@
+#![dialect(Rust)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
+fn main() {
+    let total = Arc::new(Mutex::new(0u64));
+    let mut handles = Vec::new();
+    for t in 0..4u64 {
+        let total = Arc::clone(&total);
+        handles.push(thread::spawn(move || {
+            for i in 0..100 {
+                *total.lock().unwrap() += i + t;
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    println!("{}", total.lock().unwrap());
+    let hits = AtomicUsize::new(0);
+    thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| hits.fetch_add(5, Ordering::SeqCst));
+        }
+    });
+    println!("{}", hits.load(Ordering::SeqCst));
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        for n in 0..5 {
+            tx.send(n * n).unwrap();
+        }
+    });
+    let got: Vec<u32> = rx.iter().collect();
+    worker.join().unwrap();
+    println!("{:?}", got);
+}

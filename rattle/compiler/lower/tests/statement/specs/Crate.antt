@@ -98,6 +98,7 @@ trait id path lang is_marker methods =
         ghosts = GhostMembers.Absent;
         constants = [];
         final_methods = [];
+        one_of = [];
         inner_bounds = [];
       }))
 
@@ -194,6 +195,7 @@ box_item =
         align = 1;
         footprint = None;
         is_transparent = false;
+        has_c_tag = false;
       }))
 
 abbrev pub added : List Header

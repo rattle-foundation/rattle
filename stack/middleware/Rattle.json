@@ -7,6 +7,7 @@
   "packages": {
     "http": {"version": "0.1.0", "path": "../http"},
     "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
     "compress": {"version": "0.2.0", "path": "../compress"},
     "no_panic": {"version": "0.1.0", "path": "../no-panic"},
     "http2": {"version": "0.1.0", "path": "../http2"},

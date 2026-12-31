@@ -146,6 +146,7 @@ fn is_same(input: &Tokens, token: Cursor, rules: &Tokens, wanted: Cursor) -> boo
         }
         Kind::Plain(Identifier | Lifetime | Number | Quoted | Reserved | Unknown) => {
             input.spelling(token.index) == rules.spelling(wanted.index)
+                && input.is_raw(token.index) == rules.is_raw(wanted.index)
         }
         Kind::Plain(_) => token.starts_pair() == wanted.starts_pair(),
         Kind::Open(_) | Kind::Close => false,

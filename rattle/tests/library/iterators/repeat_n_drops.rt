@@ -1,0 +1,62 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `RepeatN` passes items without cloning or dropping them, as rustc's does.
+
+#![dialect(Rust)]
+
+use std::cell::Cell;
+
+struct Counts {
+    clones: Cell<u32>,
+    drops: Cell<u32>,
+}
+
+struct Counted<'a>(&'a Counts);
+
+impl<'a> Clone for Counted<'a> {
+    #[unconfined]
+    fn clone(&self) -> Counted<'a> {
+        self.0.clones.set(self.0.clones.get().wrapping_add(1));
+        Counted(self.0)
+    }
+}
+
+impl Drop for Counted<'_> {
+    #[unconfined]
+    fn drop(&mut self) {
+        self.0.drops.set(self.0.drops.get().wrapping_add(1));
+    }
+}
+
+#[unconfined]
+fn show(label: &str, left: usize, counts: &Counts) {
+    println!("{} {} {} {}", label, left, counts.clones.replace(0), counts.drops.replace(0));
+}
+
+#[unconfined]
+fn main() {
+    let counts = Counts { clones: Cell::new(0), drops: Cell::new(0) };
+    let mut items = std::iter::repeat_n(Counted(&counts), 10);
+    let item = items.nth(3);
+    drop(item);
+    show("nth", items.len(), &counts);
+
+    let item = items.nth_back(2);
+    drop(item);
+    show("nth_back", items.len(), &counts);
+
+    let item = items.nth(100);
+    drop(item);
+    show("past", items.len(), &counts);
+
+    let count = std::iter::repeat_n(Counted(&counts), 10).count();
+    show("count", count, &counts);
+
+    let count = std::iter::repeat_n(Counted(&counts), usize::MAX).count();
+    show("all", usize::from(count == usize::MAX), &counts);
+
+    let mut skipped = std::iter::repeat_n(Counted(&counts), 5).skip(4);
+    drop(skipped.next());
+    show("skip", skipped.len(), &counts);
+}

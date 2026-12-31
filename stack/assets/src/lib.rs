@@ -42,14 +42,19 @@
 //! - each file is written beside its place and then moved there, and the
 //!   manifest last, so a host never serves half a file or a manifest that
 //!   names a file not yet written;
-//! - nothing is written through a link that came with the project (`place`).
+//! - nothing is written through a link that came with the project, nor, on
+//!   Linux, through one that is put on the way while the files are written
+//!   (`place` says what holds elsewhere).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use image::Format;
 use json::Value;
+use place::{Base, Place};
 
 pub mod css;
 pub mod js;
@@ -95,6 +100,12 @@ pub enum AssetError {
     /// A file whose name is also the name of a picture at a width, such as
     /// `photo.800w.jpg` beside `photo.jpg` when 800 is asked for.
     Clash { path: String },
+}
+
+/// The arguments of the `assets` command, as text. One that is not UTF-8 is an
+/// error that shows it.
+pub fn words(args: impl Iterator<Item = OsString>) -> Result<Vec<String>, String> {
+    args.map(|arg| arg.into_string().map_err(|arg| format!("{}: this argument is not UTF-8", arg.to_string_lossy()))).collect()
 }
 
 /// Whether `path` names a file inside a folder that needs no escaping in a
@@ -145,6 +156,16 @@ impl Manifest {
     /// Every name and its hashed path, in order of the names.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.names.iter().map(|(name, hashed)| (name.as_str(), hashed.as_str()))
+    }
+
+    /// Writes one line for each file: its name and its hashed path. A reader
+    /// that has gone, such as `head` when it has its lines, has what it
+    /// wanted: that is no error.
+    pub fn print(&self, out: &mut impl Write) -> io::Result<()> {
+        match self.iter().try_for_each(|(name, hashed)| writeln!(out, "{name} {hashed}")).and_then(|()| out.flush()) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            written => written,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -332,20 +353,22 @@ fn percent_decoded(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// What a reference in a sheet points at.
+/// What a reference in a sheet or a page points at.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Target {
+pub enum Target {
     /// Not a file of the folder: empty, a fragment (`#id`), a path from the
     /// root of the site (`/x`), a network path (`//host/x`), or a URL with a
     /// scheme (`data:`, `https:`). Left as it is.
     Elsewhere,
-    /// The file at `path` in the folder, with the `?query` or `#fragment`
+    /// What is at `path` in the folder, a folder if it ends in `/`, with the `?query` or `#fragment`
     /// that followed it.
     File { path: String, rest: String },
 }
 
-/// What `reference`, found in the sheet at `sheet`, points at.
-fn target(sheet: &str, reference: &str) -> Result<Target, AssetError> {
+/// What `reference`, found in the sheet at `sheet`, points at: `.` and `..`
+/// are followed and each `%XX` is decoded, as a browser and a server do. A
+/// page has the same rules, with its own path for `sheet`.
+pub fn target(sheet: &str, reference: &str) -> Result<Target, AssetError> {
     if reference.is_empty() || reference.starts_with(['#', '/']) || has_scheme(reference) {
         return Ok(Target::Elsewhere);
     }
@@ -369,6 +392,10 @@ fn target(sheet: &str, reference: &str) -> Result<Target, AssetError> {
             }
             name => names.push(name),
         }
+    }
+    // A last `.` or `..` names a folder, and a browser asks for it with a `/` at its end.
+    if matches!(path.rsplit('/').next(), Some("." | "..")) {
+        names.push("");
     }
     Ok(Target::File { path: names.join("/"), rest: rest.to_owned() })
 }
@@ -579,8 +606,9 @@ fn visit(
 }
 
 /// Write `bytes` to `name` below `output`.
-fn put(output: &Path, name: &str, bytes: &[u8]) -> Result<(), AssetError> {
-    place::write(output, Path::new(name), bytes).map_err(|e| AssetError::Write { path: output.join(name), error: e.to_string() })
+fn put(output: &Place, name: &str, bytes: &[u8]) -> Result<(), AssetError> {
+    place::write(output, Path::new(name), bytes)
+        .map_err(|e| AssetError::Write { path: output.path().join(name), error: e.to_string() })
 }
 
 /// Copy every file under `source` into `output` under its hashed name, with
@@ -593,17 +621,33 @@ pub fn build(source: &Path, output: &Path) -> Result<Manifest, AssetError> {
 
 /// `build`, and what `options` asks for too.
 pub fn build_with(source: &Path, output: &Path, options: Options) -> Result<Manifest, AssetError> {
-    let read = |path: &Path| {
-        let path = path.to_path_buf();
-        move |e: std::io::Error| AssetError::Read { path: path.display().to_string(), error: e.to_string() }
-    };
-    let named = std::path::absolute(source).map_err(read(source))?;
-    let source = fs::canonicalize(source).map_err(read(source))?;
-    place::no_link(named.parent().unwrap_or(&named), output)
-        .and_then(|()| fs::create_dir_all(output))
+    let (project, source) =
+        places(source).map_err(|e| AssetError::Read { path: source.display().to_string(), error: e.to_string() })?;
+    let output = place::no_link(&project, output)
+        .and_then(place::make)
         .map_err(|e| AssetError::Write { path: output.to_path_buf(), error: e.to_string() })?;
-    let output = fs::canonicalize(output).map_err(read(output))?;
-    if source.starts_with(&output) || output.starts_with(&source) {
+    build_into(&source, &output, options)
+}
+
+/// The project, which is the folder that `source` is in, and the real place of `source`. The second is found by
+/// way of the first: to go to the project again would follow a link that has been put there since.
+fn places(source: &Path) -> std::io::Result<(Base, PathBuf)> {
+    let named = std::path::absolute(source)?;
+    if let (Some(above), Some(name)) = (named.parent(), named.file_name()) {
+        let project = Base::find(above)?;
+        let source = place::real(&project.path().join(name))?;
+        return Ok((project, source));
+    }
+    // With `..` at its end the path does not go through the folder that the source is in.
+    Ok((Base::find(&named.join(".."))?, place::real(&named)?))
+}
+
+/// `build_with` for a place that has been looked at already. To look at the way
+/// once more would follow a link that has been put there since.
+pub fn build_into(source: &Path, output: &Place, options: Options) -> Result<Manifest, AssetError> {
+    let source =
+        place::real(source).map_err(|e| AssetError::Read { path: source.display().to_string(), error: e.to_string() })?;
+    if source.starts_with(output.path()) || output.path().starts_with(&source) {
         return Err(AssetError::Overlap);
     }
     let mut files = gather(&source)?;
@@ -611,16 +655,38 @@ pub fn build_with(source: &Path, output: &Path, options: Options) -> Result<Mani
     files.extend(copies);
     let hashed = hash_all(&files, &options)?;
     for (hashed_path, bytes) in hashed.values() {
-        put(&output, hashed_path, bytes)?;
+        put(output, hashed_path, bytes)?;
     }
     let mut names: BTreeMap<String, String> = hashed.into_iter().map(|(name, (hashed, _))| (name, hashed)).collect();
     for (name, picture) in own {
         names.insert(name, names[&picture].clone());
     }
     let manifest = Manifest { names };
-    put(&output, MANIFEST, manifest.to_json().as_bytes())?;
+    put(output, MANIFEST, manifest.to_json().as_bytes())?;
     Ok(manifest)
 }
+
+impl std::fmt::Display for AssetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AssetError::BadPath { path } => write!(f, "{path}: a name that would need escaping in a URL"),
+            AssetError::LinkedFolder { path } => write!(f, "{path}: a folder reached through a link"),
+            AssetError::LinkedFile { path } => write!(f, "{path}: a link to a file"),
+            AssetError::Overlap => f.write_str("the output folder and the source folder overlap"),
+            AssetError::Read { path, error } => write!(f, "cannot read {path}: {error}"),
+            AssetError::Write { path, error } => write!(f, "cannot write {}: {error}", path.display()),
+            AssetError::Missing { sheet, reference } => write!(f, "{sheet}: names {reference}, which is not there"),
+            AssetError::Outside { sheet, reference } => write!(f, "{sheet}: names {reference}, which is above the folder"),
+            AssetError::BadReference { sheet, reference } => write!(f, "{sheet}: {reference} has a bad percent escape"),
+            AssetError::Circle { sheets } => write!(f, "style sheets name each other in a circle: {}", sheets.join(", ")),
+            AssetError::BadManifest { reason } => write!(f, "bad manifest: {reason}"),
+            AssetError::Image { path, reason } => write!(f, "{path}: damaged image: {reason}"),
+            AssetError::Clash { path } => write!(f, "{path}: the name of a picture at a width is taken"),
+        }
+    }
+}
+
+impl std::error::Error for AssetError {}
 
 #[cfg(test)]
 mod tests;

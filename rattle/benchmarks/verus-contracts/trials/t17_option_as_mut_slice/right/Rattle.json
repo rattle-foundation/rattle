@@ -1,0 +1,12 @@
+{
+  "name": "t17_option_as_mut_slice_right",
+  "version": "0.1.0",
+  "crates": {
+    "t17_option_as_mut_slice_right": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

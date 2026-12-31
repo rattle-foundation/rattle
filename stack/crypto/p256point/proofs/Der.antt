@@ -1,0 +1,704 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The DER form of a signature (src/der.rt).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Der ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.p256point.crate.needs use
+    der-push_integer-returns-goal, der-push_integer-zeros-preserved-goal, der-read_der-returns-clause-complete-goal, der-read_der-returns-clause-sound-goal,
+    der-read_der-returns-then-end-len-clause-complete-goal,
+    der-read_integer-returns-clause-complete-goal, der-read_integer-returns-clause-sound-goal,
+    der-read_integer-returns-then-der-ge128-clause-complete-goal,
+    der-read_integer-returns-then-der-lt128-clause-complete-goal,
+    der-read_integer-returns-then-sub-gt32-clause-complete-goal,
+    der-read_integer-returns-then-der-ne2-clause-complete-goal,
+    der-read_integer-returns-then-sub-len-clause-complete-goal,
+    der-write_der-returns-goal
+from Rattle.p256point.specs use der, der_int, padded, strip
+from RattleGenerated.Prelude use Bool, Some, false, leb, true
+from Prim.Native.Nat use suc, zero, ℕ, min, ◌%◌, ◌≤◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from native.List use drop, drop-drop, drop-take, get_elem?, get_or, length, length-append, length-drop, length-eq-zero_iff,
+    length-take, replicate, take, take-append-drop
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Bool use cond
+from native.Nat use suc_inj
+from Rattle.core.specs.Sequences.Slice use between
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The byte at n, then the rest.
+drop-head : (l : List ℕ) (n t : ℕ) → get_elem? l n ≡ Some t → drop n l ≡ t ∷ drop (suc n) l
+drop-head [] n t found = absurd (grind only found)
+drop-head (u ∷ l) zero t found = let same : u ≡ t = grind only found in ap (λ a. a ∷ l) same
+drop-head (u ∷ l) (suc n) t found = drop-head l n t found
+
+strip-zero : (l : List ℕ) → (length l ≡ 0 → ⊥) → strip (0 ∷ l) ≡ strip l
+unfolding strip
+strip-zero [] some-left = absurd (some-left refl)
+strip-zero (u ∷ l) some-left = refl
+
+strip-stop : (t : ℕ) (rest : List ℕ) → (rest ≡ []) ⊎ (t ≡ 0 → ⊥) → strip (t ∷ rest) ≡ t ∷ rest
+unfolding strip
+strip-stop t [] why = refl
+strip-stop zero (u ∷ rest) why = elim why [ inl none ↦ absurd (grind only none) | inr other ↦ absurd (other refl) ]
+strip-stop (suc t) (u ∷ rest) why = refl
+
+strip-shorter : (l : List ℕ) → length (strip l) ≤ length l
+unfolding strip
+strip-shorter [] = omega
+strip-shorter (t ∷ []) = omega
+strip-shorter (zero ∷ u ∷ rest) =
+    let shorter = strip-shorter (u ∷ rest) in omega only (shorter)
+strip-shorter (suc t ∷ u ∷ rest) = omega
+
+length-zeros : (k : ℕ) → length {A = ℕ} (replicate k 0) ≡ k
+unfolding replicate
+length-zeros zero = refl
+length-zeros (suc k) = ap suc (length-zeros k)
+
+int-short : (x : List ℕ) → length x ≡ 32 → length (der_int x) ≤ 35
+int-short x size =
+    let k = min (get_or (strip x) 0 0 / 128) 1 in
+    let a = length-append (replicate k 0) (strip x) in
+    let b = length-zeros k in
+    let c = strip-shorter x in
+    let one : k ≤ 1 = omega in
+    let whole : length (der_int x) ≡ suc (suc (length (replicate k 0 ++ strip x))) = refl in
+    omega only (whole, a, b, c, one, size)
+
+top-bit : (p : Bool) (v : ℕ) → p ≡ leb 128 v → v < 256 → min (v / 128) 1 ≡ cond p 1 0
+top-bit true v is byte = let big : 128 ≤ v = grind only (is) in omega only (big, byte)
+top-bit false v is byte = let low : v < 128 = grind only (is) in omega only (low)
+
+cond-small : (p : Bool) → cond p 1 0 < 2
+cond-small true = omega
+cond-small false = omega
+
+glue : (o : List ℕ) (t l : ℕ) (r d : List ℕ) → (((o ++ t ∷ []) ++ l ∷ []) ++ r) ++ d ≡ o ++ t ∷ l ∷ (r ++ d)
+glue [] t l r d = refl
+glue (a ∷ o) t l r d = ap (λ u. a ∷ u) (glue o t l r d)
+
+pub der-push_integer-zeros-preserved {𝓁} : der-push_integer-zeros-preserved-goal {𝓁}
+der-push_integer-zeros-preserved known =
+    let n = known.zeros.from in
+    let v = known.args.x.now in
+    let zero : get_elem? v n ≡ Some 0 = known.element-x.is ∙ ap Some known.if-x-eq0.is in
+    let next = drop-head v n 0 zero in
+    let inv = known.zeros.invariant in
+    let more : length (drop (suc n) v) ≡ 0 → ⊥ = λ none.
+      let len = length-drop (suc n) v in
+      let no : ⊥ = omega only (none, len, known.ranges.x-length, known.if-from-lt31.is) in
+      absurd no in
+    let step : strip (drop n v) ≡ strip (drop (suc n) v) = ap strip next ∙ strip-zero (drop (suc n) v) more in
+    let grown : known.from.result ≡ suc n = omega only (known.from.is) in
+    (omega only (known.from.is, known.if-from-lt31.is),
+     ap (λ m. strip (drop m v)) grown ∙ sym step ∙ inv.1)
+
+pub der-push_integer-returns {𝓁} : der-push_integer-returns-goal {𝓁}
+unfolding replicate
+der-push_integer-returns known =
+    let n = known.zeros.from in
+    let x = known.args.x.now in
+    let v = known.element-x.value in
+    let digits = drop n x in
+    let shape : digits ≡ v ∷ drop (suc n) x = drop-head x n v known.element-x.is in
+    let inv = known.zeros.invariant in
+    let last : (drop (suc n) x ≡ []) ⊎ (v ≡ 0 → ⊥) =
+      elim known.not-then-from-lt31.branch [
+        inl way ↦
+          let len = length-drop (suc n) x in
+          let none : length (drop (suc n) x) ≡ 0 = omega only (len, known.ranges.x-length, way.if-from-lt31.is, inv.0) in
+          inl ((length-eq-zero_iff (drop (suc n) x)).0 none)
+      | inr way ↦
+          let same : way.element-x.value ≡ v = grind only (way.element-x.is, known.element-x.is) in
+          inr (λ zero. way.if-x-eq0.is (same ∙ zero))
+      ] in
+    let stripped : strip x ≡ digits =
+      sym inv.1 ∙ ap strip shape ∙ strip-stop v (drop (suc n) x) last ∙ sym shape in
+    let p = known.pad.result in
+    let bit : min (v / 128) 1 ≡ cond p 1 0 = top-bit p v known.pad.is known.ranges-x.value in
+    let front = replicate (cond p 1 0) 0 in
+    let padded-is : padded (strip x) ≡ front ++ digits =
+      ap padded stripped ∙ ap (λ u. replicate (min (get_or u 0 0 / 128) 1) 0 ++ digits) shape
+      ∙ ap (λ k. replicate k 0 ++ digits) bit in
+    let size : length (padded (strip x)) ≡ (32 - n + cond p 1 0) % 256 =
+      let l1 = length-append front digits in
+      let l2 = length-zeros (cond p 1 0) in
+      let l3 = length-drop n x in
+      let small : cond p 1 0 < 2 = cond-small p in
+      ap length padded-is ∙ omega only (l1, l2, l3, small, known.ranges.x-length, inv.0) in
+    let head : known.borrow-push-2.new ≡ (known.args.out.old ++ 2 ∷ []) ++ (32 - n + cond p 1 0) % 256 ∷ [] =
+      known.push-2.ensures.value ∙ ap (λ u. u ++ (32 - n + cond p 1 0) % 256 ∷ []) known.push.ensures.value in
+    let middle : known.if-pad.out ≡ known.borrow-push-2.new ++ front =
+      elim known.if-pad.branch [
+        inl way ↦
+          way.out-is ∙ way.push-then-pad.ensures.value
+          ∙ ap (λ k. known.borrow-push-2.new ++ replicate (cond k 1 0) 0) (sym way.if-pad.is)
+      | inr way ↦
+          way.out-is ∙ sym (append-nil known.borrow-push-2.new)
+          ∙ ap (λ k. known.borrow-push-2.new ++ replicate (cond k 1 0) 0) (sym way.if-pad.is)
+      ] in
+    let whole : known.args.out.new ≡ known.if-pad.out ++ digits =
+      equal_appends known.extend_from_slice.ensures.value ∙ ap (λ u. known.if-pad.out ++ u) known.checked_subslice.ensures.picks in
+    whole ∙ ap (λ u. u ++ digits) (middle ∙ ap (λ u. u ++ front) head)
+    ∙ glue known.args.out.old 2 ((32 - n + cond p 1 0) % 256) front digits
+    ∙ ap₂ (λ l body. known.args.out.old ++ 2 ∷ l ∷ body) (sym size) (sym padded-is)
+
+pub der-write_der-returns {𝓁} : der-write_der-returns-goal {𝓁}
+der-write_der-returns known =
+    let r = known.args.r.now in
+    let t = known.args.s.now in
+    let both = der_int r ++ der_int t in
+    let inner : known.borrow-push_integer-2.new ≡ both =
+      known.push_integer-2.ensures.value
+      ∙ ap (λ u. u ++ der_int t) (known.push_integer.ensures.value ∙ ap (λ u. u ++ der_int r) known.new-inner.ensures.value) in
+    let small : length both % 256 ≡ length both =
+      let a = length-append (der_int r) (der_int t) in
+      let b = int-short r known.ranges.r-length in
+      let c = int-short t known.ranges.s-length in
+      omega only (a, b, c) in
+    let size : known.len.result % 256 ≡ length both =
+      ap (λ u. u % 256) (known.len.ensures.value ∙ ap length inner) ∙ small in
+    let head : known.borrow-push-2.new ≡ (48 ∷ []) ++ length both ∷ [] =
+      known.push-2.ensures.value
+      ∙ ap₂ (λ u l. u ++ l ∷ []) (known.push.ensures.value ∙ ap (λ u. u ++ 48 ∷ []) known.new-out.ensures.value) size in
+    equal_appends known.extend_from_slice.ensures.value ∙ ap₂ ◌++◌ head (known.deref.ensures.value ∙ inner)
+
+-- ---- reading
+
+rep-snoc : (n : ℕ) → replicate {A = ℕ} n 0 ++ 0 ∷ [] ≡ replicate (suc n) 0
+unfolding replicate
+rep-snoc zero = refl
+rep-snoc (suc n) = ap (λ u. 0 ∷ u) (rep-snoc n)
+
+strip-zeros : (n : ℕ) (l : List ℕ) → (length l ≡ 0 → ⊥) → strip (replicate n 0 ++ l) ≡ strip l
+unfolding replicate
+strip-zeros zero l some-left = refl
+strip-zeros (suc n) l some-left =
+    let rest = replicate n 0 ++ l in
+    let more : length rest ≡ 0 → ⊥ = λ none.
+      let a = length-append (replicate n 0) l in
+      some-left (omega only (a, none)) in
+    strip-zero rest more ∙ strip-zeros n l some-left
+
+-- What `strip` leaves of a number's bytes, and what it took away.
+Stripped : List ℕ → Type 0
+Stripped x =
+    (h : ℕ) × (u : List ℕ) × (strip x ≡ h ∷ u) × (x ≡ replicate (length x - suc (length u)) 0 ++ h ∷ u)
+    × (suc (length u) ≤ length x) × ((u ≡ []) ⊎ (h ≡ 0 → ⊥))
+
+strip-shape : (x : List ℕ) → 1 ≤ length x → Stripped x
+unfolding Stripped strip replicate
+strip-shape [] some-left = let no : ⊥ = omega in absurd no
+strip-shape (t ∷ []) some-left = (t, [], refl, refl, omega, inl refl)
+strip-shape (zero ∷ a ∷ rest) some-left =
+    let inner : Stripped (a ∷ rest) = strip-shape (a ∷ rest) (omega) in
+    let h = inner.0 in
+    let u = inner.1 in
+    let fits = inner.4 in
+    let k = length (a ∷ rest) - suc (length u) in
+    let more : suc k ≡ length (zero ∷ a ∷ rest) - suc (length u) = omega only (fits) in
+    (h, u, inner.2,
+     ap (λ l. 0 ∷ l) inner.3 ∙ ap (λ n. replicate n 0 ++ h ∷ u) more,
+     omega only (fits), inner.5)
+strip-shape (suc t ∷ a ∷ rest) some-left =
+    let none : length (suc t ∷ a ∷ rest) - suc (length (a ∷ rest)) ≡ 0 = omega in
+    (suc t, a ∷ rest, refl, sym (ap (λ n. replicate n 0 ++ suc t ∷ a ∷ rest) none), omega,
+     inr (λ zero. let no : ⊥ = omega only (zero) in absurd no))
+
+-- The contents `c` of the INTEGER of the 32 bytes `x`, as a reader needs them.
+Shape : (x c : List ℕ) → Type 0
+Shape x c =
+    (t : ℕ) × (tail : List ℕ) × (c ≡ t ∷ tail) × (t < 128)
+    × (t ≡ 0 → (tail ≡ []) ⊎ ((n : ℕ) × (more : List ℕ) × (tail ≡ n ∷ more) × (128 ≤ n)))
+    × (t ≡ 0 → (length tail ≤ 32) × (x ≡ replicate (32 - length tail) 0 ++ tail))
+    × ((t ≡ 0 → ⊥) → (length c ≤ 32) × (x ≡ replicate (32 - length c) 0 ++ c))
+
+shape-high : (x u : List ℕ) (h : ℕ) → 128 ≤ h → suc (length u) ≤ 32
+    → x ≡ replicate (32 - suc (length u)) 0 ++ h ∷ u → Shape x (0 ∷ h ∷ u)
+unfolding Shape
+shape-high x u h high fits whole =
+    (0, h ∷ u, refl, omega, λ _. inr (h, u, refl, high), λ _. (omega only (fits), whole),
+     λ other. absurd (other refl))
+
+shape-low : (x u : List ℕ) (h : ℕ) → h < 128 → length x ≡ 32 → suc (length u) ≤ 32
+    → x ≡ replicate (32 - suc (length u)) 0 ++ h ∷ u → (u ≡ []) ⊎ (h ≡ 0 → ⊥) → Shape x (h ∷ u)
+unfolding Shape
+shape-low x u zero low size fits whole last =
+    elim last [
+      inl none ↦
+        let all : x ≡ replicate 32 0 =
+          whole ∙ ap (λ v. replicate (32 - suc (length v)) 0 ++ 0 ∷ v) none ∙ rep-snoc 31 in
+        (0, u, refl, low, λ _. inl none,
+         λ _. (omega only (fits),
+               all ∙ sym (append-nil (replicate 32 0)) ∙ ap (λ v. replicate (32 - length v) 0 ++ v) (sym none)),
+         λ other. absurd (other refl))
+    | inr other ↦ absurd (other refl)
+    ]
+shape-low x u (suc h) low size fits whole last =
+    (suc h, u, refl, low,
+     λ zero. let no : ⊥ = omega only (zero) in absurd no,
+     λ zero. let no : ⊥ = omega only (zero) in absurd no,
+     λ _. (omega only (fits), whole))
+
+one-zero : (x u : List ℕ) (h : ℕ) → 128 ≤ h → suc (length u) ≤ 32
+    → x ≡ replicate (32 - suc (length u)) 0 ++ h ∷ u → Shape x (replicate 1 0 ++ h ∷ u)
+unfolding replicate
+one-zero x u h high fits whole = shape-high x u h high fits whole
+
+no-zero : (x u : List ℕ) (h : ℕ) → Shape x (h ∷ u) → Shape x (replicate 0 0 ++ h ∷ u)
+unfolding replicate
+no-zero x u h c = c
+
+contents-shape : (x : List ℕ) → length x ≡ 32 → Shape x (padded (strip x))
+unfolding Stripped
+contents-shape x size =
+    let st : Stripped x = strip-shape x (omega only (size)) in
+    let h = st.0 in
+    let u = st.1 in
+    let fits : suc (length u) ≤ 32 = omega only (st.4, size) in
+    let whole : x ≡ replicate (32 - suc (length u)) 0 ++ h ∷ u =
+      st.3 ∙ ap (λ n. replicate (n - suc (length u)) 0 ++ h ∷ u) size in
+    let cases : (128 ≤ h) ⊎ (h < 128) = omega in
+    let c : Shape x (padded (h ∷ u)) =
+      elim cases [
+        inl high ↦
+          let one : min (h / 128) 1 ≡ 1 = omega only (high) in
+          subst (λ k. Shape x (replicate k 0 ++ h ∷ u)) (sym one) (one-zero x u h high fits whole)
+      | inr low ↦
+          let none : min (h / 128) 1 ≡ 0 = omega only (low) in
+          subst (λ k. Shape x (replicate k 0 ++ h ∷ u)) (sym none)
+            (no-zero x u h (shape-low x u h low size fits whole st.5))
+      ] in
+    subst (λ l. Shape x (padded l)) (sym st.2) c
+
+-- The byte at `n` and what is behind it, from the list from `n` on.
+uncons : (l : List ℕ) (n t : ℕ) (r : List ℕ) → drop n l ≡ t ∷ r → (get_elem? l n ≡ Some t) × (drop (suc n) l ≡ r)
+uncons [] zero t r e = absurd (grind only e)
+uncons [] (suc n) t r e = absurd (grind only e)
+uncons (u ∷ l) zero t r e = (grind only e, grind only e)
+uncons (u ∷ l) (suc n) t r e = uncons l n t r e
+
+-- Where the bytes of an INTEGER of `x` stand.
+Here : (der : List ℕ) (pos : ℕ) (c rest : List ℕ) → Type 0
+Here der pos c rest =
+    (get_elem? der pos ≡ Some 2) × (get_elem? der (pos + 1) ≡ Some (length c)) × (drop (pos + 2) der ≡ c ++ rest)
+    × (length der ≡ pos + 2 + length c + length rest)
+
+here : (der : List ℕ) (pos : ℕ) (x rest : List ℕ) → pos ≤ length der → drop pos der ≡ der_int x ++ rest
+    → Here der pos (padded (strip x)) rest
+unfolding Here
+here der pos x rest inside e =
+    let c = padded (strip x) in
+    let first = uncons der pos 2 (length c ∷ c ++ rest) e in
+    let second = uncons der (suc pos) (length c) (c ++ rest) first.1 in
+    let a : length (drop pos der) ≡ length der - pos = length-drop pos der in
+    let b : length (drop pos der) ≡ suc (suc (length (c ++ rest))) = ap length e in
+    let d = length-append c rest in
+    let p1 : pos + 1 ≡ suc pos = omega in
+    let p2 : pos + 2 ≡ suc (suc pos) = omega in
+    (first.0,
+     ap (get_elem? der) p1 ∙ second.0,
+     ap (λ n. drop n der) p2 ∙ second.1,
+     omega only (a, b, d, inside))
+
+take-zeros : (m n : ℕ) → m ≤ n → take {A = ℕ} m (replicate n 0) ≡ replicate m 0
+unfolding replicate
+take-zeros zero n le = refl
+take-zeros (suc m) zero le = let no : ⊥ = omega in absurd no
+take-zeros (suc m) (suc n) le = ap (λ l. 0 ∷ l) (take-zeros m n (omega only (le)))
+
+take-front : (a b : List ℕ) (n : ℕ) → length a ≡ n → take n (a ++ b) ≡ a
+take-front [] b zero len = refl
+take-front [] b (suc n) len = let no : ⊥ = omega in absurd no
+take-front (x ∷ a) b zero len = let no : ⊥ = omega in absurd no
+take-front (x ∷ a) b (suc n) len = ap (λ l. x ∷ l) (take-front a b n (suc_inj len))
+
+-- The 32 bytes that a reader makes of the digits it finds.
+wide : List ℕ → List ℕ
+wide digits = replicate (32 - length digits) 0 ++ digits
+
+without : (l : List ℕ) → replicate 0 0 ++ l ≡ l
+unfolding replicate
+without l = refl
+
+with-zero : (l : List ℕ) → replicate 1 0 ++ l ≡ 0 ∷ l
+unfolding replicate
+with-zero l = refl
+
+canonical-nonzero : (t : ℕ) (more : List ℕ) → t < 128 → (t ≡ 0 → ⊥) → padded (strip (wide (t ∷ more))) ≡ t ∷ more
+unfolding wide
+canonical-nonzero t more low other =
+    let digits = t ∷ more in
+    let size : length digits ≡ 0 → ⊥ = λ none. let no : ⊥ = omega only (none) in absurd no in
+    let stripped : strip (wide digits) ≡ digits =
+      strip-zeros (32 - length digits) digits size ∙ strip-stop t more (inr other) in
+    let none : min (t / 128) 1 ≡ 0 = omega only (low) in
+    ap padded stripped ∙ ap (λ k. replicate k 0 ++ digits) none ∙ without digits
+
+canonical-zero : padded (strip (wide [])) ≡ 0 ∷ []
+unfolding wide
+canonical-zero =
+    let size : length {A = ℕ} (0 ∷ []) ≡ 0 → ⊥ = λ none. let no : ⊥ = omega only (none) in absurd no in
+    let all : wide [] ≡ replicate 31 0 ++ 0 ∷ [] = append-nil (replicate 32 0) ∙ sym (rep-snoc 31) in
+    let stripped : strip (wide []) ≡ 0 ∷ [] =
+      ap strip all ∙ strip-zeros 31 (0 ∷ []) size ∙ strip-stop 0 [] (inl refl) in
+    ap padded stripped ∙ without (0 ∷ [])
+
+canonical-high : (n : ℕ) (more : List ℕ) → 128 ≤ n → padded (strip (wide (n ∷ more))) ≡ 0 ∷ n ∷ more
+unfolding wide
+canonical-high n more high =
+    let digits = n ∷ more in
+    let size : length digits ≡ 0 → ⊥ = λ none. let no : ⊥ = omega only (none) in absurd no in
+    let other : n ≡ 0 → ⊥ = λ zero. let no : ⊥ = omega only (zero, high) in absurd no in
+    let stripped : strip (wide digits) ≡ digits =
+      strip-zeros (32 - length digits) digits size ∙ strip-stop n more (inr other) in
+    let one : min (n / 128) 1 ≡ 1 = omega only (high) in
+    ap padded stripped ∙ ap (λ k. replicate k 0 ++ digits) one ∙ with-zero digits
+
+pub der-read_integer-returns-then-der-ne2-clause-complete {𝓁} : der-read_integer-returns-then-der-ne2-clause-complete-goal {𝓁}
+unfolding Here
+der-read_integer-returns-then-der-ne2-clause-complete known = λ x rest size e.
+    let f : Here known.args.der.now known.args.pos (padded (strip x)) rest =
+      here known.args.der.now known.args.pos x rest known.requires.at e in
+    let no : ⊥ = elim known.after-if-sub-lt2-2.branch [
+      inl way ↦ omega only (way.if-sub-lt2.is, known.len.ensures.value, f.3)
+    | inr way ↦
+        way.if-der-ne2.is (grind only (way.element-der.is, f.0))
+    ] in
+    absurd no
+
+pub der-read_integer-returns-then-sub-len-clause-complete {𝓁} : der-read_integer-returns-then-sub-len-clause-complete-goal {𝓁}
+unfolding Here Shape
+der-read_integer-returns-then-sub-len-clause-complete known = λ x rest size e.
+    let c = padded (strip x) in
+    let f : Here known.args.der.now known.args.pos c rest =
+      here known.args.der.now known.args.pos x rest known.requires.at e in
+    let sh : Shape x c = contents-shape x size in
+    let one : length c ≡ suc (length sh.1) = ap length sh.2 in
+    let len : known.element-der-2.value ≡ length c = grind only (known.element-der-2.is, f.1) in
+    let no : ⊥ = elim known.after-if-len-lt1-2.branch [
+      inl way ↦ omega only (way.if-len-lt1.is, known.len-2.is, len, one)
+    | inr way ↦
+        omega only (way.if-sub-len.is, known.len-2.is, len, way.len-else-len-lt1.ensures.value, f.3)
+    ] in
+    absurd no
+
+pub der-read_integer-returns-then-der-ge128-clause-complete {𝓁} : der-read_integer-returns-then-der-ge128-clause-complete-goal {𝓁}
+unfolding Here Shape
+der-read_integer-returns-then-der-ge128-clause-complete known = λ x rest size e.
+    let c = padded (strip x) in
+    let f : Here known.args.der.now known.args.pos c rest =
+      here known.args.der.now known.args.pos x rest known.requires.at e in
+    let sh : Shape x c = contents-shape x size in
+    let at : drop (known.args.pos + 2) known.args.der.now ≡ sh.0 ∷ sh.1 ++ rest =
+      f.2 ∙ ap (λ l. l ++ rest) sh.2 in
+    let head = uncons known.args.der.now (known.args.pos + 2) sh.0 (sh.1 ++ rest) at in
+    let same : known.element-der-3.value ≡ sh.0 =
+      grind only (known.element-der-3.is, known.start.is, head.0) in
+    let no : ⊥ = omega only (same, sh.3, known.if-der-ge128.is) in
+    absurd no
+
+-- The digits between `from` and `end`, when `body` starts at `start`.
+digits-all : (der : List ℕ) (start from end : ℕ) (body rest : List ℕ) → drop start der ≡ body ++ rest
+    → from ≡ start → end ≡ start + length body → between der from end ≡ body
+unfolding between
+digits-all der start from end body rest at first last =
+    let size : end - from ≡ length body = omega only (first, last) in
+    let shift : drop from der ≡ body ++ rest = ap (λ n. drop n der) first ∙ at in
+    drop-take from end der ∙ ap (take (end - from)) shift ∙ take-front body rest (end - from) (sym size)
+
+digits-tail : (der : List ℕ) (start from end t : ℕ) (more rest : List ℕ) → drop start der ≡ (t ∷ more) ++ rest
+    → from ≡ suc start → end ≡ start + suc (length more) → between der from end ≡ more
+unfolding between
+digits-tail der start from end t more rest at first last =
+    let size : end - from ≡ length more = omega only (first, last) in
+    let behind : drop (suc start) der ≡ more ++ rest = (uncons der start t (more ++ rest) at).1 in
+    let shift : drop from der ≡ more ++ rest = ap (λ n. drop n der) first ∙ behind in
+    drop-take from end der ∙ ap (take (end - from)) shift ∙ take-front more rest (end - from) (sym size)
+
+-- What the two writes into the array of zeros leave.
+filled : (out new digits : List ℕ) (k : ℕ) → out ≡ take (32 - k) (replicate 32 0) ++ new → new ≡ digits
+    → length digits ≡ k → out ≡ wide digits
+unfolding wide
+filled out new digits k written same size =
+    let le : 32 - k ≤ 32 = omega in
+    let n : 32 - k ≡ 32 - length digits = ap (λ m. 32 - m) (sym size) in
+    written ∙ ap₂ ◌++◌ (take-zeros (32 - k) 32 le ∙ ap (λ m. replicate m 0) n) same
+
+pub der-read_integer-returns-then-der-lt128-clause-complete {𝓁} : der-read_integer-returns-then-der-lt128-clause-complete-goal {𝓁}
+unfolding Here Shape
+der-read_integer-returns-then-der-lt128-clause-complete known = λ x rest size e.
+    let c = padded (strip x) in
+    let f : Here known.args.der.now known.args.pos c rest =
+      here known.args.der.now known.args.pos x rest known.requires.at e in
+    let sh : Shape x c = contents-shape x size in
+    let t = sh.0 in
+    let tail = sh.1 in
+    let at : drop (known.args.pos + 2) known.args.der.now ≡ t ∷ tail ++ rest = f.2 ∙ ap (λ l. l ++ rest) sh.2 in
+    let head = uncons known.args.der.now (known.args.pos + 2) t (tail ++ rest) at in
+    let zero : t ≡ 0 = grind only (known.element-der-3.is, known.start.is, head.0, known.if-der-eq0.is) in
+    let len : known.element-der-2.value ≡ length c = grind only (known.element-der-2.is, f.1) in
+    let many : length c ≡ suc (length tail) = ap length sh.2 in
+    let no : ⊥ = elim (sh.4 zero) [
+      inl none ↦
+        let empty : length tail ≡ 0 = ap length none in
+        omega only (empty, many, len, known.len-2.is, known.if-len-gt1.is)
+    | inr two ↦
+        let n = two.0 in
+        let more = two.1 in
+        let next : drop (suc (known.args.pos + 2)) known.args.der.now ≡ n ∷ more ++ rest =
+          head.1 ∙ ap (λ l. l ++ rest) two.2 in
+        let second = uncons known.args.der.now (suc (known.args.pos + 2)) n (more ++ rest) next in
+        let where-is : known.start.result + 1 ≡ suc (known.args.pos + 2) = omega only (known.start.is) in
+        let same : known.element-der-4.value ≡ n =
+          grind only (known.element-der-4.is, where-is, second.0) in
+        omega only (same, two.3, known.if-der-lt128.is)
+    ] in
+    absurd no
+
+pub der-read_integer-returns-then-sub-gt32-clause-complete {𝓁} : der-read_integer-returns-then-sub-gt32-clause-complete-goal {𝓁}
+unfolding Here Shape
+der-read_integer-returns-then-sub-gt32-clause-complete known = λ x rest size e.
+    let c = padded (strip x) in
+    let f : Here known.args.der.now known.args.pos c rest =
+      here known.args.der.now known.args.pos x rest known.requires.at e in
+    let sh : Shape x c = contents-shape x size in
+    let t = sh.0 in
+    let tail = sh.1 in
+    let at : drop (known.args.pos + 2) known.args.der.now ≡ t ∷ tail ++ rest = f.2 ∙ ap (λ l. l ++ rest) sh.2 in
+    let head = uncons known.args.der.now (known.args.pos + 2) t (tail ++ rest) at in
+    let same : known.element-der-3.value ≡ t = grind only (known.element-der-3.is, known.start.is, head.0) in
+    let len : known.element-der-2.value ≡ length c = grind only (known.element-der-2.is, f.1) in
+    let many : length c ≡ suc (length tail) = ap length sh.2 in
+    let no : ⊥ = elim known.if-der-eq0-2.branch [
+      inl way ↦
+        let zero : t ≡ 0 = sym same ∙ way.if-der-eq0-2.is in
+        omega only (way.from-is, way.from.is, known.end.is, known.len-2.is, len, many, (sh.5 zero).0,
+          known.if-sub-gt32.is)
+    | inr way ↦
+        let other : t ≡ 0 → ⊥ = λ zero. way.if-der-eq0-2.is (same ∙ zero) in
+        omega only (way.from-is, known.end.is, known.len-2.is, len, (sh.6 other).0, known.if-sub-gt32.is)
+    ] in
+    absurd no
+
+pub der-read_integer-returns-clause-complete {𝓁} : der-read_integer-returns-clause-complete-goal {𝓁}
+unfolding Here Shape wide replicate
+der-read_integer-returns-clause-complete known = λ x rest size e.
+    let der = known.args.der.now in
+    let c = padded (strip x) in
+    let f : Here der known.args.pos c rest = here der known.args.pos x rest known.requires.at e in
+    let sh : Shape x c = contents-shape x size in
+    let t = sh.0 in
+    let tail = sh.1 in
+    let at : drop (known.args.pos + 2) der ≡ t ∷ tail ++ rest = f.2 ∙ ap (λ l. l ++ rest) sh.2 in
+    let head = uncons der (known.args.pos + 2) t (tail ++ rest) at in
+    let same : known.element-der-3.value ≡ t = grind only (known.element-der-3.is, known.start.is, head.0) in
+    let len : known.element-der-2.value ≡ length c = grind only (known.element-der-2.is, f.1) in
+    let many : length c ≡ suc (length tail) = ap length sh.2 in
+    let begin : drop known.start.result der ≡ t ∷ tail ++ rest = ap (λ n. drop n der) known.start.is ∙ at in
+    let last : known.end.result ≡ known.start.result + suc (length tail) =
+      omega only (known.end.is, known.len-2.is, len, many) in
+    let written : known.borrow-checked_subslice.new
+        ≡ take (32 - (known.end.result - known.if-der-eq0-2.from)) (replicate 32 0) ++ known.checked_subslice.result.new =
+      known.checked_subslice.ensures.picks.1 in
+    let copied : known.checked_subslice.result.new ≡ between der known.if-der-eq0-2.from known.end.result =
+      known.copy_from_slice.ensures.value ∙ known.checked_subslice-2.ensures.picks in
+    let out : known.borrow-checked_subslice.new ≡ x = elim known.if-der-eq0-2.branch [
+      inl way ↦
+        let zero : t ≡ 0 = sym same ∙ way.if-der-eq0-2.is in
+        let first : known.if-der-eq0-2.from ≡ suc known.start.result = omega only (way.from-is, way.from.is) in
+        let digits : between der known.if-der-eq0-2.from known.end.result ≡ tail =
+          digits-tail der known.start.result known.if-der-eq0-2.from known.end.result t tail rest begin first last in
+        let count : length tail ≡ known.end.result - known.if-der-eq0-2.from = omega only (first, last) in
+        let back : wide tail ≡ x = sym (sh.5 zero).1 in
+        filled _ _ tail _ written (copied ∙ digits) count ∙ back
+    | inr way ↦
+        let other : t ≡ 0 → ⊥ = λ zero. way.if-der-eq0-2.is (same ∙ zero) in
+        let first : known.if-der-eq0-2.from ≡ known.start.result = way.from-is in
+        let whole : known.end.result ≡ known.start.result + length (t ∷ tail) = last in
+        let digits : between der known.if-der-eq0-2.from known.end.result ≡ t ∷ tail =
+          digits-all der known.start.result known.if-der-eq0-2.from known.end.result (t ∷ tail) rest begin first whole in
+        let count : length (t ∷ tail) ≡ known.end.result - known.if-der-eq0-2.from = omega only (first, last) in
+        let back : wide (t ∷ tail) ≡ x =
+          ap wide (sym sh.2) ∙ sym (sh.6 other).1 in
+        filled _ _ (t ∷ tail) _ written (copied ∙ digits) count ∙ back
+    ] in
+    let next : known.end.result ≡ known.args.pos + suc (suc (length c)) =
+      omega only (known.end.is, known.start.is, known.len-2.is, len) in
+    (refl, out, next)
+
+-- A first byte of 0: the digits are behind it, and they are either none or start with a byte of 128 or more.
+zero-case : (t : ℕ) (more : List ℕ) → t ≡ 0 → ((n : ℕ) (m : List ℕ) → more ≡ n ∷ m → 128 ≤ n)
+    → padded (strip (wide more)) ≡ t ∷ more
+zero-case t [] isz high = canonical-zero ∙ ap (λ u. u ∷ []) (sym isz)
+zero-case t (n ∷ m) isz high = canonical-high n m (high n m refl) ∙ ap (λ u. u ∷ n ∷ m) (sym isz)
+
+pub der-read_integer-returns-clause-sound {𝓁} : der-read_integer-returns-clause-sound-goal {𝓁}
+der-read_integer-returns-clause-sound known = λ ok.
+    let der = known.args.der.now in
+    let pos = known.args.pos in
+    let start = known.start.result in
+    let len = known.len-2.result in
+    let t = known.element-der-3.value in
+    let mine : len ≤ length (drop (pos + 2) der) =
+      let a = length-drop (pos + 2) der in
+      omega only (a, known.if-sub-len.is, known.len-else-len-lt1.ensures.value) in
+    let body = take len (drop (pos + 2) der) in
+    let rest = drop len (drop (pos + 2) der) in
+    let split : drop (pos + 2) der ≡ body ++ rest = sym (take-append-drop len (drop (pos + 2) der)) in
+    let size : length body ≡ len =
+      let a = length-take len (drop (pos + 2) der) in
+      a ∙ omega only (mine) in
+    let at-start : drop start der ≡ body ++ rest = ap (λ n. drop n der) known.start.is ∙ split in
+    let m = len - 1 in
+    let shorter : len ≡ suc m = omega only (known.if-len-lt1.is) in
+    let more = take m (drop (suc start) der) in
+    let opened : drop start der ≡ t ∷ drop (suc start) der =
+      drop-head der start t known.element-der-3.is in
+    let shaped : body ≡ t ∷ more =
+      ap (take len) (sym (ap (λ n. drop n der) known.start.is) ∙ opened)
+      ∙ ap (λ n. take n (t ∷ drop (suc start) der)) shorter in
+    let many : len ≡ suc (length more) = sym size ∙ ap length shaped in
+    let begin : drop start der ≡ t ∷ more ++ rest = at-start ∙ ap (λ l. l ++ rest) shaped in
+    let last : known.end.result ≡ start + suc (length more) = omega only (known.end.is, many) in
+    let out = known.borrow-checked_subslice.new in
+    let written : out
+        ≡ take (32 - (known.end.result - known.if-der-eq0-2.from)) (replicate 32 0) ++ known.checked_subslice.result.new =
+      known.checked_subslice.ensures.picks.1 in
+    let copied : known.checked_subslice.result.new ≡ between der known.if-der-eq0-2.from known.end.result =
+      known.copy_from_slice.ensures.value ∙ known.checked_subslice-2.ensures.picks in
+    let canonical : padded (strip out) ≡ t ∷ more = elim known.if-der-eq0-2.branch [
+      inl way ↦
+        let zero : t ≡ 0 = way.if-der-eq0-2.is in
+        let first : known.if-der-eq0-2.from ≡ suc start = omega only (way.from-is, way.from.is) in
+        let digits : between der known.if-der-eq0-2.from known.end.result ≡ more =
+          digits-tail der start known.if-der-eq0-2.from known.end.result t more rest begin first last in
+        let count : length more ≡ known.end.result - known.if-der-eq0-2.from = omega only (first, last) in
+        let is-wide : out ≡ wide more = filled _ _ more _ written (copied ∙ digits) count in
+        let high : (n : ℕ) (m : List ℕ) → more ≡ n ∷ m → 128 ≤ n = λ n m is.
+          let count : len ≡ suc (suc (length m)) = many ∙ ap (λ l. suc (length l)) is in
+          elim known.not-then-der-eq0.branch [
+            inl other ↦
+              let no : ⊥ = other.if-der-eq0.is zero in absurd no
+          | inr (inl short) ↦
+              let no : ⊥ = omega only (short.if-len-gt1.is, count) in absurd no
+          | inr (inr long) ↦
+              let here : drop (suc start) der ≡ n ∷ m ++ rest =
+                (uncons der start t (more ++ rest) begin).1 ∙ ap (λ l. l ++ rest) is in
+              let second = uncons der (suc start) n (m ++ rest) here in
+              let p1 : start + 1 ≡ suc start = omega in
+              let same : long.element-der-4.value ≡ n =
+                grind only (long.element-der-4.is, p1, second.0) in
+              omega only (same, long.if-der-lt128.is)
+          ] in
+        let after : padded (strip (wide more)) ≡ t ∷ more = zero-case t more zero high in
+        ap (λ u. padded (strip u)) is-wide ∙ after
+    | inr way ↦
+        let first : known.if-der-eq0-2.from ≡ start = way.from-is in
+        let whole : known.end.result ≡ start + length (t ∷ more) = last in
+        let digits : between der known.if-der-eq0-2.from known.end.result ≡ t ∷ more =
+          digits-all der start known.if-der-eq0-2.from known.end.result (t ∷ more) rest begin first whole in
+        let count : length (t ∷ more) ≡ known.end.result - known.if-der-eq0-2.from = omega only (first, last) in
+        let is-wide : out ≡ wide (t ∷ more) = filled _ _ (t ∷ more) _ written (copied ∙ digits) count in
+        ap (λ u. padded (strip u)) is-wide ∙ canonical-nonzero t more known.if-der-ge128.is way.if-der-eq0-2.is
+    ] in
+    let bytes : drop pos der ≡ 2 ∷ len ∷ drop (pos + 2) der =
+      let two : known.element-der.value ≡ 2 = known.if-der-ne2.is in
+      let l : known.element-der-2.value ≡ len = sym known.len-2.is in
+      let p1 : suc pos ≡ pos + 1 = omega in
+      let p2 : suc (suc pos) ≡ pos + 2 = omega in
+      drop-head der pos 2 (known.element-der.is ∙ ap Some two)
+      ∙ ap (λ u. 2 ∷ u) (drop-head der (suc pos) len (ap (get_elem? der) p1 ∙ known.element-der-2.is ∙ ap Some l)
+          ∙ ap (λ n. len ∷ drop n der) p2) in
+    let behind : drop known.end.result der ≡ rest =
+      let n : known.end.result ≡ pos + 2 + len = omega only (known.end.is, known.start.is) in
+      ap (λ k. drop k der) n ∙ sym (drop-drop len (pos + 2) der) in
+    let written-as : der_int out ≡ 2 ∷ len ∷ body =
+      ap (λ u. 2 ∷ length u ∷ u) (canonical ∙ sym shaped) ∙ ap (λ n. 2 ∷ n ∷ body) size in
+    let first : drop pos der ≡ der_int out ++ drop known.end.result der =
+      bytes ∙ ap (λ u. 2 ∷ len ∷ u) split
+      ∙ sym (ap₂ ◌++◌ written-as behind) in
+    let total : length (der_int out) ≡ suc (suc len) = ap length written-as ∙ ap (λ n. suc (suc n)) size in
+    let second : known.end.result ≡ pos + length (der_int out) =
+      omega only (total, known.end.is, known.start.is) in
+    let third : known.end.result ≤ length der =
+      omega only (known.end.is, known.start.is, known.if-sub-len.is, known.len-else-len-lt1.ensures.value,
+        known.if-len-lt1.is, known.sub-else-len-lt1-2.passed) in
+    (first, second, third)
+
+drop-behind : (a b : List ℕ) → drop (length a) (a ++ b) ≡ b
+drop-behind [] b = refl
+drop-behind (x ∷ a) b = drop-behind a b
+
+-- What a reader of `specs.der r s` finds: the first INTEGER from 2, the second behind it, and then the end.
+Both : (bytes r s : List ℕ) → Type 0
+Both bytes r s =
+    (drop 2 bytes ≡ der_int r ++ der_int s) × (drop (2 + length (der_int r)) bytes ≡ der_int s ++ [])
+    × (length bytes ≡ 2 + length (der_int r) + length (der_int s))
+
+both : (bytes r s : List ℕ) → bytes ≡ der r s → Both bytes r s
+unfolding Both
+both bytes r s e =
+    let a = der_int r in
+    let b = der_int s in
+    let two : drop 2 bytes ≡ a ++ b = ap (drop 2) e in
+    let second : drop (2 + length a) bytes ≡ b ++ [] =
+      sym (drop-drop (length a) 2 bytes) ∙ ap (drop (length a)) two ∙ drop-behind a b ∙ sym (append-nil b) in
+    let count : length bytes ≡ suc (suc (length (a ++ b))) = ap length e in
+    let joined = length-append a b in
+    (two, second, omega only (count, joined))
+
+pub der-read_der-returns-then-end-len-clause-complete {𝓁} : der-read_der-returns-then-end-len-clause-complete-goal {𝓁}
+unfolding Both
+der-read_der-returns-then-end-len-clause-complete known = λ r t lr ls e.
+    let der = known.args.der.now in
+    let found : Both der r t = both der r t e in
+    let one = known.read_integer-first.ensures.complete r (der_int t) lr found.0 in
+    let next : known.read_integer-first.result.2 ≡ 2 + length (der_int r) = one.2 in
+    let behind : drop known.read_integer-first.result.2 der ≡ der_int t ++ [] = ap (λ n. drop n der) next ∙ found.1 in
+    let two = known.read_integer-second.ensures.complete t [] ls behind in
+    let no : ⊥ = elim known.after-if-not-second-2.branch [
+      inl way ↦ absurd (grind only (way.if-not-second.is, two.0))
+    | inr way ↦
+        way.if-end-len.is (two.2 ∙ omega only (next, found.2, way.len-else-not-second.ensures.value))
+    ] in
+    absurd no
+
+pub der-read_der-returns-clause-complete {𝓁} : der-read_der-returns-clause-complete-goal {𝓁}
+unfolding Both
+der-read_der-returns-clause-complete known = λ r t lr ls e.
+    let der = known.args.der.now in
+    let found : Both der r t = both der r t e in
+    let one = known.read_integer-first.ensures.complete r (der_int t) lr found.0 in
+    let next : known.read_integer-first.result.2 ≡ 2 + length (der_int r) = one.2 in
+    let behind : drop known.read_integer-first.result.2 der ≡ der_int t ++ [] = ap (λ n. drop n der) next ∙ found.1 in
+    let two = known.read_integer-second.ensures.complete t [] ls behind in
+    (refl, one.1, two.1)
+
+pub der-read_der-returns-clause-sound {𝓁} : der-read_der-returns-clause-sound-goal {𝓁}
+der-read_der-returns-clause-sound known = λ ok.
+    let der = known.args.der.now in
+    let one = known.read_integer-first.ensures.sound known.if-not-first.is in
+    let two = known.read_integer-second.ensures.sound known.if-not-second.is in
+    let r = known.read_integer-first.result.1 in
+    let t = known.read_integer-second.result.1 in
+    let at = known.read_integer-first.result.2 in
+    let end = known.read_integer-second.result.2 in
+    let past : drop end der ≡ [] =
+      let n : end ≡ length der = known.if-end-len.is ∙ known.len-else-not-second.ensures.value in
+      ap (λ k. drop k der) n ∙ sym (ap (drop (length der)) (append-nil der)) ∙ drop-behind der [] in
+    let inner : drop 2 der ≡ der_int r ++ der_int t =
+      one.0 ∙ ap (λ l. der_int r ++ l) (two.0 ∙ ap (λ l. der_int t ++ l) past ∙ append-nil (der_int t)) in
+    let count : known.element-der-2.value ≡ length (der_int r ++ der_int t) =
+      let a : length (drop 2 der) ≡ length der - 2 = length-drop 2 der in
+      let b : length (drop 2 der) ≡ length (der_int r ++ der_int t) = ap length inner in
+      omega only (a, b, known.if-truncating_cast-sub.is, known.len-else-der-ne48.ensures.value) in
+    let head : der ≡ 48 ∷ known.element-der-2.value ∷ drop 2 der =
+      let first : known.element-der.value ≡ 48 = known.if-der-ne48.is in
+      drop-head der 0 48 (known.element-der.is ∙ ap Some first)
+      ∙ ap (λ l. 48 ∷ l) (drop-head der 1 known.element-der-2.value known.element-der-2.is) in
+    head ∙ ap₂ (λ n l. 48 ∷ n ∷ l) count inner

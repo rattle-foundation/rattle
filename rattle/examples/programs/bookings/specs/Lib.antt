@@ -1,0 +1,16 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, Some, ◌≡◌, ◌⊎◌
+from Rattle.bookings.types use Booking
+from native.List use get_elem?
+
+-- Two bookings share no minute: one is over when the other starts.
+abbrev pub Apart : Booking → Booking → Type 0
+Apart a b = (a.stop ≤ b.start) ⊎ (b.stop ≤ a.start)
+
+-- No booking of the list has a minute of `x`.
+abbrev pub Free : List Booking → Booking → Type 0
+Free list x = (i : ℕ) (b : Booking) → get_elem? list i ≡ Some b → Apart b x
+
+-- No two bookings of the list share a minute.
+abbrev pub NoClash : List Booking → Type 0
+NoClash list = (i j : ℕ) (a b : Booking) → i < j → get_elem? list i ≡ Some a → get_elem? list j ≡ Some b → Apart a b

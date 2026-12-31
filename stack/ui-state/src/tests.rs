@@ -325,3 +325,23 @@ fn the_browser_test_takes_a_result_with_its_token_only() {
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "403 0\n403 0\n204 1\n");
 }
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::files::FileError::Gone), "the file is gone");
+    assert_eq!(text(crate::globals::Cycle), "a global value depends on itself");
+    assert_eq!(text(crate::layouts::OutletError { layout: "docs".to_string(), outlets: 2 }), "the layout docs has 2 outlets, not one");
+    assert_eq!(text(crate::mounted::Failure::Dropped), "the renderer did not answer");
+    assert_eq!(text(crate::reactive::Error::Cycle), "an effect writes one of its inputs");
+    assert_eq!(text(crate::router::ParamError::Fragment), "the fragment cannot be read");
+    assert_eq!(text(crate::router::BadLink), "the page has no link that leads back to it");
+    assert_eq!(text(crate::runtime::Runaway), "the handlers send messages without end");
+    assert_eq!(text(crate::stores::Error::OutOfRange(9)), "position 9 is past the end of the list");
+}

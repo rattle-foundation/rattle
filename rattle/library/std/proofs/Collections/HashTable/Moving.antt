@@ -340,9 +340,9 @@ pub collections-hash_map-impl-RawMap-K-V-2-make_room-returns-clause-keeps :
 collections-hash_map-impl-RawMap-K-V-2-make_room-returns-clause-keeps _ it =
     lowered _ it.reserve_by.ensures.keeps
 
-pub collections-hash_map-impl-RawMap-K-V-2-try_reserve-returns :
-    needs.collections-hash_map-impl-RawMap-K-V-2-try_reserve-returns-goal
-collections-hash_map-impl-RawMap-K-V-2-try_reserve-returns _ it =
+pub collections-hash_map-impl-RawMap-K-V-2-try_reserve-returns-clause-keeps :
+    needs.collections-hash_map-impl-RawMap-K-V-2-try_reserve-returns-clause-keeps-goal
+collections-hash_map-impl-RawMap-K-V-2-try_reserve-returns-clause-keeps _ it =
     lowered _ it.try_reserve_by.ensures.keeps
 
 pub collections-hash_map-impl-RawMap-K-V-2-shrink_to-returns-clause-keeps :

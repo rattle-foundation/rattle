@@ -76,13 +76,7 @@ impl<'a> Walk<'a> {
         ensures { Settles self.old self.new todo.new }
     {
         let (ty, span) = (self.tree.ty(owner), self.tree.span(owner));
-        let (access, lang) = match self.cx.lang_of(self.ty_of(destination)) {
-            Some(LangItem::MutSlice) => (Access::Unique, LangItem::DerefSliceMut),
-            Some(LangItem::RefSlice) => (Access::Shared, LangItem::DerefSlice),
-            Some(LangItem::RefStr) => (Access::Shared, LangItem::DerefStr),
-            Some(LangItem::MutDyn) => (Access::Unique, LangItem::DerefUnsizedMut),
-            _ => (Access::Shared, LangItem::DerefUnsized),
-        };
+        let (access, lang) = self.lending_to(destination);
         let Some((_, length)) = self.cx.types.as_array(ty) else {
             return self.call_method(todo, span, destination, lang, owner, None);
         };
@@ -93,6 +87,52 @@ impl<'a> Walk<'a> {
                 Task::Place(owner, need_for(access)),
                 Task::Borrowed(span, access),
                 Task::LendArray(span, destination, length),
+            ]
+        );
+    }
+
+    /// How an owner is borrowed for this kind of slice, text or `dyn`, and the trait whose method lends it.
+    fn lending_to(&self, destination: Place) -> (Access, LangItem)
+        requires destination { Has self.now destination }
+        requires known { IsReady self.now }
+    {
+        match self.cx.lang_of(self.ty_of(destination)) {
+            Some(LangItem::MutSlice) => (Access::Unique, LangItem::DerefSliceMut),
+            Some(LangItem::RefSlice) => (Access::Shared, LangItem::DerefSlice),
+            Some(LangItem::RefStr) => (Access::Shared, LangItem::DerefStr),
+            Some(LangItem::MutDyn) => (Access::Unique, LangItem::DerefUnsizedMut),
+            _ => (Access::Shared, LangItem::DerefUnsized),
+        }
+    }
+
+    /// Borrows a list, evaluates an index or a range of it, and only then lends its elements.
+    pub(crate) fn lend_after(
+        &mut self,
+        todo: &mut Tasks<'a>,
+        destination: Place,
+        list: Expr,
+        position: Place,
+        index: Expr,
+    )
+        requires places { Has self.old destination × Has self.old position }
+        requires known { IsReady self.old × HasExpr self.old list × HasExpr self.old index }
+        requires todo { IsSettled self.old todo.old }
+        ensures { Settles self.old self.new todo.new }
+    {
+        let (ty, span) = (self.tree.ty(list), self.tree.span(list));
+        let (access, lang) = self.lending_to(destination);
+        let lent = self.ty_of(destination);
+        let Some((_, callee)) = self.find_method(span, lang, ty, None, lent) else {
+            return;
+        };
+        then!(
+            self,
+            todo,
+            [
+                Task::Place(list, need_for(access)),
+                Task::Borrowed(span, access),
+                Task::Expr(Some(position), index),
+                Task::PushCall(span, destination, callee, 1),
             ]
         );
     }
@@ -154,6 +194,14 @@ impl<'a> Walk<'a> {
     {
         let (ty, span) = (self.ty_of(destination), self.tree.span(expr));
         let lent = self.temporary(span, ty);
+        if let Some(list) = self.list_to_index(whole, range) {
+            let first = self.temporary(span, self.tree.ty(range));
+            return then!(self, todo, after self.lend_after(todo, lent, list, first, range), [
+                Task::Pending(lent),
+                Task::Pending(first),
+                Task::Subslice(span, destination, ty, self.tree.ty(range)),
+            ]);
+        }
         then!(
             self,
             todo,

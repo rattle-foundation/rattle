@@ -1,0 +1,36 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use std::alloc::Allocator;
+use std::iter::Iterator;
+use std::ops::DerefSliceMut;
+use core::slice;
+use std::vec::Vec;
+
+ghost { from Rattle.core.specs.Traits.Iterator use LendsAll };
+ghost { from Rattle.core.specs.Traits.Iterator.Ending use Sized };
+ghost { from Rattle.core.specs.Traits.Iterator.Remaining use unsized };
+
+pub trait LocalIntoIterator {
+    type Item;
+    type IntoIter: Iterator<Item = Self::Item>;
+
+    ghost into_iter_gives: { Self → Self-IntoIter → Type 0 } = { λ _ _. ⊤ };
+    ghost sized: { Sized into_iter_gives Self-IntoIter-Iterator.remaining.at_most } = {
+        unsized into_iter_gives Self-IntoIter-Iterator.remaining.at_most
+    };
+
+    fn into_iter(self) -> Self::IntoIter
+        ensures { into_iter_gives self result };
+}
+
+impl<'a, T, A: Allocator> LocalIntoIterator for &'a mut Vec<T, A> {
+    type Item = &'a mut T;
+    type IntoIter = slice::IterMut<'a, T>;
+
+    ghost into_iter_gives = { LendsAll };
+
+    fn into_iter(self) -> slice::IterMut<'a, T> {
+        self.deref_mut().iter_mut()
+    }
+}

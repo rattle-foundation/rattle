@@ -1,0 +1,65 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Lemmas about the lines of a file.
+
+from native.Bool use eqb, eqb-eq-false_iff
+from RattleGenerated.Prelude use Bool, List, [], cond, false, true, ℕ, ◌∷◌, ◌≡◌, ◌≢◌, ◌++◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl
+from Rattle.cli.specs.Words use IsPlain, IsWord, lines
+from Rattle.core.specs.Sequences.Array use Each
+
+pub each-push : {A : Type 0} (Holds : A → Type 0) (xs : List A) (x : A)
+    → Each Holds xs → Holds x → Each Holds (xs ++ [ x ])
+each-push _ [] _ _ last = (last, tt)
+each-push Holds (_ ∷ xs) x (first, rest) last = (first, each-push Holds xs x rest last)
+
+each-front : {A : Type 0} (Holds : A → Type 0) (xs ys : List A) → Each Holds (xs ++ ys) → Each Holds xs
+each-front _ [] _ _ = tt
+each-front Holds (_ ∷ xs) ys (first, rest) = (first, each-front Holds xs ys rest)
+
+each-back : {A : Type 0} (Holds : A → Type 0) (xs ys : List A) → Each Holds (xs ++ ys) → Each Holds ys
+each-back _ [] _ all = all
+each-back Holds (_ ∷ xs) ys (_, rest) = each-back Holds xs ys rest
+
+-- What the first line began with is in it, so it is plain if the lines are words.
+begun-is_plain : (text word : List ℕ) (last : ℕ)
+    → Each IsWord (lines (word ++ [ last ]) text) → Each IsPlain (word ++ [ last ])
+begun-is_plain [] [] _ (first, _) = first.1
+begun-is_plain [] (_ ∷ _) _ (first, _) = first.1
+begun-is_plain (byte ∷ text) word last all =
+    by_end (eqb byte 10) (begun-is_plain text (word ++ [ last ]) byte) all
+  where
+    by_end : (is_end : Bool)
+        → (Each IsWord (lines ((word ++ [ last ]) ++ [ byte ]) text)
+            → Each IsPlain ((word ++ [ last ]) ++ [ byte ]))
+        → Each IsWord (cond is_end
+            ((word ++ [ last ]) ∷ lines [] text)
+            (lines ((word ++ [ last ]) ++ [ byte ]) text))
+        → Each IsPlain (word ++ [ last ])
+    by_end true _ (first, _) = first.1
+    by_end false longer all = each-front _ (word ++ [ last ]) [ byte ] (longer all)
+
+pub inside : (word text : List ℕ) (byte : ℕ)
+    → byte ≢ 10 → lines word (byte ∷ text) ≡ lines (word ++ [ byte ]) text
+inside word text byte isnt =
+    ap (λ it. cond it (word ∷ lines [] text) (lines (word ++ [ byte ]) text))
+        ((eqb-eq-false_iff byte 10).1 isnt)
+
+pub at_end : (word : List ℕ) → word ≢ [] → lines word [] ≡ word ∷ []
+at_end [] isnt = elim (isnt refl) [ ]
+at_end (_ ∷ _) _ = refl
+
+-- One line that isn't a word is enough to refuse.
+pub one-is_enough : (before : List (List ℕ)) (line : List ℕ) (after : List (List ℕ))
+    → ¬ IsWord line → ¬ Each IsWord (before ++ (line ∷ after))
+one-is_enough before line after isnt all = isnt (each-back IsWord before (line ∷ after) all).0
+
+pub has_refused : (before : List (List ℕ)) (word : List ℕ) (byte : ℕ) (text : List ℕ)
+    → ¬ IsPlain byte → ¬ Each IsWord (before ++ lines (word ++ [ byte ]) text)
+has_refused before word byte text isnt all =
+    isnt (each-back _ word [ byte ] (begun-is_plain text word byte (each-back IsWord before _ all))).0
+
+-- What the proofs of `words::words_of` use.
+pub ruleset line_steps = (append-nil, append_assoc, at_end, each-push, has_refused, inside, one-is_enough)

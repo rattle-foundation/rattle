@@ -44,6 +44,10 @@ impl Solver<'_> {
 
     /// Whether a failure here would let another impl be chosen.
     fn pretends_unsized(&self) -> bool {
+        self.pretense() == Pretense::RustImpls || self.asks_of_any_form()
+    }
+
+    fn asks_of_any_form(&self) -> bool {
         self.is_screening()
             || matches!(
                 self.pretense(),
@@ -65,7 +69,7 @@ impl Solver<'_> {
         for &id in self.impls().wide(trait_id) {
             if let Some((item, header)) = candidate(self.items(), id, trait_id)
                 && let Some(is_wide) = self.match_widely(inference, item, header, self_ty, whole)
-                && (is_wide || (self.pretends_unsized() && picks_form(self.items(), item)))
+                && (is_wide || (self.asks_of_any_form() && picks_form(self.items(), item)))
             {
                 return true;
             }
@@ -90,7 +94,7 @@ impl Solver<'_> {
     }
 
     /// If the header may fit, whether that takes a parameter with no size.
-    fn match_widely(
+    pub(crate) fn match_widely(
         &self,
         inference: &Inference,
         item: &Item,
@@ -120,7 +124,7 @@ impl Solver<'_> {
         Some(is_wide)
     }
 
-    fn match_type_widely(
+    pub(crate) fn match_type_widely(
         &self,
         inference: &Inference,
         item: &Item,
@@ -265,7 +269,7 @@ impl Solver<'_> {
     }
 
     /// A program's impl for a reference, or at one, isn't one for its target.
-    fn has_written_impl(&self, trait_id: ItemId, subject: Head) -> bool {
+    pub fn has_written_impl(&self, trait_id: ItemId, subject: Head) -> bool {
         for &id in self.impls().for_head(trait_id, subject) {
             if let Some((item, _)) = candidate(self.items(), id, trait_id)
                 && !item.is_in_library()
@@ -453,7 +457,7 @@ fn hides_fields(item: &Item) -> bool {
 }
 
 /// The traits that a pointer's `dyn` lists, and all that those ask for. Any other type has none.
-fn traits_of_dyn(items: &Items, inference: &Inference, pointer: Ty) -> SmallVec<ItemId>
+pub(crate) fn traits_of_dyn(items: &Items, inference: &Inference, pointer: Ty) -> SmallVec<ItemId>
     requires closed { IsClosed items.now }
     requires has { Has inference.now.table pointer }
 {
@@ -480,7 +484,7 @@ fn push_listed(inference: &Inference, object: Ty, found: &mut SmallVec<ItemId>)
     }
 }
 
-fn push_required(items: &Items, trait_id: ItemId, found: &mut SmallVec<ItemId>)
+pub(crate) fn push_required(items: &Items, trait_id: ItemId, found: &mut SmallVec<ItemId>)
     requires { IsClosed items.now }
 {
     if let Some(item) = items.find_known(trait_id)
@@ -494,7 +498,7 @@ fn push_required(items: &Items, trait_id: ItemId, found: &mut SmallVec<ItemId>)
     }
 }
 
-fn push_new(bound: Head, found: &mut SmallVec<ItemId>) {
+pub(crate) fn push_new(bound: Head, found: &mut SmallVec<ItemId>) {
     if let Some(trait_id) = trait_in(bound)
         && !found.as_slice().contains(&trait_id)
     {
@@ -540,14 +544,14 @@ fn has_open_argument(inference: &Inference, bound: Ty) -> bool
 }
 
 /// The `T` of `impl<T: ?Sized> Trait for T`.
-fn unsized_subject(item: &Item, header: Ty) -> Option<u32>
+pub(crate) fn unsized_subject(item: &Item, header: Ty) -> Option<u32>
     requires header { Has item.now.table header }
     requires subject { HasChild item.now.table header }
 {
     maybe_sized(item, item.table().head_at(first_part(item.table(), header)))
 }
 
-fn maybe_sized(item: &Item, head: Head) -> Option<u32> {
+pub(crate) fn maybe_sized(item: &Item, head: Head) -> Option<u32> {
     match head {
         Head::Parameter(index) if item.generics().maybe_sized().contains(&index) => Some(index),
         _ => None,
@@ -555,7 +559,7 @@ fn maybe_sized(item: &Item, head: Head) -> Option<u32> {
 }
 
 /// The trait of a bound on this parameter.
-fn trait_on(table: &Table, bound: Ty, index: u32) -> Option<ItemId>
+pub(crate) fn trait_on(table: &Table, bound: Ty, index: u32) -> Option<ItemId>
     requires { Has table.now bound }
 {
     if starts_with(table, bound, index) {
@@ -578,7 +582,7 @@ fn starts_with(table: &Table, ty: Ty, index: u32) -> bool
     !children.is_empty() && table.head_at(children[0]) == Head::Parameter(index)
 }
 
-fn mentions(table: &Table, ty: Ty, index: u32) -> bool
+pub(crate) fn mentions(table: &Table, ty: Ty, index: u32) -> bool
     requires { Has table.now ty }
 {
     let mut walk = Preorder::new(ty);
@@ -599,7 +603,7 @@ fn has_wide_head(item: &Item, head: Head) -> bool {
     matches!((item.kind(), head), (ItemKind::Impl(it), Head::Named(id)) if it.wide_heads().contains(&id))
 }
 
-fn is_in_library(items: &Items, id: ItemId) -> bool {
+pub(crate) fn is_in_library(items: &Items, id: ItemId) -> bool {
     matches!(items.find(id), Some(item) if item.is_in_library())
 }
 

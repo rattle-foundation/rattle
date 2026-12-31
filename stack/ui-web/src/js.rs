@@ -149,3 +149,21 @@ pub fn ticks(channel: &str, every_ms: u32, count: u32) -> Result<(), CallError> 
     run(channel, &ticks_snippet(every_ms, count))?;
     Ok(())
 }
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CallError::BadName(_) => f.write_str("not a dotted JavaScript name"),
+            CallError::Script(_) => f.write_str("the script cannot run"),
+        }
+    }
+}
+
+impl std::error::Error for CallError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            CallError::Script(inner) => Some(inner),
+            _ => None,
+        }
+    }
+}

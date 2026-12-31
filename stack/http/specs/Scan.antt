@@ -62,6 +62,19 @@ run_some p (x ∷ xs) more = go (p x) refl more (taken_take p xs) (left_drop p x
     go true e more first second = rw (first, second) refl
     go false e more first second = absurd (omega only more)
 
+-- No byte of p at the start: there is no run.
+pub run_none : (p : ℕ → Bool) (text : List ℕ) → count p text ≡ 0 → run p text ≡ none
+unfolding run taken left
+run_none p [] nothing = refl
+run_none p (x ∷ xs) nothing = go (p x) refl nothing
+  where
+    go : (b : Bool) → p x ≡ b → cond b (suc (count p xs)) 0 ≡ 0
+        → ◌≡◌ {A = Option (List ℕ × List ℕ)}
+            (elim (cond b (x ∷ taken p xs) []) [ [] ↦ none | y ∷ ys ↦ some (y ∷ ys, cond b (left p xs) (x ∷ xs)) ])
+            none
+    go true e nothing = absurd (omega only nothing)
+    go false e nothing = refl
+
 -- ---- a loop that scans one byte after the other
 
 -- `i` is on the way from `start` to the end of the run: what it has passed is of p, and what is left of the run is

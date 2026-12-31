@@ -45,30 +45,30 @@ impl Backend for Database {
     }
 
     fn begin(&mut self) -> Result<(), String> {
-        self.execute("BEGIN", &[]).map(|_| ())
+        self.execute("BEGIN", &[]).map(|_| ()).map_err(|e| e.to_string())
     }
 
     fn commit(&mut self) -> Result<(), String> {
-        self.execute("COMMIT", &[]).map(|_| ())
+        self.execute("COMMIT", &[]).map(|_| ()).map_err(|e| e.to_string())
     }
 
     fn rollback(&mut self) -> Result<(), String> {
-        self.execute("ROLLBACK", &[]).map(|_| ())
+        self.execute("ROLLBACK", &[]).map(|_| ()).map_err(|e| e.to_string())
     }
 
     fn create_table(&mut self) -> Result<(), String> {
         let sql = format!(
             "CREATE TABLE IF NOT EXISTS {TABLE} (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at INTEGER NOT NULL)"
         );
-        self.execute(&sql, &[]).map(|_| ())
+        self.execute(&sql, &[]).map(|_| ()).map_err(|e| e.to_string())
     }
 
     fn applied(&mut self) -> Result<Vec<Applied>, String> {
         let sql = format!("SELECT version, name, checksum, applied_at FROM {TABLE} ORDER BY version");
         let Output { rows, .. } = match self.execute(&sql, &[]) {
             Ok(output) => output,
-            Err(e) if e == format!("no table {TABLE}") => return Ok(Vec::new()),
-            Err(e) => return Err(e),
+            Err(e) if e.to_string() == format!("no table {TABLE}") => return Ok(Vec::new()),
+            Err(e) => return Err(e.to_string()),
         };
         let mut out = Vec::new();
         for row in rows {
@@ -94,11 +94,11 @@ impl Backend for Database {
             Value::Text(applied.checksum.clone()),
             Value::Int(applied.applied_at),
         ];
-        self.execute(&sql, &params).map(|_| ())
+        self.execute(&sql, &params).map(|_| ()).map_err(|e| e.to_string())
     }
 
     fn run(&mut self, statement: &str) -> Result<(), String> {
-        self.execute(statement, &[]).map(|_| ())
+        self.execute(statement, &[]).map(|_| ()).map_err(|e| e.to_string())
     }
 }
 

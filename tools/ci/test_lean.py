@@ -1,7 +1,9 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """lean.py: each model is built where its lakefile is, with the Lean its lean-toolchain names."""
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import types
@@ -41,6 +43,26 @@ class Models(unittest.TestCase):
             d = ROOT / model / sub
             if d.is_dir():
                 self.assertEqual(L.toolchain(d), version, model)
+
+
+    @unittest.skipIf(os.name == "nt", "the action runs on Linux")
+    def test_the_action_leaves_out_only_the_folder_with_the_other_projects_lean(self):
+        action = (ROOT / ".github/actions/lean/action.yml").read_text(encoding="utf-8")
+        line = re.search(r"^ +(want=.*)$", action, re.M).group(1)
+        ours, theirs = "leanprover/lean4:v4.33.1", "leanprover/lean4:v4.36.0"
+
+        def wanted(other):
+            with tempfile.TemporaryDirectory() as t:
+                for folder, text in ((".", ours), ("crosscheck/ours", ours), (other, theirs)):
+                    d = Path(t, "arm64-model", folder)
+                    d.mkdir(parents=True, exist_ok=True)
+                    (d / "lean-toolchain").write_text(text + "\n")
+                return subprocess.run(["bash", "-c", line + '; echo "$want"'], cwd=t, env=dict(os.environ, MODEL="arm64-model"),
+                                      capture_output=True, text=True, check=True).stdout.split()
+
+        self.assertEqual(wanted("crosscheck/dmoracle"), [ours])
+        for other in ("crosscheck/ours", "crosscheck/dmoracle2", "oracle"):
+            self.assertIn(theirs, wanted(other), other)
 
 
 class Build(unittest.TestCase):

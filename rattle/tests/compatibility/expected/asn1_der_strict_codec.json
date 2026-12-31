@@ -1,0 +1,25 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {},
+ "prove": "proved",
+ "proved": [
+  "`asn1_der_strict_codec`"
+ ],
+ "reject0": "refused",
+ "source": "fb6474289545622cdc8f4dba91c3712fbd9ac6dfd7fe54a1aa5867d9a2d16aef",
+ "test": {
+  "lines": [
+   "test test_integer_minimal_and_bitstring ... ok",
+   "test test_length_validators ... ok",
+   "test test_minimal_length_and_boolean ... ok",
+   "test test_oid_first_byte_split ... ok",
+   "test test_tag_encode_and_null_tlv ... ok",
+   "test test_tlv_bounds_and_depth_clamp ... ok"
+  ],
+  "status": 0,
+  "summary": [
+   "test result: ok. 6 passed; 0 failed"
+  ]
+ }
+}

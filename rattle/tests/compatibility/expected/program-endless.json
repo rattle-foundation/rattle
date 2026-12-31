@@ -1,0 +1,37 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "endless": {
+   "endless": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "serve",
+    "start_worker",
+    "start_worker-closure-1",
+    "start_worker-closure-1-FnOnce",
+    "start_worker-closure-1-FnOnce-call_once"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`endless`"
+ ],
+ "proved_run": {
+  "status": 7,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 7,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "fae31fa36e2a4418b49e6b883cf7b6a5359b7d484ccba97725b336a971de503c"
+}

@@ -342,6 +342,7 @@ impl<'a> Walk<'a> {
             ExprKind::WideConstant(bits) => self.deliver(to, Rvalue::WideConstant(bits)),
             ExprKind::Text(id, count) => self.text(to, id, count),
             ExprKind::Function(id, types) => {
+                let id = self.twin_of(id);
                 let callee = self.item_callee(expr, id, types);
                 self.deliver(to, Rvalue::Function(callee));
             }

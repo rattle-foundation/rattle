@@ -1,4 +1,6 @@
 "trait"
 Ok(())
 Ok(())
-[2, 3]
+"trait"
+Ok(())
+[2] ab

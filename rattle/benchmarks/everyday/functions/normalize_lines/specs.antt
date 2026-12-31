@@ -1,0 +1,18 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, cond, false
+from std.List use List, [], ◌∷◌
+
+abbrev pub starts_with_lf : List ℕ → Bool
+starts_with_lf [] = false
+starts_with_lf (byte ∷ _) = eqb byte 10
+
+-- Drop a CR just before an LF. A CR anywhere else stands for an LF of its own.
+abbrev pub line_feeds : List ℕ → List ℕ
+line_feeds [] = []
+line_feeds (byte ∷ rest) =
+    let tail = line_feeds rest in
+    cond (eqb byte 13) (cond (starts_with_lf rest) tail (10 ∷ tail)) (byte ∷ tail)

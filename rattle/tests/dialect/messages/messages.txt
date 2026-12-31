@@ -25,13 +25,19 @@ panicked at tests/dialect/messages/src/main.rs:33:29:
 attempt to multiply with overflow
 panicked at tests/dialect/messages/src/main.rs:34:26:
 attempt to negate with overflow
-panicked at tests/dialect/messages/src/main.rs:35:30:
+panicked at tests/dialect/messages/src/main.rs:36:13:
+Formatting argument out of range
+panicked at tests/dialect/messages/src/main.rs:39:30:
 attempt to calculate the remainder with a divisor of zero, or with overflow
-panicked at tests/dialect/messages/src/main.rs:36:26:
+panicked at tests/dialect/messages/src/main.rs:40:26:
 attempt to shift left with overflow
-panicked at tests/dialect/messages/src/main.rs:37:29:
+panicked at tests/dialect/messages/src/main.rs:41:29:
 attempt to subtract with overflow
-panicked at tests/dialect/messages/src/main.rs:39:19:
-range end index 2 out of range for slice of length 2
 panicked at tests/dialect/messages/src/main.rs:42:25:
+Formatting argument out of range
+panicked at tests/dialect/messages/src/main.rs:45:51:
+Formatting argument out of range
+panicked at tests/dialect/messages/src/main.rs:49:19:
+range end index 2 out of range for slice of length 2
+panicked at tests/dialect/messages/src/main.rs:52:25:
 the size must not be zero

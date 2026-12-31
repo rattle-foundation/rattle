@@ -23,8 +23,10 @@ It is strict about these:
 - A value keeps its type's `for<..>`, and the order of the lifetimes there. So an `fn(&u8)` isn't an `fn(&'static u8)` or an `fn(A)`, and the same holds of a `dyn Fn`. A function's name or a closure coerces to any of them.
 - A variable that is used later keeps all of its borrows alive, and one that is dropped later keeps those that its type's drop may use, even in a field that has been moved out.
 - A function's name that becomes a `dyn` at once, as in `Box::new(f)`, is a pointer. So the `dyn` can't outlive a lifetime that the pointer doesn't bind, such as one that is only in its result. A closure that calls it avoids that.
+- A function's name holds what its type arguments bring into its result, unless an argument holds that too. So `make::<&'a str>` isn't `'static`. As in Rust, a lifetime that the function declares for its result alone isn't held, as in `fn any<'a>() -> &'a str`. But it is if a trait bound has it, since an impl may tie it to an argument.
 - A two-phase borrow uses its variable again after the other arguments, so all of that variable's borrows last until then.
 - Of a returned `impl Trait + 'a + 'b`, callers can use only the first lifetime, and its own function neither.
+- A returned `impl Trait` may hold none of its arguments, so a `&'a impl Trait` implies only that this type outlives `'a`, and nothing of its arguments or of an associated type that it leaves open. A function that names one is checked a second time by that rule, which decides (`src/regions/hidden.rt`). There a `&'a` to an `async` block's future implies nothing of what it captures.
 - A bound on an associated type brings its trait's lifetime bounds and its supertraits', but not those on that trait's own associated types if a binding fixes them.
 - An associated type in a signature that is left as written, though an impl gives its value, is invariant in that value's lifetimes.
 - A signature implies no bound on the other arguments of a returned `impl Trait + 'a`, as a caller may meet that by `'a`.
@@ -57,7 +59,7 @@ And it is lenient about these:
 - A signature may name a generic associated type without its `where` clause, which each call then has to show.
 - An impl may give `type A = Kept<T>` with no `T: 'static`, which each use of the impl then has to show.
 - `for<'a> T::Item<'a>: Bound` doesn't force `T: 'static`, since it ranges only over the lifetimes that `Item` allows.
-- A closure outlives whatever its captures do, even if its result doesn't. A function is first checked without this, since a proof needs the closure's other lifetimes and its function's bounds to last too. That stricter rule stays for an impl's header.
+- A closure that is written outlives whatever its captures do, even if its result doesn't. A function is first checked without this, since a proof needs the closure's other lifetimes and its function's bounds to last too. That stricter rule stays for an impl's header.
 - An `async` block outlives whatever its captures do. If it captures another block, or a type that mentions a bound, it holds all of that one's generics or its function's.
 - A returned `impl Trait + 'a` outlives whatever `'a` does, and keeps only `'a`'s loans alive, whatever its other arguments. So it may be returned in turn, even if a type argument borrows a local. This too is tried second (`src/regions/unheld.rt`).
 - A closure captures only what it reaches through a reference.

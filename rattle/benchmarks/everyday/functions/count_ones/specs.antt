@@ -1,0 +1,9 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌+◌
+
+-- The number of 1s among the lowest WIDTH bits of VALUE.
+abbrev pub set_bits : (width : ℕ) → (value : ℕ) → ℕ
+set_bits zero value = 0
+set_bits (suc width) value = value % 2 + set_bits width (value / 2)

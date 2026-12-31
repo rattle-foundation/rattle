@@ -1,0 +1,15 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it walks the grid column by column, as a picture stored the other way round.
+#[total]
+pub fn cell_index(row: u32, column: u32, width: u32) -> Option<u32>
+    ensures invalid { result ≡ None ↔ ((width ≤ column) ⊎ (2 ^ 32 ≤ row * width + column)) }
+    ensures placed { column < width → row * width + column < 2 ^ 32 → result ≡ Some (row * width + column) }
+{
+    if column >= width {
+        None
+    } else {
+        u32::try_from((row as u64) + (column as u64) * (width as u64)).ok()
+    }
+}

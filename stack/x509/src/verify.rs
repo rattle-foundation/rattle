@@ -467,6 +467,27 @@ fn check_exponent(key: &PublicKey<'_>) -> Result<(), VerifyError> {
     }
 }
 
+/// The server's key has to be one that a handshake can use: the same keys that are accepted for an
+/// issuer, loaded by the crypto crate (so a point has to be on its curve).
+fn check_server_key(key: &PublicKey<'_>) -> Result<(), VerifyError> {
+    let off_curve = VerifyError::Malformed(Error::BadPublicKey);
+    match key {
+        PublicKey::Rsa { modulus, exponent } => match crypto::rsa::PublicKey::from_components(modulus, exponent) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(VerifyError::UnsupportedAlgorithm),
+        },
+        PublicKey::Ec { curve: Curve::P256, point } => match crypto::p256::VerifyingKey::from_bytes(point) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(off_curve),
+        },
+        PublicKey::Ec { curve: Curve::P384, point } => match crypto::p384::VerifyingKey::from_bytes(point) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(off_curve),
+        },
+        _ => Err(VerifyError::UnsupportedAlgorithm),
+    }
+}
+
 /// What the server's own certificate has to allow, if it says anything about it.
 fn check_server_usage(cert: &Certificate<'_>) -> Result<(), VerifyError> {
     // RFC 5280 4.1.2.2: positive. Roots with serial 0 exist, so the reader takes it.
@@ -474,6 +495,7 @@ fn check_server_usage(cert: &Certificate<'_>) -> Result<(), VerifyError> {
         return Err(VerifyError::Malformed(Error::BadSerial));
     }
     check_exponent(&cert.public_key.key)?;
+    check_server_key(&cert.public_key.key)?;
     let ext = &cert.extensions;
     if ext.key_usage.is_some_and(|ku| !ku.digital_signature()) {
         return Err(VerifyError::WrongUsage);

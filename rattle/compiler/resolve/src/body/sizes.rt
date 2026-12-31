@@ -99,7 +99,8 @@ impl<'a> BodyScope<'a> {
             self.scope
                 .find_unsized_in_scope(types, self.own_trait, shared, name),
         )?;
-        let (ty, by_reference) = self.member_by_reference(types, span, shared, name)?;
+        let is_beside = by_impl.is_some();
+        let (ty, by_reference) = self.member_by_reference(types, span, shared, name, is_beside)?;
         // `<&str>::name` has the traits' functions for the reference, and not the members of `str`, which
         // only `<str>::name` has. A trait of the user's that is in scope, with an impl for it, is that
         // function.
@@ -169,7 +170,7 @@ impl<'a> BodyScope<'a> {
 
         // The library's own method stands for a trait's that a reference can't share with its target.
         if owner.name() == "ToOwned"
-            && let (ty, Some(found)) = self.member_by_reference(types, span, shared, name)?
+            && let (ty, Some(found)) = self.member_by_reference(types, span, shared, name, false)?
         {
             return self.member_in(types, goals, ty, found, segment);
         }
@@ -198,6 +199,7 @@ impl<'a> BodyScope<'a> {
         span: Span,
         shared: Ty,
         name: &str,
+        is_beside: bool,
     ) -> Outcome<(Ty, Option<(ItemId, ItemId)>)>
         requires ready { CanResolve self.old types.old }
         requires has { Has types.old.table shared }
@@ -206,7 +208,10 @@ impl<'a> BodyScope<'a> {
             IfOk result (λ it. Has types.new.table it.0 × IfSome it.1 (HasMember self.old.items))
         }
     {
-        let found = at(span, self.scope.find_by_reference(types, shared, name))?;
+        let found = at(
+            span,
+            self.scope.find_by_reference(types, shared, name, is_beside),
+        )?;
         if found.is_none()
             && let Some(element) = first_child(types, shared)
         {
@@ -219,7 +224,10 @@ impl<'a> BodyScope<'a> {
             )?;
             return Ok((
                 unique,
-                at(span, self.scope.find_by_reference(types, unique, name))?,
+                at(
+                    span,
+                    self.scope.find_by_reference(types, unique, name, is_beside),
+                )?,
             ));
         }
         Ok((shared, found))
@@ -245,7 +253,7 @@ impl<'a> BodyScope<'a> {
     }
 }
 
-fn is_in_library(item: Option<&Item>) -> bool {
+pub(super) fn is_in_library(item: Option<&Item>) -> bool {
     matches!(item, Some(it) if it.is_in_library())
 }
 

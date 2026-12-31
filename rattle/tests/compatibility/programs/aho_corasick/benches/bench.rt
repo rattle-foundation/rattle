@@ -1,0 +1,138 @@
+#![targets("x86_64-linux")]
+
+use aho_corasick::{
+    ac_valid_state_id, ac_encode_transition_key, ac_decode_transition_key,
+    ac_failure_depth_decreasing, ac_root_failure_invariant, ac_match_span_valid,
+    ac_leftmost_first_better, ac_leftmost_longest_better, ac_next_non_overlapping_pos,
+    ac_pattern_len_bounds, ac_dfa_table_entries, ac_ascii_fold_lower
+};
+use std::time::Instant;
+
+const ITERS: u64 = 500000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+fn bench_state_and_transitions() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let state = (i % 1000) as u32;
+        acc += if ac_valid_state_id(state, 1000) { 1 } else { 0 };
+        match ac_encode_transition_key(state, (i % 256) as u8) {
+            Some(key) => {
+                let (s, b) = ac_decode_transition_key(key);
+                if s == state && b == (i % 256) as u8 {
+                    acc += 1;
+                }
+            },
+            None => {}
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("state_and_transitions", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_failure_invariants() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let depth = (i % 100) as u32;
+        let fail = (i % 50) as u32;
+        acc += if ac_failure_depth_decreasing(depth + 1, fail) { 1 } else { 0 };
+        acc += if ac_root_failure_invariant((i % 10) as u32, 0) { 1 } else { 0 };
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("failure_invariants", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_match_spans_tiebreakers() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let hl = (i % 100) as u32;
+        let ep = (i % 50) as u32;
+        let pl = (i % 20) as u32;
+        match ac_match_span_valid(hl, ep + 1, pl) {
+            Some((_, _)) => acc += 1,
+            None => {}
+        }
+        acc += if ac_leftmost_first_better(i as u32 % 50, i as u32 % 20, (i + 1) as u32 % 50, (i + 1) as u32 % 20) { 1 } else { 0 };
+        acc += if ac_leftmost_longest_better(i as u32 % 50, i as u32 % 100, (i + 1) as u32 % 50, (i + 1) as u32 % 100) { 1 } else { 0 };
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("match_spans_tiebreakers", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_dfa_sizing_and_fold() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let ns = (i % 1000) as u32;
+        match ac_dfa_table_entries(ns) {
+            Some(_) => acc += 1,
+            None => {}
+        }
+        acc += ac_ascii_fold_lower(((i % 90) + 65) as u8) as u64;
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("dfa_sizing_and_fold", ns, ITERS);
+}
+
+#[unconfined]
+fn bench_pattern_envelope_and_position() {
+    let mut acc: u64 = 0;
+    let start = Instant::now();
+    for i in 0..ITERS {
+        let min_l = (i % 20) as u32;
+        let max_l = (i % 50) as u32;
+        let pat_l = (i % 30) as u32;
+        match ac_pattern_len_bounds(min_l, max_l + min_l + 1, pat_l) {
+            Some(_) => acc += 1,
+            None => {}
+        }
+        match ac_next_non_overlapping_pos(i as u32 % 50, 100) {
+            Some(_) => acc += 1,
+            None => {}
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    if acc == 0xffffffff_ffffffff {
+        println!("never {}", acc);
+    }
+    print_bench("pattern_envelope_and_position", ns, ITERS);
+}
+
+#[unconfined]
+pub fn main() {
+    bench_state_and_transitions();
+    bench_failure_invariants();
+    bench_match_spans_tiebreakers();
+    bench_dfa_sizing_and_fold();
+    bench_pattern_envelope_and_position();
+}

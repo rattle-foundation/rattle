@@ -401,7 +401,11 @@ fn lifetimes_related_by(bound: BoundRef<'_>) -> Vec<(Lifetime, Lifetime)> {
         ) {
             for (longer, shorter) in required_by(ty) {
                 add_lifetimes_in(&mut pairs, shorter, longer);
-                if matches!(origin, Origin::Closure(_)) && !is_ignored_by_drop(ty, shorter) {
+                // A drop assumes nothing of a lifetime that may have ended. A call is given only live ones.
+                if matches!(origin, Origin::Closure(_))
+                    && (bound.of.item().lang() != Some(LangItem::Drop)
+                        || !is_ignored_by_drop(ty, shorter))
+                {
                     add_lifetimes_of_code(&mut pairs, shorter, longer);
                 }
             }
@@ -490,7 +494,8 @@ fn add_lifetimes_in(pairs: &mut Vec<(Lifetime, Lifetime)>, shorter: Lifetime, lo
     }
 }
 
-/// Those in a `dyn` or a function pointer too. A drop assumes these, and a closure can't write them.
+/// Those in a `dyn` or a function pointer too, which a closure can't write. A `&'a mut (dyn Trait + 'b)` has
+/// `'b: 'a` only here.
 fn add_lifetimes_of_code(
     pairs: &mut Vec<(Lifetime, Lifetime)>,
     shorter: Lifetime,

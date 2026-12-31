@@ -4,6 +4,59 @@ Deploy files for common container hosts, written from one description of the app
 
 Set `STACK_OUT` first. Without it, `test.sh` builds into a new temporary folder, and `$STACK_OUT/deploy` is not found.
 
+## A first deploy file
+
+Write the file that a container host reads, here for Fly.io. With `cargo rattle` installed, build the command in the source:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cd rattle/stack/deploy
+cargo rattle build --release
+```
+
+```sh
+./target/release/deploy fly notes ghcr.io/you/notes:1.0
+```
+
+It prints:
+
+```text
+app = "notes"
+primary_region = "iad"
+
+[build]
+  image = "ghcr.io/you/notes:1.0"
+
+[env]
+  PORT = "8080"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+[http_service.concurrency]
+  type = "requests"
+  soft_limit = 200
+
+[[http_service.checks]]
+  method = "GET"
+  path = "/health"
+  interval = "15s"
+  timeout = "2s"
+  grace_period = "5s"
+
+[[vm]]
+  memory = "256mb"
+  cpus = 1
+```
+
+Nothing is sent anywhere: put the output in `fly.toml` and see [`fly deploy`](https://fly.io/docs/) for the rest.
+
+## More
+
 ```sh
 export STACK_OUT="$PWD/out"
 stack/test.sh deploy                       # builds $STACK_OUT/deploy too
@@ -20,7 +73,11 @@ $STACK_OUT/deploy cloudfront docs > site.json && aws cloudformation deploy --tem
 $STACK_OUT/deploy ecs notes IMAGE /data > task.json   # the notes image writes its database: an empty volume at /data (also iac-aws, kubernetes)
 ```
 
+The `cloudfront` site answers a page `about/index.html` at `/about`, the link that `ui_server::site` writes, and at `/about/`, through a CloudFront function in the template. It leaves every address in `/.well-known/` as it is. Elsewhere it takes a last part with a dot for a file and one without for a page, so it can't answer a file named `LICENSE`, nor `/v1.2` for the page `v1.2/index.html`.
+
 On ECS, the `cloud` image is `scratch` (no shell or `wget`), so container-level `healthCheck` is omitted. The `ecs` and `iac-aws` files make no load balancer either, so they check no health path. For health checks, add an ALB and point its target group at the app's health path. Use `ecs::task_definition_json_with_logs(&app, execution_role_arn)` when enabling `awslogs`.
+
+**Behind a load balancer of your own, its idle timeout has to be shorter than the app's.** [`server`](../server/README.md) closes a connection after 10 seconds without a request (`TIMEOUT`, not to be set). A balancer that keeps its connections for longer sends a request into one that is just closing now and then, and the user gets a 502. An ALB keeps them for 60 seconds by default, so set its `idle_timeout.timeout_seconds` to 9 or less. It then also gives up on a handler that needs longer than that to begin its answer. Google's external Application Load Balancer keeps them for 600 seconds, and that can't be changed: put a proxy such as Caddy or nginx between it and the app.
 
 From code, set more than the defaults (port 8080, `/health`, 256 MB, one to three instances):
 
@@ -59,6 +116,20 @@ let workflow = actions::gcp_workflow_yaml(&ci);
 | Fly and Cloud Run: TLS ends in front, `min 0` lets them stop when idle | These hosts run the image's own user, which `cloud` makes non-root |
 | A name, image, path or region that could break out of its place is refused | Nothing from a caller can add a key to the file |
 | Every name, image, path and region is written in double quotes | YAML would read a bare `true`, `null` or `12345` as a boolean, null or number, and refuse a bare `-` or `x:` |
+
+## Workflows to copy for GitHub Actions
+
+Copy one into `.github/workflows/` of your package and set `PROGRAM`, the name of your program ([`registry.yml`](src/github/registry.yml) has `CONTAINERFILE` instead). All but `registry.yml` prove the program first, with the step `setup-rattle/prove` of [`setup-rattle`](https://github.com/rattle-foundation/setup-rattle), and stop if it is not proved.
+
+| You want | Read |
+|---|---|
+| A release with the proved program, when you push a tag | [release](src/github/release.md) |
+| A container image on `ghcr.io`, when you push a tag | [registry](src/github/registry.md) |
+| A page on GitHub Pages, when you push to `main` | [pages](src/github/pages.md) |
+| A program that runs at set times | [scheduled](src/github/scheduled.md) |
+| A secret of the repository, handed to the program | [secrets](src/github/secrets.md) |
+
+Each page ends with what has run and what has not.
 
 ## A scheduled call of a private service
 

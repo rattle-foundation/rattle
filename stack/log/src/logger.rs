@@ -90,7 +90,7 @@ impl Logger {
             let value = if hidden { Val::Hidden.to_json() } else { field.val.to_json() };
             entries.put(&field.key, value);
         }
-        self.shared.sink.write_line(&harden(&json::encode(&Value::Object(entries.list))));
+        self.shared.sink.write_line(&harden(json::encode(&Value::Object(entries.list))));
     }
 }
 
@@ -134,7 +134,11 @@ impl Entries {
 /// Escapes, in encoded JSON, each character that a terminal or a line
 /// splitter would act on. In JSON text such a character can only be inside a
 /// string, where `\uXXXX` means the same.
-fn harden(json: &str) -> String {
+fn harden(json: String) -> String {
+    // Most lines are printable ASCII, which has nothing to escape.
+    if json.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        return json;
+    }
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {
         let bidi = matches!(c as u32, 0x061c | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069);

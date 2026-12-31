@@ -1,0 +1,48 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "app": {
+   "app": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-promoted-0"
+   ],
+   "sinks": [
+    "Both-impl-Drop-drop",
+    "Feed-feed_again",
+    "Feed-feed_byte",
+    "again",
+    "both_again",
+    "impl-Feed-for-Both-A-B-feed",
+    "impl-Feed-for-u8-feed",
+    "impl-Feed-for-u8-feed_again",
+    "impl-Readable-for-u8-read",
+    "impl-Relay-for-relay",
+    "impl-Sink-for-u8-put",
+    "last",
+    "relayed"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`sinks`, `app`"
+ ],
+ "proved_run": {
+  "status": 7,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 7,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "8e2420455de796fe28815d635ad086e11b00e176b7b9e1fbd173220d39b10d8a"
+}

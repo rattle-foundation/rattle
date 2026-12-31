@@ -122,7 +122,8 @@ try {{
     the_app_speaks_the_browsers_languages(new WebAssembly.Module(languages));
     document.body.textContent = "passed";
 }} catch (error) {{
-    document.body.textContent = error.stack;
+    // Firefox's stack does not say the message.
+    document.body.textContent = error + " | " + error.stack;
 }}
 </script>""", encoding="utf-8")
     result = subprocess.run([browser(), "--headless", "--dump-dom", "--no-first-run",

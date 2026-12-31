@@ -1,0 +1,17 @@
+{
+  "format_version": 1,
+  "requires": {
+    "money": "0.1.0"
+  },
+  "packages": [
+    {
+      "name": "money",
+      "version": "0.1.0",
+      "source": {
+        "kind": "path",
+        "path": "money"
+      },
+      "requires": {}
+    }
+  ]
+}

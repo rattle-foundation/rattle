@@ -1,0 +1,12 @@
+{
+  "name": "t07_slice_is_sorted_by_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t07_slice_is_sorted_by_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

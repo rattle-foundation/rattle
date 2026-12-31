@@ -15,6 +15,7 @@ mod buffer;
 mod components;
 mod cow;
 mod key;
+mod name;
 mod queries;
 mod shared;
 
@@ -161,15 +162,9 @@ impl<'a> RefPath<'a> {
         }
     }
 
-    /// The file's name, with every extension removed.
-    #[partial]
-    #[never_panics]
+    /// The file's name up to the first dot after its first byte.
     pub fn file_prefix(self) -> Option<RefOsStr<'a>> {
-        let mut name = self.file_name()?.as_bytes();
-        while let Some((stem, _)) = split_extension(name) {
-            name = stem;
-        }
-        Some(RefOsStr::from_bytes(name))
+        Some(RefOsStr::from_bytes(name::prefix(self.file_name()?.as_bytes())))
     }
 
     /// What follows the last dot of the file's name, unless that dot is its first byte.
@@ -233,6 +228,10 @@ impl<'a> RefPath<'a> {
     pub fn with_extension<S: AsOsStr + Drop>(self, extension: S) -> PathBuf
     {
         let mut copy = self.to_path_buf();
+        // As Rust's: the old extension is cut off the text first, so `..a`, whose stem is `.`, becomes `..`.
+        if let Some(old) = self.extension() {
+            copy.cut_end(old.as_bytes().len());
+        }
         copy.set_extension(extension);
         copy
     }

@@ -4,7 +4,7 @@
 //! Tests for `JOIN ... ON`, aliases and qualified column names.
 
 use crate::engine::{self, Output, Tables};
-use crate::join::{MAX_JOINS, MAX_JOIN_COLUMNS, MAX_JOIN_WORK};
+use crate::join::{MAX_JOINS, MAX_JOIN_COLUMNS, MAX_JOIN_ROWS, MAX_JOIN_WORK};
 use crate::parse;
 use crate::value::Value;
 
@@ -19,7 +19,7 @@ fn text(t: &str) -> Value {
 fn run_with(tables: &mut Tables, sql: &str, params: &[Value]) -> Result<Output, String> {
     let (statement, wanted) = parse::parse(sql)?;
     assert_eq!(wanted, params.len(), "{sql}");
-    engine::run(tables, &statement, params)
+    engine::run(tables, &statement, params).map_err(|e| e.to_string())
 }
 
 fn run(tables: &mut Tables, sql: &str) -> Result<Output, String> {
@@ -185,9 +185,12 @@ fn the_on_condition_takes_parameters_and_reports_its_errors() {
 }
 
 #[test]
-fn only_inner_joins_are_read() {
+fn only_inner_and_left_joins_are_read() {
     for sql in [
-        "SELECT * FROM a LEFT JOIN b ON 1",
+        "SELECT * FROM a LEFT b ON 1",
+        "SELECT * FROM a LEFT OUTER b ON 1",
+        "SELECT * FROM a OUTER JOIN b ON 1",
+        "SELECT * FROM a INNER LEFT JOIN b ON 1",
         "SELECT * FROM a RIGHT JOIN b ON 1",
         "SELECT * FROM a CROSS JOIN b",
         "SELECT * FROM a x NATURAL JOIN b",
@@ -235,4 +238,68 @@ fn a_join_copies_a_bounded_amount_of_text() {
     }
     // Under the bound it is as before.
     assert_eq!(rows(&mut t, "SELECT count(*) FROM big JOIN many ON big.k = many.k AND many.k = 0"), vec![vec![int(0)]]);
+}
+
+#[test]
+fn a_left_join_keeps_each_row_of_the_tables_before() {
+    let mut t = shop();
+    let expected = vec![vec![text("tea"), int(3)], vec![text("tea"), int(5)], vec![text("cake"), Value::Null], vec![text("bread"), int(2)]];
+    // By value and pair by pair, and with the word OUTER.
+    for join in ["LEFT JOIN", "LEFT OUTER JOIN"] {
+        for on in ["item.id = sale.item_id", "sale.item_id = item.id", "item.id = sale.item_id AND 1"] {
+            assert_eq!(rows(&mut t, &format!("SELECT name, total FROM item {join} sale ON {on}")), expected, "{join} {on}");
+        }
+    }
+    let out = run(&mut t, "SELECT * FROM item LEFT JOIN sale ON item.id = sale.item_id WHERE sale.id IS NULL").unwrap();
+    assert_eq!(out.columns, vec!["id", "name", "price", "id", "item_id", "total"]);
+    assert_eq!(out.rows, vec![vec![int(2), text("cake"), Value::Null, Value::Null, Value::Null, Value::Null]]);
+    // A column that is NOT NULL or a key in its table is NULL here, and a WHERE on it sees that.
+    assert_eq!(rows(&mut t, "SELECT name FROM item LEFT JOIN sale ON item.id = sale.item_id WHERE sale.id = 1 OR sale.id IS NULL ORDER BY name"), vec![vec![text("cake")], vec![text("tea")]]);
+    // The same columns are a key for the next join, and a NULL there has no partner.
+    assert_eq!(
+        rows(&mut t, "SELECT i.name, again.name FROM item i LEFT JOIN sale s ON i.id = s.item_id LEFT JOIN item again ON again.id = s.item_id WHERE i.id = 2"),
+        vec![vec![text("cake"), Value::Null]]
+    );
+    assert_eq!(rows(&mut t, "SELECT count(*) FROM item i LEFT JOIN sale s ON i.id = s.item_id JOIN sale u ON u.id = s.id"), vec![vec![int(3)]]);
+    let out = rows(&mut t, "SELECT name, count(sale.id), sum(total) FROM item LEFT JOIN sale ON item.id = sale.item_id GROUP BY name ORDER BY name");
+    assert_eq!(out, vec![vec![text("bread"), int(1), int(2)], vec![text("cake"), int(0), Value::Null], vec![text("tea"), int(2), int(8)]]);
+}
+
+#[test]
+fn a_left_join_with_no_partner_anywhere_keeps_every_row_once() {
+    let mut t = shop();
+    run(&mut t, "CREATE TABLE none (x INTEGER)").unwrap();
+    for on in ["0", "none.x = item.id", "item.price > none.x"] {
+        assert_eq!(rows(&mut t, &format!("SELECT id, x FROM item LEFT JOIN none ON {on}")), vec![vec![int(1), Value::Null], vec![int(2), Value::Null], vec![int(3), Value::Null]], "{on}");
+    }
+    // The first table may be the empty one.
+    assert_eq!(rows(&mut t, "SELECT count(*) FROM none LEFT JOIN item ON 1"), vec![vec![int(0)]]);
+    assert!(run(&mut t, "SELECT * FROM item LEFT JOIN sale ON item.name = sale.id").unwrap_err().contains("can't take"));
+}
+
+#[test]
+fn a_left_join_that_finds_nothing_is_bounded_too() {
+    let mut t = Tables::new();
+    run(&mut t, "CREATE TABLE a (x INTEGER)").unwrap();
+    let values: Vec<String> = (0..6000).map(|i| format!("({i})")).collect();
+    run(&mut t, &format!("INSERT INTO a VALUES {}", values.join(","))).unwrap();
+    let columns: Vec<String> = (0..100).map(|i| format!("c{i} INTEGER")).collect();
+    run(&mut t, &format!("CREATE TABLE wide ({})", columns.join(", "))).unwrap();
+    // No pair is looked at, and each row grows by 100 columns with each join.
+    let joins: Vec<String> = (0..20).map(|i| format!("LEFT JOIN wide w{i} ON 0")).collect();
+    refused(&mut t, &format!("SELECT count(*) FROM a {}", joins.join(" ")), &MAX_JOIN_WORK.to_string());
+    assert_eq!(rows(&mut t, "SELECT count(*) FROM a LEFT JOIN wide ON 0"), vec![vec![int(6000)]]);
+}
+
+#[test]
+fn a_left_join_builds_no_more_rows_than_a_join_may() {
+    let mut t = Tables::new();
+    for (table, count) in [("a", 1001), ("b", 1000)] {
+        run(&mut t, &format!("CREATE TABLE {table} ({table}x INTEGER)")).unwrap();
+        let values: Vec<String> = (0..count).map(|i| format!("({i})")).collect();
+        run(&mut t, &format!("INSERT INTO {table} VALUES {}", values.join(","))).unwrap();
+    }
+    // A million pairs hold, and the last row of `a` has no partner: one row too many.
+    refused(&mut t, "SELECT count(*) FROM a LEFT JOIN b ON ax < 1000", &MAX_JOIN_ROWS.to_string());
+    assert_eq!(rows(&mut t, "SELECT count(*) FROM a LEFT JOIN b ON ax < 999 AND bx >= 0"), vec![vec![int(999_002)]]);
 }

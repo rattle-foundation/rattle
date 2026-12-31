@@ -19,11 +19,15 @@ path = "main.rs"
 
 [dependencies]
 antt-elab = { path = "antt/crates/antt-elab" }
+antt-lsp = { path = "antt/crates/antt-lsp" }
 antt-meter = { path = "antt/crates/antt-meter" }
 antt-native = { path = "antt/crates/antt-native" }
 antt-process-sys = { path = "antt/crates/antt-process-sys" }
 antt-terms = { path = "antt/crates/antt-terms" }
 antt-text = { path = "antt/crates/antt-text" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dev_image)"] }
 
 [workspace]
 exclude = ["antt"]
@@ -35,3 +39,10 @@ trim-paths = "all"
 # antt requires these two of any workspace that links it.
 overflow-checks = true
 package.antt-appendvec.debug-assertions = true
+
+# `build_image dev-image`: the same without the slow part, which is to optimize all crates as one.
+[profile.dev-image]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true

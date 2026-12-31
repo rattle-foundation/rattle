@@ -70,6 +70,17 @@ pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u
 }
 // END pbkdf2/src/pbkdf2.rt
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NoIterations => f.write_str("the number of iterations is 0"),
+            Error::NoOutput => f.write_str("the output is empty"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

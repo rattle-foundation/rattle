@@ -9,7 +9,8 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 crate=$(cd "$here/.." && pwd)
 [ $# = 1 ] && [ -x "$1" ] || { echo "usage: planted.sh COMPILER" >&2; exit 2; }
-work=$(mktemp -d)
+work=$(mktemp -d) && [ -d "$work" ] || { echo "FAIL  mktemp made no folder" >&2; exit 1; }
+trap 'rm -rf "$work"' EXIT
 
 # name | file | exact text | replacement | tests that must fail | rule that the reader must name
 # (A rule that is empty means that the reader does not get to run: `seal` refuses the file, every test that writes an image fails,
@@ -32,8 +33,8 @@ bugs=(
 caught=0
 for bug in "${bugs[@]}"; do
   IFS='|' read -r name file from to tests rule <<< "$bug"
-  copy="$work/$name"; mkdir -p "$copy"; cp -r "$crate/." "$copy/"
-  python3 -I - "$copy/$file" "$from" "$to" <<'PY' || { echo "FAIL  $name: the text to replace is not in $file exactly once"; continue; }
+  copy="$work/$name"; mkdir -p "$copy" && cp -r "$crate/." "$copy/" || { echo "FAIL  $name: the crate could not be copied" >&2; exit 1; }
+  python3 -I - "$copy/$file" "$from" "$to" <<'PY' || { echo "FAIL  $name: python3 didn't run, or the text to replace is not in $file exactly once"; continue; }
 import sys
 path, old, new = sys.argv[1:]
 text = open(path, encoding="utf-8").read()
@@ -50,6 +51,5 @@ PY
     echo "MISSED  $name (status $status); wanted tests [$tests] and reader rule [$rule]; got:"; sed 's/^/        /' <<< "$report"
   fi
 done
-rm -rf "$work"
 echo "$caught of ${#bugs[@]} planted bugs caught"
 [ $caught = ${#bugs[@]} ]

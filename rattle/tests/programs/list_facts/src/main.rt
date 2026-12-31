@@ -1,0 +1,65 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Four everyday functions on lists whose contracts the default tactic proves with no help: `proofs/` only
+//! turns it on. Each needs one of the facts in `core/specs/Lemmas/Auto.antt` about a read after a write at an
+//! index, two lists that compare equal, or what lies behind the first of two lists.
+
+ghost { from native.List use get_elem? as at };
+
+#[total]
+pub fn begins_with(text: &[u8], prefix: &[u8]) -> bool
+    ensures yes { result ≡ true → take (length prefix.now) text.now ≡ prefix.now }
+    ensures no { result ≡ false → take (length prefix.now) text.now ≢ prefix.now }
+{
+    text.starts_with(prefix)
+}
+
+#[total]
+pub fn swap_ends(items: &mut [u32])
+    ensures size { length items.new ≡ length items.old }
+    ensures front { 0 < length items.old → at items.new 0 ≡ at items.old (length items.old - 1) }
+    ensures back { 0 < length items.old → at items.new (length items.old - 1) ≡ at items.old 0 }
+    ensures middle { (i : ℕ) → 0 < i → i < length items.old - 1 → at items.new i ≡ at items.old i }
+{
+    let n = items.len();
+    if n > 1 {
+        items.swap(0, n - 1);
+    }
+}
+
+#[total]
+pub fn pop_two(stack: &mut Vec<u32>) -> Option<(u32, u32)>
+    ensures short { length stack.old < 2 → (result ≡ None) × (stack.new ≡ stack.old) }
+    ensures long {
+        (rest : List ℕ) (a b : ℕ) → stack.old ≡ rest ++ [ a, b ] → (result ≡ Some (b, a)) × (stack.new ≡ rest)
+    }
+{
+    if stack.len() < 2 {
+        return None;
+    }
+    let top = stack.pop()?;
+    let under = stack.pop()?;
+    Some((top, under))
+}
+
+#[total]
+pub fn without_newline(line: &[u8]) -> &[u8]
+    ensures ends { (body : List ℕ) → line.now ≡ body ++ [ 10 ] → result.now ≡ body }
+    ensures other { ((body : List ℕ) → line.now ≢ body ++ [ 10 ]) → result.now ≡ line.now }
+{
+    match line.strip_suffix(b"\n") {
+        Some(body) => body,
+        None => line,
+    }
+}
+
+fn main() {
+    let mut items = [1, 2, 3];
+    swap_ends(&mut items);
+    let mut stack = Vec::new();
+    stack.push(items[0]);
+    stack.push(items[2]);
+    let _top = pop_two(&mut stack);
+    let _starts = begins_with(without_newline(b"line\n"), b"li");
+}

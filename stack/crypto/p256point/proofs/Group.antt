@@ -1,0 +1,388 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The group law on what the triples stand for. A triple of `on_curve` stands for the point `affine_of` gives, with
+-- (0, 0), which is not on the curve, for infinity. The sum of two such triples stands for a point that depends
+-- only on the two points (`add-cong`, from the cases of Chord.antt), and with that, `Assoc.antt`, which is about
+-- Z = 1, gives associativity for any triples of points of the curve or infinity (`add-assoc`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌%◌
+from Rattle.p256point.specs use
+    P, Triple, affine, affine_of, at_infinity, coordinates, curve_b, fmul, identity, is_infinity, is_point,
+    is_the_point, lifted, negative, on_curve, point_add, point_double, reciprocal, unit_z
+from Rattle.p256point.crate.proofs.Assoc use assoc-affine
+from Rattle.p256point.crate.proofs.Chord use
+    add-chord, add-infinity-infinity, add-infinity-left, add-infinity-right, add-negatives, add-tangent, double-infinity, double-tangent, same-x
+from Rattle.p256point.crate.proofs.Closure use add-closed, identity-on
+from Rattle.p256point.crate.proofs.Field use cong-mul
+from Rattle.p256point.crate.proofs.Terms use add-small, inverted, mul-small, product-positive, sub-small
+from native.Decide use ℕ_discrete
+from native.Nat use mod-eq_of_lt, mod-mod
+from Prim use Dec, no, yes
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- products mod p
+
+times-assoc : (a b c : ℕ) → fmul (fmul a b) c ≡ fmul a (fmul b c)
+times-assoc a b c =
+    let left : fmul (fmul a b) c ≡ a * b * c % P =
+      cong-mul (fmul a b) (a * b) c c P (mod-mod (a * b) P) refl in
+    let right : fmul a (fmul b c) ≡ a * (b * c) % P =
+      cong-mul a a (fmul b c) (b * c) P refl (mod-mod (b * c) P) in
+    let arranged : a * b * c ≡ a * (b * c) = grind in
+    left ∙ ap (λ n. n % P) arranged ∙ sym right
+
+times-comm : (a b : ℕ) → fmul a b ≡ fmul b a
+times-comm a b = let turned : a * b ≡ b * a = grind in ap (λ n. n % P) turned
+
+pub times-one : (a : ℕ) → a < P → fmul a 1 ≡ a
+times-one a small = let one : a * 1 ≡ a = omega in ap (λ n. n % P) one ∙ mod-eq_of_lt small
+
+times-four : (a b c d : ℕ) → fmul (fmul a b) (fmul c d) ≡ fmul (fmul a c) (fmul b d)
+times-four a b c d =
+    let spread : (a b c d : ℕ) → fmul (fmul a b) (fmul c d) ≡ a * b * (c * d) % P =
+      λ a b c d. cong-mul (fmul a b) (a * b) (fmul c d) (c * d) P (mod-mod (a * b) P) (mod-mod (c * d) P) in
+    let arranged : a * b * (c * d) ≡ a * c * (b * d) = grind in
+    spread a b c d ∙ ap (λ n. n % P) arranged ∙ sym (spread a c b d)
+
+times-nothing : (a : ℕ) → fmul a 0 ≡ 0
+times-nothing a = let none : a * 0 ≡ 0 = omega in ap (λ n. n % P) none
+
+-- ---- the affine coordinates
+
+-- z times its reciprocal is 1, on either side.
+cancelled : (z : ℕ) → unit_z z → fmul z (reciprocal z) ≡ 1
+cancelled z unit = times-comm z (reciprocal z) ∙ inverted z unit.0 unit.1
+
+-- u / z = v / w if u w = v z.
+crossed : (u v z w : ℕ) → unit_z z → unit_z w → fmul u w ≡ fmul v z → affine u z ≡ affine v w
+crossed u v z w unit-z unit-w same =
+    let r = reciprocal z in
+    let s = reciprocal w in
+    let kept : (a b : ℕ) → fmul (fmul a b) 1 ≡ fmul a b = λ a b. times-one (fmul a b) (mul-small a b) in
+    sym (kept u r)
+    ∙ ap (fmul (fmul u r)) (sym (cancelled w unit-w))
+    ∙ times-four u r w s
+    ∙ ap (λ n. fmul n (fmul r s)) same
+    ∙ ap (fmul (fmul v z)) (times-comm r s)
+    ∙ times-four v z s r
+    ∙ ap (fmul (fmul v s)) (cancelled z unit-z)
+    ∙ kept v s
+
+of-lifted : (a z : ℕ) → a < P → unit_z z → affine (fmul a z) z ≡ a
+of-lifted a z small unit =
+    times-assoc a z (reciprocal z) ∙ ap (fmul a) (cancelled z unit) ∙ times-one a small
+
+vanishes : (e n : ℕ) → e ≡ suc n → 0 ^ e % P ≡ 0
+vanishes e n is =
+    let none : 0 ^ suc n ≡ 0 = omega in
+    ap (λ k. 0 ^ k % P) is ∙ ap (λ v. v % P) none
+
+of-nothing : (a : ℕ) → affine a 0 ≡ 0
+of-nothing a =
+    let shape : P - 2 ≡ suc (P - 3) = refl in
+    ap (fmul a) (vanishes (P - 2) (P - 3) shape) ∙ times-nothing a
+
+pub of-point : (r : Triple) (x y : ℕ) → x < P → y < P → is_the_point x y r → r.2 < P → affine_of r ≡ (x, y)
+of-point r x y small-x small-y is small =
+    let unit : unit_z r.2 = (is.0, small) in
+    λ i. ((ap (λ n. affine n r.2) is.1 ∙ of-lifted x r.2 small-x unit) i,
+          (ap (λ n. affine n r.2) is.2 ∙ of-lifted y r.2 small-y unit) i)
+
+pub of-infinity : (r : Triple) → r.2 ≡ 0 → affine_of r ≡ (0, 0)
+of-infinity r is =
+    λ i. ((ap (affine r.0) is ∙ of-nothing r.0) i, (ap (affine r.1) is ∙ of-nothing r.1) i)
+
+-- ---- the representative of a point with Z = 1
+
+abbrev rep : (q : Triple) → on_curve q → Triple
+rep q (inl a) = lifted a.0 a.1 1
+rep q (inr _) = identity
+
+pub unit-one : unit_z 1
+unit-one = (omega, omega)
+
+pub of-finite : (x y z : ℕ) → is_point x y → unit_z z → (q : Triple) → q.0 ≡ fmul x z → q.1 ≡ fmul y z → q.2 ≡ z
+    → affine_of q ≡ (x, y)
+of-finite x y z on unit q is-x is-y is-z =
+    λ i. ((ap (λ n. affine n q.2) is-x ∙ ap (affine (fmul x z)) is-z ∙ of-lifted x z on.0 unit) i,
+          (ap (λ n. affine n q.2) is-y ∙ ap (affine (fmul y z)) is-z ∙ of-lifted y z on.1 unit) i)
+
+rep-same : (q : Triple) (on : on_curve q) → affine_of (rep q on) ≡ affine_of q
+rep-same q (inl a) =
+    of-finite a.0 a.1 1 a.2 unit-one (lifted a.0 a.1 1) refl refl refl
+    ∙ sym (of-finite a.0 a.1 q.2 a.2 a.3 q a.4 a.5 refl)
+rep-same q (inr a) = of-infinity identity refl ∙ sym (of-infinity q a.2)
+
+rep-on : (q : Triple) (on : on_curve q) → on_curve (rep q on)
+rep-on q (inl a) = inl (a.0, a.1, a.2, unit-one, refl, refl)
+rep-on q (inr _) = identity-on
+
+-- (0, 0) is not a point.
+pub not-nothing : is_point 0 0 → ⊥
+not-nothing on =
+    let left : 0 * 0 % P ≡ 0 = refl in
+    let right : (0 * 0 * 0 + (P - 3) * 0 + curve_b) % P ≡ curve_b = refl in
+    let wrong : 0 ≡ curve_b = sym left ∙ on.2 ∙ right in
+    absurd (cc wrong)
+
+rep-determined : (p q : Triple) (on-p : on_curve p) (on-q : on_curve q) → affine_of p ≡ affine_of q
+    → rep p on-p ≡ rep q on-q
+rep-determined p q (inl a) (inl b) same =
+    let left : affine_of p ≡ (a.0, a.1) = of-finite a.0 a.1 p.2 a.2 a.3 p a.4 a.5 refl in
+    let right : affine_of q ≡ (b.0, b.1) = of-finite b.0 b.1 q.2 b.2 b.3 q b.4 b.5 refl in
+    let both : (a.0, a.1) ≡ (b.0, b.1) = sym left ∙ same ∙ right in
+    λ i. lifted (both i).0 (both i).1 1
+rep-determined p q (inl a) (inr b) same =
+    let left : affine_of p ≡ (a.0, a.1) = of-finite a.0 a.1 p.2 a.2 a.3 p a.4 a.5 refl in
+    let both : (a.0, a.1) ≡ (0, 0) = sym left ∙ same ∙ of-infinity q b.2 in
+    absurd (not-nothing (subst (λ n. is_point n 0) (λ i. (both i).0)
+      (subst (λ n. is_point a.0 n) (λ i. (both i).1) a.2)))
+rep-determined p q (inr a) (inl b) same =
+    let right : affine_of q ≡ (b.0, b.1) = of-finite b.0 b.1 q.2 b.2 b.3 q b.4 b.5 refl in
+    let both : (b.0, b.1) ≡ (0, 0) = sym right ∙ sym same ∙ of-infinity p a.2 in
+    absurd (not-nothing (subst (λ n. is_point n 0) (λ i. (both i).0)
+      (subst (λ n. is_point b.0 n) (λ i. (both i).1) b.2)))
+rep-determined p q (inr a) (inr b) same = refl
+
+-- ---- the sum of two triples against the sum of their representatives
+
+-- Two points, whatever their Z.
+any-z : (x1 y1 x2 y2 z1 z2 w1 w2 : ℕ) → is_point x1 y1 → is_point x2 y2
+    → unit_z z1 → unit_z z2 → unit_z w1 → unit_z w2 → Dec (x1 ≡ x2)
+    → affine_of (point_add (lifted x1 y1 z1) (lifted x2 y2 z2))
+      ≡ affine_of (point_add (lifted x1 y1 w1) (lifted x2 y2 w2))
+any-z x1 y1 x2 y2 z1 z2 w1 w2 on1 on2 uz1 uz2 uw1 uw2 (no apart) =
+    let value : (z1 z2 : ℕ) → unit_z z1 → unit_z z2 → affine_of (point_add (lifted x1 y1 z1) (lifted x2 y2 z2)) ≡ _ =
+      λ z1 z2 u1 u2.
+        of-point (point_add (lifted x1 y1 z1) (lifted x2 y2 z2)) _ _ (sub-small _ _) (sub-small _ _)
+          (add-chord x1 y1 x2 y2 z1 z2 on1 on2 u1 u2 apart) (add-small _ _) in
+    value z1 z2 uz1 uz2 ∙ sym (value w1 w2 uw1 uw2)
+any-z x1 y1 x2 y2 z1 z2 w1 w2 on1 on2 uz1 uz2 uw1 uw2 (yes same-x-of) =
+    let other : is_point x1 y2 = subst⁻¹ (λ x. is_point x y2) same-x-of on2 in
+    let goal : affine_of (point_add (lifted x1 y1 z1) (lifted x1 y2 z2))
+        ≡ affine_of (point_add (lifted x1 y1 w1) (lifted x1 y2 w2)) =
+      elim (same-x x1 y1 y2 on1 other) [
+          inl equal ↦
+            let value : (z1 z2 : ℕ) → unit_z z1 → unit_z z2
+                → affine_of (point_add (lifted x1 y1 z1) (lifted x1 y1 z2)) ≡ _ =
+              λ z1 z2 u1 u2.
+                of-point (point_add (lifted x1 y1 z1) (lifted x1 y1 z2)) _ _ (sub-small _ _) (sub-small _ _)
+                  (add-tangent x1 y1 z1 z2 on1 u1 u2) (add-small _ _) in
+            subst⁻¹ (λ y. affine_of (point_add (lifted x1 y1 z1) (lifted x1 y z2))
+                ≡ affine_of (point_add (lifted x1 y1 w1) (lifted x1 y w2))) equal
+              (value z1 z2 uz1 uz2 ∙ sym (value w1 w2 uw1 uw2))
+        | inr opposite ↦
+            let value : (z1 z2 : ℕ) → unit_z z1 → unit_z z2
+                → affine_of (point_add (lifted x1 y1 z1) (lifted x1 (negative y1) z2)) ≡ (0, 0) =
+              λ z1 z2 u1 u2.
+                of-infinity (point_add (lifted x1 y1 z1) (lifted x1 (negative y1) z2))
+                  (add-negatives x1 y1 z1 z2 on1 u1 u2).2 in
+            subst⁻¹ (λ y. affine_of (point_add (lifted x1 y1 z1) (lifted x1 y z2))
+                ≡ affine_of (point_add (lifted x1 y1 w1) (lifted x1 y w2))) opposite
+              (value z1 z2 uz1 uz2 ∙ sym (value w1 w2 uw1 uw2))
+      ] in
+    subst (λ x. affine_of (point_add (lifted x1 y1 z1) (lifted x y2 z2))
+        ≡ affine_of (point_add (lifted x1 y1 w1) (lifted x y2 w2))) same-x-of goal
+
+-- P + (0 : k : 0) stands for P, on either side.
+plus-infinity : (x y z k : ℕ) → is_point x y → unit_z z → unit_z k
+    → affine_of (point_add (lifted x y z) (at_infinity k)) ≡ (x, y)
+plus-infinity x y z k on uz uk =
+    of-point (point_add (lifted x y z) (at_infinity k)) x y on.0 on.1
+        (add-infinity-right x y z k on uz uk) (add-small _ _)
+
+infinity-plus : (x y z k : ℕ) → is_point x y → unit_z z → unit_z k
+    → affine_of (point_add (at_infinity k) (lifted x y z)) ≡ (x, y)
+infinity-plus x y z k on uz uk =
+    of-point (point_add (at_infinity k) (lifted x y z)) x y on.0 on.1
+        (add-infinity-left x y z k on uz uk) (add-small _ _)
+
+pub two-infinities : (k l : ℕ) → unit_z k → unit_z l → affine_of (point_add (at_infinity k) (at_infinity l)) ≡ (0, 0)
+two-infinities k l uk ul =
+    of-infinity (point_add (at_infinity k) (at_infinity l)) (add-infinity-infinity k l uk ul).2
+
+as-lifted : (q : Triple) (x y : ℕ) → q.0 ≡ fmul x q.2 → q.1 ≡ fmul y q.2 → q ≡ lifted x y q.2
+as-lifted q x y is-x is-y = λ i. coordinates (is-x i) (is-y i) q.2
+
+as-infinity : (q : Triple) → q.0 ≡ 0 → q.2 ≡ 0 → q ≡ at_infinity q.1
+as-infinity q is-x is-z = λ i. coordinates (is-x i) q.1 (is-z i)
+
+to-rep : (p q : Triple) (on-p : on_curve p) (on-q : on_curve q)
+    → affine_of (point_add p q) ≡ affine_of (point_add (rep p on-p) (rep q on-q))
+to-rep p q (inl a) (inl b) =
+    let left = as-lifted p a.0 a.1 a.4 a.5 in
+    let right = as-lifted q b.0 b.1 b.4 b.5 in
+    (λ i. affine_of (point_add (left i) (right i)))
+    ∙ any-z a.0 a.1 b.0 b.1 p.2 q.2 1 1 a.2 b.2 a.3 b.3 unit-one unit-one (ℕ_discrete a.0 b.0)
+to-rep p q (inl a) (inr b) =
+    let left = as-lifted p a.0 a.1 a.4 a.5 in
+    let right = as-infinity q b.1 b.2 in
+    (λ i. affine_of (point_add (left i) (right i)))
+    ∙ plus-infinity a.0 a.1 p.2 q.1 a.2 a.3 b.0
+    ∙ sym (plus-infinity a.0 a.1 1 1 a.2 unit-one unit-one)
+to-rep p q (inr a) (inl b) =
+    let left = as-infinity p a.1 a.2 in
+    let right = as-lifted q b.0 b.1 b.4 b.5 in
+    (λ i. affine_of (point_add (left i) (right i)))
+    ∙ infinity-plus b.0 b.1 q.2 p.1 b.2 b.3 a.0
+    ∙ sym (infinity-plus b.0 b.1 1 1 b.2 unit-one unit-one)
+to-rep p q (inr a) (inr b) =
+    let left = as-infinity p a.1 a.2 in
+    let right = as-infinity q b.1 b.2 in
+    (λ i. affine_of (point_add (left i) (right i)))
+    ∙ two-infinities p.1 q.1 a.0 b.0
+    ∙ sym (two-infinities 1 1 unit-one unit-one)
+
+-- The sum stands for a point that depends only on the points the two triples stand for.
+pub add-cong : (p p' q q' : Triple) → on_curve p → on_curve p' → on_curve q → on_curve q'
+    → affine_of p ≡ affine_of p' → affine_of q ≡ affine_of q'
+    → affine_of (point_add p q) ≡ affine_of (point_add p' q')
+add-cong p p' q q' on-p on-p' on-q on-q' same-p same-q =
+    let left = rep-determined p p' on-p on-p' same-p in
+    let right = rep-determined q q' on-q on-q' same-q in
+    to-rep p q on-p on-q
+    ∙ (λ i. affine_of (point_add (left i) (right i)))
+    ∙ sym (to-rep p' q' on-p' on-q')
+
+pub zero-left : (q : Triple) → on_curve q → affine_of (point_add identity q) ≡ affine_of q
+zero-left q (inl a) =
+    let right = as-lifted q a.0 a.1 a.4 a.5 in
+    (λ i. affine_of (point_add identity (right i)))
+    ∙ infinity-plus a.0 a.1 q.2 1 a.2 a.3 unit-one
+    ∙ sym (of-finite a.0 a.1 q.2 a.2 a.3 q a.4 a.5 refl)
+zero-left q (inr a) =
+    let right = as-infinity q a.1 a.2 in
+    (λ i. affine_of (point_add identity (right i)))
+    ∙ two-infinities 1 q.1 unit-one a.0
+    ∙ sym (of-infinity q a.2)
+
+pub zero-right : (q : Triple) → on_curve q → affine_of (point_add q identity) ≡ affine_of q
+zero-right q (inl a) =
+    let left = as-lifted q a.0 a.1 a.4 a.5 in
+    (λ i. affine_of (point_add (left i) identity))
+    ∙ plus-infinity a.0 a.1 q.2 1 a.2 a.3 unit-one
+    ∙ sym (of-finite a.0 a.1 q.2 a.2 a.3 q a.4 a.5 refl)
+zero-right q (inr a) =
+    let left = as-infinity q a.1 a.2 in
+    (λ i. affine_of (point_add (left i) identity))
+    ∙ two-infinities q.1 1 a.0 unit-one
+    ∙ sym (of-infinity q a.2)
+
+-- ---- associativity
+
+-- Two triples of points with X Z' = X' Z and Y Z' = Y' Z stand for the same point.
+of-crossed : (p q : Triple) → on_curve p → on_curve q → fmul p.0 q.2 ≡ fmul q.0 p.2 → fmul p.1 q.2 ≡ fmul q.1 p.2
+    → affine_of p ≡ affine_of q
+of-crossed p q (inl a) (inl b) by-x by-y =
+    λ i. (crossed p.0 q.0 p.2 q.2 a.3 b.3 by-x i, crossed p.1 q.1 p.2 q.2 a.3 b.3 by-y i)
+of-crossed p q (inl a) (inr b) by-x by-y =
+    let small : q.1 < P = b.0.1 in
+    let positive : 0 < fmul q.1 p.2 = product-positive q.1 p.2 b.0.0 small a.3.0 a.3.1 in
+    let none : fmul q.1 p.2 ≡ 0 = sym by-y ∙ ap (fmul p.1) b.2 ∙ times-nothing p.1 in
+    absurd (
+      let bad : 0 < 0 = subst (λ n. 0 < n) none positive in
+      omega)
+of-crossed p q (inr a) (inl b) by-x by-y =
+    let small : p.1 < P = a.0.1 in
+    let positive : 0 < fmul p.1 q.2 = product-positive p.1 q.2 a.0.0 small b.3.0 b.3.1 in
+    let none : fmul p.1 q.2 ≡ 0 = by-y ∙ ap (fmul q.1) a.2 ∙ times-nothing q.1 in
+    absurd (
+      let bad : 0 < 0 = subst (λ n. 0 < n) none positive in
+      omega)
+of-crossed p q (inr a) (inr b) by-x by-y = of-infinity p a.2 ∙ sym (of-infinity q b.2)
+
+-- Three points with Z = 1.
+finite-assoc : (x1 y1 x2 y2 x3 y3 : ℕ) → is_point x1 y1 → is_point x2 y2 → is_point x3 y3
+    → affine_of (point_add (point_add (lifted x1 y1 1) (lifted x2 y2 1)) (lifted x3 y3 1))
+      ≡ affine_of (point_add (lifted x1 y1 1) (point_add (lifted x2 y2 1) (lifted x3 y3 1)))
+finite-assoc x1 y1 x2 y2 x3 y3 on1 on2 on3 =
+    let spelled : (x y : ℕ) → is_point x y → coordinates x y 1 ≡ lifted x y 1 =
+      λ x y on. sym (λ i. coordinates (times-one x on.0 i) (times-one y on.1 i) 1) in
+    let curve : (x y : ℕ) → is_point x y → on_curve (lifted x y 1) =
+      λ x y on. inl (x, y, on, unit-one, refl, refl) in
+    let one = curve x1 y1 on1 in
+    let two = curve x2 y2 on2 in
+    let three = curve x3 y3 on3 in
+    let left = add-closed _ _ (add-closed _ _ one two) three in
+    let right = add-closed _ _ one (add-closed _ _ two three) in
+    let crosses = assoc-affine x1 y1 x2 y2 x3 y3 on1 on2 on3 in
+    let first : (point_add (point_add (coordinates x1 y1 1) (coordinates x2 y2 1)) (coordinates x3 y3 1))
+        ≡ point_add (point_add (lifted x1 y1 1) (lifted x2 y2 1)) (lifted x3 y3 1) =
+      λ i. point_add (point_add (spelled x1 y1 on1 i) (spelled x2 y2 on2 i)) (spelled x3 y3 on3 i) in
+    let second : (point_add (coordinates x1 y1 1) (point_add (coordinates x2 y2 1) (coordinates x3 y3 1)))
+        ≡ point_add (lifted x1 y1 1) (point_add (lifted x2 y2 1) (lifted x3 y3 1)) =
+      λ i. point_add (spelled x1 y1 on1 i) (point_add (spelled x2 y2 on2 i) (spelled x3 y3 on3 i)) in
+    let by-x = subst (λ (s : Triple). fmul s.0 (point_add (coordinates x1 y1 1) (point_add (coordinates x2 y2 1)
+          (coordinates x3 y3 1))).2 ≡ fmul (point_add (coordinates x1 y1 1) (point_add (coordinates x2 y2 1)
+          (coordinates x3 y3 1))).0 s.2) first crosses.0 in
+    let by-y = subst (λ (s : Triple). fmul s.1 (point_add (coordinates x1 y1 1) (point_add (coordinates x2 y2 1)
+          (coordinates x3 y3 1))).2 ≡ fmul (point_add (coordinates x1 y1 1) (point_add (coordinates x2 y2 1)
+          (coordinates x3 y3 1))).1 s.2) first crosses.1 in
+    of-crossed _ _ left right
+      (subst (λ (t : Triple). fmul (point_add (point_add (lifted x1 y1 1) (lifted x2 y2 1)) (lifted x3 y3 1)).0 t.2
+          ≡ fmul t.0 (point_add (point_add (lifted x1 y1 1) (lifted x2 y2 1)) (lifted x3 y3 1)).2) second by-x)
+      (subst (λ (t : Triple). fmul (point_add (point_add (lifted x1 y1 1) (lifted x2 y2 1)) (lifted x3 y3 1)).1 t.2
+          ≡ fmul t.1 (point_add (point_add (lifted x1 y1 1) (lifted x2 y2 1)) (lifted x3 y3 1)).2) second by-y)
+
+-- The representatives: infinity, or Z = 1.
+rep-assoc : (p q r : Triple) (on-p : on_curve p) (on-q : on_curve q) (on-r : on_curve r)
+    → affine_of (point_add (point_add (rep p on-p) (rep q on-q)) (rep r on-r))
+      ≡ affine_of (point_add (rep p on-p) (point_add (rep q on-q) (rep r on-r)))
+rep-assoc p q r (inl a) (inl b) (inl c) = finite-assoc a.0 a.1 b.0 b.1 c.0 c.1 a.2 b.2 c.2
+rep-assoc p q r (inr a) on-q on-r =
+    let B = rep q on-q in
+    let C = rep r on-r in
+    let onB = rep-on q on-q in
+    let onC = rep-on r on-r in
+    add-cong (point_add identity B) B C C (add-closed _ _ identity-on onB) onB onC onC (zero-left B onB) refl
+    ∙ sym (zero-left (point_add B C) (add-closed _ _ onB onC))
+rep-assoc p q r (inl a) (inr b) on-r =
+    let A = lifted a.0 a.1 1 in
+    let C = rep r on-r in
+    let onA = rep-on p (inl a) in
+    let onC = rep-on r on-r in
+    add-cong (point_add A identity) A C C (add-closed _ _ onA identity-on) onA onC onC (zero-right A onA) refl
+    ∙ sym (add-cong A A (point_add identity C) C onA onA (add-closed _ _ identity-on onC) onC refl (zero-left C onC))
+rep-assoc p q r (inl a) (inl b) (inr c) =
+    let A = lifted a.0 a.1 1 in
+    let B = lifted b.0 b.1 1 in
+    let onA = rep-on p (inl a) in
+    let onB = rep-on q (inl b) in
+    zero-right (point_add A B) (add-closed _ _ onA onB)
+    ∙ sym (add-cong A A (point_add B identity) B onA onA (add-closed _ _ onB identity-on) onB refl (zero-right B onB))
+
+pub add-assoc : (p q r : Triple) → on_curve p → on_curve q → on_curve r
+    → affine_of (point_add (point_add p q) r) ≡ affine_of (point_add p (point_add q r))
+add-assoc p q r on-p on-q on-r =
+    let A = rep p on-p in
+    let B = rep q on-q in
+    let C = rep r on-r in
+    let onA = rep-on p on-p in
+    let onB = rep-on q on-q in
+    let onC = rep-on r on-r in
+    let left = add-cong (point_add p q) (point_add A B) r C (add-closed _ _ on-p on-q) (add-closed _ _ onA onB) on-r onC
+          (to-rep p q on-p on-q) (sym (rep-same r on-r)) in
+    let right = add-cong p A (point_add q r) (point_add B C) on-p onA (add-closed _ _ on-q on-r) (add-closed _ _ onB onC)
+          (sym (rep-same p on-p)) (to-rep q r on-q on-r) in
+    left ∙ rep-assoc p q r on-p on-q on-r ∙ sym right
+
+-- The doubling formula gives the sum of a point with itself.
+pub double-add : (q : Triple) → on_curve q → affine_of (point_double q) ≡ affine_of (point_add q q)
+double-add q (inl a) =
+    let spelled = as-lifted q a.0 a.1 a.4 a.5 in
+    let goal : affine_of (point_double (lifted a.0 a.1 q.2))
+        ≡ affine_of (point_add (lifted a.0 a.1 q.2) (lifted a.0 a.1 q.2)) =
+      of-point (point_double (lifted a.0 a.1 q.2)) _ _ (sub-small _ _) (sub-small _ _)
+          (double-tangent a.0 a.1 q.2 a.2 a.3) (add-small _ _)
+      ∙ sym (of-point (point_add (lifted a.0 a.1 q.2) (lifted a.0 a.1 q.2)) _ _ (sub-small _ _) (sub-small _ _)
+          (add-tangent a.0 a.1 q.2 q.2 a.2 a.3 a.3) (add-small _ _)) in
+    subst⁻¹ (λ (u : Triple). affine_of (point_double u) ≡ affine_of (point_add u u)) spelled goal
+double-add q (inr a) =
+    let spelled = as-infinity q a.1 a.2 in
+    let goal : affine_of (point_double (at_infinity q.1))
+        ≡ affine_of (point_add (at_infinity q.1) (at_infinity q.1)) =
+      of-infinity (point_double (at_infinity q.1)) (double-infinity q.1 a.0).2
+      ∙ sym (two-infinities q.1 q.1 a.0 a.0) in
+    subst⁻¹ (λ (u : Triple). affine_of (point_double u) ≡ affine_of (point_add u u)) spelled goal

@@ -10,11 +10,13 @@ ghost {
 ghost { from RattleLemmas.Options use IfSome, OnSome };
 
 use crate::ids::{EvidenceId, OriginId, key};
+use crate::origins::static_origin;
 use crate::signature::given::{Given, Parts};
 use crate::tables::Tables;
 use crate::tables::table::Table;
 use crate::witnesses::promises::{Promises, Unread};
 use base::Id;
+use types::Ty;
 
 impl Tables {
     #[inline]
@@ -53,6 +55,20 @@ impl Tables {
         ensures { Grows self.old self.new }
     {
         self.parts.insert(part_key(witness, index), part);
+    }
+
+    /// The family of a returned type that the body has in this entry. No witness has `'static`, so that's free.
+    pub fn family_at(&self, ty: Ty) -> Option<OriginId>
+        ensures { IfSome result (HasOrigin self.now) }
+    {
+        self.find_part(static_origin(), ty.index())
+    }
+
+    pub fn note_family(&mut self, ty: Ty, family: OriginId)
+        requires { HasOrigin self.old family }
+        ensures { Grows self.old self.new }
+    {
+        self.note_part(static_origin(), ty.index(), family);
     }
 
     /// The body has named a part of this witness.

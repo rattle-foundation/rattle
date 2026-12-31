@@ -14,6 +14,8 @@ from Rattle.core.specs.Numbers.Int use SomeIf
 from Rattle.hkdf.specs use expand_label, extract
 from Rattle.sha256.specs use sha256
 from Rattle.aead.specs use crypt, crypt_involutive, crypt_length, mac, mac_length, sealed
+from Rattle.gcm.specs use gcm_seal
+pub from Rattle.gcm.specs use gcm_open, max_aad, max_plaintext
 from RattleGenerated.Prelude use Option
 from native.List use length, replicate
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -139,10 +141,16 @@ abbrev pub seal_record : (key iv version : List ℕ) (n : ℕ) (inner : List ℕ
 seal_record key iv version n inner =
     header version (length inner + 16) ++ sealed key (nonce iv n) (header version (length inner + 16)) inner
 
+-- 5.2 and 5.3 for TLS_AES_128_GCM_SHA256: the same record, with AEAD_AES_128_GCM (SP 800-38D, `//gcm`'s specification)
+-- of the inner plaintext under the 16 byte key.
+abbrev pub seal_record_aes128_gcm : (key iv version : List ℕ) (n : ℕ) (inner : List ℕ) → List ℕ
+seal_record_aes128_gcm key iv version n inner =
+    header version (length inner + 16) ++ gcm_seal key (nonce iv n) (header version (length inner + 16)) inner
+
 -- What the proofs of opening take from an AEAD: the same function decrypts as encrypts (applied twice it gives the input
 -- back), it keeps the length, and a tag is 16 bytes. For AEAD_CHACHA20_POLY1305, the one of `stack/crypto/aead`, these
--- are theorems (`chacha20_poly1305` below, from `crypt_involutive`, `crypt_length` and `mac_length`). For another AEAD,
--- AES-GCM for one, a theorem about it takes this type as a premise and nobody has proved it here.
+-- are theorems (`chacha20_poly1305` below, from `crypt_involutive`, `crypt_length` and `mac_length`). The AES-128-GCM
+-- records take no premise: proofs/Gcm.antt proves from `//gcm`'s specification what their proofs need.
 abbrev pub AeadAssumption : Type 0
 AeadAssumption =
     ((key nonce plain : List ℕ) → crypt key nonce (crypt key nonce plain) ≡ plain)

@@ -1,0 +1,12 @@
+{
+  "name": "proved",
+  "version": "0.1.0",
+  "crates": {
+    "proved": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

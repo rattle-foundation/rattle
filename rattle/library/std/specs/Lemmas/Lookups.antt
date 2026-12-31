@@ -2,14 +2,19 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- A `default_tactic` for code that uses a hash map or set with the default hasher.
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
 from Rattle.core.specs.Lemmas.Auto use with_lists
 from Rattle.core.specs.Lemmas.Traits.Hash use default_hasher
-from Rattle.std.specs.Collections.Hashed use Gives, IsSameMap, Map, lookup
+from Rattle.std.specs.Collections.Hashed use Gives, IsSameMap, Map, Set, entries, has, lookup
 from Rattle.std.specs.Lemmas.Hashed use same_value
 from RattleOwnership.References use MutValue
-from std.Bool use Bool
-from std.Path use ◌≡◌
+from std.Bool use Bool, cond, false, true, ◌||◌
+from native.List use get_elem?, length
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, subst, ◌≡◌
 
 -- An entry's map has what the map that made it had.
 pub same_at_entry : {K V : Type 0} (eq : K → K → Bool) (hash : K → ℕ → Type 0) (key : K) (is_start : V → Type 0)
@@ -17,5 +22,51 @@ pub same_at_entry : {K V : Type 0} (eq : K → K → Bool) (hash : K → ℕ →
     → Gives eq hash key is_start seen new value
     → (old : Map K V) → IsSameMap eq hash old seen → lookup seen (eq key) ≡ lookup old (eq key)
 same_at_entry _ _ key _ _ _ _ _ _ same = same.lookups key
+
+-- One more turn of a loop that counts in a map, as `frequency` does: if every count plus what is left stayed
+-- below `total`, it still does. `lookups` is what `insert` of `n + 1` at `c` says; `same` is the key's `==`.
+pub count_step : (same : ℕ → ℕ → Bool) (old new : Map ℕ ℕ) (c n left total : ℕ)
+    → ((a b : ℕ) → same a b ≡ eqb a b)
+    → ((k : ℕ) → lookup new (same k) ≡ cond (same c k) (some (n + 1)) (lookup old (same k)))
+    → ((k v : ℕ) → lookup old (eqb k) ≡ some v → v + suc left ≤ total)
+    → n + suc left ≤ total
+    → (k v : ℕ) → lookup new (eqb k) ≡ some v → v + left ≤ total
+count_step same old new c n left total agrees at_key every mine k v seen =
+    grind (seen, at_key k, every k v, mine, agrees c k,
+        same_value (same k) (eqb k) (agrees k) (entries new), same_value (same k) (eqb k) (agrees k) (entries old))
+
+-- One turn of a loop that puts each element of `all` into a set, and stops at the first that it has already:
+-- the set holds what was walked, and no element of it stands twice. `members` is what `insert` of `c` says;
+-- `same` is the key's `==`. `left` is how many elements are still to come after `c`.
+pub seen_step : (same : ℕ → ℕ → Bool) (old new : Set ℕ) (all : List ℕ) (c left : ℕ)
+    → ((a b : ℕ) → same a b ≡ eqb a b)
+    → ((k : ℕ) → has new (same k) ≡ (same k c || has old (same k)))
+    → has old (same c) ≡ false
+    → get_elem? all (length all - suc left) ≡ some c
+    → suc left ≤ length all
+    → ((i v : ℕ) → i + suc left < length all → get_elem? all i ≡ some v → has old (eqb v) ≡ true)
+    → ((i j v : ℕ) → i < j → j + suc left < length all → get_elem? all i ≡ some v → get_elem? all j ≢ some v)
+    → ((i v : ℕ) → i + left < length all → get_elem? all i ≡ some v → has new (eqb v) ≡ true)
+        × ((i j v : ℕ) → i < j → j + left < length all → get_elem? all i ≡ some v → get_elem? all j ≢ some v)
+seen_step same old new all c left agrees members is_new at_c long held apart =
+    let as_eqb : same ≡ eqb = λ n a b. agrees a b n in
+    let kept : (v : ℕ) → has new (eqb v) ≡ (eqb v c || has old (eqb v))
+      = subst (λ it. (v : ℕ) → has new (it v) ≡ (it v c || has old (it v))) as_eqb members in
+    let fresh : has old (eqb c) ≡ false = subst (λ it. has old (it c) ≡ false) as_eqb is_new in
+    let here : (i : ℕ) → i + left < length all → (i + suc left < length all) ⊎ (i ≡ length all - suc left)
+      = λ i below. omega only (below, long) in
+    (λ i v below found. elim (here i below) [
+        | inl earlier ↦ grind only (kept v, held i v earlier found)
+        | inr last ↦
+          let same_v : v ≡ c = grind only (found, ap (get_elem? all) last, at_c) in
+          grind (kept v, same_v)
+      ],
+      λ i j v less below first second. elim (here j below) [
+        | inl earlier ↦ apart i j v less earlier first second
+        | inr last ↦
+          let same_v : v ≡ c = grind only (second, ap (get_elem? all) last, at_c) in
+          let was : has old (eqb v) ≡ true = held i v (omega only (less, last, long)) first in
+          absurd (grind only (was, fresh, ap (λ it. has old (eqb it)) same_v))
+      ])
 
 pub ruleset with_maps = (with_lists, default_hasher, same_value, same_at_entry)

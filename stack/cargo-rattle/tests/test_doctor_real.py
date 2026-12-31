@@ -13,13 +13,16 @@ Run: python3 -m unittest discover -s tests -p 'test_doctor_real.py' -v
 """
 
 import argparse
+import importlib.util
 import io
 import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock as mock
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 from test_cargo_rattle import cargo_rattle
@@ -216,17 +219,10 @@ class ProofKitTests(unittest.TestCase):
     def test_a_kit_with_garbage_in_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             compiler = _fake_compiler(tmp, with_prove_kit=True)
-            with mock.patch.object(cargo_rattle, "IS_WINDOWS", False):
-                status, _, detail, _ = cargo_rattle._doctor_check_prove_kit(compiler)
-        self.assertEqual(status, "error")  # the file is `{}`
-
-    def test_windows_says_where_proofs_run_even_without_a_compiler(self):
-        with mock.patch.object(cargo_rattle, "IS_WINDOWS", True):
-            status, _, detail, remedy = cargo_rattle._doctor_check_prove_kit(None)
-        self.assertEqual(status, "skip")
-        self.assertIn("Linux", detail)
-        self.assertIn("on a Linux computer", remedy)
-        self.assertIn("WSL 2 has not been tried", remedy)
+            for windows in (False, True):
+                with self.subTest(windows=windows), mock.patch.object(cargo_rattle, "IS_WINDOWS", windows):
+                    status, _, detail, _ = cargo_rattle._doctor_check_prove_kit(compiler)
+                    self.assertEqual(status, "error")  # the file is `{}`
 
 
 class MemoryTests(unittest.TestCase):
@@ -251,7 +247,7 @@ class MemoryTests(unittest.TestCase):
     def test_four_gib_is_enough(self):
         status, _, detail, remedy = self.check(self.info(4, 3))
         self.assertEqual(status, "ok")
-        self.assertIn("3.0GiB free of 4.0GiB", detail)
+        self.assertIn("3.0GiB free of 4.0GiB: enough to prove a new program, not one that serves", detail)
 
     def test_less_than_the_smallest_proof_needs(self):
         status, _, _, remedy = self.check(self.info(4, 1))
@@ -278,8 +274,9 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("3.5GiB free of 4.0GiB", detail)
 
     def test_no_limit_is_written_max(self):
-        status, _, _, _ = self.check(self.info(8, 6), cgroup=("max\n", "0\n"))
+        status, _, detail, _ = self.check(self.info(8, 6), cgroup=("max\n", "0\n"))
         self.assertEqual(status, "ok")
+        self.assertIn("and one that serves with `server` (about 6 GiB)", detail)
 
     def test_not_linux_is_not_measured(self):
         with mock.patch.object(cargo_rattle._platform, "system", return_value="Darwin"):
@@ -299,7 +296,7 @@ class StepEnvironmentTests(unittest.TestCase):
         def popen(command, **how):
             seen.update(how["env"])
             return Started()
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cargo_rattle.subprocess, "Popen", popen):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cargo_rattle, "_start_in_job", popen):
             cargo_rattle._doctor_step(["prove"], Path(tmp), _fake_compiler(tmp))
         self.assertEqual(seen.get("CARGO_RATTLE_PROVE_CACHE"), "0")
 
@@ -318,7 +315,7 @@ class StepEnvironmentTests(unittest.TestCase):
             seen.update(home=home, existed=os.path.isdir(home))
             return Started()
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {cargo_rattle.RECORD_HOME_ENV: "/users/own"}), \
-                mock.patch.object(cargo_rattle.subprocess, "Popen", popen):
+                mock.patch.object(cargo_rattle, "_start_in_job", popen):
             cargo_rattle._doctor_step(["prove"], Path(tmp), _fake_compiler(tmp))
         self.assertNotEqual(seen["home"], "/users/own")
         self.assertTrue(seen["existed"] and os.path.isabs(seen["home"]))
@@ -328,15 +325,16 @@ class StepEnvironmentTests(unittest.TestCase):
 class TrialTests(unittest.TestCase):
     """_doctor_trial with the steps answered by a script: (status, line, output, seconds)."""
 
-    def trial(self, answers, windows=False):
+    def trial(self, answers, windows=False, kit=False):
         steps = []
 
         def step(args, cwd, compiler):
             steps.append(args[0])
             return answers.get(args[0], (0, "", "", 1.0))
         with tempfile.TemporaryDirectory() as tmp:
-            compiler = _fake_compiler(tmp)
+            compiler = _fake_compiler(tmp, with_prove_kit=kit)
             with mock.patch.object(cargo_rattle, "_doctor_step", side_effect=step), \
+                 mock.patch.object(cargo_rattle, "_tables_in_memory", return_value=None), \
                  mock.patch.object(cargo_rattle, "IS_WINDOWS", windows):
                 return cargo_rattle._doctor_trial(compiler), steps
 
@@ -379,12 +377,29 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(results[1][0], "error")
         self.assertIn("cargo rattle prove", results[1][3])
 
-    def test_on_windows_the_proof_is_left_out(self):
+    def test_a_full_temporary_folder_is_named(self):
+        said = "error: can't write /tmp/x/hello.theorem: No space left on device (os error 28)"
+        results, _ = self.trial({"run": self.RUN, "prove": (101, said, "", 3.0)})
+        self.assertIn("TMPDIR", results[1][3])
+
+    def test_no_home_names_what_to_set(self):
+        # test_cargo_rattle puts a folder of its own in place of `_toolchains_home`, so the program is read anew.
+        loader = SourceFileLoader("cargo_rattle_anew", str(Path(__file__).resolve().parent.parent / "cargo-rattle"))
+        anew = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(anew)
+        with mock.patch.object(anew.Path, "home", side_effect=RuntimeError("Could not determine it.")), \
+             mock.patch.object(anew, "die", side_effect=SystemExit) as die, self.assertRaises(SystemExit):
+            anew._toolchains_home()
+        self.assertIn("Set HOME", die.call_args[0][0])
+
+    def test_on_windows_the_proof_is_left_out_only_where_there_is_no_kit(self):
         results, steps = self.trial({"run": self.RUN}, windows=True)
         self.assertEqual(steps, ["new", "build", "run"])
-        self.assertEqual(results[0][0], "ok")
-        self.assertEqual(results[1][0], "skip")
-        self.assertIn("Linux", results[1][2])  # the way there is said once, under `Proof kit`
+        self.assertEqual([r[0] for r in results], ["ok", "skip"])
+        self.assertIn("no proof kit", results[1][2])  # where to get one is said once, under `Proof kit`
+        results, steps = self.trial({"run": self.RUN}, windows=True, kit=True)
+        self.assertEqual(steps, ["new", "build", "run", "prove"])
+        self.assertEqual([r[0] for r in results], ["ok", "ok"])
 
     def test_no_temporary_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -441,7 +456,20 @@ class RealStepTests(unittest.TestCase):
         marker = self.tmp / "started"
         compiler = self.compiler("echo $$ > %s\nsleep 60\n" % marker)
         cargo_rattle._doctor_step(["new", "hello"], self.tmp, compiler)
-        with mock.patch.object(cargo_rattle, "_DOCTOR_SECONDS", 3):
+        # The step's limit also counts the start of this script, which on a busy machine alone takes over
+        # 3 seconds: the step was then stopped before there was any compiler. So the limit starts here
+        # when the compiler has said who it is.
+        communicate = cargo_rattle.subprocess.Popen.communicate
+
+        def once_the_compiler_runs(proc, input=None, timeout=None):
+            end = time.monotonic() + 60  # no compiler by then: the asserts below say so
+            while (timeout is not None and proc.poll() is None and time.monotonic() < end
+                   and not (marker.is_file() and marker.read_text().endswith("\n"))):
+                time.sleep(0.05)
+            return communicate(proc, input, timeout)
+
+        with mock.patch.object(cargo_rattle, "_DOCTOR_SECONDS", 3), mock.patch.object(
+                cargo_rattle.subprocess.Popen, "communicate", once_the_compiler_runs):
             status, said, _, seconds = cargo_rattle._doctor_step(["build"], self.tmp / "hello", compiler)
         self.assertIsNone(status)
         self.assertLess(seconds, 30)
@@ -453,7 +481,7 @@ class RealStepTests(unittest.TestCase):
             except OSError:
                 gone = True
                 break
-            __import__("time").sleep(0.1)
+            time.sleep(0.1)
         self.assertTrue(gone, "the compiler that hangs is still running")
 
     def test_a_compiler_that_fails_says_why(self):

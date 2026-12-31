@@ -1,0 +1,39 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "optionresult": {
+   "optionresult": [
+    "__default_allocator-HEAP",
+    "checked_half",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "lookup",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "quarter"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`optionresult`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "5 0\nok 3\nodd 5\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "5 0\nok 3\nodd 5\n"
+ },
+ "source": "abc150ab9536817d31d2e54267115a7a7133fc0015b4f04dba51d81ba34cd009"
+}

@@ -1,0 +1,30 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: steps forward by one sample instead of one pair, so successive pairs overlap.
+#[total]
+pub fn split_stereo(samples: &[i16]) -> Option<(Vec<i16>, Vec<i16>)>
+    ensures incomplete { result ≡ None ↔ length samples.now % 2 ≡ 1 }
+    ensures sizes {
+        (left right : List ℤ) → result ≡ Some (left, right)
+            → (length left ≡ length right) × (length left + length right ≡ length samples.now)
+    }
+    ensures channels {
+        (left right : List ℤ) (i : ℕ) → result ≡ Some (left, right) → i < length left
+            → (get_elem? left i ≡ get_elem? samples.now (2 * i))
+            × (get_elem? right i ≡ get_elem? samples.now (2 * i + 1))
+    }
+{
+    if samples.len() % 2 != 0 {
+        return None;
+    }
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for i in 0..samples.len() / 2 {
+        left.push(samples[i]);
+        right.push(samples[i + 1]);
+    }
+    Some((left, right))
+}

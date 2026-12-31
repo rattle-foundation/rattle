@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The pure core of the reader, with contracts. `bazel build //:scan` here proves it against specs/.
+rattle_library(
+    name = "scan",
+    srcs = ["src/scan.rt"],
+    root = "src/scan.rt",
+    deps = ["@rattle//library/std"],
+)

@@ -289,3 +289,68 @@ fn cublas_multiplies_and_adds_as_the_host_does() {
     assert!(matches!(blas.saxpy(1.0, &e0, &mut y_d), Err(Error::Lengths { buffer: 0, slice: 1000 })));
     assert!(matches!(blas.sgemm(2, 2, 2, 1.0, &x_d, &x_d, 0.0, &mut y_d), Err(Error::Lengths { .. })));
 }
+
+/// Takes nothing, for the reason it holds.
+struct Ends(std::io::ErrorKind);
+
+impl std::io::Write for Ends {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let gone = crate::print("a\n", &mut Ends(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(gone, Ok(()));
+    let full = crate::print("a\n", &mut Ends(std::io::ErrorKind::StorageFull)).unwrap_err();
+    assert!(full.starts_with("can't write to standard output: "), "{full}");
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("gpu-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("gpu");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "gpu", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("gpu={}", libraries.join("libgpu.rlib").display()))
+        .arg("--extern")
+        .arg(format!("gpu_core={}", libraries.join("libgpu_core.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    for (words, status) in [(&["gone.ptx"][..], 1), (&["gone.ptx", "many"], 2), (&[], 2)] {
+        assert_eq!(ends(words, ""), Some(status), "{words:?}");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}

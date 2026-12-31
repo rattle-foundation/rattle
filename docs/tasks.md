@@ -1,6 +1,6 @@
 # Taking and splitting tasks
 
-An issue is a task when one person can finish it. A bot keeps track of who has which task, so nobody does the same work twice. It never decides anything a person should: it only records who asked first.
+An issue is a task when one person, or a small team, can finish it. A bot keeps track of who has which task and which part, so nobody does the same work twice. It never decides anything a person should: it only records who asked first.
 
 ## Find one
 
@@ -25,15 +25,33 @@ Write one on the first line of a comment. `@rustbot claim` and the like work too
 |---|---|
 | `/claim` | The task is yours if it is free, not blocked, not a tracking issue, and you are under your limit. If not, one short answer says why, who has it until when, and up to three free tasks nearby. |
 | `/claim 3d` | The same, with a shorter lease: 3 quiet days instead of 7. |
-| `/release` | Give it back. The holder or a member may. |
-| `/assign @name` | A member gives it to someone, replacing the holder. |
+| `/join the tests` | Work on a task that somebody holds, on the part you name. See [Working as a team](#working-as-a-team). |
+| `/leave` | End your part. |
+| `/remove @name` | The holder or a member takes a helper off. |
+| `/release` | Give it back. The holder or a member may. If the holder has helpers, the first of them leads instead. A member's `/release` frees the task for everybody. |
+| `/assign @name` | A member gives it to someone, replacing the holder. The holder can pass it to a helper, and stays on as one. |
 | `/split` | Makes sub-issues, see below. |
 
 Many commands at once are fine: the oldest comment wins, whatever order the checks run in. A reaction on your comment means it was handled: a thumbs-up for done, a confused face for refused.
 
+## Working as a team
+
+A task has one holder, who leads, and up to four helpers. Each of them takes a part, in their own words:
+
+    /join the tests
+    /join the tests | files: tests/http/, docs/http.md
+
+You join at once, and the bot tells the holder. Its comment on the issue lists everybody with their part, their files and their pull request, so look there before you start. If your files are in somebody else's part, in another task or in an open pull request, the answer says so. A later `/claim` on another task looks only at the `Files:` line of yours, so add files there that it doesn't name yet.
+
+`/join` with other words changes your part. The holder can name their own part the same way. In a pull request for a part, write `Part of #N`, so that merging it doesn't close the issue; the last one says `Fixes #N`.
+
+Helping doesn't use up the tasks you may hold. You can help with 2 tasks at a time. For parts that somebody can finish alone, `/split` is better: each one becomes a task of its own.
+
 ## Leases
 
 A claim lasts as long as there is news: a comment of the holder on the issue, or a push or comment on their pull request. After 7 quiet days the bot reminds the holder. 3 days later, still quiet, the task is free again. News after the reminder cancels it. The bot keeps one status comment per issue and edits it.
+
+In a team, each person has a lease of their own. A quiet helper loses only their part. If the holder goes quiet, the first helper leads, and the work goes on.
 
 A task that a member gave by hand, on the web instead of with `/assign`, has no lease: the bot counts it as held and otherwise leaves it alone.
 
@@ -41,7 +59,7 @@ A task that a member gave by hand, on the web instead of with `/assign`, has no 
 
 Put a line in the issue: `Files: stack/http/, docs/http.md` (folders end in `/`, `*` works). When you claim, the answer names held tasks and open pull requests that touch the same files, from the real file lists. This is a warning only: the claim stands, and you should talk to them. A task without a `Files:` line cannot be checked, so add one.
 
-A claim is refused when: the issue is closed, a tracking issue or already split, held, blocked, someone else has an open pull request that says `Fixes #N`, or you are over your limit.
+A claim is refused when: the issue is closed, a tracking issue or already split, held, blocked, someone else has an open pull request that says `Fixes #N`, or you are over your limit. Such a pull request no longer counts once it has had no update for 15 days or more.
 
 ## Limits
 
@@ -62,6 +80,10 @@ A member, or anyone with a merged pull request, writes, up to 10 parts at a time
 
 A pull request that says `Fixes #N` for a task someone else holds gets one friendly comment. If the task was free, its author becomes the holder, up to their limit.
 
+## Issues and pull requests that look alike
+
+On each new issue and pull request the bot looks, within half an hour, for an open one that is close: by the words of title and text, and for pull requests also by the files. If there is one, it says so once in a comment. It compares words and understands nothing, so it can be wrong, and it never closes or blocks anything. If you know the other one, name its number in your text, and the bot stays quiet. The limits are under `alike` in the config.
+
 ## For maintainers
 
-The workflow is `.github/workflows/tasks.yml`, the code `tools/tasks/`, its tests `python3 -m unittest discover -s tools/tasks` and the planted bugs `python3 tools/tasks/controls.py`. State is the assignee, the label `claimed` and the status comment; nothing else is stored, and the only token is the workflow's own.
+The workflow is `.github/workflows/tasks.yml`, the code `tools/tasks/`, its tests `python3 -m unittest discover -s tools/tasks` and the planted bugs `python3 tools/tasks/controls.py`. State is the assignees, the label `claimed` and the status comment; nothing else is stored, and the only token is the workflow's own.

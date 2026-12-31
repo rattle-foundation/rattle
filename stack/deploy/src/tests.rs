@@ -938,3 +938,110 @@ true
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "700\n700\ntaken: own\n");
 }
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::DeployError::BadName("Secret".to_string())), "the name is not a DNS label");
+    assert_eq!(text(crate::RegistryError::BadTag(".x".to_string())), "the image tag is not valid");
+    assert_eq!(text(crate::ScheduleError::BadCron("x".to_string())), "not a five-field cron expression");
+}
+
+/// Runs the function in Node.
+#[test]
+fn a_static_site_answers_a_page_at_its_link() {
+    let template = static_site::cloudfront_template("docs").unwrap();
+    assert!(template.contains(&format!("\"FunctionCode\": \"{}\"", static_site::PAGE_FILE)));
+    assert!(!static_site::PAGE_FILE.contains(['"', '\\', '\n']), "it stands in a JSON string");
+    assert!(template.contains("\"EventType\": \"viewer-request\", \"FunctionARN\": { \"Fn::GetAtt\": [\"PageFile\", \"FunctionARN\"] }"));
+    let pages = [
+        ("/", "/index.html"),
+        ("/about", "/about/index.html"),
+        ("/about/", "/about/index.html"),
+        ("/v1.2/notes", "/v1.2/notes/index.html"),
+        ("/about/index.html", "/about/index.html"),
+        ("/assets/app.js", "/assets/app.js"),
+        ("/.well-known/security.txt", "/.well-known/security.txt"),
+        ("/.well-known/apple-app-site-association", "/.well-known/apple-app-site-association"),
+        ("/.well-known/", "/.well-known/"),
+        ("/.well-known/a/", "/.well-known/a/"),
+        ("/docs/.well-known/", "/docs/.well-known/index.html"),
+    ];
+    let mut program = static_site::PAGE_FILE.to_string();
+    for (link, _) in pages {
+        program.push_str(&format!("\nconsole.log(handler({{ request: {{ uri: '{link}' }} }}).uri);"));
+    }
+    let run = std::process::Command::new("node").args(["-e", &program]).output().expect("node runs (the stack tests need Node.js)");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let files = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(files.lines().collect::<Vec<_>>(), pages.map(|(_, file)| file));
+}
+
+/// Takes nothing, for the reason it holds.
+struct Ends(std::io::ErrorKind);
+
+impl std::io::Write for Ends {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let gone = crate::print("a\n", &mut Ends(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(gone, Ok(()));
+    let full = crate::print("a\n", &mut Ends(std::io::ErrorKind::StorageFull)).unwrap_err();
+    assert!(full.starts_with("can't write to standard output: "), "{full}");
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("deploy-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("deploy");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "deploy", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("deploy={}", libraries.join("libdeploy.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    for (words, status) in [(&["fly", "n", "img"][..], 0), (&["cloudfront", "n"], 0), (&["cloud-scheduler", "n", "my-gcp-project", "* * * * *", "https://e.example/"], 0), (&["fly", "NOT A NAME", "img"], 2), (&[], 2)] {
+        assert_eq!(ends(words, ""), Some(status), "{words:?}");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}

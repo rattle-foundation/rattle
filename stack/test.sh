@@ -48,7 +48,7 @@ cd "$(dirname "$0")"
 CRATES=(
   "no-panic:no_panic:"
   "foreign:foreign:"
-  "ui:ui:"
+  "ui:ui:foreign"
   "ui-state:ui_state:ui"
   "ui-primitives:ui_primitives:ui"
   "ui-terminal:ui_terminal:ui,ui_state"
@@ -58,6 +58,7 @@ CRATES=(
   "ws:ws:http,compress"
   "json:json:"
   "csv:csv:"
+  "args:args:"
   "toml:toml:"
   "ui-web:ui_web:ui,ui_state,json"
   "ui-desktop:ui_desktop:foreign,ui,ui_state,json,ui_web"
@@ -66,25 +67,25 @@ CRATES=(
   "tls:tls:crypto"
   "x509:x509:crypto,tls"
   "http3:http3:crypto,http2,http"
-  "ui-pwa:ui_pwa:json,crypto"
+  "ui-pwa:ui_pwa:foreign,json,crypto"
   "image:image:compress"
   "assets:assets:json,crypto,image"
   "datetime:datetime:"
   "jobs:jobs:datetime"
   "runtime:runtime:"
-  "server:server:http,http2,runtime"
+  "server:server:http,http2,runtime,datetime"
   "https:https:http,crypto,tls,server,ws"
   "metrics:metrics:http,server,no_panic"
   "client:client:http,ws,server,tls,x509,crypto"
-  "load:load:http,server,client"
+  "load:load:args,http,server,client"
   "middleware:middleware:http,server,compress,no_panic"
   "object-store:object_store:crypto,client"
   "secrets:secrets:crypto,datetime,json,client,object_store"
   "log:log:http,json,server,datetime"
-  "files:files:http,server,datetime,no_panic"
+  "files:files:foreign,http,server,datetime,no_panic"
   "app:app:http,json,crypto,assets,server,datetime,files,compress"
   "docs:docs:"
-  "bindgen:bindgen:"
+  "bindgen:bindgen:foreign"
   "lsp:lsp:json"
   "session:session:http,crypto,server,no_panic"
   "postgres:postgres:crypto,tls,x509"
@@ -92,6 +93,7 @@ CRATES=(
   "mail:mail:crypto,tls,x509"
   "db:db:"
   "migrate:migrate:crypto,postgres,db"
+  "orm:orm:postgres,db"
   "auth:auth:http,json,crypto,session,no_panic"
   "notes:notes:ui,http,json,server,crypto,session,db,auth,middleware,https,no_panic"
   "rpc:rpc:http,json,ws,server,client,session"
@@ -99,7 +101,7 @@ CRATES=(
   "ui-live:ui_live:ui,ui_state,ui_web,json,http,ws,server,client,crypto"
   "deploy:deploy:"
   "cbindgen:cbindgen:"
-  "guide:guide:ui,http,json,server,crypto,session,auth,postgres"
+  "guide:guide:ui,http,json,server,crypto,session,auth,postgres,log,metrics,middleware,files,db"
   "serverless:serverless:http,json,server,client"
   "gpu-core:gpu_core:"
   "gpu:gpu:gpu_core"
@@ -132,7 +134,7 @@ done
 if [ -f http/specs.py ] && [ -d ../rattle/examples/http ] && command -v python3 > /dev/null; then
   python3 -B http/specs.py
 fi
-# What tls/capture.py asks of the other end of its sockets, when tls is among the crates to test.
+# What tls/capture.py and tls/session.py ask of the other end of their sockets, when tls is among the crates to test.
 if [ -f tls/test_capture.py ] && { [ $# -eq 0 ] || [[ " $* " == *" tls "* ]]; } && command -v python3 > /dev/null; then
   python3 -B tls/test_capture.py
 fi
@@ -144,6 +146,11 @@ if ! [[ $jobs_limit =~ ^[1-9][0-9]*$ ]]; then
 fi
 if [ -z "${STACK_JOBS:-}" ] && [ "$jobs_limit" -gt 8 ]; then
   jobs_limit=8
+fi
+
+# A shell of macOS lets a program have 256 files open, and the tests of `server` need more.
+if [ "$(ulimit -Sn)" != unlimited ] && [ "$(ulimit -Sn)" -lt 1024 ]; then
+  ulimit -Sn 1024 2> /dev/null || ulimit -Sn "$(ulimit -Hn)" 2> /dev/null || :
 fi
 
 out=${STACK_OUT:-$(mktemp -d)}
@@ -212,6 +219,10 @@ for spec in "${CRATES[@]}"; do
     :
   elif [ $# -eq 0 ] || [[ $want == *" $folder "* ]]; then
     steps+=("test:$folder:$name:$deps" "run:$folder:$name:$name")
+    # The small app among the guide's examples is a program, not a crate of the list: its tests run with the guide's.
+    if [ "$folder" = guide ]; then
+      steps+=("test:guide/examples/accounts:accounts:$deps" "run:guide/examples/accounts:accounts:accounts")
+    fi
   fi
   # The grammar's proofs have to be about the request heads that the tests use (http/README.md).
   # controls.py tests a copy of this folder alone, which has no grammar beside it.
@@ -247,7 +258,7 @@ do_step() {
   case $kind in
     lib) nice rustc "${flags[@]}" --crate-type rlib --crate-name "$name" "$folder/src/lib.rs" -o "$out/lib$name.rlib" ;;
     # (NAME-tests.d is the list of the files that rustc read, for check_tests)
-    test) nice rustc "${flags[@]}" --test --emit "link,dep-info=$out/$name-tests.d" --crate-name "$name" "$folder/src/lib.rs" -o "$out/$name-tests" ;;
+    test) nice rustc "${flags[@]}" --test --emit "link,dep-info=$out/$name-tests.d" --crate-name "$name" "$folder/src/$([ -f "$folder/src/lib.rs" ] && echo lib || echo main).rs" -o "$out/$name-tests" ;;
     run)
       echo "== $folder"
       "$out/$name-tests" -q
@@ -261,7 +272,7 @@ do_step() {
 # result, which counts as many tests as the program lists (the #[ignore]d ones too, and none that a filter took out). And
 # each file of the folder that has tests has to be in the program: a file that no `mod` names is not compiled. What this
 # can't see: a test that was taken out of its file, that is under a #[cfg] or that became #[ignore]d, and one that passes
-# without testing anything.
+# without testing anything. Not looked at: target/, where `cargo rattle` writes copies of the files.
 check_tests() {
   local listed counted file
   listed=$("$out/$3-tests" --list | grep -c ': test$') || :
@@ -271,11 +282,12 @@ check_tests() {
     return 1
   fi
   while read -r file; do
-    if ! grep -qxF "$file:" "$out/$3-tests.d"; then
+    # (on Windows, rustc writes `docs/src\tests.rs`)
+    if ! tr '\\' / < "$out/$3-tests.d" | grep -xF "$file:" > /dev/null; then
       echo "test.sh: the tests of $file are not compiled: no \`mod\` leads to it" >&2
       return 1
     fi
-  done < <(find "$2" -name '*.rs' -exec grep -l '#\[test\]' {} +)
+  done < <(find "$2" \( -path "$2/target" -o \( -path guide/examples/accounts ! -path "$2" \) \) -prune -o -name '*.rs' -exec grep -l '#\[test\]' {} +)
 }
 
 # ---- the steps side by side. One that has ended writes "INDEX STATUS" to a pipe that this loop reads, and what the steps

@@ -1,0 +1,41 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "clitool": {
+   "clitool": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-promoted-0",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`clitool`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "1:banana\n3:mango\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "1:banana\n3:mango\n"
+ },
+ "source": "762c79f488bb41c6491dbcad0e7cd3e9cb5db9e89072974e754e189055d77a33"
+}

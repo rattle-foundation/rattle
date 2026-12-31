@@ -1,0 +1,74 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "weekly_timesheet": {
+   "weekly_timesheet": [
+    "Shift-impl-Drop-drop",
+    "Time-impl-Clone-clone",
+    "Time-impl-Clone-clone_in_bulk",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "hours_and_minutes",
+    "impl-FromStr-for-Time-from_str",
+    "impl-FromStr-for-Time-from_str-closure-1",
+    "impl-FromStr-for-Time-from_str-closure-1-FnOnce",
+    "impl-FromStr-for-Time-from_str-closure-1-FnOnce-call_once",
+    "impl-FromStr-for-Time-from_str-closure-2",
+    "impl-FromStr-for-Time-from_str-closure-2-FnOnce",
+    "impl-FromStr-for-Time-from_str-closure-2-FnOnce-call_once",
+    "impl-FromStr-for-Time-from_str-string-0",
+    "impl-FromStr-for-Time-from_str-string-1",
+    "impl-FromStr-for-Time-from_str-string-2",
+    "impl-Shift-paid_minutes",
+    "impl-Shift-parse",
+    "impl-Time-minutes",
+    "impl-crate-fmt-Debug-for-Shift-fmt",
+    "impl-crate-fmt-Debug-for-Shift-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Shift-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Shift-fmt-string-2",
+    "impl-crate-fmt-Debug-for-Shift-fmt-string-3",
+    "impl-crate-fmt-Debug-for-Time-fmt",
+    "impl-crate-fmt-Debug-for-Time-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Time-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Time-fmt-string-2",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`weekly_timesheet`"
+ ],
+ "proved_run": {
+  "status": -4,
+  "stderr": [
+   "thread 'main' panicked at target/prove/in/weekly_timesheet/src/main.rt:",
+   "called `Result::unwrap()` on an `Err` value: \"no colon in 14.30\""
+  ],
+  "stdout": "Week 1\n  Mon: 7h 30m\n  Tue: 9h 00m\n  Thu: 3h 30m\n  20.0 hours, pay 370.00\nWeek 2\n  Mon: 7h 15m\n"
+ },
+ "run": {
+  "status": -4,
+  "stderr": [
+   "thread 'main' panicked at src/main.rt:",
+   "called `Result::unwrap()` on an `Err` value: \"no colon in 14.30\""
+  ],
+  "stdout": "Week 1\n  Mon: 7h 30m\n  Tue: 9h 00m\n  Thu: 3h 30m\n  20.0 hours, pay 370.00\nWeek 2\n  Mon: 7h 15m\n"
+ },
+ "source": "5d02f82c94238bdf892f23c93f0c29f639c0855072533d68f312ad914c9069b4"
+}

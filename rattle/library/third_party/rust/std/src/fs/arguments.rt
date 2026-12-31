@@ -211,3 +211,22 @@ impl AsBytes for &String {
         (*self).as_str().as_bytes()
     }
 }
+
+// A reference to a reference, as a loop over a list of them gives.
+impl AsBytes for &&[u8] {
+    fn as_bytes(&self) -> &[u8] {
+        **self
+    }
+}
+
+impl<const N: usize> AsBytes for &&[u8; N] {
+    fn as_bytes(&self) -> &[u8] {
+        **self
+    }
+}
+
+impl AsBytes for &&str {
+    fn as_bytes(&self) -> &[u8] {
+        (**self).as_bytes()
+    }
+}

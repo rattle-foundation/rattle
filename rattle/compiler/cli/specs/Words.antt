@@ -1,0 +1,24 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The words of a command line that stand in a file.
+
+from native.Bool use eqb
+from RattleGenerated.Prelude use List, [], ℕ, cond, ◌∷◌, ◌≢◌, ◌++◌
+from Rattle.core.specs.Sequences.Array use Each
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+
+-- The lines of a text, where the first one begins with `begun`: what stands before each line feed (10), and what
+-- stands behind the last one if there is anything.
+abbrev pub lines : (begun text : List ℕ) → List (List ℕ)
+lines [] [] = []
+lines (byte ∷ begun) [] = (byte ∷ begun) ∷ []
+lines begun (byte ∷ text) = cond (eqb byte 10) (begun ∷ lines [] text) (lines (begun ++ [ byte ]) text)
+
+-- No command line can hold a NUL (0), and a carriage return (13) would be the end of a line on Windows.
+abbrev pub IsPlain : ℕ → Type 0
+IsPlain byte = (byte ≢ 0) × (byte ≢ 13)
+
+-- What a line has to be: not empty, plain, and UTF-8.
+abbrev pub IsWord : List ℕ → Type 0
+IsWord line = (line ≢ []) × Each IsPlain line × IsUtf8 line

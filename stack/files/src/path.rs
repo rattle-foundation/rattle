@@ -131,3 +131,14 @@ fn is_device(name: &str) -> bool {
     }
     false
 }
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::BadEncoding => f.write_str("the path has a broken percent escape or is not UTF-8"),
+            Refusal::Outside => f.write_str("the path names nothing that is served"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}

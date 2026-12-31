@@ -147,3 +147,13 @@ impl Frames {
         &mut self.root
     }
 }
+
+impl std::fmt::Display for OutletError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OutletError { layout, outlets } => write!(f, "the layout {layout} has {outlets} outlets, not one"),
+        }
+    }
+}
+
+impl std::error::Error for OutletError {}

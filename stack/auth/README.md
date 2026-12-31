@@ -4,33 +4,80 @@ Password hashes, bearer tokens, one-time codes, recovery codes and the client si
 
 | Module | What it does |
 |---|---|
-| `password` | `hash(password, salt, RECOMMENDED_ITERATIONS)` gives `$pbkdf2-sha256$i=600000$SALT$HASH`; `verify(password, &stored, max_iterations)` and `needs_rehash(&stored, iterations)` |
-| `bearer` | `token(&request)` reads one `Authorization: Bearer` field (RFC 6750); `unauthorized(realm, error)` writes the `401` and its `WWW-Authenticate` challenge |
-| `token` | JSON Web Tokens with HS256: `issue(&keys, &claims, now, lifetime)` and `verify(&keys, &jwt, now, &policy)`, with key rotation, `exp`, `nbf` and `aud`. A token without `exp` is refused: `issue` writes one into each. A token with an `aud` is refused unless `policy.audience` names one of its values (RFC 7519 section 4.1.3); `verify_accepting_any_audience` skips that check |
+| `password` | `hash(password, salt, RECOMMENDED_ITERATIONS)` gives `$pbkdf2-sha256$i=600000$SALT$HASH`; `verify(password, &stored, max_iterations)` and `needs_rehash(&stored, iterations)`; the iterations are at least `MIN_ITERATIONS` (10,000), the salt 16 to 64 bytes |
+| `bearer` | `token(&request)` reads one `Authorization: Bearer` field (RFC 6750); `unauthorized(realm, error)` writes the `401` and its `WWW-Authenticate` challenge, `None` when the realm holds `"`, `\` or a byte outside printable ASCII |
+| `token` | JSON Web Tokens with HS256: `issue(&keys, &claims, now, lifetime)` and `verify(&keys, &jwt, now, &policy)`, with key rotation, `exp`, `nbf` and `aud`. A token without `exp` is refused: `issue` writes one into each. A token with an `aud` is refused unless `policy.audience` names one of its values (RFC 7519 section 4.1.3); `verify_accepting_any_audience` skips that check. `exp` and `nbf` must be whole seconds: RFC 7519 allows a NumericDate with a fraction, and such a token is refused (`Invalid`) |
 | `jwk` | `KeySet::from_json(text)` reads the public keys a sign-in provider publishes at its `jwks_uri` (RFC 7517) |
-| `id_token` | `verify(&keys, id_token, now, &Expected::new(issuer, client_id, nonce))` checks an OpenID Connect ID token signed with RS256 or ES256 and gives its `subject()` and claims |
+| `id_token` | `verify(&keys, id_token, now, &Expected::new(issuer, client_id, nonce))` checks an OpenID Connect ID token signed with RS256 or ES256 and gives its `subject()` and claims. `iat`, `exp`, `nbf` and `auth_time` must be whole seconds, as for `token` |
 | `providers` | Addresses, scopes and quirks of Google, Apple, Microsoft, GitHub, Facebook, Amazon, X, Discord, LinkedIn and GitLab, each with a link to the provider's own page; `Profile::subject(body)`; `steam_id(claimed_id)` |
 | `discovery` | `url(issuer)` and `read(text, issuer)`: the same settings for any OpenID Connect provider, from its discovery document. `redirect_issuer()` is what to give `oauth::check_redirect` as the issuer |
 | `otp` | `Totp::default().verify(&secret, code, now, DEFAULT_WINDOW, last_step)` checks a TOTP code (RFC 6238); `hotp`, `hotp_verify` (RFC 4226); `generate_secret(len)`; `uri(issuer, account, &secret, &totp)` writes the `otpauth://totp/` link of a QR code |
 | `base32` | `encode(bytes)` and `decode(text)`: RFC 4648 without padding, the secret as an app shows it |
 | `recovery` | `generate(n)` makes `n` single-use codes (`CODE_CHARS` base32 characters spelling `CODE_BYTES` random bytes, 80 bits) from the OS random source and gives back the codes to show once and the `$recovery-sha256$` texts to store; `seal(code, &salt)` writes the stored text of a code; `verify(code, &stored)` checks a typed code against the stored texts and says which entry matched |
 | `oauth` | The client side of OAuth 2.0 authorization code with PKCE (RFC 6749 section 4.1, RFC 7636, RFC 8707, RFC 9207, and the nonce and ID token of OpenID Connect): `authorization_url` builds the URL with percent-encoding, `Verifier` and `State` are made from random bytes (only the S256 challenge, never plain), `check_redirect` compares the state in constant time, `code_request_body` and `refresh_request_body` build the token request, and `parse_token_response` and `parse_error_response` read the answers with `json` |
+| `device` | The client side of the OAuth 2.0 device authorization grant (RFC 8628), for a program with no browser of its own: `start_body` and `parse_start` ask for a user code and an `https://` address to show the person; `poll_body` and `parse_poll` then ask for the token until the answer is `Poll::Token`, `Denied`, `Expired` or `Failed`. After `Poll::Wait { interval }`, the caller waits that many seconds. The caller makes the requests |
+
+## A first password
+
+Store a hash of a password, and check a password against it. With `cargo rattle` installed, take the source of `auth`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/auth
+cargo rattle add --path ../rattle/stack/crypto
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use auth::password;
+
+#[unconfined]
+fn main() {
+    let Ok(salt) = crypto::random::array::<16>() else { return println!("no random bytes") };
+    let Ok(stored) = password::hash(b"correct horse", &salt, password::RECOMMENDED_ITERATIONS) else {
+        return println!("refused");
+    };
+    // Keep `stored`, never the password.
+    for tried in [&b"correct horse"[..], b"wrong"] {
+        println!("{:?}", password::verify(tried, &stored, 1_000_000).ok());
+    }
+}
+```
+
+```sh
+cargo rattle run --release
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+Some(true)
+Some(false)
+```
+
+Hashing is slow on purpose; without `--release` it is much slower still.
+
+## More
 
 ```rust
 // sign up: a 16-byte salt from the OS
 let stored = password::hash(form_password, &salt, password::RECOMMENDED_ITERATIONS)?;
 // log in
+let keys = Keys::new(&[&key_from_the_os])?;          // 32 bytes or more, newest first
 if password::verify(form_password, &stored, 1_000_000)? {
-    let keys = Keys::new(&[&key_from_the_os])?;      // 32 bytes or more, newest first
     let jwt = token::issue(&keys, &[("sub", Value::String(user_id))], now, 3600)?;
 }
 // later requests
-match bearer::token(&request).map(|t| token::verify(&keys, t, now, &Policy::new())) {
-    Ok(Ok(claims)) => { /* claims.get("sub") */ }
+let response = match bearer::token(&request).map(|t| token::verify(&keys, t, now, &Policy::new())) {
+    Ok(Ok(claims)) => Some(answer(&claims)),          // your handler's code: claims.get("sub")
     Ok(Err(_)) => bearer::unauthorized("api", Some(Error::InvalidToken)),
     Err(Refused::Missing) => bearer::unauthorized("api", None),
     Err(Refused::Malformed) => bearer::unauthorized("api", Some(Error::InvalidRequest)),
-}
+};
 ```
 
 ## Sign in with a provider
@@ -64,7 +111,7 @@ match id_token::verify(&keys, &id_token, now, &expected) {
 | Microsoft | ID token | One issuer for each organization (`Issuer::PerTenant`) |
 | LinkedIn | ID token | Guide and discovery document name different issuers |
 | GitLab | ID token | Your own server: `discovery` |
-| GitHub | profile | Ask for `Accept: application/json`; send a `User-Agent` |
+| GitHub | profile | Ask for `Accept: application/json`; send a `User-Agent`. [Step by step](github.md), on a web site or in a program |
 | Facebook | profile | The secret goes in the address of a GET; the addresses carry a version that expires |
 | Amazon | profile | |
 | X | profile | PKCE required; Basic client authentication; a code lives 30 seconds |
@@ -182,13 +229,13 @@ match oauth::check_redirect(&query_from_the_redirect, &state, Some("https://serv
         // POST `body` to the token endpoint, then:
         let token = oauth::parse_token_response(&response_body)?;
         // use token.access_token; keep token.refresh_token for later
+
+        // later: refresh the token
+        let body = oauth::refresh_request_body(token.refresh_token.as_deref().unwrap(), "my-client", None)?;
+        // POST `body`, then parse_token_response again
     }
     oauth::RedirectResult::Error { error, .. } => { /* tell the person */ }
 }
-
-// later: refresh the token
-let body = oauth::refresh_request_body(token.refresh_token.as_deref().unwrap(), "my-client", None)?;
-// POST `body`, then parse_token_response again
 ```
 
 For an OpenID Connect sign-in, put `openid` in the scope and give a `Nonce`, made like the state from its own random bytes and kept with it. The answer of the token endpoint then has `token.id_token`. This module does **not** check it: nothing in it can be believed before its signature and claims are checked, and its `nonce` has to equal `nonce.as_str()`.
@@ -206,5 +253,5 @@ For an OpenID Connect sign-in, put `openid` in the scope and give a `Nonce`, mad
 - **Not Argon2.** Passwords use PBKDF2-HMAC-SHA-256, which needs only the hash this stack already has. Argon2id is memory-hard and better against GPUs; it needs BLAKE2b and is open work. The stored text names its algorithm, so a second one can be added beside it.
 - **HS256 only, for the server's own tokens.** `token` signs and reads with a shared key. `id_token` checks RS256 and ES256 but signs nothing, and EdDSA is not read. In `token`, a token with any other `alg`, with `none`, or with a `crit` header is refused.
 - **Client side only.** The `oauth` module builds requests and reads responses; it does not serve the authorization or token endpoints, and it does no network I/O.
-- **Tested, not proved.** The tests are in `src/tests.rs`, `src/recovery_tests.rs` and the `tests.rs` of `oauth`, `jwk`, `id_token`, `discovery` and `providers` (`stack/test.sh auth`), with the vectors of RFC 7515 (appendices A.1 to A.3 and E), RFC 7517 (appendix A.1), the signed ID tokens of OpenID Connect Core 1.0 (appendix A), all of RFC 4226 appendix D and RFC 6238 appendix B (the three hashes, each with its own seed), RFC 7636 appendix B, RFC 4648 section 10, and hashes from Python's `hashlib`. `stack/controls.py auth` plants a bug in each guard but those of `recovery` and `oauth` and requires that its test fails. In `recovery` it plants two bugs only, in the length of a code and in the position of a match. It plants none in `oauth`. No theorem covers any of it, and nothing checks by machine that the time it takes does not depend on secrets.
+- **Tested, not proved.** The tests are in `src/tests.rs`, `src/recovery_tests.rs` and the `tests.rs` of `oauth`, `device`, `jwk`, `id_token`, `discovery` and `providers` (`stack/test.sh auth`), with the vectors of RFC 7515 (appendices A.1 to A.3 and E), RFC 7517 (appendix A.1), the signed ID tokens of OpenID Connect Core 1.0 (appendix A), all of RFC 4226 appendix D and RFC 6238 appendix B (the three hashes, each with its own seed), RFC 7636 appendix B, RFC 4648 section 10, and hashes from Python's `hashlib`. `stack/controls.py auth` plants a bug in each guard but those of `recovery` and `oauth` and requires that its test fails. In `recovery` it plants two bugs only, in the length of a code and in the position of a match. It plants none in `oauth`. No theorem covers any of it, and nothing checks by machine that the time it takes does not depend on secrets.
 Reading a token or a password field that a client sent never panics: a program built with Rattle aborts on a panic, so one bad token would end the whole server. `no_part_of_the_auth_code_can_panic_by_construction` scans `src/` with [`no-panic`](../no-panic/README.md); the one index that stays carries its reason.

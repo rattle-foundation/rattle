@@ -809,4 +809,89 @@ mod tests {
             let _ = black_box(crate::x25519::shared_secret(black_box(&secret), black_box(&peer)));
         });
     }
+    /// A file that `wycheproof.py --all` wrote into `WYCHEPROOF_DIR`: the count of its `# total` line and its cases.
+    fn whole_file(name: &str) -> (usize, Vec<Vec<String>>) {
+        let dir = std::env::var("WYCHEPROOF_DIR").expect("set WYCHEPROOF_DIR to the folder that `wycheproof.py --all` wrote");
+        let text = std::fs::read_to_string(format!("{dir}/{name}")).unwrap();
+        let total = text.lines().find_map(|line| line.strip_prefix("# total ")).expect("the total").parse().unwrap();
+        let cases = text.lines().filter(|line| !line.starts_with('#'))
+            .map(|line| line.split(' ').map(|f| if f == "-" { String::new() } else { f.to_owned() }).collect())
+            .collect();
+        (total, cases)
+    }
+
+    /// The four ML-KEM-768 files. The types fix the lengths of seeds, keys and ciphertexts, and no decapsulation key
+    /// is read from bytes outside this test, so those cases are named and not run.
+    #[test]
+    #[ignore]
+    fn the_whole_wycheproof_mlkem_files_pass() {
+        let (total, cases) = whole_file("mlkem_768.txt");
+        let mut run = [0; 4];
+        let mut beyond: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+        for f in &cases {
+            let (kind, id, result) = (f[0].as_str(), &f[1], f[2].as_str());
+            let at = format!("{kind} tc {id}");
+            let v: Vec<Vec<u8>> = f[3..].iter().map(|x| unhex(x)).collect();
+            let slot = match kind {
+                "seed" => {
+                    if v[0].len() != SEED_LEN {
+                        beyond.entry("a seed that is not 64 bytes").or_default().push(at);
+                        continue;
+                    }
+                    if v[2].len() != CIPHERTEXT_LEN {
+                        beyond.entry("a ciphertext that is not 1088 bytes").or_default().push(at);
+                        continue;
+                    }
+                    assert_eq!(result, "valid", "{at}");
+                    let (key, ek) = key_pair(v[0][..].try_into().unwrap());
+                    assert_eq!(ek[..], v[1][..], "{at}");
+                    assert_eq!(decapsulate(&key, v[2][..].try_into().unwrap())[..], v[3][..], "{at}");
+                    0
+                }
+                "encaps" => {
+                    if v[0].len() != ENCAPSULATION_KEY_LEN {
+                        assert_eq!(result, "invalid", "{at}");
+                        beyond.entry("an encapsulation key that is not 1184 bytes").or_default().push(at);
+                        continue;
+                    }
+                    let got = encapsulate(v[0][..].try_into().unwrap(), v[1][..].try_into().unwrap());
+                    if result == "valid" {
+                        let (c, k) = got.expect(&at);
+                        assert_eq!((&c[..], &k[..]), (&v[2][..], &v[3][..]), "{at}");
+                    } else {
+                        assert!(got.is_none(), "{at} was accepted");
+                    }
+                    1
+                }
+                "keygen" => {
+                    let (key, ek) = key_pair(v[0][..].try_into().unwrap());
+                    assert_eq!(ek[..], v[1][..], "{at}");
+                    assert_eq!(dk_bytes(&key)[..], v[2][..], "{at}");
+                    2
+                }
+                "decaps" => {
+                    if v[0].len() != DK_LEN || v[1].len() != CIPHERTEXT_LEN {
+                        assert_eq!(result, "invalid", "{at}");
+                        beyond.entry("a decapsulation key or ciphertext of a wrong length").or_default().push(at);
+                        continue;
+                    }
+                    if result != "valid" {
+                        beyond.entry("a damaged decapsulation key: the crate never reads one").or_default().push(at);
+                        continue;
+                    }
+                    let key = from_dk_bytes(v[0][..].try_into().unwrap());
+                    assert_eq!(decapsulate(&key, v[1][..].try_into().unwrap())[..], v[2][..], "{at}");
+                    3
+                }
+                other => panic!("unknown case {other}"),
+            };
+            run[slot] += 1;
+        }
+        println!("ML-KEM-768 cases run (seed, encaps, keygen, decaps): {run:?}");
+        for (why, ids) in &beyond {
+            println!("not run, {why}: {ids:?}");
+        }
+        assert_eq!(run.iter().sum::<usize>() + beyond.values().map(Vec::len).sum::<usize>(), total);
+        assert_eq!(run, [161, 245, 100, 3]);
+    }
 }

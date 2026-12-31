@@ -1,0 +1,14 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A limit on `main` by the names of calls holds through `println!` and `eprintln!`. They panic if the write
+//! fails.
+
+#[unconfined]
+fn main() -> u8
+    spec { λ run. limited_to (λ _. call_named "write" ∪ panics ∪ runs_out_of_heap ∪ maps_pages ∪ unmaps_pages ∪ futexes) this-clauses run }
+{
+    println!("ok");
+    eprintln!("ok");
+    0
+}

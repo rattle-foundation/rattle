@@ -7,6 +7,8 @@
 use std::fs::{self, File};
 #[cfg(not(windows))]
 use std::fs::OpenOptions;
+#[cfg(windows)]
+use foreign::files;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -41,9 +43,9 @@ pub fn list(registry: &Path) -> io::Result<Vec<String>> {
 ///
 /// The source is read before anything is written. Canonical paths keep the
 /// source inside the registry and the destination inside the project, even
-/// when a folder is a link, also when one becomes a link while this runs (on
-/// Windows see [`pinned`] for what is left). An existing destination is refused, so installing
-/// a component cannot overwrite local work.
+/// when a folder is a link, also when one becomes a link while this runs. An
+/// existing destination is refused, so installing a component cannot overwrite
+/// local work.
 pub fn install(registry: &Path, name: &str, project: &Path) -> io::Result<PathBuf> {
     if !valid_name(name) {
         return Err(io::Error::new(
@@ -65,7 +67,7 @@ pub fn install(registry: &Path, name: &str, project: &Path) -> io::Result<PathBu
     let components_root = match fs::symlink_metadata(&components) {
         Ok(_) => canonical_path(&components)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(&components).map_err(|error| at(&components, error))?;
+            create_components(&components, &project_root)?;
             canonical_path(&components)?
         }
         Err(error) => return Err(at(&components, error)),
@@ -103,7 +105,9 @@ pub(crate) fn open_inside(source: &Path, root: &Path) -> io::Result<File> {
     read.read(true);
     #[cfg(unix)]
     no_links(&mut read);
+    between("checked");
     let file = read.open(source).map_err(|error| at(source, error))?;
+    between("opened");
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -138,102 +142,106 @@ pub(crate) fn create_inside(destination: &Path, root: &Path) -> io::Result<File>
         use std::os::fd::AsRawFd;
         let held = File::open(folder).map_err(|error| at(folder, error))?;
         contain(&held_path(&held)?, root)?;
+        between("held");
         let through = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd())).join(name);
         return create.open(through).map_err(|error| at(destination, error));
     }
     #[cfg(not(target_os = "linux"))]
     let _ = root;
+    #[cfg(not(target_os = "linux"))]
+    between("held");
     create.open(destination).map_err(|error| at(destination, error))
 }
 
-/// [`open_inside`] on Windows: see [`pinned`].
+/// Windows has no open that refuses a link anywhere in a path. So the file is
+/// opened, and then its handle is asked where it is: that is the file that is
+/// read, whatever the path names by now. A reparse point that is no link, as a
+/// file of a cloud folder has, is followed like any file.
 #[cfg(windows)]
 pub(crate) fn open_inside(source: &Path, root: &Path) -> io::Result<File> {
-    let folder = source.parent().unwrap_or(root);
-    contain(folder, root)?;
-    let _held = pinned::hold(folder).map_err(|error| at(folder, error))?;
-    pinned::open_here(source).map_err(|error| at(source, error))
+    between("checked");
+    let file = File::open(source).map_err(|error| at(source, error))?;
+    between("opened");
+    contain(&files::final_path(&file).map_err(|error| at(source, error))?, root)?;
+    Ok(file)
 }
 
-/// [`create_inside`] on Windows: see [`pinned`].
+/// [`create_inside`] on Windows: the folder is opened, found to be in `root`
+/// through its handle, and the file is made in that folder, not by a path.
 #[cfg(windows)]
 pub(crate) fn create_inside(destination: &Path, root: &Path) -> io::Result<File> {
-    let folder = destination.parent().unwrap_or(root);
-    contain(folder, root)?;
-    let _held = pinned::hold(folder).map_err(|error| at(folder, error))?;
-    pinned::create_here(destination).map_err(|error| at(destination, error))
+    let (Some(folder), Some(name)) = (destination.parent(), destination.file_name()) else {
+        return Err(at(destination, io::ErrorKind::InvalidInput.into()));
+    };
+    let held = hold(folder, root)?;
+    between("held");
+    let file = files::create_file(&held, name).map_err(|error| at(destination, error))?;
+    between("made");
+    Ok(file)
 }
 
-/// Windows has no open that refuses a link anywhere in a path. So the folder is held by a handle that
-/// does not share deletion, which keeps it and each folder above it from being renamed or removed, and
-/// then the path, a canonical one, is looked at again. An empty folder can still be made a junction
-/// while it is held, so a file is looked at once more after it is opened: a folder with a file in it
-/// cannot be made one.
+/// Opens `folder` and refuses it unless what was opened is in `root`. It and the
+/// folders above it stay where they are while the handle lives.
 #[cfg(windows)]
-pub(crate) mod pinned {
-    use std::fs::{self, File, OpenOptions};
-    use std::io;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::path::Path;
+pub(crate) fn hold(folder: &Path, root: &Path) -> io::Result<File> {
+    let held = files::open_folder(folder).map_err(|error| at(folder, error))?;
+    contain(&files::final_path(&held).map_err(|error| at(folder, error))?, root)?;
+    Ok(held)
+}
 
-    const SHARE_READ: u32 = 1;
-    const SHARE_WRITE: u32 = 2;
-    const OPEN_A_FOLDER: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
-    const OPEN_A_LINK_ITSELF: u32 = 0x0020_0000; // FILE_FLAG_OPEN_REPARSE_POINT
-    const IS_A_LINK: u32 = 0x400; // FILE_ATTRIBUTE_REPARSE_POINT
+/// Makes the project's missing folder `components`, in the held project folder.
+#[cfg(windows)]
+fn create_components(components: &Path, project_root: &Path) -> io::Result<()> {
+    let project = hold(project_root, project_root)?;
+    between("project");
+    files::create_folder(&project, "components".as_ref()).map_err(|error| at(components, error))?;
+    Ok(())
+}
 
-    /// Holds the folder of the canonical path `folder` for as long as the handle lives.
-    pub(crate) fn hold(folder: &Path) -> io::Result<File> {
-        let held = OpenOptions::new()
-            .read(true)
-            .share_mode(SHARE_READ | SHARE_WRITE)
-            .custom_flags(OPEN_A_FOLDER)
-            .open(folder)?;
-        there(folder)?;
-        Ok(held)
+/// As on Windows, through the handle of the held project folder.
+#[cfg(target_os = "linux")]
+fn create_components(components: &Path, project_root: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let project = File::open(project_root).map_err(|error| at(project_root, error))?;
+    contain(&held_path(&project)?, project_root)?;
+    between("project");
+    match fs::create_dir(format!("/proc/self/fd/{}/components", project.as_raw_fd())) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(at(components, error)),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn create_components(components: &Path, _project_root: &Path) -> io::Result<()> {
+    fs::create_dir_all(components).map_err(|error| at(components, error))
+}
+
+/// Where the tests act as another writer, between two steps.
+fn between(_step: &str) {
+    #[cfg(test)]
+    seam::at(_step);
+}
+
+#[cfg(test)]
+pub(crate) mod seam {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// Leaked: a proof has no drop at the end of the thread for a closure of any type.
+        static ACT: RefCell<Option<&'static mut dyn FnMut(&str)>> = const { RefCell::new(None) };
     }
 
-    /// Refuses a path that was canonical and no longer is.
-    fn there(path: &Path) -> io::Result<()> {
-        if fs::canonicalize(path)? == path {
-            Ok(())
-        } else {
-            Err(refused())
-        }
+    pub(crate) fn set(act: impl FnMut(&str) + 'static) {
+        let act: &'static mut dyn FnMut(&str) = Box::leak(Box::new(act));
+        ACT.with(|slot| *slot.borrow_mut() = Some(act));
     }
 
-    fn refused() -> io::Error {
-        io::Error::new(io::ErrorKind::PermissionDenied, "a link leads elsewhere, perhaps outside")
-    }
-
-    /// Opens the file `source` for reading, in a held folder. A link there is refused.
-    pub(crate) fn open_here(source: &Path) -> io::Result<File> {
-        let file = OpenOptions::new()
-            .read(true)
-            .share_mode(SHARE_READ | SHARE_WRITE)
-            .custom_flags(OPEN_A_LINK_ITSELF)
-            .open(source)?;
-        if file.metadata()?.file_attributes() & IS_A_LINK != 0 {
-            return Err(refused());
-        }
-        there(source)?;
-        Ok(file)
-    }
-
-    /// Makes the new file `destination` in a held folder. What landed elsewhere is taken away, unwritten.
-    pub(crate) fn create_here(destination: &Path) -> io::Result<File> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .share_mode(SHARE_READ)
-            .custom_flags(OPEN_A_LINK_ITSELF)
-            .open(destination)?;
-        if let Err(error) = there(destination) {
-            drop(file);
-            let _ = fs::remove_file(destination);
-            return Err(error);
-        }
-        Ok(file)
+    pub(crate) fn at(step: &str) {
+        ACT.with(|slot| {
+            if let Some(act) = slot.borrow_mut().as_mut() {
+                act(step);
+            }
+        });
     }
 }
 

@@ -768,7 +768,7 @@ fn lambda<S: Sem>(
         binders: binders.to_vec(),
         explicit: 1,
         clauses: (cases.clauses.iter())
-            .map(|case| with_each_name_applied(case, &declared, x))
+            .map(|case| with_each_name_applied(s, case, &declared, x))
             .collect(),
     };
     tree::whole_at(s, Form::LocalElim, &f, first)
@@ -777,11 +777,12 @@ fn lambda<S: Sem>(
 /// 12.4: the name on a field r is the call `λ w̄. self {_ …} (r w̄)`, w̄ being the binders of r's own type: none
 /// but at an infinitary field. How many they are is a fact of X's declaration, which the elaborator need
 /// not know: it lists the call with r bare at x's column, and the number is put in here. `x` is that column.
-fn with_each_name_applied<T: Types>(
-    case: &Clause<T>,
-    declared: &Declared<T>,
+fn with_each_name_applied<S: Sem>(
+    s: &mut S,
+    case: &Clause<S::T>,
+    declared: &Declared<S::T>,
     x: usize,
-) -> Clause<T> {
+) -> Clause<S::T> {
     let mut case = case.clone();
     let Some(Pat::Con {
         cons,
@@ -792,7 +793,7 @@ fn with_each_name_applied<T: Types>(
     else {
         return case;
     };
-    let Some((nth, _, decl)) = declared.pick(cons) else {
+    let Some((nth, _, decl)) = s.picked(declared, cons) else {
         return case;
     };
     for (k, field) in decl.fields.iter().enumerate() {

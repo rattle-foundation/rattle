@@ -5,8 +5,9 @@
 //! and picks a database with `SELECT`, sends commands as arrays of bulk
 //! strings, and reads the replies with an incremental parser for RESP2 and
 //! RESP3 (after `HELLO 3`). Typed helpers cover `GET`, `SET` with expiry,
-//! `DEL`, `INCR` and `EXPIRE`; `pipe` sends several commands in one write and
-//! reads all the replies.
+//! `DEL`, `INCR` and `EXPIRE`, and in `collections.rs` hashes, lists, sets,
+//! `EXISTS` and `PTTL`; `pipe` sends several commands in one write and reads
+//! all the replies.
 //!
 //! With `Config::tls` the certificate is always checked, against the roots
 //! and the host name, before a password or a command is sent, and a server
@@ -32,9 +33,11 @@
 //! Like `ui`, these files are Rattle's Rust dialect (`.rs`), so rustc builds
 //! them today; contracts come when a file is renamed to `.rt`.
 
+mod collections;
 pub mod error;
 pub mod resp;
 
+pub use collections::Ttl;
 pub use error::Error;
 pub use resp::{Limits, Parser, Value};
 pub use x509::trust::Roots;
@@ -46,7 +49,7 @@ use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tls::client::{ClientConfig, ServerName};
-use tls::stream::{ConnectError, TlsStream};
+use tls::stream::{unless_ended, ConnectError, TlsStream};
 use x509::trust::RootVerifier;
 
 /// Where and who.
@@ -204,10 +207,47 @@ fn resolve(deadline: Instant, look: impl FnOnce() -> io::Result<Vec<SocketAddr>>
     let (done, answer) = channel();
     std::thread::Builder::new().spawn(move || drop(done.send(look()))).map_err(|e| Error::Connect(e.kind()))?;
     match answer.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(found) => found.map_err(|e| Error::Connect(e.kind())),
+        Ok(found) => found.map_err(unresolved),
         Err(RecvTimeoutError::Timeout) => Err(Error::Timeout),
         Err(RecvTimeoutError::Disconnected) => Err(Error::Connect(io::ErrorKind::Other)),
     }
+}
+
+/// What a lookup that failed is told as. For a name without an address, std gives no code of the system (on Windows one
+/// from 11001 to 11004) and the kind "uncategorized", which tells nobody what to look at. An error that has another code
+/// keeps its kind, such as too many open files. (glibc gives no code either if the first lookup of a program finds no
+/// file left to open.)
+fn unresolved(e: io::Error) -> Error {
+    match e.raw_os_error() {
+        None | Some(11001..=11004) => Error::Connect(io::ErrorKind::NotFound),
+        Some(_) => Error::Connect(e.kind()),
+    }
+}
+
+/// Connects to the first of `addresses` that answers by `deadline`. `connect` tries one, for so long at most: for its
+/// share of the time that is left, or one that never answers would leave the others none.
+fn first_to_answer<T>(addresses: &[SocketAddr], deadline: Instant, mut connect: impl FnMut(&SocketAddr, Duration) -> io::Result<T>) -> Result<T, Error> {
+    let mut failed = io::ErrorKind::NotFound;
+    for (tried, address) in addresses.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Error::Timeout);
+        }
+        match connect(address, share(left, addresses.len() - tried)) {
+            Ok(stream) => return Ok(stream),
+            // That one did not answer counts more than what the others said, whatever their order.
+            Err(_) if failed == io::ErrorKind::TimedOut => {}
+            Err(e) => failed = e.kind(),
+        }
+    }
+    Err(if failed == io::ErrorKind::TimedOut { Error::Timeout } else { Error::Connect(failed) })
+}
+
+/// What one address gets of the time that is `left`, where `waiting` of them, itself too, have not been tried: as much
+/// as the others, but two seconds at least, so that a long list leaves enough for a server that is far away. Go's
+/// `net.Dialer` shares it like this too.
+fn share(left: Duration, waiting: usize) -> Duration {
+    (left / waiting as u32).max(Duration::from_secs(2)).min(left)
 }
 
 /// The most that ending a connection waits for the socket to take the
@@ -224,6 +264,10 @@ enum Transport {
 struct Wire {
     transport: Transport,
     parser: Parser,
+    /// Bytes of a command have been given to the transport.
+    sent: bool,
+    /// The server sent an error before anything was asked, and the connection ends.
+    turned_away: bool,
 }
 
 impl Wire {
@@ -260,11 +304,12 @@ impl Wire {
         if let Transport::Tls(stream) = &mut self.transport {
             stream.set_deadline(Some(deadline));
         }
+        self.sent |= !bytes.is_empty();
         while !bytes.is_empty() {
             let left = Self::left(deadline)?;
             let slice = &bytes[..bytes.len().min(WRITE_SLICE)];
             let result = match &mut self.transport {
-                Transport::Plain(stream) => stream.set_write_timeout(Some(left)).and_then(|()| stream.write(slice)),
+                Transport::Plain(stream) => unless_ended(stream.set_write_timeout(Some(left))).and_then(|()| stream.write(slice)),
                 Transport::Tls(stream) => stream.write(slice),
             };
             match result {
@@ -285,14 +330,15 @@ impl Wire {
 
     /// Reads one whole reply value, stopping at the deadline.
     fn read_value(&mut self, deadline: Instant) -> Result<Value, Error> {
-        let mut chunk = [0u8; 32 * 1024];
         loop {
             if let Some(value) = self.parser.next_value()? {
                 return Ok(value);
             }
+            // Zeroed only when a read is needed: most of a long answer is already decoded from the last one.
+            let mut chunk = [0u8; 32 * 1024];
             let left = Self::left(deadline)?;
             let result = match &mut self.transport {
-                Transport::Plain(stream) => stream.set_read_timeout(Some(left)).and_then(|()| stream.read(&mut chunk)),
+                Transport::Plain(stream) => unless_ended(stream.set_read_timeout(Some(left))).and_then(|()| stream.read(&mut chunk)),
                 Transport::Tls(stream) => {
                     stream.set_deadline(Some(deadline));
                     stream.read(&mut chunk)
@@ -322,6 +368,64 @@ impl Wire {
             Transport::Tls(stream) => stream.get_ref(),
         };
         let _ = socket.shutdown(Shutdown::Both);
+    }
+
+    /// What has arrived on the socket, without a wait: 0 when there is nothing (or the stream has ended or
+    /// failed, which the command that follows says).
+    fn read_waiting(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        let socket = match &self.transport {
+            Transport::Plain(stream) => stream,
+            Transport::Tls(stream) => stream.get_ref(),
+        };
+        socket.set_nonblocking(true).map_err(failure)?;
+        let read = match &mut self.transport {
+            Transport::Plain(stream) => stream.read(buf),
+            Transport::Tls(stream) => {
+                // With a deadline that has passed, the socket would not be read at all.
+                stream.set_deadline(None);
+                stream.read(buf)
+            }
+        };
+        let socket = match &self.transport {
+            Transport::Plain(stream) => stream,
+            Transport::Tls(stream) => stream.get_ref(),
+        };
+        socket.set_nonblocking(false).map_err(failure)?;
+        Ok(read.unwrap_or(0))
+    }
+
+    /// Before a command goes out, nothing may be waiting but push messages: anything else is a reply that no
+    /// command asked for, and it would be read as the answer to this one.
+    fn in_step(&mut self, deadline: Instant) -> Result<(), Error> {
+        const STRAY: Error = Error::Protocol("a reply that no command asked for was waiting; the command was not sent");
+        loop {
+            while let Some(mut value) = self.parser.next_value()? {
+                while let Value::Attribute { reply, .. } = value {
+                    value = *reply;
+                }
+                match value {
+                    // Before anything was asked, an error is why the server turns the connection away, as Redis does
+                    // at `maxclients`: the caller gets its words.
+                    Value::Error(message) if !self.sent => {
+                        self.turned_away = true;
+                        return Err(Error::Server(message));
+                    }
+                    Value::Push(_) => {}
+                    _ => return Err(STRAY),
+                }
+            }
+            let mut chunk = [0u8; 4096];
+            match self.read_waiting(&mut chunk)? {
+                0 => break,
+                n => self.parser.feed(&chunk[..n]),
+            }
+            Self::left(deadline)?;
+        }
+        // The start of a message that has not all come: only a push may be on its way.
+        if self.parser.waiting_type().is_some_and(|first| first != b'>') {
+            return Err(STRAY);
+        }
+        Ok(())
     }
 
     /// Reads the reply to one command, stopping at the deadline. A push
@@ -359,20 +463,8 @@ impl Connection {
         let secure = config.tls.as_ref().map(|tls| secure_config(config, tls)).transpose()?;
         let deadline = Instant::now().checked_add(options.connect_timeout).ok_or(Error::BadRequest("the timeout is too long"))?;
         let (host, port) = (config.host.clone(), config.port);
-        let mut addresses = resolve(deadline, move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect))?.into_iter();
-        let mut failed = io::ErrorKind::NotFound;
-        let stream = loop {
-            let Some(address) = addresses.next() else { return Err(Error::Connect(failed)) };
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Error::Timeout);
-            }
-            match TcpStream::connect_timeout(&address, left) {
-                Ok(stream) => break stream,
-                Err(e) if e.kind() == io::ErrorKind::TimedOut => return Err(Error::Timeout),
-                Err(e) => failed = e.kind(),
-            }
-        };
+        let addresses = resolve(deadline, move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect))?;
+        let stream = first_to_answer(&addresses, deadline, TcpStream::connect_timeout)?;
         let _ = stream.set_nodelay(true);
         // TLS comes first and carries everything else: the password goes out
         // only once the server's certificate has been checked.
@@ -385,7 +477,7 @@ impl Connection {
             },
         };
         let mut conn = Connection {
-            wire: Wire { transport, parser: Parser::new(options.limits) },
+            wire: Wire { transport, parser: Parser::new(options.limits), sent: false, turned_away: false },
             options: *options,
             // Until it has signed in: a start-up that fails ends at once, with
             // no wait past the deadline for a `close_notify`.
@@ -394,7 +486,7 @@ impl Connection {
         // `AUTH` first: a server with a password answers `NOAUTH` to a
         // `HELLO` that comes before it.
         if let Some(password) = &config.password {
-            conn.round_trip(&[b"AUTH", password.as_bytes()], deadline).map_err(refused_sign_in)?;
+            conn.sign_in(password, deadline)?;
         }
         if config.resp3 {
             conn.round_trip(&[b"HELLO", b"3"], deadline)?;
@@ -407,6 +499,13 @@ impl Connection {
         Ok(conn)
     }
 
+    /// `AUTH`. Of a refusal only the code stays, since it may repeat the password. An error that was waiting before
+    /// anything was sent cannot: it is told in the server's words.
+    fn sign_in(&mut self, password: &str, deadline: Instant) -> Result<(), Error> {
+        let answer = self.round_trip(&[b"AUTH", password.as_bytes()], deadline);
+        answer.map(drop).map_err(|error| if self.wire.turned_away { error } else { refused_sign_in(error) })
+    }
+
     /// Sends one command and reads its one reply. A server error reply comes
     /// back as `Error::Server` and the connection stays usable; a timeout, a
     /// protocol error or an I/O error makes it unusable. A push message is
@@ -417,12 +516,7 @@ impl Connection {
         }
         let deadline = Instant::now().checked_add(self.options.timeout).ok_or(Error::BadRequest("the timeout is too long"))?;
         let result = self.round_trip(args, deadline);
-        if let Err(e) = &result {
-            if !e.leaves_connection_usable() {
-                self.make_unusable();
-            }
-        }
-        result
+        self.after(result)
     }
 
     /// Sends several commands in one write and reads all their replies, in
@@ -443,6 +537,10 @@ impl Connection {
             bytes.extend_from_slice(&command(args));
         }
         let result = (|| -> Result<Vec<Value>, Error> {
+            // (an empty pipeline sends nothing)
+            if !commands.is_empty() {
+                self.wire.in_step(deadline)?;
+            }
             self.wire.write(&bytes, deadline)?;
             let mut values = Vec::with_capacity(commands.len());
             for _ in 0..commands.len() {
@@ -450,10 +548,15 @@ impl Connection {
             }
             Ok(values)
         })();
-        if let Err(e) = &result {
-            if !e.leaves_connection_usable() {
-                self.make_unusable();
-            }
+        self.after(result)
+    }
+
+    /// The result of a command or a batch, after an error that ends the connection has ended it.
+    fn after<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        if let Err(e) = &result
+            && (!e.leaves_connection_usable() || self.wire.turned_away)
+        {
+            self.make_unusable();
         }
         result
     }
@@ -461,6 +564,7 @@ impl Connection {
     /// Writes one command and reads its one reply, without checking
     /// `unusable`. Used by `connect` for the start-up commands.
     fn round_trip(&mut self, args: &[&[u8]], deadline: Instant) -> Result<Value, Error> {
+        self.wire.in_step(deadline)?;
         self.wire.write(&command(args), deadline)?;
         let value = self.wire.read_reply(deadline)?;
         match &value {
@@ -538,8 +642,13 @@ impl Connection {
         }
     }
 
-    /// `EXPIRE key seconds`: whether the expiry was set (the key exists).
+    /// `EXPIRE key seconds`: whether the expiry was set (the key exists). Under one second is refused as
+    /// `BadRequest` before anything is sent: the server would delete the key and answer that the expiry was
+    /// set. `del` is what deletes.
     pub fn expire(&mut self, key: &str, seconds: i64) -> Result<bool, Error> {
+        if seconds <= 0 {
+            return Err(Error::BadRequest("the expiry is shorter than one second"));
+        }
         let seconds = seconds.to_string();
         match self.command(&[b"EXPIRE", key.as_bytes(), seconds.as_bytes()])? {
             Value::Integer(0) => Ok(false),

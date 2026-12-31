@@ -7,7 +7,7 @@ use core::marker::Model;
 use core::ops::DerefUnsized;
 use core::option::ToTarget;
 use core::slice::{self, words::find_byte};
-use core::str::{Utf8Error, from_utf8};
+use core::str::{FromStr, Utf8Error, from_utf8};
 use crate::borrow::{Borrow, Cow, CowStr, IntoOwned, Like, Reference};
 use crate::error::Error;
 use crate::fmt::{self, Debug, Display, Formatter};
@@ -344,6 +344,16 @@ impl From<RefCStr<'_>> for CString {
 
     fn from(text: RefCStr<'_>) -> CString {
         text.to_owned()
+    }
+}
+
+impl FromStr for CString {
+    type Err = NulError;
+
+    ghost from_str_gives = { λ text result. specs.c_strings.Terminates text result };
+
+    fn from_str(text: &str) -> Result<CString, NulError> {
+        CString::new(text.as_bytes())
     }
 }
 

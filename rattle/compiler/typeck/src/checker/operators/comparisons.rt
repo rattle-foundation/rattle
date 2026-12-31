@@ -347,7 +347,14 @@ impl<'src> Checker<'src> {
     fn may_have_mixed_order(&self, left: Ty) -> bool
         requires { HasTy self.now.cx left }
     {
-        let Some(trait_id) = self.cx.lang(LangItem::LoosePartialOrd) else {
+        self.may_be_mixed(LangItem::LoosePartialOrd, left)
+    }
+
+    /// The same for any of the comparing traits.
+    fn may_be_mixed(&self, comparing: LangItem, left: Ty) -> bool
+        requires { HasTy self.now.cx left }
+    {
+        let Some(trait_id) = self.cx.lang(comparing) else {
             return false;
         };
         if !self.cx.settings().loose_comparisons {
@@ -489,14 +496,39 @@ impl<'src> Checker<'src> {
         if has_other_forms { None } else { Some(ty) }
     }
 
-    /// The same for a scalar's order, whatever it may equal. Nothing is coerced to a scalar.
+    /// The same for an order, whatever the operand may equal. Rust orders a type only against itself, unless an
+    /// impl says more, and a reference only against a reference, so what those lead to decides.
     fn sole_ordered(&mut self, operand: Operand) -> Option<Ty>
         requires { HasOperand self.old.cx operand }
         ensures { Grows self.old.cx self.new.cx × HasAnyTy self.new.cx result }
     {
         let ty = self.cx.ty(operand.expr);
-        let has_other_forms = !self.is_scalar(ty) || self.may_have_mixed_order(ty);
-        if has_other_forms { None } else { Some(ty) }
+        let mut target = ty;
+        while let Some((_, inner)) = self.cx.as_reference(target) {
+            target = inner;
+        }
+
+        // A number without a type gets the other side's.
+        let has_other_forms = if target == ty && self.is_scalar(ty) {
+            false
+        } else {
+            operand.is_unsized || self.may_be_anything(target) || self.is_ordered_as_path(target)
+        };
+        if has_other_forms || self.may_have_mixed_order(ty) {
+            None
+        } else {
+            Some(ty)
+        }
+    }
+
+    /// Whether the library orders it against other types too. It does so for paths, but not for a `CString`.
+    fn is_ordered_as_path(&self, ty: Ty) -> bool
+        requires { HasTy self.now.cx ty }
+    {
+        match self.cx.lang(LangItem::LoosePartialOrd) {
+            Some(trait_id) => self.cx.has_mixed_impl(trait_id, ty, true),
+            None => false,
+        }
     }
 
     /// The impls for references compare what those point to. Doing so here saves a call and a table.
@@ -607,8 +639,14 @@ impl<'src> Checker<'src> {
     pub(crate) fn is_wide(&self, operand: Expr) -> bool
         requires { HasExpr self.now.cx operand }
     {
+        self.is_wide_type(self.cx.ty(operand))
+    }
+
+    fn is_wide_type(&self, ty: Ty) -> bool
+        requires { HasTy self.now.cx ty }
+    {
         matches!(
-            self.lang_of(self.cx.ty(operand)),
+            self.lang_of(ty),
             Some(LangItem::RefSlice | LangItem::MutSlice | LangItem::RefStr)
         )
     }
@@ -616,14 +654,25 @@ impl<'src> Checker<'src> {
     fn is_sequence(&self, operand: Expr) -> bool
         requires { HasExpr self.now.cx operand }
     {
-        self.is_wide(operand) || self.owns_elements(operand)
+        self.is_list(self.cx.ty(operand))
+    }
+
+    fn is_list(&self, ty: Ty) -> bool
+        requires { HasTy self.now.cx ty }
+    {
+        self.is_wide_type(ty) || self.has_elements(ty)
     }
 
     /// Whether it is an array, or a library type that dereferences to a slice or to text.
     fn owns_elements(&self, operand: Expr) -> bool
         requires { HasExpr self.now.cx operand }
     {
-        let ty = self.cx.ty(operand);
+        self.has_elements(self.cx.ty(operand))
+    }
+
+    fn has_elements(&self, ty: Ty) -> bool
+        requires { HasTy self.now.cx ty }
+    {
         self.cx.head(ty) == Head::Array || self.is_library_type(ty) && self.has_contents(ty)
     }
 

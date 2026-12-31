@@ -288,6 +288,13 @@ fn the_name_constraints_of_a_root_that_the_caller_trusts_are_applied() {
 }
 
 #[test]
+fn a_root_that_is_refused_says_which_form_is_read() {
+    // What a PEM file given as it is looks like: the message has to say that DER is what is read.
+    let refused = Roots::new().add_der(b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n").unwrap_err();
+    assert!(refused.to_string().starts_with("a root that is not a certificate in DER form: "), "{refused}");
+}
+
+#[test]
 fn roots_are_certificates_and_at_most_a_thousand_and_twenty_four() {
     let p = pki();
     let mut set = Roots::new();
@@ -331,4 +338,37 @@ fn the_handshake_signature_of_a_p256_key_is_checked_and_only_for_its_scheme() {
     assert_eq!(check_handshake_signature(&bad, 0x0403, &signature, SIGNED), Err(CertError::Bad));
     // Ed25519 and unknown keys cannot sign a TLS 1.3 handshake here.
     assert_eq!(check_handshake_signature(&PublicKey::Ed25519(&[0; 32]), 0x0403, &signature, SIGNED), Err(CertError::BadSignature));
+}
+
+#[test]
+fn roots_from_pem_are_every_certificate_or_none() {
+    let p = pki();
+    let good = pem_of(&p.root);
+    let label = "PRIVATE KEY";
+    let key = format!("-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n");
+    assert_eq!(Roots::from_pem(&good).map(|r| r.len()), Ok(1));
+    assert_eq!(Roots::from_pem(&format!("text\n{key}{good}{good}")).map(|r| r.len()), Ok(2));
+    for empty in ["", "not a certificate\n", key.as_str()] {
+        assert_eq!(Roots::from_pem(empty), Err(RootsError::Pem("no CERTIFICATE block")), "{empty:?}");
+    }
+    // One bad block refuses the good ones beside it: base64 that is not, a block left open, DER that is not a
+    // certificate.
+    let bad = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+    assert_eq!(Roots::from_pem(&format!("{good}{bad}")), Err(RootsError::Pem("a PEM body is not strict base64")));
+    assert!(matches!(Roots::from_pem(&format!("{good}-----BEGIN CERTIFICATE-----\n")), Err(RootsError::Pem(_))));
+    let empty_sequence = "-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----\n";
+    assert!(matches!(Roots::from_pem(&format!("{good}{empty_sequence}")), Err(RootsError::NotACertificate(_))));
+}
+
+/// The PEM text of one certificate.
+fn pem_of(der: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut body = String::new();
+    for group in der.chunks(3) {
+        let word = group.iter().enumerate().fold(0u32, |word, (i, &b)| word | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            body.push(if i <= group.len() { SET[(word >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n")
 }

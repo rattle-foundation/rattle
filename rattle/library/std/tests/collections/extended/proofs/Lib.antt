@@ -5,6 +5,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ
 from Rattle.alloc.specs.Lemmas.Collecting {𝓁} use with_iterators
+from Rattle.alloc.specs.Lists use KeepsFront
 from Rattle.core.specs.Lemmas.Traits.Cmp use nat_total
 from Rattle.core.specs.Lemmas.Traits.Draining use from_first
 from Rattle.core.specs.Lemmas.Traits.Hash use default_hasher
@@ -13,10 +14,33 @@ from Rattle.extended.crate.needs use joined-returns-goal, spelled-returns-goal
 use Rattle.extended.crate.needs as needs
 from Rattle.std.specs.Lemmas.Extending use adds_texts, hash_map_extended, hash_set_extended, map_extended, set_extended, texts_of_characters
 
-from std.List use List, [], map, ◌∷◌
-from std.Path use sym, ◌∙◌, ◌≡◌
+from native.List use length, take, take_left
+from std.List use List, Perm, [], append_assoc, map, ◌++◌, ◌∷◌
+use std.List.Perm
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_iterators)
+
+front : {old middle new : List ℕ} → KeepsFront old middle → KeepsFront middle new
+    → take (length old) new ≡ old
+front {old} (xs, first) (ys, second) =
+    grind only (first, second, append_assoc old xs ys, take_left old (xs ++ ys))
+
+pub vector_front-returns : needs.vector_front-returns-goal {𝓁}
+vector_front-returns it = front it.extend.ensures.value it.extend-2.ensures.value
+
+pub queue_front-returns : needs.queue_front-returns-goal {𝓁}
+queue_front-returns it = front it.extend.ensures.value it.extend-2.ensures.value
+
+pub list_front-returns : needs.list_front-returns-goal {𝓁}
+list_front-returns it = front it.extend.ensures.value it.extend-2.ensures.value
+
+pub heap_contents-returns : needs.heap_contents-returns-goal {𝓁}
+heap_contents-returns it =
+    let (xs, first) = it.extend.ensures.value in
+    let (ys, second) = it.extend-2.ensures.value in
+    (xs ++ ys, subst (Perm _) (append_assoc it.args.heap.old xs ys)
+      (Perm.trans second (Perm.append_right ys first)))
 
 pub spelled-returns : spelled-returns-goal {𝓁}
 spelled-returns known = grind (with_iterators, adds_texts encode, texts_of_characters)

@@ -1,0 +1,23 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Makes a text file use the same line ending throughout.
+///
+/// The contract in words: replace each CR LF pair by one LF and each lone CR by one LF. Leave all other bytes
+/// in order, including lone LFs. Don't add a line ending where there was none. CR is byte 13 and LF is byte 10.
+#[total]
+pub fn normalize_lines(text: &str) -> String
+    ensures { result ≡ specs.line_feeds text.now }
+{
+    let mut output = String::new();
+    let mut after_cr = false;
+    for c in text.chars() {
+        if c == '\r' {
+            output.push('\n');
+        } else if c != '\n' || !after_cr {
+            output.push(c);
+        }
+        after_cr = c == '\r';
+    }
+    output
+}

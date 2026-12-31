@@ -1,0 +1,33 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// A change of heading in whole degrees.
+#[derive(Clone, Copy, Debug)]
+pub enum Turn {
+    /// Clockwise.
+    Right(u16),
+    /// Counterclockwise.
+    Left(u16),
+}
+
+/// Wrong on purpose: chooses a left turn for a half turn.
+#[total]
+pub fn shortest_turn(start: u16, target: u16) -> Option<Turn>
+    ensures invalid { result ≡ None ↔ ((360 ≤ start) ⊎ (360 ≤ target)) }
+    ensures right {
+        (d : ℕ) → result ≡ Some (types.Right d) → (d ≤ 180) × ((start + d) % 360 ≡ target)
+    }
+    ensures left {
+        (d : ℕ) → result ≡ Some (types.Left d) → (0 < d) × (d < 180) × ((target + d) % 360 ≡ start)
+    }
+{
+    if start >= 360 || target >= 360 {
+        return None;
+    }
+    let clockwise = (target + 360 - start) % 360;
+    if clockwise < 180 {
+        Some(Turn::Right(clockwise))
+    } else {
+        Some(Turn::Left(360 - clockwise))
+    }
+}

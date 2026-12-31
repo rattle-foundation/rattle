@@ -9,11 +9,15 @@ names are built first, once each, into OUT/crates (`std` for Windows, the others
 standard library). A program that does not build or link, or that has no Windows meaning, still has its line in the manifest, with
 `skip` or `build_failed`, so that compare.py can say why it has no result.
 
+A crate or a program that an earlier run left in OUT is used again only if it was built from the same: the compiler and the linker,
+the words that stand for it, every file below the folder of its root, and the crates below it (OUT/*.key). Else, and when the build
+fails, the old file is removed, so that run.ps1 cannot run a program of sources that are gone. REBUILD=1 builds everything again.
+
 With --linux, the same programs are built for Linux with `rattle link` (LINKER is not used), run here as `program_test` runs them, and
 their results are written to OUT/linux.results in run.ps1's format. compare.py then says whether this harness agrees with Bazel on Linux,
 so that a difference on Windows is not a mistake of the harness.
 """
-import argparse, base64, concurrent.futures, json, os, shutil, subprocess, subprocess as sp, sys, tempfile, time
+import argparse, base64, concurrent.futures, hashlib, json, os, shutil, subprocess, subprocess as sp, sys, tempfile, time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--linux", action="store_true")
@@ -77,6 +81,48 @@ def libraries(order):
     return ",".join(STD + [crates[l]["name"] for l in order if l.startswith("//library/") and crates[l]["name"] not in STD])
 
 
+def digest(*parts):
+    h = hashlib.sha256()
+    for part in parts:
+        data = part if isinstance(part, bytes) else json.dumps(part, sort_keys=True).encode()
+        h.update(b"%d:" % len(data) + data)
+    return h.hexdigest()
+
+
+def contents(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def sources(source_root):
+    """The names and the bytes of every file below the folder of `source_root`, a path relative to RATTLE."""
+    folder = os.path.join(rattle, os.path.dirname(source_root))
+    paths = sorted(os.path.join(at, name) for at, _, names in os.walk(folder) for name in names)
+    return digest(*(part for path in paths for part in (os.path.relpath(path, folder).replace(os.sep, "/"), contents(path))))
+
+
+def fresh(output, key):
+    """Whether `output` is there and was built from what `key` stands for."""
+    return (not os.environ.get("REBUILD") and os.path.exists(output) and os.path.exists(output + ".key")
+            and contents(output + ".key") == key.encode())
+
+
+def discard(output):
+    for path in (output, output + ".key"):
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def note(output, key):
+    with open(output + ".key", "wb") as f:
+        f.write(key.encode())
+
+
+def crate_key(label, keys, tools):
+    info = crates[label]
+    return digest(tools, a.linux, label, info, sources(info["root"]), [keys[d] for d in closure(info["deps"])])
+
+
 def build_crate(label, log):
     info = crates[label]
     below = closure(info["deps"])
@@ -92,13 +138,15 @@ def build_crate(label, log):
                        "--baseline"] + target + info["flags"] + options(below) + [root], log)
 
 
-def build_program(p):
+def build_program(p, keys, tools):
     log = []
     exe = os.path.join(out, "exe", p["key"] + (".lin" if a.linux else ".exe"))
     os.makedirs(os.path.dirname(exe), exist_ok=True)
-    if os.path.exists(exe) and not os.environ.get("REBUILD"):  # built by an earlier run
-        return "built", ""
     below = closure(p["deps"])
+    key = digest(tools, a.linux, p["name"], p["root"], p["flags"], p["table_space"], sources(p["root"]), [keys[d] for d in below])
+    if fresh(exe, key):  # built by an earlier run, from the same
+        return "built", ""
+    discard(exe)
     obj = os.path.join(out, "exe", p["key"] + ".object")
     names = libraries(below)
     root = os.path.join(rattle, p["root"])
@@ -114,6 +162,10 @@ def build_program(p):
                  "--output", exe] + objects
     ok = run(words, log)
     os.remove(obj)
+    if ok:
+        note(exe, key)
+    else:
+        discard(exe)
     return ("built" if ok else "link_failed"), "\n".join(log)
 
 
@@ -167,18 +219,24 @@ def main():
     todo = [p for p in programs if p["key"] not in SKIPPED and not p["tags"] in (["cc_deps"], ["rust_deps"]) and
             not {"cc_deps", "rust_deps"} & set(p["tags"])]
     needed = closure([d for p in todo for d in p["deps"]])
+    discard(os.path.join(out, "manifest.json"))  # one of an earlier run would describe the programs that this run replaces
+    tools = digest(contents(compiler), b"" if a.linux else contents(linker))
+    keys = {}
     os.makedirs(os.path.join(out, "crates"), exist_ok=True)
     logs = {}
     for label in needed:
         log = []
-        if not os.path.exists(crate_dir(label) + ".object") or os.environ.get("REBUILD"):
+        keys[label] = crate_key(label, keys, tools)
+        if not fresh(crate_dir(label) + ".object", keys[label]):
+            discard(crate_dir(label) + ".object")
             if not build_crate(label, log):
                 print("FAIL crate", label, "\n".join(log)[-2000:], flush=True)
                 sys.exit(1)
+            note(crate_dir(label) + ".object", keys[label])
             print("built crate", label, flush=True)
     results = {}
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        for p, (state, text) in zip(todo, pool.map(build_program, todo)):
+        for p, (state, text) in zip(todo, pool.map(lambda p: build_program(p, keys, tools), todo)):
             results[p["key"]] = (state, text)
             print(state.upper().ljust(13), p["key"], flush=True)
     manifest = []

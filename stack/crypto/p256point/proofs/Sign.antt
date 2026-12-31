@@ -1,0 +1,146 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for src/sign.rt: signing is the steps of FIPS 186-5 section 6.4.1 for the k that is given.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Sign ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.p256point.crate.needs as needs
+from RattleGenerated.Prelude use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.p256point.crate.proofs.Ecdsa use R_inverse_n, strip, unit-n
+from Rattle.p256point.crate.proofs.Field use cong-mul
+from Rattle.p256point.specs use
+    affine, base_mul, big_endian, coordinates_are, el, is_scalar, order, pt, s_inverse, sig_r, sig_s, signs, value,
+    outcome, verdict
+from native.Nat use add-mod, add-mod-mod, mod-eq_of_lt, mod-mod, mul-mod
+
+-- The Montgomery product of the forms of A and B is the form of A B.
+product : (res a b x y r ri m : ℕ) → (r * ri) % m ≡ 1 % m → (res * r) % m ≡ (a * b) % m
+    → a ≡ (x * r) % m → b ≡ (y * r) % m → res < m → res ≡ ((x * y) * r) % m
+product res a b x y r ri m unit made ax by below =
+    let forms : (a * b) % m ≡ ((x * r) * (y * r)) % m =
+      cong-mul a (x * r) b (y * r) m (ap (λ v. v % m) ax ∙ mod-mod (x * r) m)
+        (ap (λ v. v % m) by ∙ mod-mod (y * r) m) in
+    let group : ((x * r) * (y * r)) % m ≡ (((x * y) * r) * r) % m = ap (λ v. v % m) (grind) in
+    let once : res % m ≡ ((x * y) * r) % m = strip res ((x * y) * r) r ri m unit (made ∙ forms ∙ group) in
+    sym (mod-eq_of_lt below) ∙ once
+
+-- The sum of the forms of A and B is the form of A + B.
+sum : (a b x y r m : ℕ) → a ≡ (x * r) % m → b ≡ (y * r) % m → (a + b) % m ≡ ((x + y) * r) % m
+sum a b x y r m ax by =
+    let both : (a + b) % m ≡ ((x * r) % m + (y * r) % m) % m = λ i. (ax i + by i) % m in
+    let back : ((x * r) % m + (y * r) % m) % m ≡ (x * r + y * r) % m = sym (add-mod (x * r) (y * r) m) in
+    let group : x * r + y * r ≡ (x + y) * r = grind in
+    both ∙ back ∙ ap (λ v. v % m) group
+
+pub sign-sign_with_k-returns {𝓁} : needs.sign-sign_with_k-returns-goal {𝓁}
+sign-sign_with_k-returns known =
+    let m = value known.args.n.now.m in
+    let D = value known.args.d.now in
+    let Z = value known.args.z.now in
+    let K = value known.args.k.now in
+    let goal = signs D Z K in
+    let gives = λ (t : Bool) (a b : ℕ). outcome t goal (coordinates_are a b (sig_r K) (sig_s D Z K)) in
+    elim known.if-not-in_range.branch [
+      inl way ↦
+        let no : is_scalar m K → ⊥ =
+          subst (λ b. verdict b (is_scalar m K)) way.if-not-in_range.is known.in_range.ensures.value in
+        let refused : goal → ⊥ = λ yes. no (subst (λ v. is_scalar v K) (sym known.requires.order) yes.0) in
+        subst (λ t. gives t.0 (big_endian t.1) (big_endian t.2)) (sym way.value-is) refused
+    | inr way ↦
+        let k-is : is_scalar order K =
+          subst (λ v. is_scalar v K) known.requires.order
+            (subst (λ b. verdict b (is_scalar m K)) way.if-not-in_range.is known.in_range.ensures.value) in
+        let P0 = base_mul K in
+        let r = value way.reduce_once-r.result in
+        let r-is : r ≡ sig_r K =
+          let x : value way.to_limbs.result ≡ affine P0.0 P0.2 =
+            way.to_limbs.ensures.value ∙ way.to_affine-x.ensures.x
+            ∙ (λ i. affine (way.mul_with_tables.ensures.value i).0 (way.mul_with_tables.ensures.value i).2) in
+          way.reduce_once-r.ensures.value ∙ (λ i. (x i) % (known.requires.order i)) in
+        elim way.if-is_zero_mask-ne0.branch [
+          inl low ↦
+            let cases : (r ≡ 0) ⊎ (0 < r) = omega in
+            let none : r ≡ 0 =
+              elim cases [
+                inl h0 ↦ h0
+              | inr some ↦
+                  let zero-mask : way.is_zero_mask.result ≡ 0 =
+                    way.is_zero_mask.ensures.value.1 (λ is. absurd (omega (some, is))) in
+                  absurd (low.if-is_zero_mask-ne0.is zero-mask)
+              ] in
+            let refused : goal → ⊥ = λ yes. absurd (omega (yes.1, r-is, none)) in
+            subst (λ t. gives t.0 (big_endian t.1) (big_endian t.2)) (sym (way.value-is ∙ low.value-is)) refused
+        | inr low ↦
+            let r-some : 0 < r =
+              let cases : (r ≡ 0) ⊎ (0 < r) = omega in
+              elim cases [
+                inr h0 ↦ h0
+              | inl none ↦
+                  let all : way.is_zero_mask.result ≡ 2 ^ 64 - 1 = way.is_zero_mask.ensures.value.0 none in
+                  absurd (omega (all, low.if-is_zero_mask-ne0.is))
+              ] in
+            let R = 2 ^ 256 in
+            let unit = unit-n m known.requires.order in
+            let dm : value low.to_mont.result ≡ (D * R) % m = low.to_mont.ensures.value in
+            let zm : value low.to_mont-else-is_zero_mask-ne0.result ≡ (Z * R) % m =
+              low.to_mont-else-is_zero_mask-ne0.ensures.value in
+            let rm : value low.to_mont-else-is_zero_mask-ne0-2.result ≡ (r * R) % m =
+              low.to_mont-else-is_zero_mask-ne0-2.ensures.value in
+            let kinv : value low.inv-k_inverse.result ≡ (K ^ (m - 2) * R) % m =
+              low.inv-k_inverse.ensures.of K low.to_mont-else-is_zero_mask-ne0-3.ensures.value in
+            let rd : value low.mul.result ≡ ((r * D) * R) % m =
+              product (value low.mul.result) (value low.to_mont-else-is_zero_mask-ne0-2.result)
+                (value low.to_mont.result) r D R R_inverse_n m unit low.mul.ensures.value rm dm low.mul.ensures.bound in
+            let zrd : value low.add.result ≡ ((Z + r * D) * R) % m =
+              low.add.ensures.value
+              ∙ sum (value low.to_mont-else-is_zero_mask-ne0.result) (value low.mul.result) Z (r * D) R m zm rd in
+            let sm : value low.mul-else-is_zero_mask-ne0.result ≡ ((K ^ (m - 2) * (Z + r * D)) * R) % m =
+              product (value low.mul-else-is_zero_mask-ne0.result) (value low.inv-k_inverse.result)
+                (value low.add.result) (K ^ (m - 2)) (Z + r * D) R R_inverse_n m unit
+                low.mul-else-is_zero_mask-ne0.ensures.value kinv zrd low.mul-else-is_zero_mask-ne0.ensures.bound in
+            let s = value low.from_mont-s.result in
+            let s-is : s ≡ sig_s D Z K =
+              let plain : s ≡ (K ^ (m - 2) * (Z + r * D)) % m =
+                low.from_mont-s.ensures.of (K ^ (m - 2) * (Z + r * D)) sm in
+              let split : (K ^ (m - 2) * (Z + r * D)) % m
+                  ≡ ((K ^ (m - 2) % m) * ((Z + r * D) % m)) % m = mul-mod (K ^ (m - 2)) (Z + r * D) m in
+              plain ∙ split
+              ∙ (λ i. ((K ^ ((known.requires.order i) - 2) % (known.requires.order i))
+                  * ((Z + (r-is i) * D) % (known.requires.order i))) % (known.requires.order i)) in
+            elim low.if-is_zero_mask-ne0-else-is_zero_mask-ne0.branch [
+              inl last ↦
+                let cases : (s ≡ 0) ⊎ (0 < s) = omega in
+                let none : s ≡ 0 =
+                  elim cases [
+                    inl h0 ↦ h0
+                  | inr some ↦
+                      let zero-mask : low.is_zero_mask-else-is_zero_mask-ne0.result ≡ 0 =
+                        low.is_zero_mask-else-is_zero_mask-ne0.ensures.value.1 (λ is. absurd (omega (some, is))) in
+                      absurd (last.if-is_zero_mask-ne0-else-is_zero_mask-ne0.is zero-mask)
+                  ] in
+                let refused : goal → ⊥ = λ yes. absurd (omega (yes.2, s-is, none)) in
+                subst (λ t. gives t.0 (big_endian t.1) (big_endian t.2)) (sym (way.value-is ∙ low.value-is ∙ last.value-is)) refused
+            | inr last ↦
+                let s-some : 0 < s =
+                  let cases : (s ≡ 0) ⊎ (0 < s) = omega in
+                  elim cases [
+                    inr h0 ↦ h0
+                  | inl none ↦
+                      let all : low.is_zero_mask-else-is_zero_mask-ne0.result ≡ 2 ^ 64 - 1 =
+                        low.is_zero_mask-else-is_zero_mask-ne0.ensures.value.0 none in
+                      absurd (omega (all, last.if-is_zero_mask-ne0-else-is_zero_mask-ne0.is))
+                  ] in
+                let answer : gives true (big_endian last.to_be_bytes.result)
+                    (big_endian last.to_be_bytes-else-is_zero_mask-ne0.result) =
+                  ( (k-is, subst (λ n. 0 < n) r-is r-some, subst (λ n. 0 < n) s-is s-some)
+                  , ( last.to_be_bytes.ensures.value ∙ r-is
+                    , last.to_be_bytes-else-is_zero_mask-ne0.ensures.value ∙ s-is ) ) in
+                subst (λ t. gives t.0 (big_endian t.1) (big_endian t.2)) (sym (way.value-is ∙ low.value-is ∙ last.value-is)) answer
+            ]
+        ]
+    ]

@@ -1,0 +1,20 @@
+#![dialect(Rust)]
+
+use std::future::Future;
+use std::task::{Context, Poll, Waker};
+
+fn run<F: Future>(future: F) -> F::Output {
+    let mut future = Box::pin(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+    }
+}
+
+fn main() {
+    let k = 40;
+    let add = async move |n: u32| n + k;
+    println!("{}", run(add(2)));
+}

@@ -1,6 +1,7 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """manual_tests.py: a `manual` test that nothing runs has to have a line with its reason."""
+import json
 import sys
 import tempfile
 import unittest
@@ -55,6 +56,66 @@ class ManualTests(unittest.TestCase):
     def test_the_query_leaves_out_what_the_whole_run_already_reaches(self):
         self.assertIn("except tests(//compiler:proved + //compiler:verdicts)", M.QUERY)
         self.assertIn('deps(//compiler:proved + //compiler:verdicts)', M.QUERY)
+
+
+def rule(name, kind, *attrs):
+    return json.dumps({"rule": {"name": name, "ruleClass": kind, "attribute": attrs}})
+
+
+def choice(*keys):
+    return {"name": "data", "type": "SELECTOR_LIST",
+            "selectorList": {"elements": [{"entries": [{"label": k, "stringListValue": ["//pkg:lib"]} for k in keys]}]}}
+
+
+class SelectKeys(unittest.TestCase):
+    def test_settings_can_follow_their_uses_and_values_are_not_keys(self):
+        cpu = "@platforms//cpu:aarch64"
+        setting = "//pkg:arm"
+        data = choice(setting, "//conditions:default")
+        data["selectorList"]["elements"][0]["entries"][0]["stringListValue"] = [cpu]
+        values = {"name": "constraint_values", "type": "LABEL_LIST", "stringListValue": [cpu]}
+        self.assertEqual(M.select_problems([rule("//pkg:app", "filegroup", data), rule(setting, "config_setting", values)]), [])
+
+    def test_a_constraint_in_a_later_select_names_the_target_and_attribute(self):
+        data = choice("//conditions:default")
+        data["selectorList"]["elements"] += choice("//conditions:default", "@platforms//cpu:aarch64")["selectorList"]["elements"]
+        problems = M.select_problems([rule("//pkg:upload", "sh_test", data)])
+        self.assertEqual(len(problems), 1)
+        for word in ("//pkg:upload", "data", "@platforms//cpu:aarch64", "config_setting"):
+            self.assertIn(word, problems[0])
+
+    def test_a_local_constraint_is_not_a_setting(self):
+        key = "//pkg:wide"
+        rows = [rule(key, "constraint_value"), rule("//pkg:width", "alias", choice(key))]
+        self.assertEqual(len(M.select_problems(rows)), 1)
+
+    def test_the_command_fails_even_when_the_manual_list_is_right(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        def query(*args, **kwargs):
+            data = choice("@platforms//cpu:aarch64")
+            kwargs["stdout"].write(rule("//pkg:app", "filegroup", data).encode())
+            return M.subprocess.CompletedProcess([], 0, stderr="")
+
+        out = io.StringIO()
+        with patch.object(M, "check", return_value=[]), patch.object(M.subprocess, "run", query), redirect_stdout(out):
+            self.assertEqual(M.main(["check"]), 1)
+        self.assertIn("//pkg:app", out.getvalue())
+
+    def test_an_empty_or_partial_query_does_not_clear_the_check(self):
+        from unittest.mock import patch
+
+        with self.assertRaisesRegex(RuntimeError, "no rules"):
+            M.select_problems([])
+
+        def partial(*args, **kwargs):
+            kwargs["stdout"].write(rule("//pkg:x", "filegroup").encode())
+            return M.subprocess.CompletedProcess([], 3, stderr="could not load package")
+
+        with patch.object(M.subprocess, "run", partial), self.assertRaisesRegex(RuntimeError, "exit 3"):
+            M.check_selects(".", "bazel")
 
 
 if __name__ == "__main__":

@@ -333,12 +333,6 @@ fn answer(c: &mut Checks, raw: &Vec<&[u8]>) {
         put(&mut out, path_bytes(add.as_path()));
         out.push(b'\t');
         flag(&mut out, add_ok);
-    } else if kind == "a".as_bytes() {
-        out.push(b'\t');
-        match std::path::absolute(strs(fields[1])) {
-            Ok(whole) => put(&mut out, path_bytes(whole.as_path())),
-            Err(_) => put(&mut out, "<err>".as_bytes()),
-        }
     } else {
         println!("FAILED: a line of cases.txt that is of no kind");
         c.failed += 1;
@@ -479,6 +473,9 @@ fn main() -> u8 {
     c.text(RefPath::new("C:\\a\\b.txt").file_name().and_then(|n| core::str::from_utf8(n.as_bytes()).ok()), "b.txt", "file_name");
     c.text(RefPath::new("C:/a/b.tar.gz").extension().and_then(|n| core::str::from_utf8(n.as_bytes()).ok()), "gz", "extension");
     c.text(RefPath::new("C:/a/b.tar.gz").file_stem().and_then(|n| core::str::from_utf8(n.as_bytes()).ok()), "b.tar", "file_stem");
+    c.text(RefPath::new("C:/a/b.tar.gz").file_prefix().and_then(|n| core::str::from_utf8(n.as_bytes()).ok()), "b", "file_prefix");
+    c.text(RefPath::new("\\\\server\\share\\.env.local").file_prefix().and_then(|n| core::str::from_utf8(n.as_bytes()).ok()), ".env", "leading dot");
+    c.is(RefPath::new("C:\\").file_prefix().is_none(), "no file prefix on a drive root");
     c.is(RefPath::new("C:\\").file_name().is_none() && RefPath::new("\\\\s\\h\\").file_name().is_none() && RefPath::new("C:").file_name().is_none(), "no file name for a root");
 
     // ---- join (`PathBuf::push`)
@@ -527,7 +524,7 @@ fn main() -> u8 {
     let (one, two, three, four) = (ancestors.next(), ancestors.next(), ancestors.next(), ancestors.next());
     c.is(one.and_then(|p| p.to_str()) == Some("C:\\a\\b") && two.and_then(|p| p.to_str()) == Some("C:\\a") && three.and_then(|p| p.to_str()) == Some("C:\\") && four.is_none(), "ancestors");
 
-    // ---- absolute: the answers for paths with and without a working directory are lines of `cases.txt`
+    // ---- absolute: what it answers for a path is compared with Rust's in tests/windows/std_against_rust
     c.is(std::path::absolute("").is_err(), "an empty path has no absolute path");
 
     if c.failed == 0 {

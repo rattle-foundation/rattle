@@ -7,8 +7,8 @@ from Rattle.elaborate.specs.Internal.Bound use bound
 from Rattle.elaborate.specs.Internal.Deciding use PlanSizes
 use Rattle.elaborate.specs.Internal.Drafting
 from Rattle.elaborate.specs.Internal.Ends use
-    callee_terms, cleanup_end, cleanup_exprs, op_terms, past, place_end, rvalue_terms, ty_end,
-    value_end, value_terms
+    any_end, callee_terms, cleanup_end, cleanup_exprs, op_terms, past, place_end, rvalue_terms,
+    ty_end, value_end, value_terms
 from Rattle.elaborate.specs.Internal.Trees use Agree
 use Rattle.elaborate.specs.Internal.Typing
 from Rattle.elaborate.specs.Types.Walk use Walk
@@ -113,7 +113,8 @@ abbrev pub CanMatch : Walk → Matching → Type 0
 CanMatch it x = Has it x.place × HasAny it x.destination × CanExit it x.end × CanExit it x.otherwise
 
 abbrev pub reservation_end : Reservation → ℕ
-reservation_end x = max (place_end x.place) (max (place_end x.holder) (place_end x.argument))
+reservation_end x =
+  max (max (place_end x.place) (any_end x.before)) (max (place_end x.holder) (place_end x.argument))
 
 abbrev pub HasReservation : Walk → Reservation → Type 0
 HasReservation it x = (reservation_end x ≤ place_count it) × (x.position < (sizes it).ops)

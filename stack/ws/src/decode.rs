@@ -34,6 +34,12 @@ use crate::close::{parse_close, Close, Error};
 use crate::frame::{mask, Opcode, MAX_CONTROL};
 use crate::utf8::Utf8;
 
+/// The most data frames that one message may come in: a text or binary frame and its continuations. Empty
+/// continuation frames add nothing to [`Limits::max_message`], so without this a peer could send them for ever and
+/// no message would end. 131,072 is a 64 MiB message in fragments of 512 bytes, twice what the Autobahn suite
+/// sends (4 MiB in fragments of 64 bytes) and the default of Node's undici (Node's ws takes 16,384).
+pub const MAX_FRAGMENTS: u32 = 1 << 17;
+
 /// Which end of the connection is reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -122,6 +128,10 @@ pub struct Decoder {
     utf8: Utf8,
     /// The payload of the control frame in progress.
     control: Vec<u8>,
+    /// The data frames of the message that is being read.
+    fragments: u32,
+    /// All the frames read so far.
+    frames: u64,
     /// Whether `permessage-deflate` is negotiated: RSV1 may be set on the
     /// first frame of a data message, and such a message is decompressed.
     deflate: bool,
@@ -143,6 +153,8 @@ impl Decoder {
             message: Vec::new(),
             utf8: Utf8::new(),
             control: Vec::new(),
+            fragments: 0,
+            frames: 0,
             deflate: false,
             compressed: false,
         }
@@ -154,6 +166,11 @@ impl Decoder {
     /// given. The `max_message` limit applies after decompression.
     pub fn new_deflate(role: Role, limits: Limits) -> Decoder {
         Decoder { deflate: true, ..Decoder::new(role, limits) }
+    }
+
+    /// The frames whose header has been read, control frames included.
+    pub(crate) fn frames(&self) -> u64 {
+        self.frames
     }
 
     /// How many payload bytes the decoder holds now: the message in
@@ -311,6 +328,13 @@ impl Decoder {
         let mut key = [0; 4];
         if masked {
             key.copy_from_slice(&head[2 + extra..total]);
+        }
+        self.frames = self.frames.saturating_add(1);
+        if !opcode.is_control() {
+            self.fragments = if opcode == Opcode::Continuation { self.fragments + 1 } else { 1 };
+            if self.fragments > MAX_FRAGMENTS {
+                return Err(Error::TooBig("a message in too many frames"));
+            }
         }
         match opcode {
             Opcode::Text => self.open = Some(Kind::Text),

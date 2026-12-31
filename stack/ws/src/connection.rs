@@ -95,6 +95,10 @@ impl Connection {
         }
     }
 
+    pub(crate) fn frames(&self) -> u64 {
+        self.decoder.frames()
+    }
+
     /// How many bytes the decoder holds; see `Decoder::buffered`.
     pub fn buffered(&self) -> usize {
         self.decoder.buffered()

@@ -1,37 +1,63 @@
 //! The properties the crate doc claims: each answer through `handle` on an
 //! in-memory stream, and the whole server over a real loopback socket.
 
-use crate::{fallible, handle, parse_more, run, serve, Call, Failure, Handler, Life, Threads, MAX_BODY, MAX_CONNECTIONS, MAX_REQUESTS, THREAD_IDLE, TIMEOUT, WRITE_SLICE};
+use crate::{fallible, handle, parse_more, run, serve, Call, Failure, Handler, Life, ACCEPTORS, MAX_BODY, MAX_CONNECTIONS, MAX_REQUESTS, THREAD_IDLE, TIMEOUT, WRITE_SLICE};
 use http::request::{parse, Parsed, Refused, MAX_HEAD};
 use http::response::Response;
 use http::router::Router;
 use std::cell::RefCell;
 use std::io::{Cursor, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A loopback listener for a server that a test stops and then knocks at. Its port is below the ones the system hands
 /// out for port 0 (from 32768 on Linux, from 49152 on macOS and Windows) and is used once in a run, so after the
 /// server has closed it no other test's listener gets it: the knock would reach that one, and spoil both tests.
+/// Nor does a test of another run that goes on beside this one: a run takes its ports from blocks of its own, and holds
+/// the first port of each for as long as it lives, so that no other run takes that block.
 fn own_listener() -> TcpListener {
     const FIRST: u16 = 20_000;
-    const COUNT: u16 = 10_000;
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    // (Another run of these tests starts elsewhere.)
-    let start = (std::process::id().wrapping_mul(97) % u32::from(COUNT)) as u16;
-    for _ in 0..COUNT {
-        let port = FIRST + (start + NEXT.fetch_add(1, Ordering::Relaxed) % COUNT) % COUNT;
-        // The first bind fails if a program listens on this port of every address, which macOS lets the second share.
-        if TcpListener::bind(("0.0.0.0", port)).is_err() {
-            continue;
+    const BLOCKS: u16 = 100;
+    const SIZE: u16 = 100;
+    /// The listeners that hold the blocks of this run, and the next port to try in the last one.
+    static HELD: Mutex<(Vec<TcpListener>, u16)> = Mutex::new((Vec::new(), 0));
+    let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for _ in 0..2 * u32::from(BLOCKS) * u32::from(SIZE) {
+        let next = held.1;
+        if let Some(first) = held.0.last().map(|first| first.local_addr().unwrap().port()) {
+            if next < first.saturating_add(SIZE) {
+                held.1 = next + 1;
+                if let Some(listener) = bind_free(next) {
+                    return listener;
+                }
+                continue;
+            }
         }
-        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
-            return listener;
-        }
+        // (Another run of these tests starts elsewhere.)
+        let start = (std::process::id() % u32::from(BLOCKS)) as u16;
+        let first = (0..BLOCKS).find_map(|k| bind_free(FIRST + (start + k) % BLOCKS * SIZE));
+        let first = first.expect("no free block of ports");
+        held.1 = first.local_addr().unwrap().port() + 1;
+        held.0.push(first);
     }
     panic!("no free port from {FIRST} on");
+}
+
+/// A loopback listener on `port`, if no program listens there.
+fn bind_free(port: u16) -> Option<TcpListener> {
+    // The first bind fails if a program listens on this port of every address, which macOS lets the second share.
+    TcpListener::bind(("0.0.0.0", port)).ok()?;
+    TcpListener::bind(("127.0.0.1", port)).ok()
+}
+
+#[test]
+fn a_run_holds_the_block_of_the_ports_that_it_takes() {
+    let port = own_listener().local_addr().unwrap().port();
+    let first = port - port % 100;
+    assert_ne!(port, first, "the first port of a block is the one that is held");
+    assert!(bind_free(first).is_none(), "another run could take the block of port {port}");
 }
 
 #[test]
@@ -147,11 +173,28 @@ fn exchanged(router: &Router<Handler>, request: &[u8]) -> (String, bool) {
                     true
                 }
             };
-            (String::from_utf8(pipe.output).unwrap(), cut)
+            (undated(&String::from_utf8(pipe.output).unwrap()), cut)
         })
         .collect();
     assert_eq!(answers[0], answers[1], "{}", String::from_utf8_lossy(request));
     answers[0].clone()
+}
+
+/// `out` without its `Date` lines, which say when the test ran. `tests/date.rs` looks at them.
+fn undated(out: &str) -> String {
+    let mut parts = out.split("\r\nDate: ");
+    let mut kept = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        // Only a date as the server writes it, 29 bytes: a body with `Date: ` in it stays as it is.
+        match part.get(25..31) {
+            Some(" GMT\r\n") => kept.push_str(&part[29..]),
+            _ => {
+                kept.push_str("\r\nDate: ");
+                kept.push_str(part);
+            }
+        }
+    }
+    kept
 }
 
 fn status(response: &str) -> &str {
@@ -179,6 +222,58 @@ fn heavy() -> std::sync::MutexGuard<'static, ()> {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     turn
+}
+
+#[test]
+fn the_body_limit_is_the_servers_own_in_both_modes_and_answers_413() {
+    for threads in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = crate::Server::new(listener).unwrap().max_body(3 * MAX_BODY / 2);
+        let router = router(Arc::new(AtomicUsize::new(0)));
+        std::thread::spawn(move || match threads {
+            true => server.serve(router),
+            false => server.serve_async(router, Default::default()),
+        });
+        let send = |head: &str, body: &[u8]| {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            let head = format!("POST /echo/x HTTP/1.1\r\nHost: a\r\nConnection: close\r\n{head}\r\n\r\n");
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+            read_answer(&mut stream)[9..12].to_string()
+        };
+        let body = vec![b'x'; 5 * MAX_BODY / 4];
+        assert_eq!(send(&format!("Content-Length: {}", body.len()), &body), "200", "{threads}");
+        assert_eq!(send(&format!("Content-Length: {}", 2 * MAX_BODY), b""), "413", "{threads}");
+        let mut chunked = format!("{:x}\r\n", body.len()).into_bytes();
+        chunked.extend_from_slice(&body);
+        chunked.extend_from_slice(b"\r\n0\r\n\r\n");
+        assert_eq!(send("Transfer-Encoding: chunked", &chunked), "200", "{threads}");
+        // Chunked: the size line alone passes the limit.
+        assert_eq!(send("Transfer-Encoding: chunked", format!("{:x}\r\n", 2 * MAX_BODY).as_bytes()), "413", "{threads}");
+    }
+}
+
+#[test]
+fn a_body_just_over_a_large_limit_is_read_away_so_that_its_sender_gets_the_413() {
+    for threads in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = crate::Server::new(listener).unwrap().max_body(16 * MAX_BODY);
+        let router = router(Arc::new(AtomicUsize::new(0)));
+        std::thread::spawn(move || match threads {
+            true => server.serve(router),
+            false => server.serve_async(router, Default::default()),
+        });
+        let body = vec![b'x'; 16 * MAX_BODY + 1];
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let head = format!("POST /echo/x HTTP/1.1\r\nHost: a\r\nContent-Length: {}\r\n\r\n", body.len());
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(&body).unwrap_or_else(|e| panic!("{threads}: {e}"));
+        assert_eq!(&read_answer(&mut stream)[9..12], "413", "{threads}");
+    }
 }
 
 fn start(router: Router<Handler>) -> std::net::SocketAddr {
@@ -241,6 +336,7 @@ fn refused_requests_get_their_status_and_never_reach_a_handler() {
         assert_eq!(status(&out), want, "{}", String::from_utf8_lossy(request));
     }
     assert!(exchange(&router, b"GET /echo/x HTTP/1.1\r\nHost: a\r\n\r\n").contains("Allow: POST\r\n"));
+    assert!(exchange(&router, b"POST /hi HTTP/1.1\r\nHost: a\r\n\r\n").contains("Allow: GET, HEAD\r\n"));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
@@ -349,6 +445,26 @@ fn two_requests_share_one_connection_until_one_asks_to_close() {
 }
 
 #[test]
+fn a_pipeline_keeps_the_space_for_a_long_tail_and_gives_it_back_for_a_short_one() {
+    let short = b"GET /hi HTTP/1.1\r\nHost: a\r\n\r\n";
+    let long = b"GET /there HTTP/1.1\r\nHost: b\r\nAccept: text/plain\r\nUser-Agent: test\r\n\r\n";
+    let mut buffer = Vec::with_capacity(2 * short.len() + long.len());
+    buffer.extend_from_slice(short);
+    buffer.extend_from_slice(long);
+    buffer.extend_from_slice(short);
+    let capacity = buffer.capacity();
+    crate::discard_head(&mut buffer, short.len());
+    assert_eq!(buffer.capacity(), capacity);
+    assert!(buffer.starts_with(long));
+    crate::discard_head(&mut buffer, long.len());
+    assert_eq!(buffer.as_slice(), short);
+    assert!(buffer.capacity() < capacity);
+    crate::discard_head(&mut buffer, short.len());
+    assert!(buffer.is_empty());
+    assert_eq!(buffer.capacity(), 0);
+}
+
+#[test]
 fn pipelined_requests_are_answered_in_order() {
     let router = router(Arc::new(AtomicUsize::new(0)));
     let out = exchange(
@@ -391,7 +507,7 @@ fn http_1_0_is_closed_even_when_it_asks_to_stay() {
 fn exchange_in_steps(router: &Router<Handler>, request: &[u8], step: usize) -> String {
     let mut pipe = Pipe { step, input: Cursor::new(request.to_vec()), output: Vec::new() };
     handle(&mut pipe, router).unwrap();
-    String::from_utf8(pipe.output).unwrap()
+    undated(&String::from_utf8(pipe.output).unwrap())
 }
 
 #[test]
@@ -619,7 +735,7 @@ fn a_read_that_a_signal_interrupts_is_made_again() {
         for step in [1, usize::MAX] {
             let mut stream = Signals::new(request.as_bytes(), step, true);
             handle(&mut stream, &router).unwrap();
-            assert_eq!(String::from_utf8(stream.pipe.output).unwrap(), expected, "{step}: {request}");
+            assert_eq!(undated(&String::from_utf8(stream.pipe.output).unwrap()), expected, "{step}: {request}");
         }
     }
 }
@@ -631,7 +747,7 @@ fn signals_that_never_end_keep_no_connection_past_a_stop_or_its_deadline() {
         // Idle: it waits on, until the server stops.
         let stopping = AtomicBool::new(false);
         let mut stream = Signals { limit: 5, stopping: Some(&stopping), ..Signals::new(b"", 1, false) };
-        let life = Life { stopping: &stopping, set_timeout: None, set_write_timeout: None, timeout: Duration::from_secs(10), peer: None, can_switch: false, prior_knowledge, reserve: None };
+        let life = Life { stopping: &stopping, set_timeout: None, set_write_timeout: None, timeout: Duration::from_secs(10), peer: None, can_switch: false, prior_knowledge, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None };
         run(&mut stream, &router, &life).map(drop).unwrap();
         assert!(stream.row >= 5 && stream.pipe.output.is_empty(), "{} reads", stream.row);
         // A request that has begun: until its deadline.
@@ -913,7 +1029,7 @@ fn a_streamed_response_reads_nothing_for_head_204_205_and_304() {
     let router = streams(Arc::clone(&pulled));
     let mut pipe = Pipe { step: usize::MAX, input: Cursor::new(b"HEAD /pieces HTTP/1.1\r\nHost: a\r\n\r\nGET /nocontent HTTP/1.1\r\nHost: a\r\n\r\nGET /unchanged HTTP/1.1\r\nHost: a\r\n\r\nGET /reset HTTP/1.1\r\nHost: a\r\n\r\n".to_vec()), output: Vec::new() };
     handle(&mut pipe, &router).unwrap();
-    let out = String::from_utf8(pipe.output).unwrap();
+    let out = undated(&String::from_utf8(pipe.output).unwrap());
     assert_eq!(
         out,
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nHTTP/1.1 204 No Content\r\n\r\nHTTP/1.1 304 Not Modified\r\n\r\nHTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n"
@@ -1139,6 +1255,29 @@ mod shutdown {
     }
 
     #[test]
+    fn a_stop_wakes_every_thread_that_waits_in_accept() {
+        for _ in 0..20 {
+            let (address, stopper, served) = start_on(own_listener(), router(Arc::new(AtomicUsize::new(0))));
+            // The first connection has a second thread started, and then its own goes back to `accept`.
+            let mut client = connect(address);
+            client.write_all(b"GET /hi HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n").unwrap();
+            read_answer(&mut client);
+            drop(client);
+            let since = Instant::now();
+            while stopper.0.pool.places().accepting < crate::ACCEPTORS {
+                assert!(since.elapsed() < LONG, "one thread in accept");
+                std::thread::yield_now();
+            }
+            assert_eq!(stopper.stop(LONG), Report { cut_off: 0, woken: true });
+            assert!(since.elapsed() < WAKE_TIMEOUT, "{:?}", since.elapsed());
+            served.join().unwrap().unwrap();
+            // The listener is closed, though threads that served a connection may still be there.
+            assert_eq!(stopper.0.pool.places().accepting, 0);
+            refused_not_hanging(address);
+        }
+    }
+
+    #[test]
     fn a_listener_on_every_address_is_woken_through_loopback() {
         let (address, stopper, served) = start_on(TcpListener::bind("0.0.0.0:0").unwrap(), router(Arc::new(AtomicUsize::new(0))));
         assert!(address.ip().is_unspecified());
@@ -1242,7 +1381,7 @@ mod shutdown {
 /// needed to run them.
 mod shortage {
     use super::{read_answer, router, status};
-    use crate::{accept_connections, Patience, Server};
+    use crate::{accept_connections, Next, Patience, Server};
     use std::io::{self, ErrorKind, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1267,9 +1406,9 @@ mod shortage {
         io::Error::other("too many open files")
     }
 
-    fn real_spawn(job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    fn real_spawn(job: Box<dyn FnOnce() + Send>) -> io::Result<Next> {
         std::thread::spawn(job);
-        Ok(())
+        Ok(Next::Accept)
     }
 
     #[test]
@@ -1514,7 +1653,7 @@ impl Write for Slow {
 /// What `run` makes of `client` when one request may take `timeout`.
 fn serve_slow(client: &mut Slow, router: &Router<Handler>, timeout: Duration) -> std::io::Result<()> {
     let never = AtomicBool::new(false);
-    run(client, router, &Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout, peer: None, can_switch: false, prior_knowledge: true, reserve: None }).map(drop)
+    run(client, router, &Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout, peer: None, can_switch: false, prior_knowledge: true, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None }).map(drop)
 }
 
 fn big() -> Router<Handler> {
@@ -1565,7 +1704,7 @@ fn the_socket_is_given_only_what_is_left_after_each_piece() {
         let (reads, writes) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let (read, write) = (|left| reads.borrow_mut().push(left), |left| writes.borrow_mut().push(left));
         let mut client = Slow::new(request.as_bytes(), 10, 10, pause);
-        let life = Life { stopping: &never, set_timeout: Some(&read), set_write_timeout: Some(&write), timeout, peer: None, can_switch: false, prior_knowledge: false, reserve: None };
+        let life = Life { stopping: &never, set_timeout: Some(&read), set_write_timeout: Some(&write), timeout, peer: None, can_switch: false, prior_knowledge: false, reserve: None, max_body: crate::MAX_BODY, bodies: None, budget: None };
         let began = Instant::now();
         run(&mut client, &big(), &life).map(drop).unwrap();
         let took = began.elapsed();
@@ -1659,47 +1798,198 @@ fn a_handler_sees_the_client_address_over_a_socket_and_none_on_a_pipe() {
     assert!(out.ends_with("none"), "{out}");
 }
 
-#[test]
-fn a_thread_that_served_a_connection_serves_the_next_and_no_connection_waits_behind_another() {
-    let threads = Arc::new(Threads::default());
-    let (tell, told) = std::sync::mpsc::channel();
-    let start = |go_on: std::sync::mpsc::Receiver<()>| {
-        let tell = tell.clone();
-        let job = move || {
-            tell.send(std::thread::current().id()).unwrap();
-            let _ = go_on.recv();
-        };
-        threads.start(Box::new(job)).unwrap();
-        told.recv_timeout(Duration::from_secs(5)).expect("the job runs at once")
-    };
-    let waiting = |n| {
+/// `Threads` with no sockets: a place in `accept` is all that its threads take.
+mod places {
+    use crate::{Next, Threads, ACCEPTORS, THREAD_IDLE};
+    use std::io;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+
+    fn pool(accepting: usize) -> Arc<Threads> {
+        let pool = Threads::default();
+        pool.places().accepting = accepting;
+        Arc::new(pool)
+    }
+
+    /// How many threads are in `accept` and how many wait. (One lock for both: a second one here would wait for the first.)
+    fn counts(pool: &Threads) -> (usize, usize) {
+        let places = pool.places();
+        (places.accepting, places.waiting)
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
         let since = Instant::now();
-        while threads.idle().waiting != n {
-            assert!(since.elapsed() < Duration::from_secs(5), "not {n} threads waiting");
+        while !done() {
+            assert!(since.elapsed() < Duration::from_secs(5), "{what}");
             std::thread::yield_now();
         }
-    };
-    let (end, go_on) = std::sync::mpsc::channel();
-    let first = start(go_on);
-    drop(end);
-    waiting(1);
-    let (_end, go_on) = std::sync::mpsc::channel();
-    assert_eq!(start(go_on), first);
-    // The first thread is busy again: the next job gets one of its own.
-    let (end, go_on) = std::sync::mpsc::channel();
-    assert_ne!(start(go_on), first);
-    drop(end);
-    waiting(1);
-    threads.close();
-    // No thread waits any more for a job that cannot come.
+    }
+
+    /// Serves a connection that ends at once. Returns what comes next and how often a thread was started.
+    fn serve(pool: &Threads, start: fn() -> io::Result<()>) -> (io::Result<Next>, usize) {
+        let started = AtomicUsize::new(0);
+        let next = pool.serve(Box::new(|| {}), &RUNNING, &|_| {
+            started.fetch_add(1, Ordering::SeqCst);
+            start()
+        });
+        (next, started.into_inner())
+    }
+
+    #[test]
+    fn a_thread_serves_its_connection_only_while_another_one_is_in_accept() {
+        // Another thread is there: none is started, and the free place is this one's again.
+        let two = pool(2);
+        two.ready.store(1, Ordering::SeqCst);
+        let (next, started) = serve(&two, || Ok(()));
+        assert_eq!((next.unwrap(), started, two.places().accepting), (Next::Accept, 0, 2));
+        // Nobody is there, though a second place is counted: a new thread gets the connection, and this one goes on.
+        for places in [1, 2] {
+            let pool = pool(places);
+            let given = AtomicUsize::new(0);
+            let ran = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&ran);
+            let next = pool.serve(Box::new(move || seen.store(true, Ordering::SeqCst)), &RUNNING, &|job| {
+                given.fetch_add(1, Ordering::SeqCst);
+                drop(job);
+                Ok(())
+            });
+            assert_eq!((next.unwrap(), given.into_inner(), ran.load(Ordering::SeqCst), pool.places().accepting), (Next::Accept, 1, false, places));
+        }
+    }
+
+    #[test]
+    fn a_connection_for_which_no_thread_can_be_started_does_not_run_and_its_thread_keeps_its_place() {
+        let one = pool(1);
+        let ran = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        let next = one.serve(Box::new(move || seen.store(true, Ordering::SeqCst)), &RUNNING, &|_| Err(io::ErrorKind::WouldBlock.into()));
+        assert!(next.is_err());
+        assert!(!ran.load(Ordering::SeqCst));
+        assert_eq!(one.places().accepting, 1);
+    }
+
+    #[test]
+    fn a_thread_that_waits_is_given_the_connection_and_none_is_started() {
+        let full = pool(ACCEPTORS);
+        let other = Arc::clone(&full);
+        let waiter = std::thread::spawn(move || other.come_back(&RUNNING));
+        until("no thread waits", || full.places().waiting == 1);
+        let (tell, told) = std::sync::mpsc::channel();
+        let job = move || tell.send(std::thread::current().id()).unwrap();
+        let next = full.serve(Box::new(job), &RUNNING, &|_| panic!("a thread was started")).unwrap();
+        assert_eq!(next, Next::Accept);
+        assert_eq!(told.recv_timeout(THREAD_IDLE * 5), Ok(waiter.thread().id()));
+        // It waits again, and leaves when nobody needs it.
+        assert_eq!(waiter.join().unwrap(), Next::Leave);
+        assert_eq!(counts(&full), (ACCEPTORS, 0));
+    }
+
+    #[test]
+    fn a_waiting_thread_ends_after_a_connection_that_left_it_unfit() {
+        let full = pool(ACCEPTORS);
+        let other = Arc::clone(&full);
+        let waiter = std::thread::spawn(move || other.come_back(&RUNNING));
+        until("no thread waits", || full.places().waiting == 1);
+        let since = Instant::now();
+        // As a handler that panicked leaves it.
+        full.serve(Box::new(|| crate::TAINTED.set(true)), &RUNNING, &|_| panic!("a thread was started")).unwrap();
+        assert_eq!(waiter.join().unwrap(), Next::Leave);
+        assert!(since.elapsed() < THREAD_IDLE / 2, "it waited again: {:?}", since.elapsed());
+        assert_eq!(counts(&full), (ACCEPTORS, 0));
+    }
+
+    #[test]
+    fn a_thread_that_nobody_needs_ends_after_the_idle_time() {
+        let full = pool(ACCEPTORS);
+        let (tell, told) = std::sync::mpsc::channel();
+        let other = Arc::clone(&full);
+        let since = Instant::now();
+        std::thread::spawn(move || tell.send(other.come_back(&RUNNING)));
+        assert_eq!(told.recv_timeout(THREAD_IDLE * 5), Ok(Next::Leave), "the thread still waits");
+        assert!(since.elapsed() >= THREAD_IDLE, "{:?}", since.elapsed());
+        assert_eq!(counts(&full), (ACCEPTORS, 0));
+    }
+
+    #[test]
+    fn after_a_stop_no_thread_takes_a_place() {
+        let stopping = AtomicBool::new(true);
+        // A free one is left, as `stop` has counted those that are taken.
+        let one = pool(1);
+        assert_eq!(one.come_back(&stopping), Next::Leave);
+        assert_eq!(counts(&one), (1, 0));
+        // A connection that was given over before the stop is still served.
+        let given = pool(1);
+        let ran = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        given.places().jobs.push_back(Box::new(move || seen.store(true, Ordering::SeqCst)));
+        assert_eq!(given.come_back(&stopping), Next::Leave);
+        assert!(ran.load(Ordering::SeqCst));
+        assert_eq!(given.places().accepting, 1);
+    }
+
+    #[test]
+    fn a_broken_listener_ends_the_server_when_the_last_thread_gives_up() {
+        let two = pool(2);
+        two.leave(Err(io::Error::other("first")));
+        assert!(two.places().ended.is_none());
+        // Nobody starts to count failures anew meanwhile.
+        let other = Arc::clone(&two);
+        let waiter = std::thread::spawn(move || (other.come_back(&RUNNING), Instant::now()));
+        until("the place was taken", || two.places().waiting == 1);
+        two.leave(Err(io::Error::other("last")));
+        let ended = Instant::now();
+        assert_eq!(two.ended().unwrap_err().to_string(), "last");
+        // The threads that wait end with it, not after their time.
+        let (next, at) = waiter.join().unwrap();
+        assert_eq!(next, Next::Leave);
+        assert!(at.saturating_duration_since(ended) < THREAD_IDLE / 2);
+    }
+
+    #[test]
+    fn a_connection_after_the_failures_shows_that_the_listener_works() {
+        let two = pool(2);
+        two.leave(Err(io::Error::other("no")));
+        let (next, started) = serve(&two, || Ok(()));
+        // The one that was started has the connection, and this thread keeps the place.
+        assert_eq!((next.unwrap(), started, counts(&two).0), (Next::Accept, 1, 1));
+        assert!(!two.places().broken);
+    }
+}
+
+/// Connections are taken from the system's queue while the threads that will serve them are not running yet: each
+/// thread of this server begins half a second late, and eight kept connections are answered together, not one after
+/// another (4 seconds).
+#[test]
+fn no_connection_waits_in_the_queue_for_a_thread_to_start() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = crate::Server::new(listener).unwrap();
+    server.stopper().0.slow_threads.store(500, std::sync::atomic::Ordering::SeqCst);
+    let router = Router::new().route("GET", "/id", Box::new(|_: &Call| Response::text(200, "ok")) as Handler);
+    std::thread::spawn(move || server.serve(router));
     let since = Instant::now();
-    assert!(threads.next().is_none());
-    assert!(since.elapsed() < THREAD_IDLE);
-    waiting(0);
+    let mut open: Vec<TcpStream> = (0..8).map(|_| TcpStream::connect(address).unwrap()).collect();
+    for stream in &mut open {
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        stream.write_all(b"GET /id HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    }
+    for stream in &mut open {
+        assert!(read_answer(stream).ends_with("ok"));
+    }
+    assert!(since.elapsed() < Duration::from_millis(2500), "{:?}", since.elapsed());
 }
 
 /// A server whose handlers say which thread ran them: `/id`, `/panic` (which names its thread first) and `/switch`.
 fn thread_server() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let (address, seen, _) = thread_server_and_stopper();
+    (address, seen)
+}
+
+/// `thread_server`, and a handle that shows where its threads are.
+fn thread_server_and_stopper() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>, crate::Stopper) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1714,12 +2004,26 @@ fn thread_server() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
             let on_switch = Arc::clone(&on_switch);
             Response::new(101).header("Upgrade", "x").unwrap().switching(move |_, _| on_switch.lock().unwrap().push(format!("{:?}", std::thread::current().id())))
         }) as Handler);
-    std::thread::spawn(move || serve(listener, router));
-    (address, seen)
+    let server = crate::Server::new(listener).unwrap();
+    let stopper = server.stopper();
+    std::thread::spawn(move || server.serve(router));
+    (address, seen, stopper)
 }
 
 fn which_thread(address: SocketAddr, path: &str) -> String {
-    let mut stream = TcpStream::connect(address).unwrap();
+    ask(TcpStream::connect(address).unwrap(), path)
+}
+
+/// Which threads answer `n` connections that are open at the same time. Each holds its thread until
+/// its request is sent, so idle threads of the pool are used too, not only the one or two that
+/// connections made one after another go to.
+fn which_threads(address: SocketAddr, n: usize) -> Vec<String> {
+    let open: Vec<TcpStream> = (0..n).map(|_| TcpStream::connect(address).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(20));
+    open.into_iter().map(|stream| ask(stream, "/id")).collect()
+}
+
+fn ask(mut stream: TcpStream, path: &str) -> String {
     // (a server that never answers fails the test, and does not hang it: the read ends after ten seconds,
     // and the answer is taken as whole when its Content-Length is there, without waiting for the close)
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -1744,16 +2048,68 @@ fn which_thread(address: SocketAddr, path: &str) -> String {
     out.rsplit("\r\n\r\n").next().unwrap().to_owned()
 }
 
+/// Waits until the thread that served a connection is back in `accept`, beside the other one. (The client has the
+/// answer before that, and on a busy machine long before.)
+fn until_both_accept(server: &crate::Stopper) {
+    let since = Instant::now();
+    while server.0.pool.places().accepting < ACCEPTORS || server.0.pool.ready.load(Ordering::SeqCst) < ACCEPTORS {
+        assert!(since.elapsed() < Duration::from_secs(10), "the thread did not come back to `accept`");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn connections_one_after_another_share_threads_and_the_threads_end_when_idle() {
-    let (address, _) = thread_server();
-    let used: std::collections::HashSet<String> = (0..300).map(|_| which_thread(address, "/id")).collect();
-    // One at a time, so a waiting thread is always there to take the next (a few more if the machine is slow).
+    let (address, _, server) = thread_server_and_stopper();
+    let one_after_another = |_| {
+        let thread = which_thread(address, "/id");
+        until_both_accept(&server);
+        thread
+    };
+    let used: std::collections::HashSet<String> = (0..300).map(one_after_another).collect();
+    // One at a time, so a thread is always there to take the next.
     assert!(used.len() <= 10, "300 connections one after another were served by {} threads", used.len());
-    // A thread that has waited a second for a connection has ended: the next one is a new thread.
+    // Twenty at once take twenty threads. After a second without need of them, all but those in `accept` have ended.
+    let mut open: Vec<TcpStream> = (0..20).map(|_| TcpStream::connect(address).unwrap()).collect();
+    let mut used = std::collections::HashSet::new();
+    for stream in &mut open {
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.write_all(b"GET /id HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+        used.insert(read_answer(stream).rsplit("\r\n\r\n").next().unwrap().to_owned());
+    }
+    assert_eq!(used.len(), 20);
+    drop(open);
     std::thread::sleep(THREAD_IDLE + Duration::from_millis(700));
-    let after = which_thread(address, "/id");
-    assert!(!used.contains(&after), "{after} served before the pause, and should have ended");
+    let after: std::collections::HashSet<String> = (0..40).map(|_| which_thread(address, "/id")).collect();
+    let left = after.intersection(&used).count();
+    assert!(left <= ACCEPTORS, "{left} threads served before the pause and after it");
+}
+
+#[test]
+fn a_connection_is_closed_when_it_has_ended_not_when_its_thread_has_a_new_place() {
+    let (address, _, server) = thread_server_and_stopper();
+    // Two threads get into `accept`, so the one that accepts the first of these then serves it itself. The others
+    // come only once it has its answer: two accepted at the same moment can both be given to other threads.
+    which_thread(address, "/id");
+    until_both_accept(&server);
+    let served = |mut stream: TcpStream| {
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.write_all(b"GET /id HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+        read_answer(&mut stream);
+        stream
+    };
+    let first = served(TcpStream::connect(address).unwrap());
+    let others: Vec<TcpStream> = (0..5).map(|_| TcpStream::connect(address).unwrap()).collect();
+    let mut open: Vec<TcpStream> = std::iter::once(first).chain(others.into_iter().map(served)).collect();
+    // The first one last, and both places in `accept` are taken again by then, so its thread waits for one.
+    for stream in open.iter_mut().rev() {
+        // The client is done, and the server has nothing more to say: it closes at once.
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let since = Instant::now();
+        assert_eq!(stream.read(&mut [0u8; 16]).unwrap(), 0);
+        assert!(since.elapsed() < THREAD_IDLE / 2, "closed after {:?}", since.elapsed());
+        until_both_accept(&server);
+    }
 }
 
 #[cfg(panic = "unwind")]
@@ -1763,7 +2119,7 @@ fn a_thread_whose_handler_panicked_is_not_used_again() {
     which_thread(address, "/panic");
     let panicked = seen.lock().unwrap()[0].clone();
     for _ in 0..20 {
-        assert_ne!(which_thread(address, "/id"), panicked, "the thread that caught a panic served another connection");
+        assert!(!which_threads(address, 4).contains(&panicked), "the thread that caught a panic served another connection");
     }
 }
 
@@ -1779,14 +2135,18 @@ fn a_thread_that_a_101_gave_to_the_program_is_not_used_again() {
     }
     let switched = seen.lock().unwrap()[0].clone();
     for _ in 0..20 {
-        assert_ne!(which_thread(address, "/id"), switched, "the thread of a takeover served another connection");
+        assert!(!which_threads(address, 4).contains(&switched), "the thread of a takeover served another connection");
     }
 }
 
 mod h2;
+mod date;
 mod nodelay;
+mod bodies;
 #[cfg(any(unix, windows))]
 mod asynch;
+#[cfg(any(unix, windows))]
+mod session;
 #[cfg(any(unix, windows))]
 mod drain;
 mod switch;
@@ -1807,4 +2167,85 @@ fn handle_says_when_an_answer_stopped_short() {
         let mut pipe = Pipe { step: usize::MAX, input: Cursor::new(request.into_bytes()), output: Vec::new() };
         assert_eq!(handle(&mut pipe, &routes).is_ok(), whole, "{path} HTTP/{version}");
     }
+}
+
+#[test]
+fn one_empty_line_before_a_request_line_is_skipped() {
+    let router = router(Arc::new(AtomicUsize::new(0)));
+    // RFC 9112 section 2.2: also the one that some clients send after a body.
+    let post = "POST /echo/a HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\n1";
+    let hi = "GET /hi HTTP/1.1\r\nHost: a\r\n\r\n";
+    let two = format!("\r\n{post}\r\n{hi}");
+    for step in [1, 2, 3, usize::MAX] {
+        let out = exchange_in_steps(&router, two.as_bytes(), step);
+        assert_eq!(answers(&out), 2, "{step}: {out}");
+        assert_eq!(out.matches("HTTP/1.1 200 OK\r\n").count(), 2, "{step}: {out}");
+    }
+    // One, not any number of them.
+    let out = exchange(&router, format!("\r\n\r\n{hi}").as_bytes());
+    assert_eq!(status(&out), "400", "{out}");
+    // An empty line and then nothing is no request.
+    for step in [1, usize::MAX] {
+        assert_eq!(exchange_in_steps(&router, b"\r\n", step), "");
+    }
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::Failure("no database")), "no database");
+}
+
+#[test]
+fn only_the_servers_date_lines_are_taken_out_of_an_answer() {
+    let out = "HTTP/1.1 200 OK\r\nDate: Tue, 29 Dec 2026 08:00:00 GMT\r\nContent-Length: 13\r\n\r\nhi\r\nDate: extra";
+    assert_eq!(undated(out), "HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nhi\r\nDate: extra");
+}
+
+#[test]
+fn answer_gives_what_the_route_gives() {
+    let handler: Handler = Box::new(|call: &Call| {
+        let seen = format!(
+            "{} {:?} {:?} {:?}",
+            call.param("name").unwrap_or(""),
+            call.request.query,
+            call.request.header("x-a"),
+            String::from_utf8_lossy(call.body)
+        );
+        Response::text(201, &seen)
+    });
+    let router = Router::new().route("POST", "/echo/:name", handler);
+    let got = crate::answer(&router, "POST", "/echo/a%20b?x=1", &[("X-A", "1")], b"hi");
+    assert_eq!(got.status, 201);
+    assert_eq!(got.body, br#"a b Some("x=1") Some("1") "hi""#);
+    // The same words as over a connection, for what no route takes.
+    for (method, path, status) in [("POST", "/none", 404), ("GET", "/echo/x", 405)] {
+        let got = crate::answer(&router, method, path, &[], b"");
+        assert_eq!(got.status, status);
+        let request = format!("{method} {path} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+        let served = exchange(&router, request.as_bytes());
+        assert!(served.starts_with(&format!("HTTP/1.1 {status} ")), "{served}");
+        assert!(served.ends_with(&String::from_utf8_lossy(&got.body).into_owned()), "{served}");
+        let allow = got.headers().iter().find(|(name, _)| name == "Allow").map(|(_, value)| value.as_str());
+        assert_eq!(allow, (status == 405).then_some("POST"));
+    }
+}
+
+#[test]
+fn with_gives_each_route_the_same_state() {
+    fn count(hits: &AtomicUsize, call: &Call) -> Response {
+        let so_far = hits.fetch_add(1, Ordering::SeqCst) + 1;
+        Response::text(200, &format!("{} {so_far}", call.request.path))
+    }
+    let hits = Arc::new(AtomicUsize::new(0));
+    let router = Router::new().route("GET", "/a", crate::with(&hits, count)).route("GET", "/b", crate::with(&hits, count));
+    assert_eq!(crate::answer(&router, "GET", "/a", &[], b"").body, b"/a 1");
+    assert_eq!(crate::answer(&router, "GET", "/b", &[], b"").body, b"/b 2");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }

@@ -10,16 +10,19 @@ itself: one that has lost its lock ends with a refusal, and so does one whose fi
 Run: python3 -m unittest test_prove_two_runs -v
 """
 
+import contextlib
 import errno
 import os
 import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
 try:
     import fcntl
-except ImportError:  # Windows: the lock files of a proof are POSIX files, and `prove` itself refuses there
+except ImportError:  # Windows has other locks (`OnWindows`)
     fcntl = None
 
 from test_build import write
@@ -57,7 +60,9 @@ class Texts(Exec):
         return done
 
 
-@unittest.skipIf(fcntl is None, "the lock files of a proof need fcntl, which Windows has not (`prove` refuses there)")
+POSIX = unittest.skipIf(fcntl is None, "here the lock file goes away while a proof runs, which Windows doesn't allow")
+
+
 class Two(ProveBase):
     def setUp(self):
         super().setUp()
@@ -84,6 +89,159 @@ class Two(ProveBase):
         self.assertNotIn("Proved", err)
 
 
+class CleanOnWindows(Two):
+    """What `clean` does on Windows, where the lock in the target folder is the only one. It does the same with the locks of
+    another system, so this runs there too."""
+    windows = True
+
+    def second_is_refused(self):
+        status, _, err = self.prove(self.pkg)
+        self.assertEqual(status, 1, err)
+        self.assertIn("another `cargo rattle prove` is running", err)
+
+    def test_on_windows_a_proof_that_begins_while_clean_works_is_refused(self):
+        real = cargo_rattle._remove_folder
+        for lock_is_there in (True, False):
+            with self.subTest(lock_is_there=lock_is_there):
+                self.assertEqual(self.prove(self.pkg)[0], 0)
+                if not lock_is_there:
+                    self.lock.unlink()
+                seen = []
+
+                def slowly(folder):
+                    self.second_is_refused()
+                    seen.append(folder)
+                    real(folder)
+                with mock.patch.object(cargo_rattle, "_remove_folder", slowly):
+                    self.assertEqual(self.run_in(self.pkg, "clean")[0], 0)
+                self.assertNotEqual(seen, [])
+                self.assertFalse((self.pkg / "target").exists())
+
+    def test_on_windows_clean_removes_files_that_are_only_to_be_read_and_counts_no_lock_of_its_own(self):
+        for lock_is_there in (True, False):
+            with self.subTest(lock_is_there=lock_is_there):
+                self.assertEqual(self.prove(self.pkg)[0], 0)
+                write(self.pkg / "target/a file beside the lock", "x")
+                (self.lock if lock_is_there else self.pkg / "target/a file beside the lock").chmod(0o444)
+                if not lock_is_there:
+                    self.lock.unlink()
+                files = sum(p.is_file() for p in (self.pkg / "target").rglob("*"))
+                status, _, err = self.run_in(self.pkg, "clean")
+                self.assertEqual(status, 0, err)
+                self.assertIn("Removed %d files" % files, err)
+                self.assertFalse((self.pkg / "target").exists())
+
+    def test_on_windows_a_lock_that_cannot_be_opened_is_not_passed_over(self):
+        self.assertEqual(self.prove(self.pkg)[0], 0)
+        before, real = self.files(), os.open
+
+        def denied(path, *how, **more):
+            if str(path) == str(self.lock):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *how, **more)
+        with mock.patch.object(os, "open", denied):
+            status, _, err = self.run_in(self.pkg, "clean")
+        self.assertEqual((status, self.files()), (1, before), err)
+        self.assertIn("cannot be opened (Permission denied), so a `cargo rattle prove` may be running", err)
+
+
+@unittest.skipUnless(os.name == "nt", "the locks of Windows")
+class OnWindows(Two):
+    """Windows removes and renames no file that is open, so one lock in the target folder is enough."""
+    windows = True
+
+    second_is_refused = CleanOnWindows.second_is_refused
+    STEPS = ("interface", "bodies", "tests", "theorem", "verdict")
+
+    def test_a_second_run_is_refused_at_each_step(self):
+        for step in self.STEPS:
+            with self.subTest(step):
+                self.exec.once[step, "before"] = self.second_is_refused
+                self.assertEqual(self.prove(self.pkg)[0], 0)
+                self.assertEqual((self.exec.once, self.program.read_text()), ({}, OURS))
+
+    def test_the_lock_stays_as_long_as_the_proof_runs(self):
+        def stays():
+            for remove in (self.lock.unlink, lambda: self.lock.rename(self.lock.with_name("other")),
+                           lambda: (self.pkg / "target").rename(self.pkg / "other")):
+                with self.assertRaises(PermissionError):
+                    remove()
+        self.exec.once["theorem", "before"] = stays
+        self.assertEqual(self.prove(self.pkg)[0], 0)
+        self.assertEqual(self.exec.once, {})
+        self.lock.unlink()  # and no longer
+
+    def test_on_windows_clean_meets_a_lock_that_is_only_to_be_read(self):
+        def refused():
+            self.lock.chmod(0o444)
+            before = self.files()
+            status, _, err = self.run_in(self.pkg, "clean")
+            self.assertEqual((status, self.files()), (1, before), err)
+            self.assertIn("a `cargo rattle prove` is running with", err)
+        self.exec.once["theorem", "before"] = refused
+        self.assertEqual(self.prove(self.pkg)[0], 0)
+        self.assertEqual(self.exec.once, {})
+
+    def test_on_windows_clean_takes_no_folder_from_a_proof(self):
+        def refused():
+            before = self.files()
+            status, _, err = self.run_in(self.pkg, "clean")
+            self.assertEqual(status, 1, err)
+            self.assertIn("a `cargo rattle prove` is running with", err)
+            self.assertEqual(self.files(), before)
+        for step in self.STEPS:
+            with self.subTest(step):
+                self.exec.once[step, "before"] = refused
+                self.assertEqual(self.prove(self.pkg)[0], 0)
+                self.assertEqual(self.exec.once, {})
+        self.assertEqual(self.run_in(self.pkg, "clean")[0], 0)
+        self.assertFalse((self.pkg / "target").exists())
+
+    def test_on_windows_a_proof_that_begins_when_clean_lets_go_keeps_its_lock(self):
+        self.assertEqual(self.prove(self.pkg)[0], 0)
+        held = []
+        self.addCleanup(lambda: [file.close() for file in held])
+        with mock.patch.object(cargo_rattle, "_forget_proof_cache", lambda project: held.append(open(self.lock, "rb+"))):
+            status, _, err = self.run_in(self.pkg, "clean")
+        self.assertEqual(status, 0, err)
+        self.assertIn("stays: another command works in it by now", err)
+        self.assertEqual(sorted(p.name for p in (self.pkg / "target").iterdir()), ["prove.lock"])
+
+    def test_a_lock_that_cannot_be_taken_ends_the_run(self):
+        def none(file):
+            raise OSError(errno.EINVAL, "no locks here")
+        with mock.patch.object(cargo_rattle, "_lock_now", none):
+            status, _, err = self.prove(self.pkg)
+        self.assertEqual((status, self.exec.calls), (1, []), err)
+        self.assertIn("cannot be locked: no locks here", err)
+
+    def test_a_lock_that_is_a_link_is_not_followed(self):
+        yours = write(self.work / "yours", "keep me\n")
+        self.lock.parent.mkdir(parents=True)
+        try:
+            self.lock.symlink_to(yours)
+        except OSError:
+            self.skipTest("no symbolic links here")
+        status, _, err = self.prove(self.pkg)
+        self.assertEqual((status, self.exec.calls), (1, []), err)
+        self.assertIn("cannot be used as a lock", err)
+        self.assertEqual(yours.read_text(), "keep me\n")
+
+    def test_a_run_that_was_killed_leaves_no_lock(self):
+        self.assertEqual(self.prove(self.pkg)[0], 0)
+        hold = "import msvcrt, sys, time; f = open(sys.argv[1], 'r+b'); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1); print('held', flush=True); time.sleep(60)"
+        other = subprocess.Popen([sys.executable, "-c", hold, str(self.lock)], stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(other.stdout.readline().strip(), b"held")
+            self.second_is_refused()
+        finally:
+            other.kill()
+            other.wait()
+            other.stdout.close()
+        self.assertEqual(self.prove(self.pkg)[0], 0)
+
+
+@POSIX
 class OneHome(Two):
     """Both runs have the same folder of the user's."""
 
@@ -151,9 +309,10 @@ class OneHome(Two):
 
     def test_a_home_whose_file_system_has_no_locks_keeps_nobody_from_proving(self):
         real, asked = fcntl.flock, []
+        locks = self.tmp / "home/.cache/cargo-rattle/proof-locks"
 
         def flock(file, how):
-            if "proof-locks" in os.readlink("/proc/self/fd/%d" % file.fileno()):
+            if any(os.path.samefile(file.fileno(), path) for path in locks.iterdir()):
                 asked.append(how)
                 raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
             return real(file, how)
@@ -161,7 +320,22 @@ class OneHome(Two):
             status, _, err = self.prove(self.pkg)
         self.assertEqual((status, len(asked)), (0, 1), err)
 
+    def test_a_target_folder_that_cannot_be_locked_is_not_said_to_be_in_use(self):
+        real = fcntl.flock
 
+        def flock(file, how):
+            if os.path.samefile(file.fileno(), self.lock):
+                raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+            return real(file, how)
+        with mock.patch.object(fcntl, "flock", flock):
+            status, _, err = self.prove(self.pkg)
+        self.assertEqual(status, 1, err)
+        self.assertIn("prove.lock cannot be locked: " + os.strerror(errno.ENOLCK), err)
+        self.assertNotIn("is running", err)
+        self.assertEqual(self.exec.calls, [])
+
+
+@POSIX
 class TwoHomes(Two):
     """The second run has a folder of the user's of its own, so only the lock in the target folder is common to both."""
 
@@ -238,6 +412,7 @@ class TwoHomes(Two):
         self.assertEqual((status, self.program.read_text()), (0, THEIRS), err)
 
 
+@POSIX
 class Whatever(Two):
     """Whatever the order of events, a run that says `Proved` made its program from the text that it read."""
 
@@ -270,18 +445,23 @@ class Whatever(Two):
                                 self.assertEqual(status, EDITED, err)
 
 
+@POSIX
 class Taking(Two):
     """The lock is taken on the file that has the name, also if the name was taken from the file just before."""
 
+    @contextlib.contextmanager
     def unlinks_when_locked(self, times):
-        real, left = fcntl.flock, [times]
+        real, removed = fcntl.flock, 0
 
         def flock(file, how):
-            if left[0] and os.readlink("/proc/self/fd/%d" % file.fileno()).startswith(str(self.lock)):
-                left[0] -= 1
+            nonlocal removed
+            if removed < times and self.lock.exists() and os.path.samefile(file.fileno(), self.lock):
                 os.unlink(self.lock)
+                removed += 1
             return real(file, how)
-        return mock.patch.object(fcntl, "flock", flock)
+        with mock.patch.object(fcntl, "flock", flock):
+            yield
+        self.assertEqual(removed, times)
 
     def test_a_file_that_loses_its_name_before_it_is_locked_is_replaced_by_one_that_is_locked(self):
         seen = []
@@ -323,7 +503,8 @@ class Taking(Two):
         self.assertEqual(self.exec.calls, [])
 
     def test_a_name_that_is_taken_every_time_ends_the_run_with_a_sentence(self):
-        with self.unlinks_when_locked(99), mock.patch.object(cargo_rattle, "_outer_lock", lambda *_, **__: None):
+        with self.unlinks_when_locked(cargo_rattle._LOCK_TRIES), \
+                mock.patch.object(cargo_rattle, "_outer_lock", lambda *_, **__: None):
             status, _, err = self.prove(self.pkg)
         self.assertEqual(status, 1, err)
         self.assertIn("was removed and made again every time it was locked", err)

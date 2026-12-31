@@ -1,0 +1,165 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for src/ecdsa.rt: the range check, the two scalars, the comparison of x mod n with r, and the whole
+-- verification.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ecdsa ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.p256point.crate.needs as needs
+from Rattle.p256point.crate.proofs.Field use cong-mul
+from Rattle.p256point.specs use
+    accepts, base_mul, big_endian, coordinates, el, is_scalar, matches, order, point_add, pt, scalar_mul, u1, u2,
+    value, verdict
+from Rattle.p256point.crate.contracts use affine-FE_ONE-value
+from Rattle.p256point.crate.proofs.Certificate use n-prime
+from Rattle.p256point.crate.proofs.Primes use inverse
+from Rattle.p256point.specs use s_inverse
+from native.Nat use mod-eq_of_lt, mod-mod
+from RattleGenerated.Prelude use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The inverse of 2^256 mod the order, to leave Montgomery form on paper.
+abbrev pub R_inverse_n : ℕ
+R_inverse_n = 43790243014242295660885426880012836369732278457577312309071968676491870960761
+
+-- A factor with an inverse cancels.
+pub strip : (a b r ri m : ℕ) → (r * ri) % m ≡ 1 % m → (a * r) % m ≡ (b * r) % m → a % m ≡ b % m
+strip a b r ri m unit same =
+    let open-a : (a * 1) % m ≡ ((a * r) * ri) % m =
+      cong-mul a a 1 (r * ri) m refl (sym unit) ∙ ap (λ v. v % m) omega in
+    let open-b : (b * 1) % m ≡ ((b * r) * ri) % m =
+      cong-mul b b 1 (r * ri) m refl (sym unit) ∙ ap (λ v. v % m) omega in
+    let middle : ((a * r) * ri) % m ≡ ((b * r) * ri) % m = cong-mul (a * r) (b * r) ri ri m same refl in
+    let one-a : a % m ≡ (a * 1) % m = ap (λ v. v % m) omega in
+    let one-b : (b * 1) % m ≡ b % m = ap (λ v. v % m) omega in
+    one-a ∙ open-a ∙ middle ∙ sym open-b ∙ one-b
+
+-- What the Montgomery steps of one scalar make: u is e i mod m.
+scalar : (u mm a w e i r ri m : ℕ) → (r * ri) % m ≡ 1 % m
+    → (u * r) % m ≡ mm % m → (mm * r) % m ≡ (a * w) % m → a ≡ (e * r) % m → w ≡ (i * r) % m → u < m
+    → u ≡ e * (i % m) % m
+scalar u mm a w e i r ri m unit out product ea wi below =
+    let first : ((u * r) * r) % m ≡ (mm * r) % m = cong-mul (u * r) mm r r m out refl in
+    let forms : (a * w) % m ≡ ((e * r) * (i * r)) % m =
+      cong-mul a (e * r) w (i * r) m (ap (λ v. v % m) ea ∙ mod-mod (e * r) m)
+        (ap (λ v. v % m) wi ∙ mod-mod (i * r) m) in
+    let group : ((e * r) * (i * r)) % m ≡ (((e * i) * r) * r) % m = ap (λ v. v % m) (grind) in
+    let twice : (u * r) % m ≡ ((e * i) * r) % m =
+      strip (u * r) ((e * i) * r) r ri m unit (first ∙ product ∙ forms ∙ group) in
+    let once : u % m ≡ (e * i) % m = strip u (e * i) r ri m unit twice in
+    sym (mod-eq_of_lt below) ∙ once ∙ cong-mul e e i (i % m) m refl (sym (mod-mod i m))
+
+pub unit-n : (m : ℕ) → m ≡ order → (2 ^ 256 * R_inverse_n) % m ≡ 1 % m
+unit-n m is =
+    let at : (2 ^ 256 * R_inverse_n) % order ≡ 1 % order = refl in
+    subst (λ v. (2 ^ 256 * R_inverse_n) % v ≡ 1 % v) (sym is) at
+
+pub ecdsa-scalars-returns-clause-u1 {𝓁} : needs.ecdsa-scalars-returns-clause-u1-goal {𝓁}
+ecdsa-scalars-returns-clause-u1 known =
+    let m = value known.args.n.now.m in
+    let s = value known.args.s.now in
+    let e = value known.args.e.now in
+    let inverse = known.inv-w.ensures.of s known.to_mont.ensures.value in
+    let is : value known.from_mont.result ≡ e * (s ^ (m - 2) % m) % m =
+      scalar (value known.from_mont.result) (value known.mul.result) (value known.to_mont-2.result) (value known.inv-w.result)
+        e (s ^ (m - 2)) (2 ^ 256) R_inverse_n m (unit-n m known.requires.order) known.from_mont.ensures.value
+        known.mul.ensures.value known.to_mont-2.ensures.value inverse known.from_mont.ensures.bound in
+    subst (λ v. value known.from_mont.result ≡ e * (s ^ (v - 2) % v) % v) known.requires.order is
+
+pub ecdsa-scalars-returns-clause-u2 {𝓁} : needs.ecdsa-scalars-returns-clause-u2-goal {𝓁}
+ecdsa-scalars-returns-clause-u2 known =
+    let m = value known.args.n.now.m in
+    let s = value known.args.s.now in
+    let e = value known.args.r.now in
+    let inverse = known.inv-w.ensures.of s known.to_mont.ensures.value in
+    let is : value known.from_mont-2.result ≡ e * (s ^ (m - 2) % m) % m =
+      scalar (value known.from_mont-2.result) (value known.mul-2.result) (value known.to_mont-3.result) (value known.inv-w.result)
+        e (s ^ (m - 2)) (2 ^ 256) R_inverse_n m (unit-n m known.requires.order) known.from_mont-2.ensures.value
+        known.mul-2.ensures.value known.to_mont-3.ensures.value inverse known.from_mont-2.ensures.bound in
+    subst (λ v. value known.from_mont-2.result ≡ e * (s ^ (v - 2) % v) % v) known.requires.order is
+
+-- ---- The verification
+
+-- An answer about one statement is an answer about an equivalent one.
+verdict-map : (b : Bool) (A B : Type 0) → (A → B) → (B → A) → verdict b A → verdict b B
+verdict-map true A B there back = there
+verdict-map false A B there back = λ nope other. nope (back other)
+
+pub ecdsa-verify-returns {𝓁} : needs.ecdsa-verify-returns-goal {𝓁}
+ecdsa-verify-returns known =
+    let m = value known.args.n.now.m in
+    let e = big_endian known.args.h1.now in
+    let r = big_endian known.args.r.now in
+    let s = big_endian known.args.s.now in
+    let key = coordinates (el known.args.qx.limbs) (el known.args.qy.limbs) 1 in
+    let goal = accepts e r s key in
+    let order-is = known.requires.order in
+    let r-limbs : value known.from_be_bytes-r.result ≡ r = known.from_be_bytes-r.ensures.value in
+    let s-limbs : value known.from_be_bytes-s.result ≡ s = known.from_be_bytes-s.ensures.value in
+    elim known.if-not-in_range.branch [
+      inl way ↦
+        let no : is_scalar m (value known.from_be_bytes-r.result) → ⊥ =
+          subst (λ b. verdict b (is_scalar m (value known.from_be_bytes-r.result))) way.if-not-in_range.is
+            known.in_range.ensures.value in
+        let refused : verdict false goal = λ yes.
+          no (subst (λ v. is_scalar v (value known.from_be_bytes-r.result)) (sym order-is)
+            (subst (λ v. is_scalar order v) (sym r-limbs) yes.0)) in
+        subst (λ b. verdict b goal) (sym way.value-is) refused
+    | inr way ↦
+        let r-is : is_scalar order r =
+          subst (λ v. is_scalar order v) r-limbs
+            (subst (λ v. is_scalar v (value known.from_be_bytes-r.result)) order-is
+              (subst (λ b. verdict b (is_scalar m (value known.from_be_bytes-r.result))) way.if-not-in_range.is
+                known.in_range.ensures.value)) in
+        elim way.if-not-in_range-else-not-in_range.branch [
+          inl late ↦
+            let no : is_scalar m (value known.from_be_bytes-s.result) → ⊥ =
+              subst (λ b. verdict b (is_scalar m (value known.from_be_bytes-s.result)))
+                late.if-not-in_range-else-not-in_range.is way.in_range-else-not-in_range.ensures.value in
+            let refused : verdict false goal = λ yes.
+              no (subst (λ v. is_scalar v (value known.from_be_bytes-s.result)) (sym order-is)
+                (subst (λ v. is_scalar order v) (sym s-limbs) yes.1)) in
+            subst (λ b. verdict b goal) (sym (way.value-is ∙ late.value-is)) refused
+        | inr late ↦
+            let s-is : is_scalar order s =
+              subst (λ v. is_scalar order v) s-limbs
+                (subst (λ v. is_scalar v (value known.from_be_bytes-s.result)) order-is
+                  (subst (λ b. verdict b (is_scalar m (value known.from_be_bytes-s.result)))
+                    late.if-not-in_range-else-not-in_range.is way.in_range-else-not-in_range.ensures.value)) in
+            let u1-is = late.scalars-u1.ensures.u1
+              ∙ ap (λ v. u1 v (value known.from_be_bytes-s.result)) late.from_be_bytes-e.ensures.value
+              ∙ ap (λ v. u1 e v) s-limbs in
+            let u2-is = late.scalars-u1.ensures.u2
+              ∙ ap (λ v. u2 v (value known.from_be_bytes-s.result)) r-limbs
+              ∙ ap (λ v. u2 r v) s-limbs in
+            let one : el (affine-FE_ONE-value {𝓁}).limbs ≡ 1 = refl in
+            let first = late.mul_with_tables.ensures.value ∙ ap (λ k. base_mul k) u1-is in
+            let second = late.mul_point.ensures.value
+              ∙ ap (λ z. scalar_mul (coordinates (el known.args.qx.limbs) (el known.args.qy.limbs) z)
+                  (value late.scalars-u1.result.1)) one
+              ∙ ap (λ k. scalar_mul key k) u2-is in
+            let added : pt late.add-point.result ≡ point_add (pt late.mul_with_tables.result) (pt late.mul_point.result) =
+              λ i. coordinates (late.add-point.ensures.x i) (late.add-point.ensures.y i) (late.add-point.ensures.z i) in
+            let whole : pt late.add-point.result
+                ≡ point_add (base_mul (u1 e s)) (scalar_mul key (u2 r s)) =
+              added ∙ (λ i. point_add (first i) (second i)) in
+            let here : matches (pt late.add-point.result) (value known.from_be_bytes-r.result)
+                ≡ matches (point_add (base_mul (u1 e s)) (scalar_mul key (u2 r s))) r =
+              λ i. matches (whole i) (r-limbs i) in
+            let answer : verdict late.point_matches.result goal =
+              verdict-map late.point_matches.result
+                (matches (pt late.add-point.result) (value known.from_be_bytes-r.result)) goal
+                (λ found. (r-is, s-is, subst (λ t. t) here found))
+                (λ yes. subst (λ t. t) (sym here) yes.2)
+                late.point_matches.ensures.value in
+            subst (λ b. verdict b goal) (sym (way.value-is ∙ late.value-is)) answer
+        ]
+    ]
+
+-- The s_inverse of the specification is the inverse of s: the order is prime (Certificate.antt).
+pub s-inverse-is : (s : ℕ) → is_scalar order s → (s_inverse s * s) % order ≡ 1
+s-inverse-is s range = inverse order s n-prime range.0 range.1

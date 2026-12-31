@@ -102,7 +102,8 @@ class Server:
 
         self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = "http://127.0.0.1:%d" % self.http.server_address[1]
-        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        # Each test waits for `shutdown`, which the server looks for this often: with the default, every half second.
+        threading.Thread(target=self.http.serve_forever, args=(0.01,), daemon=True).start()
 
     def close(self):
         self.http.shutdown()
@@ -491,6 +492,26 @@ class Pin(Case):
         self.pin('[toolchain]\nchannel = "0.1.0-preview.2"\nsha256 = "%s"\n' % sha)
         self.assertIn("installed the toolchain", self.tc("install"))
         self.assertEqual(self.tc("show").split()[0], "0.1.0-preview.2")
+
+    def test_the_archive_that_is_installed_is_the_one_that_the_pin_names(self):
+        """The release host may answer a second question differently from the first."""
+        self.publish("0.1.0-preview.2")
+        sha = json.loads(self.server.files["/releases.json"])["releases"][0]["artifacts"][0]["sha256"]
+        self.pin('[toolchain]\nchannel = "0.1.0-preview.2"\nsha256 = "%s"\n' % sha)
+        read = cargo_rattle.read_releases
+
+        asked = []
+
+        def one_answer_then_another(*args, **more):
+            if asked:
+                self.publish("0.1.0-preview.2", tar_xz(FILES + (("other", b"x", 0o644),)))
+            asked.append(None)
+            return read(*args, **more)
+
+        with mock.patch.object(cargo_rattle, "read_releases", one_answer_then_another):
+            self.tc("install")
+        record = json.loads((self.folder() / ".rattle-toolchain.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["sha256"], sha)
 
 
 class NotTheRelease(Case):

@@ -1,7 +1,34 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
+use core::mem;
 use core::ops::{Index, IndexMut};
+
+ghost { from native.List use get_elem?, set };
+
+pub fn array_item<T, const N: usize>(items: &[T; N], index: usize) -> &T
+    requires { index < N }
+    ensures { get_elem? items.now index ≡ Some result.now }
+{
+    Index::index(items, index)
+}
+
+pub fn replace_item<T, const N: usize>(items: &mut [T; N], index: usize, value: T) -> T
+    requires { index < N }
+    ensures previous { get_elem? items.old index ≡ Some result }
+    ensures writes_back { items.new ≡ set items.old index value }
+{
+    mem::replace(IndexMut::index_mut(items, index), value)
+}
+
+pub fn keep_ends(first: u8, last: u8) -> [u8; 3]
+    ensures { result ≡ [ first, 1, last ] }
+{
+    let mut items = [first, 0, last];
+    *IndexMut::index_mut(&mut items, 1) += 1;
+    items
+}
 
 #[derive(Drop)]
 pub struct Only {

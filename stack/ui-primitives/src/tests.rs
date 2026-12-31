@@ -72,3 +72,17 @@ fn node(tag: &str, attrs: &[(&str, &str)], children: Vec<Element>) -> Element {
     }
     Element::node(built)
 }
+
+/// The values of `KeyboardEvent.key` (UI Events KeyboardEvent key Values): a printed key is its character, and a
+/// name of several characters that no widget acts on is no key.
+#[test]
+fn a_key_is_read_from_its_name_and_shift_turns_tab_back() {
+    use crate::key::Key;
+    assert_eq!(Key::from_name("Tab", false), Some(Key::Tab));
+    assert_eq!(Key::from_name("Tab", true), Some(Key::BackTab));
+    assert_eq!(Key::from_name("ArrowDown", true), Some(Key::Down));
+    assert_eq!(Key::from_name("\u{e9}", false), Some(Key::Char('\u{e9}')));
+    for none in ["", "Shift", "F1", "\u{1b}", "\n", "ab"] {
+        assert_eq!(Key::from_name(none, false), None, "{none:?}");
+    }
+}

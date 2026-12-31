@@ -349,10 +349,9 @@ fn the_wait_for_100_never_passes_the_overall_timeout() {
 
 #[test]
 fn a_final_head_split_across_the_wait_is_not_lost() {
-    // The server starts a final answer during the wait, pauses past
-    // `CONTINUE_WAIT`, then finishes it. The client sends the body after
-    // its wait, as RFC 9110 section 10.1.1 allows, and must still return
-    // the 417: the bytes read during the wait are the start of the answer.
+    // Finish the 417 only once the client sends the body after its wait.
+    // A sleep can end before a busy client reads the first part. It then
+    // sees a complete 417 and rightly sends no body.
     let (listener, address) = bind();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -360,10 +359,10 @@ fn a_final_head_split_across_the_wait_is_not_lost() {
         let head = read_request_head(&mut stream);
         let length = content_length(&head);
         stream.write_all(b"HTTP/1.1 417 Ex").unwrap();
-        std::thread::sleep(CONTINUE_WAIT + Duration::from_millis(100));
-        stream.write_all(b"pectation Failed\r\nContent-Length: 0\r\n\r\n").unwrap();
         let mut body = vec![0u8; length];
+        stream.set_read_timeout(Some(options().timeout)).unwrap();
         stream.read_exact(&mut body).unwrap();
+        stream.write_all(b"pectation Failed\r\nContent-Length: 0\r\n\r\n").unwrap();
         let mut received = head;
         received.extend_from_slice(&body);
         received
@@ -380,10 +379,8 @@ fn a_final_head_split_across_the_wait_is_not_lost() {
 
 #[test]
 fn a_100_continue_split_across_the_wait_is_not_lost() {
-    // The server starts a `100 Continue` during the wait, pauses past
-    // `CONTINUE_WAIT`, then finishes it, reads the body the client sends
-    // after its wait, and answers. The split head is one interim answer,
-    // not a malformed final one.
+    // As with the 417, wait for the body before completing the head.
+    // The client must put the two parts of the interim answer together.
     let (listener, address) = bind();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -391,10 +388,10 @@ fn a_100_continue_split_across_the_wait_is_not_lost() {
         let head = read_request_head(&mut stream);
         let length = content_length(&head);
         stream.write_all(b"HTTP/1.1 100 Cont").unwrap();
-        std::thread::sleep(CONTINUE_WAIT + Duration::from_millis(100));
-        stream.write_all(b"inue\r\n\r\n").unwrap();
         let mut body = vec![0u8; length];
+        stream.set_read_timeout(Some(options().timeout)).unwrap();
         stream.read_exact(&mut body).unwrap();
+        stream.write_all(b"inue\r\n\r\n").unwrap();
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
         let mut received = head;
         received.extend_from_slice(&body);

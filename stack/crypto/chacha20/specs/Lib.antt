@@ -9,14 +9,14 @@
 -- test vectors.
 
 from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from native.BitEq use atom, by_bits
 from native.Decide use dec_le
 from native.List use
     drop, drop_of_length-le, get_or, length, length-append, length-set, length-take_of_le, set, take, take-add, take-nil,
     take_of_length-le
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
-from native.Bits use bit_xor-zero, bit_xor_assoc, bit_xor_self
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 
 -- 2.1: "+" is addition modulo 2^32.
 infixl 65 ◌⊞◌
@@ -189,8 +189,7 @@ pub xor_xor : (a b : List ℕ) → length a ≤ length b → xor (xor a b) b ≡
 xor_xor [] b _ = refl
 xor_xor (a ∷ rs) [] h = absurd (omega only h)
 xor_xor (a ∷ rs) (b ∷ bs) h =
-    let one : bit_xor (bit_xor a b) b ≡ a = bit_xor_assoc a b b ∙ ap (λ t. bit_xor a t) (bit_xor_self b) ∙ bit_xor-zero a in
-    rw one (ap (λ t. a ∷ t) (xor_xor rs bs (omega only h)))
+    ap₂ ◌∷◌ (by_bits (reify atom) refl) (xor_xor rs bs (omega only h))
 
 pub xor_prefix : (a b1 b2 : List ℕ) → length a ≤ length b1 → xor a (b1 ++ b2) ≡ xor a b1
 xor_prefix [] b1 b2 _ = refl

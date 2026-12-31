@@ -1,0 +1,15 @@
+#![dialect(Rust)]
+
+pub enum Shape {
+    Square(u64),
+    Line,
+}
+
+impl Shape {
+    pub fn area(&self) -> u64 {
+        match self {
+            Shape::Square(side) => side * side,
+            Shape::Line => 0,
+        }
+    }
+}

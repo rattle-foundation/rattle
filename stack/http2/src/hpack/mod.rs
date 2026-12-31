@@ -31,3 +31,21 @@ pub enum Error {
     /// The decoded header list is over its size limit.
     HeaderListTooLarge,
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::InvalidPrefix => f.write_str("the prefix width is not 1 to 8"),
+            Error::Truncated => f.write_str("the header block ends too early"),
+            Error::IntegerOverflow => f.write_str("an integer is too large"),
+            Error::InvalidHuffmanPadding => f.write_str("the padding of a Huffman string is wrong"),
+            Error::HuffmanEos => f.write_str("a Huffman string holds the end symbol"),
+            Error::InvalidIndex => f.write_str("an index is outside the header tables"),
+            Error::TableSizeTooLarge => f.write_str("the table size is over the limit"),
+            Error::MisplacedSizeUpdate => f.write_str("a table size update comes after a field"),
+            Error::HeaderListTooLarge => f.write_str("the header list is over the limit"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

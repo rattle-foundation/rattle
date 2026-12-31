@@ -1,0 +1,35 @@
+#[total]
+fn lookup(table: &[u32], index: usize) -> Option<u32>
+    ensures out { length table.now ≤ index → result ≡ None }
+{
+    if index < table.len() { Some(table[index]) } else { None }
+}
+
+#[total]
+fn checked_half(n: u32) -> Result<u32, u32>
+    ensures even { n % 2 ≡ 0 → result ≡ Ok (n / 2) }
+    ensures odd { n % 2 ≡ 1 → result ≡ Err n }
+{
+    if n % 2 == 0 { Ok(n / 2) } else { Err(n) }
+}
+
+#[total]
+fn quarter(n: u32) -> Result<u32, u32>
+{
+    let half = checked_half(n)?;
+    checked_half(half)
+}
+
+#[unconfined]
+fn main() {
+    let table = [4, 5, 6];
+    println!("{} {}", lookup(&table, 1).unwrap_or(0), lookup(&table, 9).unwrap_or(0));
+    match quarter(12) {
+        Ok(q) => println!("ok {}", q),
+        Err(n) => println!("odd {}", n),
+    }
+    match quarter(10) {
+        Ok(q) => println!("ok {}", q),
+        Err(n) => println!("odd {}", n),
+    }
+}

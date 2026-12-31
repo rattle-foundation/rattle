@@ -1,0 +1,33 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use zero, ℕ, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], ◌∷◌, ◌++◌, cond, drop, eqb, length, ltb, ⊤, ◌≡◌, ◌≤◌
+from Rattle.cache.types use SIZE
+
+-- The value of the first entry with this key.
+abbrev pub lookup : ℕ → List (ℕ × ℕ) → Option ℕ
+lookup key [] = None
+lookup key (e ∷ rest) = cond (eqb e.0 key) (Some e.1) (lookup key rest)
+
+-- The entries of the other keys.
+abbrev pub without : ℕ → List (ℕ × ℕ) → List (ℕ × ℕ)
+without key [] = []
+without key (e ∷ rest) = cond (eqb e.0 key) (without key rest) (e ∷ without key rest)
+
+-- Room for one more entry: the oldest goes if there are `SIZE`.
+abbrev pub room : List (ℕ × ℕ) → List (ℕ × ℕ)
+room entries = cond (ltb (length entries) SIZE) entries (drop 1 entries)
+
+-- The cache after `value` is kept for `key`: the newest entry is last.
+abbrev pub stored : ℕ → ℕ → List (ℕ × ℕ) → List (ℕ × ℕ)
+stored key value cache = room (without key cache) ++ [ (key , value) ]
+
+abbrev pub Unique : List (ℕ × ℕ) → Type 0
+Unique [] = ⊤
+Unique (e ∷ rest) = (lookup e.0 rest ≡ None) × Unique rest
+
+-- A cache has at most `SIZE` entries, and no key twice.
+abbrev pub Sound : List (ℕ × ℕ) → Type 0
+Sound cache = (length cache ≤ SIZE) × Unique cache

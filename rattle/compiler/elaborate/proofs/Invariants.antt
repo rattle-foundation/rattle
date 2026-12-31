@@ -41,6 +41,14 @@ pub from Rattle.elaborate.crate.invariants.Closures.Pointed {𝓁} use
     closures-pointed-add_items, closures-pointed-declare_variadic, closures-pointed-function_shape
 pub from Rattle.elaborate.crate.invariants.Closures.Shapes.Arguments {𝓁} use
     closures-shapes-arguments-argument_fields, closures-shapes-arguments-tie_to_future
+pub from Rattle.elaborate.crate.invariants.Closures.Shapes.Results {𝓁} use
+    closures-shapes-results-first_declared, closures-shapes-results-held_by,
+    closures-shapes-results-hold_each, closures-shapes-results-hold_parameters,
+    closures-shapes-results-hold_result, closures-shapes-results-impl-Places-a-add,
+    closures-shapes-results-impl-Places-a-add_result, closures-shapes-results-impl-Places-a-add_within,
+    closures-shapes-results-parameters_in, closures-shapes-results-renumbered,
+    closures-shapes-results-signature_of, closures-shapes-results-tie_to_arguments,
+    closures-shapes-results-tied
 pub from Rattle.elaborate.crate.invariants.Closures.Shapes {𝓁} use
     closures-shapes-is_in_a_bound, closures-shapes-numbered_signature, closures-shapes-unbound,
     closures-shapes-unbound_lifetimes, closures-shapes-with_call
@@ -53,7 +61,8 @@ pub from Rattle.elaborate.crate.invariants.Context.Holding {𝓁} use
     context-holding-impl-Context-holds_a_parameter, context-holding-impl-Context-uses_own_loan
 pub from Rattle.elaborate.crate.invariants.Context {𝓁} use
     context-impl-Context-a-add_size, context-impl-Context-a-has_all,
-    context-impl-Context-a-may_hold_raw_pointer, context-impl-Context-a-parts_but_pointers
+    context-impl-Context-a-may_hold_raw_pointer, context-impl-Context-a-parts_but_pointers,
+    context-impl-Context-a-raw_pointees, context-impl-Context-a-written
 pub from Rattle.elaborate.crate.invariants.Context.Known {𝓁} use context-known-undrafted
 pub from Rattle.elaborate.crate.invariants.Context.Shapes {𝓁} use
     context-shapes-impl-Context-a-copy_exactly, context-shapes-impl-Context-a-drop_order,
@@ -80,7 +89,8 @@ pub from Rattle.elaborate.crate.invariants.Derived.Comparisons {𝓁} use
     derived-comparisons-impl-Comparison-order_scalars, derived-comparisons-impl-Comparison-rank,
     derived-comparisons-sorted_variants
 pub from Rattle.elaborate.crate.invariants.Derived.Hash {𝓁} use
-    derived-hash-impl-Method-hash_fields, derived-hash-impl-Method-hash_variants
+    derived-hash-impl-Method-hash_fields, derived-hash-impl-Method-hash_variants,
+    derived-hash-impl-Method-picked_by_variant
 pub from Rattle.elaborate.crate.invariants.Derived.Plain {𝓁} use
     derived-plain-plain_method, derived-plain-types_of_fields
 pub from Rattle.elaborate.crate.invariants.Derived.Supplied {𝓁} use derived-supplied-saying_no
@@ -110,7 +120,8 @@ pub from Rattle.elaborate.crate.invariants.Draft {𝓁} use
 pub from Rattle.elaborate.crate.invariants.Draft.Names {𝓁} use
     draft-names-find_captured, draft-names-impl-Draft-slice_part
 pub from Rattle.elaborate.crate.invariants.Draft.Opened {𝓁} use
-    draft-opened-depth_of_certainty, draft-opened-impl-Draft-is_still_lent
+    draft-opened-depth_of_certainty, draft-opened-impl-Draft-has_run_since_opening,
+    draft-opened-impl-Draft-is_still_lent
 pub from Rattle.elaborate.crate.invariants.Draft.Scopes {𝓁} use
     draft-scopes-all_contents, draft-scopes-impl-Draft-cleanups_since,
     draft-scopes-impl-Draft-current_entry, draft-scopes-impl-Draft-loops_over_content,
@@ -212,8 +223,13 @@ pub from Rattle.elaborate.crate.invariants.Subtrees {𝓁} use
     subtrees-impl-Exprs-a-enter_bodies, subtrees-impl-Exprs-a-enter_fields,
     subtrees-impl-Patterns-a-enter, subtrees-impl-Patterns-a-enter_elements
 pub from Rattle.elaborate.crate.invariants.Walk.Arguments {𝓁} use
+    walk-arguments-impl-Walk-a-any_may_use, walk-arguments-impl-Walk-a-any_runs_code,
     walk-arguments-impl-Walk-a-are_quiet, walk-arguments-impl-Walk-a-arguments,
-    walk-arguments-impl-Walk-a-is_behind_raw_pointer, walk-arguments-impl-Walk-a-may_read
+    walk-arguments-impl-Walk-a-is_any_on_the_way, walk-arguments-impl-Walk-a-is_behind_raw_pointer,
+    walk-arguments-impl-Walk-a-is_in_variable, walk-arguments-impl-Walk-a-may_any_be_redirected,
+    walk-arguments-impl-Walk-a-may_hold_a_loan, walk-arguments-impl-Walk-a-may_read,
+    walk-arguments-impl-Walk-a-names_a_loan, walk-arguments-impl-Walk-a-raw_pointees_in,
+    walk-arguments-impl-Walk-a-way_to
 pub from Rattle.elaborate.crate.invariants.Walk.ArrayPatterns {𝓁} use
     walk-array_patterns-impl-Walk-a-is_in_matched_element,
     walk-array_patterns-impl-Walk-a-must_be_left,
@@ -223,8 +239,12 @@ pub from Rattle.elaborate.crate.invariants.Walk.Bindings {𝓁} use
     walk-bindings-impl-Walk-declare_bindings, walk-bindings-impl-Walk-release_bindings_later
 pub from Rattle.elaborate.crate.invariants.Walk.Boxes {𝓁} use
     walk-boxes-impl-Walk-a-box_place, walk-boxes-impl-Walk-a-content_of,
-    walk-boxes-impl-Walk-a-plain_steps_to, walk-boxes-impl-Walk-a-steps_to
+    walk-boxes-impl-Walk-a-lends, walk-boxes-impl-Walk-a-may_lead_a_pointer_to,
+    walk-boxes-impl-Walk-a-plain_steps_to, walk-boxes-impl-Walk-a-shows_raw_pointer,
+    walk-boxes-impl-Walk-a-steps_to
 pub from Rattle.elaborate.crate.invariants.Walk.Calls {𝓁} use walk-calls-impl-Walk-a-tuple_of
+pub from Rattle.elaborate.crate.invariants.Walk.Calls.Opening {𝓁} use
+    walk-calls-opening-impl-Walk-innermost_pointer
 pub from Rattle.elaborate.crate.invariants.Walk.Control {𝓁} use
     walk-control-impl-Walk-a-has_exits, walk-control-impl-Walk-a-subject_of
 pub from Rattle.elaborate.crate.invariants.Walk.Effects {𝓁} use
@@ -320,7 +340,8 @@ pub from Rattle.elaborate.crate.invariants.Walk.Places.Indexing {𝓁} use
     walk-places-indexing-impl-Walk-a-add_pointers_to, walk-places-indexing-impl-Walk-a-check_bounds,
     walk-places-indexing-impl-Walk-a-freeze, walk-places-indexing-impl-Walk-a-hold_boxes,
     walk-places-indexing-impl-Walk-a-is_quiet, walk-places-indexing-impl-Walk-a-last_slice_element,
-    walk-places-indexing-impl-Walk-a-only_opens_boxes, walk-places-indexing-impl-Walk-a-thaw
+    walk-places-indexing-impl-Walk-a-next_box, walk-places-indexing-impl-Walk-a-only_opens_boxes,
+    walk-places-indexing-impl-Walk-a-open_again, walk-places-indexing-impl-Walk-a-thaw
 pub from Rattle.elaborate.crate.invariants.Walk.Places.Uses {𝓁} use
     walk-places-uses-impl-Walk-a-check_owned, walk-places-uses-impl-Walk-a-owns
 pub from Rattle.elaborate.crate.invariants.Walk.RawWrites {𝓁} use

@@ -15,9 +15,11 @@ pub mod Named
 pub mod Mixing
 pub mod Matching
 pub mod Lifetimes
+pub mod Lacking
 pub mod Knowable
 pub mod Impls
 pub mod Families
+pub mod Covering
 pub mod Check
 pub mod BuiltIn
 pub mod Bounds
@@ -84,6 +86,10 @@ pub from Rattle.traits.crate.invariants.Check.UnsizedImpls {𝓁} use
     check-unsized_impls-bounds_self, check-unsized_impls-check_members,
     check-unsized_impls-first_missing, check-unsized_impls-first_type, check-unsized_impls-fits,
     check-unsized_impls-may_take_a_form
+pub from Rattle.traits.crate.invariants.Covering {𝓁} use
+    covering-asks_for, covering-impl-Solver-covers_within,
+    covering-impl-Solver-may_have_unsized_impl, covering-impl-Solver-passes_calls_on,
+    covering-impl-Solver-target_meets_bounds
 pub from Rattle.traits.crate.invariants.Families {𝓁} use
     families-binding_for, families-binding_value, families-check_clauses, families-check_families,
     families-impl-Solver-a-bounds_witness, families-types_fit
@@ -93,6 +99,7 @@ pub from Rattle.traits.crate.invariants.Knowable {𝓁} use
     knowable-impl-Solver-a-is_boxed, knowable-impl-Solver-a-is_knowable,
     knowable-impl-Solver-a-is_own_type, knowable-impl-Solver-a-lists_own_trait,
     knowable-impl-Solver-a-may_be_later_type
+pub from Rattle.traits.crate.invariants.Lacking {𝓁} use lacking-impl-Solver-asks_a_scalar_target
 pub from Rattle.traits.crate.invariants.Lifetimes {𝓁} use
     lifetimes-asks_of_lifetimes, lifetimes-impl-Solver-a-any_depends_on_lifetimes,
     lifetimes-impl-Solver-a-assumes_of_lifetimes, lifetimes-impl-Solver-a-field_witnesses,
@@ -102,7 +109,7 @@ pub from Rattle.traits.crate.invariants.Matching {𝓁} use
 pub from Rattle.traits.crate.invariants.Mixing {𝓁} use
     mixing-any_name_implements, mixing-bounds_on_fixed_types, mixing-chooses_named_impl,
     mixing-chosen_impls, mixing-differ_by_name, mixing-has_named_impl,
-    mixing-impl-Solver-a-bypasses, mixing-impl-Solver-a-follow,
+    mixing-impl-Solver-a-bypasses, mixing-impl-Solver-a-follow, mixing-impl-Solver-a-knows_own_nth,
     mixing-impl-Solver-a-may_follow_by_blanket, mixing-impl-Solver-a-may_meet_bounds_of,
     mixing-impl-Solver-a-mixing_at, mixing-impl-Solver-a-mixing_in_bounds,
     mixing-impl-Solver-a-mixing_within, mixing-impl-Solver-a-name_for_fixed_type,

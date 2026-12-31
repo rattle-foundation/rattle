@@ -37,6 +37,8 @@ fn render_compiled(exprs: &[String]) -> Vec<String> {
     let built = std::process::Command::new("rustc")
         .args(["--edition", "2024", "--crate-type", "bin", "-o"])
         .arg(work.join("pages"))
+        .arg("-L")
+        .arg(rlib.parent().unwrap())
         .arg("--extern")
         .arg(format!("ui={}", rlib.display()))
         .arg(work.join("pages.rs"))

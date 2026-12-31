@@ -1,0 +1,83 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "tcp": {
+   "tcp": [
+    "PR_GET_NAME",
+    "PR_SET_NAME",
+    "SOL_SOCKET",
+    "SOL_TCP",
+    "SO_LINGER",
+    "TCP_INFO",
+    "TIOCOUTQ",
+    "__default_allocator-HEAP",
+    "close",
+    "close-promoted-0",
+    "close-promoted-1",
+    "close-string-0",
+    "close-string-1",
+    "close-string-2",
+    "connect",
+    "connect-string-0",
+    "descriptor",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "has_queued_bytes",
+    "inspect",
+    "inspect-string-0",
+    "inspect-string-1",
+    "inspect-string-2",
+    "inspect-string-3",
+    "inspect-string-4",
+    "inspect-string-5",
+    "main",
+    "rename",
+    "rename-string-0",
+    "rename-string-1",
+    "rename-string-2",
+    "rename-string-3",
+    "set_quick_ack",
+    "set_quick_ack-string-0",
+    "set_quick_ack-string-1",
+    "set_quick_ack-string-2",
+    "set_rto_max_ms",
+    "set_rto_max_ms-string-0",
+    "set_rto_max_ms-string-1",
+    "set_rto_max_ms-string-2",
+    "set_rto_min_us",
+    "set_rto_min_us-string-0",
+    "set_rto_min_us-string-1",
+    "set_rto_min_us-string-2",
+    "set_user_timeout",
+    "set_user_timeout-string-0",
+    "set_user_timeout-string-1",
+    "set_user_timeout-string-2",
+    "stall",
+    "stall-string-0",
+    "stall-string-1",
+    "stall-string-2",
+    "tune",
+    "write_until_error",
+    "write_until_error-promoted-0"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`tcp`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "(0, 1) 0 (0, 0)\n(0, 0) 0 (0, 100000)\n(0, 100000) -22 (0, 100000)\n(0, 120000) 0 (0, 1000)\n(0, 200000) 0 (0, 100000)\n0 state 1, received 5, whole true\nfalse\nWouldBlock true\n0 ConnectionReset\n0 0\n0 0 true\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "(0, 1) 0 (0, 0)\n(0, 0) 0 (0, 100000)\n(0, 100000) -22 (0, 100000)\n(0, 120000) 0 (0, 1000)\n(0, 200000) 0 (0, 100000)\n0 state 1, received 5, whole true\nfalse\nWouldBlock true\n0 ConnectionReset\n0 0\n0 0 true\n"
+ },
+ "source": "a07d39a86865b5d851cf8c001e15982245b369e38a941fe4a8d389d8e3d4e630"
+}

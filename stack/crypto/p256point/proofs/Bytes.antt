@@ -1,0 +1,272 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The writing and reading of keys (src/key.rt): a number below 256^n has one string of n bytes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Bytes ⦃this_target : ThisTarget⦄ where
+
+from Rattle.p256point.crate.needs use
+    key-read_public_key-returns-clause-complete-goal, key-read_public_key-returns-clause-sound-goal,
+    key-read_public_key-returns-then-bytes-ne4-clause-complete-goal, key-read_scalar-returns-clause-one_writing-goal,
+    key-read_scalar-returns-clause-written_is_read-goal, key-write_point-returns-goal,
+    key-write_scalar-returns-clause-canonical-goal
+from Rattle.p256point.specs use
+    P, big_endian, bytes_of, is_point, is_public_key, el, is_scalar, order, outcome, point_bytes, read_as, read_point_as,
+    scalar_bytes, value, verdict
+from RattleGenerated.Prelude use Bool, Some, false, true
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use ⊤
+from native.List use drop, drop-drop, drop-take, get_elem?, length, length-append, length-drop, length-take, replicate,
+    set, take, take-append-drop
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from native.Nat use suc_inj
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- one number, one string of bytes
+
+length-bytes : (n v : ℕ) → length (bytes_of n v) ≡ n
+unfolding bytes_of
+length-bytes zero v = refl
+length-bytes (suc n) v =
+    let a = length-append (bytes_of n (v / 256)) (v % 256 ∷ []) in
+    let b = length-bytes n (v / 256) in
+    a ∙ omega only (b)
+
+big-snoc : (a : List ℕ) (b : ℕ) → big_endian (a ++ b ∷ []) ≡ 256 * big_endian a + b
+big-snoc [] b = omega
+big-snoc (h ∷ t) b =
+    let count : length (t ++ b ∷ []) ≡ suc (length t) = length-append t (b ∷ []) ∙ omega in
+    let inner = big-snoc t b in
+    let step : h * 256 ^ length (t ++ b ∷ []) + big_endian (t ++ b ∷ [])
+        ≡ h * 256 ^ suc (length t) + (256 * big_endian t + b) =
+      ap₂ (λ n m. h * 256 ^ n + m) count inner in
+    step ∙ grind
+
+big-of : (n v : ℕ) → v < 256 ^ n → big_endian (bytes_of n v) ≡ v
+unfolding bytes_of
+big-of zero v less = omega
+big-of (suc n) v less =
+    let power : 256 ^ suc n ≡ 256 * 256 ^ n = grind in
+    let below : v / 256 < 256 ^ n = omega only (less, power) in
+    let inner = big-of n (v / 256) below in
+    big-snoc (bytes_of n (v / 256)) (v % 256) ∙ omega only (inner)
+
+-- Every element is a byte.
+AllBytes : List ℕ → Type 0
+AllBytes [] = ⊤
+AllBytes (h ∷ t) = (h < 256) × AllBytes t
+
+all-bytes : (l : List ℕ) → ((i v : ℕ) → get_elem? l i ≡ Some v → v < 256) → AllBytes l
+unfolding AllBytes
+all-bytes [] each = tt
+all-bytes (h ∷ t) each = (each 0 h refl, all-bytes t (λ i v found. each (suc i) v found))
+
+split-bytes : (n : ℕ) (l : List ℕ) → AllBytes l → AllBytes (take n l) × AllBytes (drop n l)
+unfolding AllBytes
+split-bytes zero l all = (tt, all)
+split-bytes (suc n) [] all = (tt, tt)
+split-bytes (suc n) (h ∷ t) all =
+    let inner = split-bytes n t all.1 in
+    ((all.0, inner.0), inner.1)
+
+single : (b : List ℕ) → length b ≡ 1 → AllBytes b → (x : ℕ) × (b ≡ x ∷ []) × (x < 256)
+unfolding AllBytes
+single [] size all = let no : ⊥ = omega only (size) in absurd no
+single (x ∷ []) size all = (x, refl, all.0)
+single (x ∷ y ∷ t) size all = let no : ⊥ = omega only (size) in absurd no
+
+-- A string of n bytes is the one of the number that it writes.
+canonical : (n : ℕ) (xs : List ℕ) → length xs ≡ n → AllBytes xs → xs ≡ bytes_of n (big_endian xs)
+unfolding bytes_of AllBytes
+canonical zero [] size all = refl
+canonical zero (h ∷ t) size all = let no : ⊥ = omega only (size) in absurd no
+canonical (suc n) xs size all =
+    let a = take n xs in
+    let b = drop n xs in
+    let la : length a ≡ n = length-take n xs ∙ omega only (size) in
+    let lb : length b ≡ 1 = length-drop n xs ∙ omega only (size) in
+    let parts = split-bytes n xs all in
+    let last = single b lb parts.1 in
+    let x = last.0 in
+    let whole : xs ≡ a ++ x ∷ [] = sym (take-append-drop n xs) ∙ ap (λ l. a ++ l) last.1 in
+    let number : big_endian xs ≡ 256 * big_endian a + x = ap big_endian whole ∙ big-snoc a x in
+    let high : big_endian xs / 256 ≡ big_endian a = omega only (number, last.2) in
+    let low : big_endian xs % 256 ≡ x = omega only (number, last.2) in
+    let inner = canonical n a la parts.0 in
+    whole ∙ ap (λ l. l ++ x ∷ []) inner
+    ∙ sym (ap₂ (λ h l. bytes_of n h ++ l ∷ []) high low)
+
+-- ---- private keys
+
+small : (d : ℕ) → d < order → d < 256 ^ 32
+small d less =
+    let below : order < 256 ^ 32 = omega in
+    omega only (less, below)
+
+pub key-read_scalar-returns-clause-one_writing {𝓁} : key-read_scalar-returns-clause-one_writing-goal {𝓁}
+key-read_scalar-returns-clause-one_writing known = λ ok.
+    let bytes = known.args.bytes.now in
+    let all = all-bytes bytes known.ranges.bytes-items in
+    let same : bytes ≡ bytes_of 32 (big_endian bytes) = canonical 32 bytes known.ranges.bytes-length all in
+    let got : value known.if-not-in_range.value.1 ≡ big_endian bytes = elim known.if-not-in_range.branch [
+      inl way ↦
+        let no : ⊥ = grind only (way.value-is, ok) in absurd no
+    | inr way ↦
+        ap (λ r. value r.1) way.value-is ∙ known.from_be_bytes-v.ensures.value
+    ] in
+    same ∙ ap (bytes_of 32) (sym got)
+
+pub key-read_scalar-returns-clause-written_is_read {𝓁} : key-read_scalar-returns-clause-written_is_read-goal {𝓁}
+key-read_scalar-returns-clause-written_is_read known = λ d in-range written.
+    let bytes = known.args.bytes.now in
+    let number : big_endian bytes ≡ d = ap big_endian written ∙ big-of 32 d (small d in-range.1) in
+    let v : value known.from_be_bytes-v.result ≡ d = known.from_be_bytes-v.ensures.value ∙ number in
+    elim known.if-not-in_range.branch [
+      inl way ↦
+        let no : ⊥ =
+          let refused : verdict false (is_scalar (value known.args.n.now.m) (value known.from_be_bytes-v.result)) =
+            subst (λ b. verdict b (is_scalar (value known.args.n.now.m) (value known.from_be_bytes-v.result)))
+              way.if-not-in_range.is known.in_range.ensures.value in
+          refused (subst (λ x. is_scalar (value known.args.n.now.m) x) (sym v)
+            (subst (λ m. is_scalar m d) (sym known.requires.order) in-range)) in
+        absurd no
+    | inr way ↦
+        (ap (λ r. r.0) way.value-is, ap (λ r. value r.1) way.value-is ∙ v)
+    ]
+
+pub key-write_scalar-returns-clause-canonical {𝓁} : key-write_scalar-returns-clause-canonical-goal {𝓁}
+key-write_scalar-returns-clause-canonical known =
+    let all = all-bytes known.to_be_bytes.result known.to_be_bytes.range-items in
+    canonical 32 known.to_be_bytes.result known.to_be_bytes.range-length all
+    ∙ ap (bytes_of 32) known.to_be_bytes.ensures.value
+
+-- ---- public keys
+
+front-of : (a b : List ℕ) (n : ℕ) → length a ≡ n → take n (a ++ b) ≡ a
+front-of [] b zero len = refl
+front-of [] b (suc n) len = let no : ⊥ = omega in absurd no
+front-of (x ∷ a) b zero len = let no : ⊥ = omega in absurd no
+front-of (x ∷ a) b (suc n) len = ap (λ l. x ∷ l) (front-of a b n (suc_inj len))
+
+back-of : (a b : List ℕ) (n : ℕ) → length a ≡ n → drop n (a ++ b) ≡ b
+back-of [] b zero len = refl
+back-of [] b (suc n) len = let no : ⊥ = omega in absurd no
+back-of (x ∷ a) b zero len = let no : ⊥ = omega in absurd no
+back-of (x ∷ a) b (suc n) len = back-of a b n (suc_inj len)
+
+-- The bytes of a field element that `to_limbs` and `to_be_bytes` write.
+pub element-bytes : (r : List ℕ) (v : ℕ) → length r ≡ 32 → ((i b : ℕ) → get_elem? r i ≡ Some b → b < 256)
+    → big_endian r ≡ v → r ≡ bytes_of 32 v
+element-bytes r v size items number = canonical 32 r size (all-bytes r items) ∙ ap (bytes_of 32) number
+
+pub key-write_point-returns {𝓁} : key-write_point-returns-goal {𝓁}
+unfolding replicate
+key-write_point-returns known =
+    let X = bytes_of 32 (el known.args.x.limbs) in
+    let Y = bytes_of 32 (el known.args.y.limbs) in
+    let x-is : known.to_be_bytes.result ≡ X =
+      element-bytes known.to_be_bytes.result (el known.args.x.limbs) known.to_be_bytes.range-length
+        known.to_be_bytes.range-items (known.to_be_bytes.ensures.value ∙ known.to_limbs.ensures.value) in
+    let y-is : known.to_be_bytes-2.result ≡ Y =
+      element-bytes known.to_be_bytes-2.result (el known.args.y.limbs) known.to_be_bytes-2.range-length
+        known.to_be_bytes-2.range-items (known.to_be_bytes-2.ensures.value ∙ known.to_limbs-2.ensures.value) in
+    let start = set (replicate 65 0) 0 4 in
+    let rest = drop 33 start in
+    let front = 4 ∷ X in
+    let size : length front ≡ 33 = ap suc (length-bytes 32 (el known.args.x.limbs)) in
+    let head : take 1 (take 33 start) ≡ 4 ∷ [] = refl in
+    let first : known.borrow-checked_subslice.new ≡ front ++ rest =
+      known.checked_subslice.ensures.picks.1
+      ∙ ap (λ l. l ++ rest) (ap₂ ◌++◌ head (known.copy_from_slice.ensures.value ∙ x-is)) in
+    let kept : take 33 known.borrow-checked_subslice.new ≡ front =
+      ap (take 33) first ∙ front-of front rest 33 size in
+    known.checked_subslice-2.ensures.picks.1
+    ∙ ap₂ ◌++◌ kept (known.copy_from_slice-2.ensures.value ∙ y-is)
+
+-- What a `read_point` answer says, when what it asks for holds, and when it answers yes.
+answered : (b : Bool) (says result : Type 0) → outcome b says result → says → (b ≡ true) × result
+unfolding outcome
+answered true says result out holds = (refl, out.1)
+answered false says result out holds = absurd (out holds)
+
+yes : (b : Bool) (says result : Type 0) → b ≡ true → outcome b says result → says × result
+unfolding outcome
+yes true says result is out = out
+yes false says result is out = let no : ⊥ = grind only (is) in absurd no
+
+size-of-key : (x y : ℕ) → length (point_bytes x y) ≡ 65
+size-of-key x y =
+    let a = length-append (bytes_of 32 x) (bytes_of 32 y) in
+    let b = length-bytes 32 x in
+    let c = length-bytes 32 y in
+    ap suc (a ∙ omega only (b, c))
+
+pub key-read_public_key-returns-then-bytes-ne4-clause-complete {𝓁} : key-read_public_key-returns-then-bytes-ne4-clause-complete-goal {𝓁}
+key-read_public_key-returns-then-bytes-ne4-clause-complete known = λ x y found.
+    let bytes = known.args.bytes.now in
+    let size : length bytes ≡ 65 = ap length found.1 ∙ size-of-key x y in
+    let first : get_elem? bytes 0 ≡ Some 4 = ap (λ l. get_elem? l 0) found.1 in
+    let no : ⊥ = elim known.after-if-len-ne65-2.branch [
+      inl way ↦ way.if-len-ne65.is (known.len.ensures.value ∙ size)
+    | inr way ↦ way.if-bytes-ne4.is (grind only (way.element-bytes.is, first))
+    ] in
+    absurd no
+
+drop-head : (l : List ℕ) (n t : ℕ) → get_elem? l n ≡ Some t → drop n l ≡ t ∷ drop (suc n) l
+drop-head [] n t found = absurd (grind only found)
+drop-head (u ∷ l) zero t found = let same : u ≡ t = grind only found in ap (λ a. a ∷ l) same
+drop-head (u ∷ l) (suc n) t found = drop-head l n t found
+
+pub key-read_public_key-returns-clause-sound {𝓁} : key-read_public_key-returns-clause-sound-goal {𝓁}
+key-read_public_key-returns-clause-sound known = λ ok.
+    let bytes = known.args.bytes.now in
+    let xb = known.borrow-copy_from_slice.new in
+    let yb = known.borrow-copy_from_slice-2.new in
+    let size : length bytes ≡ 65 = sym known.len.ensures.value ∙ known.if-len-ne65.is in
+    let said = yes known.read_point.result.0 _ _ ok known.read_point.ensures.value in
+    let x-el : el known.read_point.result.1.limbs ≡ big_endian xb = said.1.0 in
+    let y-el : el known.read_point.result.2.limbs ≡ big_endian yb = said.1.1 in
+    let point : is_point (el known.read_point.result.1.limbs) (el known.read_point.result.2.limbs) =
+      subst (λ a. is_point a (el known.read_point.result.2.limbs)) (sym x-el)
+        (subst (λ b. is_point (big_endian xb) b) (sym y-el) said.0) in
+    let x-cut : xb ≡ take 32 (drop 1 bytes) =
+      known.copy_from_slice.ensures.value ∙ known.checked_subslice.ensures.picks ∙ drop-take 1 33 bytes in
+    let thirty-three : 33 ≡ 1 + 32 = omega in
+    let y-cut : yb ≡ drop 32 (drop 1 bytes) =
+      known.copy_from_slice-2.ensures.value ∙ known.checked_subslice-2.ensures.picks
+      ∙ ap (λ n. drop n bytes) thirty-three ∙ sym (drop-drop 32 1 bytes) in
+    let x-is : xb ≡ bytes_of 32 (el known.read_point.result.1.limbs) =
+      element-bytes xb _ known.ranges-returned-xb.xb-length known.ranges-returned-xb.xb-items (sym x-el) in
+    let y-is : yb ≡ bytes_of 32 (el known.read_point.result.2.limbs) =
+      element-bytes yb _ known.ranges-returned-yb.yb-length known.ranges-returned-yb.yb-items (sym y-el) in
+    let head : bytes ≡ 4 ∷ drop 1 bytes =
+      drop-head bytes 0 4 (known.element-bytes.is ∙ ap Some known.if-bytes-ne4.is) in
+    let whole : drop 1 bytes ≡ xb ++ yb =
+      sym (take-append-drop 32 (drop 1 bytes)) ∙ ap₂ ◌++◌ (sym x-cut) (sym y-cut) in
+    (point, head ∙ ap (λ l. 4 ∷ l) (whole ∙ ap₂ ◌++◌ x-is y-is))
+
+pub key-read_public_key-returns-clause-complete {𝓁} : key-read_public_key-returns-clause-complete-goal {𝓁}
+key-read_public_key-returns-clause-complete known = λ x y found.
+    let bytes = known.args.bytes.now in
+    let X = bytes_of 32 x in
+    let Y = bytes_of 32 y in
+    let point = found.0 in
+    let p-small : P < 256 ^ 32 = omega in
+    let x-number : big_endian X ≡ x = big-of 32 x (omega only (point.0, p-small)) in
+    let y-number : big_endian Y ≡ y = big-of 32 y (omega only (point.1, p-small)) in
+    let lx = length-bytes 32 x in
+    let x-cut : known.borrow-copy_from_slice.new ≡ X =
+      known.copy_from_slice.ensures.value ∙ known.checked_subslice.ensures.picks ∙ drop-take 1 33 bytes
+      ∙ ap (λ l. take 32 (drop 1 l)) found.1 ∙ front-of X Y 32 lx in
+    let y-cut : known.borrow-copy_from_slice-2.new ≡ Y =
+      known.copy_from_slice-2.ensures.value ∙ known.checked_subslice-2.ensures.picks
+      ∙ ap (λ l. drop 33 l) found.1 ∙ back-of (4 ∷ X) Y 33 (ap suc lx) in
+    let xn : big_endian known.borrow-copy_from_slice.new ≡ x = ap big_endian x-cut ∙ x-number in
+    let yn : big_endian known.borrow-copy_from_slice-2.new ≡ y = ap big_endian y-cut ∙ y-number in
+    let asked : is_point (big_endian known.borrow-copy_from_slice.new) (big_endian known.borrow-copy_from_slice-2.new) =
+      subst (λ a. is_point a (big_endian known.borrow-copy_from_slice-2.new)) (sym xn)
+        (subst (λ b. is_point x b) (sym yn) point) in
+    let said = answered known.read_point.result.0 _ _ known.read_point.ensures.value asked in
+    (said.0, said.1.0 ∙ xn, said.1.1 ∙ yn)

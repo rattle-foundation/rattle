@@ -6,6 +6,10 @@
     python3 tools/ci/bazel_select.py select --root subject --base BASE --head HEAD --out DIR [--all]
     python3 tools/ci/bazel_select.py run --shards DIR/shards.json --kind tests --index 1 --root subject
     python3 tools/ci/bazel_select.py check-timings [--root REPO]
+    python3 tools/ci/bazel_select.py local [--base HEAD] [--run]
+
+`local` asks about the working tree, including new files not ignored by git. It lists every target before
+optionally running them, without a shard budget, cleaning the checkout's Bazel cache or writing a plan to disk.
 
 `select` asks Bazel (`bazel query`, nothing is built) for the test targets that the changed paths reach. The
 paths-to-packages part is tools/proofs/reach.py, which has no Bazel in it. The targets are then split in two kinds,
@@ -65,6 +69,8 @@ BAZEL_FLAGS = ["--jobs=4", "--local_resources=cpu=4", "--local_resources=memory=
                "--noshow_progress", "--curses=no"]
 BUILD_FLAGS = ["--define", "checked=off", "--keep_going"]
 TEST_FLAGS = ["--define", "checked=off", "--keep_going", "--flaky_test_attempts=2", "--test_output=errors"]
+
+NO_TESTS = 4        # Bazel's status when the build passed and no target was a test
 
 
 def lockfile_flag(cwd):
@@ -172,11 +178,12 @@ def shard(items, kind, timings, budget=SHARD_SECONDS, cap=None):
 
 # ---- asking Bazel
 
-def bazel_query(expr, cwd, bazel="bazel"):
+def bazel_query(expr, cwd, bazel="bazel", *, local_lockfile=None):
     """Labels of a query. A package that does not load is an error of the tree, not an empty answer."""
-    done = subprocess.run([bazel, "query", expr, lockfile_flag(cwd), "--keep_going", "--noshow_progress"], cwd=cwd,
+    lock = local_lockfile or lockfile_flag(cwd)
+    done = subprocess.run([bazel, "query", expr, lock, "--keep_going", "--noshow_progress"], cwd=cwd,
                           capture_output=True, text=True)
-    if done.returncode not in (0, 3):
+    if done.returncode and (local_lockfile is not None or done.returncode != 3):
         raise RuntimeError(f"bazel query failed in {cwd} (exit {done.returncode}): {done.stderr[-600:]}")
     errors = [l[:300] for l in done.stderr.splitlines() if l.startswith("ERROR:")][:5] if done.returncode == 3 else []
     return {l for l in done.stdout.splitlines() if l.strip() and not l.startswith(("INFO", "WARNING"))}, errors
@@ -239,16 +246,7 @@ def tree_files(root):
     return [p for p in done.stdout.split("\0") if p]
 
 
-def select(root, base, head, everything=False, bazel="bazel", query=bazel_query, timings=None, graph=graph_query):
-    """The whole selection: {"tests": [...], "proofs": [...], "left_out": [...], "notes": [...], "errors": [...]}."""
-    root = Path(root)
-    timings = timings if timings is not None else load_timings()
-    changed = [] if everything else changed_paths(root, base, head)
-    notes, errors = [], []
-    reason = "everything is selected (a full run)" if everything else None
-    if changed is None:
-        changed, reason = [], "the changed paths could not be read, so everything is selected"
-    files = tree_files(root)
+def _plan(root, base, changed, files, reason=None):
     fileset = set(files)
     has_build = lambda d: (f"{d}/BUILD.bazel" in fileset) or (f"{d}/BUILD" in fileset) if d else ("BUILD.bazel" in fileset)  # noqa: E731
     # A file in a folder with no BUILD file is a file of the root package only if its BUILD file reads it (unread.py).
@@ -265,9 +263,18 @@ def select(root, base, head, everything=False, bazel="bazel", query=bazel_query,
             unread_by_all.append((path, why))
             changed.remove(path)
     plan = reach.make_plan(changed, files, has_build, full_reason=reason)
-    for path, why in unread_by_all + plan.left_out:
-        notes.append(f"{path}: {why}")
-    tests, proofs, left, heavy, closures = [], [], [], [], {}
+    return plan, [f"{path}: {why}" for path, why in unread_by_all + plan.left_out]
+
+
+def select(root, base, head, everything=False, bazel="bazel", query=bazel_query, timings=None, graph=graph_query):
+    """The whole selection: {"tests": [...], "proofs": [...], "left_out": [...], "notes": [...], "errors": [...]}."""
+    root = Path(root)
+    changed = [] if everything else changed_paths(root, base, head)
+    reason = "everything is selected (a full run)" if everything else None
+    if changed is None:
+        changed, reason = [], "the changed paths could not be read, so everything is selected"
+    plan, notes = _plan(root, base, changed, tree_files(root), reason)
+    tests, proofs, heavy, errors = [], [], [], []
     for ws in plan.workspaces:
         reach_q, all_q = reach.selection_queries(plan, ws)
         if reach_q is None:
@@ -287,7 +294,6 @@ def select(root, base, head, everything=False, bazel="bazel", query=bazel_query,
                     candidates = set(verdicts) | set(reach.built_not_tested(plan, ws))
                     h, sizes, whole = heavy_targets(graph("deps(set(" + " ".join(mine) + "))", cwd, bazel), mine, candidates=candidates)
                     heavy += [(ws, l) for l in h]
-                    closures.update({l: n for l, n in sizes.items()})
                     notes.append(f"the proofs of {ws} reach {whole} packages together; {len(h)} verdict(s) reach at least a third of them"
                                  + (": " + ", ".join(f"`{l}` ({sizes[l]})" for l in h[:12]) if h else ""))
             else:
@@ -452,7 +458,12 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
         verb = ["test", *TEST_FLAGS] if s["ws"] == "rattle" else ["build", *BUILD_FLAGS]
         bep = tmp / f"bep-{kind}-{index}-{n}.json"
         seen.append(bep)
-        rc = runner([bazel, *verb, *BAZEL_FLAGS, lockfile_flag(cwd), f"--build_event_json_file={bep}", f"--target_pattern_file={labels}"], cwd=cwd)
+        common = [*BAZEL_FLAGS, lockfile_flag(cwd), f"--build_event_json_file={bep}", f"--target_pattern_file={labels}"]
+        rc = runner([bazel, *verb, *common], cwd=cwd)
+        if rc == NO_TESTS and kind == "proofs" and verb[0] == "test":
+            # A proof target can be a library or a filegroup, whose proofs run when it is built. The build gives the answer.
+            print("these proof targets hold no test: bazel build decides")
+            rc = runner([bazel, "build", *BUILD_FLAGS, *common], cwd=cwd)
         status = status or rc
         left = free(cwd if cwd.exists() else ".")
         # the written size per package is what tools/ci/bazel_timings.json and docs/ci.md should be refreshed from
@@ -462,6 +473,87 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
             runner([bazel, "clean"], cwd=cwd)
     if timer:
         timer.cancel()
+    return status
+
+
+def local_lock(cwd):
+    # Check a versioned lock, but neither read nor update one left by a build in a stack workspace.
+    tracked = subprocess.check_output(["git", "ls-files", "--", "MODULE.bazel.lock"], cwd=cwd)
+    return "--lockfile_mode=error" if tracked else "--lockfile_mode=off"
+
+
+def local_plan(root, base):
+    """Compare a commit with the files Bazel sees, not with HEAD or the index alone."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, encoding="utf-8", errors="strict")
+
+    ref = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").strip()
+    tracked = git("diff", "--name-only", "-z", "--no-renames", ref, "--")
+    new = git("ls-files", "--others", "--exclude-standard", "-z")
+    changed = sorted(set((tracked + new).split("\0")) - {""})
+    # Deleted BUILD files must not shadow a live parent package. Newly created packages count before git add.
+    markers = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*/BUILD", "*/BUILD.bazel", "*/MODULE.bazel")
+    files = [p for p in markers.split("\0") if p and (root / p).is_file()]
+    if "rattle/MODULE.bazel" not in files:
+        raise RuntimeError("local needs the repository root with rattle/MODULE.bazel")
+    # A removed workspace has no graph to query. Don't present its former targets as checked.
+    for path in changed:
+        if path.startswith("stack/") and path.endswith("/MODULE.bazel") and path not in files:
+            raise RuntimeError(f"cannot query the removed workspace {path}")
+    return _plan(root, ref, changed, files)
+
+
+def local(root, base, bazel, run, query=bazel_query, runner=subprocess.call):
+    plan, notes = local_plan(root, base)
+    for note in notes:
+        print(note)
+    groups = []
+    for ws in plan.workspaces:
+        reached, all_targets = reach.selection_queries(plan, ws)
+        if reached is None:
+            continue
+        if ws in plan.full:
+            print(f"{ws}: {plan.full[ws]}")
+
+        lock = local_lock(root / ws)
+
+        def ask(expr):
+            return query(expr, root / ws, bazel, local_lockfile=lock)[0]
+
+        if ws == reach.RATTLE:
+            # Keep the tests and manual compiler proofs CI runs. Some library proof crates have no
+            # test target or dependent executable at all; they must be built directly.
+            tests = ask(all_targets if reached == all_targets else f"({reached}) intersect ({all_targets})")
+            groups.append((ws, "test", sorted(tests), lock))
+            libs = f'kind("^_library rule$", filter("^//library/", {reach.affected_rules(plan, ws)}))'
+            builds = ask(f'let libs = attr("proves_on_build", "1", attr("proved", "1", {libs})) in '
+                         '$libs except attr("tags", "manual", $libs)')
+            builds.update(reach.built_not_tested(plan, ws))
+        else:
+            builds = ask(reached)
+        groups.append((ws, "build", sorted(builds), lock))
+
+    count = 0
+    for ws, verb, labels, _ in groups:
+        for label in labels:
+            print(f"{ws}: {verb} {label}")
+        count += len(labels)
+    print(f"{count} target(s) selected" + ("; nothing run" if not run or not count else ""), flush=True)
+    if not run or not count:
+        return 0
+
+    # No CI time cap, shared target files, `bazel clean` or command-line length limit.
+    status = 0
+    with tempfile.TemporaryDirectory() as folder:
+        targets = Path(folder) / "targets"
+        for ws, verb, labels, lock in groups:
+            if not labels:
+                continue
+            targets.write_text("\n".join(labels) + "\n", encoding="utf-8")
+            # Never take prechecked outputs. Leave resources, retries and step caches to the user's rc.
+            code = runner([bazel, verb, *BUILD_FLAGS, lock, f"--target_pattern_file={targets}"], cwd=root / ws)
+            if code and not status:
+                status = code
     return status
 
 
@@ -490,9 +582,20 @@ def main(argv):
     r.add_argument("--bazel", default="bazel")
     r.add_argument("--floor-gb", type=float, default=FLOOR_GB, help="run bazel clean when less than this is free")
     r.add_argument("--whole-above-gb", type=float, default=WHOLE_ABOVE_GB, help="run a shard in one call above this much free disk")
+    local_cmd = sub.add_parser("local", help="list the tests and proofs reached by your checkout, without a shard limit")
+    local_cmd.add_argument("--root", type=Path, default=ROOT)
+    local_cmd.add_argument("--base", default="HEAD", help="commit to compare with the working tree (default HEAD)")
+    local_cmd.add_argument("--bazel", default="bazel")
+    local_cmd.add_argument("--run", action="store_true", help="also run the targets in this checkout")
     c = sub.add_parser("check-timings", help="every label under 'targets' in bazel_timings.json still names a target")
     c.add_argument("--root", default=str(ROOT))
     a = ap.parse_args(argv)
+    if a.cmd == "local":
+        try:
+            return local(a.root.resolve(), a.base, a.bazel, a.run)
+        except (OSError, UnicodeError, subprocess.CalledProcessError, RuntimeError) as e:
+            print(f"could not check local changes: {e}", file=sys.stderr)
+            return 2
     if a.cmd == "check-timings":
         gone = timed_targets_that_are_gone(a.root)
         for label, why in gone:

@@ -1,0 +1,22 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+use std::num::{IntErrorKind, NonZeroI8, NonZeroI32, NonZeroU8, NonZeroU16, NonZeroU128};
+
+fn kind(text: &str) -> Option<IntErrorKind> {
+    NonZeroU8::from_str_radix(text, 10).err().map(|error| error.kind().clone())
+}
+
+fn main() {
+    println!("{:?} {:?}", NonZeroU8::from_str_radix("123", 10), NonZeroU16::from_str_radix("ffff", 16));
+    println!("{:?} {:?}", NonZeroI8::from_str_radix("-80", 16), NonZeroI32::from_str_radix("+101", 2));
+    println!("{:?}", NonZeroU128::from_str_radix("z", 36));
+    println!("{} {} {}", kind("0") == Some(IntErrorKind::Zero), kind("-1") == Some(IntErrorKind::InvalidDigit),
+        kind("999") == Some(IntErrorKind::PosOverflow));
+
+    let (negative, small) = (NonZeroI8::new(-4).unwrap(), NonZeroI32::new(40).unwrap());
+    println!("{} {}", negative.highest_one(), negative.lowest_one());
+    println!("{} {}", small.highest_one(), small.lowest_one());
+}

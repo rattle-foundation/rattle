@@ -1,0 +1,45 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "testsprog": {
+   "testsprog": [
+    "__default_allocator-HEAP",
+    "add",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`testsprog`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "5\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "5\n"
+ },
+ "source": "7802d4c0a6320cc1063d05b44b4e8021332b52eb72063699833485e57201245b",
+ "test": {
+  "lines": [
+   "test tests::adds ... ok",
+   "test tests::panics_when_wrong - should panic ... ok",
+   "test tests::saturates ... ok"
+  ],
+  "status": 0,
+  "summary": [
+   "test result: ok. 3 passed; 0 failed"
+  ]
+ }
+}

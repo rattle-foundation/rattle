@@ -9,22 +9,48 @@ use crate::names::{Library, logic};
 use crate::terms::Selection;
 use crate::{Error, Summary};
 use antt::Term;
-use types::{FunctionRef, HeadRef, Implementation, LangItem, OwnerRef};
+use types::{FunctionRef, Head, HeadRef, Implementation, LangItem, OwnerRef, TypeRef};
 
 /// The logic's names for its `total_if`, its `panics_only_if` and its `spec defaults`.
 fn names_for(function: FunctionRef<'_>) -> Option<(&'static str, &'static str, &'static str)> {
     if matches!(function.get().implementation(), Implementation::Derived)
         && let OwnerRef::Impl(owner) = function.owner()
-        && crate::is_drop(function)
-        && let HeadRef::Named(ty) = owner.self_ty().head_ref()
     {
+        let of_clone = is_clone(function);
+        if of_clone && is_pair(owner.self_ty()) {
+            return Some(("PairEnds", "PairPanics", "pair_defaults"));
+        }
+        let HeadRef::Named(ty) = owner.self_ty().head_ref() else {
+            return None;
+        };
+        if !(crate::is_drop(function) || of_clone && ty.item().lang() == Some(LangItem::Option)) {
+            return None;
+        }
         return match ty.item().lang()? {
+            LangItem::Option if of_clone => {
+                Some(("OptionEnds", "OptionPanics", "option_clone_defaults"))
+            }
             LangItem::Option => Some(("OptionEnds", "OptionPanics", "option_defaults")),
             LangItem::Result => Some(("ResultEnds", "ResultPanics", "result_defaults")),
             _ => None,
         };
     }
     None
+}
+
+fn is_clone(function: FunctionRef<'_>) -> bool {
+    matches!(function.owner(), OwnerRef::Impl(owner)
+        if matches!(owner.trait_of(), Some(of) if of.item().lang() == Some(LangItem::Clone))
+            && function.item().name() == "clone")
+}
+
+fn is_pair(ty: TypeRef<'_>) -> bool {
+    // Not `count`, which may overflow.
+    let mut parts = ty.children();
+    matches!(ty.head_ref(), HeadRef::Plain(Head::Tuple))
+        && parts.next().is_some()
+        && parts.next().is_some()
+        && parts.next().is_none()
 }
 
 /// It is as if those three were written.
@@ -51,15 +77,25 @@ impl<'w, 'a> Function<'w, 'a> {
             return self.by_fields(keyword, this_call);
         };
 
-        let claim = if keyword == "total_if" {
-            self.at_members(logic(ends), "drop-total_if", this_call)?
-        } else if keyword == "panics_only_if" {
-            self.at_members(logic(panics), "drop-allows", this_call)?
+        let of_clone = is_clone(self.header);
+        let (lang, total_if, allows) = if of_clone {
+            (LangItem::Clone, "clone-total_if", "clone-allows")
         } else {
-            let law = self.at_members(logic(defaults), "drop-total_if", this_call)?;
-            self.at_members(law, "drop-allows", this_call)?
+            (LangItem::Drop, "drop-total_if", "drop-allows")
         };
-        Ok(Some(claim.apply(Term::Local(this_call.saturating_add(1)))))
+        let claim = if keyword == "total_if" {
+            self.at_members(logic(ends), lang, total_if, of_clone, this_call)?
+        } else if keyword == "panics_only_if" {
+            self.at_members(logic(panics), lang, allows, of_clone, this_call)?
+        } else {
+            let law = self.at_members(logic(defaults), lang, total_if, false, this_call)?;
+            self.at_members(law, lang, allows, false, this_call)?
+        };
+        let mut receiver = Term::Local(this_call.saturating_add(1));
+        if of_clone {
+            receiver = Term::project(receiver, "now");
+        }
+        Ok(Some(claim.apply(receiver)))
     }
 
     fn by_fields(&mut self, keyword: &str, this_call: usize) -> Result<Option<Term>, Error> {
@@ -99,11 +135,26 @@ impl<'w, 'a> Function<'w, 'a> {
         Ok(Some(logic(join).apply(marks).apply(fields)))
     }
 
-    /// Applies it to this member of each bound.
-    fn at_members(&mut self, mut term: Term, name: &str, this_call: usize) -> Result<Term, Error> {
+    /// Applies it to this member of each bound on this trait, `by_value` where the member takes a
+    /// reference and the claim is about what it points to.
+    fn at_members(
+        &mut self,
+        mut term: Term,
+        lang: LangItem,
+        name: &str,
+        by_value: bool,
+        this_call: usize,
+    ) -> Result<Term, Error> {
         for witness in self.terms.scope.assumed() {
+            if self.terms.scope.bound_of(&witness)?.0.item().lang() != Some(lang) {
+                continue;
+            }
             let member = Term::project(self.terms.members(&witness)?, name);
-            term = term.apply(member.apply(Term::Local(this_call)));
+            let mut held = member.apply(Term::Local(this_call));
+            if by_value {
+                held = logic("ByValue").apply(held);
+            }
+            term = term.apply(held);
         }
         Ok(term)
     }

@@ -23,10 +23,10 @@
 # an older build for fresh — the "base" binary silently stays whatever was built there last.
 set -Eeuo pipefail # -E: the trap below holds inside measure() too
 shopt -s inherit_errexit # the $(…) re-runs below fail the script too, not just the timed runs
-BIN=$(realpath -e "${1:?usage: bench/measure.sh BIN [RUNS]}")
+BIN=$(realpath -e -- "${1:?usage: bench/measure.sh BIN [RUNS]}")
 RUNS=${2:-5}
 EXTRA_FILES=()
-for f in ${EXTRA:-}; do EXTRA_FILES+=("$(realpath -e "$f")"); done
+for f in ${EXTRA:-}; do EXTRA_FILES+=("$(realpath -e -- "$f")"); done
 cd "$(dirname "$0")/.."
 TIME=/usr/bin/time
 TMP=$(mktemp -d /tmp/measure-XXXX)

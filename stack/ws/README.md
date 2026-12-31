@@ -12,6 +12,58 @@ The WebSocket protocol ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455), with
 | `close` | `CloseCode`, which can only hold a code that may be on the wire, and `Error`, which says what the peer did wrong and the close code for it |
 | `hub` | `Hub::new(limits)` with named rooms: `join(room)` returns a `Subscriber` with a bounded queue, and `Subscriber::join(room)` adds it to more rooms, one queue serving them all. `publish(room, message)` delivers to every subscriber without blocking (a full queue drops that subscriber from that room and tells it so). `Subscriber::leave` takes it out of all rooms and keeps what is queued; `remove` drops the queue as well; dropping the last handle takes it out of all rooms. Empty rooms are freed. Thread-safe with `std` only; no I/O — the caller takes messages and writes them to the socket |
 
+## A first echo server
+
+A server that sends back each text message. With `cargo rattle` installed, take the source of `ws`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/ws
+cargo rattle add --path ../rattle/stack/server
+cargo rattle add --path ../rattle/stack/http
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use http::{response::Response, router::Router};
+use server::{serve, Call, Handler};
+use ws::{blocking::Socket, connection::Connection, decode::{Limits, Message}, handshake::{accept, Refusal}};
+
+#[unconfined]
+fn main() -> std::io::Result<()> {
+    let page = |_: &Call| Response::text(200, "open the browser's console here");
+    let echo = |call: &Call| match accept(call.request, &[]) {
+        // A browser sends the page's origin. Without this check any web page could connect.
+        Ok(handshake) if !handshake.origin_is_one_of(&["http://127.0.0.1:8080"]) => Refusal::Forbidden.response(),
+        Ok(handshake) => handshake.response().switching(|stream, early| {
+            let mut socket = Socket::new(stream, Connection::server(Limits::new(1 << 16)), early);
+            while let Ok(Some(Message::Text(text))) = socket.recv() {
+                if socket.send_text(&text).is_err() {
+                    break;
+                }
+            }
+        }),
+        Err(_) => Response::text(400, "not a websocket"),
+    };
+    let router = Router::new()
+        .route("GET", "/", Box::new(page) as Handler)
+        .route("GET", "/echo", Box::new(echo) as Handler);
+    serve(std::net::TcpListener::bind("127.0.0.1:8080")?, router)
+}
+```
+
+```sh
+cargo rattle run  # then open http://127.0.0.1:8080/ in a browser
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+In that page's console: `s = new WebSocket("ws://127.0.0.1:8080/echo"); s.onmessage = e => console.log(e.data)`, then `s.send("hi")`. It logs `hi`.
+
+## More
+
 ```rust
 let handshake = ws::handshake::accept(&request, &["chat"])?;      // else send `Refusal::response()`
 if !handshake.origin_is_one_of(&["https://app.example.com"]) {     // see "Origin" below
@@ -53,7 +105,7 @@ Lists (`Connection`, `Upgrade`, `Sec-WebSocket-Protocol`) may be split over seve
 |---|---|
 | A reserved bit or opcode; a client frame not masked or a server frame masked; a length not in its shortest form or with its top bit set; a control frame over 125 bytes or without FIN; a continuation with nothing to continue; a new message inside an unfinished one; a close body of one byte or with a code that may not be on the wire (0 to 999, 1004 to 1006, 1015 and up to 2999, 5000 and up); any byte after a close | 1002 |
 | Text, or a close reason, that is not UTF-8, found at the first byte that cannot be valid, across fragment borders | 1007 |
-| A frame over `Limits::max_frame`; a message over `Limits::max_message` — with `permessage-deflate`, a compressed payload over `max_frame` in total when a fragment's header is read, or a decompressed message over `max_message` at the last fragment | 1009 |
+| A frame over `Limits::max_frame`; a message over `Limits::max_message` — with `permessage-deflate`, a compressed payload over `max_frame` in total when a fragment's header is read, or a decompressed message over `max_message` at the last fragment; a message in more than `decode::MAX_FRAGMENTS` (131,072) data frames, empty ones included | 1009 |
 
 The decoder never holds more than `max_message` bytes of a message, one control payload (125) and a header (14), whatever the peer sends and however the bytes are split. With `permessage-deflate` on, the compressed payload of a message is held until its last fragment (bounded by `max_frame` in total), and finishing the message holds the compressed bytes together with the decompressed output of up to `max_message` bytes. Control frames may come between the fragments of a message. `CloseCode` holds 1000 to 1003, 1007 to 1014 (the IANA registry adds 1012 to 1014) and 3000 to 4999, so neither side of this crate can write a 1005, a 1006 or a 1015.
 
@@ -88,11 +140,41 @@ match accept(call.request, &[]) {
 }
 ```
 
-`recv` gives data messages in order and answers what is owed on the way: a pong for each ping, the close that ends the handshake. It gives `None` once the peer's close is answered. A fault of the peer sends its close frame once and is an `InvalidData` error; a stream that ends before a close is `UnexpectedEof`. `close` sends ours and reads until the peer's, dropping messages that come in between (section 7.1.2). Timeouts are the stream's own: set them on `get_ref()`. After a write that failed, every later send is an error. The stream that `switching` hands over is a `Box<dyn http::response::Wire>`, so the same code serves `ws://` and, with the `https` crate, `wss://`.
+`recv` gives data messages in order and answers what is owed on the way: a pong for each ping, the close that ends the handshake. It gives `None` once the peer's close is answered, or if the answer can't be written (the peer is gone, say); which code and reason that close carried is not told. A fault of the peer sends its close frame once and is an `InvalidData` error; a stream that ends before a close is `UnexpectedEof`. `close` sends ours and reads until the peer's, dropping messages that come in between (section 7.1.2), at most `blocking::CLOSE_MAX_BYTES` (64 MiB) or `CLOSE_MAX_FRAMES` (1,048,576) frames: a peer that sends more is an `InvalidData` error, and nothing more is read. Timeouts are the stream's own: set them on `get_ref()`. After a write that failed, every later send is an error. The stream that `switching` hands over is a `Box<dyn http::response::Wire>`, so the same code serves `ws://` and, with the `https` crate, `wss://`.
+
+### A socket that also gets messages from elsewhere
+
+The stream that a server hands over cannot be split between a thread that reads and one that writes, and `recv` waits. So a handler that also has to send what comes from the hub, or to stop when the server does, gives the stream a short read timeout and takes turns. A `recv` that timed out loses nothing: the next one goes on where it was, also in the middle of a frame.
+
+```rust
+use std::io::ErrorKind;
+use ws::close::CloseCode;
+
+stream.set_read_timeout(Some(Duration::from_millis(50)))?;
+let mut socket = Socket::new(stream, Connection::server(Limits::new(4096)), early);
+while !stopper.is_stopping() && !subscriber.is_dropped() {
+    while let Some(Message::Text(text)) = subscriber.take() {
+        socket.send_text(&text)?;
+    }
+    match socket.recv() {
+        Ok(Some(Message::Text(text))) => { let _ = hub.publish("chat", Message::Text(text)); }
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(()),
+        // The timeout, as Unix and as Windows name it.
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+        Err(e) => return Err(e),
+    }
+}
+// `close` waits for the peer's answer, with the stream's timeout: give it one that a slow line meets.
+socket.get_ref().set_read_timeout(Some(Duration::from_secs(5)))?;
+socket.close(CloseCode::GOING_AWAY, "the server stops")
+```
+
+A server that stops waits for switched connections until its deadline and then cuts them. To close them properly, the handler holds a clone of [`Server::stopper`](../server/README.md#stopping-cleanly), here `stopper`, and looks at it in the loop.
 
 ## `permessage-deflate`
 
-RFC 7692 compression is available on purpose, off unless the caller asks for it. The `compress` crate has no streaming state, so context takeover is not possible: every negotiation asks for no context takeover in both directions, `server_no_context_takeover` and `client_no_context_takeover` (RFC 7692 section 7.1). A compressed payload is read as RFC 7692 section 7.2 gives it, a raw DEFLATE stream flushed with a sync flush whose trailing `00 00 ff ff` the receiver appends back, and also in the other form of section 7.2.3.4, a stream with its final block set and one zero octet after it. The encoder writes that second form, since `compress` has no streaming or bit-level access. On the server, `accept_deflate` negotiates it when one `permessage-deflate` offer in the client's list is acceptable: it uses only the four parameters of the RFC, none twice, none with a bad value, and `server_max_window_bits` only as 15, since the compressor always looks back the whole 32 KiB. The offers of one extension are alternatives, so the first acceptable one is taken and the others are passed over (RFC 7692 section 7.1.3). The offer need not carry the two flags, which a server may add (sections 7.1.1.1 and 7.1.1.2), so the offers of Chrome and Firefox, `permessage-deflate; client_max_window_bits` and plain `permessage-deflate`, are accepted; a `client_max_window_bits` hint is ignored. The answer carries `Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover`, and `Handshake::deflate` says whether it was negotiated. On the client, `Opening::with_deflate` offers the same pair. A server may decline it: `check` still succeeds, and `agreed_deflate` says whether to use `Connection::client_deflate` or `Connection::client`. An answer that agrees to anything else than the pair is refused, except a `server_max_window_bits` from 8 to 15, which a server may add unasked (section 7.1.2.1) and which the decoder can read at any size up to 32 KiB; an unasked `client_max_window_bits` is still refused.
+RFC 7692 compression is available on purpose, off unless the caller asks for it. The `compress` crate has no streaming state, so context takeover is not possible: every negotiation asks for no context takeover in both directions, `server_no_context_takeover` and `client_no_context_takeover` (RFC 7692 section 7.1). A compressed payload is read as RFC 7692 section 7.2 gives it, a raw DEFLATE stream flushed with a sync flush whose trailing `00 00 ff ff` the receiver appends back, and also in the other form of section 7.2.3.4, a stream with its final block set and one zero octet after it. The encoder writes the first form (section 7.2.1) and no final block: a final block is allowed, but Node's client keeps one inflater for the connection and reads every message after one as empty. On the server, `accept_deflate` negotiates it when one `permessage-deflate` offer in the client's list is acceptable: it uses only the four parameters of the RFC, none twice, none with a bad value, and `server_max_window_bits` only as 15, since the compressor always looks back the whole 32 KiB. The offers of one extension are alternatives, so the first acceptable one is taken and the others are passed over (RFC 7692 section 7.1.3). The offer need not carry the two flags, which a server may add (sections 7.1.1.1 and 7.1.1.2), so the offers of Chrome and Firefox, `permessage-deflate; client_max_window_bits` and plain `permessage-deflate`, are accepted; a `client_max_window_bits` hint is ignored. The answer carries `Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover`, and `Handshake::deflate` says whether it was negotiated. On the client, `Opening::with_deflate` offers the same pair. A server may decline it: `check` still succeeds, and `agreed_deflate` says whether to use `Connection::client_deflate` or `Connection::client`. An answer that agrees to anything else than the pair is refused, except a `server_max_window_bits` from 8 to 15, which a server may add unasked (section 7.1.2.1) and which the decoder can read at any size up to 32 KiB; an unasked `client_max_window_bits` is still refused.
 
 With the extension on, `Decoder::new_deflate` accepts RSV1 on the first frame of a data message and decompresses the reassembled payload before the event is given; RSV1 on a control or continuation frame, or when the extension was not negotiated, is a protocol error (1002). `Encoder::deflate` compresses each data message and sets RSV1 on its frame. The `Limits::max_message` size limit applies after decompression: a small compressed payload may expand to a message over the limit, and is refused with 1009 (the compressed payload of a fragmented message is bounded by `max_frame` in total, a memory bound). A payload that does not inflate is a protocol error (1002).
 
@@ -110,7 +192,7 @@ let subscriber = hub.join("chat")?;                 // a bounded queue of 32 mes
 subscriber.join("news")?;                           // the same subscriber, in another room
 // In whichever thread publishes:
 hub.publish("chat", Message::Text("hello".into()))?;
-// In the connection's writer thread; `take` is the same without waiting:
+// In a thread that only writes; `take` is the same without waiting:
 while let Some(message) = subscriber.wait(Duration::from_secs(30)) {
     write_to_socket(&message);
 }
@@ -127,7 +209,7 @@ Publishing never blocks and never waits for a slow subscriber: when a subscriber
 
 - No other extension: no fragmentation or multiplexing extensions. RSV2 and RSV3 are always an error; RSV1 is an error unless `permessage-deflate` was negotiated.
 - No randomness: a client's handshake nonce and mask keys come from its caller. Keys a payload's author can predict let a hostile page poison a proxy's cache (section 10.3), so take them from a source of entropy.
-- No clock: pings on a timer, a peer that never answers our close, and a handshake or read timeout are the caller's. The RFC asks for a TCP close after the closing handshake (section 7.1.1); the caller does it.
+- No clock: pings on a timer, a handshake or read timeout, and the time that a peer takes to answer our close are the caller's. `close` stops after a fixed amount of bytes and frames, not after a time: a peer that sends very little, very slowly, and no close can still hold it, also where a read timeout is set. The RFC asks for a TCP close after the closing handshake (section 7.1.1); the caller does it.
 - No streaming of a message to the application: a message is held until its last fragment (up to `max_message`). A streaming API would return pieces of a message instead of the whole.
 - No HTTP/2 (RFC 8441).
 - No TLS in this crate. For `wss://`, serve with the [`https`](../https/README.md) crate, or connect with `websocket::connect_secure` of the [`client`](../client/README.md) crate.
@@ -141,3 +223,18 @@ The tests in `src/tests/` check each claim in the modules' docs. The RFC's own e
 ```sh
 stack/test.sh ws
 ```
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh frame 1200   # or encode; from this folder
+```
+
+Two libFuzzer targets, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `frame` | any bytes as the frames of a client or of a server, with and without `permessage-deflate` | a stream cut into any pieces gives the same events; what the decoder holds stays within the message limit and one control payload; each event written by the other end's encoder reads back as itself |
+| `encode` | any bytes as messages and control frames | a message written in one frame or in fragments is read as one message, in any split; a control payload over 125 bytes and a close reason over 123 are refused; nothing follows a close frame |
+
+**First run:** AlxcBTW, on Linux at `8e5bb81b4` with clang 21, ten minutes each on one core: `frame` 2,036,967 inputs, `encode` 5,343,911 inputs, nothing found.

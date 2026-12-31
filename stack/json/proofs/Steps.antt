@@ -1,0 +1,50 @@
+-- How the automaton moves over the bytes that the code reads by their places.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next, is_nil
+from native.Bool use eqb
+from Rattle.scan.specs.Machine use Cfg, Mode, final, hexes, is_hex, run, starts, step
+from native.List use drop, get_elem?, length, length-drop, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], reverse, reverse-append, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub at_step : (s : List ℕ) (i b : ℕ) (m : Mode) (k : List Bool) → get_elem? s i ≡ Some b
+    → run (drop i s) (m, k) ≡ run (drop (i + 1) s) (step m k b)
+at_step s i b m k found = ap (λ l. run l (m, k)) (drop_next s i found)
+
+pub at_cfg : (s : List ℕ) (i b : ℕ) (c : Cfg) → get_elem? s i ≡ Some b → run (drop i s) c ≡ run (drop (i + 1) s) (step c.0 c.1 b)
+at_cfg s i b c found = ap (λ l. run l c) (drop_next s i found)
+
+pub drop_past : (s : List ℕ) (i : ℕ) → length s ≤ i → drop i s ≡ []
+drop_past s i past = is_nil (drop i s) (length-drop i s ∙ omega)
+
+pub at_end : (s : List ℕ) (i : ℕ) (m : Mode) (k : List Bool) → length s ≤ i → run (drop i s) (m, k) ≡ final m k
+at_end s i m k past = ap (λ l. run l (m, k)) (drop_past s i past)
+
+-- A test before an answer does not make `false` true.
+pub gate : (t x : Bool) → x ≡ false → cond t x false ≡ false
+gate true _ h = h
+gate false _ _ = refl
+
+pub hexes_short : (n : ℕ) (l : List ℕ) → length l < n → hexes n l ≡ false
+hexes_short zero _ h = absurd omega
+hexes_short (suc n) [] _ = refl
+hexes_short (suc n) (b ∷ rest) h = gate (is_hex b) (hexes n rest) (hexes_short n rest (omega h))
+
+pub starts_short : (w l : List ℕ) → length l < length w → starts w l ≡ false
+starts_short [] _ h = absurd omega
+starts_short (_ ∷ _) [] _ = refl
+starts_short (a ∷ word) (b ∷ rest) h = gate (eqb b a) (starts word rest) (starts_short word rest (omega h))
+
+pub last_split : (xs : List Bool) (n : ℕ) (t : Bool) → length xs ≡ suc n → get_elem? xs n ≡ Some t → take n xs ++ [ t ] ≡ xs
+last_split [] _ _ long _ = absurd (omega long)
+last_split (x ∷ rest) zero t long found = go rest (omega long) ∙ refl
+  where
+    go : (r : List Bool) → length r ≡ 0 → t ∷ [] ≡ x ∷ r
+    go [] _ = ap (λ y. y ∷ []) (cc found)
+    go (_ ∷ _) off = absurd (omega off)
+last_split (x ∷ rest) (suc n) t long found = ap (λ l. x ∷ l) (last_split rest n t (omega long) found)
+
+pub top_of : (xs : List Bool) (n : ℕ) (t : Bool) → length xs ≡ suc n → get_elem? xs n ≡ Some t → reverse xs ≡ t ∷ reverse (take n xs)
+top_of xs n t long found = ap reverse (sym (last_split xs n t long found)) ∙ reverse-append (take n xs) [ t ]

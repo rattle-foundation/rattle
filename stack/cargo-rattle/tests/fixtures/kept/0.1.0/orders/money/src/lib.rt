@@ -1,0 +1,32 @@
+//! Amounts in cents, in plain Rattle: each function says what it needs and what it gives.
+
+/// An amount of money.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Cents(pub u32);
+
+/// The price of `count` pieces.
+#[total]
+pub fn times(price: u32, count: u32) -> u32
+    requires { price * count < 4294967296 }
+    ensures { result ≡ price * count }
+{
+    price * count
+}
+
+/// The larger of two amounts.
+#[total]
+pub fn larger(a: u32, b: u32) -> u32
+    ensures { result >= a }
+    ensures { result >= b }
+{
+    if a < b { b } else { a }
+}
+
+/// The sum of a list, or `None` if it does not fit.
+pub fn sum(list: &[u32]) -> Option<u32> {
+    let mut total: u32 = 0;
+    for amount in list.iter() {
+        total = total.checked_add(*amount)?;
+    }
+    Some(total)
+}

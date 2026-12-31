@@ -322,3 +322,16 @@ impl Drop for Bridge {
         }
     }
 }
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Unmounted => f.write_str("the element is gone"),
+            Failure::Dropped => f.write_str("the renderer did not answer"),
+            Failure::Unsupported => f.write_str("this renderer or element cannot do that"),
+            Failure::Host(why) => write!(f, "the platform refused: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}

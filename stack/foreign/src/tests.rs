@@ -1,4 +1,4 @@
-//! Tests of `foreign`. Each module is for one system, so its tests run only there: `prng` on Windows
+//! Tests of `foreign`. Each module is for one system, so its tests run only there: `prng` and `file` on Windows
 //! (`stack\test.ps1 foreign`), `webview` on macOS. On any other system the crate is empty.
 
 #[cfg(target_os = "macos")]
@@ -38,7 +38,7 @@ mod webview {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use crate::platform::{Media, ask_media, badge, declared, media_status};
+    use crate::platform::{Media, answer, ask_media, badge, declared, media_status};
 
     /// This test program is not in an app, so it has no `Info.plist`; `stack/ui-desktop/native.py` has one.
     #[test]
@@ -50,9 +50,39 @@ mod platform {
         }
     }
 
+    /// `ask_media` gets this far only in an app with a reason, so the class of its block is looked up here.
+    #[test]
+    fn macos_has_the_class_of_the_block_and_it_is_looked_up_once() {
+        let first = answer().expect("the class of a block");
+        assert!(std::ptr::eq(first, answer().unwrap()));
+    }
+
     #[test]
     fn the_dock_icon_is_left_alone_without_a_window() {
         assert_eq!(badge("3"), None);
+    }
+}
+
+#[cfg(windows)]
+mod file {
+    use crate::file::path;
+    use std::fs;
+
+    /// Its folder has a name of 200 characters three times, so that the path does not fit in the first buffer.
+    #[test]
+    fn the_path_of_an_open_file_is_where_it_is_now() {
+        let top = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("foreign-file-{}", std::process::id()));
+        let deep = (0..3).fold(top.clone(), |folder, _| folder.join("n".repeat(200)));
+        fs::create_dir_all(&deep).unwrap();
+        for folder in [&top, &deep] {
+            let (before, after) = (folder.join("before.txt"), folder.join("after.txt"));
+            fs::write(&before, b"page").unwrap();
+            let file = fs::File::open(&before).unwrap();
+            assert_eq!(path(&file).unwrap().unwrap(), fs::canonicalize(&before).unwrap());
+            fs::rename(&before, &after).unwrap();
+            assert_eq!(path(&file).unwrap().unwrap(), after);
+        }
+        fs::remove_dir_all(&top).unwrap();
     }
 }
 
@@ -96,4 +126,15 @@ mod prng {
         let ones: u64 = tail.iter().map(|b| u64::from(b.count_ones())).sum();
         assert!(ones.abs_diff(4_194_304) < 8_700, "{ones} one bits in a MiB");
     }
+}
+
+#[test]
+fn what_rattle_gets_for_files_has_the_same_functions() {
+    let names = |text: &str| {
+        let public = text.lines().filter_map(|line| line.strip_prefix("pub fn "));
+        let mut names: Vec<String> = public.map(|rest| rest.split('(').next().unwrap_or(rest).to_string()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(include_str!("files_none.rs")), names(include_str!("files.rs")));
 }

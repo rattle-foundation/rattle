@@ -5,6 +5,9 @@
 
     python3 tools/ci/manual_tests.py check [--root rattle] [--bazel bazel]
 
+A `select` in this workspace must name a local `config_setting` or `//conditions:default`. The query that decides whether
+a test always builds a crate can see an edge to a setting. A direct platform constraint looks like an ordinary dependency.
+
 `bazel test //...` skips a target with `manual`, so a test that is marked so is run by nobody unless a pattern names it. The whole
 run takes `//compiler:proved`, `//compiler:verdicts` and `//...`; the first two reach the theorem tests and the verdicts, which are
 `manual` on purpose. Every other `manual` test is in `rattle/tests/manual-tests.txt` with the reason and a word: `run` (the whole run
@@ -15,8 +18,10 @@ forgotten without a word, and the file cannot go stale.
 `bazel query` builds nothing. Standard library only.
 """
 import argparse
+import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 LIST = "tests/manual-tests.txt"
@@ -61,6 +66,44 @@ def check(root, query=bazel_query, bazel="bazel"):
     return problems
 
 
+def select_problems(lines):
+    """Read the rules after macro expansion. Only a key matters, not a constraint used as an attribute value."""
+    settings = {"//conditions:default"}
+    uses = set()
+    seen = False
+    for line in lines:
+        rule = json.loads(line)["rule"]
+        seen = True
+        if rule["ruleClass"] == "config_setting":
+            settings.add(rule["name"])
+        for attr in rule.get("attribute", ()):
+            if attr["type"] == "SELECTOR_LIST":
+                for part in attr["selectorList"]["elements"]:
+                    for entry in part["entries"]:
+                        uses.add((entry["label"], rule["name"], attr["name"]))
+    if not seen:
+        raise RuntimeError("bazel named no rules when checking select keys")
+    problems = []
+    for key, target, attr in sorted(uses):
+        if key in settings:
+            continue
+        problems.append(f"{target}, {attr}: select key {key} is not a config_setting in this workspace; "
+                        "wrap a platform constraint in config_setting(constraint_values = [...])")
+    return problems
+
+
+def check_selects(root, bazel):
+    # The full answer is tens of MB. Read one rule at a time, only after the query succeeded.
+    with tempfile.TemporaryFile() as rules:
+        done = subprocess.run([bazel, "query", 'kind(" rule$", //...)', "--noshow_progress", "--output=streamed_jsonproto",
+                               "--noproto:flatten_selects", "--noproto:default_values", "--noproto:rule_inputs_and_outputs"],
+                              cwd=root, stdout=rules, stderr=subprocess.PIPE, text=True)
+        if done.returncode:
+            raise RuntimeError(f"bazel query for select keys failed in {root} (exit {done.returncode}): {done.stderr[-600:]}")
+        rules.seek(0)
+        return select_problems(rules)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("command", choices=["check"])
@@ -68,6 +111,7 @@ def main(argv):
     ap.add_argument("--bazel", default="bazel")
     args = ap.parse_args(argv)
     problems = check(args.root, bazel=args.bazel)
+    problems.extend(check_selects(args.root, args.bazel))
     for p in problems:
         print(p)
     print(f"manual-tests: {'ok' if not problems else str(len(problems)) + ' problem(s)'}")

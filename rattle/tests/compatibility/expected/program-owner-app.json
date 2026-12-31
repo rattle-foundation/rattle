@@ -1,0 +1,46 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "app": {
+   "app": [
+    "Triangle-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "count_sides",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Drop-for-Polygon-drop",
+    "impl-Shape-for-Polygon-sides",
+    "impl-Shape-for-Triangle-sides",
+    "main"
+   ],
+   "pointer": [
+    "Owner-impl-Drop-drop",
+    "hide",
+    "impl-DerefUnsized-a-for-OwnerDyn-D-deref",
+    "impl-Drop-for-OwnerDyn-D-drop",
+    "impl-FromSized-Owner-T-for-OwnerDyn-D-from_sized",
+    "impl-Owner-T-new",
+    "lend"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`pointer`, `app`"
+ ],
+ "proved_run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "935e35e3f4315bf2c6fa920d8f46af23833fd9cfe039216ddec0c2b955e8b522"
+}

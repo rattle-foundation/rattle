@@ -259,20 +259,14 @@ impl Duration {
         let month = index.rem_euclid(12) as u32 + 1;
         let day = date.day().min(days_in_month(year, month));
         let date = Date::new(year, month, day)?;
-        // `days_from_civil` stays inside an `i64` exactly while the day
-        // count is in the range the guard below keeps the result in, so
-        // refuse dates outside it before asking for their day count.
-        if date < Date::from_days(i64::MIN) || date > Date::from_days(i64::MAX - 719_468) {
+        // The clamped date must have a day count of its own.
+        if date < Date::from_days(i64::MIN) || date > Date::from_days(i64::MAX) {
             return None;
         }
         let days = (self.weeks as i128) * 7 + self.days as i128;
         let days = if self.negative { -days } else { days };
-        // `civil_from_days` adds 719 468 to the day count, so keep clear of the top.
         let target = (date.days() as i128) + days;
-        if target > i64::MAX as i128 - 719_468 || target < i64::MIN as i128 {
-            return None;
-        }
-        Some(Date::from_days(target as i64))
+        Some(Date::from_days(i64::try_from(target).ok()?))
     }
 }
 

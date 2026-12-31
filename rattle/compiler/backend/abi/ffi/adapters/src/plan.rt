@@ -24,7 +24,7 @@
 //! | A result of 1, 2, 4 or 8 bytes | `rax`, or `xmm0` for a float |
 //! | Any other result | Its address, as a first argument and in `rax` |
 
-use crate::classes::{Class, Value};
+use crate::classes::{Class, Value, is_wide_integer};
 use foreign::{Abi, Crossing, Role};
 use layout::{Concrete, Environment, Types};
 use mir::{Generics, Ty};
@@ -151,10 +151,16 @@ fn values(types: &mut Types<'_>, crossing: &Crossing) -> Option<(Vec<Value>, Val
         };
         parameters.push(value);
     }
-    Some((
-        parameters,
-        Value::of(types, environment.resolve(header.result).ok()?)?,
-    ))
+    let result = environment.resolve(header.result).ok()?;
+    let returned = Value::of(types, result)?;
+    // C gives back a 128-bit integer of Microsoft's convention in a vector register, which no adapter reads or
+    // writes. The front end refuses it, but not in an `extern "C"` import, which a link for Windows makes `win64`.
+    if let Abi::Win64 = crossing.abi()
+        && is_wide_integer(types, result)?
+    {
+        return None;
+    }
+    Some((parameters, returned))
 }
 
 #[partial]

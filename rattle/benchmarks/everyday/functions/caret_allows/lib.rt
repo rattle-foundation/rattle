@@ -1,0 +1,33 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Checks a dependency's version against a caret requirement such as ^1.2.3.
+///
+/// The contract in words: both versions have three numbers (major, minor, patch). The candidate must be at least
+/// the base version, with the same major. If the major is zero, the minor must match too. If both are zero, only
+/// the exact base version is allowed, even for 0.0.0.
+#[total]
+pub fn caret_allows(base: (u32, u32, u32), candidate: (u32, u32, u32)) -> bool
+    ensures major { candidate.0 ≢ base.0 → result ≡ false }
+    ensures stable {
+        0 < base.0 → candidate.0 ≡ base.0
+            → (result ≡ true ↔ ((base.1 < candidate.1) ⊎ ((base.1 ≡ candidate.1) × (base.2 ≤ candidate.2))))
+    }
+    ensures initial {
+        base.0 ≡ 0 → candidate.0 ≡ 0 → 0 < base.1
+            → (result ≡ true ↔ ((base.1 ≡ candidate.1) × (base.2 ≤ candidate.2)))
+    }
+    ensures exact { base.0 ≡ 0 → base.1 ≡ 0 → (result ≡ true ↔ candidate ≡ base) }
+{
+    if candidate.0 != base.0 {
+        return false;
+    }
+    if candidate.1 != base.1 {
+        return base.0 != 0 && candidate.1 > base.1;
+    }
+    if base.0 == 0 && base.1 == 0 {
+        candidate.2 == base.2
+    } else {
+        candidate.2 >= base.2
+    }
+}

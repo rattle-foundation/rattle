@@ -68,11 +68,15 @@ import shlex
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# The image of every container, named by its digest, so that a tag that moves changes nothing here
+# (python:3.13-bookworm of 26 Dec 2026).
+IMAGE = "python@sha256:13fd93ea124518ab0c504b2eabd13e11d22706a958c82c0091b0399f22c2f82f"
 FOUNDATION = "https://github.com/rattle-foundation/rattle.git"
 # Bazelisk, pinned by hash: it fetches the Bazel version that a project names.
 BAZELISK = ("https://github.com/bazelbuild/bazelisk/releases/download/v1.28.0/bazelisk-linux-amd64",
@@ -107,8 +111,12 @@ def bazel_version(text):
     return version
 
 
-# Runs inside the build container (no network). Prints one line `@@RUN@@ key=value ...`.
+# Runs inside the build container (no network). Prints one line `@@RUN@@ word key=value ...`, where the word is the one
+# line of its input: new for each run, held in a variable of this shell that no program of the build gets, so that a
+# line that the build writes itself is not taken for it.
 BUILD = r"""
+read -r word || exit 3
+exec < /dev/null
 cd /w/$NAME || exit 3
 mkdir -p /o/home
 ( m=0; while sleep 2; do s=$(ps -eo rss= | awk '{s+=$1} END{print s+0}'); [ "$s" -gt "$m" ] && { m=$s; echo $m > /tmp/peak; }; done ) &
@@ -131,7 +139,9 @@ if [ $rc = 0 ]; then
     if [ -n "$whole" ]; then touch /p/complete; else rm -rf /p/files; fi
   fi
 fi
-echo "@@RUN@@ rc=$rc t0=$t0 t1=$t1 peak=$(cat /tmp/peak 2>/dev/null || echo 0)"
+# /tmp/peak is in the reach of the build: digits only, or it could add a second rc= to the line
+peak=$(tr -dc 0-9 2>/dev/null </tmp/peak | head -c 15)
+echo "@@RUN@@ $word rc=$rc t0=$t0 t1=$t1 peak=${peak:-0}"
 [ $rc = 0 ] || { echo "@@LOG@@"; tail -c 16384 /tmp/log | tail -n 25; }
 """
 
@@ -228,8 +238,8 @@ def validate(doc):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", p["name"]) or p["name"] in names:
             raise ValueError(f"{p['name']}: the name must be lower case, plain and unique")
         names.add(p["name"])
-        if not re.fullmatch(r"[0-9a-f]{40}", p["commit"]):
-            raise ValueError(f"{p['name']}: commit must be 40 hex digits, not a branch")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", p["commit"]):
+            raise ValueError(f"{p['name']}: commit must be 40 hex digits (64 in a repository with SHA-256 names), not a branch")
         if not ADDRESS.fullmatch(p["address"]):
             raise ValueError(f"{p['name']}: address must be a plain https address of a repository")
         if not p["targets"]:
@@ -240,6 +250,11 @@ def validate(doc):
             if not isinstance(target, list) or not target or not all(re.fullmatch(r"//[A-Za-z0-9_/.-]*:?[A-Za-z0-9_.+-]*", t) for t in target):
                 raise ValueError(f"{p['name']}: {target} has to be a list of Bazel labels")
     return doc["projects"]
+
+
+def git_init(commit):
+    """The arguments of git that make an empty repository which can hold COMMIT: a name of 64 digits is a SHA-256 one."""
+    return "init -q --object-format=sha256 ." if len(commit) == 64 else "init -q ."
 
 
 def build_info_commit(text):
@@ -257,12 +272,12 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def run_line(output):
-    """Reads the `@@RUN@@` line of a build container: a dict with rc, seconds, peak and the log tail."""
-    line = next((l for l in output.splitlines() if l.startswith("@@RUN@@")), None)
+def run_line(output, word):
+    """Reads the `@@RUN@@` line with this word of a build container: a dict with rc, seconds, peak and the log tail."""
+    line = next((l for l in output.splitlines() if l.startswith(f"@@RUN@@ {word} ")), None)
     if line is None:
         return {"rc": 125, "seconds": 0.0, "peak": 0, "size": None, "sum": None, "log": output[-1500:]}
-    kv = dict(w.split("=", 1) for w in line.split()[1:] if "=" in w)
+    kv = dict(w.split("=", 1) for w in line.split()[2:] if "=" in w)
     log = output.split("@@LOG@@\n", 1)[1][-1500:] if "@@LOG@@" in output else ""
     return {"rc": int(kv.get("rc", 125)), "seconds": round(float(kv["t1"]) - float(kv["t0"]), 1),
             "peak": int(kv.get("peak") or 0) * 1024, "size": None, "sum": None, "log": log}
@@ -488,7 +503,7 @@ def main(argv):
     ap.add_argument("--out", default="results.jsonl")
     ap.add_argument("--only", action="append", help="only this project (repeat for more)")
     ap.add_argument("--docker", default="docker", help='the docker command, for example "docker -H ssh://host" (a command that starts with ssh is refused)')
-    ap.add_argument("--image", default="python:3.13-bookworm", help="the image of every container (needs git, gcc, python3)")
+    ap.add_argument("--image", default=IMAGE, help="the image of every container (needs git, gcc, python3)")
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--memory", default="12g")
     ap.add_argument("--table", metavar="RESULTS", help="print the Markdown table of a results file and stop")
@@ -556,7 +571,7 @@ def main(argv):
                             d.volume(x)
                             made.append(x)
                         d.box([(vol[i]["w"], "/w", False)],
-                              f"mkdir -p /w/{n} && cd /w/{n} && {git} init -q . && {git} remote add origin {shlex.quote(p['address'])} && "
+                              f"mkdir -p /w/{n} && cd /w/{n} && {git} {git_init(p['commit'])} && {git} remote add origin {shlex.quote(p['address'])} && "
                               f"{git} fetch -q --depth 1 origin {p['commit']} && {git} checkout -q FETCH_HEAD && rm -rf .git .bazeliskrc && {link}",
                               network=True)
                         if ti == 0 and i == 1:
@@ -581,7 +596,11 @@ def main(argv):
                         args = " ".join(filter(None, [module_flag(p), *target]))
                         d.box(mounts, f'mkdir -p /o/home && cd /w/{n} && bazel --output_user_root=/o/run fetch {args} '
                                       "--repository_cache=/c/repo 2>&1 | tail -3", network=True, env=bazel_env, check=False)
-                        run = run_line(d.box(mounts, BUILD, env=env, limits=True, check=False))
+                        word = uuid.uuid4().hex
+                        with tempfile.TemporaryFile() as said_first:
+                            said_first.write(f"{word}\n".encode())
+                            said_first.seek(0)
+                            run = run_line(d.box(mounts, BUILD, env=env, limits=True, check=False, stdin=said_first), word)
                         said = d.box([(vol[i]["p"], "/p", True), (v["b"], "/b", True)], HASH, limits=True, check=False,
                                      argv=(str(MAX_PRODUCT), str(MAX_PRODUCT_FILES)), seconds=READ_SECONDS)
                         files, bazel = hashes(said)

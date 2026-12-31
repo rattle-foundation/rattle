@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Changes which layers of a drawing are visible and reports which ones need redrawing.
+///
+/// The contract in words: one bit stands for each of eight layers. For the bits selected by the mask, take the
+/// new visibility from the corresponding bits of `show`. Keep all other bits. The answer has a one exactly where
+/// visibility changed. An empty mask changes nothing.
+#[total]
+pub fn edit_layers(visible: &mut u8, mask: u8, show: u8) -> u8
+    ensures selected { bit_and visible.new mask ≡ bit_and show mask }
+    ensures kept { bit_and visible.new (255 - mask) ≡ bit_and visible.old (255 - mask) }
+    ensures changed { result ≡ bit_xor visible.old visible.new }
+{
+    let before = *visible;
+    *visible = (before & !mask) | (show & mask);
+    before ^ *visible
+}

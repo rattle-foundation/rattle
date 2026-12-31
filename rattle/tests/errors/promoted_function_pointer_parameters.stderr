@@ -1,0 +1,71 @@
+error[short-lived-value]: a borrowed value doesn't live long enough
+  --> promoted_function_pointer_parameters.rs:51:12
+   |
+51 |     &[greet]
+   |            ^
+
+error[short-lived-value]: a borrowed value doesn't live long enough
+  --> promoted_function_pointer_parameters.rs:55:14
+   |
+55 |     &[greeter]
+   |              ^
+
+error[short-lived-value]: a borrowed value doesn't live long enough
+  --> promoted_function_pointer_parameters.rs:59:14
+   |
+59 |     &[measure]
+   |              ^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> promoted_function_pointer_parameters.rs:65:41
+   |
+65 | fn bad_table<'a>() -> &'a [fn(&'a str)] {
+   |                                         ^
+
+error[short-lived-value]: a borrowed value doesn't live long enough
+  --> promoted_function_pointer_parameters.rs:66:18
+   |
+66 |     &[only_static]
+   |                  ^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> promoted_function_pointer_parameters.rs:70:9
+   |
+70 |     let takes: &[fn(&'a str)] = &[greet];
+   |         ^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> promoted_function_pointer_parameters.rs:76:9
+   |
+76 |     let make: fn() -> Cell<&'a str> = makes[0];
+   |         ^^^^
+
+error[short-lived-value]: a borrowed value doesn't live long enough
+  --> promoted_function_pointer_parameters.rs:78:1
+   |
+78 | }
+   | ^
+note: the borrow is at promoted_function_pointer_parameters.rs:75:56
+   |
+75 |     let makes: &'static [fn() -> Cell<&'static str>] = &[cell];
+   |                                                        ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> promoted_function_pointer_parameters.rs:81:9
+   |
+81 |     let makes: &[fn() -> Sink<'a>] = &[sink];
+   |         ^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> promoted_function_pointer_parameters.rs:86:9
+   |
+86 |     let makes: &[fn() -> Box<dyn Put<&'a str>>] = &[keeper];
+   |         ^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> promoted_function_pointer_parameters.rs:91:9
+   |
+91 |     let makes: &[fn() -> &'a str] = &[name];
+   |         ^^^^^
+
+found 11 errors

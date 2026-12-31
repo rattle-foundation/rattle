@@ -19,8 +19,11 @@ def build(app, output, *, native=False, server=False):
         # Rust embeds source locations in panic messages, even after stripping.
         flags.append(f"--remap-path-prefix={HERE.parent}=stack")
         folders = ["ui", "ui-state", "json", "ui-web"]
+        if native:
+            # On Windows `ui` uses `foreign`; on other systems that crate is empty.
+            folders.insert(0, "foreign")
         if native and server:
-            folders.extend(["http", "http2", "runtime", "server"])
+            folders.extend(["http", "http2", "runtime", "datetime", "server"])
         for folder in folders:
             name = folder.replace("-", "_")
             target = Path(work) / f"lib{name}.rlib"

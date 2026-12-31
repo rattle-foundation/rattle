@@ -1,0 +1,33 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "frugal": {
+   "frugal": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "half",
+    "main"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`frugal`"
+ ],
+ "proved_run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "40ef9938c1b2947110271487fbf67090f0801117c1a0ee266218b97a21ba2231"
+}

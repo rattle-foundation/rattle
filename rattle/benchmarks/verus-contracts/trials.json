@@ -1,0 +1,222 @@
+[
+  {
+    "id": "t01_array_index",
+    "expected_right": "proved",
+    "module": "slice",
+    "item": "<[T; N] as Index<usize>>::index",
+    "origin": "Verus slice.rs #37 (missing)",
+    "rattle_location": "rattle/library/core/src/array/traits.rt:108-115",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body (`slice::checked_index(self, index)`) directly into a standalone local `LocalIndex<usize>` trait mirror required by the orphan rule.",
+    "bug_description": "Indexes at 0 instead of `index` (violates `HasAt` for index > 0)"
+  },
+  {
+    "id": "t02_array_index_mut",
+    "expected_right": "proved",
+    "module": "slice",
+    "item": "<[T; N] as IndexMut<usize>>::index_mut",
+    "origin": "Verus slice.rs #38 (missing)",
+    "rattle_location": "rattle/library/core/src/array/traits.rt:117-122",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body (`slice::checked_index_mut(self, index)`) directly into a standalone local `LocalIndexMut<usize>` trait mirror required by the orphan rule.",
+    "bug_description": "Mutably indexes at 0 instead of `index` (violates `HasAt` and `set`)"
+  },
+  {
+    "id": "t03_slice_partial_eq_hetero",
+    "expected_right": "proved",
+    "module": "slice",
+    "item": "<[T] as PartialEq<[U]>>::eq (heterogeneous)",
+    "origin": "Verus slice.rs #40 (verus_stronger)",
+    "rattle_location": "rattle/library/core/src/lang/rust/impls.rt:163-167,215-232",
+    "fidelity": "modelled_standalone",
+    "fidelity_note": "Copies the element-by-element loop of `core::lang::rust::impls::are_equal` against a local `HeteroPartialEq<Rhs>` trait with `ghost eq`, omitting `LoosePartialEq::eq_in_bulk`'s uncontracted bulk fast path.",
+    "bug_description": "Returns true on equal lengths without comparing elements"
+  },
+  {
+    "id": "t04_slice_fill_with",
+    "expected_right": "proved",
+    "module": "slice",
+    "item": "MutSlice::fill_with",
+    "origin": "Audit slice.rs / core/README.md (missing)",
+    "rattle_location": "rattle/library/core/src/slice/moves.rt:129-137",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body (`for item in slice { *item = make(); }`) directly into a standalone free-function wrapper taking `slice: &mut [T]`.",
+    "bug_description": "Does nothing (leaves slice unchanged without calling `make`)"
+  },
+  {
+    "id": "t05_slice_as_mut_array",
+    "expected_right": "proved",
+    "module": "slice",
+    "item": "MutSlice::as_mut_array (with .new write-back)",
+    "origin": "Audit slice.rs / core/README.md (stronger)",
+    "rattle_location": "rattle/library/core/src/slice/arrays.rt:63-72",
+    "fidelity": "modelled_standalone",
+    "fidelity_note": "Calls public `slice::chunk_at_mut(slice, 0)` instead of crate-private `pub(crate) to_mut_array(self)` (`core/src/slice/views.rt:93`), which cannot be called from a downstream crate without rebuilding `core`.",
+    "bug_description": "Always returns None even when slice.len() == N"
+  },
+  {
+    "id": "t06_slice_first_chunk_mut",
+    "expected_right": "proved",
+    "module": "slice",
+    "item": "MutSlice::first_chunk_mut (with .new write-back)",
+    "origin": "Audit slice.rs / core/README.md (stronger)",
+    "rattle_location": "rattle/library/core/src/slice/arrays.rt:74-82",
+    "fidelity": "modelled_standalone",
+    "fidelity_note": "Checks `slice.len() < N` and calls public `slice::chunk_at_mut(slice, 0)` instead of `MutSlice::split_first_chunk_mut`, because `split_first_chunk_mut` delegates to crate-private `to_mut_array` and omits `.new` write-back in its upstream contract.",
+    "bug_description": "Returns last chunk instead of first chunk when slice.len() >= N"
+  },
+  {
+    "id": "t07_slice_is_sorted_by",
+    "expected_right": "proved",
+    "module": "slice",
+    "item": "RefSlice::is_sorted_by (total, removing #[partial])",
+    "origin": "Audit slice.rs / core/src/slice/sortedness.rt (stronger)",
+    "rattle_location": "rattle/library/core/src/slice/sortedness.rt:9-28",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body directly into a standalone free-function wrapper taking `slice: &'a [T]`, with `#[partial]` removed.",
+    "bug_description": "Inverts predicate (`is_in_order` instead of `!is_in_order`)"
+  },
+  {
+    "id": "t08_vec_index",
+    "expected_right": "refused",
+    "module": "Vec",
+    "item": "<Vec<T, A> as Index<usize>>::index",
+    "origin": "Verus vec.rs #14 (verus_stronger)",
+    "rattle_location": "rattle/library/alloc/src/vec/bounds.rt:11-19",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body into a standalone local `LocalIndex<usize>` trait mirror, calling `self.deref()` explicitly (`slice::checked_index(self.deref(), index)`) where `bounds.rt:17` uses implicit deref coercion.",
+    "bug_description": "Indexes at 0 instead of `index`"
+  },
+  {
+    "id": "t09_vec_index_mut",
+    "expected_right": "refused",
+    "module": "Vec",
+    "item": "<Vec<T, A> as IndexMut<usize>>::index_mut",
+    "origin": "Verus vec.rs companion vec_index_mut (verus_stronger)",
+    "rattle_location": "rattle/library/alloc/src/vec/bounds.rt:21-27",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body into a standalone local `LocalIndexMut<usize>` trait mirror, calling `self.deref_mut()` explicitly (`slice::checked_index_mut(self.deref_mut(), index)`) where `bounds.rt:25` uses implicit deref coercion.",
+    "bug_description": "Mutably indexes at 0 instead of `index`"
+  },
+  {
+    "id": "t10_vec_new_in",
+    "expected_right": "refused",
+    "module": "Vec",
+    "item": "Vec::<T, A>::new_in (no-panic, total_if { \u22a4 })",
+    "origin": "Verus vec.rs #4 (verus_stronger)",
+    "rattle_location": "rattle/library/alloc/src/vec.rt:142-147",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body (`Vec::with_capacity_in(0, alloc)`) directly into a standalone free-function wrapper.",
+    "bug_description": "Pushes an element so result is non-empty"
+  },
+  {
+    "id": "t11_vec_as_ref",
+    "expected_right": "proved",
+    "module": "Vec",
+    "item": "<Vec<T, A> as AsSlice<T>>::as_ref",
+    "origin": "Verus vec.rs #21 (verus_stronger)",
+    "rattle_location": "rattle/library/alloc/src/vec.rt:611-617",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body (`self.as_slice()`) directly into a standalone local `LocalAsSlice<T>` trait mirror required by the orphan rule.",
+    "bug_description": "Returns empty slice instead of `self.as_slice()`"
+  },
+  {
+    "id": "t12_vec_ref_into_iter",
+    "expected_right": "proved",
+    "module": "Vec",
+    "item": "<&'a Vec<T, A> as IntoIterator>::into_iter",
+    "origin": "Verus vec.rs #33 (verus_stronger)",
+    "rattle_location": "rattle/library/alloc/src/vec.rt:700-711",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body (`self.deref().iter()`) directly into a standalone local `LocalIntoIterator` trait mirror required by the orphan rule.",
+    "bug_description": "Returns iterator over empty slice instead of `self.deref().iter()`"
+  },
+  {
+    "id": "t13_vec_mut_into_iter",
+    "expected_right": "proved",
+    "module": "Vec",
+    "item": "<&'a mut Vec<T, A> as IntoIterator>::into_iter",
+    "origin": "Verus vec.rs companion to #33 (verus_stronger)",
+    "rattle_location": "rattle/library/alloc/src/vec.rt:713-723",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body (`self.deref_mut().iter_mut()`) directly into a standalone local `LocalIntoIterator` trait mirror required by the orphan rule.",
+    "bug_description": "Returns iterator over empty mutable slice"
+  },
+  {
+    "id": "t14_vec_eq_cross_alloc",
+    "expected_right": "proved",
+    "module": "Vec",
+    "item": "<Vec<T, A1> as PartialEq<Vec<T, A2>>>::eq (cross-allocator)",
+    "origin": "Verus vec.rs #30 (verus_stronger)",
+    "rattle_location": "rattle/library/alloc/src/lang/rust/equality.rt:10-15",
+    "fidelity": "modelled_standalone",
+    "fidelity_note": "Models cross-allocator same-element-type equality (`T: PartialEq, A1: Allocator, A2: Allocator`) by delegating `left.deref() == right.deref()` to lawful slice `PartialEq`, instead of `equality.rt:10`'s uncontracted heterogeneous `LoosePartialEq<Vec<U, B>>` (heterogeneous element comparison is tested in `t03`).",
+    "bug_description": "Compares only vector lengths instead of elements"
+  },
+  {
+    "id": "t15_vec_as_mut_slice_trait",
+    "expected_right": "proved",
+    "module": "Vec",
+    "item": "<Vec<T, A> as AsMutSlice<T>>::as_mut",
+    "origin": "Audit vec.rs / core/README.md (missing)",
+    "rattle_location": "rattle/library/core/src/convert/references.rt:35-37; rattle/library/alloc/src/vec.rt:619-623",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body (`self.as_mut_slice()`) directly into a standalone local `LocalAsMutSlice<T>` trait mirror required by the orphan rule.",
+    "bug_description": "Returns empty mutable slice (violates both `as_mut_gives` and `writes_back`)"
+  },
+  {
+    "id": "t16_vec_into_flattened",
+    "expected_right": "proved",
+    "module": "Vec",
+    "item": "Vec::<[T; N]>::into_flattened",
+    "origin": "Audit vec.rs / std/README.md (missing)",
+    "rattle_location": "rattle/library/alloc/src/vec/growing.rt:115-127",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body directly into a standalone free-function wrapper taking `rows: Vec<[T; N]>`.",
+    "bug_description": "Drops elements instead of pushing them into `all`"
+  },
+  {
+    "id": "t17_option_as_mut_slice",
+    "expected_right": "proved",
+    "module": "Option",
+    "item": "Option::<T>::as_mut_slice (explicit None result.new \u2261 [])",
+    "origin": "Audit option.rs (explicit-restatement / regression trial)",
+    "rattle_location": "rattle/library/core/src/option/slices.rt:18-30",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body (`match opt { Some(it) => slice::from_mut(it), None => slice::empty_mut() }`) directly into a standalone free-function wrapper.",
+    "bug_description": "Returns empty slice even when option is Some"
+  },
+  {
+    "id": "t18_option_ok_or",
+    "expected_right": "proved",
+    "module": "Option",
+    "item": "Option::<T>::ok_or (with E-Drop.dropped on Some)",
+    "origin": "Audit option.rs (Rattle-side stronger)",
+    "rattle_location": "rattle/library/core/src/option.rt:288-295",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body directly into a standalone free-function wrapper, renaming `self` to `opt`.",
+    "bug_description": "Leaks unused `error` via `mem::forget` instead of dropping it on `Some`"
+  },
+  {
+    "id": "t19_result_ok",
+    "expected_right": "refused",
+    "module": "Result",
+    "item": "Result::<T, E>::ok (with E-Drop.dropped on Err)",
+    "origin": "Audit result.rs (Rattle-side stronger)",
+    "rattle_location": "rattle/library/core/src/result.rt:63-73",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Preserves the original `Err(_) => None` wildcard in the standalone wrapper. The library now binds `Err(_error)`.",
+    "bug_description": "Leaks `error` via `mem::forget` instead of dropping it on `Err`"
+  },
+  {
+    "id": "t20_result_unwrap_or",
+    "expected_right": "proved",
+    "module": "Result",
+    "item": "Result::<T, E>::unwrap_or (with T-Drop.dropped and E-Drop.dropped)",
+    "origin": "Audit result.rs (Rattle-side stronger)",
+    "rattle_location": "rattle/library/core/src/result.rt:88-99",
+    "fidelity": "standalone_wrapper",
+    "fidelity_note": "Copies the library body directly into a standalone free-function wrapper, renaming `self` to `res`.",
+    "bug_description": "Leaks unused `default` via `mem::forget` on `Ok`"
+  }
+]

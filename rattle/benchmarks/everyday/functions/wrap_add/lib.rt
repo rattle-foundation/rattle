@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Adds a number to a clock value and turns over at the limit, as a time of day does at midnight.
+///
+/// The contract in words: the answer is the sum taken once around the circle of `limit` steps, so that it is never as
+/// large as the limit. A limit of zero is no circle, which gives `None`. The sum is taken in a `u64`, which holds it,
+/// and the answer is below the limit, so it always fits the `u32` that comes back.
+#[total]
+pub fn wrap_add(value: u32, addend: u32, limit: u32) -> Option<u32>
+    ensures invalid { result ≡ None ↔ limit ≡ 0 }
+    ensures turned { (later : ℕ) → result ≡ Some later → later ≡ (value + addend) % limit }
+{
+    if limit == 0 {
+        None
+    } else {
+        Some((((value as u64) + (addend as u64)) % (limit as u64)) as u32)
+    }
+}

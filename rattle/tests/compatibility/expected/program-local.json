@@ -1,0 +1,42 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "local": {
+   "local": [
+    "VISITS",
+    "Visits-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once",
+    "main-closure-2",
+    "main-closure-2-FnOnce",
+    "main-closure-2-FnOnce-call_once",
+    "note",
+    "visit"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`local`"
+ ],
+ "proved_run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "9fa727af816d3a65b5b33c509097fc0bc457324cca7807935b1f909302580131"
+}

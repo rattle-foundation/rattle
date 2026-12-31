@@ -116,6 +116,17 @@ macro_rules! by_name {
     )*};
 }
 
+impl<T: Debug, F> Debug for vec::ExtractIf<'_, T, F> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let (retained, remainder, skipped_tail) = self.debug_parts();
+        f.debug_struct("ExtractIf")
+            .field("retained", &retained)
+            .field("remainder", &remainder)
+            .field("skipped_tail", &skipped_tail)
+            .finish_non_exhaustive()
+    }
+}
+
 by_name! {
     [] Context<'_>: "Context",
     [] DefaultHasher: "DefaultHasher",
@@ -152,7 +163,6 @@ by_name! {
     [P] str::SplitTerminator<'_, P>: "SplitTerminator",
     [] str::Utf8Chunks<'_>: "Utf8Chunks",
 
-    [T: Debug, F] vec::ExtractIf<'_, T, F>: "ExtractIf",
     [T: Debug, I: Debug] vec::Splicing<'_, T, I>: "Splice",
     [K: Debug, V, I: Iterator<Item = (K, V)>] halves::Firsts<I>: "IntoKeys",
     [K, V: Debug, I: Iterator<Item = (K, V)>] halves::Seconds<I>: "IntoValues",

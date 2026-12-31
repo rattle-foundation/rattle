@@ -1,0 +1,101 @@
+#![dialect(Rust)]
+
+use crate::affine::{to_limbs, FE_ONE};
+use crate::ecdsa::in_range;
+use crate::point::{Fe, B};
+use mont::{from_be_bytes, lt, to_be_bytes, Limbs, Modulus};
+
+/// The point `(x, y)` of a public key from the 32 bytes of each coordinate. It is refused (the first result is
+/// false) if a coordinate is not below `p`, or if `y^2 = x^3 - 3x + b` does not hold.
+#[total]
+pub fn read_point(field: &Modulus, xb: &[u8; 32], yb: &[u8; 32]) -> (bool, Fe, Fe)
+    requires field_is { specs.value field.now.m ≡ specs.P }
+    ensures {
+        specs.outcome result.0 (specs.is_point (specs.big_endian xb.now) (specs.big_endian yb.now))
+            (specs.coordinates_are (specs.el result.1.limbs) (specs.el result.2.limbs) (specs.big_endian xb.now)
+                (specs.big_endian yb.now))
+    }
+{
+    let x = from_be_bytes(xb);
+    let y = from_be_bytes(yb);
+    if lt(&x, &field.m) == 0 {
+        (false, FE_ONE, FE_ONE)
+    } else if lt(&y, &field.m) == 0 {
+        (false, FE_ONE, FE_ONE)
+    } else {
+        let x = Fe { limbs: field.to_mont(&x) };
+        let y = Fe { limbs: field.to_mont(&y) };
+        let rhs = x * x * x - (x + (x + x)) + B;
+        let left = y * y;
+        let same = lt(&left.limbs, &rhs.limbs) == 0 && lt(&rhs.limbs, &left.limbs) == 0;
+        (same, x, y)
+    }
+}
+
+/// The number that 32 big-endian bytes write, for a private key or for `r` or `s` of a signature: it is given (the
+/// first result is true) if it is in `1..n`, else it is refused and 0 is given.
+#[total]
+pub fn read_scalar(n: &Modulus, bytes: &[u8; 32]) -> (bool, Limbs)
+    requires order { specs.value n.now.m ≡ specs.order }
+    ensures {
+        specs.outcome result.0 (specs.is_scalar specs.order (specs.big_endian bytes.now))
+            (specs.value result.1 ≡ specs.big_endian bytes.now)
+    }
+    ensures one_writing { result.0 ≡ true → bytes.now ≡ specs.scalar_bytes (specs.value result.1) }
+    ensures refused { result.0 ≡ false → specs.value result.1 ≡ 0 }
+    ensures written_is_read {
+        (d : ℕ) → specs.is_scalar specs.order d → bytes.now ≡ specs.scalar_bytes d
+            → specs.read_as result.0 (specs.value result.1) d
+    }
+{
+    let v = from_be_bytes(bytes);
+    if !in_range(n, &v) {
+        (false, [0, 0, 0, 0])
+    } else {
+        (true, v)
+    }
+}
+
+/// The 32 bytes of a private key or of another number of four limbs, as `read_scalar` reads them.
+#[total]
+pub fn write_scalar(d: &Limbs) -> [u8; 32]
+    ensures { specs.big_endian result ≡ specs.value d.now }
+    ensures canonical { result ≡ specs.scalar_bytes (specs.value d.now) }
+{
+    to_be_bytes(d)
+}
+
+/// The public key of the point `(x, y)`: `04 || x || y`, 65 bytes (SEC 1 section 2.3.3, uncompressed).
+#[total]
+pub fn write_point(x: Fe, y: Fe) -> [u8; 65]
+    ensures { result ≡ specs.point_bytes (specs.el x.limbs) (specs.el y.limbs) }
+{
+    let mut out = [0u8; 65];
+    out[0] = 4;
+    out[1..33].copy_from_slice(&to_be_bytes(&to_limbs(x)));
+    out[33..].copy_from_slice(&to_be_bytes(&to_limbs(y)));
+    out
+}
+
+/// The point of a public key `04 || x || y`. Accepted exactly if `bytes` is `specs.point_bytes x y` for a point
+/// `(x, y)` of the curve with coordinates below `p`, and then these two are what is given.
+#[total]
+pub fn read_public_key(field: &Modulus, bytes: &[u8]) -> (bool, Fe, Fe)
+    requires field_is { specs.value field.now.m ≡ specs.P }
+    ensures sound {
+        result.0 ≡ true → specs.is_public_key bytes.now (specs.el result.1.limbs) (specs.el result.2.limbs)
+    }
+    ensures complete {
+        (x y : ℕ) → specs.is_public_key bytes.now x y
+            → specs.read_point_as result.0 (specs.el result.1.limbs) (specs.el result.2.limbs) x y
+    }
+{
+    if bytes.len() != 65 || bytes[0] != 4 {
+        return (false, FE_ONE, FE_ONE);
+    }
+    let mut xb = [0u8; 32];
+    let mut yb = [0u8; 32];
+    xb.copy_from_slice(&bytes[1..33]);
+    yb.copy_from_slice(&bytes[33..]);
+    read_point(field, &xb, &yb)
+}

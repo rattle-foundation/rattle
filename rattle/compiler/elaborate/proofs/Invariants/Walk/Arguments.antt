@@ -5,13 +5,33 @@ from RattleGenerated.Prelude use ThisTarget
 mod Arguments {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌, ◌≤◌
 from Rattle.elaborate.crate.given {𝓁} use
+    walk-arguments-impl-Walk-a-any_may_use-given, walk-arguments-impl-Walk-a-any_runs_code-given,
     walk-arguments-impl-Walk-a-are_quiet-given, walk-arguments-impl-Walk-a-arguments-given,
+    walk-arguments-impl-Walk-a-is_any_on_the_way-given,
     walk-arguments-impl-Walk-a-is_behind_raw_pointer-given,
-    walk-arguments-impl-Walk-a-may_read-given
+    walk-arguments-impl-Walk-a-is_in_variable-given,
+    walk-arguments-impl-Walk-a-may_any_be_redirected-given,
+    walk-arguments-impl-Walk-a-may_hold_a_loan-given, walk-arguments-impl-Walk-a-may_read-given,
+    walk-arguments-impl-Walk-a-names_a_loan-given, walk-arguments-impl-Walk-a-raw_pointees_in-given,
+    walk-arguments-impl-Walk-a-way_to-given
 from Rattle.elaborate.specs.Internal.Scheduling use OwesValues
-from Rattle.elaborate.specs.Internal.Walking use Has, HasReservations, Keeps
+from Rattle.elaborate.specs.Internal.Walking use Has, HasExpr, HasReservations, HasTy, Keeps
 use Rattle.goal_lemmas.specs.Loops as loops
+from RattleLemmas.Options use IfSome
+from RattleLemmas.Quantifiers use All
 from native.List use length
+
+abbrev pub walk-arguments-impl-Walk-a-any_may_use :
+    walk-arguments-impl-Walk-a-any_may_use-given {0}
+walk-arguments-impl-Walk-a-any_may_use = record {
+  loop-expr = λ now. loops.Counted now.expr-iterator-initial now.expr-iterator λ expr-index. Unit;
+}
+
+abbrev pub walk-arguments-impl-Walk-a-any_runs_code :
+    walk-arguments-impl-Walk-a-any_runs_code-given {0}
+walk-arguments-impl-Walk-a-any_runs_code = record {
+  loop-expr = λ now. loops.Counted now.expr-iterator-initial now.expr-iterator λ expr-index. Unit;
+}
 
 abbrev pub walk-arguments-impl-Walk-a-are_quiet : walk-arguments-impl-Walk-a-are_quiet-given {0}
 walk-arguments-impl-Walk-a-are_quiet = record {
@@ -32,13 +52,64 @@ walk-arguments-impl-Walk-a-arguments = record {
         λ reservation-index. Keeps now.self-initial.old now.self.old;
 }
 
+abbrev pub walk-arguments-impl-Walk-a-is_any_on_the_way :
+    walk-arguments-impl-Walk-a-is_any_on_the_way-given {0}
+walk-arguments-impl-Walk-a-is_any_on_the_way = record {
+  loop-ty = λ now. loops.Counted now.ty-iterator-initial now.ty-iterator λ ty-index. Unit;
+  loop-current = λ now. IfSome now.current (HasExpr now.self.now);
+}
+
 abbrev pub walk-arguments-impl-Walk-a-is_behind_raw_pointer :
     walk-arguments-impl-Walk-a-is_behind_raw_pointer-given {0}
 walk-arguments-impl-Walk-a-is_behind_raw_pointer = record {
   loop-self = λ now. Has now.self.now now.current;
 }
 
+abbrev pub walk-arguments-impl-Walk-a-is_in_variable :
+    walk-arguments-impl-Walk-a-is_in_variable-given {0}
+walk-arguments-impl-Walk-a-is_in_variable = record {
+  loop-self = λ now. HasExpr now.self.now now.current;
+}
+
+abbrev pub walk-arguments-impl-Walk-a-may_any_be_redirected :
+    walk-arguments-impl-Walk-a-may_any_be_redirected-given {0}
+walk-arguments-impl-Walk-a-may_any_be_redirected = record {
+  loop-pointer = λ now.
+      loops.Counted now.pointer-iterator-initial now.pointer-iterator
+        λ pointer-index. Keeps now.self-initial.old now.self.old;
+}
+
+abbrev pub walk-arguments-impl-Walk-a-may_hold_a_loan :
+    walk-arguments-impl-Walk-a-may_hold_a_loan-given {0}
+walk-arguments-impl-Walk-a-may_hold_a_loan = record {
+  loop-parts = λ now. All (HasTy now.self.now) now.parts;
+}
+
 abbrev pub walk-arguments-impl-Walk-a-may_read : walk-arguments-impl-Walk-a-may_read-given {0}
 walk-arguments-impl-Walk-a-may_read = record {
   loop-expr = λ now. loops.Counted now.expr-iterator-initial now.expr-iterator λ expr-index. Unit;
+}
+
+abbrev pub walk-arguments-impl-Walk-a-names_a_loan :
+    walk-arguments-impl-Walk-a-names_a_loan-given {0}
+walk-arguments-impl-Walk-a-names_a_loan = record {
+  loop-part = λ now. All (HasExpr now.self.now) now.part-iterator;
+}
+
+abbrev pub walk-arguments-impl-Walk-a-raw_pointees_in :
+    walk-arguments-impl-Walk-a-raw_pointees_in-given {0}
+walk-arguments-impl-Walk-a-raw_pointees_in = record {
+  loop-expr = λ now.
+      loops.Counted now.expr-iterator-initial now.expr-iterator
+        λ expr-index. All (HasTy now.self.old) now.types;
+  loop-part = λ now.
+      All (HasExpr now.self.old) now.part-iterator × All (HasTy now.self.old) now.types;
+}
+
+abbrev pub walk-arguments-impl-Walk-a-way_to : walk-arguments-impl-Walk-a-way_to-given {0}
+walk-arguments-impl-Walk-a-way_to = record {
+  loop-self = λ now.
+      Keeps now.self-initial.old now.self.old
+      × HasExpr now.self.old now.current
+      × All (HasExpr now.self.old) now.pointers;
 }

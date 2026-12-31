@@ -11,6 +11,7 @@
     "http": {"version": "0.1.0", "path": "../http"},
     "ws": {"version": "0.1.0", "path": "../ws"},
     "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
     "tls": {"version": "0.1.0", "path": "../tls"},
     "x509": {"version": "0.1.0", "path": "../x509"},
     "compress": {"version": "0.2.0", "path": "../compress"},

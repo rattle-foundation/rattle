@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: it starts at the second price, so the first one is missing from the answer.
+#[total]
+pub fn scale(prices: &[u32], factor: u32) -> Vec<u32>
+    requires room { (i price : ℕ) → get_elem? prices.now i ≡ Some price → price * factor < 2 ^ 32 }
+    ensures size { length result ≡ length prices.now }
+    ensures each {
+        (i price : ℕ) → get_elem? prices.now i ≡ Some price → get_elem? result i ≡ Some (price * factor)
+    }
+{
+    let mut scaled = Vec::new();
+    for i in 1..prices.len() {
+        scaled.push(prices[i] * factor);
+    }
+    scaled
+}

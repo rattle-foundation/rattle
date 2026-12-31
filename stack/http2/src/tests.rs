@@ -883,6 +883,38 @@ fn a_get_request_gets_its_response_over_one_connection() {
 }
 
 #[test]
+fn complete_frames_and_an_unfinished_tail_survive_every_read_size() {
+    let mut bytes = start(vec![]);
+    bytes.extend(enc(&[open_post(&mut Client::new(), 1), Frame::Data {
+        stream: 1, data: b"body".to_vec(), end_stream: false,
+    }]));
+    // This short PRIORITY resets only stream 1. The PING behind it still needs its answer.
+    bytes.extend(raw(4, 0x2, 0, 1, &[0; 4]));
+    bytes.extend(enc(&[Frame::Ping { ack: false, data: *b"abcdefgh" }]));
+    let code = ErrorCode::FRAME_SIZE_ERROR;
+    let expected = vec![
+        Event::Request { stream: 1, headers: heads(&[(":method", "POST"), (":path", "/")]), end_stream: false },
+        Event::Data { stream: 1, data: b"body".to_vec(), end_stream: false },
+        Event::Reset { stream: 1, code },
+    ];
+    let answers = enc(&[
+        Frame::Settings { ack: true, params: vec![] },
+        Frame::RstStream { stream: 1, code },
+        Frame::Ping { ack: true, data: *b"abcdefgh" },
+    ]);
+    for size in 1..=bytes.len() {
+        let mut conn = Connection::new(Config::default()).unwrap();
+        conn.take_output();
+        let mut events = Vec::new();
+        for piece in bytes.chunks(size) {
+            events.extend(conn.recv(piece));
+        }
+        assert_eq!(events, expected, "read size {size}");
+        assert_eq!(conn.take_output(), answers, "read size {size}");
+    }
+}
+
+#[test]
 fn a_bad_preface_or_a_first_frame_that_is_not_settings_ends_the_connection() {
     let mut conn = Connection::new(Config::default()).unwrap();
     conn.take_output();
@@ -1494,4 +1526,17 @@ fn the_streams_we_reset_are_remembered_up_to_a_bound() {
         conn.recv(&enc(&[trailers(&mut client, late)]));
         assert_eq!(conn.is_closed(), closed, "stream {late}");
     }
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::frame::FrameError::Stream(3, crate::frame::ErrorCode::CANCEL)), "stream 3 broke a rule of HTTP/2: error code 0x8");
+    assert_eq!(text(crate::hpack::Error::Truncated), "the header block ends too early");
 }

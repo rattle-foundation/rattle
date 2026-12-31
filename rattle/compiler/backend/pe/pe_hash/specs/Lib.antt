@@ -4,7 +4,7 @@
 -- SHA-256, as FIPS 180-4 defines it. The numbers of its sections stand beside the definitions.
 --
 -- A word is a number below 2 ^ 32, a byte one below 2 ^ 8, and a message a list of bytes (the standard's are of bits).
--- `get_or list i 0` is the element at `i`, counted from 0; no index here is past the end.
+-- `get_or list i 0` is the element at `i`, counted from 0, and no element past the end is used.
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian

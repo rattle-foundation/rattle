@@ -1,0 +1,11 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// An `extern "C"` import is `win64` once it is linked for Windows, where a 128-bit result can't come back yet.
+unsafe extern "C" {
+    safe fn image_add(a: u64, b: u64) -> u128;
+}
+
+fn main() -> u8 {
+    image_add(1, 2) as u8
+}

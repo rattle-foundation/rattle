@@ -1,0 +1,19 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use core::slice;
+
+ghost { from Rattle.core.specs.Sequences.Slice use GetsOr, IsKept };
+
+pub fn first_chunk_mut<'a, T, const N: usize>(slice: &'a mut [T]) -> Option<&'a mut [T; N]>
+    ensures {
+        GetsOr (N ≤ length slice.old)
+            (λ it. (it.old ≡ take N slice.old) × (length it.new ≡ N → slice.new ≡ it.new ++ drop N slice.old))
+            (IsKept slice) result
+    }
+{
+    if slice.len() < N {
+        return None;
+    }
+    Some(slice::chunk_at_mut(slice, 0))
+}

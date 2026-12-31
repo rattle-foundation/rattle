@@ -1,5 +1,6 @@
 //! The two parts of `stack/tls` that this crate proves: the key schedule of RFC 9846 section 7 (`schedule`) and the
-//! protection of a record by ChaCha20-Poly1305 (`record`, RFC 9846 sections 5.2 and 5.3), over the proved HKDF and AEAD.
+//! protection of a record by ChaCha20-Poly1305 or AES-128-GCM (`record`, RFC 9846 sections 5.2 and 5.3), over the
+//! proved HKDF and the two proved AEADs.
 
 #![targets("x86_64-linux")]
 #![dialect(Rust)]

@@ -20,6 +20,36 @@
 mod datetime;
 mod reader;
 
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused { line, column, why } => write!(f, "line {line}, column {column}: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// What `Document::get_strings` found instead of a list of strings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotStrings {
+    /// The path that was asked for.
+    pub key: String,
+    /// Which item of the list is not a string, from 0; `None` when it is no list.
+    pub item: Option<usize>,
+}
+
+impl std::fmt::Display for NotStrings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.item {
+            None => write!(f, "`{}` is not a list of strings", self.key),
+            Some(at) => write!(f, "`{}`: item {} is not a string", self.key, at + 1),
+        }
+    }
+}
+
+impl std::error::Error for NotStrings {}
+
 #[cfg(test)]
 mod tests;
 
@@ -117,11 +147,20 @@ impl Value {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     entries: Vec<(String, Value)>,
+    /// Positions in key order, empty for a small root table.
+    order: Vec<usize>,
 }
 
 impl Document {
-    pub(crate) fn new(entries: Vec<(String, Value)>) -> Document {
-        Document { entries }
+    pub(crate) fn new(entries: Vec<(String, Value)>, small: usize) -> Document {
+        // Keep just positions, not another copy of the keys. Sorting
+        // them leaves entries() in the order the user wrote the file.
+        let mut order = Vec::new();
+        if entries.len() > small {
+            order.extend(0..entries.len());
+            order.sort_unstable_by(|&a, &b| entries[a].0.cmp(&entries[b].0));
+        }
+        Document { entries, order }
     }
 
     /// The entries of the root table, in the order they were written.
@@ -138,22 +177,36 @@ impl Document {
     /// `None`. A quote later in a segment is an ordinary character, and
     /// single quotes are not special.
     pub fn get(&self, path: &str) -> Option<&Value> {
-        let mut entries: &[(String, Value)] = &self.entries;
-        let mut rest = path;
-        loop {
-            let (segment, after) = first_key(rest)?;
-            let (_, value) = entries.iter().find(|(k, _)| *k == *segment)?;
-            let Some(after) = after else {
-                return Some(value);
-            };
-            entries = value.as_table()?;
+        let (key, mut rest) = first_key(path)?;
+        let mut value = if self.order.is_empty() {
+            &self.entries.iter().find(|(k, _)| *k == *key)?.1
+        } else {
+            let at = self.order.binary_search_by(|&i| self.entries[i].0.as_str().cmp(&key)).ok()?;
+            &self.entries[self.order[at]].1
+        };
+        while let Some(path) = rest {
+            let (segment, after) = first_key(path)?;
+            value = value.get(&segment)?;
             rest = after;
         }
+        Some(value)
     }
 
     /// The string at `path`, if it is one.
     pub fn get_str(&self, path: &str) -> Option<&str> {
         self.get(path)?.as_str()
+    }
+
+    /// The list of strings at `path`, `None` when there is nothing at `path`.
+    /// What is there but is not a list of strings is an error, not `None`: a
+    /// program that skipped what it could not read would go on without it.
+    pub fn get_strings(&self, path: &str) -> Result<Option<Vec<&str>>, NotStrings> {
+        let not = |item| NotStrings { key: path.to_string(), item };
+        match self.get(path) {
+            None => Ok(None),
+            Some(Value::Array(items)) => items.iter().enumerate().map(|(at, v)| v.as_str().ok_or_else(|| not(Some(at)))).collect::<Result<_, _>>().map(Some),
+            Some(_) => Err(not(None)),
+        }
     }
 
     /// The integer at `path`, if it is one.

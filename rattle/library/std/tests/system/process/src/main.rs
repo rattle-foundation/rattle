@@ -200,4 +200,17 @@ fn main() {
         assert!(Command::new("/no/such/program").spawn().is_err());
     }
     println!("descriptors kept: {}", list() == before);
+
+    // `{:?}` of a command, as Rust's prints it on Linux.
+    let mut command = Command::new("p é \"q\"\t");
+    command.args(["", "a b", "é\n'", "\u{7f}", "c\0d"]).env("T_B", "2 é").env("T_A", "1\"").env_remove("T_R");
+    command.current_dir("dir é").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit());
+    println!("{command:?}");
+    println!("{command:#?}");
+    println!("{:?}", command.get_args());
+    println!("{:?}", command.get_envs());
+    let mut command = Command::new("x");
+    command.env("T_A", "1").env_clear().env("T_B", "2").env("T_C", "3").env_remove("T_C").env_remove("T_D");
+    println!("{:?}", command.get_envs().collect::<Vec<_>>());
+    println!("{command:?}");
 }

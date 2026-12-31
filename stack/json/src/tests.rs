@@ -1,7 +1,7 @@
 //! The properties the crate doc claims, checked here until they are
 //! contracts: round trips over generated values, and the RFC 8259 edges.
 
-use crate::{decode, encode, Value, MAX_DEPTH};
+use crate::{decode, encode, quote, Value, MAX_DEPTH};
 
 /// A small deterministic generator, so a failure reproduces from its seed.
 struct Rng(u64);
@@ -106,6 +106,35 @@ fn string_runs_stop_at_escapes_controls_and_end_of_input() {
     assert_eq!((err.at, err.why), (prefix.len(), "unclosed string"));
 }
 
+/// Each escape, alone, beside another and between runs of other text.
+#[test]
+fn every_escape_gives_its_character() {
+    let escapes = [
+        ("\\\"", "\""),
+        ("\\\\", "\\"),
+        ("\\/", "/"),
+        ("\\b", "\u{8}"),
+        ("\\f", "\u{c}"),
+        ("\\n", "\n"),
+        ("\\r", "\r"),
+        ("\\t", "\t"),
+        ("\\u0041", "A"),
+        ("\\u00E9", "é"),
+        ("\\uD7ff", "\u{d7ff}"),
+        ("\\ue000", "\u{e000}"),
+        ("\\ud800\\udc00", "\u{10000}"),
+        ("\\uDBFF\\uDFFF", "\u{10ffff}"),
+    ];
+    for (first, a) in escapes {
+        for (second, b) in escapes {
+            for run in ["", "x", "é中🙂"] {
+                let text = format!("\"{run}{first}{second}{run}{first}\"");
+                assert_eq!(decode(&text), Ok(Value::String(format!("{run}{a}{b}{run}{a}"))), "{text}");
+            }
+        }
+    }
+}
+
 #[test]
 fn what_is_not_json_is_refused() {
     let bad = [
@@ -181,10 +210,213 @@ fn an_object_of_many_keys_is_read_in_time_that_grows_with_its_size() {
 /// fixed value in a build with Rattle (rattle/library/std/README.md), so keys that collide can be chosen in advance.
 #[test]
 fn keys_from_the_input_are_kept_in_no_map_with_a_fixed_hash() {
-    for (file, source) in [("decode.rs", include_str!("decode.rs")), ("patch.rs", include_str!("patch.rs"))] {
+    let sources =
+        [("decode.rs", include_str!("decode.rs")), ("merge.rs", include_str!("merge.rs")), ("patch.rs", include_str!("patch.rs"))];
+    for (file, source) in sources {
         for (n, line) in source.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
             assert!(!code.contains("HashMap") && !code.contains("HashSet"), "{file}:{}: {line}", n + 1);
         }
     }
+}
+
+/// The lines of code of `scan.rt` without what only a proof reads: the first lines, `ghost`, `#[total]`, `requires`
+/// and `ensures`; and, of both files, no comment of the module and no blank line.
+fn code(text: &str, proved: bool) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let clause = ["#![", "ghost {", "#[total]", "requires ", "ensures "];
+        if proved && clause.iter().any(|start| trimmed.starts_with(start)) && alone(trimmed) {
+            continue;
+        }
+        match lines.last_mut() {
+            // A signature with clauses has its `{` on a line of its own.
+            Some(before) if proved && line == "{" => before.push_str(" {"),
+            _ => lines.push(line.to_string()),
+        }
+    }
+    lines
+}
+
+/// Whether nothing stands after the clause on its line: it ends with the `}` that closes its first `{`, or with the
+/// `;` after it. `#[total]` and `#![...]` have no braces.
+fn alone(clause: &str) -> bool {
+    if clause.starts_with('#') {
+        return clause.ends_with(']');
+    }
+    let mut depth = 0usize;
+    for (at, b) in clause.bytes().enumerate() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return matches!(&clause[at + 1..], "" | ";");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[test]
+fn code_on_the_line_of_a_clause_is_compared() {
+    assert_eq!(code("ghost { from a use b };\n#[total]\n    ensures b { c }\n", true), Vec::<String>::new());
+    for line in ["    ensures { a } at += 1;", "#[total] fn f() {}", "    ghost { a }; b();"] {
+        assert_eq!(code(line, true), [line]);
+    }
+}
+
+#[test]
+fn text_is_that_of_scan_rt() {
+    let built = code(include_str!("scan.rs"), false);
+    let proved = code(include_str!("scan.rt"), true);
+    for (i, (a, b)) in built.iter().zip(&proved).enumerate() {
+        assert_eq!(a, b, "line {} of code of scan.rs differs from scan.rt", i + 1);
+    }
+    assert_eq!(built.len(), proved.len(), "scan.rs and scan.rt have different lengths");
+}
+
+/// `valid` and `decode` read the same texts, but for the two refusals that are not grammar.
+#[test]
+fn valid_says_what_decode_reads() {
+    let texts = [
+        "0",
+        "-1.5e+3",
+        " [ 1 , { \"a\" : null } ] ",
+        "\"\\ud83d\\ude00\"",
+        "",
+        " ",
+        "[1,]",
+        "{\"a\":1,}",
+        "01",
+        "1.",
+        "\"\\ud800\"",
+        "tru",
+        "1 2",
+        "]",
+        "{1:2}",
+        "\"\u{1}\"",
+    ];
+    for text in texts {
+        assert_eq!(crate::valid(text), decode(text).is_ok(), "{text:?}");
+    }
+    for text in ["{\"a\":1,\"a\":2}", "1e999"] {
+        assert!(crate::valid(text) && decode(text).is_err(), "{text:?}");
+    }
+    let deep = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+    assert!(crate::valid(&deep));
+    assert!(!crate::valid(&format!("[{deep}]")));
+}
+
+/// One string as `quote` writes it.
+fn quote_one(s: &str) -> String {
+    let mut out = String::new();
+    quote(s, &mut out);
+    out
+}
+
+/// The same text, written one byte at a time: the general way of doing it,
+/// which is what the scan of whole words has to agree with.
+fn quoted_one_byte_at_a_time(s: &str) -> String {
+    let mut out = String::from("\"");
+    let mut run = 0;
+    for (at, b) in s.bytes().enumerate() {
+        if b >= 0x20 && b != b'"' && b != b'\\' {
+            continue;
+        }
+        out.push_str(&s[run..at]);
+        run = at + 1;
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            b => out.push_str(&format!("\\u{b:04x}")),
+        }
+    }
+    out.push_str(&s[run..]);
+    out.push('"');
+    out
+}
+
+#[test]
+fn a_run_of_plain_text_ends_at_the_same_byte_however_it_lines_up() {
+    // A run is copied whole and its end is looked for eight bytes at a time, so
+    // the byte that ends it is worth putting at every place of a word of eight,
+    // with a character of two, three and four bytes right before it: both ends
+    // of the run stay at a character's edge whatever the offset.
+    for pad in 0..=24usize {
+        for wide in ["", "é", "中", "😀"] {
+            for stop in ['\n', '"', '\t', '\u{1}'] {
+                let before = "a".repeat(pad);
+                let s = format!("{before}{wide}{stop}{wide}");
+                assert_eq!(quote_one(&s), quoted_one_byte_at_a_time(&s), "pad {pad}, {wide:?}, {stop:?}");
+                // A value is written as `quote` writes its string.
+                assert_eq!(encode(&Value::String(s.clone())), quote_one(&s), "pad {pad}, {wide:?}, {stop:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn quote_writes_a_string_the_same_where_the_run_ends_at_every_offset() {
+    assert_eq!(quote_one(""), "\"\"");
+    assert_eq!(quote_one("12345678"), "\"12345678\"");
+    assert_eq!(quote_one("1234567\u{1}"), "\"1234567\\u0001\"");
+    for pad in 0..=24usize {
+        for wide in ["", "é", "中", "😀"] {
+            for stop in ['"', '\\', '\n', '\r', '\t', '\u{0}', '\u{1f}', '\u{7f}', '/', 'é'] {
+                // The byte to escape in the middle, at the end, and at the start.
+                for shape in [format!("{}{wide}{stop}{wide}", "x".repeat(pad)), format!("{wide}{}{stop}", "x".repeat(pad)), format!("{stop}{}{wide}", "x".repeat(pad))] {
+                    assert_eq!(quote_one(&shape), quoted_one_byte_at_a_time(&shape), "pad {pad}, {stop:?}, {wide:?}: {shape}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_whole_number_is_written_as_its_integer_is() {
+    // Below 2^53 an f64 holds every integer exactly, so the writer prints it as
+    // an i64 from a stack buffer and a loop of digits. That has to give what
+    // `i64`'s own printing gives: the digits, a minus for a negative, no more.
+    let mut whole = vec![0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 7.0, 8.0, 9.0, 10.0, -10.0, 99.0, 100.0, 101.0];
+    for power in 0..=15u32 {
+        let ten = 10f64.powi(power as i32);
+        whole.extend([ten, -ten, ten - 1.0, 1.0 - ten]);
+    }
+    whole.extend([2f64.powi(52), -(2f64.powi(52)), 9007199254740991.0, -9007199254740991.0]);
+    for n in whole {
+        assert!(n.abs() < 9007199254740992.0, "{n} is past 2^53, which this test is not about");
+        // -0 is not an i64: it keeps its sign down the general way.
+        let want = if n == 0.0 && n.is_sign_negative() { "-0".to_owned() } else { format!("{}", n as i64) };
+        assert_eq!(encode(&Value::Number(n)), want, "{n} as an i64");
+    }
+    // 2^53 and past it go the general way, which this change does not touch.
+    for n in [9007199254740992.0, 9007199254740994.0, 1e21, -1e21, f64::MAX, 5e-324, 0.5, -0.5] {
+        assert_eq!(encode(&Value::Number(n)), format!("{n}"), "{n} the general way");
+    }
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::Refused { at: 2, why: "a value is missing" }), "a value is missing, at byte 2");
+    assert_eq!(text(crate::merge::MergeError { why: "too large" }), "too large");
+    assert_eq!(text(crate::patch::PatchError { at: 1, why: "no such member" }), "operation 1: no such member");
+    assert_eq!(text(crate::pointer::PointerError("no such member")), "no such member");
+    assert_eq!(text(crate::schema::Refused { at: "/x".to_string(), why: "unknown keyword".to_string() }), "the schema is refused: unknown keyword");
 }

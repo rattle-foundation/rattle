@@ -1,0 +1,25 @@
+error: a constant can't depend on a generic parameter, except to forward a bound's constant, or its impl's const parameter (a `usize` in a trait's impl)
+  --> const_from_type.rt:11:25
+   |
+11 |     const SIZE: usize = size_of::<T>();
+   |                         ^^^^^^^^^^^^^^
+
+error: a constant can't depend on a generic parameter, except to forward a bound's constant, or its impl's const parameter (a `usize` in a trait's impl)
+  --> const_from_type.rt:12:30
+   |
+12 |     const EMPTY: Option<T> = None;
+   |                              ^^^^
+
+error: a constant can't depend on a generic parameter, except to forward a bound's constant, or its impl's const parameter (a `usize` in a trait's impl)
+  --> const_from_type.rt:17:27
+   |
+17 |     const SECOND: usize = Self::FIRST + 1;
+   |                           ^^^^^^^^^^^
+
+error: a constant can't depend on a generic parameter, except to forward a bound's constant, or its impl's const parameter (a `usize` in a trait's impl)
+  --> const_from_type.rt:18:25
+   |
+18 |     const SAME: usize = Self::FIRST;
+   |                         ^^^^^^^^^^^
+
+found 4 errors

@@ -30,7 +30,7 @@ Written by `python3 -B tools/contracts/library.py --write`.
 | `alloc::vec::extending` | some |
 | `alloc::vec::fallible` | all |
 | `alloc::vec::gap` | all |
-| `alloc::vec::growing` | some |
+| `alloc::vec::growing` | all |
 | `alloc::vec::into_iter` | all |
 | `alloc::vec::literal` | all |
 | `alloc::vec::raw_parts` | all |
@@ -49,13 +49,13 @@ Written by `python3 -B tools/contracts/library.py --write`.
 | `core::any::outline::unproved` | none |
 | `core::array` | some |
 | `core::array::iter` | some |
-| `core::cell` | some |
+| `core::cell` | all |
 | `core::cell::keyed_cell` | all |
 | `core::cell::keyed_ref_cell` | all |
 | `core::cell::lazy_cell` | none |
 | `core::cell::once_cell` | some |
 | `core::cell::plain_cell` | none |
-| `core::cell::ref_cell` | none |
+| `core::cell::ref_cell` | some |
 | `core::cell::ref_cell::object` | none |
 | `core::cell::traits` | none |
 | `core::char` | all |
@@ -89,7 +89,7 @@ Written by `python3 -B tools/contracts/library.py --write`.
 | `core::iter::iterator` | some |
 | `core::iter::joining` | all |
 | `core::iter::order` | all |
-| `core::iter::parts` | none |
+| `core::iter::parts` | some |
 | `core::iter::passing` | all |
 | `core::iter::sources` | some |
 | `core::iter::step` | some |
@@ -234,6 +234,7 @@ Written by `python3 -B tools/contracts/library.py --write`.
 | `core::slice::split` | all |
 | `core::slice::split_mut` | all |
 | `core::slice::trimming` | all |
+| `core::slice::unproved` | none |
 | `core::slice::views` | all |
 | `core::slice::words` | all |
 | `core::slot` | all |
@@ -264,6 +265,8 @@ Written by `python3 -B tools/contracts/library.py --write`.
 | `core::task` | some |
 | `core::time` | all |
 | `core::time::floats` | all |
+| `core::wide_operators::signed` | all |
+| `core::wide_operators::unsigned` | all |
 | `global` | all |
 | `heap` | all |
 | `heap::alloc::kept` | none |
@@ -410,6 +413,7 @@ Written by `python3 -B tools/contracts/library.py --write`.
 | `std::process` | some |
 | `std::process::child` | none |
 | `std::process::command` | some |
+| `std::process::command::debug` | none |
 | `std::process::launch` | none |
 | `std::process::status` | some |
 | `std::rc` | all |

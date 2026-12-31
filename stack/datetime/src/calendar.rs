@@ -30,14 +30,15 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let month_from_march = (i64::from(month) + 9) % 12;
     let day_of_year = (153 * month_from_march + 2) / 5 + i64::from(day) - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    // The March epoch can lie beyond i64 even when the Unix day fits.
+    i64::try_from(i128::from(era) * 146_097 + i128::from(day_of_era) - 719_468).expect("day outside i64")
 }
 
 /// Year, month (1 to 12) and day of the month, `days` after 1970-01-01.
 pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
+    let z = i128::from(days) + 719_468;
+    let era = z.div_euclid(146_097) as i64;
+    let day_of_era = z.rem_euclid(146_097) as i64;
     let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     // Months counted from March, so that February is the last and the leap day its end.
@@ -116,7 +117,7 @@ impl Date {
 
     pub fn weekday(self) -> Weekday {
         // 1970-01-01 was a Thursday.
-        WEEK[(self.days() + 4).rem_euclid(7) as usize]
+        WEEK[((self.days().rem_euclid(7) + 4) % 7) as usize]
     }
 
     /// The date `n` days later (or earlier, for a negative `n`).

@@ -1,3 +1,4 @@
 {
- "programs_linux_signals__signals": "waits for SIGTERM from the test: Windows has no signals to send (`std::signal` on Windows is another change)"
+ "programs_linux_signals__signals": "waits for SIGTERM from the test: Windows has no signals to send (`std::signal` on Windows is another change)",
+  "library_threads_dialect__naming": "reads /proc/thread-self/comm, the name that Linux keeps of a thread"
 }

@@ -10,9 +10,18 @@
 //!     ui component-registry list REGISTRY
 //!     ui component-registry add REGISTRY NAME PROJECT
 
+use std::io::Write;
 use std::io::Read;
 use std::path::Path;
 use ui::render::shown_name;
+
+/// Writes the answer.
+fn answer(text: String) {
+    if let Err(error) = ui::print(&text, &mut std::io::stdout().lock()) {
+        let _ = writeln!(std::io::stderr(), "ui: {error}");
+        std::process::exit(1);
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -23,10 +32,10 @@ fn main() {
                 Ok(source) => {
                     let report = ui::lint::report(path, &source);
                     found |= !report.is_empty();
-                    print!("{report}");
+                    answer(report.to_string());
                 }
                 Err(error) => {
-                    eprintln!("ui: cannot read {}: {error}", shown_name(path));
+                    let _ = writeln!(std::io::stderr(), "ui: cannot read {}: {error}", shown_name(path));
                     std::process::exit(2);
                 }
             }
@@ -39,31 +48,31 @@ fn main() {
     }
     let mut input = String::new();
     if let Err(error) = std::io::stdin().read_to_string(&mut input) {
-        eprintln!("ui: cannot read standard input: {error}");
+        let _ = writeln!(std::io::stderr(), "ui: cannot read standard input: {error}");
         std::process::exit(1);
     }
     match args.first().map(String::as_str) {
         None | Some("html") => {
             let translation = ui::html::to_markup(&input);
-            print!("{}", translation.code);
+            answer(translation.code);
             for flag in &translation.flags {
-                eprintln!("ui: {flag:?}");
+                let _ = writeln!(std::io::stderr(), "ui: {flag:?}");
             }
         }
         Some("fmt") => {
             let formatted = ui::format::format(&input);
-            print!("{}", formatted.text);
+            answer(formatted.text);
             for line in &formatted.skipped {
-                eprintln!("ui: line {line}: markup! left as written");
+                let _ = writeln!(std::io::stderr(), "ui: line {line}: markup! left as written");
             }
         }
         Some("lint") => {
             let report = ui::lint::report("<stdin>", &input);
-            print!("{report}");
+            answer(report.to_string());
             std::process::exit(i32::from(!report.is_empty()));
         }
         Some(other) => {
-            eprintln!("ui: unknown command {other:?}; use `html` (the default), `fmt`, `lint` or `component-registry`");
+            let _ = writeln!(std::io::stderr(), "ui: unknown command {other:?}; use `html` (the default), `fmt`, `lint` or `component-registry`");
             std::process::exit(2);
         }
     }
@@ -75,25 +84,25 @@ fn component_registry(args: &[String]) {
         ["list", registry] => match ui::registry::list(Path::new(registry)) {
             Ok(names) => {
                 for name in names {
-                    println!("{}", shown_name(&name));
+                    answer(format!("{}\n", shown_name(&name)));
                 }
             }
             Err(error) => registry_error(error),
         },
         ["add", registry, name, project] => {
             match ui::registry::install(Path::new(registry), name, Path::new(project)) {
-                Ok(path) => println!("{}", shown_name(&path.display().to_string())),
+                Ok(path) => answer(format!("{}\n", shown_name(&path.display().to_string()))),
                 Err(error) => registry_error(error),
             }
         }
         _ => {
-            eprintln!("usage: ui component-registry list REGISTRY\n       ui component-registry add REGISTRY NAME PROJECT");
+            let _ = writeln!(std::io::stderr(), "usage: ui component-registry list REGISTRY\n       ui component-registry add REGISTRY NAME PROJECT");
             std::process::exit(2);
         }
     }
 }
 
 fn registry_error(error: std::io::Error) -> ! {
-    eprintln!("ui: {}", shown_name(&error.to_string()));
+    let _ = writeln!(std::io::stderr(), "ui: {}", shown_name(&error.to_string()));
     std::process::exit(1);
 }

@@ -1,0 +1,13 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use
+    Bool, List, [], ◌∷◌, ◌||◌, ◌+◌, cond, eqb, not, ◌&&◌, ℕ
+
+abbrev pub space : ℕ → Bool
+space b = eqb b 32 || eqb b 9 || eqb b 10 || eqb b 13
+
+-- How many words begin in the text; `after` says whether a space, or nothing, stands before it.
+abbrev pub starts : Bool → List ℕ → ℕ
+starts _ [] = 0
+starts after (b ∷ rest) = cond (after && not (space b)) 1 0 + starts (space b) rest

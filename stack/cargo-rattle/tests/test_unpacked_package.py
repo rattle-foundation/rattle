@@ -76,6 +76,18 @@ class Unpacked(test_build.Base):
             self.assertFalse(cargo_rattle._holds_archive(self.unpacked, archive))
         self.assertEqual(asked.get(self.file), size)
 
+    @unittest.skipUnless(os.name == "nt", "junctions are Windows'")
+    def test_a_junction_in_the_place_of_the_folder_is_not_the_package_and_is_removed_itself(self):
+        import _winapi
+        elsewhere = self.tmp / "elsewhere"
+        self.unpacked.rename(elsewhere)
+        _winapi.CreateJunction(str(elsewhere), str(self.unpacked))
+        archive = (self.folder / "target/packages/extra-1.2.3.zip").read_bytes()
+        self.assertFalse(cargo_rattle._holds_archive(self.unpacked, archive))
+        cargo_rattle._put_away(self.unpacked)
+        self.assertFalse(os.path.lexists(self.unpacked))
+        self.assertTrue((elsewhere / "src/lib.rt").is_file())
+
     def test_the_folder_as_it_was_unpacked_is_kept(self):
         archive = (self.folder / "target/packages/extra-1.2.3.zip").read_bytes()
         self.assertTrue(cargo_rattle._holds_archive(self.unpacked, archive))

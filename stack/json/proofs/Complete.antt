@@ -1,0 +1,474 @@
+-- Completeness: the automaton accepts the text of every tree that is nested no deeper than the limit.
+from Prim.Native.Nat use suc, zero, ℕ, max, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌, append_assoc
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.scan.specs.Machine use
+    Cfg, Mode, ended, final, is_19, is_dee, is_digit, is_e, is_hex, is_high, is_low, is_octal, is_short, is_ws, limit, m_after,
+    m_colon, m_dee, m_e, m_escape, m_exponent, m_first, m_first_key, m_fraction, m_hex, m_high, m_int, m_key, m_low_dee,
+    m_low_second, m_low_solidus, m_low_u, m_minus, m_point, m_sign, m_stop, m_string, m_u, m_value, m_word, m_zero, run,
+    step, step_after, step_close, step_comma, step_key, step_value, stop, within
+from Rattle.scan.specs use
+    Blank, Char, Dee, Digit, Digit19, E, Exp, Frac, Hex, HighSecond, Int, Json, LowSecond, Minus, NotD, Number, Octal, Short,
+    Sign, Sort, Syn, a_value, array, big_d, big_e, backspace, blank, carriage_return, char_text, chars, dee, depth, digits,
+    e_byte, elements, empty_array, empty_object, exp, exp_text, form_feed, frac, frac_text, int_text, jfalse, jnull,
+    jnumber, jstring, jtrue, last, last_member, line_feed, members, minus, minus_sign, minus_text, more, more_members,
+    new_line, no_exp, no_frac, no_minus, nonzero, number, number_text, object, pair, plain, plus, quote, return_key,
+    reverse_solidus, short, short_byte, sign_text, small_d, small_e, solidus, space, tab, tabulation, text, unicode,
+    unicode_d, unsigned, ws, zero_int
+
+pub eq_false : (b c : ℕ) → b ≢ c → eqb b c ≡ false
+eq_false b c ne = (eqb-eq-false_iff b c).1 ne
+
+pub within_true : (low high b : ℕ) → low ≤ b → b ≤ high → within low high b ≡ true
+within_true low high b a c = rw ((leb-eq-true_iff low b).1 a, (leb-eq-true_iff b high).1 c) refl
+
+pub within_under : (low high b : ℕ) → b < low → within low high b ≡ false
+within_under low high b a = rw ((leb-eq-false_iff low b).1 a) refl
+
+pub within_over : (low high b : ℕ) → high < b → within low high b ≡ false
+within_over low high b a = go (leb low b) refl
+  where
+    go : (t : Bool) → leb low b ≡ t → within low high b ≡ false
+    go true e = rw (e, (leb-eq-false_iff b high).1 a) refl
+    go false e = rw e refl
+
+-- What may follow a value.
+pub data Follow : List ℕ → Type 0 where
+  at_end : Follow []
+  at_blank : (b : Blank) (rest : List ℕ) → Follow (blank b ∷ rest)
+  at_comma : (rest : List ℕ) → Follow (44 ∷ rest)
+  at_bracket : (rest : List ℕ) → Follow (93 ∷ rest)
+  at_brace : (rest : List ℕ) → Follow (125 ∷ rest)
+
+pub follow_ws : (w : List Blank) (r : List ℕ) → Follow r → Follow (ws w ++ r)
+follow_ws [] _ f = f
+follow_ws (b ∷ w) r _ = at_blank b (ws w ++ r)
+
+-- A number that ends here goes on as any other value.
+pub done_zero : (r : List ℕ) (k : List Bool) → Follow r → run r (m_zero, k) ≡ run r (m_after, k)
+done_zero _ [] at_end = refl
+done_zero _ (_ ∷ _) at_end = refl
+done_zero _ _ (at_blank space _) = refl
+done_zero _ _ (at_blank tab _) = refl
+done_zero _ _ (at_blank line_feed _) = refl
+done_zero _ _ (at_blank carriage_return _) = refl
+done_zero _ _ (at_comma _) = refl
+done_zero _ _ (at_bracket _) = refl
+done_zero _ _ (at_brace _) = refl
+
+pub done_int : (r : List ℕ) (k : List Bool) → Follow r → run r (m_int, k) ≡ run r (m_after, k)
+done_int _ [] at_end = refl
+done_int _ (_ ∷ _) at_end = refl
+done_int _ _ (at_blank space _) = refl
+done_int _ _ (at_blank tab _) = refl
+done_int _ _ (at_blank line_feed _) = refl
+done_int _ _ (at_blank carriage_return _) = refl
+done_int _ _ (at_comma _) = refl
+done_int _ _ (at_bracket _) = refl
+done_int _ _ (at_brace _) = refl
+
+pub done_fraction : (r : List ℕ) (k : List Bool) → Follow r → run r (m_fraction, k) ≡ run r (m_after, k)
+done_fraction _ [] at_end = refl
+done_fraction _ (_ ∷ _) at_end = refl
+done_fraction _ _ (at_blank space _) = refl
+done_fraction _ _ (at_blank tab _) = refl
+done_fraction _ _ (at_blank line_feed _) = refl
+done_fraction _ _ (at_blank carriage_return _) = refl
+done_fraction _ _ (at_comma _) = refl
+done_fraction _ _ (at_bracket _) = refl
+done_fraction _ _ (at_brace _) = refl
+
+pub done_exponent : (r : List ℕ) (k : List Bool) → Follow r → run r (m_exponent, k) ≡ run r (m_after, k)
+done_exponent _ [] at_end = refl
+done_exponent _ (_ ∷ _) at_end = refl
+done_exponent _ _ (at_blank space _) = refl
+done_exponent _ _ (at_blank tab _) = refl
+done_exponent _ _ (at_blank line_feed _) = refl
+done_exponent _ _ (at_blank carriage_return _) = refl
+done_exponent _ _ (at_comma _) = refl
+done_exponent _ _ (at_bracket _) = refl
+done_exponent _ _ (at_brace _) = refl
+
+-- Modes that white space leaves as they are.
+abbrev pub Blanks : Mode → Type 0
+Blanks m = (b : Blank) (k : List Bool) → step m k (blank b) ≡ (m, k)
+
+pub skips_value : Blanks m_value
+skips_value space _ = refl
+skips_value tab _ = refl
+skips_value line_feed _ = refl
+skips_value carriage_return _ = refl
+
+pub skips_first : Blanks m_first
+skips_first space _ = refl
+skips_first tab _ = refl
+skips_first line_feed _ = refl
+skips_first carriage_return _ = refl
+
+pub skips_first_key : Blanks m_first_key
+skips_first_key space _ = refl
+skips_first_key tab _ = refl
+skips_first_key line_feed _ = refl
+skips_first_key carriage_return _ = refl
+
+pub skips_key : Blanks m_key
+skips_key space _ = refl
+skips_key tab _ = refl
+skips_key line_feed _ = refl
+skips_key carriage_return _ = refl
+
+pub skips_colon : Blanks m_colon
+skips_colon space _ = refl
+skips_colon tab _ = refl
+skips_colon line_feed _ = refl
+skips_colon carriage_return _ = refl
+
+pub skips_after : Blanks m_after
+skips_after space _ = refl
+skips_after tab _ = refl
+skips_after line_feed _ = refl
+skips_after carriage_return _ = refl
+
+pub ws_run : (m : Mode) → Blanks m → (w : List Blank) (r : List ℕ) (k : List Bool) → run (ws w ++ r) (m, k) ≡ run r (m, k)
+ws_run m _ [] _ _ = refl
+ws_run m s (b ∷ w) r k = ap (run (ws w ++ r)) (s b k) ∙ ws_run m s w r k
+
+pub step_int_digit : (d : Digit) (k : List Bool) → step m_int k d.0 ≡ (m_int, k)
+step_int_digit d k = rw (within_true 48 57 d.0 d.1 d.2) refl
+
+pub step_fraction_digit : (d : Digit) (k : List Bool) → step m_fraction k d.0 ≡ (m_fraction, k)
+step_fraction_digit d k = rw (within_true 48 57 d.0 d.1 d.2) refl
+
+pub step_exponent_digit : (d : Digit) (k : List Bool) → step m_exponent k d.0 ≡ (m_exponent, k)
+step_exponent_digit d k = rw (within_true 48 57 d.0 d.1 d.2) refl
+
+pub digits_run
+    : (m : Mode) → ((d : Digit) (k : List Bool) → step m k d.0 ≡ (m, k))
+    → (ds : List Digit) (r : List ℕ) (k : List Bool) → run (digits ds ++ r) (m, k) ≡ run r (m, k)
+digits_run m _ [] _ _ = refl
+digits_run m s (d ∷ ds) r k = ap (run (digits ds ++ r)) (s d k) ∙ digits_run m s ds r k
+
+pub int_digits : (ds : List Digit) (r : List ℕ) (k : List Bool) → run (digits ds ++ r) (m_int, k) ≡ run r (m_int, k)
+int_digits = digits_run m_int step_int_digit
+
+pub fraction_digits : (ds : List Digit) (r : List ℕ) (k : List Bool) → run (digits ds ++ r) (m_fraction, k) ≡ run r (m_fraction, k)
+fraction_digits = digits_run m_fraction step_fraction_digit
+
+pub exponent_digits : (ds : List Digit) (r : List ℕ) (k : List Bool) → run (digits ds ++ r) (m_exponent, k) ≡ run r (m_exponent, k)
+exponent_digits = digits_run m_exponent step_exponent_digit
+
+-- Strings
+
+pub step_plain : (b : ℕ) → 32 ≤ b → b ≢ 34 → b ≢ 92 → (key : Bool) (k : List Bool) → step (m_string key) k b ≡ (m_string key, k)
+step_plain b low q s key k = rw (eq_false b 34 q, eq_false b 92 s, (leb-eq-true_iff 32 b).1 low) refl
+
+pub hex_true : (h : Hex) → is_hex h.0 ≡ true
+hex_true h = elim h.1
+    [ inl d ↦ rw (within_true 48 57 h.0 d.0 d.1) refl
+    | inr later ↦ elim later
+        [ inl u ↦ rw (within_over 48 57 h.0 omega, within_true 65 70 h.0 u.0 u.1) refl
+        | inr l ↦ rw (within_over 48 57 h.0 omega, within_over 65 70 h.0 omega, within_true 97 102 h.0 l.0 l.1) refl ] ]
+
+pub high_true : (h : HighSecond) → (is_octal h.0 ≡ false) × (is_high h.0 ≡ true)
+high_true h = elim h.1
+    [ inl d ↦ (within_over 48 55 h.0 omega, rw (within_true 56 57 h.0 d.0 d.1) refl)
+    | inr later ↦ elim later
+        [ inl u ↦
+            (within_over 48 55 h.0 omega,
+                rw (within_over 56 57 h.0 omega, within_true 65 66 h.0 u.0 u.1) refl)
+        | inr l ↦
+            (within_over 48 55 h.0 omega,
+                rw (within_over 56 57 h.0 omega, within_over 65 66 h.0 omega, within_true 97 98 h.0 l.0 l.1) refl) ] ]
+
+pub low_true : (h : LowSecond) → is_low h.0 ≡ true
+low_true h = elim h.1
+    [ inl u ↦ rw (within_true 67 70 h.0 u.0 u.1) refl
+    | inr l ↦ rw (within_over 67 70 h.0 omega, within_true 99 102 h.0 l.0 l.1) refl ]
+
+pub dee_true : (d : Dee) → is_dee (dee d) ≡ true
+dee_true big_d = refl
+dee_true small_d = refl
+
+-- One step of `run`, with the step that is taken.
+pub on : (b : ℕ) (rest : List ℕ) (m : Mode) (k : List Bool) (c : Cfg) → step m k b ≡ c → run (b ∷ rest) (m, k) ≡ run rest c
+on b rest m k c e = ap (run rest) e
+
+pub u_other : (a : NotD) (k : List Bool) (key : Bool) → step (m_u key) k a.0.0 ≡ (m_hex key 3, k)
+u_other a k key = rw (is_not_dee, hex_true a.0) refl
+  where
+    is_not_dee : is_dee a.0.0 ≡ false
+    is_not_dee = rw (eq_false a.0.0 68 a.1, eq_false a.0.0 100 a.2) refl
+
+pub u_dee : (a : Dee) (k : List Bool) (key : Bool) → step (m_u key) k (dee a) ≡ (m_dee key, k)
+u_dee a k key = rw (dee_true a) refl
+
+pub char_run : (c : Char) (r : List ℕ) (key : Bool) (k : List Bool)
+    → run (char_text c ++ r) (m_string key, k) ≡ run r (m_string key, k)
+char_run (plain b low q s) r key k = on b r (m_string key) k (m_string key, k) (step_plain b low q s key k)
+char_run (short quote) _ _ _ = refl
+char_run (short reverse_solidus) _ _ _ = refl
+char_run (short solidus) _ _ _ = refl
+char_run (short backspace) _ _ _ = refl
+char_run (short form_feed) _ _ _ = refl
+char_run (short new_line) _ _ _ = refl
+char_run (short return_key) _ _ _ = refl
+char_run (short tabulation) _ _ _ = refl
+char_run (unicode a b c d) r key k =
+    on a.0.0 (b.0 ∷ c.0 ∷ d.0 ∷ r) (m_u key) k (m_hex key 3, k) (u_other a k key)
+      ∙ on b.0 (c.0 ∷ d.0 ∷ r) (m_hex key 3) k (m_hex key 2, k) (rw (hex_true b) refl)
+      ∙ on c.0 (d.0 ∷ r) (m_hex key 2) k (m_hex key 1, k) (rw (hex_true c) refl)
+      ∙ on d.0 r (m_hex key 1) k (m_string key, k) (rw (hex_true d) refl)
+char_run (unicode_d a b c d) r key k =
+    on (dee a) (b.0 ∷ c.0 ∷ d.0 ∷ r) (m_u key) k (m_dee key, k) (u_dee a k key)
+      ∙ on b.0 (c.0 ∷ d.0 ∷ r) (m_dee key) k (m_hex key 2, k) (rw (within_true 48 55 b.0 b.1 b.2) refl)
+      ∙ on c.0 (d.0 ∷ r) (m_hex key 2) k (m_hex key 1, k) (rw (hex_true c) refl)
+      ∙ on d.0 r (m_hex key 1) k (m_string key, k) (rw (hex_true d) refl)
+char_run (pair a b c d e f g h) r key k =
+    on (dee a) (b.0 ∷ c.0 ∷ d.0 ∷ 92 ∷ 117 ∷ dee e ∷ f.0 ∷ g.0 ∷ h.0 ∷ r) (m_u key) k (m_dee key, k) (u_dee a k key)
+      ∙ on b.0 (c.0 ∷ d.0 ∷ 92 ∷ 117 ∷ dee e ∷ f.0 ∷ g.0 ∷ h.0 ∷ r) (m_dee key) k (m_high key 2, k)
+          (rw ((high_true b).0, (high_true b).1) refl)
+      ∙ on c.0 (d.0 ∷ 92 ∷ 117 ∷ dee e ∷ f.0 ∷ g.0 ∷ h.0 ∷ r) (m_high key 2) k (m_high key 1, k) (rw (hex_true c) refl)
+      ∙ on d.0 (92 ∷ 117 ∷ dee e ∷ f.0 ∷ g.0 ∷ h.0 ∷ r) (m_high key 1) k (m_low_solidus key, k) (rw (hex_true d) refl)
+      ∙ on (dee e) (f.0 ∷ g.0 ∷ h.0 ∷ r) (m_low_dee key) k (m_low_second key, k) (rw (dee_true e) refl)
+      ∙ on f.0 (g.0 ∷ h.0 ∷ r) (m_low_second key) k (m_hex key 2, k) (rw (low_true f) refl)
+      ∙ on g.0 (h.0 ∷ r) (m_hex key 2) k (m_hex key 1, k) (rw (hex_true g) refl)
+      ∙ on h.0 r (m_hex key 1) k (m_string key, k) (rw (hex_true h) refl)
+
+pub chars_run : (cs : List Char) (r : List ℕ) (key : Bool) (k : List Bool)
+    → run (chars cs ++ r) (m_string key, k) ≡ run r (m_string key, k)
+chars_run [] _ _ _ = refl
+chars_run (c ∷ cs) r key k =
+    ap (λ x. run x (m_string key, k)) (append_assoc (char_text c) (chars cs) r)
+      ∙ char_run c (chars cs ++ r) key k ∙ chars_run cs r key k
+
+-- A whole string, from its opening quote.
+pub string_run : (cs : List Char) (r : List ℕ) (key : Bool) (k : List Bool)
+    → run (chars cs ++ (34 ∷ r)) (m_string key, k) ≡ run r (ended key, k)
+string_run cs r key k = chars_run cs (34 ∷ r) key k
+
+-- Numbers
+
+pub e_run : (x : Exp) (r : List ℕ) (k : List Bool) (m : Mode)
+    → ((e : E) → step m k (e_byte e) ≡ (m_e, k)) → (run r (m, k) ≡ run r (m_after, k)) → Follow r
+    → run (exp_text x ++ r) (m, k) ≡ run r (m_after, k)
+e_run no_exp _ _ _ _ done _ = done
+e_run (exp e s d ds) r k m at _ f =
+    ap (λ x. run x (m, k)) (cons_e s)
+      ∙ on (e_byte e) (sign_text s ++ (d.0 ∷ digits ds ++ r)) m k (m_e, k) (at e)
+      ∙ after_sign s ∙ exponent_digits ds r k ∙ done_exponent r k f
+  where
+    cons_e : (t : Sign) → (e_byte e ∷ sign_text t ++ (d.0 ∷ digits ds)) ++ r ≡ e_byte e ∷ sign_text t ++ (d.0 ∷ digits ds ++ r)
+    cons_e unsigned = refl
+    cons_e plus = refl
+    cons_e minus = refl
+    first : step m_e k d.0 ≡ (m_exponent, k)
+    first = rw (eq_false d.0 43 omega, eq_false d.0 45 omega, within_true 48 57 d.0 d.1 d.2) refl
+    signed : step m_sign k d.0 ≡ (m_exponent, k)
+    signed = rw (within_true 48 57 d.0 d.1 d.2) refl
+    after_sign : (t : Sign) → run (sign_text t ++ (d.0 ∷ digits ds ++ r)) (m_e, k) ≡ run (digits ds ++ r) (m_exponent, k)
+    after_sign unsigned = on d.0 (digits ds ++ r) m_e k (m_exponent, k) first
+    after_sign plus = on d.0 (digits ds ++ r) m_sign k (m_exponent, k) signed
+    after_sign minus = on d.0 (digits ds ++ r) m_sign k (m_exponent, k) signed
+
+pub zero_e : (k : List Bool) (e : E) → step m_zero k (e_byte e) ≡ (m_e, k)
+zero_e _ small_e = refl
+zero_e _ big_e = refl
+
+pub int_e : (k : List Bool) (e : E) → step m_int k (e_byte e) ≡ (m_e, k)
+int_e _ small_e = refl
+int_e _ big_e = refl
+
+pub fraction_e : (k : List Bool) (e : E) → step m_fraction k (e_byte e) ≡ (m_e, k)
+fraction_e _ small_e = refl
+fraction_e _ big_e = refl
+
+pub tail_run : (f : Frac) (x : Exp) (r : List ℕ) (k : List Bool) (m : Mode)
+    → ((e : E) → step m k (e_byte e) ≡ (m_e, k)) → (step m k 46 ≡ (m_point, k)) → (run r (m, k) ≡ run r (m_after, k))
+    → Follow r → run (frac_text f ++ (exp_text x ++ r)) (m, k) ≡ run r (m_after, k)
+tail_run no_frac x r k m at _ done follow = e_run x r k m at done follow
+tail_run (frac d ds) x r k m _ point _ follow =
+    on 46 (d.0 ∷ digits ds ++ (exp_text x ++ r)) m k (m_point, k) point
+      ∙ on d.0 (digits ds ++ (exp_text x ++ r)) m_point k (m_fraction, k) (rw (within_true 48 57 d.0 d.1 d.2) refl)
+      ∙ fraction_digits ds (exp_text x ++ r) k
+      ∙ e_run x r k m_fraction (fraction_e k) (done_fraction r k follow) follow
+
+-- The first byte of `int`, from either of the two modes that may read it.
+pub int_run : (i : Int) (f : Frac) (x : Exp) (r : List ℕ) (k : List Bool) (m : Mode)
+    → (step m k 48 ≡ (m_zero, k)) → ((d : Digit19) → step m k d.0 ≡ (m_int, k)) → Follow r
+    → run (int_text i ++ (frac_text f ++ (exp_text x ++ r))) (m, k) ≡ run r (m_after, k)
+int_run zero_int f x r k m z _ follow =
+    on 48 (frac_text f ++ (exp_text x ++ r)) m k (m_zero, k) z
+      ∙ tail_run f x r k m_zero (zero_e k) refl (done_zero r k follow) follow
+int_run (nonzero d ds) f x r k m _ nz follow =
+    on d.0 (digits ds ++ (frac_text f ++ (exp_text x ++ r))) m k (m_int, k) (nz d)
+      ∙ int_digits ds (frac_text f ++ (exp_text x ++ r)) k
+      ∙ tail_run f x r k m_int (int_e k) refl (done_int r k follow) follow
+
+-- A digit from 1 to 9 is none of the bytes that start anything else.
+pub value_19 : (d : Digit19) (k : List Bool) → step m_value k d.0 ≡ (m_int, k)
+value_19 d k =
+    rw (eq_false d.0 32 omega, eq_false d.0 9 omega, eq_false d.0 10 omega, eq_false d.0 13 omega,
+          eq_false d.0 34 omega, eq_false d.0 45 omega, eq_false d.0 48 omega, within_true 49 57 d.0 d.1 d.2) refl
+
+pub minus_19 : (d : Digit19) (k : List Bool) → step m_minus k d.0 ≡ (m_int, k)
+minus_19 d k = rw (eq_false d.0 48 omega, within_true 49 57 d.0 d.1 d.2) refl
+
+pub number_run : (n : Number) (r : List ℕ) (k : List Bool) → Follow r → run (number_text n ++ r) (m_value, k) ≡ run r (m_after, k)
+number_run (number m i f x) r k follow = ap (λ y. run y (m_value, k)) (flat m) ∙ go m
+  where
+    flat : (s : Minus) → (minus_text s ++ (int_text i ++ (frac_text f ++ exp_text x))) ++ r
+        ≡ minus_text s ++ (int_text i ++ (frac_text f ++ (exp_text x ++ r)))
+    flat s =
+        append_assoc (minus_text s) (int_text i ++ (frac_text f ++ exp_text x)) r
+          ∙ ap (λ y. minus_text s ++ y)
+              (append_assoc (int_text i) (frac_text f ++ exp_text x) r
+                ∙ ap (λ y. int_text i ++ y) (append_assoc (frac_text f) (exp_text x) r))
+    go : (s : Minus) → run (minus_text s ++ (int_text i ++ (frac_text f ++ (exp_text x ++ r)))) (m_value, k) ≡ run r (m_after, k)
+    go no_minus = int_run i f x r k m_value refl (λ d. value_19 d k) follow
+    go minus_sign = int_run i f x r k m_minus refl (λ d. minus_19 d k) follow
+
+-- Arrays and objects
+
+pub open_array : (k : List Bool) → length k < 128 → step m_value k 91 ≡ (m_first, false ∷ k)
+open_array k room = rw ((ltb-eq-true_iff (length k) 128).1 room) refl
+
+pub open_object : (k : List Bool) → length k < 128 → step m_value k 123 ≡ (m_first_key, true ∷ k)
+open_object k room = rw ((ltb-eq-true_iff (length k) 128).1 room) refl
+
+-- The first byte of a value is no white space and no bracket that closes, so `m_first` reads it as `m_value` does.
+pub first_is_value : (v : Syn a_value) (r : List ℕ) (k : List Bool)
+    → run (text a_value v ++ r) (m_first, k) ≡ run (text a_value v ++ r) (m_value, k)
+first_is_value jnull _ _ = refl
+first_is_value jtrue _ _ = refl
+first_is_value jfalse _ _ = refl
+first_is_value (jstring _) _ _ = refl
+first_is_value (empty_array _) _ _ = refl
+first_is_value (array _) _ _ = refl
+first_is_value (empty_object _) _ _ = refl
+first_is_value (object _) _ _ = refl
+first_is_value (jnumber (number minus_sign _ _ _)) _ _ = refl
+first_is_value (jnumber (number no_minus zero_int _ _)) _ _ = refl
+first_is_value (jnumber (number no_minus (nonzero d ds) f x)) r k =
+    on d.0 (digits ds ++ (frac_text f ++ exp_text x) ++ r) m_first k (step m_value k d.0) same
+  where
+    same : step m_first k d.0 ≡ step m_value k d.0
+    same =
+        rw (eq_false d.0 32 omega, eq_false d.0 9 omega, eq_false d.0 10 omega, eq_false d.0 13 omega,
+              eq_false d.0 93 omega) refl
+
+pub elements_first : (e : Syn elements) (r : List ℕ) (k : List Bool)
+    → run (text elements e ++ r) (m_first, k) ≡ run (text elements e ++ r) (m_value, k)
+elements_first (last a v b) r k =
+    simp (append_assoc)
+      (ws_run m_first skips_first a (text a_value v ++ (ws b ++ r)) k
+        ∙ first_is_value v (ws b ++ r) k
+        ∙ sym (ws_run m_value skips_value a (text a_value v ++ (ws b ++ r)) k))
+elements_first (more a v b rest) r k =
+    simp (append_assoc)
+      (ws_run m_first skips_first a (text a_value v ++ (ws b ++ (44 ∷ text elements rest ++ r))) k
+        ∙ first_is_value v (ws b ++ (44 ∷ text elements rest ++ r)) k
+        ∙ sym (ws_run m_value skips_value a (text a_value v ++ (ws b ++ (44 ∷ text elements rest ++ r))) k))
+
+pub members_first : (ms : Syn members) (r : List ℕ) (k : List Bool)
+    → run (text members ms ++ r) (m_first_key, k) ≡ run (text members ms ++ r) (m_key, k)
+members_first (last_member a key b c v d) r k =
+    let tail = chars key ++ (34 ∷ (ws b ++ (58 ∷ (ws c ++ (text a_value v ++ (ws d ++ r)))))) in
+    simp (append_assoc)
+      (ws_run m_first_key skips_first_key a (34 ∷ tail) k ∙ sym (ws_run m_key skips_key a (34 ∷ tail) k))
+members_first (more_members a key b c v d rest) r k =
+    let tail = chars key ++ (34 ∷ (ws b ++ (58 ∷ (ws c ++ (text a_value v ++ (ws d ++ (44 ∷ (text members rest ++ r)))))))) in
+    simp (append_assoc)
+      (ws_run m_first_key skips_first_key a (34 ∷ tail) k ∙ sym (ws_run m_key skips_key a (34 ∷ tail) k))
+
+pub max_le : (a b c : ℕ) → c + max a b ≤ 128 → (c + a ≤ 128) × (c + b ≤ 128)
+max_le a b c h = (omega, omega)
+
+-- What the automaton does with the text of each part of a tree.
+pub Claim : (s : Sort) → Syn s → List Bool → List ℕ → Type 0
+Claim a_value v k r =
+    length k + depth a_value v ≤ 128 → Follow r → run (text a_value v ++ r) (m_value, k) ≡ run r (m_after, k)
+Claim elements e k r =
+    length k + 1 + depth elements e ≤ 128 → run (text elements e ++ (93 ∷ r)) (m_value, false ∷ k) ≡ run r (m_after, k)
+Claim members ms k r =
+    length k + 1 + depth members ms ≤ 128 → run (text members ms ++ (125 ∷ r)) (m_key, true ∷ k) ≡ run r (m_after, k)
+
+pub tree_run : (s : Sort) (t : Syn s) (k : List Bool) (r : List ℕ) → Claim s t k r
+unfolding Claim
+tree_run _ jnull _ _ = λ _ _. refl
+tree_run _ jtrue _ _ = λ _ _. refl
+tree_run _ jfalse _ _ = λ _ _. refl
+tree_run _ (jnumber n) k r = λ _ follow. number_run n r k follow
+tree_run _ (jstring cs) k r = λ _ _.
+    simp (append_assoc) (string_run cs r false k)
+tree_run _ (empty_array w) k r = λ room _.
+    on 91 (ws w ++ [ 93 ] ++ r) m_value k (m_first, false ∷ k) (open_array k omega)
+      ∙ simp (append_assoc) (ws_run m_first skips_first w (93 ∷ r) (false ∷ k))
+tree_run _ (array e) k r = λ room _.
+    on 91 (text elements e ++ [ 93 ] ++ r) m_value k (m_first, false ∷ k) (open_array k omega)
+      ∙ simp (append_assoc)
+          (elements_first e (93 ∷ r) (false ∷ k) ∙ tree_run elements e k r omega)
+tree_run _ (empty_object w) k r = λ room _.
+    on 123 (ws w ++ [ 125 ] ++ r) m_value k (m_first_key, true ∷ k) (open_object k omega)
+      ∙ simp (append_assoc) (ws_run m_first_key skips_first_key w (125 ∷ r) (true ∷ k))
+tree_run _ (object ms) k r = λ room _.
+    on 123 (text members ms ++ [ 125 ] ++ r) m_value k (m_first_key, true ∷ k) (open_object k omega)
+      ∙ simp (append_assoc)
+          (members_first ms (125 ∷ r) (true ∷ k) ∙ tree_run members ms k r omega)
+tree_run _ (last a v b) k r = λ room.
+    simp (append_assoc)
+      (ws_run m_value skips_value a (text a_value v ++ (ws b ++ (93 ∷ r))) (false ∷ k)
+        ∙ tree_run a_value v (false ∷ k) (ws b ++ (93 ∷ r)) omega (follow_ws b (93 ∷ r) (at_bracket r))
+        ∙ ws_run m_after skips_after b (93 ∷ r) (false ∷ k))
+tree_run _ (more a v b rest) k r = λ room.
+    let room2 = max_le (depth a_value v) (depth elements rest) (length k + 1) room in
+    let next = 44 ∷ text elements rest ++ (93 ∷ r) in
+    simp (append_assoc)
+      (ws_run m_value skips_value a (text a_value v ++ (ws b ++ next)) (false ∷ k)
+        ∙ tree_run a_value v (false ∷ k) (ws b ++ next) omega
+            (follow_ws b next (at_comma (text elements rest ++ (93 ∷ r))))
+        ∙ ws_run m_after skips_after b next (false ∷ k)
+        ∙ tree_run elements rest k r omega)
+tree_run _ (last_member a key b c v d) k r = λ room.
+    let end = ws d ++ (125 ∷ r) in
+    let value = ws c ++ (text a_value v ++ end) in
+    let colon = ws b ++ (58 ∷ value) in
+    simp (append_assoc)
+      (ws_run m_key skips_key a (34 ∷ chars key ++ (34 ∷ colon)) (true ∷ k)
+        ∙ string_run key colon true (true ∷ k)
+        ∙ ws_run m_colon skips_colon b (58 ∷ value) (true ∷ k)
+        ∙ ws_run m_value skips_value c (text a_value v ++ end) (true ∷ k)
+        ∙ tree_run a_value v (true ∷ k) end omega (follow_ws d (125 ∷ r) (at_brace r))
+        ∙ ws_run m_after skips_after d (125 ∷ r) (true ∷ k))
+tree_run _ (more_members a key b c v d rest) k r = λ room.
+    let room2 = max_le (depth a_value v) (depth members rest) (length k + 1) room in
+    let next = 44 ∷ text members rest ++ (125 ∷ r) in
+    let end = ws d ++ next in
+    let value = ws c ++ (text a_value v ++ end) in
+    let colon = ws b ++ (58 ∷ value) in
+    simp (append_assoc)
+      (ws_run m_key skips_key a (34 ∷ chars key ++ (34 ∷ colon)) (true ∷ k)
+        ∙ string_run key colon true (true ∷ k)
+        ∙ ws_run m_colon skips_colon b (58 ∷ value) (true ∷ k)
+        ∙ ws_run m_value skips_value c (text a_value v ++ end) (true ∷ k)
+        ∙ tree_run a_value v (true ∷ k) end omega (follow_ws d next (at_comma (text members rest ++ (125 ∷ r))))
+        ∙ ws_run m_after skips_after d next (true ∷ k)
+        ∙ tree_run members rest k r omega)
+
+pub complete : (bytes : List ℕ) → Json limit bytes → run bytes (m_value, []) ≡ true
+complete bytes j = subst (λ b. run b (m_value, []) ≡ true) j.written proof
+  where
+    trail : (w : List Blank) → Follow (ws w)
+    trail [] = at_end
+    trail (b ∷ w) = at_blank b (ws w)
+    closing : (w : List Blank) → run (ws w) (m_after, []) ≡ true
+    closing [] = refl
+    closing (b ∷ w) = ap (run (ws w)) (skips_after b []) ∙ closing w
+    proof : run (ws j.before ++ (text a_value j.value ++ ws j.after)) (m_value, []) ≡ true
+    proof =
+        ws_run m_value skips_value j.before (text a_value j.value ++ ws j.after) []
+          ∙ unfold Claim in tree_run a_value j.value [] (ws j.after) (omega j.shallow) (trail j.after)
+          ∙ closing j.after

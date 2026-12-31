@@ -272,6 +272,17 @@ class Lock(Case):
         _, err = self.run_in(self.ws, "lock", code=1)
         self.assertIn("the members disagree", err)
 
+    def test_members_may_ask_for_other_features_of_one_package(self):
+        """"The members disagree ...: apps/a has 0.1.0 from X, and apps/b has 0.1.0 from X", and each of them builds."""
+        self.root(["apps/*"])
+        core = self.file_entry("core")
+        self.write("apps/a", {"packages": {"core": core}})
+        for more in ({"optional": True}, {"features": ["std"]}, {"default_features": False}):
+            with self.subTest(more):
+                self.write("apps/b", {"packages": {"core": dict(core, **more)}})
+                self.run_in(self.ws, "lock")
+                self.run_in(self.ws, "lock", "--locked")
+
     def test_a_path_package_is_locked_by_its_path_from_the_root(self):
         self.root(["apps/*", "libs/core"])
         self.write("libs/core", {"name": "core", "version": "0.3.0", "crates": {}})
@@ -547,6 +558,14 @@ class Update(Case):
         self.assertEqual([p["version"] for p in lock["packages"]], ["0.1.1", "0.1.1"])
         self.assertEqual([m["path"] for m in lock["members"]], ["apps/a", "apps/b", "apps/c"])
         self.assertFalse((self.ws / "apps" / "a" / "Rattle.lock.json").exists())
+
+    def test_what_a_member_says_of_its_use_of_a_package_stays(self):
+        uses = {"a": {"optional": True, "features": ["fast"]}, "b": {"default_features": False}}
+        for member, use in uses.items():
+            self.write("apps/" + member, {"packages": {"core": dict(entry("core", "0.1.0"), **use)}})
+        self.update()
+        for member, use in uses.items():
+            self.assertEqual(self.packages(member), {"core": dict(entry("core", "0.1.1"), **use)})
 
     def test_a_package_that_a_move_needs_is_added_where_it_is_needed(self):
         self.write("apps/a", {"packages": {"http": entry("http", "0.1.0"),

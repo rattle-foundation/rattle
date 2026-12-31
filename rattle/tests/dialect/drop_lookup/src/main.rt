@@ -1,0 +1,28 @@
+// Copyright 2026 The Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// A reference is `Drop` in Rattle, so `drop` on a `&Job` finds `Drop::drop`, which only the
+// compiler may call, and the build is refused. rustc finds no `Drop` there and calls
+// `Cancel::drop` on a copy of the `Job`.
+
+#[derive(Clone, Copy)]
+struct Job;
+
+trait Cancel {
+    fn drop(self) -> &'static str;
+}
+
+impl Cancel for Job {
+    fn drop(self) -> &'static str {
+        "cancelled"
+    }
+}
+
+fn main() {
+    let job = Job;
+    println!("value {}", job.drop());
+    let borrowed = &job;
+    println!("reference {}", borrowed.drop());
+}

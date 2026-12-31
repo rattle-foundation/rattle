@@ -1,0 +1,12 @@
+{
+  "name": "t13_vec_mut_into_iter_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t13_vec_mut_into_iter_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

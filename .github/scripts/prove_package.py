@@ -14,7 +14,9 @@
         proved   the package as `new` makes it: exit status 0 and `Proved`
         false    its contract changed to one that its code does not keep: exit status 101, no `Proved`, the goal named
         hole     an answer in proofs/ that is a `?`: exit status 101, no `Proved`, the hole named
-      Exit status 0 only if all three did what is written above.
+      Exit status 0 only if all three did what is written above. A package whose tool has `prove --fill` and lacks the
+      fill.py that the option reads is refused at once, and so is one that does not keep what
+      rattle/docs/package-layout.md promises to the tools that read it (left out with --plant).
   --plant NAME breaks one of the three inputs on purpose, so that the check is seen to fail: true-refused (the true package
   gets the false contract), false-accepted (the false one keeps the true contract), hole-closed (the hole is not written).
 
@@ -47,6 +49,10 @@ HOLE = (
 )
 PLANTS = ("true-refused", "false-accepted", "hole-closed")
 ARCHIVES = ("rattle-x86_64-linux.tar.xz", "rattle-x86_64-linux.tar.gz")
+# What rattle/docs/package-layout.md says will not change in this package, and the three lines of its VERSION.
+KEPT_FILES = ("rattle", "cargo-rattle", "antt", "antt-core", "prove/KIT.json", "VERSION", "SHA256SUMS")
+KEPT_FOLDERS = ("lib", "std", "prove/source", "prove/prebuilt")
+VERSION_LINES = (r"version \S+", r"commit [0-9a-f]{40}", r"repository https://github\.com/rattle-foundation/rattle")
 SECONDS = 900
 
 
@@ -179,6 +185,42 @@ def judge(case, status, text):
     return problems
 
 
+def layout(package):
+    """Where the package differs from what rattle/docs/package-layout.md promises: a list, empty if it does not. Links are
+    not in SHA256SUMS, and Python's `__pycache__` is written by the first start of the tool."""
+    problems = [f"`{name}` is not there" for name in KEPT_FILES if not (package / name).is_file()]
+    problems += [f"`{name}/` is not there" for name in KEPT_FOLDERS if not (package / name).is_dir()]
+    if (package / "VERSION").is_file():
+        lines = (package / "VERSION").read_bytes().decode("utf-8", "replace").removesuffix("\n").split("\n")
+        if len(lines) != len(VERSION_LINES) or not all(map(re.fullmatch, VERSION_LINES, lines)):
+            problems.append("VERSION is not the three lines `version`, `commit` and `repository`")
+    if (package / "SHA256SUMS").is_file():
+        listed = {}
+        for line in (package / "SHA256SUMS").read_bytes().decode("utf-8", "replace").removesuffix("\n").split("\n"):
+            m = re.fullmatch(r"([0-9a-f]{64}) \*([^\r]+)", line)
+            if m and m.group(2) in listed:
+                problems.append(f"SHA256SUMS lists `{m.group(2)}` twice")
+            elif m:
+                listed[m.group(2)] = m.group(1)
+            else:
+                problems.append(f"SHA256SUMS has a line that is not `sha256 *name`: {line[:100]!r}")
+        files = {}
+        for path in package.rglob("*"):
+            name = path.relative_to(package)
+            if path.is_symlink():
+                if name.parts != ("std", path.stem + ".rts") or os.readlink(path) != path.stem + ".rto":
+                    problems.append(f"`{name.as_posix()}` is a link: only `std/NAME.rts -> NAME.rto` are")
+            elif path.is_file() and name != Path("SHA256SUMS") and ("__pycache__" not in name.parts or name.as_posix() in listed):
+                files[name.as_posix()] = path
+        problems += [f"SHA256SUMS does not list `{name}`" for name in sorted(files.keys() - listed.keys())]
+        problems += [f"SHA256SUMS lists `{name}`, which is not there" for name in sorted(listed.keys() - files.keys())]
+        for name in sorted(files.keys() & listed.keys()):
+            with open(files[name], "rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != listed[name]:
+                    problems.append(f"`{name}` is not the file that SHA256SUMS lists")
+    return problems
+
+
 def make_package(package, folder, env, name=NAME):
     status, text, _ = cargo(package, folder, env, "new", name, "--lib")
     if status != 0:
@@ -198,6 +240,13 @@ def run(args):
     for needed in ("cargo-rattle", "rattle", "prove/KIT.json"):
         if not (package / needed).exists():
             fail(f"{package / needed} is not there: this is not a Rattle package for Linux")
+    program = next(p for p in (package / "cargo_rattle.py", package / "cargo-rattle") if p.exists())
+    if b"fill.py" in program.read_bytes() and not (package / "fill.py").exists():
+        fail(f"{package / 'fill.py'} is not there: {program.name} reads it for `prove --fill`")
+    differs = [] if args.plant else layout(package)
+    if differs:
+        more = f"\n  and {len(differs) - 20} more" if len(differs) > 20 else ""
+        fail("the package is not as rattle/docs/package-layout.md promises:\n  " + "\n  ".join(differs[:20]) + more)
     results, failed = [], 0
     with tempfile.TemporaryDirectory(prefix="prove-package-") as tmp:
         tmp = Path(tmp)

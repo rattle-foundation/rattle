@@ -2,12 +2,60 @@
 
 Schema migrations for the embedded [`db`](../db/README.md) and for [`postgres`](../postgres/README.md): a list of numbered SQL scripts that brings a database up to the newest version, each script once. Std only, plus `crypto` for SHA-256.
 
+## A first migration
+
+A database in the file `app.db`, brought up to the newest version. With `cargo rattle` installed, take the source of `migrate`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/migrate
+cargo rattle add --path ../rattle/stack/db
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use db::store::Database;
+use migrate::Migration;
+
+const MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, name: "users", sql: "CREATE TABLE users (id INT PRIMARY KEY, name TEXT)" },
+    Migration { version: 2, name: "mail", sql: "ALTER TABLE users ADD COLUMN mail TEXT" },
+];
+
+#[unconfined]
+fn main() {
+    let Ok(mut db) = Database::open(std::path::Path::new("app.db")) else { return println!("cannot open app.db") };
+    match migrate::apply(&mut db, MIGRATIONS) {
+        Ok(applied) => println!("applied now: {}", applied.len()),
+        Err(error) => println!("{error:?}"),
+    }
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+applied now: 2
+```
+
+A second run prints `applied now: 0`.
+
+## More
+
 ```rust
 use migrate::Migration;
 
 const MIGRATIONS: &[Migration] = &[
-    Migration { version: 1, name: "users", sql: include_str!("../sql/1_users.sql") },
-    Migration { version: 2, name: "orders", sql: include_str!("../sql/2_orders.sql") },
+    Migration { version: 1, name: "users", sql: include_str!("sql/1_users.sql") },
+    Migration { version: 2, name: "orders", sql: include_str!("sql/2_orders.sql") },
 ];
 
 let mut db = db::store::Database::open(Path::new("app.db"))?;
@@ -19,7 +67,7 @@ The same calls take a `postgres::Connection`.
 
 | Part | What it does |
 |---|---|
-| `Migration` | A version (1 up to `i64::MAX`), a name and the SQL text. A `&'static [Migration]`, so an app can `include_str!` its files |
+| `Migration` | A version (1 up to `i64::MAX`), a name and the SQL text. A `&'static [Migration]`, so an app can `include_str!` its files. Keep them in a folder beside the source file (`src/sql/` here): Rattle reads no file outside the folder of the crate's root |
 | `apply`, `apply_at` | Makes the table, checks the list against it, runs what is missing, in order. Returns the versions it ran. `apply_at` takes the time to record (seconds since 1970); `apply` reads the clock |
 | `status` | `Status { current, pending }` and every refusal `apply` would give, with no write (not even the table) |
 | `checksum` | SHA-256 of the SQL in hex, with `\r\n` read as `\n` |
@@ -27,11 +75,32 @@ The same calls take a `postgres::Connection`.
 | `Backend` | What a database must do (begin with a lock, commit, roll back, make the table, read and write its rows, run a statement). `Database` and `Connection` have it |
 | `Error` | `List`, `Sql`, `Changed`, `Unknown`, `Missing`, `Failed` and `Backend`; each one that is about a migration names its version |
 
+## A later version has a field more
+
+The first version of the program had `users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)`, and its database has rows. The next one adds a migration and leaves the first as it is:
+
+```sql
+-- sql/2_mail.sql
+ALTER TABLE users ADD COLUMN mail TEXT UNIQUE;
+UPDATE users SET mail = name || '@example.com';
+```
+
+```rust
+const MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, name: "users", sql: include_str!("sql/1_users.sql") },
+    Migration { version: 2, name: "mail", sql: include_str!("sql/2_mail.sql") },
+];
+migrate::apply(&mut db, MIGRATIONS)?; // [2] for the old database, [1, 2] for a new one
+```
+
+`db` can't give the new column `NOT NULL` or a default while the table has rows ([its README](../db/README.md)); fill it with an `UPDATE` in the same migration, which commits with it. A migration that would give two rows one value in a `UNIQUE` column fails whole (`migration 2 failed: column mail: 'a@example.com' is there already`): make the values differ in the `UPDATE`, or change the data first. `db` drops and changes no column; [the program makes the table again](../db/README.md#change-a-table) for that.
+
 ## What it keeps
 
 Each point has a test in `src/tests.rs`, and the guards have controls in `stack/controls.py`.
 
 - **The list is checked before anything runs.** A version is 1 or more, and versions must rise strictly (no repeat, no step back). The first need not be 1, and numbers may be skipped. Each migration needs a name and at least one statement. A quote or comment that never closes, a `BEGIN` or `COMMIT` and the other cases below are found in every migration of the list first, so a typo in migration 9 stops a run that would have applied 3 to 5.
+- **One of two:** `postgres::migrate` of the [`postgres`](../postgres/README.md) crate keeps another table of the same name; use one of the two on a database.
 - **The table** `schema_migrations` holds `version`, `name`, `checksum` and `applied_at` (seconds since 1970). It is made when it is missing. On PostgreSQL it counts only if it belongs to the role that asks, to the owner of the database or to a superuser, and has no trigger of another role ([why, and what to do with a table that is refused](../postgres/README.md)); `status` asks the same, so a role that only reads the status needs a table of the database's owner.
 - **One migration, one transaction.** Its statements and its row in the table commit together. When a statement fails, everything of that migration is undone, the earlier ones stay, `apply` stops and says `migration N failed: ...`. A migration must not start or end a transaction itself (`PREPARE TRANSACTION` ends it too).
 - **Not inside your own transaction.** `apply` commits and rolls back, so it refuses a database or connection with a transaction open and leaves it as it was.
@@ -39,13 +108,15 @@ Each point has a test in `src/tests.rs`, and the guards have controls in `stack/
 - **A program older than its database is refused.** When the table holds a version the list does not have, `apply` says `the database has migration N, which this program does not know`. So is a gap: a version below the newest applied one that never ran (`migration N never ran, but a newer one did`), which usually means two branches that both added a migration.
 - **No down migrations.** Going back is a new migration.
 
+A table that [`orm`](../orm/README.md#new-ids) reads with `values_without_key` needs a key that counts: `INTEGER PRIMARY KEY` on `db`, `BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY` on PostgreSQL. A list that runs on both databases can't say both, so keep one list a database.
+
 ## Several statements, and what the splitter refuses
 
 Both databases run one statement at a time, so `statements` cuts the SQL at each `;` that is not inside `'...'` or `"..."` (a doubled quote stays inside) or a comment. Comments are taken out: `/* ... */` (which nest, as in PostgreSQL) becomes a space, and of `-- ...` only the line feed or carriage return that ends it stays, or a space at the end of the input. So both can be used in a migration for either database. PostgreSQL joins two strings as it would in the file itself: over a line end, but not with a `/* ... */` between them. It refuses what it cannot cut safely: `$` outside a quote (dollar quoting), `E'...'` strings, and a quote or `/*` that never closes. Put such SQL in a function that the migration calls, or write it as plain SQL.
 
 ## One process at a time
 
-- **`db`**: a file is opened by one process at a time ([its README](../db/README.md)), so there is nothing to lock. Two processes that open the same file would each hold their own copy and the last commit would win, whether or not they migrate.
+- **`db`**: `db` refuses a second process that opens a file that one has open ([its README](../db/README.md)), so there is nothing to lock.
 - **`postgres`**: each step is `BEGIN ISOLATION LEVEL READ COMMITTED` and then `pg_advisory_xact_lock(8241996836448333159)`, the bytes of `rattlemg` (`LOCK_KEY`). The server holds the lock until COMMIT or ROLLBACK, and lets it go if the connection dies. The step reads the table only after it holds the lock, so a second process that waited sees what the first did and goes on from there. The level is named because the lock only helps under it: under `REPEATABLE READ` or `SERIALIZABLE` (a database or role default) the first statement of the transaction, the lock itself, takes the snapshot before the wait, and the second process would not see what the first wrote and would run it again (a real server with `default_transaction_isolation = 'serializable'` did exactly that). A statement that PostgreSQL refuses inside a transaction (`CREATE INDEX CONCURRENTLY`) cannot be a migration. Other work on the database is not stopped: the lock only keeps migrators apart.
 
 ## Tests

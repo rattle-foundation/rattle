@@ -1,0 +1,287 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Whether a program's `impl<T: ?Sized>` covers what a wide pointer points to, as it does in Rust.
+//!
+//! No type is unsized here, so such an impl is used at the pointer in its place, or not at all. Method lookup
+//! asks this at each step where Rust would use the impl.
+
+ghost { from Rattle.traits.specs.Solving use IsReady };
+ghost { from Rattle.types.specs.Closure.Closed use IsClosed };
+ghost { from Rattle.types.specs.Arity use HasChild };
+ghost { from Rattle.types.specs.Known use IsIn };
+ghost { from Rattle.types.specs.Table use Has };
+
+use crate::bounds::first_part;
+use crate::impls::candidate;
+use crate::proved::Solver;
+use crate::sizes::{
+    is_in_library, maybe_sized, mentions, push_new, push_required, trait_on, traits_of_dyn,
+    unsized_subject,
+};
+use base::{ItemId, SmallVec};
+use types::proved::Inference;
+use types::{Access, Head, Item, ItemKind, Items, Parameter, Ty};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Covers {
+    No,
+    /// If the pointer itself meets the impl's bounds.
+    AsPointer,
+    /// Maybe also where the pointer doesn't meet them.
+    Perhaps,
+    /// Maybe, but one of the bounds is met by another impl than at the pointer.
+    Otherwise,
+}
+
+impl Covers {
+    /// Whether it covers it with both of two bounds.
+    fn and(self, other: Covers) -> Covers {
+        match (self, other) {
+            (Covers::No, _) | (_, Covers::No) => Covers::No,
+            (Covers::Otherwise, _) | (_, Covers::Otherwise) => Covers::Otherwise,
+            (Covers::Perhaps, _) | (_, Covers::Perhaps) => Covers::Perhaps,
+            _ => Covers::AsPointer,
+        }
+    }
+}
+
+impl Solver<'_> {
+    /// Whether an `impl<T: ?Sized> Trait for T` covers what a shared wide pointer points to, or if that is
+    /// `lent`, an `impl<T: ?Sized> Trait for &T` such a reference to it.
+    pub fn covers_target(
+        &self,
+        inference: &Inference,
+        trait_id: ItemId,
+        pointer: Ty,
+        lent: Option<Access>,
+    ) -> Covers
+        requires ready { IsReady self.now inference.now }
+        requires has { Has inference.now.table pointer }
+    {
+        self.covers_within(inference, trait_id, pointer, lent, 4)
+    }
+
+    /// The same, following bounds on traits outside the library for this many rounds.
+    fn covers_within(
+        &self,
+        inference: &Inference,
+        trait_id: ItemId,
+        pointer: Ty,
+        lent: Option<Access>,
+        rounds: u32,
+    ) -> Covers
+        requires ready { IsReady self.now inference.now }
+        requires has { Has inference.now.table pointer }
+    {
+        for &id in self.impls().wide(trait_id) {
+            if let Some((item, header)) = candidate(self.items(), id, trait_id)
+                && let Some(index) = match lent {
+                    Some(access) => unsized_target(item, header, access),
+                    None => unsized_subject(item, header),
+                }
+            {
+                let covers = self.target_meets_bounds(inference, item, index, pointer, rounds);
+                if covers != Covers::No {
+                    return covers;
+                }
+            }
+        }
+        Covers::No
+    }
+
+    /// Whether what a wide pointer points to meets a parameter's bounds.
+    fn target_meets_bounds(
+        &self,
+        inference: &Inference,
+        item: &Item,
+        index: u32,
+        pointer: Ty,
+        rounds: u32,
+    ) -> Covers
+        requires ready { IsReady self.now inference.now }
+        requires item { IsIn self.now.items.now item.now }
+        requires has { Has inference.now.table pointer }
+    {
+        let mut covers = Covers::AsPointer;
+        for parameter in item.generics().parameters() {
+            if let Parameter::Witness(bound) = parameter {
+                let meets = match trait_on(item.table(), *bound, index) {
+                    Some(trait_id) => {
+                        let has_arguments = item.table().children_at(*bound).len() > 1;
+                        self.target_has(inference, trait_id, has_arguments, pointer, rounds)
+                    }
+                    None if mentions(item.table(), *bound, index) => Covers::Perhaps,
+                    None => Covers::AsPointer,
+                };
+                covers = covers.and(meets);
+            }
+        }
+        covers
+    }
+
+    /// Whether what a wide pointer points to has this trait.
+    fn target_has(
+        &self,
+        inference: &Inference,
+        trait_id: ItemId,
+        has_arguments: bool,
+        pointer: Ty,
+        rounds: u32,
+    ) -> Covers
+        requires ready { IsReady self.now inference.now }
+        requires has { Has inference.now.table pointer }
+    {
+        let listed = traits_of_dyn(self.items(), inference, pointer);
+        let is_listed = listed.as_slice().contains(&trait_id);
+        if is_in_library(self.items(), trait_id) {
+            return if is_listed {
+                Covers::Perhaps
+            } else {
+                covers_by_library(self.items(), trait_id, !listed.is_empty(), has_arguments)
+            };
+        }
+        if is_listed || self.may_have_unsized_impl(inference, trait_id, pointer) {
+            Covers::Otherwise
+        } else if rounds == 0 {
+            Covers::Perhaps
+        } else {
+            self.covers_within(inference, trait_id, pointer, None, rounds - 1)
+        }
+    }
+
+    /// Whether an impl for `str` or `[T]` may be for what a shared pointer points to.
+    fn may_have_unsized_impl(&self, inference: &Inference, trait_id: ItemId, pointer: Ty) -> bool
+        requires ready { IsReady self.now inference.now }
+        requires has { Has inference.now.table pointer }
+    {
+        for &id in self.impls().for_unsized(trait_id) {
+            if let Some(item) = self.items().find_known(id)
+                && let ItemKind::Impl(it) = item.kind()
+                && it.unsized_trait() == Some(trait_id)
+                && self
+                    .match_type_widely(inference, item, it.self_ty(), pointer)
+                    .is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether the impls outside the library that would fit this type, if a parameter could have no
+    /// size, ask one for the same trait. Such an impl usually passes each call on.
+    pub fn passes_calls_on(&self, inference: &Inference, trait_id: ItemId, self_ty: Ty) -> bool
+        requires ready { IsReady self.now inference.now }
+        requires has { Has inference.now.table self_ty }
+    {
+        let mut has_one = false;
+        for &id in self.impls().wide(trait_id) {
+            if let Some((item, header)) = candidate(self.items(), id, trait_id)
+                && !item.is_in_library()
+                && self
+                    .match_widely(inference, item, header, self_ty, None)
+                    .is_some()
+            {
+                if !asks_for(self.items(), item, trait_id) {
+                    return false;
+                }
+                has_one = true;
+            }
+        }
+        has_one
+    }
+
+    /// Whether a call of `name` that Rust sends to one of the impls that `passes_calls_on` saw runs
+    /// there what a call on what `self` points to runs.
+    pub fn runs_the_same(
+        &self,
+        inference: &Inference,
+        trait_id: ItemId,
+        self_ty: Ty,
+        name: &str,
+    ) -> bool
+        requires ready { IsReady self.now inference.now }
+        requires has { Has inference.now.table self_ty }
+    {
+        for &id in self.impls().wide(trait_id) {
+            if let Some((item, header)) = candidate(self.items(), id, trait_id)
+                && !item.is_in_library()
+                && self
+                    .match_widely(inference, item, header, self_ty, None)
+                    .is_some()
+                && !matches!(
+                    item.kind(),
+                    ItemKind::Impl(it) if it.passing().contains(&id.child(name))
+                )
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Whether what a wide pointer points to has a library's trait that a `dyn` doesn't list.
+fn covers_by_library(items: &Items, trait_id: ItemId, is_dyn: bool, has_arguments: bool) -> Covers {
+    let Some(item) = items.find(trait_id) else {
+        return Covers::Perhaps;
+    };
+    match item.name() {
+        // These have an impl for any type, or are about all.
+        "Any" | "Borrow" | "BorrowMut" | "Drop" | "ToString" => Covers::AsPointer,
+        _ if is_dyn => Covers::No,
+        // Only a pointer has these.
+        "BufRead"
+        | "Clone"
+        | "Copy"
+        | "Default"
+        | "Deref"
+        | "DerefMut"
+        | "From"
+        | "Into"
+        | "IntoIterator"
+        | "Pointer"
+        | "Read"
+        | "TryFrom"
+        | "TryInto" => Covers::No,
+        // The library lacks these for text and slices, or has another associated type.
+        "Index" | "IndexMut" | "ToOwned" if has_arguments => Covers::Perhaps,
+        _ => Covers::AsPointer,
+    }
+}
+
+/// Whether an impl asks one of its parameters for this trait, by itself or by one that requires it.
+fn asks_for(items: &Items, item: &Item, trait_id: ItemId) -> bool
+    requires { IsClosed items.now × IsIn items.now item.now }
+{
+    let mut asked = SmallVec::new();
+    for parameter in item.generics().parameters() {
+        if let Parameter::Witness(bound) = parameter {
+            push_new(item.table().head_at(*bound), &mut asked);
+        }
+    }
+
+    let mut position = 0usize;
+    while let Some(&next) = asked.as_slice().get(position) {
+        if next == trait_id {
+            return true;
+        }
+        push_required(items, next, &mut asked);
+        position = position.saturating_add(1);
+    }
+    false
+}
+
+/// The `T` of `impl<T: ?Sized> Trait for &T`, or for a `&mut T`.
+fn unsized_target(item: &Item, header: Ty, access: Access) -> Option<u32>
+    requires header { Has item.now.table header }
+    requires subject { HasChild item.now.table header }
+{
+    let (table, subject) = (item.table(), first_part(item.table(), header));
+    if table.head_at(subject) != Head::Reference(access) {
+        return None;
+    }
+    let &target = table.children_at(subject).first()?;
+    maybe_sized(item, table.head_at(target))
+}

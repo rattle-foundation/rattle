@@ -26,23 +26,28 @@ pub fn compute(sizes: &Sizes, entry: u64, body: &Rope, symbols: &SymbolTable, po
 }
 
 /// Adds the hashes of pieces of a fixed size, made in parallel, so the result doesn't depend on where batches end.
-/// A hole counts by its place and size.
+/// A hole counts by its place and size. How many words the pieces and the holes give comes first, so the words of one rope
+/// can't be read as those of the next.
 #[partial]
 fn hash_rope(words: &mut Vec<u64>, rope: &Rope, pool: &Pool) {
-    let pieces = pieces_of(rope);
-    for hash in pool.map(&pieces, |piece| hash_piece(piece)) {
-        words.push(hash);
-    }
-
+    let mut holes = Vec::new();
     let mut stored: u64 = 0;
     for run in rope.runs() {
         let (bytes, zeros) = run.parts();
         stored = stored.wrapping_add(bytes.len() as u64);
         if zeros > 0 {
-            words.push(stored);
-            words.push(zeros as u64);
+            holes.push(stored);
+            holes.push(zeros as u64);
         }
     }
+
+    let pieces = pieces_of(rope);
+    words.push(pieces.len() as u64);
+    words.push(holes.len() as u64);
+    for hash in pool.map(&pieces, |piece| hash_piece(piece)) {
+        words.push(hash);
+    }
+    words.append(&mut holes);
 }
 
 /// Each piece is the parts of the runs that make it up.
@@ -93,7 +98,7 @@ pub(crate) fn hash_words(words: &[u64]) -> u64
 }
 
 /// Each step of this checksum is one to one in what it has so far (`compiler/encoding/lemmas/Mixing.antt`), so no word
-/// makes it forget the words before.
+/// makes it forget the words before. Two inputs can still have the same hash, by chance or because somebody made them so.
 pub(crate) fn hash_bytes(bytes: &[u8]) -> u64
     ensures { result ≡ hash_of bytes.now }
 {

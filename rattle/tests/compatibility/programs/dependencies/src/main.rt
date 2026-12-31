@@ -1,0 +1,11 @@
+#[total]
+fn four() -> u32
+    ensures { result ≡ 4 }
+{
+    greet::successor(3)
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", four());
+}

@@ -2,8 +2,8 @@
 //!
 //! Owns: the call protocol. A function declared with [`server_fn!`] is
 //! one module: `NAME`, `FORMAT` and `call` on every build, and `route`
-//! plus the body only when the crate is built with `--cfg rpc_server` (or
-//! as its own tests), so a client build never holds the body, its imports
+//! plus the body only when the crate is built with `--cfg rpc_server`, with a
+//! feature `rpc_server` of its own, or as its own tests, so a client build never holds the body, its imports
 //! or its secrets.
 //! `call` sends the arguments as one array to `POST /rpc/NAME` in the
 //! function's format; the server answers 200 with `{"ok": value}` or
@@ -61,7 +61,7 @@ pub mod upload;
 
 pub use context::{BadStatus, Context};
 pub use download::Download;
-pub use form::{BadForm, File, Form, OverTls};
+pub use form::{BadForm, File, Form, OverTls, PlainHttp};
 pub use format::{Format, Malformed};
 pub use json::Value;
 pub use socket::{Socket, SocketError};
@@ -145,8 +145,8 @@ fn read_answer<T: Wire, E: Wire>(format: Format, body: &[u8]) -> Result<T, Error
         Value::Object(mut entries) if entries.len() == 1 => {
             let (key, value) = entries.pop().expect("one entry");
             match key.as_str() {
-                "ok" => T::from_value(&value).map_err(|m| Error::Malformed(m.0)),
-                "err" => Err(Error::Failed(E::from_value(&value).map_err(|m| Error::Malformed(m.0))?)),
+                "ok" => T::from_value(&value).map_err(|m| Error::Malformed(m.why)),
+                "err" => Err(Error::Failed(E::from_value(&value).map_err(|m| Error::Malformed(m.why))?)),
                 _ => Err(Error::Malformed("the answer is neither ok nor err")),
             }
         }
@@ -315,7 +315,7 @@ impl Route {
             Ok(Answer::Done(Outcome::Err(e))) => ("err", e),
             Ok(Answer::Stream(events)) => return cx.apply(events.into_response()),
             Ok(Answer::Download(bytes)) => return cx.apply(bytes.into_response()),
-            Err(m) => return Response::text(400, &format!("bad arguments: {}", m.0)),
+            Err(m) => return Response::text(400, &format!("bad arguments: {}", m.why)),
         };
         let mut response = Response::new(200)
             .header("content-type", self.format.content_type())
@@ -384,7 +384,7 @@ pub fn mount_with(mut router: Router<Handler>, routes: Vec<Route>, state: State)
 /// value and the error implement [`Wire`]. A first argument written
 /// exactly `NAME: &mut Context` is the [`Context`], given by the server and
 /// left out of `call`. Imports that only the body needs go inside the
-/// body, or behind `#[cfg(any(rpc_server, test))]`.
+/// body, or behind `#[cfg(any(rpc_server, feature = "rpc_server", test))]`.
 #[macro_export]
 macro_rules! server_fn {
     (
@@ -429,19 +429,19 @@ macro_rules! server_fn {
             }
 
             /// The function as the server mounts it.
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             pub fn route() -> $crate::Route {
                 $crate::Route::new(NAME, FORMAT, |context: &mut $crate::Context<'_>, args: &[$crate::Value]| {
                     let _ = &context;
                     let [$($arg),*] = args else {
-                        return Err($crate::Mismatch("wrong number of arguments"));
+                        return Err($crate::Mismatch::new("wrong number of arguments"));
                     };
                     $(let $arg: $ty = $crate::Wire::from_value($arg)?;)*
                     Ok($crate::Outcome::of(body($({ let $cx = &mut *context; $cx },)? $($arg),*)))
                 })
             }
 
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             fn body($($cx: &mut $crate::Context<'_>,)? $($arg: $ty),*) -> Result<$ok, $err> $body
         }
     };
@@ -495,12 +495,12 @@ macro_rules! stream_fn {
             }
 
             /// The function as the server mounts it.
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             pub fn route() -> $crate::Route {
                 $crate::Route::stream(NAME, |context: &mut $crate::Context<'_>, args: &[$crate::Value]| {
                     let _ = &context;
                     let [$($arg),*] = args else {
-                        return Err($crate::Mismatch("wrong number of arguments"));
+                        return Err($crate::Mismatch::new("wrong number of arguments"));
                     };
                     $(let $arg: $ty = $crate::Wire::from_value($arg)?;)*
                     Ok(match body($({ let $cx = &mut *context; $cx },)? $($arg),*) {
@@ -510,7 +510,7 @@ macro_rules! stream_fn {
                 })
             }
 
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             fn body($($cx: &mut $crate::Context<'_>,)? $($arg: $ty),*) -> Result<$crate::Events<$item>, $err> $body
         }
     };
@@ -521,14 +521,21 @@ macro_rules! stream_fn {
 /// size is never whole in memory on either side.
 ///
 /// ```ignore
+/// /// The file for `name`, which comes from the client. As a path it could stand for any file of
+/// /// this machine, so it may have letters and digits only.
+/// fn file_of(name: &str) -> Result<PathBuf, String> {
+///     let is_plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric());
+///     if is_plain { Ok(dir().join(name)) } else { Err("a name has letters and digits only".to_string()) }
+/// }
+///
 /// rpc::upload_fn! {
 ///     /// Stores a file under `name`, giving its length.
 ///     pub fn store(upload: Upload, name: String) -> Result<u64, String> {
-///         let mut file = std::fs::File::create(dir().join(&name)).map_err(|e| e.to_string())?;
+///         let mut file = std::fs::File::create(file_of(&name)?).map_err(|e| e.to_string())?;
 ///         std::io::copy(&mut upload, &mut file).map_err(|e| e.to_string())
 ///     }
 /// }
-/// // client: store::send(&transport, &mut file, &mut |sent| bar.set(sent), "a.bin".to_string())
+/// // client: store::send(&transport, &mut file, &mut |sent| bar.set(sent), "a1".to_string())
 /// // server only (--cfg rpc_server): rpc::mount(router, vec![store::route()])
 /// ```
 ///
@@ -557,18 +564,18 @@ macro_rules! upload_fn {
             }
 
             /// The function as the server mounts it.
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             pub fn route() -> $crate::Route {
                 $crate::Route::upload(NAME, |args: &[$crate::Value]| {
                     let [$($arg),*] = args else {
-                        return Err($crate::Mismatch("wrong number of arguments"));
+                        return Err($crate::Mismatch::new("wrong number of arguments"));
                     };
                     $(let $arg: $ty = $crate::Wire::from_value($arg)?;)*
                     Ok(Box::new(move |upload: $crate::Upload| $crate::Outcome::of(body(upload, $($arg),*))))
                 })
             }
 
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             #[allow(unused_mut)]
             fn body(mut $upload: $crate::Upload, $($arg: $ty),*) -> Result<$ok, $err> $body
         }
@@ -581,13 +588,13 @@ macro_rules! upload_fn {
 ///
 /// ```ignore
 /// rpc::download_fn! {
-///     /// The file stored under `name`.
+///     /// The file stored under `name`. The client's name is no path: `file_of` is the one at `upload_fn!`.
 ///     pub fn fetch(name: String) -> Result<Download, String> {
-///         let file = std::fs::File::open(dir().join(&name)).map_err(|e| e.to_string())?;
+///         let file = std::fs::File::open(file_of(&name)?).map_err(|e| e.to_string())?;
 ///         Ok(Download::new(file))
 ///     }
 /// }
-/// // client: std::io::copy(&mut fetch::open(&transport, "a.bin".to_string())?, &mut out)
+/// // client: std::io::copy(&mut fetch::open(&transport, "a1".to_string())?, &mut out)
 /// // server only (--cfg rpc_server): rpc::mount(router, vec![fetch::route()])
 /// ```
 ///
@@ -627,19 +634,19 @@ macro_rules! download_fn {
             }
 
             /// The function as the server mounts it.
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             pub fn route() -> $crate::Route {
                 $crate::Route::download(NAME, |context: &mut $crate::Context<'_>, args: &[$crate::Value]| {
                     let _ = &context;
                     let [$($arg),*] = args else {
-                        return Err($crate::Mismatch("wrong number of arguments"));
+                        return Err($crate::Mismatch::new("wrong number of arguments"));
                     };
                     $(let $arg: $ty = $crate::Wire::from_value($arg)?;)*
                     Ok(body($({ let $cx = &mut *context; $cx },)? $($arg),*).map_err(|e| $crate::Wire::to_value(&e)))
                 })
             }
 
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             fn body($($cx: &mut $crate::Context<'_>,)? $($arg: $ty),*) -> Result<$crate::Download, $err> $body
         }
     };
@@ -700,7 +707,7 @@ macro_rules! form_fn {
             }
 
             /// The function as the server mounts it.
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             pub fn route() -> $crate::Route {
                 $crate::Route::form(NAME, |context: &mut $crate::Context<'_>, form: $crate::Form| {
                     let _ = &context;
@@ -708,7 +715,7 @@ macro_rules! form_fn {
                 })
             }
 
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             fn body($($cx: &mut $crate::Context<'_>,)? $form: $crate::Form) -> Result<$ok, $err> $body
         }
     };
@@ -753,16 +760,33 @@ macro_rules! socket_fn {
             }
 
             /// The function as the server mounts it.
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             pub fn route() -> $crate::Route {
                 $crate::Route::socket(NAME, |raw| body($crate::socket::Socket::from_raw(raw)))
             }
 
-            #[cfg(any(rpc_server, test))]
+            #[cfg(any(rpc_server, feature = "rpc_server", test))]
             #[allow(unused_mut)]
             fn body(mut $socket: $crate::Socket<$in, $out>) $body
         }
     };
+}
+
+impl<E> std::fmt::Display for Error<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Failed(_) => f.write_str("the server function returned an error"),
+            Error::Transport(why) => write!(f, "cannot reach the server: {why}"),
+            Error::Status(status, _) => write!(f, "the server answered with status {status}"),
+            Error::Malformed(why) => write!(f, "the answer cannot be read: {why}"),
+        }
+    }
+}
+
+impl<E> std::error::Error for Error<E>
+where
+    E: std::fmt::Debug,
+{
 }
 
 #[cfg(test)]

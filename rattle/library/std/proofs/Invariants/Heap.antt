@@ -78,5 +78,5 @@ collections-binary_heap-push_each g = record {
 pub lang-rust-collections-binary_heap-Peeked-is_parametric :
     asked_for.lang-rust-collections-binary_heap-Peeked-is_parametric-goal
 lang-rust-collections-binary_heap-Peeked-is_parametric _ _ _ _ _ =
-    (λ it. record { lower = record { has_first = grind auto } },
-      λ it. record { lower = record { has_first = grind auto } })
+    (λ it. record { lower = record { empty = grind auto; has_first = grind auto } },
+      λ it. record { lower = record { empty = grind auto; has_first = grind auto } })

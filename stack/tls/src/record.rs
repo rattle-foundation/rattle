@@ -90,11 +90,10 @@
 //! and the keys are not wiped from memory.
 //!
 //! Status: plain Rust, tested against records made by OpenSSL (both sides of two sessions, byte for byte) and
-//! the cases in the tests below. For ChaCha20-Poly1305 the nonce, the header, the counter, `seal`, `open` (a record
-//! opens to what was sealed, and nothing opens that was not) and `rekey` are proved (`stack/crypto/tls/src/record.rt`,
-//! README of `stack/crypto`). **AES-128-GCM of TLS is not proved:** the AES under it and the core of `Gcm` are, but `GcmSealer` and
-//! `GcmOpener` below the proved text repeat its checks around `crypto::gcm`, whose public functions have no contract yet, and use the proved `nonce`, `header`,
-//! `after`, `inner_plaintext` and `split_inner`. `SuiteSealer` and `SuiteOpener` pick one of the two.
+//! the cases in the tests below. The nonce, the header, the counter, `seal` and `open` (a record opens to what was
+//! sealed, and nothing opens that was not) are proved for both suites, and `rekey` of `Sealer` and `Opener`
+//! (`stack/crypto/tls/src/record.rt`, README of `stack/crypto`). The limit of 2^24 records of an AES-GCM key is proved
+//! for one [`GcmSealer`]; the key update before it, `SuiteSealer` and `SuiteOpener` are tested, not proved.
 
 use crate::error::AlertDescription;
 use crate::plaintext::{ContentType, HEADER_LEN, LEGACY_VERSION, MAX_PLAINTEXT_LEN, MAX_PROTECTED_LEN};
@@ -366,6 +365,122 @@ impl Opener {
         *self = Opener::new(&secret.next());
     }
 }
+
+/// How many records one AES-GCM key seals. RFC 9846 section 5.5 puts the limit at 2^24.5 records of full size; a
+/// [`GcmSealer`] refuses the record with this sequence number and every one after it, as when the numbers are used up.
+pub const AES_GCM_RECORDS: u64 = 1 << 24;
+
+/// The writing half of a direction under `TLS_AES_128_GCM_SHA256`.
+pub struct GcmSealer {
+    cipher: Aes128Gcm,
+    iv: [u8; IV_LEN],
+    /// The sequence number of the next record, or `None` when all have been used.
+    next: Option<u64>,
+}
+
+impl GcmSealer {
+    /// A sealer with the AES-128 keys of `secret`, at sequence number 0.
+    pub fn new(secret: &TrafficSecret) -> GcmSealer {
+        let (key, iv) = secret.aes_128_keys();
+        GcmSealer { cipher: Aes128Gcm::new(&key), iv, next: Some(0) }
+    }
+
+    /// As [`Sealer::seal`]: the same refusals, in the same order, and then the limit of the key.
+    pub fn seal(&mut self, content_type: ContentType, content: &[u8], padding: usize) -> Result<Vec<u8>, SealError> {
+        let type_byte = content_type.to_u8();
+        if type_byte == CHANGE_CIPHER_SPEC {
+            return Err(SealError::NotProtectable);
+        }
+        if content.is_empty() && type_byte != OUTER_TYPE {
+            return Err(SealError::EmptyContent);
+        }
+        if content.len() >= MAX_INNER || padding > MAX_INNER - 1 - content.len() {
+            return Err(SealError::TooLong);
+        }
+        let sequence = self.next.ok_or(SealError::SequenceExhausted)?;
+        if sequence >= AES_GCM_RECORDS {
+            return Err(SealError::SequenceExhausted);
+        }
+        let mut inner = inner_plaintext(content, type_byte, padding);
+        let header = header(LEGACY_BYTES, inner.len() + TAG_LEN);
+        let nonce = nonce(&self.iv, sequence);
+        match self.cipher.seal_in_place(&nonce, &header, &mut inner) {
+            Ok(()) => {}
+            Err(_) => return Err(SealError::TooLong),
+        }
+        self.next = after(sequence);
+        let mut record = Vec::with_capacity(HEADER_LEN + inner.len());
+        record.extend_from_slice(&header);
+        record.extend_from_slice(&inner);
+        Ok(record)
+    }
+}
+
+/// The reading half of a direction under `TLS_AES_128_GCM_SHA256`.
+pub struct GcmOpener {
+    cipher: Aes128Gcm,
+    iv: [u8; IV_LEN],
+    /// The sequence number of the next record, or `None` when all have been used.
+    next: Option<u64>,
+    /// Set by the first error: nothing is read after it.
+    failed: bool,
+}
+
+impl GcmOpener {
+    /// An opener with the AES-128 keys of `secret`, at sequence number 0.
+    pub fn new(secret: &TrafficSecret) -> GcmOpener {
+        let (key, iv) = secret.aes_128_keys();
+        GcmOpener { cipher: Aes128Gcm::new(&key), iv, next: Some(0), failed: false }
+    }
+
+    /// As [`Opener::open_body`]: the tag is checked against the header and the nonce of the next sequence number,
+    /// and only then is anything decrypted.
+    fn open_body(&mut self, header: &[u8], body: &[u8]) -> Result<Vec<u8>, OpenError> {
+        let sequence = self.next.ok_or(OpenError::SequenceExhausted)?;
+        let mut inner = body.to_vec();
+        let nonce = nonce(&self.iv, sequence);
+        match self.cipher.open_in_place(&nonce, header, &mut inner) {
+            Ok(()) => {}
+            Err(_) => return Err(OpenError::BadRecordMac),
+        }
+        self.next = after(sequence);
+        Ok(inner)
+    }
+}
+
+impl GcmOpener {
+    /// As [`Opener::open`]: one whole record, and the opener is finished after an error.
+    pub fn open(&mut self, record: &[u8]) -> Result<Opened, OpenError> {
+        if self.failed {
+            return Err(OpenError::Closed);
+        }
+        let result = self.open_one(record);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    fn open_one(&mut self, record: &[u8]) -> Result<Opened, OpenError> {
+        if record.len() < HEADER_LEN {
+            return Err(OpenError::Malformed);
+        }
+        let header = &record[..HEADER_LEN];
+        let body = &record[HEADER_LEN..];
+        let length = usize::from(header[3]) * 256 + usize::from(header[4]);
+        if length != body.len() {
+            return Err(OpenError::Malformed);
+        }
+        if header[0] != OUTER_TYPE {
+            return Err(OpenError::NotProtected);
+        }
+        if length > MAX_PROTECTED_LEN {
+            return Err(OpenError::RecordOverflow);
+        }
+        let inner = self.open_body(header, body)?;
+        split_inner(inner)
+    }
+}
 // END tls/src/record.rt
 
 impl fmt::Display for SealError {
@@ -453,51 +568,7 @@ impl Opener {
     }
 }
 
-/// How many records one AES-GCM key seals. RFC 9846 section 5.5 puts the limit at 2^24.5 records of full size; a
-/// [`GcmSealer`] refuses the record with this sequence number and every one after it, as when the numbers are used up.
-pub const AES_GCM_RECORDS: u64 = 1 << 24;
-
-/// The writing half of a direction under `TLS_AES_128_GCM_SHA256`. Tested, not proved: the AES under it is proved, this is not (see the module doc).
-pub struct GcmSealer {
-    cipher: Aes128Gcm,
-    iv: [u8; IV_LEN],
-    /// The sequence number of the next record, or `None` when all have been used.
-    next: Option<u64>,
-}
-
 impl GcmSealer {
-    /// A sealer with the AES-128 keys of `secret`, at sequence number 0.
-    pub fn new(secret: &TrafficSecret) -> GcmSealer {
-        let (key, iv) = secret.aes_128_keys();
-        GcmSealer { cipher: Aes128Gcm::new(&key), iv, next: Some(0) }
-    }
-
-    /// As [`Sealer::seal`]: the same refusals, in the same order, and then the limit of the key.
-    pub fn seal(&mut self, content_type: ContentType, content: &[u8], padding: usize) -> Result<Vec<u8>, SealError> {
-        if content_type == ContentType::ChangeCipherSpec {
-            return Err(SealError::NotProtectable);
-        }
-        if content.is_empty() && content_type != ContentType::ApplicationData {
-            return Err(SealError::EmptyContent);
-        }
-        if content.len() >= MAX_INNER || padding > MAX_INNER - 1 - content.len() {
-            return Err(SealError::TooLong);
-        }
-        let sequence = self.next.ok_or(SealError::SequenceExhausted)?;
-        if sequence >= AES_GCM_RECORDS {
-            return Err(SealError::SequenceExhausted);
-        }
-        let mut inner = inner_plaintext(content, content_type.to_u8(), padding);
-        let header = header(LEGACY_BYTES, inner.len() + TAG_LEN);
-        let nonce = nonce(&self.iv, sequence);
-        self.cipher.seal_in_place(&nonce, &header, &mut inner).map_err(|_| SealError::TooLong)?;
-        self.next = after(sequence);
-        let mut record = Vec::with_capacity(HEADER_LEN + inner.len());
-        record.extend_from_slice(&header);
-        record.extend_from_slice(&inner);
-        Ok(record)
-    }
-
     /// Jumps to a sequence number with the key as it is, for the tests of the limit.
     #[cfg(test)]
     pub(crate) fn skip_to(&mut self, sequence: u64) {
@@ -510,63 +581,11 @@ impl GcmSealer {
     }
 }
 
-/// The reading half of a direction under `TLS_AES_128_GCM_SHA256`. Tested, not proved: the AES under it is proved, this is not (see the module doc).
-pub struct GcmOpener {
-    cipher: Aes128Gcm,
-    iv: [u8; IV_LEN],
-    /// The sequence number of the next record, or `None` when all have been used.
-    next: Option<u64>,
-    /// Set by the first error: nothing is read after it.
-    failed: bool,
-}
-
 impl GcmOpener {
-    /// An opener with the AES-128 keys of `secret`, at sequence number 0.
-    pub fn new(secret: &TrafficSecret) -> GcmOpener {
-        let (key, iv) = secret.aes_128_keys();
-        GcmOpener { cipher: Aes128Gcm::new(&key), iv, next: Some(0), failed: false }
-    }
-
     /// Jumps to a sequence number with the key as it is, for the tests of the limit.
     #[cfg(test)]
     pub(crate) fn skip_to(&mut self, sequence: u64) {
         self.next = Some(sequence);
-    }
-
-    /// As [`Opener::open`]: one whole record, and the opener is finished after an error.
-    pub fn open(&mut self, record: &[u8]) -> Result<Opened, OpenError> {
-        if self.failed {
-            return Err(OpenError::Closed);
-        }
-        let result = self.open_one(record);
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
-    }
-
-    fn open_one(&mut self, record: &[u8]) -> Result<Opened, OpenError> {
-        if record.len() < HEADER_LEN {
-            return Err(OpenError::Malformed);
-        }
-        let header = &record[..HEADER_LEN];
-        let body = &record[HEADER_LEN..];
-        let length = usize::from(header[3]) * 256 + usize::from(header[4]);
-        if length != body.len() {
-            return Err(OpenError::Malformed);
-        }
-        if header[0] != OUTER_TYPE {
-            return Err(OpenError::NotProtected);
-        }
-        if length > MAX_PROTECTED_LEN {
-            return Err(OpenError::RecordOverflow);
-        }
-        let sequence = self.next.ok_or(OpenError::SequenceExhausted)?;
-        let mut inner = body.to_vec();
-        let nonce = nonce(&self.iv, sequence);
-        self.cipher.open_in_place(&nonce, header, &mut inner).map_err(|_| OpenError::BadRecordMac)?;
-        self.next = after(sequence);
-        split_inner(inner)
     }
 }
 
@@ -683,6 +702,25 @@ mod tests {
         TrafficSecret::from_bytes([n; 32])
     }
 
+
+    /// RFC 8446 sections 7.2 and 5.3: after a key update both halves use the keys of the next secret and count from 0.
+    /// The expected halves are made from that secret; an old opener, or an old record, must not fit.
+    #[test]
+    fn a_rekeyed_half_has_the_next_keys_and_counts_from_zero() {
+        let data = ContentType::ApplicationData;
+        let (mut sealer, mut opener) = (Sealer::new(&secret(1)), Opener::new(&secret(1)));
+        let old = sealer.seal(data, b"old", 0).unwrap();
+        assert!(opener.open(&old).is_ok());
+        sealer.rekey(&secret(1));
+        let new = sealer.seal(data, b"new", 0).unwrap();
+        assert_eq!(Opener::new(&secret(1).next()).open(&new).unwrap().content, b"new");
+        assert!(matches!(Opener::new(&secret(1)).open(&new), Err(OpenError::BadRecordMac)));
+        opener.rekey(&secret(1));
+        assert_eq!(opener.open(&new).unwrap().content, b"new");
+        // A record under the old key, replayed after the update, is refused and ends the reading half for good.
+        assert!(matches!(opener.open(&old), Err(OpenError::BadRecordMac)));
+        assert!(matches!(opener.open(&new), Err(OpenError::Closed)));
+    }
 
     #[test]
     fn an_aes_gcm_key_stops_sealing_at_its_limit_and_a_chacha_key_does_not() {
@@ -1030,6 +1068,35 @@ mod tests {
     }
 
     #[test]
+    fn a_record_with_two_faults_gets_the_error_of_the_first_check() {
+        const LONG: usize = MAX_PROTECTED_LEN + 1;
+        let record = |kind: u8, length: usize, body: usize| {
+            let mut record = vec![kind, 3, 3, (length >> 8) as u8, length as u8];
+            record.resize(HEADER_LEN + body, 0xAB);
+            record
+        };
+        // With the sequence numbers used up too, the checks before the counter still come first.
+        for used_up in [false, true] {
+            let open = |record: &[u8]| {
+                let mut opener = Opener::new(&secret(1));
+                if used_up {
+                    opener.next = None;
+                }
+                opener.open(record)
+            };
+            assert_eq!(open(&[22, 3, 3]), Err(OpenError::Malformed));
+            assert_eq!(open(&record(22, 9, 8)), Err(OpenError::Malformed));
+            assert_eq!(open(&record(22, LONG, LONG)), Err(OpenError::NotProtected));
+            assert_eq!(open(&record(23, LONG, LONG)), Err(OpenError::RecordOverflow));
+        }
+        let mut sealer = Sealer::new(&secret(1));
+        let refused = sealer.seal(ContentType::Alert, &[], MAX_INNER);
+        assert_eq!(refused, Err(SealError::EmptyContent));
+        sealer.next = None;
+        assert_eq!(sealer.seal(ContentType::Alert, &[1], MAX_INNER), Err(SealError::TooLong));
+    }
+
+    #[test]
     fn the_last_sequence_number_is_used_once_and_never_wraps() {
         for start in [u64::MAX, u64::MAX - 1] {
             let mut sealer = Sealer::starting_at(&secret(1), start);
@@ -1130,8 +1197,10 @@ mod tests {
 }
 
 /// The test that ties the rustc text above to the proved one. It is not in `mod tests`, which
-/// `stack/controls.py` reads for the failures that a planted bug causes.
+/// `stack/controls.py` reads for the failures that a planted bug causes. It reads a file outside `src`, which Rattle's
+/// `include_str!` does not, so only rustc builds it.
 #[cfg(test)]
+#[cfg(panic = "unwind")]
 mod proved {
     #[test]
     fn text_is_that_of_record_rt() {

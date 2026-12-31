@@ -13,7 +13,9 @@ compiler package (the folder with `rattle` and `std/`, see stack/rattle.sh).
 Run: python3 -m unittest discover -s tests -v
 """
 
+import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -22,7 +24,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_cargo_rattle import _cwd, cargo_rattle, run_cargo_rattle
+from test_cargo_rattle import _cwd, cargo_rattle, no_compiler_to_find, run_cargo_rattle
+from test_test_command import FakeBazel, TARGETS, log_text
 
 
 def examples(source):
@@ -116,6 +119,26 @@ class Wrapper(unittest.TestCase):
     def test_inner_attributes_and_extern_crate_go_above_main(self):
         wrapped = cargo_rattle.wrap_example("#![allow(unused)]\nextern crate x;\nlet a = 1;\n")
         self.assertEqual(wrapped, "#![allow(unused)]\nextern crate x;\nfn main() {\nlet a = 1;\n}\n")
+
+
+    def test_an_example_that_ends_in_a_unit_result_may_use_the_question_mark(self):
+        wrapped = cargo_rattle.wrap_example('let n: u8 = "1".parse()?;\nOk::<(), std::num::ParseIntError>(())\n\n')
+        self.assertEqual(wrapped, 'fn main() {\nfn _inner() -> Result<(), impl std::fmt::Debug> {\n'
+                                  'let n: u8 = "1".parse()?;\nOk::<(), std::num::ParseIntError>(())\n\n'
+                                  '}\n_inner().unwrap()\n}\n')
+
+
+    def test_a_program_with_main_that_ends_in_a_unit_result_is_kept(self):
+        code = "fn main() -> Result<(), ()> {\n    Ok::<(), ()>(())\n}\nfn f() -> ((), ()) {\n    ((), ())\n}\nconst A: () = (());\n"
+        code += "// Ok(())\n// (())\n"
+        self.assertEqual(cargo_rattle.wrap_example(code), code)
+
+    def test_an_example_that_names_the_library_gets_extern_crate(self):
+        self.assertEqual(cargo_rattle.wrap_example("use self::tiny::add;\n", "tiny"),
+                         "extern crate tiny;\nfn main() {\nuse self::tiny::add;\n}\n")
+        self.assertEqual(cargo_rattle.wrap_example("#![allow(unused)]\nfn main() { tiny::add(); }\n", "tiny"),
+                         "#![allow(unused)]\nextern crate tiny;\nfn main() { tiny::add(); }\n")
+        self.assertEqual(cargo_rattle.wrap_example("let tinyer = 1;\n", "tiny"), "fn main() {\nlet tinyer = 1;\n}\n")
 
 
 class Names(unittest.TestCase):
@@ -218,12 +241,35 @@ class Collect(unittest.TestCase):
         self.assertEqual(names, ["src/lib.rt - (line 1)", "src/outer.rt - outer::f (line 2)",
                                  "src/outer/deep.rt - outer::deep::g (line 1)"])
 
+    def test_the_examples_of_a_module_with_a_raw_name_are_found_in_its_file(self):
+        write(self.package, {"Rattle.json": MANIFEST,
+                             "src/lib.rt": "pub mod r#match;\nmod r#type {\n    pub mod r#loop;\n}\n",
+                             "src/match.rt": "/// ```\n/// let a = 1;\n/// ```\npub fn r#move() {}\n"
+                                             "impl r#box {\n    /// ```\n    /// let c = 3;\n    /// ```\n    fn g() {}\n}\n",
+                             "src/type/loop.rt": "/// ```\n/// let b = 2;\n/// ```\npub fn f() {}\n"})
+        names = [t.name for t in cargo_rattle.collect_doc_tests(self.package)["tiny"]]
+        self.assertEqual(names, ["src/match.rt - match::move (line 1)", "src/match.rt - match::box::g (line 6)",
+                                 "src/type/loop.rt - type::loop::f (line 1)"])
+
+    def test_the_children_of_a_module_are_in_the_folder_with_its_name(self):
+        """The files are those that `rattle contract-list` names for the same crates."""
+        example = "/// ```\n/// let a = 1;\n/// ```\npub fn f() {}\n"
+        for name, file, folder in (("r#mod", "mod.rt", "mod"), ("r#mod", "mod.rs", "mod"), ("r#type", "type.rt", "type"),
+                                   ("main", "main.rs", "main"), ("a", "a.rt", "a"), ("a", "a/mod.rs", "a")):
+            with self.subTest(module=name, file=file), tempfile.TemporaryDirectory() as tmp:
+                package = Path(tmp).resolve() / "tiny"
+                write(package, {"Rattle.json": MANIFEST, "src/lib.rt": "pub mod %s;\n" % name,
+                                "src/%s/deep.rt" % folder: example, "src/deep.rt": example, "src/a/mod.rt": example,
+                                "src/" + file: "pub mod deep;\n"})
+                self.assertEqual([t.name for t in cargo_rattle.collect_doc_tests(package)["tiny"]],
+                                 ["src/%s/deep.rt - %s::deep::f (line 1)" % (folder, name.removeprefix("r#"))])
+
     def test_a_module_line_that_leads_back_to_a_file_does_not_read_it_again(self):
         """The compiler refuses such a crate, but the examples are looked for before it runs."""
         example = "//! ```\n//! let a = 1;\n//! ```\n"
         cases = {"itself": {"src/lib.rt": example + "mod lib;\n"},
                  "a module that names itself": {"src/lib.rt": example + "mod outer;\n",
-                                                "src/outer/mod.rt": example + "mod r#mod;\nmod mod;\n"},
+                                                "src/outer/mod.rs": example + "mod r#mod;\nmod mod;\n"},
                  "in an inline module": {"src/lib.rt": example + "mod lib;\nmod a {\n    mod b;\n}\n",
                                          "src/a/b.rt": example}}
         plain = cargo_rattle.scan_doc_comments
@@ -246,10 +292,16 @@ class Collect(unittest.TestCase):
         example = "/// ```\n/// let a = 1;\n/// ```\npub fn f() {}\n"
         write(self.package, {"Rattle.json": MANIFEST, "src/lib.rt": "pub mod r#loop;\npub mod r#plain;\n",
                              "src/loop.rt": "pub mod r#in;\n" + example, "src/loop/in.rt": example,
-                             "src/plain/mod.rt": example})
+                             "src/plain/mod.rs": example})
         names = [t.name for t in cargo_rattle.collect_doc_tests(self.package)["tiny"]]
         self.assertEqual(names, ["src/loop.rt - loop::f (line 2)", "src/loop/in.rt - loop::in::f (line 1)",
-                                 "src/plain/mod.rt - plain::f (line 1)"])
+                                 "src/plain/mod.rs - plain::f (line 1)"])
+
+    def test_an_example_on_the_first_line_behind_a_byte_order_mark_is_the_one_that_is_run(self):
+        """Without its opening fence the closing one opened an example with nothing in it, which passes."""
+        write(self.package, {"Rattle.json": MANIFEST, "src/lib.rt": "\ufeff//! ```\n//! assert_eq!(1, 2);\n//! ```\n"})
+        (test,) = cargo_rattle.collect_doc_tests(self.package)["tiny"]
+        self.assertEqual((test.line, test.code), (1, "assert_eq!(1, 2);\n"))
 
     def test_a_package_without_examples_has_no_tests(self):
         write(self.package, {"Rattle.json": MANIFEST,
@@ -279,10 +331,12 @@ echo "build $example" >> "$FAKE_LOG"
 echo "$all" >> "$FAKE_LOG.args"
 cat "$example" >> "$FAKE_LOG.src"
 if grep -q COMPILE_ERROR "$example"; then echo "error: the stand-in refuses this"; exit 1; fi
+if grep -q NO_ROOM "$example"; then echo "error: can't write x: No space left on device (os error 28)"; exit 101; fi
+if grep -q COMPILER_CRASH "$example"; then printf 'half a word \\033[2J\\n'; kill -SEGV $$; fi
 status=0
 grep -q PANIC "$example" && status=132
 grep -q FAIL "$example" && status=1
-printf '#!/bin/sh\\necho "run %s" >> "$FAKE_LOG"\\necho "output of the example"\\nexit %s\\n' "$example" "$status" > "$out"
+printf '#!/bin/sh\\necho "run %s" >> "$FAKE_LOG"\\npwd >> "$FAKE_LOG.cwd"\\necho "output of the example"\\nexit %s\\n' "$example" "$status" > "$out"
 chmod +x "$out"
 """
 
@@ -384,6 +438,16 @@ class Running(unittest.TestCase):
         self.assertEqual(code, 101)
         self.assertIn("the example panicked (status 132)", out)
 
+    def test_a_compiler_that_crashes_is_no_refusal_and_says_so(self):
+        self.lib(("compile_fail", "COMPILER_CRASH"), ("", "COMPILER_CRASH"))
+        code, out, _ = self.run_doc()
+        self.assertEqual(code, 101)
+        self.assertIn("test src/lib.rt - f0 (line 1) ... FAILED", out)  # it refused nothing
+        self.assertIn("test src/lib.rt - f1 (line 5) ... FAILED", out)
+        self.assertEqual(out.count("the compiler crashed (signal: 11, SIGSEGV)"), 2)
+        self.assertNotIn("the example did not compile", out)
+        self.assertIn("half a word \ufffd[2J", out)  # what the compiler said, with no escape sequence in it
+
     def test_compile_fail_needs_a_build_that_fails_and_never_runs(self):
         self.lib(("compile_fail", "COMPILE_ERROR"), ("compile_fail", "fine"))
         code, out, _ = self.run_doc()
@@ -392,6 +456,14 @@ class Running(unittest.TestCase):
         self.assertIn("f1 (line 5) ... FAILED", out)
         self.assertIn("marked `compile_fail`, and it compiled", out)
         self.assertNotIn("run", [c.split()[0] for c in self.calls()])
+
+    def test_compile_fail_does_not_hold_for_a_compiler_that_had_no_room(self):
+        self.lib(("compile_fail", "NO_ROOM"))
+        code, out, _ = self.run_doc()
+        self.assertEqual(code, 101, out)
+        self.assertIn("f0 (line 1) ... FAILED", out)
+        self.assertIn("the compiler gave no answer on the example", out)
+        self.assertIn("The disk is full", out)
 
     def test_a_filter_keeps_the_tests_whose_name_has_it(self):
         self.lib(("", "assert!(true);"), ("", "assert!(true);"))
@@ -413,7 +485,7 @@ class Running(unittest.TestCase):
         self.lib(("", "assert!(true);"))
         self.addCleanup(os.environ.update, dict(os.environ))
         os.environ.pop("RATTLE_COMPILER", None)
-        with _cwd(self.package):
+        with _cwd(self.package), no_compiler_to_find():
             code, out, err = run_cargo_rattle("test", "--doc")
         self.assertEqual(code, 1)
         self.assertIn("no compiler to run them", err)
@@ -424,7 +496,18 @@ class Running(unittest.TestCase):
         with _cwd(self.package):
             code, _, err = run_cargo_rattle("test", "--doc", "--compiler", str(self.package))
         self.assertEqual(code, 1)
-        self.assertIn("has no `rattle` and `std/std.rti`", err)
+        self.assertIn("has no `rattle` and no `std/std.rti`", err)
+
+    def test_the_compiler_is_found_as_build_finds_it(self):
+        """On PATH; and `--compiler` names its folder or its program."""
+        self.lib(("", "assert!(true);"))
+        on_path = os.pathsep.join([str(self.compiler), os.environ["PATH"]])
+        with _cwd(self.package), no_compiler_to_find():
+            for path, option in ((on_path, []), (os.environ["PATH"], ["--compiler", str(self.compiler / "rattle")])):
+                with self.subTest(option=option), mock.patch.dict(os.environ, {"PATH": path}):
+                    code, out, err = run_cargo_rattle("test", "--doc", *option)
+                    self.assertEqual(code, 0, out + err)
+                    self.assertIn("test result: ok. 1 passed", out)
 
     def test_outside_a_package_it_refuses(self):
         with tempfile.TemporaryDirectory() as bare:
@@ -433,6 +516,65 @@ class Running(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no Rattle.json", err)
 
+    def test_manifest_path_names_the_package_whose_examples_run(self):
+        """From the folder above it, and from another package that has examples too. They run in its folder."""
+        self.lib(("", "FAIL"))
+        other = self.package.parent / "other"
+        write(other, {"Rattle.json": MANIFEST.replace("tiny", "other"),
+                      "src/lib.rt": "/// ```\n/// 1\n/// ```\npub fn g() {}\n"})
+        for folder in (self.package.parent, other):
+            with self.subTest(folder=folder.name), _cwd(folder):
+                code, out, err = run_cargo_rattle("test", "--doc", "--compiler", str(self.compiler),
+                                                  "--manifest-path", str(self.package / "Rattle.json"))
+                self.assertEqual(code, 101, out + err)
+                self.assertIn("test src/lib.rt - f0 (line 1) ... FAILED", out)
+                self.assertNotIn("Doc-tests other", out)
+        self.assertEqual(set(Path(str(self.log) + ".cwd").read_text().splitlines()), {str(self.package)})
+
+    def test_unchecked_leaves_the_checks_out_of_the_examples_too(self):
+        """The note said that they were left out, and the examples kept them."""
+        self.lib(("", "assert!(true);"))
+        for more, there in (((), 0), (("--unchecked",), 1)):
+            with self.subTest(more):
+                code, _, err = self.run_doc(*more)
+                self.assertEqual(code, 0, err)
+                command = Path(str(self.log) + ".args").read_text().splitlines()[-1].split()
+                self.assertEqual((command.count("--unchecked"), err.count("note: `--unchecked` left the checks")), (there, there))
+
+    def test_the_folder_of_target_dir_holds_what_the_examples_unpack(self):
+        """They unpacked each package into the `target` of the project, and were refused with --offline."""
+        base = self.package.parent
+        write(base / "low", {"Rattle.json": MANIFEST.replace("tiny", "low"), "src/lib.rt": "pub fn g() {}\n"})
+        with _cwd(base):
+            archive = base / cargo_rattle.pack_folder(base / "low")[0]
+        entry = {"version": "0.1.0", "url": archive.as_uri(), "sha256": cargo_rattle.sha256_file(archive)}
+        self.lib(("", "assert!(true);"))
+        manifest = json.loads(MANIFEST)
+        manifest["crates"]["tiny"]["deps"].append("low")
+        write(self.package, {"Rattle.json": json.dumps(dict(manifest, packages={"low": entry}))})
+        code, out, err = self.run_doc("--target-dir", str(base / "out"))
+        self.assertEqual(code, 0, out + err)
+        self.assertFalse((self.package / "target").exists())
+        self.assertTrue(list((base / "out").rglob("lib.rt")))
+
+    def test_a_source_that_is_not_utf_8_is_named(self):
+        """Its examples are looked for before a compiler reads it."""
+        for file in ("part.rt", "lib.rt"):
+            with self.subTest(file):
+                write(self.package, {"Rattle.json": MANIFEST, "src/lib.rt": "mod part;\n", "src/part.rt": "pub fn f() {}\n"})
+                (self.package / "src" / file).write_bytes("// caf\xe9\n".encode("latin-1"))
+                code, out, err = self.run_doc()
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("cargo rattle: %s is not UTF-8 text" % (self.package / "src" / file), err)
+                self.assertIn("save it as UTF-8, then run this again", err)
+
+    def test_a_manifest_path_that_leads_nowhere_is_refused(self):
+        self.lib(("", "assert!(true);"))
+        with _cwd(self.package):
+            code, out, err = run_cargo_rattle("test", "--doc", "--manifest-path", "gone/Rattle.json")
+        self.assertEqual(code, 1, out)
+        self.assertIn("--manifest-path has to be a Rattle.json that exists, not gone/Rattle.json", err)
+
     def test_a_crate_that_needs_a_crate_from_elsewhere_is_refused(self):
         write(self.package, {"Rattle.json": '{"name": "tiny", "version": "0.1.0", "crates": '
                              '{"tiny": {"path": ".", "deps": ["std", "ascii"]}}}',
@@ -440,6 +582,60 @@ class Running(unittest.TestCase):
         code, _, err = self.run_doc()
         self.assertEqual(code, 1)
         self.assertIn("depends on ascii", err)
+
+    def test_invalid_crates_container_is_refused_before_any_doc_test_runs(self):
+        for label, value in (("null", "null"), ("list", "[]"),
+                             ("text", '"tiny"'), ("number", "5"), ("bool", "true")):
+            with self.subTest(container=label):
+                self.lib(("", "assert!(true);"))
+                text = '{"name": "tiny", "version": "0.1.0", "crates": %s}' % value
+                write(self.package, {"Rattle.json": text})
+                self.log.write_text("")
+                code, out, err = self.run_doc()
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("`crates` of", err)
+                self.assertIn("has to be an object with at least one crate", err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(self.calls(), [])
+
+    def test_invalid_crate_entries_are_refused_before_any_doc_test_runs(self):
+        doc_lib = "/// ```\n/// assert!(true);\n/// ```\npub fn f() {}\n"
+        for label, crates, files, where, detail in (
+                ("number", '{"tiny": 5}', {"src/lib.rt": doc_lib},
+                 "the crate `tiny` of", "has to be an object, named"),
+                ("null", '{"tiny": null}', {"src/lib.rt": doc_lib},
+                 "the crate `tiny` of", "has to be an object, named"),
+                ("list", '{"tiny": []}', {"src/lib.rt": doc_lib},
+                 "the crate `tiny` of", "has to be an object, named"),
+                ("text", '{"tiny": "tiny"}', {"src/lib.rt": doc_lib},
+                 "the crate `tiny` of", "has to be an object, named"),
+                ("bad name", '{"Bad": {"path": ".", "deps": ["std"]}}', {"src/lib.rt": doc_lib},
+                 "the crate `Bad` of", "has to be an object, named"),
+                ("no root", '{"tiny": {"path": ".", "deps": ["std"]}}',
+                 {"src/other.rt": "pub fn f() {}\n"},
+                 "the crate `tiny` of", "has no src/main.rt and no src/lib.rt in")):
+            with self.subTest(entry=label):
+                shutil.rmtree(self.package, ignore_errors=True)
+                write(self.package, {"Rattle.json": '{"name": "tiny", "version": "0.1.0", '
+                                                   '"crates": %s}' % crates, **files})
+                self.log.write_text("")
+                code, out, err = self.run_doc()
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn(where, err)
+                self.assertIn(detail, err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(self.calls(), [])
+
+    def test_a_list_of_dependencies_that_is_none_is_refused_without_a_traceback(self):
+        for value in ("5", '"std"', '["std", 5]', "null"):
+            with self.subTest(value=value):
+                write(self.package, {"Rattle.json": MANIFEST.replace('"deps": ["std"]', '"deps": %s' % value),
+                                     "src/lib.rt": "/// ```\n/// assert!(true);\n/// ```\npub fn f() {}\n",
+                                     "benches/fib.rt": "fn main() {}\n"})
+                code, out, err = self.run_doc()
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("`deps` of the crate `tiny`", err)
+                self.assertNotIn("Traceback", err)
 
     def test_the_other_crates_of_the_package_are_built_first(self):
         write(self.package, {
@@ -487,7 +683,7 @@ class AfterTheTargets(unittest.TestCase):
     def test_without_a_compiler_the_run_is_refused_and_no_doc_leaves_them_out(self):
         self.addCleanup(os.environ.update, dict(os.environ))
         os.environ.pop("RATTLE_COMPILER", None)
-        with _cwd(self.root):
+        with _cwd(self.root), no_compiler_to_find():
             code, out, err = run_cargo_rattle("test")
             self.assertEqual(code, 1)
             self.assertIn("no compiler to run them", err)
@@ -503,11 +699,71 @@ class AfterTheTargets(unittest.TestCase):
         self.assertNotIn("Doc-tests", out)
 
 
+@unittest.skipIf(sys.platform == "win32", "the stand-in for the compiler is a shell script")
+class InABazelModule(unittest.TestCase):
+    """`test --doc` in a Bazel module runs the examples of the package that you are in, and needs no Bazel. The module
+    here has test targets that pass, and the stand-in for Bazel keeps every call."""
+
+    lib, run_doc, calls = Running.lib, Running.run_doc, Running.calls
+
+    def setUp(self):
+        Running.setUp(self)
+        self.module = self.package.parent
+        write(self.module, {"MODULE.bazel": 'module(name = "demo")\n'})
+        self.bazel = FakeBazel(self.module, logs={target: log_text(1, 0) for target in TARGETS})
+        patch = mock.patch.object(cargo_rattle, "run_bazel", self.bazel)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_examples_run_and_no_target_does(self):
+        self.lib(("", "assert!(true);"), ("", "FAIL"))
+        code, out, _ = self.run_doc()
+        self.assertEqual(code, 101, out)
+        self.assertIn("test src/lib.rt - f0 (line 1) ... ok", out)
+        self.assertIn("test src/lib.rt - f1 (line 5) ... FAILED", out)
+        self.assertIn("test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 filtered out", out)
+        code, out, _ = self.run_doc("f0")
+        self.assertEqual(code, 0, out)
+        self.assertIn("test result: ok. 1 passed; 0 failed; 0 ignored; 1 filtered out", out)
+        self.assertEqual(self.bazel.calls, [])
+
+    def test_a_list_or_a_refusal_runs_nothing(self):
+        self.lib(("", "assert!(true);"), ("", "FAIL"))
+        code, out, _ = self.run_doc("--", "--list")
+        self.assertEqual((code, out), (0, "src/lib.rt - f0 (line 1): test\nsrc/lib.rt - f1 (line 5): test\n\n"
+                                          "2 tests, 0 benchmarks\n"))
+        for words, said in ((("--no-run",), "--doc takes no --no-run"),
+                            (("--", "--ignored"), "the doc tests take no --ignored"),
+                            (("--", "--exact", "f0"), "the doc tests take no --exact"),
+                            (("--", "--skip=f1"), "the doc tests take no --skip"),
+                            (("--locked",), "--locked needs Rattle.lock.json")):
+            with self.subTest(words=words):
+                code, _, err = self.run_doc(*words)
+                self.assertEqual(code, 1, err)
+                self.assertIn(said, err)
+        self.assertEqual((self.calls(), self.bazel.calls), ([], []))
+
+    def test_a_folder_of_the_module_that_is_in_no_package_is_refused(self):
+        with _cwd(self.module):
+            code, _, err = run_cargo_rattle("test", "--doc")
+        self.assertEqual(code, 1)
+        self.assertIn("doc tests belong to a package", err)
+        self.assertEqual(self.bazel.calls, [])
+
+    def test_a_malformed_manifest_is_refused_before_bazel_runs(self):
+        write(self.package, {"Rattle.json": MANIFEST.replace('"deps": ["std"]', '"deps": 5')})
+        with _cwd(self.package):
+            code, _, err = run_cargo_rattle("test")
+        self.assertEqual(code, 1, err)
+        self.assertIn("`deps` of the crate `tiny`", err)
+        self.assertEqual(self.bazel.calls, [])
+
+
 REAL = os.environ.get("RATTLE_COMPILER")
 
 
-@unittest.skipUnless(REAL and sys.platform.startswith("linux"),
-                     "set RATTLE_COMPILER to a compiler package (rattle and std/) to run these")
+@unittest.skipUnless(REAL and sys.platform.startswith(("linux", "win32")),
+                     "needs $RATTLE_COMPILER, a compiler package for this system (rattle and std/)")
 class WithTheRealCompiler(unittest.TestCase):
     """Real builds and runs: every example is compiled by `rattle` and its program is run."""
 

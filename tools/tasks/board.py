@@ -18,7 +18,7 @@ MAX_BODY = 60000          # GitHub takes 65,536 characters
 INTRO = f"""{MARKER}
 This page is written by a bot, after each command and every half hour. Nobody reads comments here.
 
-**To take a task,** open its issue and comment `/claim`. The bot gives it to you if it is free, and warns you when somebody works on the same files. `/release` gives it back. After 7 quiet days you get a reminder, 3 days later it is free again. [All commands]({{docs}})
+**To take a task,** open its issue and comment `/claim`. The bot gives it to you if it is free, and warns you when somebody works on the same files. `/release` gives it back. If somebody has it, `/join` and the part you take puts you on it too. After 7 quiet days you get a reminder, 3 days later it is free again. [All commands]({{docs}})
 """
 
 
@@ -54,7 +54,7 @@ def render(issues, prs, cfg, now, client):
     out = [INTRO.replace("{docs}", f"https://github.com/{client.repo}/blob/main/docs/tasks.md").rstrip()]
 
     def rows(vs):
-        return [row(f"#{v['number']}", cell(v["title"]), ", ".join(person(a) for a in v["assignees"][:3]),
+        return [row(f"#{v['number']}", cell(v["title"]), ", ".join(person(a) for a in v["assignees"][:5]),
                     ", ".join(f"#{p}" for p in covered.get(v["number"], [])[:3]) or "", (v["updated"] or "")[:10]) for v in vs]
 
     head = ("Task", "What", "Who", "Pull request", "Last change")

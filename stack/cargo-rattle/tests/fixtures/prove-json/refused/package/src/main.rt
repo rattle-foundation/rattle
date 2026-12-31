@@ -1,0 +1,14 @@
+/// The number halfway between `a` and `b`.
+#[total]
+fn midpoint(a: u32, b: u32) -> u32
+    requires { a ≤ b }
+    ensures lower { a ≤ result }
+    ensures upper { result ≤ b }
+{
+    (a + b) / 2
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", midpoint(2, 9));
+}

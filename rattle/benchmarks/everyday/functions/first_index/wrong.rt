@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: it keeps looking after a match, so the last match wins.
+#[total]
+pub fn first_index(ids: &[u32], key: u32) -> Option<usize>
+    ensures hit { (i : ℕ) → result ≡ Some i → get_elem? ids.now i ≡ Some key }
+    ensures first { (i j : ℕ) → result ≡ Some i → j < i → get_elem? ids.now j ≢ Some key }
+    ensures miss { result ≡ None → (i : ℕ) → get_elem? ids.now i ≢ Some key }
+{
+    let mut found = None;
+    for i in 0..ids.len() {
+        if ids[i] == key {
+            found = Some(i);
+        }
+    }
+    found
+}

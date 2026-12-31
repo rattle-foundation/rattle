@@ -1,0 +1,151 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for src/key.rt: a public key is accepted exactly if its coordinates are below p and on the curve.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Key ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.p256point.crate.needs as needs
+from RattleGenerated.Prelude use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.p256point.crate.contracts use point-B-value
+from Rattle.p256point.crate.proofs.Field use cong-mul
+from Rattle.p256point.specs use
+    P, R_inverse, big_endian, coordinates_are, curve_b, el, fadd, fmul, fsub, is_point, outcome, triple, value
+from native.Nat use mod-eq_of_lt, mod-mod
+
+-- The stored number is found again from the field element it stands for.
+pub stored : (v : ℕ) → v < P → ((v * R_inverse % P) * 2 ^ 256) % P ≡ v
+stored v less =
+    let unit : (2 ^ 256 * R_inverse) % P ≡ 1 % P = refl in
+    let down : (((v * R_inverse) % P) * 2 ^ 256) % P ≡ ((v * R_inverse) * 2 ^ 256) % P =
+      cong-mul ((v * R_inverse) % P) (v * R_inverse) (2 ^ 256) (2 ^ 256) P (mod-mod (v * R_inverse) P) refl in
+    let group : ((v * R_inverse) * 2 ^ 256) % P ≡ (v * (2 ^ 256 * R_inverse)) % P = ap (λ n. n % P) (grind) in
+    let one : (v * (2 ^ 256 * R_inverse)) % P ≡ (v * 1) % P =
+      cong-mul v v (2 ^ 256 * R_inverse) 1 P refl unit in
+    let plain : v * 1 ≡ v = omega in
+    down ∙ group ∙ one ∙ ap (λ n. n % P) plain ∙ mod-eq_of_lt less
+
+pub same-stored : (v w : ℕ) → v < P → w < P → v * R_inverse % P ≡ w * R_inverse % P → v ≡ w
+same-stored v w first second same = sym (stored v first) ∙ ap (λ n. (n * 2 ^ 256) % P) same ∙ stored w second
+
+-- The element that X * 2^256 mod p stands for is X.
+pub mont-element : (v x m : ℕ) → m ≡ P → x < P → v ≡ (x * 2 ^ 256) % m → v * R_inverse % P ≡ x
+mont-element v x m is less stands =
+    let at : v ≡ (x * 2 ^ 256) % P = stands ∙ ap (λ n. (x * 2 ^ 256) % n) is in
+    let unit : (2 ^ 256 * R_inverse) % P ≡ 1 % P = refl in
+    let down : (v * R_inverse) % P ≡ ((x * 2 ^ 256) * R_inverse) % P =
+      cong-mul v (x * 2 ^ 256) R_inverse R_inverse P (ap (λ n. n % P) at ∙ mod-mod (x * 2 ^ 256) P) refl in
+    let group : ((x * 2 ^ 256) * R_inverse) % P ≡ (x * (2 ^ 256 * R_inverse)) % P = ap (λ n. n % P) (grind) in
+    let one : (x * (2 ^ 256 * R_inverse)) % P ≡ (x * 1) % P =
+      cong-mul x x (2 ^ 256 * R_inverse) 1 P refl unit in
+    let plain : x * 1 ≡ x = omega in
+    down ∙ group ∙ one ∙ ap (λ n. n % P) plain ∙ mod-eq_of_lt less
+
+-- What `lt` answers 0 or not says about the two numbers.
+not-below : (a b r : ℕ) → (a < b → r ≡ 1) → r ≡ 0 → b ≤ a
+not-below a b r says none =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [
+      inl less ↦ absurd (omega (says less, none))
+    | inr not ↦ not
+    ]
+
+below : (a b r : ℕ) → (b ≤ a → r ≡ 0) → (r ≡ 0 → ⊥) → a < b
+below a b r says some =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [
+      inl less ↦ less
+    | inr not ↦ absurd (some (says not))
+    ]
+
+pub key-read_point-returns {𝓁} : needs.key-read_point-returns-goal {𝓁}
+key-read_point-returns known =
+    let X = big_endian known.args.xb.now in
+    let Y = big_endian known.args.yb.now in
+    let m = value known.args.field.now.m in
+    let goal = is_point X Y in
+    let gives = λ (t : Bool) (a b : ℕ). outcome t goal (coordinates_are a b X Y) in
+    let m-is = known.requires.field_is in
+    let x-is : value known.from_be_bytes-x.result ≡ X = known.from_be_bytes-x.ensures.value in
+    let y-is : value known.from_be_bytes-y.result ≡ Y = known.from_be_bytes-y.ensures.value in
+    elim known.if-lt-eq0.branch [
+      inl way ↦
+        let over : m ≤ value known.from_be_bytes-x.result =
+          not-below (value known.from_be_bytes-x.result) m known.lt.result known.lt.ensures.value.0 way.if-lt-eq0.is in
+        let refused : goal → ⊥ = λ yes. absurd (omega (over, x-is, m-is, yes.0)) in
+        subst (λ t. gives t.0 (el t.1.limbs) (el t.2.limbs)) (sym way.value-is) refused
+    | inr way ↦
+        let x-low : X < P =
+          let low = below (value known.from_be_bytes-x.result) m known.lt.result known.lt.ensures.value.1
+                way.if-lt-eq0.is in
+          omega (low, x-is, m-is) in
+        elim way.if-lt-eq0-else-lt-eq0.branch [
+          inl late ↦
+            let over : m ≤ value known.from_be_bytes-y.result =
+              not-below (value known.from_be_bytes-y.result) m way.lt-else-lt-eq0.result
+                way.lt-else-lt-eq0.ensures.value.0 late.if-lt-eq0-else-lt-eq0.is in
+            let refused : goal → ⊥ = λ yes. absurd (omega (over, y-is, m-is, yes.1)) in
+            subst (λ t. gives t.0 (el t.1.limbs) (el t.2.limbs)) (sym (way.value-is ∙ late.value-is)) refused
+        | inr late ↦
+            let y-low : Y < P =
+              let low = below (value known.from_be_bytes-y.result) m way.lt-else-lt-eq0.result
+                    way.lt-else-lt-eq0.ensures.value.1 late.if-lt-eq0-else-lt-eq0.is in
+              omega (low, y-is, m-is) in
+            let xe : el late.to_mont.result ≡ X =
+              mont-element (value late.to_mont.result) X m m-is x-low
+                (late.to_mont.ensures.value ∙ ap (λ n. (n * 2 ^ 256) % m) x-is) in
+            let ye : el late.to_mont-else-lt-eq0.result ≡ Y =
+              mont-element (value late.to_mont-else-lt-eq0.result) Y m m-is y-low
+                (late.to_mont-else-lt-eq0.ensures.value ∙ ap (λ n. (n * 2 ^ 256) % m) y-is) in
+            let cube : el late.mul-else-lt-eq0.result.limbs ≡ fmul (fmul X X) X =
+              late.mul-else-lt-eq0.ensures.value
+              ∙ (λ i. fmul ((late.mul.ensures.value ∙ (λ j. fmul (xe j) (xe j))) i) (xe i)) in
+            let thrice : el late.add-else-lt-eq0.result.limbs ≡ triple X =
+              late.add-else-lt-eq0.ensures.value
+              ∙ (λ i. fadd (xe i) ((late.add.ensures.value ∙ (λ j. fadd (xe j) (xe j))) i)) in
+            let b-is : el (point-B-value {𝓁}).limbs ≡ curve_b = refl in
+            let right : el late.add-rhs.result.limbs ≡ fadd (fsub (fmul (fmul X X) X) (triple X)) curve_b =
+              late.add-rhs.ensures.value
+              ∙ (λ i. fadd ((late.sub.ensures.value ∙ (λ j. fsub (cube j) (thrice j))) i) (b-is i)) in
+            let left : el late.mul-left.result.limbs ≡ fmul Y Y =
+              late.mul-left.ensures.value ∙ (λ i. fmul (ye i) (ye i)) in
+            let a = value late.mul-left.result.limbs in
+            let b = value late.add-rhs.result.limbs in
+            let answer : gives late.after-if-lt-eq0.same (el late.to_mont.result) (el late.to_mont-else-lt-eq0.result) =
+              elim late.after-if-lt-eq0.branch [
+                inl equal ↦
+                  let first : b ≤ a =
+                    not-below a b late.lt-else-lt-eq0-2.result late.lt-else-lt-eq0-2.ensures.value.0
+                      equal.if-lt-eq0-else-lt-eq0-2.is in
+                  let second : a ≤ b =
+                    not-below b a equal.lt-then-lt-eq0.result equal.lt-then-lt-eq0.ensures.value.0
+                      equal.if-lt-eq0-then-lt-eq0.is in
+                  let both : a ≡ b = omega (first, second) in
+                  let holds : fmul Y Y ≡ fadd (fsub (fmul (fmul X X) X) (triple X)) curve_b =
+                    sym left ∙ ap (λ n. n * R_inverse % P) both ∙ right in
+                  let yes : gives true (el late.to_mont.result) (el late.to_mont-else-lt-eq0.result) = ((x-low, y-low, holds), (xe, ye)) in
+                  subst (λ t. gives t (el late.to_mont.result) (el late.to_mont-else-lt-eq0.result)) (sym equal.same-is) yes
+              | inr differ ↦
+                  let apart : a ≡ b → ⊥ =
+                    elim differ.not-then-lt-eq0.branch [
+                      inl one ↦
+                        let low = below a b late.lt-else-lt-eq0-2.result late.lt-else-lt-eq0-2.ensures.value.1
+                              one.if-lt-eq0-else-lt-eq0-2.is in
+                        λ same. absurd (omega (low, same))
+                    | inr two ↦
+                        let low = below b a two.lt-then-lt-eq0.result two.lt-then-lt-eq0.ensures.value.1
+                              two.if-lt-eq0-then-lt-eq0.is in
+                        λ same. absurd (omega (low, same))
+                    ] in
+                  let refused : goal → ⊥ = λ yes.
+                    apart (same-stored a b late.mul-left.range-invariant.reduced late.add-rhs.range-invariant.reduced
+                      (left ∙ yes.2 ∙ sym right)) in
+                  subst (λ t. gives t (el late.to_mont.result) (el late.to_mont-else-lt-eq0.result)) (sym differ.same-is) refused
+              ] in
+            subst (λ t. gives t.0 (el t.1.limbs) (el t.2.limbs)) (sym (way.value-is ∙ late.value-is)) answer
+        ]
+    ]

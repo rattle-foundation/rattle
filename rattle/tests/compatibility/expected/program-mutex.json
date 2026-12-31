@@ -1,0 +1,49 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "mutex": {
+   "mutex": [
+    "__default_allocator-HEAP",
+    "add",
+    "add_often",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once",
+    "main-closure-2",
+    "main-closure-2-FnOnce",
+    "main-closure-2-FnOnce-call_once",
+    "main-closure-3",
+    "main-closure-3-FnOnce",
+    "main-closure-3-FnOnce-call_once",
+    "main-string-0",
+    "main-string-1",
+    "show",
+    "show-string-0",
+    "show-string-1",
+    "take",
+    "under"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`mutex`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "200\n201\n[1, 2]\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "200\n201\n[1, 2]\n"
+ },
+ "source": "24726f8e7952ed2b0ab613858d8cb35a4b4a571e1201b3936abbc39c8b2ab07b"
+}

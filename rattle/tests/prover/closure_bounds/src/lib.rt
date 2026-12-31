@@ -1,0 +1,138 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A closure holds or takes a `&'d mut (dyn Show + 'e)`, which only exists if `'e: 'd`. Its proof may assume
+//! that, as a function's may, and whoever makes the closure shows it (issue #1156).
+
+#![dialect(Rust)]
+
+pub trait Show {}
+impl Show for u8 {}
+
+fn call(f: impl FnOnce()) {
+    f()
+}
+
+fn call_twice(mut f: impl FnMut()) {
+    f();
+    f();
+}
+
+fn apply<A, B>(a: A, b: B, f: impl FnOnce(A, B)) {
+    f(a, b)
+}
+
+pub fn captured<'a>(slot: &mut &'a mut dyn Show, x: &'a mut u8) {
+    call(|| *slot = x);
+}
+
+pub fn taken<'a>(slot: &mut &'a mut dyn Show, x: &'a mut u8) {
+    apply(slot, x, |slot, x| *slot = x);
+}
+
+pub fn forever(slot: &mut &'static mut dyn Show, x: &'static mut u8) {
+    call(|| *slot = x);
+}
+
+pub fn two_lifetimes<'d, 'e: 'd>(slot: &mut &'d mut (dyn Show + 'e), x: &'e mut u8) {
+    call(|| *slot = x);
+}
+
+pub fn pair<'a>(slot: &mut (&'a mut dyn Show, u8), x: &'a mut u8) {
+    call(|| *slot = (x, 1u8));
+}
+
+pub fn under_if<'a>(slot: &mut &'a mut dyn Show, x: &'a mut u8, y: &'a mut u8, first: bool) {
+    call(|| {
+        if first {
+            *slot = x;
+        } else {
+            *slot = y;
+        }
+    });
+}
+
+pub fn mutable_twice<'a>(slot: &mut Option<&'a mut dyn Show>, x: &mut Option<&'a mut u8>) {
+    call_twice(|| {
+        if let Some(x) = x.take() {
+            *slot = Some(x);
+        }
+    });
+}
+
+pub fn nested<'a>(slot: &mut &'a mut dyn Show, x: &'a mut u8) {
+    call(|| call(|| *slot = x));
+}
+
+pub async fn in_async<'a>(slot: &mut &'a mut dyn Show, x: &'a mut u8) {
+    call(|| *slot = x);
+}
+
+pub struct Held<'a> {
+    pub it: &'a mut dyn Show,
+}
+
+pub fn in_a_struct<'a>(slot: &mut Held<'a>, x: &'a mut u8) {
+    call(|| *slot = Held { it: x });
+}
+
+pub fn already_dyn<'a>(slot: &mut &'a mut dyn Show, x: &'a mut dyn Show) {
+    call(|| *slot = x);
+}
+
+pub fn explicit(slot: &mut &'static mut dyn Show, x: &'static mut u8) {
+    call(|| *slot = x as &'static mut dyn Show);
+}
+
+pub fn shared<'a>(slot: &mut &'a dyn Show, x: &'a u8) {
+    call(|| *slot = x);
+}
+
+pub fn slice<'a>(slot: &mut &'a mut [u8], x: &'a mut [u8; 4]) {
+    call(|| *slot = x);
+}
+
+fn look(_it: &mut dyn Show) {}
+
+pub fn helper(x: &mut u8) {
+    call(|| look(x));
+}
+
+pub fn boxed(slot: &mut Box<dyn Show>, x: Box<u8>) {
+    call(|| *slot = x);
+}
+
+type Action = Option<&'static mut dyn FnMut()>;
+
+fn with_action(slot: &mut Action, f: impl FnOnce(&mut Action)) {
+    f(slot)
+}
+
+/// The program of the issue.
+pub fn stored_action<F: FnMut()>(slot: &mut Action, act: &'static mut F) {
+    with_action(slot, |slot| *slot = Some(act));
+}
+
+/// A closure that holds the reference is dropped after its borrow ended.
+pub fn dropped_after_end() -> u8 {
+    let mut x = 1u8;
+    let f;
+    {
+        let mut slot: &mut dyn Show = &mut x;
+        let p = &mut slot;
+        f = move || {
+            let _k = &p;
+        };
+        f();
+    }
+    x = 2;
+    x
+}
+
+pub fn kept_until_end<'a>(x: &'a mut u8) {
+    let mut slot: &'a mut dyn Show = x;
+    let p = &mut slot;
+    let _f = move || {
+        let _k = &p;
+    };
+}

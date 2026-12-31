@@ -1,0 +1,58 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "game_of_life": {
+   "game_of_life": [
+    "HEIGHT",
+    "WIDTH",
+    "World-impl-Clone-clone",
+    "World-impl-Drop-drop",
+    "World-impl-LoosePartialEq-eq",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-World-live_neighbors",
+    "impl-World-new",
+    "impl-World-population",
+    "impl-World-population-closure-1",
+    "impl-World-population-closure-1-FnMut",
+    "impl-World-population-closure-1-FnMut-call_mut",
+    "impl-World-step",
+    "impl-fmt-Display-for-World-fmt",
+    "impl-fmt-Display-for-World-fmt-closure-1",
+    "impl-fmt-Display-for-World-fmt-closure-1-FnMut",
+    "impl-fmt-Display-for-World-fmt-closure-1-FnMut-call_mut",
+    "impl-fmt-Display-for-World-fmt-string-0",
+    "impl-fmt-Display-for-World-fmt-string-1",
+    "main",
+    "main-promoted-0",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`game_of_life`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "Starting position:\n.#......\n..#.....\n###.....\n........\n........\n........\n........\n........\n\nGeneration 10 (5 alive):\n........\n........\n........\n....#...\n..#.#...\n...##...\n........\n........\n\nGeneration 20 (5 alive):\n........\n........\n........\n........\n........\n......#.\n.......#\n.....###\n\nGeneration 30 (5 alive):\n.#......\n.#.....#\n##......\n........\n........\n........\n........\n........\n\nThe glider came home after 32 generations.\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "Starting position:\n.#......\n..#.....\n###.....\n........\n........\n........\n........\n........\n\nGeneration 10 (5 alive):\n........\n........\n........\n....#...\n..#.#...\n...##...\n........\n........\n\nGeneration 20 (5 alive):\n........\n........\n........\n........\n........\n......#.\n.......#\n.....###\n\nGeneration 30 (5 alive):\n.#......\n.#.....#\n##......\n........\n........\n........\n........\n........\n\nThe glider came home after 32 generations.\n"
+ },
+ "source": "9c04cb67ddfeec6e34b831cbfa839024a6f2e8627c693ae12139e7ebdd21b515"
+}

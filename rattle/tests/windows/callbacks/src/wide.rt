@@ -1,0 +1,20 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Calls through a pointer to an `extern "win64"` function with 128-bit integers as arguments, and a struct of one as
+// the result.
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Wide { pub x: i128 }
+
+extern "win64" fn make(a: u64, b: u128, c: i128) -> Wide {
+    Wide { x: ((b >> 64) as i128 + (c >> 64) + a as i128) << 64 | (b as u64 as i128) }
+}
+
+fn main() -> u8 {
+    let pointer: extern "win64" fn(u64, u128, i128) -> Wide = std::hint::black_box(make);
+    let wide = pointer(5, (3u128 << 64) | 4, 9i128 << 64);
+    println!("wide {} {}", (wide.x >> 64) as u64, wide.x as u64);
+    0
+}

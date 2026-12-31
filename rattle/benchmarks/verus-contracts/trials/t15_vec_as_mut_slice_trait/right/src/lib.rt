@@ -1,0 +1,23 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use std::alloc::Allocator;
+use std::vec::Vec;
+
+pub trait LocalAsMutSlice<T> {
+    ghost as_mut_gives: { Self → List T → Type 0 } = { λ _ _. ⊤ };
+    ghost writes_back: { Self → List T → Self → Type 0 } = { λ _ _ _. ⊤ };
+
+    fn as_mut(&mut self) -> &mut [T]
+        ensures before { as_mut_gives self.old result.old }
+        ensures after { writes_back self.old result.new self.new };
+}
+
+impl<T, A: Allocator> LocalAsMutSlice<T> for Vec<T, A> {
+    ghost as_mut_gives = { λ it items. items ≡ it };
+    ghost writes_back = { λ _ items after. after ≡ items };
+
+    fn as_mut(&mut self) -> &mut [T] {
+        self.as_mut_slice()
+    }
+}

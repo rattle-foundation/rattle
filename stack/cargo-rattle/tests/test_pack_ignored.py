@@ -64,12 +64,45 @@ class Ignored(Base):
         self.assertFalse((self.tmp / "started").exists())
 
     def test_a_folder_that_git_does_not_trust_is_said_and_the_archive_is_still_made(self):
+        self.folder.joinpath(".git").mkdir()
         refused = subprocess.CompletedProcess([], 128, b"", b"fatal: detected dubious ownership in repository at 'x'\n")
         with mock.patch.object(cargo_rattle, "find_program", return_value="git"), \
-                mock.patch.object(cargo_rattle.subprocess, "run", return_value=refused):
+                mock.patch.object(cargo_rattle.subprocess, "run", return_value=refused) as run:
             err, names = self.pack()
         self.assertIn("note: Git does not trust the owner of this folder", err)
         self.assertIn("parser-0.1.0/Rattle.json", names)
+        self.assertEqual(run.call_args.kwargs["env"]["LC_ALL"], "C")  # in another language it is told by other words
+
+    def test_a_git_that_fails_in_a_repository_is_said_and_one_that_fails_elsewhere_is_not(self):
+        write(self.folder / ".env", "TOKEN=1\n")
+        def end(status, words):
+            return subprocess.CompletedProcess([], status, b"half\0", words)
+        ends = ((end(128, b"warning: old\nfatal: index file smaller than expected\nmore\n"),
+                 "Git failed (fatal: index file smaller than expected)"),
+                (end(128, b"fatal: \x1b[31mno\n"), "Git failed (fatal: \ufffd[31mno)"),
+                (end(1, b"xcrun: error: no tools\n"), "Git failed (xcrun: error: no tools)"),
+                (end(3, b""), "Git failed (exit status: 3)"),
+                (subprocess.TimeoutExpired("git", 30), "Git gave no answer in 30 seconds"))
+        for repository in (False, True):
+            if repository:  # the package is a folder of it
+                self.work.joinpath(".git").mkdir()
+            for ended, words in ends:
+                with self.subTest(words, repository=repository), \
+                        mock.patch.object(cargo_rattle, "find_program", return_value="git"), \
+                        mock.patch.object(cargo_rattle.subprocess, "run", side_effect=[ended]):
+                    err, names = self.pack()
+                    self.assertIn("parser-0.1.0/.env", names)
+                    note = "note: %s, so it cannot say which files of this archive it ignores" % words
+                    self.assertEqual((err.count(note), err.count("Git")), (repository, repository), err)
+
+    @unittest.skipUnless(GIT, "needs Git")
+    def test_a_repository_that_git_cannot_read_is_said(self):
+        self.git("init", "-q")
+        write(self.folder / ".gitignore", ".env\n")
+        write(self.folder / ".env", "TOKEN=1\n")
+        self.folder.joinpath(".git/index").write_bytes(b"DIRC")
+        self.assertIn("note: Git failed (", self.pack()[0])
+
     @unittest.skipUnless(GIT and os.name == "posix", "needs Git, and a shell")
     def test_git_fetches_nothing_that_is_missing_in_the_folder(self):
         self.git("init", "-q")

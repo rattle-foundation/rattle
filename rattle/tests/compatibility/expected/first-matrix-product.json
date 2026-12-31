@@ -1,0 +1,68 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "matrix_product": {
+   "matrix_product": [
+    "Matrix-impl-Clone-clone",
+    "Matrix-impl-Drop-drop",
+    "Matrix-impl-LoosePartialEq-eq",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Matrix-T-from_rows",
+    "impl-Matrix-T-multiply",
+    "impl-Matrix-T-multiply-string-0",
+    "impl-Matrix-T-multiply-string-1",
+    "impl-Matrix-T-multiply-string-2",
+    "impl-Matrix-T-transpose",
+    "impl-Matrix-T-zeros",
+    "impl-crate-fmt-Debug-for-Matrix-T-fmt",
+    "impl-crate-fmt-Debug-for-Matrix-T-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Matrix-T-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Matrix-T-fmt-string-2",
+    "impl-crate-fmt-Debug-for-Matrix-T-fmt-string-3",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "show",
+    "show-string-0",
+    "show-string-1",
+    "show-string-2",
+    "show-string-3",
+    "show-string-4"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`matrix_product`"
+ ],
+ "proved_run": {
+  "status": -4,
+  "stderr": [
+   "panicked at target/prove/in/matrix_product/src/main.rt:",
+   "index out of bounds: the len is 2 but the index is 2"
+  ],
+  "stdout": "Tenth power (2x2):\n    89    55\n    55    34\nSymmetric: true\nWeather in two days (2x2):\n  0.75  0.25\n   0.5   0.5\nSquare times wide (2x3):\n     5     7     9\n     1     2     3\nCannot multiply: 3 columns do not match 2 rows\n"
+ },
+ "run": {
+  "status": -4,
+  "stderr": [
+   "panicked at src/main.rt:",
+   "index out of bounds: the len is 2 but the index is 2"
+  ],
+  "stdout": "Tenth power (2x2):\n    89    55\n    55    34\nSymmetric: true\nWeather in two days (2x2):\n  0.75  0.25\n   0.5   0.5\nSquare times wide (2x3):\n     5     7     9\n     1     2     3\nCannot multiply: 3 columns do not match 2 rows\n"
+ },
+ "source": "fa95718e2e47dc2455710a71c006829133cec460949cec88a235227b9563677a"
+}

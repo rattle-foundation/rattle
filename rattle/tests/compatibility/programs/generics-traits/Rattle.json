@@ -1,0 +1,12 @@
+{
+  "name": "genericstraits",
+  "version": "0.1.0",
+  "crates": {
+    "genericstraits": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

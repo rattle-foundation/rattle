@@ -52,3 +52,14 @@ pub fn is_event_name(name: &str) -> bool {
 pub(crate) fn take() -> Vec<String> {
     QUEUE.take()
 }
+
+impl std::fmt::Display for EmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EmitError::BadName(_) => f.write_str("the event name is not valid"),
+            EmitError::NoPage => f.write_str("no browser runs this app"),
+        }
+    }
+}
+
+impl std::error::Error for EmitError {}

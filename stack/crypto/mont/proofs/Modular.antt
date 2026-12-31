@@ -1,0 +1,78 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Arithmetic mod m that the proofs of Modulus need: the powers of 2 and of 2^256, and the product of two numbers
+-- in Montgomery form.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use add-mul-mod_self_left, mod-eq_of_lt, mod-lt, mod-mod, mul-mod, pow-add, pow-suc, pow-zero
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub cong-mul : (a b c d m : ℕ) → a % m ≡ b % m → c % m ≡ d % m → (a * c) % m ≡ (b * d) % m
+cong-mul a b c d m h k =
+    mul-mod a c m ∙ ap (λ v. v * (c % m) % m) h ∙ ap (λ v. (b % m) * v % m) k ∙ sym (mul-mod b d m)
+
+-- 1 is its own remainder.
+one-rem : (m : ℕ) → 1 < m → 1 % m ≡ 1
+one-rem m big = mod-eq_of_lt big
+
+pub mul-pow : (a b n : ℕ) → (a * b) ^ n ≡ a ^ n * b ^ n
+mul-pow a b zero =
+    let one : 1 ≡ 1 * 1 = omega in
+    pow-zero (a * b) ∙ one ∙ ap (λ v. v * 1) (sym (pow-zero a)) ∙ ap (λ v. a ^ 0 * v) (sym (pow-zero b))
+mul-pow a b (suc n) =
+    let swap : (a ^ n * b ^ n) * (a * b) ≡ (a ^ n * a) * (b ^ n * b) = grind in
+    pow-suc (a * b) n ∙ ap (λ v. v * (a * b)) (mul-pow a b n) ∙ swap
+    ∙ ap (λ v. v * (b ^ n * b)) (sym (pow-suc a n)) ∙ ap (λ v. a ^ suc n * v) (sym (pow-suc b n))
+
+pub pow-of-one : (c n m : ℕ) → 1 < m → c % m ≡ 1 → (c ^ n) % m ≡ 1
+pow-of-one c zero m big is = ap (λ v. v % m) (pow-zero c) ∙ one-rem m big
+pow-of-one c (suc n) m big is =
+    let same : (c ^ n) % m ≡ 1 % m = pow-of-one c n m big is ∙ sym (one-rem m big) in
+    let c-same : c % m ≡ 1 % m = is ∙ sym (one-rem m big) in
+    let one : (1 * 1) % m ≡ 1 % m = ap (λ v. v % m) (refl) in
+    ap (λ v. v % m) (pow-suc c n) ∙ cong-mul (c ^ n) 1 c 1 m same c-same ∙ one ∙ one-rem m big
+
+-- 2 has an inverse mod an odd m.
+half : (m : ℕ) → 1 < m → m % 2 ≡ 1 → (2 * ((m + 1) / 2)) % m ≡ 1
+half m big odd =
+    let whole : 2 * ((m + 1) / 2) ≡ 1 + m * 1 = omega odd in
+    ap (λ v. v % m) whole ∙ add-mul-mod_self_left 1 m 1 ∙ one-rem m big
+
+-- A factor 2^k can be cancelled mod an odd m.
+pub cancel : (a b k m : ℕ) → 1 < m → m % 2 ≡ 1 → (a * 2 ^ k) % m ≡ (b * 2 ^ k) % m → a % m ≡ b % m
+cancel a b k m big odd is =
+    let h = (m + 1) / 2 in
+    let unit : ((2 ^ k) * (h ^ k)) % m ≡ 1 =
+      ap (λ v. v % m) (sym (mul-pow 2 h k)) ∙ pow-of-one (2 * h) k m big (half m big odd) in
+    let unit' : 1 % m ≡ ((2 ^ k) * (h ^ k)) % m = one-rem m big ∙ sym unit in
+    let via : (x : ℕ) → x % m ≡ ((x * 2 ^ k) * h ^ k) % m =
+      λ x.
+        let first : x ≡ x * 1 = omega in
+        let group : x * ((2 ^ k) * (h ^ k)) ≡ (x * 2 ^ k) * h ^ k = grind in
+        ap (λ v. v % m) first ∙ cong-mul x x 1 ((2 ^ k) * (h ^ k)) m refl unit' ∙ ap (λ v. v % m) group in
+    via a ∙ cong-mul (a * 2 ^ k) (b * 2 ^ k) (h ^ k) (h ^ k) m is refl ∙ sym (via b)
+
+-- The Montgomery product of x^i and x^j in Montgomery form is x^(i + j) in Montgomery form.
+pub mont-step : (res u v x i j m : ℕ) → 1 < m → m % 2 ≡ 1 → res < m
+    → (res * 2 ^ 256) % m ≡ (u * v) % m
+    → u ≡ (x ^ i * 2 ^ 256) % m → v ≡ (x ^ j * 2 ^ 256) % m
+    → res ≡ (x ^ (i + j) * 2 ^ 256) % m
+mont-step res u v x i j m big odd below is left right =
+    let R = 2 ^ 256 in
+    let lu : u % m ≡ (x ^ i * R) % m = ap (λ w. w % m) left ∙ mod-mod (x ^ i * R) m in
+    let rv : v % m ≡ (x ^ j * R) % m = ap (λ w. w % m) right ∙ mod-mod (x ^ j * R) m in
+    let group : (x ^ i * R) * (x ^ j * R) ≡ ((x ^ i * x ^ j) * R) * R = grind in
+    let join : ((x ^ i * x ^ j) * R) * R ≡ (x ^ (i + j) * R) * R = ap (λ w. (w * R) * R) (sym (pow-add x i j)) in
+    let all : (res * R) % m ≡ ((x ^ (i + j) * R) * R) % m =
+      is ∙ cong-mul u (x ^ i * R) v (x ^ j * R) m lu rv ∙ ap (λ w. w % m) (group ∙ join) in
+    sym (mod-eq_of_lt below) ∙ cancel res (x ^ (i + j) * R) 256 m big odd all
+
+-- Twice 2^i mod m is 2^(i + 1) mod m.
+pub double : (v i m : ℕ) → v ≡ 2 ^ i % m → (v + v) % m ≡ 2 ^ (i + 1) % m
+double v i m is =
+    let two : (2 ^ i % m) * 2 % m ≡ (2 ^ i * 2) % m =
+      cong-mul (2 ^ i % m) (2 ^ i) 2 2 m (mod-mod (2 ^ i) m) refl in
+    let sum : v + v ≡ (2 ^ i % m) * 2 = omega is in
+    let next : 2 ^ (i + 1) ≡ 2 ^ i * 2 = pow-add 2 i 1 in
+    ap (λ w. w % m) sum ∙ two ∙ ap (λ w. w % m) (sym next)

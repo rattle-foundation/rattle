@@ -27,6 +27,15 @@ mod driver;
 mod memory;
 mod stream;
 
+/// Writes `text` to `out`. A reader that has gone, such as `head` when it has its lines, has what it
+/// wanted: that is no error.
+pub fn print(text: &str, out: &mut impl std::io::Write) -> Result<(), String> {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("can't write to standard output: {error}")),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -54,7 +63,8 @@ pub enum Error {
     OtherGpu,
     /// The driver refused a module, with what its compiler said.
     Module(String),
-    /// The module has no kernel of this name, or its PTX declares a parameter that isn't one number.
+    /// The module has no kernel of this name, or its PTX declares a parameter that isn't one number or can't be read
+    /// for certain: `gpu_core::kernel_parameters` says when.
     NoKernel(String),
     Arguments(ArgError),
     Launch(LaunchError),
@@ -74,7 +84,9 @@ impl std::fmt::Display for Error {
             Error::Cublas { call, code } => write!(f, "{call} failed with cuBLAS status {code}"),
             Error::OtherGpu => f.write_str("the buffer belongs to another GPU"),
             Error::Module(log) => write!(f, "the driver refuses the module: {log}"),
-            Error::NoKernel(name) => write!(f, "the module has no kernel `{name}` that takes only numbers"),
+            Error::NoKernel(name) => {
+                write!(f, "the module has no kernel `{name}` whose parameters can be read for certain as numbers")
+            }
             Error::Arguments(error) => error.fmt(f),
             Error::Launch(error) => error.fmt(f),
             Error::TooLarge => f.write_str("too many bytes"),

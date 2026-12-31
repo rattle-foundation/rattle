@@ -17,8 +17,7 @@ rattle=$(cd "$here/../../../.." && pwd)
 [ -f "$rattle/bootstrap/steps.sh" ] || { echo "check.sh: $rattle is not the rattle/ folder" >&2; exit 2; }
 [ $# -ge 1 ] && [ -x "$1" ] || { echo "usage: check.sh COMPILER [OUT]" >&2; exit 2; }
 compiler=$(realpath "$1")
-out=$(realpath -m "${2:-$(mktemp -d)}")
-mkdir -p "$out/std" "$out/pe" "$out/tests"
+out=${2:-$(mktemp -d)} && [ -n "$out" ] && out=$(realpath -m "$out") && mkdir -p "$out/std" "$out/pe" "$out/tests" || { echo "check.sh: no folder for the output" >&2; exit 2; }
 failed=0
 
 pass() { printf 'ok    %s\n' "$1"; }

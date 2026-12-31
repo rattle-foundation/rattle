@@ -343,6 +343,7 @@ impl<'a> Conditions<'a> {
         }
         let lifetimes = homes::lifetimes(self.home, self.ty, &self.instance);
         let (next, mut rest) = (0, self.subject);
+        relations.cut_family(scope, scope.head(self.home, self.ty), &mut rest);
         relations.cut(&mut rest, to_u32(lifetimes.len()));
         Conditions { next, rest, ..self }.read_argument(relations, scope)
     }

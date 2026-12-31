@@ -220,6 +220,51 @@ fn a_queue_retries_failures_with_doubling_waits_and_shuts_down_gracefully() {
     assert!(queue.take_failed().is_empty());
 }
 
+/// A machine may start with a clock that is ahead, until the right time comes over the network. A task that waited for
+/// a time of the wrong clock would be silent until then. When the clock goes back a little, no time has two runs.
+#[test]
+fn a_clock_that_is_set_back_silences_no_task() {
+    let wrong = at(2035, 6, 1, 8, 0, 0);
+    let mut scheduler = Scheduler::new(utc());
+    scheduler.add(Cron::parse("*/5 * * * *").unwrap(), wrong, || Job::new("five", |_| Ok(())));
+    assert_eq!(scheduler.due(wrong + 300).len(), 1);
+    for minute in -120..=5 {
+        assert!(scheduler.due(wrong + minute * 60).is_empty(), "minute {minute}");
+    }
+    assert_eq!(scheduler.due(wrong + 600).len(), 1);
+
+    let right = at(2026, 12, 26, 12, 1, 0);
+    assert!(scheduler.due(right).is_empty());
+    assert_eq!(scheduler.next(), Some(at(2026, 12, 26, 12, 5, 0)));
+    assert_eq!(scheduler.due(right + 240).len(), 1);
+
+    // Also when that happens between `add` and the first look at the clock.
+    let mut scheduler = Scheduler::new(utc());
+    scheduler.add(Cron::parse("0 0 * * *").unwrap(), wrong, || Job::new("midnight", |_| Ok(())));
+    assert!(scheduler.due(right).is_empty());
+    assert_eq!(scheduler.next(), Some(at(2026, 12, 27, 0, 0, 0)));
+}
+
+/// Three hours are the bound, however many steps the clock takes.
+#[test]
+fn a_clock_that_is_set_back_in_small_steps_silences_no_task_either() {
+    let start = at(2026, 12, 26, 12, 1, 0);
+    let next = |minutes_back: &[i64]| {
+        let mut scheduler = Scheduler::new(utc());
+        scheduler.add(Cron::parse("*/5 * * * *").unwrap(), start, || Job::new("five", |_| Ok(())));
+        for minutes in minutes_back {
+            assert!(scheduler.due(start - minutes * 60).is_empty());
+        }
+        scheduler.next()
+    };
+    for steps in [[180].as_slice(), &[60, 120, 180], &[180, 30, 180]] {
+        assert_eq!(next(steps), Some(at(2026, 12, 26, 12, 5, 0)), "{steps:?}");
+    }
+    for steps in [[181].as_slice(), &[100, 181], &[60, 120, 180, 181]] {
+        assert_eq!(next(steps), Some(at(2026, 12, 26, 9, 5, 0)), "{steps:?}");
+    }
+}
+
 static CLOCK: AtomicI64 = AtomicI64::new(0);
 
 #[test]
@@ -267,4 +312,60 @@ fn a_scheduler_hands_each_due_task_to_the_queue_once() {
     running.stop();
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert!(system_clock() > at(2026, 1, 1, 0, 0, 0));
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::CronError::Never), "no date matches this cron time");
+}
+
+#[test]
+fn a_clock_set_back_by_hours_is_followed_and_a_smaller_step_repeats_nothing() {
+    let runs = |scheduler: &mut Scheduler, t: i64| scheduler.due(t).len();
+    // The clock says 2038 until it is corrected.
+    let (wrong, right) = (at(2038, 1, 1, 3, 0, 0), at(2024, 1, 1, 0, 0, 0));
+    let mut scheduler = Scheduler::new(utc());
+    scheduler.add(Cron::parse("0 3 * * *").unwrap(), wrong - 60, || Job::new("nightly", |_| Ok(())));
+    assert_eq!(runs(&mut scheduler, wrong), 1);
+    assert_eq!(runs(&mut scheduler, right), 0);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 1, 3, 0, 0)));
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 3, 0, 0)), 1);
+    // Back by three hours or less: the night's run is not made twice.
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 2, 59, 0)), 0);
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 0, 0, 0)), 0);
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 3, 1, 0)), 0);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 2, 3, 0, 0)));
+    // One second more than three hours is followed.
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 0, 1, 0) - 1), 0);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 1, 3, 0, 0)));
+    // And a second correction is followed as the first was.
+    assert_eq!(runs(&mut scheduler, at(2023, 6, 1, 0, 0, 0)), 0);
+    assert_eq!(scheduler.next(), Some(at(2023, 6, 1, 3, 0, 0)));
+    // What counts is the latest time seen, not only the one of a correction.
+    assert_eq!(runs(&mut scheduler, at(2023, 6, 1, 12, 0, 0)), 1);
+    assert_eq!(runs(&mut scheduler, at(2023, 6, 1, 2, 0, 0)), 0);
+    assert_eq!(scheduler.next(), Some(at(2023, 6, 1, 3, 0, 0)));
+}
+
+#[test]
+fn a_task_added_on_either_side_of_a_correction_runs_at_its_time() {
+    let mut scheduler = Scheduler::new(utc());
+    let task = || Job::new("minute", |_| Ok(()));
+    // Added while the clock was wrong, and the thread first looks when it's right.
+    scheduler.add(Cron::parse("0 3 * * *").unwrap(), at(2038, 1, 1, 3, 0, 0), task);
+    assert_eq!(scheduler.due(at(2024, 1, 1, 0, 0, 0)).len(), 0);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 1, 3, 0, 0)));
+    // Added once it's right, and due when the thread first sees the correction.
+    let mut scheduler = Scheduler::new(utc());
+    assert_eq!(scheduler.due(at(2038, 1, 1, 0, 0, 0)).len(), 0);
+    scheduler.add(Cron::parse("* * * * *").unwrap(), at(2024, 1, 1, 0, 0, 0) + 30, task);
+    assert_eq!(scheduler.due(at(2024, 1, 1, 0, 1, 0)).len(), 1);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 1, 0, 2, 0)));
 }

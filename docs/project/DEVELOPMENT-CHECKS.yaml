@@ -18,7 +18,7 @@ scripts:
   fork_changes.py: Checks FORK-CHANGES.yaml against the real diff from upstream.
   free_ports.py: Refuses a test port taken from a dropped listener.
   functionality_checklist.py: Keeps FUNCTIONALITY-CHECKLIST.yaml honest.
-  md_links.py: Fails a Markdown link to a repo file that is not there, and a link to an issue or pull request of another project's tracker.
+  md_links.py: Fails a Markdown link to a repo file or a heading that is not there, and a link to an issue or pull request of another project's tracker.
   mistakes.py: Fails a MISTAKES.yaml lesson whose guard does not exist.
   model_declaration.py: Fails an AI disclosure that does not name the harness and the exact model.
   model_hardware.py: Compares the instructions of the routines that the compiler writes as bytes with a processor and with the model.
@@ -26,7 +26,7 @@ scripts:
   no_secrets.py: Refuses a change that adds a key, token or key file.
   project_dir.py: The one place that names docs/project, where the checks find the project notes; test_project_dir.py fails a check script that spells it out.
   project_yaml.py: Keeps the project YAML templates, their samples and antt's copy in step.
-  prove_package.py: Takes the newest published Linux package and runs `cargo-rattle prove` on a true package, a false one and one with an open hole (prove-package.yml).
+  prove_package.py: Takes the newest published Linux package, checks that it keeps the layout that rattle/docs/package-layout.md promises, and runs `cargo-rattle prove` on a true package, a false one and one with an open hole (prove-package.yml).
   redtest_checklist.py: Writes or checks REDTEST-CHECKLIST.yaml.
   repo_layout.py: Fails when an unlisted root entry or stack/ crate is tracked, or when LAYOUT.yaml has a stale entry.
   skill_models.py: Checks that the shipped skills keep their specialist step.

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # The model half of the comparison with a processor, compare.py. See README.md.
 name = "x86-oracle"
-defaultTargets = ["x86-oracle"]
+defaultTargets = ["x86-oracle", "Checks"]
 leanOptions = { autoImplicit = false }
 
 [[require]]
@@ -12,3 +12,7 @@ path = "../x86/lean"
 [[lean_exe]]
 name = "x86-oracle"
 root = "Main"
+
+[[lean_lib]]
+name = "Checks"
+roots = ["Checks", "Main"]

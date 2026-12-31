@@ -1,0 +1,12 @@
+{
+  "name": "closures",
+  "version": "0.1.0",
+  "crates": {
+    "closures": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

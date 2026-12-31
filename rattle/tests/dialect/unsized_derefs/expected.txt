@@ -1,0 +1,12 @@
+3 false Ada
+Ada 3
+ADA peeled
+3 Ada
+Some(1) [1, 2, 3] 3
+[3, 2, 7]
+["a", "bc"] Some(2)
+text 4
+[1, 2] Some(1)
+shared [1, 2]
+cow Some("b")
+Some("inner") Some("inner")

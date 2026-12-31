@@ -1,5 +1,6 @@
 #!/bin/bash
 # Copyright 2026 Anthropic PBC
+# Modified by the Rattle Foundation contributors, 2026.
 # SPDX-License-Identifier: Apache-2.0
 
 # Checks that each broken variant fails for its own reason, and that a harmless edit beside it still proves.
@@ -43,7 +44,7 @@ declare -A depends_on=(
     [separate/c]=separate/b [separate/b]=separate/a
     [impl_trait/game]=impl_trait/cards
     [keyed/app]=keyed/pairs [keyed/counting]=keyed/channel
-    [assuming]=assuming/numbers
+    [assuming]=assuming/numbers [dropping/app]=dropping/shapes
     [shapes/app]=shapes/shape
     [later/app]=later/delays [set/app]=set/tree
 )
@@ -91,7 +92,7 @@ proving_step() {
 }
 
 build_crate() {
-    local dependency=${depends_on[$1]:-} root=$(ls "$here/$1"/src/{lib,main}.rt 2> /dev/null)
+    local dependency=${depends_on[$1]:-} root=$(ls "$here/$1"/src/{lib,main}.r[st] 2> /dev/null)
     [[ -z $dependency ]] || build_crate $dependency || return
 
     local name=${1##*/} direct="$(library $1) ${dependency##*/}"
@@ -285,6 +286,11 @@ END
     edit endless/proofs/Lib.antt 'pub main {𝓁} :' 'pub in_debt {𝓁} : needs.in_debt-needs {𝓁}
 in_debt = record { returns = λ _. (refl, refl) }
 pub main {𝓁} :'
+}
+
+check_yielding() {
+    edit yielding/src/main.rt 'std::thread::yield_now();' 'std::thread::yield_now(); println!("yielded");'
+    fails yielding 'a print under a claim of no IO' 'which may do any IO, under clauses about IO'
 }
 
 check_endless() {
@@ -508,6 +514,140 @@ check_later() {
 
     edit $source 'canceled { (target.new ≡ target.old)' 'canceled { (target.new ≡ value)'
     fails later/delays 'claiming that a canceled set wrote its value' known.args.value
+}
+
+check_derived_sizes() {
+    local invariants=derived_sizes/proofs/Invariants.antt source=derived_sizes/src/main.rt
+    local header='mod invariants ⦃this_target : ThisTarget⦄ where'
+    proves derived_sizes 'the sizes that the derives bring'
+
+    # A size of `Counted` by hand takes the place of the derived one, so one that does not fall is refused.
+    edit $invariants "$header" "$header
+from Rattle.derived_sizes.crate.given use Counted-impl-Drop-drop-size-type
+
+abbrev pub Counted-impl-Drop-drop-size {𝓁} : Counted-impl-Drop-drop-size-type {𝓁}
+Counted-impl-Drop-drop-size _ = 0"
+    fails derived_sizes 'a size by hand that does not fall' Counted-impl-Drop-drop
+
+    # A drop written by hand that makes a value of its own type and drops it never ends.
+    local endless='pub struct Endless { pub next: Option<Box<Endless>> }
+impl Drop for Endless {
+    fn drop(&mut self) {
+        let _again: Option<Box<Endless>> = Some(Box::new(Endless { next: None }));
+    }
+}
+/// `Vec<T>`:'
+    edit $source '/// `Vec<T>`:' "$endless"
+    edit $invariants "$header" "$header
+from Rattle.derived_sizes.crate.given use impl-Drop-for-Endless-drop-size-type
+
+abbrev pub impl-Drop-for-Endless-drop-size {𝓁} : impl-Drop-for-Endless-drop-size-type {𝓁}
+impl-Drop-for-Endless-drop-size _ = 5"
+    fails derived_sizes 'a drop written by hand that never ends' impl-Drop-for-Endless-drop
+
+    # An array of the type is not one of the shapes: the goal is left to the author, and says so.
+    edit $source '/// `Vec<T>`:' '#[derive(Drop)]
+pub struct Pairwise {
+    pub both: Option<[Box<Pairwise>; 2]>,
+}
+/// `Vec<T>`:'
+    fails derived_sizes 'a type held in an array' Pairwise-impl-Drop-drop \
+        'proves this itself where a field holds `Pairwise`'
+
+    # A generic type that holds itself gets no size from the derive.
+    edit $source '/// `Vec<T>`:' '#[derive(Drop)]
+pub enum Chain<T: Drop> {
+    End,
+    Link(T, Box<Chain<T>>),
+}
+/// `Vec<T>`:'
+    fails derived_sizes 'a generic type that holds itself' Chain
+}
+
+check_derived_clones() {
+    local invariants=derived_clones/proofs/Invariants.antt source=derived_clones/src/main.rt
+    local header='mod invariants ⦃this_target : ThisTarget⦄ where'
+    proves derived_clones 'a derived clone brings what shows that it ends'
+
+    # The clone needs nothing to be said about the drop.
+    edit $source '#[derive(Drop, Clone)]
+pub enum Value {' '#[derive(Clone)]
+pub enum Value {'
+    proves derived_clones 'a derived clone without derive(Drop)'
+
+    # A size of `Tree` by hand takes the place of the derived one, so one that does not fall is refused.
+    edit $invariants "$header" "$header
+from Rattle.derived_clones.crate.given use Tree-impl-Clone-clone-size-type
+
+abbrev pub Tree-impl-Clone-clone-size {𝓁} : Tree-impl-Clone-clone-size-type {𝓁}
+Tree-impl-Clone-clone-size _ = 0"
+    fails derived_clones 'a size by hand that does not fall' Tree-impl-Clone-clone
+
+    # Written by hand: the clone of an array drops every element, against a promise that it is equal.
+    edit $source '#[derive(Drop, Clone)]
+pub enum Value {' '#[derive(Drop)]
+pub enum Value {'
+    edit $source '/// Two fields that hold' 'impl Clone for Value {
+    ghost is_clone = { λ original clone. clone ≡ original };
+
+    fn clone(&self) -> Value {
+        match self {
+            Value::Array(_) => Value::Array(Vec::new()),
+            _ => Value::Null,
+        }
+    }
+}
+
+/// Two fields that hold'
+    fails derived_clones 'a clone that drops the elements' impl-Clone-for-Value-clone
+
+    # An `Option` asks only about what it holds, so a clone that need not end is still refused where it may be held.
+    edit $source '/// A total function may call it.' '/// Its `clone` promises no end.
+pub struct Endless;
+
+impl Clone for Endless {
+    fn clone(&self) -> Endless
+    total_if { ⊥ }
+    {
+        Endless
+    }
+}
+
+pub fn copy_endless(it: &Option<Endless>) -> Option<Endless> {
+    it.clone()
+}
+
+/// A total function may call it.'
+    fails derived_clones 'a clone that need not end, in an Option' copy_endless
+
+    # The same for a pair.
+    edit $source '/// A total function may call it.' '/// Its `clone` promises no end.
+pub struct Endless;
+
+impl Clone for Endless {
+    fn clone(&self) -> Endless
+    total_if { ⊥ }
+    {
+        Endless
+    }
+}
+
+pub fn copy_endless(it: &(u32, Endless)) -> (u32, Endless) {
+    it.clone()
+}
+
+/// A total function may call it.'
+    fails derived_clones 'a clone that need not end, in a pair' copy_endless
+
+    # Other holders still ask every value's clone to end: the goal is left to the author, and says so.
+    edit $source '/// Vectors of' '#[derive(Clone)]
+pub struct Table {
+    pub slots: [Option<Box<Table>>; 2],
+}
+
+/// Vectors of'
+    fails derived_clones 'a type held in an array' Table-impl-Clone-clone \
+        'proves this itself where a field holds `Table`'
 }
 
 check_separate() {
@@ -983,7 +1123,7 @@ check_tied() {
     edit $source '<T: Latest>(latest: &T' '(latest: &(dyn Latest + Sync)'
     fails tied 'hiding a cell in a dyn that is `Sync`' Sync
 
-    local client=arena/tests/local boxed='Box::new_in(number, &*inner)'
+    local client=arena/tests/local boxed='Box::new_in(second, &*inner)'
 
     edit $client/src/main.rt "$boxed" "thread::join(|| $boxed, || ()).0"
     fails $client 'allocating from another thread' Send
@@ -1196,6 +1336,32 @@ if grep -rh '#\[system_call' "$here/core/src" | grep -v '"report"'; then
 fi
 
 # Each program gets its own copy, so that several are checked at once and one failure hides no other's.
+# A crate in Rust is unconfined, but the drop that nobody wrote for its types does IO only where what it
+# reaches does.
+check_dropping() {
+    local main=dropping/app/src/main.rt case
+    # The theorems decide this. A verdict would ask for an image, since `shapes` has a foreign function.
+    build() { build_crate $1; }
+    proves dropping/app 'dropping a record, an error, an enum and a text'
+
+    for case in 'a written drop:Loud' 'a field:ByField' 'a vector:InVec' 'an option:InOption' \
+        'a boxed trait object:InBoxDyn' 'a vector of boxed trait objects:AroundBoxDyn' \
+        'a type argument:Holds<shapes::Loud>' \
+        'a foreign function:AroundForeign'; do
+        edit $main 'fn main() {}' "fn lose(x: shapes::${case#*:}) {} fn main() {}"
+        fails dropping/app "dropping what does IO, behind ${case%%:*}" 'may do any IO'
+    done
+
+    edit $main 'fn main() {}' 'fn lose(x: shapes::InBoxDyn) {} fn main() {}'
+    fails dropping/app 'the refusal names the field with the boxed trait object' 'its field `0` holds a `dyn`' '#[unconfined]'
+
+    edit $main 'fn main() {}' 'fn lose(x: shapes::InBoxDyn) {} #[unconfined] fn make() { lose(shapes::in_box_dyn()) } fn main() {}'
+    fails dropping/app 'dropping a printer in a box that Rust code made, inside its type' 'may do any IO'
+    # Its maker has the permission, as REFERENCE.md says of what a confined function is passed.
+    edit $main 'fn main() {}' 'fn lose(x: Box<dyn shapes::Shout>) {} #[unconfined] fn make() { lose(shapes::boxed()) } fn main() {}'
+    proves dropping/app 'dropping a bare box of a printer that Rust code made'
+}
+
 check_in_copy() {
     mkdir "$work/$1"
     cp -r "$work"/{original,out,programs} "$work/$1"
@@ -1208,7 +1374,8 @@ check_in_copy() {
     touch "$work/passed"
 }
 
-programs=${VARIANTS:-"quadratic vec counter promised guard endless dekker queue cat echo variable cp linux replace cancel later separate families shapes lending steps triples marks allowing local destructors set allocator chosen noting writers operations boxes macros hello pointers lent_fields any impl_trait keyed text tied asm_identity assuming importing contract_mutations"}
+# `vec` is the example program. `vectors` changes Vec itself in alloc.
+programs=${VARIANTS:-"quadratic vec vectors counter promised guard endless dekker queue cat echo variable cp linux replace cancel later separate families shapes lending steps triples marks allowing local destructors set allocator chosen noting writers operations boxes macros hello pointers lent_fields any impl_trait keyed text tied asm_identity assuming importing contract_mutations library_callers derived_sizes derived_clones yielding dropping"}
 for program in $programs; do
     while (($(jobs -r | wc -l) >= 4)); do wait -n || true; done
     check_in_copy $program > "$work/$program.log" 2>&1 &

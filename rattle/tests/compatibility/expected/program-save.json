@@ -1,0 +1,33 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "save": {
+   "save": [
+    "__default_allocator-HEAP",
+    "copy",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "save",
+    "save-string-0"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`save`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "source": "59554806d0fb8e09a611f11c09cbae9fc4000ed61e99857780907b705db4d2c4"
+}

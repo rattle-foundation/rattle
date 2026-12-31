@@ -20,12 +20,18 @@ import json
 import nturl2path
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
 import zipfile
 from pathlib import Path
 
+# The tests compare plain text, whoever runs them. CI sets CARGO_TERM_COLOR=always for every job, which cargo-rattle and
+# cargo both obey. A test that is about colors sets the variable itself.
+for name in ("CARGO_TERM_COLOR", "NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE", "FORCE_COLOR"):
+    os.environ.pop(name, None)
 SCRIPT = Path(__file__).resolve().parents[1] / "cargo-rattle"
 LOADER = importlib.machinery.SourceFileLoader("cargo_rattle", str(SCRIPT))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
@@ -62,6 +68,17 @@ def run_cargo_rattle(*argv, by_cargo=True):
         cargo_rattle.sys.argv = old_argv
         os.chdir(old_cwd)
     return code, out.getvalue(), err.getvalue()
+
+
+@contextlib.contextmanager
+def no_compiler_to_find():
+    """No compiler of whoever runs the tests is found: not by $RATTLE_COMPILER, on PATH or in the home folder."""
+    name = cargo_rattle.compiler_names()[0]
+    path = [p for p in os.environ.get("PATH", "").split(os.pathsep) if not os.path.exists(os.path.join(p, name))]
+    with unittest.mock.patch.dict(os.environ, {"PATH": os.pathsep.join(path)}), \
+            unittest.mock.patch.object(cargo_rattle, "_package_folders", return_value=[]):
+        os.environ.pop("RATTLE_COMPILER", None)
+        yield
 
 
 def _cwd(folder: Path):
@@ -416,8 +433,8 @@ class AddPathTests(unittest.TestCase):
                 self.assertEqual((self.program / "Rattle.json").read_text(encoding="utf-8"), text)
 
     def test_one_of_url_and_path(self):
-        self.assertIn("one of the two", self.add(code=1))
-        self.assertIn("one of the two", self.add("file:///x.zip", "--path", "../tiny", code=1))
+        self.assertIn("add takes one of these", self.add(code=1))
+        self.assertIn("add takes one of these", self.add("file:///x.zip", "--path", "../tiny", code=1))
 
 
 class ProofStatusTests(unittest.TestCase):
@@ -513,9 +530,91 @@ class OsErrorTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("too long", err)
 
+    def test_a_full_disk_says_so_and_what_frees_some_of_it(self):
+        for error, place in ((OSError(errno.ENOSPC, "No space left on device", "x"), "cannot write %s" % os.sep),
+                             (OSError(errno.ENOSPC, "No space left on device"), "cannot write: "),  # of a `write`, not an `open`
+                             (OSError(errno.EDQUOT, "Disk quota exceeded", "x"), "cannot write %s" % os.sep),
+                             # of a copy: it said "cannot write /home/me/hello/src/mine.rt", which it only reads
+                             (OSError(errno.ENOSPC, "No space left on device", "mine.rt", None, "copy.rt"), "%scopy.rt: the" % os.sep)):
+            with self.subTest(error):
+                code, _out, err = self.run_failing("cmd_new", error)
+                self.assertEqual((code, "Traceback" in err, "mine.rt" in err), (1, False, False))
+                for words in (place if os.name != "nt" else "cannot write", "the disk is full", "cargo rattle clean"):
+                    self.assertIn(words, err)
+
+    def test_a_file_where_a_folder_has_to_be_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp, _cwd(Path(tmp)):
+            Path("notes").write_text("of mine", encoding="utf-8")
+            code, _out, err = run_cargo_rattle("new", "notes/hello")
+            self.assertEqual(code, 1, err)
+            self.assertIn("%s is not a folder, and this command needs one there" % Path("notes").resolve(), err)
+            self.assertEqual(Path("notes").read_text(encoding="utf-8"), "of mine")
+            with self.assertRaises(FileExistsError):  # a folder that is there: nothing to move away
+                self.run_failing("cmd_new", FileExistsError(errno.EEXIST, "File exists", tmp))
+
+    @unittest.skipIf(os.name == "nt", "Windows deletes no folder that somebody is in")
+    def test_a_folder_that_was_deleted_is_the_reason_that_is_told(self):
+        """Another terminal, or a branch that has no such folder."""
+        code = ("import os, runpy, sys; os.rmdir(os.getcwd()); sys.argv = sys.argv[1:]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')")
+        for argv in (("build",), ("new", "hello"), ("+other", "check"), ("nosuch",), ("prove", "--message-format", "json")):
+            with self.subTest(argv), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "gone").mkdir()
+                run = subprocess.run([sys.executable, "-B", "-c", code, str(SCRIPT), *argv], cwd=Path(tmp) / "gone",
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual((run.returncode, "Traceback" in run.stderr), (1, False), run.stderr)
+                for said in (run.stderr, json.loads(run.stdout)["message"]) if "json" in argv else (run.stderr,):
+                    self.assertIn("the folder that you are in was deleted. Go to one that is there", said)
+
+    @unittest.skipIf(os.name == "nt", "it closes a POSIX pipe")
+    def test_output_that_nobody_can_read_ends_with_no_python_error(self):
+        """`cargo rattle guide | head -3`: the reader has gone. A full disk below the output is told, and once."""
+        read, gone = os.pipe()
+        os.close(read)
+        self.addCleanup(os.close, gone)
+        ways = [(("guide",), {"stdout": gone, "stderr": subprocess.PIPE}, 141, ""),
+                (("new", "hello"), {"stdout": subprocess.PIPE, "stderr": gone}, 141, None)]
+        if os.path.exists("/dev/full"):
+            full = open("/dev/full", "w")
+            self.addCleanup(full.close)
+            ways += [((*argv,), {"stdout": full, "stderr": subprocess.PIPE}, 1, "the disk is full")
+                     for argv in (["guide"], ["toolchain", "list"], ["--version"])]
+        for argv, streams, status, words in ways:
+            with self.subTest(argv, status=status), tempfile.TemporaryDirectory() as tmp:
+                run = subprocess.run([sys.executable, "-B", str(SCRIPT), *argv], cwd=tmp, text=True, timeout=60, **streams)
+                self.assertEqual(run.returncode, status, run.stderr)
+                if words is not None:
+                    self.assertIn(words, run.stderr)
+                    self.assertEqual(len(run.stderr.splitlines()), 1 if words else 0, run.stderr)
+
+    @unittest.skipIf(os.name == "nt", "it closes POSIX descriptors")
+    def test_a_stream_that_was_closed_leads_nowhere(self):
+        """`cargo-rattle new hello >&-` does its work, as `cargo rattle` does, since Cargo opens what is closed. Each command
+        ended with a Python error, and a program that it started got the closed number for the first file that it
+        opened, and printed into it."""
+        program = ("import fcntl, os, sys\n"
+                   "for number in map(int, sys.argv[1:]):\n"
+                   "    assert os.path.samestat(os.fstat(number), os.stat(os.devnull)), number\n"
+                   "    way = fcntl.fcntl(number, fcntl.F_GETFL) & os.O_ACCMODE\n"
+                   "    assert way == (os.O_WRONLY if number else os.O_RDONLY), (number, way)\n"
+                   "sys.exit(os.open(os.devnull, os.O_RDONLY) < 3)\n")
+        start = ("import subprocess, sys; sys.path.insert(0, %r); from test_cargo_rattle import cargo_rattle; "
+                 "cargo_rattle._safe_streams(); sys.exit(subprocess.call([sys.executable, '-c', %r, *sys.argv[1:]]))"
+                 % (str(Path(__file__).parent), program))
+        for closed, numbers in ((">&-", "1"), ("2>&-", "2"), ("<&- >&-", "01"), ("<&- >&- 2>&-", "012")):
+            for argv, status in (((SCRIPT, "--version"), 0), ((SCRIPT, "new", "hello"), 0), ((SCRIPT, "nosuch"), 2),
+                                 (("-c", start, *numbers), 0)):
+                with self.subTest(argv[1][:9], closed=closed), tempfile.TemporaryDirectory() as tmp:
+                    run = subprocess.run(["sh", "-c", 'exec "$@" ' + closed, "sh", sys.executable, "-B", *map(str, argv)],
+                                         cwd=tmp, capture_output=True, text=True, timeout=60)
+                    self.assertEqual((run.returncode, "Traceback" in run.stderr), (status, False), run.stderr)
+                    self.assertEqual((Path(tmp) / "hello" / "Rattle.json").is_file(), "new" in argv)
+
     def test_another_os_error_keeps_its_traceback(self):
-        with self.assertRaises(OSError):
-            self.run_failing("cmd_new", OSError(errno.ENOSPC, "No space left on device", "x"))
+        for number, path in ((errno.EIO, "x"), (errno.ENOENT, "x"), (errno.ENOENT, __file__),  # a program with no loader
+                             (errno.EPIPE, None)):  # a server that hung up: our own output can be written
+            with self.subTest(number, path=path), self.assertRaises(OSError):
+                self.run_failing("cmd_new", OSError(number, "Something else", path))
 
 
 if __name__ == "__main__":

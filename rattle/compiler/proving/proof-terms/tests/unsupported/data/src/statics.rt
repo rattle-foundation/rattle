@@ -211,10 +211,24 @@ pub mod private_invariant {
     }
 }
 
-// Limit: A string or a table of over 65,536 scalars, or of over 10,000 other elements.
+// Limit: A string or a table of over 1,048,576 bytes, or a table of over 65,536 other scalars or 10,000 other elements.
+// Error: so long a string, constant or static
+pub mod many_bytes {
+    static TABLE: [u8; 1_048_577] = {
+        let mut table = [0; 1_048_577];
+        table[1] = 1;
+        table
+    };
+
+    pub fn case() {
+        let _table = &TABLE;
+    }
+}
+
+// Limit: A string or a table of over 1,048,576 bytes, or a table of over 65,536 other scalars or 10,000 other elements.
 // Error: so long a string, constant or static
 pub mod many_scalars {
-    static TABLE: [u8; 65_537] = {
+    static TABLE: [u16; 65_537] = {
         let mut table = [0; 65_537];
         table[1] = 1;
         table
@@ -225,7 +239,7 @@ pub mod many_scalars {
     }
 }
 
-// Limit: A string or a table of over 65,536 scalars, or of over 10,000 other elements.
+// Limit: A string or a table of over 1,048,576 bytes, or a table of over 65,536 other scalars or 10,000 other elements.
 // Error: so long a string, constant or static
 pub mod many_pairs {
     static TABLE: [(u8, u8); 10_001] = {
@@ -239,7 +253,7 @@ pub mod many_pairs {
     }
 }
 
-// Limit: A static whose type has an invariant and holds a recursive type.
+// Limit: A static whose type has an invariant and holds a recursive type or over 10,000 scalars.
 // Error: a constant or a static with an invariant
 pub mod recursive_value {
     pub enum List {
@@ -256,6 +270,26 @@ pub mod recursive_value {
     static VALUE: Counted = Counted {
         count: 0,
         list: List::Empty,
+    };
+
+    pub fn case() {
+        let _value = &VALUE;
+    }
+}
+
+// Limit: A static whose type has an invariant and holds a recursive type or over 10,000 scalars.
+// Error: made of over 10,000 scalars
+pub mod large_value {
+    pub struct Counted {
+        count: u8,
+        numbers: [u8; 10_000],
+        ghost is_small: { count < 10 },
+    }
+
+    static VALUE: Counted = {
+        let mut numbers = [0; 10_000];
+        numbers[1] = 1;
+        Counted { count: 0, numbers }
     };
 
     pub fn case() {
@@ -356,6 +390,22 @@ pub mod many_zeros_in_a_cell {
 // Wrong: the value isn't one of its type
 pub mod broken_text {
     static TEXT: &str = unsafe { core::str::from_utf8_unchecked(&[0xff, 0xfe]) };
+
+    pub fn case() {
+        let _text = &TEXT;
+    }
+}
+
+// Limit: A constant or a static with a value that its type does not allow.
+// Error: a `&str` that isn't UTF-8
+// Wrong: the value isn't one of its type
+pub mod long_broken_text {
+    const BYTES: [u8; 20_000] = {
+        let mut bytes = [b'a'; 20_000];
+        bytes[777] = 0xff;
+        bytes
+    };
+    static TEXT: &str = unsafe { core::str::from_utf8_unchecked(&BYTES) };
 
     pub fn case() {
         let _text = &TEXT;

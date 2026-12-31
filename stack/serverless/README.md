@@ -2,6 +2,51 @@
 
 Runs a stack app as an AWS Lambda function, behind a Lambda function URL or an API Gateway HTTP API. You keep the `Router<Handler>` you pass to `server::serve` and hand it to `serverless::run`, which serves it at the runtime API that Lambda names in `AWS_LAMBDA_RUNTIME_API`. Tracking: [#37](https://github.com/rattle-foundation/rattle/issues/37).
 
+## A first function
+
+A server that runs on your machine and, unchanged, on AWS Lambda. With `cargo rattle` installed, take the source of `serverless`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/serverless
+cargo rattle add --path ../rattle/stack/server
+cargo rattle add --path ../rattle/stack/http
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use http::{response::Response, router::Router};
+use server::{Call, Handler};
+
+#[unconfined]
+fn main() {
+    let router = Router::new().route("GET", "/", Box::new(|_: &Call| Response::text(200, "hello")) as Handler);
+    // Lambda sets this variable. Elsewhere the same router is served on this machine.
+    if std::env::var_os("AWS_LAMBDA_RUNTIME_API").is_some() {
+        if serverless::run(&router).is_err() {
+            println!("the runtime API failed");
+        }
+    } else {
+        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:8080") else { return println!("the port is taken") };
+        if server::serve(listener, router).is_err() {
+            println!("the server stopped");
+        }
+    }
+}
+```
+
+```sh
+cargo rattle run  # then, in a second terminal: curl.exe http://127.0.0.1:8080/
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+It prints `hello`. (`curl.exe` is what Windows PowerShell needs; elsewhere type `curl`.) Putting the program on Lambda needs an AWS account and a Linux build; this page does not show it.
+
+## More
+
 ```rust
 fn main() {
     let router = build_router(); // your app's Router<Handler>
@@ -32,7 +77,7 @@ Cloudflare Workers run wasm, not a native binary. A stack app can run there once
 
 ## A function without a router
 
-For a function that only computes something, `run_json` reads the event itself as the input and answers with the output, both as JSON:
+For a function that only computes something, `run_json` reads the event itself as the input and answers with the output, both as JSON. Add `json` to the program (`cargo rattle add --path ../rattle/stack/json`) and save this as `src/main.rs` in place of `src/main.rt` (as a `.rt` file it does not compile):
 
 ```rust
 use serverless::HandlerError;
@@ -67,7 +112,7 @@ fn main() {
 
 | What happens | What the caller gets |
 |---|---|
-| The event is not JSON, or does not fit the input type | An error of type `BadEvent` |
+| The event is not JSON, or does not fit the input type | An error of type `BadEvent`. In a type declared with `record!` or `wire_struct!`, a field that is missing or does not fit is named, the innermost one. An unknown key is not named, and at the top level the error has no field |
 | The handler returns `Err(HandlerError(reason))` | An error of type `HandlerError` with the reason, so keep internal details out of it |
 | A number in the output is NaN or infinite | `null`, as `json::encode` writes it everywhere. A reader takes it back with an `Option<f64>` field. If you want an error instead, check `is_finite()` and return `Err` |
 | The handler panics | The process ends, so return `Err` instead |

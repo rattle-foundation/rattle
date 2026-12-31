@@ -42,6 +42,14 @@ pub(crate) struct Capture {
     pub(crate) mode: Mode,
 }
 
+/// The function or the constructor whose name a closure stands for.
+#[derive(Clone, Copy)]
+pub(crate) enum Named {
+    Function(ItemId),
+    /// Of this type, for the variant with this index.
+    Constructor(ItemId, u32),
+}
+
 #[derive(Drop)]
 pub(crate) struct Captures {
     /// The nodes of its type, with the captures of each closure in it.
@@ -58,6 +66,7 @@ pub(crate) struct Captures {
     /// Whether it binds no lifetime in its signature's inferred parts, which may be an outer closure's.
     pub(crate) stops_at_unknowns: bool,
     pub(crate) is_name: bool,
+    pub(crate) named: Option<Named>,
     /// Whether it is `FnOnce` because it is `async`.
     pub(crate) lends: bool,
     pub(crate) fields: Vec<(Name, Ty)>,

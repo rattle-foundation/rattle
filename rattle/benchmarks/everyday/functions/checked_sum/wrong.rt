@@ -1,0 +1,15 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it caps the sum at the largest value instead of reporting overflow.
+#[total]
+pub fn checked_sum(prices: &[u32]) -> Option<u32>
+    ensures fits { specs.sum prices.now < 2 ^ 32 → result ≡ Some (specs.sum prices.now) }
+    ensures overflow { 2 ^ 32 ≤ specs.sum prices.now → result ≡ None }
+{
+    let mut total: u32 = 0;
+    for &price in prices {
+        total = total.saturating_add(price);
+    }
+    Some(total)
+}

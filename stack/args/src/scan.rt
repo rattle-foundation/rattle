@@ -1,0 +1,290 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+//! The pure core: which part each word of a command line plays, for one command, from the words' bytes and a table of
+//! its options. It converts nothing and words no message; `parse.rs` does that with what it returns.
+//!
+//! The properties it keeps, tested in `tests.rs`: the pieces follow the words in order, every word it went through
+//! has one piece, or one for each letter of a cluster like `-abc`; a word that does not start with `-` is never a
+//! fault, and nothing after `--` is read as an option.
+//!
+//! `scan.rs` beside it is the same text without the clauses, which is what rustc builds.
+
+ghost { from native.List use get_elem? };
+ghost { from Rattle.scan.specs use At, Opt, Found, ShortFound, CommandFound, Accounted, Whole, Refused, Cluster };
+
+/// An option that the command declares: `--long`, `-s` (0 when it has none), and whether it takes a value.
+pub struct Rule {
+    pub long: Vec<u8>,
+    pub short: u8,
+    pub value: bool,
+}
+
+/// The part that a piece of a word plays. A number is an index into the rules, or into the command names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A positional argument: the whole word.
+    Argument,
+    /// The `--` after which every word is an argument.
+    End,
+    /// The name of a subcommand. The words after it are its own.
+    Command(usize),
+    /// An option without a value, as `--long` or as the letter at `from`.
+    Flag(usize),
+    /// An option whose value is the next word.
+    Name(usize),
+    /// An option's value: the word from `from` on, which is all of it when the option stood in the word before.
+    Value(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub word: usize,
+    pub from: usize,
+    pub role: Role,
+}
+
+/// Why the scan stopped before the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// No rule has the long name of this word, or the letter at `from`.
+    Unknown,
+    /// The option takes a value and none follows.
+    NeedsValue(usize),
+    /// The option takes no value and the word gives one with `=`.
+    TakesNoValue(usize),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Scan {
+    pub pieces: Vec<Piece>,
+    /// Where the words of this command end: after the name of a subcommand, else after the last word.
+    pub next: usize,
+    /// The fault, with the word and the place in it.
+    pub fault: Option<(Fault, usize, usize)>,
+}
+
+/// `-x` or `--x`. A lone `-` is an argument, the usual name for standard input.
+#[total]
+fn is_option(word: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Opt word.now }
+    ensures no { result ≡ false → specs.Opt word.now → ⊥ }
+{
+    word.len() >= 2 && word[0] == b'-'
+}
+
+#[total]
+fn is_long(word: &[u8]) -> bool
+    ensures yes { result ≡ true → (3 ≤ length word.now) × (get_elem? word.now 0 ≡ Some 45) × (get_elem? word.now 1 ≡ Some 45) }
+    ensures no { result ≡ false → 3 ≤ length word.now → get_elem? word.now 0 ≡ Some 45 → get_elem? word.now 1 ≡ Some 45 → ⊥ }
+{
+    word.len() >= 3 && word[0] == b'-' && word[1] == b'-'
+}
+
+/// Where the name of a long option ends: at its first `=`, else at the end of the word.
+#[total]
+fn name_end(word: &[u8]) -> usize
+    requires { 2 ≤ length word.now }
+    ensures low { 2 ≤ result }
+    ensures high { result ≤ length word.now }
+    ensures sign { result < length word.now → get_elem? word.now result ≡ Some 61 }
+    ensures first { (k : ℕ) → 2 ≤ k → k < result → get_elem? word.now k ≡ Some 61 → ⊥ }
+{
+    let mut i = 2;
+    while i < word.len() && word[i] != b'=' {
+        i += 1;
+    }
+    i
+}
+
+/// Whether `word[start..end]` is `name`.
+#[total]
+fn spells(word: &[u8], start: usize, end: usize, name: &[u8]) -> bool
+    requires low { start ≤ end }
+    requires high { end ≤ length word.now }
+    ensures yes { result ≡ true → specs.At word.now start name.now × (end ≡ start + length name.now) }
+    ensures no { result ≡ false → specs.At word.now start name.now → end ≡ start + length name.now → ⊥ }
+{
+    if end - start != name.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < name.len() {
+        if word[start + i] != name[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn long_rule(rules: &[Rule], word: &[u8], end: usize) -> Option<usize>
+    requires low { 2 ≤ end }
+    requires high { end ≤ length word.now }
+    ensures bound { (r : ℕ) → result ≡ Some r → r < length rules.now }
+    ensures found { (r : ℕ) → result ≡ Some r → specs.Found rules.now word.now end r }
+    ensures none { result ≡ None → (r : ℕ) → specs.Found rules.now word.now end r → ⊥ }
+{
+    let mut r = 0;
+    while r < rules.len() {
+        if spells(word, 2, end, &rules[r].long) {
+            return Some(r);
+        }
+        r += 1;
+    }
+    None
+}
+
+#[total]
+fn short_rule(rules: &[Rule], letter: u8) -> Option<usize>
+    ensures bound { (r : ℕ) → result ≡ Some r → r < length rules.now }
+    ensures found { (r : ℕ) → result ≡ Some r → specs.ShortFound rules.now letter r }
+    ensures none { result ≡ None → (r : ℕ) → specs.ShortFound rules.now letter r → ⊥ }
+{
+    let mut r = 0;
+    while r < rules.len() {
+        if rules[r].short == letter && letter != 0 {
+            return Some(r);
+        }
+        r += 1;
+    }
+    None
+}
+
+/// Which of `commands` the word is: a subcommand's name, or one of the values that an argument allows.
+#[total]
+pub fn command(commands: &[Vec<u8>], word: &[u8]) -> Option<usize>
+    ensures found { (c : ℕ) → result ≡ Some c → specs.CommandFound commands.now word.now c }
+    ensures none { result ≡ None → (c : ℕ) → specs.CommandFound commands.now word.now c → ⊥ }
+{
+    let mut c = 0;
+    while c < commands.len() {
+        if spells(word, 0, word.len(), &commands[c]) {
+            return Some(c);
+        }
+        c += 1;
+    }
+    None
+}
+
+/// Whether a word after an option that takes a value is its value. `--` and the name of a declared option are not:
+/// that is a forgotten value. A word such as `-5` is one.
+#[total]
+fn can_be_value(rules: &[Rule], word: &[u8]) -> bool
+    ensures plain { (specs.Opt word.now → ⊥) → result ≡ true }
+    ensures dashes { word.now ≡ 45 ∷ 45 ∷ [] → result ≡ false }
+    ensures declared { (r : ℕ) → specs.Declared rules.now word.now r → result ≡ false }
+{
+    if !is_option(word) {
+        true
+    } else if is_long(word) {
+        long_rule(rules, word, name_end(word)).is_none()
+    } else {
+        word[1] != b'-' && short_rule(rules, word[1]).is_none()
+    }
+}
+
+/// Reads the words of one command. `commands` are its subcommands' names; one is read in the place of the first
+/// argument, and only as the very first word when `first_only` is set.
+#[total]
+pub fn scan(words: &[Vec<u8>], rules: &[Rule], commands: &[Vec<u8>], first_only: bool) -> Scan
+    ensures accounted { specs.Accounted words.now rules.now commands.now result.pieces result.next result.fault }
+    ensures whole { result.fault ≡ None → specs.Whole words.now result.pieces result.next }
+    ensures refused { specs.Refused words.now result.next result.fault }
+{
+    let mut pieces = Vec::new();
+    let mut ended = false;
+    let mut argued = false;
+    let mut i = 0;
+    while i < words.len() {
+        let word: &[u8] = &words[i];
+        if ended || !is_option(word) {
+            let may = !ended && !argued && (!first_only || i == 0);
+            match if may { command(commands, word) } else { None } {
+                Some(c) => {
+                    pieces.push(Piece { word: i, from: 0, role: Role::Command(c) });
+                    prove! { specs.Accounted words.now rules.now commands.now pieces (i + 1) None };
+                    return Scan { pieces, next: i + 1, fault: None };
+                }
+                None => {
+                    pieces.push(Piece { word: i, from: 0, role: Role::Argument });
+                    prove! { specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 1, 0, ended, None) };
+                    argued = true;
+                }
+            }
+            i += 1;
+        } else if word.len() == 2 && word[1] == b'-' {
+            pieces.push(Piece { word: i, from: 0, role: Role::End });
+            prove! { specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 1, 0, true, None) };
+            ended = true;
+            i += 1;
+        } else if is_long(word) {
+            let end = name_end(word);
+            let r = match long_rule(rules, word, end) {
+                Some(r) => r,
+                None => return Scan { pieces, next: i, fault: Some((Fault::Unknown, i, 0)) },
+            };
+            if end < word.len() {
+                if !rules[r].value {
+                    return Scan { pieces, next: i, fault: Some((Fault::TakesNoValue(r), i, end)) };
+                }
+                pieces.push(Piece { word: i, from: end + 1, role: Role::Value(r) });
+                prove! { specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 1, 0, false, None) };
+                i += 1;
+            } else if !rules[r].value {
+                pieces.push(Piece { word: i, from: 0, role: Role::Flag(r) });
+                prove! { specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 1, 0, false, None) };
+                i += 1;
+            } else if i + 1 < words.len() && can_be_value(rules, &words[i + 1]) {
+                pieces.push(Piece { word: i, from: 0, role: Role::Name(r) });
+                prove! { specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 1, 0, false, Some r) };
+                pieces.push(Piece { word: i + 1, from: 0, role: Role::Value(r) });
+                prove! { specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 2, 0, false, None) };
+                i += 2;
+            } else {
+                return Scan { pieces, next: i, fault: Some((Fault::NeedsValue(r), i, 0)) };
+            }
+        } else {
+            // A cluster: flags, and at most one option with a value, which takes the rest of the word.
+            prove! { specs.Cluster word.now };
+            let mut at = 1;
+            let mut taken = 1;
+            while at < word.len() {
+                let r = match short_rule(rules, word[at]) {
+                    Some(r) => r,
+                    None => {
+                        let fault = match short_rule(rules, word[at - 1]) {
+                            Some(before) if at > 1 && word[at] == b'=' => Fault::TakesNoValue(before),
+                            _ => Fault::Unknown,
+                        };
+                        return Scan { pieces, next: i, fault: Some((fault, i, at)) };
+                    }
+                };
+                if !rules[r].value {
+                    pieces.push(Piece { word: i, from: at, role: Role::Flag(r) });
+                    prove! { (at + 1 < length word.now → specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i, at + 1, false, None)) × (at + 1 ≡ length word.now → specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 1, 0, false, None)) };
+                    at += 1;
+                } else if at + 1 < word.len() {
+                    let from = if word[at + 1] == b'=' { at + 2 } else { at + 1 };
+                    pieces.push(Piece { word: i, from, role: Role::Value(r) });
+                    prove! { specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 1, 0, false, None) };
+                    at = word.len();
+                } else if i + 1 < words.len() && can_be_value(rules, &words[i + 1]) {
+                    pieces.push(Piece { word: i, from: at, role: Role::Name(r) });
+                    prove! { specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 1, 0, false, Some r) };
+                    pieces.push(Piece { word: i + 1, from: 0, role: Role::Value(r) });
+                    prove! { specs.Walk words.now rules.now commands.now (0, 0, false, None) pieces (i + 2, 0, false, None) };
+                    taken = 2;
+                    at = word.len();
+                } else {
+                    return Scan { pieces, next: i, fault: Some((Fault::NeedsValue(r), i, at)) };
+                }
+            }
+            i += taken;
+        }
+    }
+    Scan { pieces, next: words.len(), fault: None }
+}

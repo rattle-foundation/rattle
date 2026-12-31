@@ -5,7 +5,7 @@ use std::io;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The host did not resolve or nothing accepted the connection.
+    /// No address was found for the host (`NotFound`), or nothing accepted the connection.
     Connect(io::ErrorKind),
     /// The deadline passed. The connection is unusable afterwards.
     Timeout,
@@ -24,7 +24,9 @@ pub enum Error {
     TooLarge(&'static str),
     /// The server replied with an error (`-ERR ...` or a RESP3 blob error).
     /// The connection stays usable: the error reply is a whole reply, and the
-    /// next command can be sent on this connection.
+    /// next command can be sent on this connection. (But not after an error
+    /// that the server sent before it was asked anything: it turned the
+    /// connection away, and the connection is unusable.)
     Server(String),
     /// Our own check refused the call before anything was sent.
     BadRequest(&'static str),
@@ -47,6 +49,11 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Connect(io::ErrorKind::NotFound) => f.write_str("cannot connect: no address was found for the host"),
+            // std has no kind for some errors of the system, and Rattle's std has none for too many open files.
+            Error::Connect(k) if k.to_string() == "uncategorized error" => {
+                f.write_str("cannot connect: an error of the system without a name here, perhaps too many open files")
+            }
             Error::Connect(k) => write!(f, "cannot connect: {k}"),
             Error::Timeout => f.write_str("timed out"),
             Error::Io(k) => write!(f, "connection failed: {k}"),

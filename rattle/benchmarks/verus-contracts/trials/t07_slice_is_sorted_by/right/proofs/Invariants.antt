@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Traits.Iterator use Lifted, Runs, YieldsFirst
+from Rattle.core.specs.Traits.Iterator.Results use InOrderBy
+from Rattle.t07_slice_is_sorted_by_right.crate.given use is_sorted_by-given
+from std.Bool use true
+
+abbrev pub is_sorted_by {𝓁} : (g : _) → is_sorted_by-given {𝓁, _} g
+is_sorted_by g = record {
+  loop-later = λ now.
+      Runs (Lifted YieldsFirst) (InOrderBy g.F-FnMut.post true) now.later-iterator-initial now.args.is_in_order
+        now.earlier-initial.now now.later-iterator now.is_in_order now.earlier.now;
+}

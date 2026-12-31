@@ -4,6 +4,7 @@
 //! Impls.
 
 pub(super) mod associated;
+mod passing;
 
 ghost { from Rattle.resolve.specs.Scopes use Declares, IsReady, Stays, items_of };
 ghost { from Rattle.resolve.specs.Terms use HasTrait, IsBound };
@@ -567,7 +568,12 @@ fn impl_item<'a>(
 
     let members = member_ids(entry.path.id(), written.members())?;
     let mut it = Impl::new(self_ty, implements, members, origin);
-    it.set_unsized(unsized_trait, wide);
+    let passing = if wide.is_empty() {
+        Vec::new()
+    } else {
+        passing::passing_methods(entry.path.id(), written)
+    };
+    it.set_unsized(unsized_trait, wide, passing);
     if let (Some(name), Some(id)) = (written.name(), first) {
         it.set_name(Name::new(name.as_str()), definitions.namesakes(id).to_vec());
     }

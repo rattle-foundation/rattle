@@ -4,6 +4,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Shapes {𝓁} ⦃this_target : ThisTarget⦄ where
 pub mod Arguments
+pub mod Results
 from Prim.Native.Nat use ◌-◌
 from Rattle.elaborate.crate.given {𝓁} use
     closures-shapes-is_in_a_bound-given, closures-shapes-numbered_signature-given,

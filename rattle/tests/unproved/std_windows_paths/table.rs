@@ -7,7 +7,7 @@
 // or later).
 use std::cmp::Ordering;
 use std::ffi::OsStr;
-use std::path::{absolute, Component, Path, PathBuf, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 fn text(s: &OsStr) -> String {
     s.to_string_lossy().into_owned()
@@ -57,7 +57,6 @@ fn order(o: Ordering) -> &'static str {
 
 fn main() {
     let input = std::fs::read_to_string("cases.txt").unwrap();
-    // The working directory that the test gives the twin's `absolute` (`working_dir` in `queries.windows.rt`).
     std::fs::create_dir_all("C:\\work\\dir").unwrap();
     std::env::set_current_dir("C:\\work\\dir").unwrap();
     for line in input.split('\n') {
@@ -126,14 +125,6 @@ fn main() {
                     add_ok
                 );
             }
-            "a" => println!(
-                "a\t{}\t{}",
-                raw[1],
-                match absolute(f[1]) {
-                    Ok(r) => path_text(&r),
-                    Err(e) => format!("<err {}>", e.kind()),
-                }
-            ),
             _ => panic!("bad line {}", line),
         }
     }

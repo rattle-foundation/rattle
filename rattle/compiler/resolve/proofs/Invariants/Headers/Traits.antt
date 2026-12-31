@@ -8,7 +8,7 @@ use Rattle.goal_lemmas.specs.Loops as loops
 from Rattle.resolve.crate.given {𝓁} use
     headers-traits-check_supertraits-given, headers-traits-final_methods-given,
     headers-traits-ghost_members-given, headers-traits-has_code-given,
-    headers-traits-has_contracts-given, headers-traits-has_unfinished_supertrait-given,
+    headers-traits-has_contracts-given, headers-traits-has_default-given, headers-traits-one_of-given, headers-traits-has_unfinished_supertrait-given,
     headers-traits-push_results-given, headers-traits-push_type_bounds-given,
     headers-traits-trait_pieces-given
 from Rattle.resolve.specs.Terms use HasSubjects
@@ -50,6 +50,20 @@ headers-traits-has_contracts = record {
   loop-index = λ now.
       loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
         now.index λ index-at. Unit;
+}
+
+abbrev pub headers-traits-has_default : headers-traits-has_default-given {0}
+headers-traits-has_default = record {
+  loop-index = λ now.
+      loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
+        now.index λ index-at. Unit;
+}
+
+abbrev pub headers-traits-one_of : headers-traits-one_of-given {0}
+headers-traits-one_of = record {
+  loop-position = λ now.
+      loops.Ranged now.position-initial (λ at. now.position-initial ≤ now.position-end → at ≤ now.position-end)
+        now.position λ position-at. Unit;
 }
 
 abbrev pub headers-traits-has_unfinished_supertrait :

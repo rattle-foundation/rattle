@@ -4,6 +4,46 @@ Cloud logs and metrics ingestion for Google Cloud Monitoring, AWS CloudWatch,
 and Azure Monitor, built on `crypto`, `datetime`, `json`, `client` and
 `object_store`.
 
+## A first metric line
+
+Write a metric as the line that AWS CloudWatch reads from a log. No account is needed for that: only the clients, which send to a cloud, need one. With `cargo rattle` installed, take the source of `monitoring`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/monitoring
+cargo rattle add --path ../rattle/stack/datetime
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use datetime::{zone::Offset, DateTime};
+use monitoring::{format_emf, MetricPoint};
+
+#[unconfined]
+fn main() {
+    let Some(time) = DateTime::from_unix(1_798_544_096, 0, Offset::UTC) else { return println!("no such time") };
+    let point = MetricPoint { name: "jobs".into(), value: 3.0, unit: "Count".into(), timestamp: time };
+    match format_emf("shop", &[point], 1_798_544_096_000) {
+        Ok(line) => println!("{line}"),
+        Err(_) => println!("refused"),
+    }
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+{"_aws":{"Timestamp":1798544096000,"CloudWatchMetrics":[{"Namespace":"shop","Dimensions":[[]],"Metrics":[{"Name":"jobs","Unit":"Count"}]}]},"jobs":3}
+```
+
 ## Read this first
 
 This is plain Rust, **tested and not proved**, and it has had **no outside
@@ -35,7 +75,10 @@ separately once RSA signing is available.
 - **AWS CloudWatch Logs (`put_log_events`)**: the target log group and log
   stream must already exist before calling `put_log_events`. Events must be in
   non-decreasing chronological order and span at most 24 hours (`86_400_000`
-  ms).
+  ms). CloudWatch answers 200 also when it drops events that are too old (14
+  days, or the log group's retention) or too new (2 hours ahead):
+  `put_log_events` then gives `Error::Rejected`, with how many it dropped at
+  each end of the batch. It stored the others, so don't send those again.
 - **Temporary AWS credentials (STS)**: both calls send the session token as
   `X-Amz-Security-Token` and sign it.
 - **Azure Monitor (`ingest_logs` / `send_custom_metric`)**: for `ingest_logs`,

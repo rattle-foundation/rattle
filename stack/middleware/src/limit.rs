@@ -261,30 +261,33 @@ impl Limit {
         Ok(())
     }
 
-    fn answer(&self, call: &Call, inner: &Handler) -> Response {
+    /// Takes one request of this client's bucket, or gives the `429` to answer with. For a handler that
+    /// asks itself, so that the refusal passes through what wraps it (a log line, a count); the layer does
+    /// the same. An exempt path is let through and not counted.
+    pub fn check(&self, call: &Call) -> Result<(), Response> {
         if self.0.exempt.iter().any(|path| *path == call.request.path) {
-            return inner(call);
+            return Ok(());
         }
         let key = match &self.0.key {
             Some(key) => key(call),
             None => call.peer.map(|peer| client(peer.ip())),
         };
-        match self.take(key.as_deref().unwrap_or("")) {
-            Ok(()) => inner(call),
-            Err(wait) => {
-                // Whole seconds, rounded up. `wait` is more than 0, so this is never 0:
-                // "retry at once" would be a lie.
-                let seconds = wait.div_ceil(1_000_000_000);
-                with_field(Response::text(429, "too many requests"), "Retry-After", &seconds.to_string())
-            }
-        }
+        self.take(key.as_deref().unwrap_or("")).map_err(|wait| {
+            // Whole seconds, rounded up. `wait` is more than 0, so this is never 0:
+            // "retry at once" would be a lie.
+            let seconds = wait.div_ceil(1_000_000_000);
+            with_field(Response::text(429, "too many requests"), "Retry-After", &seconds.to_string())
+        })
     }
 }
 
 impl Layer for Limit {
     fn wrap(&self, inner: Handler) -> Handler {
         let me = self.clone();
-        Box::new(move |call: &Call| me.answer(call, &inner))
+        Box::new(move |call: &Call| match me.check(call) {
+            Ok(()) => inner(call),
+            Err(refused) => refused,
+        })
     }
 }
 
@@ -310,6 +313,21 @@ fn mapped(v6: &Ipv6Addr) -> Option<std::net::Ipv4Addr> {
         _ => None,
     }
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NoRequests => f.write_str("a limit of no requests"),
+            Error::NoPeriod => f.write_str("a period of no time"),
+            Error::NoBurst => f.write_str("a burst of no requests"),
+            Error::NoKeys => f.write_str("a table of no clients"),
+            Error::TooFast => f.write_str("more than one request a nanosecond"),
+            Error::BadPath(_) => f.write_str("an exempt path does not start with /"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests;

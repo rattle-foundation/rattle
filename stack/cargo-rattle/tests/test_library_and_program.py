@@ -23,12 +23,13 @@ class Commands(Base):
         write(folder / "src/lib.rt", "pub fn f() {}\n")
         return folder
 
-    def test_check_and_build_make_both_and_the_program_is_named_after_its_crate(self):
+    def test_check_and_build_make_both_and_the_program_is_named_after_its_package(self):
         folder = self.both()
         self.assertEqual(self.run_in(folder, "check", "--compiler", str(self.compiler))[0], 0)
         code, _, err = self.build(folder)
         self.assertEqual(code, 0, err)
-        self.assertTrue((folder / "target/debug/hello_main").is_file())
+        self.assertTrue((folder / "target/debug/hello").is_file())
+        self.assertFalse((folder / "target/debug/hello_main").exists())
 
     def test_bin_takes_the_name_of_the_package_as_in_cargo_and_the_name_of_the_crate(self):
         folder = self.both()
@@ -43,7 +44,7 @@ class Commands(Base):
         folder = self.both()
         code, _, err = self.run_in(folder, "run", "--compiler", str(self.compiler))
         self.assertIn("Running `target", err)
-        self.assertIn("hello_main", err)
+        self.assertNotIn("hello_main`", err)
         code, _, err = self.run_in(folder, "run", "--lib", "--compiler", str(self.compiler))
         self.assertEqual(code, 1)
         self.assertIn("--lib has no program to run", err)

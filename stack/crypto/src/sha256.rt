@@ -6,6 +6,9 @@
 // this header, the file is the text that sha2.rs has between its marks
 // `BEGIN src/sha256.rt` and `END src/sha256.rt`, once the clauses are taken out;
 // sha2.rs's test `proved::text_is_that_of_sha256_rt` checks that. Change both together.
+//
+// rattle/compiler/backend/pe/pe_hash is another SHA-256 with a proof of its own:
+// who mends one should look at the other.
 
 ghost { from native.List use drop, replicate };
 ghost { from std.List use [], ◌++◌ };

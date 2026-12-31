@@ -11,14 +11,16 @@ from Rattle.core.specs.Lemmas.Traits.Iterator use
 from Rattle.core.specs.Traits.Clone use AreClones, IsEquality, Relation
 from Rattle.core.specs.Traits.Iterator use
     Chaining, Chains, Clones, Copies, Drains, Enumerates, Enumerating, Fuses, IfPresent, IsSum,
-    Lifted, Mapping, Maps, Runs, Seeks, SeeksMapped, Steps, Turn, Yields, YieldsFirstBy,
+    Lifted, Mapping, Maps, Runs, Seeks, SeeksMapped, Steps, Takes, Turn, Yields, YieldsFirstBy,
     YieldsLastBy, Zipping, Zips, begins, turns
+from Rattle.core.specs.Traits.Iterator.Accumulate use Becomes, plus, plus_signed, times, times_signed
 from Rattle.core.specs.Traits.Iterator.Drained use drains_filter, drains_fuse, kept, then_more
 from RattleGenerated.Prelude use ThisTarget, usize_bits
+from RattleIntegers.Integer use ℤ
 from RattleOwnership.References use RefValue
 from native.List use length, length-append, length-map, lengths
 from std.Bool use Bool, true
-from std.List use List, [], map, reverse, ◌++◌, ◌∷◌
+from std.List use List, [], foldl, map, reverse, ◌++◌, ◌∷◌
 from std.Logic use Lift, inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -74,6 +76,68 @@ mod _ {ℓ} {A B : Type 0} (view : A → B) where
   so_far _ (x ∷ xs) after (next, step, others) =
       let (parts, sum) = so_far next xs after others in
       (step.lower ∙ ap (λ it. view x ∷ it) parts, omega only (ap length step.lower, sum))
+
+-- ---- Sums
+
+-- What `sum` added up and `product` multiplied, as a fold of the items. A tactic takes each at the items.
+
+mod _ {C A : Type 0} (with : C → A → C) where
+  added : (before : C) (xs : List A) (after : C)
+      → Takes (Becomes with) before xs after
+      → after ≡ foldl with before xs
+  added _ [] _ same = sym same
+  added _ (_ ∷ xs) after (next, became, others) =
+      added next xs after others ∙ ap (λ it. foldl with it xs) became.0
+
+mod _ {C A : Type 0} (with : C → A → C) where
+  of_values : (first : C) (xs : List (RefValue A))
+      → foldl (λ total item. with total item.now) first xs ≡ foldl with first (map (λ it. it.now) xs)
+  of_values _ [] = refl
+  of_values first (x ∷ xs) = of_values (with first x.now) xs
+
+pub summed : {before : ℕ} {xs : List ℕ} {after : ℕ}
+    → Takes (Becomes plus) before xs after
+    → after ≡ foldl plus before xs
+summed {before = before} {xs = xs} {after = after} takes = added plus before xs after takes
+
+pub summed_refs : {before : ℕ} {xs : List (RefValue ℕ)} {after : ℕ}
+    → Takes (Becomes (λ total item. plus total item.now)) before xs after
+    → after ≡ foldl plus before (map (λ it. it.now) xs)
+summed_refs {before = before} {xs = xs} {after = after} takes =
+    added (λ total item. plus total item.now) before xs after takes ∙ of_values plus before xs
+
+pub summed_signed : {before : ℤ} {xs : List ℤ} {after : ℤ}
+    → Takes (Becomes plus_signed) before xs after
+    → after ≡ foldl plus_signed before xs
+summed_signed {before = before} {xs = xs} {after = after} takes = added plus_signed before xs after takes
+
+pub summed_signed_refs : {before : ℤ} {xs : List (RefValue ℤ)} {after : ℤ}
+    → Takes (Becomes (λ total item. plus_signed total item.now)) before xs after
+    → after ≡ foldl plus_signed before (map (λ it. it.now) xs)
+summed_signed_refs {before = before} {xs = xs} {after = after} takes =
+    added (λ total item. plus_signed total item.now) before xs after takes ∙ of_values plus_signed before xs
+
+pub multiplied : {before : ℕ} {xs : List ℕ} {after : ℕ}
+    → Takes (Becomes times) before xs after
+    → after ≡ foldl times before xs
+multiplied {before = before} {xs = xs} {after = after} takes = added times before xs after takes
+
+pub multiplied_refs : {before : ℕ} {xs : List (RefValue ℕ)} {after : ℕ}
+    → Takes (Becomes (λ total item. times total item.now)) before xs after
+    → after ≡ foldl times before (map (λ it. it.now) xs)
+multiplied_refs {before = before} {xs = xs} {after = after} takes =
+    added (λ total item. times total item.now) before xs after takes ∙ of_values times before xs
+
+pub multiplied_signed : {before : ℤ} {xs : List ℤ} {after : ℤ}
+    → Takes (Becomes times_signed) before xs after
+    → after ≡ foldl times_signed before xs
+multiplied_signed {before = before} {xs = xs} {after = after} takes = added times_signed before xs after takes
+
+pub multiplied_signed_refs : {before : ℤ} {xs : List (RefValue ℤ)} {after : ℤ}
+    → Takes (Becomes (λ total item. times_signed total item.now)) before xs after
+    → after ≡ foldl times_signed before (map (λ it. it.now) xs)
+multiplied_signed_refs {before = before} {xs = xs} {after = after} takes =
+    added (λ total item. times_signed total item.now) before xs after takes ∙ of_values times_signed before xs
 
 -- ---- Adapters
 

@@ -18,45 +18,76 @@
 //tests/config:large_data.baseline_test | stack sizes under ulimit, not cached | run
 //tests/config:large_data_optimized_test | stack sizes under ulimit, not cached | run
 //tests/config:large_data_test | stack sizes under ulimit, not cached | run
+//tests/debug_info:gdb_planted_test | drives gdb, needs it on the machine, runs only when named | run
+//tests/debug_info:gdb_test | drives gdb, needs it on the machine, runs only when named | run
 //tests/dialect/box_as_ref_lookup:box_as_ref_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/box_as_ref_lookup:box_as_ref_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/box_as_ref_lookup:box_as_ref_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/deref_str_lookup:deref_str_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/deref_str_lookup:deref_str_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/deref_str_lookup:deref_str_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/boxed_dyn_lookup:boxed_dyn_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/boxed_dyn_lookup:boxed_dyn_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/boxed_dyn_lookup:boxed_dyn_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/closed_streams:closed_streams.baseline_test | opens sockets, needs a loopback | run
+//tests/dialect/closed_streams:closed_streams_test | opens sockets, needs a loopback | run
+//tests/dialect/compared_equal_lookup:compared_equal_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/compared_equal_lookup:compared_equal_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/compared_equal_lookup:compared_equal_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/compared_types_lookup:compared_types_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/compared_types_lookup:compared_types_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/compared_types_lookup:compared_types_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/constructor_lookup:constructor_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/constructor_lookup:constructor_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/constructor_lookup:constructor_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/discriminant_above_i64:discriminant_above_i64.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/discriminant_above_i64:discriminant_above_i64_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/discriminant_above_i64:discriminant_above_i64_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/drop_lookup:drop_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/drop_lookup:drop_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/drop_lookup:drop_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/dyn_binding_lookup:dyn_binding_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/dyn_binding_lookup:dyn_binding_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/dyn_binding_lookup:dyn_binding_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/io_fs_lookup:io_fs_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/io_fs_lookup:io_fs_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/io_fs_lookup:io_fs_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/function_name_lookup:function_name_lookup.baseline_test | doesn't build: no proof can be generated yet for a constant or a static with another crate's private field that holds a pointer, a cell, or a private or generic type with an invariant; the interpreter's run shows the lookup difference (#22) | red
+//tests/dialect/function_name_lookup:function_name_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/function_name_lookup:function_name_lookup_test | doesn't build: no proof can be generated yet for a constant or a static with another crate's private field that holds a pointer, a cell, or a private or generic type with an invariant; the interpreter's run shows the lookup difference (#22) | red
 //tests/dialect/lifetime_lookup:lifetime_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/lifetime_lookup:lifetime_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/lifetime_lookup:lifetime_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/missing_method_lookup:missing_method_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/missing_method_lookup:missing_method_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/missing_method_lookup:missing_method_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/mut_ptr_lookup:mut_ptr_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/mut_ptr_lookup:mut_ptr_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/mut_ptr_lookup:mut_ptr_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/mut_slice_lookup:mut_slice_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/mut_slice_lookup:mut_slice_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/mut_slice_lookup:mut_slice_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/pin_set_lookup:pin_set_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/pin_set_lookup:pin_set_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/pin_set_lookup:pin_set_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/mut_dyn_fn_lookup:mut_dyn_fn_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/mut_dyn_fn_lookup:mut_dyn_fn_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/mut_dyn_fn_lookup:mut_dyn_fn_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/pin_self_lookup:pin_self_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/pin_self_lookup:pin_self_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/pin_self_lookup:pin_self_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/provided_method_lookup:provided_method_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/provided_method_lookup:provided_method_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/provided_method_lookup:provided_method_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/ref_target_lookup:ref_target_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/ref_target_lookup:ref_target_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/dialect/ref_target_lookup:ref_target_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/try_push_lookup:try_push_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/try_push_lookup:try_push_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/try_push_lookup:try_push_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/type_id_of_a_reference:type_id_of_a_reference.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/tuple_lookup:tuple_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/tuple_lookup:tuple_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/tuple_lookup:tuple_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/two_routes_lookup:two_routes_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/two_routes_lookup:two_routes_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/two_routes_lookup:two_routes_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/type_id_of_a_reference:type_id_of_a_reference.baseline_test | doesn't build: no proof can be generated yet for `Any` for a type that its `TypeId` doesn't determine in the logic; the interpreter's run shows the lookup difference (#22) | red
 //tests/dialect/type_id_of_a_reference:type_id_of_a_reference_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
-//tests/dialect/type_id_of_a_reference:type_id_of_a_reference_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/type_id_of_a_reference:type_id_of_a_reference_test | doesn't build: no proof can be generated yet for `Any` for a type that its `TypeId` doesn't determine in the logic; the interpreter's run shows the lookup difference (#22) | red
+//tests/dialect/unpin_lookup:unpin_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/unpin_lookup:unpin_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/unpin_lookup:unpin_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/unsized_lookup:unsized_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/unsized_lookup:unsized_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/unsized_lookup:unsized_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/usual_impl_lookup:usual_impl_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/usual_impl_lookup:usual_impl_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/usual_impl_lookup:usual_impl_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/where_clause_lookup:where_clause_lookup.baseline_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/where_clause_lookup:where_clause_lookup_interpreter_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
+//tests/dialect/where_clause_lookup:where_clause_lookup_test | records a lookup gotcha where Rattle differs from rustc (#22), fails until the behavior matches | red
 //tests/ffi/closed_peer:closed_peer.baseline_test | large objects, runs only when named (about 22 GB of memory) | run
 //tests/ffi/closed_peer:closed_peer_test | large objects, runs only when named (about 22 GB of memory) | run
 //tests/ffi/large:large.baseline_test | large objects, runs only when named (about 22 GB of memory) | run

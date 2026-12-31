@@ -1,0 +1,42 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// 128-bit integers as arguments, and inside a struct that is a result. wide.c has the C side. A bare 128-bit result
+// is refused: tests/errors/foreign/wide_result.rt.
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Wide { pub x: i128 }
+
+unsafe extern "win64" {
+    safe fn take_wide_integers(a: u64, b: u128, c: i128, out: *mut u64) -> u64;
+    safe fn make_wide_struct(x: u64, out: *mut u64) -> Wide;
+}
+
+#[unsafe(no_mangle)]
+pub extern "win64" fn r_take_wide_integers(a: u64, b: u128, c: i128, out: *mut u64) -> u64 {
+    unsafe { *out = a.wrapping_add((b >> 64) as u64).wrapping_add((c >> 64) as u64) };
+    (b as u64).wrapping_add(c as u64)
+}
+
+#[unsafe(no_mangle)]
+pub extern "win64" fn r_make_wide_struct(x: u64, out: *mut u64) -> Wide {
+    unsafe { *out = x + 1 };
+    Wide { x: (((0u64.wrapping_sub(x)) as u128) << 64 | (x + 7) as u128) as i128 }
+}
+
+pub fn run(failures: &mut u32) {
+    let b = (3u128 << 64) | 4;
+    let c = -(b as i128);
+    let mut out = 0u64;
+    let low = take_wide_integers(5, b, c, &raw mut out);
+    if low != (b as u64).wrapping_add(c as u64) || out != 8u64.wrapping_add((c >> 64) as u64) {
+        println!("Rattle: take_wide_integers: wrong");
+        *failures += 1;
+    }
+    let w = make_wide_struct(11, &raw mut out);
+    if out != 12 || w.x as u64 != 18 || (w.x >> 64) as u64 != 0u64.wrapping_sub(11) {
+        println!("Rattle: make_wide_struct: wrong");
+        *failures += 1;
+    }
+}

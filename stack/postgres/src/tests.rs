@@ -14,10 +14,10 @@ use crate::message::{decode_body, Backend, Column, Decoder, TxStatus};
 use crate::scram::{pbkdf2_sha256, Scram, MECHANISM};
 use crate::reuse::{self, Next, PoolOptions, Why};
 use crate::row::Row;
-use crate::{resolve, Config, Connection, Options, Pool, PoolError};
+use crate::{first_to_answer, resolve, share, Config, Connection, Options, Pool, PoolError};
 use crypto::{ct, hmac_sha256, sha256};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -578,6 +578,7 @@ fn the_other_messages_are_the_ones_in_the_docs() {
     let len = (initial.len() - 1) as i32;
     initial[1..5].copy_from_slice(&len.to_be_bytes());
     assert_eq!(frontend::sasl_initial("SCRAM-SHA-256", b"n,,xx").unwrap(), initial);
+    assert!(matches!(frontend::sasl_initial("SCRAM\0SHA", b"n,,xx"), Err(Error::BadRequest(_))));
     assert_eq!(frontend::sasl_response(b"abc").unwrap(), [b'p', 0, 0, 0, 7, b'a', b'b', b'c']);
     let many = vec![None; frontend::MAX_PARAMS + 1];
     assert!(matches!(frontend::query("SELECT 1", &many), Err(Error::BadRequest(_))));
@@ -979,7 +980,7 @@ trait Channel: Read + Write + Send {
 
 impl Channel for TcpStream {
     fn set_timeout(&mut self, timeout: Duration) {
-        self.set_read_timeout(Some(timeout)).unwrap();
+        crate::unless_ended(self.set_read_timeout(Some(timeout))).unwrap();
     }
     fn nodelay(&mut self) {
         self.set_nodelay(true).unwrap();
@@ -1342,6 +1343,48 @@ fn a_fatal_error_ends_the_connection() {
     fake.finish();
 }
 
+// On Windows the reset drops what the client had not read yet.
+#[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
+#[test]
+fn the_reason_that_a_server_gave_before_it_closed_is_read_after_the_reset() {
+    let (signed_in, wait) = std::sync::mpsc::channel();
+    let fake = Fake::start(move |p| {
+        p.trust_login();
+        wait.recv().unwrap(); // so that the reason isn't read with the sign-in
+        p.send(&err_frame("57P01", "terminating connection due to administrator command"));
+        // Closes here. What the client sends next is answered with a reset.
+    });
+    let mut conn = connect(&fake);
+    signed_in.send(()).unwrap();
+    fake.finish();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    conn.wire.write(b"Q", deadline).unwrap();
+    std::thread::sleep(Duration::from_millis(50)); // the reset comes back
+    let Ok(Backend::Error(e)) = conn.wire.read_message(deadline) else { panic!("the reason is lost") };
+    assert_eq!(e.sqlstate, "57P01");
+    // A write says that the connection is over, and not that a timeout was refused. On a Mac it can take a few.
+    let kind = loop {
+        match conn.wire.write(b"Q", deadline) {
+            Ok(()) => std::thread::sleep(Duration::from_millis(10)),
+            Err(Error::Io(kind)) => break kind,
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    assert!(Instant::now() < deadline, "the connection is over");
+    assert_ne!(kind, std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn asking_for_tls_on_a_connection_that_was_reset_says_that_it_is_over() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    drop(listener.accept().unwrap());
+    stream.write_all(b"x").unwrap(); // answered with a reset
+    std::thread::sleep(Duration::from_millis(50));
+    let Err(Error::Io(kind)) = crate::request_tls(&mut stream, Instant::now() + Duration::from_secs(5)) else { panic!("the connection is over") };
+    assert_ne!(kind, std::io::ErrorKind::InvalidInput);
+}
+
 #[test]
 fn a_connection_whose_reading_broke_off_cannot_be_used_again() {
     let fake = Fake::start(|p| {
@@ -1645,6 +1688,58 @@ fn looking_up_a_host_has_the_connect_deadline_too() {
     assert_eq!(refused, Err(Error::Connect(std::io::ErrorKind::NotFound)));
 }
 
+/// A host may have an address that nothing answers on: a machine that is down, an IPv6 route that leads nowhere. It
+/// must not use up the time that the others need.
+#[test]
+fn an_address_that_does_not_answer_leaves_time_for_the_next() {
+    let addresses: Vec<SocketAddr> = ["[::1]:1", "127.0.0.1:1", "127.0.0.1:2"].map(|a| a.parse().unwrap()).to_vec();
+    // Tries them in an hour, with a `connect` that says at once what it would say in the end. Gives the answer and the
+    // minutes that each address got, rounded up.
+    let tried = |said: [Result<(), ErrorKind>; 3]| {
+        let mut given = Vec::new();
+        let answer = first_to_answer(&addresses, Instant::now() + Duration::from_secs(3600), |address, time| {
+            let at = given.len();
+            assert_eq!(*address, addresses[at]);
+            given.push(time.as_secs().div_ceil(60));
+            said[at].map(|()| *address).map_err(Into::into)
+        });
+        (answer, given)
+    };
+    let (silent, refused) = (Err(ErrorKind::TimedOut), Err(ErrorKind::ConnectionRefused));
+    assert_eq!(tried([silent, silent, Ok(())]), (Ok(addresses[2]), vec![20, 30, 60]));
+    assert_eq!(tried([Ok(()), silent, silent]), (Ok(addresses[0]), vec![20]));
+    // Where none takes the connection, one that did not answer says why, and else the last one.
+    let unreachable = Err(ErrorKind::NetworkUnreachable);
+    for said in [[silent, refused, unreachable], [refused, silent, refused], [unreachable, refused, silent]] {
+        assert_eq!(tried(said).0, Err(Error::Timeout), "{said:?}");
+    }
+    assert_eq!(tried([refused, refused, unreachable]).0, Err(Error::Connect(ErrorKind::NetworkUnreachable)));
+    // Each gets two seconds at least, and none more than there is.
+    let seconds = Duration::from_secs;
+    assert_eq!([share(seconds(9), 3), share(seconds(9), 9), share(seconds(1), 9)], [3, 2, 1].map(seconds));
+}
+
+/// What the user of a wrong name reads. (No host can have this one: a part of a name has at most 63 characters. So the
+/// lookup fails at once and asks no server.)
+#[test]
+fn a_host_without_an_address_is_told_as_that() {
+    let error = Connection::connect(&Config::new(&"a".repeat(64), 5432, "u"), &Options::default()).err().unwrap();
+    assert_eq!(error, Error::Connect(ErrorKind::NotFound));
+    assert_eq!(error.to_string(), "cannot connect: no address was found for the host");
+}
+
+/// Nobody would look at the open files of a program that says that the host has no address.
+#[test]
+fn a_lookup_that_failed_for_another_reason_is_told_as_that() {
+    let told = |code| resolve(Instant::now() + Duration::from_secs(30), move || Err(std::io::Error::from_raw_os_error(code))).unwrap_err();
+    assert_eq!(told(24), Error::Connect(std::io::Error::from_raw_os_error(24).kind())); // too many open files
+    assert!(!told(24).to_string().contains("address"), "{}", told(24));
+    // "uncategorized error" is what std calls one that it has no kind for.
+    assert!(told(9999).to_string().ends_with("perhaps too many open files"), "{}", told(9999));
+    // Windows has codes for a name without an address.
+    assert_eq!([11001, 11004].map(told), [Error::Connect(ErrorKind::NotFound), Error::Connect(ErrorKind::NotFound)]);
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn the_default_nonce_comes_from_the_system_and_is_fresh() {
@@ -1891,6 +1986,139 @@ fn a_notification_that_arrives_with_the_reset_does_not_reach_the_next_borrower()
     assert_eq!(next.pending_notifications(), 0);
     assert_eq!(next.next_notification(Duration::from_millis(50)).unwrap(), None);
     drop(next);
+    pool.close();
+    many.finish();
+}
+
+/// Waits until the end of each idle session has reached the client's socket: the server's `close` returns before that.
+/// A pool that never sees it waits here in vain, and the test then fails at what the pool hands out.
+fn until_none_is_quiet(pool: &Pool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while pool.idle_quiet() > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn an_idle_connection_that_the_server_closed_is_replaced_before_anything_is_sent() {
+    // A restart, with its last words and without them.
+    for words in [false, true] {
+        let ended = Arc::new(AtomicUsize::new(0));
+        let (closed, gone) = std::sync::mpsc::channel();
+        let closed = std::sync::Mutex::new(closed);
+        let many = Many::start(&ended, move |n, p| {
+            p.trust_login();
+            // The query and the reset; the first session then ends as the server is stopped.
+            let mut answered = 0;
+            while (n > 0 || answered < 2) && matches!(p.try_msg(), Some((b'P', _))) {
+                for _ in 0..4 {
+                    p.msg();
+                }
+                p.answer(&[("n", 23)], &[vec![Some(&b"1"[..])]], "SELECT 1", b'I');
+                answered += 1;
+            }
+            if n == 0 {
+                if words {
+                    p.send(&err_frame("57P01", "terminating connection due to administrator command"));
+                }
+                p.stream.cut();
+                closed.lock().unwrap().send(()).unwrap();
+            }
+        });
+        let pool = pool_of(&many, 1);
+        one_row(&mut pool.get().unwrap());
+        gone.recv_timeout(Duration::from_secs(10)).unwrap();
+        until_none_is_quiet(&pool);
+        one_row(&mut pool.get().unwrap());
+        assert_eq!((many.accepted(), pool.stats().open), (2, 1), "last words: {words}");
+        pool.close();
+        many.finish();
+    }
+}
+
+#[test]
+fn idle_sessions_that_the_server_ended_are_replaced_before_anyone_gets_one() {
+    // A server that stops says so to each session and ends it, at once or a little later; a proxy on the way only ends
+    // the connection.
+    let shutdown = frame(b'E', &error_body(&[(b'S', "FATAL"), (b'V', "FATAL"), (b'C', "57P01"), (b'M', "terminating connection")]));
+    for (last_word, ends_at_once) in [(shutdown.clone(), true), (Vec::new(), true), (shutdown, false)] {
+        let ended = Arc::new(AtomicUsize::new(0));
+        let (count, gone) = (ended.clone(), Arc::new(AtomicUsize::new(0)));
+        let (told, before) = (gone.clone(), 3);
+        let many = Many::start(&ended, move |n, p| {
+            p.stream.nodelay(); // else the last word waits for the client's ACK of the answer before it
+            p.trust_login();
+            if n >= before {
+                if p.serve() {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+                return;
+            }
+            // The statement of the test, and the reset when it goes back to the pool.
+            for _ in 0..2 {
+                p.query();
+                p.answer(&[("n", 23)], &[vec![Some(&b"1"[..])]], "SELECT 1", b'I');
+            }
+            p.send(&last_word);
+            if ends_at_once {
+                p.stream.cut();
+            }
+            told.fetch_add(1, Ordering::SeqCst);
+            if !ends_at_once {
+                assert_eq!(p.msg().0, b'X', "the client says it goes");
+            }
+        });
+        let pool = pool_of(&many, before);
+        let mut all: Vec<_> = (0..before).map(|_| pool.get().unwrap()).collect();
+        all.iter_mut().for_each(|db| one_row(db));
+        drop(all);
+        let until = Instant::now() + Duration::from_secs(5);
+        while gone.load(Ordering::SeqCst) < before {
+            assert!(Instant::now() < until, "the server ended {} sessions", gone.load(Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((pool.stats().open, pool.stats().idle), (before, before), "the pool can't know yet");
+        until_none_is_quiet(&pool);
+
+        let mut db = pool.get().unwrap();
+        one_row(&mut db);
+        assert_eq!((many.accepted(), pool.stats().open), (before + 1, 1), "one new session, and none of the old ones");
+        drop(db);
+        one_row(&mut pool.get().unwrap());
+        assert_eq!(many.accepted(), before + 1, "a session that is alive is used again");
+        pool.close();
+        many.wait_ended(1);
+        many.finish();
+    }
+}
+
+#[test]
+fn last_words_read_with_the_last_answer_end_the_session_too() {
+    // The answer to the reset and the server's last words in one write, so the client reads them together: nothing is
+    // left on the socket for a look at it to find.
+    let ended = Arc::new(AtomicUsize::new(0));
+    let many = Many::start(&ended, move |n, p| {
+        p.trust_login();
+        if n > 0 {
+            p.serve();
+            return;
+        }
+        p.query();
+        p.answer(&[("n", 23)], &[vec![Some(&b"1"[..])]], "SELECT 1", b'I');
+        p.query();
+        let mut out = frame(b'1', &[]);
+        out.extend(frame(b'2', &[]));
+        out.extend(frame(b'n', &[]));
+        out.extend(frame(b'C', &cstr("RESET")));
+        out.extend(ready(b'I'));
+        out.extend(frame(b'E', &error_body(&[(b'S', "FATAL"), (b'V', "FATAL"), (b'C', "57P01"), (b'M', "terminating connection")])));
+        p.send(&out);
+        assert_eq!(p.msg().0, b'X', "nothing is sent on it but the goodbye");
+    });
+    let pool = pool_of(&many, 1);
+    one_row(&mut pool.get().unwrap());
+    one_row(&mut pool.get().unwrap());
+    assert_eq!((many.accepted(), pool.stats().open), (2, 1));
     pool.close();
     many.finish();
 }
@@ -2310,3 +2538,15 @@ fn one_real(db: &mut Connection) {
 // ---- COPY: the tests live beside the fake server they use ----
 
 mod copy_tests;
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::ServerError { severity: "ERROR".to_string(), sqlstate: "23505".to_string(), message: "duplicate key".to_string(), ..Default::default() }), "ERROR 23505: duplicate key");
+}

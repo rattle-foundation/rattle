@@ -1,0 +1,50 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The bill of a shopping cart, in cents. Shipping costs 499 and is free from 50 euros on.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+/// What the cart costs: its prices, and shipping if they come to less than 5,000 cents.
+#[total]
+pub fn bill(prices: &[u32]) -> u64
+    requires { length prices.now ≤ 1_000 }
+    ensures free { 5_000 ≤ specs.sum prices.now → result ≡ specs.sum prices.now }
+    ensures paid { specs.sum prices.now < 5_000 → result ≡ specs.sum prices.now + 499 }
+{
+    let mut total: u64 = 0;
+    for &price in prices {
+        total += price as u64;
+    }
+    if total >= 5_000 {
+        total
+    } else {
+        total + 499
+    }
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", bill(&[1_000, 500]));
+    println!("{}", bill(&[9_000]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bill;
+
+    #[test]
+    fn a_small_cart_pays_shipping() {
+        assert_eq!(bill(&[1_000, 500]), 1_999);
+    }
+
+    #[test]
+    fn a_large_cart_does_not() {
+        assert_eq!(bill(&[9_000]), 9_000);
+    }
+
+    #[test]
+    fn an_empty_cart_pays_shipping() {
+        assert_eq!(bill(&[]), 499);
+    }
+}

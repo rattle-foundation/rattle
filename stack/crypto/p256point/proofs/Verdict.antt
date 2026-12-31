@@ -1,0 +1,83 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `verify` answers, in words of the group: `accepts`, which its contract speaks of, holds for a public key on
+-- the curve exactly if `accepts_group` does, which has repeated addition in place of the loops.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌^◌, ◌%◌
+from Rattle.p256point.specs use
+    Triple, accepts, accepts_group, affine_of, base, base_mul, coordinates, is_point, matches, multiple, on_curve,
+    order, point_add, s_inverse, scalar_mul, stands_for_infinity, u1, u2
+from Rattle.p256point.crate.proofs.Closure use affine-on, base-on, base_mul-on, multiple-on, scalar_mul-on, verify-on
+from Rattle.p256point.crate.proofs.Group use add-cong, not-nothing, of-finite, of-infinity
+from Rattle.p256point.crate.proofs.Times use base_mul-scalar_mul, scalar_mul-multiple
+from native.Nat use mod-lt
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A triple on the curve stands for infinity exactly if its Z is 0.
+pub finite-stands : (p : Triple) → on_curve p → 0 < p.2 → stands_for_infinity p → ⊥
+finite-stands p (inl a) positive nothing =
+    let is : affine_of p ≡ (a.0, a.1) = of-finite a.0 a.1 p.2 a.2 a.3 p a.4 a.5 refl in
+    let both : (a.0, a.1) ≡ (0, 0) = sym is ∙ nothing in
+    not-nothing (subst (λ n. is_point n 0) (λ i. (both i).0) (subst (λ n. is_point a.0 n) (λ i. (both i).1) a.2))
+finite-stands p (inr a) positive nothing = absurd (
+    let bad : 0 < 0 = subst (λ n. 0 < n) a.2 positive in
+    omega)
+
+pub stands-finite : (p : Triple) → on_curve p → (stands_for_infinity p → ⊥) → 0 < p.2
+stands-finite p (inl a) not = a.3.0
+stands-finite p (inr a) not = absurd (not (of-infinity p a.2))
+
+short : (v : ℕ) → v < order → v < 2 ^ 256
+short v small =
+    let width : order < 2 ^ 256 = omega in
+    omega (small, width)
+
+u1-small : (e s : ℕ) → u1 e s < order
+u1-small e s = mod-lt (e * s_inverse s) omega
+
+u2-small : (r s : ℕ) → u2 r s < order
+u2-small r s = mod-lt (r * s_inverse s) omega
+
+-- The point the loops compute stands for the sum of the two multiples.
+loops : (q : Triple) → on_curve q → (a b : ℕ) → a < order → b < order
+    → affine_of (point_add (base_mul a) (scalar_mul q b)) ≡ affine_of (point_add (multiple base a) (multiple q b))
+loops q on a b small-a small-b =
+    let first : affine_of (base_mul a) ≡ affine_of (multiple base a) =
+      base_mul-scalar_mul a ∙ scalar_mul-multiple base base-on a (short a small-a) in
+    let second : affine_of (scalar_mul q b) ≡ affine_of (multiple q b) =
+      scalar_mul-multiple q on b (short b small-b) in
+    add-cong (base_mul a) (multiple base a) (scalar_mul q b) (multiple q b)
+        (base_mul-on a) (multiple-on base base-on a) (scalar_mul-on q on b) (multiple-on q on b) first second
+
+pub in-group : (e r s : ℕ) (q : Triple) → on_curve q → accepts e r s q → accepts_group e r s q
+in-group e r s q on said =
+    let L = point_add (base_mul (u1 e s)) (scalar_mul q (u2 r s)) in
+    let M = point_add (multiple base (u1 e s)) (multiple q (u2 r s)) in
+    let same : affine_of L ≡ affine_of M = loops q on (u1 e s) (u2 r s) (u1-small e s) (u2-small r s) in
+    let onL = verify-on (u1 e s) (u2 r s) q on in
+    let found : matches L r = said.2 in
+    (said.0, said.1,
+     λ nothing. finite-stands L onL found.0 (same ∙ nothing),
+     subst (λ (a : ℕ × ℕ). a.0 % order ≡ r) same found.1)
+
+pub from-group : (e r s : ℕ) (q : Triple) → on_curve q → accepts_group e r s q → accepts e r s q
+from-group e r s q on said =
+    let L = point_add (base_mul (u1 e s)) (scalar_mul q (u2 r s)) in
+    let M = point_add (multiple base (u1 e s)) (multiple q (u2 r s)) in
+    let same : affine_of L ≡ affine_of M = loops q on (u1 e s) (u2 r s) (u1-small e s) (u2-small r s) in
+    let onL = verify-on (u1 e s) (u2 r s) q on in
+    let positive : 0 < L.2 = stands-finite L onL (λ nothing. said.2 (sym same ∙ nothing)) in
+    let kept : (affine_of L).0 % order ≡ r = subst (λ (a : ℕ × ℕ). a.0 % order ≡ r) (sym same) said.3 in
+    (said.0, said.1, (positive, kept))
+
+-- For the key that `verify` is given: a point (x, y) as `from_bytes` accepts it. The postcondition of `verify` is
+-- `verdict result (accepts e r s (coordinates x y 1))`, so `true` gives the first and `false` rules out the second.
+pub verify-true : (e r s x y : ℕ) → is_point x y → accepts e r s (coordinates x y 1)
+    → accepts_group e r s (coordinates x y 1)
+verify-true e r s x y on said = in-group e r s (coordinates x y 1) (affine-on x y on) said
+
+pub verify-false : (e r s x y : ℕ) → is_point x y → (accepts e r s (coordinates x y 1) → ⊥)
+    → accepts_group e r s (coordinates x y 1) → ⊥
+verify-false e r s x y on not said = not (from-group e r s (coordinates x y 1) (affine-on x y on) said)

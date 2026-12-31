@@ -95,6 +95,7 @@ refused() { # MESSAGE NAME [OPTION...]
 }
 for source in "$here"/errors/*.rt; do compile "$(basename "$source" .rt)" "$source"; done
 refused "image_test.dll lacks \`image_missing\`" missing --image "$dll"
+refused "or is a 128-bit result of a Windows call" wide_result --image "$dll"
 refused "declares \`GetLastError\` with \`extern \"C\"\`" windows_name --image "$dll"
 refused "imports \`image_add\` from Windows, which is not in the list" win64_not_widened --image "$dll"
 # Without an `--image` nothing changes: a call in C's convention is refused.

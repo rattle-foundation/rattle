@@ -1,0 +1,214 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a loop that walks a list, or takes from it, is often left to show.
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use low_bit
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_reverse, at_set_other, at_set_same, at_take, take_next
+from Rattle.core.specs.Sequences.Slice use Swaps
+from RattleOwnership.References use MutValue
+from native.Bits use two-pow-lt-two-pow
+from native.Nat use le_trans, mul-le-mul_right, pow-add
+from native.List use drop, drop-drop, get_elem?, get_elem?-eq-none, length, length-reverse, length-set, set, take,
+    take_of_length-le
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  -- What stands at `j` of a list without its first `k` stood at `k + j`.
+  pub get_elem?-drop : (xs : List A) (k j : ℕ) → get_elem? (drop k xs) j ≡ get_elem? xs (k + j)
+  get_elem?-drop xs zero j = grind only (drop)
+  get_elem?-drop [] (suc _) _ = refl
+  get_elem?-drop (first ∷ rest) (suc k) j = grind (get_elem?-drop rest k j)
+
+  take_at_end : (xs : List A) (n : ℕ) {x : A} → length xs ≡ suc n → get_elem? xs n ≡ some x → take n xs ++ [ x ] ≡ xs
+  take_at_end [] _ _ found = absurd (grind only found)
+  take_at_end (first ∷ []) zero _ found = grind only found
+  take_at_end (first ∷ _ ∷ _) zero size _ = absurd (grind only size)
+  take_at_end (first ∷ []) (suc _) size _ = absurd (grind only size)
+  take_at_end (first ∷ second ∷ rest) (suc n) size found =
+      ap (λ later. first ∷ later) (take_at_end (second ∷ rest) n (grind only size) found)
+
+  -- The last element goes back where `pop` took it.
+  pub take-append-last : (xs : List A) (n : ℕ) {x : A} → get_elem? xs n ≡ some x → length xs ≡ suc n
+      → take n xs ++ [ x ] ≡ xs
+  take-append-last xs n found size = take_at_end xs n size found
+
+  -- After a `push`, an element is an old one or the pushed one.
+  pub get_elem?-append-one : (xs : List A) (x : A) (i : ℕ) {y : A} → get_elem? (xs ++ [ x ]) i ≡ some y
+      → (get_elem? xs i ≡ some y) ⊎ (y ≡ x)
+  get_elem?-append-one [] x zero found = inr (grind only found)
+  get_elem?-append-one [] x (suc i) found = absurd (grind only found)
+  get_elem?-append-one (first ∷ rest) x zero found = inl found
+  get_elem?-append-one (first ∷ rest) x (suc i) found = get_elem?-append-one rest x i found
+
+  -- One place that differs is enough: the list does not start with `ys`.
+  pub take-ne-of-get_elem? : (xs ys : List A) (i : ℕ) {x y : A} → get_elem? xs i ≡ some x → get_elem? ys i ≡ some y
+      → x ≢ y → take (length ys) xs ≢ ys
+  take-ne-of-get_elem? xs ys i at_x at_y differs same = differs (grind only (sym at_x
+      ∙ sym (at_take xs (length ys) i (at_bound ys i at_y)) ∙ ap (λ list. get_elem? list i) same ∙ at_y))
+
+-- One small set for each shape of loop: a `default_tactic` with all of them finds less than each alone.
+
+-- `while i < n` that compares two lists from the start: `take i xs ≡ take i ys`.
+pub ruleset prefixes = (auto, take_next, take_of_length-le, take-ne-of-get_elem?)
+
+-- A loop over `windows(..)`, or what is left of a list: `rest ≡ drop k xs`.
+pub ruleset windows = (auto, at_bound, at_take, get_elem?-drop, drop-drop)
+
+-- A `Vec` that grows or shrinks: what stands in it after `push` and `pop`.
+pub ruleset pushes = (auto, get_elem?-append-one, take-append-last)
+
+-- ---- A walk and a `swap` from both ends
+
+-- What a `for` has left of a slice or a `Vec`: the end of it.
+abbrev pub Walked : {A : Type 0} → (rest all : List A) → Type 0
+Walked rest all = (length rest ≤ length all) × (rest ≡ drop (length all - length rest) all)
+
+-- The first `i` and the last `i` elements have changed places, and the others stand where they stood.
+abbrev pub Mirrored : {A : Type 0} → ℕ → List A → List A → Type 0
+Mirrored i old now =
+    (length now ≡ length old) × (2 * i ≤ length old)
+    × ((k : ℕ) → k < i → get_elem? now k ≡ get_elem? old (length old - suc k))
+    × ((k : ℕ) → k < i → get_elem? now (length old - suc k) ≡ get_elem? old k)
+    × ((k : ℕ) → i ≤ k → k + i < length old → get_elem? now k ≡ get_elem? old k)
+
+mod _ {A : Type 0} where
+  pub walked_none : (all : List A) → Walked all all
+  unfolding drop
+  walked_none all = (omega only, grind)
+
+  -- The next element stands where the walk is, and what is after it is left.
+  pub walked_next : (x : A) (rest all : List A) → Walked (x ∷ rest) all
+      → (get_elem? all (length all - suc (length rest)) ≡ some x) × Walked rest all
+  walked_next x rest all was =
+      let k = length all - length (x ∷ rest) in
+      let next : length all - suc (length rest) ≡ k = omega only in
+      let here : get_elem? all k ≡ some x =
+        grind (get_elem?-drop all k 0, ap (λ l. get_elem? l 0) (sym was.1)) in
+      (ap (get_elem? all) next ∙ here,
+       (omega only was.0, grind (was.0, was.1, drop-drop)))
+
+  pub mirrored_none : (xs : List A) → Mirrored 0 xs xs
+  mirrored_none xs = (refl, omega only, λ _ below. absurd (omega only below),
+    λ _ below. absurd (omega only below), λ _ _ _. refl)
+
+  -- A `swap` of the next pair from the two ends mirrors one more.
+  mirrored_swap : {old now : List A} (i : ℕ) (x y : A) → Mirrored i old now → 2 * i + 1 < length old
+      → get_elem? now i ≡ some x → get_elem? now (length old - suc i) ≡ some y
+      → Mirrored (suc i) old (set (set now i y) (length old - suc i) x)
+  mirrored_swap {old} {now} i x y was room at_i at_j =
+      let j = length old - suc i in
+      let next = set (set now i y) j x in
+      let same : length next ≡ length old =
+        length-set (set now i y) j x ∙ length-set now i y ∙ was.0 in
+      let apart : i ≢ j = λ e. omega only (e, room) in
+      let first : get_elem? next i ≡ some y =
+        at_set_other (set now i y) j i x apart ∙ at_set_same now i y (omega only (room, was.0)) in
+      let last : get_elem? next j ≡ some x =
+        at_set_same (set now i y) j x (omega only (room, was.0, length-set now i y)) in
+      let elsewhere : (k : ℕ) → k ≢ i → k ≢ j → get_elem? next k ≡ get_elem? now k
+        = λ k not_i not_j. at_set_other (set now i y) j k x not_j ∙ at_set_other now i k y not_i in
+      let old_i : some x ≡ get_elem? old i = sym at_i ∙ was.4 i (omega only) (omega only room) in
+      let old_j : some y ≡ get_elem? old j = sym at_j ∙ was.4 j (omega only room) (omega only room) in
+      (same, omega only room,
+        λ k below. let cases : (k < i) ⊎ (k ≡ i) = omega only below in elim cases [
+          | inl earlier ↦
+              elsewhere k (λ e. omega only (e, earlier)) (λ e. omega only (e, earlier, room)) ∙ was.2 k earlier
+          | inr here ↦ ap (get_elem? next) here ∙ first ∙ old_j ∙ ap (λ it. get_elem? old (length old - suc it)) (sym here)
+        ],
+        λ k below. let cases : (k < i) ⊎ (k ≡ i) = omega only below in elim cases [
+          | inl earlier ↦
+              elsewhere (length old - suc k) (λ e. omega only (e, earlier, room)) (λ e. omega only (e, earlier, room))
+              ∙ was.3 k earlier
+          | inr here ↦ ap (λ it. get_elem? next (length old - suc it)) here ∙ last ∙ old_i ∙ ap (get_elem? old) (sym here)
+        ],
+        λ k from below.
+          elsewhere k (λ e. omega only (e, from)) (λ e. omega only (e, below)) ∙ was.4 k (omega only from) (omega only below))
+
+  same_elements : (xs ys : List A) → ((k : ℕ) → get_elem? xs k ≡ get_elem? ys k) → xs ≡ ys
+  same_elements [] [] _ = refl
+  same_elements [] (_ ∷ _) same = absurd (grind only (same 0))
+  same_elements (_ ∷ _) [] same = absurd (grind only (same 0))
+  same_elements (x ∷ xs) (y ∷ ys) same =
+      let head : x ≡ y = grind only (same 0) in
+      let tail = same_elements xs ys (λ k. same (suc k)) in
+      λ i. head i ∷ tail i
+
+  -- The same of the slice that `swap` was called on: `j` is the place that mirrors `i`.
+  pub mirrored_step : {old now : List A} (i j : ℕ) (slice : MutValue (List A)) → Mirrored i old now → slice.old ≡ now
+      → i + j + 1 ≡ length old → i < j → Swaps slice i j → Mirrored (suc i) old slice.new
+  mirrored_step {old} {now} i j slice was same sum less (x, y, at_x, at_y, new) =
+      let other : j ≡ length old - suc i = omega only sum in
+      let made : slice.new ≡ set (set now i y) (length old - suc i) x =
+        new ∙ (λ k. set (set (same k) i y) (other k) x) in
+      let at_i : get_elem? now i ≡ some x = subst (λ l. get_elem? l i ≡ some x) same at_x in
+      let at_j : get_elem? now (length old - suc i) ≡ some y =
+        subst (λ k. get_elem? now k ≡ some y) other (subst (λ l. get_elem? l j ≡ some y) same at_y) in
+      subst (λ l. Mirrored (suc i) old l) (sym made)
+        (mirrored_swap i x y was (omega only (sum, less)) at_i at_j)
+
+  -- Once the two ends meet, the list is the old one reversed.
+  pub mirrored_reverse : {old now : List A} (i : ℕ) → Mirrored i old now → length old ≤ 2 * i + 1
+      → now ≡ reverse old
+  mirrored_reverse {old} {now} i was met = same_elements now (reverse old) λ k.
+      let cases : (k < length old) ⊎ (length old ≤ k) = omega only in
+      elim cases [
+        | inl inside ↦
+            let turned : get_elem? (reverse old) k ≡ get_elem? old (length old - suc k) =
+              at_reverse old k (length old - suc k) (omega only inside) in
+            let side : (k < i) ⊎ ((i ≤ k) × (k + i < length old)) ⊎ (length old ≤ k + i) = omega only in
+            elim side [
+              | inl front ↦ was.2 k front ∙ sym turned
+              | inr rest ↦ elim rest [
+                  | inl middle ↦
+                      let centre : length old - suc k ≡ k = omega only (middle, met, inside) in
+                      was.4 k middle.0 middle.1 ∙ sym (turned ∙ ap (get_elem? old) centre)
+                  | inr back ↦
+                      let mirror : length old - suc (length old - suc k) ≡ k = omega only inside in
+                      let front : length old - suc k < i = omega only (back, inside) in
+                      ap (get_elem? now) (sym mirror) ∙ was.3 (length old - suc k) front ∙ sym turned
+                ]
+            ]
+        | inr past ↦
+            grind (get_elem?-eq-none, was.0, length-reverse)
+      ]
+
+-- ---- Bits, one at a time
+
+-- One turn of a loop that takes the lowest bit of `x` and counts it: `(x + 1) * 2 ^ count` doesn't grow.
+pub halve_step : (x count most : ℕ) → (x + 1) * 2 ^ count ≤ most
+    → (x / 2 + 1) * 2 ^ (count + bit_and x 1) ≤ most
+halve_step x count most was =
+    let bit : bit_and x 1 ≡ x % 2 = low_bit x in
+    let either : (x % 2 ≡ 0) ⊎ (x % 2 ≡ 1) = omega only in
+    elim either [
+      | inl even ↦
+          let same : count + bit_and x 1 ≡ count = omega only (bit, even) in
+          let half : x / 2 + 1 ≤ x + 1 = omega only in
+          le_trans (grind (mul-le-mul_right (2 ^ count) half, same)) was
+      | inr odd ↦
+          let more : count + bit_and x 1 ≡ suc count = omega only (bit, odd) in
+          let twice : (x / 2 + 1) * 2 ≡ x + 1 = omega only odd in
+          let shape : (x / 2 + 1) * 2 ^ (count + bit_and x 1) ≡ (x + 1) * 2 ^ count =
+            grind (more, twice, pow-add 2 count 1) in
+          grind (shape, was)
+    ]
+
+-- So the count is at most the number of bits.
+pub count_below : (x count bits : ℕ) → (x + 1) * 2 ^ count ≤ 2 ^ bits → count ≤ bits
+count_below x count bits was =
+    let either : (count ≤ bits) ⊎ (bits < count) = omega only in
+    elim either [
+      | inl fine ↦ fine
+      | inr more ↦
+          let one : 1 ≤ x + 1 = omega only in
+          let low : 2 ^ count ≤ (x + 1) * 2 ^ count = grind (mul-le-mul_right (2 ^ count) one) in
+          absurd (omega only (le_trans low was, two-pow-lt-two-pow bits count more))
+    ]
+
+-- A loop that counts bits while it halves: the invariant `(x + 1) * 2 ^ count ≤ 2 ^ bits`.
+pub ruleset halving = (auto, halve_step, count_below)

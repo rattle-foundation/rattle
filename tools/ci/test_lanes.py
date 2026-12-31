@@ -170,7 +170,7 @@ class Workflows(unittest.TestCase):
 
     def reports(self):
         found = []
-        for name in ("platforms.yml", "stack-cloud.yml", "nightly.yml"):
+        for name in ("platforms.yml", "stack-cloud.yml", "nightly.yml", "nightly-bench.yml"):
             path = self.ROOT / ".github/workflows" / name
             if path.is_file():
                 text = path.read_text(encoding="utf-8")
@@ -246,7 +246,7 @@ class Workflows(unittest.TestCase):
 
     def test_a_report_job_runs_when_the_lane_was_cancelled_and_says_what_to_do_then(self):
         for name, head, job in self.reports():
-            if name == "nightly.yml":  # it joins the results of all its jobs and reads them in the script
+            if name in ("nightly.yml", "nightly-bench.yml"):  # it joins the results of all its jobs and reads them in the script
                 self.assertIn('"$EVENT" = schedule', job, name)
                 self.assertIn('*" cancelled "*', job, name)
             else:

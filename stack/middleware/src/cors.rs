@@ -321,3 +321,16 @@ pub(crate) fn valid_origin(origin: &str) -> bool {
     });
     host_ok && port_ok
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::BadOrigin(_) => f.write_str("not an origin such as https://example.com"),
+            Error::BadName(_) => f.write_str("not a method or header name"),
+            Error::AnyAndListed => f.write_str("any origin and listed origins are both set"),
+            Error::CredentialsWithAnyOrigin => f.write_str("credentials cannot go with any origin"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

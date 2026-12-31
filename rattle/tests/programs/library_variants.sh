@@ -1,4 +1,5 @@
 # Copyright 2026 Anthropic PBC
+# Modified by the Rattle Foundation contributors, 2026.
 # SPDX-License-Identifier: Apache-2.0
 
 # The cases of variants.sh that break the library's own bodies.
@@ -18,6 +19,10 @@ refuses() {
         return 1
     fi
 
+    # The compiler prints a limited number of errors and only counts the rest, whose names would be lost.
+    local found=$(grep -oP '^found \K[0-9]+(?= errors?$)' "$work/errors")
+    [[ $(grep -c '^error' "$work/errors") == "$found" ]] ||
+        { echo "$1: the compiler printed only some of its $found errors, so split the build"; return 1; }
     diff <(refused | sort -u) <(printf '%s\n' "${@:2}" | sort)
     [[ $(grep -c '^error' "$work/errors") == $(refused | wc -l) ]] || { cat "$work/errors"; return 1; }
     printf "$1 fails:  %s\n" "${@:2}"
@@ -40,6 +45,15 @@ check_options() {
     refuses core ops-Drop-drops_nothing mem-needs_drop \
         option-impl-Option-T-{replace,4-get_or_insert_with,4-and,4-or,4-filter} \
         result-impl-Result-T-E-{is_ok_and,is_err_and,2-or}
+}
+
+# These four change only callers, each in a different crate. Share one copy of
+# the built library rather than copying gigabytes for each small caller.
+check_library_callers() {
+    check_unchecked
+    check_keyed_cell
+    check_dangling
+    check_exit_status
 }
 
 check_unchecked() {
@@ -84,7 +98,8 @@ check_slices() {
     refuses core \
         slice-back_chunks-{before_last,left_over} slice-ascii-impl-RefSlice-a-u8-trim_ascii_start-returns \
         slice-iter-impl-DoubleEndedIterator-for-Chunks-a-T-next_back \
-        slice-parts-impl-ExactSizeIterator-for-ChunksMut-a-T-len option-deref-impl-Option-T-as_deref \
+        slice-parts-impl-ExactSizeIterator-for-ChunksMut-a-T-len slice-parts-impl-Iterator-for-ChunksMut-a-T-size_hint \
+        option-deref-impl-Option-T-as_deref \
         slice-ends-impl-RefSlice-a-T-{first,split_last-returns,split_at_checked} \
         slice-ends-impl-MutSlice-a-T-last_mut \
         slice-index-impl-SliceIndex-a-{mut-T-for-usize-get,T-for-RangeInclusive-usize-index}
@@ -97,7 +112,7 @@ check_moves() {
     edit $edit 'items[last] = value;' ''
     edit $moves 'rest.reverse();' ''
     edit $moves 'mem::swap(&mut self[index], &mut other[index]);' ''
-    edit $parts 'Bound::Included(last) => after(*last, all.end)' 'Bound::Included(last) => *last'
+    edit $parts 'Bound::Included(last) => after(*last, len)' 'Bound::Included(last) => *last'
     edit $parts 'if front == prefix' 'if front != prefix'
     edit $parts 'Some(patterns::split_last_mut(self))' 'Some(patterns::split_first_mut(self))'
     edit $parts 'split_at_most_mut(all, self.size)' 'split_at_most_mut(all, 1)'
@@ -192,11 +207,11 @@ check_vectors() {
         vec-editing-impl-Vec-T-A-try_reserve vec-growing-impl-Vec-T-A-{insert_mut,try_reserve_exact} \
         vec-copying-impl-Vec-T-resize_with_copies \
         vec-removing-{deduped,retained-loose-preserved} vec-growing-impl-Vec-T-A-extend_from_within-closure-1-FnOnce-call_once \
-        vec-removing-impl-Vec-T-A-pop_if vec-drain-impl-Drop-for-Drain-a-T-drop \
+        vec-removing-impl-Vec-T-A-pop_if{,-returns-clause-changes} vec-drain-impl-Drop-for-Drain-a-T-drop \
         vec-extending-extended{,-loop-items-preserved} \
         vec-editing-impl-Vec-T-A-{push_mut-returns{,-clause-writes_back},remove,swap_remove-returns{,-clause-rest}} \
         vec-editing-impl-Vec-T-A-{split_off,append} \
-        vec-bounds-impl-{Index-usize-for-Vec-T-index,IndexMut-usize-for-Vec-T-index_mut} vec-growing-impl-Vec-T-N-into_flattened \
+        vec-bounds-impl-{Index-usize-for-Vec-T-A-index,IndexMut-usize-for-Vec-T-A-index_mut} vec-growing-impl-Vec-T-N-into_flattened \
         vec-replacing-impl-Iterator-for-ExtractIf-a-T-F-next lang-rust-impl-Vec-T-A-dedup \
         vec-editing-impl-Vec-T-A-resize_with-loop-missing-preserved
 }
@@ -286,6 +301,20 @@ check_integers() {
     edit $unsigned/mixed.rt '(wrapped, (wrapped < self) != (other < 0))' '(wrapped, wrapped < self)'
     edit $unsigned/powers.rt $'Some(exponent)\n' $'Some(0)\n'
     edit $unsigned/shifts.rt 'if amount < bits { self >> amount } else { 0 }' 'if amount < bits { self >> amount } else { self }'
+    edit core/src/num/nonzero/unsigned.rt 'self.get().ilog2()' 'self.get().trailing_zeros()'
+    local names=(num-unsigned-arithmetic-impl-usize-checked_add) it
+    for it in 8 16 32 64 128 size; do
+        names+=(
+            num-unsigned-arithmetic-impl-u$it-{saturating_add,strict_sub}
+            num-unsigned-dividing-impl-u$it-{div_ceil,overflowing_rem,overflowing_rem_euclid}
+            num-unsigned-{carrying-impl-u$it-carrying_add,mixed-impl-u$it-overflowing_add_signed}
+            num-unsigned-{powers-impl-u$it-checked_ilog,shifts-impl-u$it-unbounded_shr-returns}
+            num-nonzero-unsigned-impl-NonZero-u$it-{ilog2,highest_one}
+        )
+    done
+    refuses core "${names[@]}"
+
+    # A second build: the errors of both together are more than the compiler prints.
     edit $signed/arithmetic.rt '(wrapped, (wrapped > self) != (other < 0))' '(wrapped, wrapped > self)'
     edit $signed/arithmetic.rt $'intrinsics::overflowing_sub(self, other)\n' $'(intrinsics::wrapping_sub(self, other), false)\n'
     edit $signed/dividing.rt 'let Some(value) = self.checked_rem(other)' 'let Some(value) = Some(self.wrapping_rem(other))'
@@ -293,20 +322,15 @@ check_integers() {
     edit $signed/powers.rt 'intrinsics::wrapping_sub(0, size)' 'size'
     edit $signed/shifts.rt 'let Some(value) = self.checked_shl(amount)' 'let Some(value) = Some(self.unbounded_shl(amount))'
     edit $signed/signs.rt 'else if self == 0 { 0 }' 'else if self == 1 { 0 }'
-    edit core/src/num/nonzero/unsigned.rt 'self.get().ilog2()' 'self.get().trailing_zeros()'
     edit core/src/num/nonzero/signed.rt 'self.get().leading_zeros()' 'self.get().trailing_zeros()'
     edit core/src/num/float_parts.rt 'self.to_bits().to_be_bytes()' 'self.to_bits().to_le_bytes()'
-    local names=(num-unsigned-arithmetic-impl-usize-checked_add num-float_parts-impl-f{32,64}-to_be_bytes) it
+    names=(num-float_parts-impl-f{32,64}-to_be_bytes)
     for it in 8 16 32 64 128 size; do
         names+=(
-            num-unsigned-arithmetic-impl-u$it-{saturating_add,strict_sub}
-            num-unsigned-dividing-impl-u$it-{div_ceil,overflowing_rem}
-            num-unsigned-{carrying-impl-u$it-carrying_add,mixed-impl-u$it-overflowing_add_signed}
-            num-unsigned-{powers-impl-u$it-checked_ilog,shifts-impl-u$it-unbounded_shr-returns}
             num-signed-dividing-impl-i$it-{checked_div_euclid,strict_rem}
             num-signed-{arithmetic-impl-i$it-overflowing_sub,powers-impl-i$it-wrapping_pow-returns}
             num-signed-{shifts-impl-i$it-strict_shl,signs-impl-i$it-signum}
-            num-nonzero-{unsigned-impl-NonZero-u$it-ilog2,signed-impl-NonZero-i$it-leading_zeros}
+            num-nonzero-signed-impl-NonZero-i$it-leading_zeros
         )
     done
     refuses core "${names[@]}"

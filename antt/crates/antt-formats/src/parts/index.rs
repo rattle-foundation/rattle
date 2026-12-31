@@ -404,6 +404,12 @@ impl<'b> Index<'b> {
         };
         let rises = |of, at, last| column(of, at).chain([last]).is_sorted();
         let below = |of, at, shift, bound| column(of, at).all(|n| n >> shift < bound);
+        // In the tables that end with one more entry, that one says where the last ends and names nothing.
+        let each_below = |of, at, shift, bound| {
+            column(of, at)
+                .take(it.entries(of) - 1)
+                .all(|n| n >> shift < bound)
+        };
         let cuts = |of, at| {
             rises(of, at, texts.len()) && column(of, at).all(|n| texts.is_char_boundary(n))
         };
@@ -411,12 +417,12 @@ impl<'b> Index<'b> {
         let shaped = ((0..clusters).map(|k| it.begins(k)).chain([end])).is_sorted()
             && rises(Of::Clusters, 20, rows)
             && rises(Of::Clusters, 24, it.all(Of::Links).len())
-            && below(Of::Clusters, 28, 2, (names - 1).max(1))
+            && each_below(Of::Clusters, 28, 2, names - 1)
             && (cuts(Of::Names, 0) && cuts(Of::List, 4) && cuts(Of::Modules, 0))
-            && below(Of::Names, 4, 0, (clusters - 1).max(1))
+            && each_below(Of::Names, 4, 0, clusters - 1)
             && column(Of::Names, 8).all(|row| row < rows || row == NONE as usize)
             && below(Of::Rows, 0, 0, names - 1)
-            && below(Of::List, 0, 0, (it.entries(Of::Modules) - 1).max(1))
+            && each_below(Of::List, 0, 0, it.entries(Of::Modules) - 1)
             && below(Of::Opening, 0, 0, clusters - 1)
             && (it.at.twice == NONE || (it.at.twice as usize) < names - 1);
         shaped.then_some(it).ok_or_else(|| DAMAGED.into())
@@ -702,5 +708,61 @@ impl<'b> Index<'b> {
     #[inline]
     pub fn row_at(&self, place: usize) -> Option<usize> {
         Some(self.word(Of::Names, place, 8)).filter(|row| *row != NONE as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bytes of an index of these tables, with its checksum.
+    fn index(tables: &[Vec<u8>; 9]) -> Vec<u8> {
+        let mut all = MAGIC.to_vec();
+        let lengths = tables.iter().map(|it| it.len() as u32);
+        all.extend(
+            [0, NONE]
+                .into_iter()
+                .chain(lengths)
+                .flat_map(u32::to_le_bytes),
+        );
+        tables.iter().for_each(|it| all.extend(it));
+        all.extend(sum(&all).to_le_bytes());
+        all
+    }
+
+    /// Tables with so many clusters, names and entries of the list, none of which names a module, and the entry that
+    /// ends each. Every number in them is 0, but that no name has a row.
+    fn tables(clusters: usize, names: usize, listed: usize) -> [Vec<u8>; 9] {
+        let mut out: [Vec<u8>; 9] = Default::default();
+        out[Of::Clusters as usize] = vec![0; (clusters + 1) * WIDTHS[Of::Clusters as usize]];
+        for _ in 0..=names {
+            let entry = &mut out[Of::Names as usize];
+            entry.extend([0, 0, NONE].into_iter().flat_map(u32::to_le_bytes));
+            entry.extend([0; 32]);
+        }
+        out[Of::List as usize] = vec![0; (listed + 1) * WIDTHS[Of::List as usize]];
+        out[Of::Modules as usize] = vec![0; WIDTHS[Of::Modules as usize]];
+        out
+    }
+
+    fn taken(tables: &[Vec<u8>; 9]) -> Result<(), String> {
+        let file = index(tables);
+        let header = Stated {
+            module: "m".to_string(),
+            directory: file.len(),
+            ..Stated::default()
+        };
+        Index::held((&file).into(), &header).map(|_| ())
+    }
+
+    #[test]
+    fn an_index_that_names_the_entry_that_ends_a_table_is_refused() {
+        assert_eq!(taken(&tables(0, 0, 0)), Ok(()));
+        let refused = Err(DAMAGED.to_string());
+        // A name of a cluster, a cluster's name and a module of the list, where there is none of that kind.
+        assert_eq!(taken(&tables(0, 1, 0)), refused);
+        assert_eq!(taken(&tables(1, 0, 0)), refused);
+        assert_eq!(taken(&tables(0, 0, 1)), refused);
+        assert_eq!(taken(&tables(1, 1, 0)), Ok(()));
     }
 }

@@ -1,7 +1,8 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Parts of a slice, as arrays. Only `chunk_at_mut` says what the slice gets back from one.
+//! Parts of a slice, as arrays. To see what the slice gets back, show that the array still has length `N`.
 
 use super::nested::group;
 use super::views::to_mut_array;
@@ -62,7 +63,9 @@ impl<'a, T> MutSlice<'a, T> {
     #[inline]
     pub const fn as_mut_array<const N: usize>(self) -> Option<&'a mut [T; N]>
         ensures {
-            specs.slice.GetsOr (length self.old ≡ N) (λ it. it.old ≡ self.old) (specs.slice.IsKept self) result
+            specs.slice.GetsOr (length self.old ≡ N)
+                (λ it. (it.old ≡ self.old) × (length it.new ≡ N → self.new ≡ it.new))
+                (specs.slice.IsKept self) result
         }
     {
         if self.len() != N {
@@ -73,7 +76,8 @@ impl<'a, T> MutSlice<'a, T> {
 
     pub const fn first_chunk_mut<const N: usize>(self) -> Option<&'a mut [T; N]>
         ensures {
-            specs.slice.GetsOr (N ≤ length self.old) (λ it. it.old ≡ take N self.old)
+            specs.slice.GetsOr (N ≤ length self.old)
+                (λ it. (it.old ≡ take N self.old) × (length it.new ≡ N → self.new ≡ it.new ++ drop N self.old))
                 (specs.slice.IsKept self) result
         }
     {
@@ -83,7 +87,10 @@ impl<'a, T> MutSlice<'a, T> {
 
     pub const fn last_chunk_mut<const N: usize>(self) -> Option<&'a mut [T; N]>
         ensures {
-            specs.slice.GetsOr (N ≤ length self.old) (λ it. it.old ≡ drop (length self.old - N) self.old)
+            let middle = length self.old - N in
+            specs.slice.GetsOr (N ≤ length self.old)
+                (λ it. (it.old ≡ drop middle self.old)
+                    × (length it.new ≡ N → self.new ≡ take middle self.old ++ it.new))
                 (specs.slice.IsKept self) result
         }
     {
@@ -94,7 +101,9 @@ impl<'a, T> MutSlice<'a, T> {
     pub const fn split_first_chunk_mut<const N: usize>(self) -> Option<(&'a mut [T; N], &'a mut [T])>
         ensures {
             specs.slice.GetsOr (N ≤ length self.old)
-                (λ it. (it.0.old ≡ take N self.old) × (it.1.old ≡ drop N self.old)) (specs.slice.IsKept self) result
+                (λ it. (it.0.old ≡ take N self.old) × (it.1.old ≡ drop N self.old)
+                    × (length it.0.new ≡ N → self.new ≡ it.0.new ++ it.1.new))
+                (specs.slice.IsKept self) result
         }
     {
         let (front, rest) = self.split_at_mut_checked(N)?;
@@ -105,7 +114,8 @@ impl<'a, T> MutSlice<'a, T> {
         ensures {
             let middle = length self.old - N in
             specs.slice.GetsOr (N ≤ length self.old)
-                (λ it. (it.0.old ≡ take middle self.old) × (it.1.old ≡ drop middle self.old))
+                (λ it. (it.0.old ≡ take middle self.old) × (it.1.old ≡ drop middle self.old)
+                    × (length it.1.new ≡ N → self.new ≡ it.0.new ++ it.1.new))
                 (specs.slice.IsKept self) result
         }
     {

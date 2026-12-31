@@ -2,15 +2,9 @@
 // Modified by the Open Rattle contributors, 2026.
 
 //! Naming a thread, and parking it.
-//!
-//! The main thread is named `main`, as Rust's is. (The Windows twin, `current.windows.rt`, has it marked before `main`
-//! runs instead.) A thread that `spawn` started has its own `Thread` in `CURRENT` from its first instruction, named or not, and
-//! keeps it, also in a child after `fork`. So `current` finds none only in the main thread and in a thread that foreign
-//! code made, and the first one to ask is taken for the main thread. That is wrong only if a foreign thread asks before
-//! the main thread ever did: std cannot tell the two apart without a system call, and the main thread then stays unnamed.
 
 use core::sync::atomic::Ordering::AcqRel;
-use core::sync::atomic::{AtomicBool, AtomicUsize};
+use core::sync::atomic::AtomicUsize;
 use core::time::Duration;
 use crate::alloc::Global;
 use crate::fmt::{self, Debug, Formatter};
@@ -33,9 +27,6 @@ struct State {
 pub struct ThreadId(usize);
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
-
-/// Whether a thread that no `spawn` started has asked for its handle: the first to do so is the main thread.
-static MAIN_ASKED: AtomicBool = AtomicBool::new(false);
 
 impl Thread {
     pub(crate) fn new(name: Option<String>) -> Thread {
@@ -60,6 +51,11 @@ impl Thread {
         self.0.token.unpark();
     }
 
+    /// Makes the calling thread the main one. `enter_main` does so before any code of the program runs.
+    pub(crate) fn mark_as_main() {
+        IS_UNNAMED_MAIN.replace(true);
+    }
+
     /// Makes this the current thread. A new thread does so first, so that `CURRENT` is dropped late.
     pub(crate) fn enter(self) {
         CURRENT.replace(Some(self));
@@ -78,13 +74,16 @@ impl Debug for Thread {
 access::thread_local! {
     #[uses(Global)]
     static CURRENT: Option<Thread> = None;
+
+    /// Whether this thread runs `main` and has no handle yet.
+    static IS_UNNAMED_MAIN: bool = false;
 }
 
 /// It reads a thread local, so another one's destructor may come too late to call it.
 pub fn current() -> Thread {
     let thread = match CURRENT.replace(None) {
         Some(thread) => thread,
-        None if !MAIN_ASKED.swap(true, AcqRel) => Thread::new(Some(String::from("main"))),
+        None if IS_UNNAMED_MAIN.replace(false) => Thread::new(Some(String::from("main"))),
         None => Thread::new(None),
     };
     CURRENT.replace(Some(thread.clone()));

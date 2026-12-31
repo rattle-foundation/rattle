@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it counts the line feed as part of the line.
+#[total]
+pub fn first_line_len(text: &str) -> usize
+    ensures { result ≡ length (specs.before_newline text.now) }
+{
+    let mut len = 0;
+    for byte in text.bytes() {
+        if byte == b'\n' {
+            return len + 1;
+        }
+        len += 1;
+    }
+    len
+}

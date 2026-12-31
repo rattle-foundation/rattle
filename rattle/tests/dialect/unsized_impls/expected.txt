@@ -1,0 +1,22 @@
+shown [98, 99] shown [97, 98, 99]
+[97][97]
+SHOWN [1, 2] shown [1, 2]
+[97, 98, 99] [1, 2]
+SHOWN "ne" SHOWN "One"
+One!
+77 [3, 1, 2]
+[2, 1, 3]
+[1, 2, 3]
+two
+4
+[9.0, 9.0]
+text three 2 bytes
+text four text five
+1 bytes 2 bytes
+dog
+ix seven
+[7] [0]
+nine an index
+<"a/b"> <"c">
+<"d"> <"e">
+<"f"> <[1, 2]>

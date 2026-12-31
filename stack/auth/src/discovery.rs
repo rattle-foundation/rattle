@@ -135,5 +135,18 @@ fn is_https(address: &str) -> bool {
     !host.is_empty() && !host.contains('@') && rest.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'\\')
 }
 
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Malformed => f.write_str("the discovery document cannot be read"),
+            Refused::Issuer => f.write_str("the discovery document is about another issuer"),
+            Refused::Address => f.write_str("an address in the discovery document is not a plain https one"),
+            Refused::Unsupported => f.write_str("the provider has no flow or algorithm that this crate takes"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
 #[cfg(test)]
 mod tests;

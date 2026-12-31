@@ -1,0 +1,15 @@
+#![dialect(Rust)]
+macro_rules! Doc {
+    derive() ($(#[doc = $text:literal])+ struct $name:ident;) => { impl $name { fn n() -> u8 { 1 } } };
+    derive() ($(#[$other:meta])* struct $name:ident;) => { impl $name { fn n() -> u8 { 2 } } };
+}
+/// Before.
+#[derive(Doc)]
+struct A;
+#[derive(Doc)]
+/// After.
+struct B;
+#[derive(Doc)]
+#[doc = "As an attribute."]
+struct E;
+fn main() -> u8 { A::n() * 100 + B::n() * 10 + E::n() }

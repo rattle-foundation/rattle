@@ -328,6 +328,7 @@ the_second_reading() {
   cargo clippy -p antt-matches -p antt-elab --config tools/cfg/second-reading.toml --lib -- -D warnings
   cargo build -p antt --config tools/cfg/second-reading.toml
   python3 tools/second-reading/run.py "$CARGO_TARGET_DIR/debug/antt" "$CARGO_TARGET_DIR/second-reading"
+  bash tools/second-reading/fresh-test.sh
   bash tools/second-reading/fresh.sh "$CARGO_TARGET_DIR/debug/antt" "$CARGO_TARGET_DIR/second-reading-fresh" lib
 }
 the_judges_builds() {

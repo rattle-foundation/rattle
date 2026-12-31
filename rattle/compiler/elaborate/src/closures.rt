@@ -6,6 +6,9 @@
 //! The struct has its function's generics, those of any hidden type that it mentions, a lifetime for
 //! each free one of its signature, and a type parameter for each capture. An impl has a lifetime
 //! parameter for each position in that type.
+//!
+//! What it holds is what a drop uses: the captures. A function's name has none. It holds what a type
+//! argument brings into its result.
 
 ghost { from Rattle.elaborate.specs.Internal.Typing use Extends, HasCaptures, HasMethod, HasTys };
 ghost { from Rattle.types.specs.Known use AreEnough };
@@ -17,6 +20,7 @@ pub(crate) mod pointed;
 pub(crate) mod shapes;
 
 use crate::closures::captures::Captures;
+use crate::closures::shapes::results::hold_result;
 use crate::closures::shapes::{Shape, shape, shape_as_called, struct_lifetimes};
 use crate::context::Context;
 use crate::context::lang::TraitMethod;
@@ -51,6 +55,7 @@ pub(crate) fn struct_item(cx: &mut Context<'_>, it: &Captures, body: ItemId) -> 
 
     let mut drop_uses = vec![DropUse::Ignores; lifetime_count];
     drop_uses.extend_from_slice(&parameter_uses);
+    hold_result(cx, it, lifetime_count, &mut drop_uses);
     let variances = vec![Variance::Invariant; drop_uses.len()];
     let variant = Variant::new(Name::new(""), Form::Braces, fields, false);
     let definition = Definition::new(

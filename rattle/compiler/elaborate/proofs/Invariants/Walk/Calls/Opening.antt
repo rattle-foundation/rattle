@@ -1,0 +1,13 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Opening {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.elaborate.crate.given {𝓁} use walk-calls-opening-impl-Walk-innermost_pointer-given
+from Rattle.elaborate.specs.Internal.Walking use Has, Keeps
+
+abbrev pub walk-calls-opening-impl-Walk-innermost_pointer :
+    walk-calls-opening-impl-Walk-innermost_pointer-given {0}
+walk-calls-opening-impl-Walk-innermost_pointer = record {
+  inward = λ now. Keeps now.self-initial.old now.self.old × Has now.self.old now.place;
+}

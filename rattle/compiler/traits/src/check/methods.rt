@@ -35,10 +35,13 @@ pub(super) fn check_complete(items: &Items, item: &Item, trait_id: ItemId) -> Re
     if item.is_hidden() {
         return Ok(());
     }
+    let one_of = items.known_trait(trait_id).one_of();
+    let mut has_one = false;
     for &method in items.known_trait(trait_id).methods() {
         let (name, written) = (items.known(method).name(), items.known_signature(method));
         let own = member_named(items, item.id(), members(item), name);
         if matches!(own, Some(id) if items.inherited_default(id).is_none()) {
+            has_one |= one_of.contains(&method);
             continue;
         } else if matches!(written.implementation(), Implementation::Required)
             || items.skips_dyn(item, trait_id, method)
@@ -50,6 +53,12 @@ pub(super) fn check_complete(items: &Items, item: &Item, trait_id: ItemId) -> Re
         if own.is_none() && members(item).contains(&item.id().child(name)) {
             return Err(Error::IdCollision);
         }
+    }
+    // rustc names the first of them.
+    if let Some(&first) = one_of.first()
+        && !has_one
+    {
+        return Err(Error::MissingMethod(first));
     }
     for &constant in items.known_trait(trait_id).constants() {
         let declared = items.known(constant);

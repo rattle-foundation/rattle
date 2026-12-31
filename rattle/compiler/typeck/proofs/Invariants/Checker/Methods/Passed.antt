@@ -1,0 +1,16 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Passed {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.goal_lemmas.specs.Loops as loops
+use Rattle.typeck.crate.given {𝓁} as goal
+from Rattle.typeck.specs.Ids use Grows
+
+abbrev pub checker-methods-passed-impl-Checker-src-note_unsized_impls :
+    goal.checker-methods-passed-impl-Checker-src-note_unsized_impls-given {0}
+checker-methods-passed-impl-Checker-src-note_unsized_impls = record {
+  loop-method = λ now.
+      loops.Counted now.method-iterator-initial now.method-iterator
+        λ method-index. Grows now.self-initial.old.cx now.self.old.cx;
+}

@@ -1,0 +1,38 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub mod Affine
+pub mod Field
+pub mod Identity
+pub mod Point
+pub mod Primes
+pub mod Certificate
+pub mod Ecdsa
+pub mod Key
+pub mod Ecdh
+pub mod Sign
+pub mod Ops
+pub mod Scalar
+pub mod Windows
+pub mod Poly
+pub mod Terms
+pub mod NoRoot
+pub mod Chord
+pub mod Closure
+pub mod Curved
+pub mod Assoc
+pub mod Group
+pub mod Times
+pub mod Verdict
+pub mod Laws
+pub mod Order
+pub mod Signed
+pub mod Bytes
+pub mod Nonce
+pub mod Der
+pub mod Tables

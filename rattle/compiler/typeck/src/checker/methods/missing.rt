@@ -34,12 +34,11 @@ impl<'src> Checker<'src> {
         if self.has_method_for_unsized(pointee, name) {
             return self.reject_type(span, last, Error::UnsizedArgument);
         }
-        if let Some(owner) = self.passed_over(pointee, name, in_scope) {
-            let error = Error::PassedOver {
-                receiver: pointee,
-                owner,
-            };
-            return self.reject_type(span, last, error);
+        let inherent = self.cx.inherent_methods(name, pointee);
+        if inherent.as_slice().iter().any(|own| own.item.is_in_library())
+            && self.is_passed_over(pointee, name, in_scope)
+        {
+            return self.reject_type(span, last, Error::PassedOver(pointee));
         }
 
         let unmet = match self.unmet_bound(pointee, in_scope) {

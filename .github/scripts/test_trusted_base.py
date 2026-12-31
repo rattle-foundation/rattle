@@ -1,7 +1,9 @@
 """Tests for trusted_base.py: which paths are trusted, and what counts as a reason."""
 import os
+import re
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -14,6 +16,56 @@ def git(cwd, *args, data=None, when=None):
         env.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, input=data,
                           env=env).stdout
+
+
+class WhatTheProofsRestOn(unittest.TestCase):
+    """The list has to grow with the build: what a trusted part is built from is trusted too."""
+
+    def setUp(self):
+        self.pats = T.patterns()
+
+    def test_each_crate_below_a_trusted_crate_is_trusted(self):
+        members = {}
+        for manifest in [*T.ROOT.glob("antt/crates/*/Cargo.toml"), *T.ROOT.glob("antt/kernels/*/Cargo.toml")]:
+            data = tomllib.loads(manifest.read_text())
+            needs = {**data.get("dependencies", {}), **data.get("build-dependencies", {})}
+            members[data["package"]["name"]] = (manifest.parent.relative_to(T.ROOT).as_posix() + "/src/lib.rs", needs)
+        image = tomllib.loads((T.ROOT / "rattle/bootstrap/image/Cargo.toml").read_text())["dependencies"]
+        for name in image:
+            if name in members:
+                self.assertTrue(T.trusted(members[name][0], self.pats), f"{name}, which the compiler links")
+        for name, (path, needs) in members.items():
+            if T.trusted(path, self.pats):
+                for need in needs:
+                    if need in members:
+                        self.assertTrue(T.trusted(members[need][0], self.pats), f"{need}, which {name} needs")
+
+    def test_each_library_that_the_logic_imports_is_trusted(self):
+        build = (T.ROOT / "rattle/bazel/BUILD.bazel").read_text()
+        folders = {label.replace(":", "/") for label in re.findall(r'"//([a-z0-9_/-]+(?::[a-z0-9_-]+)?)": "[A-Za-z0-9_.]+"\s*[,}]', build)}
+        self.assertIn("antt/seplogic", folders)
+        self.assertIn("logic/linux/host", folders)  # alone on its line, so no comma follows it
+        for folder in folders:
+            here = T.ROOT / "rattle" / folder
+            if folder.startswith("antt/"):
+                name = folder.split("/")[1]
+                here = next((p for p in (T.ROOT / "antt/port" / name, T.ROOT / "antt/lib" / name) if p.is_dir()), T.ROOT / "antt/lib")
+            self.assertTrue(T.trusted(here.relative_to(T.ROOT).as_posix() + "/src/Lib.antt", self.pats), folder)
+
+    def test_the_program_that_gives_the_verdict_is_trusted(self):
+        # Its exit status is what the build believes (rattle/bazel/antt.bzl), and nothing trusted depends on it.
+        for path in ("antt/crates/antt/src/main.rs", "antt/crates/antt-cli/src/lib.rs", "rattle/BUILD.bazel"):
+            self.assertTrue((T.ROOT / path).is_file(), path)
+            self.assertTrue(T.trusted(path, self.pats), path)
+
+    def test_what_sets_up_the_build_is_trusted(self):
+        for path in ("antt/Cargo.toml", "rattle/bootstrap.sh", "rattle/MODULE.bazel", "rattle/MODULE.bazel.lock",
+                     "rattle/.bazelrc", "rattle/.bazelversion", "rattle/antt/BUILD.bazel",
+                     # None of these is there, and cargo, rustup or bazelisk obeys each one as soon as it is.
+                     "antt/.cargo/config.toml", ".cargo/config.toml", "antt/kernels/proved/.cargo/config", "rust-toolchain",
+                     "antt/rust-toolchain", "antt/crates/rust-toolchain.toml", "rattle/tools/bazel", "rattle/user.bazelrc",
+                     "rattle/.bazeliskrc", "rattle/.bazelignore"):
+            self.assertTrue(T.trusted(path, self.pats), path)
 
 
 class Repo:
@@ -75,11 +127,11 @@ class Paths(unittest.TestCase):
             self.assertFalse(T.trusted(path, PATS), path)
 
     def test_another_case_is_no_way_round(self):
-        for path in ("antt/Kernels/judge/src/lib.rs", "\u017ftack/crypto/src/lib.rs"):
+        for path in ("antt/.Cargo/config.toml", "\u017ftack/crypto/src/lib.rs"):
             self.assertTrue(T.looks_trusted(path, T.patterns()), path)
 
     def test_a_link_with_the_name_of_a_trusted_folder_is_trusted(self):
-        for path in ("antt/kernels", "antt/third_party"):
+        for path in ("antt/.cargo", ".cargo", "antt/kernels", "antt/third_party"):
             self.assertTrue(T.looks_trusted(path, T.patterns()), path)
         self.assertFalse(T.looks_trusted("stack/ui/src/lib.rs", T.patterns()))
 
@@ -120,6 +172,49 @@ class MergeResult(unittest.TestCase):
         repo.write("docs/guide.md", "y\n")
         git(repo.dir, "commit", "-qam", "y")
         self.assertIsNone(T.changed_files("main", "x", cwd=repo.dir))
+
+
+class CheckedCodeIsListed(unittest.TestCase):
+    """What the checker and the compiler are built from is in the real CODEOWNERS."""
+
+    def local_dependencies(self, manifest):
+        """The folders of this repository that a Cargo.toml builds against, without its tests' own (dev) dependencies."""
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        found = set()
+        for table in (data, *data.get("target", {}).values()):
+            for kind in ("dependencies", "build-dependencies"):
+                for name, spec in table.get(kind, {}).items():
+                    if isinstance(spec, dict) and spec.get("workspace"):
+                        spec = self.shared.get(name, {})
+                        folder = T.ROOT / "antt"
+                    else:
+                        folder = manifest.parent
+                    if isinstance(spec, dict) and "path" in spec:
+                        found.add((folder / spec["path"]).resolve())
+        return found
+
+    def test_every_crate_that_the_checker_is_built_from(self):
+        root = T.ROOT.resolve()
+        self.shared = tomllib.loads((root / "antt/Cargo.toml").read_text(encoding="utf-8"))["workspace"]["dependencies"]
+        todo, crates = [root / "antt/crates/antt", root / "antt/crates/antt-core"], set()
+        while todo:
+            crate = todo.pop()
+            if crate not in crates:
+                crates.add(crate)
+                todo += self.local_dependencies(crate / "Cargo.toml")
+        self.assertGreater(len(crates), 10)  # a walk that finds nothing would prove nothing
+        pats = T.patterns()
+        missing = [p for p in sorted(c.relative_to(root).as_posix() for c in crates) if not T.trusted(p + "/src/lib.rs", pats)]
+        self.assertEqual(missing, [], "part of the checker, and not in .github/CODEOWNERS")
+
+    def test_the_build_files_and_the_crates_beside_tls(self):
+        pats = T.patterns()
+        for path in ("antt/Cargo.toml", "rattle/antt/BUILD.bazel", "rattle/bootstrap.sh", "rattle/BUILD.bazel", "rattle/MODULE.bazel",
+                     "rattle/MODULE.bazel.lock", "rattle/REPO.bazel", "rattle/.bazelrc", "rattle/.bazelversion",
+                     "x86-model/lake-manifest.json", "stack/x509/src/lib.rs", "stack/https/src/lib.rs", "stack/http3/src/lib.rs"):
+            with self.subTest(path):
+                self.assertTrue((T.ROOT / path).is_file(), "gone: say here what took its place")
+                self.assertTrue(T.trusted(path, pats), "not in .github/CODEOWNERS")
 
 
 class Teams(unittest.TestCase):

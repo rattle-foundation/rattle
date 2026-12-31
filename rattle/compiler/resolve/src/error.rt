@@ -194,6 +194,7 @@ pub enum ForeignError {
     AssumedOutsideUnsafe,
     InvalidMarker,
     CannotCross,
+    WideResult,
     Variadic,
     UnknownLibrary,
     MisplacedRawLibrary,
@@ -541,6 +542,8 @@ impl ForeignError {
             ForeignError::InvalidMarker =>
                 "a foreign type can only be declared `Drop`, `Send` and `Sync`, once each",
             ForeignError::CannotCross => "foreign code can't take or return this type",
+            ForeignError::WideResult =>
+                "a `\"win64\"` function can't return a 128-bit integer yet: pass a `*mut` for it, or return it in a struct",
             ForeignError::Variadic =>
                 "`...` can end only the parameters of an import in an `unsafe extern \"C\"` or `\"win64\"` block, after another parameter, and the import can't be `safe`",
             ForeignError::UnknownLibrary =>

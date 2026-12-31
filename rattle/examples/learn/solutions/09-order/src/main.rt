@@ -8,6 +8,7 @@ fn order(readings: &mut [u32], low: usize, high: usize)
     requires { high < length readings.old }
     ensures same { Perm readings.new readings.old }
     ensures ordered { (a b : ℕ) → get_elem? readings.new low ≡ Some a → get_elem? readings.new high ≡ Some b → a ≤ b }
+    ensures others { (i : ℕ) → i ≢ low → i ≢ high → get_elem? readings.new i ≡ get_elem? readings.old i }
 {
     if readings[low] > readings[high] {
         readings.swap(low, high);
@@ -21,6 +22,7 @@ fn swap_ends(readings: &mut [u32])
     ensures same { Perm readings.new readings.old }
     ensures first { get_elem? readings.new 0 ≡ get_elem? readings.old (length readings.old - 1) }
     ensures last { get_elem? readings.new (length readings.old - 1) ≡ get_elem? readings.old 0 }
+    ensures middle { (i : ℕ) → i ≢ 0 → i ≢ length readings.old - 1 → get_elem? readings.new i ≡ get_elem? readings.old i }
 {
     let last = readings.len() - 1;
     readings.swap(0, last);

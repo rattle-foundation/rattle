@@ -87,6 +87,26 @@ impl<I: Iterator<Item = u16>> Iterator for DecodeUtf16<I> {
         let code = 0x1_0000 + (first - HIGH) as u32 * 0x400 + (second - LOW) as u32;
         Some(Ok(unsafe { char::from_u32_unchecked(code) }))
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (low, high) = self.units.size_hint();
+        // A unit that was read ahead is an item of its own, unless it is a high surrogate that a unit may still follow.
+        let (kept_low, kept_high) = match self.unread {
+            None => (0usize, 0usize),
+            Some(unit) => {
+                if !is_high(unit) || high == Some(0) {
+                    (1, 1)
+                } else {
+                    (0, 1)
+                }
+            }
+        };
+        let high = match high {
+            Some(high) => high.checked_add(kept_high),
+            None => None,
+        };
+        (low.div_ceil(2).saturating_add(kept_low), high)
+    }
 }
 
 impl<I: Iterator<Item = u16>> DecodeUtf16<I> {

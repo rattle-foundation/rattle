@@ -34,9 +34,9 @@ use ui_primitives::{switch::Switch, Key};
 
 let mut wifi = Switch::new(false);
 wifi.key(Key::Space);               // on
-let view = wifi.view("Wi-Fi")?;     // <button role="switch" aria-checked="true" data-state="on">Wi-Fi</button>
+let view = wifi.view("Wi-Fi")?;     // <button data-part="switch" type="button" role="switch" aria-checked="true" data-state="on">Wi-Fi</button>
 ```
 
 ## Tests
 
-`stack/test.sh ui-primitives` runs them. Each component's tests read its view through `ui::a11y::tree` and `focus_order`, the tree and Tab order a screen reader and keyboard get. The dialog test checks that Tab and Shift+Tab go round inside it, that focus outside is pulled in, and that Escape returns focus to the opener and takes the dialog out of the tree. `stack/controls.py ui-primitives` breaks each behaviour on purpose and checks that exactly its test fails.
+`stack/test.sh ui-primitives` runs them. Each component's tests read its view through `ui::a11y::tree`, the tree a screen reader gets. The tests of the dialog, select, slider and tabs also check `ui::a11y::focus_order`, the Tab order the keyboard gets. The dialog test checks that Tab and Shift+Tab go round inside it, that focus outside is pulled in, and that Escape returns focus to the opener and takes the dialog out of the tree. `stack/controls.py ui-primitives` breaks each behaviour on purpose and checks that exactly its test fails.

@@ -57,6 +57,20 @@ mod sys {
 
         unsafe extern "C" {
             fn poll(fds: *mut PollFd, count: Count, timeout_ms: i32) -> i32;
+            /// Where the C library of a Mac keeps this thread's `errno`.
+            #[cfg(target_vendor = "apple")]
+            fn __error() -> *const i32;
+        }
+
+        /// The error of the call that just failed. Not `io::Error::last_os_error` on a Mac: Rattle's standard library
+        /// does not have it there.
+        fn last_error() -> io::Error {
+            #[cfg(target_vendor = "apple")]
+            // SAFETY: the address is that of this thread's `errno`, which lives as long as the thread.
+            let error = io::Error::from_raw_os_error(unsafe { *__error() });
+            #[cfg(not(target_vendor = "apple"))]
+            let error = io::Error::last_os_error();
+            error
         }
 
         /// Waits until one of `fds` is ready or `timeout_ms` passes (-1: no
@@ -68,7 +82,7 @@ mod sys {
             // `revents` it writes, and nothing else; it keeps no pointer.
             let result = unsafe { poll(fds.as_mut_ptr(), count, timeout_ms) };
             if result < 0 {
-                let error = io::Error::last_os_error();
+                let error = last_error();
                 if error.kind() != io::ErrorKind::Interrupted {
                     return Err(error);
                 }

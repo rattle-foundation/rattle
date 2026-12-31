@@ -1892,3 +1892,73 @@ fn a_block_with_no_tuple_is_refused_for_the_reason_that_holds_where_it_holds() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
+
+/// A block of two functions of `columns` arguments that no choice of an argument for each serves: `f` calls `g` with its parts
+/// in `orders` orders, and once with only the last argument a part; `g` calls `f` back with only the first.
+fn crossed(columns: usize, orders: usize) -> String {
+    let signature = "ℕ → ".repeat(columns) + "ℕ";
+    let all = |of: &dyn Fn(usize) -> String| (0..columns).map(of).collect::<Vec<_>>().join(" ");
+    let parts = all(&|i| format!("(suc x{i})"));
+    let grown = |i: usize| format!("(suc (suc x{i}))");
+    let mut calls: Vec<String> = (0..orders)
+        .map(|n| all(&|i| format!("x{}", (i + n) % columns)))
+        .collect();
+    calls.push(all(&|i| {
+        if i + 1 < columns {
+            grown(i)
+        } else {
+            format!("x{i}")
+        }
+    }));
+    let body = (calls.iter()).rfold("zero".to_owned(), |rest, call| {
+        format!("(plus (g {call}) {rest})")
+    });
+    let back = all(&|i| if i == 0 { "x0".to_owned() } else { grown(i) });
+    let zeros = |name: &str| {
+        (0..columns)
+            .map(|n| {
+                let pats = all(&|i| match i.cmp(&n) {
+                    std::cmp::Ordering::Less => format!("(suc x{i})"),
+                    std::cmp::Ordering::Equal => "zero".to_owned(),
+                    std::cmp::Ordering::Greater => format!("x{i}"),
+                });
+                format!("  {name} {pats} = zero\n")
+            })
+            .collect::<String>()
+    };
+    format!(
+        "abbrev mutual\n  f : {signature}\n{}  f {parts} = {body}\n  g : {signature}\n{}  g {parts} = f {back}",
+        zeros("f"),
+        zeros("g")
+    )
+}
+
+/// The steps that the refusal of that block tells.
+fn told_of_the_refusal(columns: usize, orders: usize) -> usize {
+    let mut p = Program::new();
+    let serve: Serve = Rc::new(rec::serve);
+    let mut compile = |m: &mut Model, f: &Function<M>| {
+        tree::compile(m, f).map_err(|_| "a function before the block is not admitted".to_owned())
+    };
+    p.compile_block = Some(Rc::new(|m, block| {
+        tree::compile_block(m, block).map_err(|ended| match ended {
+            Ended::Refused(failed) => failed.into_parts().0.name().to_owned(),
+            Ended::Stopped(_) => "a stop".to_owned(),
+        })
+    }));
+    let text = format!("{BLOCKS_OVER}{}", crossed(columns, orders));
+    let ended = p.read(&text, &serve, &mut compile);
+    assert_eq!(ended, Err("NoChoiceServes".to_owned()));
+    p.m.told
+}
+
+/// 11.9.2, 3: the search for a smallest set of calls that no choice serves tells its steps: by the square of the calls, and
+/// by the columns that each look through the calls compares.
+#[test]
+fn the_search_for_the_calls_that_no_choice_serves_tells_its_steps() {
+    let (calls, columns) = (told_of_the_refusal(2, 64), told_of_the_refusal(24, 2));
+    assert!(calls >= MANY_CALLS, "{calls}");
+    assert!(columns >= MANY_COLUMNS, "{columns}");
+}
+const MANY_CALLS: usize = 12_000;
+const MANY_COLUMNS: usize = 3_000;

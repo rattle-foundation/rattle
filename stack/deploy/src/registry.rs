@@ -283,3 +283,18 @@ pub fn ocir_json(r: &Registry, compartment_id: &str) -> Result<String, RegistryE
         repo = r.repository,
     ))
 }
+
+impl std::fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RegistryError::BadAccount(_) => f.write_str("the account or registry name is not valid"),
+            RegistryError::BadAcrName(_) => f.write_str("the Azure registry name is not valid"),
+            RegistryError::BadRegion(_) => f.write_str("the region is not a region name"),
+            RegistryError::BadRepository(_) => f.write_str("the repository path is not valid"),
+            RegistryError::BadTag(_) => f.write_str("the image tag is not valid"),
+            RegistryError::BadCompartmentId(_) => f.write_str("the OCI compartment id is not valid"),
+        }
+    }
+}
+
+impl std::error::Error for RegistryError {}

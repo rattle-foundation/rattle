@@ -46,4 +46,10 @@ error: a fence can't be `Relaxed`
 21 |     compiler_fence(Relaxed);
    |                    ^^^^^^^
 
-found 8 errors
+error: this orders a load, which can't release; use `Acquire` or `SeqCst`
+  --> orderings.rt:36:37
+   |
+36 |     let _ = flag.try_update(AcqRel, Release, |old| Some(!old));
+   |                                     ^^^^^^^
+
+found 9 errors

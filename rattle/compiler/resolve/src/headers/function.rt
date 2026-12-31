@@ -249,6 +249,10 @@ fn check_foreign(items: &Items, item: &Item, written: Function<'_>) -> Outcome<(
     match foreign::check(items, item) {
         Ok(()) => Ok(()),
         Err(foreign::Refusal::Generic) => Err((span, Error::Foreign(ForeignError::GenericImport))),
+        Err(refusal @ foreign::Refusal::WideResult) => Err((
+            refused_type(written, refusal).unwrap_or(span),
+            Error::Foreign(ForeignError::WideResult),
+        )),
         Err(refusal) => Err((
             refused_type(written, refusal).unwrap_or(span),
             Error::Foreign(ForeignError::CannotCross),

@@ -120,12 +120,23 @@ impl Site {
         Site { router, ctx, path, secure }
     }
 
+    /// Stops the program, which lets go of the file, and leaves the file there.
+    fn stop(mut self) -> PathBuf {
+        // (with no path, dropping the site deletes nothing)
+        std::mem::take(&mut self.path)
+    }
+
     /// Stops the program and starts it again on the same file.
     fn restart(self) -> Site {
-        let next = Site::open(self.path.clone(), self.secure, MAX_USERS, MAX_NOTES);
-        // Not dropped: that would delete the file the new site is using.
-        std::mem::forget(self);
-        next
+        let secure = self.secure;
+        Site::open(self.stop(), secure, MAX_USERS, MAX_NOTES)
+    }
+
+    /// The file as it is now, opened as a copy: the running site has the file itself open.
+    fn snapshot(&self) -> db::store::Database {
+        let copy = self.path.with_extension("copy");
+        std::fs::copy(&self.path, &copy).unwrap();
+        db::store::Database::open(&copy).unwrap()
     }
 
     fn ask(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
@@ -210,7 +221,7 @@ fn a_person_signs_up_and_keeps_notes_through_the_api() {
 fn a_password_is_stored_only_as_auths_hash() {
     let site = Site::new();
     site.sign_up("ana");
-    let mut file = db::store::Database::open(&site.path).unwrap();
+    let mut file = site.snapshot();
     let rows = file.execute("SELECT hash FROM users WHERE name = ?", &[Value::Text("ana".into())]).unwrap().rows;
     let [row] = rows.as_slice() else { panic!("{rows:?}") };
     let [Value::Text(stored)] = row.as_slice() else { panic!("{row:?}") };
@@ -368,23 +379,26 @@ fn a_forged_wrong_or_expired_cookie_is_no_session() {
 fn a_stored_hash_that_auth_cannot_read_signs_nobody_in() {
     let site = Site::new();
     site.sign_up("ana");
-    let mut file = db::store::Database::open(&site.path).unwrap();
+    let path = site.stop();
     for hash in ["", "plain text", "$pbkdf2-sha256$i=10000$AAAA$AAAA"] {
+        let mut file = db::store::Database::open(&path).unwrap();
         file.execute("UPDATE users SET hash = ? WHERE name = ?", &[Value::Text(hash.into()), Value::Text("ana".into())]).unwrap();
-        let site = Site::open(site.path.clone(), false, MAX_USERS, MAX_NOTES);
+        drop(file);
+        let site = Site::open(path.clone(), false, MAX_USERS, MAX_NOTES);
         for password in ["correct horse", hash, ""] {
             let body = format!(r#"{{"name": "ana", "password": "{password}"}}"#);
             assert_eq!(site.ask("POST", "/api/login", &[], &body).status, 401, "{hash:?} {password:?}");
         }
-        std::mem::forget(site);
+        site.stop();
     }
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn the_database_ends_a_session_that_a_good_cookie_still_names() {
     let site = Site::new();
     let cookie = site.sign_up("ana");
-    let rows = db::store::Database::open(&site.path).unwrap().execute("SELECT sid FROM sessions", &[]).unwrap().rows;
+    let rows = site.snapshot().execute("SELECT sid FROM sessions", &[]).unwrap().rows;
     let [row] = rows.as_slice() else { panic!("{rows:?}") };
     let [Value::Text(sid)] = row.as_slice() else { panic!("{row:?}") };
     // A week and a second later, a cookie signed just now for the old session id is
@@ -395,7 +409,7 @@ fn the_database_ends_a_session_that_a_good_cookie_still_names() {
     assert_eq!(site.get("/api/notes", &cookie).status, 401);
     // A new sign in is a new session, and removes the old rows.
     assert_eq!(site.ask("POST", "/api/login", &[], r#"{"name": "ana", "password": "correct horse"}"#).status, 200);
-    let rows = db::store::Database::open(&site.path).unwrap().execute("SELECT sid FROM sessions", &[]).unwrap().rows;
+    let rows = site.snapshot().execute("SELECT sid FROM sessions", &[]).unwrap().rows;
     assert_eq!(rows.len(), 1);
 }
 
@@ -403,9 +417,11 @@ fn the_database_ends_a_session_that_a_good_cookie_still_names() {
 fn a_session_the_database_forgot_is_no_session_even_with_a_good_cookie() {
     let site = Site::new();
     let cookie = site.sign_up("ana");
-    let mut file = db::store::Database::open(&site.path).unwrap();
+    let path = site.stop();
+    let mut file = db::store::Database::open(&path).unwrap();
     file.execute("DELETE FROM sessions WHERE user_id = ?", &[Value::Int(1)]).unwrap();
-    let site = site.restart();
+    drop(file);
+    let site = Site::open(path, false, MAX_USERS, MAX_NOTES);
     assert_eq!(site.get("/api/notes", &cookie).status, 401);
 }
 
@@ -609,7 +625,7 @@ fn a_database_that_fails_is_a_500_and_changes_nothing() {
     let cookie = site.sign_up("ana");
     // A folder where the commit writes its new copy makes every commit fail.
     let mut blocker = site.path.clone().into_os_string();
-    blocker.push(".partial");
+    blocker.push(".rattle-partial");
     std::fs::create_dir(&blocker).unwrap();
     let failed = site.send("POST", "/api/notes", &cookie, r#"{"text": "lost"}"#);
     let signup = site.ask("POST", "/api/signup", &[], r#"{"name": "bob", "password": "correct horse"}"#);
@@ -619,6 +635,39 @@ fn a_database_that_fails_is_a_500_and_changes_nothing() {
     // The failure left no half-made account and no open transaction: the same calls work now.
     assert_eq!(site.sign_up("bob").is_empty(), false);
     assert_eq!(site.add(&cookie, "kept"), 1);
+}
+
+/// Why the database failed is for whoever runs the app and not for the client: it goes to standard error. Where nobody
+/// can write that (the disk with the log is full too), the line is lost and the app goes on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failure_is_explained_in_the_log_and_a_full_log_stops_nothing() {
+    const CHILD: &str = "NOTES_FAILING_DATABASE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let site = Site::new();
+        let cookie = site.sign_up("ana");
+        let mut blocker = site.path.clone().into_os_string();
+        blocker.push(".rattle-partial");
+        std::fs::create_dir(&blocker).unwrap();
+        let failed = site.send("POST", "/api/notes", &cookie, r#"{"text": "lost"}"#);
+        std::fs::remove_dir(&blocker).unwrap();
+        assert_eq!((failed.status, failed.body.as_str()), (500, "the database failed"));
+        assert_eq!(site.add(&cookie, "kept"), 1);
+        println!("went on");
+        return;
+    }
+    let run = |log: &str| {
+        let mut child = std::process::Command::new("sh");
+        child.args(["-c", &format!("exec \"$@\" {log}"), "sh"]).arg(std::env::current_exe().unwrap());
+        child.args(["--exact", "--nocapture", "tests::a_failure_is_explained_in_the_log_and_a_full_log_stops_nothing"]);
+        let out = child.env(CHILD, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("went on"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let log = run("");
+    assert!(log.contains("notes: the database failed: ") && log.contains("os error"), "{log:?}");
+    run("2>/dev/full");
 }
 
 /// A scan by line of the app's own sources for what can panic on request data.
@@ -1030,7 +1079,7 @@ fn the_command_line_is_an_address_and_optionally_tls_with_two_files() {
 fn certificate(dir: &std::path::Path) -> https::Tls {
     std::fs::create_dir_all(dir).unwrap();
     let made = std::process::Command::new("openssl")
-        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "key.pem", "-out", "chain.pem"])
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-pkeyopt", "ec_param_enc:named_curve", "-nodes", "-keyout", "key.pem", "-out", "chain.pem"])
         .args(["-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"])
         .current_dir(dir)
         .output()
@@ -1195,4 +1244,46 @@ fn a_password_too_long_to_be_one_costs_the_table_nothing() {
         assert_eq!(site.ask("POST", "/api/login", &[], &login("ana", &long)).status, 401);
     }
     assert_eq!(site.ctx.throttle.tracked(), 0);
+}
+
+#[test]
+fn the_app_stops_when_it_is_asked_to() {
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("notes-stop-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config = Config::new(keys(&KEY), false);
+    config.iterations = auth::password::MIN_ITERATIONS;
+    let store = Store::open(&dir.join("stop.db"), MAX_USERS, MAX_NOTES).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (ask, asked) = std::sync::mpsc::channel::<()>();
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let wait = move || asked.recv().map_err(std::io::Error::other);
+        ended.send(crate::serve_until(listener, None, config, store, wait).map_err(|why| why.to_string()))
+    });
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    stream.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    ask.send(()).unwrap();
+    assert_eq!(end.recv_timeout(std::time::Duration::from_secs(30)).expect("the app did not stop"), Ok(()));
+    assert!(std::net::TcpStream::connect(address).is_err(), "it still listens");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session ends at its `expires`, as the field says: from that second on it names nobody.
+#[test]
+fn a_session_names_its_account_until_the_second_it_ends() {
+    let path = std::env::temp_dir().join(format!("notes-session-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let store = Store::open(&path, MAX_USERS, MAX_NOTES).unwrap();
+    store.add_session("abc", 7, 1000).unwrap();
+    assert_eq!(store.session_user("abc", 999).ok(), Some(Some(7)));
+    assert_eq!(store.session_user("abc", 1000).ok(), Some(None));
+    // Another id, and one that would end the string in SQL, name nobody.
+    assert_eq!(store.session_user("abd", 999).ok(), Some(None));
+    assert_eq!(store.session_user("' OR '1'='1", 999).ok(), Some(None));
+    assert!(store.session_user("abc", u64::MAX).is_err());
 }

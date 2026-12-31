@@ -50,6 +50,7 @@ Modules, in dependency order. Those that follow Lean's core library keep its nam
 - `WellFounded` — `Acc`, `WellFounded`, recursion by `fix` with `fix-eq`, strong induction on ℕ, `measure`, the lexicographic orders.
 - `Algebra` — the records `Group`, `GroupHom`, `GroupIso` (a carrier is a set), and `loop_group`. The child `Int` has `ℤ+_group`, and `Ring` has `CommRing`, `RingHom` and `IsUnit`.
 - `Binary` — numerals in bijective base 2, the path `ℕ≡Bin`, addition and its laws carried along it, and the addition on the digits `◌+ᶠ◌`. After agda/cubical's `Cubical.Data.BinNat.BinNat`.
+- [`Lrat`](src/Lrat.antt) checks ordered RUP additions and deletions. `sound db proof refl` refutes a CNF by reduction. [Examples](src/Lrat/Examples.antt) include a ten-clause chain and invalid hints. [Measurements](../bench/lrat/README.md) cover 8 to 256 bits. The child `Decide` decides equality of two Boolean functions of any number of inputs.
 - `Circle` — `S¹` and `ΩS¹`. The child `LoopSpace` has the cover `Helix`, `winding`, `int_loop`, `ΩS¹≃ℤ` and the isomorphism of groups `ΩS¹-GroupIso-ℤ`.
   The child `Winding` has the goldens: ten winding numbers by `refl`, pinned in `Winding.nf`. `bench/winding.sh` measures longer loops.
 - `Torus` — `T² ≃ S¹ × S¹`, both round trips by `refl` case by case, and two goldens.
@@ -169,6 +170,7 @@ They are carried by the structure identity principle (`Sip`, above), and not pro
 - `Compare`: `is_eq`, `is_lt` and `is_le`, a comparison's answer as a boolean.
 - `Bool`: the tests `leb`, `ltb` and `eqb` into `std`'s `Bool`, what their answers mean, and `all_below`, for a fact about each number under a numeral.
 - `Bits`: the laws of `bit_and`, `bit_or`, `bit_xor` and `log2`, with `bit_not` and `test_bit`, and the sets `bit_laws` (into arithmetic) and `digit_laws` (digit by digit).
+- [`BitEq`](native/src/BitEq.antt) proves equations of `bit_and`, `bit_or` and `bit_xor` on any words; the rows of the truth table double with each distinct one. Import `atom, by_bits` from `native.BitEq` and use `by_bits (reify atom) refl`. For words below `2 ^ w`, `by_bits_below w (reify atom) omega refl` also reads the complement `2 ^ w - 1 - x`. It applies `std.Lrat.Decide` to an arbitrary digit.
 - `List`: `std`'s list functions that count (`length`, `take`, `drop`, `get_or`, `get_elem?`, `set`, `replicate`) over the native ℕ, their laws, the sets `lengths` and `elements`, and that each is `std`'s across `from_ℕ`.
 - `Gcd`: `gcd` by Euclid's algorithm, `Coprime`, and Gauss's lemma.
 - `Int`: ℤ, the sealed set quotient of ℕ × ℕ, as an ordered ring with Euclid's division and divisibility. Its views are `cases` (`of_nat` or `neg_succ`), `induction` and `succ_equiv_ind`, and `completion` is its universal property as a group.

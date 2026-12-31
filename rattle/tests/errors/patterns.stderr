@@ -100,7 +100,7 @@ note: the value is at patterns.rt:105:9
 105 |     let [first, _] = array;
     |         ^^^^^^^^^^
 
-error: this pattern may not match
+error[refutable-pattern]: this pattern may not match
    --> patterns.rt:110:5
     |
 110 |     Some(number) = value;

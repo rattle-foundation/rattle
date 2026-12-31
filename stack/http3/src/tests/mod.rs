@@ -37,3 +37,15 @@ impl Numbers {
         (0..len).map(|_| self.next() as u8).collect()
     }
 }
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::error::ErrorCode(0x105)), "HTTP/3 error code 0x105");
+}

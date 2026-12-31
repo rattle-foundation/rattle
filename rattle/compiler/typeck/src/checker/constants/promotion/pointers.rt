@@ -158,7 +158,7 @@ impl Checker<'_> {
             | ExprKind::Reserve(it)
             | ExprKind::Subslice(it, _) => parts.push(it),
             ExprKind::Call(_, arguments) => {
-                if self.makes_pointer(expr) || self.has_lifetime(self.cx.ty(expr)) {
+                if self.makes_pointer(expr) || self.has_lifetime(&[self.cx.ty(expr)]) {
                     parts.extend_from_slice(self.cx.exprs(arguments));
                 }
             }

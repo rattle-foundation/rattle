@@ -576,6 +576,28 @@ mod tests {
     }
 
     #[test]
+    fn a_schema_migrations_table_of_another_kind_is_named_as_such() {
+        let fake = Fake::start(|p| {
+            p.trust_login();
+            p.takes_the_advisory_lock();
+            assert!(p.query().0.starts_with("CREATE TABLE IF NOT EXISTS schema_migrations"));
+            p.answer(&[], &[], "CREATE TABLE", b'I');
+            p.finds_its_table("schema_migrations", b'I');
+            assert!(p.query().0.starts_with("SELECT version, name, sql_sha256 FROM "));
+            let mut answer = err_frame("42703", "column \"sql_sha256\" does not exist");
+            answer.extend(ready(b'I'));
+            p.send(&answer);
+            p.gives_the_advisory_lock_back();
+            assert_eq!(p.msg().0, b'X');
+        });
+        let mut conn = connect(&fake);
+        let error = migrate(&mut conn, &[]).unwrap_err();
+        assert!(matches!(error, Error::BadRequest(why) if why.contains("`migrate` crate")), "{error}");
+        drop(conn);
+        fake.finish();
+    }
+
+    #[test]
     fn refuses_when_an_applied_migrations_sql_changed() {
         let sql1 = "CREATE TABLE users (id BIGINT PRIMARY KEY)";
         let changed = "CREATE TABLE users (id BIGINT PRIMARY KEY, name TEXT)";

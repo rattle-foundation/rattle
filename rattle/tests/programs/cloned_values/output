@@ -1,0 +1,4 @@
+same: true
+[null, -7, "seven", [[], 8]]
+{ a: none b: some 3 c: { } }
+((. 1 .) 2 .)

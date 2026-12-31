@@ -1,0 +1,14 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use
+    List, Some, [], ◌∷◌, ◌≡◌, ◌+◌, cond, eqb, ℕ
+from native.List use get_elem?
+
+-- There is such a square, and it holds a `.` (46).
+abbrev pub free : ℕ → List ℕ → Type 0
+free square board = get_elem? board square ≡ Some 46
+
+abbrev pub empties : List ℕ → ℕ
+empties [] = 0
+empties (s ∷ rest) = cond (eqb s 46) 1 0 + empties rest

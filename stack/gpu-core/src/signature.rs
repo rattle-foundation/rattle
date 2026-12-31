@@ -92,11 +92,13 @@ pub fn check(declared: &[Param], arguments: &[Arg]) -> Result<(), ArgError> {
 }
 
 /// The parameters of the entry of this name, in order. `None` if the module has no such entry, or declares a
-/// parameter that isn't one number, such as an array, or has preprocessor lines or a quote inside a
-/// string, either of which can hide from this reading what the driver compiles.
+/// parameter that isn't one number, such as an array, or can't be read for certain. That is one with preprocessor
+/// lines, a quote inside a string or a string with no closing quote on its line, each of which can hide from this
+/// reading what the driver compiles, and one that doesn't begin with a version from 1.4 on: before that, a kernel
+/// declares its parameters in its body.
 pub fn kernel_parameters(ptx: &str, kernel: &str) -> Option<Vec<Param>> {
     let text = code_only(ptx)?;
-    if text.lines().any(|line| line.trim_start().starts_with('#')) {
+    if !has_parameter_lists(&text) || text.lines().any(|line| line.trim_start().starts_with('#')) {
         return None;
     }
     let mut rest = text.as_str();
@@ -119,9 +121,20 @@ pub fn kernel_parameters(ptx: &str, kernel: &str) -> Option<Vec<Param>> {
     }
 }
 
-/// One `.param .TYPE NAME`.
+/// Whether the module begins with the version of a PTX that has a kernel's parameters in a list after its name: 1.4,
+/// 1.5 or any from 2.0 on.
+fn has_parameter_lists(text: &str) -> bool {
+    let version = text.trim_start().strip_prefix(".version").and_then(|rest| rest.split_whitespace().next());
+    match version.and_then(|version| version.split_once('.')) {
+        Some(("1", minor)) => minor == "4" || minor == "5",
+        Some((major, minor)) => major.parse::<u32>().is_ok_and(|major| major > 1) && minor.parse::<u32>().is_ok(),
+        None => false,
+    }
+}
+
+/// One `.param .TYPE NAME`. `NAME[N]` is an array, and `NAME<N>` is short for N parameters.
 fn parameter(declaration: &str) -> Option<Param> {
-    if declaration.contains('[') {
+    if declaration.contains(['[', '<']) {
         return None;
     }
     let mut words = declaration.split_whitespace();
@@ -141,8 +154,8 @@ fn parameter(declaration: &str) -> Option<Param> {
 
 /// The text of a module without its comments, and with each string empty. PTX has the comments of C; a
 /// string, such as a file's name in `.file`, holds whatever its author likes, and is no declaration.
-/// `None` for a `\"` in a string: whether the driver ends the string there isn't known here, and
-/// each reading hides other text.
+/// `None` for a `\"` in a string, and for a string with no closing quote on its line: whether the driver
+/// ends the string there isn't known here, and each reading hides other text.
 fn code_only(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -155,17 +168,17 @@ fn code_only(text: &str) -> Option<String> {
             rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
             out.push(' ');
         } else if let Some(string) = rest.strip_prefix('"') {
-            // It ends at the next quote that no `\` escapes, or with its line.
+            // It ends at the next quote that no `\` escapes, and that has to come before the end of its line.
             let mut escaped = false;
             let end = string.find(|c| {
                 let ends = c == '\n' || (c == '"' && !escaped);
                 escaped = c == '\\' && !escaped;
                 ends
-            });
-            if string[..end.unwrap_or(string.len())].contains("\\\"") {
+            })?;
+            rest = string[end..].strip_prefix('"')?;
+            if string[..end].contains("\\\"") {
                 return None;
             }
-            rest = end.map_or("", |end| string[end..].strip_prefix('"').unwrap_or(&string[end..]));
             out.push_str("\"\"");
         } else {
             out.push('/');

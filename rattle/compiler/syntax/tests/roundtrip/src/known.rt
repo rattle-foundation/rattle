@@ -101,6 +101,7 @@ const UNPARSED: &[(&str, &str)] = &[
     ("tests/errors/dialect/raw_names.rs", "a test of an error"),
     ("tests/errors/missing/unions.rs", "a test of an error"),
     ("tests/errors/modules/contract_words.rt", "a test of an error"),
+    ("tests/errors/reference/macro_as_field.rt", "a macro invocation cannot stand for a struct field"),
     ("tests/errors/syntax.rt", "a test of an error"),
     ("tests/errors/syntax_places.rt", "a test of an error"),
     ("tests/errors/syntax_places_items.rt", "a test of an error"),

@@ -3,7 +3,7 @@
 //! raw is handed over by a `101` as it is, and gets no answer in HTTP when it is turned away. The transport here is a small greeting (the
 //! client sends `HELLO`, the server answers `WELCOME`), so that a connection can be left half set up.
 
-use super::{read_answer, router, heavy};
+use super::{read_answer, router, heavy, undated};
 use crate::{Call, Handler, Handshakes, Plain, PlainStream, Report, Server, Stopper, Transport, HANDSHAKE_TIMEOUT, MAX_CONNECTIONS, MAX_HANDSHAKES, TIMEOUT};
 use http::response::{Response, Wire};
 use http::router::Router;
@@ -210,7 +210,7 @@ fn an_answer_that_stops_short_is_cut_by_the_transport_and_a_whole_one_is_not() {
     let ask = |path: &str, version: &str| {
         let mut stream = welcomed(address);
         stream.write_all(format!("GET {path} HTTP/{version}\r\nHost: a\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
-        let answer = String::from_utf8(until_closed(&mut stream)).unwrap();
+        let answer = undated(&String::from_utf8(until_closed(&mut stream)).unwrap());
         answer.split_once("\r\n\r\n").unwrap().1.to_string()
     };
     // An HTTP/1.0 body ends with the connection, so nothing but the transport can say that it is cut.
@@ -279,7 +279,7 @@ fn a_connection_that_fails_to_set_up_is_closed_unanswered_counted_and_leaves_its
     // the server serves on, and nothing is left counted as being set up
     let mut stream = welcomed(running.address);
     stream.write_all(b"GET /hi HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n").unwrap();
-    assert!(String::from_utf8(until_closed(&mut stream)).unwrap().ends_with("\r\n\r\nhi"));
+    assert!(undated(&String::from_utf8(until_closed(&mut stream)).unwrap()).ends_with("\r\n\r\nhi"));
     assert_eq!(running.stopper.handshakes(), Handshakes { failed: 3, refused: 0 });
     drop(stream);
     assert_eq!(stop(running), Report { cut_off: 0, woken: true });
@@ -386,7 +386,7 @@ fn a_stop_lets_a_connection_that_was_set_up_finish_its_request() {
         std::thread::yield_now();
     }
     release.send(()).unwrap();
-    let answer = String::from_utf8(until_closed(&mut stream)).unwrap();
+    let answer = undated(&String::from_utf8(until_closed(&mut stream)).unwrap());
     assert!(answer.starts_with("HTTP/1.1 200 ") && answer.ends_with("slow"), "{answer}");
     assert_eq!(stopped.join().unwrap(), Report { cut_off: 0, woken: true });
     served.join().unwrap().unwrap();
@@ -594,7 +594,7 @@ fn a_transport_says_its_last_word_after_a_whole_answer_and_not_after_one_that_wa
         // fewer bytes than were promised
         (all, "GET /short HTTP/1.1", "\r\n\r\nonetwo"),
         // a client that stops reading inside the head
-        (20, "GET /whole HTTP/1.0", "HTTP/1.1 200 OK\r\nCon"),
+        (20, "GET /whole HTTP/1.0", "HTTP/1.1 200 OK\r\nDat"),
     ];
     for (room, request, end) in cases {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -604,7 +604,7 @@ fn a_transport_says_its_last_word_after_a_whole_answer_and_not_after_one_that_wa
         let served = std::thread::spawn(move || server.serve(routes()));
         let mut stream = connect(address);
         stream.write_all(format!("{request}\r\nHost: a\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
-        let heard = String::from_utf8(until_closed(&mut stream)).unwrap();
+        let heard = undated(&String::from_utf8(until_closed(&mut stream)).unwrap());
         assert!(heard.ends_with(end), "{request}, room for {room}: {heard:?}");
         drop(stream);
         stopper.stop(LONG);

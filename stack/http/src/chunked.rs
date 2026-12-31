@@ -212,6 +212,18 @@ fn is_token_byte(b: u8) -> bool {
 }
 // END chunked/src/chunked.rt
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Malformed => f.write_str("not a chunked body"),
+            Error::BodyTooLarge => f.write_str("the body is over the limit"),
+            Error::LineTooLong => f.write_str("a size line or the trailers are over the limit"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 #[cfg(test)]
 mod proved {
     /// `chunked.rt` without what rustc can't read: its header (the dialect line and the `//!` comment), `#[total]`,

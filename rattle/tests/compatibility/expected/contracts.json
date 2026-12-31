@@ -1,0 +1,38 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "contracts": {
+   "contracts": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "halves",
+    "larger",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "whole"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`contracts`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "9 40\n"
+ },
+ "reject0": "refused",
+ "reject1": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "9 40\n"
+ },
+ "source": "c1301bcbadc5d7068de9f35297af65faf38d8b02d197e04f67ee1e29b508557d"
+}

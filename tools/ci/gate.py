@@ -27,6 +27,13 @@ PASSED = "success"
 FINE_WHEN_NOT_REQUIRED = {"success", "skipped"}
 KNOWN = {"success", "failure", "cancelled", "skipped"}
 
+# The jobs that a run on BuildBuddy (tools/ci/remote.py, job `rattle-remote`) stands in for: the shards of tests and proofs, not the
+# compiler. They may be skipped, and only then, when that run says `pass` and its own result is success. The run itself is never
+# required, and a failed, cancelled or unavailable one is no problem of its own: then these jobs run (their `if:` says so) and
+# must pass like any required job.
+REMOTE = "rattle-remote"
+COVERED = ("rattle-tests", "rattle-proofs")
+
 # Every key of the plan that a job of ci.yml reads, and the sub-keys of the ones that are objects. A plan that lacks one comes
 # from a planner older or newer than this gate; "nothing is required" would be a guess, so it is red (test_plan keeps this
 # list equal to what the planner writes and to what the workflow reads).
@@ -44,6 +51,16 @@ def missing_keys(plan):
         elif sub and (not isinstance(plan[key], dict) or any(k not in plan[key] for k in sub)):
             out += [f"{key}.{k}" for k in sub if not isinstance(plan[key], dict) or k not in plan[key]]
     return out
+
+
+def remote_passed(needs):
+    """True only when the BuildBuddy run succeeded, said `pass` and counted the targets it ran. Anything else, an absent
+    output included, is not a pass."""
+    info = needs.get(REMOTE) if isinstance(needs, dict) else None
+    if not isinstance(info, dict) or info.get("result") != PASSED:
+        return False
+    out = info.get("outputs")
+    return isinstance(out, dict) and out.get("outcome") == "pass" and str(out.get("checked", "")).strip().isdigit()
 
 
 def judge(needs):
@@ -71,13 +88,18 @@ def judge(needs):
         result = (info or {}).get("result")
         if result not in KNOWN:
             problems.append(f"{job}: unknown result {result!r}")
+        elif job == REMOTE:
+            continue
+        elif job in COVERED and job in required and result == "skipped" and remote_passed(needs):
+            continue
         elif job in required and result != PASSED:
             problems.append(f"{job}: had to run and its result is {result}")
         elif job not in required and result not in FINE_WHEN_NOT_REQUIRED:
             problems.append(f"{job}: {result}")
     # Targets that the pull request reaches and no shard holds were not checked: that is not a green ci-ok, and it is said.
     # A missing or unreadable number is not "0": the job that should have counted them did not say.
-    if "rattle-select" in required:
+    # A pass on BuildBuddy ran every target of the selection, the ones that did not fit a shard as well.
+    if "rattle-select" in required and not remote_passed(needs):
         left = str(((needs.get("rattle-select") or {}).get("outputs") or {}).get("not_run", "")).strip()
         if not left.isdigit():
             problems.append(f"rattle-select: it did not say how many targets were left out (not_run is {left!r}), so nothing can be called complete")
@@ -112,6 +134,9 @@ def render(needs, problems):
         lines += ["**Not green.**", ""] + [f"- {p}" for p in problems]
     else:
         lines += ["Every job that had to run ran and passed."]
+        if remote_passed(needs):
+            lines += ["", "The Rattle targets were run on BuildBuddy (job rattle-remote), not on the runners of GitHub. "
+                      "The merge queue and a release do not rely on that."]
     if edits_ci(needs):
         lines += ["", "This change edits the CI itself. The plan and this gate above ran from the base, "
                   "so they have not judged the new version: run `ci.yml` by hand on the branch "

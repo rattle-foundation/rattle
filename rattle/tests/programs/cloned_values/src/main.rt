@@ -1,0 +1,135 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A derived `clone` of nested values gives the same values, which outlive the originals (#452).
+
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+#[derive(Drop, Clone)]
+pub enum Value {
+    Null,
+    Int(i64),
+    Text(String),
+    Array(Vec<Value>),
+}
+
+#[derive(Drop, Clone)]
+pub enum Tree {
+    Leaf,
+    Node(Box<Tree>, u32, Box<Tree>),
+}
+
+/// A map that is a vector of pairs, and a value that may be missing.
+#[derive(Drop, Clone)]
+pub enum Json {
+    Number(u32),
+    Object(Vec<(String, Json)>),
+    Tagged(Option<Box<Json>>),
+}
+
+fn show_json(value: &Json) {
+    match value {
+        Json::Number(number) => print!("{number}"),
+        Json::Object(fields) => {
+            print!("{{");
+            for (name, field) in fields {
+                print!(" {name}: ");
+                show_json(field);
+            }
+            print!(" }}");
+        }
+        Json::Tagged(None) => print!("none"),
+        Json::Tagged(Some(held)) => {
+            print!("some ");
+            show_json(held);
+        }
+    }
+}
+
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Text(x), Value::Text(y)) => x == y,
+        (Value::Array(x), Value::Array(y)) => {
+            if x.len() != y.len() {
+                return false;
+            }
+            for (x, y) in x.iter().zip(y.iter()) {
+                if !same(x, y) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn show(value: &Value) {
+    match value {
+        Value::Null => print!("null"),
+        Value::Int(number) => print!("{number}"),
+        Value::Text(text) => print!("\"{text}\""),
+        Value::Array(items) => {
+            print!("[");
+            let mut first = true;
+            for item in items {
+                if !first {
+                    print!(", ");
+                }
+                first = false;
+                show(item);
+            }
+            print!("]");
+        }
+    }
+}
+
+fn show_tree(tree: &Tree) {
+    match tree {
+        Tree::Leaf => print!("."),
+        Tree::Node(left, number, right) => {
+            print!("(");
+            show_tree(left);
+            print!(" {number} ");
+            show_tree(right);
+            print!(")");
+        }
+    }
+}
+
+fn main() {
+    let original = Value::Array(vec![
+        Value::Null,
+        Value::Int(-7),
+        Value::Text(String::from("seven")),
+        Value::Array(vec![Value::Array(Vec::new()), Value::Int(8)]),
+    ]);
+    let copy = original.clone();
+    println!("same: {}", same(&original, &copy));
+    drop(original);
+    show(&copy);
+    println!();
+
+    let object = Json::Object(vec![
+        (String::from("a"), Json::Tagged(None)),
+        (String::from("b"), Json::Tagged(Some(Box::new(Json::Number(3))))),
+        (String::from("c"), Json::Object(Vec::new())),
+    ]);
+    let copy = object.clone();
+    drop(object);
+    show_json(&copy);
+    println!();
+
+    let tree = Tree::Node(
+        Box::new(Tree::Node(Box::new(Tree::Leaf), 1, Box::new(Tree::Leaf))),
+        2,
+        Box::new(Tree::Leaf),
+    );
+    let copy = tree.clone();
+    drop(tree);
+    show_tree(&copy);
+    println!();
+}

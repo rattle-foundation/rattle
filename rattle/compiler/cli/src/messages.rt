@@ -151,7 +151,7 @@ pub fn needs_image(function: &str) -> String {
 
 pub fn adapter_error(error: &adapters::Error) -> String {
     format!(
-        "a value that `{}` passes to or from foreign code is too large",
+        "a value that `{}` passes to or from foreign code is too large, or is a 128-bit result of a Windows call",
         error.0.as_str()
     )
 }

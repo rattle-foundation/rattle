@@ -23,11 +23,11 @@ pub(super) enum Binders {
 /// Each may list too much, since unbinding a name leaves it here.
 #[derive(Drop)]
 pub(super) struct Common {
-    lists: [ItemId; 4],
+    lists: [ItemId; 6],
     /// The hash of each name in the crate's modules, in what a glob opens, or in a prelude. Those that
     /// only a prelude has are at `IN_PRELUDE`.
     names: ItemIndex,
-    /// What the names in the loose lists `native` and `prelude` mean.
+    /// What the names in the loose lists `native`, `prelude` and `extras` mean.
     listed: ItemIndex,
 }
 
@@ -46,6 +46,8 @@ impl Common {
             list("core", "native"),
             list("std", "prelude"),
             list("core", "prelude"),
+            list("std", "extras"),
+            list("core", "extras"),
         ];
         Common {
             lists,

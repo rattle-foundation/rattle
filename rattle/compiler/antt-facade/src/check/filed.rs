@@ -64,7 +64,7 @@ pub(super) fn add(folder: &Path, names: Vec<String>) -> std::io::Result<()> {
     std::fs::write(folder.join(LIST), String::from_iter(lines.flat_map(|it| [it, "\n"])))
 }
 
-fn listed_in(folder: &Path) -> Vec<String> {
+pub(super) fn listed_in(folder: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(folder.join(LIST)).unwrap_or_default();
     let whole = text.strip_suffix(&format!("\n{END}\n")).unwrap_or_default();
     whole.lines().map(String::from).collect()

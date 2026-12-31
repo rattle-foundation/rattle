@@ -866,3 +866,15 @@ fn a_scheme_in_capitals_never_turns_into_plain_http() {
     let store = Store::new(test_config("ftp://s3.example.com".to_string()));
     assert!(store.presign_get("a", &example_date(), 60).map_or(true, |url| url.starts_with("ftp://")));
 }
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::ServerError { status: 404, code: "NoSuchKey".to_string(), message: "s3cret".to_string() }), "server returned 404 (NoSuchKey)");
+}

@@ -233,6 +233,16 @@ fn an_impl_touches_what_reads_both_its_trait_and_its_types() {
     let changes = Changes::between(&app(BEFORE), &new);
     assert!(touched(&changes) == [false; 3]);
     assert!(changes.touches(&[id("app::Scale")]));
+
+    // A call of `nth` on a `dyn` asks whether any type has its own.
+    let with = |members: &str| {
+        let jump =
+            format!("trait Jump {{ fn nth(&self) {{}} }} impl Jump for Tally {{ {members} }}");
+        app(&BEFORE.replace("// item", &jump))
+    };
+    let changes = Changes::between(&with(""), &with("fn nth(&self) {}"));
+    assert!(touched(&changes) == [false; 3]);
+    assert!(changes.touches(&[id("app::Jump")]));
 }
 
 #[test]

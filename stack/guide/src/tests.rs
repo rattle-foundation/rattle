@@ -2,7 +2,9 @@
 //! real `server::handle`.
 
 use crate::store::{Memory, Store, StoreError};
-use crate::{app, database, form, Settings, MAX_NOTE, MAX_NOTES, SESSION_SECONDS};
+use crate::{app, config, database, Settings, LOGINS_A_MINUTE, MAX_NOTE, MAX_NOTES, SESSION_SECONDS};
+use log::{Level, Logger, Sink};
+use metrics::{Registry, Shutdown};
 use session::signed::Keys;
 use std::io::{Cursor, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,24 +50,50 @@ impl Reply {
 struct Site {
     router: http::router::Router<server::Handler>,
     clock: Arc<AtomicU64>,
-    store: Arc<Mutex<Memory>>,
+    store: Arc<Memory>,
+    logs: Logs,
+    registry: Registry,
+    shutdown: Shutdown,
+}
+
+/// The lines that the app logged.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logs {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
 }
 
 /// A store that a test can look into: it shares its `Memory`.
-struct Shared(Arc<Mutex<Memory>>);
+struct Shared(Arc<Memory>);
 
 impl Store for Shared {
-    fn notes(&mut self) -> Result<Vec<String>, StoreError> {
-        self.0.lock().unwrap().notes()
+    fn ping(&self) -> Result<(), StoreError> {
+        self.0.ping()
     }
-    fn add_note(&mut self, text: &str) -> Result<(), StoreError> {
-        self.0.lock().unwrap().add_note(text)
+    fn notes(&self) -> Result<Vec<String>, StoreError> {
+        self.0.notes()
     }
-    fn add_user(&mut self, name: &str, hash: &str) -> Result<bool, StoreError> {
-        self.0.lock().unwrap().add_user(name, hash)
+    fn add_note(&self, text: &str) -> Result<(), StoreError> {
+        self.0.add_note(text)
     }
-    fn hash_of(&mut self, name: &str) -> Result<Option<String>, StoreError> {
-        self.0.lock().unwrap().hash_of(name)
+    fn add_user(&self, name: &str, hash: &str) -> Result<bool, StoreError> {
+        self.0.add_user(name, hash)
+    }
+    fn hash_of(&self, name: &str) -> Result<Option<String>, StoreError> {
+        self.0.hash_of(name)
     }
 }
 
@@ -73,21 +101,24 @@ impl Store for Shared {
 struct Broken;
 
 impl Store for Broken {
-    fn notes(&mut self) -> Result<Vec<String>, StoreError> {
+    fn ping(&self) -> Result<(), StoreError> {
+        Err(StoreError("connection to db.internal:5432 failed".into()))
+    }
+    fn notes(&self) -> Result<Vec<String>, StoreError> {
         Err(StoreError("secret detail: the disk is on fire".into()))
     }
-    fn add_note(&mut self, _: &str) -> Result<(), StoreError> {
+    fn add_note(&self, _: &str) -> Result<(), StoreError> {
         Err(StoreError("secret detail: the disk is on fire".into()))
     }
-    fn add_user(&mut self, _: &str, _: &str) -> Result<bool, StoreError> {
+    fn add_user(&self, _: &str, _: &str) -> Result<bool, StoreError> {
         Err(StoreError("secret detail: the disk is on fire".into()))
     }
-    fn hash_of(&mut self, _: &str) -> Result<Option<String>, StoreError> {
+    fn hash_of(&self, _: &str) -> Result<Option<String>, StoreError> {
         Err(StoreError("secret detail: the disk is on fire".into()))
     }
 }
 
-fn settings(clock: &Arc<AtomicU64>, secure: bool) -> Settings {
+fn settings(clock: &Arc<AtomicU64>, secure: bool, logs: &Logs, client_header: Option<&str>) -> Settings {
     let clock = clock.clone();
     Settings {
         keys: Keys::new(&[&[7u8; 32]]).unwrap(),
@@ -98,14 +129,23 @@ fn settings(clock: &Arc<AtomicU64>, secure: bool) -> Settings {
             buf.fill(9);
             true
         }),
+        logger: Logger::new(Sink::new(logs.clone()), Level::Info),
+        client_header: client_header.map(str::to_string),
+        traces: None,
     }
 }
 
-fn site_with(secure: bool) -> Site {
+/// An app over `store`; `memory` is what `Site::notes` reads.
+fn site_over(store: Box<dyn Store>, memory: Arc<Memory>, secure: bool, client_header: Option<&str>) -> Site {
     let clock = Arc::new(AtomicU64::new(1_000_000));
-    let store = Arc::new(Mutex::new(Memory::default()));
-    let router = app(Box::new(Shared(store.clone())), settings(&clock, secure)).unwrap();
-    Site { router, clock, store }
+    let (logs, registry) = (Logs::default(), Registry::new());
+    let (router, shutdown) = app(store, settings(&clock, secure, &logs, client_header), &registry).unwrap();
+    Site { router, clock, store: memory, logs, registry, shutdown }
+}
+
+fn site_with(secure: bool) -> Site {
+    let store = Arc::new(Memory::default());
+    site_over(Box::new(Shared(store.clone())), store, secure, None)
 }
 
 fn site() -> Site {
@@ -146,7 +186,7 @@ impl Site {
     }
 
     fn notes(&self) -> Vec<String> {
-        self.store.lock().unwrap().notes().unwrap()
+        self.store.notes().unwrap()
     }
 }
 
@@ -271,7 +311,7 @@ fn signing_up_starts_a_session_and_stores_only_a_hash() {
     let site = site();
     let reply = site.sign_up("ann_1", "correct+horse");
     assert_eq!((reply.status, reply.header("Location")), (303, Some("/")));
-    let stored = site.store.lock().unwrap().hash_of("ann_1").unwrap().unwrap();
+    let stored = site.store.hash_of("ann_1").unwrap().unwrap();
     assert!(stored.starts_with("$pbkdf2-sha256$i="), "{stored}");
     assert!(!stored.contains("correct"), "{stored}");
     let login = site.ask("POST", "/login", &[], "name=ann_1&password=correct+horse");
@@ -363,7 +403,7 @@ fn a_post_from_another_site_is_refused_and_changes_nothing() {
         assert_eq!(site.ask("POST", "/signup", &all, "name=eve&password=correct+horse").status, 403, "{headers:?}");
     }
     assert!(site.notes().is_empty());
-    assert!(site.store.lock().unwrap().hash_of("eve").unwrap().is_none());
+    assert!(site.store.hash_of("eve").unwrap().is_none());
     // Our own pages, and tools that send no such field, are let through.
     for headers in [vec![("Origin", "https://shop.test")], vec![("Sec-Fetch-Site", "same-origin")], vec![("Sec-Fetch-Site", "none")]] {
         let mut all = vec![("Cookie", cookie.as_str())];
@@ -374,9 +414,7 @@ fn a_post_from_another_site_is_refused_and_changes_nothing() {
 
 #[test]
 fn a_store_that_fails_gives_a_500_without_detail_and_the_app_goes_on() {
-    let clock = Arc::new(AtomicU64::new(1_000_000));
-    let router = app(Box::new(Broken), settings(&clock, true)).unwrap();
-    let site = Site { router, clock, store: Arc::new(Mutex::new(Memory::default())) };
+    let site = site_over(Box::new(Broken), Arc::new(Memory::default()), true, None);
     for reply in [
         site.get("/"),
         site.get("/api/notes"),
@@ -390,17 +428,13 @@ fn a_store_that_fails_gives_a_500_without_detail_and_the_app_goes_on() {
 }
 
 #[test]
-fn a_form_is_read_as_a_browser_writes_it() {
-    let field = |name: &str, value: &str| (name.to_string(), value.to_string());
-    assert_eq!(form::parse(b"a=1&b=x+y%21&c&&d=%2B").unwrap(), [field("a", "1"), field("b", "x y!"), field("c", ""), field("d", "+")]);
-    assert_eq!(form::parse(b"").unwrap(), []);
-    assert_eq!(form::get(&form::parse(b"a=1&a=2").unwrap(), "a"), Some("1"));
-    assert!(form::parse(b"a=%zz").is_err());
-    assert!(form::parse(b"a=%ff").is_err());
-    assert!(form::parse(&[b'a', b'=', 0xff]).is_err());
-    let many = vec!["a=1"; form::MAX_FIELDS + 1].join("&");
-    assert!(form::parse(many.as_bytes()).is_err());
-    assert_eq!(form::parse(many[..many.len() - 4].as_bytes()).unwrap().len(), form::MAX_FIELDS);
+fn a_form_of_more_than_twenty_fields_is_refused() {
+    let site = site();
+    let many = format!("name=ann&password=correct+horse{}", "&x=1".repeat(19));
+    let reply = site.ask("POST", "/signup", &[], &many);
+    assert_eq!(reply.status, 400);
+    assert!(reply.body.contains("too many fields"), "{}", reply.body);
+    assert_eq!(site.ask("POST", "/signup", &[], &many[..many.len() - 4]).status, 303);
 }
 
 #[test]
@@ -504,8 +538,133 @@ fn any_other_tls_setting_is_refused_with_what_to_change() {
     assert!(error.starts_with("PGSSLROOTCERT: notes.txt: no certificate could be read"), "{error}");
 }
 
+#[test]
+fn every_request_has_a_log_line_with_an_id_and_no_secret() {
+    let site = site();
+    let cookie = site.session("ann");
+    assert_eq!(site.ask("POST", "/login", &[], "name=ann&password=wrong+horse+x").status, 401);
+    assert_eq!(site.api_add(&cookie, "{\"text\": \"my note\"}").status, 201);
+    let logs = site.logs.text();
+    let lines: Vec<&str> = logs.lines().collect();
+    assert_eq!(lines.len(), 3, "{logs}");
+    for line in lines {
+        assert!(line.contains("\"msg\":\"request\"") && line.contains("\"request_id\":\""), "{line}");
+        assert!(json::decode(line).is_ok(), "{line}");
+    }
+    let value = cookie.split_once('=').unwrap().1;
+    for secret in ["correct", "wrong+horse", "wrong horse", "my note", value] {
+        assert!(!logs.contains(secret), "{secret} in {logs}");
+    }
+}
+
+#[test]
+fn what_failed_is_in_the_log_with_the_id_of_the_request() {
+    let site = site_over(Box::new(Broken), Arc::new(Memory::default()), true, None);
+    assert_eq!(site.get("/api/notes").status, 500);
+    let logs = site.logs.text();
+    let failed = logs.lines().find(|line| line.contains("the store failed")).expect(&logs);
+    assert!(failed.contains("the disk is on fire") && failed.contains("\"request_id\":\""), "{failed}");
+}
+
+#[test]
+fn the_tries_to_sign_in_are_limited_and_the_refusals_are_counted() {
+    let site = site();
+    let tries = |headers: &[(&str, &str)]| site.ask("POST", "/login", headers, "name=ann&password=wrong+horse+x").status;
+    for i in 0..LOGINS_A_MINUTE {
+        // A header that nobody was told to trust does not make a new client.
+        assert_eq!(tries(&[("X-Real-IP", &format!("192.0.2.{i}"))]), 401);
+    }
+    assert_eq!(tries(&[("X-Real-IP", "192.0.2.200")]), 429);
+    assert_eq!(site.sign_up("bob", "correct horse").status, 429);
+    assert_eq!(site.get("/api/notes").status, 200);
+    assert!(site.registry.render().contains("route=\"/login\",status=\"429\""), "{}", site.registry.render());
+    assert!(site.logs.text().contains("\"status\":429"));
+}
+
+#[test]
+fn behind_a_proxy_the_client_is_the_one_its_header_names() {
+    let store = Arc::new(Memory::default());
+    let site = site_over(Box::new(Shared(store.clone())), store, true, Some("X-Real-IP"));
+    let tries = |address: &str| site.ask("POST", "/login", &[("X-Real-IP", address)], "name=ann&password=wrong+horse+x").status;
+    for _ in 0..LOGINS_A_MINUTE {
+        assert_eq!(tries("192.0.2.1"), 401);
+    }
+    assert_eq!(tries("192.0.2.1"), 429);
+    assert_eq!(tries("192.0.2.2"), 401);
+}
+
+#[test]
+fn behind_a_proxy_that_appends_only_its_own_entry_counts() {
+    let store = Arc::new(Memory::default());
+    let site = site_over(Box::new(Shared(store.clone())), store, true, Some("X-Forwarded-For"));
+    let tries = |headers: &[(&str, &str)]| site.ask("POST", "/login", headers, "name=ann&password=wrong+horse+x").status;
+    // What the client wrote comes first, in the same field or in one of its own, and is another each time.
+    for i in 0..LOGINS_A_MINUTE {
+        let forged = format!("203.0.113.{i}, 192.0.2.1");
+        assert_eq!(tries(&[("X-Forwarded-For", &forged)]), 401);
+    }
+    assert_eq!(tries(&[("X-Forwarded-For", "203.0.113.200, 192.0.2.1")]), 429);
+    assert_eq!(tries(&[("X-Forwarded-For", "203.0.113.201"), ("x-forwarded-for", "192.0.2.1")]), 429);
+    // Another client behind the same proxy has a bucket of its own.
+    assert_eq!(tries(&[("X-Forwarded-For", "192.0.2.1, 192.0.2.2")]), 401);
+}
+
+#[test]
+fn ready_says_no_without_a_store_and_from_the_start_of_a_stop() {
+    let site = site();
+    assert_eq!(site.get("/readyz").status, 200);
+    assert_eq!(site.get("/livez").status, 200);
+    site.shutdown.begin();
+    assert_eq!(site.get("/readyz").status, 503);
+    assert_eq!(site.get("/livez").status, 200);
+    let broken = site_over(Box::new(Broken), Arc::new(Memory::default()), true, None);
+    let answer = broken.get("/readyz");
+    assert_eq!(answer.status, 503);
+    // The reason is for the log, not for whoever asks.
+    assert!(!answer.body.contains("db.internal") && answer.body.contains("fail store: unavailable"), "{}", answer.body);
+    assert!(broken.logs.text().contains("db.internal:5432"), "{}", broken.logs.text());
+    assert_eq!(broken.get("/livez").status, 200);
+}
+
+#[test]
+fn settings_that_cannot_be_meant_stop_the_start() {
+    let env = |pairs: &[(&str, &str)]| {
+        let var = |name: &str| pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string());
+        config::env_from(&var)
+    };
+    let plain = env(&[]).unwrap();
+    assert!(plain.secure && plain.session_key.is_none() && plain.metrics_address.is_none());
+    assert_eq!((plain.connections, plain.drain.as_secs()), (8, 3));
+    assert!(!env(&[("GUIDE_PLAIN_HTTP", "1")]).unwrap().secure);
+    let kept = "k".repeat(32);
+    assert!(!plain.production && env(&[("GUIDE_PRODUCTION", "1"), ("GUIDE_SESSION_KEY", &kept)]).unwrap().production);
+    assert!(env(&[("GUIDE_PRODUCTION", "1"), ("GUIDE_PLAIN_HTTP", "1"), ("GUIDE_SESSION_KEY", &kept)]).is_err());
+    let key = "k".repeat(32);
+    assert_eq!(env(&[("GUIDE_SESSION_KEY", &key)]).unwrap().session_key, Some(key.clone()));
+    let short = env(&[("GUIDE_SESSION_KEY", &key[1..])]).unwrap_err();
+    assert!(!short.contains("kkk"), "{short}");
+    // In production a key made at each start would sign everybody out, and two copies would not agree.
+    let unkeyed = env(&[("GUIDE_PRODUCTION", "1")]).unwrap_err();
+    assert!(unkeyed.contains("GUIDE_SESSION_KEY"), "{unkeyed}");
+    for bad in ["X-Real-IP ", "X-Real-IP:", "x real ip"] {
+        assert!(env(&[("GUIDE_CLIENT_HEADER", bad)]).is_err(), "{bad:?}");
+    }
+    for (name, value) in [("GUIDE_PLAIN_HTTP", "yes"), ("GUIDE_PRODUCTION", "true"), ("GUIDE_DATABASE_CONNECTIONS", "0"), ("GUIDE_DATABASE_CONNECTIONS", "101"), ("GUIDE_DRAIN_SECONDS", "61"), ("GUIDE_DRAIN_SECONDS", "soon"), ("GUIDE_CLIENT_HEADER", "")] {
+        assert!(env(&[(name, value)]).is_err(), "{name}={value}");
+    }
+    let database = |pairs: &[(&str, &str)]| {
+        let var = |name: &str| pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string());
+        database::config_from(&var, &|_| Err("no file".into())).map(|config| config.is_some())
+    };
+    assert_eq!(database(&[]), Ok(false));
+    for name in ["PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE"] {
+        let refused = database(&[(name, "x"), ("PGHOTS", "db")]).unwrap_err();
+        assert!(refused.contains("PGHOST is not"), "{refused}");
+    }
+}
+
 /// A new folder for one test, for this user alone. One that is there already is never used: the next name is tried.
-#[cfg(all(panic = "unwind", target_os = "linux"))]
+#[cfg(all(panic = "unwind", unix))]
 fn new_folder(name: &str) -> std::path::PathBuf {
     let mut new = std::fs::DirBuilder::new();
     std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
@@ -520,7 +679,7 @@ fn new_folder(name: &str) -> std::path::PathBuf {
 }
 
 // Rattle's std can't start a program. test-tls.sh runs here with a stand-in for docker; openssl is the real one.
-#[cfg(all(panic = "unwind", target_os = "linux"))]
+#[cfg(all(panic = "unwind", unix))]
 #[test]
 fn the_tls_test_keeps_its_private_keys_for_their_owner() {
     use std::os::unix::fs::PermissionsExt;
@@ -535,24 +694,26 @@ fn the_tls_test_keeps_its_private_keys_for_their_owner() {
         .env("PATH", format!("{}:{}", work.display(), std::env::var("PATH").unwrap()))
         .env("TMPDIR", &work)
         // What the containers see of the keys.
-        .env("GUIDE_TEST_COMMAND", "cd \"$GUIDE_CERTS\" && stat -c '%a %n' -- *.key")
+        .env("GUIDE_TEST_COMMAND", "cd \"$GUIDE_CERTS\" && ls -l -- *.key")
         .output()
         .unwrap();
     std::fs::remove_dir_all(&work).unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), "600 server.key\n");
+    // One key, for its owner alone: another one would be a second line.
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(said.starts_with("-rw-------") && said.ends_with(" server.key\n") && said.lines().count() == 1, "{said}");
 }
 
 /// Makes a root and a certificate for `localhost`, serves one sign-in that fails with words that repeat what the
 /// connection string holds, and prints what neon_live then says.
-#[cfg(all(panic = "unwind", target_os = "linux"))]
+#[cfg(all(panic = "unwind", unix))]
 const REFUSING_SERVER: &str = r#"
 import os, socket, ssl, struct, subprocess, sys, threading
 neon, work = sys.argv[1], sys.argv[2]
 os.chdir(work)
 def openssl(*args):
     subprocess.run(["openssl", *args], check=True, capture_output=True)
-ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:secp384r1", "-nodes"]
+ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:secp384r1", "-pkeyopt", "ec_param_enc:named_curve", "-nodes"]
 openssl("req", "-x509", *ec, "-keyout", "root.key", "-out", "root.pem", "-days", "2", "-subj", "/CN=Test root",
         "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")
 openssl("req", *ec, "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=localhost")
@@ -580,10 +741,17 @@ ran = subprocess.run([neon, "connection", "root.pem", "no-program", "--no-pooled
 sys.stdout.write(ran.stderr)
 "#;
 
-#[cfg(all(panic = "unwind", target_os = "linux"))]
+#[cfg(all(panic = "unwind", unix))]
 #[test]
 fn neon_live_prints_no_name_from_the_first_refusal() {
     use std::process::Command;
+    // Only a `python3` that says so has no TLS 1.3. Any other failure is one of this test.
+    let probe = Command::new("python3").args(["-I", "-c", "import ssl; raise SystemExit(0 if ssl.HAS_TLSv1_3 else 77)"]).output().unwrap();
+    if probe.status.code() == Some(77) {
+        eprintln!("skipped: this python3 has no TLS 1.3 (the one of macOS hasn't), and the server of this test speaks nothing else");
+        return;
+    }
+    assert!(probe.status.success(), "{}: {}", probe.status, String::from_utf8_lossy(&probe.stderr));
     let guide = std::path::Path::new(file!()).ancestors().nth(2).unwrap();
     let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
     let rlib = libraries.join("libpostgres.rlib");
@@ -606,4 +774,72 @@ fn neon_live_prints_no_name_from_the_first_refusal() {
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     let said = String::from_utf8_lossy(&ran.stdout);
     assert!(said.contains("sign-in of <user> with <password> to <database> at <host> refused"), "{said}");
+}
+
+/// `stack/rattle.sh` needs `rustc` beside the Rattle compiler, so the stage that runs it has to have one:
+/// on a plain Debian the image stops with "rustc did not list its tests".
+#[test]
+fn the_container_is_built_where_rattle_sh_finds_rustc() {
+    // This file is guide/src/tests.rs. Read when the test runs: Rattle takes no `include_str!` from outside src/.
+    let guide = std::path::Path::new(file!()).ancestors().nth(2).unwrap();
+    let file = std::fs::read_to_string(guide.join("Containerfile")).unwrap();
+    let stages: Vec<&str> = file.split("\nFROM ").skip(1).collect();
+    let build = stages.iter().find(|stage| stage.contains("stack/rattle.sh /rattle guide")).unwrap();
+    assert!(build.starts_with("docker.io/library/rust:"), "{build}");
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("guide-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("guide");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "guide", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("guide={}", libraries.join("libguide.rlib").display()))
+        .arg("--extern")
+        .arg(format!("http={}", libraries.join("libhttp.rlib").display()))
+        .arg("--extern")
+        .arg(format!("log={}", libraries.join("liblog.rlib").display()))
+        .arg("--extern")
+        .arg(format!("metrics={}", libraries.join("libmetrics.rlib").display()))
+        .arg("--extern")
+        .arg(format!("server={}", libraries.join("libserver.rlib").display()))
+        .arg("--extern")
+        .arg(format!("session={}", libraries.join("libsession.rlib").display()))
+        .arg("--extern")
+        .arg(format!("auth={}", libraries.join("libauth.rlib").display()))
+        .arg("--extern")
+        .arg(format!("crypto={}", libraries.join("libcrypto.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    for (words, status) in [(&["nonsense"][..], 1)] {
+        assert_eq!(ends(words, ""), Some(status), "{words:?}");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
 }

@@ -1561,9 +1561,10 @@ impl Front {
                 })()
             };
         }
-        // (A host that keeps records of no module is taken to throw the directory away, so no record is begun there. One that is there is kept up.)
-        let names = (graph.mods.iter().map(|m| &m.text.name)).chain(self.roots.iter().flatten());
-        let is_wanted = record.names() > 0 || { names }.any(|it| (opts.keeps_records)(it, true));
+        // (A host that keeps records of no module is taken to throw the directory away, so no record is begun there. One that is there is kept up, but by a run that keeps no file.)
+        let names = || (graph.mods.iter().map(|m| &m.text.name)).chain(self.roots.iter().flatten());
+        let is_wanted = names().any(|it| (opts.keeps_files)(it))
+            && (record.names() > 0 || names().any(|it| (opts.keeps_records)(it, true)));
         // (the heads of the files that this run wrote are read side by side, some hundreds at a time, by as many threads as the process's limits leave room for)
         let helpers = antt_text::Pool::new(cache.threads).helpers();
         let heads = graph.order.chunks(512).flat_map(|these| {

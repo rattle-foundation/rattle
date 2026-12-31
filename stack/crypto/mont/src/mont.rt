@@ -74,6 +74,18 @@ pub const fn mask(bit: u64) -> u64
     0u64.wrapping_sub(bit)
 }
 
+/// All ones if `x` is 0, else all zeros.
+#[total]
+pub const fn zero_mask(x: u64) -> u64
+    ensures { (x ≡ 0 → result ≡ 2 ^ 64 - 1) × (x ≢ 0 → result ≡ 0) }
+    ensures either { (result ≡ 0) ⊎ (result ≡ 2 ^ 64 - 1) }
+{
+    // `x | -x` has its top bit set exactly when x is not 0.
+    let zero = ((x | x.wrapping_neg()) >> 63).wrapping_sub(1);
+    // Best effort, not a promise of `black_box`.
+    core::hint::black_box(zero)
+}
+
 /// `a` where `mask` is all ones, `b` where it is all zeros, limb by limb.
 #[total]
 pub const fn select(mask: u64, a: &Limbs, b: &Limbs) -> Limbs
@@ -183,4 +195,223 @@ pub const fn mul(a: &Limbs, b: &Limbs, m: &Limbs, n0: u64) -> Limbs
     let t = round(&t, a, b[2], m, n0);
     let t = round(&t, a, b[3], m, n0);
     final_subtract(&[t[0], t[1], t[2], t[3]], t[4], m)
+}
+
+/// Eight bytes as a big-endian word.
+#[total]
+#[inline(always)]
+fn word(b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8, b6: u8, b7: u8) -> u64
+    ensures { result ≡ b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * b0)))))) }
+{
+    u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
+}
+
+/// The 32 bytes, big-endian, as limbs.
+#[total]
+pub fn from_be_bytes(b: &[u8; 32]) -> Limbs
+    ensures { specs.value result ≡ specs.big_endian b.now }
+{
+    let w3 = word(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+    let w2 = word(b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    let w1 = word(b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]);
+    let w0 = word(b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]);
+    [w0, w1, w2, w3]
+}
+
+/// 1 if `a < b`, else 0, without a branch.
+#[total]
+pub const fn lt(a: &Limbs, b: &Limbs) -> u64
+    ensures { (specs.value a.now < specs.value b.now → result ≡ 1) × (specs.value b.now ≤ specs.value a.now → result ≡ 0) }
+{
+    sub_raw(a, b).1
+}
+
+/// All ones if the number is 0, else all zeros.
+#[total]
+pub const fn is_zero_mask(a: &Limbs) -> u64
+    ensures { (specs.value a.now ≡ 0 → result ≡ 2 ^ 64 - 1) × (specs.value a.now ≢ 0 → result ≡ 0) }
+    ensures either { (result ≡ 0) ⊎ (result ≡ 2 ^ 64 - 1) }
+{
+    zero_mask(a[0] | a[1] | a[2] | a[3])
+}
+
+/// Four words as 32 bytes: the words in the order of the arguments, each with its first byte first.
+#[total]
+fn join(a: [u8; 8], b: [u8; 8], c: [u8; 8], d: [u8; 8]) -> [u8; 32]
+    ensures { specs.big_endian result ≡ specs.big_endian a * 2 ^ 192 + specs.big_endian b * 2 ^ 128 + specs.big_endian c * 2 ^ 64 + specs.big_endian d }
+{
+    [
+        a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+    ]
+}
+
+/// The limbs as 32 bytes, big-endian.
+#[total]
+pub fn to_be_bytes(a: &Limbs) -> [u8; 32]
+    ensures { specs.big_endian result ≡ specs.value a.now }
+{
+    let w3 = a[3].to_be_bytes();
+    let w2 = a[2].to_be_bytes();
+    let w1 = a[1].to_be_bytes();
+    let w0 = a[0].to_be_bytes();
+    join(w3, w2, w1, w0)
+}
+
+/// A modulus `m` (odd, above `2^255`) and what Montgomery arithmetic needs of it.
+pub struct Modulus {
+    /// The modulus itself.
+    pub m: Limbs,
+    /// `-m^-1 mod 2^64`, the number that makes `t0 + q*m0` divisible by `2^64`.
+    n0: u64,
+    /// `R mod m`: the number 1 in Montgomery form.
+    pub one: Limbs,
+    /// `R^2 mod m`: what [`Modulus::to_mont`] multiplies by.
+    r2: Limbs,
+    /// `m - 2`, the exponent of the inverse (Fermat).
+    m_minus_2: Limbs,
+    ghost valid: { specs.is_modulus m n0 one r2 m_minus_2 },
+}
+
+impl Modulus {
+    /// Builds the constants from `m` and `n0`, in a `const` context: `R mod m` and
+    /// `R^2 mod m` are made by doubling 1 for 256 and 512 times mod `m`, so no
+    /// constant has to be typed in and checked by hand. `n0` is checked here: it must
+    /// satisfy `m0 * n0 = -1 mod 2^64`. The checks fail the build, not a test.
+    #[total]
+    pub const fn new(m: Limbs, n0: u64) -> Modulus
+        requires odd { get_or m 0 0 % 2 ≡ 1 }
+        requires high { 2 ^ 63 ≤ get_or m 3 0 }
+        requires top { get_or m 3 0 < 2 ^ 64 - 1 }
+        requires n0_is { (get_or m 0 0 * n0) % 2 ^ 64 ≡ 2 ^ 64 - 1 }
+        ensures modulus { result.m ≡ m }
+    {
+        assert!(m[0] & 1 == 1, "the modulus must be odd");
+        assert!(m[3] >> 63 == 1, "the modulus must be above 2^255");
+        assert!(m[3] != u64::MAX, "the modulus must be below 2^256 - 2^192");
+        assert!(m[0].wrapping_mul(n0) == u64::MAX, "n0 is not -1/m mod 2^64");
+        let mut x = [1, 0, 0, 0];
+        let mut one = x;
+        let mut i = 0usize;
+        while i < 512 {
+            // x = 2x mod m
+            let (s, c) = add_raw(&x, &x);
+            x = final_subtract(&s, c, &m);
+            i += 1;
+            if i == 256 {
+                one = x;
+            }
+        }
+        let (m_minus_2, _) = sub_raw(&m, &[2, 0, 0, 0]);
+        Modulus {
+            m,
+            n0,
+            one,
+            r2: x,
+            m_minus_2,
+        }
+    }
+
+    /// `a + b` for `a, b < m`.
+    #[total]
+    pub const fn add(&self, a: &Limbs, b: &Limbs) -> Limbs
+        requires { specs.value a.now < specs.value self.now.m }
+        requires b_below { specs.value b.now < specs.value self.now.m }
+        ensures { specs.value result ≡ (specs.value a.now + specs.value b.now) % specs.value self.now.m }
+        ensures bound { specs.value result < specs.value self.now.m }
+    {
+        add(a, b, &self.m)
+    }
+
+    /// The Montgomery product `a * b / R mod m`, for `a < m` and any `b < 2^256`.
+    /// The module doc argues every step.
+    #[total]
+    #[inline(always)]
+    pub const fn mul(&self, a: &Limbs, b: &Limbs) -> Limbs
+        requires { specs.value a.now < specs.value self.now.m }
+        ensures { (specs.value result * 2 ^ 256) % specs.value self.now.m ≡ (specs.value a.now * specs.value b.now) % specs.value self.now.m }
+        ensures bound { specs.value result < specs.value self.now.m }
+    {
+        // What the theorem about `mul` requires (`mont/specs`).
+        debug_assert!(lt(a, &self.m) == 1, "the first factor must be below m");
+        mul(a, b, &self.m, self.n0)
+    }
+
+    /// `x * R mod m` for any `x < 2^256`.
+    #[total]
+    pub const fn to_mont(&self, x: &Limbs) -> Limbs
+        ensures { specs.value result ≡ (specs.value x.now * 2 ^ 256) % specs.value self.now.m }
+        ensures bound { specs.value result < specs.value self.now.m }
+    {
+        self.mul(&self.r2, x)
+    }
+
+    /// The `x < m` with `x * R = h mod m`, for `h < m`.
+    #[total]
+    pub const fn from_mont(&self, h: &Limbs) -> Limbs
+        requires { specs.value h.now < specs.value self.now.m }
+        ensures { (specs.value result * 2 ^ 256) % specs.value self.now.m ≡ specs.value h.now % specs.value self.now.m }
+        ensures of { (x : ℕ) → specs.value h.now ≡ (x * 2 ^ 256) % specs.value self.now.m → specs.value result ≡ x % specs.value self.now.m }
+        ensures bound { specs.value result < specs.value self.now.m }
+    {
+        self.mul(h, &[1, 0, 0, 0])
+    }
+
+    /// `a^e` for `a < m` in Montgomery form and an exponent `e` that is **public**:
+    /// it looks at the 4-bit digits of `e` (a zero digit skips its multiplication, and the
+    /// digit chooses a power of `a` from the table `a^0` to `a^15`). The same squarings run for
+    /// every `a`, and the table is read only at the public digit, never at an index made from `a`.
+    #[total]
+    pub fn pow(&self, a: &Limbs, e: &Limbs) -> Limbs
+        requires { specs.value a.now < specs.value self.now.m }
+        ensures of {
+            (x : ℕ) → specs.value a.now ≡ (x * 2 ^ 256) % specs.value self.now.m
+                → specs.value result ≡ (x ^ specs.value e.now * 2 ^ 256) % specs.value self.now.m
+        }
+        ensures bound { specs.value result < specs.value self.now.m }
+    {
+        // a^0 to a^15, for four bits of the exponent at a time.
+        let mut powers = [self.one; 16];
+        let mut i = 1usize;
+        while i < 16 {
+            powers[i] = self.mul(&powers[i - 1], a);
+            i += 1;
+        }
+        let mut r = self.one;
+        let mut window = 64usize;
+        while window > 0 {
+            window -= 1;
+            r = self.mul(&r, &r);
+            r = self.mul(&r, &r);
+            r = self.mul(&r, &r);
+            r = self.mul(&r, &r);
+            let digit = (e[window / 16] >> (4 * (window % 16))) & 15;
+            if digit != 0 {
+                r = self.mul(&r, &powers[digit as usize]);
+            }
+        }
+        r
+    }
+
+    /// `a^(m-2)`, and 0 for 0. For a prime `m` that is `1/a` (Fermat).
+    #[total]
+    pub fn inv(&self, a: &Limbs) -> Limbs
+        requires { specs.value a.now < specs.value self.now.m }
+        ensures of {
+            (x : ℕ) → specs.value a.now ≡ (x * 2 ^ 256) % specs.value self.now.m
+                → specs.value result ≡ (x ^ (specs.value self.now.m - 2) * 2 ^ 256) % specs.value self.now.m
+        }
+        ensures bound { specs.value result < specs.value self.now.m }
+    {
+        self.pow(a, &self.m_minus_2)
+    }
+
+    /// `x mod m` for any `x < 2^256`, by one subtraction (`m > 2^255`).
+    #[total]
+    pub const fn reduce_once(&self, x: &Limbs) -> Limbs
+        ensures { specs.value result ≡ specs.value x.now % specs.value self.now.m }
+        ensures bound { specs.value result < specs.value self.now.m }
+    {
+        final_subtract(x, 0, &self.m)
+    }
 }

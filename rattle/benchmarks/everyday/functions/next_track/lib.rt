@@ -1,0 +1,21 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Advances a music player through a playlist on repeat.
+///
+/// The contract in words: tracks are numbered from zero. An invalid current index gives `None`, including
+/// for an empty playlist. The last track leads back to zero. Every other valid index advances by one.
+#[total]
+pub fn next_track(current: u32, count: u32) -> Option<u32>
+    ensures invalid { count ≤ current → result ≡ None }
+    ensures wrap { current + 1 ≡ count → result ≡ Some 0 }
+    ensures advance { current + 1 < count → result ≡ Some (current + 1) }
+{
+    if current >= count {
+        None
+    } else if current + 1 == count {
+        Some(0)
+    } else {
+        Some(current + 1)
+    }
+}

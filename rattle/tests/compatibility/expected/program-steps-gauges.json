@@ -1,0 +1,39 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "gauges": {
+   "gauges": [
+    "Dial-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Gauge-for-Dial-read",
+    "impl-Gauge-for-Dial-reset",
+    "install",
+    "main",
+    "read",
+    "remove",
+    "reset"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`gauges`"
+ ],
+ "proved_run": {
+  "status": 3,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 3,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "80665fcc35d1e594dffbfab3bf766ef699280b025c445d365ca10e3579116d32"
+}

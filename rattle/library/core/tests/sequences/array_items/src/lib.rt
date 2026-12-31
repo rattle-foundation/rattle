@@ -1,8 +1,36 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
 //! Callers that rely on what an array's `into_iter`, `each_ref` and `each_mut` promise.
 #![total]
+
+use core::array::IntoIter;
+
+ghost { from Rattle.core.specs.Traits.Clone use AreClones };
+
+pub fn snapshot<T: Clone, const N: usize>(rest: &IntoIter<T, N>) -> IntoIter<T, N>
+    ensures { AreClones T-Clone.is_clone rest.now result }
+{
+    rest.clone()
+}
+
+pub fn middle(items: [u8; 3]) -> IntoIter<u8, 3>
+    ensures { (a b c : ℕ) → items ≡ [ a, b, c ] → result ≡ [ b ] }
+{
+    let mut rest = items.into_iter();
+    rest.next();
+    rest.next_back();
+    rest.clone()
+}
+
+pub fn empty(items: [u8; 1]) -> usize
+    ensures { result ≡ 0 }
+{
+    let mut rest = items.into_iter();
+    rest.next_back();
+    rest.clone().len()
+}
 
 pub fn ends(items: [u8; 3]) -> (Option<u8>, Option<u8>, usize)
     ensures { (a b c : ℕ) → items ≡ [ a, b, c ] → result ≡ (Some a, Some c, 1) }
@@ -31,4 +59,40 @@ pub fn cleared(items: &mut [u8; 2])
     let [first, second] = items.each_mut();
     *first = *second;
     *second = 0;
+}
+
+#[partial]
+pub fn zero<T: Clone + Drop>(input: T) -> [T; 0]
+    ensures { result ≡ [] }
+{
+    core::array::repeat(input)
+}
+
+#[partial]
+pub fn one<T: Clone + Drop>(input: T) -> T
+    ensures { result ≡ input }
+{
+    let [only] = core::array::repeat(input);
+    only
+}
+
+#[derive(Drop)]
+struct Tag {
+    id: u8,
+}
+
+impl Clone for Tag {
+    ghost is_clone = { λ _ copy. copy.id ≡ 0 };
+
+    fn clone(&self) -> Tag {
+        Tag { id: 0 }
+    }
+}
+
+#[partial]
+pub fn tagged(id: u8) -> (u8, u8, u8)
+    ensures { result ≡ (0, 0, id) }
+{
+    let [a, b, c] = core::array::repeat(Tag { id });
+    (a.id, b.id, c.id)
 }

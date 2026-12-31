@@ -18,7 +18,7 @@ pub(super) fn check_repr(
     variants: &[Variant],
 ) -> Outcome<()> {
     if has_discriminants
-        && !names_integer(entry)?
+        && named_integer(entry)?.is_none()
         && variants.iter().any(|it| it.form() != Form::Unit)
     {
         return Err((entry.item.span(), Error::MissingRepr));
@@ -144,14 +144,23 @@ fn is_marker(items: &Items, table: &Table, ty: Ty) -> bool {
         }
 }
 
-/// `C` alone doesn't, though it fixes the tag too.
-fn names_integer(entry: &Declared<'_>) -> Outcome<bool> {
+/// The one that its `repr` names. `C` alone names none, though it fixes the tag too.
+pub(super) fn named_integer(entry: &Declared<'_>) -> Outcome<Option<IntTy>> {
     for &path in &reprs(entry)? {
-        if integer_of(path).is_some() {
-            return Ok(true);
+        if let Some(int) = integer_of(path) {
+            return Ok(Some(int));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Whether the tag is C's `int`. See [`tag_of`].
+pub(super) fn has_c_tag(entry: &Declared<'_>) -> Outcome<bool> {
+    Ok(
+        matches!(entry.item.kind(), Written::Enum(_))
+            && keeps_order(entry.item.attributes())
+            && named_integer(entry)?.is_none(),
+    )
 }
 
 fn integer_of(repr: syntax::Path<'_>) -> Option<IntTy> {

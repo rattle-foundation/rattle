@@ -4,7 +4,7 @@
 use crate::chunked::{Decoder, Error, Limits, MAX_CHUNK_LINE, MAX_EXCESS};
 use crate::head::{self, Cut};
 use crate::request::{blank_line_from, parse, parse_by_lines, Framing, Parsed, Refused, Request, MAX_HEAD, MAX_HEADERS};
-use crate::response::{chunk, reason, BadHeader, Response, LAST_CHUNK};
+use crate::response::{append_chunk, chunk, reason, BadHeader, Response, LAST_CHUNK};
 use crate::router::{percent_decode, Found, Router};
 
 fn done(input: &str) -> (Request, usize) {
@@ -170,6 +170,17 @@ fn a_length_of_as_many_digits_as_a_head_holds_is_read_on_a_small_stack() {
 }
 
 #[test]
+fn a_page_says_it_is_html_and_a_redirect_says_where() {
+    let page = Response::html(404, "<p>é");
+    assert_eq!(page.headers(), [("Content-Type".to_string(), "text/html; charset=utf-8".to_string())]);
+    assert_eq!((page.status, &page.body[..]), (404, "<p>é".as_bytes()));
+    let away = Response::redirect(303, "/a?b=1").unwrap();
+    assert_eq!(away.headers(), [("Location".to_string(), "/a?b=1".to_string())]);
+    assert_eq!((away.status, away.body.len()), (303, 0));
+    assert!(Response::redirect(303, "/a\r\nSet-Cookie: x=1").is_err());
+}
+
+#[test]
 fn responses_carry_the_real_length_and_refuse_split_headers() {
     let response = Response::text(200, "hé").header("X-A", "1").unwrap();
     let text = String::from_utf8(response.to_bytes()).unwrap();
@@ -177,9 +188,67 @@ fn responses_carry_the_real_length_and_refuse_split_headers() {
         text,
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nX-A: 1\r\nContent-Length: 3\r\n\r\nhé"
     );
-    for (name, value) in [("X", "a\r\nSet-Cookie: s=1"), ("X", "a\nb"), ("X\r\nY", "1"), ("", "1"), ("content-length", "9")] {
-        assert_eq!(Response::new(200).header(name, value), Err(BadHeader(name.to_string())), "{name:?}");
+    for (name, value) in [
+        ("X", "a\r\nSet-Cookie: s=1"),
+        ("X", "a\nb"),
+        ("X", "a\0b"),
+        ("X", "a\u{1}b"),
+        ("X", "a\u{b}b"),
+        ("X", "a\u{c}b"),
+        ("X", "a\u{1f}b"),
+        ("X", "a\u{7f}b"),
+        ("X\r\nY", "1"),
+        ("", "1"),
+        ("content-length", "9"),
+    ] {
+        assert_eq!(Response::new(200).header(name, value), Err(BadHeader(name.to_string())), "{name:?} {value:?}");
     }
+    assert!(Response::new(200).header("X", "a\tb").is_ok());
+}
+
+/// The status line and the framing line carry numbers, written out digit by digit and in decimal:
+/// the code, the length of the body, and the length that a stream promises.
+#[test]
+fn the_head_writes_its_numbers_in_decimal_at_every_width() {
+    // A code with no phrase of its own keeps its space, and every code keeps its digits.
+    assert_eq!(String::from_utf8(Response::new(418).to_bytes()).unwrap(), "HTTP/1.1 418 \r\nContent-Length: 0\r\n\r\n");
+    assert_eq!(String::from_utf8(Response::new(599).to_bytes()).unwrap(), "HTTP/1.1 599 \r\nContent-Length: 0\r\n\r\n");
+    // `Content-Length` is the body's length in decimal at every width, and what follows the blank
+    // line is the body itself, once.
+    for length in [0, 1, 9, 10, 99, 100, 1000, 12345] {
+        let body = "x".repeat(length);
+        let response = Response::text(200, &body);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {length}\r\n\r\n");
+        assert_eq!(response.to_bytes(), [head.clone().into_bytes(), body.into_bytes()].concat(), "{length}");
+    }
+    // A promised length is written the same way, the longest of them whole.
+    assert_eq!(
+        String::from_utf8(Response::streaming_sized(200, u64::MAX, std::iter::empty()).to_bytes()).unwrap(),
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", u64::MAX)
+    );
+    for length in [1u64, 10, 4096] {
+        assert_eq!(
+            String::from_utf8(Response::streaming_sized(200, length, std::iter::empty()).to_bytes()).unwrap(),
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n"),
+            "{length}"
+        );
+    }
+    // A value is written as the bytes that it is, not as its characters.
+    let text = String::from_utf8(Response::new(200).header("X-A", "héllo").unwrap().to_bytes()).unwrap();
+    assert_eq!(text, "HTTP/1.1 200 OK\r\nX-A: héllo\r\nContent-Length: 0\r\n\r\n");
+}
+
+/// A chunk's size is its length in lower case hexadecimal, as RFC 9112 section 7.1 writes it, at
+/// every width, and the bytes are that size, the piece and the two CRLFs.
+#[test]
+fn a_chunk_writes_its_size_in_lower_case_hex_at_every_width() {
+    for length in [1, 2, 15, 16, 17, 255, 256, 4095, 4096, 65535, 65536, 1 << 20] {
+        let piece = vec![b'z'; length];
+        let want = [format!("{length:x}\r\n").into_bytes(), piece.clone(), b"\r\n".to_vec()].concat();
+        assert_eq!(chunk(&piece), want, "{length}");
+    }
+    assert_eq!(chunk(&[b'x'; 15]), [b"f\r\n".to_vec(), vec![b'x'; 15], b"\r\n".to_vec()].concat());
+    assert_eq!(chunk(&[b'x'; 256]).len(), 3 + 2 + 256 + 2, "the size, its CRLF, the piece and its CRLF");
 }
 
 #[test]
@@ -211,6 +280,34 @@ fn a_path_with_an_empty_segment_is_not_another_path() {
 }
 
 #[test]
+fn a_last_star_segment_takes_the_rest_of_the_path() {
+    let router = Router::new().route("GET", "/docs/index", 1).route("GET", "/docs/*page", 2).route("GET", "/u/:id/*rest", 3);
+    let page = |value: &str| vec![("page".to_string(), value.to_string())];
+    // One segment, many, and a trailing slash.
+    assert_eq!(router.find("GET", "/docs/a"), Found::Route(&2, page("a")));
+    let deep = vec!["d"; 100].join("/");
+    assert_eq!(router.find("GET", &format!("/docs/{deep}")), Found::Route(&2, page(&deep)));
+    assert_eq!(router.find("GET", "/docs/a/b%20c/"), Found::Route(&2, page("a/b c")));
+    // A route added earlier wins.
+    assert_eq!(router.find("GET", "/docs/index"), Found::Route(&1, vec![]));
+    assert_eq!(
+        router.find("GET", "/u/7/x/y"),
+        Found::Route(&3, vec![("id".to_string(), "7".to_string()), ("rest".to_string(), "x/y".to_string())])
+    );
+    // It takes at least one segment, no empty one, and no broken escape.
+    for path in ["/docs", "/docs/", "/docs//a", "/docs/a//b", "/docs/a/%zz", "/u/7", "/other/a"] {
+        assert_eq!(router.find("GET", path), Found::NotFound, "{path}");
+    }
+    assert_eq!(router.find("PUT", "/docs/a/b"), Found::NotAllowed(vec!["GET".into()]));
+    // Before the end, or with no name, a star is an ordinary character.
+    let literal = Router::new().route("GET", "/*a/b", 1).route("GET", "/c/*", 2);
+    assert_eq!(literal.find("GET", "/*a/b"), Found::Route(&1, vec![]));
+    assert_eq!(literal.find("GET", "/c/*"), Found::Route(&2, vec![]));
+    assert_eq!(literal.find("GET", "/x/b"), Found::NotFound);
+    assert_eq!(literal.find("GET", "/c/x"), Found::NotFound);
+}
+
+#[test]
 fn a_path_with_other_methods_lists_them() {
     let router = Router::new()
         .route("GET", "/a/:x", 1)
@@ -219,6 +316,28 @@ fn a_path_with_other_methods_lists_them() {
         .route("DELETE", "/a/:x", 4);
     assert_eq!(router.find("POST", "/a/b"), Found::NotAllowed(vec!["GET".into(), "PUT".into(), "DELETE".into()]));
     assert_eq!(router.find("POST", "/nope"), Found::<i32>::NotFound);
+}
+
+#[test]
+fn a_get_route_takes_head_and_advertises_it_once() {
+    let router = Router::new()
+        .route("HEAD", "/status", 1)
+        .route("HEAD", "/item/special", 2)
+        .route("GET", "/item/:id", 3)
+        .route("POST", "/item/:id", 4)
+        .route("HEAD", "/item/first", 5);
+    let find = |method: &str, path: &str| {
+        let request = done(&format!("{method} {path} HTTP/1.1\r\nHost: a\r\n\r\n")).0;
+        router.find_request(&request)
+    };
+    assert_eq!(find("HEAD", "/status"), Found::Route(&1, vec![]));
+    assert_eq!(find("GET", "/status"), Found::NotAllowed(vec!["HEAD".into()]));
+    assert_eq!(find("HEAD", "/item/special"), Found::Route(&2, vec![]));
+    assert_eq!(find("HEAD", "/item/first"), Found::Route(&3, vec![("id".into(), "first".into())]));
+    assert_eq!(find("HEAD", "/item/a%20b"), Found::Route(&3, vec![("id".into(), "a b".into())]));
+    assert_eq!(find("PUT", "/item/special"), Found::NotAllowed(vec!["HEAD".into(), "GET".into(), "POST".into()]));
+    assert_eq!(find("PUT", "/item/42"), Found::NotAllowed(vec!["GET".into(), "POST".into(), "HEAD".into()]));
+    assert_eq!(router.find("HEAD", "/item/42"), Found::NotAllowed(vec!["GET".into(), "POST".into()]));
 }
 
 #[test]
@@ -233,8 +352,38 @@ fn a_fallback_gets_what_no_route_takes_and_never_what_a_route_takes() {
 }
 
 #[test]
+fn a_route_with_a_space_or_a_letter_beyond_ascii_matches_what_a_browser_sends() {
+    let router = Router::new()
+        .route("GET", "/café", 1)
+        .route("GET", "/our team/:id", 2)
+        .route("GET", "/été/*rest", 3)
+        .route("GET", "/admin", 4)
+        .route("GET", "/50%C3%A8", 5);
+    let find = |path: &str| router.find_request(&done(&format!("GET {path} HTTP/1.1\r\nHost: a\r\n\r\n")).0);
+    assert_eq!(find("/caf%C3%A9"), Found::Route(&1, vec![]));
+    assert_eq!(find("/caf%C3%A9/"), Found::Route(&1, vec![]));
+    assert_eq!(find("/our%20team/7"), Found::Route(&2, vec![("id".into(), "7".into())]));
+    assert_eq!(find("/%C3%A9t%C3%A9/a/b"), Found::Route(&3, vec![("rest".into(), "a/b".into())]));
+    assert_eq!(find("/admin"), Found::Route(&4, vec![]));
+    assert_eq!(find("/50%C3%A8"), Found::Route(&5, vec![]));
+    assert_eq!(router.find("GET", "/café"), Found::Route(&1, vec![]));
+    assert_eq!(router.find("POST", "/caf%C3%A9"), Found::NotAllowed(vec!["GET".into()]));
+    // What can be sent as it is has no second spelling, and nothing is decoded twice.
+    for path in ["/%61dmin", "/bdmin", "/%63af%C3%A9", "/%6Fur%20team/7", "/our+team/7", "/our%20team%2F7", "/caf%25C3%25A9"] {
+        assert_eq!(find(path), Found::NotFound, "{path}");
+    }
+    for path in ["/caf", "/caf%", "/caf%C3", "/caf%C3%A9%A9", "/caf%C3%A9s", "/caf%c3%a9", "/50%25C3%25A8"] {
+        assert_eq!(find(path), Found::NotFound, "{path}");
+    }
+}
+
+#[test]
 fn percent_decoding_refuses_broken_escapes() {
     assert_eq!(percent_decode("a%2Fb%c3%A9").as_deref(), Some("a/bé"));
+    // With nothing to decode, the text comes back as it is.
+    for plain in ["", "a/b+c", "bé ☃"] {
+        assert_eq!(percent_decode(plain).as_deref(), Some(plain));
+    }
     for bad in ["%", "%4", "%g1", "%ff", "a%+1"] {
         assert_eq!(percent_decode(bad), None, "{bad:?}");
     }
@@ -934,17 +1083,21 @@ fn streamed_responses_are_chunked_or_until_close_and_never_have_a_length() {
         assert_eq!(Response::new(200).header(name, "chunked"), Err(BadHeader(name.to_string())));
     }
     // Pieces come out in order, once, and an empty one is no chunk.
-    let mut out = Vec::new();
+    let mut out = streamed.to_head_bytes();
+    let start = out.len();
     while let Some(Ok(piece)) = streamed.next_piece() {
-        out.extend(chunk(&piece));
+        append_chunk(&mut out, &piece);
     }
     out.extend_from_slice(LAST_CHUNK);
+    assert_eq!(&out[..start], b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+    let out = &out[start..];
     assert_eq!(out, b"2\r\nab\r\n1\r\nc\r\n0\r\n\r\n");
+    assert!(chunk(b"").is_empty());
     assert!(streamed.next_piece().is_none());
     assert_eq!(chunk(b"0123456789"), b"a\r\n0123456789\r\n");
     assert!(chunk(&[7; 17]).starts_with(b"11\r\n"));
     // What the writer produces, the decoder reads back.
-    assert_eq!(decode(&out, limits()).map(|r| r.0), Ok(b"abc".to_vec()));
+    assert_eq!(decode(out, limits()).map(|r| r.0), Ok(b"abc".to_vec()));
     assert!(Response::text(200, "x").next_piece().is_none());
 }
 
@@ -968,6 +1121,25 @@ fn a_streamed_response_of_known_length_has_that_length_and_no_chunks() {
     // The new codes have their phrases.
     for (status, phrase) in [(206, "Partial Content"), (412, "Precondition Failed"), (416, "Range Not Satisfiable"), (429, "Too Many Requests")] {
         assert_eq!(reason(status), phrase);
+    }
+}
+
+#[test]
+fn a_redirect_and_a_refusal_say_their_phrase_on_the_first_line() {
+    // A 101 has no `Content-Length`, not even a zero.
+    assert_eq!(Response::new(101).to_bytes(), b"HTTP/1.1 101 Switching Protocols\r\n\r\n");
+    let phrases = [
+        (302, "Found"),
+        (303, "See Other"),
+        (401, "Unauthorized"),
+        (409, "Conflict"),
+        (415, "Unsupported Media Type"),
+        (422, "Unprocessable Content"),
+        (426, "Upgrade Required"),
+    ];
+    for (status, phrase) in phrases {
+        let head = String::from_utf8(Response::new(status).to_bytes()).unwrap();
+        assert_eq!(head, format!("HTTP/1.1 {status} {phrase}\r\nContent-Length: 0\r\n\r\n"));
     }
 }
 
@@ -1100,4 +1272,33 @@ fn an_origin_is_this_site_by_its_host_and_over_tls_by_its_scheme_too() {
             assert!(!is_this_site(origin, "a.example", over_tls), "{origin}");
         }
     }
+}
+
+#[test]
+fn a_loopback_host_is_localhost_127_or_the_ipv6_loopback() {
+    use crate::origin::is_loopback;
+    for host in ["localhost", "LOCALHOST:80", "127.0.0.1", "127.255.0.9:8080", "[::1]", "[::1]:443"] {
+        assert!(is_loopback(host), "{host}");
+    }
+    for host in ["", "localhost.a.example", "a.localhost.example", "127.a.example", "127.0.0.1.a.example", "127.0.0", "128.0.0.1", "[::2]", "[::1", "::1"] {
+        assert!(!is_loopback(host), "{host}");
+    }
+    use crate::origin::needs_https;
+    assert!(needs_https(Some("a.example"), None) && needs_https(None, None));
+    assert!(!needs_https(Some("localhost:8080"), None) && !needs_https(Some("a.example"), Some("same-origin")));
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::chunked::Error::BodyTooLarge), "the body is over the limit");
+    assert_eq!(text(crate::request::Refused::Version), "the HTTP version is not 1.0 or 1.1");
+    assert_eq!(text(crate::response::BadHeader("x-token: s3cret".to_string())), "a header that cannot be sent");
+    assert_eq!(text(crate::sfv::Error::TooLarge), "the field value is over the limit");
 }

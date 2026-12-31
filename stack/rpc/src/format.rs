@@ -140,6 +140,12 @@ impl<'a> Reader<'a> {
         Ok(Value::Number(if negative { -1.0 - n as f64 } else { n as f64 }))
     }
 
+    /// A float from the wire. JSON has no NaN and no infinity, so no [`Value`] read
+    /// from a request holds one, whatever the format.
+    pub fn float(&self, n: f64) -> Result<Value, Malformed> {
+        if n.is_finite() { Ok(Value::Number(n)) } else { self.fail("a number that is not finite") }
+    }
+
     pub fn end(&self) -> Result<(), Malformed> {
         if self.at == self.bytes.len() { Ok(()) } else { self.fail("bytes after the value") }
     }
@@ -170,3 +176,13 @@ impl Object {
         Value::Object(self.entries)
     }
 }
+
+impl std::fmt::Display for Malformed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Malformed { at, why } => write!(f, "{why}, at byte {at}"),
+        }
+    }
+}
+
+impl std::error::Error for Malformed {}

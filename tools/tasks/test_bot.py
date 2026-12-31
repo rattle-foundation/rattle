@@ -317,6 +317,381 @@ class Assigning(World):
         self.assertIn("cannot assign", self.says(n)[0])
 
 
+class Teams(World):
+    """One holder who leads, helpers with a part each."""
+
+    def team(self, n):
+        return [(h["who"], h["part"]) for h in self.state(n).get("team", [])]
+
+    def led(self, *helpers, files="stack/a/"):
+        n = self.task(files=files)
+        self.send(n, "alice", "/claim")
+        for who in helpers:
+            self.send(n, who, f"/join part of {who}")
+        return n
+
+    def test_a_helper_joins_with_a_part_and_the_holder_is_told(self):
+        n = self.led()
+        self.send(n, "bob", "/join the tests | files: stack/a/tests/")
+        self.assertEqual(self.holder(n), ["alice", "bob"])
+        self.assertEqual((self.state(n)["holder"], self.team(n)), ("alice", [("bob", "the tests")]))
+        self.assertIn("| [bob](https://github.com/bob) | the tests | `stack/a/tests/` |", self.says(n)[0])
+        self.assertIn("[alice](https://github.com/alice) (leads)", self.says(n)[0])
+        told = [t for t in self.says(n) if t.startswith("@alice")]
+        self.assertEqual(len(told), 1)
+        self.assertIn("the tests", told[0])
+
+    def test_a_part_must_be_named_and_the_answer_lists_the_parts_that_are_taken(self):
+        n = self.led("bob")
+        self.send(n, "carol", "/join")
+        self.assertEqual(self.holder(n), ["alice", "bob"])
+        self.assertIn("bob: part of bob", self.says(n)[-1])
+
+    def test_nobody_joins_a_task_that_is_free_closed_or_given_by_hand(self):
+        free_one, closed, hand = self.task(), self.led(), self.task()
+        self.g.issues[closed]["state"] = "closed"
+        self.g.issues[hand]["assignees"].append("maint")
+        for n, word in ((free_one, "`/claim`"), (closed, "closed"), (hand, "by hand")):
+            self.send(n, "bob", "/join the tests")
+            self.assertNotIn("bob", self.holder(n))
+            self.assertIn(word, self.says(n)[-1])
+
+    def test_too_many_paths_are_refused_and_not_cut_off(self):
+        n = self.led()
+        paths = [f"stack/a/{i}.rs" for i in range(31)]
+        self.send(n, "bob", "/join the tests | files: " + ", ".join(paths))
+        self.assertEqual(self.holder(n), ["alice"])
+        self.assertIn("at most 30 paths", self.says(n)[-1])
+        self.send(n, "bob", "/join the tests | files: " + ", ".join(paths[:30]))
+        self.assertEqual(self.state(n)["team"][0]["paths"], paths[:30])
+
+    def test_joining_again_changes_the_part_and_tells_nobody(self):
+        n = self.led("bob")
+        before = len(self.says(n))
+        self.send(n, "bob", "/join the docs")
+        self.send(n, "alice", "/join the code")
+        self.assertEqual(self.team(n), [("bob", "the docs")])
+        self.assertEqual(self.state(n)["part"], "the code")
+        self.assertEqual(len(self.says(n)), before)
+
+    def test_the_same_files_in_two_parts_are_pointed_out(self):
+        n = self.led()
+        self.send(n, "bob", "/join the tests | files: stack/a/tests/")
+        self.send(n, "carol", "/join more tests | files: stack/a/tests/big.rs")
+        self.assertIn("bob's part on `stack/a/tests/`", self.says(n)[-1])
+        self.assertIn("carol", self.holder(n), "a warning only")
+
+    def test_a_team_has_a_most(self):
+        n = self.led(*[f"h{i}" for i in range(CFG["team_helpers"])])
+        self.send(n, "late", "/join the rest")
+        self.assertNotIn("late", self.holder(n))
+        self.assertIn("/split", self.says(n)[-1])
+
+    def test_helping_is_not_holding_and_has_a_limit_of_its_own(self):
+        ns = [self.led_by(f"lead{i}") for i in range(CFG["helps"] + 1)]
+        for n in ns:
+            self.send(n, "bob", "/join the tests")
+        self.assertEqual([("bob" in self.holder(n)) for n in ns], [True] * CFG["helps"] + [False])
+        own, more = self.task(), self.task()
+        self.send(own, "bob", "/claim")
+        self.assertEqual(self.holder(own), ["bob"], "helping twice leaves the one claim of a newcomer")
+        self.send(more, "bob", "/claim")
+        self.assertEqual(self.holder(more), [])
+
+    def led_by(self, who):
+        n = self.task()
+        self.send(n, who, "/claim")
+        return n
+
+    def test_a_helper_who_claims_or_leaves(self):
+        n = self.led("bob", "carol")
+        self.send(n, "bob", "/claim")
+        self.assertIn("already work on", self.says(n)[-1])
+        self.send(n, "bob", "/leave")
+        self.send(n, "carol", "/release")
+        self.assertEqual(self.holder(n), ["alice"])
+        self.assertEqual(self.team(n), [])
+
+    def test_leave_by_a_member_who_is_not_on_the_task_frees_nothing(self):
+        n = self.led("bob")
+        self.send(n, "maint", "/leave", assoc="MEMBER")
+        self.assertEqual(self.holder(n), ["alice", "bob"])
+
+    def test_only_the_holder_or_a_member_removes_a_helper(self):
+        n = self.led("bob", "carol", "dave")
+        self.send(n, "bob", "/remove @carol")
+        self.assertIn("carol", self.holder(n))
+        self.send(n, "alice", "/remove @Carol")
+        self.send(n, "maint", "/remove @dave", assoc="MEMBER")
+        self.assertEqual(self.holder(n), ["alice", "bob"])
+        self.send(n, "maint", "/remove @alice", assoc="MEMBER")
+        self.assertEqual(self.holder(n), ["alice", "bob"], "the holder is no helper")
+
+    def test_the_first_helper_leads_when_the_holder_releases(self):
+        n = self.led("bob", "carol")
+        self.send(n, "alice", "/release")
+        self.assertEqual(self.holder(n), ["bob", "carol"])
+        self.assertEqual((self.state(n)["holder"], self.state(n)["part"], self.team(n)), ("bob", "part of bob", [("carol", "part of carol")]))
+        self.assertIn("claimed", self.g.issues[n]["labels"])
+        self.assertIn("@bob alice no longer works", self.says(n)[-1])
+
+    def test_a_release_that_stopped_halfway_does_not_free_the_task_of_the_next_one(self):
+        n = self.led("bob")
+        self.send(n, "maint", "/assign @maint", assoc="MEMBER")
+        self.assertEqual(self.holder(n), ["bob", "maint"])
+        self.g.fail("POST", r"/reactions$")
+        event = self.g.say(n, "maint", "/release", "MEMBER")
+        with self.assertRaises(api.ApiError):
+            self.new().handle_event(event)
+        self.sweep()
+        self.assertEqual((self.holder(n), self.state(n)["holder"]), (["bob"], "bob"))
+
+    def halfway(self, event, method, path):
+        """The run stops at the request `path`, and the same command runs again."""
+        self.g.fail(method, path)
+        with self.assertRaises(api.ApiError):
+            self.new().handle_event(event)
+        self.new().handle_event(event)
+
+    def test_a_release_or_leave_that_stopped_before_the_status_is_finished(self):
+        for word in ("/release", "/leave"):
+            n = self.led("bob", "carol")
+            self.halfway(self.g.say(n, "alice", word), "PATCH", r"/issues/comments/")
+            self.assertEqual(self.holder(n), ["bob", "carol"])
+            self.assertEqual((self.state(n)["holder"], self.team(n)), ("bob", [("carol", "part of carol")]))
+
+    def test_what_was_done_before_the_reaction_failed_is_not_refused_by_the_next_run(self):
+        for who, word, left in (("alice", "/leave", ["bob", "carol"]), ("alice", "/release", ["bob", "carol"]),
+                                ("bob", "/leave", ["alice", "carol"]), ("bob", "/release", ["alice", "carol"]),
+                                ("alice", "/remove @bob", ["alice", "carol"])):
+            n = self.led("bob", "carol")
+            event = self.g.say(n, who, word)
+            self.halfway(event, "POST", r"/reactions$")
+            self.assertEqual((self.holder(n), self.reactions(event["comment"]["id"])), (left, ["+1"]), f"{who} {word}")
+            self.assertFalse([t for t in self.says(n) if "nothing to" in t or "only the holder" in t or "write `/remove" in t])
+            self.g.issues[n]["assignees"].clear()        # nobody meets the limit of the next round
+        n = self.led()
+        event = self.g.say(n, "alice", "/release")
+        self.halfway(event, "POST", r"/reactions$")
+        self.assertEqual((self.holder(n), self.reactions(event["comment"]["id"])), ([], ["+1"]))
+
+    def test_the_next_one_hears_that_they_lead_even_if_the_run_stopped(self):
+        for method, path in (("PATCH", r"/issues/comments/"), ("POST", r"/labels$"), ("POST", r"/reactions$")):
+            n = self.led("bob")
+            self.halfway(self.g.say(n, "alice", "/leave"), method, path)
+            self.assertEqual(len([t for t in self.says(n) if "so you lead it now" in t]), 1, path)
+
+    def test_passing_the_lead_twice_is_no_refusal(self):
+        n = self.led("bob")
+        before = len(self.says(n))
+        self.halfway(self.g.say(n, "alice", "/assign @bob"), "POST", r"/reactions$")
+        self.assertEqual((self.state(n)["holder"], self.team(n)), ("bob", [("alice", "")]))
+        self.assertEqual(len(self.says(n)), before)
+
+    def test_a_member_who_leads_and_gives_the_task_to_somebody_outside_the_team_leaves(self):
+        n = self.task()
+        self.send(n, "maint", "/claim", assoc="MEMBER")
+        helpers = [f"h{i}" for i in range(CFG["team_helpers"])]
+        for who in helpers:
+            self.send(n, who, f"/join part of {who}")
+        self.g.say(n, "carol", "hello")
+        self.send(n, "maint", "/assign @carol", assoc="MEMBER")
+        self.assertEqual((self.state(n)["holder"], [w for w, _ in self.team(n)]), ("carol", helpers))
+        self.assertEqual(sorted(self.holder(n)), sorted(["carol"] + helpers))
+
+    def test_a_helper_who_leads_by_hand_and_claims_keeps_the_team(self):
+        n = self.led("bob", "carol")
+        self.g.issues[n]["assignees"].remove("alice")
+        self.send(n, "bob", "/claim")
+        self.assertEqual((self.state(n)["holder"], self.state(n)["part"], self.team(n)), ("bob", "part of bob", [("carol", "part of carol")]))
+
+    def test_the_holder_passes_the_lead_to_a_helper_and_to_nobody_else(self):
+        n = self.led("bob")
+        self.g.say(n, "carol", "hello")
+        self.send(n, "alice", "/assign @carol")
+        self.assertEqual(self.state(n)["holder"], "alice")
+        self.send(n, "bob", "/assign @bob")
+        self.assertEqual(self.state(n)["holder"], "alice", "a helper cannot take the lead")
+        self.send(n, "alice", "/assign @bob")
+        self.assertEqual((self.state(n)["holder"], [w for w, _ in self.team(n)]), ("bob", ["alice"]))
+        self.assertEqual(sorted(self.holder(n)), ["alice", "bob"])
+
+    def test_a_quiet_helper_loses_only_the_part(self):
+        n = self.led("bob")
+        for days in (CFG["lease_days"], CFG["grace_days"]):
+            self.g.advance(days=days)
+            self.g.say(n, "alice", "still on it")
+            self.sweep()
+        self.assertEqual(self.holder(n), ["alice"])
+        self.assertEqual(self.team(n), [])
+        self.assertEqual(len([t for t in self.says(n) if t.startswith("@bob your part")]), 1)
+
+    def test_a_quiet_holder_is_followed_by_the_helper_who_is_there(self):
+        n = self.led("bob")
+        for days in (CFG["lease_days"], CFG["grace_days"]):
+            self.g.advance(days=days)
+            self.g.say(n, "bob", "still on it")
+            self.sweep()
+        self.assertEqual((self.holder(n), self.state(n)["holder"]), (["bob"], "bob"))
+        self.assertIn("claimed", self.g.issues[n]["labels"])
+
+    def test_a_whole_team_that_is_quiet_frees_the_task(self):
+        n = self.led("bob")
+        for days in (CFG["lease_days"], CFG["grace_days"]):
+            self.g.advance(days=days)
+            self.sweep()
+        self.assertEqual(self.holder(n), [])
+        self.assertNotIn("claimed", self.g.issues[n]["labels"])
+
+    def test_part_of_in_a_pull_request_is_news_of_the_helper_and_closes_nothing(self):
+        n = self.led("bob")
+        self.g.advance(days=CFG["lease_days"])
+        pr = self.g.add_pr("bob", f"Part of #{n}")
+        self.sweep()
+        self.assertEqual(self.state(n)["team"][0]["pr"], pr)
+        self.assertFalse([t for t in self.says(n) if t.startswith("@bob your part")])
+        self.assertEqual(self.says(pr), [])
+        other = self.g.add_pr("eve", f"Part of #{n}")
+        self.sweep()
+        self.assertEqual((self.says(other), "eve" in self.holder(n)), ([], False))
+
+    def test_two_pull_requests_of_one_helper_do_not_take_turns_in_the_list(self):
+        n = self.led("bob")
+        first = self.g.add_pr("bob", f"Part of #{n}")
+        self.g.add_pr("bob", f"Part of #{n}")
+        self.sweep()
+        before = len(self.writes())
+        self.sweep()
+        self.assertEqual(self.state(n)["team"][0]["pr"], first)
+        self.assertFalse([w for w in self.writes()[before:] if "/issues/comments/" in w])
+
+    def test_a_push_to_any_pull_request_for_the_part_counts(self):
+        n = self.led("bob")
+        self.g.add_pr("bob", f"Part of #{n}")
+        second = self.g.add_pr("bob", f"Part of #{n}")
+        self.sweep()
+        self.g.advance(days=CFG["lease_days"])
+        self.g.touch_pr(second)
+        self.sweep()
+        self.assertFalse([t for t in self.says(n) if t.startswith("@bob your part")])
+
+    def test_a_helper_who_fixes_the_task_is_not_told_that_somebody_holds_it(self):
+        n = self.led("bob")
+        pr = self.g.add_pr("bob", f"Fixes #{n}")
+        self.sweep()
+        self.assertEqual(self.says(pr), [])
+
+    def test_a_helper_taken_off_by_hand_is_gone_from_the_list(self):
+        n = self.led("bob", "carol")
+        self.g.issues[n]["assignees"].remove("bob")
+        self.sweep()
+        self.assertEqual(self.team(n), [("carol", "part of carol")])
+
+    def test_the_words_of_a_helper_can_do_nothing(self):
+        n = self.led()
+        self.send(n, "bob", "/join @everyone fix #77 <!-- x --> [a](http://b.c) --> \\")
+        for text in self.says(n):
+            shown = rules.STATE.sub("", text)
+            for bad in ("@everyone", "#77", "<!-- x", "](http://b"):
+                self.assertNotIn(bad, shown)
+        self.assertEqual(self.state(n)["team"][0]["who"], "bob", "the state is still read whole")
+
+    def test_a_split_tells_the_helpers(self):
+        n = self.led("bob")
+        self.g.merged["alice"] = 1
+        self.send(n, "alice", "/split\n- One\n- Two")
+        self.assertEqual(self.holder(n), [])
+        self.assertIn("@bob: comment `/claim`", self.says(n)[-1])
+class LookAlikes(World):
+    """New issues and pull requests that look like an open one."""
+
+    def setUp(self):
+        super().setUp()
+        for i, what in enumerate(("sockets close late", "tables print wide", "clocks drift backwards", "queues lose order", "fonts render thin", "keys rotate twice")):
+            self.g.add_issue(f"Notes {i}: {what}", f"The {what} on every platform we tried so far.", user=f"u{i}")
+            self.g.add_pr(f"w{i}", f"Mend how {what}.", title=f"mend: {what}", files=[f"src/{i}.rs"])
+        self.g.advance(days=CFG["alike"]["days"] + 1)
+
+    def hints(self, n):
+        return [t for t in self.says(n) if "tasks:alike" in t]
+
+    def issue(self, who, title="The request parser refuses a header without spaces", body="The parser refuses such a header, curl sends it."):
+        return self.g.add_issue(title, body, user=who)
+
+    def test_a_new_issue_like_an_open_one_gets_one_hint(self):
+        a = self.issue("alice")
+        b = self.issue("bob", "Request parser: a header without spaces is refused")
+        self.sweep()
+        self.sweep()
+        self.assertEqual(self.hints(a), [], "the older one is left alone")
+        self.assertEqual(len(self.hints(b)), 1)
+        self.assertIn(f"#{a} by [alice]", self.hints(b)[0])
+
+    def test_an_unlike_an_old_and_a_named_issue_get_no_hint(self):
+        a = self.issue("alice")
+        unlike = self.issue("bob", "Windows: the installer needs a restart", "After the setup the path is not found.")
+        named = self.issue("carol", body=f"Like #{a}, but the parser refuses a tab too.")
+        old = self.issue("dave")
+        self.g.issues[old]["created_at"] = "2026-12-01T00:00:00Z"
+        self.sweep()
+        self.assertEqual([self.hints(n) for n in (unlike, named, old)], [[], [], []])
+
+    def test_a_row_of_issues_by_one_person_is_no_duplicate_but_the_same_one_twice_is(self):
+        self.issue("alice", "The parser misses the tests of header names", "Tests for names of a header are missing.")
+        row = self.issue("alice", "The parser misses the tests of chunk sizes", "Tests for sizes of a chunk are missing.")
+        self.issue("alice")
+        twice = self.issue("alice")
+        self.sweep()
+        self.assertEqual((len(self.hints(row)), len(self.hints(twice))), (0, 1))
+
+    def pr(self, who, title, files, body=""):
+        return self.g.add_pr(who, body, title=title, files=files)
+
+    def test_the_same_work_in_two_pull_requests_gets_a_hint_on_the_newer_one(self):
+        a = self.pr("alice", "http: prove that the request reader ends", ["http/reader.rs", "http/proof.antt"])
+        b = self.pr("bob", "http: the request reader always ends", ["http/reader.rs", "http/more.antt"])
+        own = self.pr("alice", "http: prove that the request reader ends", ["http/reader.rs"])
+        self.sweep()
+        self.assertEqual((self.hints(a), len(self.hints(b)), self.hints(own)[1:]), ([], 1, []))
+        self.assertIn(f"#{a} by [alice]", self.hints(b)[0])
+        self.assertNotIn(f"#{a} by", "".join(self.hints(own)), "your own pull requests are no news to you")
+
+    def test_a_little_alike_counts_only_with_the_same_files(self):
+        words = "http: speed up reading of frames", "http: limits for reading of frames on windows"
+        self.pr("alice", words[0], ["a.rs", "FORK-CHANGES.yaml"])
+        far = self.pr("bob", words[1], ["b.rs", "FORK-CHANGES.yaml"])
+        near = self.pr("carol", words[1] + " again", ["a.rs", "FORK-CHANGES.yaml"], body=f"See #{far}.")
+        self.sweep()
+        self.assertEqual((len(self.hints(far)), len(self.hints(near))), (0, 1))
+
+    def test_two_parts_of_one_task_are_alike_on_purpose(self):
+        for in_title, title in ((False, "http: prove that the request reader ends"), (True, "windows installer keeps old settings")):
+            n = self.issue("alice")
+            says = f"Part of #{n}"
+            for who in ("bob", "carol"):
+                last = self.pr(who, f"{title} ({says})" if in_title else title, [f"src/{n}.rs"], body="" if in_title else says)
+            self.sweep()
+            self.assertEqual(self.hints(last), [], f"in the title: {in_title}")
+
+    def test_the_title_of_the_other_one_can_do_nothing_in_the_hint(self):
+        self.issue("alice", "The request parser refuses @everyone <b> #77")
+        b = self.issue("bob", "The request parser refuses everyone")
+        self.sweep()
+        for bad in ("@everyone", "<b>", "#77"):
+            self.assertNotIn(bad, self.hints(b)[0])
+
+    def test_a_failure_of_one_hint_does_not_stop_the_leases(self):
+        n = self.task()
+        self.send(n, "alice", "/claim")
+        self.issue("alice")
+        b = self.issue("bob")
+        self.g.advance(days=CFG["lease_days"])
+        self.g.issues[b]["created_at"] = self.g.stamp()
+        self.g.fail("GET", rf"/issues/{b}/comments")
+        self.assertTrue(self.sweep().errors)
+        self.assertTrue([t for t in self.says(n) if "has been quiet" in t])
+
+
 class Leases(World):
     def claimed(self, lease=""):
         n = self.task(files="stack/a/")
@@ -727,6 +1102,59 @@ class Failures(World):
         self.sweep()
         self.assertEqual(len([t for t in self.says(n) if "@bob" in t]), 1, "the answer is not written twice")
         self.assertEqual(self.g.comments[event["comment"]["id"]]["reactions"], [(BOTNAME, "confused")])
+
+    def test_an_interrupted_release_of_a_lone_holder_finishes_on_retry(self):
+        for method, path in (("PATCH", r"/issues/comments/"), ("DELETE", r"/labels/claimed$")):
+            for who, word, role in (("alice", "/release", "NONE"), ("alice", "/leave", "NONE"), ("maint", "/release", "MEMBER")):
+                with self.subTest(method=method, who=who, word=word):
+                    n = self.task()
+                    self.send(n, "alice", "/claim")
+                    event = self.g.say(n, who, word, role)
+                    self.g.fail(method, path)
+                    with self.assertRaises(api.ApiError):
+                        self.new().handle_event(event)
+                    self.new().handle_event(event)
+                    self.assertEqual(self.reactions(event["comment"]["id"]), ["+1"])
+                    self.assertEqual(self.holder(n), [])
+                    self.assertNotIn("claimed", self.g.issues[n]["labels"])
+                    self.assertIsNone(self.state(n)["holder"])
+                    self.assertEqual(len(self.says(n)), 1)
+                    self.assertIn("Free.", self.says(n)[0])
+
+    def test_a_release_interrupted_in_the_sweep_is_not_mistaken_for_a_manual_removal(self):
+        n = self.task()
+        self.send(n, "alice", "/claim")
+        event = self.g.say(n, "alice", "/release")
+        self.g.fail("PATCH", r"/issues/comments/")
+        self.assertTrue(self.sweep().errors)
+        self.assertFalse(self.sweep().errors)
+        self.assertEqual(self.reactions(event["comment"]["id"]), ["+1"])
+        self.assertIsNone(self.state(n)["holder"])
+        self.assertNotIn("claimed", self.g.issues[n]["labels"])
+
+    def test_the_sweep_can_finish_a_release_after_the_command_ages_out(self):
+        n = self.task()
+        self.send(n, "alice", "/claim")
+        self.g.fail("PATCH", r"/issues/comments/")
+        with self.assertRaises(api.ApiError):
+            self.send(n, "alice", "/release")
+        self.g.advance(days=CFG["command_window_days"] + 1)
+        self.sweep()
+        self.assertIsNone(self.state(n)["holder"])
+        self.assertNotIn("claimed", self.g.issues[n]["labels"])
+
+    def test_a_retried_release_leaves_the_next_assignees_label_alone(self):
+        n = self.task()
+        self.send(n, "alice", "/claim")
+        event = self.g.say(n, "alice", "/release")
+        self.g.fail("DELETE", r"/labels/claimed$")
+        with self.assertRaises(api.ApiError):
+            self.new().handle_event(event)
+        self.g.issues[n]["assignees"].append("bob")
+        self.new().handle_event(event)
+        self.assertEqual(self.holder(n), ["bob"])
+        self.assertIn("claimed", self.g.issues[n]["labels"])
+        self.assertEqual(self.reactions(event["comment"]["id"]), ["+1"])
 
     def test_a_failure_to_assign_leaves_nothing_half_done_and_the_sweep_finishes_the_claim(self):
         n = self.task()

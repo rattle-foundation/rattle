@@ -1,0 +1,7 @@
+error: a macro can't handle these tokens yet
+ --> let_range_without_end.rs:9:1
+  |
+9 | m!(let ..= = 2);
+  | ^^^^^^^^^^^^^^^^
+
+found 1 error

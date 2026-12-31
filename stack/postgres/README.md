@@ -4,6 +4,52 @@ A blocking PostgreSQL client for the Rattle back end, on `std::net`. It connects
 
 **TLS is on only when you ask for it** (`Config::tls`, below). Without it everything, the password proof included, crosses the network readable, so use that on a private network, never across the internet. A server that asks for a clear-text or an MD5 password is refused with an error that says why, and the password is never sent.
 
+## A first query
+
+You need a PostgreSQL server. With Docker: `docker run -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=secret postgres:17`. With `cargo rattle` installed, take the source of `postgres`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/postgres
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use postgres::{Config, Connection, Options};
+
+#[unconfined]
+fn main() -> Result<(), postgres::Error> {
+    let config = Config::new("127.0.0.1", 5432, "postgres").password("secret").database("postgres");
+    let mut db = Connection::connect(&config, &Options::default())?;
+    db.execute("CREATE TEMPORARY TABLE users (id BIGINT, name TEXT)", &[])?;
+    // Values go beside the SQL, never into it.
+    db.execute("INSERT INTO users VALUES ($1, $2)", &[&1i64, &"alice"])?;
+    let rows = db.query("SELECT name FROM users WHERE id = $1", &[&1i64])?;
+    for row in &rows {
+        println!("{:?}", row.get_text(0)?); // None is SQL NULL
+    }
+    db.close()
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+Some("alice")
+```
+
+This connects without TLS, so it is for a server on this machine or a private network; see [TLS](#tls).
+
+## More
+
 ```rust
 use postgres::{Config, Connection, Options};
 
@@ -35,12 +81,12 @@ db.close()?;
 | `CopyIn` | The guard of a `COPY FROM STDIN`: `write` sends `CopyData`, `finish` sends `CopyDone` and gives the count from the `COPY n` tag, `fail` aborts with `CopyFail`. Dropping it without either aborts it too |
 | `CopyOut` | The data of a `COPY TO STDOUT` and its command tag; `rows_affected` reads the count |
 | `listen`, `unlisten`, `notify` | `LISTEN "channel"`, `UNLISTEN "channel"`, `NOTIFY "channel", E'payload'`. Channel names are quoted as identifiers (`"` doubled), payloads as escape string literals (`E'...'` with each `\` and each `'` doubled), so the payload is delivered exactly whether or not standard conforming strings are on; a NUL, an empty name or a name over 63 bytes is refused. `listen` and `unlisten` are refused with `BadRequest` while a transaction is open, because PostgreSQL applies them at commit and a rollback could make the record of what the session listens on wrong; a server error on `listen` means the channel is not recorded as listened |
-| `next_notification` | Waits at most the given `Duration` for the next notification, oldest first; queued ones are returned without reading the socket. Says `Ok(None)` when the time is up between two messages — the connection stays usable, and the decoder keeps the bytes of a message that has only partly arrived. After a non-fatal server error the connection is read on to `ReadyForQuery` before the error is returned; a timeout during that read leaves the connection unusable |
+| `next_notification` | Waits at most the given `Duration` for the next notification, oldest first; queued ones are returned without reading the socket. Says `Ok(None)` when the time is up between two messages — the connection stays usable, and the decoder keeps the bytes of a message that has only partly arrived. After a non-fatal server error the connection is read on to `ReadyForQuery` before the error is returned; a timeout during that read leaves the connection unusable. `Ok(None)` does not say that the server is still there: one that went without a word (a power cut, a firewall that forgot the quiet connection) looks the same, for ever. A program that listens runs a statement now and then, `SELECT 1` for example: it ends with an error when nobody answers, and what comes in meanwhile is kept for the next wait |
 | `is_listening`, `pending_notifications` | Whether the session has an active `LISTEN` channel, and how many notifications are waiting |
 | `migrate` | Schema migrations: an ordered list of (version, name, SQL) from the caller, a `schema_migrations` table recording each applied one with the SHA-256 of its SQL, one transaction per migration and its record, and an advisory lock so two processes do not migrate at once (see below) |
 | `close` | `Terminate`; a dropped connection sends it too |
 | `Pool` | Connections kept for reuse, with a size limit and a wait limit (see below) |
-| `Error` | `Connect`, `Timeout`, `Io`, `Protocol`, `NoTls`, `Tls`, `TooLarge`, `Unsupported`, `Auth`, `Server` (with the SQLSTATE, message, detail, hint and position), `BadRequest`, `NoColumn`, `BadValue`, `RolledBack`, `Unusable` |
+| `Error` | `Connect`, `Timeout`, `Io`, `Protocol`, `NoTls`, `Tls`, `TooLarge`, `Unsupported`, `Auth`, `Server` (with the SQLSTATE, message, detail, hint and position), `BadRequest`, `Untrusted` (`migrate`, `trusted_table` or `lock_trusted_table` refused a table; see [Schema migrations](#schema-migrations)), `NoColumn`, `BadValue`, `RolledBack`, `Unusable` |
 
 ## TLS
 
@@ -124,8 +170,8 @@ connection usable.
   server's default `bytea_output`); the escape format is refused. `Bytea` is
   the type; `row.get_bytea(i)` reads it.
 - `date`: the ISO output `YYYY-MM-DD`, with ` BC` for a year before 1 AD and
-  `infinity`/`-infinity`. The year stays in PostgreSQL's range, 4713 BC to
-  5874897 AD, and the day must exist; `Date::new` checks both.
+  `infinity`/`-infinity`. The day is one that the server holds, 4714-11-24 BC to
+  5874897-12-31 AD, and it must exist; `Date::new` checks both.
   `row.get_date(i)` reads it.
 - `timestamptz`: `YYYY-MM-DD HH:MM:SS`, an optional fraction of one to six
   digits (the server removes trailing zeros) scaled to microseconds, then
@@ -141,6 +187,12 @@ connection usable.
   `unix_micros()` gives them back (`None` for the infinities and for an
   instant past `i64::MAX` microseconds after 1970, which the top of
   PostgreSQL's range is); both use integer arithmetic only.
+- `date` and `timestamptz` are read in the server's default style, ISO. Where
+  the server, the database or the role has another `DateStyle` (`German`,
+  `SQL` or `Postgres`), each of them is `BadValue`, and never another day.
+  `ALTER ROLE app SET datestyle = 'ISO, DMY'` puts that right (the second word
+  is the order in which the server reads a date such as `02/01/2024`), and
+  `parameter("DateStyle")` gives what the session started with.
 - Arrays: `{e1,e2,...}` (`{}` is empty), a NULL element is the unquoted word
   `NULL` in any letter case, and an element is double-quoted when it is empty,
   contains `{}`, `,`, `"`, `\` or white space, or is the word `NULL`; a
@@ -181,7 +233,7 @@ pool.close();
 | `max_size` | 10 | Most connections open at once, in use and idle together. At least 1 |
 | `checkout_timeout` | 30 s | How long `get` waits, a new sign-in included. Then `PoolError::Timeout { waited, max_size }` |
 | `max_lifetime` | 30 min | A connection this old is closed when it is returned, or before it is handed out again. `None`: no limit |
-| `max_idle_age` | 10 min | An idle connection this old is closed, not reused. `None`: no limit |
+| `max_idle_age` | 10 min | An idle connection this old is closed, not reused. `None`: no limit. Set it below the time after which a firewall, NAT or load balancer on the way forgets a quiet connection: it often does so without a word, and 350 s and 4 min are common limits in clouds |
 
 What it promises:
 
@@ -212,6 +264,7 @@ let applied = migrate(&mut db, &migrations)?;   // the versions it applied, in o
 ```
 
 - The list is a version, a name and one statement of SQL each. Versions must be strictly increasing; an empty name or SQL, or a duplicated or out-of-order version, is refused before anything is sent.
+- The [`migrate`](../migrate/README.md) crate also calls its table `schema_migrations`, with other columns. One database takes one of the two.
 - Each applied migration is recorded in a `schema_migrations` table (created if needed) together with the SHA-256 of its SQL text (`crypto::sha256`, as lower-case hex, with `\r\n` read as `\n`). The migration and its record run in one `READ COMMITTED` transaction, whatever the database's default: if either fails, both are rolled back.
 - An advisory lock (`pg_advisory_lock`) keeps two processes from migrating at once. It is released explicitly when the connection is usable, and by the session ending otherwise.
 - The `schema_migrations` table counts only if it is a plain table of this connection's role, of the owner of the database or of a superuser, with no trigger that can run another role's function. It is looked at before it is read, and again, locked, before a record is written. A role that may create tables in the schema could otherwise make the table first, and so say what has run or have its own code run by whoever migrates. A table of any other role is refused, also when the connection's role is a member of that one, since its other members could do the same. The way out, after a look at what the table holds: migrate as the owner (`SET ROLE app_owner` before `migrate`, or once and for all `ALTER ROLE deployer SET role TO app_owner`), or give the table to the role that migrates (`ALTER TABLE schema_migrations OWNER TO deployer`). Rows are not judged, so grant nobody else `INSERT` on it. The two functions are public for a program with a table of the same kind: `trusted_table` and `lock_trusted_table` (the latter only inside a `READ COMMITTED` transaction: under a stricter level it would not see a trigger made since the transaction began, and is refused; where the server's default is stricter, run `SET TRANSACTION ISOLATION LEVEL READ COMMITTED` as the transaction's first statement).
@@ -253,6 +306,7 @@ fn main() {
 
 - A server error (`Error::Server`) is read on to `ReadyForQuery`, so the connection is in a known state and can carry on. A failed transaction stays failed (`tx_status()` says `Failed`) until it is rolled back.
 - A fatal server error (`FATAL`, `PANIC`: for example the administrator ended the session), a broken or cut-off read, a timeout, a message that is not the protocol, a result over its limit, and a COPY that arrives where this client does not expect one (through `query` or `execute`, or in the wrong direction) all make the connection **unusable**: every later call says `Error::Unusable` and sends nothing, and the socket is shut down. A late answer to a statement that timed out can never be taken for the answer to the next. A COPY run through `copy_from_stdin` or `copy_to_stdout` is different: an error in the middle of it is read on to `ReadyForQuery` and the connection stays usable. A `next_notification` wait that runs out of time between two messages is the one exception: it says `Ok(None)` and the connection stays usable (a timeout while reading on to `ReadyForQuery` after a server error does make it unusable).
+- When the server ends a session and closes, what the client sends next can be answered with a reset; on Windows the reason the server gave (SQLSTATE `57P01`, say) can then be lost even though it had arrived, and you get `Error::Io` instead of `Error::Server`.
 - A call that our own checks refuse (`BadRequest`, a NUL in the SQL) sends nothing and changes nothing. One exception: `fail` on a `COPY FROM STDIN` guard takes the guard by value, so a `fail` refused for a NUL in its message still drops the guard, and dropping an unfinished guard aborts the copy with `CopyFail` — the copy must be ended on the server, not leaked.
 
 ## Limits and deadlines
@@ -261,7 +315,9 @@ fn main() {
 
 A `COPY TO STDOUT` is bounded by `max_result_bytes` and `max_rows` (rows counted by newline) as well as `max_message` per `CopyData`, and the `timeout` covers the whole copy. Each `write`, `finish` and `fail` of a `COPY FROM STDIN` gets one `timeout` deadline of its own, and reading what the copy has already sent is bounded too, so a server that keeps sending cannot hold the caller past the deadline or grow the buffer without bound.
 
-Looking up a host name has no deadline (`std` cannot bound it); an address needs none.
+**A statement that ran out of `timeout` goes on at the server.** This client doesn't cancel it, and PostgreSQL notices a closed connection only when it next reads or writes there. Until then the statement holds its locks and one of `max_connections`, beside the connection that the pool opens in its place, and it may still take effect. So give the role a limit below `timeout`, such as `ALTER ROLE app SET statement_timeout = '25s'`: the server then stops the statement itself, which is `Error::Server` with the SQLSTATE `57014` and leaves the connection usable. From PostgreSQL 14 on, `client_connection_check_interval` makes the server look for a closed connection while a statement runs (not on Windows).
+
+`connect_timeout` covers looking up the host name too. The system's lookup has no time limit, so it runs in a thread of its own, and one that is too slow is left to finish alone. Where a host has several addresses, each is tried for its share of the time that is left, two seconds at least, so one that never answers leaves time for the next. With two seconds or less in all there is none left.
 
 ## Where a message ends
 
@@ -291,3 +347,17 @@ stack/test.sh postgres
 ```
 
 The tests run a scripted fake server over loopback for the order of messages and for servers that misbehave. They also use the example of RFC 7677. The pool's tests use a fake server that takes many connections. For TLS (`src/tests/secure.rs`) the fake server speaks `SSLRequest` and then TLS with `tls::ServerConnection`, with certificates that the tests build and sign themselves: a good chain, a wrong name, an unknown root, no roots, a forged signature, an expired certificate, `N`, bytes after the `S`, direct negotiation with and without the ALPN name, a cut without `close_notify` and a silent server. Real runs against an official `postgres` image, with and without `ssl=on`, are done by hand for now (see the PR): `a_pool_against_a_real_server_shares_few_sessions_and_drops_bad_ones` is `#[ignore]`d and runs with `PGHOST` (and `PGPORT`) set, a role `alice` with the password `pencil` and a database `shop`, as `postgres-tests --ignored`.
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh message 1200   # from this folder
+```
+
+One libFuzzer target, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `message` | any bytes as the messages of a server | bytes cut into any pieces give the same messages and the same error; the limit on a message body only refuses messages and never changes how one is read |
+
+**First run:** AlxcBTW, on Linux at `8e5bb81b4` with clang 21, ten minutes each on one core: `message` 55,687,566 inputs, nothing found.

@@ -1,0 +1,90 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A derived `Clone` of a type that holds itself in a `Vec`, a `Box`, an `Option` or a pair needs nothing in
+//! `proofs/` (#452).
+
+#![total]
+#![targets("x86_64-linux")]
+
+/// `Vec<T>`: the value type of a JSON library without its maps.
+#[derive(Drop, Clone)]
+pub enum Value {
+    Null,
+    Int(i64),
+    Text(String),
+    Array(Vec<Value>),
+}
+
+/// Two fields that hold the type in a `Box`, and one between them that doesn't.
+#[derive(Drop, Clone)]
+pub enum Tree {
+    Leaf,
+    Node(Box<Tree>, u32, Box<Tree>),
+}
+
+/// Two types that hold each other.
+#[derive(Drop, Clone)]
+pub struct Folder {
+    pub name: String,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Drop, Clone)]
+pub enum Entry {
+    File(u64),
+    Inside(Box<Folder>),
+}
+
+/// Vectors of `Box`es and of vectors.
+#[derive(Drop, Clone)]
+pub struct Syntax {
+    pub boxed: Vec<Box<Syntax>>,
+    pub nested: Vec<Vec<Syntax>>,
+}
+
+/// `Option<Box<T>>`.
+#[derive(Drop, Clone)]
+pub struct Chain {
+    pub next: Option<Box<Chain>>,
+}
+
+/// A map that is a vector of pairs, as in a JSON object.
+#[derive(Drop, Clone)]
+pub enum Json {
+    Null,
+    Text(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+    Tagged(Option<Box<Json>>),
+    Pair(Box<(Json, Json)>),
+}
+
+/// For any type whose `clone` ends, that of an `Option` and of a pair end too.
+pub fn copy_option<T: Clone>(it: &Option<T>) -> Option<T> {
+    it.clone()
+}
+
+pub fn copy_pair<A: Clone, B: Clone>(it: &(A, B)) -> (A, B) {
+    it.clone()
+}
+
+/// And where the type is known, nothing is left to ask.
+pub fn copy_numbers(
+    one: &Option<u32>,
+    two: &(u32, bool),
+    three: &Option<(String, u8)>,
+) -> (Option<u32>, (u32, bool), Option<(String, u8)>) {
+    (one.clone(), two.clone(), three.clone())
+}
+
+pub fn copy_pairs<T: Clone>(it: &Vec<(String, T)>) -> Vec<(String, T)> {
+    it.clone()
+}
+
+/// A total function may call it.
+pub fn copy(value: &Value) -> Value {
+    value.clone()
+}
+
+fn main() {}

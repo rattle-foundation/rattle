@@ -1,0 +1,79 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stats.crate.needs use summary-returns-clause-some-goal
+from Rattle.stats.specs use Has, Within, highest, least, lowest, most
+from native.List use get_elem?
+from RattleGenerated.Prelude use List, Some, [], ◌∷◌, cond, ltb, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌⊎◌, inl, inr, ⊤
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub least-le : (m : ℕ) (l : List ℕ) → least m l ≤ m
+least-le m [] = grind
+least-le m (x ∷ rest) = grind (least-le (cond (ltb x m) x m) rest)
+
+pub most-ge : (m : ℕ) (l : List ℕ) → m ≤ most m l
+most-ge m [] = grind
+most-ge m (x ∷ rest) = grind (most-ge (cond (ltb m x) x m) rest)
+
+-- Nothing is below the smallest or above the largest.
+pub within : (lo hi m n : ℕ) (l : List ℕ) → lo ≤ least m l → most n l ≤ hi → Within lo hi l
+within lo hi m n [] _ _ = tt
+within lo hi m n (x ∷ rest) low high =
+  let m2 = cond (ltb x m) x m in
+  let n2 = cond (ltb n x) x n in
+  let under : lo ≤ x = grind (least-le m2 rest) in
+  let over : x ≤ hi = grind (most-ge n2 rest) in
+  (under , over , within lo hi m2 n2 rest low high)
+
+-- The smallest is `m` or one of the readings, and so is the largest.
+pub least-has : (m : ℕ) (l : List ℕ) → (least m l ≡ m) ⊎ Has (least m l) l
+least-has m [] = inl refl
+least-has m (x ∷ rest) =
+  elim (least-has (cond (ltb x m) x m) rest) [
+    inl same ↦
+      let cases : (x < m) ⊎ (m ≤ x) = omega in
+      elim cases [
+        inl lower ↦ inr (inl (grind (same)))
+      | inr other ↦ inl (grind (same)) ]
+  | inr there ↦ inr (inr there) ]
+
+pub most-has : (m : ℕ) (l : List ℕ) → (most m l ≡ m) ⊎ Has (most m l) l
+most-has m [] = inl refl
+most-has m (x ∷ rest) =
+  elim (most-has (cond (ltb m x) x m) rest) [
+    inl same ↦
+      let cases : (m < x) ⊎ (x ≤ m) = omega in
+      elim cases [
+        inl higher ↦ inr (inl (grind (same)))
+      | inr other ↦ inl (grind (same)) ]
+  | inr there ↦ inr (inr there) ]
+
+-- Every reading lies between the lowest and the highest of its own list.
+pub all-within : (l : List ℕ) → Within (lowest l) (highest l) l
+all-within [] = tt
+all-within (x ∷ rest) = within (lowest (x ∷ rest)) (highest (x ∷ rest)) x x (x ∷ rest) (omega) (omega)
+
+pub lowest-has : (l : List ℕ) (v : ℕ) → get_elem? l 0 ≡ Some v → Has (lowest l) l
+lowest-has [] v found = absurd (grind (found))
+lowest-has (x ∷ rest) _ _ = elim (least-has x (x ∷ rest)) [ inl same ↦ inl same | inr there ↦ there ]
+
+pub highest-has : (l : List ℕ) (v : ℕ) → get_elem? l 0 ≡ Some v → Has (highest l) l
+highest-has [] v found = absurd (grind (found))
+highest-has (x ∷ rest) _ _ = elim (most-has x (x ∷ rest)) [ inl same ↦ inl same | inr there ↦ there ]
+
+pub ruleset default_tactic = (auto)
+
+pub summary-returns-clause-some {𝓁} : summary-returns-clause-some-goal {𝓁}
+summary-returns-clause-some known s is =
+  let l = known.args.readings.now in
+  let low-is : known.loop-reading.low ≡ lowest l =
+    grind (known.loop-reading.invariant, known.next.ensures.value, known.in-None.is) in
+  let high-is : known.loop-reading.high ≡ highest l =
+    grind (known.loop-reading.invariant, known.next.ensures.value, known.in-None.is) in
+  let found = known.element-readings.is in
+  grind (low-is, high-is, all-within l, lowest-has l known.element-readings.value found,
+    highest-has l known.element-readings.value found, is)

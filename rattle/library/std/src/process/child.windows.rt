@@ -18,10 +18,11 @@ use crate::fmt::{self, Debug, Formatter};
 use crate::io::{self, PipeReader, PipeWriter, Read, Write};
 use crate::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use crate::os::windows::error::{EPIPE, errno_of};
-use crate::os::windows::kernel32::Sleep;
 use crate::os::windows::process::{ACCESS_DENIED, FOREVER, available, terminate, wait as wait_for};
 use crate::process::command::Output;
 use crate::process::status::ExitStatus;
+use crate::thread;
+use crate::time::Duration;
 use crate::vec::Vec;
 
 /// What `drain` found in a pipe.
@@ -256,7 +257,8 @@ fn read_both(
         }
         // Both were empty: give the child the time to write.
         if found == NOTHING && !ended_out && !ended_err && (out.is_some() || err.is_some()) {
-            Sleep(1);
+            // Not `Sleep(1)`, which lasts up to a tick of the system's clock, 16 ms.
+            thread::sleep(Duration::from_millis(1));
         }
     }
 }

@@ -2,7 +2,7 @@
 
 **Nothing in this package is proved. In builds like these, even safe code can corrupt memory, and a program made here comes with no guarantee at all. It is for trying Rattle out and not for real use.**
 
-This is the Rattle compiler for Windows, from [rattle-foundation/rattle](https://github.com/rattle-foundation/rattle): `rattle.exe` compiles a Rattle source file and writes a Windows `.exe` with no help from other tools. `BUILD-INFO.md` names the commit it was built from, the commands, and the sha256 of every file. The Linux compiler is a separate package, and only on Linux can the compiler prove programs.
+This is the Rattle compiler for Windows, from [rattle-foundation/rattle](https://github.com/rattle-foundation/rattle): `rattle.exe` compiles a Rattle source file and writes a Windows `.exe` with no help from other tools. `BUILD-INFO.md` names the commit it was built from, the commands, and the sha256 of every file. The Linux compiler is a separate package. A proof is always of the program for Linux: see [What does not work yet](#what-does-not-work-yet).
 
 ## Try it
 
@@ -17,7 +17,7 @@ Unpack the zip anywhere (a path with spaces is fine), open a Command Prompt in t
 
 It prints `note: this build checks no proof, and nothing models Windows, so nothing about this program is proved`, and exits with 0. A source with an error is reported with its line and column, and the exit code is 1. Keep `rattle.exe` and `rattle_host.dll` side by side. No administrator rights are needed, and nothing is installed or fetched from the network. `examples\` holds more programs.
 
-Windows may warn you ("Windows protected your PC", or SmartScreen) because the files are not signed. To check that you have the files that were published, compare the sha256 of the zip with `SHA256SUMS` on the release page:
+Windows may warn you ("Windows protected your PC", or SmartScreen) because the files carry no publisher certificate. To check that you have the files that were published, compare the sha256 of the zip with `SHA256SUMS` on the release page:
 
     certutil -hashfile rattle-x86_64-windows.zip SHA256
 
@@ -25,7 +25,7 @@ After unpacking, `SHA256SUMS` in the folder lists the sha256 of every other file
 
 ## What does not work yet
 
-- **No proofs.** `prove`, `theorem` and `verdict` refuse the Windows target, since nothing models Windows yet. A program made here has no verdict.
+- **No proof covers a Windows program.** `rattle.exe`'s steps `prove`, `theorem` and `verdict` refuse the Windows target, since nothing models Windows yet. An `.exe` has no verdict. With the separate download `rattle-x86_64-windows-prove.zip` of the same release unpacked here, as the folder `prove`, `cargo-rattle prove` proves the program for x86-64 Linux, and says so. Where a module has a file for Windows, as `io.windows.rt` beside `io.rt`, it reads the other one.
 - **A build with no proof checks each index, sum, difference, product, division and shift as the program runs**, as Rust's debug build does. A check that fails ends the program with the exception `0xC000001D` and a message on standard error that names the file and the line. `--unchecked` leaves the checks out. `as` and float operators are not checked.
 - **`--baseline` or `-O3` is required.** A build with neither, with `--incremental` or with `--watch` is refused for Windows. `-O3` reads `std\*.rtb` in place of `std\*.rto`; its code is made with no cache, so a build takes seconds longer than one with `--baseline`.
 - **Every build compiles the source again.** There is no cache. With `--baseline` the standard library is not compiled again; with `-O3` it is, and that is most of the time that the build takes.

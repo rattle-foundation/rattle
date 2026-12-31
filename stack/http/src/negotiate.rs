@@ -281,9 +281,12 @@ fn media_match(
     if !type_match || !subtype_match {
         return None;
     }
-    // Every parameter of the range must be present in the offer.
+    // Every parameter of the range must be present in the offer. The name of a charset is the same in any case (RFC
+    // 9110 section 8.3.2); of the other values we do not know that.
     for (name, value) in &element.params {
-        if !offer_params.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value) {
+        let any_case = name.eq_ignore_ascii_case("charset");
+        let same = |v: &str| v == value || any_case && v.eq_ignore_ascii_case(value);
+        if !offer_params.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && same(v)) {
             return None;
         }
     }

@@ -184,6 +184,18 @@ impl<'a, T, F> Model for ExtractIf<'a, T, F> {
     };
 }
 
+impl<'a, T, F> ExtractIf<'a, T, F> {
+    /// What `Debug` shows: what has stayed, what is left to test, and what follows the range.
+    // For the `Debug` impl; not part of the contract.
+    pub fn debug_parts(&self) -> (&[T], &[T], &[T])
+        ensures kept { result.0.now ≡ self.now.range.kept }
+        ensures rest { result.1.now ≡ self.now.range.rest }
+        ensures tail { result.2.now ≡ self.now.tail }
+    {
+        (self.gap.front_run(), self.gap.middle(), self.gap.tail_run())
+    }
+}
+
 impl<'a, level l, T: Drop<l>, F: Drop<l>> Drop<l> for ExtractIf<'a, T, F> logic l {
     ghost dropped = { λ it. Lift {0, l} (it.vector.new ≡ it.range.kept ++ it.range.rest ++ it.tail) };
 

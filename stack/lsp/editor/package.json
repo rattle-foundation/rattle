@@ -96,7 +96,7 @@
           },
           "default": [],
           "scope": "machine",
-          "description": "The command that finds open proof goals, such as cargo, rattle, prove, --message-format, json. It runs in the workspace's folder when a file is saved, and shows each goal as a problem. Empty: no goals are shown."
+          "description": "The command that finds open proof goals, such as cargo, rattle, prove, --message-format, json. It runs in the window's first folder when a file is saved, and shows each goal as a problem. Empty: no goals are shown."
         }
       }
     }

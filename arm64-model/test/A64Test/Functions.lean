@@ -50,10 +50,4 @@ def stackBytes (ops : List Op) : Nat := 16 * ops.count .call
 def imageAt (pc : Nat) (words : Array (BitVec 32)) (a : Nat) : Option (BitVec 32) :=
   if a < pc || a % 4 != 0 then none else words[(a - pc) / 4]?
 
-/-- A finite budget. In this language each word is visited exactly once,
-though not in address order. -/
-def run : Nat → State → Option State
-  | 0, s => some s
-  | n+1, s => step s >>= run n
-
 end A64Test.Functions

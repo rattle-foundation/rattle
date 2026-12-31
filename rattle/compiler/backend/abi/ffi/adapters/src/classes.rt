@@ -4,7 +4,7 @@
 //! Classifies a type, as the System V ABI for x86-64 does.
 
 use layout::{Concrete, Layout, Shape, Types, View};
-use mir::{Declaration, Ty};
+use mir::{Declaration, IntTy, Ty};
 
 /// The most bytes of an argument that either convention passes in registers, and of a result that C
 /// returns there.
@@ -139,6 +139,12 @@ fn add_fields(shape: &Shape, start: u64, out: &mut Vec<(u64, Concrete)>) -> Opti
         }
     }
     Some(())
+}
+
+/// Whether it is an `i128` or a `u128` itself, and not a struct of one.
+#[partial]
+pub fn is_wide_integer(types: &mut Types<'_>, ty: Concrete) -> Option<bool> {
+    Some(matches!(types.try_view(ty)?, View::Scalar(Ty::Int(IntTy::I128 | IntTy::U128))))
 }
 
 fn is_float(view: View) -> bool {

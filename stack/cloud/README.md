@@ -20,10 +20,10 @@ CI (`.github/workflows/stack-cloud.yml`) builds and smoke-tests the image on fre
 
 The database is the file `/data/notes.db` (`NOTES_DB`), so mount a volume at `/data` to keep the accounts and notes. Set `NOTES_KEY` (32 bytes or more) to keep sessions across restarts, and `NOTES_SECURE=1` behind a proxy that ends TLS; [`notes`](../notes/README.md) says more. The app reads `PORT` (default 8080), as Cloud Run, Fly.io, Railway and most container hosts set it, so the image runs there unchanged.
 
-Cloud Run stops an instance with `SIGTERM` and kills it 10 seconds later. The server can't catch a signal ([`server`](../server/README.md)). In a plain container it is the first process, which a signal it doesn't catch doesn't end: it goes on answering, and `docker stop` takes the 10 seconds and ends with status 137 (tried in a local container; Google's [runtime contract](https://cloud.google.com/run/docs/container-contract) says what each generation of Cloud Run does). Cloud Run also writes only to memory: what is in `/data` is gone with the instance.
+Cloud Run stops an instance with `SIGTERM` and kills it 10 seconds later. The `notes` app takes that signal (and Ctrl-C): it takes no new connection, finishes the requests in hand for at most 5 seconds and ends with status 0, so `docker stop` does not wait out its 10 seconds (tried in a local container: under a second when idle). Cloud Run also writes only to memory: what is in `/data` is gone with the instance.
 
 To get a `fly.toml`, a Cloud Run service or a Kubernetes manifest for the image, use [`deploy`](../deploy/README.md).
 
 It speaks plain HTTP. Those hosts end TLS in front of the container, so keep the container's own port off the public network. If you run the image yourself, put a proxy in front and publish the port to this machine only, `-p 127.0.0.1:8080:8080`: see [HTTPS](../server/README.md#https).
 
-To bump the Rust image, take the new tag's index digest (`docker buildx imagetools inspect rust:TAG`) and update the `FROM` line; the edition 2024 crates need Rust 1.85 or newer.
+To bump the Rust image, take the new tag's index digest (`docker buildx imagetools inspect rust:TAG`) and update the `FROM` line; the crates of `notes` need Rust 1.89 or newer.

@@ -28,7 +28,23 @@ class Merge(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             write(Path(t, "a"), [row("b"), row("d")])
             write(Path(t, "b"), [row("a"), row("c")])
-            self.assertEqual([r["name"] for r in weekly.merge([Path(t, "a"), Path(t, "b")])], ["a", "b", "c", "d"])
+            rows, bad = weekly.merge([Path(t, "a"), Path(t, "b")], dict.fromkeys("abcd", "0.1.0"))
+            self.assertEqual([r["name"] for r in rows], ["a", "b", "c", "d"])
+            self.assertEqual(bad, [])
+
+    def test_stale_and_conflicting_shards_cannot_become_the_next_baseline(self):
+        with tempfile.TemporaryDirectory() as t:
+            manifest, one, two, out = (Path(t, p) for p in ("manifest", "one", "two", "out"))
+            write(manifest, [{"name": n, "vers": "0.1.0"} for n in ("a", "b", "c")])
+            write(one, [row("a"), row("b"), dict(row("c"), version="0.0.9")])
+            write(two, [row("b", "refused"), row("extra")])
+            for first, last in ((one, two), (two, one)):
+                code = weekly.main(["merge", "--manifest", str(manifest), "--release", "v2",
+                                    "--out", str(out), str(first), str(last)])
+                self.assertEqual(code, 1)
+                rows, meta = weekly.load(out)
+                self.assertEqual(rows, [row("a")])
+                self.assertEqual(meta["expected"], 3)
 
     def test_a_package_without_a_row_is_found(self):
         manifest = [{"name": "a", "vers": "1.0.0"}, {"name": "b", "vers": "1.0.0"}, {"name": "c", "vers": "1.0.0", "error": "no archive"},
@@ -38,7 +54,7 @@ class Merge(unittest.TestCase):
 
     def test_the_command_says_one_when_a_shard_is_missing(self):
         with tempfile.TemporaryDirectory() as t:
-            write(Path(t, "m.jsonl"), [{"name": "a", "vers": "1.0.0"}, {"name": "b", "vers": "1.0.0"}])
+            write(Path(t, "m.jsonl"), [{"name": "a", "vers": "0.1.0"}, {"name": "b", "vers": "0.1.0"}])
             write(Path(t, "r.jsonl"), [row("a")])
             self.assertEqual(weekly.main(["merge", "--manifest", str(Path(t, "m.jsonl")), "--release", "v1", "--out", str(Path(t, "o")), str(Path(t, "r.jsonl"))]), 1)
             write(Path(t, "r2.jsonl"), [row("b")])
@@ -54,6 +70,16 @@ class Compare(unittest.TestCase):
         after = [row("a", "refused", cause="prove: nope"), row("b", "refused", cause="prove: x"), row("c"), row("fresh", "refused", cause="check: y")]
         self.assertEqual([x[0] for x in weekly.newly_failing(before, after)], ["a"])
         self.assertEqual(weekly.newly_passing([row("b", "refused")], [row("b")]), ["b"])
+
+    def test_a_change_of_version_is_neither_a_regression_nor_a_recovery(self):
+        before = [row("a"), row("b", "refused")]
+        after = [dict(row("a", "refused"), version="0.2.0"), dict(row("b"), version="0.2.0")]
+        text = weekly.summary(after, {"release": "v2"}, before, {"release": "v1"})
+        self.assertIn("What newly fails (0)", text)
+        self.assertNotIn("Newly passing", text)
+        self.assertNotIn("New in the index", text)
+        self.assertIn("`a`: 0.2.0 (refused), 0.1.0 (ok)", text)
+        self.assertIn("`b`: 0.2.0 (ok), 0.1.0 (refused)", text)
 
     def test_the_text_says_that_the_fault_may_be_ours_and_names_the_package(self):
         text = weekly.summary([row("a", "refused", cause="prove: nope"), row("c")], {"release": "v2"}, [row("a"), row("c")], {"release": "v1"})

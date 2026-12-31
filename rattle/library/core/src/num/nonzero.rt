@@ -242,3 +242,56 @@ integers!(
     specs::Numbers::Int::signed_zero;
     NonZeroI8 i8, NonZeroI16 i16, NonZeroI32 i32, NonZeroI64 i64, NonZeroI128 i128, NonZeroIsize isize
 );
+
+/// Each integer's `from_str_radix`, which here also refuses 0.
+macro_rules! radix_of_unsigned {
+    ($($T:ident $width:path),*) => {$(
+        impl NonZero<$T> {
+            /// It panics unless the radix is from 2 to 36.
+            #[inline]
+            pub fn from_str_radix(text: &str, radix: u32) -> Result<NonZero<$T>, ParseIntError>
+                ensures parses { specs.radix.ParsesNaturalNonZero radix (2 ^ $width usize_bits - 1) text.now result }
+                ensures radix { specs.radix.IsRadix radix }
+                panics_only_if { ¬ specs.radix.IsRadix radix }
+            {
+                let value = <$T>::from_str_radix(text, radix)?;
+                NonZero::new(value).ok_or(ParseIntError::of(IntErrorKind::Zero))
+            }
+        }
+    )*};
+}
+
+/// The same for the signed ones.
+macro_rules! radix_of_signed {
+    ($($T:ident $width:path),*) => {$(
+        impl NonZero<$T> {
+            /// It panics unless the radix is from 2 to 36.
+            #[inline]
+            pub fn from_str_radix(text: &str, radix: u32) -> Result<NonZero<$T>, ParseIntError>
+                ensures parses { specs.radix.ParsesIntegerNonZero radix ((2 ^ $width usize_bits - 1) / 2) text.now result }
+                ensures radix { specs.radix.IsRadix radix }
+                panics_only_if { ¬ specs.radix.IsRadix radix }
+            {
+                let value = <$T>::from_str_radix(text, radix)?;
+                NonZero::new(value).ok_or(ParseIntError::of(IntErrorKind::Zero))
+            }
+        }
+    )*};
+}
+
+radix_of_unsigned!(
+    u8 specs::Numbers::Int::Widths::of8,
+    u16 specs::Numbers::Int::Widths::of16,
+    u32 specs::Numbers::Int::Widths::of32,
+    u64 specs::Numbers::Int::Widths::of64,
+    u128 specs::Numbers::Int::Widths::of128,
+    usize specs::Numbers::Int::Widths::of_word
+);
+radix_of_signed!(
+    i8 specs::Numbers::Int::Widths::of8,
+    i16 specs::Numbers::Int::Widths::of16,
+    i32 specs::Numbers::Int::Widths::of32,
+    i64 specs::Numbers::Int::Widths::of64,
+    i128 specs::Numbers::Int::Widths::of128,
+    isize specs::Numbers::Int::Widths::of_word
+);

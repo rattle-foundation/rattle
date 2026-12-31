@@ -1,0 +1,24 @@
+error: `midpoint` has goals that its tactic doesn't prove
+ --> target/prove/in/refused/src/main.rt:3:1
+  |
+3 | fn midpoint(a: u32, b: u32) -> u32
+  | ^
+      this-call : ThisCall
+      args : { a : ℕ; b : ℕ; }
+      requires : ⟦a ≤ b⟧ where a = args.a, b = args.b
+      ranges : { a : args.a < (2 ^ 32); b : args.b < (2 ^ 32); }
+    goal overflow_add-result, line 8 : (args.a + args.b) < (2 ^ 32)
+      -- all that is known holds, and the goal fails, at a = 2147483648, b = 2147483648
+      -- change the statement, or bring in a hypothesis that rules out the values shown — `grind_qf`: the goal does not follow.
+      -- Take `known.args.a` = `2147483648`, `known.args.b` = `2147483648`: the hypotheses hold, and the goal fails, since `Prim.Native.Nat.◌<◌ (Prim.Native.Nat.◌+◌ known.args.a known.args.b) (Prim.Native.Nat.◌^◌ 2 32)`
+      -- does not hold
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.refused.crate.needs use midpoint-overflow_add-result-goal
+      pub midpoint-overflow_add-result {𝓁} : midpoint-overflow_add-result-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      midpoint-overflow_add-result known = grind_qf
+
+found 1 error

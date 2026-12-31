@@ -10,9 +10,12 @@
 //! The properties it keeps, tested in `tests.rs`: it reports `unwrap`,
 //! `expect`, `unwrap_err`, `expect_err`, the macros `panic!`, `unreachable!`,
 //! `todo!`, `unimplemented!`, `assert!`, `assert_eq!`, `assert_ne!` and
-//! their `debug_` forms, and each indexing or slicing (`x[i]`, `&x[a..b]`,
-//! `f()?[i]`), with the line, and nothing else (`unwrap_or`, `get`, `vec![]`,
-//! types such as `&[u8]`, patterns such as `[a, b]`); a call in path form
+//! their `debug_` forms, the macros `print!`, `println!`, `eprint!`,
+//! `eprintln!` and `dbg!`, which panic when nobody takes what they write (a
+//! full disk, a pipe whose reader has ended), and each indexing or slicing
+//! (`x[i]`, `&x[a..b]`, `f()?[i]`), with the line, and nothing else
+//! (`unwrap_or`, `get`, `vec![]`, `writeln!`, types such as `&[u8]`,
+//! patterns such as `[a, b]`); a call in path form
 //! (`Option::unwrap(x)`) counts like the method; text inside comments,
 //! strings and characters never counts; something with `#[cfg(test)]` on it
 //! is not scanned, but the code after it is: an item up to its `;` or to the
@@ -49,9 +52,9 @@ pub struct Site {
 }
 
 const METHODS: [&str; 4] = ["unwrap", "expect", "unwrap_err", "expect_err"];
-const MACROS: [&str; 10] = [
+const MACROS: [&str; 15] = [
     "panic", "unreachable", "todo", "unimplemented", "assert", "assert_eq", "assert_ne", "debug_assert",
-    "debug_assert_eq", "debug_assert_ne",
+    "debug_assert_eq", "debug_assert_ne", "print", "println", "eprint", "eprintln", "dbg",
 ];
 
 /// The places in the code of `source` that can panic, in order. Items that

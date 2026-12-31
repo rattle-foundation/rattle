@@ -1,0 +1,63 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "maze": {
+   "maze": [
+    "MAZE",
+    "MAZE-string-0",
+    "MAZE-string-1",
+    "MAZE-string-2",
+    "MAZE-string-3",
+    "MAZE-string-4",
+    "MAZE-string-5",
+    "Pos-impl-Clone-clone",
+    "Pos-impl-Clone-clone_in_bulk",
+    "Pos-impl-LoosePartialEq-eq",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Pos-neighbors",
+    "impl-crate-fmt-Debug-for-Pos-fmt",
+    "impl-crate-fmt-Debug-for-Pos-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Pos-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Pos-fmt-string-2",
+    "locate",
+    "locate-closure-1",
+    "locate-closure-1-FnMut",
+    "locate-closure-1-FnMut-call_mut",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "shortest_path"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`maze`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "From Pos { row: 1, col: 1 } to Pos { row: 5, col: 9 }\n###########\n#S..#.....#\n# #.#.###.#\n# #...#...#\n# #####.###\n#     #..E#\n###########\nSolved in 20 steps\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "From Pos { row: 1, col: 1 } to Pos { row: 5, col: 9 }\n###########\n#S..#.....#\n# #.#.###.#\n# #...#...#\n# #####.###\n#     #..E#\n###########\nSolved in 20 steps\n"
+ },
+ "source": "ea4b8cba7d9fbddc5ef70e79e51aa00cf4e071f36dd9d28cdf8b6d2a0b4574d0"
+}

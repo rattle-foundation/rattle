@@ -11,6 +11,7 @@ use http::router::Router;
 use json::Value;
 use server::Handler;
 use std::io::{self, Cursor, Read, Write};
+use std::net::SocketAddr;
 
 /// The largest answer Lambda takes from a function (6 MB).
 const MAX_ANSWER: usize = 6 * 1024 * 1024;
@@ -35,10 +36,17 @@ pub fn invoke(event: &str, router: &Router<Handler>) -> Result<String, BadEvent>
     let event = json::decode(event).map_err(|_| BadEvent::NotJson)?;
     let (method, request) = request_bytes(&event)?;
     let mut pipe = Pipe { input: Cursor::new(request), output: Vec::new() };
-    server::handle(&mut pipe, router).map_err(|_| BadEvent::NoAnswer)?;
+    server::handle_from(&mut pipe, router, source_of(&event)).map_err(|_| BadEvent::NoAnswer)?;
     let options = Options { max_body: MAX_ANSWER, ..Options::default() };
     let answer = client::receive(&mut Cursor::new(pipe.output), &method, &options).map_err(|_| BadEvent::NoAnswer)?;
     Ok(json::encode(&answer_value(&answer)))
+}
+
+/// The client's address, as AWS says it (`requestContext.http.sourceIp`), with port 0: the event has none.
+/// None for an event without it, or with a text that is no address.
+fn source_of(event: &Value) -> Option<SocketAddr> {
+    let ip = event.get("requestContext")?.get("http")?.get("sourceIp")?.as_str()?;
+    Some(SocketAddr::new(ip.parse().ok()?, 0))
 }
 
 /// The request the event stands for, written as HTTP/1.1, and its method.
@@ -190,3 +198,17 @@ impl Write for Pipe {
         Ok(())
     }
 }
+
+impl std::fmt::Display for BadEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BadEvent::NotJson => f.write_str("the event is not JSON"),
+            BadEvent::Missing(field) => write!(f, "the event has no {field}"),
+            BadEvent::Unsafe(field) => write!(f, "the field {field} of the event has a byte that is not allowed"),
+            BadEvent::BadBody => f.write_str("the body of the event is not base64"),
+            BadEvent::NoAnswer => f.write_str("the answer of the app cannot be read"),
+        }
+    }
+}
+
+impl std::error::Error for BadEvent {}

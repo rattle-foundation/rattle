@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The guide's app as a container, built and tested by the Rattle compiler and shipped alone: one program on a
+# slim Debian, run as an unprivileged user. From the root of the repository, with PACKAGE the folder of an
+# unpacked Rattle package for Linux (it has rattle and std/):
+#
+#   docker build -f stack/guide/Containerfile --build-context rattle=PACKAGE -t guide .
+#   docker run --rm --read-only -p 127.0.0.1:8080:8080 -e PGHOST=... -e PGUSER=... -e PGPASSWORD \
+#       -e PGDATABASE=... -e GUIDE_SESSION_KEY guide
+#
+# The image starts in production: without a database it refuses, and the session cookie is for HTTPS only.
+# Both stages are a pinned Debian trixie. The first is Docker's Rust image: rattle.sh needs rustc beside the
+# Rattle compiler, to list the tests that Rattle's build must have too, and the rustc of trixie is too old.
+
+FROM docker.io/library/rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev python3
+WORKDIR /src
+COPY stack/ stack/
+# The package is mounted, not copied: it is a few gigabytes. The tests run here, so an image is never built
+# from failing code.
+RUN --mount=type=bind,from=rattle,target=/rattle STACK_OUT=/out stack/rattle.sh /rattle guide
+
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+COPY --from=build /out/programs/guide_main /guide
+# nobody:nogroup. The app writes no file.
+USER 65534:65534
+ENV PORT=8080 GUIDE_PRODUCTION=1
+EXPOSE 8080
+ENTRYPOINT ["/guide"]

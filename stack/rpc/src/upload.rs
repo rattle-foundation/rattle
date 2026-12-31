@@ -26,7 +26,8 @@
 //! once (one in the request, one waiting, one being read); progress counts
 //! up to the length, once a part; a part at the wrong offset is refused and
 //! changes nothing; a client that goes quiet for `IDLE` makes the body's
-//! read fail, so its thread ends; at most `MAX_UPLOADS` are open at once.
+//! read fail, so its thread ends; a client that sends less than `MIN_RATE` bytes a second over its whole upload
+//! loses it (408); at most `MAX_UPLOADS` are open at once.
 
 use crate::{Check, Context, Error, Format, Mismatch, Outcome, State, Transport, Value, Wire};
 use http::response::Response;
@@ -52,6 +53,10 @@ pub const MAX_UPLOADS: usize = 64;
 pub const IDLE: Duration = Duration::from_secs(60);
 #[cfg(test)]
 pub const IDLE: Duration = Duration::from_millis(300);
+
+/// The slowest rate of a whole upload, in bytes a second: beyond `IDLE * 2`, the time that its parts took to come
+/// may be at most this for each byte. It is below what one part in `IDLE` comes to, which `send` needs anyway.
+const MIN_RATE: u64 = 4096;
 
 const FIELD: &str = "rpc-upload";
 const OFFSET: &str = "rpc-offset";
@@ -112,6 +117,8 @@ struct Open {
     received: u64,
     body: Option<JoinHandle<Outcome>>,
     touched: Instant,
+    /// How long the upload has waited for its parts to come, not for the body to take them.
+    waited: Duration,
 }
 
 /// The uploads of one function.
@@ -189,7 +196,7 @@ pub(crate) fn answer(call: &Call, checks: &[Check], state: &Arc<State>, uploads:
         };
         let started = match (uploads.run)(&args) {
             Ok(started) => started,
-            Err(m) => return Response::text(400, &format!("bad arguments: {}", m.0)),
+            Err(m) => return Response::text(400, &format!("bad arguments: {}", m.why)),
         };
         let mut open = uploads.open();
         // Uploads whose body returned and that nobody has ended in `IDLE`
@@ -212,7 +219,7 @@ pub(crate) fn answer(call: &Call, checks: &[Check], state: &Arc<State>, uploads:
             return Response::text(503, "no thread for the upload");
         };
         let id = uploads.new_id();
-        open.insert(id.clone(), Arc::new(Mutex::new(Open { parts: sender, received: 0, body: Some(body), touched: Instant::now() })));
+        open.insert(id.clone(), Arc::new(Mutex::new(Open { parts: sender, received: 0, body: Some(body), touched: Instant::now(), waited: Duration::ZERO })));
         return answer_with(cx, "ok", Value::String(id));
     }
     let Some(upload) = uploads.open().get(&field).cloned() else {
@@ -227,9 +234,22 @@ pub(crate) fn answer(call: &Call, checks: &[Check], state: &Arc<State>, uploads:
             if call.body.len() > PART {
                 return Response::text(413, "a part is at most rpc::upload::PART bytes");
             }
+            // An empty part brings the body nothing, and would keep the upload's place for as long as one comes
+            // within `IDLE`.
+            if call.body.is_empty() {
+                return Response::text(400, "a part has at least one byte");
+            }
             let mut open = lock(&upload);
             if offset != open.received {
                 return Response::text(409, &format!("the upload has {} bytes", open.received));
+            }
+            // A byte now and then would else keep the place, and one of `MAX_UPLOADS`, for ever.
+            let since = open.touched.elapsed();
+            open.waited += since;
+            if open.waited > IDLE * 2 + Duration::from_millis(open.received.saturating_mul(1000) / MIN_RATE) {
+                drop(open);
+                uploads.open().remove(&field);
+                return Response::text(408, "the upload comes too slowly");
             }
             match hand(&open.parts, Piece::Bytes(call.body.to_vec())) {
                 None => return Response::text(409, "the upload has ended"),
@@ -284,7 +304,7 @@ pub fn send<T: Wire, E: Wire>(
         }
         crate::read_answer(Format::Json, &reply.body)
     };
-    let id = String::from_value(&answer(post(json, Format::Json.encode(&Value::Array(args)), &[(FIELD, "start")])?)?).map_err(|m| Error::Malformed(m.0))?;
+    let id = String::from_value(&answer(post(json, Format::Json.encode(&Value::Array(args)), &[(FIELD, "start")])?)?).map_err(|m| Error::Malformed(m.why))?;
     let mut sent = 0u64;
     let mut part = Vec::with_capacity(PART);
     loop {
@@ -299,7 +319,7 @@ pub fn send<T: Wire, E: Wire>(
         if reply.status == 409 && reply.body == b"the upload has ended" {
             break;
         }
-        sent = u64::from_value(&answer(reply)?).map_err(|m| Error::Malformed(m.0))?;
+        sent = u64::from_value(&answer(reply)?).map_err(|m| Error::Malformed(m.why))?;
         progress(sent);
     }
     let reply = post(BYTES, Vec::new(), &[(FIELD, &id), (END, &sent.to_string())])?;

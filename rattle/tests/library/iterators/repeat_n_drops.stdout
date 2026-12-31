@@ -1,0 +1,6 @@
+nth 6 1 1
+nth_back 3 1 1
+past 0 0 1
+count 10 0 1
+all 1 0 1
+skip 0 0 1

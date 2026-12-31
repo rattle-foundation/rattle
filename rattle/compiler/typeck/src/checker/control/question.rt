@@ -88,7 +88,7 @@ impl Checker<'_> {
         requires { HasTy self.old.cx ty × (parameters_of_lang lang ≡ Some 1) }
         ensures { Grows self.old.cx self.new.cx × HasAnyTy self.new.cx result }
     {
-        self.head(ty);
+        self.needed_head(ty);
         self.cx.only_argument(lang, ty)
     }
 

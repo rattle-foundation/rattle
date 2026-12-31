@@ -3,7 +3,7 @@
 //! nothing, answer garbage or reset.
 
 use crate::args::{parse, parse_duration, parse_size};
-use crate::exchange::{classify, classify_io, Failure};
+use crate::exchange::{classify, classify_io, unless_ended, Failure, Within};
 use crate::histogram::{bucket, Histogram};
 use crate::report::Report;
 use crate::run::{run, start, Config, Schedule};
@@ -460,6 +460,32 @@ fn stopping_a_run_ends_it_before_its_requests_are_sent() {
     assert!(report.sent >= 1 && report.sent < 20, "{}", report.sent);
 }
 
+#[cfg(panic = "unwind")]
+#[test]
+fn a_worker_that_panics_ends_the_run_and_is_counted() {
+    // A deadline further away than any clock can hold overflows, so each worker panics before
+    // it sends anything: the run must end, and each lost request must be counted as failed in
+    // the report too, and not only in the counters a soak run reads while it waits.
+    let server = live(Duration::ZERO);
+    let mut c = config(server.address, "GET", "/ok", 2, requests(4));
+    c.timeout = Duration::MAX;
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let running = start(c).unwrap();
+    let began = Instant::now();
+    while !running.is_finished() && began.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(MS);
+    }
+    std::panic::set_hook(hook);
+    assert!(running.is_finished(), "a worker that panicked left the run waiting");
+    assert_eq!(running.failed(), 2, "each worker that panicked is one failed request");
+    let report = running.finish();
+    assert_eq!(report.failed(), 2, "the report dropped what the panic took: {:?}", report.failures);
+    assert_eq!((report.sent, report.answered), (2, 0), "each panicking worker started one request and answered none");
+    assert_eq!(report.failures.get(&Failure::Other), Some(&2), "a lost request is counted: {:?}", report.failures);
+    assert_eq!(report.latency.count(), 0, "a lost request has no latency");
+}
+
 // ---- the failures, each from a server that behaves that way ----
 
 fn failing(address: SocketAddr, n: u64, timeout: Duration) -> Report {
@@ -529,6 +555,27 @@ fn a_server_that_resets_the_connection_is_a_reset() {
 }
 
 #[test]
+fn a_connection_that_was_reset_says_so_and_not_that_its_timeout_was_refused() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    for write in [true, false] {
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.write_all(b"unread").unwrap();
+        let theirs = listener.accept().unwrap().0;
+        theirs.peek(&mut [0]).unwrap();
+        // Closed with bytes still unread: that is a reset.
+        drop(theirs);
+        std::thread::sleep(150 * MS);
+        let mut within = Within { stream: &mut stream, deadline: Instant::now() + Duration::from_secs(5), got_bytes: false, start: Vec::new() };
+        let error = if write { within.write(b"x") } else { within.read(&mut [0]) }.unwrap_err();
+        let ended = [io::ErrorKind::ConnectionReset, io::ErrorKind::ConnectionAborted, io::ErrorKind::BrokenPipe];
+        assert!(ended.contains(&error.kind()), "write: {write}, {error}");
+    }
+    // Only that refusal is left out.
+    let other = unless_ended(Err(io::ErrorKind::PermissionDenied.into()));
+    assert_eq!(other.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
 fn a_port_with_nothing_behind_it_is_refused() {
     // The local port of an accepted connection whose listener is gone: nothing listens there, and neither another
     // test nor an outgoing call is given it.
@@ -547,6 +594,10 @@ fn forgetful() -> SocketAddr {
     peer(|mut s| {
         read_request(&mut s);
         let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        // The end is said, and what still comes is read: a close with bytes unread is a reset, which the client would
+        // see in some runs and the end without an answer in others.
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        let _ = std::io::copy(&mut s, &mut std::io::sink());
     })
 }
 
@@ -585,6 +636,72 @@ fn an_answer_that_ends_with_the_connection_is_not_kept() {
     });
     let report = run(config(address, "GET", "/", 1, requests(5))).unwrap();
     assert_eq!((report.answered, report.failed(), report.retries, report.connects), (5, 0, 0, 5));
+}
+
+#[test]
+fn an_http_1_0_answer_ends_its_connection_unless_it_says_that_it_does_not() {
+    // The version comes in two pieces: it's looked for in what came, not in one read.
+    let old = |answer: &'static [u8], times: usize| {
+        peer(move |mut s| {
+            for _ in 0..times {
+                read_request(&mut s);
+                let _ = s.write_all(b"HTTP/");
+                std::thread::sleep(20 * MS);
+                let _ = s.write_all(answer);
+            }
+        })
+    };
+    let post = |address: SocketAddr| {
+        let mut c = config(address, "POST", "/", 1, requests(6));
+        c.spec = c.spec.body(b"data".to_vec());
+        run(c).unwrap()
+    };
+    let report = post(old(b"1.0 200 OK\r\nContent-Length: 2\r\n\r\nok", 1));
+    assert_eq!((report.answered, report.failed(), report.retries, report.connects), (6, 0, 0, 6), "{report:?}");
+    let report = post(old(b"1.0 200 OK\r\nConnection: Keep-Alive\r\nContent-Length: 2\r\n\r\nok", 6));
+    assert_eq!((report.answered, report.failed(), report.retries, report.connects), (6, 0, 0, 1), "{report:?}");
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
+fn an_answer_before_the_whole_body_was_read_is_an_answer() {
+    let address = peer(|mut s| {
+        s.read_exact(&mut [0; 1024]).unwrap();
+        s.write_all(b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n").unwrap();
+        // Closed with the rest unread, so the client can't send it.
+        std::thread::sleep(100 * MS);
+    });
+    let mut c = config(address, "POST", "/", 1, requests(4));
+    c.spec = c.spec.body(vec![b'x'; 32 << 20]);
+    let report = run(c).unwrap();
+    assert_eq!(report.statuses.iter().map(|(s, n)| (*s, *n)).collect::<Vec<_>>(), vec![(413, 4)], "{report:?}");
+    assert_eq!((report.failed(), report.connects), (0, 4), "a connection on which sending failed was used again");
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
+fn a_connection_is_not_used_again_after_a_refused_body() {
+    // The body fits into the buffers of the system, so sending it works, and then the server closes.
+    let address = peer(|mut s| {
+        s.read_exact(&mut [0; 512]).unwrap();
+        s.write_all(b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n").unwrap();
+        std::thread::sleep(50 * MS);
+    });
+    let mut c = config(address, "POST", "/", 1, requests(6));
+    c.spec = c.spec.body(vec![b'x'; 8 << 10]);
+    let report = run(c).unwrap();
+    assert_eq!((report.statuses.get(&413), report.failed(), report.connects), (Some(&6), 0, 6), "{report:?}");
+}
+
+#[test]
+fn one_write_is_given_at_most_64_kib() {
+    // Nobody reads, so without the limit the system takes what it has room for.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _theirs = listener.accept().unwrap().0;
+    let mut within = Within { stream: &mut stream, deadline: Instant::now() + Duration::from_secs(5), got_bytes: false, start: Vec::new() };
+    let n = within.write(&[0; 256 * 1024]).unwrap();
+    assert!(n <= 64 * 1024, "{n}");
 }
 
 // ---- the report and the command line ----
@@ -693,6 +810,18 @@ fn the_baseline_is_the_first_look_after_the_warmup() {
     // A run shorter than the warm-up is judged from its first look, and says so.
     let short = judge(&ok[..1], 1000, &bounds());
     assert!(short.notes.iter().any(|n| n.contains("warm-up")), "{short:?}");
+}
+
+#[test]
+fn the_last_look_cannot_be_its_own_baseline() {
+    // The interval is longer than the run. Only the last look is past the warm-up.
+    let first = point(0, Some(MIB), Some(4), 0);
+    let last = point(12, Some(12 * MIB), Some(9), 16);
+    let verdict = judge(&[first, last], 16, &bounds());
+    assert_eq!(verdict.problems.len(), 3, "{verdict:?}");
+    assert!(verdict.problems.iter().any(|p| p.contains("16 requests failed")), "{verdict:?}");
+    assert!(verdict.notes.iter().any(|n| n.contains("first sample")), "{verdict:?}");
+    assert!(judge(&[first, point(12, Some(MIB), Some(4), 0)], 16, &bounds()).passed());
 }
 
 #[test]
@@ -828,4 +957,106 @@ fn a_soak_run_fails_when_requests_fail() {
     let (report, _, verdict) = short_soak(c, bounds, &mut Growing(0));
     assert_eq!(report.failed(), 0);
     assert!(verdict.problems.iter().any(|p| p.contains("requests failed after the baseline")), "{verdict:?}");
+
+    // Even a single request must have a sample before it and one after it.
+    let c = config(server.address, "GET", "/boom", 1, requests(1));
+    let (_, points, verdict) = short_soak(c, bounds, &mut Growing(0));
+    assert_eq!((points[0].at, points[0].failed), (Duration::ZERO, 0));
+    assert_eq!(points.last().unwrap().failed, 1);
+    assert!(!verdict.passed(), "{verdict:?}");
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::exchange::Failure::Timeout), "the request took too long");
+}
+
+/// Takes nothing, for the reason it holds.
+struct Ends(std::io::ErrorKind);
+
+impl std::io::Write for Ends {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let gone = crate::print("a\n", &mut Ends(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(gone, Ok(()));
+    let full = crate::print("a\n", &mut Ends(std::io::ErrorKind::StorageFull)).unwrap_err();
+    assert!(full.starts_with("can't write to standard output: "), "{full}");
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("load-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("load");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "load", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("load={}", libraries.join("libload.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = hits.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let counted = counted.clone();
+            std::thread::spawn(move || {
+                let mut request = [0; 4096];
+                while matches!(std::io::Read::read(&mut stream, &mut request), Ok(1..)) {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                    if std::io::Write::write_all(&mut stream, answer).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(ends(&[&url, "--requests", "3"], ""), Some(0));
+    // It says what it is about to do before it does it: the requests go out all the same.
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(ends(&["ftp://e.example/"], ""), Some(2));
+    std::fs::remove_dir_all(&work).unwrap();
 }

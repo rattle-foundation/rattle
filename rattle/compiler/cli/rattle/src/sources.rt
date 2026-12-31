@@ -224,13 +224,16 @@ impl<'a> Sources<'a> {
                     "error: no function's name starts with `{}`\n\n",
                     root.as_str()
                 ),
-                Error::Confined(location, callee) => self.diagnostic(
-                    *location,
-                    &format!(
-                        "the function around this uses `{}`, which may do any IO\nmark the function `#[unconfined]`",
-                        callee.as_str()
-                    ),
-                ),
+                Error::Confined(location, callee, why) => {
+                    let why = why.as_ref().map_or_else(String::new, |why| format!("\n{}", why.as_str()));
+                    self.diagnostic(
+                        *location,
+                        &format!(
+                            "the function around this uses `{}`, which may do any IO{why}\nmark the function `#[unconfined]`",
+                            callee.as_str()
+                        ),
+                    )
+                }
                 Error::UnspecifiedIo(location, callee) => self.diagnostic(
                     *location,
                     &format!(

@@ -21,8 +21,9 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from test_cargo_rattle import _cwd, cargo_rattle, run_cargo_rattle
+from test_cargo_rattle import _cwd, cargo_rattle, no_compiler_to_find, run_cargo_rattle
 
 MANIFEST = '{"name": "tiny", "version": "0.1.0", "crates": {"tiny": {"path": ".", "deps": ["std"]}}}'
 
@@ -422,10 +423,23 @@ class Running(unittest.TestCase):
 
     def test_no_compiler_is_a_refusal_before_anything_is_written(self):
         self.targets(magic=PANICS_ON_FF)
-        code, _, err = self.fuzz("run", "magic", compiler=False)
+        with no_compiler_to_find():
+            code, _, err = self.fuzz("run", "magic", compiler=False)
         self.assertEqual(code, 1)
         self.assertIn("needs a compiler", err)
         self.assertFalse((self.package / "fuzz" / "corpus").exists())
+
+    def test_the_compiler_is_found_as_build_finds_it(self):
+        """On PATH; and `--compiler` names its folder or its program."""
+        self.targets(magic=PANICS_ON_FF)
+        on_path = os.pathsep.join([str(self.compiler), os.environ["PATH"]])
+        with no_compiler_to_find():
+            for path, option in ((on_path, []), (os.environ["PATH"], ["--compiler", str(self.compiler / "rattle")])):
+                with self.subTest(option=option), mock.patch.dict(os.environ, {"PATH": path}):
+                    code, out, err = self.fuzz("run", "magic", "--runs", "1", "--max-len", "1", *option,
+                                               compiler=False)
+                    self.assertEqual(code, 0, out + err)
+                    self.assertIn("Done 1 runs", out)
 
     def test_an_unknown_target_a_build_error_and_bad_options(self):
         self.targets(bad="COMPILE_ERROR\n")
@@ -455,8 +469,8 @@ def shutil_rmtree(path):
 REAL = os.environ.get("RATTLE_COMPILER")
 
 
-@unittest.skipUnless(REAL and sys.platform.startswith("linux"),
-                     "set RATTLE_COMPILER to a compiler package (rattle and std/) to run these")
+@unittest.skipUnless(REAL and sys.platform.startswith(("linux", "win32")),
+                     "needs $RATTLE_COMPILER, a compiler package for this system (rattle and std/)")
 class WithTheRealCompiler(unittest.TestCase):
     """A real build, a real crash found by mutation, and a real shrinking."""
 

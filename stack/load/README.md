@@ -1,6 +1,24 @@
 # load
 
-Sends many requests to an HTTP/1.1 server and tells you how it did: requests a second, latency percentiles, how many answers had each status, and what failed, by kind. `load soak` does the same for a long time and fails if the server's memory or open files grow past a bound, or if requests start to fail. Plain `http://` only (no TLS yet), `std` only, and it reads answers with [`client`](../client/README.md). The name is the plain word for the job ([NAMING.yaml](../../docs/project/NAMING.yaml)); `wrk`, `oha` and `k6` are other people's brands.
+Sends many requests to an HTTP/1.1 server and tells you how it did: requests a second, latency percentiles, how many answers had each status, and what failed, by kind. `load soak` does the same for a long time and fails if the server's memory or open files grow past a bound, or if requests start to fail. Plain `http://` only (no TLS yet), `std` only; it reads its command line with [`args`](../args/README.md) and answers with [`client`](../client/README.md). The name is the plain word for the job ([NAMING.yaml](../../docs/project/NAMING.yaml)); `wrk`, `oha` and `k6` are other people's brands.
+
+## A first load test
+
+Send 100 requests to a server and see how it did. First start a server in another terminal, for example [notes](../notes/README.md#a-first-run). With `cargo rattle` installed, build the command in the source:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cd rattle/stack/load
+cargo rattle build --release
+```
+
+```sh
+./target/release/load http://127.0.0.1:8080/health -n 100 -c 4
+```
+
+It prints the requests answered and failed, the rate, the latencies and the status codes (`200  100` here).
+
+## More
 
 ```sh
 load http://127.0.0.1:8080/health -c 64 -d 10s                  # 64 kept connections, as fast as they are answered
@@ -34,12 +52,18 @@ A kept connection that the server closed in the meantime is not a failure for a 
 
 ## Soak
 
-`load soak URL --pid PID -d TIME` runs the load, and every `--interval` looks at the server's process: `VmRSS` of `/proc/PID/status` (memory in RAM) and the entries of `/proc/PID/fd` (open files and sockets). The first look at or after `--warmup` is the baseline, so what a server takes while it starts is not growth. The run fails (exit status 1, with each reason printed) if:
+`load soak URL --pid PID -d TIME` runs the load, and every `--interval` looks at the server's process: `VmRSS` of `/proc/PID/status` (memory in RAM) and the entries of `/proc/PID/fd` (open files and sockets). The first look at or after `--warmup` is the baseline, so what a server takes while it starts is not growth. If no later look follows it, or the run ends before the warm-up, the tool uses the first sample of the run and says so. The run fails (exit status 1, with each reason printed) if:
 
 - the most memory seen after the baseline passes it by more than `--max-memory-growth` (default 64M),
 - the most open files seen passes it by more than `--max-open-files-growth` (default 16),
 - more than `--max-failures` (default 0) requests failed after the baseline (no answer, or a status of 500 or more),
 - no request was answered, or the server's numbers could not be read any more (has it exited?).
+
+For the eight hours of [#73](https://github.com/rattle-foundation/rattle/issues/73), [`soak.sh`](soak.sh) starts a server on two processors, runs `load soak` on kept connections beside a second load that opens a new connection for each request, writes the server's memory, open files, threads and processor time to a CSV file, and stops the server with `SIGTERM`:
+
+```sh
+stack/load/soak.sh out/guide out/load soak-results 8h
+```
 
 **Linux only.** On another system nothing is measured, the output says so, and only the failures are judged: reading the working set of a process on Windows needs a call into the system, which this crate does not make. The soak run is not part of `test.sh`; its tests run it for a second.
 
@@ -52,7 +76,7 @@ A load test of someone else's server is an attack on it. The target must resolve
 Linux build machine (Linux 7.0, container limited to 8 of its cores, the load and the server on the same 8), `rustc 1.99.0-nightly`, release build (`-C opt-level=3`), loopback, `GET`, 64 connections, 10 s each, one run each. [`notes`](../notes/README.md) is the example app, `hello` is the example of [`server`](../server/README.md) built as a program (`GET /hello/:name`).
 
 ```sh
-STACK_OUT=out STACK_RUSTFLAGS="-C opt-level=3" stack/test.sh load notes   # also builds out/load and out/notes
+STACK_OUT=$PWD/out STACK_RUSTFLAGS="-C opt-level=3" stack/test.sh load notes   # also builds out/load and out/notes
 out/notes 127.0.0.1:18080 &
 out/load http://127.0.0.1:18080/health -c 64 -d 10s                       # kept connections
 out/load http://127.0.0.1:18080/health -c 64 -d 10s --new-connections     # a new one for each request
@@ -81,6 +105,8 @@ These are one run each on a machine that other jobs use. They show the size of t
 ## Limits
 
 One fixed request for the whole run; HTTP/1.1 (an HTTP/2 server is measured through its HTTP/1.1 side); a thread for each connection on both sides, so thousands of connections are thousands of threads; no TLS; the timer of a sleeping thread is as fine as the system's (about 1 ms on Linux, up to 16 ms on Windows), so at a high rate requests are sent in small bursts, never fewer than were due. The server of this stack serves at most 256 connections at once and answers the others with 503, so `-c` above that measures the 503s.
+
+A server that answers and closes before it has read the whole request resets the connection, and what it had not yet sent is lost on any system. On Windows an answer that had arrived can be lost as well, so a 413, say, is then counted under `failures` (as `reset`, say) and not under its status.
 
 ```sh
 stack/test.sh load

@@ -126,10 +126,15 @@ impl<'a, T> MutSlice<'a, T> {
         }
     }
 
-    #[partial]
     pub fn fill_with<F: FnMut() -> T + Unconditional + Drop>(self, mut make: F)
     where
         T: Drop,
+        ensures len { length self.new ≡ length self.old }
+        ensures elements {
+            (last : F) × specs.array.StepsTo
+                (λ before old made after. F-FnMut.post before tt made after × T-Drop.dropped old)
+                make self.old self.new last × F-Drop.dropped last
+        }
     {
         for item in self {
             *item = make();

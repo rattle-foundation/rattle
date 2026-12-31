@@ -73,27 +73,19 @@ pub(crate) struct Change {
 pub struct Command {
     pub(crate) program: Vec<u8>,
     pub(crate) arguments: Vec<Vec<u8>>,
-    /// Sorted by name, with each name once.
+    /// Sorted by name, with each name once (on Windows without regard to case, the first spelling staying).
     pub(crate) changes: Vec<Change>,
     pub(crate) clear: bool,
     pub(crate) directory: Option<Vec<u8>>,
     pub(crate) input: Option<Joined>,
     pub(crate) output: Option<Joined>,
     pub(crate) errors: Option<Joined>,
+    /// What `CommandExt::creation_flags` of Windows set. Linux never reads it.
+    pub(crate) creation_flags: u32,
 }
 
-/// Whether `a` comes before `b`, as bytes do in a dictionary.
-#[partial]
-fn precedes(a: &[u8], b: &[u8]) -> bool {
-    let mut at = 0;
-    while at < a.len() && at < b.len() {
-        if a[at] != b[at] {
-            return a[at] < b[at];
-        }
-        at += 1;
-    }
-    a.len() < b.len()
-}
+mod debug;
+mod names;
 
 #[partial]
 fn has_nul(bytes: &[u8]) -> bool {
@@ -123,6 +115,7 @@ impl Command {
             input: None,
             output: None,
             errors: None,
+            creation_flags: 0,
         }
     }
 
@@ -202,10 +195,16 @@ impl Command {
     #[partial]
     fn change(&mut self, name: &[u8], value: Option<Vec<u8>>) {
         let mut at = 0;
-        while at < self.changes.len() && precedes(self.changes[at].name.as_slice(), name) {
+        while at < self.changes.len() && names::order(self.changes[at].name.as_slice(), name) < 0 {
             at += 1;
         }
-        if at < self.changes.len() && self.changes[at].name.as_slice() == name {
+        let found = at < self.changes.len() && names::order(self.changes[at].name.as_slice(), name) == 0;
+        if value.is_none() && self.clear {
+            // After `env_clear` there is nothing to take away: Rust's drops the name, and `get_envs` doesn't list it.
+            if found {
+                self.changes.remove(at);
+            }
+        } else if found {
             self.changes[at].value = value;
         } else {
             self.changes.insert(at, Change { name: name.to_vec(), value });

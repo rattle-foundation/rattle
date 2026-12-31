@@ -1,0 +1,12 @@
+{
+  "name": "t14_vec_eq_cross_alloc_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t14_vec_eq_cross_alloc_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

@@ -141,8 +141,8 @@ fn read(reader: &mut Reader, depth: usize) -> Result<Value, Malformed> {
         0xc0 => return Ok(Value::Null),
         0xc2 => return Ok(Value::Bool(false)),
         0xc3 => return Ok(Value::Bool(true)),
-        0xca => return Ok(Value::Number(f64::from(f32::from_bits(reader.uint(4)? as u32)))),
-        0xcb => return Ok(Value::Number(f64::from_bits(reader.uint(8)?))),
+        0xca => { let n = f64::from(f32::from_bits(reader.uint(4)? as u32)); return reader.float(n); }
+        0xcb => { let n = f64::from_bits(reader.uint(8)?); return reader.float(n); }
         0xcc..=0xcf => {
             let n = reader.uint(1 << (code - 0xcc))?;
             return reader.whole(n, false);

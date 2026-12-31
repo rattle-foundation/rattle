@@ -7,6 +7,7 @@
 //! zip their lists.
 
 pub mod compounds;
+pub mod hidden;
 mod noting;
 pub mod open;
 pub mod renaming;
@@ -40,6 +41,7 @@ use crate::ids::{ArgumentId, EvidenceId, OriginId, RegionId, key};
 use crate::origins::Holder;
 use crate::range::IdRange;
 use crate::regions::compounds::plain_regions;
+use crate::regions::hidden::{EqualFamilies, Future};
 use crate::regions::shapes::Shape;
 use crate::regions::terms::{Task, Term};
 use crate::regions::unheld::Unheld;
@@ -199,6 +201,12 @@ pub struct Relations {
     pub shortcuts: Shortcuts,
     /// Those of the function or the impl that is being checked, for all of its bodies.
     pub limits: Vec<Limit>,
+
+    /// Whether a bound on a returned `impl Trait` says nothing of its arguments.
+    pub hides_arguments: bool,
+    pub equal_families: EqualFamilies,
+    /// Those that the body makes.
+    pub futures: Vec<Future>,
 }
 
 impl Relations {
@@ -287,8 +295,11 @@ impl Relations {
         }
         let (mut lefts, mut rights) = (closed, opened);
         while let (Some(left), Some(right)) = (lefts.pop_front(), rights.pop_front()) {
-            if matches!(self.tables.region(left), Region::Origin(_)) {
-                self.relate(left, right, Variance::Invariant);
+            match self.tables.region(left) {
+                Region::Origin(_) => self.relate(left, right, Variance::Invariant),
+                family => {
+                    self.equate_families(family, self.tables.region(right));
+                }
             }
         }
     }
@@ -576,7 +587,7 @@ impl Relations {
                 }
             }
             (source, target) => {
-                if source != target {
+                if source != target && !self.equate_families(source, target) {
                     self.report(Error::NotGeneralEnough);
                 }
             }
@@ -590,7 +601,7 @@ impl Relations {
             return false;
         }
         for index in 0..left.len() {
-            if self.tables.region(left.at(index)) != self.tables.region(right.at(index)) {
+            if !self.are_equal(self.tables.region(left.at(index)), self.tables.region(right.at(index))) {
                 return false;
             }
         }

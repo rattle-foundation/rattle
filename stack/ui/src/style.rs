@@ -194,3 +194,16 @@ impl Sheet {
         head::style(&self.css)
     }
 }
+
+impl std::fmt::Display for StyleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StyleError::BadClass(_) => f.write_str("not a class name"),
+            StyleError::BadProperty(_) => f.write_str("not a style property"),
+            StyleError::BadValue(_) => f.write_str("a style value or selector has a character that could end it"),
+            StyleError::BadScope(_) => f.write_str("not a scope name"),
+        }
+    }
+}
+
+impl std::error::Error for StyleError {}

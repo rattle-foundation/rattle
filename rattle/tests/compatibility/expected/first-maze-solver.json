@@ -1,0 +1,58 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "maze_solver": {
+   "maze_solver": [
+    "MAZE",
+    "MAZE-string-0",
+    "Point-impl-Clone-clone",
+    "Point-impl-Clone-clone_in_bulk",
+    "Point-impl-LoosePartialEq-eq",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "find_tile",
+    "find_tile-closure-1",
+    "find_tile-closure-1-FnMut",
+    "find_tile-closure-1-FnMut-call_mut",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Point-neighbors",
+    "impl-crate-fmt-Debug-for-Point-fmt",
+    "impl-crate-fmt-Debug-for-Point-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Point-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Point-fmt-string-2",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "shortest_path"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`maze_solver`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "Solving a 13x7 maze\n#############\n#S**#*****# #\n# #*#*###*# #\n# #***#  ***#\n# ##### ###*#\n#     #   #E#\n#############\nReached Point { row: 5, col: 11 } in 18 steps\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "Solving a 13x7 maze\n#############\n#S**#*****# #\n# #*#*###*# #\n# #***#  ***#\n# ##### ###*#\n#     #   #E#\n#############\nReached Point { row: 5, col: 11 } in 18 steps\n"
+ },
+ "source": "f5d2f9b4011b4ed79a90bba43705f8190188ef41ec9e8a1e0d57e5319ab6a2ba"
+}

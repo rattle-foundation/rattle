@@ -2,6 +2,51 @@
 
 PNG and JPEG read and written, and pictures made smaller, in plain Rust, for the asset pipeline ([`assets`](../assets/README.md)). Tracking: [#40](https://github.com/rattle-foundation/rattle/issues/40).
 
+## A first picture
+
+Make a picture, shrink it and write it as a PNG. With `cargo rattle` installed, take the source of `image`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/image
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use image::Image;
+
+#[unconfined]
+fn main() {
+    // 4 by 2 pixels, red: four bytes a pixel (red, green, blue, opacity).
+    let Some(picture) = Image::new(4, 2, [255, 0, 0, 255].repeat(8)) else { return println!("wrong size") };
+    let Some(small) = image::resize(&picture, 2, 1) else { return println!("too large") };
+    let bytes = image::png::encode(&small);
+    match image::decode(&bytes) {
+        Ok((_, read)) => println!("{} by {}", read.width(), read.height()),
+        Err(error) => println!("{error:?}"),
+    }
+    if std::fs::write("small.png", &bytes).is_err() {
+        println!("not written");
+    }
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+2 by 1
+```
+
+## More
+
 ```rust
 let (format, picture) = image::decode(&std::fs::read("photo.jpg")?)?;
 let width = picture.width().min(800);
@@ -17,13 +62,13 @@ let bytes = match format {
 |---|---|---|
 | (root) | `Image`, `decode(bytes)`, `Format::of(bytes)` | 8-bit RGBA, colour not multiplied by alpha, with the file's ICC profile; at most `MAX_PIXELS` (8192 × 8192) |
 | `png` | `decode(bytes)`, `encode(&Image)` | Every colour type, bit depth and interlacing; writes the smallest of grey, colour and a palette of 1 to 8 bits; with an ICC profile, only the layouts that go with its space |
-| `jpeg` | `decode(bytes)`, `encode(&Image, quality)` | Baseline, extended and progressive with Huffman codes; writes baseline 4:2:0 with tables made for each picture; the scans of all of a file together may do the work of 32 passes over the blocks of the largest picture, a scan that refines counting up to four times, so a progressive picture of four components near `MAX_PIXELS` is refused as having too many scans |
+| `jpeg` | `decode(bytes)`, `encode(&Image, quality)` | Baseline, extended and progressive with Huffman codes; writes baseline 4:2:0 with tables made for each picture; the scans of all of a file together may do the work of 32 passes over the blocks of the largest picture, a scan that refines AC coefficients counting up to four times, and a file that needs more is refused as having too many scans |
 | `resize` | `resize(&Image, width, height)`, `height_for(&Image, width)` | Lanczos with three lobes, in linear light, colour weighted by alpha |
 
 ## What it promises
 
 - **Reading matches other decoders.** A JPEG reads as libjpeg-turbo reads it (Pillow, and most browsers): the same integer inverse DCT, the same smooth upsampling of half-size chroma, the same YCbCr to RGB. A PNG reads exactly, with 16-bit samples rounded to the nearest 8-bit value.
-- **Writing keeps the picture.** A PNG reads back as exactly the pixels given. A JPEG is written as libjpeg writes it, step by step: Pillow with `optimize=True, subsampling=2` writes the same bytes.
+- **Writing keeps the picture.** A PNG reads back as exactly the pixels given. A JPEG is written as libjpeg writes it, step by step: for a colour picture, Pillow with `optimize=True, subsampling=2` writes the same bytes. A picture whose pixels are all grey is written with one component. There Pillow, given a grey (`L`) picture, writes another sampling factor, which means nothing for one component: we write 1×1, Pillow 2×2.
 - **Resizing works on light.** Pixels are averaged in linear light, with the colour weighted by its alpha: a black and white checkerboard becomes the grey it looks like (188 in sRGB, not 128), and a transparent pixel's colour never shows at the edge of an opaque one.
 - **What would look different is refused.** A file that uses a part of its format not read here is `Unsupported`, so a caller can leave it as it is: an animated PNG (its other frames would be lost), a PNG whose colours are given by a gamma or primaries other than sRGB's with no `sRGB` or `iCCP` chunk, a CMYK JPEG, arithmetic coding, 12-bit and lossless JPEG.
 - **A damaged file is an error, never a panic.** Truncated and changed files, a picture larger than `MAX_PIXELS` (refused before its pixels take memory), and a small zlib stream that would inflate past the picture's size are all errors.
@@ -43,4 +88,4 @@ A JPEG's EXIF orientation is applied when it is read, so a picture is upright as
 
 `stack/test.sh image`: fixed files from other encoders (Pillow, ImageMagick) in every PNG layout and the JPEG layouts above, with the pixels Pillow and ImageMagick read from them; round trips; the layout PNG writing picks; colour chunks; damaged, truncated and mutated files; and resizing (linear light, alpha, flat pictures, gradients). `jpeg_fixtures.py` and `png_fixtures.py` write the fixtures into the tests.
 
-`python3 -B stack/image/test.py` (Pillow and ImageMagick) reads 200 random JPEGs and 200 random PNGs of every kind with this crate and with Pillow or ImageMagick, and compares every pixel; it also has Pillow read back 40 JPEGs and 60 PNGs written here, and compares 30 resized pictures with Pillow's Lanczos filter run in linear light on colour multiplied by alpha (NumPy). On the last run every JPEG read identical to Pillow, every JPEG written was byte for byte Pillow's, every PNG read exactly as the others read it, and no resized pixel was more than 1 from the reference.
+`python3 -B stack/image/test.py` (Pillow and ImageMagick) reads 200 random JPEGs and 200 random PNGs of every kind with this crate and with Pillow or ImageMagick, and compares every pixel; it also has Pillow read back 40 JPEGs and 60 PNGs written here, and compares 30 resized pictures with Pillow's Lanczos filter run in linear light on colour multiplied by alpha (NumPy). On the last run every JPEG read identical to Pillow, every JPEG written was byte for byte Pillow's (in a grey one, apart from that sampling factor), every PNG read exactly as the others read it, and no resized pixel was more than 1 from the reference.

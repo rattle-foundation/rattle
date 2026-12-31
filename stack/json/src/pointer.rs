@@ -113,5 +113,15 @@ pub fn index(token: &str) -> Result<usize, PointerError> {
     token.parse().map_err(|_| PointerError("array index too large"))
 }
 
+impl std::fmt::Display for PointerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PointerError(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for PointerError {}
+
 #[cfg(test)]
 mod tests;

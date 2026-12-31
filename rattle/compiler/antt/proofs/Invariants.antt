@@ -12,7 +12,8 @@ pub from Rattle.antt.crate.invariants.Import {𝓁} use import-impl-Import-is_fr
 pub from Rattle.antt.crate.invariants.Module {𝓁} use module-words_of
 pub from Rattle.antt.crate.invariants.Project {𝓁} use
     project-impl-Project-describe_axioms, project-impl-Project-into_bytes, project-impl-Project-run,
-    project-impl-Project-send_ahead, project-raw_files, project-ready_at, project-split_files
+    project-impl-Project-send, project-impl-Project-send_ahead, project-raw_files, project-ready_at,
+    project-split_files
 pub from Rattle.antt.crate.invariants.Send {𝓁} use
     send-add_imports, send-by_file, send-into_raw_module, send-raw_level, send-raw_levels,
     send-raw_module, send-raw_path, send-raw_signature, send-send_names, send-send_part,

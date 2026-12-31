@@ -6,7 +6,7 @@ In short: when `cargo rattle prove` prints `Proved`, your program's contracts ho
 
 For an executable that comes with a verdict, if everything under "What you have to trust" is right, then:
 
-- **No undefined behavior,** for any arguments and environment that the loader accepts (under 2 GiB) and any schedule of threads.
+- **No undefined behavior,** for any arguments and environment that the loader accepts (at most 6 MiB) and any schedule of threads.
 - **`main`'s contract holds:** `ensures`, "never panics" if the contract says so, and "ends" if `main` is `#[total]` and no thread is starved.
 - **The process does what the MIR could do.** Every fair run that is never killed makes the same system calls, with the same bytes and replies, in the same order, and ends the same way (exit code, panic, or running out of room) as some fair run of the MIR. A run that is killed, or unfair, keeps only safety: each state it reaches is explained by some run of the MIR.
 
@@ -28,10 +28,11 @@ The second theorem is [`IsCompiledFrom`](../compiler/backend/refinement/linux/sp
 - **Resources.** The process may end as `overflowed` at any call that reserves stack, a thread-local or tables ([`runs_out`](../logic/semantics/machine/src/Machine.antt#L58)). So an executable that overflows at once meets every contract. Run it to see that it gets anywhere. Memory and thread requests are bounded only as totals ([`DETAILS.md`](../compiler/backend/refinement/DETAILS.md#limits)).
 - **Time.** Nothing bounds how long anything takes.
 - **Kills.** `is_allowed` is about runs never killed. A killed process keeps safety, `always` and `main`'s limit, but not `ensures`.
-- **Windows.** `is_for_linux` is Linux's. A Windows build has no proof step ([`windows.md`](windows.md), lines 9 and 134).
+- **Windows.** `is_for_linux` is Linux's. A Windows build has no proof step ([`windows.md`](windows.md#what-is-missing), the row "Proofs").
 - **Foreign code.** The link to your contract needs `IsVerified`, which has no foreign code ([`IsBuiltFrom`](../compiler/backend/codegen/specs/Program.antt#L82), [guarantees README](../logic/guarantees/README.md), line 44).
 - **Builds with no verdict.** `rattle build`, `--unproved` and linked objects have no theorem ([details](THREAT_MODEL_DETAILS.md), lines 38 and 49). Nothing says that a build succeeds.
-- **Your contracts.** `ensures true` is proved by anything, so read `specs/`. The trace holds the bytes that each call sent, not what a file ends up holding.
+- **A library's own contracts, sometimes.** Some packages, `http`, `crypto` and `json` of the stack among them, keep proofs about crates that only Bazel builds. In a program that uses one, `cargo rattle prove` leaves those out and says so beside `Proved`: of that package's code it then says only that it has no undefined behavior. A contract of yours that needs one of them is refused ([what is left out](../../stack/cargo-rattle/README.md#proofs-of-another-package-that-are-not-checked)).
+- **Your contracts.** `ensures { ⊤ }` is proved by anything, so read `specs/`. The trace holds the bytes that each call sent, not what a file ends up holding.
 
 ## Compared with CompCert
 

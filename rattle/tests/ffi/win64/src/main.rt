@@ -5,9 +5,11 @@
 
 mod extra;
 mod kept;
+mod large;
 mod many;
 mod probe;
 mod variadic;
+mod wide;
 mod pointers;
 mod sizes;
 
@@ -83,6 +85,8 @@ unsafe extern "win64" {
     safe fn call_exports() -> u64;
     safe fn call_sizes() -> u64;
     safe fn call_extra() -> u64;
+    safe fn call_large() -> u64;
+    safe fn call_wide() -> u64;
 }
 
 unsafe extern "C" {
@@ -300,6 +304,10 @@ fn main() -> u8 {
     variadic::run(f);
     sizes::run(f);
     check("call_sizes", call_sizes(), 0, f);
+    large::run(f);
+    check("call_large", call_large(), 0, f);
+    wide::run(f);
+    check("call_wide", call_wide(), 0, f);
 
     // What the callee keeps, when C calls Rattle: rbx, rbp, rdi, rsi, r12 to r15, and xmm6 to xmm15 whole.
     let mut which = 0;

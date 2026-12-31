@@ -1,0 +1,37 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "lemma": {
+   "lemma": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "keep_below",
+    "main",
+    "main-promoted-0",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "middle"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`lemma`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "2 20\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "2 20\n"
+ },
+ "source": "4035e3a250f71a8846faa6161699b5db0c9b1b60163af0da6ce781f6b9a3fbdd"
+}

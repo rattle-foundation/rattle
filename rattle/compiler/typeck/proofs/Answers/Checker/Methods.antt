@@ -7,6 +7,7 @@ pub mod Arguments
 pub mod Boxing
 pub mod Missing
 pub mod Objects
+pub mod Passed
 pub mod Probing
 pub mod Upcasts
 from Prim.Native.Nat use ◌-◌

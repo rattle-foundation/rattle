@@ -495,10 +495,7 @@ fn located<'a>(
         });
     }
 
-    if marks.is_unconfined {
-        return Ok(all);
-    }
-    Ok(confinement::infer(&all, computed, summaries, below))
+    Ok(confinement::infer(&all, marks.is_unconfined, computed, summaries, below))
 }
 
 /// An item that an earlier pass names. Only a bug of that pass makes this fail.

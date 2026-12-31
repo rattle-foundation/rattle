@@ -11,7 +11,9 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compiler as C  # noqa: E402
@@ -359,6 +361,73 @@ class Published(unittest.TestCase):
             C.main_sums = orig
 
 
+class FetchMain(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name) / "build/rattle"
+        self.digest = hashlib.sha256(b"the compiler").hexdigest()
+        self.said = {"name": f"main-compiler-sha-{STAMP}-{self.digest}"}
+        self.binary = {"name": "rattle-compiler", "id": 42}
+        self.listed = [self.said, self.binary]
+
+    def download(self, repo, artifact, dest):
+        self.assertEqual((repo, artifact), (REPO, 42))
+        with zipfile.ZipFile(dest, "w") as archive:
+            archive.writestr("rattle", b"the compiler")
+
+    def no_download(self, repo, artifact, dest):
+        self.fail(f"unexpected download of {repo} artifact {artifact}")
+
+    def fetch(self, download=None):
+        return C.fetch_main(STAMP, self.out, api({7: (RUN, self.listed)}, [of_main()]), download or self.download)
+
+    def test_fetch_main_refuses_other_hosts_before_looking_for_a_checkout(self):
+        for system, machine in (("Darwin", "x86_64"), ("Linux", "aarch64"), ("Windows", "AMD64")):
+            err = io.StringIO()
+            with self.subTest(system=system), mock.patch.object(C.platform, "system", return_value=system), \
+                    mock.patch.object(C.platform, "machine", return_value=machine), contextlib.redirect_stderr(err):
+                self.assertEqual(C.main(["fetch-main", "--root", str(self.out)]), 1)
+                self.assertIn("x86-64 Linux", err.getvalue())
+                self.assertFalse(self.out.exists())
+
+    def test_verifies_before_installing_and_reuses_even_after_the_binary_expires(self):
+        self.assertEqual(self.fetch(), (7, self.digest))
+        self.assertTrue(os.access(self.out, os.X_OK))
+        self.assertEqual(self.out.read_bytes(), b"the compiler")
+        self.listed.pop()
+        self.assertEqual(self.fetch(self.no_download), (7, self.digest))
+
+    def test_a_pull_request_an_expired_binary_and_a_sum_from_another_run_do_not_count(self):
+        runs = {7: (dict(RUN, event="pull_request"), self.listed), 8: (RUN, [self.said, dict(self.binary, expired=True)]),
+                9: (RUN, [self.binary])}
+        with self.assertRaisesRegex(ValueError, "no downloadable compiler"):
+            C.fetch_main(STAMP, self.out, api(runs, [of_main(i) for i in runs]), self.no_download)
+        self.assertFalse(self.out.exists())
+
+    def test_a_sum_for_other_bytes_and_a_wrong_archive_leave_no_executable(self):
+        def wrong_member(repo, artifact, dest):
+            with zipfile.ZipFile(dest, "w") as archive:
+                archive.writestr("elsewhere/rattle", b"the compiler")
+        with self.assertRaisesRegex(ValueError, "unexpected compiler archive"):
+            self.fetch(wrong_member)
+        self.listed = LISTED + [self.binary]
+        with self.assertRaisesRegex(ValueError, "sha256"):
+            self.fetch()
+        self.assertEqual(list(self.out.parent.iterdir()), [])
+
+    def test_a_local_build_landing_during_the_download_is_not_replaced(self):
+        def competing_build(*args):
+            self.download(*args)
+            self.out.write_bytes(b"local build")
+            self.out.chmod(0o755)
+        with self.assertRaises(FileExistsError):
+            self.fetch(competing_build)
+        with self.assertRaisesRegex(ValueError, "leaving it alone"):
+            self.fetch(self.no_download)
+        self.assertEqual(self.out.read_bytes(), b"local build")
+
+
 class Stamp(unittest.TestCase):
     """A compiler of main is found by the hash of the trees it was built from: the same tree finds it, any other tree does not."""
 
@@ -391,6 +460,19 @@ class Stamp(unittest.TestCase):
 
     def key(self):
         return C.cache_key(self.seed, "HEAD", self.root)
+
+    def test_fetch_main_from_a_subfolder_finds_the_same_inputs_and_build(self):
+        self.write("rattle/build/rattle", "local build")
+        binary = Path(self.root) / "rattle/build/rattle"
+        binary.chmod(0o755)
+        trees = C.stamp("HEAD", self.root)
+        checksum = {"name": f"main-compiler-sha-{trees}-{C.sha256_of(binary)}"}
+        get = api({7: (RUN, [checksum])}, [of_main()])
+        with mock.patch.object(C.platform, "system", return_value="Linux"), \
+                mock.patch.object(C.platform, "machine", return_value="x86_64"), \
+                mock.patch.object(C, "_gh_get", get), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(C.main(["fetch-main", "--root", str(Path(self.root) / "rattle")]), 0)
+        self.assertEqual(binary.read_bytes(), b"local build")
 
     def test_the_command_prints_the_stamp_that_the_key_ends_in(self):
         out = io.StringIO()
@@ -446,8 +528,8 @@ class Stamp(unittest.TestCase):
         self.assertIn("x86-model", beside)
         for name in sorted(beside):
             self.assertTrue(C.is_input(f"{name}/src/probe.rs"), f"../{name} is read by the bootstrap scripts")
-        # the folders of rattle/ (a copy of the scripts alone, as the planted bugs run in, has none: then the known ones)
-        folders = {d.name for d in (repo / "rattle").iterdir() if d.is_dir()} if (repo / "rattle/compiler").is_dir() else \
+        # The folders of rattle/, and the known ones: the planted bugs run in a copy that has only a few of them.
+        folders = {d.name for d in (repo / "rattle").iterdir() if d.is_dir()} | \
             {"compiler", "library", "bazel", "bootstrap", "reference", "logic", "antt", "docs", "tests", "examples", "third_party", "tools"}
         for name in sorted(inside & folders):
             self.assertTrue(C.is_input(f"rattle/{name}/probe"), f"{name}/ is read by the bootstrap scripts")

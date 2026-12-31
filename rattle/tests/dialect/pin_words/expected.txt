@@ -1,0 +1,14 @@
+pin, name, pin mut, name, pin const, name
+a pattern, a pattern, a pattern
+a pattern, a pattern, a pattern
+pin, name, other
+a pattern, other
+pinned names, patterns, other
+("pin, name", "other")
+all, pin, name, a pattern
+ref, pin, name, a pattern
+&mut, pin, name, a pattern
+other, a pattern
+other, a value
+4
+4

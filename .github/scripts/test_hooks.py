@@ -20,12 +20,12 @@ class HookTests(unittest.TestCase):
         self.ran = self.dir / "ran"
         up = self.dir / "up"
         shutil.copytree(ROOT / "tools/hooks", up / "tools/hooks")
-        (up / "tools/no-core-in-checkout.sh").write_text("#!/bin/bash\nexit 0\n")
+        (up / "tools/no-core-in-checkout.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
         (up / "tools/no-core-in-checkout.sh").chmod(0o755)
         self.git(up, "init", "-q", "-b", "main")
         self.commit(up, "base")
         self.git(up, "checkout", "-q", "-b", "theirs")
-        marker = "#!/bin/bash\necho x >> '%s'\n" % self.ran
+        marker = "#!/usr/bin/env bash\necho x >> '%s'\n" % self.ran
         for file in ("tools/hooks/post-checkout", "tools/hooks/pre-commit", "tools/no-core-in-checkout.sh"):
             (up / file).write_text(marker)
             (up / file).chmod(0o755)
@@ -244,7 +244,7 @@ class HookTests(unittest.TestCase):
         self.git(self.clone, "checkout", "-q", "-b", "ours")
         (self.clone / "x.txt").write_text("x\n")
         self.assertNotIn("NOT RUN", self.commit(self.clone, "ours"))
-        (self.clone / "tools/no-core-in-checkout.sh").write_text("#!/bin/bash\necho x >> '%s'\n" % self.ran)
+        (self.clone / "tools/no-core-in-checkout.sh").write_text("#!/usr/bin/env bash\necho x >> '%s'\n" % self.ran)
         self.git(self.clone, "add", "-A")
         self.git(self.clone, "commit", "-q", "-m", "changed", RATTLE_HOOKS_TRUST="1")
         self.assertTrue(self.ran.exists())

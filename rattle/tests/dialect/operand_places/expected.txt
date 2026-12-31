@@ -1,0 +1,87 @@
+call: 6 10
+cast: 6 10
+from_mut: 6 10
+field: 6 10
+parameter: 6 10
+method: 6 10
+push: [1, 5] [10]
+middle: 6 10 105
+closure: 6 10
+drop: 8 10
+waiting: [1, 2, 2, 4, 4] [3, 1] 5
+read: 42
+written: 5
+added: 47
+borrowed: 43
+past the old end: 36
+range: [42, 1]
+text: uvwxyz
+in a field: 42
+in a box: 42
+methods: [1, 4, 3, 6, 7, 1] false
+beside: [4, 7] [2, 3, 8] 5
+macros: [5, 4, 7, 2, 10, 4, 6] [2, 3, 8, 3] [1, 4, 3, 6, 7, 1, 14, 7]
+a list's field: 42
+an array's list: 42
+a tuple's list: 42
+a lent list: 42
+a list's list: 42
+written: 43 196
+replaced: 100 201
+replaced again: 100 202
+swapped: [2, 3] [1] false
+borrows: 16 10
+table: 3
+[[1, 21], [3, 54]]
+[[1, 21], [3, 84]] 8
+  say 4
+  made 4
+  say 2
+made and indexed: 6
+  made 10
+  say 5
+  lent
+  say 1
+  made 20
+  lent
+  say 0
+  lent
+  say 2
+[10, 5, 32]
+  made 30
+  made 40
+  say 0
+  say 1
+  say 1
+  say 0
+  made 70
+  say 0
+[[70, 71, 72], [9, 41, 42]]
+  say 6
+  say 1
+  say 2
+  say 0
+[8, 2, 6]
+struct: 9 10 [1, 8, 8] [10]
+closure: 6 10
+argument: 7 10
+data: 10 10
+tuple: 7 10
+array: 7 10
+guard: 2 10
+object: 11 10
+operator: 7 10
+method: 19 19 10
+box: [1, 10] [70, 3]
+lists: [1, 7, 2] [10, 20, 2]
+7 false
+false
+7 [6, 5, 7, 13, 15, 19, 11] t5+1
+false
+[5, 1] [1, 2, 2, 1] false
+chain: [1, 7] [70]
+mutual: [1, 7] [70]
+non_null: [1, 7] [70]
+number_first: [1, 7] [70]
+pointer_first: [1, 7] [70]
+nest: [1, 7] [70]

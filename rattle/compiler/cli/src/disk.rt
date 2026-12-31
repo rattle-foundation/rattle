@@ -368,11 +368,41 @@ pub fn absolute(path: &str) -> Result<String, String> {
     Ok(whole.to_string_lossy().into_owned())
 }
 
-/// Also removes the list of axioms that a verdict left beside it.
+// How a list of axioms begins. Only a file that begins like this is taken for one, so whatever writes a list takes its
+// first line from here. An executable's list begins with the line that names the executable. The list beside MIR, and
+// each list of an earlier release, begins with a heading.
+pub const EXECUTABLE_LINE: &str = "executable: ";
+pub const HEADING: &str =
+    "this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold";
+pub const LOGIC_HEADING: &str = "this verdict is conditional: its proofs may use these axioms";
+
+/// Also removes the list of axioms that a verdict left beside it. A file of that name that isn't such a list stays,
+/// and nothing is removed.
 #[unconfined]
 pub fn remove_old_output(path: &str) -> Result<(), String> {
+    let list = axioms_beside(path);
+    let starts: [&[u8]; 3] = [EXECUTABLE_LINE.as_bytes(), HEADING.as_bytes(), LOGIC_HEADING.as_bytes()];
+    check_left_by_rattle(&list, &starts)?;
     remove_old(path)?;
-    remove_old(&axioms_beside(path))
+    remove_old(&list)
+}
+
+/// Fails if there is a file that begins with none of `starts`, as far as it got: then this program didn't write it,
+/// and removing or replacing it would lose it.
+#[unconfined]
+pub fn check_left_by_rattle(path: &str, starts: &[&[u8]]) -> Result<(), String> {
+    if !fs::metadata(path).is_ok_and(|old| old.is_file()) {
+        return Ok(());
+    }
+    let text = read(path)?;
+    for &start in starts {
+        if text.starts_with(start) || start.starts_with(&text) {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "error: {path} isn't a file that rattle wrote, and this step would remove it: move it, or choose another `--output`"
+    ))
 }
 
 /// The file that lists an executable's axioms.

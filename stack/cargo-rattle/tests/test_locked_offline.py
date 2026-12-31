@@ -209,6 +209,29 @@ class BuildCheckRunTests(unittest.TestCase):
             self.assertIn("--offline allows no download", err)
             self.assertEqual(self.fake.calls, [])
 
+    def keep(self, data):
+        kept = self.pkg / "target" / "packages" / "dep-0.1.0.zip"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(data)
+        return kept
+
+    def test_offline_says_that_a_damaged_archive_is_there(self):
+        self.write_manifest({"dep": self.https_entry("dep")})
+        kept = self.keep(b"not the archive")
+        for cmd in (("build", "--compiler", str(self.compiler)), ("vendor",)):
+            _, err = self.run_cmd(*cmd, "--offline", code=1)
+            self.assertIn("%s is there, but it does not have the sha256 of the entry" % kept, err)
+            self.assertIn("run once without `--offline`", err)
+            self.assertNotIn("is not here", err)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_status_takes_offline_and_downloads_nothing(self):
+        self.write_manifest({"dep": self.https_entry("dep")})
+        _, err = self.run_cmd("status", "--offline", code=1)
+        self.assertIn("--offline allows no download", err)
+        self.keep((self.cache / "dep-0.1.0.zip").read_bytes())
+        self.run_cmd("status", "--offline")
+
     def test_build_locked_refuses_before_downloading(self):
         self.write_manifest({"dep": self.https_entry("dep")})
         # Even without --offline, --locked must fail before attempting any download.

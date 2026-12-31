@@ -250,6 +250,11 @@ impl Tokens {
         }
     }
 
+    /// Whether it is a `.rs` file's `r#gen`.
+    pub(crate) fn is_raw(&self, index: usize) -> bool {
+        matches!(self.get(index), Some(token) if token.is_raw())
+    }
+
     #[inline]
     pub(crate) fn trace(&self, index: usize) -> Trace {
         match (self.stamp, self.get(index)) {

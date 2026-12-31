@@ -2,17 +2,20 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """Tests of crater.py: python3 -m unittest test_crater (no Docker, no network beyond localhost)."""
+import argparse
 import hashlib
 import http.server
 import io
 import json
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import crater
 
@@ -275,16 +278,34 @@ class OutputTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
-    def row(self, name, summary, cause="", verdict=None):
-        return {"name": name, "summary": summary, "verdict": verdict or ("ok" if summary == "ok/ok/ok" else "refused"), "cause": cause,
+    def row(self, name, summary, cause="", verdict=None, version="0.1.0"):
+        return {"name": name, "version": version, "summary": summary, "verdict": verdict or ("ok" if summary == "ok/ok/ok" else "refused"), "cause": cause,
                 "steps": {"check": {"seconds": 1.0, "verdict": "ok"}}}
 
     def test_differences(self):
         a = [self.row("a", "ok/ok/ok"), self.row("b", "ok/ok/ok"), self.row("c", "refused/refused/refused", "x")]
         b = [self.row("a", "ok/ok/ok"), self.row("b", "ok/ok/refused", "prove: y"), self.row("d", "ok/ok/ok")]
-        diff, only_a, only_b = crater.differences(a, b)
+        diff, versions, only_a, only_b = crater.differences(a, b)
         self.assertEqual([d[0] for d in diff], ["b"])
+        self.assertEqual(versions, [])
         self.assertEqual((only_a, only_b), (["c"], ["d"]))
+
+    def test_different_versions_are_named_even_when_they_both_pass(self):
+        a = [self.row("a", "ok/ok/ok"), self.row("b", "ok/ok/ok")]
+        b = [self.row("a", "ok/ok/refused", version="0.2.0"), self.row("b", "ok/ok/ok", version="0.1.1")]
+        text = crater.report(a, b)
+        self.assertIn("Differences (0)", text)
+        self.assertIn("Different package versions (2)", text)
+        self.assertIn("`a`: 0.1.0 (ok), 0.2.0 (refused)", text)
+        self.assertIn("`b`: 0.1.0 (ok), 0.1.1 (ok)", text)
+        self.assertNotIn("Only in", text)
+
+    def test_a_second_result_cannot_silently_hide_a_failure(self):
+        bad = self.row("a", "ok/ok/refused")
+        good = self.row("a", "ok/ok/ok")
+        for rows in ([good, bad], [bad, good]):
+            with self.assertRaisesRegex(SystemExit, "duplicate.*a"):
+                crater.report(rows, [good])
 
     def test_causes_sorted_by_count(self):
         rows = [self.row("a", "r", "x"), self.row("b", "r", "y"), self.row("c", "r", "y"), self.row("d", "ok/ok/ok")]
@@ -361,29 +382,65 @@ class DependencyTests(unittest.TestCase):
 
 
 class VolumeTests(unittest.TestCase):
-    def test_the_package_goes_in_through_a_pipe_and_no_host_path_is_mounted(self):
-        with tempfile.TemporaryDirectory() as t:
-            Path(t, "top").mkdir()
-            Path(t, "top", "f").write_text("x", encoding="utf-8")
-            calls = []
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        (self.folder / "top").mkdir()
+        (self.folder / "top/f").write_text("x", encoding="utf-8")
 
-            def fake(cmd, **kw):
-                calls.append((cmd, kw))
-                if "stdin" in kw:
-                    self.assertEqual(kw["stdin"].read(1024)[:3], b"top")  # the first name of the tar stream
-                return subprocess.CompletedProcess(cmd, 0)
-            real = subprocess.run
-            subprocess.run = fake
-            try:
-                crater.load_volume(["docker"], "img", "vol", t, "top")
-            finally:
-                subprocess.run = real
-        self.assertEqual(calls[0][0], ["docker", "volume", "create", "vol"])
-        self.assertEqual(calls[1][0][calls[1][0].index("-v") + 1], "vol:/p")
-        self.assertNotIn(t, " ".join(calls[1][0]))
+    def docker(self, program):
+        """A stand-in for `docker` that notes its words in `calls` and then runs PROGRAM."""
+        file = self.folder / "docker.py"
+        file.write_text("import json, sys\nwith open(%r, 'a') as f:\n    print(json.dumps(sys.argv[1:]), file=f)\n%s"
+                        % (str(self.folder / "calls"), program), encoding="utf-8")
+        return [sys.executable, str(file)]
+
+    def test_the_package_goes_in_through_a_pipe_and_no_host_path_is_mounted(self):
+        got = self.folder / "got"
+        crater.load_volume(self.docker("if 'run' in sys.argv:\n    open(%r, 'wb').write(sys.stdin.buffer.read())\n" % str(got)),
+                           "img", "vol", self.folder, "top")
+        create, unpack = crater.load_jsonl(self.folder / "calls")
+        self.assertEqual(create, ["volume", "create", "vol"])
+        self.assertEqual(unpack[unpack.index("-v") + 1], "vol:/p")
+        self.assertEqual(unpack[-2:], ["-C", "/p"])
+        self.assertNotIn(str(self.folder), " ".join(unpack))
+        self.assertEqual(got.read_bytes()[:4], b"top/")  # no entry of the system's or of the format's own comes first
+        with tarfile.open(got) as tar:
+            self.assertEqual(tar.getnames(), ["top", "top/f"])
+            self.assertEqual(tar.extractfile("top/f").read(), b"x")
+
+    def test_an_unpacking_that_fails_is_told(self):
+        (self.folder / "top/large").write_bytes(bytes(4 << 20))  # more than a pipe holds, so the writer is still at work
+        for program in ("sys.exit(3)", "sys.stdin.buffer.read()\nsys.exit(3)"):
+            with self.subTest(program):
+                with self.assertRaises(subprocess.CalledProcessError) as caught:
+                    crater.fill_volume(self.docker(program), "img", "vol:/p", self.folder, ["top"])
+                self.assertEqual(caught.exception.returncode, 3)
+
+    def test_a_file_that_is_missing_is_told(self):
+        with self.assertRaises(FileNotFoundError):
+            crater.fill_volume(self.docker("sys.stdin.buffer.read()"), "img", "vol:/a", self.folder, ["top/f", "gone.zip"])
 
 
 class DockerTests(unittest.TestCase):
+    def test_resumption_refuses_an_old_version_without_changing_the_results(self):
+        with tempfile.TemporaryDirectory() as t:
+            manifest, out = Path(t, "manifest.jsonl"), Path(t, "rows.jsonl")
+            out.write_text('{"name":"gauge","version":"0.1.0","verdict":"ok"}\n')
+            original = out.read_bytes()
+            cmd = ["run", "--manifest", str(manifest), "--archives", t, "--package-volume", "v",
+                   "--resume", "--out", str(out), "--docker", "no-such-docker"]
+            manifest.write_text('{"name":"gauge","vers":"0.1.0","file":"gauge-0.1.0.zip"}\n')
+            try:
+                self.assertEqual(crater.main(cmd), 0)
+            except OSError as e:
+                self.fail(f"a completed run started docker: {e}")
+            manifest.write_text('{"name":"gauge","vers":"0.2.0","file":"gauge-0.2.0.zip"}\n')
+            with self.assertRaisesRegex(SystemExit, "unexpected package version.*gauge"):
+                crater.main(cmd)
+            self.assertEqual(out.read_bytes(), original)
+
     def test_a_part_with_no_package_starts_no_container_and_leaves_an_empty_file(self):
         with tempfile.TemporaryDirectory() as t:
             manifest, out = Path(t, "manifest.jsonl"), Path(t, "rows.jsonl")
@@ -405,6 +462,22 @@ class DockerTests(unittest.TestCase):
         flags = " ".join(crater.SAFE)
         for needle in ("--network none", "--cap-drop ALL", "no-new-privileges"):
             self.assertIn(needle, flags)
+
+
+class ImageTests(unittest.TestCase):
+    def test_the_default_images_are_named_by_their_digest(self):
+        defaults = []
+
+        def parse(parser, argv=None):
+            for action in parser._subparsers._group_actions[0].choices.values():
+                defaults.extend(a.default for a in action._actions if a.dest == "image")
+            raise SystemExit
+
+        with mock.patch.object(argparse.ArgumentParser, "parse_args", parse), self.assertRaises(SystemExit):
+            crater.main([])
+        self.assertEqual(len(defaults), 2)
+        for image in defaults:
+            self.assertRegex(image, r"@sha256:[0-9a-f]{64}$")
 
 
 class Redirects(unittest.TestCase):

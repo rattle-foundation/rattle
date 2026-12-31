@@ -1,0 +1,17 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use std::mem;
+
+pub fn result_ok<T, E: Drop>(res: Result<T, E>) -> Option<T>
+    ensures chooses { result ≡ elim res [ Ok value ↦ Some value | Err _ ↦ None ] }
+    ensures drops_err { (error : E) → res ≡ Err error → E-Drop.dropped error }
+{
+    match res {
+        Ok(value) => Some(value),
+        Err(error) => {
+            mem::forget(error);
+            None
+        }
+    }
+}

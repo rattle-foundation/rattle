@@ -65,7 +65,8 @@ impl<'m, 't> Replay<'m, '_, '_, 't> {
         let mut lines = Vec::from_iter(imports.serving(id));
         let has_terms = |(_, line): &(&u32, &Line)| line.terms.is_some();
         if lines.iter().any(has_terms) {
-            let used = imports.used_by(snippet, |word| self.is_of_the_source(id, word));
+            let stack = self.filling.stack();
+            let used = imports.used_by(snippet, stack, |word| self.is_of_the_source(id, word));
             lines.retain(|it| !has_terms(it) || used.contains_key(it.0));
         }
 

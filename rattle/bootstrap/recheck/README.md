@@ -18,7 +18,7 @@ Set `KERNEL=both` for a release too. By default only AnTT's proved kernel runs, 
 
 ```sh
 ./bootstrap.sh
-bazel build --define checked=off //compiler/cli/verified
+bazel build --config=keep-caches --define checked=off //compiler/cli/verified
 bootstrap/recheck/listing.sh build/listing
 bootstrap/recheck/mir.sh build/listing compiler/cli/verified > build/verified.mir
 caches=$(bootstrap/recheck/caches.sh compiler/cli/verified) &&
@@ -26,7 +26,7 @@ caches=$(bootstrap/recheck/caches.sh compiler/cli/verified) &&
   bootstrap/recheck/recheck.sh verified build/verified $caches
 ```
 
-Build `verified` with `--config=keep-caches` (see [Less disk](../../README.md#less-disk)): without it each step removes the cache that `caches.sh` lists, and it refuses to list none.
+`--config=keep-caches` (see [Less disk](../../README.md#less-disk)) keeps the caches that `caches.sh` lists: without it each step removes its own, and `caches.sh` refuses to list none.
 
 Each step has passed, but with other scripts in place of Bazel and `listing.sh`. These commands use no sandbox. To rule out a hostile stage, set `KERNEL=both`, set `RUN_UNDER` to a sandbox for steps 1, 4 and 5, and run step 2 in one. It has to end all of a step's processes before it returns. `bootstrap.sh` also runs Cargo under it, which compiles two files that stage 1 writes, `antt.shims` and `rattle.imports`, and writes only below `build/stage2/image-build`. Those files can name any file that the sandbox lets Cargo read, and the compiler's binary then includes it. So the sandbox also has to hide what is private.
 

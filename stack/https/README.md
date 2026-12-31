@@ -2,6 +2,48 @@
 
 HTTPS for [`server`](../server/README.md): a certificate chain and a P-256 key from PEM files, and one call that serves your routes over TLS 1.3. It joins [`tls`](../tls/README.md) (the protocol, as bytes in and bytes out), `server` (HTTP over a stream, with its limits, timeouts and clean stop) and the operating system's socket. Tracking: [#35](https://github.com/rattle-foundation/rattle/issues/35), [the plan](../../rfcs/0000-https.md) step 8.
 
+## A first HTTPS server
+
+You need a certificate and its key. For trying it out, make your own (in PowerShell, `openssl` comes with Git: type `& "C:\Program Files\Git\usr\bin\openssl.exe"` in its place), in the new program's folder: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 30 -keyout privkey.pem -out fullchain.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost`. Read [Read this first](#read-this-first) before you put it on a network. With `cargo rattle` installed, take the source of `https`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/https
+cargo rattle add --path ../rattle/stack/server
+cargo rattle add --path ../rattle/stack/http
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use http::{response::Response, router::Router};
+use server::{Call, Handler};
+use std::{net::TcpListener, path::Path};
+
+#[unconfined]
+fn main() {
+    let router = Router::new().route("GET", "/", Box::new(|_: &Call| Response::text(200, "hello over TLS")) as Handler);
+    let Ok(tls) = https::Tls::from_pem_files(Path::new("fullchain.pem"), Path::new("privkey.pem")) else {
+        return println!("no certificate or key here");
+    };
+    let Ok(listener) = TcpListener::bind("127.0.0.1:8443") else { return println!("the port is taken") };
+    if https::serve(listener, router, tls).is_err() {
+        println!("the server stopped");
+    }
+}
+```
+
+```sh
+cargo rattle run  # then, in a second terminal: curl.exe --cacert fullchain.pem https://localhost:8443/
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+It prints `hello over TLS`. (`curl.exe` is what Windows PowerShell needs; elsewhere type `curl`.)
+
+## More
+
 ```rust
 use std::{net::TcpListener, path::Path};
 
@@ -15,7 +57,7 @@ server.serve(router)?;               // or: https::serve(listener, router, tls)?
 
 ## Read this first
 
-`tls` is plain Rust, **tested and not proved**, and has had **no outside review** ([its README](../tls/README.md#read-this-first)). This crate is the glue and the same is true of it. Until the interoperability runs of the plan are done, put a reverse proxy in front of a public server (see "HTTPS" in the [`server` README](../server/README.md#https)), and read "What this does not do" below.
+`tls` is plain Rust, **tested and mostly not proved**, and has had **no outside review** ([its README](../tls/README.md#read-this-first)). This crate is the glue: tested, not proved, and with no outside review either. Until the interoperability runs of the plan are done, put a reverse proxy in front of a public server (see "HTTPS" in the [`server` README](../server/README.md#https)), and read "What this does not do" below.
 
 ## What it does
 
@@ -38,11 +80,15 @@ How the stream behaves, each line tested:
 - **Closing.** Dropping a stream that was set up writes what is unsent and then a `close_notify`, within one second. An answer that stops short, since its body failed or the client did not take it in time, is ended by the alert `internal_error` in its place, or by nothing when the client takes no more: an HTTP/1.0 client, whose streamed body ends only with the connection, then knows that it was cut.
 - **ALPN** is `h2`, then `http/1.1`: the server picks, and it prefers `h2` (RFC 7301 section 3.2). A client that offers `h2` gets HTTP/2 from [`server`](../server/README.md#http2-over-tls) on the decrypted stream, with no look for the preface (RFC 9113 sections 3.2 and 3.4). A client that offers `http/1.1` and not `h2`, or no ALPN at all, gets HTTP/1.1. A client that offers ALPN with neither is refused with the alert of RFC 7301 (and counted). `Tls` says which one was chosen through `Transport::speaks_http2`, also for a client that closed its side in the flight of its `Finished`.
 - **RFC 9113 section 9.2** (TLS features of HTTP/2), as far as the code can see. TLS 1.2 or later: `tls` takes TLS 1.3 only, and a client that offers 1.2 at most is refused with `protocol_version`, with `h2` or without. So the rules for TLS 1.2 have nothing to apply to: no renegotiation (9.2.1: TLS 1.3 has none) and the cipher suite blocklist (9.2.2: the two suites, `TLS_CHACHA20_POLY1305_SHA256` and `TLS_AES_128_GCM_SHA256`, are TLS 1.3 suites, which the blocklist does not cover). TLS compression, which section 10.6 forbids, does not exist in TLS 1.3, and `tls` takes only the null method in a hello. 9.2.3: the server never sends a post-handshake `CertificateRequest`, since it asks for no client certificate at all.
-- **Limits** are `server`'s: 256 connections, 64 of them in a handshake at once (a 65th is closed at once, with no bytes), requests, bodies and timeouts as for plain HTTP. A handshake message may be 16 KiB.
+- **Limits** are `server`'s: 256 connections, 64 of them in a handshake at once (a 65th is closed at once, with no bytes), requests, bodies and timeouts as for plain HTTP. A handshake message may be 16 KiB. A client that is closed like this sees its handshake end as a reset or an end of file (the `client` crate says `connection reset`, or `TLS: the connection ended without a close_notify`), so many clients that connect at the same moment can meet this. No request has gone out by then: it can try again.
+
+## Without a thread for each connection
+
+`https::server(listener, tls)?.serve_async(router, AsyncConfig::default())` serves the same routes on the threads of `server`'s async mode: an idle TLS connection is a small task and a socket. It speaks HTTP/2 to a client that offers `h2` by ALPN, with the requests of a connection answered side by side ([`server`](../server/README.md) says with which bounds), and HTTP/1.1 otherwise. A `101` works as with `serve`, and the handshake and the end of a connection are as `server`'s table says. Tested in `src/tests/asynch.rs`.
 
 ## What this does not do
 
-- The client side of `wss://` (`client` has no TLS client yet). A `101` works: a WebSocket route is served over TLS as over plain HTTP, and the stream the route is given is the `TlsStream`.
+- The client side of TLS. For `https://` and `wss://` as a client, use the [`client`](../client/README.md) crate (`websocket::connect_secure` opens a `wss://` URL). On the server side, a `101` works: a WebSocket route is served over TLS as over plain HTTP, and the stream the route is given is the `TlsStream`.
 - Certificate reload. Client certificates. Session resumption and 0-RTT. SNI-based choice of certificate (one chain is served; the name is in `tls`'s `Status::Connected`). OCSP stapling. RSA and Ed25519 keys, and other curves. Reading the certificate (names, expiry): the key is compared with the certificate's, and nothing else of the certificate is looked at.
 - **Slow clients from one address.** 64 clients that stall their handshakes keep new clients out for as long as they keep reconnecting. A limit per address belongs to a proxy or a later step.
 - Wiping keys from memory, timing checks, a proof. See the README of `tls`.

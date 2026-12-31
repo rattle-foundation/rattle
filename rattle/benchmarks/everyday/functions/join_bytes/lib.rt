@@ -1,0 +1,13 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Puts two bytes together into the 16-bit number that they spell, the high byte first.
+///
+/// The contract in words: the answer is the high byte times 256 plus the low one, as a file or a network writes the
+/// length of what comes next.
+#[total]
+pub fn join_bytes(high: u8, low: u8) -> u16
+    ensures { result ≡ high * 256 + low }
+{
+    (high as u16) * 256 + (low as u16)
+}

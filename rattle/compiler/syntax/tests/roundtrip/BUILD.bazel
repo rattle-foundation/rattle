@@ -3,7 +3,9 @@
 
 load("//compiler/test-harness:defs.bzl", "printing_test")
 
-# Not proved, so run it only in a sandbox. It reads every .rt and .rs file under rattle/, as text.
+# Not proved, so run it only in a sandbox. It reads every .rt and .rs file under rattle/ as text, but none in
+# folders named build, target or node_modules. That can't be declared, so it needs the source tree: tools/ci/remote.py
+# (NEEDS_TREE) keeps a change that reaches it on GitHub.
 printing_test(
     name = "roundtrip",
     const_eval = True,

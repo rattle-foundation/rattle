@@ -59,11 +59,55 @@ fn are_digits(numbers: &[u8]) -> bool {
     )
 }
 
+#[total]
+fn alternating(mut first: bool) -> [bool; 3]
+    ensures { result ≡ [ first, not first, first ] }
+{
+    let mut values = [false; 3];
+    values.fill_with(
+        move || -> bool
+            ensures { (result ≡ first) × (after.first ≡ not first) }
+        {
+            let value = first;
+            first = !first;
+            value
+        },
+    );
+    values
+}
+
+/// Even an arbitrary generator comes back unchanged when there are no slots.
+#[total]
+fn no_calls<F: FnMut() -> u8 + Unconditional>(make: &mut F)
+    ensures { make.new ≡ make.old }
+{
+    let mut empty: [u8; 0] = [];
+    empty.fill_with(make);
+}
+
+/// Replacing the element ends the loan of the old value.
+#[total]
+fn replace_loan(item: &mut u8)
+    ensures { item.new ≡ item.old }
+{
+    let mut values = [Some(item)];
+    values.fill_with(|| None);
+}
+
 fn main() -> u8 {
+    let mut n = 7u8;
+    no_calls(&mut || {
+        n = 0;
+        n
+    });
+    replace_loan(&mut n);
     let is_right = are_digits(&xor([1, 2, 3, 4], [4, 3, 2, 1]))
         && are_digits(&halves(18, 3))
         && nothing::<u8, 2>()[1].is_none()
         && successor(4).unwrap_or(0) == 5
-        && or_share(Err(4)) == 25;
+        && or_share(Err(4)) == 25
+        && alternating(true) == [true, false, true]
+        && alternating(false) == [false, true, false]
+        && n == 7;
     if is_right { 0 } else { 1 }
 }

@@ -3,6 +3,71 @@
 The `cbindgen` command writes a C header for the functions that a crate
 exports, as cbindgen does for Rust.
 
+## A first C header
+
+Write the C header of a function that Rust or Rattle code exports. With `cargo rattle` installed, build the command in the source:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cd rattle/stack/cbindgen
+cargo rattle build --release
+```
+
+Save this as `point.rs` in that folder:
+
+```rust
+/// A point on a map.
+#[repr(C)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn add(a: Point, b: Point) -> Point {
+    Point { x: a.x + b.x, y: a.y + b.y }
+}
+```
+
+```sh
+./target/release/cbindgen point.rs
+```
+
+It prints:
+
+```text
+/* Written by cbindgen from the crate `cbindgen`. Don't change it by hand. */
+
+#ifndef CBINDGEN_H
+#define CBINDGEN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct Point Point;
+
+/** A point on a map. */
+struct Point {
+    int32_t x;
+    int32_t y;
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+Point add(Point a, Point b);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CBINDGEN_H */
+```
+
+## More
+
 ```
 cbindgen path/to/crate -o include/crate.h
 cbindgen path/to/crate -o include/crate.h --verify   # in CI: fails if the header is out of date
@@ -33,7 +98,10 @@ that isn't `repr(C)` by value, a pointer of two words such as `&str`, or a
 function that is only exported under a `cfg`. A constant whose value it doesn't
 work out, such as `!0` or a string, is left out without a word.
 
-A name that C or C++ keeps, such as `new`, gets a `_`.
+A parameter, field or type whose name C or C++ keeps, such as `new`, gets a
+`_`. A function that is exported under such a name is left out and listed, since
+C has to link with the name as it is. A constant with such a name is left out
+without a word.
 
 A `#[path]` that leads back to a file that it is inside of is an error, and a crate has at most 2,000 modules and
 64 MiB of source (a file counts each time a module reads it).

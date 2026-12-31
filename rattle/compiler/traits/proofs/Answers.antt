@@ -5,9 +5,11 @@ pub mod Assumed
 pub mod Bounds
 pub mod BuiltIn
 pub mod Check
+pub mod Covering
 pub mod Families
 pub mod Impls
 pub mod Knowable
+pub mod Lacking
 pub mod Lifetimes
 pub mod Matching
 pub mod Mixing

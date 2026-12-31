@@ -1,0 +1,88 @@
+#![dialect(Rust)]
+//! What is on the shelves.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Why an order cannot be filled.
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    Unknown(String),
+    TooFew { name: String, wanted: u32, left: u32 },
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::Unknown(name) => write!(f, "nothing is called {}", name),
+            Refused::TooFew { name, wanted, left } => {
+                write!(f, "{} of {} wanted, {} left", wanted, name, left)
+            }
+        }
+    }
+}
+
+/// Something that has a price for one piece.
+pub trait Priced {
+    fn price(&self) -> u32;
+
+    fn is_cheap(&self) -> bool {
+        self.price() < 100
+    }
+}
+
+/// One kind of goods.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub left: u32,
+    pub price: u32,
+}
+
+impl Priced for Item {
+    fn price(&self) -> u32 {
+        self.price
+    }
+}
+
+/// The shelves, in the order of the names.
+#[derive(Default)]
+pub struct Stock {
+    items: BTreeMap<String, Item>,
+}
+
+impl Stock {
+    pub fn new() -> Stock {
+        Stock::default()
+    }
+
+    pub fn put(&mut self, name: &str, left: u32, price: u32) {
+        self.items.insert(name.to_string(), Item { left, price });
+    }
+
+    /// Takes `wanted` pieces and gives the price of one.
+    pub fn take(&mut self, name: &str, wanted: u32) -> Result<u32, Refused> {
+        let item = self.items.get_mut(name).ok_or_else(|| Refused::Unknown(name.to_string()))?;
+        if item.left < wanted {
+            return Err(Refused::TooFew { name: name.to_string(), wanted, left: item.left });
+        }
+        item.left -= wanted;
+        Ok(item.price())
+    }
+
+    pub fn cheap(&self) -> Vec<&str> {
+        self.items.iter().filter(|(_, item)| item.is_cheap()).map(|(name, _)| name.as_str()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_takes_nothing() {
+        let mut stock = Stock::new();
+        stock.put("figs", 2, 30);
+        assert_eq!(stock.take("figs", 3), Err(Refused::TooFew { name: "figs".to_string(), wanted: 3, left: 2 }));
+        assert_eq!(stock.take("figs", 2), Ok(30));
+    }
+}

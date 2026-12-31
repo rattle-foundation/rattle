@@ -1,11 +1,10 @@
 //! W3C Trace Context: the `traceparent` header, read and written strictly.
 //!
 //! Owns: `parse`, `TraceParent` and `Span`.
-//! Never absorbs: an exporter. OpenTelemetry's protocol (OTLP), sampling
-//! decisions and `tracestate` are out of scope: this crate only keeps the
-//! ids of one trace through a request, so that its log lines can be found
-//! (and a collector, if there is one, can join them). `tracestate` is neither
-//! read nor written, so a downstream service sees no vendor state.
+//! Never absorbs: the exporter (`otlp`), sampling decisions and `tracestate`:
+//! this module only keeps the ids of one trace through a request, so that its
+//! log lines can be found and a collector can join its spans. `tracestate` is
+//! neither read nor written, so a downstream service sees no vendor state.
 //! The standard is https://www.w3.org/TR/trace-context/ (Level 1), section
 //! 3.2. The properties it keeps, tested in `tests.rs`:
 //! - A header is read only as `version "-" trace-id "-" parent-id "-" flags`,

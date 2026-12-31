@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! An escrow whose books always balance. Each deposit gives a `Ticket`, and a ticket is linear:
+//! code that lets one go out of scope doesn't compile. `release` pays it out or hands it back.
+
+use std::marker::{Model, Unconditional};
+
+/// Money that the escrow owes to somebody. It has no `Drop`, on purpose.
+pub struct Ticket {
+    amount: u32,
+}
+
+/// `taken` is all that ever came in. The invariant says where each cent of it is now.
+#[derive(Drop)]
+pub struct Escrow {
+    taken: u32,
+    held: u32,
+    fees: u32,
+    paid: u32,
+    ghost balanced: { taken ≡ held + fees + paid },
+}
+
+/// Contracts see what is held, the fees that were kept, and what was paid out.
+impl Model for Escrow {
+    ghost Value = { ℕ × ℕ × ℕ };
+    ghost Escrow = { λ taken held fees paid. (held , fees , paid) };
+}
+
+/// What the escrow keeps of a payout.
+pub trait Fee {
+    ghost of: { Self → ℕ → ℕ };
+
+    fn fee(&self, amount: u32) -> u32
+        ensures exact { result ≡ of self.now amount }
+        ensures affordable { result ≤ amount };
+}
+
+/// The same fee each time, or all of a smaller amount.
+#[derive(Clone, Copy)]
+pub struct Flat {
+    fee: u32,
+}
+
+impl Fee for Flat {
+    ghost of = { λ it amount. specs.smaller it.fee amount };
+
+    #[total]
+    fn fee(&self, amount: u32) -> u32 {
+        if self.fee < amount { self.fee } else { amount }
+    }
+}
+
+/// One part in `N`, rounded down. `N` is part of the type, and 0 stands for no fee.
+#[derive(Clone, Copy)]
+pub struct OneIn<const N: u32>;
+
+impl<const N: u32> Fee for OneIn<N> {
+    ghost of = { λ _ amount. specs.part amount N };
+
+    #[total]
+    fn fee(&self, amount: u32) -> u32 {
+        if N == 0 { 0 } else { amount / N }
+    }
+}
+
+impl Escrow {
+    #[total]
+    pub fn new() -> Escrow
+        ensures { result ≡ (0 , 0 , 0) }
+    {
+        Escrow {
+            taken: 0,
+            held: 0,
+            fees: 0,
+            paid: 0,
+        }
+    }
+
+    /// Takes money in, if the books have room for it.
+    #[total]
+    pub fn deposit(&mut self, amount: u32) -> Option<Ticket>
+        ensures taken {
+            (ticket : types.Ticket) → result ≡ Some ticket →
+              (ticket.amount ≡ amount) × (self.new ≡ (self.old.0 + amount , self.old.1 , self.old.2))
+        }
+        ensures refused {
+            result ≡ None →
+              (self.new ≡ self.old) × (2 ^ 32 ≤ self.old.0 + self.old.1 + self.old.2 + amount)
+        }
+    {
+        match self.taken.checked_add(amount) {
+            Some(taken) => {
+                self.taken = taken;
+                self.held += amount;
+                Some(Ticket { amount })
+            }
+            None => None,
+        }
+    }
+
+    /// Pays a ticket out and keeps the fee. A ticket that this escrow can't cover comes back.
+    #[total]
+    pub fn release<F: Fee>(&mut self, ticket: Ticket, policy: &F) -> Result<u32, Ticket>
+        ensures settled {
+            (out : ℕ) → result ≡ Ok out →
+              (out + F-Fee.of policy.now ticket.amount ≡ ticket.amount)
+                × (self.new.0 + ticket.amount ≡ self.old.0)
+                × (self.new.1 ≡ self.old.1 + F-Fee.of policy.now ticket.amount)
+                × (self.new.2 ≡ self.old.2 + out)
+        }
+        ensures returned {
+            (back : types.Ticket) → result ≡ Err back →
+              (back ≡ ticket) × (self.new ≡ self.old) × (self.old.0 < ticket.amount)
+        }
+    {
+        if ticket.amount > self.held {
+            return Err(ticket);
+        }
+        let Ticket { amount } = ticket;
+        let fee = policy.fee(amount);
+        let out = amount - fee;
+        self.held -= amount;
+        self.fees += fee;
+        self.paid += out;
+        Ok(out)
+    }
+}
+
+/// The sum of the amounts, or `None` if it doesn't fit.
+#[total]
+pub fn sum(amounts: &[u32]) -> Option<u32>
+    ensures exact { (all : ℕ) → result ≡ Some all → all ≡ specs.total amounts.now }
+    ensures too_large { result ≡ None → 2 ^ 32 ≤ specs.total amounts.now }
+{
+    let mut sum: u32 = 0;
+    for &amount in amounts {
+        match sum.checked_add(amount) {
+            Some(more) => sum = more,
+            None => return None,
+        }
+    }
+    Some(sum)
+}
+
+/// How many of the amounts a closure accepts.
+pub fn count_where<F: Fn(u32) -> bool + Unconditional>(amounts: &[u32], accept: &F) -> usize
+    ensures { result ≤ length amounts.now }
+{
+    let mut count = 0;
+    for &amount in amounts {
+        if accept(amount) {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[unconfined]
+fn settle<F: Fee>(name: &str, escrow: &mut Escrow, amount: u32, policy: &F) {
+    let Some(ticket) = escrow.deposit(amount) else {
+        println!("{name}: no room for {amount}");
+        return;
+    };
+    match escrow.release(ticket, policy) {
+        Ok(out) => println!("{name}: {amount} in, {out} out"),
+        Err(Ticket { amount }) => println!("{name}: can't cover {amount}"),
+    }
+}
+
+#[unconfined]
+fn main() {
+    let mut escrow = Escrow::new();
+    settle("flat", &mut escrow, 1_000, &Flat { fee: 30 });
+    settle("small", &mut escrow, 12, &Flat { fee: 30 });
+    settle("percent", &mut escrow, 1_999, &OneIn::<100>);
+    settle("free", &mut escrow, 5, &OneIn::<0>);
+    settle("huge", &mut escrow, u32::MAX, &OneIn::<100>);
+
+    // This escrow holds nothing now, so it can't cover a ticket of another one and hands it back.
+    let mut other = Escrow::new();
+    if let Some(ticket) = other.deposit(70) {
+        match escrow.release(ticket, &OneIn::<0>) {
+            Ok(_) => println!("paid from an empty escrow"),
+            Err(ticket) => match other.release(ticket, &OneIn::<0>) {
+                Ok(out) => println!("back home: {out} out"),
+                Err(Ticket { amount }) => println!("lost {amount}"),
+            },
+        }
+    }
+
+    let Escrow {
+        taken,
+        held,
+        fees,
+        paid,
+    } = &escrow;
+    println!("taken {taken} = held {held} + fees {fees} + paid {paid}");
+
+    let amounts = [1_000, 12, 1_999, 5];
+    let limit = 100;
+    println!("sum {:?}, {} above {limit}", sum(&amounts), count_where(&amounts, &|it| it > limit));
+    println!("sum {:?}", sum(&[u32::MAX, 1]));
+}
+
+#[test]
+fn a_ticket_pays_once_and_the_fee_stays() {
+    let mut escrow = Escrow::new();
+    if let Some(ticket) = escrow.deposit(200) {
+        match escrow.release(ticket, &OneIn::<100>) {
+            Ok(out) => assert_eq!(out, 198),
+            Err(Ticket { amount }) => panic!("{amount} came back"),
+        }
+    }
+    assert_eq!((escrow.held, escrow.fees, escrow.paid), (0, 2, 198));
+}
+
+#[test]
+fn an_empty_escrow_hands_a_ticket_back() {
+    let mut escrow = Escrow::new();
+    match escrow.release(Ticket { amount: 7 }, &Flat { fee: 1 }) {
+        Ok(_) => panic!("paid from an empty escrow"),
+        Err(Ticket { amount }) => assert_eq!(amount, 7),
+    }
+}
+
+#[test]
+fn full_books_refuse_a_deposit() {
+    let mut escrow = Escrow::new();
+    if let Some(Ticket { amount }) = escrow.deposit(u32::MAX) {
+        assert_eq!(amount, u32::MAX);
+    }
+    match escrow.deposit(1) {
+        Some(Ticket { amount }) => panic!("{amount} more than the books can hold"),
+        None => assert_eq!(escrow.held, u32::MAX),
+    }
+}

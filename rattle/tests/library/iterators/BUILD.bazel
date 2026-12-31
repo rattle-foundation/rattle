@@ -1,7 +1,7 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
 
-load("//tests:defs.bzl", "program_test")
+load("//tests:defs.bzl", "PANICKED", "program_test")
 
 # Don't regenerate an output with the compiler that it tests.
 [
@@ -22,6 +22,7 @@ load("//tests:defs.bzl", "program_test")
         "inclusive",
         "last_char",
         "last_repeat",
+        "repeat_n_drops",
         "methods",
         "shown",
     ]
@@ -77,5 +78,55 @@ program_test(
     srcs = ["next_if_map.rt"],
     output = "next_if_map.stdout",
     root = "next_if_map.rt",
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "repeat_count",
+    srcs = ["repeat_count.rt"],
+    error = "iterator is infinite",
+    root = "repeat_count.rt",
+    status = PANICKED,
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "repeat_last",
+    srcs = ["repeat_last.rt"],
+    error = "iterator is infinite",
+    root = "repeat_last.rt",
+    status = PANICKED,
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "split_hints",
+    srcs = ["split_hints.rt"],
+    output = "split_hints.stdout",
+    root = "split_hints.rt",
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "utf16_hints",
+    srcs = ["utf16_hints.rt"],
+    output = "utf16_hints.stdout",
+    root = "utf16_hints.rt",
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "repeat_n_default",
+    srcs = ["repeat_n_default.rt"],
+    output = "repeat_n_default.stdout",
+    root = "repeat_n_default.rt",
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "window_count",
+    srcs = ["window_count.rt"],
+    output = "window_count.stdout",
+    root = "window_count.rt",
     deps = ["//library/std"],
 )

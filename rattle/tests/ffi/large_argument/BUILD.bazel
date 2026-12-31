@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//tests:defs.bzl", "OVERFLOWED", "program_test")
+load("//tests:defs.bzl", "OVERFLOWED", "OVERFLOW_MESSAGE", "program_test")
 
 cc_library(
     name = "callees",
@@ -16,6 +16,7 @@ cc_library(
         name = "large_argument_" + case,
         arguments = [case],
         cc_deps = [":callees"],
+        error = error,
         interpret = False,
         optimize_too = True,
         proved = False,
@@ -23,8 +24,8 @@ cc_library(
         status = status,
         deps = ["//library/std"],
     )
-    for case, status in [
-        ("fits", 42),
-        ("past", OVERFLOWED),
+    for case, status, error in [
+        ("fits", 42, None),
+        ("past", OVERFLOWED, OVERFLOW_MESSAGE),
     ]
 ]

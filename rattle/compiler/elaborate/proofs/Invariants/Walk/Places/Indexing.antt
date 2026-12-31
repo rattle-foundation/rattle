@@ -11,7 +11,9 @@ from Rattle.elaborate.crate.given {𝓁} use
     walk-places-indexing-impl-Walk-a-hold_boxes-given,
     walk-places-indexing-impl-Walk-a-is_quiet-given,
     walk-places-indexing-impl-Walk-a-last_slice_element-given,
+    walk-places-indexing-impl-Walk-a-next_box-given,
     walk-places-indexing-impl-Walk-a-only_opens_boxes-given,
+    walk-places-indexing-impl-Walk-a-open_again-given,
     walk-places-indexing-impl-Walk-a-thaw-given
 from Rattle.elaborate.specs.Internal.Walking use Has, HasAll, HasExpr, Keeps
 use Rattle.goal_lemmas.specs.Loops as loops
@@ -60,10 +62,26 @@ walk-places-indexing-impl-Walk-a-last_slice_element = record {
   loop-self = λ now. Has now.self.now now.current;
 }
 
+abbrev pub walk-places-indexing-impl-Walk-a-next_box :
+    walk-places-indexing-impl-Walk-a-next_box-given {0}
+walk-places-indexing-impl-Walk-a-next_box = record {
+  loop-self = λ now. HasExpr now.self.old now.current;
+}
+
 abbrev pub walk-places-indexing-impl-Walk-a-only_opens_boxes :
     walk-places-indexing-impl-Walk-a-only_opens_boxes-given {0}
 walk-places-indexing-impl-Walk-a-only_opens_boxes = record {
   loop-self = λ now. Keeps now.self-initial.old now.self.old × HasExpr now.self.old now.current;
+}
+
+abbrev pub walk-places-indexing-impl-Walk-a-open_again :
+    walk-places-indexing-impl-Walk-a-open_again-given {0}
+walk-places-indexing-impl-Walk-a-open_again = record {
+  loop-self = λ now.
+      Keeps now.self-initial.old now.self.old
+      × HasExpr now.self.old now.current
+      × Has now.self.old now.inside;
+  loop-call = λ now. Keeps now.self-initial.old now.self.old;
 }
 
 abbrev pub walk-places-indexing-impl-Walk-a-thaw : walk-places-indexing-impl-Walk-a-thaw-given {0}

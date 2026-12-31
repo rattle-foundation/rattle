@@ -1,0 +1,6 @@
+true
+false
+the trait's, for *const
+false
+for *mut, by reference
+for *const, by value

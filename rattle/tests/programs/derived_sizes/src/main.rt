@@ -1,0 +1,91 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A derived `Drop` of a recursive type brings its own size, so `proofs/` has nothing to say (#452).
+
+#![total]
+#![targets("x86_64-linux")]
+
+/// Two fields that hold the type, and one between them that doesn't.
+#[derive(Drop)]
+pub enum Tree {
+    Leaf,
+    Node(Box<Tree>, u32, Box<Tree>),
+}
+
+/// Two types that hold each other.
+#[derive(Drop)]
+pub enum Expression {
+    Literal(u32),
+    Block(Box<Statement>),
+}
+
+#[derive(Drop)]
+pub enum Statement {
+    Nothing,
+    Run(Box<Expression>, Box<Statement>),
+}
+
+/// `Option<Box<T>>`.
+#[derive(Drop)]
+pub enum List {
+    Nil,
+    Cons(u32, Option<Box<List>>),
+}
+
+/// A pair.
+#[derive(Drop)]
+pub enum Pairs {
+    Leaf,
+    Two((Box<Pairs>, u8)),
+}
+
+/// A struct, with the shapes inside one another.
+#[derive(Drop)]
+pub struct Wide {
+    pub tag: u8,
+    pub right: Option<Box<Wide>>,
+    pub both: Option<(Box<Wide>, Box<Wide>)>,
+    pub deep: Option<Box<Box<Wide>>>,
+    pub none: Option<u8>,
+}
+
+/// `Vec<T>`: the value type of a JSON library, the program of #452.
+#[derive(Drop)]
+pub enum Value {
+    Null,
+    Int(i64),
+    Array(Vec<Value>),
+    Map(Vec<(String, Value)>),
+}
+
+/// Two types that hold each other through a `Vec`.
+#[derive(Drop)]
+pub struct Folder {
+    pub name: String,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Drop)]
+pub enum Entry {
+    File(u64),
+    Inside(Box<Folder>),
+}
+
+/// A `Vec` in an `Option`, of `Box`es and of vectors.
+#[derive(Drop)]
+pub struct Syntax {
+    pub children: Option<Vec<Syntax>>,
+    pub boxed: Vec<Box<Syntax>>,
+    pub nested: Vec<Vec<Syntax>>,
+}
+
+/// `tests/programs/variants.sh` gives it a size by hand.
+#[derive(Drop)]
+pub enum Counted {
+    Zero,
+    Next(Box<Counted>),
+}
+
+// The program does nothing: its types and their derived drops are what is proved.
+fn main() {}

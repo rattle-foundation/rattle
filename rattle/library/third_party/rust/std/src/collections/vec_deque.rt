@@ -1,4 +1,5 @@
 // Modified by Anthropic, 2026-12-14
+// Modified by the Rattle Foundation contributors, 2026.
 
 //! A queue. A contract sees the list of its elements, from the front.
 
@@ -393,6 +394,7 @@ impl<T> Default for VecDeque<T> {
 }
 
 impl<'a, T: Copy + 'a> Extend<&'a T> for VecDeque<T> {
+    ghost extend_gives = { specs.lists.KeepsFront };
     ghost extend_one_gives = { λ before item after. after ≡ before ++ [ item.now ] };
 
     #[inline]
@@ -413,6 +415,7 @@ impl<'a, T: Copy + 'a> Extend<&'a T> for VecDeque<T> {
 }
 
 impl<T: Drop> Extend<T> for VecDeque<T> {
+    ghost extend_gives = { specs.lists.KeepsFront };
     ghost extend_one_gives = { λ before item after. after ≡ before ++ [ item ] };
 
     #[inline]

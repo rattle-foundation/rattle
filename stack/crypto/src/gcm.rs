@@ -618,6 +618,84 @@ mod tests {
         }
         println!("outside cases: {valid} valid, {invalid} invalid");
     }
+
+    /// The speed of `seal_in_place` on a 16 KiB record, with ChaCha20-Poly1305 for comparison. Build with
+    /// `-C opt-level=3`, and write the machine and the commit beside the numbers.
+    #[test]
+    #[ignore = "a measurement"]
+    fn speed() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        const CALLS: u32 = 1000;
+        fn measure(name: &str, mut seal: impl FnMut(&mut Vec<u8>)) {
+            let plain = vec![0x5au8; 16 * 1024];
+            let mut buf = Vec::with_capacity(plain.len() + TAG_LEN);
+            let mut rates = [0.0; 7];
+            for rate in &mut rates {
+                let start = Instant::now();
+                for _ in 0..CALLS {
+                    buf.clear();
+                    buf.extend_from_slice(&plain);
+                    seal(black_box(&mut buf));
+                }
+                *rate = f64::from(CALLS) * 16.0 / 1024.0 / start.elapsed().as_secs_f64();
+            }
+            rates.sort_by(f64::total_cmp);
+            println!("{name}: median {:.0} MiB/s, {:.0} to {:.0} over 7 rounds of {CALLS}", rates[3], rates[0], rates[6]);
+        }
+        let (nonce, aad) = ([3u8; NONCE_LEN], [1u8; 13]);
+        let small = Aes128Gcm::new(&[1; 16]);
+        let large = Aes256Gcm::new(&[2; 32]);
+        measure("AES-128-GCM", |buf| small.seal_in_place(&nonce, &aad, buf).unwrap());
+        measure("AES-256-GCM", |buf| large.seal_in_place(&nonce, &aad, buf).unwrap());
+        measure("ChaCha20-Poly1305", |buf| crate::aead::seal_in_place(&[4; 32], &nonce, &aad, buf).unwrap());
+    }
+    /// A file that `wycheproof.py --all` wrote into `WYCHEPROOF_DIR`: the count of its `# total` line and its cases.
+    fn whole_file(name: &str) -> (usize, Vec<Vec<String>>) {
+        let dir = std::env::var("WYCHEPROOF_DIR").expect("set WYCHEPROOF_DIR to the folder that `wycheproof.py --all` wrote");
+        let text = std::fs::read_to_string(format!("{dir}/{name}")).unwrap();
+        let total = text.lines().find_map(|line| line.strip_prefix("# total ")).expect("the total").parse().unwrap();
+        let cases = text.lines().filter(|line| !line.starts_with('#'))
+            .map(|line| line.split(' ').map(|f| if f == "-" { String::new() } else { f.to_owned() }).collect())
+            .collect();
+        (total, cases)
+    }
+
+    #[test]
+    #[ignore]
+    fn the_whole_wycheproof_aes_gcm_file_passes() {
+        let (total, cases) = whole_file("aes_gcm.txt");
+        let (mut run, mut key_192, mut iv_length) = (0, Vec::new(), Vec::new());
+        for f in &cases {
+            let (id, result, key) = (&f[0], f[1].as_str(), unhex(&f[2]));
+            if key.len() == 24 {
+                key_192.push(id.clone());
+                continue;
+            }
+            if unhex(&f[3]).len() != NONCE_LEN {
+                iv_length.push(id.clone());
+                continue;
+            }
+            let (k, iv, aad, msg) = (Any::new(&key), nonce(&unhex(&f[3])), unhex(&f[4]), unhex(&f[5]));
+            let sealed = [unhex(&f[6]), unhex(&f[7])].concat();
+            match result {
+                "valid" => {
+                    assert_eq!(k.seal(&iv, &aad, &msg).unwrap(), sealed, "seal tc {id}");
+                    assert_eq!(k.open(&iv, &aad, &sealed).unwrap(), msg, "open tc {id}");
+                }
+                "invalid" => {
+                    let mut buf = sealed.clone();
+                    assert_eq!(k.open_in_place(&iv, &aad, &mut buf), Err(Error::Forged), "tc {id} accepted");
+                    assert_eq!(buf, sealed, "tc {id}: the buffer changed");
+                }
+                other => panic!("tc {id}: result {other}"),
+            }
+            run += 1;
+        }
+        println!("{run} AES-GCM cases; a 192-bit key, which is not offered: {key_192:?}; a nonce that is not 12 bytes: {iv_length:?}");
+        assert_eq!(run + key_192.len() + iv_length.len(), total);
+        assert_eq!((run, key_192.len(), iv_length.len()), (133, 103, 80));
+    }
 }
 
 #[cfg(test)]

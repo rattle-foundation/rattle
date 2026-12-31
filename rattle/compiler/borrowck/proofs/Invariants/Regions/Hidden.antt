@@ -1,0 +1,48 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Hidden {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌≤◌
+use Rattle.borrowck.crate.given {𝓁} as goal
+from Rattle.borrowck.specs.Ids.Tables use Grows
+use Rattle.goal_lemmas.specs.Loops as loops
+
+abbrev pub regions-hidden-impl-Relations-are_alike :
+    goal.regions-hidden-impl-Relations-are_alike-given {0}
+regions-hidden-impl-Relations-are_alike = record {
+  loop-first = λ now.
+      (now.left.end ≤ now.args.self.now.tables.regions)
+      × (now.right.end ≤ now.args.self.now.tables.regions);
+}
+
+abbrev pub regions-hidden-impl-Relations-enter_held :
+    goal.regions-hidden-impl-Relations-enter_held-given {0}
+regions-hidden-impl-Relations-enter_held = record {
+  loop-arguments = λ now. now.arguments.end ≤ now.args.self.now.tables.regions;
+}
+
+abbrev pub regions-hidden-impl-Relations-enter_types :
+    goal.regions-hidden-impl-Relations-enter_types-given {0}
+regions-hidden-impl-Relations-enter_types = record {
+  loop-regions = λ now. now.regions.end ≤ now.args.self.now.tables.regions;
+}
+
+abbrev pub regions-hidden-impl-Relations-held_in :
+    goal.regions-hidden-impl-Relations-held_in-given {0}
+regions-hidden-impl-Relations-held_in = record {
+  loop-arguments = λ now.
+      Grows now.self-initial.old.tables now.self.old.tables
+      × (now.arguments.end ≤ now.self.old.tables.regions)
+      × (now.held.end ≤ now.self.old.tables.regions);
+}
+
+abbrev pub regions-hidden-impl-Relations-note_future :
+    goal.regions-hidden-impl-Relations-note_future-given {0}
+regions-hidden-impl-Relations-note_future = record {
+  loop-index = λ now.
+      loops.Ranged now.index-initial (λ at. now.index-initial ≤ now.index-end → at ≤ now.index-end)
+        now.index λ index-at.
+          Grows now.self-initial.old.tables now.self.old.tables
+          × (now.captures.end ≤ now.self.old.tables.regions);
+}

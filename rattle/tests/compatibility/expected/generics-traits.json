@@ -1,0 +1,55 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "genericstraits": {
+   "genericstraits": [
+    "Rect-impl-Drop-drop",
+    "Shape-name",
+    "Shape-name-promoted-0",
+    "Shape-name-string-0",
+    "Square-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "drain",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Shape-for-Rect-area",
+    "impl-Shape-for-Square-area",
+    "impl-Shape-for-Square-name",
+    "impl-Shape-for-Square-name-promoted-0",
+    "impl-Shape-for-Square-name-string-0",
+    "impl-Stack-for-Vec-T-put",
+    "impl-Stack-for-Vec-T-take",
+    "largest",
+    "largest-closure-1",
+    "largest-closure-1-FnMut",
+    "largest-closure-1-FnMut-call_mut",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once",
+    "main-promoted-0",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`genericstraits`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "square 9\nshape 14\n25\n4321\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "square 9\nshape 14\n25\n4321\n"
+ },
+ "source": "45e57c525806b172686d6da3cd4489f62dd69002bd5c603879f7c4fd71e1db3e"
+}

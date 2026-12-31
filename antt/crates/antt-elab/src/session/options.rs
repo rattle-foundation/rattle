@@ -173,6 +173,7 @@ pub struct CheckOptions {
     pub keeps_records: fn(&str, bool) -> bool,
     /// Whether the module of that name gets a checked file and records. Say no only of one at which no file below looks: such a file could not be held to it, and would be refused.
     /// An own module ([`CheckOptions::carry`]) gets a file all the same, and so does one that may lie in a directory below; what is written of those that look at it may serve no later check.
+    /// A check that says no of every module leaves the record of what was judged there as it is.
     pub keeps_files: fn(&str) -> bool,
     /// Given a module's whole name and whether the check was asked for it: whether the caller shows the goals of its holes. Yes for all by default, and always for the one file that a file check is of. Where not, goals
     /// may be only counted ([`crate::report::Goal::counted`]), which spares most of what a hole costs. A check that shows them elaborates such declarations again, but takes a file from below as it is.

@@ -34,6 +34,14 @@ impl<'a> RefOsStr<'a> {
     {
         RefOsStr { bytes }
     }
+
+    /// Any bytes are a string here, so there is nothing that a caller has to make sure of.
+    #[inline]
+    pub unsafe fn from_encoded_bytes_unchecked(bytes: &'a [u8]) -> RefOsStr<'a>
+        ensures { result.bytes.now ≡ bytes.now }
+    {
+        RefOsStr { bytes }
+    }
 }
 
 /// A borrowed `OsString`, as a `&str` is a borrowed `String`.
@@ -55,6 +63,18 @@ impl<'a> RefOsStr<'a> {
         ensures { result.now ≡ self.bytes.now }
     {
         self.bytes
+    }
+
+    /// ```
+    /// use std::ffi::OsString;
+    ///
+    /// assert!(OsString::from("hello!\n").is_ascii());
+    /// ```
+    #[inline]
+    pub fn is_ascii(self) -> bool
+        ensures { result ≡ true ↔ specs.str.IsAscii self.bytes.now }
+    {
+        self.bytes.is_ascii()
     }
 
     #[inline]
@@ -176,6 +196,14 @@ impl OsString {
 
     #[inline]
     pub fn from_vec(bytes: Vec<u8>) -> OsString
+        ensures { result ≡ bytes }
+    {
+        OsString { bytes }
+    }
+
+    /// Any bytes are a string here, so there is nothing that a caller has to make sure of.
+    #[inline]
+    pub unsafe fn from_encoded_bytes_unchecked(bytes: Vec<u8>) -> OsString
         ensures { result ≡ bytes }
     {
         OsString { bytes }
@@ -348,6 +376,32 @@ impl fmt::Write for OsString {
 }
 
 pub type CowOsStr<'a> = Cow<RefOsStr<'a>, OsString>;
+
+impl<'a> From<RefOsStr<'a>> for CowOsStr<'a> {
+    ghost from_gives = { λ text cow. cow ≡ types.Borrowed text };
+
+    fn from(text: RefOsStr<'a>) -> Self {
+        Cow::Borrowed(text)
+    }
+}
+
+impl<'a> From<&'a OsString> for CowOsStr<'a> {
+    ghost from_gives = {
+        λ text cow. elim cow [ types.Borrowed it ↦ it.bytes.now ≡ text.now | types.Owned _ ↦ ⊥ ]
+    };
+
+    fn from(text: &'a OsString) -> Self {
+        Cow::Borrowed(text.as_os_str())
+    }
+}
+
+impl From<OsString> for CowOsStr<'_> {
+    ghost from_gives = { λ text cow. cow ≡ types.Owned text };
+
+    fn from(text: OsString) -> Self {
+        Cow::Owned(text)
+    }
+}
 
 impl<'a, 'q> Like<RefOsStr<'q>> for RefOsStr<'a> {
     ghost longer = { λ it. it };

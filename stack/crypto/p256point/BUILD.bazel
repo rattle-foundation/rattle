@@ -1,0 +1,30 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The points of src/p256.rs over the field of P-256, with contracts: addition, doubling, scalar multiplication, the
+# inversion and the affine form. `bazel build //:p256point`
+# in stack/crypto checks them against specs/Lib.antt here.
+rattle_library(
+    name = "p256point",
+    srcs = [
+        "src/affine.rt",
+        "src/count.rt",
+        "src/der.rt",
+        "src/ecdh.rt",
+        "src/ecdsa.rt",
+        "src/element.rt",
+        "src/key.rt",
+        "src/lib.rt",
+        "src/nonce.rt",
+        "src/point.rt",
+        "src/scalar.rt",
+        "src/sign.rt",
+        "src/tables.rt",
+    ],
+    root = "src/lib.rt",
+    deps = [
+        "//:sha256",
+        "//hmac",
+        "//mont",
+        "@rattle//library/std",
+    ],
+)

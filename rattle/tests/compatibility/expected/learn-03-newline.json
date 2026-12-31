@@ -1,0 +1,36 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "newline": {
+   "newline": [
+    "__default_allocator-HEAP",
+    "first_newline",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`newline`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "Some(5)\nNone\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "Some(5)\nNone\n"
+ },
+ "source": "e5c1de5e1b0f0151d3a2fcdf99502c6c9c12681d6887f465442263bed9d060db"
+}

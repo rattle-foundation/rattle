@@ -3,22 +3,16 @@
 
 //! What asks the file system about a path. The methods that give a `bool` take any error as a no.
 
-use crate::env;
 use crate::ffi::{OsString, RefOsStr};
 use crate::fs::{self, AsPath, Metadata, ReadDir};
 use crate::io::{self, Error, message};
-use crate::path::components::{is_sep, Prefix};
-use crate::path::{Component, PathBuf, RefPath};
-use crate::vec::Vec;
+use crate::path::{PathBuf, RefPath};
 
 /// The path from the root, with its `..` and links unresolved. The file needn't exist.
 ///
-/// This does what Rust's `absolute` does on Windows (it asks `GetFullPathNameW`) for the paths that need no more than
-/// text: it makes every separator a `\`, drops `.` and empty names, resolves `..` (never above the root), and puts
-/// the working directory in front of a relative path. A path with a drive and no root (`C:x`) goes below the working
-/// directory if that is on drive `C:`, and below `C:\` if it is not. A verbatim path (`\\?\...`) is returned as it
-/// is written. What it does not do: the names that Windows reads as devices (`NUL` becomes `\\.\NUL`), the
-/// dots and spaces that it drops at the end of a name, and the working directory that a drive has of its own.
+/// As Rust's on Windows: a verbatim path (`\\?\...`) is returned as it is written, and any other is what
+/// `GetFullPathNameW` makes of it, which also knows the devices (`NUL`), drops the dots and spaces at the end of a name
+/// and asks each drive for its working directory.
 #[partial]
 #[never_panics]
 #[unconfined]
@@ -30,97 +24,15 @@ pub fn absolute<P: AsPath + Drop>(path: P) -> io::Result<PathBuf> {
     if path.components().prefix_verbatim() {
         return Ok(path.to_path_buf());
     }
-    if path.is_absolute() {
-        return Ok(tidy(path));
-    }
-    let base = working_dir()?;
-    let prefix_len = path.components().prefix_len();
-    let whole = if prefix_len == 0 {
-        // `a\b` or `\a`: `PathBuf::push` keeps the prefix of the working directory for a path with a root.
-        base.as_path().join(path)
-    } else {
-        // `C:a`: the drive is the path's, and so is the working directory if it is on that drive.
-        let (drive, rest) = path.bytes().split_at(prefix_len);
-        let on_drive = base.as_path().components().next() == path.components().next();
-        // The rest is put behind the folder as text: `PathBuf::push` would read `a:b` as the path of a drive `a:`.
-        let folder = if on_drive { base.as_path().bytes() } else { drive };
-        let mut start: Vec<u8> = Vec::new();
-        Vec::extend_from_bytes(&mut start, folder);
-        if !on_drive || !rest.is_empty() {
-            start.push(b'\\');
-        }
-        Vec::extend_from_bytes(&mut start, rest);
-        PathBuf::from(OsString::from_vec(start))
-    };
-    Ok(tidy(whole.as_path()))
+    full_path(path.bytes())
 }
 
-/// The working directory, in a function of its own so that the test of this file can put a constant here.
-fn working_dir() -> io::Result<PathBuf> {
-    env::current_dir()
-}
-
-/// `path`, cleaned as `GetFullPathNameW` does: `\` for each separator, no `.` or empty names, `..` resolved.
-fn tidy(path: RefPath<'_>) -> PathBuf {
-    // In `\\.\NAME`, Windows reads the device's name like a folder's: `..` can remove it.
-    let mut device = false;
-    let mut pieces: Vec<Component<'_>> = Vec::new();
-    let mut parts = path.components();
-    while let Some(part) = parts.next() {
-        match part {
-            Component::Prefix(prefix) if matches!(prefix.kind(), Prefix::DeviceNS(_)) => {
-                device = true;
-                if let Prefix::DeviceNS(name) = prefix.kind() {
-                    pieces.push(Component::Normal(name));
-                }
-            }
-            Component::RootDir if device => {}
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if let Some(Component::Normal(_)) = pieces.last() {
-                    pieces.pop();
-                }
-            }
-            _ => pieces.push(part),
-        }
-    }
-    let trailing = !path.bytes().is_empty() && is_sep(path.bytes()[path.bytes().len() - 1]);
-    let mut out: Vec<u8> = Vec::new();
-    if device {
-        Vec::extend_from_bytes(&mut out, "\\\\.\\".as_bytes());
-    }
-    let mut at = 0;
-    while at < pieces.len() {
-        match pieces[at] {
-            Component::Prefix(prefix) => {
-                let text = prefix.as_os_str().as_bytes();
-                let mut index = 0;
-                while index < text.len() {
-                    out.push(if text[index] == b'/' { b'\\' } else { text[index] });
-                    index += 1;
-                }
-            }
-            Component::RootDir => {
-                // `\\server\share` has a root that is not written: it is added when something follows or it is written.
-                let implicit = matches!(pieces[0], Component::Prefix(it) if !matches!(it.kind(), Prefix::Disk(_)));
-                if !implicit || at + 1 < pieces.len() || trailing {
-                    out.push(b'\\');
-                }
-            }
-            Component::Normal(name) => {
-                Vec::extend_from_bytes(&mut out, name.as_bytes());
-                if at + 1 < pieces.len() && !name.as_bytes().is_empty() {
-                    out.push(b'\\');
-                }
-            }
-            _ => {}
-        }
-        at += 1;
-    }
-    if trailing && !out.is_empty() && out[out.len() - 1] != b'\\' {
-        out.push(b'\\');
-    }
-    PathBuf::from(OsString::from_vec(out))
+/// In a function of its own so that the test of this file, which runs on Linux, can take it out.
+#[partial]
+#[never_panics]
+#[unconfined]
+fn full_path(bytes: &[u8]) -> io::Result<PathBuf> {
+    crate::os::windows::paths::absolute_name(bytes).map(|name| PathBuf::from(OsString::from_vec(name))).map_err(|errno| Error::from_raw_os_error(errno as i32))
 }
 
 impl RefPath<'_> {

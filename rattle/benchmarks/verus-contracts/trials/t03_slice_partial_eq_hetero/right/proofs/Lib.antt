@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.CmpLoops use both_ended, lengths_differ, passing
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.t03_slice_partial_eq_hetero_right.crate.needs use
+    slice_eq_hetero-loop-index-preserved-goal, slice_eq_hetero-returns-then-not-eq-goal
+
+pub ruleset default_tactic = (auto, lengths_differ, both_ended)
+
+pub slice_eq_hetero-returns-then-not-eq {𝓁} : slice_eq_hetero-returns-then-not-eq-goal {𝓁}
+slice_eq_hetero-returns-then-not-eq g known =
+    let step = passing (list_eq g.T-HeteroPartialEq.eq) known.args.left.now known.args.right.now
+          known.loop-index.index known.loop-index.invariant known.element-left.is known.element-right.is in
+    grind (step)
+
+pub slice_eq_hetero-loop-index-preserved {𝓁} : slice_eq_hetero-loop-index-preserved-goal {𝓁}
+slice_eq_hetero-loop-index-preserved g known =
+    let step = passing (list_eq g.T-HeteroPartialEq.eq) known.args.left.now known.args.right.now
+          known.loop-index.index known.loop-index.invariant known.element-left.is known.element-right.is in
+    grind (step)

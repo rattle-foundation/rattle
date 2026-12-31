@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, length, true, ℕ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.scan.crate.given use
+    can_be_value-given, command-given, is_long-given, long_rule-given, name_end-given, scan-given, short_rule-given,
+    spells-given
+from Rattle.scan.specs use At, CommandFound, Found, ShortFound, Walk
+from native.List use get_elem?
+
+abbrev pub name_end {𝓁} : name_end-given {𝓁, _}
+name_end = record {
+  loop-i = λ now.
+    (2 ≤ now.i) × (now.i ≤ length now.word.now)
+      × ((k : ℕ) → 2 ≤ k → k < now.i → get_elem? now.word.now k ≡ Some 61 → ⊥);
+  loop-i-measure = λ now. length now.word - now.i;
+}
+
+abbrev pub spells {𝓁} : spells-given {𝓁, _}
+spells = record {
+  loop-i = λ now.
+    (now.i ≤ length now.name.now) × (now.end - now.start ≡ length now.name.now)
+      × ((k : ℕ) → k < now.i → get_elem? now.word.now (now.start + k) ≡ get_elem? now.name.now k);
+  loop-i-measure = λ now. length now.name - now.i;
+}
+
+abbrev pub long_rule {𝓁} : long_rule-given {𝓁, _}
+long_rule = record {
+  loop-r = λ now. (q : ℕ) → q < now.r → Found now.rules.now now.word.now now.end q → ⊥;
+  loop-r-measure = λ now. length now.rules - now.r;
+}
+
+abbrev pub short_rule {𝓁} : short_rule-given {𝓁, _}
+short_rule = record {
+  loop-r = λ now. (q : ℕ) → q < now.r → ShortFound now.rules.now now.letter q → ⊥;
+  loop-r-measure = λ now. length now.rules - now.r;
+}
+
+abbrev pub command {𝓁} : command-given {𝓁, _}
+command = record {
+  loop-c = λ now. (q : ℕ) → q < now.c → CommandFound now.commands.now now.word.now q → ⊥;
+  loop-c-measure = λ now. length now.commands - now.c;
+}
+
+abbrev pub scan {𝓁} : scan-given {𝓁, _}
+scan = record {
+  loop-i = λ now.
+    (now.i ≤ length now.words.now)
+      × Walk now.words.now now.rules.now now.commands.now (0, 0, false, None) now.pieces (now.i, 0, now.ended, None);
+  loop-i-measure = λ now. length now.words - now.i;
+  loop-at = λ now.
+    (1 ≤ now.at) × (now.at ≤ length now.word.now) × (1 ≤ now.taken) × (now.i + now.taken ≤ length now.words.now)
+      × (((now.at ≡ 1) × (now.taken ≡ 1)
+              × Walk now.words.now now.rules.now now.commands.now (0, 0, false, None) now.pieces (now.i, 0, false, None))
+          ⊎ (((1 < now.at) × (now.at < length now.word.now) × (now.taken ≡ 1)
+                  × Walk now.words.now now.rules.now now.commands.now (0, 0, false, None) now.pieces
+                      (now.i, now.at, false, None))
+              ⊎ ((now.at ≡ length now.word.now)
+                  × Walk now.words.now now.rules.now now.commands.now (0, 0, false, None) now.pieces
+                      (now.i + now.taken, 0, false, None))));
+  loop-at-measure = λ now. length now.word - now.at;
+}

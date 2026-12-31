@@ -81,8 +81,8 @@ pub use data::{
     DefaultSays, Ring, bounded_arguments, cloned_contents, clones_by_copy, constructors,
     copied_type, default_says, deriving_module, described_in, described_type, discriminants,
     field_name, goes_by_fields, has_held_types, has_marker_law, has_ownership, has_plain_name,
-    has_recursive_reader, is_default_variant, is_recursive, private_field_names, reader_in_future,
-    relates_fields, type_with_facts, variants_in_order,
+    has_recursive_reader, is_default_variant, is_recursive, is_sized_derive, ring_place, RingPlace,
+    private_field_names, reader_in_future, relates_fields, type_with_facts, variants_in_order,
 };
 pub use declared::Declared;
 pub use drafts::{constants_named, names_an_isize, without_identity};

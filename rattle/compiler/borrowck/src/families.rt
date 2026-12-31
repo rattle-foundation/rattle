@@ -280,7 +280,7 @@ fn family_source(
     match relations.tables.evidence(whole).source {
         Source::Impl(id, of_impl) => {
             if scope.items.items().is_returned_impl(id) {
-                return Source::Other;
+                return relations.returned_family(scope, whole, id, family, instance, own);
             }
             let Some(hidden) = relations.hidden_impl(scope, family, id) else {
                 return Source::Other;

@@ -1,0 +1,17 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.highscores.crate.given use enter-given
+from Rattle.highscores.specs use insert
+from native.List use take, drop, length
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, ◌++◌, ◌-◌
+
+-- The score goes nowhere before `place`.
+abbrev pub enter {𝓁} : enter-given {𝓁, _}
+enter = record {
+  loop-place = λ now. (now.place ≤ length now.best.old) × (take now.place now.best.old ++ insert now.score (drop now.place now.best.old) ≡ insert now.score now.best.old);
+  loop-place-measure = λ now. length now.best - now.place;
+}

@@ -2,15 +2,48 @@
 
 Serves a folder of static files over [`server`](../server/README.md), with `ETag`, conditional requests and `Range`: the job of tower-http's `ServeDir`. Tracking: [#35](https://github.com/rattle-foundation/rattle/issues/35).
 
+## A first file server
+
+With `cargo rattle` installed, take the source of `files`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/files
+cargo rattle add --path ../rattle/stack/http    # the program uses these two itself too
+cargo rattle add --path ../rattle/stack/server
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
 ```rust
 use files::Files;
 use http::router::Router;
 
-let router = Files::new("public", "/static")?.mount(Router::new());
-server::serve(std::net::TcpListener::bind("127.0.0.1:8080")?, router)?;
+#[unconfined]
+fn main() -> std::io::Result<()> {
+    std::fs::create_dir_all("public")?;
+    std::fs::write("public/hello.txt", "hello\n")?;
+    let router = Files::new("public", "/static")?.mount(Router::new());
+    server::serve(std::net::TcpListener::bind("127.0.0.1:8080")?, router)
+}
 ```
 
-`GET /static/app.css` sends `public/app.css`. `Files::new(folder, prefix)` takes `""` for the whole site or a prefix such as `/static`; a prefix that starts with `//` or `/\` is refused. `serve_dotfiles(true)` turns the dotfile rule off. `mount` routes `GET` for the prefix and up to 16 names below it. `respond(&request)` is the same without a router, for a caller that wants to route itself.
+```sh
+cargo rattle run    # then open http://127.0.0.1:8080/static/hello.txt in a browser
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+The browser shows:
+
+```text
+hello
+```
+
+## Which file a request gets
+
+`GET /static/app.css` sends `public/app.css`. `Files::new(folder, prefix)` takes `""` for the whole site or a prefix such as `/static`; a prefix that starts with `//` or `/\`, or holds `%`, `?`, `#`, `:` or `*`, is refused. `serve_dotfiles(true)` turns the dotfile rule off. `mount` routes `GET` for the prefix and every path below it; add narrower routes under the prefix before it. `respond(&request)` is the same without a router, for a caller that wants to route itself.
 
 The decisions are pure, in modules that never see the file system or the clock, and the part that touches the disk is small:
 
@@ -23,7 +56,8 @@ The decisions are pure, in modules that never see the file system or the clock, 
 | `mime` | The content type from the extension |
 | `plan` | Status, fields and which bytes of the file, from a request and the file's length and time |
 | `location` | Where the redirect from `/folder` to `/folder/` points: the same path with a slash added, the query kept, every control character, space, `#`, backslash and non-ASCII byte sent as `%XX` |
-| `serve` | Finds and opens the file, sends it in pieces. The only module with I/O |
+| `serve` | Finds the file and sends it in pieces. With `open` the only module with I/O |
+| `open` | Opens the file that was found, and follows no link on the way |
 
 ## What it answers
 
@@ -35,7 +69,7 @@ The decisions are pure, in modules that never see the file system or the clock, 
 | One range, `bytes=2-5`, `bytes=2-` or `bytes=-3` | 206 with `Content-Range: bytes 2-5/20` and only those bytes. With `If-Range`, only if it still matches, else 200 with the whole file |
 | A range that starts past the end, or `bytes=-0` | 416 with `Content-Range: bytes */20` |
 | Several ranges, a malformed one, another unit, `Range` on `HEAD` | The whole file, 200 (section 14.2 lets a server ignore `Range`). Several ranges would need a multipart answer, and overlapping ones are a known way to make a server work hard |
-| Any other method | 405 with `Allow: GET, HEAD` from `respond`. Through `mount`, only `GET` is routed, so `server` answers 405 with `Allow: GET` |
+| Any other method | 405 with `Allow: GET, HEAD` from `respond` and through `mount` |
 | A path that ends in `/` | The `index.html` below it. A folder without one is 404, never listed. `/folder` without the slash is 404 by default; with `redirect(true)` it answers 301 to `/folder/` when the folder has an `index.html` |
 | A folder, a device, something that does not resolve | 404. A file the process may not read is 403 |
 
@@ -53,7 +87,7 @@ Every rule is checked on every system, so a site that works on Linux cannot be m
 Two decisions, written down:
 
 - **Dotfiles are hidden** (404, not 403, so the answer does not say whether the file exists): `.git`, `.env` and `.htpasswd` are more often secrets than content. `.well-known` as the first name is served (RFC 8615). `serve_dotfiles(true)` serves them all.
-- **Links**: the real path of the file, every link resolved, has to lie under the real path of the folder, on each request. A link out of the folder is 404, a link inside it to another place inside it works, and a link inside to a hidden file does not (the dotfile rule applies to the real name too). Between the check and the open, someone who can write in the folder could swap a link; do not serve a folder that the people it is served to can write to. std has no `O_NOFOLLOW` walk, so this is not closed.
+- **Links**: the real path of the file, every link resolved, has to lie under the real path of the folder, on each request. A link out of the folder is 404, a link inside it to another place inside it works, and a link inside to a hidden file does not (the dotfile rule applies to the real name too). The file is then opened by its real path, and a link that somebody puts anywhere in that path between the check and the open, below the folder or above it, is not followed: 404. Linux walks the path from `/` down, each name in the folder that is held open (`/proc/thread-self/fd`, with `O_NOFOLLOW`), which costs a few microseconds for each folder; macOS 11 and later has one flag for that (`O_NOFOLLOW_ANY`); on Windows the path of the opened file is asked for before anything is read, so the open itself may still reach where such a link leads. Not covered, so opened by the path as it is then: a program for Windows that Rattle built, whose library does not give a file's handle, Linux without `/proc`, older than 3.17 or on a 32-bit or rare processor (`KNOWN` in `open.rs` lists the others), and other systems than these three. Nor does it cover a folder that is moved out of the served one in the moment in which its file is opened: the file is then the one that has the name where the folder is now (who can do that could move the same file into the served folder). Do not serve a folder that the people it is served to can write to: what they put there is served.
 
 ## The `ETag`, and what can go wrong
 
@@ -78,7 +112,7 @@ What if the file changes while it is sent? The 200 and its head are out by then,
 
 ## Content types
 
-By the last extension, in any case. Text types say `charset=utf-8`; the files are expected to be UTF-8. Everything unknown is `application/octet-stream`, which a browser downloads and does not run, and every 200 and 206 says `nosniff`, so a browser does not guess better. `.html` and `.svg` can run script in the page: serve a folder you control, not one that users upload to.
+By the last extension, in any case. Text types say `charset=utf-8`; the files are expected to be UTF-8. Everything unknown is `application/octet-stream`, which a browser downloads and does not run, and every 200 and 206 says `nosniff`, so a browser does not guess better. `.html` and `.svg` can run script in the page: serve a folder you control, not one that users upload to. To serve uploads all the same, call `respond` from a route of your own and add `Content-Disposition: attachment` to the answer, so that a browser saves the file and does not show it as a page.
 
 ## A folder that never changes
 
@@ -87,6 +121,10 @@ By the last extension, in any case. Text types say `charset=utf-8`; the files ar
 ## Redirects from /folder to /folder/
 
 `Files::new(..)?.redirect(true)` answers a request for `/folder` (no trailing slash) with a 301 to `/folder/` when the folder holds an `index.html`. The query is kept, and the location is the same path with a slash added, with every control character, space, `#`, backslash and non-ASCII byte sent as `%XX`: `#` starts a fragment (RFC 3986 section 3.5) and a client would cut the target there, a backslash is not a URI character (RFC 3986 section 2.3) and a client reads it as a slash, and the controls are the bytes `Response::header` refuses in a value, so the field can always be sent. A `%` is never encoded, so an escape already in the path stays as it is; a prefix that starts with `//` or `/\` is refused, so the location can never point outside the site (never `//host` — a client reads a backslash as a slash, so `/\host` would be the same). A folder without an index, or the default without the option, answers 404 for the slash-less form. A path whose decoded form already ends in a slash (a raw `%2f`) already is the slash form: it names the `index.html` file and is answered like the slash form, never redirected to a double slash.
+
+## Writing a file
+
+`files::write_atomic(path, |out| out.write_all(bytes))` puts a whole file at `path` or leaves the old one: a new file beside it, flushed, renamed over it, and on Unix the folder flushed. For state that a killed program must not leave in halves. What it keeps of the old file and what Windows does differently is in its doc comment in [`src/replace.rs`](src/replace.rs).
 
 ## Not here
 
@@ -99,6 +137,7 @@ Compression and pre-compressed files, `Cache-Control` for an ordinary folder (se
 | Claim | Test |
 |---|---|
 | Nothing outside the folder | `dot_dot_in_any_spelling_never_leaves_the_folder`, `absolute_paths_nul_controls_and_backslashes_are_refused`, `windows_names_are_refused_on_every_system`, `a_link_that_leads_out_of_the_folder_is_not_followed_and_one_that_stays_in_is`, on Windows also `a_junction_that_leads_out_of_the_folder_is_not_followed_and_one_that_stays_in_is` |
+| Nor through a link that is put there after the check, and no pipe there holds a thread | `a_folder_that_becomes_a_link_after_the_check_is_not_followed`, `a_folder_above_the_served_one_that_becomes_a_link_after_the_check_is_not_followed`, `a_file_that_becomes_a_link_after_the_check_is_not_followed`, on Unix also `a_link_that_comes_and_goes_never_shows_what_is_outside`, `a_pipe_put_in_the_place_of_the_file_is_not_waited_for`, `a_socket_put_in_the_place_of_the_file_is_not_found` |
 | Dotfiles | `names_that_start_with_a_dot_are_hidden_except_well_known_first`, `a_link_inside_the_folder_cannot_reach_a_hidden_file` |
 | Methods | `only_get_and_head_are_served_everything_else_is_405_with_allow` |
 | Conditions and dates | `preconditions_are_evaluated_in_the_order_of_13_2_2`, `etags_compare_strongly_for_if_match_and_if_range_and_weakly_for_if_none_match`, `if_range_with_a_date_needs_an_exact_match_while_the_file_is_strong`, `http_dates_are_read_in_all_three_formats_and_written_in_one` |

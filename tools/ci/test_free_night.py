@@ -14,6 +14,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import free_night as F  # noqa: E402
@@ -28,9 +29,9 @@ def done(code=0, out="", err=""):
 
 
 def table(same=8, differs=0, o3=2):
-    text = f"\nseeds 0..7; 1 of the programs panic under rustc\n  baseline {'same':9} {same}\n"
+    text = f"\nseeds 0..7; 1 of the programs panic under rustc\n  default  {'same':9} {same}\n"
     if differs:
-        text += f"  baseline {'differs':9} {differs}\n"
+        text += f"  default  {'differs':9} {differs}\n"
     return text + f"  -O3      {'same':9} {o3}\n"
 
 
@@ -158,8 +159,8 @@ class Install(unittest.TestCase):
 
 class Shard(unittest.TestCase):
     class Args:
-        rattle = Path("build.sh")
-        index = 2
+        rattle = Path("build.cmd")
+        index = F.LINUX_SHARDS
         date = "2026-12-24"
         minutes = 10
         chunk = 8
@@ -189,12 +190,12 @@ class Shard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             result, status = F.fuzz_shard(self.make(out=t), runner, self.clock(30))
             self.assertEqual(status, 0)
-            self.assertEqual(starts[0], F.seed_start(datetime.date(2026, 12, 24), 2))
+            self.assertEqual(starts[0], F.seed_start(datetime.date(2026, 12, 24), self.Args.index))
             self.assertEqual(starts, [starts[0] + 8 * i for i in range(len(starts))])
             self.assertEqual(result["seeds"], 8 * len(starts))
             self.assertEqual(result["stopped"], "its minutes are used up")
             self.assertEqual(json.loads(Path(t, "result.json").read_text())["seeds"], result["seeds"])
-            self.assertEqual(result["counts"]["baseline same"], 8 * len(starts))
+            self.assertEqual(result["counts"]["default same"], 8 * len(starts))
             self.assertTrue(0 < len(starts) < 20)
 
     def test_every_fourth_program_is_built_with_o3(self):
@@ -207,33 +208,164 @@ class Shard(unittest.TestCase):
             F.fuzz_shard(self.make(out=t, minutes=1), runner, self.clock(1))
         self.assertEqual(seen[0][seen[0].index("--o3-every") + 1], "4")
         self.assertEqual(seen[0][seen[0].index("--whole-program-every") + 1], "8")
+        for cmd in seen:  # Windows gets only the compiled builds.
+            self.assertEqual(Path(cmd[2]).name, "run.py")
+            self.assertFalse({"--interp-every", "--interp-offset", "--std-mir"}.intersection(cmd))
 
     def test_the_command_that_the_shard_gives_run_py_is_one_that_run_py_takes(self):
-        # The fake runner above never starts run.py: here its own argument parser reads what the shard built.
-        seen = []
-
-        def runner(cmd, **kw):
-            seen.append(cmd)
-            return done(0, table())
+        # A minute, including 40 seconds to make MIR. Three chunks of three cross a sample boundary.
         sys.path.insert(0, str(ROOT / "tools/fuzz"))
         import run
+        now, made, options = 0, [], []
+
+        def runner(cmd, **kw):
+            nonlocal now
+            self.assertEqual(kw["env"]["RATTLE_STD"], str(std))
+            if Path(cmd[2]).name == "mir.py":
+                self.assertEqual(Path(cmd[cmd.index("--rattle") + 1]), build)
+                self.assertEqual(Path(cmd[cmd.index("--sources") + 1]), build.parent / "prove/source")
+                self.assertEqual(float(cmd[cmd.index("--timeout") + 1]), 60)
+                self.assertEqual((kw["stdout"], kw["stderr"]), (subprocess.DEVNULL, subprocess.DEVNULL))
+                folder = Path(cmd[cmd.index("--out") + 1])
+                made.append(folder)
+                folder.mkdir()
+                for name in run.mir.LIBRARIES:
+                    (folder / f"{name}.rtm").touch()
+                now += 40
+                return done()
+            self.assertTrue(kw["capture_output"])
+            with mock.patch.dict("os.environ", RATTLE_STD=kw["env"]["RATTLE_STD"]):
+                opt = run.parse(cmd[3:])
+            options.append(opt)
+            now += 5
+            samples = len(range((-opt.interp_offset) % opt.interp_every, opt.seeds, opt.interp_every))
+            return done(0, "  default same 3\n" + (f"  interp same {samples}\n" if samples else ""))
+
         with tempfile.TemporaryDirectory() as t:
-            build = Path(t, "build.sh")
-            build.write_text("")
-            args = self.make(out=t, minutes=1)
-            args.rattle = build
-            F.fuzz_shard(args, runner, self.clock(1))
-            options = run.parse(seen[0][3:])  # [python, -B, run.py, arguments...]
-        self.assertEqual((options.o3_every, options.whole_program_every), (F.O3_EVERY, F.WHOLE_EVERY))
+            build = Path(t, "kit", "build.sh").resolve()
+            (build.parent / "prove/source/library").mkdir(parents=True)
+            build.touch()
+            run.mir.compiler(build).touch()
+            std = build.parent / "std"
+            std.mkdir()
+            for name in ("core", "std"):
+                for suffix in ("rti", "rtc"):
+                    (std / f"{name}.{suffix}").touch()
+            args = self.make(index=2, rattle=build, out=Path(t, "out"), minutes=1, chunk=3)
+            result, status = F.fuzz_shard(args, runner, lambda: now)
+        self.assertEqual((status, result["seconds"], result["seeds"], result["counts"]["interp same"]), (0, 55, 9, 2))
+        self.assertEqual(len(made), 1)
+        self.assertEqual([opt.interp_offset for opt in options], [0, 3, 6])
+        for opt in options:
+            self.assertEqual((opt.rattle, opt.std_mir, opt.interp_every), (build, made[0], 8))
+            self.assertEqual((opt.o3_every, opt.whole_program_every), (F.O3_EVERY, F.WHOLE_EVERY))
+
+    def linux(self, *chunks, sources=True, setup=None):
+        """Ten seconds per run.py call; leave time for exactly the supplied chunks."""
+        now = 0
+        replies = iter(chunks)
+
+        def runner(cmd, **kw):
+            nonlocal now
+            if Path(cmd[2]).name == "mir.py":
+                return setup or done()
+            now += 10
+            return next(replies)
+
+        with tempfile.TemporaryDirectory() as t:
+            if sources:
+                Path(t, "prove/source/library").mkdir(parents=True)
+            args = self.make(out=t, index=0, rattle=Path(t, "build.sh"), minutes=(len(chunks) + 1) / 6)
+            result, status = F.fuzz_shard(args, runner, lambda: now)
+            self.assertEqual(json.loads(Path(t, "result.json").read_text()), result)
+            return result, status
+
+    def test_missing_sources_failed_mir_and_timeout_stop_before_the_first_seed(self):
+        for kw, reason in (({"sources": False}, "prove/source/library"), ({"setup": done(1, "private", "private")}, "could not make"),
+                           ({"setup": done(124)}, "timed out")):
+            with self.subTest(reason=reason):
+                result, status = self.linux(**kw)
+                self.assertEqual((status, result["seeds"]), (2, 0))
+                self.assertIn(reason, result["stopped"])
+                self.assertNotIn("private", json.dumps(result))
+
+    def test_repeating_a_shard_rebuilds_mir_without_touching_previous_outputs(self):
+        def runner(cmd, **kw):
+            if Path(cmd[2]).name == "mir.py":
+                folder = Path(cmd[cmd.index("--out") + 1])
+                folder.mkdir()
+                (folder / "core.rtm").touch()
+                made.append(folder)
+                return done()
+            self.assertTrue((Path(cmd[cmd.index("--std-mir") + 1]) / "core.rtm").is_file())
+            return done(0, table() + "  interp same 1\n")
+
+        made = []
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, "prove/source/library").mkdir(parents=True)
+            previous = Path(t, "library-mir")
+            previous.mkdir()
+            (previous / "keep").touch()
+            args = self.make(out=t, index=0, rattle=Path(t, "build.sh"), minutes=1)
+            for _ in range(2):
+                result, status = F.fuzz_shard(args, runner, self.clock(15))
+                self.assertEqual(status, 0, result)
+                self.assertFalse(made[-1].exists())
+                self.assertTrue((previous / "keep").is_file())
+        self.assertEqual(len(made), 2)
+
+    def test_missing_results_are_not_hidden_by_a_successful_chunk(self):
+        good = done(0, table() + "  interp same 1\n")
+        for bad, reason in ((done(0, table()), "incomplete interpreter"), (done(0), "no table"), (done(2, "", "private"), "no table")):
+            with self.subTest(reason=reason):
+                result, status = self.linux(good, bad)
+                self.assertEqual(status, 2)
+                self.assertIn(reason, result["stopped"])
+                self.assertNotIn("private", json.dumps(result))
+
+    def test_an_unavailable_system_call_does_not_count_as_a_comparison(self):
+        unsupported = done(0, table() + "  interp refused 1\n")
+        result, status = self.linux(unsupported)
+        self.assertEqual(status, 2)
+        self.assertIn("no interpreter comparison", result["stopped"])
+        result, status = self.linux(unsupported, done(0, table() + "  interp same 1\n"))
+        self.assertEqual((status, result["counts"]["interp refused"], result["counts"]["interp same"]), (0, 1, 1))
+
+    def test_a_seed_rustc_refused_is_not_missing_from_the_interpreter_sample(self):
+        def refused(seed):
+            return done(2, f"seed {seed}: rustc generator private\n  default same 7\n  rustc generator 1\n")
+
+        good = done(0, table() + "  interp same 1\n")
+        first = F.seed_start(datetime.date.fromisoformat(self.Args.date), 0)
+        result, status = self.linux(refused(first), good)
+        self.assertEqual((status, result["seeds"], result["generator_seeds"]), (0, 16, [str(first)]))
+        self.assertEqual(self.linux(refused(first + 1), good)[1], 2)
+
+    def test_reference_timeout_skips_a_sample_without_masking_the_next_chunk(self):
+        first = F.seed_start(datetime.date.fromisoformat(self.Args.date), 0)
+        slow = done(2, f"seed {first}: rustc slow private\n  default same 7\n  rustc slow 1\n")
+        result, status = self.linux(slow, done(0, table() + "  interp same 1\n"))
+        self.assertEqual((status, result["seeds"], result["generator_seeds"]), (2, 16, []))
+        self.assertEqual(result["counts"]["interp same"], 1)
+        self.assertEqual(result["counts"]["rustc slow"], 1)
+        self.assertNotIn("private", json.dumps(result))
+
+    def test_interpreter_failures_beat_successful_builds_without_publishing_diagnostics(self):
+        for kind, want in (("differs", 1), ("crashed", 1), ("slow", 2)):
+            with self.subTest(kind=kind):
+                text = f"seed 1: default same; interp {kind} private\n  private same 3\n" + table() + f"  interp {kind} 1\n"
+                result, status = self.linux(done(want, text, "private"), done(0, table() + "  interp same 1\n"))
+                self.assertEqual((status, result["counts"][f"interp {kind}"]), (want, 1))
+                self.assertNotIn("private", json.dumps(result))
 
     def test_a_difference_makes_the_shard_red_and_is_counted(self):
         with tempfile.TemporaryDirectory() as t:
             result, status = F.fuzz_shard(self.make(out=t, minutes=1), lambda cmd, **kw: done(1, table(differs=1)), self.clock(1))
         self.assertEqual(status, 1)
-        self.assertGreaterEqual(result["counts"]["baseline differs"], 1)
+        self.assertGreaterEqual(result["counts"]["default differs"], 1)
 
     def test_a_difference_stays_red_among_chunks_that_were_only_untrusted(self):
-        outs = iter([done(2, table() + "  baseline generator 1\n"), done(1, table(differs=1)), done(0, table())] * 10)
+        outs = iter([done(2, table() + "  default slow 1\n"), done(1, table(differs=1)), done(0, table())] * 10)
         with tempfile.TemporaryDirectory() as t:
             _, status = F.fuzz_shard(self.make(out=t, minutes=1), lambda cmd, **kw: next(outs), self.clock(1))
         self.assertEqual(status, 1)
@@ -242,19 +374,19 @@ class Shard(unittest.TestCase):
         self.assertEqual(F.worse(0, 0), 0)
 
     def test_a_program_that_rustc_refuses_is_told_and_not_red_but_a_slow_build_is(self):
-        said = "seed 17: rustc generator error[E0608]: cannot index\n\nseeds 16..23\n  baseline same      7\n  baseline generator 1\n"
+        said = "seed 17: rustc generator error[E0608]: cannot index\n\nseeds 16..23\n  default same      7\n  rustc generator 1\n"
         with tempfile.TemporaryDirectory() as t:
             result, status = F.fuzz_shard(self.make(out=t, minutes=1), lambda cmd, **kw: done(2, said), self.clock(1))
             self.assertEqual(status, 0)
             self.assertEqual(result["generator_seeds"], ["17"] * len(result["generator_seeds"]))
             self.assertTrue(result["generator_seeds"])
-        slow = "\nseeds 16..23\n  baseline same      7\n  baseline slow      1\n"
+        slow = "\nseeds 16..23\n  default same      7\n  default slow      1\n"
         with tempfile.TemporaryDirectory() as t:
             self.assertEqual(F.fuzz_shard(self.make(out=t, minutes=1), lambda cmd, **kw: done(2, slow), self.clock(1))[1], 2)
 
     def test_a_run_that_compared_nothing_is_not_green(self):
         with tempfile.TemporaryDirectory() as t:
-            result, status = F.fuzz_shard(self.make(out=t, minutes=1), lambda cmd, **kw: done(2, "\nseeds 0..7\n  baseline generator 8\n"), self.clock(1))
+            result, status = F.fuzz_shard(self.make(out=t, minutes=1), lambda cmd, **kw: done(2, "\nseeds 0..7\n  rustc generator 8\n"), self.clock(1))
         self.assertEqual(status, 2)
         self.assertIn("nothing was compared", result["stopped"])
 
@@ -296,7 +428,7 @@ class Shard(unittest.TestCase):
             self.assertEqual(F.prune_found(t), 1)
 
     def test_the_table_of_run_py_is_read(self):
-        self.assertEqual(F.parse_run(table(same=5, differs=1, o3=1)), {("baseline", "same"): 5, ("baseline", "differs"): 1, ("-O3", "same"): 1})
+        self.assertEqual(F.parse_run(table(same=5, differs=1, o3=1)), {("default", "same"): 5, ("default", "differs"): 1, ("-O3", "same"): 1})
 
 
 class Levels(unittest.TestCase):
@@ -310,7 +442,7 @@ class Levels(unittest.TestCase):
         return module
 
     def test_every_level_that_run_py_can_name_is_read_and_counted(self):
-        levels = list(self.run_py().LEVELS)
+        levels = [*self.run_py().LEVELS, "interp"]
         self.assertIn("-O3 --whole-program", levels)
         for level in levels:
             text = f"\nseeds 0..7; 0 of the programs panic under rustc\n  {level:8} {'differs':9} 1\n  {level:8} {'same':9} 3\n"
@@ -319,13 +451,14 @@ class Levels(unittest.TestCase):
             d = Path(t, "fuzz-result-0")
             d.mkdir()
             result = F.empty_result(0, datetime.date(2026, 12, 24), 0)
-            result.update(seeds=8, counts={"default same": 2, "-O3 --whole-program same": 3, "-O3 --whole-program differs": 1})
+            result.update(seeds=8, status=0, counts={"default same": 2, "-O3 --whole-program same": 3, "-O3 --whole-program differs": 1,
+                                                   "interp same": 1})
             (d / "result.json").write_text(json.dumps(result), encoding="utf-8")
-            text, red = F.fuzz_sum(t, "v1", "success")
+            text, red = F.fuzz_sum(t, "v1", "success", expected=1)
         self.assertTrue(red)
         self.assertIn("8 programs, 6 builds compared", text)
-        self.assertIn("5 same, 1 differ", text)
-        self.assertIn("| 0 | linux | 0 | 8 | 5 | 1 | 0 |", text)
+        self.assertIn("6 same, 1 differ", text)
+        self.assertIn("| 0 | linux | 0 | 8 | 6 | 1 | 0 |", text)
 
 
 class Summary(unittest.TestCase):
@@ -334,22 +467,29 @@ class Summary(unittest.TestCase):
             d = Path(folder, f"fuzz-result-{i}")
             d.mkdir()
             base = F.empty_result(i, datetime.date(2026, 12, 24), 100 * i)
+            base["status"] = 0
             base.update(r)
             (d / "result.json").write_text(json.dumps(base), encoding="utf-8")
 
     def test_it_says_how_many_were_compared(self):
         with tempfile.TemporaryDirectory() as t:
-            self.results(t, [{"seeds": 80, "counts": {"baseline same": 80, "-O3 same": 20}}, {"seeds": 40, "counts": {"baseline same": 40, "-O3 same": 10}}])
-            text, red = F.fuzz_sum(t, "v1", "success success")
+            self.results(t, [{"seeds": 80, "counts": {"default same": 80, "-O3 same": 20, "interp same": 9, "interp refused": 1}},
+                             {"seeds": 40, "counts": {"default same": 40, "-O3 same": 10, "interp same": 5}}])
+            text, red = F.fuzz_sum(t, "v1", "success success", expected=2)
         self.assertIn("120 programs, 150 builds compared", text)
+        self.assertIn("14 interpreter comparisons", text)
+        self.assertIn("Linux interpreter: 14 same, 0 differ, 0 crashed, 1 refused, 0 slow", text)
+        self.assertIn("| 0 | linux | 0 | 80 | 109 | 0 | 0 | 1 | 9 |", text)
         self.assertIn("release `v1`", text)
         self.assertFalse(red)
 
     def test_a_difference_is_red_names_its_seeds_and_keeps_no_program(self):
         with tempfile.TemporaryDirectory() as t:
-            self.results(t, [{"seeds": 8, "counts": {"baseline same": 8}}, {"seeds": 8, "counts": {"baseline same": 7, "baseline differs": 1}}])
-            text, red = F.fuzz_sum(t, "v1", "success success")
+            self.results(t, [{"seeds": 8, "counts": {"default same": 8, "interp same": 1}}, {"seeds": 8, "counts": {"default same": 8, "interp differs": 1}}])
+            text, red = F.fuzz_sum(t, "v1", "success success", expected=2)
         self.assertTrue(red)
+        self.assertIn("Linux interpreter: 1 same, 1 differ", text)
+        self.assertIn("--interp-every 1 --std-mir DIR", text)
         self.assertIn("It was found in shard 1 (linux), seeds 100 to 107.", text)
         self.assertNotIn("shard 0 (linux), seeds", text)
         self.assertIn("generate.py", text)
@@ -359,13 +499,34 @@ class Summary(unittest.TestCase):
     def test_a_failed_or_cancelled_job_is_red_even_when_nothing_differs(self):
         for results in ("success failure", "success cancelled"):
             with tempfile.TemporaryDirectory() as t:
-                self.results(t, [{"seeds": 8, "counts": {"baseline same": 8}}])
-                self.assertTrue(F.fuzz_sum(t, "v1", results)[1], results)
+                self.results(t, [{"seeds": 8, "counts": {"default same": 8, "interp same": 1}}])
+                self.assertTrue(F.fuzz_sum(t, "v1", results, expected=1)[1], results)
+
+    def test_successful_jobs_still_need_every_report_and_a_sample_on_each_linux_shard(self):
+        linux = {"seeds": 8, "counts": {"default same": 8, "interp same": 1}}
+        compiled = {"seeds": 8, "counts": {"default same": 8}}
+        with tempfile.TemporaryDirectory() as t:
+            self.results(t, [linux] * F.LINUX_SHARDS + [compiled])
+            self.assertFalse(F.fuzz_sum(t, "v1", "success", expected=F.LINUX_SHARDS + 1)[1])
+            text, red = F.fuzz_sum(t, "v1", "success")
+            self.assertTrue(red)
+            self.assertIn("Missing shard results: 13, 14", text)
+        with tempfile.TemporaryDirectory() as t:
+            self.results(t, [linux, compiled])
+            text, red = F.fuzz_sum(t, "v1", "success", expected=2)
+            self.assertTrue(red)
+            self.assertIn("No interpreter comparison on Linux shards: 1.", text)
+
+    def test_a_failed_shard_or_slow_or_crashed_interpreter_is_not_hidden_by_successful_jobs(self):
+        for status, extra in ((2, {}), (0, {"interp slow": 1}), (0, {"interp crashed": 1})):
+            with self.subTest(status=status, extra=extra), tempfile.TemporaryDirectory() as t:
+                self.results(t, [{"seeds": 16, "status": status, "counts": {"default same": 16, "interp same": 1, **extra}}])
+                self.assertTrue(F.fuzz_sum(t, "v1", "success", expected=1)[1])
 
     def test_programs_that_rustc_refused_are_listed_by_seed_and_are_not_red(self):
         with tempfile.TemporaryDirectory() as t:
-            self.results(t, [{"seeds": 8, "counts": {"baseline same": 7, "baseline generator": 1}, "generator_seeds": ["17"]}])
-            text, red = F.fuzz_sum(t, "v1", "success")
+            self.results(t, [{"seeds": 8, "counts": {"default same": 7, "rustc generator": 1, "interp same": 1}, "generator_seeds": ["17"]}])
+            text, red = F.fuzz_sum(t, "v1", "success", expected=1)
         self.assertFalse(red)
         self.assertIn("17", text)
         self.assertIn("generate.py", text)
@@ -379,6 +540,7 @@ class Summary(unittest.TestCase):
     def test_no_shard_without_a_reason_is_red(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertTrue(F.fuzz_sum(t, "", "success failure failure")[1])
+            self.assertTrue(F.fuzz_sum(t, "", "success success skipped")[1])
             text, red = F.fuzz_sum(t, "", "success success success")  # the jobs ended well and none left a result
         self.assertIn("fault of the night", text)
         self.assertTrue(red)
@@ -455,6 +617,10 @@ class FuzzWorkflow(NightShape, unittest.TestCase):
     def test_no_program_of_a_difference_leaves_the_runner(self):
         self.assertNotIn("fuzz-found", self.text)
         self.assertNotIn("out/found", self.text)
+        uploads = [step for step in re.split(r"(?m)^      - ", self.text) if "actions/upload-artifact@" in step]
+        self.assertEqual(len(uploads), 2)
+        for step in uploads:
+            self.assertEqual(re.findall(r"(?m)^ +path: (.+)$", step), ["${{ runner.temp }}/out/result.json"])
 
     def test_a_shard_stops_its_chunks_well_before_its_job_is_cut_off(self):
         self.assertEqual(self.text.count("--minutes 50"), 2)

@@ -4,7 +4,8 @@
 use antt_elab::elab::error::ElabError;
 use antt_elab::hash::Map;
 use antt_elab::matter::{Matter, scope::Finding};
-use antt_elab::session::{CheckOptions, Checked, MemoryModules, check_with};
+use antt_elab::project::{Library, Mount, Project};
+use antt_elab::session::{CheckOptions, Checked, MemoryModules, check_library, check_with};
 
 const BASE: &str = r#"pub data ℕ : Type 0 where
   zero : ℕ
@@ -372,4 +373,110 @@ covered = zero M2.+ zero
     let errors = findings(entry, "Test", &modules);
     assert!(!errors.is_empty(), "expected an error");
     assert!(errors.iter().all(is_covered_module_operator), "{errors:?}");
+}
+
+/// Library `r` mounts `ext` at `lib.Q.M`, and its file brings that module and a record `M` that has `◌+◌` under one name. The infix form is refused where the record's
+/// member covers the operator, and `◌*◌`, which the record has not, stays the module's.
+#[test]
+fn covered_operator_of_a_mounted_library_is_refused() {
+    for (lines, way) in [
+        ("use lib.Q.M\nfrom lib.T use M", "M"),
+        ("from lib.T use M\nuse lib.Q.M", "M"),
+        ("use lib.Q.M as N\nfrom lib.T use M as N", "N"),
+    ] {
+        let text = |op: &str| {
+            format!("{lines}\nfrom base use ℕ, zero\n\nn : ℕ\nn = zero {way}.{op} zero\n")
+        };
+        let errors = mounted("", &text("*"));
+        assert!(errors.is_empty(), "{lines}; {way}.*: {errors:?}");
+        let errors = mounted("", &text("+"));
+        assert!(
+            errors.iter().any(is_covered_module_operator),
+            "{lines}; {way}.+: {errors:?}"
+        );
+    }
+    // (by the module's own path nothing shares its name)
+    for way in ["lib.Q.M", "package.lib.Q.M"] {
+        let text =
+            format!("from lib.T use M\nfrom base use ℕ, zero\n\nn : ℕ\nn = zero {way}.+ zero\n");
+        let errors = mounted("", &text);
+        assert!(errors.is_empty(), "{way}.+: {errors:?}");
+    }
+}
+
+/// The module above the mount has no type of the mount's name: the project is refused, so behind `lib.Q.M` there is never one beside the mounted module.
+#[test]
+fn no_library_is_mounted_beside_a_type_of_its_name() {
+    let source = "from base use ℕ, zero\n\nn : ℕ\nn = zero lib.Q.M.+ zero\n";
+    let errors = mounted("pub from lib.T use M\n", source);
+    let refused = |e: &ElabError| {
+        e.message
+            .to_string()
+            .contains("move the mount, or rename that item")
+    };
+    assert!(errors.iter().any(refused), "{errors:?}");
+}
+
+/// The errors of a file `source` of the library `r`, where the module above the mount has the text `above`.
+fn mounted(above: &str, source: &str) -> Vec<ElabError> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = Scratch(std::env::temp_dir().join(format!("antt-e269-{n}-{}", std::process::id())));
+    let operators = "from base use ℕ
+infixl 6 ◌+◌
+abbrev pub ◌+◌ : ℕ → ℕ → ℕ
+◌+◌ x y = x
+infixl 7 ◌*◌
+abbrev pub ◌*◌ : ℕ → ℕ → ℕ
+◌*◌ x y = x
+";
+    let record = "from base use ℕ\npub record M : Type 0 where\n  pub ◌+◌ : ℕ → ℕ → ℕ\n";
+    for (file, text) in [
+        ("base/Lib.antt", BASE),
+        ("lib/Lib.antt", "pub mod Q\npub mod T\n"),
+        ("lib/T.antt", record),
+        ("lib/Q.antt", above),
+        ("ext/Lib.antt", operators),
+        ("r/Lib.antt", source),
+    ] {
+        let at = dir.0.join(file);
+        std::fs::create_dir_all(at.parent().expect("a folder")).expect("made");
+        std::fs::write(at, text).expect("written");
+    }
+    let library = |name: &str, mounts| Library::of_files(name, dir.0.join(name), mounts);
+    let project = Project {
+        file: dir.0.join("antt-project.json"),
+        libraries: vec![
+            library("r", vec![1, 2, 3]),
+            library("base", vec![]),
+            library("lib", vec![1]),
+            library("ext", vec![1]),
+        ],
+        native_extensions: Vec::new(),
+        axioms: Vec::new(),
+        mounts: vec![Mount {
+            by: 0,
+            library: 3,
+            at: "lib.Q.M".to_string(),
+        }],
+        unread: Vec::new(),
+    };
+    antt_terms::with_large_stack(move |stack| {
+        let checked = check_library(&project, 0, CheckOptions::on(stack)).expect("listed");
+        assert!(checked.unusable.is_empty(), "{:?}", checked.unusable);
+        let of_module = |m: antt_elab::session::ModuleReport| {
+            let decls = m.decls.into_iter().flat_map(|d| d.errors);
+            Vec::from_iter(m.stopped.into_iter().chain(decls))
+        };
+        checked.modules.into_iter().flat_map(of_module).collect()
+    })
+}
+
+/// A folder that is removed when this goes, also if the test panics.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        _ = std::fs::remove_dir_all(&self.0);
+    }
 }

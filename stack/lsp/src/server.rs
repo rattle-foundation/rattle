@@ -175,7 +175,7 @@ impl Server {
     fn request(&mut self, method: &str, asked: &Value) -> Result<Value, (i32, String)> {
         match (&self.state, method) {
             (State::New, "initialize") => {
-                self.workspace.root = root(asked);
+                self.workspace.folders = folders(asked);
                 let can = |path: [&str; 3]| {
                     let all = asked.get("capabilities");
                     path.iter().try_fold(all?, |value, name| value.get(name)).map(|value| *value == Value::Bool(true))
@@ -267,14 +267,14 @@ impl Server {
         let texts = || -> HashMap<PathBuf, String> {
             open.iter().map(|(path, open)| (path.clone(), open.source.text.clone())).collect()
         };
-        let ended = self.check.start(now, &self.workspace.root, texts).and_then(|()| self.check.end());
+        let ended = self.check.start(now, self.workspace.root(), texts).and_then(|()| self.check.end());
         let mut messages = std::mem::take(&mut self.outbox);
         match ended {
             Ok(None) => {}
             Ok(Some(ended)) => messages.extend(self.publish(&ended)),
             Err(e) => messages.push(shown_message(1, &format!("The check could not run: {e}"))),
         }
-        match self.goals.start(&self.workspace.root).and_then(|()| self.goals.end()) {
+        match self.goals.start(self.workspace.root()).and_then(|()| self.goals.end()) {
             Ok(None) => {}
             Ok(Some(ended)) => messages.extend(self.publish_goals(&ended)),
             Err(e) => messages.push(shown_message(1, &format!("The proof run could not start: {e}"))),
@@ -405,9 +405,9 @@ impl Server {
 
     /// The file, its URI, the range and the line from 0 of a place that a run reported, if it is in the workspace.
     fn place_of(&mut self, file: &str, line: usize, column: usize) -> Option<(PathBuf, String, Value, usize)> {
-        let path = plain(&self.workspace.root.join(file));
+        let path = plain(&self.workspace.root().join(file));
         let source = self.asked(&path)?;
-        let line = line.checked_sub(1).filter(|line| *line < source.text.split('\n').count())?;
+        let line = line.checked_sub(1).filter(|line| *line < source.lines.count())?;
         let row = source.lines.line(&source.text, line);
         // The protocol counts UTF-16 units, the run characters; the line ends where its text does.
         let before: String = row.chars().take(column.saturating_sub(1)).collect();
@@ -529,7 +529,7 @@ impl Server {
 
     /// Where a reported place is in the workspace.
     fn reported(&mut self, place: &report::Place, ended: &Ended) -> Option<(String, Value)> {
-        let path = ended.shadow.original(&self.workspace.root, Path::new(&place.path));
+        let path = ended.shadow.original(self.workspace.root(), Path::new(&place.path));
         let uri = self.uri(&path)?;
         let line = place.line - 1;
         // The path is the compiler's, which may name any share.
@@ -695,17 +695,17 @@ impl Server {
     }
 }
 
-/// The workspace's folder from the `initialize` request, or else the current one.
-fn root(asked: &Value) -> PathBuf {
-    let folder = match asked.get("workspaceFolders") {
-        Some(Value::Array(folders)) => folders.first().and_then(|f| f.get("uri")),
-        _ => None,
-    };
-    let uri = folder.or(asked.get("rootUri")).and_then(Value::as_str);
-    match uri.and_then(path_of) {
-        Some(path) => path,
-        None => plain(&std::env::current_dir().unwrap_or_default()),
+/// The workspace's folders from the `initialize` request, or else the current one.
+fn folders(asked: &Value) -> Vec<PathBuf> {
+    let path = |uri: Option<&Value>| path_of(uri?.as_str()?);
+    let mut folders = Vec::new();
+    if let Some(Value::Array(all)) = asked.get("workspaceFolders") {
+        folders.extend(all.iter().filter_map(|folder| path(folder.get("uri"))));
     }
+    if folders.is_empty() {
+        folders.push(path(asked.get("rootUri")).unwrap_or_else(|| plain(&std::env::current_dir().unwrap_or_default())));
+    }
+    folders
 }
 
 /// Whether a saved file can change what is proved.

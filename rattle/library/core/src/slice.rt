@@ -33,6 +33,7 @@ mod split;
 mod split_mut;
 mod traits;
 mod trimming;
+pub mod unproved;
 mod views;
 pub mod words;
 

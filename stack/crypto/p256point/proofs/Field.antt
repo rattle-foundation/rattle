@@ -1,0 +1,97 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Arithmetic mod m, and what it takes to prove an identity between two expressions of fadd, fsub and fmul.
+--
+-- `D u a b` says that u is a - b mod m for naturals a and b. It is kept by the three operations, so each expression
+-- becomes a pair of polynomials with natural coefficients, and two of them are equal mod m when the pairs cross to
+-- the same polynomial, which `omega` checks.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.Nat use add-mod, add-mod_right, add-mul-mod_self_left, mod-add-div, mod-eq_of_lt, mod-lt, mod-mod, mul-mod
+from Rattle.p256point.specs use P, R_inverse, fadd, fmul, fp, fsub
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub cong-add : (a b c d m : ℕ) → a % m ≡ b % m → c % m ≡ d % m → (a + c) % m ≡ (b + d) % m
+cong-add a b c d m p q =
+    add-mod a c m ∙ (λ i. (p i + q i) % m) ∙ sym (add-mod b d m)
+
+pub cong-mul : (a b c d m : ℕ) → a % m ≡ b % m → c % m ≡ d % m → a * c % m ≡ b * d % m
+cong-mul a b c d m p q =
+    mul-mod a c m ∙ (λ i. p i * q i % m) ∙ sym (mul-mod b d m)
+
+pub mod-again : (a b m : ℕ) → a ≡ b % m → a % m ≡ b % m
+mod-again a b m h = ap (λ n. n % m) h ∙ mod-mod b m
+
+abbrev pub D : (m u a b : ℕ) → Type 0
+D m u a b = (u + b) % m ≡ a % m
+
+pub d-var : (m u : ℕ) → D m u u 0
+d-var m u = ap (λ n. n % m) omega
+
+pub d-add : (m u v a b c d : ℕ) → D m u a b → D m v c d → D m ((u + v) % m) (a + c) (b + d)
+d-add m u v a b c d p q =
+    let inner : ((u + v) % m) % m ≡ (u + v) % m = mod-mod (u + v) m in
+    let outer : ((u + v) % m + (b + d)) % m ≡ (u + v + (b + d)) % m =
+      cong-add ((u + v) % m) (u + v) (b + d) (b + d) m inner refl in
+    let order : u + v + (b + d) ≡ u + b + (v + d) = omega in
+    outer ∙ ap (λ n. n % m) order ∙ cong-add (u + b) a (v + d) c m p q
+
+pub d-mul : (m u v a b c d : ℕ) → D m u a b → D m v c d → D m (u * v % m) (a * c + b * d) (a * d + b * c)
+d-mul m u v a b c d p q =
+    let inner : (u * v % m) % m ≡ (u * v) % m = mod-mod (u * v) m in
+    let outer : (u * v % m + (a * d + b * c)) % m ≡ (u * v + (a * d + b * c)) % m =
+      cong-add (u * v % m) (u * v) (a * d + b * c) (a * d + b * c) m inner refl in
+    let ad : a * d % m ≡ (u + b) * d % m = cong-mul a (u + b) d d m (sym p) refl in
+    let bc : b * c % m ≡ b * (v + d) % m = cong-mul b b c (v + d) m refl (sym q) in
+    let back : (u * v + (a * d + b * c)) % m ≡ (u * v + ((u + b) * d + b * (v + d))) % m =
+      cong-add (u * v) (u * v) (a * d + b * c) ((u + b) * d + b * (v + d)) m refl
+        (cong-add (a * d) ((u + b) * d) (b * c) (b * (v + d)) m ad bc) in
+    let order : u * v + ((u + b) * d + b * (v + d)) ≡ (u + b) * (v + d) + b * d = omega in
+    outer ∙ back ∙ ap (λ n. n % m) order
+      ∙ cong-add ((u + b) * (v + d)) (a * c) (b * d) (b * d) m (cong-mul (u + b) a (v + d) c m p q) refl
+
+pub d-sub : (m u v a b c d : ℕ) → 0 < m → D m u a b → D m v c d → D m ((u + (m - v % m)) % m) (a + d) (b + c)
+d-sub m u v a b c d pos p q =
+    let inner : ((u + (m - v % m)) % m) % m ≡ (u + (m - v % m)) % m = mod-mod (u + (m - v % m)) m in
+    let outer : ((u + (m - v % m)) % m + (b + c)) % m ≡ (u + (m - v % m) + (b + c)) % m =
+      cong-add ((u + (m - v % m)) % m) (u + (m - v % m)) (b + c) (b + c) m inner refl in
+    let v-small : (v % m) % m ≡ v % m = mod-mod v m in
+    let c-is : c % m ≡ (v % m + d) % m = sym q ∙ cong-add v (v % m) d d m (sym v-small) refl in
+    let back : (u + (m - v % m) + (b + c)) % m ≡ (u + (m - v % m) + (b + (v % m + d))) % m =
+      cong-add (u + (m - v % m)) (u + (m - v % m)) (b + c) (b + (v % m + d)) m refl
+        (cong-add b b c (v % m + d) m refl c-is) in
+    let below : v % m < m = mod-lt v pos in
+    let order : u + (m - v % m) + (b + (v % m + d)) ≡ u + b + d + m = omega below in
+    outer ∙ back ∙ ap (λ n. n % m) order ∙ add-mod_right (u + b + d) m ∙ cong-add (u + b) a d d m p refl
+
+pub mod-cancel : (u w k m : ℕ) → 0 < m → (u + k) % m ≡ (w + k) % m → u % m ≡ w % m
+mod-cancel u w k m pos h =
+    let back : (x : ℕ) → (x + k + (m - k % m)) % m ≡ x % m = λ x.
+      let order : x + k + (m - k % m) ≡ x + m * (1 + k / m) = omega (mod-add-div k m, mod-lt k pos) in
+      ap (λ n. n % m) order ∙ add-mul-mod_self_left x m (1 + k / m) in
+    sym (back u) ∙ cong-add (u + k) (w + k) (m - k % m) (m - k % m) m h refl ∙ back w
+
+pub d-close : (m u w a b c d : ℕ) → 0 < m → u < m → w < m → D m u a b → D m w c d → a + d ≡ c + b → u ≡ w
+d-close m u w a b c d pos hu hw p q cross =
+    let first : (u + (b + d)) % m ≡ (a + d) % m =
+      ap (λ n. n % m) omega ∙ cong-add (u + b) a d d m p refl in
+    let second : (w + (b + d)) % m ≡ (c + b) % m =
+      ap (λ n. n % m) omega ∙ cong-add (w + d) c b b m q refl in
+    let both : (u + (b + d)) % m ≡ (w + (b + d)) % m = first ∙ ap (λ n. n % m) cross ∙ sym second in
+    sym (mod-eq_of_lt hu) ∙ mod-cancel u w (b + d) m pos both ∙ mod-eq_of_lt hw
+
+-- ---- Montgomery
+
+-- What `mont::mul` promises, said for the field elements that the numbers stand for.
+pub mont-mul : (r a b m two ri : ℕ) → (two * ri) % m ≡ 1 % m → (r * two) % m ≡ (a * b) % m
+    → r * ri % m ≡ (a * ri % m) * (b * ri % m) % m
+mont-mul r a b m two ri unit h =
+    let split : (a * ri % m) * (b * ri % m) % m ≡ (a * ri) * (b * ri) % m = sym (mul-mod (a * ri) (b * ri) m) in
+    let group : (a * ri) * (b * ri) ≡ (a * b) * (ri * ri) = omega in
+    let use-h : (a * b) * (ri * ri) % m ≡ (r * two) * (ri * ri) % m =
+      cong-mul (a * b) (r * two) (ri * ri) (ri * ri) m (sym h) refl in
+    let regroup : (r * two) * (ri * ri) ≡ (r * ri) * (two * ri) = omega in
+    let one : (r * ri) * (two * ri) % m ≡ (r * ri) * 1 % m = cong-mul (r * ri) (r * ri) (two * ri) 1 m refl unit in
+    let done : (r * ri) * 1 ≡ r * ri = omega in
+    sym (split ∙ ap (λ n. n % m) group ∙ use-h ∙ ap (λ n. n % m) regroup ∙ one ∙ ap (λ n. n % m) done)

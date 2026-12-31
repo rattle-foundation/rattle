@@ -75,6 +75,13 @@ sed -i 's/loop-a = \.\./loop-a = λ now. generics.T.Value/; s/= \.\./= λ now. n
 told "$source" "in a loop's measure, a reference stands for what it points to"
 
 proofs=()
+source='#[total] fn f(a: &mut u8) { while *a > 9 { *a -= 1 } }'
+told "$source" "goal loop-a-preserved"
+paste_as "give those" Invariants.antt
+sed -i 's/loop-a = \.\./loop-a = λ now. now.a.now/; s/= \.\./= λ now. now.a/' "$work/Invariants.antt"
+told "$source" "a \`&mut\` reference has no \`.now\`"
+
+proofs=()
 told 'struct Ring<T, const N: usize> { slots: [T; N], at: usize, ghost inside: { at < length slots } }
   fn f<T>(it: &Ring<T, 2>) -> usize { it.at } fn g<T>(it: &Ring<T, 3>) -> usize { it.at }' "found 1 error"
 paste_as "prove it" Invariants.antt

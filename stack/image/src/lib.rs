@@ -145,5 +145,19 @@ pub fn decode(bytes: &[u8]) -> Result<(Format, Image), Error> {
 
 #[cfg(all(test, panic = "unwind"))]
 mod memory_tests;
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Truncated => f.write_str("the image ends too early"),
+            Error::Invalid(what) => write!(f, "not a valid image: {what}"),
+            Error::Unsupported(what) => write!(f, "a part of the format that is not read here: {what}"),
+            Error::TooLarge => f.write_str("the image has too many pixels, or none"),
+            Error::Check => f.write_str("a checksum of the image is wrong"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 #[cfg(test)]
 mod tests;

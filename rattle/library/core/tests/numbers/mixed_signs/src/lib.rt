@@ -1,4 +1,5 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
 //! Strict arithmetic of mixed signs is exact, and doesn't panic when its result fits.
@@ -37,4 +38,23 @@ pub fn steps_a_word_back(index: usize) -> usize
     ensures { result + 1 ≡ index }
 {
     index.strict_add_signed(-1)
+}
+
+/// Store a signed sample as an unsigned byte, with silence at 128.
+pub fn biased_sample(sample: i8) -> u8
+    ensures { pos result ≡ sample +ℤ pos 128 }
+{
+    (sample as i16 - i8::min_value() as i16) as u8
+}
+
+pub fn clip_to_byte(value: u16) -> u8
+    ensures { result ≡ min value 255 }
+{
+    if value > u8::max_value() as u16 { u8::max_value() } else { value as u8 }
+}
+
+pub fn last_index(offset: usize) -> usize
+    ensures { result + offset ≡ 2 ^ usize_bits - 1 }
+{
+    usize::max_value() - offset
 }

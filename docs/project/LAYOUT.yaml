@@ -10,6 +10,7 @@ document: LAYOUT
 # in stack/, name it in an issue first, then add it here (and to stack/test.sh).
 # Remove an entry when the file, folder, or crate is removed.
 root:
+  - .coderabbit.yaml
   - .gitattributes
   - .github
   - .gitignore
@@ -41,6 +42,7 @@ root:
 # Non-crate folders (stack/cargo-rattle/, stack/cloud/) are not listed here.
 stack_crates:
   - app
+  - args
   - assets
   - auth
   - aws
@@ -81,10 +83,12 @@ stack_crates:
   - no-panic
   - notes
   - object-store
+  - orm
   - postgres
   - redis
   - rpc
   - runtime
+  - seats
   - secrets
   - server
   - serverless

@@ -1,0 +1,23 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {},
+ "prove": "proved",
+ "proved": [
+  "`bech32`"
+ ],
+ "reject0": "refused",
+ "source": "01d1aab785d27653cc93678e36f0cf638226559d3f7947e5608bd5cabc0c0b08",
+ "test": {
+  "lines": [
+   "test test_bip173_official_vectors ... ok",
+   "test test_bip350_bech32m_vectors ... ok",
+   "test test_charset_bijection ... ok",
+   "test test_hrp_validation ... ok"
+  ],
+  "status": 0,
+  "summary": [
+   "test result: ok. 4 passed; 0 failed"
+  ]
+ }
+}

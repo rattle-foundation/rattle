@@ -8,7 +8,7 @@
 
 #[cfg(test)]
 mod tests {
-    use files::{edited, Disk, Files, Memory};
+    use files::{edited, read_up_to, Disk, Files, Memory};
     use std::io::{Error, ErrorKind};
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
@@ -57,6 +57,23 @@ mod tests {
                     .is_err_and(|error| error.kind() == ErrorKind::NotFound)
             );
         }
+
+        Ok(fs::remove_dir_all(directory)?)
+    }
+
+    #[test]
+    #[unconfined]
+    fn a_read_with_a_limit_gives_all_or_none_and_is_kept() -> Result<(), Error> {
+        let directory = enter_new_directory()?;
+        fs::write("top.rt", "text")?;
+        assert_eq!(read_up_to("top.rt", 3)?, None);
+        assert_eq!(read_up_to("top.rt", 4)?, Some(b"text".to_vec()));
+        assert_eq!(read_up_to("/dev/zero", 100_000)?, None);
+        assert!(read_up_to("missing.rt", 4).is_err_and(|error| error.kind() == ErrorKind::NotFound));
+        assert_eq!(edited(), None);
+
+        fs::write("top.rt", "tex")?;
+        assert_eq!(edited(), Some(String::from("top.rt")));
 
         Ok(fs::remove_dir_all(directory)?)
     }

@@ -28,7 +28,7 @@ mod sources;
 mod testing;
 
 use cli::arguments::{Arguments, Level, Step, USAGE};
-use cli::{disk, queries};
+use cli::{disk, queries, words};
 use pool::{Pool, Started};
 use std::io::Write;
 use std::process::ExitCode;
@@ -53,7 +53,39 @@ fn start() -> ExitCode
 
     match thread {
         Ok(thread) => thread.join(),
-        Err(_) => cli::finish(Err(String::from("error: can't start a thread"))),
+        Err(_) => cli::finish(Err(format!(
+            "error: can't start a thread for the compiler; {}",
+            cli::host::how_to_start_thread()
+        ))),
+    }
+}
+
+/// More than any command line has: Linux takes at most 6 MiB.
+const MAX_WORDS_BYTES: usize = 16 << 20;
+
+/// The words that the file holds, and its path, if the only word is `@FILE`. Any other command line stays as it is, and
+/// so does each word of the file.
+#[never_panics]
+#[unconfined]
+fn from_file(words: Vec<String>) -> Result<(Vec<String>, Option<String>), String> {
+    let [word] = words.as_slice() else {
+        return Ok((words, None));
+    };
+    let Some(path) = word.strip_prefix('@') else {
+        return Ok((words, None));
+    };
+    let file = match files::read_up_to(path, MAX_WORDS_BYTES) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Err(format!("error: {path} has more than {MAX_WORDS_BYTES} bytes, too many for one command")),
+        Err(error) => return Err(disk::cannot("read", path, &error)),
+    };
+    // To `words_of` they are part of a word, but no command begins with them. Some programs on Windows write them.
+    if file.starts_with(b"\xef\xbb\xbf") {
+        return Err(format!("error: {path} begins with a byte order mark: write it as UTF-8 without one"));
+    }
+    match words::words_of(&file) {
+        Ok(words) => Ok((words, Some(String::from(path)))),
+        Err((line, fault)) => Err(words::report(path, line, fault)),
     }
 }
 
@@ -64,7 +96,7 @@ fn run() -> Result<(), String>
     let Ok(words) = std::env::try_args() else {
         return Err(String::from("error: can't read the arguments as UTF-8"));
     };
-    let words: Vec<String> = words.skip(1).collect();
+    let (words, file) = from_file(words.skip(1).collect())?;
     if asks_for_help(&words) {
         return print(&format!("{USAGE}\n"));
     }
@@ -75,6 +107,15 @@ fn run() -> Result<(), String>
     // A Windows program gets paths with `\`, and the loader reads only `/`.
     let words = Arguments::for_this_host(words)?;
     let arguments = Arguments::parse(&words)?;
+    if let Some(file) = &file {
+        arguments.check_words_file(file, &proofs::written_beside(&arguments))?;
+    }
+    // An incremental build keeps its last executable under this name, and removes it.
+    if arguments.is_incremental {
+        // It may be from a build for another target: ELF, PE or Mach-O.
+        let starts: [&[u8]; 3] = [b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe"];
+        disk::check_left_by_rattle(&disk::partial_path(arguments.output), &starts)?;
+    }
     disk::remove_old_output(arguments.output)?;
     if !arguments.if_io_tests.is_empty() && !testing::has_io_test(&arguments.if_io_tests)? {
         return disk::write(arguments.output, &[]);

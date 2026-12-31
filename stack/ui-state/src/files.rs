@@ -171,7 +171,8 @@ impl FileSource for MemoryFiles {
 
 /// Whether `file` passes an `accept` list as a file input writes it:
 /// comma-separated extensions (".png"), media types ("image/png") and
-/// families ("image/*"), case ignored. An empty list takes every file.
+/// families ("image/*", or "*/*" for every file), case ignored. An empty
+/// list takes every file.
 pub fn accepts(accept: &str, file: &FileInfo) -> bool {
     let tokens: Vec<String> =
         accept.split(',').map(|token| token.trim().to_ascii_lowercase()).filter(|token| !token.is_empty()).collect();
@@ -183,6 +184,8 @@ pub fn accepts(accept: &str, file: &FileInfo) -> bool {
     tokens.iter().any(|token| match token.strip_prefix('.') {
         Some(wanted) => extension.as_deref() == Some(wanted),
         None => match token.strip_suffix("/*") {
+            // `*/*` is every family, and so every file, whatever its media type.
+            Some("*") => true,
             Some(family) => mime.split_once('/').is_some_and(|(kind, _)| kind == family),
             None => !mime.is_empty() && *token == mime,
         },
@@ -193,3 +196,17 @@ pub fn accepts(accept: &str, file: &FileInfo) -> bool {
 pub fn filter(accept: &str, files: &[FileInfo]) -> Vec<FileInfo> {
     files.iter().filter(|file| accepts(accept, file)).cloned().collect()
 }
+
+impl std::fmt::Display for FileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FileError::Gone => f.write_str("the file is gone"),
+            FileError::Unreadable(why) => write!(f, "cannot read the file: {why}"),
+            FileError::TooLarge { size, limit } => write!(f, "the file has {size} bytes, over the limit of {limit}"),
+            FileError::Changed { expected, read } => write!(f, "the file changed: {expected} bytes announced, {read} read"),
+            FileError::NotText { at } => write!(f, "the file is not UTF-8 at byte {at}"),
+        }
+    }
+}
+
+impl std::error::Error for FileError {}

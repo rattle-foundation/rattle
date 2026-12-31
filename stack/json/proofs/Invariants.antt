@@ -1,0 +1,52 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.scan.crate.given use digits-given, space-given, spelled-given, string-given, valid-given
+from Rattle.scan.specs.Machine use Skips, Stays, cfg, is_digit, m_string, m_value, run, starts
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], length, true, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use drop, get_elem?
+
+abbrev pub space {𝓁} : space-given {𝓁, _}
+space = record {
+  loop-i = λ now.
+    (now.from ≤ now.i) × (now.i ≤ length now.bytes.now)
+      × ((m : _) (k : List Bool) → Skips m → run (drop now.from now.bytes.now) (m, k) ≡ run (drop now.i now.bytes.now) (m, k));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub digits {𝓁} : digits-given {𝓁, _}
+digits = record {
+  loop-i = λ now.
+    (now.from ≤ now.i) × (now.i ≤ length now.bytes.now)
+      × ((b : ℕ) → now.from < now.i → get_elem? now.bytes.now now.from ≡ Some b → is_digit b ≡ true)
+      × ((b : ℕ) → now.from + 1 < now.i → get_elem? now.bytes.now (now.from + 1) ≡ Some b → is_digit b ≡ true)
+      × ((m : _) (k : List Bool) → Stays m → run (drop now.from now.bytes.now) (m, k) ≡ run (drop now.i now.bytes.now) (m, k));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub string {𝓁} : string-given {𝓁, _}
+string = record {
+  loop-i = λ now.
+    (now.from ≤ now.i) × (now.i ≤ length now.bytes.now)
+      × ((key : Bool) (k : List Bool)
+          → run (drop now.from now.bytes.now) (m_string key, k) ≡ run (drop now.i now.bytes.now) (m_string key, k));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub spelled {𝓁} : spelled-given {𝓁, _}
+spelled = record {
+  loop-i = λ now.
+    (now.i ≤ length now.word.now) × (length now.word.now ≤ length now.bytes.now - now.at)
+      × (starts now.word.now (drop now.at now.bytes.now) ≡ starts (drop now.i now.word.now) (drop (now.at + now.i) now.bytes.now));
+  loop-i-measure = λ now. length now.word - now.i;
+}
+
+abbrev pub valid {𝓁} : valid-given {𝓁, _}
+valid = record {
+  loop-bytes = λ now.
+    (now.s.at ≤ length now.bytes.now)
+      × (run now.bytes.now (m_value, []) ≡ run (drop now.s.at now.bytes.now) (cfg now.s.expect now.s.open));
+  loop-bytes-measure = λ now. length now.bytes - now.s.at;
+}

@@ -1,0 +1,44 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.alloc.specs.Lemmas.Collecting {𝓁} use with_iterators
+from Rattle.core.specs.Traits.Iterator.Accumulate use plus
+from Rattle.claimed.specs use from_right
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List, [], foldl, ◌∷◌
+from std.Path use ◌≡◌, ◌∙◌
+from Rattle.core.specs.Lemmas.Traits.Listing use
+    all_pass, any_passes, counts_kept, finds, items, places
+from native.Bool use eqb, ltb
+use Rattle.claimed.crate.needs {𝓁} as needs
+
+-- Each lemma takes what the method says of its result, then the items. `grind` shows that the closure makes the
+-- test. Where the claim doesn't name the test, as `result ≡ true` doesn't, give it as `{test = ..}`.
+
+pub has_three-returns : needs.has_three-returns-goal
+has_three-returns it = any_passes it.any.ensures.value (items it.iter.ensures.value) grind
+
+pub has_three_of_123-returns : needs.has_three_of_123-returns-goal
+has_three_of_123-returns it =
+    any_passes {test = λ x. eqb x 3} it.any.ensures.value (items it.iter.ensures.value) grind
+
+pub all_small-returns : needs.all_small-returns-goal
+all_small-returns it = all_pass it.all.ensures.value (items it.iter.ensures.value) grind
+
+pub where_two-returns : needs.where_two-returns-goal
+where_two-returns it = places it.position.ensures.value (items it.iter.ensures.value) grind
+
+pub first_big-returns : needs.first_big-returns-goal
+first_big-returns it = finds (λ x. ltb 1 x) it.find.ensures.value (items it.iter.ensures.value) grind
+
+pub how_many-returns : needs.how_many-returns-goal
+how_many-returns it =
+    (counts_kept (λ x. ltb 1 x) it.count.ensures.value it.filter.ensures.value (items it.iter.ensures.value) grind).0
+
+pub from_right-folded : (start : ℕ) (xs : List ℕ) → foldl plus start xs ≡ start + from_right xs
+from_right-folded start [] = omega
+from_right-folded start (x ∷ xs) = from_right-folded (plus start x) xs ∙ omega
+
+pub ruleset default_tactic = (with_iterators, from_right-folded)

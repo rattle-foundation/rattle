@@ -1,0 +1,15 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+const AMOUNT: u128 = (1 << 64) + 3;
+
+fn shift(a: u8) -> u8 {
+    a << AMOUNT
+}
+
+/// The amount's low half is in range, and no `u64` holds the whole.
+fn main() -> u8 {
+    shift(1)
+}

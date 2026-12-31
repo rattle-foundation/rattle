@@ -16,7 +16,7 @@
 use crate::os::windows::dirs::{renameat2, unlinkat};
 use crate::os::windows::consts::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use crate::os::windows::error::{EACCES, EBADF, EINVAL, EOPNOTSUPP, errno_of};
-use crate::os::windows::kernel32::{CloseHandle, GetLastError, SetStdHandle};
+use crate::os::windows::kernel32::{CloseHandle, GetHandleInformation, GetLastError, SetStdHandle};
 use crate::os::windows::paths::AT_FDCWD;
 
 use super::descriptors::fcntl_dupfd_cloexec;
@@ -82,14 +82,20 @@ pub unsafe fn dup(file: u32) -> isize {
 /// number. The two numbers that can be given are the standard streams: `wanted` 0, 1 or 2 makes the copy what
 /// `GetStdHandle` answers from then on (`SetStdHandle`), so that what `std` writes to descriptor 1 goes to the file, as it
 /// does on Linux. The handle that was there is not closed (the output and the error are often one handle). `wanted` equal
-/// to `file` does nothing but look that the descriptor is open. Any other `wanted` is `EOPNOTSUPP`.
+/// to `file` does nothing but look that the descriptor is open (`GetHandleInformation`: `handle_for` takes the number of
+/// a closed handle too). Any other `wanted` is `EOPNOTSUPP`.
 #[partial]
 #[unconfined]
 pub unsafe fn dup2(file: u32, wanted: u32) -> isize {
-    if let Err(errno) = handle_unless_socket(file, EOPNOTSUPP) {
-        return -(errno as isize);
-    }
+    let original = match handle_unless_socket(file, EOPNOTSUPP) {
+        Ok(handle) => handle,
+        Err(errno) => return -(errno as isize),
+    };
     if file == wanted {
+        let mut flags = 0;
+        if unsafe { GetHandleInformation(original, &mut flags as *mut u32) } == 0 {
+            return -(EBADF as isize);
+        }
         return wanted as isize;
     }
     let which = match wanted {

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The files of the workspace: the editor's text of each open one, and the
-//! disk's of any other.
+//! disk's of any other. It is the folders of the editor's window, one or more,
+//! and a file is in it if it is in one of them.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::iter::successors;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -50,12 +52,27 @@ type Stamp = (Option<SystemTime>, u64);
 
 #[derive(Default)]
 pub struct Workspace {
-    pub root: PathBuf,
+    pub folders: Vec<PathBuf>,
     pub open: HashMap<PathBuf, Open>,
     read: HashMap<PathBuf, (Stamp, Rc<Source>)>,
 }
 
 impl Workspace {
+    /// The first of the folders, where the check and the goals run.
+    pub fn root(&self) -> &Path {
+        self.folders.first().map_or(Path::new(""), PathBuf::as_path)
+    }
+
+    /// Each folder with what it resolves to. One that is a link to nowhere holds no file.
+    fn places(&self) -> Vec<(&Path, PathBuf)> {
+        self.folders.iter().filter_map(|folder| Some((folder.as_path(), real(folder)?))).collect()
+    }
+
+    /// Whether a path is written as one in the workspace. `holds` says whether it leads there.
+    fn is_named_in(&self, path: &Path) -> bool {
+        self.folders.iter().any(|folder| path.starts_with(folder))
+    }
+
     pub fn source(&mut self, path: &Path) -> Option<Rc<Source>> {
         if let Some(open) = self.open.get(path) {
             return Some(Rc::clone(&open.source));
@@ -72,52 +89,40 @@ impl Workspace {
         Some(source)
     }
 
-    /// Whether a file is below the workspace's folder, wherever links lead.
+    /// Whether a file is in the workspace, wherever links lead.
     pub fn holds(&self, path: &Path) -> bool {
-        real(&self.root).is_some_and(|root| self.real_near(path, &root).is_some_and(|path| path.starts_with(root)))
-    }
-
-    /// `real` of a path, without a look at a path on a share that is not the
-    /// workspace's: `root` is what the workspace's folder resolves to.
-    fn real_near(&self, path: &Path, root: &Path) -> Option<PathBuf> {
-        if self.is_near(path, root) { real(path) } else { None }
-    }
-
-    fn is_near(&self, path: &Path, root: &Path) -> bool {
-        if !cfg!(windows) {
-            return true;
-        }
-        match (path.to_str(), self.root.to_str(), root.to_str()) {
-            (Some(path), Some(written), Some(root)) => may_look(path, &[written, root]),
-            _ => false,
-        }
+        let places = self.places();
+        real_near(path, &places).is_some_and(|path| places.iter().any(|(_, root)| path.starts_with(root)))
     }
 
     /// Whether a path that something else than the editor named may be read, even
     /// outside the workspace: on Windows, not on a share that is not the workspace's.
     pub fn may_read(&self, path: &Path) -> bool {
-        !cfg!(windows) || real(&self.root).is_some_and(|root| self.is_near(path, &root))
+        !cfg!(windows) || is_near(path, &self.places())
     }
 
     /// A file that keeps these from being changed. Either it is one of them, and
-    /// its path does not lead straight to a file below the workspace's folder. Or
-    /// it is open by such a path, so its unsaved text was not looked at, and it is
-    /// one of them by its other path or has the name.
+    /// its path does not lead straight to a file of the workspace. Or it is open
+    /// by such a path, so its unsaved text was not looked at, and it is one of
+    /// them by its other path or has the name.
     pub fn stray<'a>(&self, changed: impl Iterator<Item = &'a Path>, name: &str) -> Option<PathBuf> {
-        let Some(root) = real(&self.root) else {
-            return Some(self.root.clone());
+        let places = self.places();
+        // Two folders can lead to one file. Its path is straight if it is the only one that they give it.
+        let is_straight = |path: &Path, real: &Path| {
+            let mut paths = places.iter().filter_map(|(folder, root)| Some(folder.join(real.strip_prefix(root).ok()?)));
+            paths.next().is_some_and(|first| first == path) && paths.all(|other| other == path)
         };
-        let is_straight = |path: &Path, real: &Path| path.strip_prefix(&self.root).is_ok_and(|inside| root.join(inside) == real);
         let mut all = HashSet::new();
         for path in changed {
-            match self.real_near(path, &root).filter(|real| is_straight(path, real)) {
+            match real_near(path, &places).filter(|real| is_straight(path, real)) {
                 Some(real) => all.insert(real),
                 None => return Some(path.to_owned()),
             };
         }
         let mut open = self.open.iter().filter(|(path, open)| {
-            self.real_near(path, &root).is_some_and(|real| {
-                let matters = all.contains(&real) || (real.starts_with(&root) && open.source.text.contains(name));
+            real_near(path, &places).is_some_and(|real| {
+                let is_inside = places.iter().any(|(_, root)| real.starts_with(root));
+                let matters = all.contains(&real) || (is_inside && open.source.text.contains(name));
                 matters && !is_straight(path, &real)
             })
         });
@@ -126,7 +131,11 @@ impl Workspace {
 
     /// Every source file of the workspace.
     pub fn files(&self) -> Vec<PathBuf> {
-        self.under(&self.root, is_source)
+        let mut files: Vec<_> = self.folders.iter().flat_map(|folder| self.under(folder, is_source)).collect();
+        // One folder can lie in another.
+        files.sort();
+        files.dedup();
+        files
     }
 
     /// The source files of the crate that a file is in: those below the closest
@@ -137,10 +146,10 @@ impl Workspace {
     }
 
     pub fn crate_folder(&self, path: &Path) -> PathBuf {
-        if !path.starts_with(&self.root) {
+        if !self.is_named_in(path) {
             return path.to_owned();
         }
-        let mut above = path.ancestors().skip(1).take_while(|dir| dir.starts_with(&self.root));
+        let mut above = path.ancestors().skip(1).take_while(|dir| self.is_named_in(dir));
         let root = above.find(|dir| ROOTS.iter().any(|name| self.has(&dir.join(name))));
         let folder = root.or(path.parent()).unwrap_or(path);
         if self.holds(folder) { folder.to_owned() } else { path.to_owned() }
@@ -159,7 +168,7 @@ impl Workspace {
     /// and `proofs` too.
     pub fn proof_folder(&self, path: &Path) -> PathBuf {
         let mut folder = self.crate_folder(path);
-        if folder.file_name().is_some_and(|name| name == "src") && folder != self.root && folder.parent().is_some_and(|above| self.holds(above)) {
+        if folder.file_name().is_some_and(|name| name == "src") && folder.parent().is_some_and(|above| self.is_named_in(above) && self.holds(above)) {
             folder.pop();
         }
         folder
@@ -264,18 +273,41 @@ impl Workspace {
         below
     }
 
-    /// The file of a `mod NAME;` in the file `path`.
-    pub fn module_file(&self, path: &Path, decl: &Decl) -> Option<Found> {
+    /// The file of a `mod NAME;` in the file `path`, wherever links lead. That
+    /// of `b` in `mod a { mod b; }` is in the folder `a`.
+    fn module_path(&self, path: &Path, decl: &Decl) -> Option<PathBuf> {
         if !decl.elsewhere {
             return None;
         }
         let (folder, stem) = (path.parent()?, path.file_stem()?.to_str()?);
-        let inside = if matches!(stem, "lib" | "main" | "mod") { folder.to_owned() } else { folder.join(stem) };
+        let mut inside = if matches!(stem, "lib" | "main" | "mod") { folder.to_owned() } else { folder.join(stem) };
+        let around: Vec<&str> = successors(decl.around.as_ref(), |module| module.next.as_ref()).map(|module| &*module.name).collect();
+        inside.extend(around.iter().rev());
         let name = &decl.name;
         let names = [format!("{name}.rt"), format!("{name}.rs"), format!("{name}/mod.rt"), format!("{name}/mod.rs")];
-        let file = names.iter().map(|n| inside.join(n)).find(|p| self.has(p))?;
-        Some(Found { path: file, at: 0..0, code: format!("mod {name}"), docs: decl.docs.clone() })
+        names.iter().map(|n| inside.join(n)).find(|p| self.has(p))
     }
+
+    /// The same, to go to it. There is none if the file is outside the workspace
+    /// and not open by this very path, as nothing else is read there.
+    pub fn module_file(&self, path: &Path, decl: &Decl) -> Option<Found> {
+        let file = self.module_path(path, decl).filter(|p| self.open.contains_key(p) || self.holds(p))?;
+        Some(Found { path: file, at: 0..0, code: format!("mod {}", decl.name), docs: decl.docs.clone() })
+    }
+}
+
+/// `real` of a path, without a look at a path on a share that is not the
+/// workspace's: `places` are its folders, each with what it resolves to.
+fn real_near(path: &Path, places: &[(&Path, PathBuf)]) -> Option<PathBuf> {
+    if is_near(path, places) { real(path) } else { None }
+}
+
+fn is_near(path: &Path, places: &[(&Path, PathBuf)]) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let known: Vec<&str> = places.iter().flat_map(|(folder, root)| [folder.to_str(), root.to_str()]).flatten().collect();
+    path.to_str().is_some_and(|path| may_look(path, &known))
 }
 
 /// The path without links, also of a file that is not on the disk yet. There is

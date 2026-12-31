@@ -1,0 +1,14 @@
+"ne"
+7
+<one two>
+0 one two
+ one two
+"  one two " ""
+"  one two " "other"
+"  ONE TWO " "OTHER"
+"  one two " 0
+[Word("one"), Number(2), Word("three")]
+"  one two " Some(7)
+7
+label
+0

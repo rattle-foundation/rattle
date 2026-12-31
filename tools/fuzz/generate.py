@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright 2026 Open Rattle contributors
+# Modified by the Rattle Foundation contributors, 2026.
 # SPDX-License-Identifier: Apache-2.0
 """Write a random small program that both rustc and Rattle's Rust dialect should accept.
 
@@ -33,13 +34,13 @@ NARROW = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"]
 MAX_VEC = MAX_LEN
 # Groups of constructs. A seed takes each group with probability FEATURE_P, so that a construct that Rattle refuses
 # spoils only the seeds that have it. `generate(seed, allowed)` leaves out the groups that are not in `allowed`.
-FEATURES = ["ints", "intops", "floats", "refs", "slices", "strings", "fmt", "closures", "traits", "dyn", "drop", "order", "consts",
-            "atomics", "collections", "unsafe", "layout", "patterns", "abi", "kernels", "counted", "captures"]
+BASE_FEATURES = ["ints", "intops", "floats", "refs", "slices", "strings", "fmt", "closures", "traits", "dyn", "drop", "order", "consts",
+                 "atomics", "collections", "unsafe", "layout", "patterns", "abi", "kernels", "counted", "captures"]
 # Groups that came later. A seed takes them by a draw of its own (`edge_rng`), so that a seed that takes none of them makes the
 # program that it made before they existed.
 EDGE_FEATURES = ["shifts", "casts", "tryops", "flow", "exits"]
 MORE_FEATURES = ["recenums", "wheres", "implargs", "updates", "threads"]  # the next five, drawn from `more_rng` in the same way
-FEATURES = FEATURES + EDGE_FEATURES + MORE_FEATURES
+FEATURES = BASE_FEATURES + EDGE_FEATURES + MORE_FEATURES + ["niches", "macros", "cleanup", "places", "async"]
 FLOAT_KINDS = ["flet", "fassign", "fcompound", "fprint", "fif", "fto"]
 REFS_KINDS = ["rscalar", "rarray", "rstruct", "rswap"]
 SLICE_KINDS = ["sread", "swrite", "spattern", "sdestructure"]
@@ -228,11 +229,26 @@ class Generator(Floats, Refs, Text, Closures, Counted, Traits, Effects, Unsafe, 
         self.pat_enums = []
         self.abi_structs, self.abi_fns, self.abi_rec = [], [], None
         # One draw for every group, allowed or not, so that `allowed` changes no other choice of the seed.
-        taken = {name for name in FEATURES[:-len(EDGE_FEATURES) - len(MORE_FEATURES)] if self.rng.random() < FEATURE_P}
+        taken = {name for name in BASE_FEATURES if self.rng.random() < FEATURE_P}
         self.edge_rng = random.Random(f"edges-{seed}")
         taken |= {name for name in EDGE_FEATURES if self.edge_rng.random() < FEATURE_P}
         self.more_rng = random.Random(f"more-{seed}")
         taken |= {name for name in MORE_FEATURES if self.more_rng.random() < FEATURE_P}
+        self.niche_rng = random.Random(f"niches-{seed}")
+        if self.niche_rng.random() < FEATURE_P:
+            taken.add("niches")
+        self.macro_rng = random.Random(f"macros-{seed}")
+        if self.macro_rng.random() < FEATURE_P:
+            taken.add("macros")
+        self.cleanup_rng = random.Random(f"cleanup-{seed}")
+        if not self.risky and self.cleanup_rng.random() < FEATURE_P:
+            taken.add("cleanup")
+        self.place_rng = random.Random(f"places-{seed}")
+        if self.place_rng.random() < FEATURE_P:
+            taken.add("places")
+        self.async_rng = random.Random(f"async-{seed}")
+        if not self.risky and self.async_rng.random() < FEATURE_P:
+            taken.add("async")
         self.exit_made = False
         self.features = taken if allowed is None else taken & set(allowed)
         self.names = 0
@@ -311,7 +327,66 @@ class Generator(Floats, Refs, Text, Closures, Counted, Traits, Effects, Unsafe, 
         self.items.setdefault(key, lines)
 
     def extra_main(self, scope):
-        return (self.float_main(scope) if "floats" in self.features else []) + (self.text_main(scope) if "strings" in self.features else [])
+        lines = self.niches(scope) if "niches" in self.features else []
+        if "macros" in self.features:
+            lines += self.macros(scope)
+        if "cleanup" in self.features:
+            lines += self.cleanup(scope)
+        if "places" in self.features:
+            lines += self.places(scope, self.place_rng.choice(NARROW))
+        if "async" in self.features:
+            lines += self.suspensions(scope)
+        if "floats" in self.features:
+            lines += self.float_main(scope)
+        if "strings" in self.features:
+            lines += self.text_main(scope)
+        return lines
+
+    def niches(self, scope):
+        # Zero can stand for None in the inner Option. The outer one needs a distinct tag.
+        # Observe values across a call and a write, not the layout chosen by either compiler.
+        rng = self.niche_rng
+        ty = rng.choice(NARROW)
+        var, _, _ = rng.choice(scope.scalars)
+        nz = "std::num::NonZero" + ty.upper()
+        self.reg("niches", [
+            f"type Slot = Option<Option<{nz}>>;",
+            "#[inline(never)]",
+            "fn exchange(slot: &mut Slot, new: Slot) -> Slot { std::mem::replace(slot, new) }",
+            "#[inline(never)]",
+            "fn show_slot(slot: Slot) {",
+            "    match slot {",
+            '        None => println!("slot empty"),',
+            '        Some(None) => println!("slot zero"),',
+            '        Some(Some(v)) => println!("slot {}", v.get()),',
+            "    }",
+            "}",
+        ])
+        values = ["None", *(f"Some({nz}::new({v}))" for v in ("0", f"{ty}::MAX", f"{ty}::MIN", f"{var} as {ty}"))]
+        rng.shuffle(values)
+        return ["{", "    let mut slot: Slot = None;",
+                *(f"    show_slot(exchange(&mut slot, {v}));" for v in values),
+                "    show_slot(slot.take());", "    show_slot(slot);", "}"]
+
+    def macros(self, scope):
+        # The caller and the expansion both bind `base`. Both the ident and the repeated
+        # expressions must see the caller's binding. Each expression is one operand of `*`.
+        rng = self.macro_rng
+        self.reg("macros", [
+            "macro_rules! weighted_sum {",
+            "    ($base:ident; $($term:expr),+) => {{",
+            "        let mut base = 1i64;",
+            "        let mut sum = 0i64;",
+            "        $(sum += base * $term; base += 1;)+",
+            "        sum + $base",
+            "    }};",
+            "}",
+        ])
+        var, _, _ = rng.choice(scope.scalars)
+        terms = [f"base {rng.choice(['+', '-'])} {rng.randint(1, 31)}" for _ in range(rng.randint(2, 6))]
+        return ["{", f"    let base = 8 + ({var} as i64 & 255);",
+                f"    let result = weighted_sum!(base; {', '.join(terms)});",
+                '    println!("weighted {} {}", base, result);', "}"]
 
     def extra_final(self, scope):
         return (self.float_final(scope) if "floats" in self.features else []) + (self.text_final(scope) if "strings" in self.features else [])

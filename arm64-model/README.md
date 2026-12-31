@@ -83,13 +83,12 @@ is a multiple of 16" as a premise, and the proofs in `antt/` have it
 taken from the convention of the system that starts the program: on Linux the
 kernel rounds the initial SP of a program down to a multiple of 16
 (`arch_align_stack` in the arm64 kernel, `STACK_ROUND` in `fs/binfmt_elf.c`), and
-the AAPCS64 asks for it at every call. That is the kernel's source as we read
-it; we have not run a program on a chip or under an emulator to see it, and for
-macOS we have not checked it at all. The ARM64 programs checked in `antt/` are
-compiled functions, entered by a call, and the repository has no ARM64 start
-code of its own, so nothing of ours sets SP before the first instruction of a
-theorem: the premise is about whoever calls. The
-frames that the compiler writes (`sub sp, sp, #n`, `stp x29, x30, [sp, #-16]!`,
+the AAPCS64 asks for it at every call. That Linux claim rests on the kernel source.
+We have not tested Linux entry alignment on a chip or under an emulator here.
+On macOS, [a native entry probe](darwin/probes/entry/README.md) observed
+16-byte alignment before the first frame in 16 launches on one Apple
+silicon Mac. The ARM64 functions checked in `antt/` still rely on their
+caller for alignment at entry. The frames that the compiler writes (`sub sp, sp, #n`, `stp x29, x30, [sp, #-16]!`,
 with `n` a multiple of 16) keep it, and the proofs of `main`, `sum`, `largest`
 and their mended forms show that for every store and load through SP.
 

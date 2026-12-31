@@ -1,0 +1,12 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from Rattle.core.specs.Text.Characters use characters_of };
+
+/// Wrong on purpose: it counts the bytes, so every accented character counts twice.
+#[total]
+pub fn character_count(text: &str) -> usize
+    ensures { result ≡ length (characters_of text.now) }
+{
+    text.len()
+}

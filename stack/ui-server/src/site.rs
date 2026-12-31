@@ -12,11 +12,12 @@
 //! page, a not-found page or a redirect has no file a static host could
 //! answer correctly, so it is an error that names the link. A page is
 //! written to a file beside it first and then moved into place, so a host
-//! never serves half a page.
+//! never serves half a page, also when two processes write the same one.
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use ui::head::render_document;
 use ui_state::router::{href, Location, Route};
 
@@ -138,14 +139,24 @@ impl Site {
     }
 }
 
-/// Write `bytes` to a new file at `path`. What an earlier run left there goes first. A link there goes
-/// itself and is not followed, and `create_new` opens nothing that is there.
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+/// Make a new file beside the page `path`. Two processes may write one page at the same moment, as the old
+/// and the new instance of a service do, so each has a file of its own: what is there is somebody else's,
+/// and `create_new` neither opens it nor follows a link. Only what is an hour old goes, for it is from a run
+/// that was killed.
+fn create_beside(path: &Path) -> io::Result<(fs::File, PathBuf)> {
+    for number in 0..1000 {
+        let name = if number == 0 { "html.partial".to_string() } else { format!("html.partial{number}") };
+        let beside = path.with_extension(name);
+        match fs::OpenOptions::new().write(true).create_new(true).open(&beside) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|new| (new, beside)),
+        }
+        let written = fs::symlink_metadata(&beside).and_then(|about| about.modified());
+        if written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > Duration::from_secs(3600))) {
+            let _ = fs::remove_file(&beside);
+        }
     }
-    fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(bytes)
+    Err(io::Error::other("too many unfinished files beside it"))
 }
 
 /// Make the folder of the page `path` in the site's folder `dir`. A link in the place of a folder below
@@ -169,7 +180,27 @@ fn make_folder(dir: &Path, path: &Path) -> io::Result<()> {
 fn put(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), SiteError> {
     let failed = |error: io::Error| SiteError::Write { path: path.to_path_buf(), error: error.to_string() };
     make_folder(dir, path).map_err(failed)?;
-    let partial = path.with_extension("html.partial");
-    write_new(&partial, bytes).map_err(failed)?;
-    fs::rename(&partial, path).map_err(failed)
+    let (mut new, beside) = create_beside(path).map_err(failed)?;
+    let written = new.write_all(bytes);
+    drop(new);
+    written.and_then(|()| fs::rename(&beside, path)).map_err(|error| {
+        // On a full disk it would hold the room that is left.
+        let _ = fs::remove_file(&beside);
+        failed(error)
+    })
 }
+
+impl std::fmt::Display for SiteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SiteError::BadLink => f.write_str("a route has no link that leads back to it"),
+            SiteError::BadSegment { link, segment } => write!(f, "{link}: the segment {segment} cannot be a folder name"),
+            SiteError::Query { .. } => f.write_str("a link with a query cannot be a file"),
+            SiteError::Redirect { link } => write!(f, "{link} redirects, which a file cannot do"),
+            SiteError::Status { link, status } => write!(f, "{link} has status {status}, not 200"),
+            SiteError::Write { path, error } => write!(f, "cannot write {}: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for SiteError {}

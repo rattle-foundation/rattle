@@ -1,0 +1,34 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "invoice": {
+   "invoice": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "total_cents"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`invoice`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "5997\n1000000000\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "5997\n1000000000\n"
+ },
+ "source": "8410dae8e3c0ada68fc75b7c1aea3696ef547a5535cad6c2c64d314ed6c68ed0"
+}

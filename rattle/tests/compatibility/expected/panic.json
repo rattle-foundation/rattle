@@ -1,0 +1,42 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "panicprog": {
+   "panicprog": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`panicprog`"
+ ],
+ "proved_run": {
+  "status": -4,
+  "stderr": [
+   "panicked at target/prove/in/panicprog/src/main.rt:",
+   "index out of bounds: the len is 3 but the index is 6"
+  ],
+  "stdout": "before\n"
+ },
+ "run": {
+  "status": -4,
+  "stderr": [
+   "panicked at src/main.rt:",
+   "index out of bounds: the len is 3 but the index is 6"
+  ],
+  "stdout": "before\n"
+ },
+ "source": "1619299d24bbe21efe8dbf26c4ab604488e9e0dba227738fba8787bfc84750f3"
+}

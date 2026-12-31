@@ -238,6 +238,9 @@ fn resolve<R: Route>(path: &str) -> Option<R> {
     if rest.is_empty() {
         return R::from_segments(&[]);
     }
+    // `/a/` is `/a`, as in `http`'s router: a static host sends a visitor of
+    // `/a` to `/a/` when the page is `a/index.html`.
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
     let segments = rest.split('/').map(segment).collect::<Option<Vec<_>>>()?;
     let parts: Vec<_> = segments.iter().map(String::as_str).collect();
     R::from_segments(&parts)
@@ -444,3 +447,34 @@ impl<R: Route> History<R> {
         true
     }
 }
+
+impl std::fmt::Display for ParamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParamError::BadName => f.write_str("a parameter name is not valid"),
+            ParamError::Duplicate(_) => f.write_str("a parameter is given twice"),
+            ParamError::Query(_) => f.write_str("a query parameter cannot be read"),
+            ParamError::Fragment => f.write_str("the fragment cannot be read"),
+        }
+    }
+}
+
+impl std::error::Error for ParamError {}
+
+impl std::fmt::Display for PageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PageError { status, message } => write!(f, "page error {status}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for PageError {}
+
+impl std::fmt::Display for BadLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the page has no link that leads back to it")
+    }
+}
+
+impl std::error::Error for BadLink {}

@@ -1,0 +1,192 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for src/affine.rt: the power by windows, the inversion, the affine form and the way out of
+-- Montgomery form.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Affine ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.p256point.crate.needs as needs
+from RattleGenerated.Prelude use List
+from Rattle.p256point.crate.contracts use affine-P_MINUS_2-value
+from Rattle.p256point.crate.proofs.Field use cong-mul, mont-mul
+from Rattle.p256point.specs use P, R_inverse, el, value
+from native.Nat use mod-eq_of_lt, mod-lt
+from Rattle.p256point.crate.proofs.Certificate use p-prime
+from Rattle.p256point.crate.proofs.Primes use cancels, inverse
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.p256point.crate.contracts use affine-FE_ONE-value
+from RattleLanguage.Target use address_space
+from Rattle.p256point.crate.proofs.Windows use
+    all-digits, digit-read, fe-other, fe-read, fe-same, next-digit, no-digits-above, pow-one, product
+from Rattle.p256point.specs use fe_at
+from native.List use length, length-set, replicate, set
+from native.Nat use mod-mod, pow-zero
+from std.Logic use inl, inr, ◌⊎◌
+
+pub affine-times-returns {𝓁} : needs.affine-times-returns-goal {𝓁}
+affine-times-returns known =
+    let unit : (2 ^ 256 * R_inverse) % P ≡ 1 % P = refl in
+    mont-mul (value known.mul.result) (value known.args.a.limbs) (value known.args.b.limbs) P (2 ^ 256) R_inverse
+      unit known.mul.ensures.value
+
+pub affine-invert-returns {𝓁} : needs.affine-invert-returns-goal {𝓁}
+affine-invert-returns known =
+    let exponent : value (affine-P_MINUS_2-value {𝓁}) ≡ P - 2 = refl in
+    known.power.ensures.value ∙ ap (λ n. el known.args.z.limbs ^ n % P) exponent
+
+-- Out of Montgomery form: the product with 1.
+out : (r h m two ri : ℕ) → (two * ri) % m ≡ 1 % m → (r * two) % m ≡ (h * 1) % m → r < m → r ≡ h * ri % m
+out r h m two ri unit is below =
+    let one : r % m ≡ (r * 1) % m = ap (λ n. n % m) omega in
+    let in-two : (r * 1) % m ≡ (r * (two * ri)) % m = cong-mul r r 1 (two * ri) m refl (sym unit) in
+    let group : (r * (two * ri)) % m ≡ ((r * two) * ri) % m = ap (λ n. n % m) omega in
+    let use-is : ((r * two) * ri) % m ≡ ((h * 1) * ri) % m = cong-mul (r * two) (h * 1) ri ri m is refl in
+    let done : ((h * 1) * ri) % m ≡ h * ri % m = ap (λ n. n % m) omega in
+    sym (mod-eq_of_lt below) ∙ one ∙ in-two ∙ group ∙ use-is ∙ done
+
+pub affine-to_limbs-returns {𝓁} : needs.affine-to_limbs-returns-goal {𝓁}
+affine-to_limbs-returns known =
+    let unit : (2 ^ 256 * R_inverse) % P ≡ 1 % P = refl in
+    out (value known.mul.result) (value known.args.x.limbs) P (2 ^ 256) R_inverse unit known.mul.ensures.value
+      known.mul.ensures.bound
+
+-- ---- The power
+
+-- A field element is its own first power.
+own : (l : List ℕ) → el l ≡ el l ^ 1 % P
+own l = sym (mod-mod (value l * R_inverse) P) ∙ ap (λ n. n % P) (sym (pow-one (el l)))
+
+pub affine-power-loop-i-init {𝓁} : needs.affine-power-loop-i-init-goal {𝓁}
+unfolding replicate
+affine-power-loop-i-init known =
+    let z = el known.args.z.limbs in
+    let one : el (affine-FE_ONE-value {𝓁}).limbs ≡ 1 = refl in
+    let small : 1 % P ≡ 1 = refl in
+    (omega, omega, refl, λ j before.
+      let first : j ≡ 0 = omega before in
+      ap (λ n. fe_at (replicate 16 (affine-FE_ONE-value {𝓁})) n) first ∙ one ∙ sym small
+      ∙ ap (λ v. v % P) (sym (pow-zero z)) ∙ ap (λ n. z ^ n % P) (sym first))
+
+pub affine-power-loop-i-preserved {𝓁} : needs.affine-power-loop-i-preserved-goal {𝓁}
+affine-power-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let z = el known.args.z.limbs in
+    let i = known.loop-i.i in
+    let e = known.element-powers.value in
+    let new = known.times-powers.result in
+    let last : i - 1 < i = omega (inv.0) in
+    let left : el e.limbs ≡ z ^ (i - 1) % P =
+      sym (fe-read known.loop-i.powers (i - 1) e known.element-powers.is) ∙ inv.3 (i - 1) last in
+    let next : el new.limbs ≡ z ^ (i - 1 + 1) % P =
+      product (el new.limbs) (el e.limbs) z z (i - 1) 1 P known.times-powers.ensures.value left
+        (own known.args.z.limbs) in
+    let step : known.i.result ≡ i + 1 = omega (known.i.is) in
+    (omega (inv.0, step), omega (step, known.loop-i-test.is), length-set known.loop-i.powers i new ∙ inv.2,
+      λ j before.
+        let cases : (j < i) ⊎ (j ≡ i) = omega (before, step) in
+        elim cases [
+          inl lower ↦ fe-other known.loop-i.powers i j new lower ∙ inv.3 j lower
+        | inr here ↦
+            let exponent : i - 1 + 1 ≡ j = omega (here, inv.0) in
+            ap (λ n. fe_at (set known.loop-i.powers i new) n) here
+            ∙ fe-same known.loop-i.powers i new (omega (inv.2, known.loop-i-test.is))
+            ∙ next ∙ ap (λ n. z ^ n % P) exponent
+        ])
+
+pub affine-power-loop-window-init {𝓁} : needs.affine-power-loop-window-init-goal {𝓁}
+affine-power-loop-window-init known =
+    let z = el known.args.z.limbs in
+    let top : value known.args.e.now / 16 ^ 64 ≡ 0 =
+      no-digits-above known.args.e.now known.ranges.e-length known.ranges.e-items in
+    let one : el (affine-FE_ONE-value {𝓁}).limbs ≡ 1 = refl in
+    let small : 1 % P ≡ 1 = refl in
+    (omega, one ∙ sym small ∙ ap (λ v. v % P) (sym (pow-zero z)) ∙ ap (λ n. z ^ n % P) (sym top))
+
+pub affine-power-loop-window-preserved {𝓁} : needs.affine-power-loop-window-preserved-goal {𝓁}
+affine-power-loop-window-preserved known =
+    let inv = known.loop-window.invariant in
+    let z = el known.args.z.limbs in
+    let big = value known.args.e.now in
+    let w = known.window.result in
+    let old : known.loop-window.window ≡ suc w = omega (known.window.is, known.loop-window-test.is) in
+    let A = big / 16 ^ suc w in
+    let r0 : el known.loop-window.r.limbs ≡ z ^ A % P = inv.1 ∙ ap (λ n. z ^ (big / 16 ^ n) % P) old in
+    let r1 = product (el known.times-r.result.limbs) _ _ z A A P known.times-r.ensures.value r0 r0 in
+    let r2 = product (el known.times-r-2.result.limbs) _ _ z (A + A) (A + A) P known.times-r-2.ensures.value r1 r1 in
+    let r3 = product (el known.times-r-3.result.limbs) _ _ z (A + A + (A + A)) (A + A + (A + A)) P
+      known.times-r-3.ensures.value r2 r2 in
+    let B = A + A + (A + A) + (A + A + (A + A)) in
+    let r4 = product (el known.times-r-4.result.limbs) _ _ z B B P known.times-r-4.ensures.value r3 r3 in
+    let d = big / 16 ^ w % 16 in
+    let digit : known.digit.result ≡ d =
+      known.digit.is ∙ digit-read known.args.e.now w known.element-e.value known.ranges.e-length
+        known.ranges.e-items (omega (old, inv.0)) known.element-e.is in
+    let whole : B + B + d ≡ big / 16 ^ w = omega (next-digit big w) in
+    let table = known.loop-i.invariant in
+    ( omega (old, inv.0)
+    , elim known.if-digit-ne0.branch [
+        inl way ↦
+          let p = way.element-powers.value in
+          let below : d < known.loop-i.i = omega (table.1, known.loop-i-test.is) in
+          let looked : el p.limbs ≡ z ^ d % P =
+            let fits : known.digit.result % address_space known.target ≡ known.digit.result =
+              mod-eq_of_lt (omega (digit, below, table.2, table.1, known.wide_words.address_space)) in
+            sym (fe-read known.loop-i.powers (known.digit.result % address_space known.target) p way.element-powers.is)
+            ∙ ap (λ n. fe_at known.loop-i.powers n) (fits ∙ digit) ∙ table.3 d below in
+          ap (λ v. el v.limbs) way.r-is
+          ∙ product (el way.times-r-then-digit-ne0.result.limbs) _ _ z (B + B) d P way.times-r-then-digit-ne0.ensures.value r4 looked
+          ∙ ap (λ n. z ^ n % P) whole
+      | inr way ↦
+          let none : B + B ≡ big / 16 ^ w = omega (whole, digit, way.if-digit-ne0.is) in
+          ap (λ v. el v.limbs) way.r-is ∙ r4 ∙ ap (λ n. z ^ n % P) none
+      ])
+
+pub affine-power-returns {𝓁} : needs.affine-power-returns-goal {𝓁}
+affine-power-returns known =
+    let none : known.loop-window.window ≡ 0 = omega (known.loop-window-test.is) in
+    known.loop-window.invariant.1
+    ∙ ap (λ n. el known.args.z.limbs ^ n % P) (all-digits (value known.args.e.now) known.loop-window.window none)
+
+-- ---- The affine form
+
+pub affine-to_affine-returns-clause-x {𝓁} : needs.affine-to_affine-returns-clause-x-goal {𝓁}
+affine-to_affine-returns-clause-x known =
+    known.mul.ensures.value
+    ∙ ap (λ v. el known.args.point.now.x.limbs * v % P) known.invert-inverse.ensures.value
+
+pub affine-to_affine-returns-clause-y {𝓁} : needs.affine-to_affine-returns-clause-y-goal {𝓁}
+affine-to_affine-returns-clause-y known =
+    known.mul-2.ensures.value
+    ∙ ap (λ v. el known.args.point.now.y.limbs * v % P) known.invert-inverse.ensures.value
+
+-- ---- The inverse: p is prime (Certificate.antt), so z^(p-2) is 1/z (Fermat, Primes.antt).
+
+below : (l : List ℕ) → el l < P
+below l = mod-lt (value l * R_inverse) (omega (p-prime.0))
+
+pub affine-invert-returns-clause-inverse {𝓁} : needs.affine-invert-returns-clause-inverse-goal {𝓁}
+affine-invert-returns-clause-inverse known = λ positive.
+    let z = el known.args.z.limbs in
+    let exponent : value (affine-P_MINUS_2-value {𝓁}) ≡ P - 2 = refl in
+    let is : el known.power.result.limbs ≡ z ^ (P - 2) % P =
+      known.power.ensures.value ∙ ap (λ n. el known.args.z.limbs ^ n % P) exponent in
+    ap (λ v. v * z % P) is ∙ inverse P z p-prime positive (below known.args.z.limbs)
+
+pub affine-to_affine-returns-clause-x_over_z {𝓁} : needs.affine-to_affine-returns-clause-x_over_z-goal {𝓁}
+affine-to_affine-returns-clause-x_over_z known = λ positive.
+    let z = el known.args.point.now.z.limbs in
+    let x = el known.args.point.now.x.limbs in
+    ap (λ v. v * z % P) (known.mul.ensures.value)
+    ∙ cancels x (el known.invert-inverse.result.limbs) z P p-prime.0 (below known.args.point.now.x.limbs)
+      (ap (λ v. v % P) refl ∙ known.invert-inverse.ensures.inverse positive)
+
+pub affine-to_affine-returns-clause-y_over_z {𝓁} : needs.affine-to_affine-returns-clause-y_over_z-goal {𝓁}
+affine-to_affine-returns-clause-y_over_z known = λ positive.
+    let z = el known.args.point.now.z.limbs in
+    let y = el known.args.point.now.y.limbs in
+    ap (λ v. v * z % P) (known.mul-2.ensures.value)
+    ∙ cancels y (el known.invert-inverse.result.limbs) z P p-prime.0 (below known.args.point.now.y.limbs)
+      (ap (λ v. v % P) refl ∙ known.invert-inverse.ensures.inverse positive)

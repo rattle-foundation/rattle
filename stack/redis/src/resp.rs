@@ -115,11 +115,14 @@ pub enum Value {
 
 impl Value {
     /// The string of a simple string, bulk string or verbatim string, if it
-    /// is one and is valid UTF-8.
+    /// is one and is valid UTF-8. A verbatim string is given without its
+    /// format, so the text is the same as in RESP2.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::SimpleString(s) => Some(s),
-            Value::BulkString(Some(bytes)) | Value::VerbatimString(bytes) => std::str::from_utf8(bytes).ok(),
+            Value::BulkString(Some(bytes)) => std::str::from_utf8(bytes).ok(),
+            // The format is 3 bytes and a ':', such as `txt:`.
+            Value::VerbatimString(bytes) => std::str::from_utf8(bytes.get(3..)?.strip_prefix(b":")?).ok(),
             _ => None,
         }
     }
@@ -589,6 +592,11 @@ impl Parser {
             self.start = 0;
         }
         Ok(())
+    }
+
+    /// The type byte of the reply that is held and not yet whole, if any.
+    pub(crate) fn waiting_type(&self) -> Option<u8> {
+        self.buf.get(self.start).copied()
     }
 
     /// Whether bytes are held that no value has used yet.

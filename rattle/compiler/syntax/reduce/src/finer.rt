@@ -1,0 +1,424 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The changes inside items and statements: a field goes with its values, a parameter with its arguments,
+//! a function that is called once moves to its call, a variable that is used once gives way to its value,
+//! and an expression to one of its parts or to `Default::default()`.
+//!
+//! Nothing here knows types. Fields, functions and variables go by name alone, so two that share one change
+//! together. What no longer builds, CHECK turns down.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use syntax::{AnyNode, Form, Input, Nonterminal};
+
+use crate::{Edit, range, runs, with_comma};
+
+/// What stands for any value whose type has a default.
+pub const VALUE: &str = "Default::default()";
+/// What stands for any function's body.
+const BODY: &str = "{ todo!() }";
+
+/// The places in a file where a field or a parameter with one name is declared or given a value.
+#[derive(Default)]
+pub struct Names {
+    fields: BTreeMap<String, Vec<(usize, usize)>>,
+    /// By function and position, without `self`. A function in an impl is here twice, as `name` and as
+    /// `Type::name`, since each type may have its own `new`.
+    parameters: BTreeMap<(String, usize), Vec<(usize, usize)>>,
+    /// The arguments of each call by a path, as in `S::name(s, 1)`, where the first may stand for `self`.
+    path_arguments: BTreeMap<String, Vec<Vec<(usize, usize)>>>,
+    /// The functions that take `self`.
+    methods: BTreeSet<String>,
+    functions: BTreeMap<String, Vec<Function>>,
+    calls: BTreeMap<String, Vec<Call>>,
+    variables: Vec<Variable>,
+    /// Where a struct's literal has only a field's name, as in `S { x }`.
+    short_fields: BTreeSet<usize>,
+}
+
+struct Function {
+    whole: (usize, usize),
+    /// `self`, `&self` and so on, or nothing.
+    receiver: String,
+    patterns: Vec<String>,
+    /// Without its braces.
+    body: String,
+}
+
+/// One that is used once.
+struct Variable {
+    statement: (usize, usize),
+    used_at: usize,
+    name: String,
+    value: String,
+}
+
+struct Call {
+    whole: (usize, usize),
+    receiver: Option<String>,
+    arguments: Vec<String>,
+}
+
+impl Names {
+    /// The changes that remove a name everywhere at once, or put a function or a value in the place of its
+    /// only use.
+    pub fn edits(mut self, found: &mut Vec<Edit>) {
+        for (name, functions) in &self.functions {
+            if let [function] = &functions[..]
+                && let Some([call]) = self.calls.get(name).map(|calls| &calls[..])
+                && let Some(block) = function.at(call)
+            {
+                let (start, end) = function.whole;
+                found.push(Edit::new(vec![(start, end, String::new()), (call.whole.0, call.whole.1, block)]));
+            }
+        }
+        for Variable { statement, used_at, name, value } in self.variables {
+            // `S { x }` becomes `S { x: value }`.
+            let with = if self.short_fields.contains(&used_at) { format!("{name}: {value}") } else { value };
+            found.push(Edit::new(vec![
+                (statement.0, statement.1, String::new()),
+                (used_at, used_at + name.len(), with),
+            ]));
+        }
+        for (name, calls) in self.path_arguments {
+            let skipped = if self.methods.contains(&name) { 1 } else { 0 };
+            for call in calls {
+                for (index, place) in call.into_iter().skip(skipped).enumerate() {
+                    self.parameters.entry((name.clone(), index)).or_default().push(place);
+                }
+            }
+        }
+        for places in self.fields.into_values().chain(self.parameters.into_values()) {
+            found.push(Edit::new(places.into_iter().map(|(start, end)| (start, end, String::new())).collect()));
+        }
+    }
+
+    /// Finds the variables that are used once, among the statements of a block that ends at `end`.
+    pub fn add_variables(&mut self, statements: &[AnyNode<'_>], base: usize, end: usize, text: &str) {
+        for statement in statements {
+            // pattern, type?, value?, block?
+            let parts = elements(*statement);
+            if statement.form() != Form::LetStatement || parts.len() != 4 || parts[2].form() == Form::Absent {
+                continue;
+            }
+            let (start, after) = range(*statement, base);
+            let (from, to) = range(parts[0], base);
+            let name = text[from..to].trim_start_matches("mut ").trim();
+            if name.is_empty() || syntax::word_end(name.as_bytes(), 0) != name.len() {
+                continue;
+            }
+            if let [at] = words(&text[after..end], name)[..] {
+                let (from, to) = range(parts[2], base);
+                self.variables.push(Variable {
+                    statement: (start, after),
+                    used_at: after + at,
+                    name: name.to_string(),
+                    value: text[from..to].to_string(),
+                });
+            }
+        }
+    }
+
+    fn add_field(&mut self, name: AnyNode<'_>, whole: AnyNode<'_>, base: usize, text: &str) {
+        let (start, end) = range(name, base);
+        let (from, to) = range(whole, base);
+        self.fields.entry(text[start..end].to_string()).or_default().push((from, with_comma(to, text)));
+    }
+
+    /// Adds an item, if it is a function. `subject` is the type whose impl it is in.
+    fn add_function(&mut self, item: AnyNode<'_>, subject: Option<&str>, base: usize, text: &str) {
+        let written = |node: AnyNode<'_>| {
+            let (start, end) = range(node, base);
+            text[start..end].to_string()
+        };
+        // attributes, visibility?, .., and what it is
+        let Some(function) = elements(item).last().copied() else {
+            return;
+        };
+        // ABI?, name, generics, parameters, result?, predicates, clauses, body?
+        let parts = elements(function);
+        if function.form() != Form::Function || parts.len() != 8 {
+            return;
+        }
+        let name = match subject {
+            Some(subject) => format!("{subject}::{}", written(parts[1])),
+            None => written(parts[1]),
+        };
+        let mut parameters = elements(parts[3]);
+        // `self` alone is a parameter like any other to the parser.
+        let mut receiver = String::new();
+        if let Some(first) = parameters.first().copied()
+            && !words(&written(first), "self").is_empty()
+        {
+            receiver = written(first);
+            parameters.remove(0);
+            self.methods.insert(name.clone());
+        }
+        self.add_list(&name, &parameters, base, text);
+        if parts[7].form() == Form::Absent {
+            return;
+        }
+        let mut patterns = Vec::new();
+        for parameter in parameters {
+            patterns.extend(elements(parameter).first().map(|it| written(*it)));
+        }
+        let body = written(parts[7]);
+        let body = body[1..body.len() - 1].to_string();
+        let found = Function { whole: range(item, base), receiver, patterns, body };
+        self.functions.entry(name).or_default().push(found);
+    }
+
+    fn add_call(
+        &mut self,
+        name: &str,
+        whole: (usize, usize),
+        receiver: Option<String>,
+        list: &[AnyNode<'_>],
+        base: usize,
+        text: &str,
+    ) {
+        if receiver.is_some() {
+            self.add_list(name, list, base, text);
+        } else {
+            let mut places = Vec::new();
+            for argument in list {
+                let (start, end) = range(*argument, base);
+                places.push((start, with_comma(end, text)));
+            }
+            self.path_arguments.entry(name.to_string()).or_default().push(places);
+        }
+        let mut arguments = Vec::new();
+        for argument in list {
+            let (start, end) = range(*argument, base);
+            arguments.push(text[start..end].to_string());
+        }
+        self.calls.entry(name.to_string()).or_default().push(Call { whole, receiver, arguments });
+    }
+
+    fn add_list(&mut self, function: &str, list: &[AnyNode<'_>], base: usize, text: &str) {
+        for (index, part) in list.iter().enumerate() {
+            let (start, end) = range(*part, base);
+            let place = (start, with_comma(end, text));
+            self.parameters.entry((function.to_string(), index)).or_default().push(place);
+        }
+    }
+}
+
+impl Function {
+    /// A block that does what the call does, with `this` for `self`.
+    fn at(&self, call: &Call) -> Option<String> {
+        if self.patterns.len() != call.arguments.len() || self.receiver.is_empty() != call.receiver.is_none() {
+            return None;
+        }
+        let mut out = String::from("{\n");
+        let mut body = self.body.clone();
+        if let Some(receiver) = &call.receiver {
+            let (binding, borrow) = match self.receiver.as_str() {
+                "self" => ("this", ""),
+                "mut self" => ("mut this", ""),
+                "&self" => ("this", "&"),
+                "&mut self" => ("this", "&mut "),
+                _ => return None,
+            };
+            out.push_str(&format!("let {binding} = {borrow}{receiver};\n"));
+            for at in words(&self.body, "self").into_iter().rev() {
+                body.replace_range(at..at + "self".len(), "this");
+            }
+        }
+        for (pattern, argument) in self.patterns.iter().zip(&call.arguments) {
+            out.push_str(&format!("let {pattern} = {argument};\n"));
+        }
+        out.push_str(body.trim());
+        out.push_str("\n}");
+        Some(out)
+    }
+}
+
+/// Adds what can change at one node.
+pub fn node(
+    node: AnyNode<'_>,
+    parts: &[AnyNode<'_>],
+    base: usize,
+    text: &str,
+    names: &mut Names,
+    found: &mut Vec<Edit>,
+) {
+    let (start, end) = range(node, base);
+    match node.form() {
+        // attributes, visibility?, `pin`?, name?, type
+        Form::Field if parts.len() == 5 && parts[3].form() != Form::Absent => {
+            names.add_field(parts[3], node, base, text);
+        }
+        // path, fields, and a base or `..`. A field without a value is only its name.
+        Form::StructLiteral | Form::StructPattern if parts.len() == 3 => {
+            for field in elements(parts[1]) {
+                let has_name = matches!(field.form(), Form::FieldValue | Form::FieldPattern);
+                let name = if has_name { elements(field).first().copied() } else { None };
+                names.add_field(name.unwrap_or(field), field, base, text);
+                if name.is_none() && node.form() == Form::StructLiteral {
+                    names.short_fields.insert(range(field, base).0);
+                }
+            }
+        }
+        Form::Item => names.add_function(node, None, base, text),
+        // generics, `!` or `?`?, type, type?, name?, predicates, items
+        Form::Impl if parts.len() == 7 => {
+            let subject = if parts[3].form() == Form::Absent { parts[2] } else { parts[3] };
+            let (from, to) = range(subject, base);
+            for item in elements(parts[6]) {
+                names.add_function(item, Some(last_name(&text[from..to])), base, text);
+            }
+        }
+        // ABI?, name, generics, parameters, result?, predicates, clauses, body?
+        Form::Function if parts.len() == 8 => {
+            if parts[7].form() != Form::Absent {
+                let (from, to) = range(parts[7], base);
+                found.push(Edit::one(from, to, BODY.to_string()));
+            }
+        }
+        Form::Call if parts.len() == 2 => {
+            let (from, to) = range(parts[0], base);
+            let path = &text[from..to];
+            let name = last_name(path);
+            names.add_call(name, (start, end), None, &elements(parts[1]), base, text);
+            if let Some((before, _)) = path.rsplit_once("::") {
+                let name = format!("{}::{name}", last_name(before));
+                names.add_call(&name, (start, end), None, &elements(parts[1]), base, text);
+            }
+        }
+        Form::MethodCall if parts.len() == 3 => {
+            let (from, to) = range(parts[1], base);
+            let receiver = range(parts[0], base);
+            let receiver = Some(text[receiver.0..receiver.1].to_string());
+            names.add_call(last_name(&text[from..to]), (start, end), receiver, &elements(parts[2]), base, text);
+        }
+        Form::List => {
+            let removable: Vec<(usize, usize)> = parts
+                .iter()
+                .filter(|it| it.form() == Form::Variant || is_outer_attribute(**it))
+                .map(|it| range(*it, base))
+                .collect();
+            runs(&removable, text, found);
+        }
+        Form::Block => names.add_variables(parts, base, end, text),
+        _ => {}
+    }
+
+    let Some(inner) = expressions(node.form(), parts) else {
+        return;
+    };
+    found.push(Edit::one(start, end, VALUE.to_string()));
+    for part in inner {
+        let (from, to) = range(part, base);
+        if from < to {
+            found.push(Edit::one(start, end, text[from..to].to_string()));
+        }
+    }
+}
+
+/// The expressions right below an expression, or `None` if a node with this form isn't one.
+fn expressions<'a>(form: Form, parts: &[AnyNode<'a>]) -> Option<Vec<AnyNode<'a>>> {
+    let mut inner = Vec::new();
+    match form {
+        Form::Unary | Form::Closure | Form::Borrow | Form::RawBorrow => inner.extend(parts.last().copied()),
+        Form::Binary if parts.len() == 3 => inner.extend([parts[0], parts[2]]),
+        Form::Cast | Form::FieldAccess | Form::Repeat | Form::Try | Form::Await => {
+            inner.extend(parts.first().copied());
+        }
+        Form::Index => inner.extend(parts.iter().copied()),
+        Form::Call if parts.len() == 2 => inner = elements(parts[1]),
+        Form::MethodCall if parts.len() == 3 => {
+            inner.push(parts[0]);
+            inner.extend(elements(parts[2]));
+        }
+        Form::StructLiteral if parts.len() == 3 => {
+            for field in elements(parts[1]) {
+                inner.extend(elements(field).last().copied());
+            }
+        }
+        Form::Tuple | Form::Array => inner.extend(parts.iter().copied()),
+        // Only a value in braces: other blocks lose their statements one by one.
+        Form::Block if parts.len() == 1 => match parts[0].form() {
+            Form::LetStatement | Form::ItemStatement | Form::Statement => return None,
+            _ => inner.push(parts[0]),
+        },
+        Form::Macro | Form::If | Form::Match => {}
+        _ => return None,
+    }
+    inner.retain(|it| it.form() != Form::Absent);
+    Some(inner)
+}
+
+pub fn elements<'a>(node: AnyNode<'a>) -> Vec<AnyNode<'a>> {
+    let list = node.children();
+    (0..list.len()).map(|index| list.element(index)).collect()
+}
+
+/// Whether it is an attribute of what follows it. The file's own, such as `#![dialect(Rust)]`, say how to
+/// read all of the file, so they stay.
+fn is_outer_attribute(node: AnyNode<'_>) -> bool {
+    // `!`?, name, value?, arguments
+    node.form() == Form::Attribute && elements(node).first().is_some_and(|it| it.form() == Form::Absent)
+}
+
+/// The name that a path or a method's segment ends in, without type arguments.
+fn last_name(path: &str) -> &str {
+    let mut last = "";
+    for part in path.split("::") {
+        let part = part.trim();
+        let end = syntax::word_end(part.as_bytes(), 0);
+        if end > 0 {
+            last = &part[..end];
+        }
+    }
+    last
+}
+
+/// Where a word stands in the text, also in a string.
+fn words(text: &str, word: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices(word) {
+        let end = at + word.len();
+        let starts = at == 0 || !syntax::is_word(bytes[at - 1]);
+        if starts && (end == bytes.len() || !syntax::is_word(bytes[end])) {
+            found.push(at);
+        }
+    }
+    found
+}
+
+/// Where the arguments of a macro are, if they are expressions with commas between them, as those of
+/// `println!` are. It is empty for any other macro.
+pub fn arguments(call: AnyNode<'_>, base: usize, text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let Some(last) = elements(call).last().copied() else {
+        return found;
+    };
+    // They are one token, with its brackets.
+    let (start, end) = range(last, base);
+    if end < start + 2 {
+        return found;
+    }
+    let (mut at, end) = (start + 1, end - 1);
+    loop {
+        at = end - text[at..end].trim_start().len();
+        if at == end {
+            return found;
+        }
+        let Ok(piece) = syntax::parse_piece(Nonterminal::Expression, Input::source(&text[at..end])) else {
+            return Vec::new();
+        };
+        let next = at + piece.end() as usize;
+        found.push((at, next));
+        let rest = text[next..end].trim_start();
+        if rest.is_empty() {
+            return found;
+        }
+        if next == at || !rest.starts_with(',') {
+            return Vec::new();
+        }
+        at = end - rest.len() + 1;
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "language",
+  "version": "0.1.0",
+  "crates": {
+    "language": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

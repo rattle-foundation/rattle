@@ -83,6 +83,9 @@ pub fn without_definitions(module: &Module) -> facade::Module
     for (from, item) in module.unfolded() {
         facade::unfold(&mut raw, raw_path(from), item.as_str());
     }
+    for (from, item) in module.unfolded_for_values() {
+        facade::unfold_for_values(&mut raw, raw_path(from), item.as_str());
+    }
     raw
 }
 

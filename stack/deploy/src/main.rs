@@ -12,8 +12,17 @@
 //! `ecs`, `iac-aws` and `kubernetes` take a fourth argument, a directory that
 //! the app writes to: an empty volume is mounted there.
 
+use std::io::Write;
 use deploy::{cloud_run, container_apps, ecs, eventbridge, fly, iac, kubernetes, oci_container, schedule, static_site};
 use deploy::{App, EventBridgeSchedule, Schedule};
+
+/// Writes the answer.
+fn answer(text: String) {
+    if let Err(error) = deploy::print(&text, &mut std::io::stdout().lock()) {
+        let _ = writeln!(std::io::stderr(), "deploy: {error}");
+        std::process::exit(1);
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,20 +37,20 @@ fn main() {
         let job = match job {
             Ok(job) => job,
             Err(e) => {
-                eprintln!("deploy: {e:?}");
+                let _ = writeln!(std::io::stderr(), "deploy: {e:?}");
                 std::process::exit(2);
             }
         };
-        print!("{}", schedule::cloud_scheduler_json(&job));
+        answer(schedule::cloud_scheduler_json(&job));
         return;
     }
     if let [host, name, cron, target, role] = args.as_slice()
         && host == "eventbridge"
     {
         match EventBridgeSchedule::new(name, cron, target, role) {
-            Ok(s) => print!("{}", eventbridge::schedule_json(&s)),
+            Ok(s) => answer(eventbridge::schedule_json(&s)),
             Err(e) => {
-                eprintln!("deploy: {e:?}");
+                let _ = writeln!(std::io::stderr(), "deploy: {e:?}");
                 std::process::exit(2);
             }
         }
@@ -51,10 +60,10 @@ fn main() {
         && host == "cloudfront"
     {
         let Some(template) = static_site::cloudfront_template(name) else {
-            eprintln!("deploy: the name of a site is 1 to 60 of a-z, 0-9 and -");
+            let _ = writeln!(std::io::stderr(), "deploy: the name of a site is 1 to 60 of a-z, 0-9 and -");
             std::process::exit(2);
         };
-        print!("{template}");
+        answer(template.to_string());
         return;
     }
     let (host, name, image, data) = match args.as_slice() {
@@ -63,18 +72,18 @@ fn main() {
             (host, name, image, Some(data))
         }
         _ => {
-            eprintln!("usage: deploy fly|cloud-run|container-apps|kubernetes|ecs|oci-container|iac-gcp|iac-aws|iac-azure|iac-oci NAME IMAGE");
-            eprintln!("       deploy cloud-scheduler NAME PROJECT CRON URL [SERVICE_ACCOUNT]");
-            eprintln!("       deploy eventbridge NAME CRON TARGET_ARN ROLE_ARN");
-            eprintln!("       deploy cloudfront NAME");
-            eprintln!("       deploy ecs|iac-aws|kubernetes NAME IMAGE DATA_DIR");
+            let _ = writeln!(std::io::stderr(), "usage: deploy fly|cloud-run|container-apps|kubernetes|ecs|oci-container|iac-gcp|iac-aws|iac-azure|iac-oci NAME IMAGE");
+            let _ = writeln!(std::io::stderr(), "       deploy cloud-scheduler NAME PROJECT CRON URL [SERVICE_ACCOUNT]");
+            let _ = writeln!(std::io::stderr(), "       deploy eventbridge NAME CRON TARGET_ARN ROLE_ARN");
+            let _ = writeln!(std::io::stderr(), "       deploy cloudfront NAME");
+            let _ = writeln!(std::io::stderr(), "       deploy ecs|iac-aws|kubernetes NAME IMAGE DATA_DIR");
             std::process::exit(2);
         }
     };
     let app = match App::new(name, image) {
         Ok(app) => app,
         Err(e) => {
-            eprintln!("deploy: {e:?}");
+            let _ = writeln!(std::io::stderr(), "deploy: {e:?}");
             std::process::exit(2);
         }
     };
@@ -82,7 +91,7 @@ fn main() {
         None => app,
         Some(Ok(app)) => app,
         Some(Err(e)) => {
-            eprintln!("deploy: {e:?}");
+            let _ = writeln!(std::io::stderr(), "deploy: {e:?}");
             std::process::exit(2);
         }
     };
@@ -99,9 +108,9 @@ fn main() {
         "cloud-run" => cloud_run::service_yaml(&app),
         "kubernetes" => kubernetes::manifest_yaml(&app),
         _ => {
-            eprintln!("deploy: unknown host {host}");
+            let _ = writeln!(std::io::stderr(), "deploy: unknown host {host}");
             std::process::exit(2);
         }
     };
-    print!("{text}");
+    answer(text.to_string());
 }

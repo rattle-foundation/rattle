@@ -89,4 +89,6 @@ send-without_definitions = record {
   loop-from = λ now. loops.Counted now.from-iterator-initial now.from-iterator λ from-index. Unit;
   loop-from-2 =
       λ now. loops.Counted now.from-iterator-initial now.from-iterator λ from-2-index. Unit;
+  loop-from-3 =
+      λ now. loops.Counted now.from-iterator-initial now.from-iterator λ from-3-index. Unit;
 }

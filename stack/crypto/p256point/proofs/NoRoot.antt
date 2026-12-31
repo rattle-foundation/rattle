@@ -1,0 +1,242 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- x^3 - 3x + b has no root mod p: the curve has no point with y = 0 (none of order 2). The proof is by
+-- computation. A root t would be a root of x^p - x too (Fermat), and x^p is computed modulo the cubic; the two
+-- polynomials have no common factor, as the cofactors u and v show (Bezout: u (x^p - x) + v (x^3 - 3x + b) = 1).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∣◌
+from native.Nat use le_of_dvd, mod-eq_of_lt, mul-mod, pow-add, pow-suc, pow-zero
+from Rattle.p256point.crate.proofs.Certificate use p-prime
+from Rattle.p256point.crate.proofs.Poly use atom, lit, plus, times
+from Rattle.p256point.crate.proofs.Primes use fermat
+from Rattle.p256point.specs use P, curve_b, fadd, fmul, fsub, triple, twice
+from Rattle.p256point.crate.proofs.Terms use T, add, add-small, fsub-self, mul, mul-small, num, solve, sub, var
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub cubic : ℕ → ℕ
+cubic t = fadd (fsub (fmul (fmul t t) t) (triple t)) curve_b
+
+abbrev cubic-term : (point : List ℕ) → T point → T point
+cubic-term point t =
+    add point (sub point (mul point (mul point t t) t) (add point t (add point t t)))
+      (num point curve_b)
+
+-- c0 + c1 x + c2 x^2, the remainders mod the cubic.
+abbrev Remainder : Type 0
+Remainder = ℕ × ℕ × ℕ
+
+abbrev at : Remainder → ℕ → ℕ
+at r t = fadd (fadd r.0 (fmul r.1 t)) (fmul r.2 (fmul t t))
+
+abbrev triple-of : ℕ → ℕ → ℕ → Remainder
+triple-of a e c = (a, e, c)
+
+abbrev square : Remainder → Remainder
+square r =
+    triple-of (fsub (fmul r.0 r.0) (fmul (twice (fmul r.1 r.2)) curve_b))
+      (fsub (fadd (twice (fmul r.0 r.1)) (fmul 6 (fmul r.1 r.2))) (fmul (fmul r.2 r.2) curve_b))
+      (fadd (fadd (fmul r.1 r.1) (twice (fmul r.0 r.2))) (fmul 3 (fmul r.2 r.2)))
+
+abbrev shift : Remainder → Remainder
+shift r = triple-of (fsub 0 (fmul r.2 curve_b)) (fadd r.0 (fmul 3 r.2)) r.1
+
+abbrev at-term : (point : List ℕ) (a e c t : T point) → T point
+at-term point a e c t = add point (add point a (mul point e t)) (mul point c (mul point t t))
+
+square-ok : (a e c t : ℕ)
+    → cubic t ≡ 0
+    → fmul (at (triple-of a e c) t) (at (triple-of a e c) t) ≡ at (square (triple-of a e c)) t
+square-ok a e c t root =
+    let point : List ℕ = [ a, e, c, t ] in
+    let A = var point a [ 1, 0, 0, 0, 0, 0, 0, 0 ] omega in
+    let E = var point e [ 0, 1, 0, 0, 0, 0, 0, 0 ] omega in
+    let C = var point c [ 0, 0, 1, 0, 0, 0, 0, 0 ] omega in
+    let X = var point t [ 0, 0, 0, 1, 0, 0, 0, 0 ] omega in
+    let K = num point curve_b in
+    let first =
+      sub point (mul point A A) (mul point (add point (mul point E C) (mul point E C)) K) in
+    let second =
+      sub point
+        (add point (add point (mul point A E) (mul point A E))
+          (mul point (num point 6) (mul point E C)))
+        (mul point (mul point C C) K) in
+    let third =
+      add point (add point (mul point E E) (add point (mul point A C) (mul point A C)))
+        (mul point (num point 3) (mul point C C)) in
+    let here = at-term point A E C X in
+    solve point (mul point here here) (at-term point first second third X) (cubic-term point X)
+      (num point 0)
+      (plus
+        (times (lit 2) (times (atom [ 0, 1, 0, 0, 0, 0, 0, 0 ]) (atom [ 0, 0, 1, 0, 0, 0, 0, 0 ])))
+        (times (times (atom [ 0, 0, 1, 0, 0, 0, 0, 0 ]) (atom [ 0, 0, 1, 0, 0, 0, 0, 0 ]))
+          (atom [ 0, 0, 0, 1, 0, 0, 0, 0 ])))
+      (lit 0) root refl (mul-small (at (triple-of a e c) t) (at (triple-of a e c) t))
+      (add-small (fadd (square (triple-of a e c)).0 (fmul (square (triple-of a e c)).1 t))
+        (fmul (square (triple-of a e c)).2 (fmul t t)))
+      refl
+
+shift-ok :
+    (a e c t : ℕ) → cubic t ≡ 0 → fmul (at (triple-of a e c) t) t ≡ at (shift (triple-of a e c)) t
+shift-ok a e c t root =
+    let point : List ℕ = [ a, e, c, t ] in
+    let A = var point a [ 1, 0, 0, 0, 0, 0, 0, 0 ] omega in
+    let E = var point e [ 0, 1, 0, 0, 0, 0, 0, 0 ] omega in
+    let C = var point c [ 0, 0, 1, 0, 0, 0, 0, 0 ] omega in
+    let X = var point t [ 0, 0, 0, 1, 0, 0, 0, 0 ] omega in
+    let K = num point curve_b in
+    let first = sub point (num point 0) (mul point C K) in
+    let second = add point A (mul point (num point 3) C) in
+    solve point (mul point (at-term point A E C X) X) (at-term point first second E X)
+      (cubic-term point X) (num point 0) (atom [ 0, 0, 1, 0, 0, 0, 0, 0 ]) (lit 0) root refl
+      (mul-small (at (triple-of a e c) t) t)
+      (add-small (fadd (shift (triple-of a e c)).0 (fmul (shift (triple-of a e c)).1 t))
+        (fmul (shift (triple-of a e c)).2 (fmul t t)))
+      refl
+
+abbrev step : ℕ → Remainder → Remainder
+step zero r = r
+step (suc _) r = shift r
+
+abbrev next : ℕ → ℕ → ℕ
+next zero n = n + n
+next (suc _) n = suc (n + n)
+
+abbrev exponent : List ℕ → ℕ → ℕ
+exponent [] n = n
+exponent (bit ∷ rest) n = exponent rest (next bit n)
+
+abbrev remainder : List ℕ → Remainder → Remainder
+remainder [] r = r
+remainder (bit ∷ rest) r = remainder rest (step bit (square r))
+
+one-step : (t : ℕ)
+    → t < P
+    → cubic t ≡ 0
+    → (bit n : ℕ) (r : Remainder) → (t ^ n) % P ≡ at r t
+    → (t ^ next bit n) % P ≡ at (step bit (square r)) t
+one-step t small root bit n r is =
+    let doubled : (t ^ (n + n)) % P ≡ at (square r) t =
+      ap (λ v. v % P) (pow-add t n n)
+      ∙ mul-mod (t ^ n) (t ^ n) P
+      ∙ ap (λ v. v * v % P) is
+      ∙ square-ok r.0 r.1 r.2 t root in
+    go bit doubled
+  where
+    go : (b : ℕ)
+        → (t ^ (n + n)) % P ≡ at (square r) t
+        → (t ^ next b n) % P ≡ at (step b (square r)) t
+    go zero doubled = doubled
+    go (suc _) doubled =
+        let kept : t % P ≡ t = mod-eq_of_lt small in
+        ap (λ v. v % P) (pow-suc t (n + n))
+        ∙ mul-mod (t ^ (n + n)) t P
+        ∙ ap (λ v. v * (t % P) % P) doubled
+        ∙ ap (λ v. at (square r) t * v % P) kept
+        ∙ shift-ok (square r).0 (square r).1 (square r).2 t root
+
+all-steps : (t : ℕ)
+    → t < P
+    → cubic t ≡ 0
+    → (bits : List ℕ) (n : ℕ) (r : Remainder) → (t ^ n) % P ≡ at r t
+    → (t ^ exponent bits n) % P ≡ at (remainder bits r) t
+all-steps t small root [] n r is = is
+all-steps t small root (bit ∷ rest) n r is =
+    all-steps t small root rest (next bit n) (step bit (square r))
+      (one-step t small root bit n r is)
+
+fermat-again : (t e : ℕ) → 0 < t → t < P → e ≡ P → (t ^ e) % P ≡ t
+fermat-again t e positive small is =
+    let apart : P ∣ t → ⊥ = λ d. absurd (omega (le_of_dvd positive d, small)) in
+    let less : (P - 1) < P = omega in
+    let split : e ≡ suc (P - 1) = omega is in
+    let kept : t % P ≡ t = mod-eq_of_lt small in
+    let one : 1 * t ≡ t = omega in
+    ap (λ n. (t ^ n) % P) split
+    ∙ ap (λ v. v % P) (pow-suc t (P - 1))
+    ∙ mul-mod (t ^ (P - 1)) t P
+    ∙ ap (λ v. v * (t % P) % P) (fermat P t p-prime apart)
+    ∙ ap (λ v. 1 * v % P) kept
+    ∙ ap (λ v. v % P) one
+    ∙ kept
+
+abbrev bits-of-p : List ℕ
+bits-of-p = [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1 ]
+
+start : (t : ℕ) → (t ^ 0) % P ≡ at (triple-of 1 0 0) t
+start t =
+    let point : List ℕ = [ t ] in
+    let X = var point t [ 1, 0, 0, 0, 0, 0, 0, 0 ] omega in
+    let zero-power : (t ^ 0) % P ≡ 1 = ap (λ v. v % P) (pow-zero t) in
+    let one : 1 ≡ at (triple-of 1 0 0) t =
+      solve point (num point 1) (at-term point (num point 1) (num point 0) (num point 0) X)
+        (num point 0) (num point 0) (lit 0) (lit 0) refl refl omega
+        (add-small (fadd 1 (fmul 0 t)) (fmul 0 (fmul t t))) refl in
+    zero-power ∙ one
+
+-- The remainder of x^p, and the Bezout cofactors u and v with u (x^p - x) + v (x^3 - 3x + b) = 1.
+no-common-factor : (t : ℕ)
+    → t < P
+    → cubic t ≡ 0
+    → at
+        (triple-of 66434390973925144466073271287821796038003695194169110494110089305650096453661
+          12402202686218762177567235911775779164004716598278868847786114277539554646092
+          24678849118215552148312087830792888746041224110560601850711771001608500700145)
+        t
+      ≡ t
+    → ⊥
+no-common-factor t small root fixed =
+    let point : List ℕ = [ t ] in
+    let X = var point t [ 1, 0, 0, 0, 0, 0, 0, 0 ] omega in
+    let g =
+      at-term point
+        (num point 66434390973925144466073271287821796038003695194169110494110089305650096453661)
+        (num point 12402202686218762177567235911775779164004716598278868847786114277539554646092)
+        (num point 24678849118215552148312087830792888746041224110560601850711771001608500700145)
+        X in
+    let h = sub point g X in
+    let gone : h.0 ≡ 0 = ap (λ v. fsub v t) fixed ∙ fsub-self t small in
+    let one : 1 ≡ 0 =
+      solve point (num point 1) (num point 0) h (cubic-term point X)
+        (plus (lit 76626890310466861426869089647039036757962535851890885406097439786770458211455) (
+          times (atom [ 1, 0, 0, 0, 0, 0, 0, 0 ]) (
+            plus (lit 74462945259064871768191128030512052509059297803194871526163573358218695456204)
+              (times (atom [ 1, 0, 0, 0, 0, 0, 0, 0 ]) (
+                lit
+                  34768139465301476436978405170953382516735956999154666452188405812258086013549)))))
+        (plus (lit 107286402702237026811154678719514266289498743974321057492273529440068429825344) (
+          times (atom [ 1, 0, 0, 0, 0, 0, 0, 0 ])
+            (lit 6389611969556882025875921584714237703390037729321797349080302270353162149340)))
+        gone root omega omega refl in
+    omega one
+
+pub no-root : (t : ℕ) → t < P → cubic t ≡ 0 → ⊥
+no-root t small root = go t refl
+  where
+    go : (s : ℕ) → t ≡ s → ⊥
+    go zero is =
+        let at-zero : cubic 0 ≡ curve_b = refl in
+        absurd (omega (sym at-zero ∙ ap cubic (sym is) ∙ root))
+    go (suc s) is =
+        let positive : 0 < t = omega is in
+        let high = all-steps t small root bits-of-p 0 (triple-of 1 0 0) (start t) in
+        let whole : exponent bits-of-p 0 ≡ P = refl in
+        let g : Remainder =
+          triple-of 66434390973925144466073271287821796038003695194169110494110089305650096453661
+            12402202686218762177567235911775779164004716598278868847786114277539554646092
+            24678849118215552148312087830792888746041224110560601850711771001608500700145 in
+        let closed : remainder bits-of-p (triple-of 1 0 0) ≡ g = refl in
+        let fixed : at g t ≡ t =
+          sym (ap (λ r. at r t) closed)
+          ∙ sym high
+          ∙ fermat-again t (exponent bits-of-p 0) positive small whole in
+        no-common-factor t small root fixed

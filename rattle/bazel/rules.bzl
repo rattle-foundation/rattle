@@ -417,6 +417,12 @@ def _among(attributes, keys):
 
 def _with_tests(name, test_deps, unproved_tests, attributes):
     """Declares NAME.tests, and returns the crate's attributes with it."""
+
+    # As in Cargo, a crate may be named in `deps` and in `test_deps`. The tests' target takes it once.
+    deps = attributes["deps"]
+    if type(deps) == "list" and type(test_deps) == "list":
+        named = [native.package_relative_label(it) for it in deps]
+        test_deps = [it for it in test_deps if native.package_relative_label(it) not in named]
     own = _among(attributes, _ATTRIBUTES.keys() + ["testonly", "visibility"]) | {
         "deps": attributes["deps"] + test_deps,
         "keeps_tests": True,

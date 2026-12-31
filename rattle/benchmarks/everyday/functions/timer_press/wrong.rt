@@ -1,0 +1,36 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// What a stopwatch is doing.
+#[derive(Clone, Copy, Debug)]
+pub enum Timer {
+    /// Not counting.
+    Idle,
+    /// Counting up.
+    Running,
+    /// Counting up, held.
+    Paused,
+}
+
+/// Wrong on purpose: a long press keeps a held stopwatch held, where it should stop it.
+#[total]
+pub fn timer_press(state: Timer, long: bool) -> Timer
+    ensures start { state ≡ types.Idle → long ≡ false → result ≡ types.Running }
+    ensures clear { state ≡ types.Idle → long ≡ true → result ≡ types.Idle }
+    ensures hold { state ≡ types.Running → long ≡ false → result ≡ types.Paused }
+    ensures stop { state ≡ types.Running → long ≡ true → result ≡ types.Idle }
+    ensures again { state ≡ types.Paused → long ≡ false → result ≡ types.Running }
+    ensures reset { state ≡ types.Paused → long ≡ true → result ≡ types.Idle }
+{
+    if long {
+        return match state {
+            Timer::Paused => Timer::Paused,
+            _ => Timer::Idle,
+        };
+    }
+    match state {
+        Timer::Idle => Timer::Running,
+        Timer::Running => Timer::Paused,
+        Timer::Paused => Timer::Running,
+    }
+}

@@ -14,6 +14,8 @@ cache=${RATTLE_STEP_CACHE:?RATTLE_STEP_CACHE is not set}
 case $cache in
   ''|/|.|..|*/) echo "step_cache.sh: not a cache folder: $cache" >&2; exit 1;;
 esac
+# Bazel leaves what it keeps read-only, and a build with --spawn_strategy=local meets it here.
+[ ! -d "$cache" ] || [ -L "$cache" ] || chmod -R u+w -- "$cache" 2> /dev/null
 rm -rf -- "$cache" || { echo "step_cache.sh: the old cache could not be removed: $cache" >&2; exit 1; }
 mkdir -p -- "$cache" || exit 1
 trap 'rm -rf -- "$cache"' EXIT

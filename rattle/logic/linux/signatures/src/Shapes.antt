@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by the Open Rattle contributors, 2026.
 
 -- Each call's operands and answer, from the x86 model's table.
 
@@ -302,6 +303,8 @@ shapes = [
   ("sched_getattr",
       λ test.
         returns_number [ takes_u32, fills_items (next_u32 1) false, takes_u32 ] test (some 1)),
+  ("sched_setaffinity",
+      λ test. returns_number [ takes_u32, sends_items (previous_u32 1) ] test (some 1)),
   ("sched_getaffinity",
       λ test. returns_number [ takes_u32, fills_items (previous_u32 1) true ] test none),
   ("sched_rr_get_interval", λ test. returns_number [ takes_u32, fills_struct 16 ] test (some 1)),

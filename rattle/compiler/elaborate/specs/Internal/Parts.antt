@@ -10,7 +10,7 @@ from Rattle.elaborate.types use walk-task-Task as Task-variants
 abbrev pub part_of : Task → ℕ
 part_of (Task-variants.Branch _ _ _ _ _) = 1
 part_of (Task-variants.Condition _ _) = 1
-part_of (Task-variants.LetCondition _ _ _) = 1
+part_of (Task-variants.LetCondition _ _) = 1
 part_of (Task-variants.GoOnIf _ _ _) = 1
 part_of (Task-variants.ReturnValue _ _) = 1
 part_of (Task-variants.Return _ _) = 1
@@ -61,10 +61,10 @@ part_of (Task-variants.Place _ _) = 4
 part_of (Task-variants.PlaceForFields _ _) = 4
 part_of (Task-variants.Field _ _) = 4
 part_of (Task-variants.Deref _) = 4
-part_of (Task-variants.Index _ _ _ _) = 4
+part_of (Task-variants.Index _ _ _ _ _) = 4
 part_of (Task-variants.Element _ _) = 4
 part_of (Task-variants.CheckIndex _) = 4
-part_of (Task-variants.CheckRowsAgain _ _ _) = 4
+part_of (Task-variants.CheckRowsAgain _ _ _ _ _) = 4
 part_of (Task-variants.Thaw _ _) = 4
 part_of (Task-variants.Temporary _ _) = 4
 part_of (Task-variants.Holder _) = 4

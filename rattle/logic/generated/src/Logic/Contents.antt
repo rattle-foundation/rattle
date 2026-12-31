@@ -1,13 +1,15 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- A derived drop ends and panics just as dropping what it holds does.
+-- A derived drop ends and panics just as dropping what it holds does, and so does the derived `clone` of an
+-- `Option` or a pair just as cloning what it holds.
 
 mod Contents {𝓁} where
 from RattleDescriptions.Calls use panic
 from RattleDescriptions.Mode {𝓁} use Effects
 from RattleGenerated.Logic.Claims {𝓁} use AllOf, AnyOf
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleOwnership.References use RefValue
 from std.List use [], ◌∷◌
 from std.Logic use Lift, ◌⊎◌
 
@@ -26,6 +28,16 @@ ResultEnds _ ends (Err error) = ends error
 abbrev pub ResultPanics : {T E : Type 0} → (T → Effects) → (E → Effects) → Result T E → Type 𝓁
 ResultPanics allows _ (Ok value) = allows value panic
 ResultPanics _ allows (Err error) = allows error panic
+
+-- A guarantee of `clone`, which takes a reference, as one of the value that the reference has now.
+abbrev pub ByValue {κ} : {T : Type 0} {B : Type κ} → (RefValue T → B) → T → B
+ByValue guarantee value = guarantee (record { now = value })
+
+abbrev pub PairEnds : {A B : Type 0} → (A → Type 𝓁) → (B → Type 𝓁) → A × B → Type 𝓁
+PairEnds first second it = first it.0 × second it.1
+
+abbrev pub PairPanics : {A B : Type 0} → (A → Effects) → (B → Effects) → A × B → Type 𝓁
+PairPanics first second it = first it.0 panic ⊎ second it.1 panic
 
 abbrev pub EachEnds : {T : Type 0} → (T → Type 𝓁) → Type 𝓁
 EachEnds {T} ends = AllOf [ (value : T) → ends value ]

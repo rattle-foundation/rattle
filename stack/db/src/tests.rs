@@ -5,6 +5,7 @@
 
 use crate::engine::{self, Output, Tables};
 use crate::file::{self, MAGIC};
+use crate::lock_tests::reopened;
 use crate::parse::{self, MAX_DEPTH};
 use crate::store::Database;
 use crate::value::Value;
@@ -37,7 +38,7 @@ fn run(tables: &mut Tables, sql: &str) -> Result<Output, String> {
 fn run_with(tables: &mut Tables, sql: &str, params: &[Value]) -> Result<Output, String> {
     let (statement, wanted) = parse::parse(sql)?;
     assert_eq!(wanted, params.len(), "{sql}");
-    engine::run(tables, &statement, params)
+    engine::run(tables, &statement, params).map_err(|e| e.to_string())
 }
 
 fn rows(tables: &mut Tables, sql: &str) -> Vec<Vec<Value>> {
@@ -91,6 +92,21 @@ fn every_statement_of_the_subset_runs() {
 fn keywords_and_names_are_case_insensitive_and_a_semicolon_may_end_it() {
     let mut t = shop();
     assert_eq!(rows(&mut t, "select NAME from ITEM where Id = 1;"), vec![vec![text("tea")]]);
+}
+
+/// Where PostgreSQL's lexer ends it (`comment` in its `scan.l`), so that one text means the same to both.
+#[test]
+fn a_comment_ends_at_a_line_feed_or_a_carriage_return() {
+    let mut t = shop();
+    for end in ["\n", "\r", "\r\n"] {
+        let sql = format!("SELECT id FROM item --the dear ones{end}WHERE price > 2");
+        assert_eq!(rows(&mut t, &sql), vec![vec![int(1)]], "{end:?}");
+    }
+    // Nothing else ends it.
+    for other in [" ", "\t", "\u{b}", "\u{c}", "\u{85}", "\u{2028}"] {
+        let sql = format!("SELECT id FROM item --all of them{other}WHERE price > 2");
+        assert_eq!(rows(&mut t, &sql).len(), 3, "{other:?}");
+    }
 }
 
 #[test]
@@ -157,8 +173,8 @@ fn a_statement_needs_exactly_as_many_parameters_as_it_has() {
     let mut db = Database::open(&path).unwrap();
     db.execute("CREATE TABLE a (x INTEGER)", &[]).unwrap();
     assert_eq!(parse::parse("SELECT x FROM a WHERE x = ? OR x = ?").unwrap().1, 2);
-    assert!(db.execute("INSERT INTO a VALUES (?)", &[]).unwrap_err().contains("1 parameters, 0 were given"));
-    assert!(db.execute("INSERT INTO a VALUES (?)", &[int(1), int(2)]).unwrap_err().contains("1 parameters, 2 were given"));
+    assert!(db.execute("INSERT INTO a VALUES (?)", &[]).unwrap_err().to_string().contains("1 parameters, 0 were given"));
+    assert!(db.execute("INSERT INTO a VALUES (?)", &[int(1), int(2)]).unwrap_err().to_string().contains("1 parameters, 2 were given"));
     assert!(db.execute("INSERT INTO a VALUES (1)", &[int(1)]).is_err());
     assert_eq!(db.execute("SELECT count(*) FROM a", &[]).unwrap().rows, vec![vec![int(0)]]);
     db.execute("INSERT INTO a VALUES (?)", &[int(7)]).unwrap();
@@ -197,7 +213,138 @@ fn a_repeated_primary_key_is_refused() {
     run(&mut t, "UPDATE item SET id = id + 10").unwrap();
     assert_eq!(rows(&mut t, "SELECT id FROM item ORDER BY id"), vec![vec![int(11)], vec![int(12)], vec![int(13)]]);
     // A primary key is never NULL.
-    assert!(run(&mut t, "INSERT INTO item (name) VALUES ('jam')").is_err());
+    // (leaving it out of the columns gives an id, so the NULL is written here)
+    assert!(run(&mut t, "INSERT INTO item (id, name) VALUES (NULL, 'jam')").is_err());
+    // The keys that a statement adds are looked for among the table's rows: with more than one of them the search is a
+    // bisection over the sorted keys, and a single one is compared with each row instead. Both must find a key that is
+    // taken, whether the table holds it or another row of the same statement does, and must take new keys that are not.
+    {
+        let mut t = shop();
+        let before = t.clone();
+        // Two new keys, one of which the table holds: the list of them is searched by bisection.
+        assert!(run(&mut t, "INSERT INTO item VALUES (9, 'jam', 1), (2, 'ham', 1)").unwrap_err().contains("column id: 2 is there already"));
+        // Two new keys that are the same, and the table holds neither.
+        assert!(run(&mut t, "INSERT INTO item VALUES (9, 'jam', 1), (9, 'ham', 1)").unwrap_err().contains("column id: 9 is there already"));
+        // The same new key three times: it is counted once, and is still refused.
+        assert!(run(&mut t, "INSERT INTO item VALUES (9, 'jam', 1), (9, 'ham', 1), (9, 'spam', 1)").unwrap_err().contains("column id: 9 is there already"));
+        assert_eq!(t, before, "a refused INSERT changed the table");
+        // Keys that are all new go in, in the order of the statement.
+        assert_eq!(run(&mut t, "INSERT INTO item VALUES (8, 'jam', 1), (9, 'ham', 1), (7, 'spam', 1)").unwrap().changed, 3);
+        let keys = vec![vec![int(1)], vec![int(2)], vec![int(3)], vec![int(7)], vec![int(8)], vec![int(9)]];
+        assert_eq!(rows(&mut t, "SELECT id FROM item ORDER BY id"), keys);
+        // Then one of those is there, and the statement goes in whole or not at all.
+        assert!(run(&mut t, "INSERT INTO item VALUES (6, 'a', 1), (7, 'b', 1)").unwrap_err().contains("column id: 7 is there already"));
+        assert_eq!(rows(&mut t, "SELECT id FROM item ORDER BY id"), keys);
+    }
+    // A primary key of text is found by its bytes too: the keys are sorted in the one order the whole crate uses.
+    {
+        let mut t = Tables::new();
+        run(&mut t, "CREATE TABLE w (k TEXT PRIMARY KEY, n INTEGER)").unwrap();
+        run(&mut t, "INSERT INTO w VALUES ('b', 1), ('d', 2)").unwrap();
+        let before = t.clone();
+        // New keys on either side of the ones that are there, and one of them is there.
+        assert!(run(&mut t, "INSERT INTO w VALUES ('a', 0), ('z', 0), ('d', 3)").unwrap_err().contains("column k: 'd' is there already"));
+        assert_eq!(t, before);
+        // 'B' comes before 'a' by its bytes, so it is another key.
+        assert_eq!(run(&mut t, "INSERT INTO w VALUES ('B', 3), ('c', 4)").unwrap().changed, 2);
+        assert_eq!(rows(&mut t, "SELECT k FROM w ORDER BY k"), vec![vec![text("B")], vec![text("b")], vec![text("c")], vec![text("d")]]);
+        // And one of those that just went in is refused now.
+        assert!(run(&mut t, "INSERT INTO w VALUES ('c', 5), ('e', 6)").unwrap_err().contains("column k: 'c' is there already"));
+    }
+}
+
+#[test]
+fn a_unique_column_takes_a_value_once_and_null_often() {
+    let mut t = Tables::new();
+    run(&mut t, "CREATE TABLE u (id INTEGER PRIMARY KEY, name TEXT UNIQUE, tag TEXT NOT NULL UNIQUE, unique INT)").unwrap();
+    run(&mut t, "INSERT INTO u VALUES (1, 'a', 'x', 0), (2, NULL, 'y', 0), (3, NULL, 'z', 0)").unwrap();
+    let before = t.clone();
+    for (sql, why) in [
+        ("INSERT INTO u VALUES (4, 'a', 'w', 0)", "column name: 'a' is there already"),
+        ("INSERT INTO u VALUES (4, 'b', 'x', 0)", "column tag: 'x' is there already"),
+        ("INSERT INTO u VALUES (4, 'b', 'w', 0), (5, 'b', 'v', 0)", "column name: 'b' is there already"),
+        ("UPDATE u SET name = 'a' WHERE id = 2", "column name: 'a' is there already"),
+        ("UPDATE u SET name = 'c'", "column name: 'c' is there already"),
+    ] {
+        assert_eq!(run(&mut t, sql).unwrap_err(), why, "{sql}");
+        assert_eq!(t, before);
+    }
+    // A value given up is free, and two rows may swap theirs.
+    run(&mut t, "UPDATE u SET name = NULL WHERE id = 1").unwrap();
+    run(&mut t, "UPDATE u SET name = 'a' WHERE id = 3").unwrap();
+    run(&mut t, "UPDATE u SET tag = tag || 'q'").unwrap();
+    run(&mut t, "UPDATE u SET id = 3 - id WHERE id < 3").unwrap();
+    assert_eq!(rows(&mut t, "SELECT count(*) FROM u"), vec![vec![int(3)]]);
+}
+
+#[test]
+fn a_unique_column_is_in_the_file_and_one_without_is_as_before() {
+    let flags = |sql: &str| {
+        let mut t = Tables::new();
+        run(&mut t, sql).unwrap();
+        let bytes = file::encode(&t);
+        assert_eq!(file::decode(&bytes).unwrap(), t);
+        assert!(bytes.starts_with(b"rattle-db 1\n"));
+        // One table, one column, no row: the flags are before the count of rows and the sum.
+        bytes[bytes.len() - 17]
+    };
+    assert_eq!(flags("CREATE TABLE a (x INTEGER)"), 0);
+    assert_eq!(flags("CREATE TABLE a (x INTEGER NOT NULL)"), 2);
+    assert_eq!(flags("CREATE TABLE a (x INTEGER PRIMARY KEY UNIQUE)"), 3);
+    assert_eq!(flags("CREATE TABLE a (x INTEGER UNIQUE)"), 4);
+    assert_eq!(flags("CREATE TABLE a (x TEXT UNIQUE NOT NULL)"), 6);
+    // A crafted file with a repeated value in such a column is refused.
+    let mut t = Tables::new();
+    run(&mut t, "CREATE TABLE a (x INTEGER)").unwrap();
+    run(&mut t, "INSERT INTO a VALUES (1), (1)").unwrap();
+    let mut body = file::encode(&t);
+    body.truncate(body.len() - 8);
+    let at = body.len() - 8 - 2 * 9 - 1;
+    assert_eq!(body[at], 0);
+    body[at] = 4;
+    assert!(file::decode(&resum(body.clone())).unwrap_err().contains("is there already"));
+    body[at] = 8;
+    assert!(file::decode(&resum(body)).unwrap_err().contains("unknown flags"));
+}
+
+#[test]
+fn an_insert_that_leaves_the_integer_key_out_gets_the_largest_id_plus_one() {
+    let mut t = Tables::new();
+    run(&mut t, "CREATE TABLE a (name TEXT, id INTEGER PRIMARY KEY)").unwrap();
+    let insert = |t: &mut Tables, sql: &str| run(t, sql).map(|out| (out.id, out.changed));
+    assert_eq!(insert(&mut t, "INSERT INTO a (name) VALUES ('a')"), Ok((Some(1), 1)));
+    assert_eq!(insert(&mut t, "INSERT INTO a (name) VALUES ('b'), ('c')"), Ok((Some(3), 2)));
+    assert_eq!(rows(&mut t, "SELECT id, name FROM a"), vec![vec![int(1), text("a")], vec![int(2), text("b")], vec![int(3), text("c")]]);
+    // Given by the program: no id is given by the database, and the next one follows it.
+    assert_eq!(insert(&mut t, "INSERT INTO a (id, name) VALUES (10, 'd')"), Ok((None, 1)));
+    assert_eq!(insert(&mut t, "INSERT INTO a VALUES ('e', 7)"), Ok((None, 1)));
+    assert_eq!(insert(&mut t, "INSERT INTO a (name) VALUES ('f')"), Ok((Some(11), 1)));
+    // The ids of deleted last rows are used again.
+    run(&mut t, "DELETE FROM a WHERE id > 7").unwrap();
+    assert_eq!(insert(&mut t, "INSERT INTO a (name) VALUES ('g')"), Ok((Some(8), 1)));
+    // NULL is not the same as leaving it out.
+    assert_eq!(insert(&mut t, "INSERT INTO a (id, name) VALUES (NULL, 'h')").unwrap_err(), "column id may not be NULL");
+    assert_eq!(insert(&mut t, "INSERT INTO a VALUES ('h', NULL)").unwrap_err(), "column id may not be NULL");
+    // Past the last integer there is no id, and the statement changes nothing.
+    run(&mut t, "UPDATE a SET id = 9223372036854775806 WHERE id = 8").unwrap();
+    let before = t.clone();
+    let error = insert(&mut t, "INSERT INTO a (name) VALUES ('i'), ('j')").unwrap_err();
+    assert!(error.contains("no next id"), "{error}");
+    assert_eq!(t, before);
+    assert_eq!(insert(&mut t, "INSERT INTO a (name) VALUES ('i')"), Ok((Some(i64::MAX), 1)));
+}
+
+#[test]
+fn only_an_integer_primary_key_gets_an_id_and_no_id_is_below_the_others() {
+    let mut t = Tables::new();
+    run(&mut t, "CREATE TABLE k (k TEXT PRIMARY KEY, v INTEGER)").unwrap();
+    assert_eq!(run(&mut t, "INSERT INTO k (v) VALUES (1)").unwrap_err(), "column k may not be NULL");
+    run(&mut t, "CREATE TABLE u (x INTEGER UNIQUE, v INTEGER)").unwrap();
+    assert_eq!(run(&mut t, "INSERT INTO u (v) VALUES (1)").unwrap().id, None);
+    assert_eq!(rows(&mut t, "SELECT x FROM u"), vec![vec![Value::Null]]);
+    run(&mut t, "CREATE TABLE n (id INTEGER PRIMARY KEY, v INTEGER)").unwrap();
+    run(&mut t, "INSERT INTO n VALUES (-5, 0)").unwrap();
+    assert_eq!(run(&mut t, "INSERT INTO n (v) VALUES (1)").unwrap().id, Some(-4));
 }
 
 #[test]
@@ -329,7 +476,7 @@ fn a_failed_statement_inside_a_transaction_keeps_the_earlier_ones() {
     db.execute("INSERT INTO a VALUES (1)", &[]).unwrap();
     assert!(db.execute("INSERT INTO a VALUES (2), (1)", &[]).is_err());
     db.execute("COMMIT", &[]).unwrap();
-    let mut again = Database::open(&path).unwrap();
+    let mut again = reopened(&path);
     assert_eq!(again.execute("SELECT x FROM a", &[]).unwrap().rows, vec![vec![int(1)]]);
 }
 
@@ -398,7 +545,7 @@ fn a_new_file_is_for_its_owner_alone_and_a_commit_keeps_the_permissions() {
 fn a_commit_does_not_write_through_a_link_at_the_partial_file() {
     let path = scratch("link");
     let other = path.with_file_name("other");
-    let partial = path.with_file_name("test.db.partial");
+    let partial = path.with_file_name("test.db.rattle-partial");
     fs::write(&other, b"not a database").unwrap();
     std::os::unix::fs::symlink(&other, &partial).unwrap();
     let mut db = Database::open(&path).unwrap();
@@ -415,13 +562,13 @@ fn a_commit_does_not_write_through_a_link_at_the_partial_file() {
 #[test]
 fn a_leftover_partial_file_is_replaced() {
     let path = scratch("leftover");
-    fs::write(path.with_file_name("test.db.partial"), b"half of it").unwrap();
+    fs::write(path.with_file_name("test.db.rattle-partial"), b"half of it").unwrap();
     let mut db = Database::open(&path).unwrap();
     db.execute("CREATE TABLE a (x INTEGER)", &[]).unwrap();
     #[cfg(unix)]
     assert_eq!(mode(&path) & 0o077, 0, "the permissions of the leftover stayed: {:o}", mode(&path));
-    assert!(!path.with_file_name("test.db.partial").exists());
-    assert_eq!(Database::open(&path).unwrap().execute("SELECT count(*) FROM a", &[]).unwrap().rows, vec![vec![int(0)]]);
+    assert!(!path.with_file_name("test.db.rattle-partial").exists());
+    assert_eq!(reopened(&path).execute("SELECT count(*) FROM a", &[]).unwrap().rows, vec![vec![int(0)]]);
 }
 
 #[test]
@@ -545,10 +692,10 @@ fn a_file_with_the_old_first_bytes_is_refused_with_its_reason_and_left_alone() {
     // On the disk: opening fails, names the file and the reason, and writes nothing.
     let path = scratch("old-bytes");
     fs::write(&path, &old).unwrap();
-    let refused = Database::open(&path).unwrap_err();
+    let refused = Database::open(&path).unwrap_err().to_string();
     assert!(refused.contains("test.db") && refused.contains("renamed"), "{refused}");
     assert_eq!(fs::read(&path).unwrap(), old, "the old file was changed");
-    assert!(!path.with_extension("db.partial").exists());
+    assert!(!path.with_extension("db.rattle-partial").exists());
 }
 
 #[test]
@@ -561,7 +708,7 @@ fn a_damaged_file_on_the_disk_is_refused_on_open() {
     let at = bytes.len() / 2;
     bytes[at] ^= 1;
     fs::write(&path, &bytes).unwrap();
-    assert!(Database::open(&path).unwrap_err().contains("damaged"));
+    assert!(Database::open(&path).unwrap_err().to_string().contains("damaged"));
 }
 
 #[test]
@@ -573,7 +720,7 @@ fn a_failed_commit_leaves_the_old_file_and_the_old_tables() {
     let old = fs::read(&path).unwrap();
     // A folder where the new file must be written makes the write fail.
     let mut partial = path.clone().into_os_string();
-    partial.push(".partial");
+    partial.push(".rattle-partial");
     fs::create_dir(&partial).unwrap();
     assert!(db.execute("INSERT INTO a VALUES (2)", &[]).is_err());
     assert_eq!(fs::read(&path).unwrap(), old);
@@ -586,7 +733,7 @@ fn a_failed_commit_leaves_the_old_file_and_the_old_tables() {
     assert_eq!(fs::read(&path).unwrap(), old);
     fs::remove_dir(&partial).unwrap();
     db.execute("COMMIT", &[]).unwrap();
-    let mut again = Database::open(&path).unwrap();
+    let mut again = reopened(&path);
     assert_eq!(again.execute("SELECT x FROM a ORDER BY x", &[]).unwrap().rows, vec![vec![int(1)], vec![int(3)]]);
 }
 
@@ -603,13 +750,93 @@ fn a_read_or_a_no_op_writes_nothing() {
     assert!(!path.exists(), "a statement that changed nothing wrote the file");
 }
 
+/// What the engine says about a statement is what the store acts on: a statement it says changed nothing must not
+/// have changed a table, and one it says changed something must have. Every statement of the subset is here.
+#[test]
+fn the_engine_says_whether_a_statement_left_the_tables_as_they_were() {
+    let mut t = shop();
+    // The statement, the answer it must give, and the rows it must report.
+    let said = |t: &mut Tables, sql: &str| {
+        let (statement, wanted) = parse::parse(sql).unwrap();
+        assert_eq!(wanted, 0, "{sql}");
+        let (output, changed) = engine::run_changed(t, &statement, &[]).unwrap();
+        (changed, output.changed)
+    };
+    // A statement that found nothing, or that put back what was there, says that nothing changed.
+    assert_eq!(said(&mut t, "DELETE FROM item WHERE id = 99"), (false, 0));
+    assert_eq!(said(&mut t, "UPDATE item SET price = price WHERE id = 1"), (false, 1));
+    assert_eq!(said(&mut t, "UPDATE item SET price = 4 WHERE id = 99"), (false, 0));
+    assert_eq!(said(&mut t, "CREATE TABLE IF NOT EXISTS item (id INTEGER)"), (false, 0));
+    assert_eq!(said(&mut t, "DROP TABLE IF EXISTS nothing"), (false, 0));
+    assert_eq!(said(&mut t, "SELECT count(*) FROM item"), (false, 0));
+    // And one that changed something says so.
+    assert_eq!(said(&mut t, "INSERT INTO item VALUES (9, 'jam', 1)"), (true, 1));
+    assert_eq!(said(&mut t, "UPDATE item SET price = 4 WHERE id = 1"), (true, 1));
+    assert_eq!(said(&mut t, "DELETE FROM item WHERE id = 9"), (true, 1));
+    assert_eq!(said(&mut t, "CREATE TABLE made (x INTEGER)"), (true, 0));
+    assert_eq!(said(&mut t, "DROP TABLE IF EXISTS made"), (true, 0));
+    assert_eq!(said(&mut t, "DROP TABLE IF EXISTS item"), (true, 0));
+}
+
+/// An INSERT that the caller built with no rows adds none: it changes nothing, copies no table, and refuses a column
+/// the table does not have all the same.
+#[test]
+fn an_insert_of_no_rows_changes_nothing() {
+    use crate::parse::Statement;
+    let mut t = shop();
+    let before = t.clone();
+    let empty = Statement::Insert { table: "item".into(), columns: None, rows: Vec::new() };
+    let out = engine::run(&mut t, &empty, &[]).unwrap();
+    assert_eq!(out.changed, 0);
+    assert_eq!(t, before, "an INSERT of no rows changed the table");
+    // A list of the columns it writes is checked as ever, and still no row goes in.
+    let named = Statement::Insert { table: "item".into(), columns: Some(vec!["name".into(), "id".into()]), rows: Vec::new() };
+    assert_eq!(engine::run(&mut t, &named, &[]).unwrap().changed, 0);
+    assert_eq!(t, before);
+    let same = Statement::Insert { table: "item".into(), columns: Some(vec!["id".into(), "id".into()]), rows: Vec::new() };
+    assert!(engine::run(&mut t, &same, &[]).unwrap_err().to_string().contains("a column is named twice"));
+    let missing = Statement::Insert { table: "item".into(), columns: Some(vec!["nope".into()]), rows: Vec::new() };
+    assert!(engine::run(&mut t, &missing, &[]).unwrap_err().to_string().contains("no column nope"));
+    assert!(engine::run(&mut t, &Statement::Insert { table: "nope".into(), columns: None, rows: Vec::new() }, &[]).unwrap_err().to_string().contains("no table nope"));
+    assert_eq!(t, before);
+}
+
+/// The store leans on the engine's answer, so a statement that left every value as it was must leave the file alone:
+/// an UPDATE that reads a row and writes it back, a DELETE that matches nothing, a table that is there already, and a
+/// DROP that finds nothing. A statement that does change a value is written.
+#[test]
+fn a_statement_that_leaves_every_value_as_it_was_writes_nothing() {
+    let path = scratch("same-values");
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE a (id INTEGER PRIMARY KEY, x INTEGER)", &[]).unwrap();
+    db.execute("INSERT INTO a VALUES (1, 1), (2, 2)", &[]).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(db.execute("UPDATE a SET x = x WHERE id = 1", &[]).unwrap().changed, 1);
+    assert_eq!(fs::read(&path).unwrap(), before, "an UPDATE that left the values as they were wrote the file");
+    assert_eq!(db.execute("UPDATE a SET x = ? WHERE id = 2", &[int(2)]).unwrap().changed, 1);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(db.execute("DELETE FROM a WHERE id = 3", &[]).unwrap().changed, 0);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    db.execute("DROP TABLE IF EXISTS nothing", &[]).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    db.execute("CREATE TABLE IF NOT EXISTS a (id INTEGER PRIMARY KEY, x INTEGER)", &[]).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    // The same file is there after they all ran, and it still holds what it held.
+    assert_eq!(reopened(&path).execute("SELECT sum(x) FROM a", &[]).unwrap().rows, vec![vec![int(3)]]);
+    // A statement that does change a value is written.
+    // More than one row, so that this is about a change and not about how many there are.
+    assert_eq!(db.execute("UPDATE a SET x = 5", &[]).unwrap().changed, 2);
+    assert_ne!(fs::read(&path).unwrap(), before, "an UPDATE that changed a value wrote nothing");
+    assert_eq!(reopened(&path).execute("SELECT sum(x) FROM a", &[]).unwrap().rows, vec![vec![int(10)]]);
+}
+
 /// A leftover that somebody else made and still holds open: what a commit writes must not reach it.
 #[cfg(unix)]
 #[test]
 fn a_commit_never_writes_into_a_leftover_that_is_held_open() {
     use std::io::Read;
     let path = scratch("held");
-    let partial = path.with_file_name("test.db.partial");
+    let partial = path.with_file_name("test.db.rattle-partial");
     fs::write(&partial, b"planted").unwrap();
     let mut held = fs::File::open(&partial).unwrap();
     Database::open(&path).unwrap().execute("CREATE TABLE a (x INTEGER)", &[]).unwrap();
@@ -651,7 +878,7 @@ fn a_commit_through_a_link_writes_the_file_behind_it() {
     db.execute("CREATE TABLE a (x INTEGER)", &[]).unwrap();
     db.execute("INSERT INTO a VALUES (1)", &[]).unwrap();
     assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), "the link was replaced");
-    let rows = Database::open(&target).unwrap().execute("SELECT x FROM a", &[]).unwrap().rows;
+    let rows = reopened(&target).execute("SELECT x FROM a", &[]).unwrap().rows;
     assert_eq!(rows, vec![vec![int(1)]]);
 }
 
@@ -686,5 +913,102 @@ fn a_link_that_the_system_refuses_to_follow_is_refused() {
     let guarded = fs::read_to_string("/proc/sys/fs/protected_symlinks").is_ok_and(|on| on.trim() == "1");
     if planted && guarded {
         assert!(Database::open(&link).is_err(), "another user's link was followed");
+    }
+}
+
+#[test]
+fn a_column_is_added_to_a_table_and_the_rows_there_have_null_in_it() {
+    let path = scratch("alter");
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE a (id INTEGER PRIMARY KEY)", &[]).unwrap();
+    db.execute("ALTER TABLE a ADD COLUMN must TEXT NOT NULL", &[]).unwrap();
+    db.execute("INSERT INTO a VALUES (1, 'x'), (2, 'y')", &[]).unwrap();
+    db.execute("BEGIN", &[]).unwrap();
+    db.execute("ALTER TABLE a ADD COLUMN gone INT", &[]).unwrap();
+    db.execute("ROLLBACK", &[]).unwrap();
+    db.execute("ALTER TABLE a ADD COLUMN mail TEXT UNIQUE", &[]).unwrap();
+    drop(db);
+    let mut db = Database::open(&path).unwrap();
+    let all = db.execute("SELECT * FROM a ORDER BY id", &[]).unwrap();
+    assert_eq!(all.columns, ["id", "must", "mail"]);
+    assert_eq!(all.rows, vec![vec![int(1), text("x"), Value::Null], vec![int(2), text("y"), Value::Null]]);
+    db.execute("UPDATE a SET mail = 'm' WHERE id = 1", &[]).unwrap();
+    for (sql, why) in [
+        ("UPDATE a SET mail = 'm' WHERE id = 2", "column mail: 'm' is there already"),
+        ("ALTER TABLE a ADD COLUMN n INTEGER NOT NULL", "column n can't be NOT NULL: the rows that are there have no value for it (add it without NOT NULL and fill it with UPDATE)"),
+        ("ALTER TABLE a ADD COLUMN n INTEGER PRIMARY KEY", "column n: a primary key can't be added to a table"),
+        ("ALTER TABLE a ADD COLUMN mail INTEGER", "column mail is named twice"),
+        ("ALTER TABLE b ADD COLUMN n INTEGER", "no table b"),
+        ("ALTER TABLE a ADD n INTEGER", "expected COLUMN"),
+    ] {
+        assert_eq!(db.execute(sql, &[]).unwrap_err().to_string(), why, "{sql}");
+    }
+    assert_eq!(db.execute("SELECT * FROM a", &[]).unwrap().columns, ["id", "must", "mail"]);
+}
+
+/// What a program may try on a table that has data, coming from another database: each refusal says what to do.
+#[test]
+fn a_change_of_a_table_that_is_not_read_says_what_to_do() {
+    let path = scratch("change");
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE a (id INTEGER PRIMARY KEY, name TEXT)", &[]).unwrap();
+    let only = "ALTER TABLE only adds a column: none is dropped, renamed or changed (db's README says how to do without)";
+    let written = "a constraint is written on a column: ADD COLUMN c TEXT UNIQUE adds one that has it";
+    let index = "there are no indexes to create or drop: a PRIMARY KEY or UNIQUE column, as CREATE TABLE or ADD COLUMN makes it, is looked up without one";
+    let default = "there is no DEFAULT: an UPDATE fills the rows that are there";
+    for (sql, why) in [
+        ("ALTER TABLE a DROP COLUMN name", only),
+        ("ALTER TABLE a RENAME COLUMN name TO n", only),
+        ("ALTER TABLE a RENAME TO b", only),
+        ("ALTER TABLE a ALTER COLUMN name TYPE INTEGER", only),
+        ("ALTER TABLE a ADD UNIQUE (name)", written),
+        ("ALTER TABLE a ADD CONSTRAINT u UNIQUE (name)", written),
+        ("CREATE INDEX i ON a (name)", index),
+        ("CREATE UNIQUE INDEX i ON a (name)", index),
+        ("DROP INDEX i", index),
+        ("ALTER TABLE a ADD COLUMN x TEXT DEFAULT 'y'", default),
+        ("CREATE TABLE b (x TEXT NOT NULL DEFAULT 'y')", default),
+    ] {
+        assert_eq!(db.execute(sql, &[]).unwrap_err().to_string(), why, "{sql}");
+    }
+}
+
+/// The way the README gives to drop or change a column, over a table with rows: all of it in one transaction.
+#[test]
+fn a_column_is_dropped_by_making_the_table_again_in_one_transaction() {
+    let path = scratch("remake");
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL)", &[]).unwrap();
+    db.execute("INSERT INTO users VALUES (1, 'a', 'n'), (7, 'b', 'm')", &[]).unwrap();
+    db.execute("BEGIN", &[]).unwrap();
+    let rows = db.execute("SELECT id, name FROM users", &[]).unwrap().rows;
+    db.execute("DROP TABLE users", &[]).unwrap();
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)", &[]).unwrap();
+    for row in &rows {
+        db.execute("INSERT INTO users VALUES (?, ?)", row).unwrap();
+    }
+    db.execute("COMMIT", &[]).unwrap();
+    drop(db);
+    let mut db = Database::open(&path).unwrap();
+    let all = db.execute("SELECT * FROM users", &[]).unwrap();
+    assert_eq!(all.columns, ["id", "name"]);
+    assert_eq!(all.rows, vec![vec![int(1), text("a")], vec![int(7), text("b")]]);
+    assert!(db.execute("SELECT note FROM users LIMIT 0", &[]).is_err());
+}
+
+/// As SQLite has it (`SELECT 1 WHERE -1` gives a row): every number but zero is true. NULL sorts first, then
+/// numbers, then text by its bytes, as SQLite's BINARY order.
+#[test]
+fn every_number_but_zero_is_true_and_sorting_orders_every_value() {
+    for (value, truth) in [(Value::Null, None), (int(0), Some(false)), (int(1), Some(true)), (int(-1), Some(true)), (int(i64::MIN), Some(true))] {
+        assert_eq!(value.truth(), Ok(truth), "{value:?}");
+    }
+    assert!(text("1").truth().is_err());
+    // In ascending order: each is below all that follow.
+    let order = [Value::Null, int(i64::MIN), int(-1), int(10), int(i64::MAX), text(""), text("10"), text("2"), text("Z"), text("a"), text("\u{e9}")];
+    for (i, a) in order.iter().enumerate() {
+        for (j, b) in order.iter().enumerate() {
+            assert_eq!(a.sort_cmp(b), i.cmp(&j), "{a:?} {b:?}");
+        }
     }
 }

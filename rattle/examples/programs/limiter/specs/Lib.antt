@@ -1,0 +1,25 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, cond, leb, ltb, ⊤, ◌≤◌
+from Rattle.limiter.types use LIMIT, WINDOW
+
+-- How many noted requests are in the window of seconds that begins at `start`.
+abbrev pub within : ℕ → List ℕ → ℕ
+within start [] = 0
+within start (t ∷ rest) = cond (leb start t) (cond (ltb t (start + WINDOW)) 1 0) 0 + within start rest
+
+-- No window of `WINDOW` seconds, wherever it begins, has more than `LIMIT` requests.
+abbrev pub Calm : List ℕ → Type 0
+Calm log = (start : ℕ) → within start log ≤ LIMIT
+
+-- How many of the requests are less than `WINDOW` seconds before `time`.
+abbrev pub recent : ℕ → List ℕ → ℕ
+recent time [] = 0
+recent time (t ∷ rest) = cond (ltb time (t + WINDOW)) 1 0 + recent time rest
+
+-- No noted request is later than `time`.
+abbrev pub Upto : ℕ → List ℕ → Type 0
+Upto time [] = ⊤
+Upto time (t ∷ rest) = (t ≤ time) × Upto time rest

@@ -1,0 +1,81 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "dungeon_crawl": {
+   "dungeon_crawl": [
+    "Fighter-impl-Drop-drop",
+    "Item-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Fighter-carrying",
+    "impl-Fighter-is_alive",
+    "impl-Fighter-new",
+    "impl-Fighter-pick_up",
+    "impl-Fighter-pick_up-string-0",
+    "impl-Fighter-pick_up-string-1",
+    "impl-Fighter-pick_up-string-2",
+    "impl-Fighter-pick_up-string-3",
+    "impl-Fighter-pick_up-string-4",
+    "impl-Fighter-pick_up-string-5",
+    "impl-Fighter-pick_up-string-6",
+    "impl-Fighter-strike",
+    "impl-Fighter-strike-string-0",
+    "impl-Fighter-strike-string-1",
+    "impl-Fighter-strike-string-2",
+    "impl-Fighter-strike-string-3",
+    "impl-Fighter-strike-string-4",
+    "impl-crate-fmt-Debug-for-Item-fmt",
+    "impl-crate-fmt-Debug-for-Item-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Item-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Item-fmt-string-2",
+    "impl-crate-fmt-Debug-for-Item-fmt-string-3",
+    "impl-crate-fmt-Debug-for-Item-fmt-string-4",
+    "impl-crate-fmt-Debug-for-Item-fmt-string-5",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-11",
+    "main-string-12",
+    "main-string-13",
+    "main-string-14",
+    "main-string-15",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`dungeon_crawl`"
+ ],
+ "proved_run": {
+  "status": -4,
+  "stderr": [
+   "panicked at target/prove/in/dungeon_crawl/src/main.rt:",
+   "attempt to subtract with overflow"
+  ],
+  "stdout": "Room 1: Goblin blocks the way!\n  Knight hits Goblin for 7 (5 left)\n  Goblin hits Knight for 3 (37 left)\n  Knight hits Goblin for 7 (0 left)\n  Found 7 gold\n  Level up! Armor: 3, bag: [Gold(7)]\nRoom 2: Skeleton blocks the way!\n  Knight hits Skeleton for 6 (10 left)\n  Skeleton hits Knight for 4 (33 left)\n  Knight hits Skeleton for 6 (4 left)\n  Skeleton hits Knight for 4 (29 left)\n  Knight hits Skeleton for 6 (0 left)\n  Equipped the rusty axe (+3 attack)\n  Level up! Armor: 4, bag: [Gold(7)]\nRoom 3: Orc blocks the way!\n  Knight hits Orc for 8 (16 left)\n  Orc hits Knight for 6 (23 left)\n  Knight hits Orc for 8 (8 left)\n  Orc hits Knight for 6 (17 left)\n  Knight hits Orc for 8 (0 left)\n  Drank a potion, health is now 32\n  Found 20 gold\n  Level up! Armor: 5, bag: [Gold(7), Gold(20)]\nRoom 4: Giant Slug blocks the way!\n  Knight hits Giant Slug for 11 (9 left)\n"
+ },
+ "run": {
+  "status": -4,
+  "stderr": [
+   "panicked at src/main.rt:",
+   "attempt to subtract with overflow"
+  ],
+  "stdout": "Room 1: Goblin blocks the way!\n  Knight hits Goblin for 7 (5 left)\n  Goblin hits Knight for 3 (37 left)\n  Knight hits Goblin for 7 (0 left)\n  Found 7 gold\n  Level up! Armor: 3, bag: [Gold(7)]\nRoom 2: Skeleton blocks the way!\n  Knight hits Skeleton for 6 (10 left)\n  Skeleton hits Knight for 4 (33 left)\n  Knight hits Skeleton for 6 (4 left)\n  Skeleton hits Knight for 4 (29 left)\n  Knight hits Skeleton for 6 (0 left)\n  Equipped the rusty axe (+3 attack)\n  Level up! Armor: 4, bag: [Gold(7)]\nRoom 3: Orc blocks the way!\n  Knight hits Orc for 8 (16 left)\n  Orc hits Knight for 6 (23 left)\n  Knight hits Orc for 8 (8 left)\n  Orc hits Knight for 6 (17 left)\n  Knight hits Orc for 8 (0 left)\n  Drank a potion, health is now 32\n  Found 20 gold\n  Level up! Armor: 5, bag: [Gold(7), Gold(20)]\nRoom 4: Giant Slug blocks the way!\n  Knight hits Giant Slug for 11 (9 left)\n"
+ },
+ "source": "b48a6c728011a34e9762624b1cf6547d388c581f1196c614d7a5aee253dea3d9"
+}

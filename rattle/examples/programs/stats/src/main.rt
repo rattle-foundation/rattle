@@ -1,0 +1,66 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The smallest and the largest of a list of readings, and their sum.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+/// What `summary` says of a list.
+#[derive(Clone, Copy)]
+pub struct Summary {
+    pub low: u32,
+    pub high: u32,
+    pub sum: u64,
+}
+
+/// `None` for an empty list. Else `low` and `high` are readings of the list that none goes below or above.
+#[total]
+pub fn summary(readings: &[u32]) -> Option<Summary>
+    requires { length readings.now ≤ 1_000 }
+    ensures none { result ≡ None → readings.now ≡ [] }
+    ensures some {
+        (s : types.Summary) → result ≡ Some s
+            → specs.Within s.low s.high readings.now × specs.Has s.low readings.now × specs.Has s.high readings.now
+    }
+    ensures total { (s : types.Summary) → result ≡ Some s → s.sum ≡ specs.sum readings.now }
+{
+    if readings.is_empty() {
+        return None;
+    }
+    let mut low = readings[0];
+    let mut high = readings[0];
+    let mut sum: u64 = 0;
+    for &reading in readings {
+        if reading < low {
+            low = reading;
+        }
+        if reading > high {
+            high = reading;
+        }
+        sum += reading as u64;
+    }
+    Some(Summary { low, high, sum })
+}
+
+#[unconfined]
+fn main() {
+    if let Some(s) = summary(&[21, 17, 30, 19]) {
+        println!("low {} high {} sum {}", s.low, s.high, s.sum);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summary;
+
+    #[test]
+    fn finds_low_high_and_sum() {
+        let s = summary(&[21, 17, 30, 19]).unwrap();
+        assert_eq!((s.low, s.high, s.sum), (17, 30, 87));
+    }
+
+    #[test]
+    fn has_no_summary_of_nothing() {
+        assert!(summary(&[]).is_none());
+    }
+}

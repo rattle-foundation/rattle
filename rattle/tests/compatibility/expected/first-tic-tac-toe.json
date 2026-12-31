@@ -1,0 +1,77 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "tic_tac_toe": {
+   "tic_tac_toe": [
+    "Game-impl-Drop-drop",
+    "LINES",
+    "LINES-constant-value",
+    "MoveError-impl-Drop-drop",
+    "Player-impl-Clone-clone",
+    "Player-impl-Clone-clone_in_bulk",
+    "Player-impl-LoosePartialEq-eq",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Game-new",
+    "impl-Game-play",
+    "impl-Game-print",
+    "impl-Game-print-closure-1",
+    "impl-Game-print-closure-1-FnMut",
+    "impl-Game-print-closure-1-FnMut-call_mut",
+    "impl-Game-print-string-0",
+    "impl-Game-print-string-1",
+    "impl-Game-print-string-2",
+    "impl-Game-print-string-3",
+    "impl-Game-print-string-4",
+    "impl-Game-print-string-5",
+    "impl-Game-winner",
+    "impl-Game-winner-closure-1",
+    "impl-Game-winner-closure-1-FnMut",
+    "impl-Game-winner-closure-1-FnMut-call_mut",
+    "impl-Game-winner-closure-2",
+    "impl-Game-winner-closure-2-FnMut",
+    "impl-Game-winner-closure-2-FnMut-call_mut",
+    "impl-Game-winner-closure-3",
+    "impl-Game-winner-closure-3-FnMut",
+    "impl-Game-winner-closure-3-FnMut-call_mut",
+    "impl-crate-fmt-Debug-for-MoveError-fmt",
+    "impl-crate-fmt-Debug-for-MoveError-fmt-string-0",
+    "impl-crate-fmt-Debug-for-MoveError-fmt-string-1",
+    "impl-crate-fmt-Debug-for-MoveError-fmt-string-2",
+    "impl-crate-fmt-Debug-for-MoveError-fmt-string-3",
+    "impl-crate-fmt-Debug-for-MoveError-fmt-string-4",
+    "impl-crate-fmt-Debug-for-Player-fmt",
+    "impl-crate-fmt-Debug-for-Player-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Player-fmt-string-1",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`tic_tac_toe`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "Game 1: [4, 1, 4, 0, 8, 9, 6, 3, 2]\nX already has 4\nThere is no square 9\n  X | O | X\n  O | X | .\n  X | . | O\nX wins!\n\nGame 2: [0, 4, 8, 1, 7, 6, 2, 5, 3]\n  X | O | X\n  X | O | O\n  O | X | X\nIt's a draw.\n\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "Game 1: [4, 1, 4, 0, 8, 9, 6, 3, 2]\nX already has 4\nThere is no square 9\n  X | O | X\n  O | X | .\n  X | . | O\nX wins!\n\nGame 2: [0, 4, 8, 1, 7, 6, 2, 5, 3]\n  X | O | X\n  X | O | O\n  O | X | X\nIt's a draw.\n\n"
+ },
+ "source": "ed12092f1f64fd08102c78c3dc6d46691d9e0f64496d222ae7a62a4ac353be87"
+}

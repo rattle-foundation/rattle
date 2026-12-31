@@ -1,0 +1,7 @@
+#[total]
+pub fn successor(n: u32) -> u32
+    requires { n < 1000 }
+    ensures { result ≡ n + 1 }
+{
+    n + 1
+}

@@ -280,3 +280,17 @@ fn visible_text(element: &Element) -> String {
     collect(element, &mut out);
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotFound(query) => write!(f, "nothing matches {query}"),
+            Error::Ambiguous(query, found) => write!(f, "{} elements match {query}", found.len()),
+            Error::Disabled(query) => write!(f, "{query} is disabled"),
+            Error::Runaway => f.write_str("the handlers send messages without end"),
+            Error::PatchesDiffer(_) => f.write_str("the patches do not give the view"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

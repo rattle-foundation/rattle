@@ -1,0 +1,23 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the verdict claims. This fails if `main` loses its limit.
+from RattleGenerated.Prelude use ThisTarget
+mod Guarantee ⦃this_target : ThisTarget⦄ where
+
+from Rattle.copying.contracts use main-guarantee
+from RattleGenerated.Prelude.Allowed use call_on, futexes, maps_pages, runs_out_of_heap, unmaps_pages, ◌∪◌
+from RattleGuarantees.Guarantee use AnyIo
+from std.Bool use true
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+its_claim {𝓁} : main-guarantee {𝓁} ≡ λ _. record {
+  always = AnyIo;
+  ensures = λ _ _. Unit {0};
+  may_panic = true;
+  total = none;
+  detaches = true;
+  limit = some (call_on {0} "write" 1 ∪ runs_out_of_heap ∪ maps_pages ∪ unmaps_pages ∪ futexes);
+}
+its_claim = refl

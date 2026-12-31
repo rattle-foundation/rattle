@@ -95,7 +95,7 @@ fn a_built_statement_deeper_than_the_parser_allows_is_refused() {
         // (Dropping so deep a tree recurses, and that is the caller's own.)
         std::mem::forget((insert, delete, select));
         for result in refused {
-            assert!(result.unwrap_err().contains("nests deeper"));
+            assert!(result.unwrap_err().to_string().contains("nests deeper"));
         }
     }
     let insert = Statement::Insert { table: "t".into(), columns: None, rows: vec![vec![nots(MAX_DEPTH)]] };
@@ -118,9 +118,9 @@ fn the_public_helpers_take_a_tree_of_any_depth() {
         aggregate::check_grouped(&Expr::Value(Value::Int(1)), std::slice::from_ref(&deep)),
     ];
     for result in refused {
-        assert!(result.unwrap_err().contains("nests deeper"));
+        assert!(result.unwrap_err().to_string().contains("nests deeper"));
     }
-    let table = crate::engine::Table { columns: Vec::new(), rows: Vec::new() };
+    let table = crate::engine::Table { columns: Vec::new(), rows: Vec::new(), index: Default::default() };
     let mut exprs = join::Exprs { picks: Vec::new(), filter: Some(deep), group: Vec::new(), having: None, order: Vec::new() };
     assert!(join::plain("t", None, &table, &mut exprs).unwrap_err().contains("nests deeper"));
     let tables = crate::engine::Tables::new();

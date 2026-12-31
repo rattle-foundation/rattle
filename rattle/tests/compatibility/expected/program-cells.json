@@ -1,0 +1,77 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "cells": {
+   "cells": [
+    "__default_allocator-HEAP",
+    "add",
+    "add_to_both",
+    "counted-Knot-impl-Drop-drop",
+    "counted-all_hold",
+    "counted-all_hold-closure-1",
+    "counted-all_hold-closure-1-FnOnce",
+    "counted-all_hold-closure-1-FnOnce-call_once",
+    "counted-all_hold-closure-2",
+    "counted-all_hold-closure-2-FnOnce",
+    "counted-all_hold-closure-2-FnOnce-call_once",
+    "counted-all_hold-promoted-0",
+    "counted-knotted",
+    "counted-observed",
+    "counted-shared",
+    "counted-shortened",
+    "counted-twice",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "lent-at_known_types",
+    "lent-by_a_bound",
+    "lent-impl-Shares-for-Lent-static-u8-share",
+    "lent-sends",
+    "lent-shares",
+    "main",
+    "moved_to_a_thread",
+    "moved_to_a_thread-closure-1",
+    "moved_to_a_thread-closure-1-FnOnce",
+    "moved_to_a_thread-closure-1-FnOnce-call_once",
+    "moved_to_a_thread-closure-2",
+    "moved_to_a_thread-closure-2-FnOnce",
+    "moved_to_a_thread-closure-2-FnOnce-call_once",
+    "nested",
+    "on_one_thread",
+    "token-Spread-inherited",
+    "token-by_a_supertrait",
+    "token-impl-Spread-for-Box-dyn-Shared-written",
+    "token-impl-Spread-for-Box-dyn-Unshared-written",
+    "token-impl-Spread-for-Local-written",
+    "token-impl-Spread-for-Session-B-Cell-u8-written",
+    "token-send_next",
+    "token-sent",
+    "under_a_lock",
+    "under_a_lock-closure-1",
+    "under_a_lock-closure-1-FnOnce",
+    "under_a_lock-closure-1-FnOnce-call_once",
+    "under_a_lock-closure-2",
+    "under_a_lock-closure-2-FnOnce",
+    "under_a_lock-closure-2-FnOnce-call_once"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`cells`"
+ ],
+ "proved_run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "3a6282d89d88aa319f9a394a57a5b64562f9ca27540adcbb1df50ceb5e8924e8"
+}

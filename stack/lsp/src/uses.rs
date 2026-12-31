@@ -153,9 +153,9 @@ pub fn rename(workspace: &mut Workspace, path: &Path, offset: usize, new: Option
 
 const STRAY: &str = "is not a file of the workspace: it is outside, or was reached by a link or by a name in other letters";
 
-/// A file's path from the workspace's folder, to show it.
+/// A file's path from the workspace's first folder, to show it. One in another folder is shown whole.
 fn inside<'a>(workspace: &Workspace, path: &'a Path) -> &'a Path {
-    path.strip_prefix(&workspace.root).unwrap_or(path)
+    path.strip_prefix(workspace.root()).unwrap_or(path)
 }
 
 /// "`x` is at src/lib.rt:3, REASON".
@@ -233,9 +233,13 @@ fn item(workspace: &mut Workspace, path: &Path, offset: usize, name: &str, new: 
         more => return Err(format!("`{name}` is declared in {} places, and it is not clear which one is meant", more.len())),
     };
     let home = workspace.source(&target.path).ok_or("the file can't be read")?;
-    let Some(decl) = home.decls.iter().find(|d| d.at == target.at) else {
+    let decl = home.decls.iter().find(|d| d.at == target.at);
+    let Some(decl) = decl.filter(|d| !d.elsewhere) else {
         return Err(format!("`{name}` is a module with a file of its own, which would need a new name too"));
     };
+    if decl.what == What::Mod && home.decls.iter().any(|d| d.elsewhere && decl.whole.contains(&d.at.start)) {
+        return Err(format!("`{name}` is around a module with a file of its own, whose folder would need a new name too"));
+    }
     let refuse = |workspace: &Workspace, path: &Path, source: &Source, at: usize, why: &str| {
         Err(unsure(workspace, path, source, at, name, why))
     };
@@ -243,8 +247,14 @@ fn item(workspace: &mut Workspace, path: &Path, offset: usize, name: &str, new: 
         return refuse(workspace, &target.path, &home, decl.at.start, "it belongs to a trait, whose other places are not known here");
     }
     let near = workspace.crate_of(&target.path);
-    let folder = if is_public(&target) { workspace.root.clone() } else { workspace.crate_folder(&target.path) };
-    let files = workspace.all_with(&folder, is_source, &|text| text.contains(name)).map_err(|e| missed(workspace, name, &e))?;
+    let folders = if is_public(&target) { workspace.folders.clone() } else { vec![workspace.crate_folder(&target.path)] };
+    let mut files = Vec::new();
+    for folder in &folders {
+        files.extend(workspace.all_with(folder, is_source, &|text| text.contains(name)).map_err(|e| missed(workspace, name, &e))?);
+    }
+    // One folder can lie in another.
+    files.sort();
+    files.dedup();
     let mut finder = Finder { workspace, name: name.to_owned(), near: HashMap::new(), far: None };
     let mut edits: Edits = Vec::new();
     for file in files {

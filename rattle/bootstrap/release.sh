@@ -68,6 +68,10 @@ case $said in
   *"(commit $commit, target "*) ;;
   *) fail "the compiler is not one that was built from commit $commit. It says: $said" ;;
 esac
+# `build_image dev-image` in steps.sh leaves this text in every compiler that is linked with it.
+marked=0
+grep -qF "AnTT's development image" "$compiler" || marked=$?
+[ "$marked" = 1 ] || fail "$compiler has AnTT's development image, or cannot be read. A release needs the compiler of ./bootstrap.sh"
 patch="with no patch"
 [ -z "${COMMIT:-}" ] || patch="as the variable COMMIT named it: whether the tree had changes that are not committed was not checked"
 [ -z "$dll" ] || dll=$(realpath "$dll")

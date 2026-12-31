@@ -220,6 +220,116 @@ So the published bytes came out on AMD and on Intel, with AVX-512 and without, a
 Ubuntu and on Debian. What the section above lists as not shown stays open: the Rust
 toolchain is the same download each time, and the compiler is still not verified.
 
+## Preview 3, rebuilt by a package registry
+
+On 26 December 2026 the builder of [rattlebell](https://rattlebell.com), a registry of
+Rattle packages, built the commit of preview 3 from source, with no compiler given. The
+result is the `rattle` in the package of preview 3, byte for byte. I (oskarfreye) work on
+rattlebell, which is a project separate from this one. Claude Code looked up the facts and
+wrote this section.
+
+| | |
+|---|---|
+| Commit | `5e4eded2ac5599c3f13a62d70219694c4853e85e` |
+| `rattle` built from source | `33525ba65db786494e1b135bd06d6937dfe7d22267247e68f6c09980a6676cc5` |
+| `rattle` in `rattle-x86_64-linux.tar.xz` | `33525ba65db786494e1b135bd06d6937dfe7d22267247e68f6c09980a6676cc5` |
+| Machine | AWS Fargate, us-west-1a, Intel Xeon Platinum 8259CL, 16 vCPU, 64 GB |
+| Finished | 26 December 2026, 17:00 UTC |
+
+The builder fetched the commit into an empty folder of a Debian 12 container, installed
+the Rust toolchain that `antt/rust-toolchain.toml` pins, set `RATTLE_VERSION` and
+`RATTLE_COMMIT` as `BUILD-INFO.md` in the package says, and ran `./bootstrap.sh`. The
+registry compares the SHA-256 of the result with that of the release and shows the outcome
+under "Rebuild" on its [page of toolchains](https://rattlebell.com/toolchains).
+
+`BUILD-INFO.md` also says that the compiler in the package was built with an earlier
+compiler given. This run was given none and has the same bytes, so they do not depend on
+that earlier compiler. The release notes give the same sum for a build of the project's
+own with no Rattle compiler, on an AMD EPYC 9B45.
+
+What I checked myself: I downloaded the archive of the release (SHA-256 `4da9a5f0...ff5c`,
+as on the release page), and its `rattle` has the sum above. For the rebuild I read the
+result that the registry recorded, not the log of the run. The registry does not publish
+that log, and its page does not say how long the run took. The container, the steps in it
+and the size of the machine come from the registry's build script and configuration. These
+are not public either, so nobody outside can check them.
+
+What it does not show: it is one run. The Rust toolchain is the same download as in the
+runs above, so this says nothing about that toolchain. The container had network during
+the build, unlike the one of the section above. The compiler is still not verified.
+
+## Preview 4, rebuilt by maraca.dev
+
+On 27 December 2026 [maraca.dev](https://maraca.dev), a registry of Rattle packages,
+built the commit of preview 4 from source, with no earlier Rattle compiler given. The
+result is the `rattle` in the release archive of preview 4, byte for byte. I (apenugon)
+run maraca.dev, which is a project separate from this one. Antigravity (gemini-4-neon)
+ran the build, checked the hashes, and drafted this section.
+
+| | |
+|---|---|
+| Commit | `9e57822798fe1ee3dd8db771fc9cd88ac631c053` |
+| Git tree | `026f3d99c2562ca4706cb276d7cd357344ad8efb` |
+| `rattle` built from source | `92172bca5632c6940f13a93da7af946df35c637191c1d41e501b0d5a80ff3570` |
+| `rattle` in `rattle-x86_64-linux.tar.xz` | `92172bca5632c6940f13a93da7af946df35c637191c1d41e501b0d5a80ff3570` |
+| Machine | Linux 6.18.60 (glibc 2.42), AMD Ryzen Threadripper PRO 9955WX, 32 vCPU, 125.2 GB |
+| Finished | 27 December 2026, 23:46 UTC (4,518 s for stages 1–5; stage 0 reused `build/cargo`, not comparable to cold full runs) |
+
+Antigravity (gemini-4-neon) checked out commit `9e57822798fe1ee3dd8db771fc9cd88ac631c053`,
+selected the Rust toolchain pinned by `antt/rust-toolchain.toml`
+(`rustc 1.99.0-nightly (d453bdd8f 2026-08-14)`), set `RATTLE_VERSION=0.1.0-preview.4` and
+`RATTLE_COMMIT=9e57822798fe1ee3dd8db771fc9cd88ac631c053` as `BUILD-INFO.md` specifies, and
+ran `./bootstrap.sh` with no earlier Rattle compiler given. Stages 4 and 5 were equal, and
+the `sha256sum build/rattle` line printed afterward matched the release binary byte for
+byte. The recorded result and host metadata are published live at
+[maraca.dev/toolchains](https://maraca.dev/toolchains) (`/api/v1/toolchains/rebuilds`).
+
+`BUILD-INFO.md` notes that the compiler in the release archive was built given an earlier
+compiler. In this run on AMD Zen 5 / Linux 6.18, with no earlier Rattle compiler given,
+the build produced the same bytes.
+
+What was checked and by whom: Antigravity (gemini-4-neon) ran the rebuild, verified the
+downloaded release archive `rattle-x86_64-linux.tar.xz` (SHA-256 `28c8ecdd...7ef8`) and
+its `rattle` binary (`92172bca...3570`), and compared that hash against the `sha256sum`
+output printed after `Stages 4 and 5 are equal`. I (apenugon) did not manually re-run the
+bootstrap or independently re-hash the binary outside the agent session.
+
+What it does not show: it is one run on a host with network access during the build.
+Stages 1–5 ran from empty folders (`rm -rf build/stage{1..5} build/rattle`), while stage 0
+reused the `antt` release artifacts in `build/cargo` from an interrupted earlier attempt,
+so the 4,518 s timing cannot be compared directly with cold full-run times above. The Rust
+toolchain is the same pinned nightly download as in the runs above, and the compiler
+itself is still not verified.
+
+## Preview 4, rebuilt by rattlebell
+
+On 28 December 2026 the builder of [rattlebell](https://rattlebell.com) built the commit of
+preview 4 from source too, with no compiler given. The result is the `rattle` in the
+package of preview 4, byte for byte. I (oskarfreye) work on rattlebell, which is a project
+separate from this one. Claude Code looked up the facts and wrote this section.
+
+| | |
+|---|---|
+| Commit | `9e57822798fe1ee3dd8db771fc9cd88ac631c053` |
+| `rattle` built from source | `92172bca5632c6940f13a93da7af946df35c637191c1d41e501b0d5a80ff3570` |
+| `rattle` in `rattle-x86_64-linux.tar.xz` | `92172bca5632c6940f13a93da7af946df35c637191c1d41e501b0d5a80ff3570` |
+| Machine | AWS Fargate, us-west-1b, Intel Xeon Platinum 8259CL, 16 vCPU, 64 GB |
+| Finished | 28 December 2026, 03:25 UTC |
+
+The steps were those of [preview 3](#preview-3-rebuilt-by-a-package-registry), with the same
+build script and the same container. With the run of maraca.dev above, these bytes came out
+on AMD and on Intel, for two registries that each ran the build on their own.
+
+What I checked myself: I downloaded the archive of the release (SHA-256 `28c8ecdd...7ef8`,
+as on the release page), and its `rattle` has the sum above. For the rebuild I read the
+result on the registry's [page of toolchains](https://rattlebell.com/toolchains), not the
+log of the run. As for preview 3, the log, the build script and the size of the machine are
+not public, so nobody outside can check them.
+
+What it does not show is the same as for preview 3: it is one run, with network during the
+build and with the same Rust toolchain download as in the runs above, and the compiler is
+still not verified.
+
 ## Run two programs with proofs
 
 Bazelisk 1.31.0 ran Bazel 9.3.1 in batch mode. Both targets used their

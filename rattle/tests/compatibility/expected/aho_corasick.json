@@ -1,0 +1,24 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {},
+ "prove": "proved",
+ "proved": [
+  "`aho_corasick`"
+ ],
+ "reject0": "refused",
+ "source": "996565aa28375ac74a6b1107d98da7cbe8417f1ba04f8a75608ae8fb5219bd86",
+ "test": {
+  "lines": [
+   "test test_ac_dfa_sizing_and_ascii_fold ... ok",
+   "test test_ac_failure_invariants ... ok",
+   "test test_ac_match_spans_and_tiebreakers ... ok",
+   "test test_ac_non_overlapping_and_envelope ... ok",
+   "test test_ac_state_and_transition_codec ... ok"
+  ],
+  "status": 0,
+  "summary": [
+   "test result: ok. 5 passed; 0 failed"
+  ]
+ }
+}

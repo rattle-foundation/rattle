@@ -1,0 +1,12 @@
+{
+  "name": "async",
+  "version": "0.1.0",
+  "crates": {
+    "asyncprog": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

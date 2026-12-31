@@ -1,0 +1,16 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it rounds up, by adding the divisor minus one before the division.
+#[total]
+pub fn percent_of(part: u32, whole: u32) -> Option<u32>
+    ensures invalid { result ≡ None ↔ ((whole ≡ 0) ⊎ (2 ^ 32 ≤ part * 100 / whole)) }
+    ensures below { (percent : ℕ) → result ≡ Some percent → percent * whole ≤ part * 100 }
+    ensures above { (percent : ℕ) → result ≡ Some percent → part * 100 < (percent + 1) * whole }
+{
+    if whole == 0 {
+        None
+    } else {
+        u32::try_from(((part as u64) * 100 + (whole as u64) - 1) / (whole as u64)).ok()
+    }
+}

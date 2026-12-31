@@ -226,6 +226,71 @@ for it in wraps::Text core::ffi::RustBox; do
     static EMPTY: wraps::Empty = wraps::Empty::new(); pub fn fine() -> &'static wraps::Empty { &EMPTY }" "another crate's private field" 1
 done
 
+# What `count`, `sum`, `product`, `max` and `min` gave is known, and no more: the first crate has true claims of it,
+# and each claim of the second is false.
+cat > "$work/Lib.antt" << 'END'
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Choosing use largest_refs, largest_signed_refs, smallest_refs
+from Rattle.core.specs.Lemmas.Traits.Draining use
+    counted, ended, from_first, from_last, multiplied_refs, so_far, summed_refs, summed_signed_refs
+pub ruleset default_tactic = (auto, ended, counted, from_first, from_last, so_far, summed_refs,
+    summed_signed_refs, multiplied_refs, largest_refs, largest_signed_refs, smallest_refs)
+END
+echo 'pub fn count() -> usize ensures { result ≡ 3 } { let v: [u32; 3] = [1, 3, 2]; v.iter().count() }
+pub fn sum() -> u32 ensures { result ≡ 6 } { let v: [u32; 3] = [1, 3, 2]; v.iter().sum() }
+pub fn sum_signed() -> i32 ensures { result ≡ pos 2 } { let v: [i32; 3] = [-1, 1, 2]; v.iter().sum() }
+pub fn product() -> u32 ensures { result ≡ 6 } { let v: [u32; 3] = [1, 3, 2]; v.iter().product() }
+pub fn largest() -> u32 ensures { result ≡ 3 } { let v: [u32; 3] = [1, 3, 2]; match v.iter().max() { Some(m) => *m, None => 0 } }
+pub fn smallest() -> u32 ensures { result ≡ 1 } { let v: [u32; 3] = [1, 3, 2]; match v.iter().min() { Some(m) => *m, None => 0 } }' > "$work/app.rt"
+proving_step theorem app --interface "$work/core.interface" --contracts "$work/core.contracts" \
+  --antt "Lib.antt=$work/Lib.antt" "$work/app.rt"
+refused 'pub fn count() -> usize ensures { result ≡ 4 } { let v: [u32; 3] = [1, 3, 2]; v.iter().count() }
+pub fn sum() -> u32 ensures { result ≡ 7 } { let v: [u32; 3] = [1, 3, 2]; v.iter().sum() }
+pub fn sum_signed() -> i32 ensures { result ≡ pos 3 } { let v: [i32; 3] = [-1, 1, 2]; v.iter().sum() }
+pub fn product() -> u32 ensures { result ≡ 5 } { let v: [u32; 3] = [1, 3, 2]; v.iter().product() }
+pub fn largest() -> u32 ensures { result ≡ 2 } { let v: [u32; 3] = [1, 3, 2]; match v.iter().max() { Some(m) => *m, None => 0 } }
+pub fn smallest() -> u32 ensures { result ≡ 2 } { let v: [u32; 3] = [1, 3, 2]; match v.iter().min() { Some(m) => *m, None => 0 } }' 'goal returns' 6 Lib.antt
+
+# The same for what a closure decides, where the answer names the test: each claim of the second crate is false.
+cat > "$work/Lib.antt" << 'END'
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Listing use all_pass, any_passes, counts_kept, finds, items, places
+from native.Bool use eqb, ltb
+use Rattle.app.crate.needs {𝓁} as needs
+
+pub a-returns : needs.a-returns-goal
+a-returns it = any_passes {test = λ x. eqb x 3} it.any.ensures.value (items it.iter.ensures.value) grind
+pub b-returns : needs.b-returns-goal
+b-returns it = all_pass {test = λ x. ltb x 9} it.all.ensures.value (items it.iter.ensures.value) grind
+pub c-returns : needs.c-returns-goal
+c-returns it = places {test = λ x. eqb x 2} it.position.ensures.value (items it.iter.ensures.value) grind
+pub d-returns : needs.d-returns-goal
+d-returns it = finds (λ x. ltb 1 x) it.find.ensures.value (items it.iter.ensures.value) grind
+pub e-returns : needs.e-returns-goal
+e-returns it =
+    (counts_kept (λ x. ltb 1 x) it.count.ensures.value it.filter.ensures.value (items it.iter.ensures.value) grind).0
+END
+echo 'ghost { from std.Option use map as option_map };
+ghost { from RattleLanguage.Options use find };
+ghost { from native.Bool use ltb };
+pub fn a() -> bool ensures { result ≡ true } { let v: [u32; 3] = [1, 2, 3]; v.iter().any(|x| *x == 3) }
+pub fn b() -> bool ensures { result ≡ true } { let v: [u32; 3] = [1, 2, 3]; v.iter().all(|x| *x < 9) }
+pub fn c() -> Option<usize> ensures { result ≡ Some 1 } { let v: [u32; 3] = [1, 2, 3]; v.iter().position(|x| *x == 2) }
+pub fn d(v: &[u32]) -> Option<&u32> ensures { option_map (λ it. it.now) result ≡ find (λ x. ltb 1 x) v.now } { v.iter().find(|x| **x > 1) }
+pub fn e() -> usize ensures { result ≡ 2 } { let v: [u32; 3] = [1, 2, 3]; v.iter().filter(|x| **x > 1).count() }' > "$work/app.rt"
+proving_step theorem app --interface "$work/core.interface" --contracts "$work/core.contracts" \
+  --antt "Lib.antt=$work/Lib.antt" "$work/app.rt"
+refused 'ghost { from std.Option use map as option_map };
+ghost { from RattleLanguage.Options use find };
+ghost { from native.Bool use ltb };
+pub fn a() -> bool ensures { result ≡ false } { let v: [u32; 3] = [1, 2, 3]; v.iter().any(|x| *x == 3) }
+pub fn b() -> bool ensures { result ≡ false } { let v: [u32; 3] = [1, 2, 3]; v.iter().all(|x| *x < 9) }
+pub fn c() -> Option<usize> ensures { result ≡ Some 2 } { let v: [u32; 3] = [1, 2, 3]; v.iter().position(|x| *x == 2) }
+pub fn d(v: &[u32]) -> Option<&u32> ensures { option_map (λ it. it.now) result ≡ find (λ x. ltb 2 x) v.now } { v.iter().find(|x| **x > 1) }
+pub fn e() -> usize ensures { result ≡ 3 } { let v: [u32; 3] = [1, 2, 3]; v.iter().filter(|x| **x > 1).count() }' 'expected type' 5 Lib.antt
+
 # An invariant has to mean the same of a parameter's models as of its values, even if no generated proof uses it.
 refused 'pub struct Only<T> { pub it: T, ghost alone: { (other : T) → other ≡ it } }' 'Only-is_parametric' 1
 refused 'pub enum Pair<T> { Apart { a: T, b: T, ghost differ: { a ≡ b → ⊥ } } }' 'Pair-is_parametric' 1

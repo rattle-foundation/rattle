@@ -1,0 +1,7 @@
+error: Rust calls a method `which` of your trait here, by an impl that needs one that Rattle's library lacks; say which method you mean, as in `Trait::which(..)`
+  --> generic_target.rs:26:34
+   |
+26 |     println!("{}", String::new().which());
+   |                                  ^^^^^
+
+found 1 error

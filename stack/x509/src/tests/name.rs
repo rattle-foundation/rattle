@@ -51,7 +51,14 @@ fn general_names_are_read_by_tag_and_shape() {
     assert_eq!(general(0x88, &[0x2A, 0x03], Use::Alternative), Ok(GeneralName::RegisteredId(&[0x2A, 0x03])));
     assert_eq!(general(0x88, &[0x2A, 0x80], Use::Alternative).unwrap_err(), Error::BadOid);
     // The four types that are kept as bytes keep their own variant.
-    assert_eq!(general(0xA0, &[1, 2], Use::Alternative), Ok(GeneralName::OtherName(&[1, 2])));
+    let upn = cat(&[&oid_el(&[0x2A, 0x03]), &tlv(0xA0, &tlv(0x0C, b"a@b"))]);
+    let read = general(0xA0, &upn, Use::Alternative).unwrap();
+    assert_eq!(read, GeneralName::OtherName(upn.clone().leak()));
+    // A type and one value in `[0]`, nothing else.
+    let two = tlv(0xA0, &cat(&[&tlv(0x02, &[1]), &tlv(0x02, &[2])]));
+    for bad in [vec![2, 1, 2], oid_el(&[0x2A, 0x03]), cat(&[&oid_el(&[0x2A, 0x03]), &two]), cat(&[&upn, &tlv(0x02, &[1])])] {
+        assert!(general(0xA0, &bad, Use::Alternative).is_err(), "{bad:?}");
+    }
     assert_eq!(general(0xA3, &[1], Use::Alternative), Ok(GeneralName::X400Address(&[1])));
     assert_eq!(general(0xA5, &[1], Use::Alternative), Ok(GeneralName::EdiPartyName(&[1])));
     // A tag that is not one of the nine.

@@ -88,7 +88,8 @@ pub from Rattle.proof_terms.crate.invariants.Callees.Pointers {𝓁} use
     callees-pointers-impl-Builder-a-keeps_as_pointer, callees-pointers-impl-Builder-a-opened
 pub from Rattle.proof_terms.crate.invariants.Callees.Recursion {𝓁} use
     callees-recursion-impl-Builder-a-below_limit, callees-recursion-impl-Builder-a-impls_in,
-    callees-recursion-impl-Builder-a-limited_members, callees-recursion-impl-Builder-a-members_below
+    callees-recursion-impl-Builder-a-limited_members,
+    callees-recursion-impl-Builder-a-members_below, callees-recursion-mentions
 pub from Rattle.proof_terms.crate.invariants.Callees.Relaxed {𝓁} use
     callees-relaxed-impl-Builder-a-fix_bound_lifetimes
 pub from Rattle.proof_terms.crate.invariants.Callees.Signatures {𝓁} use

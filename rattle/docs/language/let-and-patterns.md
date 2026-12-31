@@ -34,7 +34,7 @@ r[let.type]
 A type after the name fixes the type of the binding, and the initializer has to have it. Otherwise the compiler says ``expected `u8`, found `&str` ``, with the types of the case.
 
 r[let.irrefutable]
-The pattern of a plain `let` has to match every value of its type. Otherwise the compiler says `this pattern may not match`.
+The pattern of a plain `let` has to match every value of its type. Otherwise the compiler says `error[refutable-pattern]: this pattern may not match`.
 
 r[let.else]
 `let PATTERN = value else { .. };` binds the names when the pattern matches, and runs the block when it doesn't. The names are in scope after the statement. The block has to leave, as `return` does. A block that can fall through is refused: ``expected `!`, found `()` ``.

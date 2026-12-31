@@ -264,6 +264,18 @@ class DoctorCheckCompilerRunsTests(unittest.TestCase):
         self.assertEqual(status, "error")
         self.assertIn("42", detail)
 
+    def test_a_compiler_that_a_signal_ends_is_worded_and_the_lack_of_avx2_named(self):
+        for avx2, says in (("error", "AVX2"), ("ok", "unpack the compiler package again")):
+            with self.subTest(avx2=avx2), tempfile.TemporaryDirectory() as tmp:
+                compiler = _fake_compiler(tmp)
+                done = subprocess.CompletedProcess([], -4, stdout="", stderr="")
+                with mock.patch.object(cargo_rattle.subprocess, "run", return_value=done), \
+                        mock.patch.object(cargo_rattle, "_doctor_check_avx2", return_value=(avx2, "AVX2", "", None)):
+                    status, _, detail, remedy = cargo_rattle._doctor_check_compiler_runs(compiler)
+            self.assertEqual((status, detail), ("error", "signal: 4, SIGILL"))
+            self.assertIn(says, remedy)
+            self.assertEqual("AVX2" in remedy, avx2 == "error")
+
     def test_compiler_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
             compiler = _fake_compiler(tmp)
@@ -328,6 +340,31 @@ class DoctorCheckStdlibTests(unittest.TestCase):
         self.assertIn("3 crates", detail)
 
 
+class DoctorTrialTests(unittest.TestCase):
+    def test_a_proof_names_its_target_on_windows(self):
+        """There the package was built as an `.exe`, and no proof is about that."""
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = _fake_compiler(tmp, with_prove_kit=True)
+            for windows, said in ((True, "a new package was proved for x86_64-linux, not for Windows in 3 s"), (False, "a new package was proved in 3 s")):
+                with self.subTest(windows=windows), mock.patch.object(cargo_rattle, "IS_WINDOWS", windows), \
+                        mock.patch.object(cargo_rattle, "_tables_in_memory", return_value=None), \
+                        mock.patch.object(cargo_rattle, "_doctor_step", return_value=(0, "", "42", 3)):
+                    self.assertEqual(cargo_rattle._doctor_trial(compiler)[1], ("ok", "Trial proof", said, None))
+
+    def test_a_folder_that_can_not_hold_the_tables_of_a_proof_is_a_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = _fake_compiler(tmp, with_prove_kit=True)
+            with mock.patch.object(cargo_rattle, "_doctor_step", return_value=(0, "", "42", 3)), \
+                    mock.patch.object(cargo_rattle, "_tables_in_memory", return_value="too little room"):
+                got, label, _, remedy = cargo_rattle._doctor_trial(compiler)[1]
+            self.assertEqual((got, label, remedy), ("warning", "Trial proof", "too little room"))
+            with mock.patch.object(cargo_rattle, "_doctor_step", side_effect=lambda args, *_: (int(args == ["prove"]), "it ended", "42", 3)), \
+                    mock.patch.object(cargo_rattle, "_tables_in_memory", return_value="too little room"):
+                got, label, _, remedy = cargo_rattle._doctor_trial(compiler)[1]
+            self.assertEqual((got, label), ("error", "Trial proof"))
+            self.assertTrue(remedy.startswith("too little room. If that isn't it, run `cargo rattle new hello`"), remedy)
+
+
 class DoctorCheckProveKitTests(unittest.TestCase):
     """_doctor_check_prove_kit: prove/KIT.json beside the compiler."""
 
@@ -355,13 +392,24 @@ class DoctorCheckProveKitTests(unittest.TestCase):
         self.assertIn("no proof kit", detail)
         self.assertIsNotNone(remedy)
 
-    def test_windows_skips(self):
+    def test_a_windows_package_without_a_kit_skips(self):
         with tempfile.TemporaryDirectory() as tmp:
             compiler = _fake_compiler(tmp)
             with mock.patch.object(cargo_rattle, "IS_WINDOWS", True):
-                status, _, detail, _ = cargo_rattle._doctor_check_prove_kit(compiler)
-        self.assertEqual(status, "skip")
-        self.assertIn("Linux", detail)
+                status, _, detail, remedy = cargo_rattle._doctor_check_prove_kit(compiler)
+        self.assertEqual(status, "skip")  # it can build and run, as it was made to
+        self.assertIn("proves nothing", detail)
+        self.assertIn("Download rattle-x86_64-windows-prove.zip (604 MB, 3.3 GB unpacked) from ", remedy)
+
+    def test_a_windows_package_whose_kit_is_a_link_that_leads_nowhere_is_broken(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = _fake_compiler(tmp)
+            try:
+                os.symlink(Path(tmp) / "gone", compiler.exe.parent / "prove", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("no links here")
+            with mock.patch.object(cargo_rattle, "IS_WINDOWS", True):
+                self.assertEqual(cargo_rattle._doctor_check_prove_kit(compiler)[0], "error")
 
     def test_kit_permission_denied_returns_error_not_crash(self):
         _real = Path.is_file
@@ -379,6 +427,7 @@ class DoctorCheckProveKitTests(unittest.TestCase):
         self.assertIsNotNone(remedy)
 
 
+@mock.patch.object(cargo_rattle._platform, "machine", lambda: "x86_64")
 class DoctorCheckAvx2Tests(unittest.TestCase):
     """_doctor_check_avx2: AVX2 on Linux."""
 
@@ -550,6 +599,28 @@ class DoctorCheckAnttTests(unittest.TestCase):
             status, _, detail, _ = cargo_rattle._doctor_check_antt(None)
         self.assertEqual(status, "warning")
         self.assertIn("cannot run", detail)
+
+
+class DoctorAnttGlibcTests(unittest.TestCase):
+    """Where `antt` cannot run for lack of glibc, the fix says so, and that proofs do not need it."""
+
+    def check(self, **run):
+        with tempfile.TemporaryDirectory() as tmp:
+            antt = Path(tmp) / "antt"
+            antt.write_bytes(b"x")
+            with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), \
+                 mock.patch.object(cargo_rattle, "which_on_path", return_value=antt), \
+                 mock.patch.object(cargo_rattle.subprocess, "run", **run):
+                return cargo_rattle._doctor_check_antt(None)[3]
+
+    def test_an_old_glibc_is_named(self):
+        said = "antt: /lib64/libc.so.6: version `GLIBC_2.34' not found"
+        fix = self.check(return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=said))
+        self.assertIn("glibc 2.34", fix)
+        self.assertIn("prove` does not use it", fix)
+
+    def test_a_missing_loader_is_named(self):
+        self.assertIn("glibc 2.34", self.check(side_effect=FileNotFoundError(2, "No such file or directory")))
 
 
 class DoctorCheckToolchainTests(unittest.TestCase):
@@ -744,12 +815,12 @@ class DoctorJsonOutputTests(unittest.TestCase):
 
     def test_no_remedy_key_for_ok(self):
         """An ok check has no 'remedy' key in JSON, even if the internal tuple has one;
-        a skip keeps its note (`proofs need Linux` says how to get there)."""
+        a skip keeps its note (`Proof kit` says how to get one)."""
         results = [("ok", "Python", "3.12.0", "needs 3.11+"),
-                   ("skip", "Proof kit", "proofs need Linux", "use WSL")]
+                   ("skip", "Proof kit", "this package has none", "get one")]
         data = cargo_rattle._doctor_json(results)
         self.assertNotIn("remedy", data["checks"][0])
-        self.assertEqual(data["checks"][1]["remedy"], "use WSL")
+        self.assertEqual(data["checks"][1]["remedy"], "get one")
 
     def test_warning_has_remedy_key(self):
         results = [("warning", "C compiler", "not found", "install gcc")]

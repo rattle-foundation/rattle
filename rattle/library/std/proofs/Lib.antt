@@ -1,4 +1,5 @@
 -- Copyright 2026 Anthropic PBC
+-- Modified by the Open Rattle contributors, 2026.
 -- SPDX-License-Identifier: Apache-2.0
 
 mod proofs {𝓁} where
@@ -128,7 +129,8 @@ pub from Rattle.std.crate.proofs.System.Time {𝓁} use
     time-system-impl-SystemTime-try_elapsed-io-returns,
     time-system-impl-SystemTime-try_elapsed-io-returns-in_err-try_realtime
 pub from Rattle.std.crate.proofs.System.Path.Components {𝓁} use
-    path-impl-RefPath-a-2-strip_prefix, path-split_at_first
+    path-impl-RefPath-a-2-strip_prefix, path-name-prefix-returns, path-name-prefix-returns-else-split_at_first,
+    path-split_at_first
 pub from Rattle.std.crate.proofs.System.Fs.Paths {𝓁} use
     fs-file-impl-File-create-io-by_hand, fs-file-impl-File-open-io-by_hand, fs-file-open-io-by_hand
 pub from Rattle.std.crate.proofs.System.Fs.Access {𝓁} use
@@ -303,7 +305,8 @@ pub from Rattle.std.crate.proofs.System.Linux.Wrappers {𝓁} use
     os-linux-ioprio_get-io-by_hand, os-linux-sched_getparam-by_hand,
     os-linux-sched_getparam-io-by_hand, os-linux-sched_getscheduler-by_hand,
     os-linux-sched_getscheduler-io-by_hand, os-linux-sched_getattr-by_hand,
-    os-linux-sched_getattr-io-by_hand, os-linux-sched_getaffinity-by_hand,
+    os-linux-sched_getattr-io-by_hand, os-linux-sched_setaffinity-by_hand,
+    os-linux-sched_setaffinity-io-by_hand, os-linux-sched_getaffinity-by_hand,
     os-linux-sched_getaffinity-io-by_hand, os-linux-sched_rr_get_interval-by_hand,
     os-linux-sched_rr_get_interval-io-by_hand, os-linux-sched_get_priority_max-by_hand,
     os-linux-sched_get_priority_max-io-by_hand, os-linux-sched_get_priority_min-by_hand,
@@ -542,6 +545,8 @@ pub from Rattle.std.crate.proofs.Concurrency.Thread.Functions {𝓁} use
 pub from Rattle.std.crate.proofs.Concurrency.Thread.Handles {𝓁} use
     thread-spawn-by_hand, thread-spawn-rows-by_hand, thread-spawn_with_stack-by_hand,
     thread-spawn_with_stack-rows-by_hand, thread-try_spawn-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Names {𝓁} use
+    lang-rust-thread-impl-Shared-T-name_for_the_system-prctl_set_name-requires-clause-string_2
 pub from Rattle.std.crate.proofs.Concurrency.Thread.Joining {𝓁} use
     thread-impl-JoinHandle-T-into_held-by_hand, thread-impl-JoinHandle-T-join-by_hand,
     thread-impl-JoinHandle-T-new-by_hand, thread-impl-Joiner-T-join-by_hand,
@@ -559,15 +564,13 @@ pub from Rattle.std.crate.proofs.Concurrency.Thread.Waiting {𝓁} use thread-wa
 pub from Rattle.std.crate.proofs.Collections.Vec.Answers {𝓁} use slice-impl-ToVec-for-a-T-to_vec
 pub from Rattle.alloc.specs.Lemmas.Rules use
     joining as slice-copies-default_tactic, joining as slice-impl-Concat-default_tactic,
-    joining as slice-owned_parts-default_tactic,
-    zeroing as vec-reusing-default_tactic
+    joining as slice-owned_parts-default_tactic, zeroing as vec-reusing-default_tactic
 pub from Rattle.std.crate.proofs.System.Io.Filling {𝓁} use
     io-filling-read-by_hand, io-filling-read-io-by_hand
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 pub from Rattle.std.crate.proofs.Collections.Deque.Elements use
+    on_positions as collections-vec_deque-ring-default_tactic,
     on_rings as collections-vec_deque-default_tactic
-pub from Rattle.std.crate.proofs.Collections.Deque.Elements use
-    on_positions as collections-vec_deque-ring-default_tactic
 pub from Rattle.std.crate.proofs.Collections.Ordered.Walks.Ranges {𝓁} use
     on_walks as collections-btree_map-iter-default_tactic,
     on_walks as collections-btree_map-ranges-default_tactic,

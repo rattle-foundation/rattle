@@ -1,46 +1,46 @@
-error: this attribute has the wrong form
+error[malformed-attribute]: this attribute has the wrong form
   --> link.rt:10:3
    |
 10 | #[link]
    |   ^^^^
 
-error: this attribute has the wrong form
+error[malformed-attribute]: this attribute has the wrong form
   --> link.rt:13:3
    |
 13 | #[link(kind = "dylib")]
    |   ^^^^
 
-error: this attribute has the wrong form
+error[malformed-attribute]: this attribute has the wrong form
   --> link.rt:16:3
    |
 16 | #[link(name = "")]
    |   ^^^^
 
-error: this attribute has the wrong form
+error[malformed-attribute]: this attribute has the wrong form
   --> link.rt:19:3
    |
 19 | #[link(name = "a", name = "b")]
    |   ^^^^
 
-error: this attribute has the wrong form
+error[malformed-attribute]: this attribute has the wrong form
   --> link.rt:22:3
    |
 22 | #[link(name = "a", kind = "dylib", kind = "dylib")]
    |   ^^^^
 
-error: this attribute has the wrong form
+error[malformed-attribute]: this attribute has the wrong form
   --> link.rt:25:3
    |
 25 | #[link = "a"]
    |   ^^^^
 
-error: this attribute has the wrong form
+error[malformed-attribute]: this attribute has the wrong form
   --> link.rt:28:3
    |
 28 | #[link("a")]
    |   ^^^^
 
-error: this attribute has the wrong form
+error[malformed-attribute]: this attribute has the wrong form
   --> link.rt:31:3
    |
 31 | #[link(name = "a", kind = "unknown")]

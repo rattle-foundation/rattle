@@ -5,6 +5,7 @@
 
 pub(crate) mod crowded;
 pub(crate) mod crowds;
+pub(crate) mod extras;
 pub(crate) mod glob_traits;
 pub(crate) mod index;
 pub(crate) mod members;

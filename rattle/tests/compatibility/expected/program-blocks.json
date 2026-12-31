@@ -1,0 +1,46 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "blocks": {
+   "blocks": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-async-block",
+    "main-closure-1-async-block-future",
+    "main-closure-1-async-block-future-impl-Drop",
+    "main-closure-1-async-block-future-impl-Drop-drop",
+    "main-closure-1-async-block-future-impl-Future",
+    "main-closure-1-async-block-future-impl-Future-finish",
+    "main-closure-1-async-block-future-impl-Future-poll",
+    "nothing",
+    "nothing-future",
+    "nothing-future-impl-Drop-drop",
+    "nothing-future-impl-Future-finish",
+    "nothing-future-impl-Future-poll",
+    "run"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`blocks`"
+ ],
+ "proved_run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "8049394914a7377700081a44aa5115b6b59516e163f182768e3e77f574fee662"
+}

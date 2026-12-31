@@ -19,12 +19,14 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Before any thread is started: see `server::hold_stop`.
+    let stop = server::hold_stop()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let behind_tls = std::env::var("NOTES_SECURE").is_ok_and(|v| v == "1");
     let options = match notes::parse_args(&args, std::env::var("PORT").ok().as_deref(), behind_tls) {
         Ok(options) => options,
         Err(message) => {
-            eprintln!("notes: {message}");
+            notes::log_line(&message);
             std::process::exit(2);
         }
     };
@@ -32,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some((chain, key)) => match https::Tls::from_pem_files(chain, key) {
             Ok(tls) => Some(tls),
             Err(error) => {
-                eprintln!("notes: {error}");
+                notes::log_line(&error.to_string());
                 std::process::exit(1);
             }
         },
@@ -42,16 +44,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let key = match std::env::var("NOTES_KEY") {
         Ok(key) => key.into_bytes(),
         Err(_) => {
-            eprintln!("notes: no NOTES_KEY, so sessions end when the program does");
+            notes::log_line("no NOTES_KEY, so sessions end when the program does");
             crypto::random::array::<32>().map_err(|e| e.to_string())?.to_vec()
         }
     };
     let keys = Keys::new(&[&key]).map_err(|e| format!("NOTES_KEY: {e:?}"))?;
     let store = Store::open(&path, notes::MAX_USERS, notes::MAX_NOTES)?;
-    let listener = TcpListener::bind(&options.address)?;
+    let listener = match TcpListener::bind(&options.address) {
+        Ok(listener) => listener,
+        Err(error) => {
+            notes::log_line(&format!("cannot listen on {}: {error}", options.address));
+            std::process::exit(1);
+        }
+    };
     let mut config = Config::new(keys, behind_tls);
     config.client_header = std::env::var("NOTES_CLIENT_HEADER").ok().filter(|name| !name.is_empty());
     let scheme = if tls.is_some() { "https" } else { "http" };
-    eprintln!("notes: listening on {scheme}://{}, database {}", options.address, path.display());
-    notes::serve(listener, tls, config, store)
+    notes::log_line(&format!("listening on {scheme}://{}, database {}", options.address, path.display()));
+    notes::serve_until(listener, tls, config, store, move || stop.wait().map(drop))
 }

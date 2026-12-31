@@ -1,0 +1,16 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use core::slice;
+
+pub fn option_as_mut_slice<T>(opt: &mut Option<T>) -> &mut [T]
+    ensures {
+        elim opt.old [
+            | Some it ↦ (result.old ≡ [ it ]) × (left : T) × (result.new ≡ [ left ]) × (opt.new ≡ Some left)
+            | None ↦ (result.old ≡ []) × (result.new ≡ []) × (opt.new ≡ None)
+        ]
+    }
+{
+    let _ = opt;
+    slice::empty_mut()
+}

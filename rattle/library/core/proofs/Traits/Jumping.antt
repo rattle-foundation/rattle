@@ -2,9 +2,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- The adapters and sources that pass `nth`, `count` or `last` on.
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use Bool, ThisTarget, false, true
 mod Jumping {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
 use Rattle.core.crate.needs {𝓁} as needs
 from Rattle.core.crate.proofs.Traits.Skipping.Laws use skips_later, skips_nothing, skips_same
 from Rattle.core.specs.Traits.Clone use or_itself
@@ -13,7 +13,8 @@ from Rattle.core.specs.Traits.Iterator use
     Turn, begins, turns
 from Rattle.core.specs.Traits.Iterator.Results use IsLast
 from Rattle.core.specs.Lemmas.Traits.Skipping use
-    Counts, Passes, all_suffice, counts_passed, has_no_last, is_last, passes_by, skips_in, skips_out
+    Counts, Passes, Suffices, all_suffice, counts_passed, has_no_last, is_last, passes_by, passes_one_more,
+    skips_in, skips_out
 from std.Logic use inl, inr
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -116,6 +117,164 @@ mod _ {ℓ} {A : Type 0} (is_clone : A → A → Type 0) where
   repeat_lasts (some x) (suc count) =
       is_last repeats_for _ count _ x _ _ (passes_itself x count)
         (gives_value (some x) 1 omega) (gives_value none 0 omega)
+
+-- ---- `RepeatN`, whose `nth` and `count` don't clone what they pass
+
+abbrev missing : {A : Type 0} → Option A → Bool
+missing (some _) = false
+missing none = true
+
+abbrev passed : ℕ → ℕ
+passed zero = 1
+passed (suc count) = suc count
+
+abbrev counted : {A : Type 0} → Option A → ℕ → ℕ
+counted none _ = 0
+counted (some _) count = passed count
+
+-- The state that is `count` steps before the one with `suc left` items.
+abbrev above : ℕ → ℕ → ℕ
+above zero left = suc left
+above (suc count) left = suc (above count left)
+
+above_is : (count left : ℕ) → above count left ≡ suc (count + left)
+above_is zero left =
+    let same : suc left ≡ suc (zero + left) = omega in
+    same
+above_is (suc count) left =
+    let same : suc (suc (count + left)) ≡ suc (suc count + left) = omega in
+    ap suc (above_is count left) ∙ same
+
+some_of : {A : Type 0} (value : Option A) (flag : Bool) → flag ≡ false → flag ≡ missing value → (x : A) × (value ≡ some x)
+some_of (some x) _ _ _ = (x, refl)
+some_of none _ is_false is = absurd (grind only (is_false, is))
+
+passed_is : (count result : ℕ) → (count ≡ 0 → result ≡ 1) → (¬ (count ≡ 0) → result ≡ count) → result ≡ passed count
+passed_is zero _ empty _ = empty refl
+passed_is (suc count) _ _ full = full (λ never. absurd (omega only never))
+
+counted_is : {A : Type 0} (value : Option A) (count result : ℕ) (flag : Bool)
+    → flag ≡ missing value
+    → (flag ≡ true → result ≡ 0)
+    → (flag ≡ false → result ≡ passed count)
+    → result ≡ counted value count
+counted_is none _ _ _ is when_true _ = when_true is
+counted_is (some _) _ _ _ is _ when_false = when_false is
+
+nothing_suffices : {A : Type 0} (passed count : ℕ) (it : Option A) → it ≡ none → passed ≤ count → Suffices passed count it
+nothing_suffices passed count it is few =
+    subst (λ found. Suffices passed count found) (sym is) few
+
+bounded : (count index : ℕ) → count ≤ index → ¬ (index ≡ 0) → passed count ≤ index
+bounded zero index _ some_passed = omega only some_passed
+bounded (suc count) _ few _ = few
+
+mod _ {ℓ} {A : Type 0} (is_clone : A → A → Type 0) where
+  nothing : (it : Option A) (after : Repeating A) → repeats_for {ℓ} is_clone (repeated none 0) it after → it ≡ none
+  nothing _ _ step = elim step.lower.1 [ inl w ↦ w.1 | inr w ↦ absurd (omega only w.0) ]
+
+  passes_some : (x : A) (count left : ℕ)
+      → Passes (repeats_for {ℓ} is_clone) (repeated (some x) (above count left)) count (repeated (some x) (suc left))
+  passes_some _ zero _ = record { lower = refl }
+  passes_some x (suc count) left =
+      let is = above_is count left in
+      (x, repeated (some x) (above count left), record { lower = (omega only is, inr (omega only is, inl refl, refl)) },
+        passes_some x count left)
+
+  drained : (x : A) (count : ℕ)
+      → Passes (repeats_for {ℓ} is_clone) (repeated (some x) count) (passed count) (repeated none 0)
+  drained x zero =
+      (x, repeated none 0, gives_value is_clone (some x) 0 omega, record { lower = refl })
+  drained x (suc count) =
+      let near : suc (count + 0) ≡ suc count = omega in
+      let whole : above count 0 ≡ suc count = above_is count 0 ∙ near in
+      passes_one_more (repeats_for {ℓ} is_clone) _ count (repeated (some x) 1) (repeated none 0) x
+        (subst (λ n. Passes (repeats_for {ℓ} is_clone) (repeated (some x) n) count (repeated (some x) 1))
+          whole (passes_some x count 0))
+        (gives_value is_clone (some x) 1 omega)
+
+  none_ends : (count : ℕ)
+      → (after : Repeating A) × repeats_for {ℓ} is_clone (repeated none count) none after
+  none_ends zero = (repeated none 0, gives_value is_clone none 0 omega)
+  none_ends (suc zero) = (repeated none 0, gives_value is_clone none 1 omega)
+  none_ends (suc (suc count)) = (repeated none (suc count), record { lower = (omega, inr (omega, tt, refl)) })
+
+  counts_repeat : (value : Option A) (count result : ℕ)
+      → result ≡ counted value count
+      → Counts (repeats_for {ℓ} is_clone) (repeated value count) result
+  counts_repeat none count result is =
+      let (after, ends) = none_ends count in
+      subst (λ n. Counts (repeats_for {ℓ} is_clone) (repeated none count) n) (sym is)
+        (counts_passed (repeats_for {ℓ} is_clone) (repeated none count) 0 (repeated none count) after
+          (record { lower = refl }) ends)
+  counts_repeat (some x) count result is =
+      subst (λ n. Counts (repeats_for {ℓ} is_clone) (repeated (some x) count) n) (sym is)
+        (counts_passed (repeats_for {ℓ} is_clone) (repeated (some x) count) (passed count) (repeated none 0) (repeated none 0)
+          (drained x count) (gives_value is_clone none 0 omega))
+
+pub iter-sources-impl-Iterator-for-RepeatN-T-count-returns :
+    needs.iter-sources-impl-Iterator-for-RepeatN-T-count-returns-goal
+iter-sources-impl-Iterator-for-RepeatN-T-count-returns g known =
+    let fields = known.fields_of-self in
+    let is : known.if-is_none.value ≡ counted fields.value fields.count =
+      counted_is fields.value fields.count known.if-is_none.value known.is_none.result known.is_none.ensures.value
+        (λ when_true. elim known.if-is_none.branch [
+          | inl w ↦ w.value-is
+          | inr w ↦ absurd (grind only (when_true, w.if-is_none.is))
+        ])
+        (λ when_false. elim known.if-is_none.branch [
+          | inl w ↦ absurd (grind only (when_false, w.if-is_none.is))
+          | inr w ↦ w.value-is ∙ passed_is fields.count w.if-count-eq0.value
+              (λ empty. elim w.if-count-eq0.branch [
+                | inl v ↦ v.value-is
+                | inr v ↦ absurd (v.if-count-eq0.is empty)
+              ])
+              (λ full. elim w.if-count-eq0.branch [
+                | inl v ↦ absurd (full v.if-count-eq0.is)
+                | inr v ↦ v.value-is
+              ])
+        ]) in
+    subst (λ it. Counts (repeats_for g.T-Clone.is_clone) it known.if-is_none.value) (sym fields.is)
+      (counts_repeat g.T-Clone.is_clone fields.value fields.count known.if-is_none.value is)
+
+pub iter-sources-impl-Iterator-for-RepeatN-T-nth-returns :
+    needs.iter-sources-impl-Iterator-for-RepeatN-T-nth-returns-goal
+iter-sources-impl-Iterator-for-RepeatN-T-nth-returns g known =
+    let fields = known.fields_of-self in
+    let steps = repeats_for g.T-Clone.is_clone in
+    let index = known.args.index in
+    let (x, full) = some_of fields.value known.is_none.result known.if-is_none.is known.is_none.ensures.value in
+    let start : known.args.self.old ≡ repeated (some x) fields.count =
+      fields.is ∙ ap (λ it. repeated it fields.count) full in
+    subst (λ after. SkipsThenYields steps known.args.self.old index known.next-2.result after) (sym known.end-self)
+      (subst (λ before. SkipsThenYields steps before index known.next-2.result known.borrow-next-2.new) (sym start)
+        (elim known.if-index-count.branch [
+          | inl w ↦
+              let left = fields.count - suc index in
+              let near : suc (index + left) ≡ fields.count = omega only w.if-index-count.is in
+              let whole : above index left ≡ fields.count = above_is index left ∙ near in
+              let split : fields.count - index ≡ suc left = omega only w.if-index-count.is in
+              let rest : known.if-index-count.self-count ≡ suc left = w.self-count-is ∙ split in
+              skips_in steps (repeated (some x) fields.count) index known.next-2.result known.borrow-next-2.new
+                (index, repeated (some x) (suc left),
+                  subst (λ n. Passes steps (repeated (some x) n) index (repeated (some x) (suc left))) whole
+                    (passes_some g.T-Clone.is_clone x index left),
+                  subst (λ before. steps before known.next-2.result known.borrow-next-2.new)
+                    (ap (λ it. repeated it known.if-index-count.self-count) (w.self-value-is ∙ full)
+                      ∙ ap (λ n. repeated (some x) n) rest)
+                    known.next-2.ensures.value,
+                  all_suffice index index known.next-2.result refl)
+          | inr w ↦
+              let step : steps (repeated none 0) known.next-2.result known.borrow-next-2.new =
+                subst (λ before. steps before known.next-2.result known.borrow-next-2.new)
+                  (ap (λ it. repeated it known.if-index-count.self-count) w.self-value-is
+                    ∙ ap (λ n. repeated none n) w.self-count-is)
+                  known.next-2.ensures.value in
+              skips_in steps (repeated (some x) fields.count) index known.next-2.result known.borrow-next-2.new
+                (passed fields.count, repeated none 0, drained g.T-Clone.is_clone x fields.count, step,
+                  nothing_suffices (passed fields.count) index known.next-2.result (nothing g.T-Clone.is_clone known.next-2.result known.borrow-next-2.new step)
+                    (bounded fields.count index w.if-index-count.is known.if-index-eq0.is))
+        ]))
 
 -- ---- The goals
 

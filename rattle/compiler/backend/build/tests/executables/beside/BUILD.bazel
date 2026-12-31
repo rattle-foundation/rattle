@@ -25,3 +25,10 @@ printing_test(
         "//library/std",
     ],
 )
+
+# The programs that tests of other packages read by path (compiler/driver/tests/programs:corpus).
+filegroup(
+    name = "corpus_sample",
+    srcs = glob(["sample/**"]),
+    visibility = ["//compiler/driver/tests/programs:__pkg__"],
+)

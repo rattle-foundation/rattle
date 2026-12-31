@@ -9,6 +9,7 @@
     "json": {"version": "0.1.0", "path": "../json"},
     "ws": {"version": "0.1.0", "path": "../ws"},
     "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
     "client": {"version": "0.1.0", "path": "../client"},
     "session": {"version": "0.1.0", "path": "../session"},
     "compress": {"version": "0.2.0", "path": "../compress"},

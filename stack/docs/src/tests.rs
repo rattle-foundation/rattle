@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use crate::links::{Links, Place};
@@ -106,6 +107,34 @@ fn public_items_are_listed_with_their_docs_and_declarations() {
 }
 
 #[test]
+fn an_attribute_may_take_several_lines_or_share_one_with_its_item() {
+    let text = r##"/// Over several lines.
+#[derive(
+    Clone,
+    /// Inside.
+    Debug,
+)]
+pub struct Wide;
+
+/// On one line.
+#[inline] #[must_use = "a ] in a string"] pub fn near(a: [u8; 2]) -> u8 { a[0] }
+
+/// Not for the next one.
+#[cfg(test)] use std::fmt;
+pub fn bare() {}
+
+#[cfg_attr(any(), custom(cr#"a" ] pub mod absent; "b"#))]
+pub fn last() {}
+"##;
+    let module = source::parse(text);
+    assert_eq!(names(&module.items), ["struct Wide", "fn near", "fn bare", "fn last"]);
+    assert_eq!(module.items[0].doc, "Over several lines.");
+    assert_eq!(module.items[1].doc, "On one line.");
+    assert_eq!(module.items[1].signature, "pub fn near(a: [u8; 2]) -> u8");
+    assert_eq!(module.items[2].doc, "");
+}
+
+#[test]
 fn braces_in_comments_strings_and_chars_are_not_code() {
     let text = r##"pub fn tricky() {
     let a = "}{ \" }";
@@ -113,6 +142,7 @@ fn braces_in_comments_strings_and_chars_are_not_code() {
     let c = '\'';
     let d = r#"} " }"#;
     let e = br"}\";
+    let g = cr#"} " }"#;
     /* } /* } */ } */
     // }
     let f: &'static str = "x";
@@ -131,6 +161,47 @@ pub fn last() {}
 "##;
     let module = source::parse(text);
     assert_eq!(names(&module.items), ["fn tricky", "fn after", "fn multi", "fn last"]);
+}
+
+#[test]
+fn the_header_of_an_impl_may_take_several_lines() {
+    let text = r#"impl<T> Shelf<T>
+where
+    T: Clone, // { not a body
+{
+    /// Takes one.
+    pub fn take(&self) {}
+}
+
+impl<
+    F: Fn(u8) -> bool,
+> Filter<F> {
+    pub fn keep(&self) {}
+}
+
+impl<T> From<T> for Shelf<T>
+where
+    T: Clone,
+{
+    fn from(_: T) -> Self { Shelf }
+}
+
+impl self::Thing
+{
+    pub fn make() {}
+}
+
+impl r#type {
+    pub fn new() {}
+}
+
+impl Empty {}
+
+pub fn after() {}
+"#;
+    let module = source::parse(text);
+    assert_eq!(names(&module.items), ["fn Shelf::take", "fn Filter::keep", "fn Thing::make", "fn type::new", "fn after"]);
+    assert_eq!(module.items[0].doc, "Takes one.");
 }
 
 #[test]
@@ -169,6 +240,23 @@ fn each_public_module_gets_a_page_linked_from_its_parent() {
 }
 
 #[test]
+fn the_name_of_an_item_is_none_of_the_words_before_it() {
+    let text = r##"pub const unsafe fn both() {}
+pub const extern "C" fn c() {}
+pub async unsafe fn waits() {}
+pub const FN: u8 = 1;
+pub static mut COUNT: u32 = 0;
+pub static PLAIN: u32 = 0;
+pub fn r#type() {}
+pub mod r#match;
+"##;
+    let module = source::parse(text);
+    let all = ["fn both", "fn c", "fn waits", "const FN", "static COUNT", "static PLAIN", "fn type", "mod match"];
+    assert_eq!(names(&module.items), all);
+    assert_eq!(module.items[4].signature, "pub static mut COUNT: u32");
+}
+
+#[test]
 fn a_missing_module_file_stops_the_run_before_any_page() {
     let dir = folder("broken").join("k");
     fs::create_dir_all(dir.join("src/both")).unwrap();
@@ -192,8 +280,9 @@ fn a_missing_module_file_stops_the_run_before_any_page() {
 fn link(to: &Path, link: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(to, link).unwrap();
+    // (`mklink` reads a `/` as the start of a switch: the names are written with `\` alone)
     #[cfg(windows)]
-    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([link, to]).output().unwrap().status.success());
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([link, to].map(|p| p.components().collect::<std::path::PathBuf>())).output().unwrap().status.success());
 }
 
 #[test]
@@ -213,6 +302,231 @@ fn nothing_is_written_through_a_link_that_came_with_the_crate() {
     link(&mine, &dir.with_file_name("elsewhere"));
     run::generate(&dir, &dir.with_file_name("elsewhere")).unwrap();
     assert!(mine.join("index.html").is_file());
+}
+
+#[test]
+fn a_name_in_other_capitals_is_the_same_folder_where_the_disk_takes_it_so() {
+    let dir = folder("capitals").join("krate");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir(dir.join("doc")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "//! Root.\n").unwrap();
+    run::generate(&dir, &dir.join("DOC")).unwrap();
+    assert!(dir.join("DOC/index.html").is_file());
+    if dir.join("SRC").exists() {
+        let krate = dir.with_file_name("KRATE");
+        run::generate(&krate, &krate.join("Doc")).unwrap();
+        run::generate(&krate, &krate.join("new")).unwrap();
+        let error = run::generate(&dir, &krate.join("SRC/pages")).unwrap_err();
+        assert!(error.contains("inside the crate's src"), "{error}");
+    }
+    // On any disk: a crate that was asked for by one name, and is there by the other.
+    let place = run::real(&dir).unwrap();
+    let krate = run::Base { way: place.with_file_name("KRATE"), place: place.clone() };
+    let out = dir.with_file_name("KRATE").join("linked");
+    assert_eq!(run::resolve(&krate, &out).unwrap(), place.join("linked"));
+    link(&folder("capitals-mine"), &dir.join("linked"));
+    let error = run::resolve(&krate, &out).unwrap_err();
+    assert!(error.to_string().contains("is a link"), "{error}");
+}
+
+/// Puts a link to the folder `to` in the place of `way`, as another writer can while the pages are made, and
+/// moves what is there to `aside`. False if the system does not move it.
+fn swap(way: &Path, to: &Path) -> bool {
+    let free = !way.exists() || fs::rename(way, way.with_file_name("aside")).is_ok();
+    if free {
+        link(to, way);
+    }
+    free
+}
+
+#[test]
+fn a_link_put_on_the_way_after_the_look_is_refused() {
+    // The output folder and one above it, there already and not yet, and an output folder elsewhere.
+    for (out, linked, there) in [
+        ("krate/doc", "krate/doc", true),
+        ("krate/doc", "krate/doc", false),
+        ("krate/site/doc", "krate/site", true),
+        ("krate/site/doc", "krate/site", false),
+        ("krate/site/new/doc", "krate/site", false),
+        ("out", "out", true),
+    ] {
+        let parent = folder("late-link");
+        let mine = parent.join("mine");
+        fs::create_dir_all(mine.join("doc")).unwrap();
+        fs::create_dir_all(parent.join("krate/src")).unwrap();
+        fs::write(parent.join("krate/src/lib.rs"), "//! Root.\n").unwrap();
+        if there {
+            fs::create_dir_all(parent.join(out)).unwrap();
+        }
+        let krate = run::Base::find(&parent.join("krate")).unwrap();
+        let to = run::resolve(&krate, &parent.join(out)).unwrap();
+        assert!(swap(&parent.join(linked), &mine));
+        let written = run::generate_into(&krate.place, &to);
+        let in_mine = fs::read_dir(&mine).unwrap().count() - 1 + fs::read_dir(mine.join("doc")).unwrap().count();
+        assert_eq!(in_mine, 0, "{out} was made where the link at {linked} leads (there before: {there})");
+        let error = written.unwrap_err();
+        assert!(error.contains("nothing is written there"), "{error}");
+    }
+    // Between the two halves of the look: what was no link has become one.
+    let (dir, mine) = (folder("late-part"), folder("late-part-mine"));
+    let place = run::real(&dir).unwrap();
+    assert_eq!(run::follow(&place.join("doc"), true).unwrap(), place.join("doc"));
+    link(&mine, &dir.join("doc"));
+    assert!(run::follow(&place.join("doc"), true).is_err());
+    assert_eq!(run::follow(&place.join("doc"), false).unwrap(), run::real(&mine).unwrap());
+    // Windows alone lets one to a folder beside it through.
+    fs::create_dir(dir.join("src")).unwrap();
+    link(&dir.join("src"), &dir.join("site"));
+    assert_eq!(run::follow(&place.join("site"), true).is_err(), cfg!(unix));
+    // The crate's own folder: what was found before the look is a link by now. The second is one that was moved
+    // while the system was asked for its place.
+    fs::create_dir(dir.join("krate")).unwrap();
+    let krate = run::Base::find(&dir.join("krate")).unwrap();
+    assert!(swap(&dir.join("krate"), &mine));
+    assert_eq!(run::Base::of(krate.way.clone()).is_err(), cfg!(unix));
+    let moved = run::Base { way: krate.way.clone(), place: place.join("aside") };
+    for krate in [krate, moved] {
+        let error = run::resolve(&krate, &dir.join("krate/doc")).unwrap_err();
+        assert!(error.to_string().contains("is a link"), "{error}");
+    }
+}
+
+#[test]
+fn a_run_looks_at_each_place_once_by_construction() {
+    // No test can be sure to meet the moment between two calls, so this one counts them.
+    for (start, calls) in [
+        // To look again would follow a link that has been put there since.
+        ("pub fn generate(", &[("Base::find(", 1), ("resolve(", 1), ("real(", 0), ("canonicalize(", 0)][..]),
+        // What was no link in the crate has to be none still when it is followed.
+        ("fn look(", &[("follow(", 1), ("follow(&at, inside)", 1)]),
+        // The way is found without the open folder, whose name can be a new one by then.
+        ("impl Base {", &[("Base::of(fs::canonicalize(dir)?)", 1)]),
+    ] {
+        let lines = include_str!("run.rs").lines().skip_while(|line| !line.starts_with(start)).take_while(|line| *line != "}");
+        let body = lines.collect::<Vec<_>>().join("\n");
+        for (call, times) in calls {
+            assert_eq!(body.matches(call).count(), *times, "{call} in {body}");
+        }
+    }
+}
+
+#[test]
+fn a_link_in_the_folder_that_you_are_in_is_refused() {
+    // The child is this same test, run again in that folder, as all tests of a process are in one.
+    const NAME: &str = "tests::a_link_in_the_folder_that_you_are_in_is_refused";
+    if let Some(krate) = std::env::var_os("DOCS_TEST_CRATE") {
+        let error = run::generate(Path::new(&krate), Path::new("doc")).unwrap_err();
+        assert!(error.contains("is a link"), "{error}");
+        // No name at all is an error too, and not this folder.
+        assert!(run::generate(Path::new(&krate), Path::new("")).is_err());
+        return;
+    }
+    let dir = folder("here");
+    for name in ["krate/src", "site", "mine"] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    fs::write(dir.join("krate/src/lib.rs"), "//! Root.\n").unwrap();
+    link(&dir.join("mine"), &dir.join("site/doc"));
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([NAME, "--exact", "--nocapture"])
+        .current_dir(dir.join("site"))
+        .env("DOCS_TEST_CRATE", dir.join("krate"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&child.stderr));
+    assert_eq!(fs::read_dir(dir.join("mine")).unwrap().count(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn what_is_made_in_a_held_folder_lands_there_or_nowhere() {
+    let dir = folder("held");
+    let mine = dir.join("mine");
+    fs::create_dir_all(mine.join("doc")).unwrap();
+    fs::create_dir_all(dir.join("site/doc")).unwrap();
+    let to = dir.canonicalize().unwrap().join("site").join("doc");
+    let held = run::Folder::hold(&to).unwrap();
+    assert!(swap(&dir.join("site"), &mine));
+    let error = run::write(&held, "index.html", "page").unwrap_err();
+    assert!(dir.join("aside/doc/index.html").is_file());
+    assert!(error.to_string().contains("they went along"), "{error}");
+    // A folder that is made in it now is not where it was to be.
+    assert!(held.make("deep".as_ref(), &to.join("deep")).is_err());
+    assert_eq!(fs::read_dir(mine.join("doc")).unwrap().count(), 0);
+}
+
+/// Elsewhere no folder is held, and the new file is what is relied on.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_new_file_that_a_link_leads_elsewhere_is_refused() {
+    let dir = folder("new-file");
+    let mine = dir.join("mine");
+    fs::create_dir_all(mine.join("doc")).unwrap();
+    fs::create_dir_all(dir.join("site/doc")).unwrap();
+    let to = dir.canonicalize().unwrap().join("site").join("doc");
+    let looked_at = run::Folder::hold(&to).unwrap();
+    // Windows moves no folder above a file that is open.
+    #[cfg(windows)]
+    {
+        let _open = run::new_file(&to.join("open")).unwrap();
+        assert!(!swap(&dir.join("site"), &mine));
+    }
+    assert!(swap(&dir.join("site"), &mine));
+    assert!(run::write(&looked_at, "index.html", "page").is_err());
+    assert_eq!(fs::read_dir(mine.join("doc")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_page_that_cannot_take_its_place_leaves_nothing_beside_it() {
+    let dir = folder("no-place").join("krate");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "//! Root.\n").unwrap();
+    fs::create_dir_all(dir.join("doc/index.html/full")).unwrap();
+    assert!(run::generate(&dir, &dir.join("doc")).is_err());
+    assert_eq!(fs::read_dir(dir.join("doc")).unwrap().count(), 1);
+}
+
+#[test]
+fn an_output_folder_is_made_with_those_above_it() {
+    let dir = folder("deep").join("krate");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "//! Root.\n").unwrap();
+    let out = dir.join("new/site/doc");
+    run::generate(&dir, &out).unwrap();
+    assert!(out.join("index.html").is_file());
+    // One that may be written but not read is enough.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o300)).unwrap();
+        let pages = run::generate(&dir, &out);
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).unwrap();
+        pages.unwrap();
+    }
+    // A file in its place is no folder.
+    let error = run::generate(&dir, &out.join("index.html")).unwrap_err();
+    assert!(!error.contains("leads to"), "{error}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_was_deleted_has_no_place() {
+    use std::os::fd::AsRawFd;
+    let dir = folder("deleted");
+    let held = fs::File::open(&dir).unwrap();
+    let way = Path::new("/proc/self/fd").join(held.as_raw_fd().to_string());
+    assert!(run::real(&way).unwrap().is_dir());
+    fs::remove_dir(&dir).unwrap();
+    // Linux says `NAME (deleted)`, which is no name of anything.
+    assert!(run::real(&way).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_whose_place_cannot_be_read_is_refused_and_the_error_names_proc() {
+    let error = run::check(&folder("no-proc").join("self/fd/3"), Path::new("/")).unwrap_err();
+    assert!(error.kind() != std::io::ErrorKind::NotFound && error.to_string().contains("only /proc says"), "{error}");
 }
 
 #[cfg(unix)]
@@ -424,6 +738,15 @@ fn a_way_with_dot_dot_is_judged_by_where_it_leads() {
     assert!(!dir.join("src/pages").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_utf_8_is_an_error_that_shows_it() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let words = |last: &[u8]| run::words(["krate".into(), OsString::from_vec(last.to_vec())].into_iter());
+    assert_eq!(words("café".as_bytes()).unwrap(), ["krate", "café"]);
+    assert_eq!(words(b"caf\xe9").unwrap_err(), "caf\u{fffd}: this argument is not UTF-8");
+}
+
 #[test]
 fn a_module_that_is_declared_twice_is_read_once() {
     let dir = folder("twice");
@@ -442,4 +765,88 @@ fn a_folder_that_is_there_is_left_alone() {
     assert!(first.join("theirs").is_file() && !second.join("theirs").exists());
     std::fs::remove_dir_all(&first).unwrap();
     std::fs::remove_dir_all(&second).unwrap();
+}
+
+/// A reader that goes, or a disk that is full, once it has `left` more bytes. With `late` it only says so at the flush.
+struct Ends {
+    left: usize,
+    late: bool,
+    kind: ErrorKind,
+}
+
+impl Write for Ends {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = bytes.len().min(self.left);
+        self.left -= taken;
+        if taken > 0 || self.late { Ok(if self.late { bytes.len() } else { taken }) } else { Err(self.kind.into()) }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.late { Err(self.kind.into()) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let mut out = Vec::new();
+    run::print("two\nlines\n", &mut out).unwrap();
+    assert_eq!(out, b"two\nlines\n");
+    for left in 0..10 {
+        for late in [false, true] {
+            assert_eq!(run::print("two\nlines\n", &mut Ends { left, late, kind: ErrorKind::BrokenPipe }), Ok(()), "gone after {left} bytes");
+            let full = run::print("two\nlines\n", &mut Ends { left, late, kind: ErrorKind::StorageFull }).unwrap_err();
+            assert!(full.starts_with("can't write to standard output: "), "full after {left} bytes: {full}");
+        }
+    }
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::Command;
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let library = std::env::current_exe().unwrap().with_file_name("libdocs.rlib");
+    let work = folder("gone");
+    let program = work.join("docs");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "docs", "-o"])
+        .arg(&program)
+        .arg("--extern")
+        .arg(format!("docs={}", library.display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    fs::create_dir(work.join("src")).unwrap();
+    fs::write(work.join("src/lib.rs"), "//! A.\npub fn ok() {}\n").unwrap();
+    for (words, status) in [(&["--help"][..], 0), (&[".", "out"], 0), (&["gone"], 1), (&[], 2)] {
+        let gone = || std::io::pipe().unwrap().1;
+        let ended = Command::new(&program).args(words).current_dir(&work).stdout(gone()).stderr(gone()).status().unwrap();
+        assert_eq!(ended.code(), Some(status), "{words:?}");
+    }
+    assert!(work.join("out/index.html").exists());
+    fs::remove_dir_all(&work).unwrap();
+}
+
+/// HTML: the five characters that end a text or a quoted attribute value are written as references, and an
+/// ampersand that is there already is written again.
+#[test]
+fn every_character_that_ends_text_or_a_quoted_attribute_is_escaped() {
+    assert_eq!(page::escape("<a href=\"x\" title='y'>&amp;"), "&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;amp;");
+    assert_eq!(page::escape("plain \u{e9}"), "plain \u{e9}");
+    assert_eq!(page::escape(""), "");
+}
+
+/// The Rust Reference, "Module Source Filenames": the modules of `mod.rs`, as of `lib.rs`, lie beside it.
+#[test]
+fn a_module_of_mod_rs_lies_beside_it_and_one_of_another_file_in_its_folder() {
+    let dir = folder("module-file");
+    fs::create_dir_all(dir.join("a/c")).unwrap();
+    for file in ["a/b.rs", "a/c/b.rs"] {
+        fs::write(dir.join(file), "").unwrap();
+    }
+    assert_eq!(run::module_file(&dir.join("a/mod.rs"), "b"), Ok(dir.join("a/b.rs")));
+    assert_eq!(run::module_file(&dir.join("a/c.rs"), "b"), Ok(dir.join("a/c/b.rs")));
+    assert!(run::module_file(&dir.join("a/c.rs"), "d").is_err());
 }

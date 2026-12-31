@@ -38,6 +38,12 @@
 //!   sandboxed frame, a local file) is refused, and so is an `Origin` that is
 //!   not `scheme://host[:port]`, or that only starts or ends like the `Host`
 //!   (`without_sec_fetch_site_the_origin_must_have_the_host`);
+//! - with no `Sec-Fetch-Site`, an `http://` origin of the `Host` passes only
+//!   when that host is a loopback one (`localhost`, 127.0.0.0/8, `[::1]`), or
+//!   when the app has said `plain_http` (it is served without TLS). A proxy may
+//!   end TLS in front, and then a page that came over plain HTTP may be
+//!   anyone's. It is the rule of `rpc` and `ui-live`
+//!   (`a_plain_http_origin_is_taken_only_from_a_loopback_host_unless_the_app_says_so`);
 //! - with neither header the request passes: it did not come from a browser
 //!   page, or it is the page's own and the browser is too old to say. A
 //!   forger needs a browser, and a browser sends one of them
@@ -86,10 +92,12 @@
 //! - No deny handler: the answer is always the same 403. Wrap the layer to
 //!   change it. Go's two error texts are kept, with `Refusal::message`.
 //!
-//! What it does not do, as in Go: the scheme is not compared, because `Host`
-//! has none. A request from `http://app.example` to `https://app.example`
-//! from a browser with no `Sec-Fetch-Site` (before 2023) passes. Send
-//! `Strict-Transport-Security` to close that. It also does not protect
+//! - Go does not compare the scheme, because `Host` has none. This layer
+//!   refuses an `http://` origin by default (see above).
+//!
+//! What it does not do: with `plain_http`, or on a loopback host, a request
+//! from `http://` to the `https://` app of the same name passes in a browser
+//! with no `Sec-Fetch-Site` (before 2023). It also does not protect
 //! requests that change things with a safe method, and it does not defend
 //! against a page on the app itself (cross-site scripting), where every
 //! request is same-origin.
@@ -102,6 +110,7 @@
 
 use crate::cors::valid_origin;
 use crate::Layer;
+use http::origin::is_loopback;
 use http::request::Request;
 use http::response::Response;
 use server::{Call, Handler};
@@ -117,21 +126,25 @@ pub enum Error {
 
 /// Why a request was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Refusal {
     /// `Sec-Fetch-Site` says the request is not from the app's own origin.
     CrossSite,
     /// No `Sec-Fetch-Site`, and `Origin` is not the `Host`.
     OriginMismatch,
+    /// No `Sec-Fetch-Site`, and `Origin` is the `Host` over `http://`, which [`Config::plain_http`] takes.
+    PlainHttp,
 }
 
 impl Refusal {
-    /// The text of the 403 (the same words as Go's).
+    /// The text of the 403 (the first two in Go's words).
     pub fn message(self) -> &'static str {
         match self {
             Refusal::CrossSite => "cross-origin request detected from Sec-Fetch-Site header",
             Refusal::OriginMismatch => {
                 "cross-origin request detected, and/or browser is out of date: Sec-Fetch-Site is missing, and Origin does not match Host"
             }
+            Refusal::PlainHttp => "a request over plain HTTP: if this app is meant to be reached that way, see csrf::Config::plain_http",
         }
     }
 }
@@ -141,6 +154,7 @@ impl Refusal {
 pub struct Config {
     trusted: Vec<String>,
     exempt: Vec<String>,
+    plain_http: bool,
     error: Option<Error>,
 }
 
@@ -158,6 +172,13 @@ impl Config {
             self.error.get_or_insert(Error::BadOrigin(origin.to_string()));
         }
         self.trusted.push(origin.to_string());
+        self
+    }
+
+    /// Takes an `http://` origin of the `Host` from a browser that sends no `Sec-Fetch-Site`, on any host: for an
+    /// app that is served over plain HTTP, on a local network for example. Without it only a loopback host does.
+    pub fn plain_http(mut self) -> Config {
+        self.plain_http = true;
         self
     }
 
@@ -204,10 +225,17 @@ impl Csrf {
         }
         match origins.as_slice() {
             [] | [""] => Ok(()),
-            [origin] if from_host(origin, request) => Ok(()),
+            [origin] if from_host(origin, request) && !self.unencrypted(origin, request) => Ok(()),
             _ if self.exempt(request, &origins) => Ok(()),
+            [origin] if from_host(origin, request) => Err(Refusal::PlainHttp),
             _ => Err(Refusal::OriginMismatch),
         }
+    }
+
+    /// Whether `origin` is an `http://` one that the app has not said it takes.
+    fn unencrypted(&self, origin: &str, request: &Request) -> bool {
+        let http = origin.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"));
+        http && !self.0.plain_http && !request.header("host").is_some_and(is_loopback)
     }
 
     /// A path that is let through, or an origin that is trusted (and sent once).
@@ -242,6 +270,29 @@ fn from_host(origin: &str, request: &Request) -> bool {
     // empty authority of `https://` has to be refused here.
     scheme_ok && !authority.is_empty() && request.header("host").is_some_and(|host| host.eq_ignore_ascii_case(authority))
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::BadOrigin(_) => f.write_str("a trusted origin is not one such as https://example.com"),
+            Error::BadPath(_) => f.write_str("an exempt path does not start with /"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::CrossSite => f.write_str("the request comes from another site"),
+            Refusal::OriginMismatch => f.write_str("the Origin is not the Host"),
+            Refusal::PlainHttp => f.write_str("the Origin is over plain HTTP"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 #[cfg(test)]
 mod tests;

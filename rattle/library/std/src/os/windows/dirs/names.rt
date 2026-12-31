@@ -89,7 +89,7 @@ pub unsafe fn rmdir(path: *const u8, size: usize) -> isize {
 }
 
 /// `unlinkat(directory, path, flags, size)`: removes a file, a link (of either kind, never what it points to) or,
-/// with `AT_REMOVEDIR`, an empty directory.
+/// with `AT_REMOVEDIR`, an empty directory or a link to a directory.
 #[partial]
 #[unconfined]
 pub unsafe fn unlinkat(directory: u32, path: *const u8, flags: u32, size: usize) -> isize {

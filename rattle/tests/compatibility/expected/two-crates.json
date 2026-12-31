@@ -1,0 +1,43 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "twocrates": {
+   "shapes": [
+    "Shape-impl-Drop-drop",
+    "file-path-0",
+    "impl-Shape-area"
+   ],
+   "twocrates": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-Fn",
+    "main-closure-1-Fn-call",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-string-0",
+    "main-string-1"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`shapes`, `twocrates`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "9\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "9\n"
+ },
+ "source": "ca01b7062039c5ce9fcab3f72fb0cacbab33475fa502200f8b4d08731a5e8632"
+}

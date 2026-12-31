@@ -1,0 +1,79 @@
+#![dialect(Rust)]
+
+use db::store::Database;
+use db::value::Value as Sql;
+use http::request::{self, Parsed};
+use http::response::Response;
+use http::router::{Found, Router};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::thread;
+
+type Route = fn(&mut Database, &str) -> Response;
+
+fn open() -> Database {
+    let _ = std::fs::remove_file("shop.db");
+    let mut db = Database::open(Path::new("shop.db")).expect("open");
+    db.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", &[]).expect("create");
+    db.execute("INSERT INTO item VALUES (?, ?)", &[Sql::Int(1), Sql::Text("tea".into())]).expect("insert");
+    db
+}
+
+fn item(db: &mut Database, id: &str) -> Response {
+    let Ok(id) = id.parse::<i64>() else {
+        return Response::text(400, "bad id");
+    };
+    match db.execute("SELECT name FROM item WHERE id = ?", &[Sql::Int(id)]) {
+        Ok(rows) => Response::text(200, &json::encode(&json::Value::String(format!("{rows:?}")))),
+        Err(_) => Response::text(500, "database error"),
+    }
+}
+
+fn serve(listener: TcpListener, mut db: Database, requests: usize) {
+    let router: Router<Route> = Router::new().route("GET", "/items/:id", item as Route);
+    for stream in listener.incoming().take(requests) {
+        let mut stream = stream.expect("accept");
+        let mut read = Vec::new();
+        let mut buffer = [0; 512];
+        let request = loop {
+            if let Ok(Parsed::Done(request, _)) = request::parse(&read) {
+                break request;
+            }
+            let count = stream.read(&mut buffer).expect("read");
+            assert!(count > 0, "the client stopped");
+            read.extend_from_slice(&buffer[..count]);
+        };
+        let response = match router.find(&request.method, &request.path) {
+            Found::Route(route, params) => route(&mut db, &params[0].1),
+            Found::NotAllowed(_) => Response::text(405, "method not allowed"),
+            Found::NotFound => Response::text(404, "not found"),
+        };
+        stream.write_all(&response.to_bytes()).expect("write");
+    }
+}
+
+fn call(address: SocketAddr, method: &str, path: &str) {
+    let mut stream = TcpStream::connect(address).expect("connect");
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: test\r\n\r\n").expect("write");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("read");
+    let status = answer.lines().next().unwrap_or("");
+    let body = answer.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    println!("{method} {path} -> {status} | {body}");
+}
+
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = listener.local_addr().expect("address");
+    let db = open();
+    let server = thread::spawn(move || serve(listener, db, 5));
+    call(address, "GET", "/items/1");
+    call(address, "GET", "/items/2");
+    call(address, "GET", "/items/x");
+    call(address, "POST", "/items/1");
+    call(address, "GET", "/nothing");
+    server.join().expect("server");
+    let decoded = json::decode(r#"{"name":"tea","stock":3}"#).expect("json");
+    println!("{}", json::encode(&decoded));
+}

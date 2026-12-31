@@ -1,0 +1,12 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+
+-- The bytes of TEXT up to the first line feed, which is left out.
+abbrev pub before_newline : (text : List ℕ) → List ℕ
+before_newline [] = []
+before_newline (byte ∷ rest) = cond (eqb byte 10) [] (byte ∷ before_newline rest)

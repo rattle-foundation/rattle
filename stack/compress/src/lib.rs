@@ -33,7 +33,7 @@ pub mod inflate;
 pub mod zlib;
 
 pub use crc32::crc32;
-pub use deflate::deflate;
+pub use deflate::{deflate, deflate_sync};
 pub use gzip::{gunzip, gzip};
 pub use inflate::inflate;
 pub use zlib::{adler32, unzlib, zlib};
@@ -74,6 +74,22 @@ pub(crate) const DIST_BASE: [u16; 30] = [
 ];
 pub(crate) const DIST_EXTRA: [u8; 30] =
     [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Truncated => f.write_str("the compressed data ends too early"),
+            Error::Invalid => f.write_str("not a valid DEFLATE stream"),
+            Error::Distance => f.write_str("a distance reaches before the start of the output"),
+            Error::TooLarge => f.write_str("the output would be over the limit"),
+            Error::Header => f.write_str("not a gzip or zlib header"),
+            Error::Check => f.write_str("the checksum or the length is wrong"),
+            Error::Trailing => f.write_str("there are bytes after the end of the stream"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests;

@@ -22,7 +22,7 @@ mod tables;
 use crate::Error;
 use crate::conditions::Conditions;
 use crate::contracts::Written;
-use crate::rs_text::{find_forbidden_in_rs, rs_tokens};
+use crate::rs_text::{find_forbidden_in_rs, rs_tokens, text_of};
 use crate::token::push_one;
 use base::Span;
 use base::checked::to_u32;
@@ -65,7 +65,7 @@ pub fn erase_in_file(
             forbidden_at(start),
         ),
         Some((erased, is_left_out)) => Ok(Some(ErasedFile {
-            text: String::from(erased.input().as_str()),
+            text: text_of(erased.input()),
             is_left_out: *is_left_out,
         })),
         None => Ok(None),
@@ -232,7 +232,7 @@ impl<'a> Text<'a> {
         if !self.is_file || self.input.is_source() {
             return edited;
         }
-        let text = edited.input().as_str();
+        let text = &text_of(edited.input());
         match rs_tokens(text) {
             Some(tokens) => tokens,
             None => Input::source(text).surrounded("", ""),

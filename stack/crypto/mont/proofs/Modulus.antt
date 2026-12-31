@@ -1,0 +1,431 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for Modulus and for what stands around it in src/mont.rt: the constants of a modulus, the ways into
+-- and out of Montgomery form, the power by windows, the two tests and the bytes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Modulus ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use [], ◌∷◌, List
+use Rattle.mont.crate.needs as needs
+from Rattle.mont.crate.proofs.Bytes use listed
+from Rattle.mont.crate.proofs.Limbs use item, value-lt
+from Rattle.mont.crate.proofs.Modular use cancel, cong-mul, double, mont-step
+from Rattle.mont.crate.proofs.Windows use all-digits, digit-read, next-digit, no-digits-above, pow-one
+from Rattle.mont.specs use big_endian, value
+from RattleLanguage.Target use address_space
+from native.Bits use bit_and-two-pow-sub-one, bit_or-eq-zero_iff
+from native.List use get_elem?, get_or, length, length-set, replicate, set
+from native.Nat use mod-eq_of_lt, mod-lt, mod-mod, pow-zero
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- lt, the test for zero
+
+pub lt-returns {𝓁} : needs.lt-returns-goal {𝓁}
+lt-returns known =
+    let d = value-lt known.sub_raw.result.0 known.sub_raw.range-field-0-length known.sub_raw.range-field-0-items in
+    let a = value-lt known.args.a.now known.ranges.a-length known.ranges.a-items in
+    let b = value-lt known.args.b.now known.ranges.b-length known.ranges.b-items in
+    let is = known.sub_raw.ensures.value in
+    let bit = known.sub_raw.ensures.bit in
+    (λ less. omega (is, bit, d, a, b, less), λ more. omega (is, bit, d, a, b, more))
+
+pub is_zero_mask-returns {𝓁} : needs.is_zero_mask-returns-goal {𝓁}
+is_zero_mask-returns known =
+    let a0 = known.element-a.value in
+    let a1 = known.element-a-2.value in
+    let a2 = known.element-a-3.value in
+    let a3 = known.element-a-4.value in
+    let list : known.args.a.now ≡ [ a0, a1, a2, a3 ] =
+      listed known.args.a.now [ a0, a1, a2, a3 ] known.ranges.a-length
+        (known.element-a.is, (known.element-a-2.is, (known.element-a-3.is, (known.element-a-4.is, tt)))) in
+    let number : value known.args.a.now ≡ a0 + 2 ^ 64 * a1 + 2 ^ 128 * a2 + 2 ^ 192 * a3 = ap value list in
+    let x = bit_or (bit_or (bit_or a0 a1) a2) a3 in
+    ( λ none.
+        let z0 : a0 ≡ 0 = omega (number, none) in
+        let z1 : a1 ≡ 0 = omega (number, none) in
+        let z2 : a2 ≡ 0 = omega (number, none) in
+        let z3 : a3 ≡ 0 = omega (number, none) in
+        let all : x ≡ 0 =
+          (bit_or-eq-zero_iff (bit_or (bit_or a0 a1) a2) a3).1
+            ((bit_or-eq-zero_iff (bit_or a0 a1) a2).1 ((bit_or-eq-zero_iff a0 a1).1 (z0, z1), z2), z3) in
+        known.zero_mask.ensures.value.0 all
+    , λ other.
+        let some-bit : x ≡ 0 → ⊥ = λ h.
+          let outer = (bit_or-eq-zero_iff (bit_or (bit_or a0 a1) a2) a3).0 h in
+          let middle = (bit_or-eq-zero_iff (bit_or a0 a1) a2).0 outer.0 in
+          let inner = (bit_or-eq-zero_iff a0 a1).0 middle.0 in
+          other (omega (number, inner.0, inner.1, middle.1, outer.1)) in
+        known.zero_mask.ensures.value.1 some-bit )
+
+-- ---- bytes
+
+pub join-returns {𝓁} : needs.join-returns-goal {𝓁}
+join-returns known =
+    let a0 = known.element-a.value in
+    let a1 = known.element-a-2.value in
+    let a2 = known.element-a-3.value in
+    let a3 = known.element-a-4.value in
+    let a4 = known.element-a-5.value in
+    let a5 = known.element-a-6.value in
+    let a6 = known.element-a-7.value in
+    let a7 = known.element-a-8.value in
+    let a-list : known.args.a ≡ [ a0, a1, a2, a3, a4, a5, a6, a7 ] =
+      listed known.args.a [ a0, a1, a2, a3, a4, a5, a6, a7 ] known.ranges.a-length
+        (known.element-a.is, (known.element-a-2.is, (known.element-a-3.is, (known.element-a-4.is, (known.element-a-5.is, (known.element-a-6.is, (known.element-a-7.is, (known.element-a-8.is, tt)))))))) in
+    let b0 = known.element-b.value in
+    let b1 = known.element-b-2.value in
+    let b2 = known.element-b-3.value in
+    let b3 = known.element-b-4.value in
+    let b4 = known.element-b-5.value in
+    let b5 = known.element-b-6.value in
+    let b6 = known.element-b-7.value in
+    let b7 = known.element-b-8.value in
+    let b-list : known.args.b ≡ [ b0, b1, b2, b3, b4, b5, b6, b7 ] =
+      listed known.args.b [ b0, b1, b2, b3, b4, b5, b6, b7 ] known.ranges.b-length
+        (known.element-b.is, (known.element-b-2.is, (known.element-b-3.is, (known.element-b-4.is, (known.element-b-5.is, (known.element-b-6.is, (known.element-b-7.is, (known.element-b-8.is, tt)))))))) in
+    let c0 = known.element-c.value in
+    let c1 = known.element-c-2.value in
+    let c2 = known.element-c-3.value in
+    let c3 = known.element-c-4.value in
+    let c4 = known.element-c-5.value in
+    let c5 = known.element-c-6.value in
+    let c6 = known.element-c-7.value in
+    let c7 = known.element-c-8.value in
+    let c-list : known.args.c ≡ [ c0, c1, c2, c3, c4, c5, c6, c7 ] =
+      listed known.args.c [ c0, c1, c2, c3, c4, c5, c6, c7 ] known.ranges.c-length
+        (known.element-c.is, (known.element-c-2.is, (known.element-c-3.is, (known.element-c-4.is, (known.element-c-5.is, (known.element-c-6.is, (known.element-c-7.is, (known.element-c-8.is, tt)))))))) in
+    let d0 = known.element-d.value in
+    let d1 = known.element-d-2.value in
+    let d2 = known.element-d-3.value in
+    let d3 = known.element-d-4.value in
+    let d4 = known.element-d-5.value in
+    let d5 = known.element-d-6.value in
+    let d6 = known.element-d-7.value in
+    let d7 = known.element-d-8.value in
+    let d-list : known.args.d ≡ [ d0, d1, d2, d3, d4, d5, d6, d7 ] =
+      listed known.args.d [ d0, d1, d2, d3, d4, d5, d6, d7 ] known.ranges.d-length
+        (known.element-d.is, (known.element-d-2.is, (known.element-d-3.is, (known.element-d-4.is, (known.element-d-5.is, (known.element-d-6.is, (known.element-d-7.is, (known.element-d-8.is, tt)))))))) in
+    let sum : (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 c0 c1 c2 c3 c4 c5 c6 c7 d0 d1 d2 d3 d4 d5 d6 d7 : ℕ)
+          → big_endian [ a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7, c0, c1, c2, c3, c4, c5, c6, c7, d0, d1, d2, d3, d4, d5, d6, d7 ]
+            ≡ big_endian [ a0, a1, a2, a3, a4, a5, a6, a7 ] * 2 ^ 192 + big_endian [ b0, b1, b2, b3, b4, b5, b6, b7 ] * 2 ^ 128 + big_endian [ c0, c1, c2, c3, c4, c5, c6, c7 ] * 2 ^ 64 + big_endian [ d0, d1, d2, d3, d4, d5, d6, d7 ] =
+      λ a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 c0 c1 c2 c3 c4 c5 c6 c7 d0 d1 d2 d3 d4 d5 d6 d7. omega in
+    sum a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 c0 c1 c2 c3 c4 c5 c6 c7 d0 d1 d2 d3 d4 d5 d6 d7
+    ∙ ap (λ l. big_endian l * 2 ^ 192 + big_endian [ b0, b1, b2, b3, b4, b5, b6, b7 ] * 2 ^ 128 + big_endian [ c0, c1, c2, c3, c4, c5, c6, c7 ] * 2 ^ 64 + big_endian [ d0, d1, d2, d3, d4, d5, d6, d7 ]) (sym a-list)
+    ∙ ap (λ l. big_endian known.args.a * 2 ^ 192 + big_endian l * 2 ^ 128 + big_endian [ c0, c1, c2, c3, c4, c5, c6, c7 ] * 2 ^ 64 + big_endian [ d0, d1, d2, d3, d4, d5, d6, d7 ]) (sym b-list)
+    ∙ ap (λ l. big_endian known.args.a * 2 ^ 192 + big_endian known.args.b * 2 ^ 128 + big_endian l * 2 ^ 64 + big_endian [ d0, d1, d2, d3, d4, d5, d6, d7 ]) (sym c-list)
+    ∙ ap (λ l. big_endian known.args.a * 2 ^ 192 + big_endian known.args.b * 2 ^ 128 + big_endian known.args.c * 2 ^ 64 + big_endian l) (sym d-list)
+
+-- ---- the constants of a modulus
+
+-- The limbs of four are each below 2^64.
+limbs : (l : List ℕ) → length l ≡ 4 → ((i x : ℕ) → get_elem? l i ≡ some x → x < 2 ^ 64)
+    → (get_or l 0 0 < 2 ^ 64) × (get_or l 1 0 < 2 ^ 64) × (get_or l 2 0 < 2 ^ 64) × (get_or l 3 0 < 2 ^ 64)
+unfolding get_elem? get_or length
+limbs [] len each = absurd (omega len)
+limbs (a ∷ []) len each = absurd (omega len)
+limbs (a ∷ b ∷ []) len each = absurd (omega len)
+limbs (a ∷ b ∷ c ∷ []) len each = absurd (omega len)
+limbs (a ∷ b ∷ c ∷ d ∷ []) len each = (each 0 a refl, each 1 b refl, each 2 c refl, each 3 d refl)
+limbs (a ∷ b ∷ c ∷ d ∷ e ∷ rest) len each = absurd (omega len)
+
+pub impl-Modulus-new-assert!panic-else-m-eq1-ends {𝓁} : needs.impl-Modulus-new-assert!panic-else-m-eq1-ends-goal {𝓁}
+impl-Modulus-new-assert!panic-else-m-eq1-ends known _ =
+    let low : bit_and known.element-m.value 1 ≡ known.element-m.value % 2 = bit_and-two-pow-sub-one 1 known.element-m.value in
+    let same : get_or known.args.m 0 0 ≡ known.element-m.value = item known.args.m 0 known.element-m.value (omega (known.ranges.m-length)) known.element-m.is in
+    absurd (known.assert!if-m-eq1.is (low ∙ ap (λ v. v % 2) (sym same) ∙ known.requires.odd))
+
+pub impl-Modulus-new-assert!panic-else-m-eq1-allowed {𝓁} : needs.impl-Modulus-new-assert!panic-else-m-eq1-allowed-goal {𝓁}
+impl-Modulus-new-assert!panic-else-m-eq1-allowed known _ =
+    let low : bit_and known.element-m.value 1 ≡ known.element-m.value % 2 = bit_and-two-pow-sub-one 1 known.element-m.value in
+    let same : get_or known.args.m 0 0 ≡ known.element-m.value = item known.args.m 0 known.element-m.value (omega (known.ranges.m-length)) known.element-m.is in
+    absurd (known.assert!if-m-eq1.is (low ∙ ap (λ v. v % 2) (sym same) ∙ known.requires.odd))
+
+pub impl-Modulus-new-assert!panic-else-shr-eq1-ends {𝓁} : needs.impl-Modulus-new-assert!panic-else-shr-eq1-ends-goal {𝓁}
+impl-Modulus-new-assert!panic-else-shr-eq1-ends known _ =
+    let same : get_or known.args.m 3 0 ≡ known.element-m-2.value = item known.args.m 3 known.element-m-2.value (omega (known.ranges.m-length)) known.element-m-2.is in
+    let one : known.element-m-2.value / 2 ^ 63 ≡ 1 = omega (same, known.requires.high, known.ranges-m-2.value) in
+    absurd (known.assert!if-shr-eq1-then-m-eq1.is one)
+
+pub impl-Modulus-new-assert!panic-else-shr-eq1-allowed {𝓁} : needs.impl-Modulus-new-assert!panic-else-shr-eq1-allowed-goal {𝓁}
+impl-Modulus-new-assert!panic-else-shr-eq1-allowed known _ =
+    let same : get_or known.args.m 3 0 ≡ known.element-m-2.value = item known.args.m 3 known.element-m-2.value (omega (known.ranges.m-length)) known.element-m-2.is in
+    let one : known.element-m-2.value / 2 ^ 63 ≡ 1 = omega (same, known.requires.high, known.ranges-m-2.value) in
+    absurd (known.assert!if-shr-eq1-then-m-eq1.is one)
+
+pub impl-Modulus-new-assert!panic-else-m-ne18446744073709551615-ends {𝓁} : needs.impl-Modulus-new-assert!panic-else-m-ne18446744073709551615-ends-goal {𝓁}
+impl-Modulus-new-assert!panic-else-m-ne18446744073709551615-ends known _ =
+    let same : get_or known.args.m 3 0 ≡ known.element-m-2.value = item known.args.m 3 known.element-m-2.value (omega (known.ranges.m-length)) known.element-m-2.is in
+    absurd (omega (same, known.requires.top, known.assert!if-m-ne18446744073709551615-then-shr-eq1.is))
+
+pub impl-Modulus-new-assert!panic-else-m-ne18446744073709551615-allowed {𝓁} : needs.impl-Modulus-new-assert!panic-else-m-ne18446744073709551615-allowed-goal {𝓁}
+impl-Modulus-new-assert!panic-else-m-ne18446744073709551615-allowed known _ =
+    let same : get_or known.args.m 3 0 ≡ known.element-m-2.value = item known.args.m 3 known.element-m-2.value (omega (known.ranges.m-length)) known.element-m-2.is in
+    absurd (omega (same, known.requires.top, known.assert!if-m-ne18446744073709551615-then-shr-eq1.is))
+
+pub impl-Modulus-new-assert!panic-else-wrapping_mul-eq18446744073709551615-ends {𝓁} : needs.impl-Modulus-new-assert!panic-else-wrapping_mul-eq18446744073709551615-ends-goal {𝓁}
+impl-Modulus-new-assert!panic-else-wrapping_mul-eq18446744073709551615-ends known _ =
+    let same : get_or known.args.m 0 0 ≡ known.element-m.value = item known.args.m 0 known.element-m.value (omega (known.ranges.m-length)) known.element-m.is in
+    let product : (known.element-m.value * known.args.n0) % 2 ^ 64 ≡ 2 ^ 64 - 1 =
+      ap (λ v. (v * known.args.n0) % 2 ^ 64) (sym same) ∙ known.requires.n0_is in
+    absurd (known.assert!if-wrapping_mul-eq18446744073709551615-then-m-ne18446744073709551615.is
+      (known.assert!wrapping_mul-then-m-ne18446744073709551615.ensures.value ∙ product))
+
+pub impl-Modulus-new-assert!panic-else-wrapping_mul-eq18446744073709551615-allowed {𝓁} : needs.impl-Modulus-new-assert!panic-else-wrapping_mul-eq18446744073709551615-allowed-goal {𝓁}
+impl-Modulus-new-assert!panic-else-wrapping_mul-eq18446744073709551615-allowed known _ =
+    let same : get_or known.args.m 0 0 ≡ known.element-m.value = item known.args.m 0 known.element-m.value (omega (known.ranges.m-length)) known.element-m.is in
+    let product : (known.element-m.value * known.args.n0) % 2 ^ 64 ≡ 2 ^ 64 - 1 =
+      ap (λ v. (v * known.args.n0) % 2 ^ 64) (sym same) ∙ known.requires.n0_is in
+    absurd (known.assert!if-wrapping_mul-eq18446744073709551615-then-m-ne18446744073709551615.is
+      (known.assert!wrapping_mul-then-m-ne18446744073709551615.ensures.value ∙ product))
+
+pub impl-Modulus-new-loop-i-preserved {𝓁} : needs.impl-Modulus-new-loop-i-preserved-goal {𝓁}
+impl-Modulus-new-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let m = value known.args.m in
+    let x = value known.loop-i.x in
+    let new = value known.final_subtract-x.result in
+    let step : known.i.result ≡ i + 1 = omega (known.i.is) in
+    let sum : value known.add_raw-s.result.0 + 2 ^ 256 * known.add_raw-s.result.1 ≡ x + x = known.add_raw-s.ensures.value in
+    let next : new ≡ 2 ^ known.i.result % m =
+      known.final_subtract-x.ensures.value ∙ ap (λ v. v % m) sum ∙ double x i m inv.1
+      ∙ ap (λ n. 2 ^ n % m) (sym step) in
+    ( omega (step, known.loop-i-test.is)
+    , next
+    , known.final_subtract-x.ensures.bound
+    , λ far.
+        elim known.if-i-eq256.branch [
+          inl way ↦
+            let at : known.i.result ≡ 256 = way.if-i-eq256.is in
+            ap value way.one-is ∙ next ∙ ap (λ n. 2 ^ n % m) at
+        | inr way ↦
+            let before : 256 ≤ i = omega (far, step, way.if-i-eq256.is) in
+            ap value way.one-is ∙ inv.3 before
+        ])
+
+pub impl-Modulus-new-invariant_of-result {𝓁} : needs.impl-Modulus-new-invariant_of-result-goal {𝓁}
+impl-Modulus-new-invariant_of-result known =
+    let inv = known.loop-i.invariant in
+    let m = value known.args.m in
+    let parts = limbs known.args.m known.ranges.m-length known.ranges.m-items in
+    let odd : m % 2 ≡ 1 = omega (known.requires.odd) in
+    let big : 2 ^ 255 < m = omega (known.requires.high, odd) in
+    let top : m + 2 ^ 192 < 2 ^ 256 = omega (known.requires.top, parts.0, parts.1, parts.2) in
+    let n0 : (get_or known.args.m 0 0 * known.args.n0 + 1) % 2 ^ 64 ≡ 0 = omega (known.requires.n0_is) in
+    let one : value known.loop-i.one ≡ 2 ^ 256 % m = inv.3 (omega (known.loop-i-test.is)) in
+    let done : known.loop-i.i ≡ 512 = omega (inv.0, known.loop-i-test.is) in
+    let r2 : value known.loop-i.x ≡ 2 ^ 512 % m = inv.1 ∙ ap (λ n. 2 ^ n % m) done in
+    let low = value-lt known.sub_raw-m_minus_2.result.0 known.sub_raw-m_minus_2.range-field-0-length
+          known.sub_raw-m_minus_2.range-field-0-items in
+    let high = value-lt known.args.m known.ranges.m-length known.ranges.m-items in
+    let two : value known.sub_raw-m_minus_2.result.0 ≡ m - 2 =
+      omega (known.sub_raw-m_minus_2.ensures.value, known.sub_raw-m_minus_2.ensures.bit, low, high, big) in
+    record { valid = (odd, big, top, n0, one, r2, two) }
+
+-- ---- into and out of Montgomery form
+
+pub impl-Modulus-to_mont-returns {𝓁} : needs.impl-Modulus-to_mont-returns-goal {𝓁}
+impl-Modulus-to_mont-returns known =
+    let v = known.ranges.self-invariant.valid in
+    let m = value known.args.self.now.m in
+    let x = value known.args.x.now in
+    let r = value known.mul.result in
+    let r2 = value known.args.self.now.r2 in
+    let square : 2 ^ 512 ≡ 2 ^ 256 * 2 ^ 256 = refl in
+    let r2-is : r2 % m ≡ (2 ^ 256 * 2 ^ 256) % m =
+      ap (λ w. w % m) v.5 ∙ mod-mod (2 ^ 512) m ∙ ap (λ w. w % m) square in
+    let group : (2 ^ 256 * 2 ^ 256) * x ≡ (x * 2 ^ 256) * 2 ^ 256 = omega in
+    let all : (r * 2 ^ 256) % m ≡ ((x * 2 ^ 256) * 2 ^ 256) % m =
+      known.mul.ensures.value ∙ cong-mul r2 (2 ^ 256 * 2 ^ 256) x x m r2-is refl ∙ ap (λ w. w % m) group in
+    sym (mod-eq_of_lt known.mul.ensures.bound) ∙ cancel r (x * 2 ^ 256) 256 m (omega (v.1)) v.0 all
+
+pub impl-Modulus-from_mont-returns-clause-of {𝓁} : needs.impl-Modulus-from_mont-returns-clause-of-goal {𝓁}
+impl-Modulus-from_mont-returns-clause-of known x is =
+    let v = known.ranges.self-invariant.valid in
+    let m = value known.args.self.now.m in
+    let r = value known.mul.result in
+    let h = value known.args.h.now in
+    let unit : value [ 1, 0, 0, 0 ] ≡ 1 = refl in
+    let drop : h * value [ 1, 0, 0, 0 ] ≡ h = omega (unit) in
+    let all : (r * 2 ^ 256) % m ≡ (x * 2 ^ 256) % m =
+      known.mul.ensures.value ∙ ap (λ w. w % m) drop ∙ ap (λ w. w % m) is ∙ mod-mod (x * 2 ^ 256) m in
+    sym (mod-eq_of_lt known.mul.ensures.bound) ∙ cancel r x 256 m (omega (v.1)) v.0 all
+
+pub impl-Modulus-reduce_once-final_subtract-requires-clause-below {𝓁}
+    : needs.impl-Modulus-reduce_once-final_subtract-requires-clause-below-goal {𝓁}
+impl-Modulus-reduce_once-final_subtract-requires-clause-below known =
+    let v = known.ranges.self-invariant.valid in
+    let x = value-lt known.args.x.now known.ranges.x-length known.ranges.x-items in
+    omega (v.1, x)
+
+-- ---- the power
+
+read : (l : List (List ℕ)) (j : ℕ) (e : List ℕ) → get_elem? l j ≡ some e → get_or l j [] ≡ e
+unfolding get_elem? get_or
+read [] j e is = absurd (grind only (is))
+read (y ∷ l) zero e is = some-injective y e is
+read (y ∷ l) (suc j) e is = read l j e is
+
+set-same : (l : List (List ℕ)) (i : ℕ) (e : List ℕ) → i < length l → get_or (set l i e) i [] ≡ e
+unfolding set length get_or
+set-same [] i e inside = absurd (omega inside)
+set-same (y ∷ l) zero e inside = refl
+set-same (y ∷ l) (suc i) e inside = set-same l i e (omega inside)
+
+set-other : (l : List (List ℕ)) (i j : ℕ) (e : List ℕ) → j < i → get_or (set l i e) j [] ≡ get_or l j []
+unfolding set get_or
+set-other [] i j e before = refl
+set-other (y ∷ l) zero j e before = absurd (omega before)
+set-other (y ∷ l) (suc i) zero e before = refl
+set-other (y ∷ l) (suc i) (suc j) e before = set-other l i j e (omega before)
+
+first : (x r m : ℕ) → (x ^ 0 * r) % m ≡ r % m
+first x r m =
+    let one : 1 * r ≡ r = omega in
+    ap (λ w. (w * r) % m) (pow-zero x) ∙ ap (λ w. w % m) one
+
+pub impl-Modulus-pow-loop-i-init {𝓁} : needs.impl-Modulus-pow-loop-i-init-goal {𝓁}
+unfolding replicate
+impl-Modulus-pow-loop-i-init known =
+    let v = known.ranges.self-invariant.valid in
+    let m = value known.args.self.now.m in
+    let one = known.args.self.now.one in
+    let held : (j : ℕ) → j < 1 → get_or (replicate 16 one) j [] ≡ one =
+      λ j before. let zeroth : j ≡ 0 = omega before in ap (λ n. get_or (replicate 16 one) n []) zeroth in
+    ( omega, omega, refl
+    , λ j before.
+        let positive : 0 < m = omega (v.1) in
+        let below : 2 ^ 256 % m < m = mod-lt (2 ^ 256) positive in
+        omega (ap value (held j before), v.4, below)
+    , λ x is j before.
+        ap value (held j before) ∙ v.4 ∙ sym (first x (2 ^ 256) m) ∙ ap (λ n. (x ^ n * 2 ^ 256) % m) (sym (omega before)) )
+
+pub impl-Modulus-pow-mul-powers-requires {𝓁} : needs.impl-Modulus-pow-mul-powers-requires-goal {𝓁}
+impl-Modulus-pow-mul-powers-requires known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let below = inv.3 (i - 1) (omega (inv.0)) in
+    let same = read known.loop-i.powers (i - 1) known.element-powers.value known.element-powers.is in
+    subst (λ e. value e < value known.args.self.now.m) same below
+
+pub impl-Modulus-pow-loop-i-preserved {𝓁} : needs.impl-Modulus-pow-loop-i-preserved-goal {𝓁}
+impl-Modulus-pow-loop-i-preserved known =
+    let v = known.ranges.self-invariant.valid in
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let m = value known.args.self.now.m in
+    let T = known.loop-i.powers in
+    let e = known.element-powers.value in
+    let new = known.mul-powers.result in
+    let step : known.i.result ≡ i + 1 = omega (known.i.is) in
+    let inside : i < length T = omega (inv.2, known.loop-i-test.is) in
+    let same = read T (i - 1) e known.element-powers.is in
+    let next : (x : ℕ) → value known.args.a.now ≡ (x * 2 ^ 256) % m → value new ≡ (x ^ i * 2 ^ 256) % m =
+      λ x is.
+        let left : value e ≡ (x ^ (i - 1) * 2 ^ 256) % m =
+          sym (ap value same) ∙ inv.4 x is (i - 1) (omega (inv.0)) in
+        let right : value known.args.a.now ≡ (x ^ 1 * 2 ^ 256) % m =
+          is ∙ ap (λ w. (w * 2 ^ 256) % m) (sym (pow-one x)) in
+        let exponent : i - 1 + 1 ≡ i = omega (inv.0) in
+        mont-step (value new) (value e) (value known.args.a.now) x (i - 1) 1 m (omega (v.1)) v.0
+            known.mul-powers.ensures.bound known.mul-powers.ensures.value left right
+          ∙ ap (λ n. (x ^ n * 2 ^ 256) % m) exponent in
+    ( omega (inv.0, step)
+    , omega (step, known.loop-i-test.is)
+    , length-set T i new ∙ inv.2
+    , λ j before.
+        let cases : (j < i) ⊎ (j ≡ i) = omega (before, step) in
+        elim cases [
+          inl lower ↦ subst⁻¹ (λ w. value w < m) (set-other T i j new lower) (inv.3 j lower)
+        | inr here ↦
+            let at : get_or (set T i new) j [] ≡ new =
+              ap (λ n. get_or (set T i new) n []) here ∙ set-same T i new inside in
+            subst⁻¹ (λ w. value w < m) at known.mul-powers.ensures.bound
+        ]
+    , λ x is j before.
+        let cases : (j < i) ⊎ (j ≡ i) = omega (before, step) in
+        elim cases [
+          inl lower ↦ ap value (set-other T i j new lower) ∙ inv.4 x is j lower
+        | inr here ↦
+            let at : get_or (set T i new) j [] ≡ new =
+              ap (λ n. get_or (set T i new) n []) here ∙ set-same T i new inside in
+            ap value at ∙ next x is ∙ ap (λ n. (x ^ n * 2 ^ 256) % m) (sym here)
+        ])
+
+pub impl-Modulus-pow-loop-window-init {𝓁} : needs.impl-Modulus-pow-loop-window-init-goal {𝓁}
+impl-Modulus-pow-loop-window-init known =
+    let v = known.ranges.self-invariant.valid in
+    let m = value known.args.self.now.m in
+    let top : value known.args.e.now / 16 ^ 64 ≡ 0 =
+      no-digits-above known.args.e.now known.ranges.e-length known.ranges.e-items in
+    let positive : 0 < m = omega (v.1) in
+    let below : 2 ^ 256 % m < m = mod-lt (2 ^ 256) positive in
+    ( omega
+    , omega (v.4, below)
+    , λ x is. v.4 ∙ sym (first x (2 ^ 256) m) ∙ ap (λ n. (x ^ n * 2 ^ 256) % m) (sym top) )
+
+pub impl-Modulus-pow-loop-window-preserved {𝓁} : needs.impl-Modulus-pow-loop-window-preserved-goal {𝓁}
+impl-Modulus-pow-loop-window-preserved known =
+    let v = known.ranges.self-invariant.valid in
+    let inv = known.loop-window.invariant in
+    let m = value known.args.self.now.m in
+    let big = value known.args.e.now in
+    let w = known.window.result in
+    let old : known.loop-window.window ≡ suc w = omega (known.window.is, known.loop-window-test.is) in
+    let A = big / 16 ^ suc w in
+    let large : 1 < m = omega (v.1) in
+    let join : (res u s : List ℕ) (x i j : ℕ) → value res < m
+          → (value res * 2 ^ 256) % m ≡ (value u * value s) % m
+          → value u ≡ (x ^ i * 2 ^ 256) % m → value s ≡ (x ^ j * 2 ^ 256) % m
+          → value res ≡ (x ^ (i + j) * 2 ^ 256) % m =
+      λ res u s x i j below is left right.
+        mont-step (value res) (value u) (value s) x i j m large v.0 below is left right in
+    let d = big / 16 ^ w % 16 in
+    let digit : known.digit.result ≡ d =
+      known.digit.is ∙ digit-read known.args.e.now w known.element-e.value known.ranges.e-length
+        known.ranges.e-items (omega (old, inv.0)) known.element-e.is in
+    let B = A + A + (A + A) + (A + A + (A + A)) in
+    let whole : B + B + d ≡ big / 16 ^ w = omega (next-digit big w) in
+    let four : (x : ℕ) → value known.args.a.now ≡ (x * 2 ^ 256) % m
+          → value known.mul-r-4.result ≡ (x ^ (B + B) * 2 ^ 256) % m =
+      λ x is.
+        let r0 : value known.loop-window.r ≡ (x ^ A * 2 ^ 256) % m =
+          inv.2 x is ∙ ap (λ n. (x ^ (big / 16 ^ n) * 2 ^ 256) % m) old in
+        let r1 = join known.mul-r.result known.loop-window.r known.loop-window.r x A A
+              known.mul-r.ensures.bound known.mul-r.ensures.value r0 r0 in
+        let r2 = join known.mul-r-2.result known.mul-r.result known.mul-r.result x (A + A) (A + A)
+              known.mul-r-2.ensures.bound known.mul-r-2.ensures.value r1 r1 in
+        let r3 = join known.mul-r-3.result known.mul-r-2.result known.mul-r-2.result x (A + A + (A + A)) (A + A + (A + A))
+              known.mul-r-3.ensures.bound known.mul-r-3.ensures.value r2 r2 in
+        join known.mul-r-4.result known.mul-r-3.result known.mul-r-3.result x B B
+          known.mul-r-4.ensures.bound known.mul-r-4.ensures.value r3 r3 in
+    let table = known.loop-i.invariant in
+    ( omega (old, inv.0)
+    , elim known.if-digit-ne0.branch [
+        inl way ↦
+          subst⁻¹ (λ e. value e < m) way.r-is way.mul-r-then-digit-ne0.ensures.bound
+      | inr way ↦ subst⁻¹ (λ e. value e < m) way.r-is known.mul-r-4.ensures.bound
+      ]
+    , λ x is.
+        elim known.if-digit-ne0.branch [
+          inl way ↦
+            let p = way.element-powers.value in
+            let within : d < known.loop-i.i = omega (table.1, known.loop-i-test.is) in
+            let fits : known.digit.result % address_space known.target ≡ known.digit.result =
+              mod-eq_of_lt (omega (digit, within, table.2, table.1, known.wide_words.address_space)) in
+            let looked : value p ≡ (x ^ d * 2 ^ 256) % m =
+              sym (ap value (read known.loop-i.powers (known.digit.result % address_space known.target) p way.element-powers.is))
+              ∙ ap (λ n. value (get_or known.loop-i.powers n [])) (fits ∙ digit) ∙ table.4 x is d within in
+            ap value way.r-is
+            ∙ join way.mul-r-then-digit-ne0.result known.mul-r-4.result p x (B + B) d
+                way.mul-r-then-digit-ne0.ensures.bound way.mul-r-then-digit-ne0.ensures.value (four x is) looked
+            ∙ ap (λ n. (x ^ n * 2 ^ 256) % m) whole
+        | inr way ↦
+            let none : B + B ≡ big / 16 ^ w = omega (whole, digit, way.if-digit-ne0.is) in
+            ap value way.r-is ∙ four x is ∙ ap (λ n. (x ^ n * 2 ^ 256) % m) none
+        ])

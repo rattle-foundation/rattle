@@ -5,7 +5,7 @@
 //! pipe (which `exchange` checks one byte at a time and all at once) and to a server of this mode, and the two
 //! answers must be the same bytes.
 
-use super::{answers, dechunk, exchanged, own_listener, read_answer, router, sized, status, streams};
+use super::{date, answers, dechunk, exchanged, own_listener, read_answer, router, sized, status, streams, undated};
 use crate::{AsyncConfig, Call, Handler, Report, Server, Stopper, MAX_BODY, MAX_REQUESTS, MAX_UPGRADED};
 use http::response::Response;
 use http::router::Router;
@@ -89,7 +89,7 @@ fn read_all(stream: &mut TcpStream) -> String {
             Err(e) => panic!("{e}"),
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    undated(&String::from_utf8_lossy(&out))
 }
 
 /// Sends `request`, closes the sending side, and reads what comes back until the server closes.
@@ -105,6 +105,17 @@ fn ask(address: SocketAddr, request: &[u8]) -> String {
 fn lossy(request: &[u8]) -> String {
     let text = String::from_utf8_lossy(request);
     text.chars().take(300).collect()
+}
+
+#[test]
+fn the_async_mode_dates_its_answers() {
+    let server = up(date::router(), config(LONG));
+    let mut stream = connect(server.address);
+    stream.write_all(b"GET /none HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n").unwrap();
+    // (`read_all` would take the date out.)
+    let mut out = String::new();
+    stream.read_to_string(&mut out).unwrap();
+    assert!(matches!(date::dates(&out)[..], [value] if date::is_now(value)), "{out}");
 }
 
 /// Every request must get the answer, byte for byte, that the thread mode gives.
@@ -169,6 +180,8 @@ fn a_request_gets_the_answer_of_the_thread_mode_for_every_kind_of_request_and_re
     for line in ["Connection: close", "Connection: keep-alive, CLOSE", "connection:\tClose ,x", "Connection: x\r\nConnection: close", "Connection: closed", "Connection: x-close", "Connection: keep-alive", "Close: 1"] {
         requests.push(format!("GET /hi HTTP/1.1\r\nHost: a\r\n{line}\r\n\r\nGET /hi HTTP/1.1\r\nHost: a\r\n\r\n").into_bytes());
     }
+    // One empty line before a request line is skipped, two are refused, and one alone is no request.
+    requests.extend(bytes(&["\r\nGET /hi HTTP/1.1\r\nHost: a\r\n\r\n\r\nGET /hi HTTP/1.1\r\nHost: a\r\n\r\n", "\r\n\r\nGET /hi HTTP/1.1\r\n\r\n", "\r\n"]));
     requests.push(long.into_bytes());
     requests.push(big.clone().into_bytes());
     requests.push(format!("{big}{lookalike}").into_bytes());
@@ -294,6 +307,7 @@ fn refused_requests_never_reach_a_handler() {
         assert_eq!(status(&out), want, "{}", lossy(request));
     }
     assert!(ask(server.address, b"GET /echo/x HTTP/1.1\r\nHost: a\r\n\r\n").contains("Allow: POST\r\n"));
+    assert!(ask(server.address, b"POST /hi HTTP/1.1\r\nHost: a\r\n\r\n").contains("Allow: GET, HEAD\r\n"));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
@@ -428,7 +442,7 @@ fn a_client_that_trickles_its_head_its_body_or_a_chunked_body_is_cut_at_the_time
 #[test]
 fn a_client_that_takes_a_response_too_slowly_is_cut_at_the_timeout() {
     let size = 96 << 20;
-    let router = Router::new()
+    let router = || Router::new()
         .route("GET", "/big", Box::new(move |_: &Call| Response::text(200, &"x".repeat(size))) as Handler)
         .route("GET", "/stream", Box::new(move |_: &Call| {
             let mut left = 96;
@@ -437,19 +451,26 @@ fn a_client_that_takes_a_response_too_slowly_is_cut_at_the_timeout() {
                 (left >= 0).then(|| Ok(vec![b'x'; 1 << 20]))
             }))
         }) as Handler);
-    let server = up(router, config(SHORT));
     for path in ["big", "stream"] {
+        let server = up(router(), config(SHORT));
         let mut stream = connect(server.address);
         stream.write_all(format!("GET /{path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
-        // The client reads nothing for three timeouts; the socket's buffers take some of the answer, never all of it.
-        std::thread::sleep(SHORT * 3);
+        // The client reads nothing until the server has let the connection go; the socket's buffers take some of
+        // the answer, never all of it. (A sleep does not do: a busy machine can begin the answer after it.) `peek`
+        // waits for the answer to begin and takes nothing, and a stop returns when no connection is left.
+        assert_eq!(stream.peek(&mut [0]).unwrap(), 1, "{path}");
+        let (report, served) = server.finish(READ);
+        served.unwrap();
+        assert_eq!(report.cut_off, 0, "{path}: it was the stop that cut the answer, not its timeout");
         let mut taken = 0;
         let mut chunk = vec![0u8; 1 << 16];
         loop {
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => taken += n,
-                Err(_) => break,
+                Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => panic!("{e}"),
             }
         }
         assert!(taken > 0 && taken < size, "{path}: {taken} of {size} bytes");
@@ -555,7 +576,7 @@ fn a_101_hands_the_socket_over_and_a_switch_that_cannot_be_served_is_refused() {
     let server = up(switching(), config(LONG));
     let mut stream = connect(server.address);
     stream.write_all(b"GET /up HTTP/1.1\r\nHost: h\r\n\r\nearly ").unwrap();
-    assert_eq!(read_head(&mut stream), "HTTP/1.1 101 \r\nUpgrade: upper\r\n\r\n");
+    assert_eq!(read_head(&mut stream), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: upper\r\n\r\n");
     let mut early = [0u8; 6];
     stream.read_exact(&mut early).unwrap();
     assert_eq!(&early, b"EARLY ");
@@ -802,6 +823,39 @@ fn accepts_that_keep_failing_end_the_server_with_the_last_error_after_the_patien
 }
 
 #[test]
+fn a_loop_that_gives_up_leaves_the_others_serving_and_its_error_comes_when_none_accepts() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = Server::new(listener).unwrap();
+    let stopper = server.stopper();
+    // One accept fails and none may: the loop that meets it gives up, the other one does not.
+    stopper.0.fail_accepts.store(1, Ordering::SeqCst);
+    // The first loop has met it, and given up, before the second one starts.
+    stopper.0.slow_loops.store(true, Ordering::SeqCst);
+    let patience = crate::Patience { wait: Duration::ZERO, failures: 0 };
+    let served = std::thread::spawn(move || server.serve_async_with(router(Arc::new(AtomicUsize::new(0))), config(LONG), patience));
+    let until = Instant::now() + LONG;
+    while stopper.0.fail_accepts.load(Ordering::SeqCst) > 0 {
+        assert!(Instant::now() < until, "no loop tried to accept");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for _ in 0..8 {
+        let out = ask(address, b"GET /hi HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+        assert_eq!(status(&out), "200", "{out}");
+    }
+    // The other loop is answering, so both are started. Only when the thread of the one that gave up is over has it
+    // told everyone: what is left is that loop and the four workers.
+    while stopper.async_threads() > 5 {
+        assert!(Instant::now() < until, "the loop that gave up did not end");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(stopper.0.state().accepting, "one loop that gave up ended serve_async");
+    assert!(!served.is_finished(), "one loop that gave up ended serve_async");
+    stopper.stop(LONG);
+    assert_eq!(served.join().unwrap().unwrap_err().to_string(), "no file descriptors left");
+}
+
+#[test]
 fn an_accept_that_finds_no_room_never_ends_the_server_and_a_stop_ends_the_wait() {
     // EMFILE, and what Windows gives in its place.
     let none_left = if cfg!(windows) { 10024 } else { 24 };
@@ -964,7 +1018,7 @@ const WIDE: &str = "STACK_SERVER_WIDE";
 /// connections would run into the limit of 1024 that many systems give a program, and its client sockets
 /// count with the server's. On Unix the test binary starts itself again through the shell with the limit
 /// raised (up to what the system allows), running this test alone, so that the threads it counts are its own.
-fn wide(name: &str, body: fn()) {
+pub(super) fn wide(name: &str, body: fn()) {
     if std::env::var_os(WIDE).is_some() || !cfg!(unix) {
         return body();
     }
@@ -1063,4 +1117,33 @@ fn two_thousand_idle_connections_and_active_requests_are_served_by_a_fixed_numbe
             assert_eq!(read_all(stream), "");
         }
     });
+}
+
+#[test]
+fn an_empty_line_alone_leaves_the_connection_idle_and_a_stop_ends_it() {
+    // RFC 9112 section 2.2: some clients send an empty line after a body, in one piece with it or later.
+    for threads in [true, false] {
+        for late in [false, true] {
+            let listener = own_listener();
+            let address = listener.local_addr().unwrap();
+            let server = Server::new(listener).unwrap();
+            let stopper = server.stopper();
+            let routes = router(Arc::new(AtomicUsize::new(0)));
+            std::thread::spawn(move || if threads { server.serve(routes) } else { server.serve_async(routes, config(LONG)) });
+            let mut client = connect(address);
+            let post = "POST /echo/a HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\n1";
+            let first = if late { post.to_owned() } else { format!("{post}\r\n") };
+            client.write_all(first.as_bytes()).unwrap();
+            read_answer(&mut client);
+            if late {
+                std::thread::sleep(Duration::from_millis(100));
+                client.write_all(b"\r\n").unwrap();
+            }
+            // (Time for the server to take the empty line. Were it not enough, the stop would find an idle
+            // connection, and the test would pass.)
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(stopper.stop(Duration::from_secs(5)).cut_off, 0, "threads={threads} late={late}");
+            assert_eq!(read_all(&mut client), "", "threads={threads} late={late}");
+        }
+    }
 }

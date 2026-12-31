@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 #[cfg(all(unix, panic = "unwind"))]
 use std::process::Command;
@@ -185,11 +186,61 @@ fn a_contract_is_no_part_of_the_signature() {
             requires* { n ≡ n }
             ensures { result ≡ n }
         { if n > 1 { n / 2 } else { 0 } }
+        #[unsafe(no_mangle)]
+        pub extern \"C\" fn named(n: u32) -> u32
+            requires small { n ≡ n }
+            ghost count: { ℕ }
+            requires* owned { n ≡ n }
+            ensures low { result ≡ n }
+            ensures high { result ≡ n }
+        { if n > 1 { n / 2 } else { 0 } }
+        asm fn sum(n: u32) -> u32 for \"x86-64-v3\" { specs.sum } ghost most: { ℕ } { n }
         #[unsafe(no_mangle)] pub extern \"C\" fn after<'a>(n: &'a u32) -> &'a u32 where 'a: 'a { n }
         ",
     );
     has(&text, "uint32_t half(uint32_t n);");
+    has(&text, "uint32_t named(uint32_t n);");
     has(&text, "const uint32_t *after(const uint32_t *n);");
+}
+
+#[test]
+fn an_item_ends_where_the_next_one_starts() {
+    for item in [
+        "asm fn sum(x: &[u32]) -> u32 requires few { x } ensures { y } for \"x86-64-v3\" { specs.sum } { 1 }",
+        "final fn last() {}",
+        "access::thread_local! { static COUNT: u32 = 5; }",
+        "::access::thread_local! { static COUNT: u32 = 5; }",
+        "crate::made!(COUNT);",
+        "macro_rules! made { () => { fn inner() {} }; }",
+        "static COUNT: Count = Count { now: 5 };",
+        "ghost Sized: { Type } = { Nat };",
+        "ghost { from Sums use Sized };",
+        "fn lanes() -> Lanes<{ 4 }> { new() }",
+        "fn lanes<F>(f: F) where F: Fn() -> Lanes<{ 4 }> { f() }",
+        "fn stop(f: fn() -> !) -> ! { f() }",
+        "impl Lanes<{ 4 }> { fn new() {} }",
+        "impl<T> Has<{ 4 }> for Many<T> where T: Fn(u8) -> Lanes<{ 4 }> { fn new() {} }",
+        "impl !Send for Lanes<{ 4 }> {}",
+        "trait Four: Has<{ 4 }> { fn new(); }",
+        "struct Held<T> where T: Has<{ 4 }> { it: T }",
+        "enum Kept<T> where T: Has<{ 4 }> { It(T) }",
+    ] {
+        let source = format!("#[unsafe(no_mangle)] extern \"C\" fn before() {{}} {item} #[unsafe(no_mangle)] extern \"C\" fn after() {{}}");
+        let text = header(&source);
+        let calls: Vec<&str> = text.lines().filter(|line| line.ends_with(");")).collect();
+        assert_eq!(calls, ["void before(void);", "void after(void);"], "{item}");
+    }
+    let written = header_of(&[(
+        "src/lib.rs",
+        "
+        #[unsafe(no_mangle)] asm fn sum() -> u32 for \"x86-64-v3\" { specs.sum } { 1 }
+        impl Lanes<{ 4 }> { #[unsafe(no_mangle)] extern \"C\" fn method() {} }
+        #[repr(C)] pub struct Held where u8: Has<{ 4 }> { it: u8 }
+        #[unsafe(no_mangle)] extern \"C\" fn hold(held: Held) {}
+        ",
+    )]);
+    assert_eq!(written.left_out.iter().map(|(name, _)| name.as_str()).collect::<Vec<&str>>(), ["sum", "method"]);
+    has(&written.header, "uint8_t it;");
 }
 
 #[test]
@@ -652,4 +703,67 @@ fn a_field_that_takes_no_place_takes_no_name() {
     // Both names are `_` in C, and only the second is written.
     let source = "#[repr(C)] pub struct S { pub é: core::marker::PhantomData<u8>, pub ü: u8 }\n#[unsafe(no_mangle)]\npub extern \"C\" fn f(s: S) {}\n";
     has(&header(source), "uint8_t _;");
+}
+
+/// A reader that goes, or a disk that is full, once it has `left` more bytes. With `late` it only says so at the flush.
+struct Ends {
+    left: usize,
+    late: bool,
+    kind: ErrorKind,
+}
+
+impl Write for Ends {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = bytes.len().min(self.left);
+        self.left -= taken;
+        if taken > 0 || self.late { Ok(if self.late { bytes.len() } else { taken }) } else { Err(self.kind.into()) }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.late { Err(self.kind.into()) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let mut out = Vec::new();
+    run::print("two\nlines\n", &mut out).unwrap();
+    assert_eq!(out, b"two\nlines\n");
+    for left in 0..10 {
+        for late in [false, true] {
+            assert_eq!(run::print("two\nlines\n", &mut Ends { left, late, kind: ErrorKind::BrokenPipe }), Ok(()), "gone after {left} bytes");
+            let full = run::print("two\nlines\n", &mut Ends { left, late, kind: ErrorKind::StorageFull }).unwrap_err();
+            assert!(full.starts_with("can't write to standard output: "), "full after {left} bytes: {full}");
+        }
+    }
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::Command;
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let library = std::env::current_exe().unwrap().with_file_name("libcbindgen.rlib");
+    let work = folder("gone");
+    let program = work.join("cbindgen");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "cbindgen", "-o"])
+        .arg(&program)
+        .arg("--extern")
+        .arg(format!("cbindgen={}", library.display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let exports = "#[unsafe(no_mangle)] pub extern \"C\" fn ok() {}\n#[unsafe(no_mangle)] pub fn left() {}\n";
+    fs::write(work.join("src/lib.rs"), exports).unwrap();
+    for (words, status) in [(&["--help"][..], 0), (&["."], 0), (&[".", "-o", "a.h"], 0), (&["gone"], 1), (&[], 2)] {
+        let gone = || std::io::pipe().unwrap().1;
+        let ended = Command::new(&program).args(words).current_dir(&work).stdout(gone()).stderr(gone()).status().unwrap();
+        assert_eq!(ended.code(), Some(status), "{words:?}");
+    }
+    // It has something to say about `left`, and nobody to say it to: the file is written all the same.
+    assert!(fs::read_to_string(work.join("a.h")).unwrap().contains("ok("));
+    fs::remove_dir_all(&work).unwrap();
 }

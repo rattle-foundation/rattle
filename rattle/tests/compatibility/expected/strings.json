@@ -1,0 +1,56 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "strings": {
+   "strings": [
+    "Point-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-fmt-Display-for-Point-fmt",
+    "impl-fmt-Display-for-Point-fmt-string-0",
+    "impl-fmt-Display-for-Point-fmt-string-1",
+    "impl-fmt-Display-for-Point-fmt-string-2",
+    "main",
+    "main-closure-1",
+    "main-closure-1-Fn",
+    "main-closure-1-Fn-call",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once",
+    "main-closure-2",
+    "main-closure-2-FnMut",
+    "main-closure-2-FnMut-call_mut",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-promoted-2",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`strings`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": " alpha|1   |0001\n  beta|22  |0022\n gamma|bad\nALPHA=1;+BETA=22;+GAMMA=X\n7 6 !oll\u00e9h\n<-3,4> Some(\"q\") 0.667 ff\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": " alpha|1   |0001\n  beta|22  |0022\n gamma|bad\nALPHA=1;+BETA=22;+GAMMA=X\n7 6 !oll\u00e9h\n<-3,4> Some(\"q\") 0.667 ff\n"
+ },
+ "source": "162d84302555636afa19bc20f32ab89813e422df5c77d7f5f707a05d6f383f01"
+}

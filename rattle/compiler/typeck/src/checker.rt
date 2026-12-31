@@ -46,6 +46,7 @@ use crate::{Closure, Computing, Error, Expr, ExprKind, Feature, Promoting, Varia
 use base::{Diagnostics, ItemId, Span};
 use calls::Site;
 use constants::Purpose;
+use methods::Passed;
 pub(crate) use patterns::Waiting as WaitingPattern;
 use resolve::{BodyScope, Value};
 use slices::Unsized;
@@ -175,6 +176,8 @@ struct Checker<'src> {
     lookup_result: Option<Head>,
     /// Whether the method that it finds is called.
     lookup_calls: bool,
+    /// What Rust calls, or may call, at a step that it has passed.
+    lookup_passed: Passed,
 
     /// Each function's name that got its own type: a value of that, and the name as a pointer.
     named_functions: Vec<(Expr, Expr)>,
@@ -217,6 +220,7 @@ impl<'src> Checker<'src> {
             lookup_doubt: None,
             lookup_result: None,
             lookup_calls: false,
+            lookup_passed: Passed::nothing(),
             named_functions: Vec::new(),
             replaced_names: Vec::new(),
             has_generic_closure: None,

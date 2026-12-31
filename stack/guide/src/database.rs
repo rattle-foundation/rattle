@@ -1,30 +1,32 @@
 //! The store on PostgreSQL. Every value goes beside the SQL as a `$1`
-//! parameter, never into it.
+//! parameter, never into it. Connections come from a pool with a limit, the
+//! tables from numbered migrations.
 
 use crate::store::{Store, StoreError};
 use crate::MAX_NOTES;
-use postgres::{Config, Connection, Options};
+use postgres::migrate::{migrate, Migration};
+use postgres::{Config, Connection, Options, Pool, PoolOptions, PooledConnection};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const SCHEMA: [&str; 2] = [
-    "CREATE TABLE IF NOT EXISTS users (name text PRIMARY KEY, hash text NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS notes (id bigserial PRIMARY KEY, text text NOT NULL)",
+/// The tables. A change to them is a new entry with the next number, never an
+/// edit of one that has run: `migrate` refuses that. `IF NOT EXISTS` takes
+/// over the tables of a version of this app from before the migrations.
+const MIGRATIONS: [Migration; 2] = [
+    Migration { version: 1, name: "users", sql: "CREATE TABLE IF NOT EXISTS users (name text PRIMARY KEY, hash text NOT NULL)" },
+    Migration { version: 2, name: "notes", sql: "CREATE TABLE IF NOT EXISTS notes (id bigserial PRIMARY KEY, text text NOT NULL)" },
 ];
 
-/// A connection that nobody has used for this long is not used again: the next
-/// statement opens a new one. A hosted database that scales to zero ends idle
-/// sessions, and a statement is better not the first thing to find out. Asking
-/// the old one first (`SELECT 1`) would not do: where a firewall dropped it
-/// without a word, the question waits for the whole limit of a statement.
+/// The longest a request waits for a connection, a new one included.
+const CHECKOUT: Duration = Duration::from_secs(5);
+
+/// A connection that nobody has used for this long is closed, not reused. A
+/// hosted database that scales to zero ends idle sessions, and a statement is
+/// better not the first thing to find out.
 const IDLE: Duration = Duration::from_secs(30);
 
-/// One connection, opened again when it is no longer usable (the server
-/// restarted, a statement timed out, it was idle and the server ended it).
 pub struct Database {
-    config: Config,
-    connection: Option<Connection>,
-    used: Instant,
+    pool: Pool,
 }
 
 fn failed(error: postgres::Error) -> StoreError {
@@ -32,33 +34,32 @@ fn failed(error: postgres::Error) -> StoreError {
 }
 
 impl Database {
-    /// Connects, and creates the tables if they are not there. Fails when
-    /// the database cannot be reached, so a wrong password stops the
-    /// program at the start and not at the first request.
-    pub fn connect(config: Config) -> Result<Database, StoreError> {
-        let mut database = Database { config, connection: None, used: Instant::now() };
-        database.connection()?;
+    /// Connects, with at most `connections` at once, and runs the migrations
+    /// that have not run. Fails when the database cannot be reached, so a
+    /// wrong password stops the program at the start and not at the first
+    /// request.
+    pub fn connect(config: Config, connections: usize) -> Result<Database, StoreError> {
+        let limits = PoolOptions { max_size: connections, checkout_timeout: CHECKOUT, max_idle_age: Some(IDLE), ..PoolOptions::default() };
+        let database = Database { pool: Pool::new(&config, &Options::default(), &limits).map_err(failed)? };
+        // A connection of its own for this, which may take longer than `CHECKOUT`: another copy of the app
+        // can hold the lock of the migrations.
+        let mut connection = Connection::connect(&config, &Options::default()).map_err(failed)?;
+        migrate(&mut connection, &MIGRATIONS).map_err(failed)?;
         Ok(database)
     }
 
-    fn connection(&mut self) -> Result<&mut Connection, StoreError> {
-        if self.used.elapsed() > IDLE {
-            self.connection = None;
-        }
-        self.used = Instant::now();
-        if !self.connection.as_ref().is_some_and(Connection::is_usable) {
-            let mut connection = Connection::connect(&self.config, &Options::default()).map_err(failed)?;
-            for sql in SCHEMA {
-                connection.execute(sql, &[]).map_err(failed)?;
-            }
-            self.connection = Some(connection);
-        }
-        Ok(self.connection.as_mut().expect("opened above"))
+    fn connection(&self) -> Result<PooledConnection, StoreError> {
+        self.pool.get().map_err(|why| StoreError(why.to_string()))
     }
 }
 
 impl Store for Database {
-    fn notes(&mut self) -> Result<Vec<String>, StoreError> {
+    fn ping(&self) -> Result<(), StoreError> {
+        self.connection()?.query("SELECT 1", &[]).map_err(failed)?;
+        Ok(())
+    }
+
+    fn notes(&self) -> Result<Vec<String>, StoreError> {
         let keep = MAX_NOTES as i32;
         let rows = self
             .connection()?
@@ -72,21 +73,22 @@ impl Store for Database {
         Ok(notes)
     }
 
-    fn add_note(&mut self, text: &str) -> Result<(), StoreError> {
+    fn add_note(&self, text: &str) -> Result<(), StoreError> {
         let keep = MAX_NOTES as i32;
-        let mut transaction = self.connection()?.transaction().map_err(failed)?;
+        let mut connection = self.connection()?;
+        let mut transaction = connection.transaction().map_err(failed)?;
         transaction.execute("INSERT INTO notes (text) VALUES ($1)", &[&text]).map_err(failed)?;
         let sql = "DELETE FROM notes WHERE id NOT IN (SELECT id FROM notes ORDER BY id DESC LIMIT $1::int)";
         transaction.execute(sql, &[&keep]).map_err(failed)?;
         transaction.commit().map_err(failed)
     }
 
-    fn add_user(&mut self, name: &str, hash: &str) -> Result<bool, StoreError> {
+    fn add_user(&self, name: &str, hash: &str) -> Result<bool, StoreError> {
         let sql = "INSERT INTO users (name, hash) VALUES ($1, $2) ON CONFLICT DO NOTHING";
         Ok(self.connection()?.execute(sql, &[&name, &hash]).map_err(failed)? == 1)
     }
 
-    fn hash_of(&mut self, name: &str) -> Result<Option<String>, StoreError> {
+    fn hash_of(&self, name: &str) -> Result<Option<String>, StoreError> {
         let rows = self.connection()?.query("SELECT hash FROM users WHERE name = $1", &[&name]).map_err(failed)?;
         match rows.get(0) {
             Some(row) => Ok(row.get_text(0).map_err(failed)?.map(str::to_string)),
@@ -122,8 +124,11 @@ pub fn config_from(
         Some(other) => return Err(format!("PGCHANNELBINDING={other} is not one of disable, prefer, require")),
     }
     let Some(host) = var("PGHOST") else {
-        if mode.is_some() || root.is_some() {
-            return Err("PGSSLMODE or PGSSLROOTCERT is set, but PGHOST is not, so there is no database to connect to".into());
+        // Any of these says that a database was meant: in memory, the data would be lost without a word.
+        for name in ["PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGSSLMODE", "PGSSLROOTCERT"] {
+            if var(name).is_some_and(|value| !value.is_empty()) {
+                return Err(format!("{name} is set, but PGHOST is not, so there is no database to connect to"));
+            }
         }
         return Ok(None);
     };

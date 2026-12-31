@@ -1,0 +1,19 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Words {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.cli.crate.given {𝓁} as goal
+from Rattle.cli.specs.Words use IsPlain, IsWord, lines
+from Rattle.core.specs.Sequences.Array use Each
+from std.List use [], ◌++◌
+from std.Path use ◌≡◌
+
+-- The file's lines are the words so far, and then the lines that are still to come.
+abbrev pub words-words_of : goal.words-words_of-given {0}
+words-words_of = record {
+  loop-byte = λ now.
+      (lines [] now.file.now ≡ now.words ++ lines now.word now.byte-iterator)
+      × Each IsWord now.words
+      × Each IsPlain now.word;
+}

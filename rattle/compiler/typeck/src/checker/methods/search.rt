@@ -14,6 +14,7 @@ use crate::checker::coercions::lent_as;
 use crate::{Expr, ExprKind};
 use base::Span;
 use resolve::Method;
+use traits::Covers;
 use types::{Access, Head, LangItem, Receiver, Ty};
 
 impl<'src> Checker<'src> {
@@ -50,6 +51,7 @@ impl<'src> Checker<'src> {
 
         let ty = self.cx.ty(place);
         let is_pointer = self.referent(ty).is_some() || self.wide_access(ty).is_some();
+        let passed = self.lookup_passed;
         if is_pointer {
             if let Some((method, self_ty)) = self.probe_pointer(ty, name, in_scope)? {
                 let receiver = self.pass(place);
@@ -63,13 +65,31 @@ impl<'src> Checker<'src> {
             return Ok(Some(pick));
         }
         match self.search_by_value(place, ty, is_pointer, name, in_scope)? {
-            Some(pick) => Ok(Some(pick)),
+            Some(pick) => {
+                if self.is_of_target(ty, pick.method) {
+                    self.lookup_passed = passed;
+                }
+                Ok(Some(pick))
+            }
             None => self.search_const_pointer(place, ty, name, in_scope),
         }
     }
 
+    /// Whether the method that was found at a borrow of this `&str` or `&[T]` is from a trait that Rust's library has
+    /// for `str` or `[T]` itself. Then rustc finds it one try earlier, at the reference.
+    fn is_of_target(&self, reference: Ty, method: Method) -> bool
+        requires { HasTy self.now.cx reference }
+    {
+        matches!(self.lang_of(reference), Some(LangItem::RefStr | LangItem::RefSlice))
+            && method.item.is_in_library()
+            && method.signature.receiver() == Some(Receiver::Reference(Access::Shared))
+            && !is_of_trait(&self.cx, method, LangItem::Clone)
+            && !is_of_trait(&self.cx, method, LangItem::Deref)
+    }
+
     /// rustc's last try at a step, for a `*mut T`: the same pointer as a `*const T`, taken by value. It
-    /// is reached only where nothing else was found, so it turns no pick into another.
+    /// is reached only where nothing else was found. It sees only traits' methods: what `*const T` has
+    /// of its own, such as `cast_mut`, a `*mut T` doesn't have.
     fn search_const_pointer(
         &mut self,
         place: Expr,
@@ -97,9 +117,7 @@ impl<'src> Checker<'src> {
         let constant = self
             .cx
             .make(Head::Pointer { is_mutable: false }, &[], &[pointee]);
-        let inherent = self.cx.inherent_methods(name, constant);
-        let Some((method, self_ty)) =
-            self.probe(constant, Receiver::Value, inherent.as_slice(), in_scope)?
+        let Some((method, self_ty)) = self.probe(constant, Receiver::Value, &[], in_scope)?
         else {
             return Ok(None);
         };
@@ -337,7 +355,7 @@ impl<'src> Checker<'src> {
         let Some(shared) = self.lend_tentatively(span, place, Access::Shared) else {
             return Ok(None);
         };
-        let ty = self.cx.ty(shared);
+        let (ty, passed) = (self.cx.ty(shared), self.lookup_passed);
         if let Some((method, self_ty)) = self.probe_pointer(ty, name, in_scope)? {
             self.share_array_under(place);
             return Ok(Some(Pick {
@@ -349,11 +367,15 @@ impl<'src> Checker<'src> {
 
         // The library implements some traits for `&[T]` that Rust has on `[T]`, such as `Ord`. rustc finds
         // those at the shared borrow of the slice, before a unique one. A trait of the program's own that
-        // is implemented for `&[T]` is not found there by rustc, so it stays after the unique borrow.
+        // is implemented for `&[T]` is not found there by rustc, so it stays after the unique borrow, unless
+        // it is implemented for any `T: ?Sized`.
         let late = self.probe_all_but_clone(ty, in_scope)?;
         if let Some((method, self_ty)) = late
-            && method.item.is_in_library()
+            && (method.item.is_in_library() || self.covers_target(method, ty) == Covers::AsPointer)
         {
+            if self.is_of_target(ty, method) {
+                self.lookup_passed = passed;
+            }
             self.share_array_under(place);
             let receiver = self.borrow(Access::Shared, shared);
             return Ok(Some(Pick {
@@ -363,12 +385,27 @@ impl<'src> Checker<'src> {
             }));
         }
 
+        if let Some(pick) = self.search_owned_text(place, name)? {
+            return Ok(Some(pick));
+        }
         if let Some(pick) = self.search_lent_uniquely(span, place, name, in_scope)? {
             return Ok(Some(pick));
         }
 
         match late {
             Some((method, self_ty)) => {
+                // rustc never borrows the reference that stands for `[T]` or `str` again. So unless
+                // an impl for any `?Sized` type gives this method of the program's, it doesn't find
+                // it here.
+                if self.cx.settings().loose_comparisons
+                    && self.wide_access(ty).is_some()
+                    && self.covers_target(method, ty) == Covers::No
+                {
+                    if !self.lookup_passed.has_any() {
+                        return Ok(None);
+                    }
+                    self.lookup_passed.note_no_other();
+                }
                 self.share_array_under(place);
                 let receiver = self.borrow(Access::Shared, shared);
                 Ok(Some(Pick {
@@ -389,10 +426,47 @@ impl<'src> Checker<'src> {
                 (λ found. IfSome found (λ it. HasMethod self.new.cx it.0 × HasTy self.new.cx it.1))
         }
     {
-        match self.probe(ty, Receiver::Reference(Access::Shared), &[], in_scope)? {
+        // rustc doesn't try to borrow the pointer again, so it passes nothing here.
+        let passed = self.lookup_passed;
+        let found = self.probe(ty, Receiver::Reference(Access::Shared), &[], in_scope)?;
+        self.lookup_passed = passed;
+        match found {
             Some((method, _)) if is_of_trait(&self.cx, method, LangItem::Clone) => Ok(None),
             other => Ok(other),
         }
+    }
+
+    /// Rust has these two on `str`, by `&mut self`. There is no `&mut str` here, so our library has them on `String`. If
+    /// a trait's method of the name hides them from the `String`, this finds them where rustc does. On text that isn't a
+    /// whole `String`, it only notes that rustc does.
+    fn search_owned_text(&mut self, text: Expr, name: &str) -> Search<'src>
+        requires { HasExpr self.old.cx text }
+        ensures {
+            Grows self.old.cx self.new.cx
+            × IfOk result (λ found. IfSome found (HasPick self.new.cx))
+        }
+    {
+        if !matches!(name, "make_ascii_lowercase" | "make_ascii_uppercase")
+            || self.lang_of(self.cx.ty(text)) != Some(LangItem::RefStr)
+        {
+            return Ok(None);
+        }
+        let ExprKind::Elements(owner) = self.cx.kind(text) else {
+            self.lookup_passed.note_owner("str");
+            return Ok(None);
+        };
+        let ty = self.cx.ty(owner);
+        let inherent = self.cx.inherent_methods(name, ty);
+        let taken = Receiver::Reference(Access::Unique);
+        let Some((method, self_ty)) = self.probe(ty, taken, inherent.as_slice(), &[])? else {
+            self.lookup_passed.note_owner("str");
+            return Ok(None);
+        };
+        Ok(Some(Pick {
+            method,
+            self_ty,
+            receiver: self.autoref(Access::Unique, owner),
+        }))
     }
 
     fn search_lent_uniquely(

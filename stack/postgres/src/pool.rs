@@ -50,6 +50,11 @@
 //!   (`a_waiting_get_is_woken_when_a_connection_comes_back`);
 //! - a connection returned while it listens is closed, never handed to the
 //!   next caller (`a_pool_does_not_reuse_a_connection_that_listens`);
+//! - an idle connection that the server has closed or written to since (a restart, a session it ended) is
+//!   replaced before anything is sent on it
+//!   (`an_idle_connection_that_the_server_closed_is_replaced_before_anything_is_sent`, and when
+//!   several ended at once `idle_sessions_that_the_server_ended_are_replaced_before_anyone_gets_one`,
+//!   `last_words_read_with_the_last_answer_end_the_session_too`);
 //! - a returned connection is used again: one sign-in serves many calls
 //!   (`a_returned_connection_is_used_again_with_one_sign_in`);
 //! - a connection that saw an I/O error, a timeout, a protocol error or a
@@ -223,7 +228,7 @@ impl Pool {
                         doomed.push(entry.conn);
                         continue;
                     }
-                    if reuse::on_idle(&shared.pool, entry.born, entry.since, now).is_some() {
+                    if reuse::on_idle(&shared.pool, entry.born, entry.since, now).is_some() || !entry.conn.is_quiet() {
                         state.open -= 1;
                         doomed.push(entry.conn);
                         continue;
@@ -280,6 +285,12 @@ impl Pool {
         drop(state);
         shared.free.notify_all();
         drop(idle);
+    }
+
+    /// How many idle sessions `get` would still hand out, by the look at the socket that it takes itself.
+    #[cfg(test)]
+    pub(crate) fn idle_quiet(&self) -> usize {
+        self.shared.lock().idle.iter().filter(|idle| idle.conn.is_quiet()).count()
     }
 
     pub fn stats(&self) -> Stats {

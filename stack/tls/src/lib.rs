@@ -89,3 +89,24 @@ mod rfc8448_vectors;
 mod testing;
 #[cfg(test)]
 mod traces;
+
+#[cfg(test)]
+mod question_mark {
+    #[test]
+    fn an_error_goes_through_question_mark() {
+        fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+            Err::<(), E>(error)?;
+            Ok(())
+        }
+        fn text<E: std::error::Error + 'static>(error: E) -> String {
+            through(error).unwrap_err().to_string()
+        }
+        assert_eq!(text(crate::client::StartError::NoRandom), "the system gave no random bytes");
+        assert_eq!(text(crate::client::NameError), "not a server name");
+        assert_eq!(text(crate::client::CertError::Expired), "the certificate has expired");
+        assert_eq!(text(crate::connection::RandomError), "the system gave no random bytes");
+        assert_eq!(text(crate::connection::SignError), "signing failed");
+        assert_eq!(text(crate::connection::Failed { alert: crate::Alert::fatal(crate::AlertDescription::DecodeError), reason: "bad record", from_peer: false }), "TLS failed: bad record");
+        assert_eq!(text(crate::connection::Truncated), "the connection ended without a close of TLS");
+    }
+}

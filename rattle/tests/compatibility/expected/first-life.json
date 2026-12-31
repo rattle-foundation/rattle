@@ -1,0 +1,57 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "life": {
+   "life": [
+    "Board-impl-Clone-clone",
+    "Board-impl-Drop-drop",
+    "Board-impl-LoosePartialEq-eq",
+    "HEIGHT",
+    "WIDTH",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Board-neighbors",
+    "impl-Board-new",
+    "impl-Board-population",
+    "impl-Board-population-closure-1",
+    "impl-Board-population-closure-1-FnMut",
+    "impl-Board-population-closure-1-FnMut-call_mut",
+    "impl-Board-step",
+    "impl-fmt-Display-for-Board-fmt",
+    "impl-fmt-Display-for-Board-fmt-closure-1",
+    "impl-fmt-Display-for-Board-fmt-closure-1-FnMut",
+    "impl-fmt-Display-for-Board-fmt-closure-1-FnMut-call_mut",
+    "impl-fmt-Display-for-Board-fmt-string-0",
+    "impl-fmt-Display-for-Board-fmt-string-1",
+    "main",
+    "main-promoted-0",
+    "main-string-0",
+    "main-string-1",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`life`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "Generation 0 (5 alive)\n.#......\n..#.....\n###.....\n........\n........\n........\n\nGeneration 1 (5 alive)\n........\n#.#.....\n.##.....\n.#......\n........\n........\n\nGeneration 2 (5 alive)\n........\n..#.....\n#.#.....\n.##.....\n........\n........\n\nStopped after 96 generations, back at start: true\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "Generation 0 (5 alive)\n.#......\n..#.....\n###.....\n........\n........\n........\n\nGeneration 1 (5 alive)\n........\n#.#.....\n.##.....\n.#......\n........\n........\n\nGeneration 2 (5 alive)\n........\n..#.....\n#.#.....\n.##.....\n........\n........\n\nStopped after 96 generations, back at start: true\n"
+ },
+ "source": "c05194b6a4d6c981a443e184226edd87e09f77d759cc32460d1a2f7676e885dd"
+}

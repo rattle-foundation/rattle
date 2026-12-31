@@ -302,11 +302,17 @@ fn more_waits_than_files_the_process_may_open_do_not_spin() {
         return;
     }
     block_on(async {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let stream = Rc::new(connect(listener.local_addr().unwrap()).await.unwrap());
-        let (peer, _) = listener.accept().await.unwrap();
-        // Fill the socket, so that writes wait too.
-        while timeout(Duration::from_millis(100), stream.write(&[1; 65536])).await.is_ok() {}
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        // TCP can become writable again without a read by the peer. A full socket pair stays full.
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let stream = Rc::new(net::TestSocket(socket));
+        // Time out a write through the reactor. Its wait must be gone when we count the next 100.
+        // Write one byte at a time, the same amount as each waiting writer.
+        while let Ok(result) = timeout(Duration::from_millis(100), stream.write(&[1])).await {
+            assert!(result.unwrap() > 0);
+        }
         let mut reads = Vec::new();
         let mut writes = Vec::new();
         for _ in 0..50 {
@@ -321,7 +327,7 @@ fn more_waits_than_files_the_process_may_open_do_not_spin() {
         let polls = crate::executor::polls() - before;
         assert!(polls < 10, "{polls} polls while nothing happened");
         // What a wait is for still counts: bytes wake the reads alone.
-        peer.write_all(&[3; 50]).await.unwrap();
+        peer.write_all(&[3; 50]).unwrap();
         for read in reads {
             assert_eq!(read.await.unwrap(), 1);
         }

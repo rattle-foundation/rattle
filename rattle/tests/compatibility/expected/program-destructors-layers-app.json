@@ -1,0 +1,70 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "app": {
+   "app": [
+    "HELD",
+    "HELD-LocalKey-impl-Clone-clone",
+    "HELD-LocalKey-impl-Clone-clone_in_bulk",
+    "HELD-SLOT",
+    "__default_allocator-HEAP",
+    "awaits",
+    "awaits-future",
+    "awaits-future-impl-Drop-drop",
+    "awaits-future-impl-Future-finish",
+    "awaits-future-impl-Future-poll",
+    "counts",
+    "drops",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-HELD-LocalKey-access",
+    "impl-HELD-LocalKey-replace",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once",
+    "main-closure-2",
+    "main-closure-2-FnOnce",
+    "main-closure-2-FnOnce-call_once"
+   ],
+   "low": [
+    "LAST",
+    "LAST-LocalKey-impl-Clone-clone",
+    "LAST-LocalKey-impl-Clone-clone_in_bulk",
+    "LAST-SLOT",
+    "impl-Drop-for-Ticket-drop",
+    "impl-LAST-LocalKey-access",
+    "impl-LAST-LocalKey-replace",
+    "impl-Named-for-Ticket-number"
+   ],
+   "mid": [
+    "eventually",
+    "eventually-future",
+    "eventually-future-impl-Drop-drop",
+    "eventually-future-impl-Future-finish",
+    "eventually-future-impl-Future-poll",
+    "later",
+    "later-closure-1-Fn-call",
+    "number_of",
+    "ticket"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`low`, `mid`, `app`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "source": "60c63f809a3b0f11ec69d454f6c1ef11eed43dcdaff28ddd20276d3237783820"
+}

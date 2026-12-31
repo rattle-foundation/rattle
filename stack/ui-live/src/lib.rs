@@ -29,8 +29,9 @@
 //! view again; an unknown or expired session gets a new one, never another
 //! browser's; a second connection to a session takes it over, and the first
 //! one's events no longer reach it; a page of another site cannot open the
-//! socket; with `MAX_SESSIONS` kept, a new session takes the place of the one
-//! longest without its connection, and is refused when all are connected.
+//! socket; a socket whose hello is not there within `server::TIMEOUT` is closed; with `MAX_SESSIONS` kept, a new
+//! session takes the place of the one longest without its connection, and is refused when all are connected; it is
+//! also refused when the system gives no random bytes to make its id from.
 //!
 //! Like `ui`, these files are Rattle's Rust dialect (`.rs`), so rustc builds
 //! them today; contracts come when a file is renamed to `.rt`.

@@ -1,0 +1,28 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use core::slice;
+
+ghost { from Rattle.core.specs.Sequences.Slice use HasAt };
+
+pub trait LocalIndex<I> {
+    type Output;
+
+    ghost index_gives: { Self → I → Self-Output → Type 0 } = { λ _ _ _. ⊤ };
+
+    fn index(&self, index: I) -> &Self::Output
+        ensures { index_gives self.now index result.now };
+}
+
+impl<T, const N: usize> LocalIndex<usize> for [T; N] {
+    type Output = T;
+
+    ghost index_gives = { HasAt };
+
+    fn index(&self, index: usize) -> &T
+        total_if { ⊤ }
+        panics_only_if { N ≤ index }
+    {
+        slice::checked_index(self, index)
+    }
+}

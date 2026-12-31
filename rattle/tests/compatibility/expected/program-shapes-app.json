@@ -1,0 +1,59 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "app": {
+   "app": [
+    "Line-impl-Clone-clone",
+    "Line-impl-Drop-drop",
+    "Pen-impl-Drop-drop",
+    "Square-impl-Clone-clone",
+    "Square-impl-Drop-drop",
+    "Triangle-impl-Clone-clone",
+    "Triangle-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Maker-bool-for-Pen-make",
+    "impl-Shape-for-Line-children",
+    "impl-Shape-for-Line-sides",
+    "impl-Shape-for-Line-split_off",
+    "impl-Shape-for-Square-children",
+    "impl-Shape-for-Square-sides",
+    "impl-Shape-for-Square-split_off",
+    "impl-Shape-for-Triangle-children",
+    "impl-Shape-for-Triangle-sides",
+    "impl-Shape-for-Triangle-split_off",
+    "main",
+    "main-promoted-0",
+    "main-promoted-1"
+   ],
+   "shape": [
+    "child_sides",
+    "file-path-0",
+    "last_piece",
+    "made_sides",
+    "twin_sides"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`shape`, `app`"
+ ],
+ "proved_run": {
+  "status": 34,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 34,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "d26c7a04eb10374f179e4fe40edfef13e4998a43de93d2cba8b3900749ded0b5"
+}

@@ -115,6 +115,9 @@ class FakeRattle:
                                 name != (defining.group(1) if defining else None):
                             found.append(("nothing named `%s` is in scope" % name, rel, n, line.index(name) + 1))
                 elif step == "bodies":
+                    m = re.search(r"\bfn (clone_from)\b", line)
+                    if m:
+                        found.append(("delete this override", rel, n, m.start(1) + 1))
                     m = re.search(r"\bnosuch_fn\(", line)
                     if m:
                         found.append(("nothing named `nosuch_fn` is in scope", rel, n, m.start() + 1))
@@ -221,6 +224,10 @@ class TheReport(Base):
         self.assertNotIn("What stops the rest", out)
         self.assertIn("Build as they are: 1 of 1 files (src/lib.rs)", out)
         self.assertIn("Nothing was run or proved", out)
+
+    def test_what_is_not_read_is_counted(self):
+        folder = self.project({"src/lib.rs": CLEAN, "tests/a.rs": "", "examples/a.rs": "", "examples/b.rs": ""})
+        self.assertIn("not read: examples: 2 files, tests: 1 file\n", self.try_(folder)[1])
 
     def test_the_functions_of_a_test_module_are_left_out_and_counted_apart(self):
         folder = self.project({"src/lib.rs": CLEAN})
@@ -366,6 +373,50 @@ pub fn a() -> u32 { Vec::made(1) }
         code, out, _ = run_cargo_rattle("try", str(folder), "--compiler", str(self.compiler))
         self.assertIn("The copy is in target/rattle-try\n", out)
 
+    def set_aside(self, lib):
+        folder = self.project({"src/lib.rs": lib})
+        code, data, _ = self.try_(folder, json_out=True)
+        target = data["packages"][0]["targets"][0]
+        return [(i["what"], i["name"], i["line"]) for i in target["set_aside_items"]], data
+
+    def test_a_method_of_a_traits_impl_takes_the_impl_along_so_that_no_default_replaces_it(self):
+        lib = """\
+pub trait Show { fn show(&self) -> u32 { 1 } fn id(&self) -> u32 { 9 } }
+pub struct S;
+impl Show for S {
+    fn show(&self) -> u32 { Own::NOSUCH }
+    fn id(&self) -> u32 { 2 }
+}
+pub fn plain() -> u32 { 3 }
+"""
+        items, data = self.set_aside(lib)
+        self.assertIn(("impl", None, 4), items)
+        self.assertNotIn("fn", [what for what, _, _ in items])
+        self.assertEqual(data["functions"]["built"], 3)  # the trait's two and `plain`, neither of the impl's
+
+    def test_an_inherent_method_still_goes_alone(self):
+        lib = """\
+pub struct S;
+impl S {
+    pub fn show(&self) -> u32 { Own::NOSUCH }
+    pub fn id(&self) -> u32 { 2 }
+}
+"""
+        items, data = self.set_aside(lib)
+        self.assertEqual(items, [("fn", "show", 3)])
+        self.assertEqual(data["functions"]["built"], 1)
+
+    def test_a_destructor_that_is_set_aside_takes_its_type_along(self):
+        lib = """\
+pub struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) { let _ = Own::NOSUCH; }
+}
+pub fn plain() -> u32 { 3 }
+"""
+        items, _ = self.set_aside(lib)
+        self.assertEqual(sorted(items), [("impl", None, 3), ("struct", "Guard", 1)])
+
     def test_the_set_aside_items_are_listed_in_json(self):
         folder = self.project({"src/lib.rs": "pub union U { a: u32 }\npub fn f() -> u32 { 1 }\n"})
         code, data, _ = self.try_(folder, json_out=True)
@@ -389,10 +440,13 @@ pub fn a() -> u32 { Vec::made(1) }
         self.assertIn("were not decided", out)
         self.assertIn("at most that", out)
         self.assertIn("`demo` (demo): 1 round was not enough", out)
+        self.assertNotIn("Nearest to building", out)  # a second place stops it too, and nobody saw it
         code, data, _ = self.try_(folder, "--rounds", "1", json_out=True)
         self.assertEqual(data["functions"]["built"], 0)
         self.assertEqual(data["functions"]["unknown"], 2)
         self.assertEqual(data["packages"][0]["targets"][0]["status"], "did not end")
+        self.assertNotIn("nearest", data)
+        self.assertIn("nearest", self.try_(folder, json_out=True)[1])
 
     def test_a_name_that_is_not_found_is_named(self):
         folder = self.project({"src/lib.rs": "pub fn f() -> u32 { nosuch_fn() }\n"})
@@ -435,6 +489,60 @@ pub fn a() -> u32 { Vec::made(1) }
         self.assertIn("`demo` (demo): the compiler's message names no place that can be set aside: the code generator "
                       "gave up", " ".join(out.split()))
         self.assertNotIn("time", out)
+
+        # A crash names no place either. The text says so of a crate that has no function to decide about too.
+        def crash(command, cwd, seconds=None):
+            return self.fake(command, cwd, seconds) if command[1] == "--print" else (-11, "", "")
+        with mock.patch.object(cargo_rattle, "run_compiler", crash):
+            said = " ".join(self.try_(self.project({"src/lib.rs": "pub struct Only(pub u8);\n"}))[1].split())
+        self.assertIn("The rounds did not finish, so more may stop it than is listed here: `demo` (demo): the compiler "
+                      "crashed (signal: 11, SIGSEGV)", said)
+
+    def test_a_function_that_was_set_aside_is_decided_though_the_build_did_not_finish(self):
+        def crash(command, cwd, seconds=None):
+            return (-11, "", "") if command[1] == "object" else self.fake(command, cwd, seconds)
+        folder = self.project({"src/lib.rs": "pub fn f() -> u32 { nosuch_fn() }\n"})
+        with mock.patch.object(cargo_rattle, "run_compiler", crash):
+            functions = self.try_(folder, json_out=True)[1]["functions"]
+            said = " ".join(self.try_(folder)[1].split())
+        self.assertEqual((functions["set_aside"], functions["unknown"], functions["looked_at"]), (1, 0, 1))
+        self.assertIn("The rounds did not finish, so more may stop it than is listed here:", said)
+
+    def test_a_program_with_the_name_of_a_library_that_it_uses_gets_another_for_the_compiler(self):
+        """In Cargo's usual package the library and the program have one name. The compiler refuses a crate with the name of
+        one that it uses, and `os`, `heap`, `access` and `global` are crates of the standard library."""
+        def refuses(command, cwd, seconds=None):
+            if "--crate-name" in command:
+                used = command[command.index("--library-crates") + 1].split(",")
+                used += [Path(command[n + 1]).stem for n, word in enumerate(command) if word == "--interface"]
+                if command[command.index("--crate-name") + 1] in used:
+                    return 1, "", say([("a dependency has this crate's name", "src/main.rs", 1, 1)])
+            return self.fake(command, cwd, seconds)
+        folder = self.project({"src/lib.rs": "pub fn one() -> u32 { 1 }\n", "src/main.rs": "fn main() { demo::one(); }\n",
+                               "src/bin/heap.rs": "fn main() {}\n"},
+                              CARGO + '[features]\ndefault = ["extra"]\nextra = []\n')
+        with mock.patch.object(cargo_rattle, "run_compiler", refuses):
+            data = self.try_(folder, json_out=True)[1]
+        self.assertEqual(sorted((t["kind"], t["name"], t["status"]) for t in data["packages"][0]["targets"]),
+                         [("bin", "demo", "builds whole"), ("bin", "heap", "builds whole"), ("lib", "demo", "builds whole")])
+        for command, _ in self.fake.calls:
+            named = {command[n + 1].partition("/")[0] for n, word in enumerate(command) if word in ("--feature", "--edition")}
+            if "--crate-name" in command:  # the features and the edition are those of the crate by its new name
+                self.assertLessEqual(named, {command[command.index("--crate-name") + 1]}, command)
+
+    def test_a_file_of_two_targets_counts_in_the_one_that_the_compiler_got_through(self):
+        def no_library(command, cwd, seconds=None):
+            library = command[1] == "object" and any(str(word).endswith("lib.rto") for word in command)
+            return (1, "", say([("the code generator gave up", None, 0, 0)])) if library else self.fake(command, cwd, seconds)
+        folder = self.project({"src/lib.rs": "mod both;\n", "src/main.rs": "mod both;\nfn main() {}\n",
+                               "src/both.rs": "pub fn one() -> u32 { 1 }\n"},
+                              CARGO + '[lib]\nname = "demolib"\n')
+        with mock.patch.object(cargo_rattle, "run_compiler", no_library):
+            data = self.try_(folder, json_out=True)[1]
+            text = self.try_(folder)[1]
+        self.assertEqual([t["status"] for t in data["packages"][0]["targets"]], ["did not end", "builds whole"])
+        self.assertEqual((data["files_unchanged"], data["files_unknown"]), (["src/both.rs", "src/main.rs"], ["src/lib.rs"]))
+        self.assertIn("Build as they are: 2 of 3 files (src/both.rs, src/main.rs). 1 was not decided.", text)
 
 
 class WhatIsLeftOut(Base):
@@ -487,8 +595,14 @@ pub fn windows_only() -> u32 { 3 }
         code, data, _ = self.try_(folder, json_out=True)
         self.assertEqual(data["causes"], [])
         self.assertEqual(data["functions"]["built"], 1)
-        self.assertTrue(any("leaves out anyway" in n for n in data["notes"]))
-        self.assertEqual(data["packages"][0]["targets"][0]["refused_but_left_out_by_cfg"][0]["line"], 2)
+        self.assertTrue(any("leaves out anyway" in n and "the parser reads it whatever `cfg` says" in n for n in data["notes"]))
+        target = data["packages"][0]["targets"][0]
+        self.assertEqual(target["refused_but_left_out_by_cfg"][0]["line"], 2)
+        # the build stops at it all the same, so the file does not build as it is
+        self.assertEqual((data["files_unchanged"], data["files"]["unchanged"], target["files"]["unchanged"]), ([], 0, 0))
+        self.assertEqual(target["status"], "builds after items were set aside")
+        self.assertEqual(data["nearest"], {"file": "src/lib.rs", "places": 1, "knock_on_places": 0,
+                                           "first": {"line": 2, "text": "union Bits { a: u32 }", "cause": None}})
         code, data, _ = self.try_(folder, "--features", "union", json_out=True)
         self.assertEqual([c["key"] for c in data["causes"]], ["union"])
 
@@ -525,7 +639,7 @@ class Walls(Base):
         cargo = CARGO + '[dependencies]\nserde = "1"\n'
         folder = self.project({"src/lib.rs": "use serde::Serialize;\npub fn f() -> u32 { 1 }\n"}, cargo)
         code, out, _ = self.try_(folder)
-        self.assertIn("depends on: serde (crates.io)", out)
+        self.assertIn("depends on: serde (crates.io, not read)", out)
         self.assertIn("depends on the crate `serde`: 1 place", out)
         self.assertIn("Rattle has no crates.io", out)
 
@@ -564,6 +678,260 @@ class Walls(Base):
                 mock.patch("urllib.request.urlopen", side_effect=AssertionError("network")):
             code, out, err = self.try_(folder)
         self.assertEqual(code, 0, err)
+
+
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+class OnThisDisk(Base):
+    """A project with a Cargo.lock and crate sources on the disk."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"CARGO_HOME": str(self.tmp / "cargo-home")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.registry = self.tmp / "cargo-home" / "registry" / "src" / "index.crates.io-0000"
+
+    def crate(self, name, version="1.0.0", lib="pub fn g() -> u32 { 1 }\n", manifest="", root=None, leaf=None,
+              files=()):
+        folder = (root or self.registry) / (leaf or "%s-%s" % (name, version))
+        write(folder / "Cargo.toml", '[package]\nname = "%s"\nversion = "%s"\n%s' % (name, version, manifest))
+        write(folder / "src" / "lib.rs", lib)
+        for path, text in files:
+            write(folder / path, text)
+        return folder
+
+    def locked(self, needs, *packages, spec=None, extra=None):
+        """A project `demo` that depends on `needs`, with a Cargo.lock of `packages`: (name, version, its
+        dependencies)."""
+        lines = spec or "".join('%s = "1"\n' % n for n in needs)
+        files = {"src/lib.rs": "pub fn f() -> u32 { 1 }\n"}
+        lock = ""
+        for name, version, below in [("demo", "0.3.1", needs)] + list(packages):
+            lock += '[[package]]\nname = "%s"\nversion = "%s"\n' % (name, version)
+            if name != "demo":
+                lock += 'source = "%s"\n' % REGISTRY
+            lock += "dependencies = %s\n" % json.dumps(list(below))
+        files["Cargo.lock"] = lock
+        files.update(extra or {})
+        return self.project(files, CARGO + "[dependencies]\n" + lines)
+
+    def report(self, folder, *argv):
+        code, data, err = self.try_(folder, *argv, json_out=True)
+        self.assertEqual(code, 0, err)
+        own = [p for p in data["packages"] if not p["dependency"]][0]
+        return data, own, {d["name"]: d for d in own["dependencies"]}
+
+    def status(self, own):
+        return own["targets"][0]["status"]
+
+    def features_of(self, crate):
+        return {c[i + 1] for c, _ in self.fake.calls if c[1] == "interface" and c[c.index("--crate-name") + 1] == crate
+                for i, w in enumerate(c) if w == "--feature"}
+
+
+class DependenciesOnThisDisk(OnThisDisk):
+    """Sources that Cargo has already put on the disk, of exactly the versions that Cargo.lock names."""
+
+    def test_the_version_that_the_lock_names_is_built_first_and_not_counted_as_the_project(self):
+        self.crate("util", "1.0.0")
+        self.crate("util", "1.9.0", lib="pub union U { a: u32 }\n")
+        folder = self.locked(["util"], ("util", "1.0.0", []))
+        with mock.patch.object(socket, "socket", side_effect=AssertionError("network")), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("something was started")):
+            data, own, deps = self.report(folder)
+        self.assertEqual(deps["util"], {"name": "util", "from": "crates.io", "version": "1.0.0",
+                                        "built": "built whole"})
+        self.assertEqual(self.status(own), "builds whole")
+        self.assertEqual(data["functions"]["built"], 1)
+        self.assertEqual(data["files"]["read"], 1)
+        root = [c for c, _ in self.fake.calls if c[1] == "interface" and c[c.index("--crate-name") + 1] == "demo"]
+        self.assertTrue(any(w.endswith("util.rti") for w in root[0]), root[0])
+        _, out, _ = self.try_(folder)
+        self.assertIn("util 1.0.0: built whole; 1 of 1 functions", out)
+
+    def test_a_crate_is_not_whole_when_a_dependency_of_a_dependency_is_not(self):
+        self.crate("mid", manifest='[dependencies]\nlow = "1"\n')
+        self.crate("low", lib="pub union U { a: u32 }\npub fn g() -> u32 { 1 }\n")
+        folder = self.locked(["mid"], ("mid", "1.0.0", ["low"]), ("low", "1.0.0", []))
+        data, own, deps = self.report(folder)
+        self.assertEqual(deps["mid"]["built"], "built, but a dependency is not whole")
+        self.assertEqual(self.status(own), "builds, but a dependency is not whole")
+        self.assertEqual({p["name"]: p["built"] for p in data["packages"]}["low"], "built with items set aside")
+        self.assertEqual({p["name"]: p["built"] for p in data["packages"]}["demo"],
+                         "built, but a dependency is not whole")
+
+    def test_a_crate_that_the_lock_also_has_from_crates_io_finds_its_own_entry(self):
+        self.crate("util")
+        folder = self.locked(["util"], ("util", "1.0.0", []))
+        with open(folder / "Cargo.lock", "a", encoding="utf-8", newline="\n") as lock:
+            lock.write('[[package]]\nname = "demo"\nversion = "0.3.1"\nsource = "%s"\n' % REGISTRY)
+        _, _, deps = self.report(folder)
+        self.assertEqual(deps["util"]["built"], "built whole")
+
+    def test_a_renamed_dependency_is_built_under_the_name_that_the_code_uses(self):
+        self.crate("far-util")
+        folder = self.locked(["far-util"], ("far-util", "1.0.0", []),
+                             spec='near = { package = "far-util", version = "1" }\n')
+        _, own, deps = self.report(folder)
+        self.assertEqual(deps["near"]["built"], "built whole")
+        root = [c for c, _ in self.fake.calls if c[1] == "interface" and c[c.index("--crate-name") + 1] == "demo"]
+        self.assertTrue(any(w.endswith("near.rti") for w in root[0]), root[0])
+
+    def test_a_crate_under_two_names_is_said_and_built_under_one(self):
+        self.crate("util")
+        self.crate("mid", manifest='[dependencies]\nother = { package = "util", version = "1" }\n')
+        folder = self.locked(["mid", "util"], ("mid", "1.0.0", ["util"]), ("util", "1.0.0", []))
+        data, _, deps = self.report(folder)
+        self.assertEqual(deps["mid"]["built"], "built whole")
+        self.assertEqual(deps["util"]["built"], "not read")
+        self.assertIn("used under two names", " ".join(data["notes"]))
+
+    def test_the_folder_of_cargo_vendor_is_read_where_the_config_names_it(self):
+        folder = self.locked(["util"], ("util", "1.0.0", []), extra={
+            ".cargo/config.toml": '[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n'})
+        self.crate("util", root=folder / "vendor", leaf="util")
+        data, own, deps = self.report(folder)
+        self.assertEqual(deps["util"]["built"], "built whole")
+        copies = [p for p in (self.tmp / "work").rglob("lib.rs") if "vendor" in p.parts]
+        self.assertEqual(copies, [], "the vendored sources went into the copy of the project")
+
+    def test_vendor_names_the_folder(self):
+        self.crate("util", root=self.tmp / "elsewhere", leaf="util")
+        folder = self.locked(["util"], ("util", "1.0.0", []))
+        _, _, deps = self.report(folder)
+        self.assertEqual(deps["util"]["built"], "not read")
+        _, _, deps = self.report(folder, "--vendor", str(self.tmp / "elsewhere"))
+        self.assertEqual(deps["util"]["built"], "built whole")
+
+    def test_a_config_that_names_a_folder_outside_the_project_is_not_followed(self):
+        self.crate("util", root=self.tmp / "elsewhere", leaf="util")
+        folder = self.locked(["util"], ("util", "1.0.0", []), extra={
+            ".cargo/config.toml": '[source.crates-io]\nreplace-with = "v"\n[source.v]\n'
+                                  'directory = "../elsewhere"\n'})
+        data, _, deps = self.report(folder)
+        self.assertEqual(deps["util"]["built"], "not read")
+        self.assertIn("vendor folder outside the project", " ".join(data["notes"]))
+
+    def test_a_missing_source_says_how_to_get_it(self):
+        folder = self.locked(["serde"], ("serde", "1.0.0", []),
+                             extra={"src/lib.rs": "use serde::Serialize;\npub fn f() -> u32 { 1 }\n"})
+        data, own, deps = self.report(folder)
+        self.assertEqual(deps["serde"]["why"], "its source is not on this disk")
+        self.assertIn("`cargo fetch` (or `cargo vendor`)", data["causes"][0]["what_to_do"])
+        self.assertIn("Rattle has no crates.io", data["causes"][0]["what_to_do"])
+
+    def test_without_a_lock_file_no_version_is_guessed(self):
+        self.crate("serde", "1.0.0")
+        folder = self.project({"src/lib.rs": "use serde::Serialize;\npub fn f() -> u32 { 1 }\n"},
+                              CARGO + '[dependencies]\nserde = "1"\n')
+        data, _, deps = self.report(folder)
+        self.assertEqual(deps["serde"]["why"], "there is no Cargo.lock")
+        self.assertIn("cargo generate-lockfile", data["causes"][0]["what_to_do"])
+
+    def test_a_version_that_is_a_path_is_not_followed(self):
+        way = "1/../../../../../out"
+        self.crate("util", way, root=self.tmp, leaf="out")
+        (self.registry / "util-1").mkdir(parents=True)
+        folder = self.locked(["util"], ("util", way, []))
+        _, _, deps = self.report(folder)
+        self.assertEqual(deps["util"]["built"], "not read")
+
+    def test_features_are_what_the_crates_above_ask_for(self):
+        self.crate("mid", manifest='[features]\ndefault = ["extra"]\nextra = []\nfast = ["low/quick"]\n'
+                                   '[dependencies.low]\nversion = "1"\ndefault-features = false\n')
+        self.crate("low", manifest='[features]\ndefault = ["std"]\nstd = []\nquick = []\n')
+        folder = self.locked(["mid"], ("mid", "1.0.0", ["low"]), ("low", "1.0.0", []),
+                             spec='mid = { version = "1", default-features = false, features = ["fast"] }\n')
+        self.report(folder)
+        self.assertEqual(self.features_of("mid"), {"mid/fast"})
+        self.assertEqual(self.features_of("low"), {"low/quick"})
+
+    def test_a_build_script_of_a_dependency_is_not_run_and_it_is_not_whole(self):
+        self.crate("util", files=[("build.rs", "fn main() {}\n")])
+        folder = self.locked(["util"], ("util", "1.0.0", []))
+        data, own, deps = self.report(folder)
+        self.assertEqual(deps["util"]["built"], "built without its build script")
+        self.assertEqual(self.status(own), "builds, but a dependency is not whole")
+        self.assertIn("`util` has a build script", " ".join(data["walls"]))
+
+    def test_a_second_version_of_a_crate_is_said_and_not_built(self):
+        self.crate("mid", manifest='[dependencies]\nlow = "2"\n')
+        self.crate("low", "1.0.0")
+        self.crate("low", "2.0.0")
+        folder = self.locked(["low", "mid"], ("mid", "1.0.0", ["low 2.0.0"]), ("low", "1.0.0", []),
+                             ("low", "2.0.0", []), spec='low = "1"\nmid = "1"\n')
+        lock = folder / "Cargo.lock"
+        write(lock, lock.read_text(encoding="utf-8").replace('["low", "mid"]', '["low 1.0.0", "mid"]'))
+        data, own, deps = self.report(folder)
+        self.assertEqual(deps["low"]["built"], "built whole")
+        self.assertEqual(deps["mid"]["built"], "built, but a dependency is not whole")
+        self.assertIn("a second crate named `low`", " ".join(data["notes"]))
+
+
+class ANameThatIsNoCratesName(OnThisDisk):
+    """A key of `[dependencies]` becomes part of the names of folders. One that leads elsewhere is refused where the
+    manifest is read, and the copy checks its folder by itself as well. Everything here is in this test's folder."""
+
+    KEY = "x/../../../victim"
+
+    def project_with_that_key(self, shipped):
+        self.crate("util")
+        folder = self.locked(["util"], ("util", "1.0.0", []),
+                             spec='"%s" = { package = "util", version = "1" }\n' % self.KEY)
+        victim = self.tmp / "victim"
+        if shipped:  # what a project can bring along, so that the way exists on Linux too
+            write(self.tmp / "work" / "rattle-try" / "02-util-lib-x" / "here.txt", "")
+            write(victim / "sub" / "keep.txt", "keep\n")
+        return folder, victim
+
+    def check(self, shipped, words, guard_alone=False):
+        folder, victim = self.project_with_that_key(shipped)
+        patch = mock.patch.object(cargo_rattle, "_try_dependency_name", lambda folder, name: None) if guard_alone \
+            else mock.patch.object(cargo_rattle, "_TRY_MOST_PACKAGES", cargo_rattle._TRY_MOST_PACKAGES)
+        with patch:
+            code, out, err = self.try_(folder)
+        self.assertNotEqual(code, 0)
+        self.assertIn(words, out + err)
+        if shipped:
+            self.assertEqual([p.relative_to(victim).as_posix() for p in sorted(victim.rglob("*"))],
+                             ["sub", "sub/keep.txt"])
+        else:
+            self.assertFalse(victim.exists())
+
+    def test_the_manifest_refuses_it_when_the_way_is_there(self):
+        self.check(True, "is not the name of a crate")
+
+    def test_the_manifest_refuses_it_when_nothing_is_there(self):
+        self.check(False, "is not the name of a crate")
+
+    def test_the_copy_refuses_to_leave_its_folder_when_the_way_is_there(self):
+        self.check(True, "so it was not touched", guard_alone=True)
+
+    def test_the_copy_refuses_to_leave_its_folder_when_nothing_is_there(self):
+        self.check(False, "so it was not touched", guard_alone=True)
+
+    def test_every_kind_of_dependency_and_the_package_that_it_renames_are_checked(self):
+        for text in ('[dev-dependencies]\n"a/b" = "1"\n', '[build-dependencies]\n"a b" = "1"\n',
+                     "[target.'cfg(unix)'.dependencies]\n\"..\" = \"1\"\n",
+                     '[dependencies]\nok = { package = "a/b", version = "1" }\n'):
+            with self.subTest(text):
+                folder = self.project({"src/lib.rs": "pub fn f() {}\n"}, CARGO + text)
+                code, out, err = self.try_(folder)
+                self.assertNotEqual(code, 0)
+                self.assertIn("is not the name of a crate", out + err)
+
+    def test_a_control_character_of_a_name_is_shown_escaped(self):
+        folder = self.project({"src/lib.rs": "pub fn f() {}\n"}, CARGO + '[dependencies]\n"a\\u001b[2J" = "1"\n')
+        code, out, err = self.try_(folder)
+        self.assertNotIn("\x1b", out + err)
+        self.assertIn("is not the name of a crate", out + err)
+
+    def test_a_root_file_that_starts_with_a_dash_is_not_given_to_the_compiler(self):
+        folder = self.project({"src/lib.rs": "pub fn f() {}\n", "--watch": "pub fn g() {}\n"},
+                              CARGO + '[lib]\npath = "--watch"\n')
+        self.assertIsNone(cargo_rattle._try_own_path(folder, "--watch"))
 
 
 class OneCopyAndNoChange(Base):
@@ -817,6 +1185,38 @@ pub fn checksum(data: &[u8]) -> u32 {
         self.assertNotIn("prove_first", data)
         code, out, _ = self.try_(folder)
         self.assertIn("Nothing builds yet", out)
+
+
+class WhatTheAuthorCanChange(unittest.TestCase):
+    """The compiler's own words for the walls that popular crates meet, each with the key it is filed under."""
+
+    SAID = {
+        "unsized-trait-argument": "not supported yet: `str`, a slice or a `dyn` as an argument of this trait",
+        "impl-for-unsized": "not supported yet: an impl for `str` or a slice, of another crate's trait or with an "
+                            "associated type",
+        "pinned-method": "calls of this method on a pinned pointer aren't supported yet",
+        "drop-bound": "in this dialect every type is `Drop`, so an impl can't have this bound",
+        "safe-extern": 'what an `extern "C"`, `extern "system"`, `extern "win64"` or `extern "Rattle"` block '
+                       "declares is assumed, so it must be `unsafe`",
+        "any-bound": "`Self` doesn't implement `Any`, since `Self` doesn't implement `Spelled`",
+        "needs-a-type": "this needs a type",
+        "final-override": "delete this override",
+        "missing-bound": "no bound in scope and no impl shows what this type needs",
+    }
+
+    def test_each_wall_has_a_sentence_of_its_own(self):
+        for key, message in self.SAID.items():
+            found = [k for pattern, k, _, _ in cargo_rattle._TRY_MESSAGES if re.match(pattern, message)]
+            self.assertEqual(found[:1], [key], message)
+
+
+class TheTextSaysWhatToDo(Base):
+    def test_a_wall_with_its_own_sentence_prints_it(self):
+        folder = self.project({"src/lib.rs": "pub struct K;\nimpl Clone for K {\n    fn clone(&self) -> K { K }\n"
+                                              "    fn clone_from(&mut self, _: &K) {}\n}\n"})
+        code, out, err = self.try_(folder)
+        self.assertEqual(code, 0, err)
+        self.assertIn("What you can do: Delete the override", out)
 
 
 class TheScanner(unittest.TestCase):

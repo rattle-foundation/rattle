@@ -1,0 +1,45 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "cancel": {
+   "cancel": [
+    "Pause-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Future-for-Pause-finish",
+    "impl-Future-for-Pause-poll",
+    "is_all_or_nothing",
+    "main",
+    "run_for",
+    "take_ticket",
+    "take_ticket-future",
+    "take_ticket-future-impl-Drop-drop",
+    "take_ticket-future-impl-Future-finish",
+    "take_ticket-future-impl-Future-poll",
+    "take_two",
+    "take_two-future",
+    "take_two-future-impl-Drop-drop",
+    "take_two-future-impl-Future-finish",
+    "take_two-future-impl-Future-poll"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`cancel`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "source": "f7f53e6369d5a2306788f88c9e138b6921fa39f6e33b58ffefcbe735e53e6781"
+}

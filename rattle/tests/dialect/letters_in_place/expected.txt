@@ -1,0 +1,24 @@
+2 ["one", "two"]
+2 ["ONE", "TWO"]
+three
+THREE
+four
+the String's the String's
+Five
+anything's
+Six
+17
+Seven the trait's
+a borrow's
+a borrow's
+["Eight", "nine"]
+ten TEN
+ten
+ten
+eleven
+ELEVEN a copy's
+TWELVE
+TWELVE
+THIRTEEN
+thirteen
+13 ab

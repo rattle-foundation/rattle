@@ -1,0 +1,315 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `Poly.antt` again for identities that are too big for it: lists are merged, not filled one term at a time, and a
+-- rule such as y^2 = x^3 - 3x + b is applied after every product, so no cofactors have to be written out.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from Rattle.p256point.crate.proofs.Field use cong-add, cong-mul
+from Rattle.p256point.crate.proofs.Poly use
+    Expr, atom, eval, exponents, less, lit, monomial, monomial-product, nothing, pick, plus, same, same-sound, times, value,
+    value-clean, clean, zeros, and-then
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Nat use mod-mod
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Term : Type 0
+Term = List ℕ × ℕ
+
+abbrev pub into : ℕ → List ℕ × ℕ → (List (List ℕ × ℕ) → List (List ℕ × ℕ)) → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+into m x rest [] = x ∷ rest []
+into m x rest (y ∷ ys) =
+    pick (same x.0 y.0) (less x.0 y.0) ((x.0, (x.1 + y.1) % m) ∷ rest ys) (x ∷ rest (y ∷ ys)) (y ∷ into m x rest ys)
+
+abbrev pub merge : ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+merge m [] ys = ys
+merge m (x ∷ xs) ys = into m x (merge m xs) ys
+
+abbrev pub scale : ℕ → List ℕ → ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+scale m es c [] = []
+scale m es c (t ∷ rest) = (exponents es t.0, (c * t.1) % m) ∷ scale m es c rest
+
+abbrev pub pairs : ℕ → List (List (List ℕ × ℕ)) → List (List (List ℕ × ℕ))
+pairs m [] = []
+pairs m (a ∷ []) = a ∷ []
+pairs m (a ∷ b ∷ rest) = merge m a b ∷ pairs m rest
+
+-- All lists into one, by halves. With too little fuel the answer is wrong only in that it is not in order.
+abbrev pub flat : ℕ → List (List (List ℕ × ℕ)) → List (List ℕ × ℕ)
+flat m [] = []
+flat m (a ∷ rest) = merge m a (flat m rest)
+
+abbrev pub gather : ℕ → ℕ → List (List (List ℕ × ℕ)) → List (List ℕ × ℕ)
+gather m _ [] = []
+gather m _ (a ∷ []) = a
+gather m zero (a ∷ b ∷ rest) = flat m (a ∷ b ∷ rest)
+gather m (suc fuel) (a ∷ b ∷ rest) = gather m fuel (pairs m (a ∷ b ∷ rest))
+
+abbrev pub rows : ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ) → List (List (List ℕ × ℕ))
+rows m [] q = []
+rows m (t ∷ rest) q = scale m t.0 t.1 q ∷ rows m rest q
+
+-- ---- a rule: the monomial `lead` is the polynomial `tail`
+
+abbrev pub without : List ℕ → List ℕ → List ℕ
+without [] ys = []
+without (x ∷ xs) [] = x ∷ xs
+without (x ∷ xs) (y ∷ ys) = (x - y) ∷ without xs ys
+
+abbrev pub divides : List ℕ → List ℕ → Bool
+divides lead es = same (exponents lead (without es lead)) es
+
+abbrev pub kept : List ℕ → Bool → List ℕ × ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+kept _ true _ rest = rest
+kept _ false t rest = t ∷ rest
+
+abbrev pub unchanged : List ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+unchanged lead [] = []
+unchanged lead (t ∷ rest) = kept lead (divides lead t.0) t (unchanged lead rest)
+
+abbrev pub used : ℕ → List ℕ → List (List ℕ × ℕ) → Bool → List ℕ × ℕ → List (List (List ℕ × ℕ)) → List (List (List ℕ × ℕ))
+used m lead tail true t rest = scale m (without t.0 lead) t.1 tail ∷ rest
+used _ _ _ false _ rest = rest
+
+abbrev pub produced : ℕ → List ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ) → List (List (List ℕ × ℕ))
+produced m lead tail [] = []
+produced m lead tail (t ∷ rest) = used m lead tail (divides lead t.0) t (produced m lead tail rest)
+
+abbrev pub rewrite : ℕ → List ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+rewrite m lead tail p = merge m (unchanged lead p) (gather m 30 (produced m lead tail p))
+
+abbrev Rule : Type 0
+Rule = List ℕ × List (List ℕ × ℕ)
+
+abbrev pub reduce : ℕ → List (List ℕ × List (List ℕ × ℕ)) → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+reduce m [] p = p
+reduce m (r ∷ rest) p = reduce m rest (rewrite m r.0 r.1 p)
+
+abbrev pub normal : ℕ → List (List ℕ × List (List ℕ × ℕ)) → Expr → List (List ℕ × ℕ)
+normal m rules (atom es) = (es, 1) ∷ []
+normal m rules (lit c) = (nothing 6, c % m) ∷ []
+normal m rules (plus a b) = merge m (normal m rules a) (normal m rules b)
+normal m rules (times a b) = reduce m rules (gather m 30 (rows m (normal m rules a) (normal m rules b)))
+
+-- ---- soundness: every step keeps the value mod m
+
+abbrev total : List ℕ → List (List (List ℕ × ℕ)) → ℕ
+total point [] = 0
+total point (a ∷ rest) = value point a + total point rest
+
+same-mod : (m a b : ℕ) → a ≡ b → a % m ≡ b % m
+same-mod m a b is = ap (λ v. v % m) is
+
+head-mod : (m a b v : ℕ) → a % m ≡ b % m → (a + v) % m ≡ (b + v) % m
+head-mod m a b v h = cong-add a b v v m h refl
+
+tail-mod : (m v a b : ℕ) → a % m ≡ b % m → (v + a) % m ≡ (v + b) % m
+tail-mod m v a b h = cong-add v v a b m refl h
+
+into-placed : (m : ℕ) (point : List ℕ) (x : List ℕ × ℕ) (rest : List (List ℕ × ℕ) → List (List ℕ × ℕ)) (other : ℕ)
+    → ((zs : List (List ℕ × ℕ)) → value point (rest zs) % m ≡ (other + value point zs) % m)
+    → (y : List ℕ × ℕ) (ys : List (List ℕ × ℕ))
+    → value point (into m x rest ys) % m ≡ (x.1 * monomial point x.0 + other + value point ys) % m
+    → (e : Bool) → same x.0 y.0 ≡ e → (l : Bool)
+    → value point (pick e l ((x.0, (x.1 + y.1) % m) ∷ rest ys) (x ∷ rest (y ∷ ys)) (y ∷ into m x rest ys)) % m
+      ≡ (x.1 * monomial point x.0 + other + value point (y ∷ ys)) % m
+into-placed m point x rest other rest-ok y ys more true is l =
+    let mono = monomial point x.0 in
+    let same-monomial : monomial point y.0 ≡ mono = ap (monomial point) (sym (same-sound x.0 y.0 is)) in
+    let head : ((x.1 + y.1) % m * mono) % m ≡ ((x.1 + y.1) * mono) % m =
+      cong-mul ((x.1 + y.1) % m) (x.1 + y.1) mono mono m (mod-mod (x.1 + y.1) m) refl in
+    let moved : (u v w a b : ℕ) → (u + v) * w + (a + b) ≡ u * w + a + (v * w + b) = λ u v w a b. grind in
+    cong-add ((x.1 + y.1) % m * mono) ((x.1 + y.1) * mono) (value point (rest ys)) (other + value point ys) m head (rest-ok ys)
+    ∙ same-mod m _ _ (moved x.1 y.1 mono other (value point ys))
+    ∙ ap (λ w. (x.1 * mono + other + (y.1 * w + value point ys)) % m) (sym same-monomial)
+into-placed m point x rest other rest-ok y ys more false _ true =
+    let moved : (a b c : ℕ) → a + (b + c) ≡ a + b + c = λ a b c. omega in
+    tail-mod m (x.1 * monomial point x.0) _ _ (rest-ok (y ∷ ys))
+    ∙ same-mod m _ _ (moved (x.1 * monomial point x.0) other (value point (y ∷ ys)))
+into-placed m point x rest other rest-ok y ys more false _ false =
+    let moved : (a b c d : ℕ) → a + (b + c + d) ≡ b + c + (a + d) = λ a b c d. omega in
+    tail-mod m (y.1 * monomial point y.0) _ _ more
+    ∙ same-mod m _ _ (moved (y.1 * monomial point y.0) (x.1 * monomial point x.0) other (value point ys))
+
+into-ok : (m : ℕ) (point : List ℕ) (x : List ℕ × ℕ) (rest : List (List ℕ × ℕ) → List (List ℕ × ℕ)) (other : ℕ)
+    → ((zs : List (List ℕ × ℕ)) → value point (rest zs) % m ≡ (other + value point zs) % m)
+    → (ys : List (List ℕ × ℕ))
+    → value point (into m x rest ys) % m ≡ (x.1 * monomial point x.0 + other + value point ys) % m
+into-ok m point x rest other rest-ok [] =
+    let moved : (a b : ℕ) → a + (b + 0) ≡ a + b + 0 = λ a b. omega in
+    tail-mod m (x.1 * monomial point x.0) _ _ (rest-ok [])
+    ∙ same-mod m _ _ (moved (x.1 * monomial point x.0) other)
+into-ok m point x rest other rest-ok (y ∷ ys) =
+    into-placed m point x rest other rest-ok y ys (into-ok m point x rest other rest-ok ys)
+        (same x.0 y.0) refl (less x.0 y.0)
+
+pub merge-ok : (m : ℕ) (point : List ℕ) (p q : List (List ℕ × ℕ))
+    → value point (merge m p q) % m ≡ (value point p + value point q) % m
+merge-ok m point [] q =
+    let none : (v : ℕ) → v ≡ 0 + v = λ v. omega in
+    same-mod m _ _ (none (value point q))
+merge-ok m point (x ∷ xs) q =
+    into-ok m point x (merge m xs) (value point xs) (λ zs. merge-ok m point xs zs) q
+
+scale-ok : (m : ℕ) (point es : List ℕ) (c : ℕ) (q : List (List ℕ × ℕ))
+    → value point (scale m es c q) % m ≡ (c * monomial point es * value point q) % m
+scale-ok m point es c [] =
+    let none : (v : ℕ) → 0 ≡ v * 0 = λ v. omega in
+    same-mod m _ _ (none (c * monomial point es))
+scale-ok m point es c (t ∷ rest) =
+    let mono = monomial point (exponents es t.0) in
+    let moved : (d a b v : ℕ) → c * d * (a * b) + c * a * v ≡ c * a * (d * b + v) = λ d a b v. grind in
+    let head : ((c * t.1) % m * mono) % m ≡ (c * t.1 * mono) % m =
+      cong-mul ((c * t.1) % m) (c * t.1) mono mono m (mod-mod (c * t.1) m) refl in
+    cong-add ((c * t.1) % m * mono) (c * t.1 * mono) (value point (scale m es c rest))
+        (c * monomial point es * value point rest) m head (scale-ok m point es c rest)
+    ∙ ap (λ w. (c * t.1 * w + c * monomial point es * value point rest) % m) (monomial-product point es t.0)
+    ∙ same-mod m _ _ (moved t.1 (monomial point es) (monomial point t.0) (value point rest))
+
+pairs-ok : (m : ℕ) (point : List ℕ) (ls : List (List (List ℕ × ℕ)))
+    → total point (pairs m ls) % m ≡ total point ls % m
+pairs-ok m point [] = refl
+pairs-ok m point (a ∷ []) = refl
+pairs-ok m point (a ∷ b ∷ rest) =
+    let moved : (u v w : ℕ) → u + v + w ≡ u + (v + w) = λ u v w. omega in
+    cong-add (value point (merge m a b)) (value point a + value point b) (total point (pairs m rest)) (total point rest) m
+        (merge-ok m point a b) (pairs-ok m point rest)
+    ∙ same-mod m _ _ (moved (value point a) (value point b) (total point rest))
+
+flat-ok : (m : ℕ) (point : List ℕ) (ls : List (List (List ℕ × ℕ)))
+    → value point (flat m ls) % m ≡ total point ls % m
+flat-ok m point [] = refl
+flat-ok m point (a ∷ rest) =
+    merge-ok m point a (flat m rest)
+    ∙ tail-mod m (value point a) _ _ (flat-ok m point rest)
+
+gather-ok : (m : ℕ) (point : List ℕ) (fuel : ℕ) (ls : List (List (List ℕ × ℕ)))
+    → value point (gather m fuel ls) % m ≡ total point ls % m
+gather-ok m point fuel [] = refl
+gather-ok m point fuel (a ∷ []) =
+    let none : (v : ℕ) → v ≡ v + 0 = λ v. omega in
+    same-mod m _ _ (none (value point a))
+gather-ok m point zero (a ∷ b ∷ rest) = flat-ok m point (a ∷ b ∷ rest)
+gather-ok m point (suc fuel) (a ∷ b ∷ rest) =
+    gather-ok m point fuel (pairs m (a ∷ b ∷ rest)) ∙ pairs-ok m point (a ∷ b ∷ rest)
+
+rows-ok : (m : ℕ) (point : List ℕ) (p q : List (List ℕ × ℕ))
+    → total point (rows m p q) % m ≡ (value point p * value point q) % m
+rows-ok m point [] q =
+    let none : (v : ℕ) → 0 ≡ 0 * v = λ v. omega in
+    same-mod m _ _ (none (value point q))
+rows-ok m point (t ∷ rest) q =
+    let moved : (a b v : ℕ) → a * v + b * v ≡ (a + b) * v = λ a b v. grind in
+    cong-add (value point (scale m t.0 t.1 q)) (t.1 * monomial point t.0 * value point q) (total point (rows m rest q))
+        (value point rest * value point q) m (scale-ok m point t.0 t.1 q) (rows-ok m point rest q)
+    ∙ same-mod m _ _ (moved (t.1 * monomial point t.0) (value point rest) (value point q))
+
+-- A rule holds at a point.
+abbrev pub Holds : ℕ → List ℕ → List (List ℕ × List (List ℕ × ℕ)) → Type 0
+Holds m point [] = Unit {0}
+Holds m point (r ∷ rest) = (monomial point r.0 % m ≡ value point r.1 % m) × Holds m point rest
+
+-- What one term becomes: it stays, or it is replaced.
+split-ok : (m : ℕ) (point lead : List ℕ) (tail : List (List ℕ × ℕ)) → monomial point lead % m ≡ value point tail % m
+    → (t : List ℕ × ℕ) (u : List (List ℕ × ℕ)) (w : List (List (List ℕ × ℕ))) (d : Bool) → divides lead t.0 ≡ d
+    → (value point (kept lead d t u) + total point (used m lead tail d t w)) % m
+      ≡ (t.1 * monomial point t.0 + (value point u + total point w)) % m
+split-ok m point lead tail holds t u w false is =
+    let moved : (a b c : ℕ) → a + b + c ≡ a + (b + c) = λ a b c. omega in
+    same-mod m _ _ (moved (t.1 * monomial point t.0) (value point u) (total point w))
+split-ok m point lead tail holds t u w true is =
+    let q = without t.0 lead in
+    let whole : exponents lead q ≡ t.0 = same-sound (exponents lead q) t.0 is in
+    let mono : monomial point t.0 ≡ monomial point lead * monomial point q =
+      ap (monomial point) (sym whole) ∙ monomial-product point lead q in
+    let new : value point (scale m q t.1 tail) % m ≡ (t.1 * monomial point t.0) % m =
+      let arranged : t.1 * monomial point q * monomial point lead ≡ t.1 * (monomial point lead * monomial point q) = grind in
+      scale-ok m point q t.1 tail
+      ∙ cong-mul (t.1 * monomial point q) (t.1 * monomial point q) (value point tail) (monomial point lead) m refl (sym holds)
+      ∙ same-mod m _ _ arranged
+      ∙ ap (λ v. (t.1 * v) % m) (sym mono) in
+    let moved : (a b c : ℕ) → a + (b + c) ≡ b + (a + c) = λ a b c. omega in
+    let swapped : (a b c : ℕ) → b + (a + c) ≡ a + (b + c) = λ a b c. omega in
+    same-mod m _ _ (moved (value point u) (value point (scale m q t.1 tail)) (total point w))
+    ∙ head-mod m _ _ (value point u + total point w) new
+
+rewrite-split : (m : ℕ) (point lead : List ℕ) (tail : List (List ℕ × ℕ)) → monomial point lead % m ≡ value point tail % m
+    → (p : List (List ℕ × ℕ))
+    → (value point (unchanged lead p) + total point (produced m lead tail p)) % m ≡ value point p % m
+rewrite-split m point lead tail holds [] = refl
+rewrite-split m point lead tail holds (t ∷ rest) =
+    split-ok m point lead tail holds t (unchanged lead rest) (produced m lead tail rest) (divides lead t.0) refl
+    ∙ tail-mod m (t.1 * monomial point t.0) _ _ (rewrite-split m point lead tail holds rest)
+
+rewrite-ok : (m : ℕ) (point lead : List ℕ) (tail : List (List ℕ × ℕ)) → monomial point lead % m ≡ value point tail % m
+    → (p : List (List ℕ × ℕ)) → value point (rewrite m lead tail p) % m ≡ value point p % m
+rewrite-ok m point lead tail holds p =
+    merge-ok m point (unchanged lead p) (gather m 30 (produced m lead tail p))
+    ∙ tail-mod m (value point (unchanged lead p)) _ _ (gather-ok m point 30 (produced m lead tail p))
+    ∙ rewrite-split m point lead tail holds p
+
+reduce-ok : (m : ℕ) (point : List ℕ) (rules : List (List ℕ × List (List ℕ × ℕ))) → Holds m point rules
+    → (p : List (List ℕ × ℕ)) → value point (reduce m rules p) % m ≡ value point p % m
+reduce-ok m point [] holds p = refl
+reduce-ok m point (r ∷ rest) holds p =
+    reduce-ok m point rest holds.1 (rewrite m r.0 r.1 p) ∙ rewrite-ok m point r.0 r.1 holds.0 p
+
+normal-ok : (m : ℕ) (point : List ℕ) (rules : List (List ℕ × List (List ℕ × ℕ))) → Holds m point rules
+    → (e : Expr) → value point (normal m rules e) % m ≡ eval point e % m
+normal-ok m point rules holds (atom es) =
+    let one : (v : ℕ) → 1 * v + 0 ≡ v = λ v. omega in
+    same-mod m _ _ (one (monomial point es))
+normal-ok m point rules holds (lit c) =
+    let one : (v : ℕ) → v * 1 + 0 ≡ v = λ v. omega in
+    ap (λ w. (c % m * w + 0) % m) (zeros 6 point) ∙ same-mod m _ _ (one (c % m)) ∙ mod-mod c m
+normal-ok m point rules holds (plus a b) =
+    merge-ok m point (normal m rules a) (normal m rules b)
+    ∙ cong-add (value point (normal m rules a)) (eval point a) (value point (normal m rules b)) (eval point b) m
+        (normal-ok m point rules holds a) (normal-ok m point rules holds b)
+normal-ok m point rules holds (times a b) =
+    let na = normal m rules a in
+    let nb = normal m rules b in
+    reduce-ok m point rules holds (gather m 30 (rows m na nb))
+    ∙ gather-ok m point 30 (rows m na nb)
+    ∙ rows-ok m point na nb
+    ∙ cong-mul (value point na) (eval point a) (value point nb) (eval point b) m
+        (normal-ok m point rules holds a) (normal-ok m point rules holds b)
+
+-- Two expressions with the same list mod m, under rules that hold at the point, have the same value there mod m.
+pub identity : (m : ℕ) (point : List ℕ) (rules : List (List ℕ × List (List ℕ × ℕ))) → Holds m point rules
+    → (a b : Expr) → clean m (normal m rules a) ≡ clean m (normal m rules b) → eval point a % m ≡ eval point b % m
+identity m point rules holds a b same-list =
+    let left : value point (clean m (normal m rules a)) % m ≡ eval point a % m =
+      value-clean m point (normal m rules a) ∙ normal-ok m point rules holds a in
+    let right : value point (clean m (normal m rules b)) % m ≡ eval point b % m =
+      value-clean m point (normal m rules b) ∙ normal-ok m point rules holds b in
+    sym left ∙ ap (λ v. value point v % m) same-list ∙ right
+
+-- The same, asked as a test that the checker can simply compute.
+abbrev pub same-terms : List (List ℕ × ℕ) → List (List ℕ × ℕ) → Bool
+same-terms [] [] = true
+same-terms [] (_ ∷ _) = false
+same-terms (_ ∷ _) [] = false
+same-terms (a ∷ xs) (b ∷ ys) = and-then (same a.0 b.0) (and-then (eqb a.1 b.1) (same-terms xs ys))
+
+same-both : (x y : Bool) → and-then x y ≡ true → (x ≡ true) × (y ≡ true)
+same-both true true _ = (refl, refl)
+same-both true false h = absurd (cc h)
+same-both false y h = absurd (cc h)
+
+same-terms-sound : (xs ys : List (List ℕ × ℕ)) → same-terms xs ys ≡ true → xs ≡ ys
+same-terms-sound [] [] h = refl
+same-terms-sound [] (b ∷ ys) h = absurd (cc h)
+same-terms-sound (a ∷ xs) [] h = absurd (cc h)
+same-terms-sound (a ∷ xs) (b ∷ ys) h =
+    let one = same-both (same a.0 b.0) (and-then (eqb a.1 b.1) (same-terms xs ys)) h in
+    let two = same-both (eqb a.1 b.1) (same-terms xs ys) one.1 in
+    λ i. (same-sound a.0 b.0 one.0 i, (eqb-eq-true_iff a.1 b.1).0 two.0 i) ∷ same-terms-sound xs ys two.1 i
+
+pub equal-by-test : (m : ℕ) (point : List ℕ) (rules : List (List ℕ × List (List ℕ × ℕ))) → Holds m point rules
+    → (a b : Expr) → same-terms (clean m (normal m rules a)) (clean m (normal m rules b)) ≡ true
+    → eval point a % m ≡ eval point b % m
+equal-by-test m point rules holds a b test =
+    identity m point rules holds a b (same-terms-sound _ _ test)

@@ -1,0 +1,12 @@
+{
+  "name": "t18_option_ok_or_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t18_option_ok_or_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

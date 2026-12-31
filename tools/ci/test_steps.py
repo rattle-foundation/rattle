@@ -1,9 +1,11 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """steps.py and check.py: the first stage is written once, and the jobs of ci.yml run exactly its groups."""
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -74,6 +76,46 @@ class Steps(unittest.TestCase):
         self.assertEqual((failed, skipped), ([], [step]))
         failed, skipped, _ = C.report([step], runner=lambda s: (0, "", 0), say=lambda *_: None, strict=True)
         self.assertEqual((failed, skipped), ([step], []))
+
+    def test_a_step_for_gnu_tools_names_the_ones_that_another_system_lacks(self):
+        def says(command, **_):
+            return subprocess.CompletedProcess(command, 0, b"find (GNU findutils) 4.10.0" if command[0] == "/bin/find" else b"2.3-Apple")
+        with mock.patch.object(S.shutil, "which", lambda tool: None if tool == "none" else "/bin/" + tool), \
+             mock.patch.object(S.subprocess, "run", says):
+            with mock.patch.object(S.sys, "platform", "darwin"):
+                self.assertIsNone(S.not_gnu("find"))
+                self.assertIn("GNU's sort, none ", S.not_gnu("find", "sort", "none"))
+            with mock.patch.object(S.sys, "platform", "linux"):
+                self.assertIsNone(S.not_gnu("find", "sort", "none"))  # CI runs the step, it never skips it
+
+    def test_release_sh_needs_gnu_seq_for_one_round(self):
+        # With ROUNDS=1 the comparison loop needs seq 2 1 to print nothing. The Mac's seq counts down.
+        def missing(seq, status=0):
+            def which(tool):
+                return None if tool == "seq" and seq is None else "/bin/" + tool
+
+            def version(command, **_):
+                if command[0] == "/bin/seq":
+                    return subprocess.CompletedProcess(command, status, seq)
+                return subprocess.CompletedProcess(command, 0, b"GNU")
+
+            with mock.patch.object(S.sys, "platform", "darwin"), mock.patch.object(S.shutil, "which", which), \
+                 mock.patch.object(S.subprocess, "run", version):
+                return next(step for step in S.script_steps() if step.id == "tests-release-sh").missing
+
+        reason = "needs GNU's seq (coreutils and findutils) first in PATH"
+        self.assertEqual(missing(b""), reason)
+        self.assertEqual(missing(None), reason)
+        self.assertEqual(missing(b"seq (GNU coreutils) 9.5", 1), reason)
+        self.assertIsNone(missing(b"seq (GNU coreutils) 9.5"))
+
+    def test_a_seq_that_cannot_start_is_reported_as_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            seq = Path(folder, "seq")
+            seq.write_text("not an executable format\n")
+            seq.chmod(0o755)
+            with mock.patch.dict(os.environ, PATH=folder), mock.patch.object(S.sys, "platform", "darwin"):
+                self.assertEqual(S.not_gnu("seq"), "needs GNU's seq (coreutils and findutils) first in PATH")
 
     def test_a_failing_step_is_reported_with_the_command_that_shows_it(self):
         step = S.Step("naming", "repo", "names", ["x"])

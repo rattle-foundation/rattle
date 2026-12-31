@@ -49,6 +49,18 @@ pub use project::{File, Interface, LargeModule, Later, Project, StoredInterface,
 pub use snippet::Snippet;
 pub use term::{Fields, Subterms, SubtermsMut, Term};
 
+/// Starts the thread that reads texts. The error says why the system refuses it. A function that reads a text can't report
+/// that, so without this it would abort. Each later check starts the thread again, or fails with the same error.
+pub fn reserve_thread() -> Result<(), String>
+    total_if { bounds-end }
+    panics_only_if { AnttMayPanic }
+{
+    match positions::strings(&facade::reserve_thread()).pop() {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    }
+}
+
 /// Whether `hash` is the SHA-256, in hexadecimal, of the length as 8 little-endian bytes and then
 /// the bytes.
 pub fn has_hash(bytes: &[u8], hash: &str) -> bool

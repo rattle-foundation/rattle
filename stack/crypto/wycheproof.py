@@ -91,6 +91,44 @@ def convert(directory, kind, names, keep_all):
     return out
 
 
+def field(value):
+    return value if value else "-"
+
+
+def rest(directory, out_name, sources):
+    """The files of the AEADs, ML-KEM, HKDF and HMAC: every case, one to a line. `# total N` is what the JSON files
+    say they hold, which the test compares with what it ran and what it named as beyond the API."""
+    lines, total = [], 0
+    for name, columns, kind in sources:
+        data = json.load(open(os.path.join(directory, name), encoding="utf8"))
+        lines.append("# from %s" % (URL % (COMMIT, name)))
+        total += data["numberOfTests"]
+        for group in data["testGroups"]:
+            for t in group["tests"]:
+                row = [kind] if kind else []
+                row += [str(t["tcId"])] + [field(str(t.get(c, ""))) for c in columns]
+                lines.append(" ".join(row))
+    header = ["# Wycheproof test vectors, https://github.com/C2SP/wycheproof, commit %s" % COMMIT,
+              "# License: Apache-2.0, https://github.com/C2SP/wycheproof/blob/%s/LICENSE" % COMMIT,
+              "# Changed: converted to lines by stack/crypto/wycheproof.py; every case.",
+              "# total %d" % total]
+    with open(out_name, "w", newline="\n") as f:
+        f.write("\n".join(header + lines) + "\n")
+
+
+AEAD = ["result", "key", "iv", "aad", "msg", "ct", "tag"]
+REST = [
+    ("aes_gcm.txt", [("aes_gcm_test.json", AEAD, "")]),
+    ("chacha20_poly1305.txt", [("chacha20_poly1305_test.json", AEAD, "")]),
+    ("mlkem_768.txt", [("mlkem_768_test.json", ["result", "seed", "ek", "c", "K"], "seed"),
+                       ("mlkem_768_encaps_test.json", ["result", "ek", "m", "c", "K"], "encaps"),
+                       ("mlkem_768_keygen_seed_test.json", ["result", "seed", "ek", "dk"], "keygen"),
+                       ("mlkem_768_semi_expanded_decaps_test.json", ["result", "dk", "c", "K"], "decaps")]),
+    ("hkdf_sha256.txt", [("hkdf_sha256_test.json", ["result", "ikm", "salt", "info", "size", "okm"], "")]),
+] + [("hmac_%s.txt" % h, [("hmac_%s_test.json" % h, ["result", "key", "msg", "tag"], "")])
+     for h in ("sha1", "sha256", "sha384", "sha512")]
+
+
 def main():
     args = sys.argv[1:]
     if not args:
@@ -112,6 +150,8 @@ def main():
                                     ("ecdsa_p256.txt", "ecdsa256", ALL_P256)):
             with open(os.path.join(dest, fname), "w", newline="\n") as f:
                 f.write("\n".join(header + convert(directory, kind, names, True)) + "\n")
+        for fname, sources in REST:
+            rest(directory, os.path.join(dest, fname), sources)
     else:
         dest = os.path.join(here, "testdata", "wycheproof")
         only = args[args.index("--only") + 1] if "--only" in args else None

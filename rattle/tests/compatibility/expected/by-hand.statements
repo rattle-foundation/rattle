@@ -1,0 +1,2 @@
+"Rattle-byhand-contracts.main-ensures-as-written" = (lam this_target (lam these-ghosts (lam unnamed-variable (lam result (let this-call (record "RattleGenerated.Logic.Special.MainCall" 𝓁) ((def "RattleGenerated.Logic.Special.only_inputs" 𝓁) (. unnamed-variable ends)) (def "RattleGenerated.Prelude.⊤"))))))
+"Rattle-byhand-contracts.max-ensures-as-written.@abbrev" = (lam these-ghosts (lam this-call (lam x (lam y (lam result ((((def "std.Path.◌≡◌" 0) (data "Prim.Native.Nat.ℕ")) result) (((def "Rattle-byhand-specs.larger") x) y)))))))

@@ -15,8 +15,8 @@
 //! Pure: `examine` gets the answers from the function it is given.
 //! `run::doctor` is the one that starts programs.
 
-/// The first rustc that knows edition 2024, which the stack is written in.
-pub const RUSTC: (u32, u32) = (1, 85);
+/// The first rustc that builds the crates of an app with `ui`: `ui-state` uses `try_update` of the atomics.
+pub const RUSTC: (u32, u32) = (1, 95);
 
 /// The oldest Python that the repository's scripts are kept working on.
 pub const PYTHON: (u32, u32) = (3, 9);

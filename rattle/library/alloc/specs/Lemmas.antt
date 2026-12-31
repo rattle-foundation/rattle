@@ -27,3 +27,5 @@ pub mod Rules
 pub mod Lists
 -- For a collection's drop.
 pub mod Clearing
+-- For a loop that adds up: `sum` and `with_sums`.
+pub mod Totals

@@ -16,6 +16,7 @@ use std::iter::Peekable;
 use std::marker::Unconditional;
 use std::ops::{Range, RangeFrom, RangeInclusive, RangeTo, RangeToInclusive};
 use std::path::Path;
+use std::sync::atomic::{self, AtomicPtr};
 
 /// It is neither `Drop` nor `Copy`, so nothing may drop one.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -182,6 +183,47 @@ fn within_to_inclusive<T: PartialOrd>(range: &RangeToInclusive<T>, item: &T) -> 
     range.contains(item)
 }
 
+// ---- Atomics
+
+const SEQ: atomic::Ordering = atomic::Ordering::SeqCst;
+
+/// Whether each method gives what Rust's gives. The cell holds `first` at the start and at the end.
+macro_rules! exchanged {
+    ($name:ident, [$($generics:tt)*], $Cell:ty, $Value:ty) => {
+        // Atomic::load
+        // Atomic::store
+        // Atomic::compare_exchange
+        // Atomic::compare_exchange_weak
+        // Atomic::fetch_update
+        // Atomic::try_update
+        fn $name<$($generics)*>(cell: &$Cell, first: $Value, second: $Value) -> bool {
+            let loaded = cell.load(SEQ) == first;
+            cell.store(second, SEQ);
+            loaded
+                && cell.load(SEQ) == second
+                && cell.compare_exchange(first, second, SEQ, SEQ) == Err(second)
+                && cell.compare_exchange(second, first, SEQ, SEQ) == Ok(second)
+                && cell.compare_exchange_weak(first, second, SEQ, SEQ) == Ok(first)
+                && cell.fetch_update(SEQ, SEQ, move |_| Some(first)) == Ok(second)
+                && cell.try_update(SEQ, SEQ, |_| None) == Err(first)
+                && cell.load(SEQ) == first
+        }
+    };
+}
+
+exchanged!(exchanged_u8, [], atomic::AtomicU8, u8);
+exchanged!(exchanged_u16, [], atomic::AtomicU16, u16);
+exchanged!(exchanged_u32, [], atomic::AtomicU32, u32);
+exchanged!(exchanged_u64, [], atomic::AtomicU64, u64);
+exchanged!(exchanged_usize, [], atomic::AtomicUsize, usize);
+exchanged!(exchanged_i8, [], atomic::AtomicI8, i8);
+exchanged!(exchanged_i16, [], atomic::AtomicI16, i16);
+exchanged!(exchanged_i32, [], atomic::AtomicI32, i32);
+exchanged!(exchanged_i64, [], atomic::AtomicI64, i64);
+exchanged!(exchanged_isize, [], atomic::AtomicIsize, isize);
+exchanged!(exchanged_bool, [], atomic::AtomicBool, bool);
+exchanged!(exchanged_pointer, [T], AtomicPtr<T>, *mut T);
+
 // ---- Collections and iterators
 
 // Vec::dedup
@@ -322,6 +364,8 @@ fn main() -> u8 {
     let (whole, mut lent, mut ranged) = (map(), map(), map());
     let (mut other, mut last) = (map(), map());
     let held = set();
+    let (mut here, mut there) = (1u8, 2u8);
+    let (here, there): (*mut u8, *mut u8) = (&mut here, &mut there);
     let results = [
         contains(&sorted, &two) && !contains(front, &two),
         starts_with(&sorted, front) && !ends_with(&sorted, front),
@@ -355,6 +399,13 @@ fn main() -> u8 {
         is_less!(Path, Path::new("a"), Path::new("b")),
         is_less!(OsStr, OsStr::new("a"), OsStr::new("b")),
         is_less!(CStr, c"a", c"b"),
+        exchanged_u8(&atomic::AtomicU8::new(1), 1, 2) && exchanged_u16(&atomic::AtomicU16::new(1), 1, 2),
+        exchanged_u32(&atomic::AtomicU32::new(1), 1, 2) && exchanged_u64(&atomic::AtomicU64::new(1), 1, 2),
+        exchanged_usize(&atomic::AtomicUsize::new(1), 1, 2) && exchanged_i8(&atomic::AtomicI8::new(-1), -1, 2),
+        exchanged_i16(&atomic::AtomicI16::new(-1), -1, 2) && exchanged_i32(&atomic::AtomicI32::new(-1), -1, 2),
+        exchanged_i64(&atomic::AtomicI64::new(-1), -1, 2) && exchanged_isize(&atomic::AtomicIsize::new(-1), -1, 2),
+        exchanged_bool(&atomic::AtomicBool::new(false), false, true),
+        exchanged_pointer(&AtomicPtr::new(here), here, there),
     ];
 
     let ([Token(_), Token(_), Token(_)], Token(_), Token(_)) = (sorted, two, one);

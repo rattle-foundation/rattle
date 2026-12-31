@@ -9,6 +9,58 @@ Sending e-mail in plain Rust: a message builder (RFC 5322, with MIME per RFC 204
 | `smtp` | `Client`, `Options`: a blocking SMTP conversation — `EHLO`, `MAIL FROM`, `RCPT TO`, `DATA` with dot-stuffing, `QUIT`, multiline replies, deadlines |
 | `secure` | `Tls`, `TlsMode`: TLS from the first byte or by `STARTTLS`, and the rules for getting there |
 
+## A first message
+
+You need an SMTP server. To try it without sending anything, run Mailpit: `docker run -d -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit`, and read the mail at http://127.0.0.1:8025. With `cargo rattle` installed, take the source of `mail`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/mail
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use mail::{Client, Message, Options};
+
+#[unconfined]
+fn main() {
+    let message = Message {
+        from: "alice@example.com".to_string(),
+        to: vec!["bob@example.com".to_string()],
+        cc: vec![],
+        subject: "Hello".to_string(),
+        date: "Tue, 29 Dec 2026 12:00:00 +0000".to_string(),
+        message_id: None,
+        text: Some("Hello, Bob!".to_string()),
+        html: None,
+        attachments: vec![],
+    };
+    let Ok(bytes) = message.build() else { return println!("the message was refused") };
+    let Ok(mut client) = Client::connect("127.0.0.1", 1025, Options::default()) else { return println!("no server") };
+    match client.send("alice@example.com", &["bob@example.com".to_string()], &bytes) {
+        Ok(_) => println!("sent"),
+        Err(error) => println!("not sent: {error}"),
+    }
+    let _ = client.quit();
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+sent
+```
+
+No TLS and no password here: that is right for a test server on this machine only. For a real server see [TLS](#tls).
+
 ## TLS
 
 **TLS is on only when you ask for it**, with `Options::tls`. Without it everything crosses the network readable.
@@ -41,8 +93,8 @@ With `Options::tls` set, the last two change nothing: the password goes inside T
 
 ## Injection prevention
 
-- **Header injection**: a header value containing CR, LF or NUL is refused by `Message::build()`. It is never folded into a new header. An attachment's `filename` and `content_type` are checked the same way; `"` and `\` in a filename are escaped for the quoted-string, or percent-encoded with the rest of a non-ASCII name (RFC 2231).
-- **Command injection**: an SMTP address containing CR, LF, spaces or angle brackets is refused by `Client::send()`. It is never sent as part of a command.
+- **Header injection**: a header value containing a control character other than a tab (CR, LF and NUL among them) is refused by `Message::build()`. It is never folded into a new header. An attachment's `filename` and `content_type` are checked the same way; `"` and `\` in a filename are escaped for the quoted-string, or percent-encoded with the rest of a non-ASCII name (RFC 2231).
+- **Command injection**: an SMTP address containing a control character, a space or an angle bracket is refused by `Client::send()`. It is never sent as part of a command.
 
 ## Limits
 
@@ -51,6 +103,8 @@ With `Options::tls` set, the last two change nothing: the password goes inside T
 - Base64 attachment lines wrap at **76 characters** (RFC 2045 §6.8).
 - Encoded-words are at most **75 characters** (RFC 2047); longer text is split into several encoded-words, and a header that has one is folded at its spaces to lines of at most **76 characters**.
 - SMTP reply lines are at most **512 bytes**.
+- No command is sent ahead of a reply, so a reply that is waiting when the client is about to send was not asked for: it is `Error::Protocol` (a waiting `421`, with which a server may close at any time, is `Error::Server`), nothing more is sent and the client is not used again.
+- The text of an `Error::Server` is that of the lines of the refusal, joined by a space (after `AUTH PLAIN` it is our own). No further line is added once it has **4096 bytes**.
 
 ## Example
 
@@ -87,15 +141,20 @@ if let Err(error) = client.quit() {
 
 ## When `send` fails
 
-`Error::Server` and `Error::BadRequest` say that the server has not taken the message. After any other error (`Timeout`, `Io`, `Tls`, `Protocol`) nobody can tell: when the connection is cut or the time runs out after the end of the message was sent, the server may have taken it, and only its answer is missing. **Sending again can then deliver the message twice.** Set `Message::message_id` yourself and keep it for the second try, so that the copies can be told to be the same message.
+`Error::Connect`, `Error::Server` and `Error::BadRequest` say that the server has not taken the message. After any other error (`Timeout`, `Io`, `Tls`, `Protocol`) nobody can tell: when the connection is cut or the time runs out after the end of the message was sent, the server may have taken it, and only its answer is missing. **Sending again can then deliver the message twice.** Set `Message::message_id` yourself and keep it for the second try, so that the copies can be told to be the same message.
+
+After an `Error::Server` the transaction is reset and the client can send again. When the reset fails, and after `Timeout`, `Io`, `Tls` or `Protocol`, each later `send` is an `Error::Protocol`: connect again.
+
+A server that closes with a `421` can reset the connection when the client goes on sending; on Windows the reason can then be lost even though it had arrived, so that you get `Error::Io` instead of `Error::Server` and cannot tell whether the server took the message.
 
 ## What it does not do
 
 - **Client certificates**, and `STARTTLS` "if the server has it": with `Options::tls` it is TLS or an error.
-- **Reading the clock** for a message: the `Date` header is given by the caller. (The clock is read for the validity of a certificate.)
+- **Reading the clock** for a message: the `Date` header is given by the caller. (The clock is read for the validity of a certificate.) With [`datetime`](../datetime/README.md), for a time in UTC: `datetime::pattern::format(time, "%a, %d %b %Y %H:%M:%S +0000")`. Write the `+0000` yourself: `%z` gives `Z` for UTC, which a mail date may not say.
 - **Message-ID**: when `message_id` is `None`, one is made from the time, the process id and a counter, with the domain of `From`. Set your own if you must find the message again.
 - **MIME boundary randomness**: boundaries are deterministic (`=_mail_alt_boundary_=`, `=_mail_mixed_boundary_=`) with underscores appended if they appear in the content. They are unique within the message but predictable across messages.
 - **Address parsing**: `From`, `To`, `Cc` are passed through as given (after injection checks and encoded-word encoding; in `Name <addr>` only the display name is encoded, a quoted one without its quotes and escapes, and a non-ASCII addr-spec is refused — RFC 2047 section 5 forbids an encoded-word in an addr-spec). Each value has to be one address: a second address (with brackets or without), any text but a comment after the brackets, an unquoted comma (except in a non-ASCII name without an `@`, where it goes into the encoded-word), or a quote, comment, group or bracket left open, is refused, because it would add or swallow a recipient (write `"Doe, Jane" <jane@example.com>`, and quote a name that is itself an address). An `@` in a name with a space beside it, as in `Jane @ Work`, is read as text. Beyond that the caller is responsible for valid address syntax.
+- **Text that looks encoded**: a subject with `=?` in it is written as an encoded-word, and such a file name as an extended parameter, so that a reader shows what was given. In an address it is header syntax and written as given: readers decode a `=?...?=` in a name, some even inside quotes.
 - **Attachment content types**: `content_type` is written as given (after the injection checks), even when it is not ASCII. The caller is responsible for valid syntax.
 - **SMTP extensions** beyond `STARTTLS` and `AUTH PLAIN`: no `8BITMIME`, `SIZE`, `PIPELINING`, etc. The client sends `EHLO` and looks for `STARTTLS` alone in the reply. `AUTH PLAIN` is sent whether or not the server lists it.
 

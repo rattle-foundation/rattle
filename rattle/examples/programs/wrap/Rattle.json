@@ -1,0 +1,10 @@
+{
+  "name": "wrap",
+  "version": "0.1.0",
+  "crates": {
+    "wrap": {"path": ".", "deps": ["std", "args"]}
+  },
+  "packages": {
+    "args": {"version": "0.1.0", "path": "../../../../stack/args"}
+  }
+}

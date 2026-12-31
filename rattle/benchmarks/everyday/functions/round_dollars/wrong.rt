@@ -1,0 +1,12 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: exactly half a dollar rounds down.
+#[total]
+pub fn round_dollars(cents: u32) -> u32
+    ensures lower { cents ≤ result * 100 + 49 }
+    ensures upper { result * 100 ≤ cents + 50 }
+{
+    let whole = cents / 100;
+    if cents % 100 > 50 { whole + 1 } else { whole }
+}

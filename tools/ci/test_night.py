@@ -38,7 +38,7 @@ class Chain(unittest.TestCase):
         text, steps = self.steps()
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
-            (tmp / "gh").write_text("""#!/bin/bash
+            (tmp / "gh").write_text("""#!/usr/bin/env bash
 url="$2"
 case "$url" in
   */workflows/ci.yml/runs*status=$FAKE_STATUS*) echo "$FAKE_RUNS";;
@@ -62,7 +62,7 @@ subprocess.run = run
 sys.argv = [x for x in sys.argv[1:] if x != "-B"]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """, encoding="utf-8")
-            (tmp / "python3").write_text(f'#!/bin/bash\nexec "{Path(sys.executable).as_posix()}" "{(tmp / "shim.py").as_posix()}" "$@"\n',
+            (tmp / "python3").write_text(f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "{(tmp / "shim.py").as_posix()}" "$@"\n',
                                          encoding="utf-8", newline="\n")
             out = tmp / "output"
             out.write_text("", encoding="utf-8")

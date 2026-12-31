@@ -1,0 +1,32 @@
+#![dialect(Rust)]
+
+use std::fmt;
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+impl fmt::Display for Point {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{},{}>", self.x, self.y)
+    }
+}
+
+fn main() {
+    let text = "alpha=1; beta=22; gamma=x";
+    for part in text.split(';') {
+        let mut halves = part.trim().splitn(2, '=');
+        let key = halves.next().unwrap_or("");
+        match halves.next().map(str::parse::<i32>) {
+            Some(Ok(value)) => println!("{key:>6}|{value:<4}|{value:04}"),
+            _ => println!("{key:>6}|bad"),
+        }
+    }
+    let upper: Vec<String> = text.split(' ').map(|w| w.to_uppercase()).collect();
+    println!("{}", upper.join("+"));
+    let mut s = String::from("héllo");
+    s.push('!');
+    println!("{} {} {}", s.len(), s.chars().count(), s.chars().rev().collect::<String>());
+    println!("{} {:?} {:.3} {:x}", Point { x: -3, y: 4 }, Some("q"), 2.0f64 / 3.0, 255u32);
+}

@@ -6,6 +6,7 @@ mod Methods {𝓁} ⦃this_target : ThisTarget⦄ where
 pub mod Upcasts
 pub mod Search
 pub mod Probing
+pub mod Passed
 pub mod Opening
 pub mod Objects
 pub mod Missing

@@ -15,6 +15,7 @@ import os
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import test_prove
 from test_build import write
@@ -211,6 +212,217 @@ class Strays(test_prove.ProveBase):
         status, _, err = self.prove(pkg)
         self.assertEqual(status, 1, err)
         self.assertIn("differ only in upper and lower case", err)
+
+    def test_a_file_that_the_compiler_finds_by_another_name_is_refused(self):
+        """Windows opens `geo.rt` for `mod Geo;`, and Linux, for which the proof is, finds no file."""
+        for asked, there in (("Geo.rt", "geo.rt"), ("sub/Deep.rt", "sub/deep.rt"), ("sub\\deep.rt", "sub/deep.rt"), ("geo.rt.", "geo.rt")):
+            for windows, ignores in ((False, True), (True, False))[:2 if os.name == "nt" else 1]:
+                with self.subTest(asked, windows=windows):
+                    self.windows = windows
+                    self.setUp()
+                    self.exec.reads["sift"], self.exec.includes["sift"] = ["geo.rt"], ["geo.rt", asked]
+                    if windows == ("sub" in asked):  # each kind of name in each kind of list
+                        self.exec.reads, self.exec.includes = self.exec.includes, self.exec.reads
+                    pkg = self.lib({"proofs/Lib.antt": "-- p\n", "src/geo.rt": "// x\n", "src/sub/deep.rt": "// x\n"})
+                    with mock.patch.object(cargo_rattle, "_ignores_case", lambda folder: ignores):
+                        status, _, err = self.prove(pkg)
+                    self.assertEqual(status, 1, err)
+                    self.assertIn("the crate `sift` asks for `src/%s`, and on the disk that is `src/" % asked, err)
+                    if os.name == "nt":
+                        self.assertIn("on the disk that is `src/%s`" % there, err)
+                    self.assertNotIn("Proved", err)
+                    self.assertNotIn("theorem", self.exec.steps())
+
+    def test_a_file_that_only_the_tests_ask_for_is_looked_at_too(self):
+        real = self.exec
+
+        def run(command, cwd, env, what):
+            real.reads["sift"] = ["Geo.rt"] if "--tests" in command else ["geo.rt"]
+            return real(command, cwd, env, what)
+        pkg = self.lib({"proofs/Lib.antt": "-- p\n", "src/geo.rt": "// x\n"})
+        with mock.patch.object(cargo_rattle, "_ignores_case", lambda folder: True), mock.patch.object(cargo_rattle, "_prove_exec", run):
+            status, _, err = self.prove(pkg)
+        self.assertEqual(status, 1, err)
+        self.assertIn("asks for `src/Geo.rt`", err)
+
+    def test_a_disk_that_tells_the_letters_apart_leaves_the_names_to_the_compiler(self):
+        self.exec.reads["sift"] = ["Geo.rt"]
+        self.assertEqual(self.prove(self.lib({"proofs/Lib.antt": "-- p\n", "src/geo.rt": "// x\n"}))[0], 0)
+
+    def test_files_by_their_own_names_are_taken(self):
+        """What the text of the crate says is nothing to this: the compiler has read it."""
+        self.exec.reads["sift"], self.exec.includes["sift"] = ["geo.rt", "sub/deep.rt"], ["geo.rt"]
+        text = "mod geo;\n#[cfg(windows)]\nmod Geo;\nstruct Geo;\n// include_str!(\"Geo.rt\")\nconst PATH: &str = \"Main.rs\";\n"
+        pkg = self.lib({"proofs/Lib.antt": "-- p\n", "src/lib.rt": text, "src/geo.rt": "// x\n", "src/sub/deep.rt": "// x\n"})
+        with mock.patch.object(cargo_rattle, "_ignores_case", lambda folder: True):
+            status, _, err = self.prove(pkg)
+        self.assertEqual(status, 0, err)
+
+    def test_the_names_are_compared_in_a_target_folder_elsewhere_too(self):
+        for name, status in (("geo.rt", 0), ("Geo.rt", 1)):
+            with self.subTest(name):
+                self.setUp()
+                self.exec.reads["sift"] = [name]
+                pkg = self.lib({"proofs/Lib.antt": "-- p\n", "src/geo.rt": "// x\n"})
+                with mock.patch.object(cargo_rattle, "_ignores_case", lambda folder: True):
+                    ended, _, err = self.prove(pkg, "--target-dir", str(self.work / "elsewhere"))
+                self.assertEqual(ended, status, err)
+                self.assertEqual("asks for `src/Geo.rt`" in err, status == 1, err)
+
+    def test_where_names_can_differ_there_is_no_proof_without_the_list_of_files(self):
+        def cut(line, **new):
+            return {key: value for key, value in {**line, **new}.items() if value != "gone"}
+        changes = [lambda line: cut(line, files=None), lambda line: cut(line, files="gone"), lambda line: cut(line, files=[]), lambda line: cut(line, files=[{}]),
+                   lambda line: cut(line, files=[None]), lambda line: cut(line, included_files=None), lambda line: cut(line, included_files="gone"),
+                   lambda line: cut(line, included_files=""), lambda line: cut(line, included_files={}), lambda line: cut(line, included_files=[None])]
+        for change in ["refused", "nothing", "cut", *changes]:
+            with self.subTest(change):
+                self.setUp()
+                real = self.exec
+                if isinstance(change, str):
+                    real.list_ends = change
+
+                def run(command, cwd, env, what):
+                    done = real(command, cwd, env, what)
+                    if command[1] == "contract-list" and not isinstance(change, str):
+                        out = Path(command[command.index("--output") + 1])
+                        first, *others = out.read_text(encoding="utf-8").splitlines(True)
+                        out.write_text(json.dumps(change(json.loads(first))) + "\n" + "".join(others), encoding="utf-8")
+                    return done
+                pkg = self.lib({"proofs/Lib.antt": "-- p\n"})
+                with mock.patch.object(cargo_rattle, "_ignores_case", lambda folder: True), mock.patch.object(cargo_rattle, "_prove_exec", run):
+                    status, _, err = self.prove(pkg)
+                self.assertEqual(status, 1, err)
+                self.assertIn("gave no list of the files that it read for `sift`", err)
+                self.assertNotIn("Proved", err)
+
+    def renamed(self, was, now, pkg):
+        """PKG with the file or folder WAS under the name NOW, which this disk has to find by the old name too."""
+        os.rename(os.path.normpath(pkg / was), os.path.normpath(pkg / now))
+        if not (pkg / was).exists():
+            self.skipTest("this disk tells the letters apart")
+        with mock.patch.object(cargo_rattle, "_ignores_case", lambda folder: True):
+            return self.prove(pkg)
+
+    def test_a_folder_of_a_crate_in_other_letters_is_refused(self):
+        for was, now in (("proofs", "Proofs"), ("src", "SRC"), ("src/lib.rt", "src/Lib.rt"), ("../sift", "../Sift"), ("../../crates", "../../Crates"),
+                         ("../../Rattle.json", "../../rattle.json")):
+            with self.subTest(now):
+                self.setUp()
+                status, _, err = self.renamed("crates/sift/" + was, "crates/sift/" + now, self.lib({"proofs/Lib.antt": "-- p\n"}))
+                self.assertEqual(status, 1, err)
+                self.assertIn("does not get there by it", err)
+                self.assertNotIn("Proved", err)
+
+    def test_the_disk_of_the_sources_is_asked_and_not_that_of_the_target_folder(self):
+        pkg = self.lib({"proofs/Lib.antt": "-- p\n"})
+        for ignores, status in ((pkg, 1), (self.work / "elsewhere", 0)):
+            with self.subTest(ignores), mock.patch.object(cargo_rattle, "_ignores_case", lambda path: ignores in (path, *path.parents)), \
+                    mock.patch.object(cargo_rattle, "_under_another_name", lambda folder, written: written == "proofs"):
+                ended, _, err = self.prove(pkg, "--target-dir", str(self.work / "elsewhere"))
+            self.assertEqual(ended, status, err)
+            self.assertEqual("does not get there by it" in err, status == 1, err)
+
+    def with_a_package_at(self, path):
+        """What `prove` says of a package that needs the one in the folder `dep` beside it, by PATH."""
+        self.setUp()
+        self.package(self.work / "dep", {"dep": ("lib", ["std"], {"proofs/Lib.antt": "-- p\n"})}, name="dep")
+        pkg = self.package(self.work / "p", {"sift": ("lib", ["std", "dep"], {"proofs/Lib.antt": "-- p\n"})})
+        manifest = json.loads((pkg / "Rattle.json").read_text(encoding="utf-8"))
+        for word, meant in zip(("DRIVE", "WORK"), os.path.splitdrive(self.work)):
+            path = path and path.replace(word, meant)
+        write(pkg / "Rattle.json", json.dumps({**manifest, "packages": {"dep": {"version": "0.1.0", "path": path or (self.work / "dep").as_posix()}}}))
+        with mock.patch.object(cargo_rattle, "_ignores_case", lambda folder: True):
+            status, _, err = self.prove(pkg)
+        return status, err
+
+    def test_the_path_of_another_package_is_taken_as_linux_reads_it(self):
+        for path in ("../dep", ".././dep", "..//dep", "../p/../dep", "../P/../dep", "../gone/../dep", None):  # None: the whole path from the root
+            with self.subTest(path):
+                status, err = self.with_a_package_at(path)
+                self.assertEqual(status, 0, err)
+
+    def test_the_disk_that_the_path_begins_on_is_asked_too(self):
+        status, err = self.with_a_package_at("../dep")
+        self.assertEqual(status, 0, err)
+        with mock.patch.object(cargo_rattle, "_ignores_case", lambda path: self.work / "p" in path.parents), \
+                mock.patch.object(cargo_rattle, "_under_another_name", lambda folder, written: written == "../dep"):
+            status, _, err = self.prove(self.work / "p")
+        self.assertEqual(status, 1, err)
+        self.assertIn("`../dep` from", err)
+
+    def test_a_path_is_followed_as_linux_does(self):
+        base = self.work.resolve() / "places"
+        for folder in ("app", "dep", "elsewhere/deep", "elsewhere/dep"):
+            (base / folder).mkdir(parents=True)
+        for path, found in (("", "app"), (".", "app"), ("..", ""), ("../dep", "dep"), (".//../dep/.", "dep"), ("../gone/../dep", "dep"), ("../gone/a/../../dep", "dep"),
+                            ("../DEP/../dep", "dep"), ("../elsewhere/deep/../dep", "elsewhere/dep"), ("../DEP", None), ("../DEP/dep", None), ("../DEP/dep/..", None), ("../dep.", None), ("..\\dep", None), ("../gone", None),
+                            ("../DEP/gone/..", None), ("..\\dep/../dep", None), ("../DEP/deep/..", None), ("../dep/../DEP/../dep/x", None), ("../" * 40 + "gone", None)):
+            with self.subTest(path):
+                self.assertEqual(cargo_rattle._as_linux_finds(base / "app", path), None if found is None else base / found)
+
+    def test_what_a_symbolic_link_says_is_followed_as_linux_does(self):
+        base = self.work.resolve() / "places"
+        for folder in ("app", "dep/deep", "far/dep"):
+            (base / folder).mkdir(parents=True)
+        try:
+            for name, target in (("good", "dep"), ("bad", "DEP"), ("on", "good"), ("down", os.path.join("dep", "deep")), ("round", "round"), ("whole", base / "far")):
+                os.symlink(target, base / name, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symbolic links here")
+        for path, found in (("../good", "dep"), ("../bad", None), ("../on", "dep"), ("../on/deep", "dep/deep"), ("../down/..", "dep"), ("../bad/../dep", "dep"),
+                            ("../whole/dep", "far/dep"), ("../round", None)):
+            with self.subTest(path):
+                self.assertEqual(cargo_rattle._as_linux_finds(base / "app", path), None if found is None else base / found)
+
+    def test_a_folder_that_may_not_be_listed_is_passed_by_name(self):
+        base = self.work.resolve() / "places"
+        for folder in ("app", "dep"):
+            (base / folder).mkdir(parents=True)
+        with mock.patch.object(os, "listdir", side_effect=PermissionError(13, "Permission denied")):
+            self.assertEqual(cargo_rattle._as_linux_finds(base / "app", "../dep"), base / "dep")
+            self.assertFalse(cargo_rattle._under_another_name(base / "app", "../dep"))
+            if os.name == "nt" and (base / "DEP").exists():  # `realpath` gives the disk's own name without the list; for now not asked on a Mac, where it doesn't
+                self.assertTrue(cargo_rattle._under_another_name(base / "app", "../DEP"))
+
+    def test_on_windows_the_paths_are_looked_at_on_each_disk(self):
+        """There `..\\dep` and `dep.` lead to `dep` also in a folder that tells the letters apart."""
+        self.windows = True
+        self.setUp()
+        with mock.patch.object(cargo_rattle, "_under_another_name", lambda folder, written: written == "proofs"):
+            status, _, err = self.prove(self.lib({"proofs/Lib.antt": "-- p\n"}))
+        self.assertEqual(status, 1, err)
+        self.assertIn("does not get there by it", err)
+
+    def test_a_path_from_the_root_of_a_drive_is_a_whole_one(self):
+        (self.work / "dep").mkdir()
+        self.assertFalse(cargo_rattle._under_another_name(self.work, Path(os.path.splitdrive(self.work / "dep")[1]).as_posix()))
+
+    def test_a_path_to_nothing_is_left_to_the_message_for_that(self):
+        for path in ("gone", "../gone/dep", "gone.", "a\\b"):
+            self.assertFalse(cargo_rattle._under_another_name(self.work, path), path)
+
+    def test_a_link_is_followed_before_the_dots_behind_it(self):
+        base = self.work.resolve() / "places"
+        for folder in ("app", "elsewhere/deep", "elsewhere/dep"):
+            (base / folder).mkdir(parents=True)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(base / "elsewhere/deep"), str(base / "app/link"))
+        else:
+            os.symlink(base / "elsewhere/deep", base / "app/link", target_is_directory=True)
+        self.assertEqual(cargo_rattle._as_linux_finds(base / "app", "link/../dep"), base / "elsewhere/dep")
+        (base / "app/dep").mkdir()  # to which Windows gets by the same path
+        self.assertEqual(cargo_rattle._under_another_name(base / "app", "link/../dep"), os.name == "nt")
+
+    @unittest.skipUnless(os.name == "nt", "no other system takes these paths")
+    def test_the_path_of_another_package_that_only_windows_reads_is_refused(self):
+        for path in ("..\\dep", "../DEP", "../dep.", "../dep ", "../gone/../DEP", "../gone/more/../../dep.", "..\\dep/../dep", "../dep/src\\../../dep",
+                     "DRIVE../dep", "WORK\\dep"):
+            with self.subTest(path):
+                status, err = self.with_a_package_at(path)
+                self.assertEqual(status, 1, err)
+                self.assertIn("does not get there by it", err)
 
     # --- what the others do with the same folder, and the hashes
 

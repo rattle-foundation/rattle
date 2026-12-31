@@ -1,0 +1,25 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: allows a newer patch even for a requirement such as ^0.0.3.
+#[total]
+pub fn caret_allows(base: (u32, u32, u32), candidate: (u32, u32, u32)) -> bool
+    ensures major { candidate.0 ≢ base.0 → result ≡ false }
+    ensures stable {
+        0 < base.0 → candidate.0 ≡ base.0
+            → (result ≡ true ↔ ((base.1 < candidate.1) ⊎ ((base.1 ≡ candidate.1) × (base.2 ≤ candidate.2))))
+    }
+    ensures initial {
+        base.0 ≡ 0 → candidate.0 ≡ 0 → 0 < base.1
+            → (result ≡ true ↔ ((base.1 ≡ candidate.1) × (base.2 ≤ candidate.2)))
+    }
+    ensures exact { base.0 ≡ 0 → base.1 ≡ 0 → (result ≡ true ↔ candidate ≡ base) }
+{
+    if candidate.0 != base.0 {
+        return false;
+    }
+    if candidate.1 != base.1 {
+        return base.0 != 0 && candidate.1 > base.1;
+    }
+    candidate.2 >= base.2
+}

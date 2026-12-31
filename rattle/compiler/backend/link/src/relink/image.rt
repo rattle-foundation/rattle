@@ -513,8 +513,8 @@ fn jump(from: u64, to: u64) -> Vec<u8> {
     bytes
 }
 
-/// Each patch counts by its place and bytes, and by all before it. Two ids stay different after the same patches
-/// (`lemmas/BuildId.antt`).
+/// Each patch counts by its place and bytes, and by all before it. Two different ids stay different after the same
+/// patches (`lemmas/BuildId.antt`).
 fn hash_all(mut id: u64, patches: &[Patch]) -> u64
     ensures { result ≡ after_patches id patches.now }
 {

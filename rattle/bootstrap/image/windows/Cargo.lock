@@ -41,6 +41,7 @@ name = "antt-facade"
 version = "0.0.0"
 dependencies = [
  "antt-elab",
+ "antt-lsp",
  "antt-meter",
  "antt-native",
  "antt-process-sys",
@@ -69,6 +70,14 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "num-bigint",
+]
+
+[[package]]
+name = "antt-lsp"
+version = "0.0.0"
+dependencies = [
+ "antt-ide",
+ "serde_json",
 ]
 
 [[package]]

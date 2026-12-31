@@ -167,7 +167,7 @@ moves-schedule-pending-preserved known = elim known.after-match-first_unread.bra
               (sym (
                 bridge.element_is pending index move move
                   let said = sym way.remove.ensures.value in grind_qf))
-              grind_qf (rw way.remove.ensures.rest (grind (usual, common_steps, elements)))
+              grind_qf (rw way.remove.ensures.rest (grind (usual, common_steps, elements) steps 12800000))
               (rw way.remove.ensures.rest (grind (usual, common_steps, elements)))
               way.push-in-Some.ensures.value,
             refl))

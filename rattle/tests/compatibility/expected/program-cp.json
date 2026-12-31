@@ -1,0 +1,39 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "cp": {
+   "cp": [
+    "__default_allocator-HEAP",
+    "can_copy",
+    "copy",
+    "copy-string-0",
+    "copy-string-1",
+    "copy_all",
+    "empty",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "write_all"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`cp`"
+ ],
+ "proved_run": {
+  "status": 1,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 1,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "026af534e4cb7ed8695f76e4563b9ebe5a236a990e09c9c99f49de95796498b8"
+}

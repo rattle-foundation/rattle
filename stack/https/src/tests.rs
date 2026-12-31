@@ -15,6 +15,8 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 mod wss;
+#[cfg(any(unix, windows))]
+mod asynch;
 
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -1529,6 +1531,26 @@ fn nothing_is_sent_again_after_a_timeout_that_ends_the_writing() {
     });
     let (mut client, sender) = send_pieces(&pki, port, &["x"], Duration::ZERO);
     assert_eq!(thread.join().unwrap(), (5, ErrorKind::TimedOut, ErrorKind::TimedOut, 1));
+    client.kill().unwrap();
+    let _ = client.wait();
+    drop(sender);
+}
+
+#[test]
+fn the_sockets_timeout_is_asked_for_only_when_there_is_something_to_send() {
+    let Some(pki) = pki() else { return };
+    let (port, thread) = serving(&pki, |mut stream, _| {
+        stream.flush().unwrap();
+        let before = TIMEOUTS_ASKED.with(|asked| asked.get());
+        stream.flush().unwrap();
+        stream.flush().unwrap();
+        let idle = TIMEOUTS_ASKED.with(|asked| asked.get()) - before;
+        stream.write_all(b"hi").unwrap();
+        stream.flush().unwrap();
+        (idle, TIMEOUTS_ASKED.with(|asked| asked.get()) - before)
+    });
+    let (mut client, sender) = send_pieces(&pki, port, &["x"], Duration::ZERO);
+    assert_eq!(thread.join().unwrap(), (0, 1));
     client.kill().unwrap();
     let _ = client.wait();
     drop(sender);

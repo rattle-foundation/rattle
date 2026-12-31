@@ -31,6 +31,19 @@ use generate::Random;
 /// Where `rattle/` is, from the folder of this package.
 const ROOT: &str = "../../../..";
 
+/// The test means something only over the whole tree: with a part of it every check still passes. A sandbox or another machine that
+/// has just the declared inputs has about 1,000 of the 8,800 files. So one file of each of these parts has to be among those found.
+/// None of them is data of this test, and one that moves is a failure here that names it: a count would have to be raised by
+/// hand as the tree grows, and would say nothing about which part is missing.
+const WHOLE: [&str; 6] = [
+    "benchmarks/rust/proved/sieve/src/main.rt",
+    "compiler/cli/rattle/src/main.rt",
+    "compiler/driver/src/lib.rt",
+    "compiler/syntax/src/lib.rt",
+    "examples/algoveri/bellman_ford/src/lib.rt",
+    "tools/format/cli/src/main.rt",
+];
+
 /// Files above this size are only covered, not mutated.
 const MUTATE_UP_TO: usize = 6_000;
 const MUTATIONS: usize = 4_000;
@@ -118,6 +131,11 @@ fn main() {
 
     let mut found: Vec<String> = Vec::new();
     if is_default {
+        for part in WHOLE {
+            if !files.contains(&format!("{ROOT}/{part}")) {
+                found.push(format!("{part} was not found: this is not the whole tree (or the file moved: then name another one)"));
+            }
+        }
         found.extend(forms::problems());
     }
     let (mut parsed, mut unparsed, mut mutated, mut kept, mut written) = (0, 0, 0, 0, 0);

@@ -1,0 +1,26 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use std::marker::Unconditional;
+
+ghost { from Rattle.core.specs.Traits.Iterator use Lifted, YieldsFirst };
+ghost { from Rattle.core.specs.Traits.Iterator.Results use ChecksSorted, InOrderBy };
+
+pub fn is_sorted_by<'a, T, F>(slice: &'a [T], mut is_in_order: F) -> bool
+where
+    F: FnMut(&'a T, &'a T) -> bool + Unconditional + Drop,
+    ensures {
+        ChecksSorted (Lifted YieldsFirst) (InOrderBy F-FnMut.post) slice.now is_in_order result
+    }
+{
+    let Some((mut earlier, rest)) = slice.split_first() else {
+        return true;
+    };
+    for later in rest {
+        if is_in_order(earlier, later) {
+            return false;
+        }
+        earlier = later;
+    }
+    true
+}

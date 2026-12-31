@@ -3,8 +3,9 @@
 //! Owns: `Response` and `to_bytes`.
 //! Never absorbs: writing to the socket, which is `server`.
 //! The properties it keeps, tested in `tests.rs`: a header name or value
-//! that could end the line (CR, LF) is refused when it is added, so no
-//! caller can split one response into two; `Content-Length` is always the
+//! that could end the line (CR, LF) or carries any control byte other than
+//! HTAB (RFC 9110 section 5.5) is refused when it is added, so no caller can
+//! split one response into two; `Content-Length` is always the
 //! body's real length and is never taken from the caller, and neither is
 //! `Transfer-Encoding`; a `HEAD` answer, 1xx, 204, 205 and 304 have no body;
 //! 204 and 304 have no `Content-Length`, and 205 has `Content-Length: 0`;
@@ -105,16 +106,63 @@ impl Eq for Pieces {}
 /// The last chunk and an empty trailer section: what ends a chunked body.
 pub const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
 
+/// Enough for the status line (9 bytes, the code, the longest reason phrase and its CRLF), the
+/// framing line (`Content-Length` with a 64-bit number, or `Transfer-Encoding: chunked`) and the
+/// blank line, so that one buffer holds the head and no growth of it copies anything.
+const FRAMING_BYTES: usize = 96;
+
+/// Enough for the hexadecimal digits of a size.
+const HEX_DIGITS: usize = 2 * std::mem::size_of::<usize>();
+
+/// Appends `n` in decimal, without a `String` in between.
+fn push_decimal(out: &mut Vec<u8>, mut n: u64) {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&digits[at..]);
+}
+
 /// `piece` as one chunk (RFC 9112 section 7.1). An empty piece gives nothing,
 /// since a chunk of size 0 would end the body.
 pub fn chunk(piece: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    append_chunk(&mut out, piece);
+    out
+}
+
+/// Appends one `chunk` to a buffer that may already hold the response head.
+/// An empty piece adds nothing. Only `LAST_CHUNK` ends the body.
+pub fn append_chunk(out: &mut Vec<u8>, piece: &[u8]) {
     if piece.is_empty() {
-        return Vec::new();
+        return;
     }
-    let mut out = format!("{:x}\r\n", piece.len()).into_bytes();
+    let mut n = piece.len();
+    let mut digits = [0u8; HEX_DIGITS];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        let digit = (n % 16) as u8;
+        digits[at] = if digit < 10 { b'0' + digit } else { b'a' + digit - 10 };
+        n /= 16;
+        if n == 0 {
+            break;
+        }
+    }
+    // The first piece may fit beside the head with its actual size line
+    // but not with room for a full machine word of hex digits.
+    let size = &digits[at..];
+    out.reserve(size.len() + piece.len() + 4);
+    out.extend_from_slice(size);
+    out.extend_from_slice(b"\r\n");
     out.extend_from_slice(piece);
     out.extend_from_slice(b"\r\n");
-    out
 }
 
 /// The header could end its line, or names `Content-Length` or
@@ -228,12 +276,29 @@ impl Response {
         response
     }
 
-    /// Adds a header, refusing one that would break the response.
+    /// A `text/html; charset=utf-8` response. Nothing is escaped: what a user
+    /// wrote has to be escaped before it goes into `body`.
+    pub fn html(status: u16, body: &str) -> Response {
+        let mut response = Response::text(status, body);
+        response.headers = vec![("Content-Type".into(), "text/html; charset=utf-8".into())];
+        response
+    }
+
+    /// An answer that sends the client to `to`, with `Location`: 303 after a
+    /// form, 307 or 308 to have the method and body sent again. `to` is refused
+    /// as `header` refuses a value. Where it points is not looked at: an address
+    /// that a request brought can lead to any site.
+    pub fn redirect(status: u16, to: &str) -> Result<Response, BadHeader> {
+        Response::new(status).header("Location", to)
+    }
+
+    /// Adds a header, refusing one that would break the response (including
+    /// any control byte other than HTAB, RFC 9110 section 5.5).
     pub fn header(mut self, name: &str, value: &str) -> Result<Response, BadHeader> {
-        let ends_line = |s: &str| s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0);
+        let has_control = |s: &str| s.bytes().any(|b| (b < b' ' && b != b'\t') || b == 0x7f);
         let token = !name.is_empty()
             && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
-        if !token || ends_line(value) || name.eq_ignore_ascii_case("content-length")
+        if !token || has_control(value) || name.eq_ignore_ascii_case("content-length")
             || name.eq_ignore_ascii_case("transfer-encoding")
         {
             return Err(BadHeader(name.to_string()));
@@ -270,47 +335,68 @@ impl Response {
         // also has no payload, but carries a zero length (RFC 9110 section
         // 15.3.6).
         let bodyless = !self.has_body();
-        let mut out = format!("HTTP/1.1 {} {}\r\n", self.status, reason(self.status));
+        let body: &[u8] = if !bodyless && !head_only && self.pieces.is_none() { &self.body } else { &[] };
+        // One buffer, of the size that the head and the body take: the head is not grown
+        // a line at a time, and the body is copied into it once.
+        let headers: usize = self.headers.iter().map(|(name, value)| name.len() + value.len() + 4).sum();
+        let mut out = Vec::with_capacity(FRAMING_BYTES + headers + body.len());
+        out.extend_from_slice(b"HTTP/1.1 ");
+        push_decimal(&mut out, u64::from(self.status));
+        out.push(b' ');
+        out.extend_from_slice(reason(self.status).as_bytes());
+        out.extend_from_slice(b"\r\n");
         for (name, value) in &self.headers {
-            out.push_str(&format!("{name}: {value}\r\n"));
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(b": ");
+            out.extend_from_slice(value.as_bytes());
+            out.extend_from_slice(b"\r\n");
         }
         if self.status == 205 {
-            out.push_str("Content-Length: 0\r\n");
+            out.extend_from_slice(b"Content-Length: 0\r\n");
         } else if !bodyless && self.pieces.is_some() {
             if let Some(length) = self.length {
-                out.push_str(&format!("Content-Length: {length}\r\n"));
+                out.extend_from_slice(b"Content-Length: ");
+                push_decimal(&mut out, length);
+                out.extend_from_slice(b"\r\n");
             } else if self.chunked {
-                out.push_str("Transfer-Encoding: chunked\r\n");
+                out.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
             }
         } else if !bodyless {
-            out.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
+            out.extend_from_slice(b"Content-Length: ");
+            push_decimal(&mut out, self.body.len() as u64);
+            out.extend_from_slice(b"\r\n");
         }
-        out.push_str("\r\n");
-        let mut bytes = out.into_bytes();
-        if !bodyless && !head_only && self.pieces.is_none() {
-            bytes.extend_from_slice(&self.body);
-        }
-        bytes
+        out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(body);
+        out
     }
 }
 
 /// The reason phrase for the codes this stack sends; others get none.
 pub fn reason(status: u16) -> &'static str {
     match status {
+        101 => "Switching Protocols",
         200 => "OK",
         201 => "Created",
         204 => "No Content",
         205 => "Reset Content",
         206 => "Partial Content",
         301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
         304 => "Not Modified",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         412 => "Precondition Failed",
         413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         416 => "Range Not Satisfiable",
+        422 => "Unprocessable Content",
+        426 => "Upgrade Required",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
@@ -320,3 +406,11 @@ pub fn reason(status: u16) -> &'static str {
         _ => "",
     }
 }
+
+impl std::fmt::Display for BadHeader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a header that cannot be sent")
+    }
+}
+
+impl std::error::Error for BadHeader {}

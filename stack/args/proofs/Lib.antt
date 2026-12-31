@@ -1,0 +1,298 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, length, true, ℕ, ⊤, ◌+◌, ◌-◌, ◌++◌, ◌<◌, ◌∷◌,
+    ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.scan.types use Piece, Rule
+from Rattle.scan.specs use At, Cursor, Letter, Step, Walk
+from Rattle.scan.crate.needs use
+    can_be_value-returns-clause-declared-goal, command-returns-clause-none-goal,
+    long_rule-returns-clause-none-goal, short_rule-returns-clause-none-goal,
+    scan-prove-goal, scan-prove-in-None-goal, scan-prove-then-add-len-goal, scan-prove-then-can_be_value-2-goal,
+    scan-prove-then-can_be_value-3-goal, scan-prove-then-can_be_value-4-goal, scan-prove-then-can_be_value-goal,
+    scan-prove-then-end-len-goal, scan-prove-then-not-value-2-goal, scan-prove-then-not-value-goal,
+    scan-prove-then-word-eq45-goal
+from native.List use get_elem?
+from std.Path use refl, subst, sym
+
+pub ruleset default_tactic = (auto)
+
+-- One more step at the end of a walk.
+pub walk-snoc
+    : (words : List (List ℕ)) (rules : List Rule) (commands : List (List ℕ)) (c : Cursor) (ps : List Piece) (m : Cursor)
+    (p : Piece) (d : Cursor) → Walk words rules commands c ps m → Step words rules commands m p d
+    → Walk words rules commands c (ps ++ (p ∷ [])) d
+walk-snoc words rules commands c [] m p d here last = (d, subst (λ x. Step words rules commands x p d) (sym here) last, refl)
+walk-snoc words rules commands c (q ∷ ps) m p d rest last =
+    (rest.0, rest.1, walk-snoc words rules commands rest.0 ps m p d rest.2 last)
+
+-- The same for the list after a `push`.
+pub pushed
+    : (words : List (List ℕ)) (rules : List Rule) (commands : List (List ℕ)) (c : Cursor) (ps new : List Piece)
+    (m : Cursor) (p : Piece) (d : Cursor) → new ≡ ps ++ (p ∷ []) → Walk words rules commands c ps m
+    → Step words rules commands m p d → Walk words rules commands c new d
+pushed words rules commands c ps new m p d is walk last =
+    subst (λ l. Walk words rules commands c l d) (sym is) (walk-snoc words rules commands c ps m p d walk last)
+
+pub scan-prove-in-None {𝓁} : scan-prove-in-None-goal {𝓁}
+scan-prove-in-None known =
+    pushed _ _ _ _ _ _ _ _ _ known.push-in-None.ensures.value known.loop-i.invariant.1
+        (known.deref-word.result.now, grind (known.element-words.is, known.deref-word.ensures.value), refl,
+            (refl, refl, refl,
+                λ unended dash. elim known.after-if-ended-2.branch
+                    [ inl way ↦ absurd (grind (way.if-ended.is, unended))
+                    | inr way ↦ way.is_option.ensures.no way.if-not-is_option.is dash ],
+                refl))
+
+pub scan-prove-then-word-eq45 {𝓁} : scan-prove-then-word-eq45-goal {𝓁}
+scan-prove-then-word-eq45 known =
+    pushed _ _ _ _ _ _ _ _ _ known.push-then-word-eq45.ensures.value known.loop-i.invariant.1
+        (known.deref-word.result.now, grind (known.element-words.is, known.deref-word.ensures.value), refl,
+            (refl, grind, refl, refl,
+                grind (known.len-else-not-is_option.ensures.value, known.if-len-eq2.is),
+                (known.is_option.ensures.yes known.if-not-is_option.is).1,
+                grind (known.element-word.is, known.if-word-eq45.is),
+                refl))
+
+pub scan-prove-then-end-len {𝓁} : scan-prove-then-end-len-goal {𝓁}
+scan-prove-then-end-len known =
+    let long = known.is_long.ensures.yes known.if-is_long.is in
+    let found = known.long_rule.ensures.found known.in-Some-long_rule.field-0 known.in-Some-long_rule.is in
+    let same : found.0 ≡ known.element-rules.value = grind (found.1, known.element-rules.is) in
+    pushed _ _ _ _ _ _ _ _ _ known.push-then-end-len.ensures.value known.loop-i.invariant.1
+        (known.deref-word.result.now, grind (known.element-words.is, known.deref-word.ensures.value), refl,
+            (found.0, found.1, grind (same, known.if-not-value.is), grind,
+                grind (known.len-then-is_long.ensures.value, known.if-end-len.is),
+                refl,
+                inr (refl,
+                    inl (refl,
+                        (long.1, long.2, found.2,
+                            grind (known.name_end-end.ensures.sign, known.len-then-is_long.ensures.value,
+                                known.if-end-len.is, found.3),
+                            grind (found.3))))))
+
+pub scan-prove-then-not-value {𝓁} : scan-prove-then-not-value-goal {𝓁}
+scan-prove-then-not-value known =
+    let long = known.is_long.ensures.yes known.if-is_long.is in
+    let found = known.long_rule.ensures.found known.in-Some-long_rule.field-0 known.in-Some-long_rule.is in
+    let same : found.0 ≡ known.element-rules.value = grind (found.1, known.element-rules.is) in
+    pushed _ _ _ _ _ _ _ _ _ known.push-then-not-value.ensures.value known.loop-i.invariant.1
+        (known.deref-word.result.now, grind (known.element-words.is, known.deref-word.ensures.value), refl,
+            (found.0, found.1, grind (same, known.if-not-value-else-end-len.is), grind, refl,
+                inl (refl, refl,
+                    (long.1, long.2, found.2,
+                        grind (known.len-then-is_long.ensures.value, known.if-end-len.is,
+                            known.name_end-end.ensures.high, found.3)),
+                    refl)))
+
+pub scan-prove-then-can_be_value {𝓁} : scan-prove-then-can_be_value-goal {𝓁}
+scan-prove-then-can_be_value known =
+    let long = known.is_long.ensures.yes known.if-is_long.is in
+    let found = known.long_rule.ensures.found known.in-Some-long_rule.field-0 known.in-Some-long_rule.is in
+    let same : found.0 ≡ known.element-rules.value = grind (found.1, known.element-rules.is) in
+    pushed _ _ _ _ _ _ _ _ _ known.push-then-can_be_value.ensures.value known.loop-i.invariant.1
+        (known.deref-word.result.now, grind (known.element-words.is, known.deref-word.ensures.value), refl,
+            (found.0, found.1, grind (same, known.if-not-value-else-end-len.is), grind, refl, refl,
+                inl (refl, refl,
+                    (long.1, long.2, found.2,
+                        grind (known.len-then-is_long.ensures.value, known.if-end-len.is,
+                            known.name_end-end.ensures.high, found.3)))))
+
+pub scan-prove-then-can_be_value-2 {𝓁} : scan-prove-then-can_be_value-2-goal {𝓁}
+scan-prove-then-can_be_value-2 known =
+    let found = known.long_rule.ensures.found known.in-Some-long_rule.field-0 known.in-Some-long_rule.is in
+    let same : found.0 ≡ known.element-rules.value = grind (found.1, known.element-rules.is) in
+    pushed _ _ _ _ _ _ _ _ _ known.push-then-can_be_value-2.ensures.value known.prove-then-can_be_value
+        (known.deref.result.now, grind (known.element-words-2.is, known.deref.ensures.value), omega,
+            (found.0, found.1, grind (same, known.if-not-value-else-end-len.is), grind, omega,
+                grind,
+                inl (refl, refl, refl)))
+
+pub scan-prove {𝓁} : scan-prove-goal {𝓁}
+scan-prove known = elim known.if-may.branch
+    [ inl way ↦
+        let found = way.command.ensures.found known.in-Some.field-0 (grind (way.value-is, known.in-Some.is)) in
+        let unended : known.loop-i.ended ≡ false = elim known.after-if-not-ended.branch
+            [ inl took ↦ took.if-not-ended.is
+            | inr left ↦ absurd (grind (left.may-is, way.if-may.is)) ] in
+        (false,
+            pushed _ _ _ _ _ _ _ _ _ known.push.ensures.value
+                (subst (λ e. Walk known.args.words.now known.args.rules.now known.args.commands.now (0, 0, false, None)
+                    known.loop-i.pieces (known.loop-i.i, 0, e, None)) unended known.loop-i.invariant.1)
+                (known.deref-word.result.now, grind (known.element-words.is, known.deref-word.ensures.value), refl,
+                    (refl, refl, refl, refl, found, refl)))
+    | inr way ↦ absurd (grind (way.value-is, known.in-Some.is)) ]
+
+-- Inside a cluster: the reading stands in the word `i`, and `at` names the letter that comes next.
+pub in-cluster
+    : (words : List (List ℕ)) (rules : List Rule) (commands : List (List ℕ)) (ps : List Piece) (i at taken len : ℕ)
+    → ((at ≡ 1) × (taken ≡ 1) × Walk words rules commands (0, 0, false, None) ps (i, 0, false, None))
+        ⊎ (((1 < at) × (at < len) × (taken ≡ 1) × Walk words rules commands (0, 0, false, None) ps (i, at, false, None))
+            ⊎ ((at ≡ len) × Walk words rules commands (0, 0, false, None) ps (i + taken, 0, false, None)))
+    → at < len
+    → (before : ℕ) × Walk words rules commands (0, 0, false, None) ps (i, before, false, None) × Letter before at
+in-cluster words rules commands ps i at taken len here inside = elim here
+    [ inl first ↦ (0, first.2, inl (refl, first.0))
+    | inr later ↦ elim later
+        [ inl mid ↦ (at, mid.3, inr (grind (mid.0), refl))
+        | inr over ↦ absurd (grind (over.0, inside)) ] ]
+
+pub scan-prove-then-not-value-2 {𝓁} : scan-prove-then-not-value-2-goal {𝓁}
+scan-prove-then-not-value-2 known =
+    let inside : known.loop-at.at < length known.deref-word.result.now =
+        grind (known.loop-at-test.is, known.len-else-is_long.ensures.value) in
+    let here = in-cluster _ _ _ _ _ _ _ _ known.loop-at.invariant.4 inside in
+    let found = known.short_rule.ensures.found known.in-Some-short_rule.field-0 known.in-Some-short_rule.is in
+    let same : found.0 ≡ known.element-rules.value = grind (found.1, known.element-rules.is) in
+    let step : (d : Cursor)
+            → ((known.loop-at.at + 1 < length known.deref-word.result.now) × (d ≡ (known.loop-i.i, known.loop-at.at + 1, false, None)))
+                ⊎ ((known.loop-at.at + 1 ≡ length known.deref-word.result.now) × (d ≡ (known.loop-i.i + 1, 0, false, None)))
+            → Walk known.args.words.now known.args.rules.now known.args.commands.now (0, 0, false, None)
+                known.borrow-push-then-not-value-2.new d =
+        λ d to. pushed _ _ _ _ _ _ _ _ d known.push-then-not-value-2.ensures.value here.1
+            (known.deref-word.result.now, grind (known.element-words.is, known.deref-word.ensures.value), refl,
+                (found.0, found.1, grind (same, known.if-not-value-else-is_long.is), refl, refl,
+                    inr (known.prove-else-is_long, here.2,
+                        (grind (known.element-word.is, found.2), found.3),
+                        to))) in
+    (λ more. step _ (inl (more, refl)), λ last. step _ (inr (last, refl)))
+
+pub scan-prove-then-add-len {𝓁} : scan-prove-then-add-len-goal {𝓁}
+scan-prove-then-add-len known =
+    let inside : known.loop-at.at < length known.deref-word.result.now =
+        grind (known.loop-at-test.is, known.len-else-is_long.ensures.value) in
+    let here = in-cluster _ _ _ _ _ _ _ _ known.loop-at.invariant.4 inside in
+    let found = known.short_rule.ensures.found known.in-Some-short_rule.field-0 known.in-Some-short_rule.is in
+    let same : found.0 ≡ known.element-rules.value = grind (found.1, known.element-rules.is) in
+    let shape : (known.if-word-eq61-then-add-len.from ≤ length known.deref-word.result.now)
+            × (((known.if-word-eq61-then-add-len.from ≡ known.loop-at.at + 1)
+                    × (known.loop-at.at + 1 < length known.deref-word.result.now)
+                    × (get_elem? known.deref-word.result.now (known.loop-at.at + 1) ≡ Some 61 → ⊥))
+                ⊎ ((known.if-word-eq61-then-add-len.from ≡ known.loop-at.at + 2)
+                    × (get_elem? known.deref-word.result.now (known.loop-at.at + 1) ≡ Some 61))) =
+        elim known.if-word-eq61-then-add-len.branch
+            [ inl sign ↦
+                let is : known.if-word-eq61-then-add-len.from ≡ known.loop-at.at + 2 =
+                    grind (sign.from.is, sign.from-is) in
+                (grind (is, known.if-add-len-else-not-value.is, known.len-else-not-value-2.ensures.value),
+                    inr (is, grind (known.element-word-2.is, sign.if-word-eq61-then-add-len.is)))
+            | inr none ↦
+                let is : known.if-word-eq61-then-add-len.from ≡ known.loop-at.at + 1 =
+                    grind (none.from.is, none.from-is) in
+                (grind (is, known.if-add-len-else-not-value.is, known.len-else-not-value-2.ensures.value),
+                    inl (is, grind (known.if-add-len-else-not-value.is, known.len-else-not-value-2.ensures.value),
+                        λ sign. absurd (grind (known.element-word-2.is, none.if-word-eq61-then-add-len.is, sign)))) ] in
+    pushed _ _ _ _ _ _ _ _ _ known.push-then-add-len.ensures.value here.1
+        (known.deref-word.result.now, grind (known.element-words.is, known.deref-word.ensures.value), refl,
+            (found.0, found.1, grind (same, known.if-not-value-else-is_long.is), refl, shape.0,
+                refl,
+                inr (refl, inr (known.prove-else-is_long,
+                    (known.loop-at.at, here.2, (grind (known.element-word.is, found.2), found.3), shape.1)))))
+
+pub scan-prove-then-can_be_value-3 {𝓁} : scan-prove-then-can_be_value-3-goal {𝓁}
+scan-prove-then-can_be_value-3 known =
+    let inside : known.loop-at.at < length known.deref-word.result.now =
+        grind (known.loop-at-test.is, known.len-else-is_long.ensures.value) in
+    let here = in-cluster _ _ _ _ _ _ _ _ known.loop-at.invariant.4 inside in
+    let found = known.short_rule.ensures.found known.in-Some-short_rule.field-0 known.in-Some-short_rule.is in
+    let same : found.0 ≡ known.element-rules.value = grind (found.1, known.element-rules.is) in
+    pushed _ _ _ _ _ _ _ _ _ known.push-then-can_be_value-3.ensures.value here.1
+        (known.deref-word.result.now, grind (known.element-words.is, known.deref-word.ensures.value), refl,
+            (found.0, found.1, grind (same, known.if-not-value-else-is_long.is), refl, refl, refl,
+                inr (known.prove-else-is_long, here.2, (grind (known.element-word.is, found.2), found.3), grind (inside, known.if-add-len-else-not-value.is, known.len-else-not-value-2.ensures.value))))
+
+pub scan-prove-then-can_be_value-4 {𝓁} : scan-prove-then-can_be_value-4-goal {𝓁}
+scan-prove-then-can_be_value-4 known =
+    let found = known.short_rule.ensures.found known.in-Some-short_rule.field-0 known.in-Some-short_rule.is in
+    let same : found.0 ≡ known.element-rules.value = grind (found.1, known.element-rules.is) in
+    pushed _ _ _ _ _ _ _ _ _ known.push-then-can_be_value-4.ensures.value known.prove-then-can_be_value-3
+        (known.deref-then-add-len.result.now, grind (known.element-words-2.is, known.deref-then-add-len.ensures.value), omega,
+            (found.0, found.1, grind (same, known.if-not-value-else-is_long.is), refl, omega,
+                grind,
+                inl (refl, refl, refl)))
+
+-- An element that is there stands below the length.
+pub get-lt : (A : Type 0) (xs : List A) (k : ℕ) (x : A) → get_elem? xs k ≡ Some x → k < length xs
+get-lt A [] k x is = absurd (grind is)
+get-lt A (y ∷ ys) zero x is = grind
+get-lt A (y ∷ ys) (suc k) x is = grind (get-lt A ys k x (grind is))
+
+pub long_rule-returns-clause-none {𝓁} : long_rule-returns-clause-none-goal {𝓁}
+long_rule-returns-clause-none known = λ _ r found.
+    known.loop-r.invariant r
+        (grind (get-lt Rule known.args.rules.now r found.0 found.1, known.len.ensures.value, known.loop-r-test.is)) found
+
+pub short_rule-returns-clause-none {𝓁} : short_rule-returns-clause-none-goal {𝓁}
+short_rule-returns-clause-none known = λ _ r found.
+    known.loop-r.invariant r
+        (grind (get-lt Rule known.args.rules.now r found.0 found.1, known.len.ensures.value, known.loop-r-test.is)) found
+
+pub command-returns-clause-none {𝓁} : command-returns-clause-none-goal {𝓁}
+command-returns-clause-none known = λ _ c found.
+    known.loop-c.invariant c
+        (grind (get-lt (List ℕ) known.args.commands.now c found.0 found.1, known.len.ensures.value, known.loop-c-test.is)) found
+
+pub some-not-none : (A : Type 0) (o : Option A) → (o ≡ None → ⊥)
+    → elim o [ Some _ ↦ false | None ↦ true ] ≡ false
+some-not-none A None never = absurd (never refl)
+some-not-none A (Some x) never = refl
+
+pub is-none-true : (A : Type 0) (o : Option A) (b : Bool) → b ≡ elim o [ Some _ ↦ false | None ↦ true ]
+    → b ≡ true → o ≡ None
+is-none-true A None b is holds = refl
+is-none-true A (Some x) b is holds = absurd (grind (is, holds))
+
+pub can_be_value-returns-clause-declared {𝓁} : can_be_value-returns-clause-declared-goal {𝓁}
+can_be_value-returns-clause-declared known = λ r declared.
+    let x = declared.0 in
+    let here = declared.1 in
+    let dash = declared.2 in
+    let form = declared.3 in
+    let two : 2 ≤ length known.args.word.now =
+        elim form
+            [ inl long ↦ grind (long.2)
+            | inr short ↦ grind (get-lt ℕ known.args.word.now 1 x.short short.0) ] in
+    elim known.if-not-is_option.branch
+        [ inl way ↦ absurd (known.is_option.ensures.no way.if-not-is_option.is (two, dash))
+        | inr way ↦
+            let inner : way.if-is_long.value ≡ false = elim way.if-is_long.branch
+            [ inl long-way ↦
+                let end = long-way.name_end.result in
+                let found : ((long-way.long_rule.result ≡ None) → ⊥) =
+                    λ none. elim form
+                        [ inl long ↦
+                            let whole : end ≡ length known.args.word.now =
+                                let side : (end ≡ length known.args.word.now) ⊎ (end < length known.args.word.now) =
+                                    grind long-way.name_end.ensures.high in
+                                elim side
+                                    [ inl same ↦ same
+                                    | inr before ↦
+                                        absurd (long.4 (end - 2)
+                                            (grind (long.1 (end - 2)
+                                                    (grind (before, long.2, long-way.name_end.ensures.low)),
+                                                long-way.name_end.ensures.sign before,
+                                                long-way.name_end.ensures.low))) ] in
+                            long-way.long_rule.ensures.none none r
+                                (x, here, long.1, grind (whole, long.2))
+                        | inr short ↦
+                            absurd (short.2 (grind (short.0,
+                                (way.is_long.ensures.yes long-way.if-is_long.is).2))) ] in
+                grind (long-way.value-is, long-way.is_none.ensures.value,
+                    some-not-none ℕ long-way.long_rule.result found)
+            | inr short-way ↦
+                let last : short-way.after-if-word-ne45.value ≡ false = elim short-way.after-if-word-ne45.branch
+                    [ inl w ↦
+                        let none : w.short_rule.result ≡ None =
+                            is-none-true ℕ w.short_rule.result w.is_none-then-word-ne45.result
+                                w.is_none-then-word-ne45.ensures.value w.if-is_none.is in
+                        absurd (elim form
+                            [ inl long ↦ w.if-word-ne45.is (grind (long.0, short-way.element-word.is))
+                            | inr short ↦
+                                w.short_rule.ensures.none none r
+                                    (x, here, grind (short.0, short-way.element-word.is), short.1) ])
+                    | inr w ↦ w.value-is ] in
+                grind (short-way.value-is, last) ] in
+            grind (way.value-is, inner) ]

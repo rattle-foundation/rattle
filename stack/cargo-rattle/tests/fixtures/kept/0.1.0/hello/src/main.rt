@@ -1,0 +1,26 @@
+// `requires` and `ensures` are the contract of `double`: `cargo rattle prove` proves it for every
+// input (Linux only). `cargo rattle build` proves nothing, and says so.
+#[total]
+fn double(x: u8) -> u8
+    requires { x < 128 }
+    ensures { result ≡ x + x }
+{
+    x + x
+}
+
+// `main` prints, so it needs `#[unconfined]`: it may do output, and no contract speaks for it.
+#[unconfined]
+fn main() {
+    println!("Hello, Rattle! Twice 21 is {}.", double(21));
+}
+
+// `cargo rattle test` runs this. A test tries one input; the contract speaks for all of them.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doubles() {
+        assert_eq!(double(21), 42);
+    }
+}

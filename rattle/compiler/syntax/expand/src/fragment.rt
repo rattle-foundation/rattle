@@ -251,7 +251,8 @@ fn take_pattern_after(
     *token = arguments.after_tree(*token);
     let end = if token.kind == Plain(TokenKind::DotDotEq) {
         parsed_end(Nonterminal::Alternative, arguments, *token, fuel)?
-            .filter(|&end| !may_go_on(Nonterminal::Alternative, arguments.input, end))
+            // `..=` needs where it ends.
+            .filter(|&end| end > token.end && !may_go_on(Nonterminal::Alternative, arguments.input, end))
     } else {
         other_end(PatParam, arguments, *token, fuel)?
     };
@@ -503,6 +504,7 @@ fn earlier_end(
         let is_in_expression = nonterminal == Nonterminal::Expression
             || (nonterminal == Nonterminal::Meta && token.index != first.index);
         let may_end = match (token.kind, next.kind) {
+            _ if arguments.is_in_rs && is_just_pin(&arguments.tokens, token, next.kind) => true,
             // That depends on whether the path is a value or a cast's type.
             (Open(Path), Plain(Bang)) if is_in_expression => return Err(Error::UnsupportedInput),
             // The parser reads any `A<B>(C)` as it does `Fn<l>(C)`.
@@ -528,6 +530,22 @@ fn earlier_end(
             }
         }
         token = next;
+    }
+}
+
+/// Whether Rattle's grammar, and not Rust's, reads this `pin` together with the next word, as in the pattern `pin x`.
+/// Both read `&pin mut x`.
+fn is_just_pin(input: &Tokens, word: Cursor, next: Kind) -> bool {
+    if input.spelling(word.index) != "pin" {
+        return false;
+    }
+    let before = word.index.saturating_sub(1);
+    let is_lent = word.index > 0
+        && (input.is(before, TokenKind::And) || input.is(before, TokenKind::AndAnd));
+    match next {
+        Plain(TokenKind::Mut | TokenKind::Const) => !is_lent,
+        Plain(TokenKind::Identifier | TokenKind::SelfValue) | Open(Ident | Path | Ty) => true,
+        _ => false,
     }
 }
 

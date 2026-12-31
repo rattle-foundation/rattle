@@ -573,6 +573,70 @@ mod tests {
         longer.push(0);
         assert!(!mac().verify(&longer));
     }
+    /// A file that `wycheproof.py --all` wrote into `WYCHEPROOF_DIR`: the count of its `# total` line and its cases.
+    fn whole_file(name: &str) -> (usize, Vec<Vec<String>>) {
+        let dir = std::env::var("WYCHEPROOF_DIR").expect("set WYCHEPROOF_DIR to the folder that `wycheproof.py --all` wrote");
+        let text = std::fs::read_to_string(format!("{dir}/{name}")).unwrap();
+        let total = text.lines().find_map(|line| line.strip_prefix("# total ")).expect("the total").parse().unwrap();
+        let cases = text.lines().filter(|line| !line.starts_with('#'))
+            .map(|line| line.split(' ').map(|f| if f == "-" { String::new() } else { f.to_owned() }).collect())
+            .collect();
+        (total, cases)
+    }
+
+    fn from_hex(s: &str) -> Vec<u8> {
+        (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()
+    }
+
+    /// One file: the tag, cut to the length of the case, is equal or not as the case says, and `verify` takes a
+    /// whole tag that is right and nothing else. A right tag that is cut short is named: `verify` refuses it.
+    fn whole_hmac_file(name: &str, tag_of: fn(&[u8], &[u8]) -> Vec<u8>, verify: fn(&[u8], &[u8], &[u8]) -> bool) {
+        let (total, cases) = whole_file(name);
+        let mut cut_short = Vec::new();
+        for f in &cases {
+            let (id, result) = (&f[0], f[1].as_str());
+            let (key, msg, tag) = (from_hex(&f[2]), from_hex(&f[3]), from_hex(&f[4]));
+            let full = tag_of(&key, &msg);
+            assert!(matches!(result, "valid" | "invalid"), "tc {id}: result {result}");
+            assert_eq!(full[..tag.len()] == tag[..], result == "valid", "{name} tc {id}");
+            let whole = tag.len() == full.len();
+            assert_eq!(verify(&key, &msg, &tag), whole && result == "valid", "{name} tc {id}: verify");
+            if !whole && result == "valid" {
+                cut_short.push(id.clone());
+            }
+        }
+        println!("{name}: {} cases; right tags cut short, which `verify` refuses by design: {cut_short:?}", cases.len());
+        assert_eq!(cases.len(), total);
+    }
+
+    #[test]
+    #[ignore]
+    fn the_whole_wycheproof_hmac_files_pass() {
+        fn update_then_verify_1(key: &[u8], msg: &[u8], tag: &[u8]) -> bool {
+            let mut mac = HmacSha1::new(key);
+            mac.update(msg);
+            mac.verify(tag)
+        }
+        fn update_then_verify_256(key: &[u8], msg: &[u8], tag: &[u8]) -> bool {
+            let mut mac = HmacSha256::new(key);
+            mac.update(msg);
+            mac.verify(tag)
+        }
+        fn update_then_verify_384(key: &[u8], msg: &[u8], tag: &[u8]) -> bool {
+            let mut mac = HmacSha384::new(key);
+            mac.update(msg);
+            mac.verify(tag)
+        }
+        fn update_then_verify_512(key: &[u8], msg: &[u8], tag: &[u8]) -> bool {
+            let mut mac = HmacSha512::new(key);
+            mac.update(msg);
+            mac.verify(tag)
+        }
+        whole_hmac_file("hmac_sha1.txt", |k, m| hmac_sha1(k, m).to_vec(), update_then_verify_1);
+        whole_hmac_file("hmac_sha256.txt", |k, m| hmac_sha256(k, m).to_vec(), update_then_verify_256);
+        whole_hmac_file("hmac_sha384.txt", |k, m| hmac_sha384(k, m).to_vec(), update_then_verify_384);
+        whole_hmac_file("hmac_sha512.txt", |k, m| hmac_sha512(k, m).to_vec(), update_then_verify_512);
+    }
 }
 
 /// The test that ties the rustc text of HMAC-SHA-256 to the proved one. It is not in `mod tests`, which

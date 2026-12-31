@@ -172,6 +172,39 @@ fn a_part_at_the_wrong_offset_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn an_empty_part_is_refused() {
+    serving(|t| {
+        let start = post(t, "text", "application/json", b"[]", &[("rpc-upload", "start")]);
+        let id: String = crate::read_answer::<String, String>(crate::Format::Json, &start.body).unwrap();
+        let empty = post(t, "text", "application/octet-stream", b"", &[("rpc-upload", &id), ("rpc-offset", "0")]);
+        assert_eq!((empty.status, empty.body.as_slice()), (400, &b"a part has at least one byte"[..]));
+        let end = post(t, "text", "application/octet-stream", b"", &[("rpc-upload", &id), ("rpc-end", "0")]);
+        assert_eq!(crate::read_answer::<String, String>(crate::Format::Json, &end.body), Ok(String::new()));
+    });
+}
+
+#[test]
+fn an_upload_of_a_byte_now_and_then_loses_its_place() {
+    serving(|t| {
+        let start = post(t, "text", "application/json", b"[]", &[("rpc-upload", "start")]);
+        let id: String = crate::read_answer::<String, String>(crate::Format::Json, &start.body).unwrap();
+        // Each part comes within `IDLE`, so no read of the body ever waits too long.
+        let mut statuses = Vec::new();
+        for offset in 0..5 {
+            std::thread::sleep(IDLE * 3 / 4);
+            let fields = [("rpc-upload", id.as_str()), ("rpc-offset", &offset.to_string())];
+            statuses.push(post(t, "text", "application/octet-stream", b"a", &fields).status);
+            if statuses.last() != Some(&200) {
+                break;
+            }
+        }
+        assert_eq!(statuses, [200, 200, 408]);
+        let gone = post(t, "text", "application/octet-stream", b"", &[("rpc-upload", &id), ("rpc-end", "2")]);
+        assert_eq!(gone.status, 404);
+    });
+}
+
+#[test]
 fn a_body_that_returns_early_gives_its_answer() {
     serving(|t| {
         let mut file = Made { left: 3 * PART, seed: 7 };

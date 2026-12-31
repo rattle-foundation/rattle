@@ -16,6 +16,8 @@ END
 reference/stage0/stage0.sh --unproved crates ./app
 ```
 
+`stage0.sh --check crates NAME...` stops after MIR. It translates only the named crates, and fails if something was refused that the file `SKIPPED` doesn't list. CI runs it on the crates that a pull request touches (`tools/ci/source_check.py`), because no other job builds from source.
+
 Each line of `crates` has a crate's name, its root file relative to that list, and the earlier crates that it uses. The first is `core`. The last has `main`, which returns a `u8` or an `ExitCode`.
 
 `core` alone takes a few minutes, and the compiler about two hours on 12 cores. Resolving `std`'s names takes 17 GB, whatever `JOB_MEMORY` is.

@@ -1,0 +1,16 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+mod specs where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from std.List use List, [], foldl, ◌∷◌
+
+abbrev pub total : List ℕ → ℕ
+total = foldl (λ so_far x. so_far + x) 0
+
+abbrev pub product : List ℕ → ℕ
+product = foldl (λ so_far x. so_far * x) 1
+
+abbrev pub from_right : List ℕ → ℕ
+from_right [] = 0
+from_right (x ∷ rest) = x + from_right rest

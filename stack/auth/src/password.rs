@@ -106,3 +106,16 @@ fn derive(password: &[u8], salt: &[u8], iterations: u32) -> [u8; HASH_LEN] {
     let _ = pbkdf2_sha256(password, salt, iterations, &mut out);
     out
 }
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Iterations => f.write_str("the number of iterations is out of range"),
+            Refused::Salt => f.write_str("the salt is too short or too long"),
+            Refused::Password => f.write_str("the password is too long"),
+            Refused::Malformed => f.write_str("the stored hash cannot be read"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}

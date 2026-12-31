@@ -1,0 +1,19 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answer for `*`: Montgomery's product of two stored numbers stores the product of their field elements.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ops ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌^◌
+from Rattle.p256point.crate.needs use point-impl-std-ops-Mul-for-Fe-mul-returns-goal
+from Rattle.p256point.crate.proofs.Field use mont-mul
+from Rattle.p256point.specs use P, R_inverse, value
+from std.Path use refl, ◌≡◌
+
+pub point-impl-std-ops-Mul-for-Fe-mul-returns {𝓁} : point-impl-std-ops-Mul-for-Fe-mul-returns-goal {𝓁}
+point-impl-std-ops-Mul-for-Fe-mul-returns known =
+    let unit : (2 ^ 256 * R_inverse) % P ≡ 1 % P = refl in
+    mont-mul (value known.mul.result) (value known.args.self.limbs) (value known.args.o.limbs) P (2 ^ 256) R_inverse
+      unit known.mul.ensures.value

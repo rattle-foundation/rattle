@@ -47,6 +47,9 @@ impl Aes128Gcm {
             specs.max_plaintext < length buf.old → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old)
         }
         ensures refused_aad { specs.max_aad < length aad.now → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old) }
+        ensures named {
+            (specs.max_plaintext < length buf.old) ⊎ (specs.max_aad < length aad.now) → result ≡ Err TooLong
+        }
         ensures sealed {
             length buf.old ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
                 (specs.is_ok result ≡ true) × (buf.new ≡ specs.gcm_seal self.now nonce.now aad.now buf.old)
@@ -59,6 +62,9 @@ impl Aes128Gcm {
     pub fn seal(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error>
         ensures refused_text { specs.max_plaintext < length plaintext.now → specs.is_ok result ≡ false }
         ensures refused_aad { specs.max_aad < length aad.now → specs.is_ok result ≡ false }
+        ensures named {
+            (specs.max_plaintext < length plaintext.now) ⊎ (specs.max_aad < length aad.now) → result ≡ Err TooLong
+        }
         ensures sealed {
             length plaintext.now ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
                 (specs.is_ok result ≡ true)
@@ -170,6 +176,9 @@ impl Aes256Gcm {
             specs.max_plaintext < length buf.old → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old)
         }
         ensures refused_aad { specs.max_aad < length aad.now → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old) }
+        ensures named {
+            (specs.max_plaintext < length buf.old) ⊎ (specs.max_aad < length aad.now) → result ≡ Err TooLong
+        }
         ensures sealed {
             length buf.old ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
                 (specs.is_ok result ≡ true) × (buf.new ≡ specs.gcm_seal self.now nonce.now aad.now buf.old)
@@ -182,6 +191,9 @@ impl Aes256Gcm {
     pub fn seal(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error>
         ensures refused_text { specs.max_plaintext < length plaintext.now → specs.is_ok result ≡ false }
         ensures refused_aad { specs.max_aad < length aad.now → specs.is_ok result ≡ false }
+        ensures named {
+            (specs.max_plaintext < length plaintext.now) ⊎ (specs.max_aad < length aad.now) → result ≡ Err TooLong
+        }
         ensures sealed {
             length plaintext.now ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
                 (specs.is_ok result ≡ true)

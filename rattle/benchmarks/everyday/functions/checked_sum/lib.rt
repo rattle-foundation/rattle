@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Adds up the prices in a basket, in cents.
+///
+/// The contract in words: the answer is the exact sum, or `None` if it won't fit in a `u32`. An empty basket
+/// costs zero. The sum in `specs.antt` has no upper limit.
+#[total]
+pub fn checked_sum(prices: &[u32]) -> Option<u32>
+    ensures fits { specs.sum prices.now < 2 ^ 32 → result ≡ Some (specs.sum prices.now) }
+    ensures overflow { 2 ^ 32 ≤ specs.sum prices.now → result ≡ None }
+{
+    let mut total: u32 = 0;
+    for &price in prices {
+        total = total.checked_add(price)?;
+    }
+    Some(total)
+}

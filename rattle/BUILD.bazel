@@ -11,6 +11,9 @@ genrule(
     visibility = ["//visibility:public"],
 )
 
+# The list that `tests/unproved:requires_list_test` compares with the library.
+exports_files(["docs/REQUIRES.md"])
+
 # A release's proof results. bazel/checked.bzl says when the rules take them.
 filegroup(
     name = "checked",

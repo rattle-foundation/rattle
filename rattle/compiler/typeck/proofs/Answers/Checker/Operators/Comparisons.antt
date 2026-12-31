@@ -9,6 +9,7 @@ use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.typeck.crate.needs {𝓁} as goal
 from RattleLemmas.Proofs.Rules use common_steps
 from std.List use ◌∷◌
+from std.Logic use inl, inr
 from std.Path use ◌≡◌
 
 pub checker-operators-comparisons-impl-Checker-src-is_any_of-loop-ordering-preserved :
@@ -24,3 +25,19 @@ pub checker-operators-comparisons-impl-Checker-src-is_any_of-add_arms-requires :
     goal.checker-operators-comparisons-impl-Checker-src-is_any_of-add_arms-requires-goal
 checker-operators-comparisons-impl-Checker-src-is_any_of-add_arms-requires known =
     grind (usual, common_steps)
+
+pub checker-operators-comparisons-late-impl-Checker-settle_each-loop-index-preserved :
+    goal.checker-operators-comparisons-late-impl-Checker-settle_each-loop-index-preserved-goal
+checker-operators-comparisons-late-impl-Checker-settle_each-loop-index-preserved known =
+    let index-loop = known.loop-index.invariant in
+    let index-steps : known.loop-index.index-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let grown = index-loop.holds in
+    loops.counted_step index-loop index-steps (
+      elim known.after-if-index-len.branch [
+        | inl way ↦
+          let more = way.settle_comparison.ensures.value in
+          rw way.self-is (grind (usual, common_steps))
+        | inr way ↦ rw way.self-is grown
+      ])

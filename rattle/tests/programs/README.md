@@ -9,6 +9,7 @@ Start with a program's `main`, whose contract is its claim. The build gives an e
 | `quadratic` | Plain floats never give a NaN, and only a `MaybeNan`'s bits are nondeterministic | 3 | The square root of a number that may be negative. That a NaN's sign is clear. |
 | `quadratic/solve` | The same formula, for coefficients from its input, up to 2^500 and with `a` not 0 | 0 to 3 | Letting `a` be 0. Claiming another formula. |
 | `vec` | Unsafe code, generics compiled once, a returned `&mut`, and termination across crates | 33 | Keeping the old buffer after growing |
+| `yielding` | A claim of no IO allows the calls that the runtime makes, such as `yield_now`'s `sched_yield` | 0 | A print. |
 | `counter`, `dekker` | Starting and joining threads, atomics and a `Mutex` | 200, 0 | Dekker's lock with only acquire and release |
 | `mutex` | A `Mutex` with no level, and no clauses | 0 | Taking it under a lock with a level |
 | `endless` | A total function that starts a thread which never ends | 7 | Calling it from a total `main` |

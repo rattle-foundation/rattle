@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: replaces every CR with LF, so a CR LF pair makes an extra blank line.
+#[total]
+pub fn normalize_lines(text: &str) -> String
+    ensures { result ≡ specs.line_feeds text.now }
+{
+    let mut output = String::new();
+    for c in text.chars() {
+        if c == '\r' {
+            output.push('\n');
+        } else {
+            output.push(c);
+        }
+    }
+    output
+}

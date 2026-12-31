@@ -7,9 +7,47 @@ Calendar dates, UTC offsets, time zones, RFC 3339 and HTTP dates in plain Rust, 
 | `calendar` | `Date`, `Weekday`, `is_leap`, `days_in_month`, `days_from_civil`, `civil_from_days` | The proleptic Gregorian calendar; `Date::new` refuses days that do not exist; `nth_weekday` finds "the second Sunday of March" (5 means the last) |
 | `duration` | `Duration` | ISO 8601 durations `PnYnMnDTnHnMnS` (and `PnW` alone): parse and format, seconds only without years and months, added to a date with the month's end clamped |
 | `zone` | `Offset`, `Zone`, `Local`, `ZoneError` | `Zone::tzif` reads a compiled zone file (version 1 to 4); `Zone::posix` reads a rule such as `EST5EDT,M3.2.0,M11.1.0`, its days written `Mm.w.d`, `Jn` or `n`; `Zone::fixed` is one offset |
-| `http` | `format`, `parse` | HTTP dates (RFC 9110 section 5.6.7), all three formats read, one written. Moved here from `files`, which re-exports it |
+| `http` | `format`, `parse` | HTTP dates (RFC 9110 section 5.6.7), all three formats read, one written; a two-digit year is the one within 50 years of the time given as `now`, ahead or behind. A time before 1970 is written as the first second of 1970. Moved here from `files`, which re-exports it |
 | `pattern` | `format`, `parse` | A `DateTime` written by a pattern of strftime-like fields; unknown fields, out-of-range values and trailing text are refused |
 | (root) | `DateTime` | An instant with its offset: `from_unix`, `in_zone`, `new`, `unix`, `date`, `time`, `rfc3339`, `parse_rfc3339` |
+
+## A first date and time
+
+With `cargo rattle` installed, take the source of `datetime`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/datetime
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use datetime::DateTime;
+
+#[unconfined]
+fn main() {
+    let Some(time) = DateTime::parse_rfc3339("2026-12-29T12:34:56+01:00") else {
+        return println!("not a time");
+    };
+    println!("{} seconds after 1970", time.unix());
+    println!("{}", time.rfc3339());
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+1798544096 seconds after 1970
+2026-12-29T12:34:56+01:00
+```
 
 ## Time zones
 

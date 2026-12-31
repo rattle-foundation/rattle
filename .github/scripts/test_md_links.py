@@ -13,7 +13,7 @@ def bad(text, rel="ROADMAP.md"):
 
 class Links(unittest.TestCase):
     def test_existing_files_and_anchors_pass(self):
-        self.assertEqual(bad("[a](CONTRIBUTING.md) [b](rattle/docs/THREAT_MODEL.md#scope) [c](/README.md)"), [])
+        self.assertEqual(bad("[a](CONTRIBUTING.md) [b](rattle/docs/THREAT_MODEL.md#known-bugs-in-the-front-end) [c](/README.md)"), [])
 
     def test_relative_to_the_file(self):
         self.assertEqual(bad("[t](THREAT_MODEL.md)", "rattle/docs/x.md"), [])
@@ -43,6 +43,26 @@ class Links(unittest.TestCase):
 
     def test_titles_and_angle_brackets(self):
         self.assertEqual(bad('[a](nope.md "title") [b](<gone.md>)'), ["nope.md", "gone.md"])
+
+    def test_a_heading_that_is_not_there_is_a_broken_link(self):
+        self.assertEqual(bad("[a](rattle/docs/THREAT_MODEL.md#no-such-heading)"),
+                         ["rattle/docs/THREAT_MODEL.md#no-such-heading"])
+        text = "# One\n[here](#one) [gone](#two)\n```\n# Two\n```\n"
+        self.assertEqual(bad(text), ["#two"])  # a line in a block of code is no heading
+
+    def test_a_place_in_a_file_that_is_not_markdown_is_not_looked_for(self):
+        self.assertEqual(bad("[line](tools/check.py#L3)"), [])
+
+    def test_headings_get_the_names_that_github_gives_them(self):
+        text = ("# What \"proved\" means\n## `cargo rattle` and C++\n### [Pin](x.md) a *version*, check it\n"
+                "## Twice\n## Twice\n## `a_b` _c_ ##\nUnder a line\n---\n<a id=\"By-hand\"></a>\n")
+        self.assertEqual(M.anchors(text), {
+            "top", "what-proved-means", "cargo-rattle-and-c", "pin-a-version-check-it", "twice", "twice-1", "a_b-c",
+            "under-a-line", "by-hand"})
+
+    def test_code_tags_and_entities_in_a_heading(self):
+        text = "## `Vec<T>` and `__init__`\n## Tom &amp; Jerry\n## `Option<T>`: what <b>it</b> _is_\n"
+        self.assertEqual(M.anchors(text), {"top", "vect-and-__init__", "tom--jerry", "optiont-what-it-is"})
 
     def test_the_tree_has_no_broken_links(self):
         self.assertEqual(M.main([]), 0)

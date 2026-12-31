@@ -16,7 +16,7 @@ error: expected `&[u8]`, found `&str`
 12 |     let _bytes: &[u8] = "d";
    |                         ^^^
 
-error: `&str` has no method `missing` in scope
+error[missing-method]: `&str` has no method `missing` in scope
   --> refused.rs:16:9
    |
 16 |     "f".missing();

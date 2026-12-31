@@ -491,3 +491,19 @@ fn an_unfinished_instruction_keeps_no_room_of_the_piece_it_came_in() {
     assert_eq!(*decoder.unfinished(), [0x3f]);
     assert!(decoder.unfinished().capacity() < 1000, "{}", decoder.unfinished().capacity());
 }
+
+/// RFC 9204 section 3.2.4: absolute indices stay when older entries go. A field is found at its newest entry
+/// below the limit, and its name at the newest entry below the limit that has it.
+#[test]
+fn a_field_is_found_at_the_newest_entry_below_the_limit() {
+    let mut table = Table::default();
+    table.set_capacity(1000);
+    for value in ["1", "2", "1", "3"] {
+        assert!(table.insert(b"a".to_vec(), value.as_bytes().to_vec()));
+    }
+    assert_eq!(table.find(b"a", b"1", 4), (Some(3), Some(2)));
+    assert_eq!(table.find(b"a", b"1", 2), (Some(1), Some(0)));
+    assert_eq!(table.find(b"a", b"9", 3), (Some(2), None));
+    assert_eq!(table.find(b"a", b"1", 0), (None, None));
+    assert_eq!(table.find(b"b", b"1", 4), (None, None));
+}

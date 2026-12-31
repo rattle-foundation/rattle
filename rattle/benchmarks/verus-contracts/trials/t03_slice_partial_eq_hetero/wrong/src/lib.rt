@@ -1,0 +1,17 @@
+#![total]
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.core.specs.Traits.Cmp use list_eq };
+
+pub trait HeteroPartialEq<Rhs> {
+    ghost eq: { Self → Rhs → Bool };
+
+    fn eq(&self, other: &Rhs) -> bool
+        ensures { result ≡ eq self.now other.now };
+}
+
+pub fn slice_eq_hetero<T: HeteroPartialEq<U>, U>(left: &[T], right: &[U]) -> bool
+    ensures { result ≡ list_eq T-HeteroPartialEq.eq left.now right.now }
+{
+    left.len() == right.len()
+}

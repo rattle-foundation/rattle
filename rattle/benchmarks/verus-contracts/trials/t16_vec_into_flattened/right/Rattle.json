@@ -1,0 +1,12 @@
+{
+  "name": "t16_vec_into_flattened_right",
+  "version": "0.1.0",
+  "crates": {
+    "t16_vec_into_flattened_right": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

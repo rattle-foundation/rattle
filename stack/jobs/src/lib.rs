@@ -20,6 +20,9 @@
 //! record is dropped on open and corruption earlier in the file is
 //! refused.
 
+#[cfg(test)]
+extern crate self as jobs;
+
 pub mod cron;
 pub mod durable;
 pub mod queue;
@@ -33,3 +36,5 @@ pub use schedule::{system_clock, Running, Scheduler};
 mod durable_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod worker_tests;

@@ -1,4 +1,5 @@
 -- Copyright 2026 Anthropic PBC
+-- Modified by the Rattle Foundation contributors, 2026.
 -- SPDX-License-Identifier: Apache-2.0
 
 -- The goals of the safe code in `vec` and `slice.rt`.
@@ -54,7 +55,6 @@ vec-impl-Clone-for-Vec-T-A-clone g = record {
   allocator-allowed = λ _ cause. inr (only_bound cause);
   with_capacity_in-copy-ends = λ _ ends. (ends.1, tt);
   with_capacity_in-copy-allowed = λ _ cause. inr (only_bound cause);
-  deref-ends = λ _ ends. (ends.1, tt);
   extend_from_slice-ends = λ known ends. rw known.deref.ensures.value ends;
   extend_from_slice-allowed = λ known cause. rw known.deref.ensures.value at cause;
   returns = λ known.
@@ -139,3 +139,10 @@ vec-impl-TryFrom-Vec-T-for-T-N-try_from-returns g it =
     let array = it.take_array-array in
     (sym (contents_filled array.result) ∙ ap contents (sym array.ensures.values ∙ all) ∙ contents_filled _,
       array.range-length)
+
+pub vec-impl-PartialEq-for-Vec-T-A-eq : (g : _) → needs.vec-impl-PartialEq-for-Vec-T-A-eq-needs g
+vec-impl-PartialEq-for-Vec-T-A-eq g = record {
+  eq-ends = λ before. grind;
+  eq-allowed = λ before. grind;
+  returns = λ before. grind;
+}

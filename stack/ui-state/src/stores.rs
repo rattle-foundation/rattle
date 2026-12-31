@@ -255,3 +255,18 @@ fn unique_keys<V>(tree: &Tree<V>) -> Result<(), Error> {
         }
     }
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Dropped(_) => f.write_str("the value is gone, or is of another store"),
+            Error::NotALeaf(_) => f.write_str("not a single value"),
+            Error::NotAList(_) => f.write_str("not a list"),
+            Error::DuplicateKey(_) => f.write_str("the list has this key already"),
+            Error::NoKey(_) => f.write_str("the list has no item with this key"),
+            Error::OutOfRange(to) => write!(f, "position {to} is past the end of the list"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

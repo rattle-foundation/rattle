@@ -1,0 +1,15 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use std::marker::Unconditional;
+
+ghost { from Rattle.alloc.specs.Vec use Makes };
+
+pub fn fill_with<T: Drop, F: FnMut() -> T + Unconditional + Drop>(slice: &mut [T], mut make: F)
+    ensures {
+        (made : List T) × Makes F-FnMut.post make made × (slice.new ≡ made) × (length made ≡ length slice.old)
+    }
+{
+    let _ = slice;
+    let _ = &mut make;
+}

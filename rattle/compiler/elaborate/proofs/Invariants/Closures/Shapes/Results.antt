@@ -1,0 +1,74 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Results {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+use Rattle.elaborate.crate.given {𝓁} as goal
+use Rattle.goal_lemmas.specs.Loops as loops
+
+abbrev pub closures-shapes-results-first_declared : goal.closures-shapes-results-first_declared-given {0}
+closures-shapes-results-first_declared = record { loop-it = λ now. Unit }
+
+abbrev pub closures-shapes-results-held_by : goal.closures-shapes-results-held_by-given {0}
+closures-shapes-results-held_by = record {
+  loop-walk = λ now. Unit;
+  loop-lifetime = λ now. Unit;
+}
+
+abbrev pub closures-shapes-results-hold_each : goal.closures-shapes-results-hold_each-given {0}
+closures-shapes-results-hold_each = record {
+  loop-slot = λ now.
+      loops.Ranged now.slot-initial (λ at. now.slot-initial ≤ now.slot-end → at ≤ now.slot-end)
+        now.slot λ slot-at. Unit;
+}
+
+abbrev pub closures-shapes-results-hold_parameters : goal.closures-shapes-results-hold_parameters-given {0}
+closures-shapes-results-hold_parameters = record {
+  loop-pending = λ now. Unit;
+  loop-walk = λ now. Unit;
+  loop-lifetime = λ now. Unit;
+}
+
+abbrev pub closures-shapes-results-hold_result : goal.closures-shapes-results-hold_result-given {0}
+closures-shapes-results-hold_result = record { loop-it = λ now. Unit }
+
+abbrev pub closures-shapes-results-impl-Places-a-add : goal.closures-shapes-results-impl-Places-a-add-given {0}
+closures-shapes-results-impl-Places-a-add = record {
+  loop-pending = λ now. Unit;
+  loop-lifetime = λ now. Unit;
+  loop-child = λ now. Unit;
+}
+
+abbrev pub closures-shapes-results-impl-Places-a-add_result : goal.closures-shapes-results-impl-Places-a-add_result-given {0}
+closures-shapes-results-impl-Places-a-add_result = record {
+  loop-index = λ now. Unit;
+  loop-position = λ now. Unit;
+}
+
+abbrev pub closures-shapes-results-impl-Places-a-add_within : goal.closures-shapes-results-impl-Places-a-add_within-given {0}
+closures-shapes-results-impl-Places-a-add_within = record {
+  loop-walk = λ now. Unit;
+  loop-numbered = λ now. Unit;
+}
+
+abbrev pub closures-shapes-results-parameters_in : goal.closures-shapes-results-parameters_in-given {0}
+closures-shapes-results-parameters_in = record { loop-walk = λ now. Unit }
+
+abbrev pub closures-shapes-results-renumbered : goal.closures-shapes-results-renumbered-given {0}
+closures-shapes-results-renumbered = record {
+  loop-walk = λ now. Unit;
+  loop-lifetime = λ now. Unit;
+}
+
+abbrev pub closures-shapes-results-signature_of : goal.closures-shapes-results-signature_of-given {0}
+closures-shapes-results-signature_of = record { loop-field = λ now. Unit }
+
+abbrev pub closures-shapes-results-tie_to_arguments : goal.closures-shapes-results-tie_to_arguments-given {0}
+closures-shapes-results-tie_to_arguments = record {
+  loop-declared = λ now. Unit;
+  loop-it = λ now. Unit;
+}
+
+abbrev pub closures-shapes-results-tied : goal.closures-shapes-results-tied-given {0}
+closures-shapes-results-tied = record { loop-number = λ now. Unit }

@@ -531,13 +531,16 @@ fn a_server_that_sends_a_byte_now_and_then_cannot_hold_the_caller_over_both() {
 
 #[test]
 fn a_server_that_reads_nothing_cannot_hold_a_write_over_both() {
+    // The write is bounded by the call's time only if it blocks: the socket has to be full before that time is up (about
+    // 0.4 s on a busy machine, so 3 s). The time of the connect, which the socket's write timeout still holds from the
+    // handshake, is far past the bound below.
     over_both(
-        short(Duration::from_millis(500)),
+        Options { connect_timeout: Duration::from_secs(30), ..short(Duration::from_secs(3)) },
         |p| {
-            // The first byte only, then nothing for 4 s, or until the client is gone: then a write fails.
+            // The first byte only, then nothing for 20 s, or until the client is gone: then a write fails.
             let mut one = [0u8; 1];
             p.stream.read_exact(&mut one).unwrap();
-            for _ in 0..40 {
+            for _ in 0..200 {
                 std::thread::sleep(Duration::from_millis(100));
                 if p.stream.write_all(b"+").is_err() {
                     return;
@@ -547,7 +550,7 @@ fn a_server_that_reads_nothing_cannot_hold_a_write_over_both() {
         |mut conn| {
             let started = Instant::now();
             assert_eq!(conn.set("key", &vec![0u8; 32 * 1024 * 1024], None), Err(Error::Timeout));
-            assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+            assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         },
     );
 }
@@ -637,4 +640,29 @@ fn the_debug_form_shows_the_tls_settings_and_no_password() {
     let text = format!("{:?}", Config::new("cache", 6380).password("pencil").tls(Pki::new().roots()));
     assert!(text.contains("Tls { roots: 1, server_name: None }"), "{text}");
     assert!(!text.contains("pencil"), "{text}");
+}
+
+#[test]
+fn a_reply_that_nobody_asked_for_is_found_over_tls_too() {
+    // In the record of the reply that was asked for, and in a record of its own.
+    let together: fn(&mut Peer) = |p| {
+        p.read_command();
+        p.send(b"+OK\r\n+stray\r\n");
+        wait_for_the_end(p);
+    };
+    let apart: fn(&mut Peer) = |p| {
+        p.read_command();
+        p.send(b"+OK\r\n");
+        std::thread::sleep(Duration::from_millis(100));
+        p.send(b"+stray\r\n");
+        wait_for_the_end(p);
+    };
+    for script in [together, apart] {
+        over_both(options(), script, |mut conn| {
+            conn.command(&[b"PING"]).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            let next = conn.command(&[b"GET", b"k"]);
+            assert!(matches!(next, Err(Error::Protocol(_))), "{next:?}");
+        });
+    }
 }

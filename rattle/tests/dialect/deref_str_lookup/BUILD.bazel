@@ -6,6 +6,5 @@ load("//tests:defs.bzl", "program_test")
 program_test(
     name = "deref_str_lookup",
     output = "expected.txt",
-    tags = ["manual"],
     deps = ["//library/std"],
 )

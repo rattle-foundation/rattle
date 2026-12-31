@@ -36,7 +36,7 @@ impl Walk<'_> {
     }
 
     /// Apart from its operands. A form that can make or move a value may run its `drop`.
-    fn only_reads(&self, expr: Expr) -> bool
+    pub(crate) fn only_reads(&self, expr: Expr) -> bool
         requires known { IsReady self.now × HasExpr self.now expr }
     {
         match self.tree.kind(expr) {

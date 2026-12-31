@@ -1,0 +1,197 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a beginner claims about `count`, `sum`, `product`, `max`, `min` and `collect`, proved with no hand answer.
+
+ghost { from native.List use get_elem? };
+ghost { from native.Bool use eqb, ltb };
+ghost { from std.Bool use cond };
+ghost { from std.List use foldl };
+ghost { from std.Option use map as option_map };
+ghost { from RattleLanguage.Options use all, any, find };
+ghost { from Rattle.core.specs.Lemmas.Traits.Listing use place_from };
+ghost { from RattleOwnership.References use RefValue };
+ghost { from RattleIntegers.Integer use ◌≤ℤ◌ };
+
+pub fn counted(v: &Vec<u32>) -> usize
+    ensures { result ≡ length v.now }
+{
+    v.iter().count()
+}
+
+pub fn three() -> usize
+    ensures { result ≡ 3 }
+{
+    let v: Vec<u32> = vec![1, 2, 3];
+    v.iter().count()
+}
+
+pub fn summed() -> u32
+    ensures { result ≡ 6 }
+{
+    let v: Vec<u32> = vec![1, 2, 3];
+    v.iter().sum()
+}
+
+pub fn summed_by_value() -> u64
+    ensures { result ≡ 6 }
+{
+    let v: Vec<u64> = vec![1, 2, 3];
+    v.into_iter().sum()
+}
+
+pub fn summed_signed() -> i32
+    ensures { result ≡ pos 2 }
+{
+    let v: Vec<i32> = vec![-1, 1, 2];
+    v.iter().sum()
+}
+
+pub fn summed_signed_by_value() -> i64
+    ensures { result ≡ pos 3 }
+{
+    let v: Vec<i64> = vec![1, 2];
+    v.into_iter().sum()
+}
+
+pub fn collected() -> usize
+    ensures { result ≡ 3 }
+{
+    let v: Vec<u32> = vec![1, 2, 3];
+    let w: Vec<u32> = v.iter().copied().collect();
+    w.len()
+}
+
+pub fn mapped(v: &Vec<u32>) -> usize
+    ensures { result ≡ length v.now }
+{
+    let w: Vec<u32> = v.iter().map(|x| *x).collect();
+    w.len()
+}
+
+pub fn backwards(v: &Vec<u32>) -> usize
+    ensures { result ≡ length v.now }
+{
+    let w: Vec<u32> = v.iter().rev().copied().collect();
+    w.len()
+}
+
+pub fn total_of(v: &Vec<u32>) -> u32
+    requires { specs.total v.now < 2 ^ 32 }
+    ensures { result ≡ specs.total v.now }
+{
+    v.iter().sum()
+}
+
+pub fn multiplied() -> u32
+    ensures { result ≡ 6 }
+{
+    let v: Vec<u32> = vec![1, 2, 3];
+    v.iter().product()
+}
+
+pub fn product_of(v: &Vec<u32>) -> u32
+    requires { specs.product v.now < 2 ^ 32 }
+    ensures { result ≡ specs.product v.now }
+{
+    v.iter().product()
+}
+
+pub fn largest() -> u32
+    ensures { result ≡ 3 }
+{
+    let v: Vec<u32> = vec![1, 3, 2];
+    match v.iter().max() {
+        Some(m) => *m,
+        None => 0,
+    }
+}
+
+pub fn smallest() -> u32
+    ensures { result ≡ 1 }
+{
+    let v: Vec<u32> = vec![3, 1, 2];
+    v.into_iter().min().unwrap()
+}
+
+pub fn largest_signed() -> i32
+    ensures { result ≡ pos 2 }
+{
+    let v: Vec<i32> = vec![-1, 2, 0];
+    match v.iter().max() {
+        Some(m) => *m,
+        None => 0,
+    }
+}
+
+pub fn none_above(v: &Vec<u32>) -> Option<&u32>
+    ensures { (m : RefValue ℕ) → result ≡ Some m → (i x : ℕ) → get_elem? v.now i ≡ Some x → x ≤ m.now }
+    ensures { result ≡ None → v.now ≡ [] }
+    ensures { v.now ≡ [] → result ≡ None }
+{
+    v.iter().max()
+}
+
+pub fn one_of(v: &Vec<u32>) -> u32
+    requires { length v.now > 0 }
+    ensures { (i : ℕ) × get_elem? v.now i ≡ Some result }
+{
+    match v.iter().max() {
+        Some(m) => *m,
+        None => 0,
+    }
+}
+
+pub fn none_below(v: Vec<i64>) -> Option<i64>
+    ensures { (m : ℤ) → result ≡ Some m → (i : ℕ) (x : ℤ) → get_elem? v i ≡ Some x → m ≤ℤ x }
+{
+    v.into_iter().min()
+}
+
+// For what a closure decides, the claim names the test, and proofs/Lib.antt names the lemma of `Listing`.
+
+pub fn has_three(v: &[u32]) -> bool
+    ensures { result ≡ any (λ x. eqb x 3) v.now }
+{
+    v.iter().any(|x| *x == 3)
+}
+
+pub fn has_three_of_123() -> bool
+    ensures { result ≡ true }
+{
+    let v: [u32; 3] = [1, 2, 3];
+    v.iter().any(|x| *x == 3)
+}
+
+pub fn all_small(v: &[u32]) -> bool
+    ensures { result ≡ all (λ x. ltb x 9) v.now }
+{
+    v.iter().all(|x| *x < 9)
+}
+
+pub fn where_two(v: &[u32]) -> Option<usize>
+    ensures { result ≡ place_from 0 v.now (λ x. eqb x 2) }
+{
+    v.iter().position(|x| *x == 2)
+}
+
+pub fn first_big(v: &[u32]) -> Option<&u32>
+    ensures { option_map (λ it. it.now) result ≡ find (λ x. ltb 1 x) v.now }
+{
+    v.iter().find(|x| **x > 1)
+}
+
+pub fn how_many(v: &[u32]) -> usize
+    requires { length v.now < 2 ^ 32 }
+    ensures { result ≡ foldl (λ total x. total + cond (ltb 1 x) 1 0) 0 v.now }
+{
+    v.iter().filter(|x| **x > 1).count()
+}
+
+// A spec by recursion adds from the right: proofs/Lib.antt proves that the fold of `sum` gives it.
+pub fn total_recursive(v: &Vec<u32>) -> u32
+    requires { specs.from_right v.now < 2 ^ 32 }
+    ensures { result ≡ specs.from_right v.now }
+{
+    v.iter().sum()
+}

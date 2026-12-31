@@ -1,0 +1,212 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Which methods of an impl only pass the call on to what `self` points to.
+//!
+//! An `impl<T: ?Sized> Trait for Box<T>` can't be used where `T` would be `str`, a slice or a `dyn`, so
+//! method lookup goes on to the impl for that type. That runs what Rust runs only if the passed-over
+//! method does nothing but call it: the same method of the same trait, on `**self`, with its arguments
+//! in order. A body that only looks similar doesn't count.
+
+use base::ItemId;
+use syntax::{
+    Expr, ExprKind, Function, GenericKind, ItemKind as Written, List, Parameter, Path, PatternKind,
+    Scratch, SegmentArguments, StatementKind,
+};
+
+/// Who a call by a path may name.
+#[derive(Clone, Copy)]
+struct Names<'a> {
+    /// The impl's trait, if it is written as one name with no arguments.
+    trait_name: Option<&'a str>,
+    /// The impl's type parameter, if it has one only.
+    parameter: Option<&'a str>,
+}
+
+/// The ids of the impl's methods that pass the call on.
+pub(super) fn passing_methods<'a>(owner: ItemId, written: syntax::Impl<'a>) -> Vec<ItemId> {
+    let mut found = Vec::new();
+    let Some(names) = names_of(written) else {
+        return found;
+    };
+    let members = written.members();
+    for index in 0..members.len() {
+        if let Written::Function(function) = members.element(index).kind()
+            && passes_on(names, function)
+        {
+            found.push(owner.child(function.name().as_str()));
+        }
+    }
+    found
+}
+
+/// `None` if the trait has arguments, as two of its forms then have the same methods' names.
+fn names_of<'a>(written: syntax::Impl<'a>) -> Option<Names<'a>> {
+    let path = written.trait_path()?;
+    let segments = path.segments();
+    for index in 0..segments.len() {
+        if !matches!(segments.element(index).arguments(), SegmentArguments::None) {
+            return None;
+        }
+    }
+    let trait_name = match path.as_ident() {
+        Some(name) => Some(name.as_str()),
+        None => None,
+    };
+
+    let generics = written.generics();
+    let (mut parameter, mut count) = (None, 0u32);
+    for index in 0..generics.len() {
+        let generic = generics.element(index);
+        if let GenericKind::Type { .. } = generic.kind() {
+            parameter = Some(generic.name().as_str());
+            count = count.saturating_add(1);
+        }
+    }
+    if count != 1 {
+        parameter = None;
+    }
+    Some(Names {
+        trait_name,
+        parameter,
+    })
+}
+
+/// Whether the body is one call of the same method on what `self` points to, and nothing else.
+fn passes_on<'a>(names: Names<'_>, function: Function<'a>) -> bool {
+    let parameters = function.parameters();
+    let is_by_value = match parameters.get(0) {
+        Some(Parameter::Receiver { .. }) => false,
+        Some(Parameter::Pattern { pattern, ty: None }) => {
+            match pattern.kind() {
+                PatternKind::Path(path) if is_path(path, "self") => true,
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+
+    let Some(written) = function.body() else {
+        return false;
+    };
+    let mut scratch = Scratch::new();
+    let Ok(body) = syntax::parse_body_text(written, &mut scratch) else {
+        return false;
+    };
+    let statements = body.block().statements();
+    if statements.len() != 1 {
+        return false;
+    }
+    let StatementKind::Expr { value, .. } = statements.element(0).kind() else {
+        return false;
+    };
+    let value = match value.kind() {
+        ExprKind::Return(Some(returned)) => returned,
+        _ => value,
+    };
+
+    let name = function.name().as_str();
+    match value.kind() {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            arguments,
+        } =>
+            method.name().as_str() == name
+                && matches!(method.arguments(), SegmentArguments::None)
+                && is_pointee(receiver, is_by_value)
+                && passes_all(parameters, arguments, 0),
+        ExprKind::Call { callee, arguments } => {
+            let ExprKind::Path(path) = callee.kind() else {
+                return false;
+            };
+            let Some(first) = arguments.get(0) else {
+                return false;
+            };
+            let Some(is_parameter) = names_method(names, path, name) else {
+                return false;
+            };
+            let takes_pointee = match first.kind() {
+                ExprKind::Borrow { place, .. } => is_pointee(place, is_by_value),
+                // `T::m(self)` coerces to `&**self`. `Trait::m(self)` would call this method again.
+                _ if is_parameter && !is_by_value => is_name(first, "self"),
+                _ => is_by_value && is_pointee(first, true),
+            };
+            takes_pointee && passes_all(parameters, arguments, 1)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a path is `Trait::name` or `T::name`, and if so, whether it is the latter.
+fn names_method<'a>(names: Names<'_>, path: Path<'a>, name: &str) -> Option<bool> {
+    if path.qualifier().is_some() {
+        return None;
+    }
+    let segments = path.segments();
+    if segments.len() != 2 {
+        return None;
+    }
+    let (first, second) = (segments.get(0)?, segments.get(1)?);
+    if !matches!(first.arguments(), SegmentArguments::None)
+        || !matches!(second.arguments(), SegmentArguments::None)
+        || second.name().as_str() != name
+    {
+        return None;
+    }
+    let first = Some(first.name().as_str());
+    if first == names.parameter {
+        Some(true)
+    } else if first == names.trait_name {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// `**self` where `self` is a reference, and `*self` where it isn't.
+fn is_pointee<'a>(expr: Expr<'a>, is_by_value: bool) -> bool {
+    let ExprKind::Deref(mut inner) = expr.kind() else {
+        return false;
+    };
+    if !is_by_value {
+        let ExprKind::Deref(next) = inner.kind() else {
+            return false;
+        };
+        inner = next;
+    }
+    is_name(inner, "self")
+}
+
+fn is_name<'a>(expr: Expr<'a>, name: &str) -> bool {
+    matches!(expr.kind(), ExprKind::Path(path) if is_path(path, name))
+}
+
+fn is_path<'a>(path: Path<'a>, name: &str) -> bool {
+    matches!(path.as_ident(), Some(it) if it.as_str() == name)
+}
+
+/// Whether the arguments from `start` on are the parameters after `self`, each as it is and in order.
+fn passes_all<'a>(
+    parameters: List<'a, Parameter<'a>>,
+    arguments: List<'a, Expr<'a>>,
+    start: usize,
+) -> bool {
+    let mut position = start;
+    for index in 1..parameters.len() {
+        let Some(Parameter::Pattern { pattern, .. }) = parameters.get(index) else {
+            return false;
+        };
+        let PatternKind::Path(path) = pattern.kind() else {
+            return false;
+        };
+        let (Some(name), Some(argument)) = (path.as_ident(), arguments.get(position)) else {
+            return false;
+        };
+        if !is_name(argument, name.as_str()) {
+            return false;
+        }
+        position = position.saturating_add(1);
+    }
+    arguments.len() == position
+}

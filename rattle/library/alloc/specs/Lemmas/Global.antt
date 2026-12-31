@@ -13,6 +13,15 @@ mod _ {A : Type 0} where
       Always {𝓁} {A = A} (λ _ _ _. Unit) (λ _ _ _ _. Unit) (λ _ _ _. Unit) λ _ _ _ _ _. Unit
   always_ends = (λ _ _ _. tt, (λ _ _ _ _. tt, (λ _ _ _. tt, (λ _ _ _ _ _. tt, tt))))
 
+  -- What a vector's `drop` asks: its elements, its allocator's methods, and the allocator's own drop.
+  -- The methods take the allocator by reference and `drop` takes it whole, hence two types.
+  pub vec_ends {κ} :
+      {Elements : Type κ} {Allocator : Type 0} → Elements
+      → Elements
+        × Always {𝓁} {A = A} (λ _ _ _. Unit) (λ _ _ _ _. Unit) (λ _ _ _. Unit) (λ _ _ _ _ _. Unit)
+        × ((alloc : Allocator) → Unit {𝓁})
+  vec_ends elements = (elements, always_ends, λ _. tt)
+
   pub never_panics :
       Sometimes {A = A} (λ _ _ _. no_effects) (λ _ _ _ _. no_effects) (λ _ _ _. no_effects)
         (λ _ _ _ _ _. no_effects)

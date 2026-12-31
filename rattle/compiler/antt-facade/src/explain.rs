@@ -13,7 +13,9 @@ use antt_elab::message::antt_syntax;
 use antt_elab::report::Goal;
 
 pub(crate) fn explain(error: &ElabError) -> String {
-    failed_field(&error.message).unwrap_or_else(|| error.lines(0).join("\n"))
+    let words = failed_field(&error.message).unwrap_or_else(|| error.lines(0).join("\n"));
+    let values = crate::values::line(error);
+    values.map_or(words.clone(), |it| format!("{it}\n{words}"))
 }
 
 /// For a probe, `{! term !}`, it also says why the term doesn't fit.

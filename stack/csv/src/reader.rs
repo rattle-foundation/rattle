@@ -93,6 +93,8 @@ pub struct Reader {
     state: State,
     /// The current physical line, 1-based.
     line: usize,
+    /// The line on which the latest record began.
+    record_line: usize,
     /// The field being read, as raw bytes.
     field: Vec<u8>,
     /// The fields of the record being read.
@@ -101,6 +103,8 @@ pub struct Reader {
     records_read: usize,
     /// The header row, once it has been read.
     header: Option<Record>,
+    /// On wide rows, positions sorted by name, without copying the names.
+    columns: Vec<usize>,
     /// Whether the next record read is the header row.
     want_header: bool,
     /// A CR was just read: the next LF, if any, is the other half of the
@@ -128,10 +132,12 @@ impl Reader {
             limits,
             state: State::FieldStart,
             line: 1,
+            record_line: 1,
             field: Vec::new(),
             record: Vec::new(),
             records_read: 0,
             header: None,
+            columns: Vec::new(),
             want_header: false,
             skip_lf: false,
             bom: Some(0),
@@ -156,11 +162,28 @@ impl Reader {
     /// or `None` if the header has not been read or has no such column.
     pub fn get<'a>(&self, record: &'a Record, name: &str) -> Option<&'a str> {
         let header = self.header.as_ref()?;
-        let index = header.iter().position(|h| h == name)?;
+        let index = if self.columns.is_empty() {
+            header.iter().position(|h| h == name)?
+        } else {
+            let at = self.columns.partition_point(|&i| header[i].as_str() < name);
+            let &i = self.columns.get(at)?;
+            if header[i] != name {
+                return None;
+            }
+            i
+        };
         record.get(index).map(String::as_str)
     }
 
-    /// The current physical line, 1-based.
+    /// The line on which the latest record began, 1-based: of the record
+    /// that `feed` or `finish` gave last, to say where it is wrong. A quoted
+    /// field may hold line breaks, so counting the records does not give it.
+    pub fn record_line(&self) -> usize {
+        self.record_line
+    }
+
+    /// The current physical line, 1-based. After a record it is already the
+    /// line of what follows: see [`Reader::record_line`].
     pub fn line(&self) -> usize {
         self.line
     }
@@ -296,6 +319,9 @@ impl Reader {
     }
 
     fn step(&mut self, byte: u8) -> Result<Option<Record>, Error> {
+        if self.state == State::FieldStart && self.record.is_empty() {
+            self.record_line = self.line;
+        }
         match self.state {
             State::FieldStart => self.field_start(byte),
             State::Unquoted => self.unquoted(byte),
@@ -443,9 +469,33 @@ impl Reader {
         self.state = State::FieldStart;
         if self.want_header {
             self.want_header = false;
+            self.columns.clear();
+            // A short header is cheaper to scan. Stable order keeps the
+            // first of several columns of the same name first in the index.
+            if record.len() > 32 {
+                self.columns.extend(0..record.len());
+                self.columns.sort_by(|&a, &b| record[a].cmp(&record[b]));
+            }
             self.header = Some(record);
             return Ok(None);
         }
         Ok(Some(record))
     }
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = match self.kind {
+            ErrorKind::QuoteInUnquoted => "a quote inside an unquoted field",
+            ErrorKind::AfterQuote => "text after a closing quote",
+            ErrorKind::UnterminatedQuote => "a quoted field without its closing quote",
+            ErrorKind::FieldTooLarge => "a field over the limit",
+            ErrorKind::TooManyFields => "too many fields",
+            ErrorKind::TooManyRecords => "too many records",
+            ErrorKind::NotUtf8 => "a field that is not UTF-8",
+        };
+        write!(f, "line {}: {what}", self.line)
+    }
+}
+
+impl std::error::Error for Error {}

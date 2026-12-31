@@ -57,12 +57,32 @@ impl<'src> Checker<'src> {
         self.coerce(value, join.ty)
     }
 
+    /// For a branch that may weaken the form's type. One that does gives its value as it is, as in Rust: a
+    /// `&mut` is moved then, and not reborrowed.
+    pub(super) fn arrive_later(&mut self, branches: Branches, value: Expr) -> (Join, Expr)
+        requires { HasBranches self.old.cx branches × HasExpr self.old.cx value }
+        ensures {
+            Grows self.old.cx self.new.cx
+            × HasTy self.new.cx result.0.ty
+            × HasExpr self.new.cx result.1
+        }
+    {
+        let mut join = self.weaken(branches, value);
+        if join.ty != branches.join.ty && self.cx.ty(value) == join.ty {
+            join.is_reached = true;
+            return (join, value);
+        }
+        let arrived = self.arrive(&mut join, value);
+        (join, arrived)
+    }
+
     /// It also coerces a way out again, if the form's type has been weakened since.
     pub(super) fn coerce_jump(&mut self, join: Join, value: Expr) -> Expr
         requires { HasTy self.old.cx join.ty × HasExpr self.old.cx value }
         ensures { Builds self.old.cx self.new.cx result }
     {
-        if join.is_weakened || self.is_jump(value) {
+        let is_earlier = join.is_weakened && self.cx.ty(value) != join.ty;
+        if is_earlier || self.is_jump(value) {
             self.coerce(value, self.joined(join))
         } else {
             value
@@ -71,7 +91,7 @@ impl<'src> Checker<'src> {
 
     /// If nothing is expected, a branch that gives a `&` turns the `&mut` of those before it into one too.
     /// So does any other pointer that theirs coerces to, such as a slice after a `&Vec<T>`.
-    pub(super) fn weaken(&mut self, branches: Branches, value: Expr) -> Join
+    fn weaken(&mut self, branches: Branches, value: Expr) -> Join
         requires { HasBranches self.old.cx branches × HasExpr self.old.cx value }
         ensures { Grows self.old.cx self.new.cx × HasTy self.new.cx result.ty }
     {
@@ -96,6 +116,8 @@ impl<'src> Checker<'src> {
         ensures { Grows self.old.cx self.new.cx × HasAnyTy self.new.cx result }
     {
         let ty = self.cx.ty(value);
+        self.decide_comparisons_for(ty);
+        self.decide_comparisons_for(earlier);
         if let Some(pointer) = self.common_pointer(earlier, ty) {
             return Some(pointer);
         }

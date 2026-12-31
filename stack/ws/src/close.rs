@@ -112,3 +112,15 @@ pub(crate) fn parse_close(body: &[u8]) -> Result<Option<Close>, Error> {
         }
     }
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Protocol(why) => write!(f, "not a WebSocket frame: {why}"),
+            Error::BadUtf8(why) => write!(f, "text that is not UTF-8: {why}"),
+            Error::TooBig(why) => write!(f, "over the limit: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

@@ -8,6 +8,8 @@ use std::collections::btree_map::Entry;
 use std::mem;
 use std::sync::Arc;
 
+use antt_terms::StackBudget;
+
 use crate::import_line::Brings;
 use crate::import_line::Line;
 use crate::import_line::free_words;
@@ -48,16 +50,21 @@ impl Imports {
         all.filter_map(|import| self.written.get_key_value(import))
     }
 
-    /// Those whose names it may use, by itself or through a later one's arguments.
+    /// Those whose names it may use, by itself or through a later one's arguments. That is each if it can't be read.
+    /// `stack` is this thread's.
     pub(crate) fn used_by(
         &self,
         snippet: &Snippet,
+        stack: StackBudget,
         is_hidden: impl Fn(&str) -> bool,
     ) -> BTreeMap<u32, &Line> {
-        let (mut words, mut used) = (free_words(snippet).unwrap_or_default(), BTreeMap::new());
+        let serving = Vec::from_iter(self.serving(snippet.location_id));
+        let Some(mut words) = free_words(snippet, stack) else {
+            return serving.into_iter().map(|(&id, line)| (id, line)).collect();
+        };
         words.retain(|word| !is_hidden(word));
 
-        let serving = Vec::from_iter(self.serving(snippet.location_id));
+        let mut used = BTreeMap::new();
         for (&id, line) in serving.into_iter().rev() {
             if line.may_be_used_by(&words) {
                 words.extend(line.words.iter().cloned());
@@ -68,10 +75,10 @@ impl Imports {
     }
 
     /// Whether a snippet may use a name that is imported at the logic's level.
-    pub(crate) fn give_logic_level(&self, snippet: &Snippet) -> bool {
+    pub(crate) fn give_logic_level(&self, snippet: &Snippet, stack: StackBudget) -> bool {
         let gives = |line: &Line| line.generics.contains(&snippet.level);
         self.serving(snippet.location_id).any(|it| gives(it.1))
-            && self.used_by(snippet, |_| false).into_values().any(gives)
+            && self.used_by(snippet, stack, |_| false).into_values().any(gives)
     }
 
     pub(crate) fn terms(&self) -> impl Iterator<Item = &Snippet> {
@@ -138,5 +145,39 @@ impl Module {
         if !imports.contains(&location_id) {
             imports.push(location_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread::Builder;
+
+    use antt_terms::StackBudget;
+
+    use super::Imports;
+    use crate::import_line::Line;
+    use crate::term::Snippet;
+
+    /// The check reads the text once more, and may have just enough stack for it. If an import is missing then, a name
+    /// may mean something else.
+    #[test]
+    fn a_text_that_is_too_deep_to_read_may_use_any_import() {
+        let mut imports = Imports::default();
+        imports.written.insert(2, Line::read("from Terms (Type 0) use Given").unwrap());
+        imports.served.insert(1, vec![2]);
+
+        let count_used = move |depth| {
+            let snippet = Snippet {
+                text: "(".repeat(depth) + "Other" + &")".repeat(depth),
+                column: 0,
+                location_id: 1,
+                level: String::new(),
+            };
+            let stack = StackBudget::at_thread_entry(2 << 20);
+            imports.used_by(&snippet, stack, |_| false).len()
+        };
+        let count_both = move || [10, 100_000].map(count_used);
+        let thread = Builder::new().stack_size(4 << 20).spawn(count_both);
+        assert_eq!(thread.unwrap().join().unwrap(), [0, 1]);
     }
 }

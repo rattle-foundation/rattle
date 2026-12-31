@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.wrap.crate.given use wrap-given
+from Rattle.wrap.specs use Full, joined
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ◌++◌, ◌≡◌, length
+
+abbrev pub wrap {𝓁} : wrap-given {𝓁, _}
+wrap = record {
+  loop-byte = λ now.
+    (joined now.pieces ++ now.piece ++ now.byte-iterator ≡ now.line.now)
+      × Full now.width now.pieces × (length now.piece ≤ now.width);
+}

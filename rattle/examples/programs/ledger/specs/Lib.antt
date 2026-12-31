@@ -1,0 +1,7 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleGenerated.Prelude use List, [], ◌∷◌
+
+-- The sum of all balances.
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (x ∷ rest) = x + total rest

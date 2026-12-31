@@ -1,0 +1,11 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+abbrev pub count : ℕ → List ℕ → ℕ
+count _ [] = 0
+count wanted (byte ∷ rest) = cond (eqb byte wanted) 1 0 + count wanted rest

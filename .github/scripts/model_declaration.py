@@ -4,7 +4,8 @@
 "Antigravity", "Claude", "Cursor" or "an LLM" says too little: the same tool
 runs many models, and a model name with no version says nothing about which.
 A declaration is `Harness (model-with-version)`, for example
-`Claude Code (claude-opus-5-5)` or `Antigravity (gemini-4-neon)`.
+`Claude Code (claude-opus-5-5)` or `Antigravity (gemini-4-neon)`. A tool that shows no version has
+its pair of names in UNVERSIONED.
 
 It judges two things:
   - The PR description: when the "An LLM helped" box is ticked, the Model(s)
@@ -29,6 +30,14 @@ ROOT = Path(__file__).resolve().parents[2]
 CUTOFF = "2026-12-22"
 DECL = re.compile(r"^(?P<harness>[A-Za-z][\w .+/-]*?)\s*\((?P<model>[^()]+)\)$")
 VAGUE = {"auto", "latest", "default", "unknown", "any", "best", "max", "fast", "thinking", "pro", "mini"}
+# Models that a tool shows with no version number, each as the pair that may be declared, with why it is here.
+# An entry is added by a reviewed change, once the tool is known to show nothing more exact. Both names
+# have to be written exactly so: the list takes no other harness, spelling or case.
+UNVERSIONED = {
+    ("Antigravity", "gemini-helium"): "what Antigravity's model picker shows, as its user says on #559 (26 Dec 2026)",
+    ("OpenCode", "toptoolsai/Top-Tools-Ai-Pro"): "what OpenCode's model picker shows, as its user says on #559 "
+                                                 "(26 Dec 2026)",
+}
 # Addresses AI tools sign co-authored commits with.
 AI_MAIL = re.compile(r"<[^>]*(anthropic\.com|openai\.com|cursor\.(com|sh)|copilot|codeium|windsurf|"
                      r"antigravity|gemini|google-labs|devin|aider|cognition)[^>]*>", re.I)
@@ -54,6 +63,8 @@ def declaration_problem(text):
     if not m:
         return f"'{text}' is not `Harness (model)`, e.g. {EXAMPLE}"
     harness, model = m.group("harness").strip(), m.group("model").strip()
+    if (harness, model) in UNVERSIONED:
+        return None
     words = set(re.split(r"[\s._-]+", model.lower()))
     if not re.search(r"[a-z]", model, re.I) or not re.search(r"\d", model):
         return f"'{text}': the model '{model}' has no version; name the exact model, e.g. {EXAMPLE}"

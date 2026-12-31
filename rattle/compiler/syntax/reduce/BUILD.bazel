@@ -17,6 +17,7 @@ rattle_binary(
     ],
 )
 
+# The changes to whole items, statements and branches.
 sh_test(
     name = "reduce_test",
     size = "small",
@@ -31,6 +32,26 @@ sh_test(
         "tests/check.sh",
         "tests/expected.rt",
         "tests/long.rt",
+        ":reduce",
+    ],
+    tags = ["runs_program"],
+)
+
+# The smaller changes inside them.
+sh_test(
+    name = "inside_test",
+    size = "small",
+    srcs = ["tests/run.sh"],
+    args = [
+        "$(rootpath :reduce)",
+        "$(rootpath tests/inside.sh)",
+        "$(rootpath tests/inside.rt)",
+        "$(rootpath tests/inside_expected.rt)",
+    ],
+    data = [
+        "tests/inside.rt",
+        "tests/inside.sh",
+        "tests/inside_expected.rt",
         ":reduce",
     ],
     tags = ["runs_program"],

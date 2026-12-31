@@ -1,0 +1,56 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The three best scores, best first.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+ghost { from native.List use take };
+
+/// Puts `score` before the first smaller one and keeps the first three. A list that was sorted,
+/// best first, still is.
+#[total]
+pub fn enter(best: &mut Vec<u32>, score: u32)
+    ensures kept { best.new ≡ take 3 (specs.insert score best.old) }
+    ensures short { length best.new ≤ 3 }
+    ensures sorted { specs.Falling best.old → specs.Falling best.new }
+{
+    let mut place = 0;
+    while place < best.len() && best[place] >= score {
+        place += 1;
+    }
+    best.insert(place, score);
+    best.truncate(3);
+}
+
+#[unconfined]
+fn main() {
+    let mut best = Vec::new();
+    for score in [40, 70, 10, 90, 55] {
+        enter(&mut best, score);
+    }
+    for score in &best {
+        println!("{}", score);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enter;
+
+    #[test]
+    fn keeps_the_three_best() {
+        let mut best = Vec::new();
+        for score in [40, 70, 10, 90] {
+            enter(&mut best, score);
+        }
+        assert_eq!(best, vec![90, 70, 40]);
+    }
+
+    #[test]
+    fn takes_a_first_score() {
+        let mut best = Vec::new();
+        enter(&mut best, 5);
+        assert_eq!(best, vec![5]);
+    }
+}

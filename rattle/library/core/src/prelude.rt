@@ -24,13 +24,16 @@ pub use crate::{
     column, compile_error, concat, env, file, include_bytes, include_str, line, module_path, option_env, stringify,
 };
 pub use crate::{
-    assert, assert_eq, assert_ne, debug_assert, debug_assert_eq, debug_assert_ne, matches, panic, r#try,
+    assert, assert_eq, assert_ne, cfg_select, debug_assert, debug_assert_eq, debug_assert_ne, matches, panic, r#try,
     panic as todo, panic as unimplemented, panic as unreachable,
 };
 
 /// For code that imports the prelude by its name. Every crate has all of it already.
 pub mod v1 {
-    pub use super::{Clone, Copy, Default, Drop, Eq, Iterator, Option, Ord, PartialEq, PartialOrd, Result};
+    pub use super::{AsMut, AsRef, Clone, Copy, Default, DoubleEndedIterator, Drop, Eq, ExactSizeIterator, Extend};
+    pub use super::{Fn, FnMut, FnOnce, From, Into, IntoIterator, Iterator, Option, Ord, PartialEq};
+    pub use super::{PartialOrd, Result, Send, Sized, Sync, Unpin, align_of, align_of_val, drop, size_of, size_of_val};
+    pub use super::{Err, None, Ok, Some};
 }
 
 pub mod rust_2015 {
@@ -43,8 +46,10 @@ pub mod rust_2018 {
 
 pub mod rust_2021 {
     pub use super::v1::*;
+    pub use super::{FromIterator, TryFrom, TryInto};
 }
 
 pub mod rust_2024 {
-    pub use super::v1::*;
+    pub use super::rust_2021::*;
+    pub use super::{Future, IntoFuture};
 }

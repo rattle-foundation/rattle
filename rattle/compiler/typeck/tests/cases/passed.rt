@@ -1,0 +1,135 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Methods that Rust finds by an impl that can't apply here, so that a later step would find another one.
+
+#![dialect(Rust)]
+
+trait Shape { fn area(&self) -> u8; fn grow(&mut self) -> u8; }
+
+mod any_shape {
+    use super::Shape;
+
+    trait Wide { fn grow(&self) -> u8 { 1 } fn area(&mut self) -> u8 { 1 } }
+
+    impl<T: ?Sized + Shape> Wide for T {}
+
+    // UnsizedImpl
+    fn boxed(mut shape: Box<dyn Shape>) { shape.grow(); }
+    // UnsizedImpl
+    fn lent(shape: &mut dyn Shape) { shape.area(); }
+
+    fn by_path(shape: &mut dyn Shape) { Shape::area(shape); }
+}
+
+mod any_box {
+    use super::Shape;
+
+    trait Heavy { fn area(&self) -> u8 { 1 } }
+
+    impl<T: ?Sized> Heavy for Box<T> {}
+
+    // UnsizedImpl
+    fn boxed(shape: Box<dyn Shape>) { shape.area(); }
+
+    fn lent(shape: &dyn Shape) { shape.area(); }
+}
+
+mod passed_on {
+    use super::Shape;
+
+    impl<T: ?Sized + Shape> Shape for Box<T> {
+        fn area(&self) -> u8 { (**self).area() }
+
+        fn grow(&mut self) -> u8 { (**self).grow() }
+    }
+
+    trait Big: Shape {}
+
+    trait Loud { fn loud(&self) -> u8; }
+
+    impl Loud for str { fn loud(&self) -> u8 { 1 } }
+
+    impl<T: ?Sized + Loud> Loud for &T { fn loud(&self) -> u8 { (**self).loud() } }
+
+    fn boxed(mut shape: Box<dyn Shape>) -> u8 { shape.grow() + shape.area() }
+
+    fn required(shape: &mut Box<dyn Big>) -> u8 { shape.grow() + shape.area() }
+
+    fn text(text: &&str) -> u8 { text.loud() }
+}
+
+mod two_impls {
+    trait Kind {}
+
+    impl Kind for str {}
+
+    impl Kind for &str {}
+
+    impl Kind for &[u8] {}
+
+    trait Shown { fn show(&self) -> u8 { 1 } }
+
+    impl<T: ?Sized + Kind> Shown for T {}
+
+    // UnsizedImpl
+    fn text(text: &str) { text.show(); }
+
+    fn reference(text: &&str) { text.show(); }
+    // No `[u8]` is a `Kind`, so Rust takes the reference too.
+    fn bytes(bytes: &[u8]) { bytes.show(); }
+}
+
+mod slices {
+    trait Marked {}
+
+    impl Marked for [u8] {}
+
+    trait Turned { fn reverse(&self) -> u8 { 1 } fn sort(&self) -> u8 { 1 } }
+
+    impl<T: ?Sized + Marked> Turned for T {}
+
+    trait Printed { fn fill(&self) -> u8 { 1 } }
+
+    impl<T: ?Sized + std::fmt::Debug> Printed for T {}
+
+    // UnsizedImpl
+    fn bytes(mut bytes: Vec<u8>) { bytes.reverse(); }
+    // UnsizedImpl
+    fn array(mut bytes: [u8; 2]) { bytes.reverse(); }
+
+    fn numbers(mut numbers: Vec<i32>) { let () = numbers.reverse(); let () = numbers.sort(); }
+
+    fn printed(numbers: &mut Vec<i32>) -> u8 { numbers[..].fill() }
+}
+
+mod lacking {
+    trait Short { fn trim(&self) -> u8 { 1 } fn first(&self) -> u8 { 1 } }
+
+    impl<T: std::ops::Deref> Short for T {}
+
+    // UnsatisfiedBound
+    fn text(text: String) { text.trim(); }
+    // UnsatisfiedBound
+    fn list(list: Vec<u8>) { list.first(); }
+
+    fn boxed(text: Box<String>) -> u8 { text.trim() }
+
+    trait Whole { fn last(&self) -> u8 { 1 } }
+
+    impl<T: std::ops::Index<std::ops::RangeFull>> Whole for T {}
+
+    // LacksImpl
+    fn whole(list: Vec<u8>) { list.last(); }
+}
+
+mod own_methods {
+    trait Letters { fn make_ascii_lowercase(&self) -> u8 { 1 } }
+
+    impl Letters for &str {}
+
+    // LacksMethod
+    fn boxed(mut text: Box<str>) { text.make_ascii_lowercase(); }
+
+    fn reference(text: &str) -> u8 { text.make_ascii_lowercase() }
+}

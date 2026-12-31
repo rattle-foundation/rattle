@@ -1,0 +1,342 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for `Point::add` and `Point::double`. Each line of the code is one field operation; where a few lines
+-- make one of the paper's intermediate values, an identity of Identity.antt says so. The names `s1`, `s2`, ... are the
+-- paper's step numbers.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Point ⦃this_target : ThisTarget⦄ where
+
+from Rattle.p256point.crate.needs use
+    point-impl-Point-add-returns-clause-x-goal,
+    point-impl-Point-add-returns-clause-y-goal,
+    point-impl-Point-add-returns-clause-z-goal,
+    point-impl-Point-double-returns-clause-x-goal,
+    point-impl-Point-double-returns-clause-y-goal,
+    point-impl-Point-double-returns-clause-z-goal
+from Rattle.p256point.crate.contracts use point-B-value
+from Rattle.p256point.crate.proofs.Identity use
+    add-t-id, add-u-id, add-v-id, add-w-id, add-y-id, cross-id, double-t-id, double-u-id, double-v-id, double-w-id, double-x-id, double-z-id
+from Rattle.p256point.specs use
+    cross, curve_b, el, fadd, fmul, formula_t, formula_u, formula_v, formula_w, fsub, twice
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+pub point-impl-Point-add-returns-clause-x {𝓁} : point-impl-Point-add-returns-clause-x-goal {𝓁}
+point-impl-Point-add-returns-clause-x known =
+    let b-is : el (point-B-value {𝓁}).limbs ≡ curve_b = refl in
+    let e-s1 =
+      known.mul-t0.ensures.value ∙ (λ i. fmul ((el known.args.self.now.x.limbs)) ((el known.args.o.now.x.limbs))) in
+    let e-s2 =
+      known.mul-t1.ensures.value ∙ (λ i. fmul ((el known.args.self.now.y.limbs)) ((el known.args.o.now.y.limbs))) in
+    let e-s3 =
+      known.mul-t2.ensures.value ∙ (λ i. fmul ((el known.args.self.now.z.limbs)) ((el known.args.o.now.z.limbs))) in
+    let e-s4 =
+      known.add-t3.ensures.value ∙ (λ i. fadd ((el known.args.self.now.x.limbs)) ((el known.args.self.now.y.limbs))) in
+    let e-s5 =
+      known.add-t4.ensures.value ∙ (λ i. fadd ((el known.args.o.now.x.limbs)) ((el known.args.o.now.y.limbs))) in
+    let e-s6 =
+      known.mul-t3.ensures.value ∙ (λ i. fmul (e-s4 i) (e-s5 i)) in
+    let e-s7 =
+      known.add-t4-2.ensures.value ∙ (λ i. fadd (e-s1 i) (e-s2 i)) in
+    let e-s8 =
+      known.sub-t3.ensures.value ∙ (λ i. fsub (e-s6 i) (e-s7 i)) ∙ cross-id (el known.args.self.now.x.limbs) (el known.args.self.now.y.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.y.limbs) in
+    let e-s9 =
+      known.add-t4-3.ensures.value ∙ (λ i. fadd ((el known.args.self.now.y.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s10 =
+      known.add-x3.ensures.value ∙ (λ i. fadd ((el known.args.o.now.y.limbs)) ((el known.args.o.now.z.limbs))) in
+    let e-s11 =
+      known.mul-t4.ensures.value ∙ (λ i. fmul (e-s9 i) (e-s10 i)) in
+    let e-s12 =
+      known.add-x3-2.ensures.value ∙ (λ i. fadd (e-s2 i) (e-s3 i)) in
+    let e-s13 =
+      known.sub-t4.ensures.value ∙ (λ i. fsub (e-s11 i) (e-s12 i)) ∙ cross-id (el known.args.self.now.y.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.y.limbs) (el known.args.o.now.z.limbs) in
+    let e-s14 =
+      known.add-x3-3.ensures.value ∙ (λ i. fadd ((el known.args.self.now.x.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s15 =
+      known.add-y3.ensures.value ∙ (λ i. fadd ((el known.args.o.now.x.limbs)) ((el known.args.o.now.z.limbs))) in
+    let e-s16 =
+      known.mul-x3.ensures.value ∙ (λ i. fmul (e-s14 i) (e-s15 i)) in
+    let e-s17 =
+      known.add-y3-2.ensures.value ∙ (λ i. fadd (e-s1 i) (e-s3 i)) in
+    let e-s18 =
+      known.sub-y3.ensures.value ∙ (λ i. fsub (e-s16 i) (e-s17 i)) ∙ cross-id (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs) in
+    let e-s19 =
+      known.mul-z3.ensures.value ∙ (λ i. fmul (b-is i) (e-s3 i)) in
+    let e-s20 =
+      known.sub-x3.ensures.value ∙ (λ i. fsub (e-s18 i) (e-s19 i)) in
+    let e-s21 =
+      known.add-z3.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s20 i)) in
+    let e-s22 =
+      known.add-x3-4.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s21 i)) in
+    let e-s24 =
+      known.add-x3-5.ensures.value ∙ (λ i. fadd (e-s2 i) (e-s22 i)) ∙ add-u-id curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.o.now.y.limbs)) (cross (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs)) in
+    let e-s25 =
+      known.mul-y3.ensures.value ∙ (λ i. fmul (b-is i) (e-s18 i)) in
+    let e-s26 =
+      known.add-t1.ensures.value ∙ (λ i. fadd (e-s3 i) (e-s3 i)) in
+    let e-s27 =
+      known.add-t2.ensures.value ∙ (λ i. fadd (e-s26 i) (e-s3 i)) in
+    let e-s28 =
+      known.sub-y3-2.ensures.value ∙ (λ i. fsub (e-s25 i) (e-s27 i)) in
+    let e-s29 =
+      known.sub-y3-3.ensures.value ∙ (λ i. fsub (e-s28 i) (e-s1 i)) in
+    let e-s30 =
+      known.add-t1-2.ensures.value ∙ (λ i. fadd (e-s29 i) (e-s29 i)) in
+    let e-s31 =
+      known.add-y3-3.ensures.value ∙ (λ i. fadd (e-s30 i) (e-s29 i)) ∙ add-w-id curve_b (fmul (el known.args.self.now.x.limbs) (el known.args.o.now.x.limbs)) (cross (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs)) in
+    let e-s35 =
+      known.mul-t1-2.ensures.value ∙ (λ i. fmul (e-s13 i) (e-s31 i)) in
+    let e-s39 =
+      known.mul-x3-2.ensures.value ∙ (λ i. fmul (e-s8 i) (e-s24 i)) in
+    let e-s40 =
+      known.sub-x3-2.ensures.value ∙ (λ i. fsub (e-s39 i) (e-s35 i)) in
+    e-s40
+
+pub point-impl-Point-add-returns-clause-y {𝓁} : point-impl-Point-add-returns-clause-y-goal {𝓁}
+point-impl-Point-add-returns-clause-y known =
+    let b-is : el (point-B-value {𝓁}).limbs ≡ curve_b = refl in
+    let e-s1 =
+      known.mul-t0.ensures.value ∙ (λ i. fmul ((el known.args.self.now.x.limbs)) ((el known.args.o.now.x.limbs))) in
+    let e-s2 =
+      known.mul-t1.ensures.value ∙ (λ i. fmul ((el known.args.self.now.y.limbs)) ((el known.args.o.now.y.limbs))) in
+    let e-s3 =
+      known.mul-t2.ensures.value ∙ (λ i. fmul ((el known.args.self.now.z.limbs)) ((el known.args.o.now.z.limbs))) in
+    let e-s14 =
+      known.add-x3-3.ensures.value ∙ (λ i. fadd ((el known.args.self.now.x.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s15 =
+      known.add-y3.ensures.value ∙ (λ i. fadd ((el known.args.o.now.x.limbs)) ((el known.args.o.now.z.limbs))) in
+    let e-s16 =
+      known.mul-x3.ensures.value ∙ (λ i. fmul (e-s14 i) (e-s15 i)) in
+    let e-s17 =
+      known.add-y3-2.ensures.value ∙ (λ i. fadd (e-s1 i) (e-s3 i)) in
+    let e-s18 =
+      known.sub-y3.ensures.value ∙ (λ i. fsub (e-s16 i) (e-s17 i)) ∙ cross-id (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs) in
+    let e-s19 =
+      known.mul-z3.ensures.value ∙ (λ i. fmul (b-is i) (e-s3 i)) in
+    let e-s20 =
+      known.sub-x3.ensures.value ∙ (λ i. fsub (e-s18 i) (e-s19 i)) in
+    let e-s21 =
+      known.add-z3.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s20 i)) in
+    let e-s22 =
+      known.add-x3-4.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s21 i)) in
+    let e-s23 =
+      known.sub-z3.ensures.value ∙ (λ i. fsub (e-s2 i) (e-s22 i)) ∙ add-v-id curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.o.now.y.limbs)) (cross (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs)) in
+    let e-s24 =
+      known.add-x3-5.ensures.value ∙ (λ i. fadd (e-s2 i) (e-s22 i)) ∙ add-u-id curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.o.now.y.limbs)) (cross (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs)) in
+    let e-s25 =
+      known.mul-y3.ensures.value ∙ (λ i. fmul (b-is i) (e-s18 i)) in
+    let e-s26 =
+      known.add-t1.ensures.value ∙ (λ i. fadd (e-s3 i) (e-s3 i)) in
+    let e-s27 =
+      known.add-t2.ensures.value ∙ (λ i. fadd (e-s26 i) (e-s3 i)) in
+    let e-s28 =
+      known.sub-y3-2.ensures.value ∙ (λ i. fsub (e-s25 i) (e-s27 i)) in
+    let e-s29 =
+      known.sub-y3-3.ensures.value ∙ (λ i. fsub (e-s28 i) (e-s1 i)) in
+    let e-s30 =
+      known.add-t1-2.ensures.value ∙ (λ i. fadd (e-s29 i) (e-s29 i)) in
+    let e-s31 =
+      known.add-y3-3.ensures.value ∙ (λ i. fadd (e-s30 i) (e-s29 i)) ∙ add-w-id curve_b (fmul (el known.args.self.now.x.limbs) (el known.args.o.now.x.limbs)) (cross (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs)) in
+    let e-s32 =
+      known.add-t1-3.ensures.value ∙ (λ i. fadd (e-s1 i) (e-s1 i)) in
+    let e-s33 =
+      known.add-t0.ensures.value ∙ (λ i. fadd (e-s32 i) (e-s1 i)) in
+    let e-s34 =
+      known.sub-t0.ensures.value ∙ (λ i. fsub (e-s33 i) (e-s27 i)) ∙ add-t-id (fmul (el known.args.self.now.x.limbs) (el known.args.o.now.x.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs)) in
+    let e-s36 =
+      known.mul-t2-2.ensures.value ∙ (λ i. fmul (e-s34 i) (e-s31 i)) in
+    let e-s37 =
+      known.mul-y3-2.ensures.value ∙ (λ i. fmul (e-s24 i) (e-s23 i)) in
+    let e-s38 =
+      known.add-y3-4.ensures.value ∙ (λ i. fadd (e-s37 i) (e-s36 i)) ∙ add-y-id (formula_u curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.o.now.y.limbs)) (cross (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs))) (formula_v curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.o.now.y.limbs)) (cross (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs))) (formula_t (fmul (el known.args.self.now.x.limbs) (el known.args.o.now.x.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs))) (formula_w curve_b (fmul (el known.args.self.now.x.limbs) (el known.args.o.now.x.limbs)) (cross (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs))) in
+    e-s38
+
+pub point-impl-Point-add-returns-clause-z {𝓁} : point-impl-Point-add-returns-clause-z-goal {𝓁}
+point-impl-Point-add-returns-clause-z known =
+    let b-is : el (point-B-value {𝓁}).limbs ≡ curve_b = refl in
+    let e-s1 =
+      known.mul-t0.ensures.value ∙ (λ i. fmul ((el known.args.self.now.x.limbs)) ((el known.args.o.now.x.limbs))) in
+    let e-s2 =
+      known.mul-t1.ensures.value ∙ (λ i. fmul ((el known.args.self.now.y.limbs)) ((el known.args.o.now.y.limbs))) in
+    let e-s3 =
+      known.mul-t2.ensures.value ∙ (λ i. fmul ((el known.args.self.now.z.limbs)) ((el known.args.o.now.z.limbs))) in
+    let e-s4 =
+      known.add-t3.ensures.value ∙ (λ i. fadd ((el known.args.self.now.x.limbs)) ((el known.args.self.now.y.limbs))) in
+    let e-s5 =
+      known.add-t4.ensures.value ∙ (λ i. fadd ((el known.args.o.now.x.limbs)) ((el known.args.o.now.y.limbs))) in
+    let e-s6 =
+      known.mul-t3.ensures.value ∙ (λ i. fmul (e-s4 i) (e-s5 i)) in
+    let e-s7 =
+      known.add-t4-2.ensures.value ∙ (λ i. fadd (e-s1 i) (e-s2 i)) in
+    let e-s8 =
+      known.sub-t3.ensures.value ∙ (λ i. fsub (e-s6 i) (e-s7 i)) ∙ cross-id (el known.args.self.now.x.limbs) (el known.args.self.now.y.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.y.limbs) in
+    let e-s9 =
+      known.add-t4-3.ensures.value ∙ (λ i. fadd ((el known.args.self.now.y.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s10 =
+      known.add-x3.ensures.value ∙ (λ i. fadd ((el known.args.o.now.y.limbs)) ((el known.args.o.now.z.limbs))) in
+    let e-s11 =
+      known.mul-t4.ensures.value ∙ (λ i. fmul (e-s9 i) (e-s10 i)) in
+    let e-s12 =
+      known.add-x3-2.ensures.value ∙ (λ i. fadd (e-s2 i) (e-s3 i)) in
+    let e-s13 =
+      known.sub-t4.ensures.value ∙ (λ i. fsub (e-s11 i) (e-s12 i)) ∙ cross-id (el known.args.self.now.y.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.y.limbs) (el known.args.o.now.z.limbs) in
+    let e-s14 =
+      known.add-x3-3.ensures.value ∙ (λ i. fadd ((el known.args.self.now.x.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s15 =
+      known.add-y3.ensures.value ∙ (λ i. fadd ((el known.args.o.now.x.limbs)) ((el known.args.o.now.z.limbs))) in
+    let e-s16 =
+      known.mul-x3.ensures.value ∙ (λ i. fmul (e-s14 i) (e-s15 i)) in
+    let e-s17 =
+      known.add-y3-2.ensures.value ∙ (λ i. fadd (e-s1 i) (e-s3 i)) in
+    let e-s18 =
+      known.sub-y3.ensures.value ∙ (λ i. fsub (e-s16 i) (e-s17 i)) ∙ cross-id (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs) in
+    let e-s19 =
+      known.mul-z3.ensures.value ∙ (λ i. fmul (b-is i) (e-s3 i)) in
+    let e-s20 =
+      known.sub-x3.ensures.value ∙ (λ i. fsub (e-s18 i) (e-s19 i)) in
+    let e-s21 =
+      known.add-z3.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s20 i)) in
+    let e-s22 =
+      known.add-x3-4.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s21 i)) in
+    let e-s23 =
+      known.sub-z3.ensures.value ∙ (λ i. fsub (e-s2 i) (e-s22 i)) ∙ add-v-id curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.o.now.y.limbs)) (cross (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs) (el known.args.o.now.x.limbs) (el known.args.o.now.z.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs)) in
+    let e-s26 =
+      known.add-t1.ensures.value ∙ (λ i. fadd (e-s3 i) (e-s3 i)) in
+    let e-s27 =
+      known.add-t2.ensures.value ∙ (λ i. fadd (e-s26 i) (e-s3 i)) in
+    let e-s32 =
+      known.add-t1-3.ensures.value ∙ (λ i. fadd (e-s1 i) (e-s1 i)) in
+    let e-s33 =
+      known.add-t0.ensures.value ∙ (λ i. fadd (e-s32 i) (e-s1 i)) in
+    let e-s34 =
+      known.sub-t0.ensures.value ∙ (λ i. fsub (e-s33 i) (e-s27 i)) ∙ add-t-id (fmul (el known.args.self.now.x.limbs) (el known.args.o.now.x.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.o.now.z.limbs)) in
+    let e-s41 =
+      known.mul-z3-2.ensures.value ∙ (λ i. fmul (e-s13 i) (e-s23 i)) in
+    let e-s42 =
+      known.mul-t1-3.ensures.value ∙ (λ i. fmul (e-s8 i) (e-s34 i)) in
+    let e-s43 =
+      known.add-z3-2.ensures.value ∙ (λ i. fadd (e-s41 i) (e-s42 i)) in
+    e-s43
+
+pub point-impl-Point-double-returns-clause-x {𝓁} : point-impl-Point-double-returns-clause-x-goal {𝓁}
+point-impl-Point-double-returns-clause-x known =
+    let b-is : el (point-B-value {𝓁}).limbs ≡ curve_b = refl in
+    let e-s1 =
+      known.mul-t0.ensures.value ∙ (λ i. fmul ((el known.args.self.now.x.limbs)) ((el known.args.self.now.x.limbs))) in
+    let e-s2 =
+      known.mul-t1.ensures.value ∙ (λ i. fmul ((el known.args.self.now.y.limbs)) ((el known.args.self.now.y.limbs))) in
+    let e-s3 =
+      known.mul-t2.ensures.value ∙ (λ i. fmul ((el known.args.self.now.z.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s4 =
+      known.mul-t3.ensures.value ∙ (λ i. fmul ((el known.args.self.now.x.limbs)) ((el known.args.self.now.y.limbs))) in
+    let e-s5 =
+      known.add-t3.ensures.value ∙ (λ i. fadd (e-s4 i) (e-s4 i)) in
+    let e-s6 =
+      known.mul-z3.ensures.value ∙ (λ i. fmul ((el known.args.self.now.x.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s7 =
+      known.add-z3.ensures.value ∙ (λ i. fadd (e-s6 i) (e-s6 i)) in
+    let e-s8 =
+      known.mul-y3.ensures.value ∙ (λ i. fmul (b-is i) (e-s3 i)) in
+    let e-s9 =
+      known.sub-y3.ensures.value ∙ (λ i. fsub (e-s8 i) (e-s7 i)) in
+    let e-s10 =
+      known.add-x3.ensures.value ∙ (λ i. fadd (e-s9 i) (e-s9 i)) in
+    let e-s11 =
+      known.add-y3.ensures.value ∙ (λ i. fadd (e-s10 i) (e-s9 i)) in
+    let e-s12 =
+      known.sub-x3.ensures.value ∙ (λ i. fsub (e-s2 i) (e-s11 i)) ∙ double-u-id curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.self.now.y.limbs)) (twice (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs))) (fmul (el known.args.self.now.z.limbs) (el known.args.self.now.z.limbs)) in
+    let e-s15 =
+      known.mul-x3.ensures.value ∙ (λ i. fmul (e-s12 i) (e-s5 i)) ∙ double-x-id (formula_u curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.self.now.y.limbs)) (twice (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs))) (fmul (el known.args.self.now.z.limbs) (el known.args.self.now.z.limbs))) (fadd (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.y.limbs)) (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.y.limbs))) in
+    let e-s16 =
+      known.add-t3-2.ensures.value ∙ (λ i. fadd (e-s3 i) (e-s3 i)) in
+    let e-s17 =
+      known.add-t2.ensures.value ∙ (λ i. fadd (e-s3 i) (e-s16 i)) in
+    let e-s18 =
+      known.mul-z3-2.ensures.value ∙ (λ i. fmul (b-is i) (e-s7 i)) in
+    let e-s19 =
+      known.sub-z3.ensures.value ∙ (λ i. fsub (e-s18 i) (e-s17 i)) in
+    let e-s20 =
+      known.sub-z3-2.ensures.value ∙ (λ i. fsub (e-s19 i) (e-s1 i)) in
+    let e-s21 =
+      known.add-t3-3.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s20 i)) in
+    let e-s22 =
+      known.add-z3-2.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s21 i)) ∙ double-w-id curve_b (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.x.limbs)) (twice (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs))) (fmul (el known.args.self.now.z.limbs) (el known.args.self.now.z.limbs)) in
+    let e-s28 =
+      known.mul-t0-3.ensures.value ∙ (λ i. fmul ((el known.args.self.now.y.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s29 =
+      known.add-t0-2.ensures.value ∙ (λ i. fadd (e-s28 i) (e-s28 i)) in
+    let e-s30 =
+      known.mul-z3-3.ensures.value ∙ (λ i. fmul (e-s29 i) (e-s22 i)) in
+    let e-s31 =
+      known.sub-x3-2.ensures.value ∙ (λ i. fsub (e-s15 i) (e-s30 i)) in
+    e-s31
+
+pub point-impl-Point-double-returns-clause-y {𝓁} : point-impl-Point-double-returns-clause-y-goal {𝓁}
+point-impl-Point-double-returns-clause-y known =
+    let b-is : el (point-B-value {𝓁}).limbs ≡ curve_b = refl in
+    let e-s1 =
+      known.mul-t0.ensures.value ∙ (λ i. fmul ((el known.args.self.now.x.limbs)) ((el known.args.self.now.x.limbs))) in
+    let e-s2 =
+      known.mul-t1.ensures.value ∙ (λ i. fmul ((el known.args.self.now.y.limbs)) ((el known.args.self.now.y.limbs))) in
+    let e-s3 =
+      known.mul-t2.ensures.value ∙ (λ i. fmul ((el known.args.self.now.z.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s6 =
+      known.mul-z3.ensures.value ∙ (λ i. fmul ((el known.args.self.now.x.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s7 =
+      known.add-z3.ensures.value ∙ (λ i. fadd (e-s6 i) (e-s6 i)) in
+    let e-s8 =
+      known.mul-y3.ensures.value ∙ (λ i. fmul (b-is i) (e-s3 i)) in
+    let e-s9 =
+      known.sub-y3.ensures.value ∙ (λ i. fsub (e-s8 i) (e-s7 i)) in
+    let e-s10 =
+      known.add-x3.ensures.value ∙ (λ i. fadd (e-s9 i) (e-s9 i)) in
+    let e-s11 =
+      known.add-y3.ensures.value ∙ (λ i. fadd (e-s10 i) (e-s9 i)) in
+    let e-s12 =
+      known.sub-x3.ensures.value ∙ (λ i. fsub (e-s2 i) (e-s11 i)) ∙ double-u-id curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.self.now.y.limbs)) (twice (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs))) (fmul (el known.args.self.now.z.limbs) (el known.args.self.now.z.limbs)) in
+    let e-s13 =
+      known.add-y3-2.ensures.value ∙ (λ i. fadd (e-s2 i) (e-s11 i)) ∙ double-v-id curve_b (fmul (el known.args.self.now.y.limbs) (el known.args.self.now.y.limbs)) (twice (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs))) (fmul (el known.args.self.now.z.limbs) (el known.args.self.now.z.limbs)) in
+    let e-s14 =
+      known.mul-y3-2.ensures.value ∙ (λ i. fmul (e-s12 i) (e-s13 i)) in
+    let e-s16 =
+      known.add-t3-2.ensures.value ∙ (λ i. fadd (e-s3 i) (e-s3 i)) in
+    let e-s17 =
+      known.add-t2.ensures.value ∙ (λ i. fadd (e-s3 i) (e-s16 i)) in
+    let e-s18 =
+      known.mul-z3-2.ensures.value ∙ (λ i. fmul (b-is i) (e-s7 i)) in
+    let e-s19 =
+      known.sub-z3.ensures.value ∙ (λ i. fsub (e-s18 i) (e-s17 i)) in
+    let e-s20 =
+      known.sub-z3-2.ensures.value ∙ (λ i. fsub (e-s19 i) (e-s1 i)) in
+    let e-s21 =
+      known.add-t3-3.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s20 i)) in
+    let e-s22 =
+      known.add-z3-2.ensures.value ∙ (λ i. fadd (e-s20 i) (e-s21 i)) ∙ double-w-id curve_b (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.x.limbs)) (twice (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.z.limbs))) (fmul (el known.args.self.now.z.limbs) (el known.args.self.now.z.limbs)) in
+    let e-s23 =
+      known.add-t3-4.ensures.value ∙ (λ i. fadd (e-s1 i) (e-s1 i)) in
+    let e-s24 =
+      known.add-t0.ensures.value ∙ (λ i. fadd (e-s23 i) (e-s1 i)) in
+    let e-s25 =
+      known.sub-t0.ensures.value ∙ (λ i. fsub (e-s24 i) (e-s17 i)) ∙ double-t-id (fmul (el known.args.self.now.x.limbs) (el known.args.self.now.x.limbs)) (fmul (el known.args.self.now.z.limbs) (el known.args.self.now.z.limbs)) in
+    let e-s26 =
+      known.mul-t0-2.ensures.value ∙ (λ i. fmul (e-s25 i) (e-s22 i)) in
+    let e-s27 =
+      known.add-y3-3.ensures.value ∙ (λ i. fadd (e-s14 i) (e-s26 i)) in
+    e-s27
+
+pub point-impl-Point-double-returns-clause-z {𝓁} : point-impl-Point-double-returns-clause-z-goal {𝓁}
+point-impl-Point-double-returns-clause-z known =
+    let e-s2 =
+      known.mul-t1.ensures.value ∙ (λ i. fmul ((el known.args.self.now.y.limbs)) ((el known.args.self.now.y.limbs))) in
+    let e-s28 =
+      known.mul-t0-3.ensures.value ∙ (λ i. fmul ((el known.args.self.now.y.limbs)) ((el known.args.self.now.z.limbs))) in
+    let e-s29 =
+      known.add-t0-2.ensures.value ∙ (λ i. fadd (e-s28 i) (e-s28 i)) in
+    let e-s32 =
+      known.mul-z3-4.ensures.value ∙ (λ i. fmul (e-s29 i) (e-s2 i)) in
+    let e-s33 =
+      known.add-z3-3.ensures.value ∙ (λ i. fadd (e-s32 i) (e-s32 i)) in
+    let e-s34 =
+      known.add-z3-4.ensures.value ∙ (λ i. fadd (e-s33 i) (e-s33 i)) ∙ double-z-id (fmul (el known.args.self.now.y.limbs) (el known.args.self.now.y.limbs)) (fmul (el known.args.self.now.y.limbs) (el known.args.self.now.z.limbs)) in
+    e-s34

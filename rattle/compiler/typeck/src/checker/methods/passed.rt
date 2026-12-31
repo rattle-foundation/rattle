@@ -1,0 +1,272 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What Rust calls, or may call, at a step that a lookup has passed, and this compiler can't.
+//!
+//! A later step would find another method, so such a call is refused.
+
+ghost { from Rattle.typeck.specs.Ids use Grows, HasMethod, HasTrait, HasTy, error_needs };
+ghost { from RattleLemmas.Options use IfSome };
+ghost { from RattleLemmas.Quantifiers use All };
+
+use crate::Error;
+use crate::checker::Checker;
+use base::ItemId;
+use resolve::Method;
+use traits::{Covers, Implements, Pretense};
+use types::{Access, Head, ItemKind, Items, Owner, Receiver, Ty};
+
+#[derive(Clone, Copy)]
+pub(in crate::checker) struct Passed {
+    /// The library's type of this name has the method only in Rust.
+    owner: Option<&'static str>,
+    /// One comes from an impl that needs another, which the library lacks.
+    needs_lacking: bool,
+    /// One comes from an impl whose parameter would have no size.
+    needs_unsized: bool,
+    /// One comes from an impl for the pointer that does more than pass the call on.
+    needs_pointer_impl: bool,
+    /// So does this trait's, but a later step finds the method that it calls in turn, or the same one at a pointer.
+    found_later: Option<ItemId>,
+    /// So does this trait's, at a reference to the pointer that has this access. Only there does a
+    /// later step run the same impl.
+    at_pointer: Option<(ItemId, Access)>,
+}
+
+impl Passed {
+    pub(in crate::checker) fn nothing() -> Self {
+        Passed {
+            owner: None,
+            needs_lacking: false,
+            needs_unsized: false,
+            needs_pointer_impl: false,
+            found_later: None,
+            at_pointer: None,
+        }
+    }
+
+    pub(super) fn note_owner(&mut self, owner: &'static str) {
+        self.owner = Some(owner);
+    }
+
+    /// Whether a step has passed something that Rust may call.
+    pub(super) fn has_any(self) -> bool {
+        self.owner.is_some()
+            || self.needs_lacking
+            || self.needs_unsized
+            || self.needs_pointer_impl
+            || self.found_later.is_some()
+            || self.at_pointer.is_some()
+    }
+
+    /// Refuses whatever method of the program's a later step finds.
+    pub(super) fn note_no_other(&mut self) {
+        // A method of the library's own that was passed refuses it already, and says which one that
+        // is.
+        if self.owner.is_none() {
+            self.needs_unsized = true;
+        }
+    }
+
+    fn note_unsized_impl(&mut self, trait_id: ItemId, is_found_later: bool) {
+        if is_found_later {
+            self.found_later = self.found_later.or(Some(trait_id));
+        } else {
+            self.needs_unsized = true;
+        }
+    }
+
+    /// Why a call can't be to the method that was found.
+    pub(super) fn refuses(self, items: &Items, found: Method, at: Head) -> Option<Error>
+        ensures { IfSome result (λ it. error_needs it ≡ 0) }
+    {
+        if self.needs_lacking {
+            return Some(Error::LacksImpl);
+        }
+        if self.needs_pointer_impl {
+            return Some(Error::PointerImpl);
+        }
+        if self.needs_unsized
+            || (self.found_later.is_some() && self.found_later != trait_of(items, found))
+        {
+            return Some(Error::UnsizedImpl);
+        }
+        if let Some((trait_id, access)) = self.at_pointer
+            && (trait_of(items, found) != Some(trait_id) || at != Head::Reference(access))
+        {
+            return Some(Error::UnsizedImpl);
+        }
+        match self.owner {
+            // The library may have that method in another place, such as a slice's.
+            Some(owner) if !found.item.is_in_library() => Some(Error::LacksMethod(owner)),
+            _ => None,
+        }
+    }
+}
+
+impl<'src> Checker<'src> {
+    /// Notes a trait's method that Rust may find for this type, by an impl that doesn't fit in Rattle.
+    pub(super) fn note_passed_impl(&mut self, method: Method, trait_id: ItemId, self_ty: Ty)
+        requires { HasTrait self.old.cx trait_id × HasTy self.old.cx self_ty }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        if !self.cx.settings().loose_comparisons {
+            return;
+        }
+        if method.item.is_in_library() {
+            // Rust has `AsMut<str>` on a `String`, and there is no `&mut str` here.
+            if method.item.name() == "as_mut" && self.is_string(self_ty) {
+                self.lookup_passed.note_owner("String");
+            }
+            return;
+        }
+        if !self
+            .cx
+            .may_implement(Pretense::RustImpls, trait_id, self_ty)
+        {
+            return;
+        }
+        if self
+            .cx
+            .may_implement(Pretense::UnsizedArguments, trait_id, self_ty)
+        {
+            if self.cx.passes_calls_on(trait_id, self_ty) {
+                if self
+                    .cx
+                    .runs_the_same(trait_id, self_ty, method.item.name())
+                {
+                    self.lookup_passed.note_unsized_impl(trait_id, true);
+                } else {
+                    self.lookup_passed.needs_pointer_impl = true;
+                }
+            } else if self.is_used_at_reference(trait_id, self_ty)
+                && let Some(access) = self.pointer_access(self_ty)
+            {
+                let passed = self.lookup_passed.at_pointer;
+                self.lookup_passed.at_pointer = passed.or(Some((trait_id, access)));
+            } else {
+                self.lookup_passed.note_unsized_impl(trait_id, false);
+            }
+        } else {
+            self.lookup_passed.needs_lacking = true;
+        }
+    }
+
+    /// How a reference has what it points to, also a wide one or one that is a struct here, such as
+    /// a `&Path`.
+    fn pointer_access(&self, ty: Ty) -> Option<Access>
+        requires { HasTy self.now.cx ty }
+    {
+        match self.cx.head(ty) {
+            Head::Reference(access) => Some(access),
+            _ => match self.wide_access(ty) {
+                Some(access) => Some(access),
+                None if self.points_to_unsized(ty) => Some(Access::Shared),
+                None => None,
+            },
+        }
+    }
+
+    fn is_string(&self, ty: Ty) -> bool
+        requires { HasTy self.now.cx ty }
+    {
+        match self.cx.head(ty) {
+            Head::Named(id) => match self.cx.items().find(id) {
+                Some(item) => item.is_in_library() && item.name() == "String",
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether the impl of a trait that Rust uses for a wide pointer is used at a reference to that one here.
+    fn is_used_at_reference(&mut self, trait_id: ItemId, pointer: Ty) -> bool
+        requires { HasTrait self.old.cx trait_id × HasTy self.old.cx pointer }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        let access = match self.wide_access(pointer) {
+            Some(access) => access,
+            None if self.points_to_unsized(pointer) => Access::Shared,
+            None => return false,
+        };
+        let lent = self.cx.reference(access, pointer);
+        self.cx.probe(trait_id, lent) != Implements::No
+    }
+
+    /// Notes the methods of the program's traits that Rust may find at what a wide pointer points to, by an
+    /// impl for any `T: ?Sized`.
+    pub(super) fn note_unsized_impls(&mut self, pointer: Ty, in_scope: &[Method<'src>])
+        requires { HasTy self.old.cx pointer × All (HasMethod self.old.cx) in_scope.now }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        for &method in in_scope {
+            if !method.item.is_in_library() {
+                self.note_unsized_impl_of(method, pointer);
+            }
+        }
+    }
+
+    fn note_unsized_impl_of(&mut self, method: Method, pointer: Ty)
+        requires { HasMethod self.old.cx method × HasTy self.old.cx pointer }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        let (Owner::Trait(trait_id, _) | Owner::Final(trait_id)) = method.signature.owner() else {
+            return;
+        };
+        let is_found_later = match self.covers_target(method, pointer) {
+            Covers::No => return,
+            Covers::AsPointer => {
+                let shared = self.as_shared(pointer);
+                let stand_in = match (method.signature.receiver(), self.wide_access(pointer)) {
+                    (Some(Receiver::Value), Some(access)) => self.cx.reference(access, shared),
+                    _ => shared,
+                };
+                if self.cx.probe(trait_id, stand_in) == Implements::No {
+                    return;
+                }
+                true
+            }
+            // The pointer may have an impl of its own.
+            Covers::Perhaps => !self.cx.has_written_impl(trait_id, self.cx.head(pointer)),
+            Covers::Otherwise => false,
+        };
+        self.lookup_passed
+            .note_unsized_impl(trait_id, is_found_later);
+    }
+
+    /// Whether Rust finds a trait's method at the borrow of what a wide pointer points to, by an impl for any
+    /// `T: ?Sized` or for a reference to one.
+    pub(super) fn covers_target(&mut self, method: Method, pointer: Ty) -> Covers
+        requires { HasMethod self.old.cx method × HasTy self.old.cx pointer }
+        ensures { Grows self.old.cx self.new.cx }
+    {
+        let (Some(access), Some(trait_id)) = (
+            self.wide_access(pointer),
+            method.signature.owner().enclosing_trait(),
+        ) else {
+            return Covers::No;
+        };
+        let lent = match method.signature.receiver() {
+            Some(Receiver::Reference(taken)) if taken == access => None,
+            Some(Receiver::Value) => Some(access),
+            _ => return Covers::No,
+        };
+        let shared = self.as_shared(pointer);
+        self.cx.covers_target(trait_id, shared, lent)
+    }
+}
+
+/// The trait that a method is written in, or that its impl is of.
+fn trait_of(items: &Items, method: Method) -> Option<ItemId> {
+    let owner = method.signature.owner();
+    if let Owner::Impl(id) = owner
+        && let ItemKind::Impl(it) = items.find(id)?.kind()
+        && it.unsized_trait().is_some()
+    {
+        return it.unsized_trait();
+    }
+    match owner {
+        Owner::Impl(id) => items.implemented_by(id),
+        _ => owner.enclosing_trait(),
+    }
+}

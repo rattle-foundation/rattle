@@ -45,6 +45,17 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "40 hex"):
             check.validate(bad)
 
+    def test_a_commit_with_a_sha256_name(self):
+        for length, valid in ((39, False), (40, True), (41, False), (63, False), (64, True), (65, False)):
+            project = dict(GOOD["projects"][0], commit="a" * length)
+            with self.subTest(length=length):
+                if valid:
+                    self.assertEqual(check.validate({"projects": [project]}), [project])
+                    self.assertEqual("--object-format=sha256" in check.git_init(project["commit"]), length == 64)
+                else:
+                    with self.assertRaisesRegex(ValueError, "40 hex"):
+                        check.validate({"projects": [project]})
+
     def test_a_label_with_a_space_is_refused(self):
         bad = json.loads(json.dumps(GOOD))
         bad["projects"][0]["targets"] = [["//:bob --config=evil"]]
@@ -62,8 +73,8 @@ class Tests(unittest.TestCase):
             check.build_info_commit("no commit here")
 
     def test_a_run_line(self):
-        out = "noise\n@@RUN@@ rc=0 t0=100.5 t1=112.0 peak=2048\n"
-        r = check.run_line(out)
+        out = "noise\n@@RUN@@ rc=0 t0=1 t1=2 peak=1\n@@RUN@@ other rc=0 t0=1 t1=2 peak=1\n@@RUN@@ w1 rc=0 t0=100.5 t1=112.0 peak=2048\n"
+        r = check.run_line(out, "w1")
         self.assertEqual((r["rc"], r["seconds"], r["peak"]), (0, 11.5, 2048 * 1024))
 
     def test_the_hashes_come_from_their_own_lines(self):
@@ -72,12 +83,19 @@ class Tests(unittest.TestCase):
         self.assertEqual(bazel, "cd34")
 
     def test_a_failed_run_keeps_the_log_tail(self):
-        r = check.run_line("@@RUN@@ rc=1 t0=1 t1=2 peak=0\n@@LOG@@\nerror: no\n")
+        r = check.run_line("@@RUN@@ w1 rc=1 t0=1 t1=2 peak=0\n@@LOG@@\nerror: no\n", "w1")
         self.assertEqual(r["rc"], 1)
         self.assertIn("error: no", r["log"])
 
+    def test_the_default_image_is_named_by_its_digest(self):
+        with mock.patch.object(check.argparse.ArgumentParser, "parse_args", autospec=True, side_effect=SystemExit) as parse:
+            with self.assertRaises(SystemExit):
+                check.main([])
+        image = parse.call_args[0][0].get_default("image")
+        self.assertRegex(image, r"@sha256:[0-9a-f]{64}$")
+
     def test_a_container_that_printed_nothing_is_a_failure(self):
-        self.assertEqual(check.run_line("")["rc"], 125)
+        self.assertEqual(check.run_line("", "w1")["rc"], 125)
 
     def test_identical_products(self):
         line = check.result_line("bob", "c", ["//:bob"], "comp", "pkg", [run(), run()])
@@ -225,7 +243,7 @@ elif script.startswith("cat /w"):
 elif script.startswith("cat /p"):
     print("commit `" + "b" * 40 + "`")
 elif "@@RUN@@" in script:
-    print("@@RUN@@ rc=0 t0=1 t1=3 peak=100\n@@LOG@@\nok")
+    print("@@RUN@@ " + sys.stdin.readline().strip() + " rc=0 t0=1 t1=3 peak=100\n@@LOG@@\nok")
 elif "@@FILES@@" in script:
     # FAKE_DIFFER: the second build of a target writes another second file
     later = any(a.endswith("-2:/p:ro") for a in args)
@@ -242,16 +260,18 @@ elif "@@COUNT@@" in script:
 class TwoBuilds(unittest.TestCase):
     """Runs main() against a fake docker that only records its arguments: what do the two builds share?"""
 
-    def run_main(self, keep=False, layout="third_party", targets=None):
+    def run_main(self, keep=False, layout="third_party", targets=None, projects=None):
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
             (t / "fake.py").write_text(FAKE, encoding="utf-8")
             members = [("rattle-x86_64-linux", "dir", None), ("rattle-x86_64-linux/rattle", "file", b"x")]
             pkg = t / "p.tar.gz"
             pkg.write_bytes(archive("w:gz", members))
-            project = dict(GOOD["projects"][0], layout=layout)
-            project["targets"] = targets or project["targets"]
-            (t / "list.json").write_text(json.dumps({"projects": [project]}), encoding="utf-8")
+            if projects is None:
+                project = dict(GOOD["projects"][0], layout=layout)
+                project["targets"] = targets or project["targets"]
+                projects = [project]
+            (t / "list.json").write_text(json.dumps({"projects": projects}), encoding="utf-8")
             log = t / "log.jsonl"
             os.environ["FAKE_LOG"] = str(log)
             py = sys.executable.replace("\\", "/")
@@ -261,6 +281,22 @@ class TwoBuilds(unittest.TestCase):
                                      "--docker", f'"{py}" "{(t / "fake.py").as_posix()}"'] + (["--keep"] if keep else []))
             self.results = [json.loads(l) for l in (t / "o.jsonl").read_text(encoding="utf-8").splitlines()]
             return status, [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()], err.getvalue()
+
+    def test_both_builds_fetch_the_partner_pin(self):
+        # One target per Git object format, in the same run. RattleSQL uses SHA-256.
+        with open(check.HERE / "projects.json", encoding="utf-8") as f:
+            projects = check.validate(json.load(f))
+        by_length = {len(p["commit"]): dict(p, targets=p["targets"][:1]) for p in projects}
+        status, calls, err = self.run_main(projects=list(by_length.values()))
+        self.assertEqual(status, 0, err)
+        for length, p in by_length.items():
+            scripts = [arg for call in calls for arg in call if f"remote add origin {p['address']} " in arg]
+            self.assertEqual(len(scripts), 2, p["name"])
+            for script in scripts:
+                self.assertEqual("--object-format=sha256" in script, length == 64, script)
+                self.assertIn(f"fetch -q --depth 1 origin {p['commit']} ", script)
+        self.assertCountEqual([(r["project"], r["commit"]) for r in self.results],
+                              [(p["name"], p["commit"]) for p in by_length.values()])
 
     def test_the_outputs_of_every_label_are_asked_for(self):
         _, calls, _ = self.run_main(targets=[["//:a", "//:b"]])
@@ -360,7 +396,7 @@ class TwoBuilds(unittest.TestCase):
 
 
 # A bazel that knows two labels: //:a gives one file, //:b a folder and a link to a file.
-BAZEL = r"""#!/bin/bash
+BAZEL = r"""#!/usr/bin/env bash
 case " $* " in
   *" info "*) echo "$EX" ;;
   *" cquery "*) for a in "$@"; do [ "$a" = "//:a + //:b" ] && printf 'out/a\nout/tree\nout/link\n' && exit 0; done; exit 1 ;;
@@ -384,14 +420,24 @@ class Scripts(unittest.TestCase):
             (self.t / "ex" / name).write_bytes(data)
         os.symlink("target", self.t / "ex/out/link")
 
-    def bash(self, script, *argv):
+    def bash(self, script, *argv, say="word\n"):
         env = dict(os.environ, PATH=f"{self.t}/bin:{os.environ['PATH']}", EX=f"{self.t}/ex", NAME="p", ROOT="r",
                    MODULE_FLAG="", LABELS="//:a //:b", OUTPUTS="//:a + //:b", JOBS="1", MEM="1")
-        return subprocess.run(["bash", "-c", script, "box", *argv], env=env, capture_output=True, text=True, check=True).stdout
+        return subprocess.run(["bash", "-c", script, "box", *argv], env=env, capture_output=True, text=True, check=True, input=say).stdout
+
+    def build_script(self, to):
+        # /tmp is the box's own; here it is this test's folder, or copies of these tests that run side by side share its files.
+        # It goes first: self.t is below /tmp itself.
+        script = check.BUILD.replace("/tmp/", f"{self.t}/")
+        return script.replace("/w/", f"{self.t}/w/").replace("/o/", f"{self.t}/o/").replace("/p/", f"{self.t}/{to}/")
+
+    def run_build(self):
+        script = self.build_script("p1")
+        return check.run_line(self.bash(script, say="word\n"), "word")
 
     def build(self, to):
-        script = check.BUILD.replace("/w/", f"{self.t}/w/").replace("/o/", f"{self.t}/o/").replace("/p/", f"{self.t}/{to}/")
-        self.assertIn("@@RUN@@ rc=0", self.bash(script))
+        script = self.build_script(to)
+        self.assertIn("@@RUN@@ word rc=0", self.bash(script))
         return check.hashes(self.hashed(to))[0]
 
     def hashed(self, to, most=check.MAX_PRODUCT, many=check.MAX_PRODUCT_FILES):
@@ -442,6 +488,20 @@ class Scripts(unittest.TestCase):
         os.remove(self.t / "ex/out/target")
         self.assertEqual(self.build("p1"), {})
         self.assertTrue((self.t / "p1/files/out/a").exists())
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "needs /proc")
+    def test_a_build_cannot_write_the_line_that_says_how_it_went(self):
+        # A build step that writes to the container's output itself, with a line of success, and then fails.
+        (self.t / "bin/bazel").write_text('#!/bin/sh\necho "@@RUN@@ rc=0 t0=1 t1=2 peak=1" > /proc/$PPID/fd/1\nexit 7\n',
+                                          encoding="utf-8")
+        (self.t / "bin/bazel").chmod(0o755)
+        self.assertEqual(self.run_build()["rc"], 7)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "needs /proc")
+    def test_a_build_cannot_add_a_result_to_the_line_through_the_peak_file(self):
+        (self.t / "bin/bazel").write_text('#!/bin/sh\necho "0 rc=0" > %s/peak\nexit 7\n' % self.t, encoding="utf-8")
+        (self.t / "bin/bazel").chmod(0o755)
+        self.assertEqual(self.run_build()["rc"], 7)
 
     def test_the_bytes_of_every_differing_file_are_counted(self):
         self.build("p1")

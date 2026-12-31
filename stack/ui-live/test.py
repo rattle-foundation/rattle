@@ -14,9 +14,9 @@ sys.path.insert(0, str(HERE.parent / "ui-web"))
 from test import browser  # noqa: E402
 
 # (folder, crate name), each built on the ones before it.
-CRATES = [("ui", "ui"), ("ui-state", "ui_state"), ("json", "json"), ("ui-web", "ui_web"), ("http", "http"),
-          ("http2", "http2"), ("runtime", "runtime"), ("compress", "compress"), ("ws", "ws"), ("server", "server"),
-          ("foreign", "foreign"), ("crypto", "crypto"), ("tls", "tls"), ("x509", "x509"), ("client", "client"),
+CRATES = [("foreign", "foreign"), ("ui", "ui"), ("ui-state", "ui_state"), ("json", "json"), ("ui-web", "ui_web"), ("http", "http"),
+          ("http2", "http2"), ("runtime", "runtime"), ("compress", "compress"), ("ws", "ws"), ("datetime", "datetime"), ("server", "server"),
+          ("crypto", "crypto"), ("tls", "tls"), ("x509", "x509"), ("client", "client"),
           ("ui-live", "ui_live")]
 
 PAGE = """<!doctype html><meta charset="utf-8"><main></main>
@@ -81,7 +81,8 @@ try {
     check(field("name").value === "Adam", "the last draft stays");
     result = "passed";
 } catch (error) {
-    result = error.stack;
+    // Firefox's stack does not say the message.
+    result = error + " | " + error.stack;
 }
 await fetch("/result", {method: "POST", body: result});
 </script>"""

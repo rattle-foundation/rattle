@@ -1,6 +1,8 @@
 # Writing and proving Rattle with cargo rattle
 
-Rattle looks like Rust. Its contracts and proofs are not Rust and not Lean: a contract is written in AnTT, a proof language with Agda-like syntax, inside `requires { .. }` and `ensures { .. }`. `cargo rattle prove` answers yes or no for all inputs, and a yes means the code meets its contracts. This page is for a coding agent that has never seen Rattle. Every example on it is proved by a test, and every command on it was run.
+In Rattle you write functions much as in Rust, state what each one guarantees, and a prover checks it for every input. The contracts and proofs are not Rust and not Lean: a contract is written in AnTT, a proof language with Agda-like syntax, inside `requires { .. }` and `ensures { .. }`. `cargo rattle prove` either proves for every input that the code meets its contracts, or says what it could not show. This page is for a coding agent that has never seen Rattle. Every example on it is proved by a test, and every command on it was run.
+
+Where there is no Cargo, as after the installer on Windows, write `cargo-rattle` for `cargo rattle`: it is the same program.
 
 ## A package
 
@@ -21,7 +23,7 @@ proofs/Invariants.antt the invariant of each loop
 3. `cargo rattle prove` checks everything and takes a few seconds. For long output run `cargo rattle prove 2>&1 | head -80`. It prints `Proved` only if every contract holds, and then exits with status 0.
 4. The output names each open goal, the facts you may use, and the text to paste. Copy names from it and never guess one. When a tactic found values at which a goal fails, `prove` says them in one line, with your own names (`a`, `balance.old`). The values only fit what is known at that point: that is a hint that the code, an invariant or a `requires` is missing something, and not a counterexample, because a weak invariant gives values that the program never reaches. `prove` does not run your code. With `--run-values` it runs the function on the values, where it can, and says what came back: use it on code that you wrote or have read. `--no-values` leaves the line out.
 5. For each open goal ask whether it is true from the facts printed above it. If it is false, the code, the contract or an invariant is wrong. If it is true, give the tactic a lemma, or answer that goal in `proofs/Lib.antt`.
-6. `cargo rattle status` lists each function with its contract, or `no-contract`. Run it last: a function that you meant to prove must have a contract. In a library it says `unproved` even after `Proved`, because only a whole program (`src/main.rt`) gets a verdict; there the `Proved` line of `prove` is the answer.
+6. `cargo rattle status` lists each function and says whether a proof covers its contract, or `no-contract` (`cargo rattle contracts` prints the contracts). Run it last: a function that you meant to prove must have a contract. In a library it says `proved-alone` after `Proved`, because only a whole program (`src/main.rt`) gets a verdict.
 
 Expect ten to twenty runs. Open goals are normal. Give every loop its invariant first, then look at what is left.
 
@@ -48,12 +50,12 @@ use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 ```
 
-Below, `-- IMPORTS` stands for that block: paste it in its place, and leave no `-- IMPORTS` line behind. All `from` and `use` lines come first in a file, before the first definition. The first line of `src/lib.rt` makes `usize` 64 bits, as on Linux; without it every goal must also hold for 32 bits.
+Below, `-- IMPORTS` stands for that block: paste it in its place, and leave no `-- IMPORTS` line behind. All `from` and `use` lines come first in a file, before the first definition. The first line of `src/lib.rt` says which systems the crate is for. Both are 64-bit, so `usize` is 64 bits; without the line every goal must also hold for 32 bits. With `x86_64-windows` in it, `check`, `run` and `build` work on Windows too; `prove` is about the program for Linux.
 
 <!-- package: tally -->
 <!-- file: src/lib.rt -->
 ```rattle
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "x86_64-windows")]
 
 #[total]
 pub fn sum(items: &[u32]) -> u64
@@ -99,25 +101,42 @@ sum = record {
 }
 ```
 
-The tactic does no induction. When a goal needs a fact about your spec for all lists, prove it as a lemma by cases and a recursive call, and add it to the rule set. The lemma has to be `pub` and above the `ruleset` line. This file replaces the one that `new` wrote. A file has one default tactic: either the line `pub from .. use auto as default_tactic` or a `pub ruleset default_tactic = (..)`, never both.
+The tactic does no induction. When a goal needs a fact about your spec for all lists, prove it as a lemma by cases and a recursive call, and add it to the rule set. The lemma has to be `pub` and above the `ruleset` line. This file replaces the one that `new` wrote. A file has one default tactic: either the line `pub from .. use with_iterators as default_tactic` or a `pub ruleset default_tactic = (..)`, never both.
 
 <!-- file: proofs/Lib.antt -->
 ```antt
 -- IMPORTS
-from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.alloc.specs.Lemmas.Collecting use with_iterators
 from Rattle.tally.specs use total
 
 pub total-append : (xs ys : List ℕ) → total (xs ++ ys) ≡ total xs + total ys
 total-append [] ys = grind
 total-append (x ∷ xs) ys = grind (total-append xs ys)
 
-pub ruleset default_tactic = (auto, total-append)
+pub ruleset default_tactic = (with_iterators, total-append)
 ```
 
 ```console
 $ cargo rattle prove
      Proving tally v0.1.0 (.)
-      Proved `tally` (5 steps, 3.0s)
+      Proved `tally` (5 steps, 3.0s) for x86_64-linux
+```
+
+`sum` adds up as a fold, from the left. A `total` that is defined by cases, as above, adds from the right, and no tactic finds by itself that the two agree. So for `items.iter().sum()` with `ensures { result ≡ specs.total items.now }`, this is all of `proofs/Lib.antt` (with your crate's name in place of `tally`):
+
+```antt
+from Rattle.alloc.specs.Lemmas.Collecting use with_iterators
+from Rattle.core.specs.Traits.Iterator.Accumulate use plus
+from Rattle.tally.specs use total
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List, [], foldl, ◌∷◌
+from std.Path use ◌≡◌, ◌∙◌
+
+pub total-folded : (start : ℕ) (xs : List ℕ) → foldl plus start xs ≡ start + total xs
+total-folded start [] = omega
+total-folded start (x ∷ xs) = total-folded (plus start x) xs ∙ omega
+
+pub ruleset default_tactic = (with_iterators, total-folded)
 ```
 
 ## A second example: an index loop and one open goal
@@ -127,7 +146,7 @@ A `while` loop in total code also needs a measure that falls each turn. After th
 <!-- package: peak -->
 <!-- file: src/lib.rt -->
 ```rattle
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "x86_64-windows")]
 
 ghost { from native.List use get_elem? as item_at };
 
@@ -177,7 +196,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.peak.crate.needs use max_of-returns-clause-upper-goal
 -- IMPORTS
 
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.alloc.specs.Lemmas.Collecting use with_iterators as default_tactic
 
 pub max_of-returns-clause-upper {𝓁} : max_of-returns-clause-upper-goal {𝓁}
 max_of-returns-clause-upper known j v found = grind (get_elem?-eq-none, known.loop-i.invariant)
@@ -203,17 +222,17 @@ Operators: `≡` equals, `≢` differs, `×` and (`(k : ℕ) × P` is "some k wi
 
 1. **Rust in a contract.** `==`, `&&`, `||`, `xs.len()`, `xs[i]`, `max(a, b)` and `i as u64` are Rust. Write `≡`, `×`, `⊎`, `length xs.now`, `get_elem? xs.now i ≡ Some v`, `max a b`.
 2. **A missing import or ghost line.** A `.antt` file starts with the import block. A `.rt` contract that names `get_elem?` needs `ghost { from native.List use get_elem? };`. The compiler prints the line to add.
-3. **A loop with no invariant, or one that forgets a fact.** A loop keeps only what its invariant says: add bounds such as `now.i ≤ length now.items.now`, lengths that stay the same, and what a later `+` needs to not overflow. Without `#![targets("x86_64-linux")]`, arithmetic on `usize` fails for 32 bits.
+3. **A loop with no invariant, or one that forgets a fact.** A loop keeps only what its invariant says: add bounds such as `now.i ≤ length now.items.now`, lengths that stay the same, and what a later `+` needs to not overflow. Without a `#![targets(..)]` line that names only 64-bit systems, arithmetic on `usize` fails for 32 bits.
 
 ## Messages
 
 | You see | It means | Do |
 |---|---|---|
-| `has goals that proofs/ doesn't answer` | no default tactic, or a loop has no invariant | `proofs/Lib.antt` needs `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`. If it has a default tactic, look for `given loop-x : ..`, two rows down |
+| `has goals that proofs/ doesn't answer` | no default tactic, or a loop has no invariant | `proofs/Lib.antt` needs `pub from Rattle.alloc.specs.Lemmas.Collecting use with_iterators as default_tactic`. If it has a default tactic, look for `given loop-x : ..`, two rows down |
 | `has goals that its tactic doesn't prove`, with a `goal` line | a goal is left | see below |
 | `given loop-x : ..` and `each loop's invariant is ⊤` | a loop has no invariant | `proofs/Invariants.antt`, in the shape printed |
 | `is not in scope` | a name is missing | the message names the import to add |
-| a counterexample, `the goal fails ... at x = 5` | the goal is false | fix the code, the contract or the invariant |
+| `values at this goal: ...` (or, from the tactic, `the hypotheses hold, and the goal fails`) | the goal does not follow from what is known there | fix the code, the contract or the invariant |
 | `list a lemma about the terms that it did not look into` | the tactic lacks a fact | give a lemma as an argument, `grind (lemma)`, or prove it by cases and add it to the ruleset |
 | `mark the function #[unconfined]` | a function prints | `#[unconfined]` above it, with no contract on it. That takes the function out of the proof: do it only for a function that prints, and tell the person that you did |
 | `loop-i is not a field of record` | the invariant has the wrong name | a loop is named after its `for` variable or the first variable of its condition; `f = record { zzz = tt }` lists the names |
@@ -238,4 +257,4 @@ When a goal is left, read the facts printed above it. If it follows from them, a
 
 ## More lemmas
 
-`get_elem?` of a `set`, `take`, `drop` or `++` has lemmas in the import block: `at_set_same`, `at_set_other`, `at_front`, `at_back`, `at_take`, `take_next`, `drop_next`. Add them to the ruleset. For example `pub ruleset default_tactic = (auto, at_set_same, at_set_other, elements, lengths)` proves a loop that swaps elements in place. `append-nil` and `append_assoc` are for `++`. The library's `.antt` files are in the compiler package, in `lib/`, and `grep -R` finds a lemma by a word of its name.
+`get_elem?` of a `set`, `take`, `drop` or `++` has lemmas in the import block: `at_set_same`, `at_set_other`, `at_front`, `at_back`, `at_take`, `take_next`, `drop_next`. Add them to the ruleset. For example `pub ruleset default_tactic = (with_iterators, at_set_same, at_set_other, elements, lengths)` proves a loop that swaps elements in place. `append-nil` and `append_assoc` are for `++`. The `.antt` files of both libraries are in the compiler package for Linux: Rattle's in `prove/source/library/`, AnTT's own in `lib/`. `grep -R` finds a lemma by a word of its name.

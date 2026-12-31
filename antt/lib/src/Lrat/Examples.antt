@@ -1,0 +1,89 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from std.Binary use Bin, from_ℕᵇ
+from std.Bool use false, true, ◌&&◌
+from std.List use List, [], get_or, ◌∷◌
+from std.Lrat use Clause, Formula, Proof, Sat, Valuation, add, delete, finish, sound, stop, verify
+from std.Lrat.Decide use agrees
+from std.Nat use ℕ
+from std.Path use refl, ◌≡◌
+
+abbrev n : ℕ → Bin
+n = from_ℕᵇ
+
+abbrev implies : ℕ → ℕ → Clause
+implies i j = [ (n i, false), (n j, true) ]
+
+-- x1, eight implications, and not x9. Every clause is needed.
+abbrev chain : Formula
+chain = [
+  (n 1, [ (n 1, true) ]),
+  (n 2, implies 1 2),
+  (n 3, implies 2 3),
+  (n 4, implies 3 4),
+  (n 5, implies 4 5),
+  (n 6, implies 5 6),
+  (n 7, implies 6 7),
+  (n 8, implies 7 8),
+  (n 9, implies 8 9),
+  (n 10, [ (n 9, false) ]),
+]
+
+abbrev hints : List Bin
+hints = [ n 1, n 2, n 3, n 4, n 5, n 6, n 7, n 8, n 9, n 10 ]
+
+ten_clauses : (v : Valuation) → Sat v chain → ⊥
+ten_clauses = sound chain (finish hints) refl
+
+-- Learn x9, then forget the first unit. The learned clause is still available.
+abbrev learn : Proof → Proof
+learn = add (n 11) [ (n 9, true) ] [ n 1, n 2, n 3, n 4, n 5, n 6, n 7, n 8, n 9 ]
+
+learn_then_delete : verify chain (learn (delete (n 1) (finish [ n 11, n 10 ]))) ≡ true
+learn_then_delete = refl
+
+bad_hint : verify chain (finish (n 11 ∷ hints)) ≡ false
+bad_hint = refl
+
+deleted_hint : verify chain (delete (n 1) (finish hints)) ≡ false
+deleted_hint = refl
+
+already_true : verify chain (finish (n 1 ∷ hints)) ≡ false
+already_true = refl
+
+non_unit : verify chain (finish (n 2 ∷ hints)) ≡ false
+non_unit = refl
+
+no_empty_clause : verify chain (learn stop) ≡ false
+no_empty_clause = refl
+
+-- The same hint proves x1, but cannot prove its opposite.
+wrong_literal : verify chain (add (n 11) [ (n 1, false) ] [ n 1 ] (finish hints)) ≡ false
+wrong_literal = refl
+
+after_conflict :
+    verify chain (finish [ n 1, n 2, n 3, n 4, n 5, n 6, n 7, n 8, n 9, n 10, n 1 ]) ≡ false
+after_conflict = refl
+
+-- Deleting takes a learned clause away even if an older one had its identifier.
+replaced :
+    verify chain (add (n 1) [ (n 2, true) ] [ n 1, n 2 ] (delete (n 1) (finish hints))) ≡ false
+replaced = refl
+
+-- Of two entries with one identifier, the first counts.
+first_entry : verify ((n 1, [ (n 2, true) ]) ∷ chain) (finish hints) ≡ false
+first_entry = refl
+
+-- The functions of two and of three inputs differ on one row each.
+different : agrees 2 (λ xs. get_or xs 0 false && get_or xs 1 false) (λ xs. false) ≡ false
+different = refl
+
+last_row :
+    agrees 3 (λ xs. (get_or xs 0 false && get_or xs 1 false) && get_or xs 2 false) (λ xs. false)
+    ≡ false
+last_row = refl
+
+-- A constant function has no inputs, and its one row is the empty clause.
+no_inputs : agrees 0 (λ xs. true) (λ xs. true) ≡ true
+no_inputs = refl

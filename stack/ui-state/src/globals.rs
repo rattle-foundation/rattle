@@ -119,3 +119,11 @@ impl<T: PartialEq> Globals<T> {
         &mut self.graph
     }
 }
+
+impl std::fmt::Display for Cycle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a global value depends on itself")
+    }
+}
+
+impl std::error::Error for Cycle {}

@@ -16,7 +16,7 @@
 //!   float8 input does; only the spellings of an infinity itself read as one.
 //! - `bytea` is read in the hex format only (`\x` and hex digits); the escape
 //!   format a server with `bytea_output = escape` would send is refused.
-//! - `date` keeps PostgreSQL's range, 4713 BC to 5874897 AD, and the calendar
+//! - `date` keeps PostgreSQL's range, 4714-11-24 BC to 5874897 AD, and the calendar
 //!   day must exist (proleptic Gregorian).
 //! - `timestamptz` keeps the civil time and the UTC offset exactly as the
 //!   server printed them; only AD dates are read, a ` BC` value is refused,
@@ -188,9 +188,10 @@ impl FromText for Bytea {
 
 // ---- the calendar, for `date` and `timestamptz` ----
 
-/// The `date` range of PostgreSQL, as astronomical years: 4713 BC is year
-/// -4712 (year 0 is 1 BC, year 1 is 1 AD) and 5874897 AD is year 5874897.
-const DATE_MIN_YEAR: i32 = -4712;
+/// The `date` range of PostgreSQL, as astronomical years (year 0 is 1 BC,
+/// year 1 is 1 AD). The server holds days from 4714-11-24 BC, the Julian day
+/// 0, a little before the 4713 BC that its docs give, to 5874897-12-31 AD.
+const DATE_MIN_YEAR: i32 = -4713;
 const DATE_MAX_YEAR: i32 = 5_874_897;
 
 /// The top year of PostgreSQL's `timestamptz` range. The docs ("Date/Time
@@ -229,10 +230,15 @@ fn check_calendar(year: i32, month: u32, day: u32) -> Result<(), Error> {
 
 /// Checks that `year`, `month`, `day` name a day PostgreSQL's `date` can hold.
 fn check_date(year: i32, month: u32, day: u32) -> Result<(), Error> {
+    const OUTSIDE: Error = Error::BadValue("date is outside PostgreSQL's range (4714-11-24 BC to 5874897 AD)");
     if !(DATE_MIN_YEAR..=DATE_MAX_YEAR).contains(&year) {
-        return Err(Error::BadValue("date year is outside PostgreSQL's range (4713 BC to 5874897 AD)"));
+        return Err(OUTSIDE);
     }
-    check_calendar(year, month, day)
+    check_calendar(year, month, day)?;
+    if year == DATE_MIN_YEAR && (month, day) < (11, 24) {
+        return Err(OUTSIDE);
+    }
+    Ok(())
 }
 
 /// Days since 1970-01-01 of a calendar date (Howard Hinnant's
@@ -839,6 +845,10 @@ fn split_array(text: &str) -> Result<Vec<Option<String>>, Error> {
             Some(element)
         } else {
             let mut element = String::new();
+            // Only unescaped trailing blanks are padding. An escape also
+            // makes NULL text, even when it escapes just one letter.
+            let mut keep = 0;
+            let mut escaped_any = false;
             loop {
                 let Some((_, c)) = chars.peek().copied() else {
                     return Err(Error::BadValue("array is not closed with }"));
@@ -855,20 +865,25 @@ fn split_array(text: &str) -> Result<Vec<Option<String>>, Error> {
                         return Err(Error::BadValue("array has a backslash at the end of an unquoted element"));
                     };
                     element.push(escaped);
+                    escaped_any = true;
+                    keep = element.len();
                 } else {
                     element.push(c);
+                    if !is_pg_space(c) {
+                        keep = element.len();
+                    }
                 }
             }
-            let element = element.trim_end_matches(is_pg_space);
+            element.truncate(keep);
             if element.is_empty() {
                 // Two delimiters with nothing between them (`{,}`, `{a,,b}`):
                 // an empty unquoted element the server never writes.
                 return Err(Error::BadValue("array has an empty element"));
             }
-            if element.eq_ignore_ascii_case("NULL") {
+            if !escaped_any && element.eq_ignore_ascii_case("NULL") {
                 None
             } else {
-                Some(element.to_string())
+                Some(element)
             }
         };
         elements.push(element);

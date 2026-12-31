@@ -1,0 +1,10 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleGenerated.Prelude use List, [], ◌∷◌
+
+-- The sum of the prices.
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (price ∷ rest) = price + sum rest

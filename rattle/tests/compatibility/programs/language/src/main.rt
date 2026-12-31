@@ -1,0 +1,52 @@
+#![dialect(Rust)]
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+macro_rules! max {
+    ($a:expr) => { $a };
+    ($a:expr, $($rest:expr),+) => {{ let a = $a; let b = max!($($rest),+); if a > b { a } else { b } }};
+}
+
+const SIZE: usize = 4;
+static NAMES: [&str; 2] = ["left", "right"];
+
+const fn square(n: usize) -> usize {
+    n * n
+}
+
+fn describe(items: &[i32]) -> String {
+    match items {
+        [] => "empty".to_string(),
+        [only] if *only < 0 => format!("one negative {only}"),
+        [only] => format!("one {only}"),
+        [first, .., last] => format!("{first}..{last}"),
+    }
+}
+
+fn main() {
+    println!("{} {} {}", max!(3, 9, 4), square(SIZE), NAMES[1]);
+    for case in [&[][..], &[-2], &[5], &[1, 2, 3]] {
+        println!("{}", describe(case));
+    }
+    let found = 'outer: {
+        for i in 0..10 {
+            for j in 0..10 {
+                if i * j == 42 {
+                    break 'outer Some((i, j));
+                }
+            }
+        }
+        None
+    };
+    let Some((i, j)) = found else { return };
+    println!("{i} {j}");
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let count = Cell::new(0);
+    let other = Rc::clone(&log);
+    for n in 0..3 {
+        other.borrow_mut().push(n);
+        count.set(count.get() + 1);
+    }
+    println!("{:?} {} {}", log.borrow(), count.get(), Rc::strong_count(&log));
+}

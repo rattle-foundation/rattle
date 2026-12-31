@@ -3,7 +3,7 @@
 
 //! What a body can do wrong.
 
-use base::Span;
+use base::{ItemId, Span};
 use types::Lifetime;
 
 /// What a statement does to a place that is borrowed.
@@ -36,6 +36,10 @@ pub enum Subject {
     Type(u32),
     /// An associated type of the witness parameter with this index.
     AssociatedType(u32),
+    /// The type that a function returns as `impl Trait`.
+    Returned(ItemId),
+    /// An `async` block's future.
+    Block(ItemId),
 }
 
 /// `variable` is where the variable at the root of the place is declared.
@@ -124,6 +128,12 @@ impl Error {
             Error::MustOutlive {
                 longer: Subject::Lifetime(_),
             } => "a lifetime may not live long enough",
+            Error::MustOutlive {
+                longer: Subject::Returned(_),
+            } => "the type of a returned `impl Trait` may not live long enough",
+            Error::MustOutlive {
+                longer: Subject::Block(_),
+            } => "an `async` block's future may not live long enough",
             Error::MustOutlive { .. } => "a generic type may not live long enough",
             Error::NotGeneralEnough => "this has to work for every lifetime, and doesn't",
             Error::MissingClause =>

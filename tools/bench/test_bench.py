@@ -3,6 +3,7 @@
 """Tests of the scripts and the suite of tools/bench (no perf required):
     python3 -m unittest discover -s tools/bench -p 'test_*.py'
 """
+import argparse
 import contextlib
 import io
 import json
@@ -41,6 +42,72 @@ class ParseFallbacks(unittest.TestCase):
         self.assertEqual(M.count_fallbacks("fallbacks: 4\n"), 4)
         self.assertEqual(M.count_fallbacks("fn a: falling back to slow gen\nfn b: ok\nfn c: fallback used\n"), 2)
         self.assertEqual(M.count_fallbacks("all functions verified cleanly\n"), 0)
+
+    def test_rattle_o3_declined_summary_and_no_double_counting(self):
+        out = (
+            "note: O3 declined 2 of 12 functions, which aren't optimized\n"
+            "note: `foo` is left to the baseline generator (o3: too large)\n"
+            "note: `bar` is left to the baseline generator (o3: loop depth)\n"
+        )
+        self.assertEqual(M.count_fallbacks(out), 2)
+
+    def test_multiple_o3_declined_summaries_are_summed(self):
+        out = (
+            "note: O3 declined 2 of 10 functions, which aren't optimized\n"
+            "note: O3 declined 1 of 4 functions, which aren't optimized\n"
+        )
+        self.assertEqual(M.count_fallbacks(out), 3)
+
+    def test_rattle_per_function_baseline_generator_notes_without_summary(self):
+        out = (
+            "note: `alpha` is left to the baseline generator (o3: register pressure)\n"
+            "note: `beta` is left to the baseline generator (o3: budget)\n"
+        )
+        self.assertEqual(M.count_fallbacks(out), 2)
+
+    def test_unrelated_rattle_optimizer_notes_are_not_counted_as_fallbacks(self):
+        out = "\n".join([
+            "note: `a` isn't simplified (simplify: budget)",
+            "note: `b` is simplified only in part (simplify: budget)",
+            "note: `c` gets no specializing or inlining (inline: limit)",
+            "note: `d` gets a plain frame (frame: large)",
+            "note: `e` grew too much, and is optimized again with less (o3: size)",
+            "note: `f` stays shared in `caller` (specialize: depth)",
+            "note: `g` stays a call in `caller` and 2 more (inline: loop)",
+        ]) + "\n"
+        self.assertEqual(M.count_fallbacks(out), 0)
+
+    def test_cli_flags_like_no_fallback_are_never_counted_as_fallbacks(self):
+        out = "\n".join([
+            "rattle build --unproved --no-fallback -O3",
+            "error: the first try failed, and `--no-fallback` allows no other: budget",
+            "usage: --no-fallback    with -O3, or for a verdict, fail if the first try fails",
+            "flags: --fallback --no-fallback=1 --fallback=2 no-fallback fallback-mode",
+        ]) + "\n"
+        self.assertEqual(M.count_fallbacks(out), 0)
+
+    def test_whole_build_retry_fallback_notes_from_notes_rt_are_counted(self):
+        self.assertEqual(
+            M.count_fallbacks("note: the first try failed, so the library isn't optimized: budget\n"),
+            1,
+        )
+        self.assertEqual(
+            M.count_fallbacks("note: the specialized program failed a check, so nothing is optimized: check\n"),
+            1,
+        )
+        self.assertEqual(
+            M.count_fallbacks("note: the optimized MIR failed a check, so nothing is specialized or inlined: check\n"),
+            1,
+        )
+        combined = (
+            "note: the first try failed, so the library isn't optimized: budget\n"
+            "note: O3 declined 2 of 10 functions, which aren't optimized\n"
+        )
+        self.assertEqual(M.count_fallbacks(combined), 3)
+        self.assertEqual(
+            M.count_fallbacks("note: the first try failed, so the library isn't optimized: fallback budget\n"),
+            1,
+        )
 
     def test_custom_pattern(self):
         self.assertEqual(M.count_fallbacks("SLOW_GEN a\nOK b\nSLOW_GEN c\n", pattern=r"^SLOW_GEN\b"), 2)
@@ -82,6 +149,49 @@ class Measure(unittest.TestCase):
         self.assertEqual(res["builds"]["matmul"]["instructions"], 1100)
         self.assertEqual(res["builds"]["matmul"]["samples"], [1000, 1400, 1100])
 
+    def test_o3_builds_record_fallbacks_under_perf_and_wall_counters(self):
+        def fake_perf_runner(cmd, cwd, env):
+            perf_says(cmd, "5000,,instructions:u,500,100.00,,\n")
+            if "summary" in cmd:
+                err = (
+                    "note: O3 declined 2 of 10 functions, which aren't optimized\n"
+                    "note: `f` is left to the baseline generator (o3: budget)\n"
+                    "note: `g` is left to the baseline generator (o3: size)\n"
+                )
+            elif "perfn" in cmd:
+                err = "note: `h` is left to the baseline generator (o3: loop depth)\n"
+            else:
+                err = "args: --no-fallback\n"
+            return 0, "", err, 0.3
+
+        def fake_wall_runner(cmd, cwd, env):
+            if "summary" in cmd:
+                return 0, "", "note: O3 declined 3 of 12 functions, which aren't optimized\n", 0.4
+            if "perfn" in cmd:
+                return 0, "", "note: `k` is left to the baseline generator (o3: budget)\n", 0.4
+            return 0, "", "args: --no-fallback\n", 0.2
+
+        suite = {
+            "builds": {
+                "summary": M.normalize_entry(["build", "summary"]),
+                "perfn": M.normalize_entry(["build", "perfn"]),
+                "clean": M.normalize_entry(["build", "clean"]),
+            },
+            "programs": {"p": M.normalize_entry(["run", "p"])},
+            "proofs": {},
+        }
+        perf_res = M.measure_suite(suite, root=Path("/repo"), commit="abc123", counter="perf", runner=fake_perf_runner)
+        self.assertEqual(perf_res["builds"]["summary"]["fallbacks"], 2)
+        self.assertEqual(perf_res["builds"]["perfn"]["fallbacks"], 1)
+        self.assertEqual(perf_res["builds"]["clean"]["fallbacks"], 0)
+        self.assertNotIn("fallbacks", perf_res["programs"]["p"])
+
+        wall_res = M.measure_suite(suite, root=Path("/repo"), commit="abc123", counter="wall", runner=fake_wall_runner)
+        self.assertEqual(wall_res["builds"]["summary"]["fallbacks"], 3)
+        self.assertEqual(wall_res["builds"]["perfn"]["fallbacks"], 1)
+        self.assertEqual(wall_res["builds"]["clean"]["fallbacks"], 0)
+        self.assertNotIn("fallbacks", wall_res["programs"]["p"])
+
     def test_failed_command_or_uncounted_perf_is_recorded_as_failed(self):
         def fake_runner(cmd, cwd, env):
             if "broken" in cmd:
@@ -107,6 +217,82 @@ class Measure(unittest.TestCase):
                 which=lambda _: None,
             )
             self.assertEqual(rc, 2)
+
+    def test_wall_counter_measures_seconds_without_perf_and_never_forges_instructions(self):
+        seen = []
+        times = iter([1.2, 0.8, 1.0, 0.4, 0.5, 0.6])
+
+        def fake_runner(cmd, cwd, env):
+            seen.append(cmd)
+            return 0, "", "", next(times)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "wall.json"
+            rc = M.main(
+                [
+                    "--build", "b=compile",
+                    "--program", "p=run",
+                    "--counter", "wall",
+                    "--runs", "3",
+                    "--commit", "111122223333",
+                    "--out", str(out_file),
+                ],
+                runner=fake_runner,
+                which=lambda _: None,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, [["compile"]] * 3 + [["run"]] * 3)
+            data = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["event"], "seconds")
+            self.assertEqual(data["builds"]["b"]["seconds"], 1.0)
+            self.assertEqual(data["programs"]["p"]["seconds"], 0.5)
+            self.assertNotIn("instructions", data["builds"]["b"])
+            self.assertNotIn("instructions", data["programs"]["p"])
+
+    def test_wall_counter_records_failed_command(self):
+        def fake_runner(cmd, cwd, env):
+            return 3, "", "failed to link\n", 0.2
+
+        res = M.measure_suite(
+            {"builds": {"b": M.normalize_entry(["build"])}, "programs": {}, "proofs": {}},
+            root=Path("/repo"),
+            commit="deadbeef0000",
+            counter="wall",
+            runner=fake_runner,
+        )
+        self.assertEqual(res["event"], "seconds")
+        self.assertEqual(res["builds"]["b"]["status"], "failed")
+        self.assertEqual(res["builds"]["b"]["exit"], 3)
+        self.assertTrue(M.has_failures(res))
+
+    def test_proofs_run_in_suite_insertion_order_not_alphabetical(self):
+        order = []
+
+        def fake_runner(cmd, cwd, env):
+            order.append(cmd[-1])
+            return 0, "", "", 0.5
+
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_file = Path(tmp) / "suite.json"
+            suite_file.write_text(json.dumps({
+                "proofs": {
+                    "core": ["prove", "core"],
+                    "std": ["prove", "std"],
+                    "bank": ["prove", "bank"],
+                    "alpha": ["prove", "alpha"],
+                }
+            }), encoding="utf-8")
+            out_file = Path(tmp) / "out.json"
+            rc = M.main(
+                ["--suite", str(suite_file), "--commit", "abcd1234", "--out", str(out_file)],
+                runner=fake_runner,
+                which=lambda _: None,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(order, ["core", "std", "bank", "alpha"])
+            raw = out_file.read_text(encoding="utf-8")
+            # Output JSON still keeps sort_keys=True for deterministic diffs.
+            self.assertLess(raw.index('"alpha"'), raw.index('"core"'))
 
     def test_writes_one_file_per_commit_and_roundtrips_with_compare(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -239,8 +425,174 @@ class Compare(unittest.TestCase):
         self.assertEqual(rep["moved"][0]["metric"], "fallbacks")
         self.assertEqual(rep["moved"][0]["delta"], 2)
 
+    def test_build_fallback_regression_is_detected_by_compare_and_nightly(self):
+        base = self.sample("aaa", builds={"matmul": {"status": "ok", "instructions": 1000, "fallbacks": 0}})
+        head = self.sample("bbb", builds={"matmul": {"status": "ok", "instructions": 1005, "fallbacks": 2}})
+        rep = C.compare(base, head, limit=2.0, fallback_limit=0)
+        self.assertEqual(len(rep["regressions"]), 1)
+        self.assertEqual(rep["regressions"][0]["section"], "builds")
+        self.assertEqual(rep["regressions"][0]["name"], "matmul")
+        self.assertEqual(rep["regressions"][0]["metric"], "fallbacks")
+        self.assertEqual(rep["regressions"][0]["delta"], 2)
+
+        with tempfile.TemporaryDirectory() as folder:
+            suite = Path(folder) / "suite.json"
+            suite.write_text(json.dumps({"builds": {"matmul": ["build", "matmul"]}}), encoding="utf-8")
+            report = Path(folder) / "report.md"
+
+            def run_night(commit, err):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = N.main(
+                        ["--results", folder, "--suite", str(suite), "--commit", commit,
+                         "--counter", "wall", "--limit", "15.0", "--report", str(report)],
+                        out=out,
+                        runner=lambda cmd, cwd, env: (0, "", err, 1.0),
+                        which=lambda _: None,
+                    )
+                return rc, report.read_text(encoding="utf-8")
+
+            rc1, md1 = run_night("aaaa1111", "")
+            self.assertEqual(rc1, 0)
+            self.assertIn("0 fallbacks", md1)
+            rc2, md2 = run_night("bbbb2222", "note: O3 declined 1 of 4 functions, which aren't optimized\n")
+            self.assertEqual(rc2, 1)
+            self.assertIn("builds", md2)
+            self.assertIn("fallbacks", md2)
+            self.assertIn("Verdict: **FAIL**", md2)
+
     def test_invalid_input_returns_exit_2(self):
         self.assertEqual(C.main(["/no/such/base.json", "/no/such/head.json"], out=io.StringIO()), 2)
+
+    def test_wall_event_defaults_to_advisory_timing_and_still_supports_explicit_limit(self):
+        base = {
+            "schema": 1,
+            "commit": "aaa",
+            "event": "seconds",
+            "builds": {"b": {"status": "ok", "seconds": 10.0, "fallbacks": 0}},
+            "programs": {"p": {"status": "ok", "seconds": 0.002}},
+            "proofs": {"core": {"status": "ok", "seconds": 20.0, "fallbacks": 0}},
+        }
+        head = {
+            "schema": 1,
+            "commit": "bbb",
+            "event": "seconds",
+            "builds": {"b": {"status": "ok", "seconds": 12.0, "fallbacks": 0}},
+            "programs": {"p": {"status": "ok", "seconds": 0.003}},
+            "proofs": {"core": {"status": "ok", "seconds": 25.0, "fallbacks": 0}},
+        }
+        # Default under event == "seconds": timings are shown only, not regressions.
+        rep_adv = C.compare(base, head)
+        self.assertEqual(rep_adv["event"], "seconds")
+        self.assertEqual(rep_adv["metric"], "seconds")
+        self.assertIsNone(rep_adv["limits"]["seconds_pct"])
+        self.assertIsNone(rep_adv["limits"]["proof_seconds_pct"])
+        self.assertEqual(rep_adv["moved"], [])
+        self.assertEqual(rep_adv["regressions"], [])
+        self.assertEqual(len(rep_adv["advisory"]), 3)
+        text_adv = C.render_text(rep_adv)
+        self.assertIn("seconds shown only, proofs shown only", text_adv)
+        self.assertIn("0.002s -> 0.003s  +50.00% (slower)", text_adv)
+        self.assertIn("20.000s -> 25.000s  +25.00% (slower)", text_adv)
+        md_adv = C.render_markdown(rep_adv)
+        self.assertIn("Timings (shown only, not gated)", md_adv)
+        self.assertIn("0.002s | 0.003s | +50.00% (slower)", md_adv)
+
+        # Explicit numeric limits still enforce thresholds when requested.
+        rep = C.compare(base, head, limit=15.0, proof_limit=10.0)
+        self.assertEqual(len(rep["regressions"]), 3)
+        self.assertEqual(rep["advisory"], [])
+        text = C.render_text(rep)
+        self.assertIn("seconds >15.0%", text)
+        self.assertIn("10.000s -> 12.000s", text)
+
+    def test_perf_mode_keeps_two_percent_limit_while_proof_limit_none_is_display_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Path(tmp) / "b.json"
+            h_ok = Path(tmp) / "h_ok.json"
+            h_slow = Path(tmp) / "h_slow.json"
+            b.write_text(json.dumps({
+                "schema": 1, "commit": "aaa", "event": "instructions:u",
+                "builds": {"b": {"status": "ok", "instructions": 1000, "fallbacks": 0}},
+                "programs": {"p": {"status": "ok", "instructions": 1000}},
+                "proofs": {"core": {"status": "ok", "seconds": 20.0, "fallbacks": 0}},
+            }), encoding="utf-8")
+            # Program within 2% (+1%), proof slower by +25% -> PASS with --proof-limit none.
+            h_ok.write_text(json.dumps({
+                "schema": 1, "commit": "bbb", "event": "instructions:u",
+                "builds": {"b": {"status": "ok", "instructions": 1010, "fallbacks": 0}},
+                "programs": {"p": {"status": "ok", "instructions": 1010}},
+                "proofs": {"core": {"status": "ok", "seconds": 25.0, "fallbacks": 0}},
+            }), encoding="utf-8")
+            # Program slower by +5% -> FAIL even with --proof-limit none.
+            h_slow.write_text(json.dumps({
+                "schema": 1, "commit": "ccc", "event": "instructions:u",
+                "builds": {"b": {"status": "ok", "instructions": 1010, "fallbacks": 0}},
+                "programs": {"p": {"status": "ok", "instructions": 1050}},
+                "proofs": {"core": {"status": "ok", "seconds": 20.0, "fallbacks": 0}},
+            }), encoding="utf-8")
+            out_ok = io.StringIO()
+            self.assertEqual(C.main([str(b), str(h_ok), "--limit", "2.0", "--proof-limit", "none", "--regressions-only"], out=out_ok), 0)
+            self.assertIn("20.000s -> 25.000s  +25.00% (slower)", out_ok.getvalue())
+            out_slow = io.StringIO()
+            self.assertEqual(C.main([str(b), str(h_slow), "--limit", "2.0", "--proof-limit", "none", "--regressions-only"], out=out_slow), 1)
+            self.assertIn("programs/p (instructions)", out_slow.getvalue())
+
+    def test_mismatched_events_return_exit_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Path(tmp) / "b.json"
+            h = Path(tmp) / "h.json"
+            b.write_text(json.dumps({"event": "instructions:u", "builds": {"a": {"status": "ok", "instructions": 100}}}), encoding="utf-8")
+            h.write_text(json.dumps({"event": "seconds", "builds": {"a": {"status": "ok", "seconds": 1.0}}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                C.compare(json.loads(b.read_text(encoding="utf-8")), json.loads(h.read_text(encoding="utf-8")))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(C.main([str(b), str(h)], out=io.StringIO()), 2)
+
+    def test_empty_or_malformed_baseline_returns_exit_2(self):
+        head = {"event": "seconds", "builds": {"b": {"status": "ok", "seconds": 1.0}}}
+        for bad_base in (
+            {"event": "seconds"},
+            {"event": "seconds", "builds": {}, "programs": {}, "proofs": {}},
+            {"event": "seconds", "builds": []},
+            {"event": "seconds", "proofs": "bad"},
+        ):
+            with self.assertRaises(ValueError):
+                C.compare(bad_base, head)
+            with tempfile.TemporaryDirectory() as tmp:
+                b = Path(tmp) / "b.json"
+                h = Path(tmp) / "h.json"
+                b.write_text(json.dumps(bad_base), encoding="utf-8")
+                h.write_text(json.dumps(head), encoding="utf-8")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = C.main([str(b), str(h)], out=io.StringIO())
+                self.assertEqual(rc, 2)
+                self.assertIn("compare.py:", err.getvalue())
+
+    def test_malformed_fallbacks_count_returns_exit_2(self):
+        head = {
+            "event": "seconds",
+            "builds": {"bank": {"status": "ok", "seconds": 1.0, "fallbacks": 3}},
+            "proofs": {"matmul": {"status": "ok", "seconds": 1.0, "fallbacks": 3}},
+        }
+        for bad_val in (None, "0", False, -1, []):
+            for section, name in (("builds", "bank"), ("proofs", "matmul")):
+                base = {
+                    "event": "seconds",
+                    "builds": {"bank": {"status": "ok", "seconds": 1.0, "fallbacks": 0}},
+                    "proofs": {"matmul": {"status": "ok", "seconds": 1.0, "fallbacks": 0}},
+                }
+                base[section][name]["fallbacks"] = bad_val
+                with self.assertRaises(ValueError):
+                    C.compare(base, head)
+                with tempfile.TemporaryDirectory() as tmp:
+                    b = Path(tmp) / "b.json"
+                    h = Path(tmp) / "h.json"
+                    b.write_text(json.dumps(base), encoding="utf-8")
+                    h.write_text(json.dumps(head), encoding="utf-8")
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(C.main([str(b), str(h)], out=io.StringIO()), 2)
 
 
 class Gone(unittest.TestCase):
@@ -294,6 +646,170 @@ class Nightly(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertEqual((Path(folder) / "baseline.json").read_text(encoding="utf-8"), "cut off {")
 
+    def test_wall_counter_timing_jitter_passes_and_shows_deltas(self):
+        with tempfile.TemporaryDirectory() as folder:
+            suite = Path(folder) / "suite.json"
+            suite.write_text(json.dumps({
+                "builds": {"bank": ["build", "bank"]},
+                "programs": {"bank": ["run", "bank"]},
+                "proofs": {"core": ["prove", "core"]},
+            }), encoding="utf-8")
+            report = Path(folder) / "report.md"
+
+            def run_night(commit, build_s, prog_s, proof_s):
+                def fake_runner(cmd, cwd, env):
+                    if cmd == ["build", "bank"]:
+                        return 0, "", "", build_s
+                    if cmd == ["run", "bank"]:
+                        return 0, "", "", prog_s
+                    if cmd == ["prove", "core"]:
+                        return 0, "", "", proof_s
+                    raise AssertionError(f"unexpected cmd: {cmd}")
+
+                out = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = N.main(
+                        ["--results", folder, "--suite", str(suite), "--commit", commit,
+                         "--counter", "wall", "--report", str(report)],
+                        out=out, runner=fake_runner, which=lambda _: None,
+                    )
+                return rc, out.getvalue(), report.read_text(encoding="utf-8")
+
+            rc1, _, md1 = run_night("aaaa1111", 0.500, 0.002, 20.0)
+            self.assertEqual(rc1, 0)
+            self.assertIn("Verdict: **PASS**", md1)
+            self.assertEqual(self.baseline(folder), "aaaa1111")
+
+            # Program goes from 0.002s to 0.003s (+50%) and proof goes from 20.0s to 25.0s (+25%):
+            # under --counter wall, timing deltas are shown and the night still passes.
+            rc2, text2, md2 = run_night("bbbb2222", 0.650, 0.003, 25.0)
+            self.assertEqual(rc2, 0)
+            self.assertIn("0.002s -> 0.003s  +50.00% (slower)", text2)
+            self.assertIn("20.000s -> 25.000s  +25.00% (slower)", text2)
+            self.assertIn("PASS", text2.splitlines()[-1])
+            self.assertIn("0.002s | 0.003s | +50.00% (slower)", md2)
+            self.assertIn("20.000s | 25.000s | +25.00% (slower)", md2)
+            self.assertIn("Verdict: **PASS**", md2)
+            self.assertEqual(self.baseline(folder), "bbbb2222")
+
+    def test_wall_counter_fails_on_new_fallback_failed_entry_or_missing_entry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            suite = Path(folder) / "suite.json"
+            full_suite = {
+                "builds": {"bank": ["build", "bank"]},
+                "programs": {"bank": ["run", "bank"]},
+                "proofs": {"core": ["prove", "core"]},
+            }
+            suite.write_text(json.dumps(full_suite), encoding="utf-8")
+            report = Path(folder) / "report.md"
+
+            def run_night(commit, build_err="", proof_err="", prog_rc=0, extra=()):
+                def fake_runner(cmd, cwd, env):
+                    if cmd == ["build", "bank"]:
+                        return 0, "", build_err, 0.500
+                    if cmd == ["run", "bank"]:
+                        return prog_rc, "", "crash\n" if prog_rc else "", 0.002
+                    if cmd == ["prove", "core"]:
+                        return 0, "", proof_err, 20.0
+                    raise AssertionError(f"unexpected cmd: {cmd}")
+
+                out = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = N.main(
+                        ["--results", folder, "--suite", str(suite), "--commit", commit,
+                         "--counter", "wall", "--report", str(report), *extra],
+                        out=out, runner=fake_runner, which=lambda _: None,
+                    )
+                return rc, out.getvalue(), report.read_text(encoding="utf-8")
+
+            # Establish green baseline.
+            self.assertEqual(run_night("aaaa1111")[0], 0)
+            self.assertEqual(self.baseline(folder), "aaaa1111")
+
+            # New O3 fallback on build -> FAIL, baseline stays at aaaa1111.
+            rc_fb_build, _, md_fb_build = run_night(
+                "bbbb2222",
+                build_err="note: O3 declined 1 of 5 functions, which aren't optimized\n",
+            )
+            self.assertEqual(rc_fb_build, 1)
+            self.assertIn("fallbacks", md_fb_build)
+            self.assertIn("Verdict: **FAIL**", md_fb_build)
+            self.assertEqual(self.baseline(folder), "aaaa1111")
+
+            # New whole-build retry fallback (notes.rt:59) on proof -> FAIL, baseline stays at aaaa1111.
+            rc_fb_proof, _, md_fb_proof = run_night(
+                "cccc3333",
+                proof_err="note: the first try failed, so the library isn't optimized: budget\n",
+            )
+            self.assertEqual(rc_fb_proof, 1)
+            self.assertIn("fallbacks", md_fb_proof)
+            self.assertIn("Verdict: **FAIL**", md_fb_proof)
+            self.assertEqual(self.baseline(folder), "aaaa1111")
+
+            # Failed entry -> FAIL, baseline stays at aaaa1111.
+            rc_fail, _, md_fail = run_night("dddd4444", prog_rc=1)
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("Failed:", md_fail)
+            self.assertIn("Verdict: **FAIL**", md_fail)
+            self.assertEqual(self.baseline(folder), "aaaa1111")
+
+            # Missing entry (removed from suite) -> FAIL, baseline stays at aaaa1111.
+            suite.write_text(json.dumps({
+                "builds": {"bank": ["build", "bank"]},
+                "programs": {},
+                "proofs": {"core": ["prove", "core"]},
+            }), encoding="utf-8")
+            rc_gone, _, md_gone = run_night("eeee5555")
+            self.assertEqual(rc_gone, 1)
+            self.assertIn("Removed:", md_gone)
+            self.assertIn("Verdict: **FAIL**", md_gone)
+            self.assertEqual(self.baseline(folder), "aaaa1111")
+
+            # Restore suite and confirm custom --fallbacks-limit 1 allows +1 fallback -> PASS.
+            suite.write_text(json.dumps(full_suite), encoding="utf-8")
+            rc_allow, _, md_allow = run_night(
+                "ffff6666",
+                proof_err="note: O3 declined 1 of 5 functions, which aren't optimized\n",
+                extra=("--fallbacks-limit", "1"),
+            )
+            self.assertEqual(rc_allow, 0)
+            self.assertIn("Verdict: **PASS**", md_allow)
+            self.assertEqual(self.baseline(folder), "ffff6666")
+
+    def test_counter_mismatch_with_baseline_gives_exit_2_and_keeps_baseline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            suite = Path(folder) / "suite.json"
+            suite.write_text(json.dumps({"programs": {"p": ["run"]}}), encoding="utf-8")
+            (Path(folder) / "baseline.json").write_text(
+                json.dumps({"schema": 1, "commit": "base1", "event": "instructions:u",
+                            "builds": {}, "programs": {"p": {"status": "ok", "instructions": 100}}, "proofs": {}}),
+                encoding="utf-8",
+            )
+            report = Path(folder) / "report.md"
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                rc = N.main(
+                    ["--results", folder, "--suite", str(suite), "--commit", "head2",
+                     "--counter", "wall", "--report", str(report)],
+                    out=io.StringIO(), runner=lambda *a, **k: (0, "", "", 0.5), which=lambda _: None,
+                )
+            self.assertEqual(rc, 2)
+            self.assertEqual(self.baseline(folder), "base1")
+            self.assertIn("no verdict", report.read_text(encoding="utf-8"))
+
+    def test_non_finite_or_invalid_limits_are_rejected(self):
+        base = {"commit": "a", "event": "instructions:u", "builds": {"b": {"status": "ok", "instructions": 1000}}, "programs": {}, "proofs": {}}
+        head = {"commit": "b", "event": "instructions:u", "builds": {"b": {"status": "ok", "instructions": 2000}}, "programs": {}, "proofs": {}}
+        for bad in ("NaN", "nan", "inf", "-inf", "1e999", "-1", True):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                C.parse_pct_limit(bad)
+        for bad_val in (float("nan"), float("inf"), float("-inf"), -1.0, True):
+            with self.assertRaises(ValueError):
+                C.compare(base, head, limit=bad_val)
+            with self.assertRaises(ValueError):
+                C.compare(base, head, proof_limit=bad_val)
+        with self.assertRaises(ValueError):
+            C.compare(base, head, fallback_limit=True)
+
 
 class Suite(unittest.TestCase):
     def test_six_builds_and_the_six_programs_they_write_from_sources_that_exist(self):
@@ -305,6 +821,42 @@ class Suite(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--output") + 1], suite["programs"][name]["cmd"][0])
             source = cmd[-1].split("=", 1)[1].split(",")[0]
             self.assertTrue((M.ROOT / build["cwd"] / source).is_file(), source)
+
+    def test_eight_proofs_in_dependency_order_with_existing_bazel_targets(self):
+        raw_proofs = json.loads(N.SUITE.read_text(encoding="utf-8"))["proofs"]
+        suite = M.load_suite(N.SUITE)
+        expected_modes = {
+            "core": "library",
+            "std": "library",
+            "bank": "dev",
+            "game_of_life": "dev",
+            "matmul": "o3",
+            "poly_eval": "dev",
+            "prime_explorer": "dev",
+            "sequences": "dev",
+        }
+        self.assertEqual(list(suite["proofs"].keys()), list(expected_modes.keys()))
+        expected_prefix = ["bazel", "build", "--config=small-disk", "--define", "checked=off", "--noshow_progress", "--curses=no"]
+        for name, proof in suite["proofs"].items():
+            self.assertEqual(proof["cwd"], "rattle", name)
+            self.assertEqual(proof["cmd"][:-1], expected_prefix, name)
+            target = proof["cmd"][-1]
+            self.assertTrue(target.startswith("//") and ":" in target, target)
+            pkg, label = target[2:].split(":", 1)
+            build_file = M.ROOT / "rattle" / pkg / "BUILD.bazel"
+            self.assertTrue(build_file.is_file(), str(build_file))
+            build_text = build_file.read_text(encoding="utf-8")
+            self.assertIn(f'name = "{label}"', build_text, target)
+            mode = raw_proofs[name].get("mode")
+            self.assertEqual(mode, expected_modes[name], name)
+            if mode == "library":
+                self.assertIn("rattle_library(", build_text, name)
+            elif mode == "o3":
+                self.assertIn("o3 = True", build_text, name)
+            else:
+                self.assertIn("program_test(", build_text, name)
+                self.assertNotIn("o3 = True", build_text, name)
+                self.assertNotIn("optimize_too = True", build_text, name)
 
 
 if __name__ == "__main__":

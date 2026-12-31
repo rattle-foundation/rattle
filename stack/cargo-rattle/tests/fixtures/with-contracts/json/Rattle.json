@@ -1,0 +1,10 @@
+{
+  "name": "uses_json",
+  "version": "0.1.0",
+  "crates": {
+    "uses_json": {"path": ".", "deps": ["std", "json"]}
+  },
+  "packages": {
+    "json": {"version": "0.1.0", "path": "../../../../../json"}
+  }
+}

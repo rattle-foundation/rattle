@@ -8,7 +8,7 @@ ghost { from Rattle.types.specs.Table use Has, node_at };
 
 use crate::context::Scope;
 use crate::regions::shapes::{Implied, Position, Shape};
-use crate::regions::unheld::{Generic, is_uncaptured};
+use crate::regions::unheld::{Generic, is_name, is_uncaptured};
 use crate::tables::Tables;
 use base::ItemId;
 use types::{Access, Definition, DropUse, Head, Lifetime, Origin, Ty, Variance};
@@ -17,7 +17,8 @@ use types::{Access, Definition, DropUse, Head, Lifetime, Origin, Ty, Variance};
 pub struct Role {
     pub variance: Variance,
     pub drop_use: DropUse,
-    /// A closure holds only its captures, and a returned `impl Trait + 'a` only `'a`.
+    /// A closure holds only its captures, a function's name what a call gives and no argument does, and a
+    /// returned `impl Trait + 'a` only `'a`.
     pub is_held: bool,
     /// Whether the `'a` of such a returned type stands for it.
     pub is_replaced: bool,
@@ -39,7 +40,9 @@ impl Role {
         let (variance, drop_use) = match scope.head(scope.home(), ty) {
             Head::Named(id) => {
                 let definition = scope.definition_at(ty, id);
-                let drop_use = definition.drop_uses()[index];
+                let own_use = definition.drop_uses()[index];
+                // A function's name is never dropped. Its marks say what it holds.
+                let drop_use = if is_name(definition) { DropUse::Ignores } else { own_use };
                 let is_replaced = is_replaced_by(definition.promised(), index);
                 let is_replaced_outside = is_replaced_by(
                     promised_outside(scope, id, definition),
@@ -49,7 +52,7 @@ impl Role {
                     variance: definition.variances()[index],
                     drop_use,
                     is_held: !is_replaced
-                        && may_be_held(scope, ty, index, definition.origin(), drop_use),
+                        && may_be_held(scope, ty, index, definition.origin(), own_use),
                     is_replaced,
                     is_replaced_outside,
                     is_in_own_bounds: is_replaced_outside,

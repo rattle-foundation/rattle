@@ -197,3 +197,22 @@ pub fn cloud_scheduler_json(s: &Schedule) -> String {
         retries = s.retries,
     )
 }
+
+impl std::fmt::Display for ScheduleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScheduleError::BadName(_) => f.write_str("the name is not a DNS label"),
+            ScheduleError::BadProject(_) => f.write_str("the project id is not valid"),
+            ScheduleError::BadCron(_) => f.write_str("not a five-field cron expression"),
+            ScheduleError::BadUrl(_) => f.write_str("not a plain https URL"),
+            ScheduleError::BadServiceAccount(_) => f.write_str("not the email of a service account"),
+            ScheduleError::BadMethod(_) => f.write_str("the method is not GET, POST or PUT"),
+            ScheduleError::BadRegion(_) => f.write_str("the region is not a region name"),
+            ScheduleError::BadTimeZone(_) => f.write_str("the time zone is not valid"),
+            ScheduleError::BadRetries(n) => write!(f, "{n} retries are more than the service takes"),
+            ScheduleError::BadArn(_) => f.write_str("not an AWS ARN"),
+        }
+    }
+}
+
+impl std::error::Error for ScheduleError {}

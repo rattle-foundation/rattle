@@ -49,7 +49,18 @@ class ExitHint(unittest.TestCase):
         self.assertIn("division or remainder by zero", cargo_rattle.exit_hint(-8))
         self.assertIn("index", cargo_rattle.exit_hint(-11))
         self.assertIn("panics", cargo_rattle.exit_hint(0xC000001D))
+        for unchecked in (False, True):  # nothing was printed then, and there is no line to look for
+            self.assertIn("it ended without a word, as `std::process::abort` does", cargo_rattle.exit_hint(-4, unchecked))
         self.assertIn("by zero", cargo_rattle.exit_hint(0xC0000094))
+
+    def test_a_full_stack_or_heap_is_a_trap_and_not_a_wild_index(self):
+        """rattle/docs/REFERENCE.md, "A panic aborts": SIGTRAP or 0x80000003, and nothing on standard error."""
+        for code in (-5, 0x80000003):
+            self.assertIn("when its stack or its memory is full", cargo_rattle.exit_hint(code), code)
+        for code in (-11, 0xC0000005):
+            hint = cargo_rattle.exit_hint(code)
+            self.assertNotIn("stack", hint)
+            self.assertIn("`ulimit -v`", hint)  # under a low one the program has no room for its tables
 
     def test_an_ordinary_end_gets_none(self):
         for code in (1, 2, 101, -9, -15, 0xC00000FD):
@@ -76,8 +87,13 @@ class RunEnd(Base):
                 mock.patch.object(cargo_rattle.subprocess, "Popen", start):
             code, _, err = self.run_in(folder, "run", "--compiler", str(self.compiler))
         self.assertIn("(signal: 4, SIGILL)", err)
-        self.assertIn("starts with `panicked`", err)
-        self.assertGreater(err.index("starts with `panicked`"), err.index("didn't exit successfully"))
+        # A panic inside the library may name no place.
+        self.assertIn("the lines above, from `panicked` on, say why, and mostly where", err)
+        self.assertGreater(err.index("from `panicked` on"), err.index("didn't exit successfully"))
+        with mock.patch.object(cargo_rattle.subprocess, "Popen", start):
+            _, _, err = self.run_in(folder, "run", "--unchecked", "--compiler", str(self.compiler))
+        self.assertIn("when it panics. With `--unchecked` some panics print nothing: leave it out to see why", err)
+        self.assertNotIn("the lines above", err)  # there may be none
 
 
 class TestCommand(Base):

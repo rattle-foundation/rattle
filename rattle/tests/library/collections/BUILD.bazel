@@ -107,3 +107,12 @@ program_test(
     root = "pushed_in_place.rt",
     deps = ["//library/std"],
 )
+
+# A dialect program: its heap asks only `LooseOrd`.
+program_test(
+    name = "heap_leak",
+    srcs = ["heap_leak.rs"],
+    output = "heap_leak.stdout",
+    root = "heap_leak.rs",
+    deps = ["//library/std"],
+)

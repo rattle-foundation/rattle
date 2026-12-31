@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Iterator use begins
+from Rattle.t07_slice_is_sorted_by_wrong.crate.needs use is_sorted_by-loop-later-init-goal
+
+pub ruleset default_tactic = (auto)
+
+pub is_sorted_by-loop-later-init {𝓁} : is_sorted_by-loop-later-init-goal {𝓁}
+is_sorted_by-loop-later-init _ _ = begins

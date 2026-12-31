@@ -15,6 +15,7 @@ Run: python3 -m unittest discover -s tests -v
 import contextlib
 import io
 import json
+import os
 import re
 import unittest
 from pathlib import Path
@@ -334,12 +335,12 @@ class Ending(JsonBase):
         status, out, err = self.json()
         self.assertEqual(status, 0, err)
         (end,) = lines_of(out)
-        self.assertEqual(end, {"reason": "prove-finished", "version": 1, "verdict": "proved", "exit_status": 0,
-                               "goals": 0, "errors": 0, "message": None})
+        self.assertEqual(end, {"reason": "prove-finished", "version": 1, "verdict": "proved", "exit_status": 0, "target": "x86_64-linux",
+                               "goals": 0, "errors": 0, "message": None, "without_contract": 1, "checked": []})
         self.assertIn("Proved `mid`", err)  # the status lines stay where they were
 
     def test_a_proof_of_a_program_with_foreign_functions_says_that_it_rests_on_them(self):
-        with mock.patch.object(cargo_rattle, "_foreign_assumed", lambda project, args: (["getpid", "write"], 0)):
+        with mock.patch.object(cargo_rattle, "_foreign_assumed", lambda project, args, proved: (["getpid", "write"], 0)):
             status, out, err = self.json()
             self.assertEqual(status, 0, err)
             (end,) = lines_of(out)
@@ -411,6 +412,7 @@ class Ending(JsonBase):
         text = main.read_text(encoding="utf-8")
         for macro, may in (("macro_rules! out { ($n:ident) => { unsafe extern \"C\" { fn $n() -> u32; } }; }\n", True),
                            ("wrap! { extern \"C\" { fn f() -> u32; } }\n", True),
+                           ("unsafe extern \"C\" { one!(); }\n", True),
                            ("macro_rules! one { () => { 1 }; }\n", False)):
             with self.subTest(macro):
                 main.write_text(text + macro, encoding="utf-8")
@@ -435,6 +437,35 @@ class Ending(JsonBase):
         self.assertEqual((end["verdict"], end["exit_status"]), ("failed", 1))
         self.assertIn("no proof kit", end["message"])
         self.assertIn("no proof kit", err)
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0, "root may read everything")
+    def test_a_file_or_a_folder_that_cannot_be_read_says_failed_and_why(self):
+        folder = self.pkg / "crates/mid"
+        (folder / "src/private").mkdir()
+        for path in (folder / "src/main.rt", folder / "src/private"):
+            mode = path.stat().st_mode
+            path.chmod(0)
+            try:
+                with self.subTest(path.name):
+                    status, out, err = self.json()
+                    (end,) = lines_of(out)
+                    self.assertEqual((status, end["reason"], end["verdict"], end["exit_status"]),
+                                     (1, "prove-finished", "failed", 1))
+                    self.assertIn("cannot read %s: permission denied" % path, end["message"])
+                    self.assertIn(end["message"], err)
+            finally:
+                path.chmod(mode)
+
+    def test_a_fault_of_the_tool_has_a_last_line_and_is_not_hidden(self):
+        words = ["cargo-rattle", "rattle", "prove", "--compiler", str(self.compiler), "--manifest-path",
+                 str(self.pkg / "Rattle.json"), "--message-format", "json"]
+        with mock.patch.object(cargo_rattle.Prove, "run", side_effect=ValueError("odd")), \
+                mock.patch.object(cargo_rattle.sys, "argv", words), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(ValueError):
+            cargo_rattle.main()
+        (end,) = lines_of(said.getvalue())
+        self.assertEqual((end["verdict"], end["exit_status"], end["message"]),
+                         ("failed", 1, "internal error: ValueError: odd"))
 
     def test_a_step_that_runs_too_long_says_timed_out_and_keeps_its_old_words(self):
         def late(command, cwd, env, what):

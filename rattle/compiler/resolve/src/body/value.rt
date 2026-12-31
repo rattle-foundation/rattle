@@ -13,6 +13,7 @@ ghost { from Rattle.types.specs.Table use Has };
 ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Results use IfOk };
 
+use super::sizes::is_in_library;
 use super::{BodyScope, Value};
 use crate::Error;
 use crate::error::{Outcome, at};
@@ -161,7 +162,9 @@ impl<'a> BodyScope<'a> {
 
     /// `<&str>::name` names a trait's function for the reference itself, if a trait in scope has one. In
     /// Rust the members of `str` come later, as they are those of the target. Here `&str` is that target.
-    fn reference_trait_member(
+    ///
+    /// So does `Self::name` in an impl for a `&str`, but only for a trait outside the library.
+    pub(super) fn reference_trait_member(
         &mut self,
         types: &mut Inference,
         goals: &mut Vec<Goal>,
@@ -174,27 +177,42 @@ impl<'a> BodyScope<'a> {
         ensures goals { AddsGoals types.new.table goals.old goals.new }
         ensures has { IfOk result (λ it. IfSome it (IsValue self.old.items types.new.table)) }
     {
-        let Some(qualifier) = path.qualifier() else {
+        let Head::Named(id) = types.head(ty) else {
             return Ok(None);
         };
-        if !matches!(types.head(ty), Head::Named(_)) {
-            return Ok(None);
-        }
-        if qualifier.as_trait().is_some()
-            || !matches!(qualifier.ty().kind(), TypeKind::Reference { .. })
-            || path.segments().len() != 1
-            || no_arguments(last_segment(path)).is_err()
-        {
-            return Ok(None);
-        }
+        let is_written = starts_with_reference(path);
         let last = last_segment(path);
+        if !(is_written || self.is_reference_to_unsized(id)) || no_arguments(last).is_err() {
+            return Ok(None);
+        }
         match self
             .scope
             .find_member(types, ty, last.name().as_str(), true)
         {
-            Ok(Some(found)) => Ok(Some(self.member_in(types, goals, ty, found, last)?)),
+            Ok(Some(found)) if is_written || !is_in_library(self.items().find(found.0)) => {
+                Ok(Some(self.member_in(types, goals, ty, found, last)?))
+            }
             _ => Ok(None),
         }
+    }
+
+    /// Whether the struct stands for a reference to what has no size.
+    fn is_reference_to_unsized(&self, id: ItemId) -> bool {
+        let lang = match self.items().find(id) {
+            Some(item) => item.lang(),
+            None => None,
+        };
+        self.is_reference_form(id)
+            || matches!(
+                lang,
+                Some(
+                    LangItem::MutDyn
+                        | LangItem::MutSlice
+                        | LangItem::RefDyn
+                        | LangItem::RefSlice
+                        | LangItem::RefStr
+                )
+            )
     }
 
     /// `<Type as Trait>::name`
@@ -412,6 +430,12 @@ impl<'a> BodyScope<'a> {
             }
             (Target::Item(_), _, 1) => {
                 let ty = self.owner_named(types, item, segment)?;
+                // An alias can name a reference, where `Path` stands for what has no size.
+                if matches!(item.kind(), ItemKind::Alias(_))
+                    && let Some(value) = self.reference_trait_member(types, goals, path, ty)?
+                {
+                    return Ok(value);
+                }
                 self.last_member(types, goals, path, ty)
             }
             _ => self.member_of_type(types, goals, path),
@@ -719,6 +743,16 @@ fn is_member_of_self(path: Path<'_>) -> bool {
                 && segments.element(0).name().as_str() == "Self"
                 && no_arguments(segments.element(0)).is_ok()
         }
+    }
+}
+
+/// `<&Type>::name`
+fn starts_with_reference(path: Path<'_>) -> bool {
+    match path.qualifier() {
+        Some(it) => it.as_trait().is_none()
+            && path.segments().len() == 1
+            && matches!(it.ty().kind(), TypeKind::Reference { .. }),
+        None => false,
     }
 }
 

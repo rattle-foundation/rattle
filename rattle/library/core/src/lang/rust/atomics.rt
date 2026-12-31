@@ -1,0 +1,190 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! An order that an operation can't have panics, as in Rust. Elsewhere it is a stronger one that every
+//! operation has, so nothing goes wrong. A call that names such an order isn't compiled at all.
+
+use crate::marker::Unconditional;
+use crate::panicking::abort;
+use crate::sync::atomic;
+use crate::sync::atomic::{Atomic, Ordering};
+
+macro_rules! checked {
+    ($($T:ty $(where $Target:ident)?),*) => {$(
+        impl$(<$Target>)? Atomic<$T> {
+            #[inline]
+            #[track_caller]
+            pub fn load(&self, order: Ordering) -> $T
+                panics_only_if { (order ≡ types.Release) ⊎ (order ≡ types.AcqRel) }
+            {
+                check_load(order);
+                self.load(order)
+            }
+
+            #[inline]
+            #[track_caller]
+            pub fn store(&self, value: $T, order: Ordering)
+                panics_only_if { (order ≡ types.Acquire) ⊎ (order ≡ types.AcqRel) }
+            {
+                match order {
+                    Ordering::Acquire => abort("there is no such thing as an acquire store"),
+                    Ordering::AcqRel => abort("there is no such thing as an acquire-release store"),
+                    _ => self.store(value, order),
+                }
+            }
+
+            /// It never fails spuriously.
+            #[inline]
+            #[track_caller]
+            pub fn compare_exchange_weak(
+                &self,
+                current: $T,
+                new: $T,
+                success: Ordering,
+                failure: Ordering,
+            ) -> Result<$T, $T>
+                panics_only_if { (failure ≡ types.Release) ⊎ (failure ≡ types.AcqRel) }
+            {
+                check_failure(failure);
+                self.compare_exchange(current, new, success, failure)
+            }
+
+            #[partial]
+            #[inline]
+            #[track_caller]
+            pub fn fetch_update<F: FnMut($T) -> Option<$T> + Unconditional + Drop>(
+                &self,
+                set_order: Ordering,
+                fetch_order: Ordering,
+                update: F,
+            ) -> Result<$T, $T>
+                panics_only_if {
+                    (fetch_order ≡ types.Release)
+                    ⊎ (fetch_order ≡ types.AcqRel)
+                    ⊎ ¬ (((f : _) (seen : _) → ¬ F-FnMut.call_mut-allows this-call f seen panic)
+                        × ((f : F) → ¬ F-Drop.drop-allows this-call f panic))
+                }
+            {
+                check_load(fetch_order);
+                self.fetch_update(set_order, fetch_order, update)
+            }
+
+            /// Another name for `fetch_update`.
+            #[partial]
+            #[inline]
+            #[track_caller]
+            pub fn try_update<F: FnMut($T) -> Option<$T> + Unconditional + Drop>(
+                &self,
+                set_order: Ordering,
+                fetch_order: Ordering,
+                update: F,
+            ) -> Result<$T, $T>
+                panics_only_if {
+                    (fetch_order ≡ types.Release)
+                    ⊎ (fetch_order ≡ types.AcqRel)
+                    ⊎ ¬ (((f : _) (seen : _) → ¬ F-FnMut.call_mut-allows this-call f seen panic)
+                        × ((f : F) → ¬ F-Drop.drop-allows this-call f panic))
+                }
+            {
+                check_load(fetch_order);
+                self.fetch_update(set_order, fetch_order, update)
+            }
+        }
+    )*};
+}
+
+checked!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, bool, *mut T where T);
+
+macro_rules! exchanges {
+    ($($T:ty),*) => {$(
+        impl Atomic<$T> {
+            #[inline]
+            #[track_caller]
+            pub fn compare_exchange(
+                &self,
+                current: $T,
+                new: $T,
+                success: Ordering,
+                failure: Ordering,
+            ) -> Result<$T, $T>
+                ensures { elim result [ Ok found ↦ found ≡ current | Err found ↦ ¬ (found ≡ current) ] }
+                panics_only_if { (failure ≡ types.Release) ⊎ (failure ≡ types.AcqRel) }
+            {
+                check_failure(failure);
+                self.compare_exchange(current, new, success, failure)
+            }
+        }
+    )*};
+}
+
+exchanges!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, bool);
+
+impl<T> Atomic<*mut T> {
+    /// It compares only the addresses.
+    #[inline]
+    #[track_caller]
+    pub fn compare_exchange(
+        &self,
+        current: *mut T,
+        new: *mut T,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<*mut T, *mut T>
+        panics_only_if { (failure ≡ types.Release) ⊎ (failure ≡ types.AcqRel) }
+    {
+        check_failure(failure);
+        self.compare_exchange(current, new, success, failure)
+    }
+}
+
+#[inline]
+#[track_caller]
+fn check_load(order: Ordering)
+    panics_only_if { (order ≡ types.Release) ⊎ (order ≡ types.AcqRel) }
+{
+    match order {
+        Ordering::Release => abort("there is no such thing as a release load"),
+        Ordering::AcqRel => abort("there is no such thing as an acquire-release load"),
+        _ => {}
+    }
+}
+
+#[inline]
+#[track_caller]
+fn check_failure(order: Ordering)
+    panics_only_if { (order ≡ types.Release) ⊎ (order ≡ types.AcqRel) }
+{
+    match order {
+        Ordering::Release => abort("there is no such thing as a release failure ordering"),
+        Ordering::AcqRel => abort("there is no such thing as an acquire-release failure ordering"),
+        _ => {}
+    }
+}
+
+#[inline]
+#[track_caller]
+fn check_fence(order: Ordering)
+    panics_only_if { order ≡ types.Relaxed }
+{
+    if let Ordering::Relaxed = order {
+        abort("there is no such thing as a relaxed fence");
+    }
+}
+
+#[inline]
+#[track_caller]
+pub fn fence(order: Ordering)
+    panics_only_if { order ≡ types.Relaxed }
+{
+    check_fence(order);
+    atomic::fence(order);
+}
+
+#[inline]
+#[track_caller]
+pub fn compiler_fence(order: Ordering)
+    panics_only_if { order ≡ types.Relaxed }
+{
+    check_fence(order);
+    atomic::compiler_fence(order);
+}

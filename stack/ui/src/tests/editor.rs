@@ -4,12 +4,10 @@
 /// Whether a missing Node.js is no failure: on Windows, where `stack\test.ps1` is run by hand and Node is not
 /// part of the machine. Every lane of CI that runs the stack tests (`antt.yml`, `ubuntu-latest`) has Node, so
 /// there a missing one is a fault of the lane and the test fails.
-#[cfg(panic = "unwind")]
 fn node_may_be_missing(error: &std::io::Error, windows: bool) -> bool {
     windows && error.kind() == std::io::ErrorKind::NotFound
 }
 
-#[cfg(panic = "unwind")]
 #[test]
 fn a_missing_node_is_no_failure_on_windows_only() {
     let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
@@ -19,7 +17,6 @@ fn a_missing_node_is_no_failure_on_windows_only() {
 }
 
 /// A new folder for this user alone. One that is there already is never used: the next name is tried.
-#[cfg(panic = "unwind")]
 fn new_folder(name: &str) -> std::path::PathBuf {
     #[allow(unused_mut)]
     let mut new = std::fs::DirBuilder::new();
@@ -35,7 +32,6 @@ fn new_folder(name: &str) -> std::path::PathBuf {
         .unwrap()
 }
 
-#[cfg(panic = "unwind")]
 #[test]
 fn a_folder_that_is_there_is_not_taken_for_the_program() {
     let first = new_folder("ui-editor-kept");
@@ -68,6 +64,8 @@ fn the_extension_formats_and_translates_with_the_real_program() {
     let built = Command::new("rustc")
         .args(["--edition", "2024", "--crate-name", "ui", "-o"])
         .arg(&program)
+        .arg("-L")
+        .arg(rlib.parent().unwrap())
         .arg("--extern")
         .arg(format!("ui={}", rlib.display()))
         .arg(folder.join("src/main.rs"))

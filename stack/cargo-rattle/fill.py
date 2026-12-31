@@ -26,7 +26,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # The line that `cargo rattle new` writes. A package whose proofs/ says more is its author's, and is left alone.
-DEFAULT = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic"
+DEFAULT = "pub from Rattle.alloc.specs.Lemmas.Collecting use with_iterators as default_tactic"
+# What `new` wrote before.
+BEFORE = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic"
 # The one comment that may stand above it: the one that `new` writes. Any other line is somebody's, and is kept.
 TEMPLATE = "-- Turns on the default tactic, which tries to prove every goal that your contracts leave open."
 SECONDS = 300  # for one whole search. The slowest of 50 packages of one function took under 90.
@@ -37,7 +39,7 @@ LEMMAS = """from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.alloc.specs.Lemmas.Collecting use with_iterators
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_at
 from native.List use drop, get_elem?, length, length-drop
 from std.List use List, [], append-nil, append_assoc, ◌∷◌
@@ -59,8 +61,11 @@ mod _ {A : Type 0} where
   fill_tail (_ ∷ _) zero e = grind only e
   fill_tail (_ ∷ ys) (suc i) e = fill_tail ys i e
 
-pub ruleset default_tactic = (auto, at_bound, fill_head, fill_tail, drop_at, length-drop, append-nil, append_assoc)
+pub ruleset default_tactic = (with_iterators, at_bound, fill_head, fill_tail, drop_at, length-drop, append-nil, append_assoc)
 """
+# For a package with the line of before, which may have no `alloc`.
+CORE_LEMMAS = LEMMAS.replace("alloc.specs.Lemmas.Collecting use with_iterators", "core.specs.Lemmas.Auto use auto") \
+    .replace("(with_iterators, ", "(auto, ")
 
 PRELUDE = ("Bool Err List None Ok Option Result Some [] bit_and bit_or bit_xor cond drop eqb false inl inr leb length "
            "ltb max min not pos refl take true ℕ ℤ ⊤ ◌%◌ ◌&&◌ ◌*◌ ◌*ℤ◌ ◌++◌ ◌+◌ ◌+ℤ◌ ◌-◌ ◌-ℤ◌ ◌/◌ ◌<◌ ◌<ℤ◌ ◌>◌ "
@@ -205,7 +210,7 @@ def loops(f):
                 continue
             var, source = h.group(1), h.group(2).strip()
             loop = Loop(label or var, "for", header, m.start(), end)
-            s = re.match(r"^&?\s*(\w+)\s*(\.\s*(iter|bytes)\s*\(\s*\))?$", source)
+            s = re.match(r"^&?\s*(\w+)\s*(\.\s*(iter|bytes|as_bytes)\s*\(\s*\))?$", source)
             if s and s.group(1) in f.params:
                 loop.list = "now.args.%s.now" % s.group(1)
                 loop.source = s.group(1)
@@ -338,7 +343,7 @@ def restricted(clause, index):
     if not binder:
         return None
     # The premise goes after the whole run of binders that this one is in: `(i : ℕ) (x : ℤ) →`.
-    arrow = re.compile(r"(?:\s*\([^()]*:[^()]*\))*\s*→").match(clause, binder.end())
+    arrow = re.compile(r"(?:\s*\([^():]*:[^()]*\))*\s*→").match(clause, binder.end())
     if not arrow:
         return None
     return clause[:arrow.end()] + " %s < %s →" % (var, index) + clause[arrow.end():]
@@ -484,6 +489,31 @@ class OutOfTime(Exception):
     pass
 
 
+class NoAnswer(Exception):
+    """A trial run of `prove` that ended with no verdict on its guess."""
+
+
+def point_out(package, copy, options):
+    """A `path` of `packages` that leads out of PACKAGE leads nowhere from the COPY of a trial, so the copy's
+    Rattle.json says where it does lead. Returns the options of `prove` for that copy."""
+    file = copy / "Rattle.json"
+    manifest = json.loads(file.read_text(encoding="utf-8-sig"))
+    whole = Path(package).resolve()
+    packages = manifest.get("packages")
+    moved = False
+    for entry in packages.values() if type(packages) is dict else ():
+        if type(entry) is dict and type(entry.get("path")) is str:
+            to = (whole / entry["path"]).resolve()
+            if to != whole and whole not in to.parents:
+                entry["path"], moved = to.as_posix(), True
+    if not moved:
+        return options
+    file.unlink()  # the user's may be read-only, and the copy takes that over
+    file.write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
+    # Rattle.lock.json says each `path` as the user wrote it, and the `prove` before the trials has held it to that.
+    return [option for option in options if option != "--locked"]
+
+
 class Prover:
     def __init__(self, package, cargo_rattle, work, threads, compiler=None, options=(), seconds=SECONDS,
                  preexec=None):
@@ -513,16 +543,17 @@ class Prover:
         folder = Path(tempfile.mkdtemp(dir=self.work))
         shutil.copytree(self.package, folder / "p", ignore=shutil.ignore_patterns("target", ".git"),
                         copy_function=self.copy)
+        options = point_out(self.package, folder / "p", self.options)
         for name, text in files.items():
             (folder / "p/proofs" / name).write_text(text, encoding="utf-8", newline="\n")
         try:
             ran = subprocess.run([sys.executable, "-B", str(self.cargo_rattle), "prove", "--message-format", "json",
-                                  "--no-values", "--no-unfold", "--jobs", str(self.threads)] + self.options,
+                                  "--no-values", "--no-unfold", "--jobs", str(self.threads)] + options,
                                  cwd=folder / "p", env=self.env, capture_output=True, text=True, encoding="utf-8",
                                  errors="replace", preexec_fn=self.preexec, timeout=self.left())  # a killed `prove` takes its compiler with it
         except subprocess.TimeoutExpired:
             raise OutOfTime from None
-        proved, goals, broken = False, set(), False
+        proved, goals, broken, verdict, message = False, set(), False, None, None
         for line in ran.stdout.splitlines():
             try:
                 said = json.loads(line)
@@ -533,9 +564,14 @@ class Prover:
             elif said.get("reason") == "error" and said.get("severity") == "error":
                 broken = True
             elif said.get("reason") == "prove-finished":
-                proved = said.get("verdict") == "proved" and ran.returncode == 0
+                verdict, message = said.get("verdict"), said.get("message")
+                proved = verdict == "proved" and ran.returncode == 0
         self.said = ran.stderr
         shutil.rmtree(folder, ignore_errors=True)
+        # A trial that crashed, ran out of room or time, or was killed says nothing of its guess.
+        # "refused" is an answer about the code. A guess that meets a limit (status 3) is just not enough.
+        if verdict == "timed_out" or verdict == "failed" and ran.returncode != 3 or ran.returncode < 0:
+            raise NoAnswer(message or ran.stderr.strip()[-1500:] or "`prove` ended with status %d" % ran.returncode)
         return proved, goals, broken or not (proved or goals)
 
 
@@ -556,7 +592,7 @@ def first_link(package):
 
 
 def fill(package, cargo_rattle, parallel=4, threads=2, log=lambda line: None, compiler=None, options=(),
-         seconds=SECONDS, preexec=None):
+         seconds=SECONDS, preexec=None, shapes=None):
     """(files to write into proofs/ so that PACKAGE is proved, number of runs), or (None, the reason). Each trial
     runs on a copy, with OPTIONS added to `prove`; the whole search ends after SECONDS."""
     package = Path(package)
@@ -564,24 +600,27 @@ def fill(package, cargo_rattle, parallel=4, threads=2, log=lambda line: None, co
     before = holds(proofs)
     lib = before.get("Lib.antt") if list(before) == ["Lib.antt"] else None
     said = [line.strip() for line in (lib or b"").decode("utf-8-sig", "replace").splitlines() if line.strip()]
-    if said not in ([DEFAULT], [TEMPLATE, DEFAULT]):
+    if said not in ([DEFAULT], [TEMPLATE, DEFAULT], [BEFORE], [TEMPLATE, BEFORE]):
         return None, ("--fill writes only where proofs/ is one Lib.antt with the line that `new` writes, "
                       "and nothing of yours is changed")
+    lemmas = LEMMAS if DEFAULT in said else CORE_LEMMAS
     # A copy would follow a link, to a folder of any size or to a device without an end.
     link = first_link(package)
     if link:
         return None, "%s is a link, and --fill does not copy a package with one" % link
     prover = Prover(package, cargo_rattle, None, threads, compiler, options, seconds, preexec)
     try:
-        files, why = search(package, prover, parallel, log)
+        files, why = search(package, prover, parallel, log, lemmas, shapes)
     except OutOfTime:
         return None, "no answer within %d seconds (%d runs); --fill-seconds gives it longer" % (seconds, prover.runs)
+    except NoAnswer as why:
+        return None, "a trial run got no answer, so no guess was judged (run %d):\n%s" % (prover.runs, why)
     if files is not None and holds(proofs) != before:
         return None, "proofs/ changed while --fill ran, so nothing is written over it"
     return files, why
 
 
-def search(package, prover, parallel, log):
+def search(package, prover, parallel, log, lemmas, shapes=None):
     crate = json.loads((package / "Rattle.json").read_text(encoding="utf-8-sig"))["name"].replace("-", "_")
     # The crate's root, in cargo-rattle's order: a `.rs` file is one too.
     roots = [package / "src" / name for name in ("lib.rt", "lib.rs", "main.rt", "main.rs")]
@@ -602,6 +641,22 @@ def search(package, prover, parallel, log):
         if not first[1]:
             return None, "a trial run stopped with no open goal:\n" + prover.said[-1500:]
         refused = {function for function, _ in first[1]}
+        # A loop of a plain shape has one invariant that it wants: one run says whether it is enough.
+        found = {name: parts for name, parts in (shapes(source) if shapes else {}).items() if name in refused}
+        # Without measures first: only a `#[total]` function asks for one.
+        for total in (False, True):
+            if not found or total and not any(measure for parts in found.values() for _, _, measure in parts):
+                break
+            guess = {}
+            for name, parts in found.items():
+                guess[name] = []
+                for loop, clause, measure in parts:
+                    at = Loop(loop, "", "", 0, 0)
+                    at.measure = measure if total else None
+                    guess[name].append((at, [clause]))
+            files = {"Invariants.antt": record(crate, specs_text, ghosts, guess)}
+            if prover.prove(files)[0]:
+                return files, prover.runs
         todo = {}
         for f in functions(source):
             if f.name not in refused:
@@ -614,7 +669,7 @@ def search(package, prover, parallel, log):
             return None, "no loop here has a shape that this knows"
 
         def attempt(chosen):
-            return prover.prove({"Lib.antt": LEMMAS, "Invariants.antt": record(crate, specs_text, ghosts, chosen)})
+            return prover.prove({"Lib.antt": lemmas, "Invariants.antt": record(crate, specs_text, ghosts, chosen)})
 
         def with_one(name, i, clause):
             chosen = {n: [(loop, base(loop)) for loop, _ in parts] for n, parts in todo.items()}
@@ -624,7 +679,7 @@ def search(package, prover, parallel, log):
 
         plain = with_one(next(iter(todo)), 0, None)
         if plain[0]:
-            return {"Lib.antt": LEMMAS, "Invariants.antt": record(crate, specs_text, ghosts,
+            return {"Lib.antt": lemmas, "Invariants.antt": record(crate, specs_text, ghosts,
                     {n: [(loop, base(loop)) for loop, _ in parts] for n, parts in todo.items()})}, prover.runs
         jobs = [(name, i, c) for name, parts in todo.items() for i, (_, cs) in enumerate(parts) for c in cs]
         with ThreadPoolExecutor(parallel) as pool:
@@ -638,7 +693,7 @@ def search(package, prover, parallel, log):
             if not bad:
                 kept[name][i][1].append(clause)
         def files_of(chosen):
-            return {"Lib.antt": LEMMAS, "Invariants.antt": record(crate, specs_text, ghosts, chosen)}
+            return {"Lib.antt": lemmas, "Invariants.antt": record(crate, specs_text, ghosts, chosen)}
 
         files = files_of(kept)
         proved, goals, broken = prover.prove(files)

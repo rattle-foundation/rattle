@@ -1,0 +1,674 @@
+#![dialect(Rust)]
+
+use crate::point::{Fe, Point};
+use crate::scalar::mul_with_tables;
+use mont::Limbs;
+
+/// What `generator_tables` returns, written out: row `i` is `0` to `15` times `2^(32 i) * G`, in Montgomery form.
+/// The proof computes every entry again from the base point, and a test compares it with `generator_tables`.
+pub const GENERATOR_TABLES: [[Point; 16]; 8] = [
+    [
+        Point {
+            x: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+            y: Fe { limbs: [0x0000000000000001, 0xffffffff00000000, 0xffffffffffffffff, 0x00000000fffffffe] },
+            z: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+        },
+        Point {
+            x: Fe { limbs: [0x79e730d418a9143c, 0x75ba95fc5fedb601, 0x79fb732b77622510, 0x18905f76a53755c6] },
+            y: Fe { limbs: [0xddf25357ce95560a, 0x8b4ab8e4ba19e45c, 0xd2e88688dd21f325, 0x8571ff1825885d85] },
+            z: Fe { limbs: [0x0000000000000001, 0xffffffff00000000, 0xffffffffffffffff, 0x00000000fffffffe] },
+        },
+        Point {
+            x: Fe { limbs: [0x9396981f030756dd, 0x04e0f7552a125983, 0x93bbc1aa3274ad78, 0x3216acbfd1eeeb17] },
+            y: Fe { limbs: [0xdab967123ccc950d, 0xcf48a95eaa13daa3, 0xda98128dce880027, 0xf9f84f1f77bd1fde] },
+            z: Fe { limbs: [0x1babad1590d6dc01, 0x8f93fb09a54a1d50, 0x6b8123571d7ebb0f, 0xc976e6983d1a282d] },
+        },
+        Point {
+            x: Fe { limbs: [0xc3fd5fc2fca3d9a7, 0xeb03d26608aa787b, 0x4f718cb884f47cca, 0x7cab90b06b2ea381] },
+            y: Fe { limbs: [0x254bab51c4805cf5, 0xe55600d63bde76f0, 0x6981d939f1d2a83e, 0x42ce7a5c70885a8c] },
+            z: Fe { limbs: [0x6a963f4cd6cd53a7, 0x5ccf846eca8d9e26, 0xfafff60e22083ecb, 0x85c06569f50e8b19] },
+        },
+        Point {
+            x: Fe { limbs: [0xcd2f41cf39943ab2, 0x354365d66e2387dd, 0x3158157b8a8048a3, 0x47d8a28aba7f3e27] },
+            y: Fe { limbs: [0xfcd4004c042c7f03, 0xe1f3b53ab98439a9, 0x15272538c0377fc7, 0x3990df103cde755d] },
+            z: Fe { limbs: [0x27aaaff38e108a69, 0x7c1b1bc6f0f231bc, 0x2a1c8960ec946339, 0x753cd966d5c647ac] },
+        },
+        Point {
+            x: Fe { limbs: [0x9b7feb9752688f42, 0xfe6e0430b1310249, 0x729ffbbb9b590786, 0x8463f1cc5f6e76ca] },
+            y: Fe { limbs: [0x87f6f7bb4307dc6d, 0x502d1ade04abd5c9, 0x79486ece73e4ac74, 0xcd9cde01df6b6cce] },
+            z: Fe { limbs: [0xd424d92757ee8e69, 0xf43664079826cb22, 0xb8027048c7948f3e, 0x91bc31a095d0b1fe] },
+        },
+        Point {
+            x: Fe { limbs: [0x10f25b5d167ec91a, 0xca6e512b4f16c80d, 0x0c6cd6e51ad6e26c, 0xc7d094e6ffed7977] },
+            y: Fe { limbs: [0x851f962693350eaf, 0xef4454c7778f4b4a, 0x70356491c85d560c, 0xce02d18fef6b2bca] },
+            z: Fe { limbs: [0xdcfb5f07b1c8347a, 0x299a5a91edb421f5, 0x06dc30a796ec6dab, 0x10df047597cce1cc] },
+        },
+        Point {
+            x: Fe { limbs: [0x83824067f04de88a, 0x67d11a93dd949b33, 0xd31cb2e2fc9b4e79, 0x060da7f1ac9a9ac4] },
+            y: Fe { limbs: [0xf12930e4ce3eaf62, 0xd374bf709ac421d3, 0x9ed2c766abbdbc2c, 0x46f422c2376fca5f] },
+            z: Fe { limbs: [0x0d320645a46f6dc9, 0xf526d0d06ff6a5df, 0xeec4e99da173e789, 0xe149eb6983f08395] },
+        },
+        Point {
+            x: Fe { limbs: [0x8c7b52d9e58db76f, 0x2e8685ef8860be24, 0x7ee2fd237be71d03, 0x0857dca6bf1380ec] },
+            y: Fe { limbs: [0xb9f20050637088ae, 0xd7482b5e375543af, 0x7eaea60dfc9479ad, 0x9be3d066565a23d2] },
+            z: Fe { limbs: [0x5df18c0865ccf051, 0x9633d946180071d0, 0x8abf0e1fceac8c8f, 0x5d71eef26bc0d287] },
+        },
+        Point {
+            x: Fe { limbs: [0xe23d12d1bb556c52, 0x172aa789ca75cc81, 0x24f01093662ed7d2, 0xee74b5e6759fdfb5] },
+            y: Fe { limbs: [0x102b34892d152ec8, 0x836e50d1effd8667, 0x553d4a74182a8084, 0x43045234869b3a37] },
+            z: Fe { limbs: [0x8dfd216d24bfd6b2, 0x851d313762f95907, 0x8f2b757f61c8754a, 0xa0e0d8a5bf0b886b] },
+        },
+        Point {
+            x: Fe { limbs: [0xb9e77d802a437570, 0x0717e3544f868894, 0xac91e94f58c51758, 0x2f886191c8ec88d7] },
+            y: Fe { limbs: [0x5e9abfad22383555, 0xd6567e16eb9ef990, 0x83582003f71eda38, 0xe084921c9ec900b3] },
+            z: Fe { limbs: [0x852a3520bbec5924, 0x6453dd54b0329a3e, 0x3fdaaab1b087e72b, 0x4bb437d7817d6032] },
+        },
+        Point {
+            x: Fe { limbs: [0x96a163e734550201, 0xdcd7d0495eded227, 0x1fe1e19ff2b1ed4d, 0x24209c19268b8aa6] },
+            y: Fe { limbs: [0x5def94690ced2936, 0xd9f6b2340cba2cfa, 0x845a92cc69365cf6, 0xf3fa9e4c0c4a0cb6] },
+            z: Fe { limbs: [0x3e66ede79ac36fce, 0x753053f7ff21fc8e, 0xa93011eda346d880, 0xf1da52f208283f15] },
+        },
+        Point {
+            x: Fe { limbs: [0xc68eb2df835e7eb8, 0xc0e8d8e849ec3979, 0x6399d038fbfc99b2, 0x4f3a78aeef492b67] },
+            y: Fe { limbs: [0xc8d46da3a50ebae4, 0x145305192bbe5afb, 0x2e2ffb0341544849, 0xb4b192bcc5941106] },
+            z: Fe { limbs: [0x2678b68b480cdbe2, 0x96a2d94455278bfc, 0x1b4cdcd1b73df61c, 0x26e5f80cb2b28607] },
+        },
+        Point {
+            x: Fe { limbs: [0xcd488b42bbd0ca68, 0xcbaa59ab6e643141, 0xcdeea0907bb8b705, 0xf4af88166e46731c] },
+            y: Fe { limbs: [0xf1f2ac0c131e172d, 0x24fe48ea4c307c81, 0xb7375c6f0148ae53, 0x692461346bc1cbfd] },
+            z: Fe { limbs: [0x1f887f54bb9f79b8, 0xca0b1c93d9baf133, 0x4ec43d972ee7ff51, 0x7d7fab8a5e72076e] },
+        },
+        Point {
+            x: Fe { limbs: [0xa310ea871c944b29, 0x0a46fb0766a2b747, 0x88ff7569b4f1feab, 0xee66e33267f7d9e5] },
+            y: Fe { limbs: [0xfa712e360d170911, 0x3ddec96064cae05e, 0x754d0e43749caccb, 0xbfdd493688089162] },
+            z: Fe { limbs: [0xc1aeb07f9070c7b2, 0xdc51ca98450c7cc7, 0x9396bcf259d17da0, 0xb79ad08360b9514f] },
+        },
+        Point {
+            x: Fe { limbs: [0x7a0f3e91e536db46, 0x612b12e1d6d60dc4, 0x6e532bf2b0bb0336, 0xcbb12775348f058d] },
+            y: Fe { limbs: [0x9b35a20f96fca5c0, 0x9ba6c18a5d057426, 0x596f55f017dfb926, 0x17adc94ec6c06371] },
+            z: Fe { limbs: [0x72687c28e95f1115, 0xd7255fa4d46e7a68, 0x34b968125422fff1, 0x311c7c63c1a3fefe] },
+        },
+    ],
+    [
+        Point {
+            x: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+            y: Fe { limbs: [0x0000000000000001, 0xffffffff00000000, 0xffffffffffffffff, 0x00000000fffffffe] },
+            z: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+        },
+        Point {
+            x: Fe { limbs: [0x99b7ddde0ee926c6, 0x8fc1d4055f91bf83, 0xae5578cc49f27c6e, 0x7c37e2edc5c0c5fe] },
+            y: Fe { limbs: [0x10f219c197d0882e, 0xa185854a90465ec4, 0x7a20854e1d0a2a4f, 0x3c08cd82982a1a75] },
+            z: Fe { limbs: [0x0d35891a74f23b08, 0xfe029142769a521c, 0xc50b017502dbaecf, 0xed70bcc04a83bab7] },
+        },
+        Point {
+            x: Fe { limbs: [0x33f35a952d02a03c, 0x8b0cddb191b19952, 0xdf0b976b7e122e27, 0x5a9f9b74017015ee] },
+            y: Fe { limbs: [0x6f4bb22da71c4d81, 0x8b2da05c01079c2a, 0x469673c169e2d397, 0xed297b20d0b520f7] },
+            z: Fe { limbs: [0x14ca95adaa05c260, 0x2a7a4091b64a34a5, 0x0fe0e8729828f181, 0xffd4d7c6d09af7dc] },
+        },
+        Point {
+            x: Fe { limbs: [0x8b0d37b8fa36bead, 0x54b4e6479c79633f, 0xaec1687494cd690c, 0x0b8f6fe34b9f4d8e] },
+            y: Fe { limbs: [0xb25d7c5a57e8f4a8, 0xb5a9127bcdb9c318, 0x74757bb478b5af71, 0x8c70fa8465f0db8a] },
+            z: Fe { limbs: [0x809301607ab4b549, 0xa0ec7ed922530508, 0x5a76e993a66a1f88, 0xa5df3cd979f90497] },
+        },
+        Point {
+            x: Fe { limbs: [0x42e1c9353567e7a5, 0xf393de3036178043, 0x75337e04abc4d3f5, 0x95d97d3fbf460bd7] },
+            y: Fe { limbs: [0x034a0a91c4848682, 0x18c5f04308fdd8eb, 0xdc202a76a02bd6ac, 0x66d79b93a0a7cae5] },
+            z: Fe { limbs: [0x241332f21472dfd8, 0xd547e7aac97dfde9, 0x3aad1d9a006f9df7, 0x2f5cc64ebf61bb44] },
+        },
+        Point {
+            x: Fe { limbs: [0xecb205154bd623fd, 0x6fa63c5a8c9fce61, 0x457a5fa4c5a7d8b2, 0x98e054942755de3a] },
+            y: Fe { limbs: [0xb2f67b1f33fd55c4, 0x929a7a4cf7448799, 0x747f24376fac9152, 0x3e04759b26418194] },
+            z: Fe { limbs: [0x0544407128ed97bc, 0xa2f8269a15f31fa2, 0x475b2d20682f7de8, 0x4e208ade1596958a] },
+        },
+        Point {
+            x: Fe { limbs: [0x712c5a820ac575dc, 0x2f2bc6d47852d950, 0x7ad7d0b0686ce19b, 0xf3633c1f644796ed] },
+            y: Fe { limbs: [0x4f7fdb7be471a390, 0x3afc35d98d0550b3, 0x09ae7c89ee7515b1, 0xcf2ef956628f8d16] },
+            z: Fe { limbs: [0x58e476baa9f43af6, 0x70da5fb636786670, 0xb1d164177a4bf40c, 0x5d81e6b312174969] },
+        },
+        Point {
+            x: Fe { limbs: [0x057150c76587ad60, 0xd5e1bbd23e067912, 0x42524bb2932183ee, 0x653b49c002329e3c] },
+            y: Fe { limbs: [0x3a8595abd5e3ba31, 0x8024a38286948fe4, 0xf8de44418dd1e9e6, 0x692a4e424160d35d] },
+            z: Fe { limbs: [0x8ebaac815856543e, 0xe8983669398dce51, 0x4de014672af04846, 0x9c80b51fa728b8ee] },
+        },
+        Point {
+            x: Fe { limbs: [0x46adcdec0abc61e3, 0xb642e6c926f7d8c4, 0xf038e62fb49cac98, 0x898fb0557dde6dfd] },
+            y: Fe { limbs: [0x5b46b5d22e700fd2, 0x61921604efc066ca, 0xef406fa27fe6db63, 0xda34d396b7f28c9c] },
+            z: Fe { limbs: [0xcc3afe5f8e7b2177, 0x09ef01593a89449b, 0x8eb0be4b697b4a45, 0x70ef7cb56a7f3e31] },
+        },
+        Point {
+            x: Fe { limbs: [0x09626c155d766730, 0x68c40e393cc8b27e, 0x60b63d62cd32fbec, 0x92dd3e3b333ef862] },
+            y: Fe { limbs: [0x92cec369fe516aad, 0xa8a2ea2bce835aa4, 0x2eb0a09f01e7e131, 0x383a83a3405e6271] },
+            z: Fe { limbs: [0x3a5e4a1af38e3002, 0x5d3874541f95e8a4, 0x93f5afe04af80cab, 0x216b6df4c8f51b80] },
+        },
+        Point {
+            x: Fe { limbs: [0x2251f017b2c4fc53, 0xd88e8c951e07d9ed, 0x862182c9bc7f5115, 0x184576d6955f84a3] },
+            y: Fe { limbs: [0x49881c81064777d6, 0x0ff794cefb6259d7, 0x315f3a50f1de5331, 0xc12bddb09bdedadd] },
+            z: Fe { limbs: [0xa310645e1241bc1c, 0x51f241d6528fe58c, 0xbf854395dbb9add7, 0x43f97da0e5786846] },
+        },
+        Point {
+            x: Fe { limbs: [0xd177c308937667c1, 0x12615e25ce6a498b, 0x8939bcd7fe901af9, 0xad85be4af219fe8f] },
+            y: Fe { limbs: [0xbcc02811a5df1b01, 0xb78e1db8fee2a3bc, 0x6c83e031a333fc3c, 0x44d6698abf1667de] },
+            z: Fe { limbs: [0x261c65bf67916faf, 0xc9e85735bc1d3f88, 0xb3461161e6aa8059, 0xf821a095133ad73e] },
+        },
+        Point {
+            x: Fe { limbs: [0xfb126bb090e7d997, 0x50d542c37d99b882, 0x9eaa9d7eb09b06b5, 0x67e144e9007c3481] },
+            y: Fe { limbs: [0xef7475fd2ca4aba5, 0xfc1255521e20726a, 0xa00d597f7cec1f1d, 0x0876658e9ad473a9] },
+            z: Fe { limbs: [0x4e54df3f187418d0, 0x6fa95fb67c236a89, 0xb3ff7e7f972541da, 0x50edd8b9ab144464] },
+        },
+        Point {
+            x: Fe { limbs: [0x614b0a073d0c3ed3, 0xc64b910c748172b2, 0x8ca5279fd4903669, 0x565bc8427c00336a] },
+            y: Fe { limbs: [0x9346b4c0de229f44, 0x5d31da0f87ec4f87, 0xf05b02b662289508, 0x63f6357c77bb6403] },
+            z: Fe { limbs: [0xd3f07d4cf8bd1da8, 0x6ab320833d0c4f16, 0xcf761568c5cae270, 0xceabbe24dd64bf28] },
+        },
+        Point {
+            x: Fe { limbs: [0x737a3fa45d184462, 0xe375e86449a0f8c8, 0x252c7c1206bb2e39, 0xbb23a2e28df94296] },
+            y: Fe { limbs: [0xee2d466828545467, 0x76f35f461c62b645, 0x2f25e304d16c089a, 0xf6125b9c8ad0f30d] },
+            z: Fe { limbs: [0xfdd78e1c7fd8a0fa, 0x9cb6dfaa65476cc1, 0x67ac0e0a9aa81d71, 0x21cf460c427091ff] },
+        },
+        Point {
+            x: Fe { limbs: [0x6c68f5e5ee2fb387, 0xa265e4b636ccd0dc, 0xe9661bbb17406b4d, 0xd04e4cd49f1032b6] },
+            y: Fe { limbs: [0x5ee6af1f2e77b7c4, 0xbd2e3af2249efb51, 0x1e02d07eecb32ec1, 0xf740cf08905ef432] },
+            z: Fe { limbs: [0x9e61884fd189f0da, 0x9d25795d908be353, 0x6450983666de9089, 0x6047db39034c3a0c] },
+        },
+    ],
+    [
+        Point {
+            x: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+            y: Fe { limbs: [0x0000000000000001, 0xffffffff00000000, 0xffffffffffffffff, 0x00000000fffffffe] },
+            z: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+        },
+        Point {
+            x: Fe { limbs: [0x14cfb9e4c2623505, 0xe7a735e0b18799a8, 0xd4d9d14d4d154718, 0x4bb6ac1741e01c54] },
+            y: Fe { limbs: [0xf76649b8547632c0, 0xac460b14a8188939, 0x1fc96e2909981cb4, 0xda9a6881ca994b14] },
+            z: Fe { limbs: [0x4341fb3c58d393fa, 0x96bc72f52173c655, 0xd5c89ee2cfa65329, 0x050bb81a975cd9a6] },
+        },
+        Point {
+            x: Fe { limbs: [0x88ed994c7b2b9e3b, 0x1022340473da98b3, 0x6a2a24a0e1e002f6, 0x4855f401c7879ea5] },
+            y: Fe { limbs: [0x69175a44d879d18b, 0xce72af299eaa8608, 0x1ca20e57a25ed5a7, 0x30d78bfc0207c827] },
+            z: Fe { limbs: [0x7470b09a2d14c8ff, 0xf52d3ca520de5c91, 0x8325de9aa12146c3, 0x75bb002af941a620] },
+        },
+        Point {
+            x: Fe { limbs: [0x56cd051578c07738, 0xe3590272533340df, 0x01bd5dbffb385b14, 0x13129ff2d3f5fb89] },
+            y: Fe { limbs: [0x9db00cf32c9237ee, 0x1d2a938f84c22a2b, 0xb142080c6184563e, 0xae1faa4baebf8fac] },
+            z: Fe { limbs: [0x73a0c9174030d4bd, 0xa2317ee9ff000900, 0x7be289693dd18733, 0x85482b991e922611] },
+        },
+        Point {
+            x: Fe { limbs: [0xb72fa68e810e39f7, 0x1e63eeabaa74e0a6, 0x9d98e1eb78853b5a, 0x1c23e3f47b08e867] },
+            y: Fe { limbs: [0x4904fb1d4521d3e5, 0x02229b2ce0e18c08, 0x587bd12dfb6615a2, 0xab95e5f8837bd865] },
+            z: Fe { limbs: [0x1a415d65d7270308, 0x15c318488a044913, 0xfbb9a4b184dd8585, 0x5355a4dd0eb753f8] },
+        },
+        Point {
+            x: Fe { limbs: [0x42c7288ff2ea5814, 0x32386e2aac33db65, 0x9eaf94f20e386d0a, 0x8bf9e22fe871cf13] },
+            y: Fe { limbs: [0x700a8e32807fbd52, 0xaffa7deaefd7307a, 0x8580f4d9e5a9c94c, 0xdba585cceceefe5e] },
+            z: Fe { limbs: [0xb216e3f0a4ee6646, 0xcfdc7558acff23ce, 0x4c05c6262eb9d3e5, 0xcc6f826d6cb57b90] },
+        },
+        Point {
+            x: Fe { limbs: [0x3bec25c8d73124a1, 0x5c2f6fdb3fe4eeec, 0x22e46d8cfd2518f5, 0xc5801c079e271864] },
+            y: Fe { limbs: [0x382451d649f9fbe2, 0x7cb2d3bc93e291f7, 0x7b152864c5d5edd5, 0x3c7718d9547d02ea] },
+            z: Fe { limbs: [0x95f418beb5701b91, 0xb215ad2e57a3121a, 0x3f83506778c469a2, 0x5d5ed939b0adfb83] },
+        },
+        Point {
+            x: Fe { limbs: [0xf738c6a09bb220a8, 0x011b78b552483bbc, 0xf8b1abbbbcfca53b, 0xba449e1a5fdf4d60] },
+            y: Fe { limbs: [0x45a3b92c79b630c7, 0x01879fb76b638c26, 0x965b09c4f2859d80, 0xd3404ae494a491cc] },
+            z: Fe { limbs: [0xd1d30a22ed76e545, 0xa1c0b2621aedaf51, 0x1667c64dee6dc9db, 0x323a6aed22e85552] },
+        },
+        Point {
+            x: Fe { limbs: [0x81cc0a78e0322283, 0xc2883e7e810f80c2, 0xb655608c4fd07807, 0x3219fd721e3b2895] },
+            y: Fe { limbs: [0x742c0314826182fb, 0xafd5b13bad40fc7e, 0x10bc6f29b195547f, 0xb5e4633e1e63c100] },
+            z: Fe { limbs: [0x3c5eb5277f215f8f, 0xd103366910e06ecb, 0xbd47ea551eb612a6, 0x95c121cb55c8e413] },
+        },
+        Point {
+            x: Fe { limbs: [0x06ebf41989f7c648, 0xf8b7fd71e956b1c7, 0xd1de85214388b5d1, 0x571560b61dc1e2b2] },
+            y: Fe { limbs: [0x64a06ad15c10dbd2, 0xd308c1d47a2574ec, 0x2efc4f64ad0928ad, 0xf32c5a83ac20c5f1] },
+            z: Fe { limbs: [0x29290fb925b50b9f, 0x158e36339197b11c, 0x50c7877d4cef08ef, 0x456198f10132c2a4] },
+        },
+        Point {
+            x: Fe { limbs: [0x804f2678ed473cc4, 0x14f0605946bc8048, 0x4809046d79fa8331, 0xd9c87a06bd2a0fe6] },
+            y: Fe { limbs: [0xb42940a9de022e26, 0x47615ab06b38060a, 0x6af0239698a744a1, 0x08108e27b0fdc8ef] },
+            z: Fe { limbs: [0xc0b6f24192660942, 0x574ba3ad9f6f8cf7, 0x783ab1135ed9bc28, 0xec62d05eda3b7e3b] },
+        },
+        Point {
+            x: Fe { limbs: [0x4842332585a431f3, 0xae966ed60d9c5ee8, 0xf8e4816ad91dcdee, 0xd1d3399f746f7c14] },
+            y: Fe { limbs: [0xf7b1a7e4e99241fa, 0x3d72416cdfc1e821, 0x251a8fb52b321e08, 0xc2c5e5c8c8c6a3ad] },
+            z: Fe { limbs: [0x97cef422d814b181, 0xd2f9903e815eda7f, 0x4c47dbb81efe5b1f, 0x2281ea5a1e80525d] },
+        },
+        Point {
+            x: Fe { limbs: [0x3e8f36e766c28b52, 0xc0bc9fe8a281786b, 0xd0d8e31a49f6b32e, 0x8628e7de8cd016a6] },
+            y: Fe { limbs: [0x58e911da8d02ed42, 0x2f204f1044e3f523, 0x8830eff7513b3dd4, 0x25364f37b4cf2a9d] },
+            z: Fe { limbs: [0xff7307c4d2ed810a, 0x6af56546cf3d3ed7, 0xc5510388caa07b52, 0x32c63379f698cfef] },
+        },
+        Point {
+            x: Fe { limbs: [0xd5c889c1d42f9136, 0x8ce36a23f55dce87, 0x97a45009f3c1580b, 0xeaa2ca7f7ce1ad08] },
+            y: Fe { limbs: [0xe5991d9226269197, 0x98c0fd3e54039695, 0x7812f3dd1dd12bbf, 0x6d0be5e58db9aff0] },
+            z: Fe { limbs: [0x4dbf642cad3ec07e, 0x230b18c37b5cb93a, 0xc7eb505924a9b887, 0xffcc94585bbf2a94] },
+        },
+        Point {
+            x: Fe { limbs: [0x89952e11e529fe09, 0xea7b27641614b74c, 0x67df523624be45ed, 0xd8fb9a1a1b68edbd] },
+            y: Fe { limbs: [0x75e4b94d07364548, 0x4437492e14afcffc, 0xe456a49c46d5513e, 0xc8b3bad32c91b4f9] },
+            z: Fe { limbs: [0xcdea96d2fbc95cef, 0xc41873bb3ce3da72, 0xd60c523795e35fe9, 0x4bc73c32cbc9a1b4] },
+        },
+        Point {
+            x: Fe { limbs: [0xdf3af6fbc4efb375, 0x005f79089fe76878, 0x4dc42f44770f199e, 0x2e61e3d81fc60011] },
+            y: Fe { limbs: [0x164405f88280a5d2, 0x866548c518a6c31e, 0x10d6422b73321dab, 0x5e21fb27dbeed874] },
+            z: Fe { limbs: [0x9b63d75972aed7ec, 0xc37b69fb0fa6d510, 0xf0cfa8e996e15ffe, 0x6d4f3e78a5c4fd28] },
+        },
+    ],
+    [
+        Point {
+            x: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+            y: Fe { limbs: [0x0000000000000001, 0xffffffff00000000, 0xffffffffffffffff, 0x00000000fffffffe] },
+            z: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+        },
+        Point {
+            x: Fe { limbs: [0xfa3cc47cad6137d2, 0xc3708d299bfcadab, 0xdca0896bcd3c98db, 0x32af1a80c0b10b08] },
+            y: Fe { limbs: [0x1c3020a4a6a2002f, 0x07ed4350b1950b45, 0x4899edb1beb99e22, 0x321e24de4caa64f9] },
+            z: Fe { limbs: [0x2e593a1e1ee4f92d, 0xebd7eb02d608ffe3, 0x84caf5ade89b8a75, 0x1055117dd2b856f9] },
+        },
+        Point {
+            x: Fe { limbs: [0xa311edaa285ac4c6, 0x5cc4ac7be50c4bce, 0x7a4d5ca75f07861d, 0x6ed1a71186dd4988] },
+            y: Fe { limbs: [0x9702a90d1c2cf674, 0x6af71f2cb97e3696, 0xa51840856b59818d, 0x3fdf758dfcb0aeda] },
+            z: Fe { limbs: [0xa3d185ffa9d7fb48, 0x1262862b678e292e, 0x56cfc222a10ee926, 0x311bea40b896da39] },
+        },
+        Point {
+            x: Fe { limbs: [0x8abe6cb88f3e057f, 0xc68bffaca601793c, 0x535615292ca16c7b, 0xfcfe43c6f6a62af5] },
+            y: Fe { limbs: [0xab94d67e8e40fab9, 0x2a3dcdac38d57118, 0xf8cc838d5cf22234, 0xcd07278ef59194cc] },
+            z: Fe { limbs: [0xed1b6a37de300e40, 0x9e2a0a0fbd1fe120, 0xece9213bf559a498, 0xa21c2daf76105806] },
+        },
+        Point {
+            x: Fe { limbs: [0x01fb70b983839e6e, 0xb6bb6ae6e5a1a443, 0x2fa98c5ff85da097, 0x57fa987279b75c4d] },
+            y: Fe { limbs: [0x837bab04aa75cc24, 0x8f65c1ea3fc7ed02, 0x803937a473042576, 0x4cc4e8a8a42d2bb0] },
+            z: Fe { limbs: [0xfc4dd80381f496b6, 0x9938c18452f4e07f, 0x59cf31429caf1d6f, 0xd1b402c200945de5] },
+        },
+        Point {
+            x: Fe { limbs: [0x4da0a4c97a041842, 0x9f6f5c3c2958c4de, 0x407ad8d3f6559aed, 0x14eb97d2d1b4820f] },
+            y: Fe { limbs: [0x328feca379f1986d, 0xe903e0c756a1efce, 0x7bd69fe93f1390d0, 0xaaf91190d3296129] },
+            z: Fe { limbs: [0x73a584971a6fe7db, 0x1a0380545497f1a7, 0xa325cb2d5cf4aafe, 0xb4da61a055bafa98] },
+        },
+        Point {
+            x: Fe { limbs: [0xfb2ccd253966a4f7, 0x97ce333caeb42cb1, 0x1c62528375fa094e, 0xdb76993d46e0c642] },
+            y: Fe { limbs: [0x812b6423d80a1ca1, 0x9b233f207a56b90c, 0x394f4a6ba4bb8d47, 0x16218d1ce99cac5a] },
+            z: Fe { limbs: [0x72ec70946c659530, 0x982278f377cc7a56, 0x32eec93e7707ff72, 0x6740c17d68a37749] },
+        },
+        Point {
+            x: Fe { limbs: [0x0e24eff0cc624a2b, 0xc2f53468e0b43195, 0xc78887a541e50633, 0xe57f061812293acc] },
+            y: Fe { limbs: [0x360786b92d7b2fdf, 0x1e4b8dc85ccc2ecc, 0xebb582ed0d9d4b9c, 0x46e6ff2bec82cc61] },
+            z: Fe { limbs: [0x740745fe2501eb03, 0xf2ef4d7e0c153d55, 0x32dffefa34b003a9, 0xe28b60877d38c7cd] },
+        },
+        Point {
+            x: Fe { limbs: [0x95681601db34ec23, 0xd50093c2ca8bba53, 0x91d36749f278cd0f, 0xb2676ffcd30fc5dc] },
+            y: Fe { limbs: [0x0f062e8764271289, 0x988043300754d7bd, 0x7cf641d5d28f390e, 0x19bec0894cc80318] },
+            z: Fe { limbs: [0x2e147ad3d0699ea8, 0x7cc84a7ed210880c, 0x1254efc2b4888564, 0x5d85c08e58aa3b5c] },
+        },
+        Point {
+            x: Fe { limbs: [0x1d6436e0fc8434c0, 0xea603877d6009dee, 0x615a4207a19d8c57, 0xdc788e072d486bea] },
+            y: Fe { limbs: [0x6bc24373405cf56e, 0x0c3c161054af1c6e, 0xd9fa83bd6c0bb6c3, 0xcda3a7b02a85a7b8] },
+            z: Fe { limbs: [0x2fc897debd13fdf2, 0x6bc47ca77db68987, 0x8a0e5399a6249804, 0x1b8da81e3f48df26] },
+        },
+        Point {
+            x: Fe { limbs: [0x500ed339b1ac03d6, 0x8e1ade0316b6952b, 0x2ae585819f454efb, 0x9c328b8e3c62b39c] },
+            y: Fe { limbs: [0xc7f35f42b786892d, 0x16ca8d5f98dbd193, 0x033d7a2ed3193da2, 0x7a3b4bba92ebd567] },
+            z: Fe { limbs: [0xffe0da11d7685fbf, 0x40c845f454dfa774, 0xa8cafaeb3b8fae27, 0x55435f00a251b956] },
+        },
+        Point {
+            x: Fe { limbs: [0x412dfafc845f2ce9, 0x1571e617b88bec10, 0x7eca69e983490104, 0x1b088e2c91004a04] },
+            y: Fe { limbs: [0xe76c80e4bd0562bc, 0xe367bba4298b67ff, 0x606f053fddab0fc9, 0xd55ff58a58e6acf2] },
+            z: Fe { limbs: [0x82a59278c62aecdd, 0x83d5a3b4edb348f2, 0xa78e5066c43804da, 0x811f77aac7bd09cd] },
+        },
+        Point {
+            x: Fe { limbs: [0x7449e5fe0069fbbe, 0xdba0c4bd5227621b, 0x601ac6ad6c2a7b60, 0x27009ac63c472b16] },
+            y: Fe { limbs: [0x35f1a2d795fd211f, 0xa248a0803e041638, 0x62bdee6c75a83a65, 0xa18d7f3a3792da02] },
+            z: Fe { limbs: [0xefbb316c6ead1828, 0x1e29a2611b7de5aa, 0xa3265eb9bb35b6ba, 0x2c8339d9fd866c2b] },
+        },
+        Point {
+            x: Fe { limbs: [0x49fb8bfca300e336, 0x080f44711330b686, 0x2264981844a4f37a, 0xc504ba6aad577e0d] },
+            y: Fe { limbs: [0x9da4f2b8e24a1480, 0xa16ceb381af7511e, 0x4ab3126aa90355f7, 0x27cc3c93e380158c] },
+            z: Fe { limbs: [0x4f3f69687f8b1bb9, 0x560a3b1a14e0f7e8, 0xe7966ddce2276960, 0x5dc50eff72cd6cbf] },
+        },
+        Point {
+            x: Fe { limbs: [0xf6187bb1f21903f4, 0x02226ce21b5c72d9, 0xb502d192c2532ce5, 0xe2220ef6344cdcf3] },
+            y: Fe { limbs: [0xfd29f4f0f3ee0886, 0x493f05c238f5627d, 0x3b90f6d001d62056, 0x2a59ea2ee3d22478] },
+            z: Fe { limbs: [0x3d9302e14f914593, 0xd806f97609810d88, 0xf5d109a71cf256bc, 0xd89100ea0630da61] },
+        },
+        Point {
+            x: Fe { limbs: [0x4361a94e68648838, 0x89235375b896dc34, 0x52a5c656dd0efa16, 0xc1ca3a7930c3ac6f] },
+            y: Fe { limbs: [0x43a90e0f0ec1b5ec, 0xcf43bfa79b61a3e7, 0x987edef4f9bfd8c3, 0x05b61e254dc48ffa] },
+            z: Fe { limbs: [0x7d3a5b52daa05a4a, 0x0682c028c9a4c2d6, 0xa213ce2a30177bc8, 0x4dbe2107a28e42f5] },
+        },
+    ],
+    [
+        Point {
+            x: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+            y: Fe { limbs: [0x0000000000000001, 0xffffffff00000000, 0xffffffffffffffff, 0x00000000fffffffe] },
+            z: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+        },
+        Point {
+            x: Fe { limbs: [0xcae206bde619c0ce, 0xc117df51df2c5e11, 0xd102837c5fe68cd1, 0xf532d1773e38510d] },
+            y: Fe { limbs: [0x95575a67e56ceebe, 0xd6a5eb8b6262964d, 0xd00448d1087a9632, 0xc735916a2c5bed7b] },
+            z: Fe { limbs: [0xc66d73dfa740c43d, 0xb829a92c2edc245a, 0xb9b2bcbf21ebe0ad, 0x788b98be13c35383] },
+        },
+        Point {
+            x: Fe { limbs: [0xf1f43fdf87b2e26a, 0x12d1234cbb1ef4b0, 0x68d7ab1fed444d36, 0x9d94f62a764fcc92] },
+            y: Fe { limbs: [0x07d5de2d0f8e6437, 0x757e6e7e12899f30, 0x953a34dc75b08b57, 0x9e49d049f5da9b4f] },
+            z: Fe { limbs: [0xbf66a709a552c0fc, 0x7238eb642730e6f3, 0xac4cc44ae6395fd0, 0xff8c51eb31343bf8] },
+        },
+        Point {
+            x: Fe { limbs: [0xd7377c2b84d1cf46, 0x503a75aea47f024b, 0xd4e0997382d500c6, 0xde94ec165f9d0a8f] },
+            y: Fe { limbs: [0x850e6b939398996a, 0x42ed86a4b4f50d67, 0x1319c7f7016e6c74, 0x0f8ba9256debfd6e] },
+            z: Fe { limbs: [0x1802cd4c05d24f3a, 0x47fd72c7d7c1b2fc, 0xe1675d9b73320ccb, 0x2a24eb9f9cf02577] },
+        },
+        Point {
+            x: Fe { limbs: [0x186dba0b81eced2e, 0x025cd489817975e1, 0x6fe5d142a07dd20b, 0x42f5767661482bc1] },
+            y: Fe { limbs: [0xe204e266c370b268, 0xa5c5ba78efdf989b, 0xc3a234bac5cda648, 0x1665168bf851a7ef] },
+            z: Fe { limbs: [0xc6b01555d2a45dd3, 0xf1a051e48da9c8dd, 0x7094af3d60368a11, 0x1cb9b94aa0aeeae0] },
+        },
+        Point {
+            x: Fe { limbs: [0x8bed792dc75a5597, 0x32183304324f6d4e, 0x54cca243888653f9, 0x8792f1698bf8e431] },
+            y: Fe { limbs: [0xa63a451d761f4d6e, 0xfb0809d0100193d5, 0x0029b6f520a0415f, 0x9a300922c7611d6e] },
+            z: Fe { limbs: [0x129d9e3da1812d4b, 0x2a066ebb74bd180e, 0x90deb8b75e9fe42e, 0xb0ad1256ab819c2d] },
+        },
+        Point {
+            x: Fe { limbs: [0x9fee1321bb99052d, 0x3ec6426b098feb72, 0x1c270b0174dfa996, 0xed126f9e7e9c1b7a] },
+            y: Fe { limbs: [0x54b57c2423ef148f, 0xecd74118eb3ad5f6, 0x9e2597069812d163, 0x98007d7daa1b4a4c] },
+            z: Fe { limbs: [0x7a066a14ed9d1e49, 0xc4fcf14a7a0a3993, 0xd23179b094f9fe62, 0x16f6e8ec5be8770f] },
+        },
+        Point {
+            x: Fe { limbs: [0x6e67b4f7c8bbe1c7, 0x375cc2cf6ca9a6fc, 0xa9b780f824590adf, 0xba62e5182a7c9b9a] },
+            y: Fe { limbs: [0x2fab30b3788b2a1a, 0x75047a3aa55fcd0b, 0xa85f68a598780008, 0x1fc5cd34033b2717] },
+            z: Fe { limbs: [0xfe99a06db9eaef4b, 0xbb99655d45841208, 0x4858b2e014ca2b07, 0xf4b4f3e23e74e40f] },
+        },
+        Point {
+            x: Fe { limbs: [0x3d22993045f854b8, 0xa385a88061d5b9f1, 0x81826af642303e53, 0xb28404a6852f6df1] },
+            y: Fe { limbs: [0x33958b5b8eacac30, 0x8b23c93a017d655e, 0x9afa33eec388bba4, 0xac6fa2afdc8b6abc] },
+            z: Fe { limbs: [0x4ff0d246db15d5c8, 0x7d224392a85056a7, 0x4e84df8ea8cf186c, 0x990121db79d739c8] },
+        },
+        Point {
+            x: Fe { limbs: [0x12fdd5d198b56add, 0xf0efe9106c3d5552, 0x1a776dc0c719157c, 0xe423e3b0d945e3a8] },
+            y: Fe { limbs: [0x51c94967aac65704, 0xc24aba0140566943, 0xcfe10bf62c671184, 0x601f21aa38ae6040] },
+            z: Fe { limbs: [0x63649e3de41efbf0, 0xccdfd0af029b9e81, 0xaf02ac9415d7ba41, 0x9133c894867af9fb] },
+        },
+        Point {
+            x: Fe { limbs: [0x4287c5b82ab5f840, 0x48a475cf62f37c77, 0x6f4b0e24413f4200, 0x63d85e7055a40d34] },
+            y: Fe { limbs: [0xaf3b4c89c1e8e33e, 0x95c8b40cd7329f32, 0x9d242c8d2977839f, 0xe9942dc15c91c115] },
+            z: Fe { limbs: [0xfe48b5172e6de982, 0x20c44d5cb8ca23cc, 0xdaa70f540af2214a, 0xc64fd6f051fc4174] },
+        },
+        Point {
+            x: Fe { limbs: [0xb26c7c414a164ac7, 0x31aae889854d9eb2, 0x35652ea8b562fd13, 0x74447809c83260c7] },
+            y: Fe { limbs: [0x2dffa29d07d20794, 0x0b1d0c9fb7795ed6, 0x403413783567d96c, 0x5be051fe86458acd] },
+            z: Fe { limbs: [0x9e835b6563359217, 0xafed16d422757285, 0xe81b3e11aa5e0080, 0xe70b58272c354d78] },
+        },
+        Point {
+            x: Fe { limbs: [0x7ec8891b687e73a8, 0xdf2b028a9d71540d, 0x9ffc06be7b7767c3, 0x2488830b6161eb38] },
+            y: Fe { limbs: [0xa0c2138f9e61d8ca, 0x744612d569509a1e, 0x0ef0b5daa5a03cf6, 0xc003673d905ddf7c] },
+            z: Fe { limbs: [0x9be83ca233334185, 0x51ca7c5eaa7bc214, 0x9c8172c774422aac, 0x7c76afd4f6fe8d5b] },
+        },
+        Point {
+            x: Fe { limbs: [0xcdf72752495784b6, 0x8a531f433d0296bd, 0x7a1d3227d3180055, 0x46b3f6b8db67f482] },
+            y: Fe { limbs: [0x79d9f38fb4cd6bce, 0x7e8fac61e0adcdc6, 0xd57527503ca11b88, 0x25477a4acdd7de3c] },
+            z: Fe { limbs: [0xe4863e05667fa956, 0xbf65fa294bba71e0, 0xeb4f503b2a677bb0, 0xed7d020892cef5da] },
+        },
+        Point {
+            x: Fe { limbs: [0x4061aa6199e254cf, 0xe8bb1cce5fd95c34, 0x9959528c3ad8eb39, 0xa6b59358d8c8a398] },
+            y: Fe { limbs: [0x436fcc0e9353f9fe, 0x0c7094f001f46b4d, 0x6344a965d38a3f18, 0x9245ad679490b985] },
+            z: Fe { limbs: [0x81512c7823b39689, 0xfe94beced2b9aaeb, 0x9ddb2f665e2f4536, 0xee204dbc3c0c345a] },
+        },
+        Point {
+            x: Fe { limbs: [0xfe9021463eb120a1, 0xfca4708222a7adea, 0xdb413ab86f31f41c, 0x88f9d8a56f56b8bb] },
+            y: Fe { limbs: [0xf3f4b0f9df5c7693, 0x7483b11eb6cc09e4, 0xd47a7570105bf318, 0x9b8234abf67f5b1c] },
+            z: Fe { limbs: [0x8c7da53af30855b7, 0x5206789569a768e7, 0xc28505ac6b538949, 0x9b50d2aabd01a67e] },
+        },
+    ],
+    [
+        Point {
+            x: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+            y: Fe { limbs: [0x0000000000000001, 0xffffffff00000000, 0xffffffffffffffff, 0x00000000fffffffe] },
+            z: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+        },
+        Point {
+            x: Fe { limbs: [0x63bc65111b6df046, 0xf7002805c1eb5a3f, 0x107fac6ef7790738, 0x90d2d72a9deeef2e] },
+            y: Fe { limbs: [0xd7a916dcb21bf7fd, 0xf87c9ae03de82756, 0x77561f0af1b4bb5e, 0xa30eaca55e589c7c] },
+            z: Fe { limbs: [0x3edce6332ac12aef, 0x71b30f3e79858f83, 0x6d235d0d94639226, 0x0410250ba5831ebb] },
+        },
+        Point {
+            x: Fe { limbs: [0xd7343b2b301751bf, 0x383e110326110933, 0x8476033ea5ace4a6, 0xb60687050007ed52] },
+            y: Fe { limbs: [0xc14cee40717747f3, 0x959b3f2a51787392, 0xf9830b5934a6a9dc, 0x8c3a5bee43d4eacd] },
+            z: Fe { limbs: [0x1cffef6438ba1ed6, 0x6bbd473d69e30801, 0x47804c709095e91c, 0x94fd5a36ad02cbb5] },
+        },
+        Point {
+            x: Fe { limbs: [0xefdda0a2e02cc672, 0x37bc3c9f35afbcc5, 0x5215fc48304e1d02, 0x0f8bb73a3157b737] },
+            y: Fe { limbs: [0x2eb252fb2273ac6d, 0xa79807a0eb518b99, 0x335827b82128ae58, 0x07d11863ceb89c53] },
+            z: Fe { limbs: [0xa07b565122fb1e0f, 0xfba30936c62796e7, 0x0818030577b4b2a1, 0x1b75e86e7ac1da1e] },
+        },
+        Point {
+            x: Fe { limbs: [0x48503d154a17fdc5, 0xc56a8c41c5323015, 0xcf34b6d6ff1ae670, 0xb4fe15207e5e3448] },
+            y: Fe { limbs: [0xd0094ae7e8be90c9, 0x3537219151b7a7a4, 0x6c1dc7989f8ad0db, 0x7ced322fc040624b] },
+            z: Fe { limbs: [0x738b8b5126feb3f8, 0x444e988f1387512f, 0x08f6a00ce08136c3, 0x58f1764416b3e3f2] },
+        },
+        Point {
+            x: Fe { limbs: [0x9787847ac758067c, 0x848e52811c257fea, 0x66c2a729201059e6, 0xbeddbb28b2c8deb5] },
+            y: Fe { limbs: [0xc857678700358328, 0xfd800eb10aad0f3f, 0x8b5ba6090fa45f12, 0x452ec4881a1b9898] },
+            z: Fe { limbs: [0x79bb5641272e486b, 0xf3aec63548f0eaa9, 0x815afc6abc71d6fb, 0x3378af69895fecec] },
+        },
+        Point {
+            x: Fe { limbs: [0xe4199f855880de69, 0xa43e0e02d37cd726, 0x87a561e697914914, 0xf89c84a689cd9af2] },
+            y: Fe { limbs: [0xb133e0cff11023de, 0xe8ee995f616d77b7, 0xd3e06a45768ea91b, 0x6873193735df4921] },
+            z: Fe { limbs: [0x069c4123a3b7049f, 0x93b6efb9b75e3836, 0xf3b01b570526e9a7, 0xa674e5f58f338c36] },
+        },
+        Point {
+            x: Fe { limbs: [0x3d43b01830fc5415, 0xeb917b2e884940d8, 0x2f89fe1898d3a46f, 0xfa3fd2c7c824287c] },
+            y: Fe { limbs: [0xd8d588c92e2722a5, 0x5c86ac4c3b93c153, 0x5da4e72be8fb1bb1, 0x08c36bba3ffe6556] },
+            z: Fe { limbs: [0xda750b7c64e33d63, 0x3d33d0a594662561, 0x19f5f4b17f266d0a, 0x305f3f20cbcd3782] },
+        },
+        Point {
+            x: Fe { limbs: [0x8c37b7bba04fb7df, 0x3972e7099ab6c1fa, 0xa58176da8c7b7a4f, 0xabf9e3888b035975] },
+            y: Fe { limbs: [0xf7ea3dd771db205f, 0x7540d60c35ec038d, 0xb2b1e579432bd868, 0x79077a76b8dd7644] },
+            z: Fe { limbs: [0xc18bb8cd48826568, 0x20ebec4b61f1d8f6, 0xd651d4b47258fa7a, 0xa39ef490b547b5c3] },
+        },
+        Point {
+            x: Fe { limbs: [0xfc8ae5d6a6e70f16, 0xda226d3eceb96c14, 0x8f2f43e161f16ee4, 0x77d1c4b8f2bb5bb9] },
+            y: Fe { limbs: [0xd5e4d1e2ff1658a2, 0x310ddda0a88f124c, 0xf6111cfd4769497d, 0x62dbbe5613bcac7b] },
+            z: Fe { limbs: [0x6298c792496e9820, 0x5b7073328e905f82, 0x02820e20c5bfdcc7, 0xe3cdce44b5b5dce1] },
+        },
+        Point {
+            x: Fe { limbs: [0xc8f6db4ac7b468d5, 0x79741586f58c4cf3, 0xa1159df0412abac7, 0xc5bca02a1d5653d6] },
+            y: Fe { limbs: [0x41aa18428b042aed, 0x44f741579cbc38f9, 0x7c1fd973e309097e, 0xec207a90ad1f74b8] },
+            z: Fe { limbs: [0x8f8164891de546dc, 0x931735efc237701b, 0xa0331edc6145244e, 0x80f060820b5dbf3a] },
+        },
+        Point {
+            x: Fe { limbs: [0x257605da867bc8df, 0xafc1335f19f864c7, 0x6d2ac60883f80632, 0x32378a654352c7fa] },
+            y: Fe { limbs: [0xdf6121033b58cb1a, 0x13529c3fc24d2080, 0x910276cd947f1449, 0x33d6f0c03692dbb4] },
+            z: Fe { limbs: [0x4687042f658b080b, 0x0992cf7a56e5534c, 0xbd86affa3a17274d, 0x20b2854b9908ec1f] },
+        },
+        Point {
+            x: Fe { limbs: [0xc2304c5b78bbd896, 0x73390af2c4edf2cc, 0xb7314f2fc379478a, 0x18f561a541f42420] },
+            y: Fe { limbs: [0x29e4864ed29961c2, 0x6c886ae0392eccdb, 0x737cfe7d6f510951, 0xc42b811b9481b813] },
+            z: Fe { limbs: [0x83c187af8f7ab722, 0x76a3f5e8a6dbb20e, 0x3eef4d7e9c26ce8f, 0x13b17f7829d3e56e] },
+        },
+        Point {
+            x: Fe { limbs: [0xd6b6e035ef6fdbd3, 0x50053bea878ccc0f, 0x108f66fd2ab44438, 0xc8e5751738e56589] },
+            y: Fe { limbs: [0xa6be762d970cd46b, 0x761fc1b6a961d8de, 0x4cfc7c9d0adcbe85, 0x9242de73ba4330dc] },
+            z: Fe { limbs: [0x702cd8a3c83f54f4, 0x3365429ffeaed727, 0x5339f42712371b8f, 0x28e2f20e1e458496] },
+        },
+        Point {
+            x: Fe { limbs: [0x54834816ac7215f2, 0xc2920959c731c7b4, 0x88f5cc5c3375d9f3, 0x57ee09fd02a3c174] },
+            y: Fe { limbs: [0xe10ca983fa99bbf7, 0x647b969082a0ca33, 0x9733a827c9a3247a, 0x0576fe87c081fa01] },
+            z: Fe { limbs: [0x01de0d8b41522f74, 0x5f9f9ad65390f435, 0xcbbc2abc1b40ca5b, 0xdc0d0b164831f5f6] },
+        },
+        Point {
+            x: Fe { limbs: [0x2ac852089113c28b, 0xafa01ba5c6af590e, 0x64b08b76b636e40d, 0x5e1e85f8e0b1764f] },
+            y: Fe { limbs: [0xd7ca4f21d3e78244, 0x8e02d3d0e6788168, 0x834b0040d7c58060, 0xb7a474cdd74519cf] },
+            z: Fe { limbs: [0x1853cd199f4470d3, 0x929e2650fee550b5, 0x4a05e646bfc08ea1, 0xf190acf3db1fade1] },
+        },
+    ],
+    [
+        Point {
+            x: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+            y: Fe { limbs: [0x0000000000000001, 0xffffffff00000000, 0xffffffffffffffff, 0x00000000fffffffe] },
+            z: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+        },
+        Point {
+            x: Fe { limbs: [0x6d39428e75813e06, 0xf9d376f673fe1308, 0x6f1caa121044a72f, 0x522cbb8290a7e63a] },
+            y: Fe { limbs: [0x94858b68d9a02bf3, 0x70003cd356f1c467, 0x6315b0625ce6e312, 0x728be1607f057479] },
+            z: Fe { limbs: [0xf2baad782f2a02f6, 0x0ec887072f0d33bc, 0x45a46f7a51486a87, 0xc3af7833549ec331] },
+        },
+        Point {
+            x: Fe { limbs: [0x74796042f818d9f5, 0xcb09410f45a544f4, 0x3b3e5980d8e58164, 0x801bd5dc08d2cdd5] },
+            y: Fe { limbs: [0xc5ea07b383f4edc6, 0x6c108f95444c6a8c, 0x9e62210e79bc051b, 0xc3f2d7cba28bcc59] },
+            z: Fe { limbs: [0xd4133e245e5fbc70, 0x582057ba9432716c, 0xe5cf0cb0011e0fba, 0xb73285b6e0666269] },
+        },
+        Point {
+            x: Fe { limbs: [0x5d71c6d76335f438, 0x34c14d9b585d4fc9, 0x260a1e0d1198a9ef, 0x2caacf6a9e5f5eb8] },
+            y: Fe { limbs: [0x973282dd35d88ff1, 0xa4a1a260cf5ae71a, 0x3a9ba61f67a20220, 0x286dd1b02794bf0f] },
+            z: Fe { limbs: [0xca17377aaa16e479, 0x1e1db4ce448529dd, 0x9201bf6753701118, 0x61b4647dcc680f99] },
+        },
+        Point {
+            x: Fe { limbs: [0x743f57f91d41525b, 0x7edfc04bd11291cc, 0x4f0f4ff087129500, 0x0cd7c2af5308dc1c] },
+            y: Fe { limbs: [0x9ad075f0a813c175, 0x1a3443c29a108d0c, 0x9ac0a6bab7e70199, 0xdb2dcb8c4b78f343] },
+            z: Fe { limbs: [0x6b460a37a28feac3, 0x5687a5f33a645cd1, 0x66332e4347c0de1c, 0x4c0bbb5b821a4c71] },
+        },
+        Point {
+            x: Fe { limbs: [0xf954301602cf4043, 0xc43e89ff3d6ee311, 0x50b21f44ea745efb, 0x4e720739b3b02d24] },
+            y: Fe { limbs: [0x0ac0731809ceede0, 0xb794345b87e3a395, 0xa5d3cf365fd24d85, 0x6f50e8561d26da48] },
+            z: Fe { limbs: [0x6ef18b0f3294bdbf, 0x89bb53eb0f29fd79, 0xf4818c5723d3721a, 0x262b782502b5a5b2] },
+        },
+        Point {
+            x: Fe { limbs: [0xd6da39357009f9d7, 0xcb44789e6ba3d4f1, 0x0e65bcc6136e2cab, 0x575fdef4df7029bc] },
+            y: Fe { limbs: [0xeabe541a48cf24fa, 0x91a1bde5b2afc469, 0xff39fd056b462331, 0x06b74ee028704fce] },
+            z: Fe { limbs: [0x1c00944653e36a65, 0x52572541c30c00e1, 0xa39b6bd6d278bfcf, 0x4c1b857856d7de70] },
+        },
+        Point {
+            x: Fe { limbs: [0xb7d6a3115852ca5a, 0x4241fc372eae7951, 0xce4785432bd77e78, 0xb7776b43198c1b39] },
+            y: Fe { limbs: [0x531b3b70d4d636aa, 0xf3f9fbc9ad1f392a, 0x654481e888853b53, 0x0545c9b18573357f] },
+            z: Fe { limbs: [0x97a4e7778a338084, 0xf57b886f9f9c9279, 0x3b1e1b8a66b24325, 0x76f9af78156bfbd8] },
+        },
+        Point {
+            x: Fe { limbs: [0xe3745f0c63d5ba18, 0x17233d7723857a83, 0xf6103220afb68ad7, 0x9e548dfd2dbaf358] },
+            y: Fe { limbs: [0x31a260e2f7e2474c, 0xe4e29ff0654600e8, 0x6db837d7d48dba62, 0xc09ab50f1cc912f2] },
+            z: Fe { limbs: [0x00933f8cb4141249, 0x7b655cfabf8012ff, 0x2401a6502c56c366, 0x6ada6677a4d3d22c] },
+        },
+        Point {
+            x: Fe { limbs: [0x020be0b0dd8fd7df, 0xa83455d332c52416, 0xa7280de7e3a9ff97, 0x76b62f7b7a4229c0] },
+            y: Fe { limbs: [0x0df2d3069fc711cf, 0x254adc93ab3df0eb, 0x83401adc953b9669, 0xf27c28391d6a71f3] },
+            z: Fe { limbs: [0x87e48526edd9b4c6, 0x230b7a798afd85de, 0xdd7969c1b8bdd20e, 0x9d51b2a7af84ca78] },
+        },
+        Point {
+            x: Fe { limbs: [0xa06e9625dac80a03, 0x56357d4da616bcc0, 0x71ff15ca419650ad, 0x759eea5773035112] },
+            y: Fe { limbs: [0xb864fe0aea698c0b, 0xb3d057298724ae53, 0x94654b6c902c16c1, 0x9dddd1b022212125] },
+            z: Fe { limbs: [0xeb03dfe754400e0e, 0x8c172c3cbaade4bf, 0x265b4a54ccd142f0, 0xbbd9245fd0106553] },
+        },
+        Point {
+            x: Fe { limbs: [0xbb8db54ff15b52a6, 0x896ec9bc336ba8aa, 0xf06dc5b5db2edc76, 0x1f8ea03b76535dd5] },
+            y: Fe { limbs: [0x2fc6b7c99027c51e, 0x0f8a84f41652ed0c, 0xa70c43b3f8281aa5, 0x0812be3435e01bc2] },
+            z: Fe { limbs: [0x5388519f673d0196, 0xce47e0af28d8887f, 0x5c542fe533ee0646, 0xb145f38b2393d808] },
+        },
+        Point {
+            x: Fe { limbs: [0xb0f5a1a0adc831ff, 0x9ee35b3ecfcb75ee, 0x0e3c6474a8308510, 0x265d3cb661f99aa7] },
+            y: Fe { limbs: [0xfd9c4b867fb428dd, 0x90f658f521f85b1f, 0xa3f41cfc6426032f, 0x457bb73f6645efa1] },
+            z: Fe { limbs: [0x5fdf8eb343ca745a, 0xb81cc69997a1842f, 0x6bd0052e2830f5f6, 0x318aeab9ddc0c096] },
+        },
+        Point {
+            x: Fe { limbs: [0x511d173fa1fcebcd, 0x197f8bba62e14146, 0x0e5bd7a0a5d02aea, 0x09ded91e78c3ba4c] },
+            y: Fe { limbs: [0xadbd704fbe56d0de, 0x2444e485390f9af3, 0x8ad1e0b664511085, 0x653003e839626f60] },
+            z: Fe { limbs: [0x8872fd690bf1d261, 0x2d8784a452c45f92, 0x590bd1485d1918e2, 0x65ae988e8d1d0195] },
+        },
+        Point {
+            x: Fe { limbs: [0x7511964482f43695, 0xe6ca215e87fad52e, 0xef0317c03d2e9cc6, 0x8399a0e3748fa5db] },
+            y: Fe { limbs: [0x0b9c0ff9687b7361, 0x2f421fa0b502fd09, 0x26aa618cf81ccf96, 0x69d32902b62f9351] },
+            z: Fe { limbs: [0x5d5ef58c13365f4c, 0x0fd5a39941805e0c, 0xb24b146eae378430, 0x17db8bbf96a7d526] },
+        },
+        Point {
+            x: Fe { limbs: [0xb284a67b02e08f04, 0x35db0fd2425997ae, 0x26247af91496188c, 0x4247b899ae5e4cab] },
+            y: Fe { limbs: [0x7c099cd50eb5523a, 0x344860a4529b9a87, 0xbaea56304ca80666, 0xc74587b94b47e788] },
+            z: Fe { limbs: [0x1bca8208d049a787, 0xe4d38dd4fd0c0e9a, 0xa41edf7f5ab9e7c8, 0xd44811c53c57d639] },
+        },
+    ],
+    [
+        Point {
+            x: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+            y: Fe { limbs: [0x0000000000000001, 0xffffffff00000000, 0xffffffffffffffff, 0x00000000fffffffe] },
+            z: Fe { limbs: [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000] },
+        },
+        Point {
+            x: Fe { limbs: [0x5aaeff8bf3fd4e45, 0xb3a7e59fa7c1a428, 0x5598beceefefa69e, 0xf9388667b23d08c6] },
+            y: Fe { limbs: [0xb50ce10a8790d27a, 0xbc4a88ab4b084d9e, 0x9debc5da123da79b, 0x0ce9eb3284ed7cce] },
+            z: Fe { limbs: [0xaa462b0322a2b4c3, 0x0bb0bca0773e2dde, 0xc86d1dd113007b95, 0xd2e3ebbcc14b1cb2] },
+        },
+        Point {
+            x: Fe { limbs: [0x3b5d8e149ff5e56f, 0xe122fed985295eb7, 0xfd6b9af559bce1db, 0xcfedd17a473f2eac] },
+            y: Fe { limbs: [0xbc0c3fc762eef4a8, 0x8b6fb472cc2e874c, 0x6084d58090f5229c, 0x6aea7e59c197eb05] },
+            z: Fe { limbs: [0xc2406b88ae0cfd29, 0x67ded6612425b2db, 0xb9318f317be0b5d8, 0x716fab78baff218f] },
+        },
+        Point {
+            x: Fe { limbs: [0xae5a448eb7c75690, 0x2061bc8feb3c9fed, 0x1ffdd2267fcf7771, 0x60e954cb016f7d06] },
+            y: Fe { limbs: [0xf3f26ec42fcfa606, 0xb4d5a399299e8287, 0x73b69b61904626d6, 0xaf4b01d46accc1b8] },
+            z: Fe { limbs: [0x67c30076cf048603, 0xe8c1b89d1aa5064e, 0x86f53814a22be1e2, 0x6c768d6a47f2bda9] },
+        },
+        Point {
+            x: Fe { limbs: [0xdf5407a61f7b3911, 0x77e4e18b85e91088, 0xfefce2f0d1a6661a, 0x73b757accdab3245] },
+            y: Fe { limbs: [0xc42df2b5ee3c5465, 0x2c07fcff969cf3ba, 0x1a6b2354fd1e32a5, 0x714dae1e53d63a95] },
+            z: Fe { limbs: [0x7150fd1ebdcd0fd9, 0x730e3661477e9222, 0xa8c24ad4e8fdd5a4, 0x8108d215cf6c2f2c] },
+        },
+        Point {
+            x: Fe { limbs: [0x1a5cc41b21b7af21, 0xf8a1081fa43dc120, 0xe7f0d4c3742d7bbb, 0xe1afc50a61096f39] },
+            y: Fe { limbs: [0xf6a4067d5191ebf8, 0xdd1af261cd59dbe1, 0x2e12699d1f92e0b8, 0x7a9db5ad04efbea5] },
+            z: Fe { limbs: [0x48f920182507cdec, 0x2bcd4e9f917b082d, 0x694d73a4edcdc5cd, 0xd984a296de8131ac] },
+        },
+        Point {
+            x: Fe { limbs: [0xf3c21e258e3f3b5b, 0xb50e669decf6a144, 0x7f4ba0e73f52df33, 0x6aa4c29a90b783db] },
+            y: Fe { limbs: [0xacc927c1c7f27341, 0x7e348911f43108bb, 0x86539dfb151047ba, 0x5cff0032ce5fbd58] },
+            z: Fe { limbs: [0x43150ea8b54ef740, 0x493c0ffb23e4c649, 0x1d38ff35751a439b, 0xf01e0367cc9ef6bc] },
+        },
+        Point {
+            x: Fe { limbs: [0xa1b8513c3eb67b6c, 0x9fd6c8d93091857d, 0xe857a4da17900b8a, 0x6276d7a59790c9e8] },
+            y: Fe { limbs: [0xebf7c933ffeade21, 0x6b43d9b45b75480a, 0xee2a6f790d44adfb, 0xfd7c376f180500b4] },
+            z: Fe { limbs: [0x9e630769b4e91b51, 0xbbad881319d1d0eb, 0xc152e8afec74d2af, 0x7072cebd108cce1c] },
+        },
+        Point {
+            x: Fe { limbs: [0xa5fde92ea0194160, 0xb5f9fbe67414eeca, 0x12cef749cbab4e46, 0xf12727ef718aa44a] },
+            y: Fe { limbs: [0xe73cb7874806dfb7, 0xc6c40f4efcaf0b72, 0x8a969c91aa4971ce, 0xe109d41b9b2068ba] },
+            z: Fe { limbs: [0xb2bfcc1f43b9ebd1, 0x864dbb0ed20d9a46, 0x9e74521ba2fda4dd, 0x48e2abaa1de44c05] },
+        },
+        Point {
+            x: Fe { limbs: [0x7656745a87026f38, 0x14d15f9b98700907, 0xe96ebe93610bd7fb, 0x4bb7e2cefe55efa3] },
+            y: Fe { limbs: [0xed638c06e58fc979, 0x15472c7563f73753, 0x72276cfaad437a9e, 0x5d1083ecc032d15d] },
+            z: Fe { limbs: [0x1a6e4c1a7ccf6911, 0x730706043e1d0b84, 0xb0fb43d92836846b, 0x662de1e2ea934f4c] },
+        },
+        Point {
+            x: Fe { limbs: [0xec86faa9f0c407f7, 0x4d394b8c16fd2e95, 0xdfc3645dfd514a3a, 0x8da18406a7ec8194] },
+            y: Fe { limbs: [0xde3cceec96739450, 0x4ac3f3acca9dbf4f, 0x9b2207f873c20bf9, 0x7aadcd6e4d0a568a] },
+            z: Fe { limbs: [0x8812afacd7218678, 0x24ccb81a40558643, 0x5cd84db3cbd298eb, 0x6cf8de9285d90313] },
+        },
+        Point {
+            x: Fe { limbs: [0x8ace51ca91f81210, 0x07f8cc3f08e65ea9, 0x292aee81f742270b, 0xc1d78d812f8153be] },
+            y: Fe { limbs: [0x4ae6a67751626c81, 0x4d1e5c51b485f34b, 0xa085da5c196c26a2, 0x217dbae3a139e8cc] },
+            z: Fe { limbs: [0x1a8c732236b6aa0a, 0xd80153e5b387faa4, 0xeab9ef987e1f749c, 0xfcdfaa356b5a1f0c] },
+        },
+        Point {
+            x: Fe { limbs: [0xf55e569d69366f20, 0xfec82bfb93a463fe, 0x5b2414f877350ae1, 0xd3380902a51ee710] },
+            y: Fe { limbs: [0xda44687d16f96faa, 0xe44d158ca6d04c68, 0x59b71cb6f99d8700, 0x3498a1e9616b132f] },
+            z: Fe { limbs: [0xf6abb916f25ca254, 0x67316e794739e8eb, 0x9794f88099fcee9f, 0x23a06e1cd8213c11] },
+        },
+        Point {
+            x: Fe { limbs: [0x4f4717e2f9e7801d, 0xfbe777a1f1113a9b, 0xe9ad77a81a0713bf, 0x32b8cf509fd3bd0a] },
+            y: Fe { limbs: [0xcf14a4fbe6b47ebc, 0x41104b0eba22a3d6, 0x4d96b106d2286d6f, 0x2b83063d3f3caba1] },
+            z: Fe { limbs: [0x849c401532fef8b1, 0xc0c579721c906244, 0x97688f043830e6b6, 0x4f222f80954ff050] },
+        },
+        Point {
+            x: Fe { limbs: [0x911359d29f76f70c, 0x99e280cbbd11c86a, 0xa4aeaf1ddcfe0f44, 0xf9372e370e2151d2] },
+            y: Fe { limbs: [0x7236f5d14cb60ec4, 0xc95fe25bd79dce7d, 0xc77f3cadd24cea74, 0x073ebc1b219e65d2] },
+            z: Fe { limbs: [0xaead317f8eb2a205, 0x7543b24ce7868f68, 0xa8363f4ad4aa6687, 0x2ac517fdcbdd7e7b] },
+        },
+        Point {
+            x: Fe { limbs: [0x4a4495c556159e0c, 0xf7976f26ab7a773e, 0xa4fcf6c2fe83aa82, 0xb0373e841c676ff3] },
+            y: Fe { limbs: [0x93d44b01b8f739f4, 0x6a63df7d1363d234, 0xdbcb19b812738835, 0xbc2103f6206c2e38] },
+            z: Fe { limbs: [0x7913cd8bff3d02e3, 0x0446cd7990fbc762, 0x51f7be5698a1509e, 0x0d57ddbfc49d7386] },
+        },
+    ],
+];
+
+/// `k * G` for any `k < 2^256`, with these tables.
+#[total]
+pub fn mul_generator(k: &Limbs) -> Point
+    ensures { specs.pt result ≡ specs.base_mul (specs.value k.now) }
+{
+    mul_with_tables(&GENERATOR_TABLES, k)
+}

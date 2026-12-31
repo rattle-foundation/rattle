@@ -1,0 +1,21 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Finds how many pages a list of search results needs.
+///
+/// The contract in words: a page size of zero gives `None`. Otherwise the answer is the least number of
+/// pages with room for every item. No items need no pages.
+#[total]
+pub fn page_count(items: u32, size: u32) -> Option<u32>
+    ensures invalid { result ≡ None ↔ size ≡ 0 }
+    ensures enough { (pages : ℕ) → result ≡ Some pages → items ≤ pages * size }
+    ensures least { (pages : ℕ) → result ≡ Some pages → 0 < pages → (pages - 1) * size < items }
+{
+    if size == 0 {
+        None
+    } else if items == 0 {
+        Some(0)
+    } else {
+        Some(1 + (items - 1) / size)
+    }
+}

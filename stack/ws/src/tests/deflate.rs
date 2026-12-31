@@ -670,9 +670,10 @@ fn an_empty_rfc7692_payload_is_read() {
 
 #[test]
 fn a_complete_final_stream_is_read_too() {
-    // The payload this crate's own encoder writes: a complete DEFLATE
-    // stream with its final block set.
-    let payload = deflate::compress(b"Hello, World!");
+    // The other form of RFC 7692 section 7.2.3.4: a complete DEFLATE stream
+    // with its final block set, then one zero octet.
+    let mut payload = compress::deflate(b"Hello, World!");
+    payload.push(0x00);
     let frame = unmasked(0x80 | 0x40 | 0x1, &payload); // FIN, RSV1, text
     let events = from_server_deflate(&frame).unwrap();
     assert_eq!(events, vec![text("Hello, World!")]);
@@ -701,7 +702,8 @@ fn a_final_block_followed_by_a_zero_octet_is_the_rfcs_hello() {
     // RFC 7692 section 7.2.3.4: "Hello" as a block with BFINAL set.
     let payload = [0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x00];
     assert_eq!(deflate::decompress(&payload, 100), Ok(b"Hello".to_vec()));
-    assert_eq!(deflate::compress(b"Hello").last(), Some(&0x00));
+    // What the encoder writes is the example of section 7.2.3.1, with no final block.
+    assert_eq!(deflate::compress(b"Hello"), [0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]);
 }
 
 #[test]
@@ -765,4 +767,16 @@ fn a_connection_opens_when_the_server_adds_a_server_max_window_bits() {
     headers.push(("Sec-WebSocket-Extensions".to_string(), format!("{}; server_max_window_bits=12", deflate::VALUE)));
     assert_eq!(opening.check(101, &headers), Ok(None));
     assert!(opening.agreed_deflate(&headers));
+}
+
+#[test]
+fn a_reader_that_keeps_one_inflater_reads_the_next_message_too() {
+    // Node's client keeps one inflater for the connection: after a final block it reads nothing more.
+    let mut stream = Vec::new();
+    for message in [&b"first message"[..], b"", b"second message"] {
+        stream.extend(deflate::compress(message));
+        stream.extend_from_slice(&[0x00, 0x00, 0xff, 0xff]);
+    }
+    stream.extend_from_slice(&[0x01, 0x00, 0x00, 0xff, 0xff]);
+    assert_eq!(compress::inflate(&stream, 1 << 16).unwrap(), b"first messagesecond message");
 }

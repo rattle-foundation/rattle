@@ -1,0 +1,12 @@
+{
+  "name": "t06_slice_first_chunk_mut_right",
+  "version": "0.1.0",
+  "crates": {
+    "t06_slice_first_chunk_mut_right": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

@@ -80,6 +80,10 @@ impl<'a, T, const N: usize> Iterator for ArrayWindows<'a, T, N> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.windows.size_hint()
     }
+
+    fn count(self) -> usize {
+        self.windows.count()
+    }
 }
 
 impl<'a, T, const N: usize> DoubleEndedIterator for ArrayWindows<'a, T, N> {

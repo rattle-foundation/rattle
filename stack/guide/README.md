@@ -11,6 +11,9 @@ The example app that [`GUIDE.md`](../GUIDE.md) builds, step by step: a page, a J
 | A signed session cookie | [`session`](../session/README.md) |
 | Password hashes | [`auth`](../auth/README.md) |
 | PostgreSQL | [`postgres`](../postgres/README.md) |
+| Logs, with a request id | [`log`](../log/README.md) |
+| Metrics, ready and alive | [`metrics`](../metrics/README.md) |
+| The limit on login tries | [`middleware`](../middleware/README.md) |
 | Random bytes for keys and salts | [`crypto`](../crypto/README.md) |
 
 ```sh
@@ -26,16 +29,17 @@ GUIDE_PLAIN_HTTP=1 "$STACK_OUT/guide" 127.0.0.1:8080
 | `POST /signup`, `POST /login`, `POST /logout` | Form posts; the first two start a session |
 | `POST /notes` | The page's form: adds a note, then `303` to `/` |
 | `GET /api/notes`, `POST /api/notes` | `{"notes": [...]}`; and `{"text": "..."}` in, `{"count": n}` out, `401` without a session |
-| `GET /health` | `ok` |
+| `GET /health`, `GET /livez` | The program runs |
+| `GET /readyz` | 200 when the database answers and no stop has begun |
 
-The program takes its address as the first argument (default `0.0.0.0:8080`, or `PORT`). The data is in PostgreSQL when `PGHOST` is set, with `PGPORT` (5432), `PGUSER`, `PGPASSWORD` and `PGDATABASE`, and in memory otherwise. `PGSSLMODE=verify-full` with `PGSSLROOTCERT=FILE` (PEM) adds TLS 1.3 with the certificate and the name checked; any other `PGSSLMODE`, or one variable without the other, is refused with a sentence. `GUIDE_PLAIN_HTTP=1` turns off `Secure` and the `__Host-` prefix of the session cookie, for a try on `http://127.0.0.1`; never set it behind a real address.
+The program takes its address as the first argument (default `0.0.0.0:8080`, or `PORT`). The data is in PostgreSQL when `PGHOST` is set, with `PGPORT` (5432), `PGUSER`, `PGPASSWORD` and `PGDATABASE`, and in memory otherwise. `PGSSLMODE=verify-full` with `PGSSLROOTCERT=FILE` (PEM) adds TLS 1.3 with the certificate and the name checked; any other `PGSSLMODE`, or one variable without the other, is refused with a sentence. The other settings, the stop on `SIGTERM`, the logs, the limits and the [`Containerfile`](Containerfile) are in [part 9 of the guide](../GUIDE.md#9-ready-for-production). `GUIDE_PLAIN_HTTP=1` turns off `Secure` and the `__Host-` prefix of the session cookie, for a try on `http://127.0.0.1`; never set it behind a real address.
 
-What it keeps is listed at the top of `src/lib.rs`, and each line has a test in `src/tests.rs`: notes are shown escaped and exactly as typed, limited in size and count; writing needs a session, which expires and cannot be changed; a login does not say whether a name exists; a post from another site is refused; a failing store gives a `500` with no detail. What it does not do is in part 9 of the guide: TLS, a limit on login tries, ending a session on the server, a key that survives a restart, a pool of connections.
+What it keeps is listed at the top of `src/lib.rs`, and each line has a test in `src/tests.rs`: notes are shown escaped and exactly as typed, limited in size and count; writing needs a session, which expires and cannot be changed; a login does not say whether a name exists; a post from another site is refused; a failing store gives a `500` with no detail. What it does not do is in part 9 of the guide: TLS, ending a session on the server, a login limit shared between copies.
 
 ## Tests
 
 ```sh
-stack/test.sh guide                 # 23 tests over the real routes and server::handle
+stack/test.sh guide                 # 34 tests over the real routes and server::handle
 python3 -B stack/controls.py guide  # a planted bug for each guard
 python3 -B stack/guide/test.py      # the guide against the real program; set PGHOST... to include PostgreSQL
 stack/guide/test-tls.sh             # the same against a PostgreSQL with TLS in a container (docker, openssl)

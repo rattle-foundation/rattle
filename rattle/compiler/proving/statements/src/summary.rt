@@ -50,8 +50,12 @@ impl Marks {
                 && !is_partial,
             derives_are_total: self.derives_are_total,
             never_panics: self.never_panics && is_own,
-            is_unconfined: self.is_unconfined
-                || located.names_unconfined && located.is_unwritten_method(),
+            // Nobody can mark an unwritten method, so it takes the mark from what it reaches, not from the crate.
+            is_unconfined: if located.is_unwritten_method() {
+                located.names_unconfined
+            } else {
+                self.is_unconfined
+            },
         }
     }
 }

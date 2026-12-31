@@ -1,0 +1,315 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for src/scalar.rt: the lookup returns the chosen entry, the tables hold the multiples that the
+-- specification names, and both loops compute its recursions.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Scalar ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.p256point.crate.needs as needs
+from Rattle.p256point.crate.contracts use scalar-GENERATOR-value, scalar-IDENTITY-value
+from Rattle.p256point.crate.proofs.Windows use
+    digit-read, entry-end, entry-other, entry-read, entry-same, row-other, row-read, row-same
+from Rattle.p256point.types use point-Point
+from Rattle.p256point.specs use
+    P, R_inverse, Triple, base, base_mul, column, comb, doublings, entry, identity, is_table, multiple, point_add,
+    point_double, pt, quad, row, scalar_mul, value, window, windows
+from native.Bits use bit_xor-eq-zero_iff
+from native.List use length, length-set, replicate, set
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The choice of one of two points
+
+pub scalar-select_point-returns-clause-one {𝓁} : needs.scalar-select_point-returns-clause-one-goal {𝓁}
+scalar-select_point-returns-clause-one known all =
+    let x = known.select.ensures.value.0 all in
+    let y = known.select-2.ensures.value.0 all in
+    let z = known.select-3.ensures.value.0 all in
+    λ i. (x i * R_inverse % P, y i * R_inverse % P, z i * R_inverse % P)
+
+pub scalar-select_point-returns-clause-zero {𝓁} : needs.scalar-select_point-returns-clause-zero-goal {𝓁}
+scalar-select_point-returns-clause-zero known none =
+    let x = known.select.ensures.value.1 none in
+    let y = known.select-2.ensures.value.1 none in
+    let z = known.select-3.ensures.value.1 none in
+    λ i. (x i * R_inverse % P, y i * R_inverse % P, z i * R_inverse % P)
+
+-- ---- The lookup
+
+pub scalar-lookup-loop-i-init {𝓁} : needs.scalar-lookup-loop-i-init-goal {𝓁}
+scalar-lookup-loop-i-init known =
+    let empty : pt (scalar-IDENTITY-value {𝓁}) ≡ identity = refl in
+    (omega, λ inside. absurd (omega inside), λ _. empty)
+
+pub scalar-lookup-select_point-out-requires {𝓁} : needs.scalar-lookup-select_point-out-requires-goal {𝓁}
+scalar-lookup-select_point-out-requires known = known.zero_mask.ensures.either
+
+pub scalar-lookup-loop-i-preserved {𝓁} : needs.scalar-lookup-loop-i-preserved-goal {𝓁}
+scalar-lookup-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let index = known.args.index in
+    let T = known.args.table.now in
+    let chosen = known.element-table.value in
+    let step : known.i.result ≡ i + 1 = omega (known.i.is) in
+    let hit : i ≡ index → pt known.select_point-out.result ≡ entry T index =
+      λ same.
+        let zero-bits : bit_xor i index ≡ 0 = (bit_xor-eq-zero_iff i index).1 same in
+        known.select_point-out.ensures.one (known.zero_mask.ensures.value.0 zero-bits)
+        ∙ sym (entry-read T i chosen known.element-table.is) ∙ ap (entry T) same in
+    let miss : (i ≡ index → ⊥) → pt known.select_point-out.result ≡ pt known.loop-i.out =
+      λ other.
+        let bits : bit_xor i index ≡ 0 → ⊥ = λ h. other ((bit_xor-eq-zero_iff i index).0 h) in
+        known.select_point-out.ensures.zero (known.zero_mask.ensures.value.1 bits) in
+    ( omega (step, known.loop-i-test.is)
+    , λ inside.
+        let cases : (index < i) ⊎ (i ≡ index) = omega (inside, step) in
+        elim cases [
+          inl lower ↦ miss (λ same. absurd (omega (same, lower))) ∙ inv.1 lower
+        | inr same ↦ hit same
+        ]
+    , λ past.
+        miss (λ same. absurd (omega (same, past, step))) ∙ inv.2 (omega (past, step)) )
+
+pub scalar-lookup-returns {𝓁} : needs.scalar-lookup-returns-goal {𝓁}
+scalar-lookup-returns known =
+    let inv = known.loop-i.invariant in
+    let index = known.args.index in
+    let cases : (index < 16) ⊎ (16 ≤ index) = omega in
+    elim cases [
+      inl inside ↦ inv.1 (omega (inside, known.loop-i-test.is))
+    | inr past ↦
+        inv.2 (omega (past, inv.0))
+        ∙ sym (entry-end known.args.table.now index (omega (known.ranges.table-length, past)))
+    ]
+
+-- ---- The table of a point
+
+add-again : (p : Triple) (n : ℕ) → 2 ≤ n → multiple p n ≡ point_add (multiple p (n - 1)) p
+add-again p zero two = absurd (omega two)
+add-again p (suc zero) two = absurd (omega two)
+add-again p (suc (suc n)) two =
+    let less : suc (suc n) - 1 ≡ suc n = omega in
+    ap (λ m. point_add (multiple p m) p) (sym less)
+
+pub scalar-table-loop-i-init {𝓁} : needs.scalar-table-loop-i-init-goal {𝓁}
+unfolding replicate
+scalar-table-loop-i-init known =
+    let p = known.args.point.now in
+    let start = replicate 16 (scalar-IDENTITY-value {𝓁}) in
+    let empty : pt (scalar-IDENTITY-value {𝓁}) ≡ identity = refl in
+    let long : length start ≡ 16 = refl in
+    (omega, omega, length-set start 1 p ∙ long, λ j before.
+      let cases : (j ≡ 0) ⊎ (j ≡ 1) = omega before in
+      elim cases [
+        inl first ↦
+          let at-first : entry (set start 1 p) 0 ≡ identity = entry-other start 1 0 p (inl omega) ∙ empty in
+          ap (entry (set start 1 p)) first ∙ at-first ∙ ap (multiple (pt p)) (sym first)
+      | inr second ↦
+          ap (entry (set start 1 p)) second ∙ entry-same start 1 p (omega long) ∙ ap (multiple (pt p)) (sym second)
+      ])
+
+pub scalar-table-loop-i-preserved {𝓁} : needs.scalar-table-loop-i-preserved-goal {𝓁}
+scalar-table-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let p = known.args.point.now in
+    let T = known.loop-i.entries in
+    let prev = known.element-entries-2.value in
+    let new = known.add-entries.result in
+    let step : known.i.result ≡ i + 1 = omega (known.i.is) in
+    let last : i - 1 < i = omega (inv.0) in
+    let before-is : pt prev ≡ multiple (pt p) (i - 1) =
+      sym (entry-read T (i - 1) prev known.element-entries-2.is) ∙ inv.3 (i - 1) last in
+    let sum : pt new ≡ point_add (pt prev) (pt p) =
+      let x = known.add-entries.ensures.x in
+      let y = known.add-entries.ensures.y in
+      let z = known.add-entries.ensures.z in
+      λ t. (x t, y t, z t) in
+    let next : pt new ≡ multiple (pt p) i =
+      sum ∙ ap (λ a. point_add a (pt p)) before-is ∙ sym (add-again (pt p) i inv.0) in
+    (omega (inv.0, step), omega (step, known.loop-i-test.is), length-set T i new ∙ inv.2, λ j before.
+      let cases : (j < i) ⊎ (j ≡ i) = omega (before, step) in
+      elim cases [
+        inl lower ↦ entry-other T i j new (inl lower) ∙ inv.3 j lower
+      | inr here ↦
+          ap (entry (set T i new)) here ∙ entry-same T i new (omega (inv.2, known.loop-i-test.is)) ∙ next
+          ∙ ap (multiple (pt p)) (sym here)
+      ])
+
+pub scalar-table-returns {𝓁} : needs.scalar-table-returns-goal {𝓁}
+scalar-table-returns known j inside =
+    known.loop-i.invariant.3 j (omega (inside, known.loop-i-test.is))
+
+-- ---- Scalar multiplication of any point
+
+pub scalar-mul_point-loop-window-init {𝓁} : needs.scalar-mul_point-loop-window-init-goal {𝓁}
+scalar-mul_point-loop-window-init known =
+    let empty : pt (scalar-IDENTITY-value {𝓁}) ≡ identity = refl in
+    let P0 = pt known.args.point.now in
+    let k = value known.args.k.now in
+    (omega, ap (λ a. windows P0 k 64 a) empty)
+
+pub scalar-mul_point-loop-window-preserved {𝓁} : needs.scalar-mul_point-loop-window-preserved-goal {𝓁}
+scalar-mul_point-loop-window-preserved known =
+    let inv = known.loop-window.invariant in
+    let p = pt known.args.point.now in
+    let k = value known.args.k.now in
+    let w = known.window.result in
+    let start = known.loop-window.acc in
+    let old : known.loop-window.window ≡ suc w = omega (known.window.is, known.loop-window-test.is) in
+    let d1 : pt known.double-acc.result ≡ point_double (pt start) =
+      λ t. (known.double-acc.ensures.x t, known.double-acc.ensures.y t, known.double-acc.ensures.z t) in
+    let d2 : pt known.double-acc-2.result ≡ point_double (pt known.double-acc.result) =
+      λ t. (known.double-acc-2.ensures.x t, known.double-acc-2.ensures.y t, known.double-acc-2.ensures.z t) in
+    let d3 : pt known.double-acc-3.result ≡ point_double (pt known.double-acc-2.result) =
+      λ t. (known.double-acc-3.ensures.x t, known.double-acc-3.ensures.y t, known.double-acc-3.ensures.z t) in
+    let d4 : pt known.double-acc-4.result ≡ point_double (pt known.double-acc-3.result) =
+      λ t. (known.double-acc-4.ensures.x t, known.double-acc-4.ensures.y t, known.double-acc-4.ensures.z t) in
+    let four : pt known.double-acc-4.result ≡ quad (pt start) =
+      d4 ∙ ap point_double (d3 ∙ ap point_double (d2 ∙ ap point_double d1)) in
+    let digit : known.bits.result ≡ window k w =
+      known.bits.is ∙ digit-read known.args.k.now w known.element-k.value known.ranges.k-length
+        known.ranges.k-items (omega (old, inv.0)) known.element-k.is in
+    let looked : pt known.lookup.result ≡ multiple p (window k w) =
+      known.lookup.ensures.value
+      ∙ known.table-entries.ensures.value known.bits.result (omega (digit))
+      ∙ ap (multiple p) digit in
+    let sum : pt known.add-acc.result ≡ point_add (pt known.double-acc-4.result) (pt known.lookup.result) =
+      λ t. (known.add-acc.ensures.x t, known.add-acc.ensures.y t, known.add-acc.ensures.z t) in
+    let next : pt known.add-acc.result ≡ point_add (quad (pt start)) (multiple p (window k w)) =
+      sum ∙ (λ t. point_add (four t) (looked t)) in
+    ( omega (old, inv.0)
+    , ap (windows p k w) next ∙ ap (λ n. windows p k n (pt start)) (sym old) ∙ inv.1 )
+
+pub scalar-mul_point-returns {𝓁} : needs.scalar-mul_point-returns-goal {𝓁}
+scalar-mul_point-returns known =
+    let none : known.loop-window.window ≡ 0 = omega (known.loop-window-test.is) in
+    ap (λ n. windows (pt known.args.point.now) (value known.args.k.now) n (pt known.loop-window.acc)) (sym none)
+    ∙ known.loop-window.invariant.1
+
+-- ---- The tables of the generator
+
+pub scalar-generator_tables-loop-i-init {𝓁} : needs.scalar-generator_tables-loop-i-init-goal {𝓁}
+unfolding replicate
+scalar-generator_tables-loop-i-init known =
+    let generator : pt (scalar-GENERATOR-value {𝓁}) ≡ base = refl in
+    (omega, refl, generator, λ t none. absurd (omega none))
+
+pub scalar-generator_tables-loop-j-init {𝓁} : needs.scalar-generator_tables-loop-j-init-goal {𝓁}
+scalar-generator_tables-loop-j-init known =
+    let same : 32 * known.loop-i.i ≡ 32 * known.loop-i.i + 0 = omega in
+    (omega, known.loop-i.invariant.2 ∙ ap (λ n. doublings n base) same)
+
+pub scalar-generator_tables-loop-j-preserved {𝓁} : needs.scalar-generator_tables-loop-j-preserved-goal {𝓁}
+scalar-generator_tables-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let i = known.loop-i.i in
+    let j = known.loop-j.j in
+    let step : known.j.result ≡ j + 1 = omega (known.j.is) in
+    let more : suc (32 * i + j) ≡ 32 * i + known.j.result = omega (step) in
+    let twice : pt known.double-point.result ≡ point_double (pt known.loop-j.point) =
+      λ t. (known.double-point.ensures.x t, known.double-point.ensures.y t, known.double-point.ensures.z t) in
+    ( omega (step, known.loop-j-test.is)
+    , twice ∙ ap point_double inv.1 ∙ ap (λ n. doublings n base) more )
+
+pub scalar-generator_tables-loop-i-preserved {𝓁} : needs.scalar-generator_tables-loop-i-preserved-goal {𝓁}
+scalar-generator_tables-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let T = known.loop-i.tables in
+    let new = known.table-tables.result in
+    let step : known.i.result ≡ i + 1 = omega (known.i.is) in
+    let done : 32 * i + known.loop-j.j ≡ 32 * known.i.result =
+      omega (step, known.loop-j.invariant.0, known.loop-j-test.is) in
+    ( omega (step, known.loop-i-test.is)
+    , length-set T i new ∙ inv.1
+    , known.loop-j.invariant.1 ∙ ap (λ n. doublings n base) done
+    , λ t before.
+        let cases : (t < i) ⊎ (t ≡ i) = omega (before, step) in
+        elim cases [
+          inl lower ↦
+            λ j inside. ap (λ r. entry r j) (row-other T i t new lower) ∙ inv.3 t lower j inside
+        | inr here ↦ λ j inside.
+            let read : row (set T i new) t ≡ new =
+              ap (row (set T i new)) here ∙ row-same T i new (omega (inv.1, known.loop-i-test.is)) in
+            let from-i : 32 * i ≡ 32 * t = omega (here) in
+            ap (λ r. entry r j) read ∙ known.table-tables.ensures.value j inside
+            ∙ ap (λ a. multiple a j) (inv.2 ∙ ap (λ n. doublings n base) from-i)
+        ])
+
+pub scalar-generator_tables-returns {𝓁} : needs.scalar-generator_tables-returns-goal {𝓁}
+scalar-generator_tables-returns known t inside =
+    known.loop-i.invariant.3 t (omega (inside, known.loop-i-test.is, known.loop-i.invariant.0))
+
+-- ---- Scalar multiplication of the generator
+
+pub scalar-mul_with_tables-loop-step-init {𝓁} : needs.scalar-mul_with_tables-loop-step-init-goal {𝓁}
+scalar-mul_with_tables-loop-step-init known =
+    let empty : pt (scalar-IDENTITY-value {𝓁}) ≡ identity = refl in
+    let k = value known.args.k.now in
+    (omega, ap (λ a. comb k 8 a) empty)
+
+pub scalar-mul_with_tables-loop-i-init {𝓁} : needs.scalar-mul_with_tables-loop-i-init-goal {𝓁}
+scalar-mul_with_tables-loop-i-init known = (omega, refl)
+
+pub scalar-mul_with_tables-loop-i-preserved {𝓁} : needs.scalar-mul_with_tables-loop-i-preserved-goal {𝓁}
+scalar-mul_with_tables-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let k = value known.args.k.now in
+    let s = known.step.result in
+    let i = known.loop-i.i in
+    let n = known.window.result in
+    let step : known.i.result ≡ suc i = omega (known.i.is) in
+    let at : n ≡ 8 * i + s = omega (known.window.is) in
+    let below : n < 64 = omega (at, known.loop-i-test.is, known.step.is, known.loop-step.invariant.0,
+      known.loop-step-test.is) in
+    let digit : known.index.result ≡ window k (8 * i + s) =
+      known.index.is ∙ digit-read known.args.k.now n known.element-k.value known.ranges.k-length
+        known.ranges.k-items below known.element-k.is ∙ ap (window k) at in
+    let chosen = known.element-tables.value in
+    let held : is_table (doublings (32 * i) base) chosen =
+      λ j inside.
+        let read = row-read known.args.tables.now i chosen known.element-tables.is in
+        ap (λ r. entry r j) (sym read) ∙ known.requires i (omega (known.loop-i-test.is)) j inside in
+    let looked : pt known.lookup.result ≡ multiple (doublings (32 * i) base) (window k (8 * i + s)) =
+      known.lookup.ensures.value
+      ∙ held known.index.result (omega (digit))
+      ∙ ap (multiple (doublings (32 * i) base)) digit in
+    let sum : pt known.add-acc.result ≡ point_add (pt known.loop-i.acc) (pt known.lookup.result) =
+      λ t. (known.add-acc.ensures.x t, known.add-acc.ensures.y t, known.add-acc.ensures.z t) in
+    let next : pt known.add-acc.result ≡ column k s (suc i) (pt known.double-acc-4.result) =
+      sum ∙ (λ t. point_add (inv.1 t) (looked t)) in
+    ( omega (step, known.loop-i-test.is)
+    , next ∙ ap (λ c. column k s c (pt known.double-acc-4.result)) (sym step) )
+
+pub scalar-mul_with_tables-loop-step-preserved {𝓁} : needs.scalar-mul_with_tables-loop-step-preserved-goal {𝓁}
+scalar-mul_with_tables-loop-step-preserved known =
+    let inv = known.loop-step.invariant in
+    let k = value known.args.k.now in
+    let s = known.step.result in
+    let start = known.loop-step.acc in
+    let old : known.loop-step.step ≡ suc s = omega (known.step.is, known.loop-step-test.is) in
+    let d1 : pt known.double-acc.result ≡ point_double (pt start) =
+      λ t. (known.double-acc.ensures.x t, known.double-acc.ensures.y t, known.double-acc.ensures.z t) in
+    let d2 : pt known.double-acc-2.result ≡ point_double (pt known.double-acc.result) =
+      λ t. (known.double-acc-2.ensures.x t, known.double-acc-2.ensures.y t, known.double-acc-2.ensures.z t) in
+    let d3 : pt known.double-acc-3.result ≡ point_double (pt known.double-acc-2.result) =
+      λ t. (known.double-acc-3.ensures.x t, known.double-acc-3.ensures.y t, known.double-acc-3.ensures.z t) in
+    let d4 : pt known.double-acc-4.result ≡ point_double (pt known.double-acc-3.result) =
+      λ t. (known.double-acc-4.ensures.x t, known.double-acc-4.ensures.y t, known.double-acc-4.ensures.z t) in
+    let four : pt known.double-acc-4.result ≡ quad (pt start) =
+      d4 ∙ ap point_double (d3 ∙ ap point_double (d2 ∙ ap point_double d1)) in
+    let all : known.loop-i.i ≡ 8 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+    let inner : pt known.loop-i.acc ≡ column k s 8 (quad (pt start)) =
+      known.loop-i.invariant.1 ∙ (λ t. column k s (all t) (four t)) in
+    ( omega (old, inv.0)
+    , ap (comb k s) inner ∙ ap (λ c. comb k c (pt start)) (sym old) ∙ inv.1 )
+
+pub scalar-mul_with_tables-returns {𝓁} : needs.scalar-mul_with_tables-returns-goal {𝓁}
+scalar-mul_with_tables-returns known =
+    let none : known.loop-step.step ≡ 0 = omega (known.loop-step-test.is) in
+    ap (λ c. comb (value known.args.k.now) c (pt known.loop-step.acc)) (sym none) ∙ known.loop-step.invariant.1

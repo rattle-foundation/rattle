@@ -1,0 +1,16 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it is sure that one item is no power of two.
+#[total]
+pub fn is_power_of_two(items: u32) -> bool
+    ensures yes { result ≡ true → (i : ℕ) × (items ≡ 2 ^ i) }
+    ensures no { result ≡ false → (i : ℕ) → items ≢ (2 ^ i) }
+{
+    if items > 1 {
+        let below = items & (items - 1);
+        below == 0
+    } else {
+        false
+    }
+}

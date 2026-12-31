@@ -10,6 +10,7 @@ path = "../facade/src/lib.rs"
 
 [dependencies]
 antt-elab = { path = "../antt/crates/antt-elab" }
+antt-lsp = { path = "../antt/crates/antt-lsp" }
 antt-meter = { path = "../antt/crates/antt-meter" }
 antt-native = { path = "../antt/crates/antt-native" }
 antt-process-sys = { path = "../antt/crates/antt-process-sys" }

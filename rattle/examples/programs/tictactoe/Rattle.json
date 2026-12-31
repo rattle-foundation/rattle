@@ -1,0 +1,7 @@
+{
+  "name": "tictactoe",
+  "version": "0.1.0",
+  "crates": {
+    "tictactoe": {"path": ".", "deps": ["std"]}
+  }
+}

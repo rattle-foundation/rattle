@@ -5,6 +5,7 @@
     "ui_primitives": {"path": ".", "deps": ["std", "ui"]}
   },
   "packages": {
+    "foreign": {"version": "0.1.0", "path": "../foreign"},
     "ui": {"version": "0.1.0", "path": "../ui"}
   }
 }

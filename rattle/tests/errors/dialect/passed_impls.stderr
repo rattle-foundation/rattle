@@ -1,0 +1,61 @@
+error: Rust calls a method `area` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::area(..)`
+  --> passed_impls.rs:44:26
+   |
+44 |     println!("{}", shape.area());
+   |                          ^^^^
+
+error: Rust calls a method `scale` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::scale(..)`
+  --> passed_impls.rs:45:26
+   |
+45 |     println!("{}", boxed.scale());
+   |                          ^^^^^
+
+error: Rust calls a method `area` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::area(..)`
+  --> passed_impls.rs:61:30
+   |
+61 |         println!("{}", boxed.area());
+   |                              ^^^^
+
+error: Rust calls a method `show` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::show(..)`
+   --> passed_impls.rs:111:34
+    |
+111 |         println!("{} {}", "text".show(), (&"text").show());
+    |                                  ^^^^
+
+error: Rust calls a method `loud` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::loud(..)`
+   --> passed_impls.rs:112:33
+    |
+112 |         println!("{} {}", shape.loud(), (&shape).loud());
+    |                                 ^^^^
+
+error: Rust calls a method `reverse` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::reverse(..)`
+   --> passed_impls.rs:133:19
+    |
+133 |         bytes[..].reverse();
+    |                   ^^^^^^^
+
+error: Rust calls a method `reverse` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::reverse(..)`
+   --> passed_impls.rs:134:18
+    |
+134 |         [1u8, 2].reverse();
+    |                  ^^^^^^^
+
+error: `String` doesn't implement `Short`, since `String` doesn't implement `Deref`
+   --> passed_impls.rs:165:47
+    |
+165 |         println!("{}", String::from(" text ").trim());
+    |                                               ^^^^
+
+error: Rust calls a method `first` of your trait here, by an impl that needs one that Rattle's library lacks; say which method you mean, as in `Trait::first(..)`
+   --> passed_impls.rs:166:36
+    |
+166 |         println!("{:?}", vec![1u8].first());
+    |                                    ^^^^^
+
+error: Rust calls `str`'s own method `make_ascii_lowercase` here, which can't be called in Rattle; to call the one of your trait, write `Trait::make_ascii_lowercase(..)`
+   --> passed_impls.rs:181:14
+    |
+181 |         text.make_ascii_lowercase();
+    |              ^^^^^^^^^^^^^^^^^^^^
+
+found 10 errors

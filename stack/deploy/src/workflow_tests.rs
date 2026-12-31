@@ -1,14 +1,14 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
-//! The workflows in `deploy/github/`, which people copy: GitHub's own advice for them.
+//! The workflows in `deploy/src/github/`, which people copy: GitHub's own advice for them.
 
 const WORKFLOWS: &[(&str, &str)] = &[
-    ("release.yml", include_str!("../github/release.yml")),
-    ("scheduled.yml", include_str!("../github/scheduled.yml")),
-    ("secrets.yml", include_str!("../github/secrets.yml")),
-    ("pages.yml", include_str!("../github/pages.yml")),
-    ("registry.yml", include_str!("../github/registry.yml")),
-    ("registry-proved.yml", include_str!("../github/registry-proved.yml")),
+    ("release.yml", include_str!("github/release.yml")),
+    ("scheduled.yml", include_str!("github/scheduled.yml")),
+    ("secrets.yml", include_str!("github/secrets.yml")),
+    ("pages.yml", include_str!("github/pages.yml")),
+    ("registry.yml", include_str!("github/registry.yml")),
+    ("registry-proved.yml", include_str!("github/registry-proved.yml")),
 ];
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -78,7 +78,7 @@ fn the_registry_workflows_build_and_push_an_image() {
 
 #[test]
 fn the_secrets_workflow_hands_the_secret_to_the_program() {
-    let text = include_str!("../github/secrets.yml");
+    let text = include_str!("github/secrets.yml");
     let hands = |step: &str| {
         lines(step).any(|l| l.trim() == "API_KEY: ${{ secrets.API_KEY }}")
             && lines(step).any(|l| l.trim() == "run: '\"target/prove/bin/$PROGRAM\"'")
@@ -100,7 +100,7 @@ fn every_workflow_states_what_its_token_may_do() {
 /// `==` in an `if` takes no notice of the case: the job that publishes compares the branch again in the shell.
 #[test]
 fn the_page_is_published_from_main_and_not_from_a_branch_of_another_case() {
-    let pages = include_str!("../github/pages.yml");
+    let pages = include_str!("github/pages.yml");
     let publish = &pages[pages.find("\n  deploy:\n").unwrap()..];
     assert!(publish.find("run: test \"$GITHUB_REF\" = refs/heads/main\n").unwrap() < publish.find("actions/deploy-pages@").unwrap(), "{publish}");
 }

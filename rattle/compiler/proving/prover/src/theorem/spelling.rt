@@ -56,6 +56,7 @@ pub(super) fn spell_definition(data: DataRef<'_>) -> String {
 fn repr_of(definition: &Definition) -> String {
     let mut all = Vec::new();
     match definition.tag() {
+        Some(_) if definition.has_c_tag() => all.push(String::from("C")),
         Some(tag) => all.push(String::from(Scalar::Int(tag).name())),
         None if definition.is_transparent() => all.push(String::from("transparent")),
         None if definition.has_repr() => all.push(String::from("C")),

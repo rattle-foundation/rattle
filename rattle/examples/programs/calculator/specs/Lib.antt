@@ -1,0 +1,23 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], ◌∷◌, cond, leb, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, eqb
+from Rattle.calculator.types use Op, Add, Sub, Mul, Div
+
+-- The answer as arithmetic on whole numbers gives it, if it is one a `u32` holds.
+abbrev pub fits : ℕ → Option ℕ
+fits n = cond (leb n 4294967295) (Some n) None
+
+abbrev pub step : ℕ → Op → Option ℕ
+step total (Add x) = fits (total + x)
+step total (Sub x) = cond (leb x total) (Some (total - x)) None
+step total (Mul x) = fits (total * x)
+step total (Div x) = cond (eqb x 0) None (Some (total / x))
+
+-- The steps one after the other, from the answer so far. Once there is none, there is none.
+abbrev pub after : List Op → Option ℕ → Option ℕ
+after [] total = total
+after (op ∷ rest) None = None
+after (op ∷ rest) (Some total) = after rest (step total op)

@@ -77,3 +77,11 @@ pub fn decode(text: &str) -> Result<Vec<u8>, NotCanonical> {
     }
     Ok(out)
 }
+
+impl std::fmt::Display for NotCanonical {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not canonical base32")
+    }
+}
+
+impl std::error::Error for NotCanonical {}

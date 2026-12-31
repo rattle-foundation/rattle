@@ -296,6 +296,8 @@ pub type BodyOf = Rc<dyn Fn(&mut Model, &Leaf<M>) -> Ask<Rc<Term>>>;
 
 /// The model.
 pub struct Model {
+    /// The steps that the crate said it had taken ([`Sem::takes_steps`]).
+    pub told: usize,
     arena: Vec<Node>,
     vars: Vec<VarInfo>,
     /// The variables of zone `Ours` that are in scope, in the order in which they were made.
@@ -450,6 +452,7 @@ impl Model {
     /// An empty model: no declaration, no variable. [`prelude::Prelude::new`] gives one with a table.
     pub fn new() -> Model {
         Model {
+            told: 0,
             arena: Vec::new(),
             vars: Vec::new(),
             alive: Vec::new(),
@@ -2777,6 +2780,10 @@ impl Model {
 impl Sem for Model {
     type T = M;
     type Here = ();
+
+    fn takes_steps(&mut self, steps: usize) {
+        self.told += steps;
+    }
 
     fn type_head_plainly(&mut self, ty: Val, _key: Key) -> Ask<TypeHead<M>> {
         self.tick()?;

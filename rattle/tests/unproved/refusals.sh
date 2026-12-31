@@ -57,6 +57,16 @@ refuses 'takes `--incremental`' verdict --incremental
 "$rattle" --help 2> errors | grep -q '^usage'
 [[ ! -s errors ]]
 
+# Even --help needs the compiler's first thread. Linux doesn't enforce this limit for root.
+if (( UID != 0 )); then
+    status=0
+    (ulimit -Su 0 && exec "$rattle" --help) > out 2> errors || status=$?
+    [[ $status == 1 && ! -s out ]]
+    grep -qF "error: can't start a thread" errors
+    grep -qF 'ulimit -u' errors
+    grep -qF 'ulimit -v' errors
+fi
+
 # `--print` answers a question about the compiler, and runs no step.
 says() {
     diff - <("$rattle" --print "$@" 2>&1)
@@ -150,6 +160,53 @@ refuses 'would overwrite' bodies --interface app.rtg --export-output app.rtg app
 rm app.object
 refuses 'would overwrite' object -O3 --profile core.rtc --output core.rtc app.rt
 cmp core.rtc core.codegen-interface
+
+# An input whose name is that of the output, also where only an option of the theorem names it.
+for option in --antt --spec; do
+    echo mine > kept.txt
+    ! "$rattle" theorem --crate-name app --library-crates core --output kept.txt "$option" app=kept.txt app.rt 2> errors
+    grep -qF 'would overwrite' errors
+    [[ $(< kept.txt) == mine ]]
+done
+
+# A file that rattle didn't write is not removed for having a name that a step would write or remove.
+echo mine > app.build.axioms
+! step build app --unproved "core=$core" app=app.rt,core 2> errors
+grep -qF "isn't a file that rattle wrote" errors
+[[ $(< app.build.axioms) == mine ]]
+rm app.build.axioms
+echo mine > app.build.partial
+! step build app --unproved --incremental "core=$core" app=app.rt,core 2> errors
+grep -qF "isn't a file that rattle wrote" errors
+[[ $(< app.build.partial) == mine ]]
+rm app.build.partial
+# The .partial of an incremental build that was stopped is rattle's own, and the next build takes it.
+cp app.rt app.good
+mkfifo lines
+"$rattle" build --crate-name app --library-crates core --output app.build --unproved --incremental \
+    "core=$core" app=app.rt,core < lines > rounds 2>&1 &
+exec 3> lines
+until grep -qx ok rounds; do sleep 0.1; done
+echo 'fn main() -> u8 { in_the_second_round }' > app.rt
+echo >&3
+until grep -q in_the_second_round rounds; do sleep 0.1; done
+kill -9 $!
+wait $! || true
+exec 3>&-
+[[ -e app.build.partial && ! -e app.build ]]
+mv app.good app.rt
+step build app --unproved --incremental "core=$core" app=app.rt,core < /dev/null
+[[ -x app.build && ! -e app.build.partial ]]
+rm app.build lines rounds
+# What an earlier run left is removed as before, also a list of an earlier release, which begins with its heading.
+for start in 'executable: 1 bytes' \
+    "this verdict is conditional: the program's MIR keeps \`main\`'s contract if these axioms hold" \
+    'this verdict is conditional: its proofs may use these axioms'; do
+    printf '%s\n' "$start" > app.build.axioms
+    step build app --unproved "core=$core" app=app.rt,core
+    [[ -x app.build && ! -e app.build.axioms ]]
+    rm app.build
+done
 
 # The first crate with an error is the one that is reported, on any number of threads.
 echo 'pub fn f() -> u8 { in_a_body }' > a.rt

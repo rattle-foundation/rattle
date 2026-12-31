@@ -1,0 +1,7 @@
+error: `Result<Infallible, String>` doesn't implement `Termination`, since `Infallible` doesn't implement `Termination`
+ --> fn_main_infallible_result.rt:8:14
+  |
+8 | fn main() -> Result<std::convert::Infallible, String> {
+  |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+found 1 error

@@ -1,12 +1,14 @@
 # Notes for coding agents
 
-This is a Rattle package. Rattle looks like Rust, but its contracts (`requires`, `ensures`) and proofs are written in AnTT, a proof language that is neither Rust nor Lean. Before you write a contract or a proof, read the full guide: run `cargo rattle guide`. It is short and its examples are tested.
+This is a Rattle package. Its functions are written much as in Rust, and its contracts (`requires`, `ensures`) and proofs in AnTT, a proof language that is neither Rust nor Lean. Before you write a contract or a proof, read the full guide: run `cargo rattle guide`. It is short and its examples are tested.
+
+Where there is no Cargo, write `cargo-rattle` for `cargo rattle`: it is the same program.
 
 ## The loop
 
 1. `cargo rattle check` reads the code and its types, and checks no contract. `cargo rattle watch` does it at every save.
 2. `cargo rattle prove` checks every contract and proof. It prints `Proved` only when all of them hold. Read each open goal and copy the names it prints; do not guess one.
-3. `cargo rattle status` lists each function with its contract, or says that it has none. Run it last. In a library it says `unproved` even after `Proved`: only a whole program gets a verdict, so the `Proved` line of `prove` is the answer.
+3. `cargo rattle status` lists each function and says whether a proof covers its contract, or that it has none (`cargo rattle contracts` prints the contracts). Run it last. In a library it says `proved-alone` after `Proved`: only a whole program gets a verdict, so rely on a library's contracts through a program that is proved.
 
 ## Three mistakes that everybody makes
 

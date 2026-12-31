@@ -1,0 +1,577 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a returned `impl Trait` says of the lifetimes in it.
+//!
+//! In a well-formed `&'x T`, `T` outlives `'x`. A returned type has all of its function's generics, but it may hold
+//! none of them, so `&'x Hidden<'a>` says nothing of `'a`. With [`Relations::hides_arguments`], such a type is read
+//! as a generic associated type whose value isn't known: it outlives what all of its arguments do, or what it
+//! promises, and an assumption about it serves only the same type. An `async` block's future is read so too, since it
+//! may capture such a type. It outlives what its captures do.
+//!
+//! A list of regions doesn't tell which type it is of. So each use of one of the body's own entries has the same
+//! family, and each reading of another item's table a new one. Type checking has found two types equal wherever
+//! their lists are related, so that makes their families equal.
+
+ghost {
+  from Rattle.borrowck.specs.Ids.Tables use
+    Grows, HasEvidence, HasOrigin, IsInstance, IsProjection, IsSource, origins_of_promise, world
+};
+ghost { from Rattle.borrowck.specs.Internal.Known.Families use EndsWith, IsApplied };
+ghost { from Rattle.borrowck.specs.Internal.Known.Scopes use Serves };
+ghost { from Rattle.borrowck.specs.Internal.Known.Witnesses use Implements };
+ghost { from Rattle.known.specs.Families use IsFamilyOf };
+ghost { from Rattle.known.specs.Scopes use reach };
+ghost { from Rattle.types.specs.Table use Has };
+ghost { from RattleLemmas.Options use IfSome };
+
+use crate::Subject;
+use crate::context::Scope;
+use crate::families::hidden_type;
+use crate::families::projections::{Projection, Promise, opaque_family};
+use crate::ids::{EvidenceId, OriginId, key};
+use crate::origins::{Holder, static_origin};
+use crate::range::{IdRange, successor};
+use crate::regions::renaming::Renaming;
+use crate::regions::terms::Term;
+use crate::regions::unheld::block_function;
+use crate::regions::{Instance, Region, Regions, Relations};
+use crate::signature::given::Given;
+use crate::witnesses::Source;
+use base::ItemId;
+use base::checked::to_u32;
+use body::{Callee, CalleeId, Ranged};
+use std::collections::HashMap;
+use types::{Family, Head, ItemKind, Items, Lifetime, Origin, Table, Ty};
+use walk::Preorder;
+
+/// An `async` block's future at the lifetimes of the call that makes it.
+#[derive(Clone, Copy)]
+pub struct Future {
+    family: OriginId,
+    arguments: Regions,
+    /// The regions of all that it captures, one after the other.
+    captures: Regions,
+}
+
+/// Which families are of equal types.
+#[derive(Drop)]
+pub struct EqualFamilies {
+    /// For each family but the oldest of some equal ones, an older one of those.
+    older: HashMap<OriginId, OriginId>,
+}
+
+impl EqualFamilies {
+    pub fn new() -> Self {
+        EqualFamilies {
+            older: HashMap::new(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        if !self.older.is_empty() {
+            self.older.clear();
+        }
+    }
+
+    fn add(&mut self, left: OriginId, right: OriginId) {
+        let (left, right) = (self.oldest(left), self.oldest(right));
+        if left == right {
+            return;
+        }
+        let (older, newer) = if left.index() < right.index() { (left, right) } else { (right, left) };
+        self.older.insert(newer, older);
+    }
+
+    fn oldest(&self, mut family: OriginId) -> OriginId {
+        while let Some(&older) = self.older.get(&family) {
+            family = older;
+        }
+        family
+    }
+
+    #[inline]
+    pub fn contains(&self, left: OriginId, right: OriginId) -> bool {
+        left == right || (!self.older.is_empty() && self.oldest(left) == self.oldest(right))
+    }
+}
+
+impl Relations {
+    /// Whether it is such a type, and has to be read so.
+    #[inline]
+    pub fn is_hiding(&self, scope: &Scope<'_>, head: Head) -> bool {
+        self.hides_arguments && matches!(head, Head::Named(id) if is_hidden(scope, id))
+    }
+
+    /// Whether it is the family of such a type, or of a generic associated type of one.
+    #[inline]
+    pub fn is_of_hidden(&self, family: OriginId) -> bool {
+        self.hides_arguments
+            && matches!(self.subject(family), Subject::Returned(_) | Subject::Block(_))
+    }
+
+    /// Whether it is the family of an `async` block's future.
+    #[inline]
+    pub fn is_of_block(&self, family: OriginId) -> bool {
+        self.hides_arguments && matches!(self.subject(family), Subject::Block(_))
+    }
+
+    /// Whether two families may turn out to be of equal types.
+    pub fn may_be_equal(&self, left: OriginId, right: OriginId) -> bool {
+        left == right || (self.is_of_hidden(left) && self.subject(left) == self.subject(right))
+    }
+
+    /// Whether they are the same, but for the lifetimes in their arguments.
+    #[inline]
+    pub fn are_equal(&self, left: Region, right: Region) -> bool {
+        if let Region::Applied { family, count } = left
+            && let Region::Applied {
+                family: other,
+                count: other_count,
+            } = right
+        {
+            return count == other_count && self.equal_families.contains(family, other);
+        }
+        left == right
+    }
+
+    /// Makes the families equal of two regions that are at the same place in equal types. It gives `false` if
+    /// they can't be.
+    #[cold]
+    pub fn equate_families(&mut self, left: Region, right: Region) -> bool
+        ensures { self.new.tables ≡ self.old.tables }
+    {
+        if let Region::Applied { family, count } = left
+            && let Region::Applied {
+                family: other,
+                count: other_count,
+            } = right
+            && count == other_count
+            && self.may_be_equal(family, other)
+        {
+            self.equal_families.add(family, other);
+            return true;
+        }
+        false
+    }
+
+    /// Queues the origins that such a type's arguments hold. All that an unknown type among them has counts.
+    pub fn enter_held(&self, origins: &mut Preorder<OriginId>, mut arguments: Regions)
+        requires { arguments.end ≤ self.now.tables.regions }
+    {
+        while let Some(first) = arguments.pop_front() {
+            match self.tables.region(first) {
+                Region::Origin(origin) if !self.unheld.contains(first) => origins.push(origin),
+                Region::Applied { family, count } if count <= arguments.len() => {
+                    let mut rest = arguments;
+                    let own = rest.split_front(count);
+                    if !self.is_of_hidden(family) {
+                        origins.push(family);
+                        self.enter_types(origins, own, IdRange::empty());
+                    } else if let Some(whole) = self.assumed_type(family, own) {
+                        origins.push(whole);
+                    } else {
+                        continue;
+                    }
+                    arguments = rest;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// As `enter_origins` does, for lists that may have such types. What is assumed of one is about all of it,
+    /// so that is queued in place of its arguments.
+    #[cold]
+    pub fn enter_types(
+        &self,
+        origins: &mut Preorder<OriginId>,
+        mut regions: Regions,
+        binder: IdRange<key::Origin>,
+    )
+        requires { regions.end ≤ self.now.tables.regions }
+    {
+        while let Some(first) = regions.pop_front() {
+            let origin = match self.tables.region(first) {
+                Region::Origin(origin) => origin,
+                Region::Applied { family, count }
+                    if self.is_of_hidden(family) && count <= regions.len() => {
+                    let mut rest = regions;
+                    let Some(whole) = self.assumed_type(family, rest.split_front(count)) else {
+                        continue;
+                    };
+                    regions = rest;
+                    whole
+                }
+                Region::Applied { family, .. } if !self.is_of_hidden(family) => family,
+                _ => continue,
+            };
+            if binder.offset_of(origin).is_none() {
+                origins.push(origin);
+            }
+        }
+    }
+
+    /// The origin of such a type, if it is assumed to outlive something.
+    fn assumed_type(&self, family: OriginId, arguments: Regions) -> Option<OriginId>
+        requires { arguments.end ≤ self.now.tables.regions }
+    {
+        let mut index: u32 = 0;
+        while let Some(it) = self.tables.assumed(index) {
+            if self.equal_families.contains(it.family, family)
+                && self.are_alike(it.arguments, arguments)
+            {
+                return Some(it.origin);
+            }
+            index += 1;
+        }
+        None
+    }
+
+    /// Whether each lifetime in a list is known to be the other list's.
+    fn are_alike(&self, mut left: Regions, mut right: Regions) -> bool
+        requires { (left.end ≤ self.now.tables.regions) × (right.end ≤ self.now.tables.regions) }
+    {
+        if left.len() != right.len() {
+            return false;
+        }
+        while let (Some(first), Some(second)) = (left.pop_front(), right.pop_front()) {
+            let (first, second) = (self.tables.region(first), self.tables.region(second));
+            let is_same = match (first, second) {
+                (Region::Origin(a), Region::Origin(b)) => {
+                    a == b
+                        || (self.assumptions.has_chain(a, b) && self.assumptions.has_chain(b, a))
+                }
+                _ => self.are_equal(first, second),
+            };
+            if !is_same {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Notes what a new future of an `async` block captures, if `maker` is the function that makes it. `made` are
+    /// its regions, and `given` are those of that function's argument, whose type has the captures last.
+    #[cold]
+    pub fn note_future(
+        &mut self,
+        scope: &Scope<'_>,
+        maker: ItemId,
+        ty: Ty,
+        made: Regions,
+        argument: Ty,
+        given: Regions,
+    )
+        requires serves { Serves scope.now self.old.tables }
+        requires ty { Has scope.now.table.now ty }
+        requires made { made.end ≤ self.old.tables.regions }
+        requires argument { Has scope.now.table.now argument }
+        requires given { given.end ≤ self.old.tables.regions }
+        ensures { Grows self.old.tables self.new.tables }
+    {
+        let Head::Named(id) = scope.table.head_at(ty) else {
+            return;
+        };
+        let Some(function) = block_function(scope, id) else {
+            return;
+        };
+        if function.id() != maker {
+            return;
+        }
+        let mut arguments = made;
+        let Some(first) = arguments.pop_front() else {
+            return;
+        };
+        let Region::Applied { family, .. } = self.tables.region(first) else {
+            return;
+        };
+
+        let mut captures = IdRange::empty();
+        let front = function.generics().parameters().len();
+        for index in front..scope.table.children_at(argument).len() {
+            let capture = self.part_regions(scope, argument, given, index);
+            captures = self.concat(captures, capture);
+        }
+        self.futures.push(Future {
+            family,
+            arguments,
+            captures,
+        });
+    }
+
+    /// The regions of all that a future captures, if this body makes it. The future outlives what they all do.
+    #[cold]
+    pub fn captures_of(&mut self, it: Projection) -> Option<Regions>
+        requires { IsProjection self.old.tables it }
+        ensures grows { Grows self.old.tables self.new.tables }
+        ensures valid { IfSome result λ captures. captures.end ≤ self.new.tables.regions }
+    {
+        let newest = self.tables.next_region().index();
+        for index in 0..self.futures.len() {
+            let known = self.futures[index];
+            // They are cleared with the tables, so the first two tests always pass. The proof needs them.
+            if known.arguments.end().index() <= newest
+                && known.captures.end().index() <= newest
+                && self.equal_families.contains(known.family, it.family)
+                && self.is_renamed(known.arguments, it.arguments)
+            {
+                let renaming = Renaming {
+                    old: known.arguments,
+                    new: it.arguments,
+                    first: self.tables.next_origin(),
+                };
+                return Some(renaming.regions(self, known.captures));
+            }
+        }
+        None
+    }
+
+    /// Whether each of `old` has only one name in `new`.
+    fn is_renamed(&self, old: Regions, new: Regions) -> bool
+        requires { (old.end ≤ self.now.tables.regions) × (new.end ≤ self.now.tables.regions) }
+    {
+        if old.len() != new.len() {
+            return false;
+        }
+        for later in 0..old.len() {
+            for earlier in 0..later {
+                if self.tables.region(old.at(earlier)) == self.tables.region(old.at(later))
+                    && self.tables.region(new.at(earlier)) != self.tables.region(new.at(later))
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Those of such a type's arguments that it can hold. An unknown type among them keeps all that it has.
+    #[cold]
+    pub fn held_in(&mut self, mut arguments: Regions) -> Regions
+        requires { arguments.end ≤ self.old.tables.regions }
+        ensures grows { Grows self.old.tables self.new.tables }
+        ensures valid { result.end ≤ self.new.tables.regions }
+    {
+        if self.unheld.is_empty() {
+            return arguments;
+        }
+        let mut held = IdRange::empty();
+        while !arguments.is_empty() {
+            let mut rest = arguments;
+            let Some(first) = rest.pop_front() else {
+                break;
+            };
+            let count = match self.tables.region(first) {
+                Region::Applied { count, .. } => count,
+                _ => 0,
+            };
+            let next = self.cut(&mut arguments, successor(count));
+            if !self.unheld.contains(first) {
+                held = self.concat(held, next);
+            }
+        }
+        held
+    }
+
+    /// Takes the family off the front of such a type's regions.
+    #[inline]
+    pub fn cut_family(&self, scope: &Scope<'_>, head: Head, regions: &mut Regions)
+        ensures { regions.new.end ≡ regions.old.end }
+    {
+        if !regions.is_empty() && self.is_hiding(scope, head) {
+            regions.split_front(1);
+        }
+    }
+
+    /// Such a type's regions, which are its family and its `arguments`.
+    #[cold]
+    pub fn behind_family(
+        &mut self,
+        scope: &Scope<'_>,
+        whole: &Term<'_>,
+        id: ItemId,
+        arguments: Regions,
+    ) -> Regions
+        requires { arguments.end ≤ self.old.tables.regions }
+        ensures grows { Grows self.old.tables self.new.tables }
+        ensures valid { result.end ≤ self.new.tables.regions }
+    {
+        let family = if whole.instance.is_own {
+            self.own_family(scope, id, whole.ty)
+        } else {
+            self.new_family(scope, id)
+        };
+        self.projection(family, arguments)
+    }
+
+    /// Where a generic associated type comes from that `whole` shows of such a type.
+    #[cold]
+    pub fn returned_family(
+        &mut self,
+        scope: &Scope<'_>,
+        whole: EvidenceId,
+        returned_impl: ItemId,
+        family: Family<'_>,
+        instance: Instance,
+        own: Instance,
+    ) -> Source
+        requires whole { HasEvidence self.old.tables whole }
+        requires instance { IsInstance self.old.tables instance }
+        requires own { IsInstance self.old.tables own × EndsWith instance own family }
+        requires family {
+            IsFamilyOf (reach scope.now) family × IsApplied self.old.tables instance family
+        }
+        ensures grows { Grows self.old.tables self.new.tables }
+        ensures valid { IsSource self.new.tables result }
+        ensures complete {
+            (trait : ℕ) → Implements (world self.new.tables) self.new.tables.rows trait result
+        }
+    {
+        if !self.hides_arguments {
+            return Source::Other;
+        }
+        let of_impl = self.new_family(scope, returned_impl);
+        let earlier = hidden_type(self, whole);
+        opaque_family(self, scope, family, instance, own, of_impl, whole, earlier)
+    }
+
+    /// The family of one of the body's own entries.
+    #[cold]
+    pub fn own_family(&mut self, scope: &Scope<'_>, id: ItemId, ty: Ty) -> OriginId
+        ensures grows { Grows self.old.tables self.new.tables }
+        ensures valid { HasOrigin self.new.tables result }
+    {
+        if let Some(known) = self.tables.family_at(ty) {
+            return known;
+        }
+        let family = self.new_family(scope, id);
+        self.tables.note_family(ty, family);
+        family
+    }
+
+    /// A new origin that stands for such a type, or for its impl, at any lifetimes.
+    fn new_family(&mut self, scope: &Scope<'_>, id: ItemId) -> OriginId
+        ensures grows { Grows self.old.tables self.new.tables }
+        ensures valid { HasOrigin self.new.tables result }
+    {
+        let family = self.tables.add_origin(Holder::Caller);
+        let subject = if block_function(scope, id).is_some() {
+            Subject::Block(id)
+        } else {
+            Subject::Returned(id)
+        };
+        self.tables.push_given(Given::new(family, subject));
+        if let Some(promise) = promise_of(scope, id) {
+            self.tables.push_promise((family, promise));
+        }
+        family
+    }
+}
+
+fn promise_of(scope: &Scope<'_>, id: ItemId) -> Option<Promise>
+    ensures { IfSome result λ it. origins_of_promise it ≤ 1 }
+{
+    let ItemKind::Type(definition) = scope.items.find(id)?.kind() else {
+        return None;
+    };
+    match definition.promised()? {
+        Lifetime::Declared(index) => Some(Promise::Argument(index)),
+        Lifetime::Static => Some(Promise::Origin(static_origin())),
+        _ => None,
+    }
+}
+
+/// The returned type whose part `next` would be, if it has no more.
+#[cold]
+pub fn ends_hidden(scope: &Scope<'_>, table: &Table, ty: Ty, next: usize) -> Option<ItemId> {
+    if table.has(ty)
+        && let Head::Named(id) = table.head_at(ty)
+        && next == table.children_at(ty).len()
+        && is_hidden(scope, id)
+    {
+        return Some(id);
+    }
+    None
+}
+
+/// Whether it is a returned type, or an `async` block's future. That has all of its function's generics too, and
+/// holds only what the block captures.
+fn is_hidden(scope: &Scope<'_>, id: ItemId) -> bool {
+    scope.items.items().is_returned(id) || block_function(scope, id).is_some()
+}
+
+/// Whether a body has a returned type with arguments, or a generic associated type of one, that something may
+/// refer to. A function's own is no such type where it is only the function's result.
+pub fn names_hidden(items: &Items, bodies: &[(ItemId, Ranged<'_>)]) -> bool {
+    for (index, (_, body)) in bodies.iter().enumerate() {
+        if let Some(ty) = first_hidden(items, *body, None)
+            && !(index == 0
+                && is_only_result(*body, ty)
+                && first_hidden(items, *body, Some(ty)).is_none())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The first such type in the body's table, but for one.
+fn first_hidden(items: &Items, body: Ranged<'_>, but: Option<Ty>) -> Option<Ty> {
+    let table = body.table();
+    for index in 0..table.len() {
+        let ty = Ty::from_index(index);
+        let returner = match table.head_at(ty) {
+            Head::Named(id) if !has_no_arguments(table, ty) => items.returner_of(id),
+            Head::Apply(_) => returner_of_family(items, table, ty),
+            _ => None,
+        };
+        if returner.is_some() && but != Some(ty) {
+            return Some(ty);
+        }
+    }
+    None
+}
+
+/// Whether it is the function's result, and no other type and no call has it.
+fn is_only_result(body: Ranged<'_>, ty: Ty) -> bool {
+    let table = body.table();
+    for index in 0..table.len() {
+        if table.children_at(Ty::from_index(index)).contains(&ty) {
+            return false;
+        }
+    }
+    for index in 0..to_u32(body.callees().len()) {
+        if let Callee::Function(_, arguments)
+        | Callee::Method { arguments, .. }
+        | Callee::DynMethod { arguments, .. } = body.callee(CalleeId::from_index(index))
+            && body.terms(arguments).contains(&ty)
+        {
+            return false;
+        }
+    }
+    ty == body.result()
+}
+
+fn has_no_arguments(table: &Table, ty: Ty) -> bool
+    requires { Has table.now ty }
+{
+    table.lifetimes_at(ty).is_empty() && table.children_at(ty).is_empty()
+}
+
+fn returner_of_family(items: &Items, table: &Table, family: Ty) -> Option<ItemId> {
+    let mut next = family;
+    while table.has(next) {
+        match (table.head_at(next), table.children_at(next)) {
+            (Head::Part(_) | Head::Apply(_), [witness, ..]) => next = *witness,
+            (Head::Impl(id), _) => {
+                return match items.find(id)?.kind() {
+                    ItemKind::Impl(it) if let Origin::Opaque(function) = it.origin() => Some(function),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+    None
+}

@@ -1,0 +1,537 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The field of P-256 and the complete formulas for short Weierstrass curves of prime order with a = -3, from
+-- Joost Renes, Craig Costello and Lejla Batina, "Complete addition formulas for prime order elliptic curves",
+-- EUROCRYPT 2016, IACR ePrint 2015/1060: equation (1) and the doubling formulas of section 3, with a = -3
+-- (section 3.2). A point (X : Y : Z) stands for (X/Z, Y/Z); infinity is (0 : 1 : 0).
+--
+-- Field elements are natural numbers below p. Nothing here is code. That these polynomials give the chord and
+-- tangent construction on points of the curve is proved (proofs/Chord.antt, the statements at the end). That
+-- this addition is associative on points of the curve is proved (proofs/Group.antt); and `is_group` at the end states
+-- that the points of the curve form a commutative group under it (proofs/Laws.antt).
+
+mod specs where
+
+pub mod Vectors
+
+pub from Rattle.mont.specs use big_endian, value
+
+from Rattle.hmac.specs use hmac
+from Prim.Native.Nat use ◌∣◌, suc, zero, ℕ, min, ◌≤◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.p256point.types use point-Fe, point-Point
+from std.Logic use ◌⊎◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from native.List use drop, get_or, length, replicate
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use Bool, false, true
+
+-- FIPS 186-5 / SP 800-186: the prime of P-256.
+abbrev pub P : ℕ
+P = 2 ^ 256 - 2 ^ 224 + 2 ^ 192 + 2 ^ 96 - 1
+
+-- SP 800-186, 3.2.1.3: the order of the group of P-256.
+abbrev pub order : ℕ
+order = 115792089210356248762697446949407573529996955224135760342422259061068512044369
+
+-- The inverse of 2^256 mod p: the code keeps x as x * 2^256 mod p (Montgomery form).
+abbrev pub R_inverse : ℕ
+R_inverse = 115792089183396302114378112356516095823261736990586219612555396166510339686400
+
+-- The field element that a stored number stands for.
+abbrev pub fp : ℕ → ℕ
+fp v = v * R_inverse % P
+
+abbrev pub fadd : ℕ → ℕ → ℕ
+fadd x y = (x + y) % P
+
+abbrev pub fsub : ℕ → ℕ → ℕ
+fsub x y = (x + (P - y % P)) % P
+
+abbrev pub fmul : ℕ → ℕ → ℕ
+fmul x y = x * y % P
+
+-- The curve constant b of y^2 = x^3 - 3x + b (SP 800-186, 3.2.1.3).
+abbrev pub curve_b : ℕ
+curve_b = 41058363725152142129326129780047268409114441015993725554835256314039467401291
+
+-- The field element that the four limbs of a stored number stand for.
+abbrev pub el : List ℕ → ℕ
+el limbs = fp (value limbs)
+
+abbrev pub triple : ℕ → ℕ
+triple x = fadd x (fadd x x)
+
+-- What `+`, `-` and `*` on two stored numbers give.
+abbrev pub is_sum : (a b result : List ℕ) → Type 0
+is_sum a b result = el result ≡ fadd (el a) (el b)
+
+abbrev pub is_difference : (a b result : List ℕ) → Type 0
+is_difference a b result = el result ≡ fsub (el a) (el b)
+
+abbrev pub is_product : (a b result : List ℕ) → Type 0
+is_product a b result = el result ≡ fmul (el a) (el b)
+
+-- ---- Addition: equation (1) of the paper with a = -3 (and so a^2 = 9).
+--
+--   X3 = (X1 Y2 + X2 Y1) U - (Y1 Z2 + Y2 Z1) W
+--   Y3 = T W + V U
+--   Z3 = (Y1 Z2 + Y2 Z1) V + (X1 Y2 + X2 Y1) T
+--
+-- with, for s = X1 Z2 + X2 Z1 and b the constant of the curve:
+--
+--   U = Y1 Y2 + 3 s - 3b Z1 Z2            (Y1 Y2 - a s - 3b Z1 Z2)
+--   V = Y1 Y2 - 3 s + 3b Z1 Z2            (Y1 Y2 + a s + 3b Z1 Z2)
+--   W = 3b s - 3 X1 X2 - 9 Z1 Z2          (a X1 X2 + 3b s - a^2 Z1 Z2)
+--   T = 3 X1 X2 - 3 Z1 Z2                 (3 X1 X2 + a Z1 Z2)
+
+-- The sum of two "cross" products: a1 b2 + a2 b1.
+abbrev pub cross : ℕ → ℕ → ℕ → ℕ → ℕ
+cross a1 b1 a2 b2 = fadd (fmul a1 b2) (fmul a2 b1)
+
+abbrev pub formula_u : (b yy s zz : ℕ) → ℕ
+formula_u b yy s zz = fsub (fadd yy (triple s)) (triple (fmul b zz))
+
+abbrev pub formula_v : (b yy s zz : ℕ) → ℕ
+formula_v b yy s zz = fadd (fsub yy (triple s)) (triple (fmul b zz))
+
+abbrev pub formula_w : (b xx s zz : ℕ) → ℕ
+formula_w b xx s zz = fsub (fsub (triple (fmul b s)) (triple xx)) (triple (triple zz))
+
+abbrev pub formula_t : (xx zz : ℕ) → ℕ
+formula_t xx zz = fsub (triple xx) (triple zz)
+
+abbrev pub add_x : (b x1 y1 z1 x2 y2 z2 : ℕ) → ℕ
+add_x b x1 y1 z1 x2 y2 z2 =
+    fsub (fmul (cross x1 y1 x2 y2) (formula_u b (fmul y1 y2) (cross x1 z1 x2 z2) (fmul z1 z2)))
+         (fmul (cross y1 z1 y2 z2) (formula_w b (fmul x1 x2) (cross x1 z1 x2 z2) (fmul z1 z2)))
+
+abbrev pub add_y : (b x1 y1 z1 x2 y2 z2 : ℕ) → ℕ
+add_y b x1 y1 z1 x2 y2 z2 =
+    fadd (fmul (formula_t (fmul x1 x2) (fmul z1 z2)) (formula_w b (fmul x1 x2) (cross x1 z1 x2 z2) (fmul z1 z2)))
+         (fmul (formula_v b (fmul y1 y2) (cross x1 z1 x2 z2) (fmul z1 z2))
+               (formula_u b (fmul y1 y2) (cross x1 z1 x2 z2) (fmul z1 z2)))
+
+abbrev pub add_z : (b x1 y1 z1 x2 y2 z2 : ℕ) → ℕ
+add_z b x1 y1 z1 x2 y2 z2 =
+    fadd (fmul (cross y1 z1 y2 z2) (formula_v b (fmul y1 y2) (cross x1 z1 x2 z2) (fmul z1 z2)))
+         (fmul (cross x1 y1 x2 y2) (formula_t (fmul x1 x2) (fmul z1 z2)))
+
+-- ---- Doubling: the doubling formulas of the paper with a = -3.
+--
+--   X3 = 2 X Y U - 2 Y Z W
+--   Y3 = U V + T W
+--   Z3 = 8 Y^3 Z
+--
+-- with s = 2 X Z, and U, V, W, T as above at (Y^2, s, Z^2) and X^2.
+
+abbrev pub twice : ℕ → ℕ
+twice x = fadd x x
+
+abbrev pub double_x : (b x y z : ℕ) → ℕ
+double_x b x y z =
+    fsub (fmul (twice (fmul x y)) (formula_u b (fmul y y) (twice (fmul x z)) (fmul z z)))
+         (fmul (twice (fmul y z)) (formula_w b (fmul x x) (twice (fmul x z)) (fmul z z)))
+
+abbrev pub double_y : (b x y z : ℕ) → ℕ
+double_y b x y z =
+    fadd (fmul (formula_u b (fmul y y) (twice (fmul x z)) (fmul z z))
+               (formula_v b (fmul y y) (twice (fmul x z)) (fmul z z)))
+         (fmul (formula_t (fmul x x) (fmul z z)) (formula_w b (fmul x x) (twice (fmul x z)) (fmul z z)))
+
+abbrev pub double_z : (b x y z : ℕ) → ℕ
+double_z _ _ y z = twice (twice (twice (fmul (fmul y y) (fmul y z))))
+
+-- ---- Points, and scalar multiplication (src/scalar.rt, src/affine.rt)
+--
+-- Scalar multiplication is defined here by the loop over windows of 4 bits, with the sums and doublings that
+-- `Point::add` and `Point::double` return. Nothing below uses that these formulas are a group law: that on
+-- points of the curve this gives the point that adding k times gives is proved in proofs/Times.antt.
+
+abbrev pub Triple : Type 0
+Triple = ℕ × ℕ × ℕ
+
+abbrev pub coordinates : ℕ → ℕ → ℕ → Triple
+coordinates x y z = (x, y, z)
+
+abbrev pub pt : point-Point → Triple
+pt p = coordinates (el p.x.limbs) (el p.y.limbs) (el p.z.limbs)
+
+-- The point at infinity, (0 : 1 : 0).
+abbrev pub identity : Triple
+identity = coordinates 0 1 0
+
+-- The base point of SP 800-186, 3.2.1.3.
+abbrev pub base : Triple
+base = coordinates
+    48439561293906451759052585252797914202762949526041747995844080717082404635286
+    36134250956749795798585127919587881956611106672985015071877198253568414405109
+    1
+
+abbrev pub point_add : Triple → Triple → Triple
+point_add p q = coordinates
+    (add_x curve_b p.0 p.1 p.2 q.0 q.1 q.2)
+    (add_y curve_b p.0 p.1 p.2 q.0 q.1 q.2)
+    (add_z curve_b p.0 p.1 p.2 q.0 q.1 q.2)
+
+abbrev pub point_double : Triple → Triple
+point_double p = coordinates
+    (double_x curve_b p.0 p.1 p.2)
+    (double_y curve_b p.0 p.1 p.2)
+    (double_z curve_b p.0 p.1 p.2)
+
+-- Four doublings.
+abbrev pub quad : Triple → Triple
+quad p = point_double (point_double (point_double (point_double p)))
+
+abbrev pub doublings : ℕ → Triple → Triple
+doublings zero p = p
+doublings (suc n) p = point_double (doublings n p)
+
+-- What a table holds: O, p, then each entry plus p.
+abbrev pub multiple : Triple → ℕ → Triple
+multiple p zero = identity
+multiple p (suc zero) = p
+multiple p (suc (suc n)) = point_add (multiple p (suc n)) p
+
+-- The entry at an index, and O past the end.
+abbrev pub entry : List point-Point → ℕ → Triple
+entry [] _ = identity
+entry (p ∷ _) zero = pt p
+entry (_ ∷ rest) (suc n) = entry rest n
+
+abbrev pub row : List (List point-Point) → ℕ → List point-Point
+row [] _ = []
+row (first ∷ _) zero = first
+row (_ ∷ rest) (suc n) = row rest n
+
+abbrev pub is_table : Triple → List point-Point → Type 0
+is_table p entries = (j : ℕ) → j < 16 → entry entries j ≡ multiple p j
+
+abbrev pub are_generator_tables : List (List point-Point) → Type 0
+are_generator_tables tables = (i : ℕ) → i < 8 → is_table (doublings (32 * i) base) (row tables i)
+
+-- Window n of k: bits 4n to 4n + 3, the digit n of k in base 16.
+abbrev pub window : ℕ → ℕ → ℕ
+window k n = k / 16 ^ n % 16
+
+-- The windows n - 1 down to 0: four doublings, then the multiple of p that the window names.
+abbrev pub windows : Triple → ℕ → ℕ → Triple → Triple
+windows p k zero acc = acc
+windows p k (suc n) acc = windows p k n (point_add (quad acc) (multiple p (window k n)))
+
+abbrev pub scalar_mul : Triple → ℕ → Triple
+scalar_mul p k = windows p k 64 identity
+
+-- One step of the base point: the windows 8i + step for i from 0 to count - 1, each from the table of 2^(32 i) G.
+abbrev pub column : ℕ → ℕ → ℕ → Triple → Triple
+column k step zero acc = acc
+column k step (suc i) acc =
+    point_add (column k step i acc) (multiple (doublings (32 * i) base) (window k (8 * i + step)))
+
+abbrev pub comb : ℕ → ℕ → Triple → Triple
+comb k zero acc = acc
+comb k (suc step) acc = comb k step (column k step 8 (quad acc))
+
+abbrev pub base_mul : ℕ → Triple
+base_mul k = comb k 8 identity
+
+-- ---- Affine coordinates: X / Z, the inverse as the power p - 2 (Fermat; proofs/Certificate.antt proves p prime).
+
+abbrev pub affine : (x z : ℕ) → ℕ
+affine x z = fmul x (z ^ (P - 2) % P)
+
+-- The field element at an index of a list of stored numbers.
+abbrev pub fe_at : List point-Fe → ℕ → ℕ
+fe_at [] _ = 0
+fe_at (first ∷ _) zero = el first.limbs
+fe_at (_ ∷ rest) (suc n) = fe_at rest n
+
+-- ---- ECDSA verification, FIPS 186-5 section 6.4.2 (src/ecdsa.rt), with the points as the loops above compute them.
+
+-- What a Boolean answer says about a statement.
+abbrev pub verdict : Bool → Type 0 → Type 0
+verdict true says = says
+verdict false says = says → ⊥
+
+abbrev pub is_scalar : (n v : ℕ) → Type 0
+is_scalar n v = (0 < v) × (v < n)
+
+-- 1/s mod the order, as a power (Fermat; proofs/Certificate.antt proves the order prime).
+abbrev pub s_inverse : ℕ → ℕ
+s_inverse s = s ^ (order - 2) % order
+
+abbrev pub u1 : (e s : ℕ) → ℕ
+u1 e s = e * s_inverse s % order
+
+abbrev pub u2 : (r s : ℕ) → ℕ
+u2 r s = r * s_inverse s % order
+
+-- R is not the point at infinity, and the x of R, taken mod the order, is r.
+abbrev pub matches : Triple → ℕ → Type 0
+matches point r = (0 < point.2) × (affine point.0 point.2 % order ≡ r)
+
+-- The signature (r, s) on the hash e under the key q: the steps of FIPS 186-5, in their order.
+abbrev pub accepts : (e r s : ℕ) → Triple → Type 0
+accepts e r s q =
+    is_scalar order r × is_scalar order s
+    × matches (point_add (base_mul (u1 e s)) (scalar_mul q (u2 r s))) r
+
+-- ---- Reading a public key (src/key.rt): the coordinates are below p and on the curve y^2 = x^3 - 3x + b.
+
+-- A Boolean answer with a result: true says the statement and what the result is, false says the statement does
+-- not hold.
+abbrev pub outcome : Bool → Type 0 → Type 0 → Type 0
+outcome true says result = says × result
+outcome false says _ = says → ⊥
+
+abbrev pub coordinates_are : (a b x y : ℕ) → Type 0
+coordinates_are a b x y = (a ≡ x) × (b ≡ y)
+
+abbrev pub is_point : (x y : ℕ) → Type 0
+is_point x y = (x < P) × (y < P) × (fmul y y ≡ fadd (fsub (fmul (fmul x x) x) (triple x)) curve_b)
+
+-- ---- The shared secret of ECDH (src/ecdh.rt), from the point k Q as the loop computes it.
+
+-- 0: the 32 bytes are the x of the point; 1: the point is the one at infinity; 2: its x is zero.
+abbrev pub shared : ℕ → List ℕ → Triple → Type 0
+shared zero bytes s = (0 < s.2) × (0 < affine s.0 s.2) × (big_endian bytes ≡ affine s.0 s.2)
+shared (suc zero) _ s = s.2 ≡ 0
+shared (suc (suc zero)) _ s = (0 < s.2) × (affine s.0 s.2 ≡ 0)
+shared (suc (suc (suc _))) _ _ = ⊥
+
+-- ---- ECDSA signing, FIPS 186-5 section 6.4.1 (src/sign.rt), for a given k.
+
+abbrev pub sig_r : ℕ → ℕ
+sig_r k = affine (base_mul k).0 (base_mul k).2 % order
+
+abbrev pub sig_s : (d z k : ℕ) → ℕ
+sig_s d z k = s_inverse k * ((z + sig_r k * d) % order) % order
+
+-- k is used: it is in 1..n and neither half of the signature is 0.
+abbrev pub signs : (d z k : ℕ) → Type 0
+signs d z k = is_scalar order k × (0 < sig_r k) × (0 < sig_s d z k)
+
+-- q is a / z mod p, for z other than 0 (z is a remainder mod p here): q z = a.
+abbrev pub quotient : (a z q : ℕ) → Type 0
+quotient a z q = 0 < z → fmul q z ≡ a
+
+-- A prime: above 1, and divided by nothing but 1 and itself.
+abbrev pub is_prime : ℕ → Type 0
+is_prime m = (1 < m) × ((d : ℕ) → d ∣ m → (d ≡ 1) ⊎ (d ≡ m))
+
+-- ---- The formulas and the textbook chord and tangent (proofs/Chord.antt)
+--
+-- The curve is y^2 = x^3 - 3x + b over the integers mod p; `is_point x y` says that (x, y) is an affine point of
+-- it. The same point as the code holds it is (x z : y z : z) for any z that is not 0.
+
+abbrev pub lifted : (x y z : ℕ) → Triple
+lifted x y z = coordinates (fmul x z) (fmul y z) z
+
+abbrev pub unit_z : ℕ → Type 0
+unit_z z = (0 < z) × (z < P)
+
+-- The point at infinity, (0 : k : 0) for any k that is not 0.
+abbrev pub at_infinity : ℕ → Triple
+at_infinity k = coordinates 0 k 0
+
+abbrev pub negative : ℕ → ℕ
+negative y = fsub 0 y
+
+-- 1 / a mod p, as a power (Fermat).
+abbrev pub reciprocal : ℕ → ℕ
+reciprocal a = a ^ (P - 2) % P
+
+-- The textbook formulas: the slope of the line through two points, or of the tangent at one, and the third point
+-- where it meets the curve, mirrored in the x-axis.
+abbrev pub chord_slope : (x1 y1 x2 y2 : ℕ) → ℕ
+chord_slope x1 y1 x2 y2 = fmul (fsub y2 y1) (reciprocal (fsub x2 x1))
+
+abbrev pub tangent_slope : (x y : ℕ) → ℕ
+tangent_slope x y = fmul (fsub (triple (fmul x x)) 3) (reciprocal (twice y))
+
+abbrev pub line_x : (l x1 x2 : ℕ) → ℕ
+line_x l x1 x2 = fsub (fsub (fmul l l) x1) x2
+
+abbrev pub line_y : (l x1 y1 x3 : ℕ) → ℕ
+line_y l x1 y1 x3 = fsub (fmul l (fsub x1 x3)) y1
+
+-- q stands for the affine point (x, y), and for infinity.
+abbrev pub is_the_point : (x y : ℕ) → Triple → Type 0
+is_the_point x y q = (0 < q.2) × (q.0 ≡ fmul x q.2) × (q.1 ≡ fmul y q.2)
+
+abbrev pub is_infinity : Triple → Type 0
+is_infinity q = (q.0 ≡ 0) × (0 < q.1) × (q.2 ≡ 0)
+
+-- ---- Points of the curve through the loops (proofs/Closure.antt)
+
+-- The triple stands for an affine point of the curve, or for infinity.
+abbrev pub on_curve : Triple → Type 0
+on_curve q =
+    ((x : ℕ) × (y : ℕ) × is_point x y × unit_z q.2 × (q.0 ≡ fmul x q.2) × (q.1 ≡ fmul y q.2))
+    ⊎ (unit_z q.1 × (q.0 ≡ 0) × (q.2 ≡ 0))
+
+-- ---- The group law on what the triples stand for (proofs/Group.antt)
+
+-- The affine point that a triple stands for, as the code computes it. Infinity gives (0, 0), which is not on the
+-- curve, so for triples that satisfy `on_curve` two of them stand for the same point exactly if this is equal.
+abbrev pub affine_of : Triple → ℕ × ℕ
+affine_of q = (affine q.0 q.2, affine q.1 q.2)
+
+-- ---- Verification and signing in the group (proofs/Verdict.antt)
+
+-- The triple stands for infinity: see `affine_of`.
+abbrev pub stands_for_infinity : Triple → Type 0
+stands_for_infinity q = affine_of q ≡ (0, 0)
+
+-- What `accepts` says, with repeated addition in place of the loops: R = u1 G + u2 Q is not infinity and its x,
+-- taken mod the order, is r.
+abbrev pub accepts_group : (e r s : ℕ) → Triple → Type 0
+accepts_group e r s q =
+    is_scalar order r × is_scalar order s
+    × (stands_for_infinity (point_add (multiple base (u1 e s)) (multiple q (u2 r s))) → ⊥)
+    × ((affine_of (point_add (multiple base (u1 e s)) (multiple q (u2 r s)))).0 % order ≡ r)
+
+-- ---- The group (proofs/Laws.antt)
+
+-- The negative of a triple: the same X and Z, -Y.
+abbrev pub inverse_of : Triple → Triple
+inverse_of q = coordinates q.0 (negative q.1) q.2
+
+-- The points that the triples of `on_curve` stand for, with the addition formula, form a commutative group.
+-- Equality of points is equality of `affine_of`.
+abbrev pub is_group : Type 0
+is_group =
+    on_curve identity
+    × ((p q : Triple) → on_curve p → on_curve q → on_curve (point_add p q))
+    × ((p p' q q' : Triple) → on_curve p → on_curve p' → on_curve q → on_curve q'
+        → affine_of p ≡ affine_of p' → affine_of q ≡ affine_of q'
+        → affine_of (point_add p q) ≡ affine_of (point_add p' q'))
+    × ((p q r : Triple) → on_curve p → on_curve q → on_curve r
+        → affine_of (point_add (point_add p q) r) ≡ affine_of (point_add p (point_add q r)))
+    × ((p : Triple) → on_curve p → affine_of (point_add identity p) ≡ affine_of p)
+    × ((p : Triple) → on_curve p → on_curve (inverse_of p) × stands_for_infinity (point_add p (inverse_of p)))
+    × ((p q : Triple) → point_add p q ≡ point_add q p)
+
+-- ---- A signature that was made is accepted (proofs/Signed.antt)
+
+-- The public key of d, the point d G as repeated addition, is a point (x, y) of the curve, and `verify` accepts
+-- with it what signing made from d, z and k.
+abbrev pub is_accepted_signature : (d z k : ℕ) → Type 0
+is_accepted_signature d z k =
+    (x : ℕ) × (y : ℕ) × is_point x y × (affine_of (multiple base d) ≡ (x, y))
+    × accepts z (sig_r k) (sig_s d z k) (coordinates x y 1)
+
+-- ---- The nonce of RFC 6979 section 3.2 with HMAC-SHA-256 (src/nonce.rt). x is int2octets of the private key and
+-- h is bits2octets of the hash, 32 bytes each. A state is (K, V).
+
+-- HMAC-SHA-256, by the name that the clauses of src/nonce.rt use.
+abbrev pub hm : (key message : List ℕ) → List ℕ
+hm key message = hmac key message
+
+-- Steps b to g.
+abbrev pub seed : (x h : List ℕ) → List ℕ × List ℕ
+seed x h =
+    let v0 = replicate 32 1 in
+    let k1 = hmac (replicate 32 0) (v0 ++ [ 0 ] ++ x ++ h) in
+    let v1 = hmac k1 v0 in
+    let k2 = hmac k1 (v1 ++ [ 1 ] ++ x ++ h) in
+    (k2, hmac k2 v1)
+
+-- Step h.2: V = HMAC_K(V). The new V is the candidate, T = V.
+abbrev pub draw : List ℕ × List ℕ → List ℕ × List ℕ
+draw s = (s.0, hmac s.0 s.1)
+
+-- Step h.3, after a refused candidate: K = HMAC_K(V || 0x00) and V = HMAC_K(V).
+abbrev pub reject : List ℕ × List ℕ → List ℕ × List ℕ
+reject s = (hmac s.0 (s.1 ++ [ 0 ]), hmac (hmac s.0 (s.1 ++ [ 0 ])) s.1)
+
+-- The state before candidate number n is drawn, if all before it were refused.
+abbrev pub before : (x h : List ℕ) → ℕ → List ℕ × List ℕ
+before x h zero = seed x h
+before x h (suc n) = reject (draw (before x h n))
+
+-- Candidate number n for k, counted from 0: bits2int of the 32 bytes.
+abbrev pub candidate : (x h : List ℕ) → ℕ → ℕ
+candidate x h n = big_endian (draw (before x h n)).1
+
+-- Each candidate before number n is refused.
+abbrev pub refused_below : (d z : ℕ) (x h : List ℕ) → ℕ → Type 0
+refused_below d z x h n = (m : ℕ) → m < n → signs d z (candidate x h m) → ⊥
+
+-- (r, s) is the signature of z with the first candidate that signing takes.
+abbrev pub signed_by : (d z : ℕ) (x h : List ℕ) (r s : ℕ) → Type 0
+signed_by d z x h r s =
+    (n : ℕ) × refused_below d z x h n × signs d z (candidate x h n)
+    × (r ≡ sig_r (candidate x h n)) × (s ≡ sig_s d z (candidate x h n))
+
+-- The `n` bytes of v, the most significant first (the lowest 8 n bits, if v is larger).
+unfoldable pub bytes_of : (n v : ℕ) → List ℕ
+bytes_of zero v = []
+bytes_of (suc n) v = bytes_of n (v / 256) ++ [ v % 256 ]
+
+-- The signature of the digest e: z = e mod n, and x and h are the 32 bytes of d and of z. The bytes are fixed,
+-- not only the numbers that they write: SHA-256 as specified here does not take a list element mod 256, so two
+-- lists with different elements can write the same number and hash differently, or write different numbers and
+-- hash alike.
+abbrev pub signed_digest : (d e r s : ℕ) → Type 0
+signed_digest d e r s = signed_by d (e % order) (bytes_of 32 d) (bytes_of 32 (e % order)) r s
+
+-- The public key of d, the point d G as repeated addition, is a point (x, y) of the curve, and `verify` accepts
+-- with it the signature (r, s) of the digest e.
+abbrev pub accepted_by : (d e r s : ℕ) → Type 0
+accepted_by d e r s =
+    (x : ℕ) × (y : ℕ) × is_point x y × (affine_of (multiple base d) ≡ (x, y)) × accepts e r s (coordinates x y 1)
+
+-- ---- DER (ITU-T X.690) of a signature, `SEQUENCE { INTEGER r, INTEGER s }`, read and written by src/der.rt
+
+-- The number's bytes without the leading zero bytes; one byte stays (X.690 8.3.2: the shortest form).
+unfoldable pub strip : List ℕ → List ℕ
+strip [] = []
+strip (top ∷ []) = top ∷ []
+strip (zero ∷ next ∷ rest) = strip (next ∷ rest)
+strip (suc n ∷ next ∷ rest) = suc n ∷ next ∷ rest
+
+-- A zero byte in front if the top bit of the first byte is set: an INTEGER is in two's complement (X.690 8.3.3).
+-- For a byte, top / 128 is that bit; `min _ 1` only bounds the length for numbers that are no bytes.
+abbrev pub padded : List ℕ → List ℕ
+padded bytes = replicate (min (get_or bytes 0 0 / 128) 1) 0 ++ bytes
+
+-- The INTEGER (tag 2, the length in one byte, the contents) of the number with the big-endian bytes x.
+abbrev pub der_int : List ℕ → List ℕ
+der_int x = 2 ∷ length (padded (strip x)) ∷ padded (strip x)
+
+-- The SEQUENCE (tag 0x30, the length in one byte) of the INTEGERs of r and s. This is the one DER form of the pair.
+abbrev pub der : (r s : List ℕ) → List ℕ
+der r s = 48 ∷ length (der_int r ++ der_int s) ∷ der_int r ++ der_int s
+
+-- The bytes from pos are the INTEGER of x, and next is behind it.
+abbrev pub integer_at : (der : List ℕ) (pos : ℕ) (x : List ℕ) (next : ℕ) → Type 0
+integer_at der pos x next =
+    (drop pos der ≡ der_int x ++ drop next der) × (next ≡ pos + length (der_int x)) × (next ≤ length der)
+
+abbrev pub reads : Bool → (got : List ℕ) (at : ℕ) (x : List ℕ) (next : ℕ) → Type 0
+reads ok got at x next = (ok ≡ true) × (got ≡ x) × (at ≡ next)
+
+abbrev pub reads_two : Bool → (got_r got_s r s : List ℕ) → Type 0
+reads_two ok got_r got_s r s = (ok ≡ true) × (got_r ≡ r) × (got_s ≡ s)
+
+-- ---- Writing and reading keys (src/key.rt)
+
+-- A private key: 32 bytes.
+abbrev pub scalar_bytes : ℕ → List ℕ
+scalar_bytes d = bytes_of 32 d
+
+-- A public key, uncompressed (SEC 1 section 2.3.3): 0x04, then x and y in 32 bytes each.
+abbrev pub point_bytes : (x y : ℕ) → List ℕ
+point_bytes x y = 4 ∷ bytes_of 32 x ++ bytes_of 32 y
+
+-- The bytes are the public key of the point (x, y) of the curve.
+abbrev pub is_public_key : List ℕ → (x y : ℕ) → Type 0
+is_public_key bytes x y = is_point x y × (bytes ≡ point_bytes x y)
+
+abbrev pub read_as : Bool → (got v : ℕ) → Type 0
+read_as ok got v = (ok ≡ true) × (got ≡ v)
+
+abbrev pub read_point_as : Bool → (got_x got_y x y : ℕ) → Type 0
+read_point_as ok got_x got_y x y = (ok ≡ true) × (got_x ≡ x) × (got_y ≡ y)

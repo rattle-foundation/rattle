@@ -1,0 +1,21 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: it stops one price too soon, so the last price is not raised.
+#[total]
+pub fn add_to_all(prices: &mut [u32], amount: u32) -> usize
+    requires room { (i before : ℕ) → get_elem? prices.old i ≡ Some before → before + amount < 2 ^ 32 }
+    ensures count { result ≡ length prices.old }
+    ensures size { length prices.new ≡ length prices.old }
+    ensures each {
+        (i before : ℕ) → get_elem? prices.old i ≡ Some before → get_elem? prices.new i ≡ Some (before + amount)
+    }
+{
+    let raised = prices.len();
+    for i in 0..raised - 1 {
+        prices[i] = prices[i] + amount;
+    }
+    raised
+}

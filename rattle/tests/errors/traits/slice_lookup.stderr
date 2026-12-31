@@ -1,0 +1,37 @@
+error: Rust calls a method `m` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::m(..)`
+  --> slice_lookup.rs:25:11
+   |
+25 |         x.m()
+   |           ^
+
+error: Rust calls a method `m` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::m(..)`
+  --> slice_lookup.rs:47:11
+   |
+47 |         x.m()
+   |           ^
+
+error: Rust calls a method `step` of your trait here, by an impl whose parameter would be `str`, a slice or a `dyn`, which it can't be in Rattle; write an impl for that type, or say which method you mean, as in `Trait::step(..)`
+  --> slice_lookup.rs:75:11
+   |
+75 |         x.step()
+   |           ^^^^
+
+error[missing-method]: `&mut Vec<u8, Global>` has no method `m` in scope
+  --> slice_lookup.rs:98:26
+   |
+98 |         (&mut vec![1u8]).m()
+   |                          ^
+
+error[missing-method]: `String` has no method `n` in scope
+   --> slice_lookup.rs:111:11
+    |
+111 |         x.n()
+    |           ^
+
+error: Rust calls `String`'s own method `as_mut` here, which can't be called in Rattle; to call the one of your trait, write `Trait::as_mut(..)`
+   --> slice_lookup.rs:128:18
+    |
+128 |         (&mut x).as_mut().is_empty()
+    |                  ^^^^^^
+
+found 6 errors

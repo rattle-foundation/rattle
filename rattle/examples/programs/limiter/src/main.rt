@@ -1,0 +1,75 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A rate limiter: at most `LIMIT` requests are let through in any `WINDOW` seconds.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+pub const LIMIT: usize = 3;
+pub const WINDOW: u64 = 60;
+
+/// Says whether a request at `time` (in seconds) may pass, and if so notes it in `log`. A request whose time is
+/// earlier than one in the log is refused.
+#[total]
+pub fn allow(log: &mut Vec<u64>, time: u64) -> bool
+    requires { specs.Calm log.old }
+    ensures calm { specs.Calm log.new }
+    ensures noted { result ≡ true → log.new ≡ log.old ++ [ time ] }
+    ensures refused { result ≡ false → log.new ≡ log.old }
+    ensures accepts { specs.Upto time log.old → specs.recent time log.old < types.LIMIT → result ≡ true }
+{
+    let mut recent = 0;
+    for &earlier in log.iter() {
+        if earlier > time {
+            return false;
+        }
+        if time - earlier < WINDOW {
+            recent += 1;
+            if recent == LIMIT {
+                return false;
+            }
+        }
+    }
+    log.push(time);
+    true
+}
+
+#[unconfined]
+fn main() {
+    let mut log = Vec::new();
+    for time in [0, 50, 55, 59, 60, 70, 110, 130] {
+        let answer = if allow(&mut log, time) { "passes" } else { "waits" };
+        println!("{}: {}", time, answer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allow;
+
+    #[test]
+    fn lets_three_through_and_stops_the_fourth() {
+        let mut log = Vec::new();
+        assert!(allow(&mut log, 10));
+        assert!(allow(&mut log, 11));
+        assert!(allow(&mut log, 12));
+        assert!(!allow(&mut log, 13));
+        assert_eq!(log.len(), 3);
+    }
+
+    #[test]
+    fn opens_again_later() {
+        let mut log = Vec::new();
+        assert!(allow(&mut log, 10));
+        assert!(allow(&mut log, 11));
+        assert!(allow(&mut log, 12));
+        assert!(allow(&mut log, 75));
+    }
+
+    #[test]
+    fn refuses_a_clock_that_goes_back() {
+        let mut log = Vec::new();
+        assert!(allow(&mut log, 100));
+        assert!(!allow(&mut log, 99));
+    }
+}

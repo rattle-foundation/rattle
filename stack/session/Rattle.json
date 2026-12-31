@@ -8,6 +8,7 @@
     "http": {"version": "0.1.0", "path": "../http"},
     "crypto": {"version": "0.1.0", "path": "../crypto"},
     "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
     "no_panic": {"version": "0.1.0", "path": "../no-panic"},
     "foreign": {"version": "0.1.0", "path": "../foreign"},
     "http2": {"version": "0.1.0", "path": "../http2"},

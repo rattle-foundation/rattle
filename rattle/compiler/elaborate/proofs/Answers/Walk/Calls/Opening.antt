@@ -6,6 +6,7 @@ mod Opening {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌
 from Rattle.elaborate.crate.needs {𝓁} use
     walk-calls-opening-impl-Walk-call_by_path-push_call-requires-clause-values-goal,
+    walk-calls-opening-impl-Walk-innermost_pointer-push_call-requires-clause-values-goal,
     walk-calls-opening-impl-Walk-opener_operands-add_values-2-requires-goal,
     walk-calls-opening-impl-Walk-opener_operands-add_values-requires-goal,
     walk-calls-opening-impl-Walk-opener_operands-construct-value-requires-clause-fields-goal,
@@ -18,6 +19,10 @@ from std.Path use refl
 pub walk-calls-opening-impl-Walk-call_by_path-push_call-requires-clause-values :
     walk-calls-opening-impl-Walk-call_by_path-push_call-requires-clause-values-goal
 walk-calls-opening-impl-Walk-call_by_path-push_call-requires-clause-values known = grind bounds
+
+pub walk-calls-opening-impl-Walk-innermost_pointer-push_call-requires-clause-values :
+    walk-calls-opening-impl-Walk-innermost_pointer-push_call-requires-clause-values-goal
+walk-calls-opening-impl-Walk-innermost_pointer-push_call-requires-clause-values known = grind bounds
 
 pub walk-calls-opening-impl-Walk-opener_operands-add_values-requires :
     walk-calls-opening-impl-Walk-opener_operands-add_values-requires-goal

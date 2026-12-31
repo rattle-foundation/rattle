@@ -1,0 +1,5 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use lengths
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (auto, lengths, append-nil, append_assoc)

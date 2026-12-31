@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: it counts the readings that are there anywhere, so a gap in the middle does not end the count.
+#[total]
+pub fn streak(readings: &[u32]) -> usize
+    ensures { result ≡ specs.run_at_start readings.now }
+{
+    let mut count = 0;
+    for &reading in readings {
+        if reading != 0 {
+            count += 1;
+        }
+    }
+    count
+}

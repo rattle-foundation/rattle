@@ -17,9 +17,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 1 ] && [ -f "$1/bootstrap/steps.sh" ] || { echo "usage: make-std.sh SOURCES [OUT]   (SOURCES is the rattle/ folder of a checkout)" >&2; exit 2; }
 compiler=${RATTLE:-$here/rattle}
-out=$(realpath -m "${2:-$here/std}")
+out=${2:-$here/std}
 libraries=core,os,access,heap,global,alloc,std
 mkdir -p "$out"
+out=$(CDPATH='' cd -- "$out" && pwd -P)
+threads=$(nproc 2> /dev/null || getconf _NPROCESSORS_ONLN)  # a Mac has no `nproc`
 cd "$1"
 # The project's own helpers: `crates` lists a crate and those below it, `dependencies`, `name` and `root` describe one.
 source bootstrap/steps.sh
@@ -38,7 +40,7 @@ for crate in $(crates library/std); do
   echo "  $n" >&2
   "$compiler" interface "${common[@]}" --output "$out/$n.rti" --codegen-output "$out/$n.rtc" "${options[@]}" "$(root "$crate")"
   "$compiler" bodies "${common[@]}" --output "$out/$n.rtb" --export-output "$out/$n.rtg" "${options[@]}" "$(root "$crate")"
-  "$compiler" object "${common[@]}" --output "$out/$n.rto" -O3 --threads "$(nproc)" "$out/$n.rtb" "${below[@]}" 2> >(sed '/no theorem covers it/d' >&2)
+  "$compiler" object "${common[@]}" --output "$out/$n.rto" -O3 --threads "$threads" "$out/$n.rtb" "${below[@]}" 2> >(sed '/no theorem covers it/d' >&2)
   ln -sfn "$n.rto" "$out/$n.rts"
   below+=("$out/$n.rtb")
   "$compiler" contract-list "${common[@]}" --output "$out/$n.contracts" "${options[@]}" "$(root "$crate")"

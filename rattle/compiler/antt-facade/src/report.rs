@@ -23,6 +23,7 @@ use crate::handles::Handles;
 use crate::outline::Names;
 use crate::pieces::without_pieces;
 use crate::project::JOINER;
+use crate::values;
 
 /// The location id of an error that isn't in a file, a snippet or a definition.
 pub const NO_LOCATION: u32 = u32::MAX;
@@ -83,9 +84,13 @@ impl Report {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Error {
     location_id: u32,
+    /// The facade's own number for that location, which no two definitions share.
+    handle: Option<u32>,
     /// The bytes at fault, if the error is in a file or a snippet.
     range: Option<Range<u32>>,
     is_undefined: bool,
+    /// Whether the message gives values at which a goal fails.
+    has_values: bool,
     message: String,
 }
 
@@ -114,6 +119,20 @@ impl Error {
         &self.message
     }
 
+    /// Where it is in what the host generated. Definitions may share a location, but no place.
+    pub(crate) fn place(&self) -> Option<(u32, Option<Range<u32>>)> {
+        Some((self.handle?, self.range.clone()))
+    }
+
+    /// The same for errors that tell an author the same.
+    pub(crate) fn told(&self) -> (u32, Option<Range<u32>>, bool, String) {
+        (self.location_id, self.range.clone(), self.is_undefined, self.message.clone())
+    }
+
+    pub(crate) fn has_values(&self) -> bool {
+        self.has_values
+    }
+
     pub(crate) fn has_location(&self) -> bool {
         self.location_id != NO_LOCATION
     }
@@ -121,8 +140,10 @@ impl Error {
     pub(crate) fn in_file(location_id: u32, range: Range<u32>, message: &str) -> Error {
         Error {
             location_id,
+            handle: None,
             range: Some(range),
             is_undefined: false,
+            has_values: false,
             message: message.to_string(),
         }
     }
@@ -130,8 +151,10 @@ impl Error {
     pub(crate) fn without_location(message: String) -> Error {
         Error {
             location_id: NO_LOCATION,
+            handle: None,
             range: None,
             is_undefined: false,
+            has_values: false,
             message,
         }
     }
@@ -185,6 +208,10 @@ pub(crate) fn errors_in(
             Placed::Text(bytes) => (file, Some(bytes)),
             Placed::Nowhere => (file, Some(0..0)),
         };
+        let handle = match module.placed(span) {
+            Placed::Host(handle) | Placed::Written { stretch: handle, .. } => Some(handle.0),
+            Placed::Text(_) | Placed::Nowhere => None,
+        };
         let message = match location_id {
             NO_LOCATION => format!("in `{}`: {message}", module.name),
             _ => message,
@@ -192,6 +219,7 @@ pub(crate) fn errors_in(
         let message = libraries.put_in(without_pieces(&message));
         Error {
             location_id,
+            handle,
             range,
             ..Error::without_location(message)
         }
@@ -203,6 +231,7 @@ pub(crate) fn errors_in(
     for error in found.chain(&module.stopped).filter(|error| is_cause(error)) {
         errors.push(Error {
             is_undefined: error.hosts() == Some(UNDEFINED),
+            has_values: values::are_in(error),
             ..error_at(error.span, explain(error))
         });
     }

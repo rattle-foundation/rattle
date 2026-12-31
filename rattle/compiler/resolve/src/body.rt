@@ -634,7 +634,11 @@ impl<'a> BodyScope<'a> {
         ensures goals { AddsGoals types.new.table goals.old goals.new }
         ensures has { IfOk result (IsValue self.old.items types.new.table) }
     {
-        let value = self.member_of_solved(types, goals, path, owner);
+        let value = match self.reference_trait_member(types, goals, path, owner) {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => self.member_of_solved(types, goals, path, owner),
+            Err(error) => Err(error),
+        };
         self.finish(goals);
         value
     }

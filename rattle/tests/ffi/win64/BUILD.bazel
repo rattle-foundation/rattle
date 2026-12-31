@@ -10,11 +10,13 @@ cc_library(
     srcs = [
         "extra.c",
         "kept.c",
+        "large.c",
         "many.c",
         "probe.c",
         "pointers.c",
         "sizes.c",
         "variadic.c",
+        "wide.c",
         "win.c",
     ],
 )

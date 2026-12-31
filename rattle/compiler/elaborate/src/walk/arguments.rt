@@ -7,31 +7,46 @@
 ghost { from Rattle.elaborate.specs.Internal.Scheduling use IsSettled, OwesValues, Settles };
 ghost {
   from Rattle.elaborate.specs.Internal.Walking use
-    CanDeliver, Has, HasCallee, HasExpr, HasReservation, HasReservations, HasValue, IsReady, Keeps
+    CanDeliver, Has, HasCallee, HasExpr, HasReservation, HasReservations, HasTys, HasValue,
+    HasVariable, IsReady, Keeps
 };
 ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Quantifiers use All };
 
 use crate::op::{Callee, Name, Op, Rvalue, Value};
 use crate::place::{Origin, Place, Step};
+use crate::walk::effects::Effect;
 use crate::walk::task::Task;
 use crate::walk::tasks::{Tasks, then};
 use crate::walk::{Delivery, Need, Walk};
 use crate::{Error, Flaw};
 use base::Span;
-use typeck::{Expr, ExprKind};
-use types::{Access, Head, LangItem};
+use typeck::{Expr, ExprKind, Variable};
+use types::{Access, Head, IntTy, LangItem, Scalar, Ty};
+use walk::{Preorder, Seen};
 
 #[derive(Clone, Copy)]
 struct Reservation {
     place: Place,
     /// Whether it is what a slice or a `dyn` pointer points to.
     is_wide: bool,
+    /// Its address, or that as a number, if a later argument may change through a raw pointer where it is.
+    before: Option<Place>,
     /// Keeps the place reserved while it is in use.
     holder: Place,
     argument: Place,
     /// Of the statement that reserves it.
     position: usize,
+}
+
+/// How the borrow of an argument's place waits for the later arguments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    Not,
+    /// The way to the place stays.
+    Plain,
+    /// A raw pointer may change the way to the place.
+    Watched,
 }
 
 /// What the earlier arguments of a call leave for the later ones.
@@ -90,7 +105,7 @@ impl<'a> Walk<'a> {
                         Task::Reserve(it, expr, later)
                     ]);
                 };
-                self.reserve(expr, found, later, &mut it.reserved)
+                self.reserve_in_turn(expr, found, later, &mut it.reserved)
             } else {
                 let is_last = it.reserved.is_empty() && self.is_used_in_place(expr, later);
                 match self.start_operand(expr, is_last) {
@@ -132,7 +147,7 @@ impl<'a> Walk<'a> {
         requires todo { OwesValues (length later.now + 1) self.old todo.old }
         ensures { Settles self.old self.new todo.new }
     {
-        let value = self.reserve(expr, found, later, &mut it.reserved);
+        let value = self.reserve_in_turn(expr, found, later, &mut it.reserved);
         todo.give_value(self, value);
         self.arguments(todo, it, later);
     }
@@ -156,9 +171,13 @@ impl<'a> Walk<'a> {
         // A write through a raw pointer could change where the place is, so then it is borrowed at once.
         let may_move = matches!(self.lent_by(expr), Some(place) if self.has_raw_pointer(place));
         let value = [later];
-        let during: &[Expr] = if may_move { &[] } else { &value };
+        let waiting = if may_move {
+            Waiting::Not
+        } else {
+            self.waiting(expr, &value)
+        };
 
-        let reference = self.reserve(expr, found, during, &mut it.reserved);
+        let reference = self.reserve(expr, found, &value, waiting, &mut it.reserved);
         (it, reference)
     }
 
@@ -181,11 +200,224 @@ impl<'a> Walk<'a> {
         }
     }
 
+    fn reserve_in_turn(
+        &mut self,
+        expr: Expr,
+        found: Place,
+        later: &[Expr],
+        reserved: &mut Vec<Reservation>,
+    ) -> Value
+        requires reserved { HasReservations self.old reserved.old }
+        requires known {
+            IsReady self.old
+            × HasExpr self.old expr
+            × Has self.old found
+            × All (HasExpr self.old) later.now
+        }
+        ensures keeps { Keeps self.old self.new }
+        ensures reserved { HasReservations self.new reserved.new }
+        ensures has { HasValue self.new result }
+    {
+        let waiting = self.waiting(expr, later);
+        self.reserve(expr, found, later, waiting, reserved)
+    }
+
+    /// Rust finds the place in its turn, and only the borrow waits, for uses of the place in the later arguments.
+    /// So it doesn't wait if there can be none, whatever those arguments do to the way there.
+    ///
+    /// Behind a call, or an index of a list, Rust accepts no such use. Otherwise it has to name the variable
+    /// that the way starts from, or one that holds a loan.
+    fn waiting(&mut self, argument: Expr, later: &[Expr]) -> Waiting
+        requires known {
+            IsReady self.old × HasExpr self.old argument × All (HasExpr self.old) later.now
+        }
+        ensures { Keeps self.old self.new }
+    {
+        let Some(place) = self.lent_by(argument) else {
+            return Waiting::Plain;
+        };
+        if !self.tree.settings().checked_operations || !self.any_runs_code(later) {
+            return Waiting::Plain;
+        }
+        let is_wide = matches!(self.tree.kind(argument), ExprKind::Reborrow(_));
+        let Some((start, pointers)) = self.way_to(place, is_wide) else {
+            return Waiting::Not;
+        };
+        if pointers.is_empty() {
+            return Waiting::Plain;
+        }
+        if !self.any_may_use(later, start) {
+            return Waiting::Not;
+        }
+
+        let pointees = self.raw_pointees_in(later);
+        if is_wide {
+            // The address of a slice or a `dyn` isn't kept, so the borrow comes first.
+            if self.is_any_on_the_way(&pointees, place) {
+                return Waiting::Not;
+            }
+        } else if self.may_any_be_redirected(&pointers, !pointees.is_empty()) {
+            return Waiting::Watched;
+        }
+        Waiting::Plain
+    }
+
+    fn any_runs_code(&self, exprs: &[Expr]) -> bool
+        requires known { IsReady self.now × All (HasExpr self.now) exprs.now }
+    {
+        for &expr in exprs {
+            if self.effect_of(expr) != Effect::Reads {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether one of these names the variable, or one that holds a loan.
+    fn any_may_use(&self, exprs: &[Expr], start: Variable) -> bool
+        requires known { IsReady self.now × All (HasExpr self.now) exprs.now }
+    {
+        for &expr in exprs {
+            if self.tree.names(expr, start) || self.names_a_loan(expr) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The variable that the way to a place starts from, and each pointer on it, unless other code runs there than
+    /// opening boxes. The place is one itself if it `is_pointer`.
+    fn way_to(&mut self, place: Expr, is_pointer: bool) -> Option<(Variable, Vec<Expr>)>
+        requires known { IsReady self.old × HasExpr self.old place }
+        ensures keeps { Keeps self.old self.new }
+        ensures typed {
+            IfSome result (λ it. HasVariable self.old it.0 × All (HasExpr self.old) it.1)
+        }
+    {
+        let (mut current, mut is_pointer, mut pointers) = (place, is_pointer, Vec::new());
+        loop {
+            if is_pointer {
+                pointers.push(current);
+            }
+            (current, is_pointer) = match self.tree.kind(current) {
+                ExprKind::Variable(variable) => return Some((variable, pointers)),
+                ExprKind::Field(base, _) => (base, false),
+                ExprKind::Index(base, _) => {
+                    (base, self.cx.types.head(self.tree.ty(base)) != Head::Array)
+                }
+                ExprKind::Deref(base) => (base, true),
+                ExprKind::OverloadedDeref(base) if self.has_deref_mut(base).is_none() => {
+                    (base, true)
+                }
+                _ => return None,
+            };
+        }
+    }
+
+    /// What raw pointers in these arguments point to, as far as the types of their parts show it.
+    fn raw_pointees_in(&mut self, exprs: &[Expr]) -> Vec<Ty>
+        requires known { IsReady self.old × All (HasExpr self.old) exprs.now }
+        ensures keeps { Keeps self.old self.new }
+        ensures typed { HasTys self.new result }
+    {
+        let mut types = Vec::new();
+        for &expr in exprs {
+            for part in self.tree.parts_of(expr) {
+                types.push(self.tree.ty(part));
+            }
+        }
+        self.cx.raw_pointees(types)
+    }
+
+    /// Whether the way to a place has something of one of these types.
+    fn is_any_on_the_way(&self, types: &[Ty], place: Expr) -> bool
+        requires known {
+            IsReady self.now × HasTys self.now types.now × HasExpr self.now place
+        }
+    {
+        for &ty in types {
+            let mut current = Some(place);
+            while let Some(part) = current {
+                if self.cx.types.may_unify(self.tree.ty(part), ty) {
+                    return true;
+                }
+                current = self.tree.base_of(part);
+            }
+        }
+        false
+    }
+
+    /// Whether code might change one of these pointers through a raw pointer. One in a variable needs a raw pointer
+    /// to that, which starts in this function. Another may be known to any code that has a raw pointer.
+    fn may_any_be_redirected(&mut self, pointers: &[Expr], has_raw_pointer: bool) -> bool
+        requires known { IsReady self.old × All (HasExpr self.old) pointers.now }
+        ensures { Keeps self.old self.new }
+    {
+        for &pointer in pointers {
+            if has_raw_pointer && !self.is_in_variable(pointer)
+                || self.may_lead_a_pointer_to(pointer)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether a place is a variable, or a part of one that no pointer leads to.
+    fn is_in_variable(&self, place: Expr) -> bool
+        requires known { IsReady self.now × HasExpr self.now place }
+    {
+        let mut current = place;
+        loop {
+            current = match self.tree.kind(current) {
+                ExprKind::Variable(_) => return true,
+                ExprKind::Field(base, _) => base,
+                ExprKind::Index(base, _)
+                    if self.cx.types.head(self.tree.ty(base)) == Head::Array => base,
+                _ => return false,
+            };
+        }
+    }
+
+    fn names_a_loan(&self, argument: Expr) -> bool
+        requires known { IsReady self.now × HasExpr self.now argument }
+    {
+        for part in self.tree.parts_of(argument) {
+            if let ExprKind::Variable(named) = self.tree.kind(part)
+                && self.may_hold_a_loan(named)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether its type has a lifetime, or a closure that may borrow. One behind a raw pointer doesn't count.
+    fn may_hold_a_loan(&self, variable: Variable) -> bool
+        requires known { IsReady self.now × HasVariable self.now variable }
+    {
+        let ty = self.tree.variable(variable).ty();
+        let (mut parts, mut seen) = (Preorder::new(ty), Seen::new());
+        while let Some(part) = parts.next() {
+            if self.raw_pointee(part).is_some() || !seen.is_new(self.cx.types.resolve(part)) {
+                continue;
+            }
+            if matches!(self.cx.types.head(part), Head::Closure(_) | Head::AsyncBlock(_))
+                || !self.cx.types.lifetimes(part).is_empty()
+            {
+                return true;
+            }
+            parts.enter(self.cx.types.children(part));
+        }
+        false
+    }
+
     fn reserve(
         &mut self,
         expr: Expr,
         found: Place,
         later: &[Expr],
+        waiting: Waiting,
         reserved: &mut Vec<Reservation>,
     ) -> Value
         requires reserved { HasReservations self.old reserved.old }
@@ -212,7 +444,8 @@ impl<'a> Walk<'a> {
         } else {
             self.borrow(span, Access::Unique, place)
         };
-        if !self.may_read(later, place)
+        if waiting == Waiting::Not
+            || !self.may_read(later, place)
             || self.is_behind_raw_pointer(place)
             || !self.open.draft.is_reachable()
         {
@@ -223,6 +456,16 @@ impl<'a> Walk<'a> {
             self.check_bounds(span, place);
         }
 
+        let mut before = None;
+        if waiting == Waiting::Watched {
+            let mut address = self.address_of(span, place);
+            if self.open.is_async {
+                // An `await` may keep it, and a future with a raw pointer isn't `Send`.
+                address = self.as_number(span, address);
+            }
+            self.pending(address);
+            before = Some(address);
+        }
         let (holder, argument) = (self.temporary(span, ty), self.temporary(span, ty));
         let position = self
             .open
@@ -231,6 +474,7 @@ impl<'a> Walk<'a> {
         reserved.push(Reservation {
             place,
             is_wide,
+            before,
             holder,
             argument,
             position,
@@ -250,8 +494,11 @@ impl<'a> Walk<'a> {
             Rvalue::Borrow(Access::Unique, it.place)
         };
         let borrow = Op::Assign(it.argument, rvalue);
+        if let Some(address) = it.before {
+            self.used(Value::Move(address));
+        }
         if self.open.draft.changes_a_pointer_to(it.place, it.position)
-            || self.may_redirect(it.place, it.position)
+            || it.before.is_none() && self.may_redirect(it.place, it.position)
         {
             if !self.open.draft.replace(it.position, borrow) {
                 self.cx.flaw(span, Flaw::UnbalancedDraft);
@@ -259,13 +506,86 @@ impl<'a> Walk<'a> {
             if self.open.draft.awaits_since(it.position) {
                 self.cx.report(span, Error::AwaitAfterChangedReceiver);
             }
-        } else {
-            self.push(span, Op::Mention(it.holder));
-            if !it.is_wide {
-                self.note_unpin(span, Access::Unique, it.place);
-            }
-            self.push(span, borrow);
+            return;
         }
+
+        self.push(span, Op::Mention(it.holder));
+        if !it.is_wide {
+            self.note_unpin(span, Access::Unique, it.place);
+        }
+        match it.before {
+            Some(before) => self.borrow_as_found(span, it, before),
+            None => self.push(span, borrow),
+        }
+    }
+
+    /// Borrows a place where it was in its turn. The late borrow stands for that while the two are the same, so
+    /// that the place counts as borrowed for as long as the reference is in use.
+    fn borrow_as_found(&mut self, span: Span, it: Reservation, before: Place)
+        requires places { HasReservation self.old it × Has self.old before }
+        requires known { IsReady self.old }
+        ensures { Keeps self.old self.new }
+    {
+        let (pointee, ty) = (self.ty_of(it.place), self.ty_of(it.argument));
+        let late = self.temporary(span, ty);
+        self.assign(span, late, Rvalue::Borrow(Access::Unique, it.place));
+        let content = self.step(late, Step::Deref, pointee);
+        let now = self.address_of(span, content);
+
+        let (first, second) = (self.as_number(span, before), self.as_number(span, now));
+        let differs = self.temporary(span, self.cx.types.boolean());
+        self.assign(
+            span,
+            differs,
+            Rvalue::Binary(body::BinaryOp::Ne, Value::Copy(first), Value::Copy(second)),
+        );
+        self.open
+            .draft
+            .open(span, Name::None, Op::Branch(Value::Move(differs)));
+        let mutable = self
+            .cx
+            .types
+            .make(Head::Pointer { is_mutable: true }, &[], &[pointee]);
+        let pointer = self.temporary(span, mutable);
+        self.assign(span, pointer, Rvalue::Cast(Value::Copy(before)));
+        let found = self.step(pointer, Step::Deref, pointee);
+        self.assign(span, it.argument, Rvalue::Borrow(Access::Unique, found));
+        self.open.draft.otherwise(span);
+        self.assign(span, it.argument, Rvalue::Value(Value::Move(late)));
+        self.open.draft.close(span);
+    }
+
+    /// As a `*const`, for which the place is only read.
+    fn address_of(&mut self, span: Span, place: Place) -> Place
+        requires place { Has self.old place }
+        requires known { IsReady self.old }
+        ensures keeps { Keeps self.old self.new }
+        ensures has { Has self.new result }
+    {
+        let pointee = self.ty_of(place);
+        let ty = self
+            .cx
+            .types
+            .make(Head::Pointer { is_mutable: false }, &[], &[pointee]);
+        let address = self.temporary(span, ty);
+        self.assign(span, address, Rvalue::Address(false, place));
+        address
+    }
+
+    /// No proof can be generated for a comparison of two raw pointers.
+    fn as_number(&mut self, span: Span, address: Place) -> Place
+        requires address { Has self.old address }
+        requires known { IsReady self.old }
+        ensures keeps { Keeps self.old self.new }
+        ensures has { Has self.new result }
+    {
+        if !matches!(self.cx.types.head(self.ty_of(address)), Head::Pointer { .. }) {
+            return address;
+        }
+        let ty = self.cx.types.leaf(Head::Scalar(Scalar::Int(IntTy::Usize)));
+        let number = self.temporary(span, ty);
+        self.assign(span, number, Rvalue::Cast(Value::Copy(address)));
+        number
     }
 
     fn are_quiet(&self, exprs: &[Expr]) -> bool

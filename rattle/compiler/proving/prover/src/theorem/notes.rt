@@ -14,6 +14,9 @@ const ANSWERS_LEVEL: &str =
 const MEASURES_VIEW: &str =
     "in a loop's measure, a reference stands for what it points to now, with no `.old` or `.now`";
 
+const INVARIANTS_VIEW: &str =
+    "in a loop's invariant, a `&mut` reference has no `.now`: `.old` is what it points to now";
+
 #[never_panics]
 pub fn add(errors: &mut [Error], source: &Crate<'_>) {
     for error in errors {
@@ -32,6 +35,9 @@ fn note_for(message: &str, is_in_source: bool) -> Option<&'static str> {
     }
     if message.contains("can't infer the level argument {𝓁}") {
         return Some(LEMMAS_LEVEL);
+    }
+    if message.contains("References.MutValue` has no field `now`") {
+        return Some(INVARIANTS_VIEW);
     }
     for words in [
         "`.old` projects from",

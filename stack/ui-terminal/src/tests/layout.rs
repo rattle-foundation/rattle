@@ -243,7 +243,13 @@ fn columns_past_the_page_cost_nothing_for_each_line() {
         parts.extend((0..more).map(|_| el("span", &[], vec![t("y")])));
         el("div", &[("style", "display: flex")], parts)
     };
-    let (few, many) = (row(80), row(5000));
-    assert!(page(&many, 80).rows.iter().all(|row| row.len() <= 80));
-    assert!(as_fast_as(&few, &many, 80));
+    let table = |more: usize| {
+        let mut cells = vec![el("td", &[], vec![el("pre", &[], vec![t(&"x\n".repeat(1000))])])];
+        cells.extend((0..more).map(|_| el("td", &[], vec![t("y")])));
+        el("table", &[], vec![el("tr", &[], cells)])
+    };
+    for (few, many) in [(row(80), row(5000)), (table(80), table(5000))] {
+        assert!(page(&many, 80).rows.iter().all(|row| row.len() <= 80));
+        assert!(as_fast_as(&few, &many, 80));
+    }
 }

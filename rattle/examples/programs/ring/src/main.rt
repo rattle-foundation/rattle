@@ -1,0 +1,106 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A ring buffer of eight values: a queue in a fixed array, whose ends wrap round.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+use std::marker::Model;
+
+#[derive(Drop)]
+pub struct Ring {
+    buf: [u32; 8],
+    head: usize,
+    len: usize,
+    ghost fits: { (head < 8) × (len ≤ 8) },
+}
+
+impl Model for Ring {
+    ghost Value = { List ℕ × ℕ × ℕ };
+    ghost Ring = { λ buf head len. (buf , head , len) };
+}
+
+impl Ring {
+    pub fn new() -> Ring
+        ensures { specs.contents result.0 result.1 result.2 ≡ [] }
+    {
+        Ring { buf: [0; 8], head: 0, len: 0 }
+    }
+
+    /// Adds `x` at the back. Says `false`, and changes nothing, if the buffer is full.
+    pub fn push(&mut self, x: u32) -> bool
+        ensures full { self.old.2 ≡ 8 → result ≡ false }
+        ensures accepts { self.old.2 < 8 → result ≡ true }
+        ensures kept { result ≡ false → self.new ≡ self.old }
+        ensures added {
+            result ≡ true
+                → specs.contents self.new.0 self.new.1 self.new.2
+                    ≡ specs.contents self.old.0 self.old.1 self.old.2 ++ [ x ]
+        }
+    {
+        if self.len == 8 {
+            return false;
+        }
+        self.buf[(self.head + self.len) % 8] = x;
+        self.len += 1;
+        true
+    }
+
+    /// Takes the oldest value. An empty buffer gives `None` and stays as it is.
+    pub fn pop(&mut self) -> Option<u32>
+        ensures empty { self.old.2 ≡ 0 → result ≡ None }
+        ensures idle { self.old.2 ≡ 0 → self.new ≡ self.old }
+        ensures some { 0 < self.old.2 → result ≢ None }
+        ensures taken {
+            (v : ℕ) → result ≡ Some v
+                → specs.contents self.old.0 self.old.1 self.old.2
+                    ≡ v ∷ specs.contents self.new.0 self.new.1 self.new.2
+        }
+    {
+        if self.len == 0 {
+            return None;
+        }
+        let x = self.buf[self.head];
+        self.head = (self.head + 1) % 8;
+        self.len -= 1;
+        Some(x)
+    }
+}
+
+#[unconfined]
+fn main() {
+    let mut ring = Ring::new();
+    for x in 1..11 {
+        if !ring.push(x) {
+            println!("full at {}", x);
+        }
+    }
+    while let Some(x) = ring.pop() {
+        println!("{}", x);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ring;
+
+    #[test]
+    fn first_in_first_out() {
+        let mut ring = Ring::new();
+        assert!(ring.push(1));
+        assert!(ring.push(2));
+        assert_eq!(ring.pop(), Some(1));
+        assert_eq!(ring.pop(), Some(2));
+        assert_eq!(ring.pop(), None);
+    }
+
+    #[test]
+    fn takes_no_more_than_eight() {
+        let mut ring = Ring::new();
+        for x in 0..8 {
+            assert!(ring.push(x));
+        }
+        assert!(!ring.push(8));
+        assert_eq!(ring.pop(), Some(0));
+    }
+}

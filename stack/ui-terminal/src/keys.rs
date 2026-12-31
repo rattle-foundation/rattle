@@ -3,7 +3,7 @@
 //! Owns: `Decoder` and `Input`. Never absorbs: reading the terminal
 //! (`screen`) or what a key does (`session`).
 //! The properties it keeps, tested in `tests/keys.rs`: bytes give the same
-//! inputs however they are split; pasted text is one `Paste`, never keys, so
+//! inputs however they are split; pasted text gives only `Paste` inputs, so
 //! a paste cannot press Enter; a sequence it doesn't know gives nothing.
 
 use ui_state::events::data::{Modifiers, MouseKind};
@@ -70,13 +70,12 @@ impl Decoder {
                 self.searched = (self.held.len() - at).saturating_sub(PASTE_END.len() - 1);
                 break;
             };
-            // All that is held was searched, also what stays after a part of a long paste.
-            self.searched = if self.pasting { (self.held.len() - at - count).saturating_sub(PASTE_END.len() - 1) } else { 0 };
+            // After a part of a long paste the next part still needs searching.
+            self.searched = 0;
             if self.held[at..].starts_with(b"\x1b[200~") && !self.pasting {
                 self.pasting = true;
             } else if self.pasting && self.held[at..at + count].ends_with(PASTE_END) {
                 self.pasting = false;
-                self.searched = 0;
             }
             let is_cut = count > LONGEST_SEQUENCE && self.held[at] == 0x1b && parameter(self.held[at + count - 1]);
             self.skipping = !self.pasting && is_cut;
@@ -107,12 +106,14 @@ fn paste(bytes: &[u8], searched: usize) -> Step {
         let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n").replace('\r', "\n");
         (!text.is_empty()).then_some(Input::Paste(text))
     };
-    let from = searched.min(bytes.len());
-    if let Some(end) = bytes[from..].windows(PASTE_END.len()).position(|window| window == PASTE_END) {
+    // An end past this part belongs to the next one, even if it arrived in the same read.
+    let part = &bytes[..bytes.len().min(LONGEST_PASTE + PASTE_END.len())];
+    let from = searched.min(part.len());
+    if let Some(end) = part[from..].windows(PASTE_END.len()).position(|window| window == PASTE_END) {
         let end = from + end;
         return Step::Took(end + PASTE_END.len(), text(&bytes[..end]));
     }
-    if bytes.len() <= LONGEST_PASTE + PASTE_END.len() {
+    if bytes.len() == part.len() {
         return Step::Open;
     }
     // Cut before a character's first byte, which is at most 3 bytes back, and

@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
+use assets::place;
 use http::request::{parse, Parsed};
 use http::router::Found;
 
@@ -37,6 +38,15 @@ fn folder(name: &str) -> PathBuf {
 fn parsed(line: &str) -> Result<Command, String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     args::parse(&words)
+}
+
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_utf_8_is_an_error_that_shows_it() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let words = |last: &[u8]| args::words(["bundle".into(), OsString::from_vec(last.to_vec())].into_iter());
+    assert_eq!(words("café".as_bytes()).unwrap(), ["bundle", "café"]);
+    assert_eq!(words(b"caf\xe9").unwrap_err(), "caf\u{fffd}: this argument is not UTF-8");
 }
 
 #[test]
@@ -104,6 +114,16 @@ fn new_refuses_a_bad_name_or_an_existing_folder_and_writes_nothing() {
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read_to_string(parent.join("taken/notes.txt")).unwrap(), "mine");
     assert_eq!(fs::read_dir(parent.join("taken")).unwrap().count(), 1);
+}
+
+#[test]
+fn the_starter_says_what_serve_does_and_where_app_comes_from() {
+    let files = template::files("shop").unwrap();
+    let text = |name: &str| files.iter().find(|(path, _)| *path == name).unwrap().1.clone();
+    // `serve` reloads by itself: the page must not ask the reader to.
+    assert!(text("index.html").contains("<code>app serve</code> reloads the page."), "{}", text("index.html"));
+    // Nothing put `app` on the PATH of a reader who built it in the source.
+    assert!(text("README.md").contains("put the folder that holds it on your `PATH`"), "{}", text("README.md"));
 }
 
 #[test]
@@ -191,6 +211,11 @@ fn serve_answers_a_folder_with_its_index_and_leaves_the_rest_to_files() {
     let docs = get(&router, "/docs/");
     assert!(docs.starts_with("HTTP/1.1 200") && docs.ends_with(&format!("docs page{tag}")), "{docs}");
     assert!(get(&router, "/docs/index.html").ends_with(&format!("docs page{tag}")));
+    // A browser is sure to ask for a file again after an edit only if it is told to.
+    fs::write(dir.join("style.css"), "p {}").unwrap();
+    let sheet = get(&router, "/style.css");
+    assert!(sheet.starts_with("HTTP/1.1 200") && sheet.contains("\r\nCache-Control: no-cache\r\n") && sheet.contains("\r\nETag: "), "{sheet}");
+    assert!(top.contains("\r\nCache-Control: no-store\r\n") && !top.contains("no-cache"), "{top}");
     for missing in ["/empty/", "/docs", "/nothing.html", "/.secret", "/../index.html", "/%2e%2e/"] {
         let answer = get(&router, missing);
         assert!(answer.starts_with("HTTP/1.1 404") || answer.starts_with("HTTP/1.1 400"), "{missing}: {answer}");
@@ -233,11 +258,115 @@ fn only_the_src_and_href_that_name_an_asset_are_rewritten() {
 }
 
 #[test]
+fn each_picture_of_a_srcset_and_a_poster_is_rewritten() {
+    // Each `logo.png` below is one that a browser would load from `assets/`.
+    for html in [
+        "<img src=\"assets/img/logo.png\" srcset=\"assets/img/logo.png 1x, /assets/img/logo.png?v=2 2x\">",
+        "<source SRCSET='\n  ./assets/img/logo.png 640w,assets/img/logo.png\t1280w ,\r\n  assets/img/logo.png\r\n2x,assets/img/logo.png\x0c3x'>",
+        "<img srcset=\"assets/img/logo.png, assets/img/logo.png,, assets/img/logo.png 2x,\">",
+        "<source srcset=assets/img/logo.png><video poster=\"assets/img/logo.png\"></video><video poster=assets/img/logo.png>",
+        "<link rel=preload as=image imagesrcset=\"assets/img/logo.png 1x\" href=\"assets/img/logo.png\">",
+        "<img srcset=\"data:image/png;base64,AAAA 1x, assets/img/logo.png 2x\">",
+        "<video poster='  assets/img/logo.png?v=2\t'></video>",
+        "<video poster='assets/img/logo.png '></video>",
+    ] {
+        assert_eq!(page::rewrite(html, hashes, None).unwrap(), html.replace("logo.png", "logo.333.png"));
+    }
+    // A comma with no blank after it is part of the URL, and other sites' files and other attributes stay.
+    for html in [
+        "<img srcset=\"data:image/svg+xml,assets/img/logo.png 1x\"><img srcset=\"https://example.com/w_2,assets/img/logo.png 2x\">",
+        "<img srcset=\"\"><img srcset=\" , \"><img srcset><video poster=\"\"></video><video poster=\" \"></video>",
+        "<img data-srcset=\"assets/img/logo.png 2x\" alt=\"assets/img/logo.png 1x, assets/img/logo.png 2x\">",
+    ] {
+        assert_eq!(page::rewrite(html, hashes, None).unwrap(), html);
+    }
+}
+
+#[test]
+fn each_file_that_a_style_of_the_page_names_is_rewritten() {
+    // Each `logo.png` and `style.css` below is one that a browser would load from `assets/`.
+    for html in [
+        "<p style=\"color:red;background:url(assets/img/logo.png)\">x</p>",
+        "<p STYLE='background:url( \"/assets/img/logo.png?v=2\" ), url(./assets/img/logo.png#a)'>x</p>",
+        "<p style=background:url(assets/img/logo.png)>x</p>",
+        "<p style=\"background:url(&quot;assets/img/logo.png&quot;),url(&#39;assets/img/logo.png&#39;)\">x</p>",
+        "<p style='background:url(&#34;assets/img/logo.png&#34;),url(&apos;assets/img/logo.png&apos;)'>x</p>",
+        "<p style=\"background:url(&#x22;assets/img/logo.png&#x22;),url(&#x27;assets/img/logo.png&#x27;)\">x</p>",
+        "<style>@import \"assets/style.css\";\n@font-face { src: url('/assets/img/logo.png') }</style><p>\u{e9}</p>",
+        "<Style media=print>/* \u{e9} */ p { background: image-set(\"assets/img/logo.png\" 1x, url(assets/img/logo.png) 2x) }</STYLE>",
+        "<style>p { background: url(assets/img/logo.png) }",
+    ] {
+        let want = html.replace("logo.png", "logo.333.png").replace("style.css", "style.222.css");
+        assert_eq!(page::rewrite(html, hashes, None).unwrap(), want);
+    }
+    // Names in a comment, a string or other attributes, files of other places, and a script's text stay.
+    for html in [
+        "<style>/* url(assets/gone.png) */ p::before { content: \"url(assets/gone.png)\" }</style>",
+        "<p style=\"background:url(img/assets/gone.png),url(https://example.com/assets/gone.png),url(#a)\" data-style=\"background:url(assets/gone.png)\">",
+        "<p style>x</p><p style=\"\">y</p><style>p { background: url(img/a\\ b.png) }</style><p>url(assets/gone.png)</p><style/>",
+        "<script>const s = 'url(assets/gone.png)';</script>",
+    ] {
+        assert_eq!(page::rewrite(html, hashes, None).unwrap(), html);
+    }
+    let escaped = page::rewrite("<style>p { background: url(assets/img/l\\6fgo.png) }</style>", hashes, None).unwrap_err();
+    assert!(escaped.contains("assets/img/logo.png in a style with an escape"), "{escaped}");
+}
+
+#[test]
+fn an_address_names_the_file_that_a_browser_asks_for() {
+    // Each address, and what it is in the bundled page.
+    for (address, want) in [
+        ("assets/img/../img/logo.png", "assets/img/logo.333.png"),
+        ("/assets/./img/logo.png?v=../2#a%20b", "/assets/img/logo.333.png?v=../2#a%20b"),
+        ("./assets/img/%6cogo.png", "./assets/img/logo.333.png"),
+        ("assets/js/%2E%2e/img/logo.png", "assets/img/logo.333.png"),
+        ("././assets/../%61ssets/img/logo.png", "./assets/img/logo.333.png"),
+        ("img/../assets/style.css", "assets/style.222.css"),
+        ("%61ssets/style.css", "assets/style.222.css"),
+        (" \n/assets/style.css ", " \n/assets/style.222.css "),
+        // Not files of `assets/`.
+        ("../assets.png", "../assets.png"),
+        ("img/%zz.png", "img/%zz.png"),
+        ("//assets/style.css", "//assets/style.css"),
+        ("https://example.com/assets/../assets/style.css", "https://example.com/assets/../assets/style.css"),
+    ] {
+        for around in [("<img src=\"", "\">"), ("<p style=\"background:url('", "')\">x</p>"), ("<style>p { background: url(\"", "\") }</style>")] {
+            let page = |address: &str| format!("{}{address}{}", around.0, around.1);
+            // A string of CSS has no line break.
+            let line = |text: &str| if around.0.starts_with("<img") { text.to_owned() } else { text.replace('\n', " ") };
+            assert_eq!(page::rewrite(&page(&line(address)), hashes, None).unwrap(), page(&line(want)), "{address}");
+        }
+    }
+}
+
+#[test]
 fn a_page_that_names_a_missing_asset_is_an_error() {
     let error = page::rewrite("<script src=\"assets/gone.js\"></script>", hashes, None).unwrap_err();
     assert!(error.contains("assets/gone.js"), "{error}");
     assert!(page::rewrite("<img src=/assets/gone.png>", hashes, None).is_err());
+    assert!(page::rewrite("<img srcset=\"assets/img/logo.png 1x, assets/gone.png 2x\">", hashes, None).is_err());
+    assert!(page::rewrite("<video poster=assets/gone.png>", hashes, None).is_err());
+    assert!(page::rewrite("<p style=\"background:url(assets/gone.png)\">", hashes, None).is_err());
+    let error = page::rewrite("<p style=\"background:url('assets/&quot;\u{e9}\u{e9}\u{e9}\u{e9}.png')\">", hashes, None).unwrap_err();
+    assert!(error.contains("assets/&quot;\u{e9}\u{e9}\u{e9}\u{e9}.png, which"), "{error}");
+    assert!(page::rewrite("<style>@import url(assets/gone.css);</style>", hashes, None).is_err());
     assert!(page::rewrite("<a href=\"assets/\">folder</a>", hashes, None).is_ok());
+    // What the error names is the file that a browser would ask for.
+    for (address, named) in [
+        ("assets/img/../gone.png", "assets/gone.png"),
+        ("assets/img/%67one.png", "assets/img/gone.png"),
+        ("assets//style.css", "assets//style.css"),
+        ("assets/%zz.png", "assets/%zz.png"),
+        ("assets/../logo.png?a", "assets/../logo.png"),
+        ("assets/../../logo.png", "assets/../../logo.png"),
+        ("assets/caf\u{e9}.png", "assets/caf\u{e9}.png"),
+        ("assets/caf%C3%A9.png", "assets/caf\u{e9}.png"),
+    ] {
+        for page in [format!("<img src={address}>"), format!("<style>p {{ background: url({address}) }}</style>")] {
+            let error = page::rewrite(&page, hashes, None).unwrap_err();
+            assert_eq!(error, format!("the page names {named}, which is not in assets/"), "{address}");
+        }
+    }
 }
 
 #[test]
@@ -328,6 +457,76 @@ fn the_reload_script_goes_before_the_last_body_end() {
     assert_eq!(watch::inject("bare", "12ab"), format!("bare{tag}"));
 }
 
+/// As much of a browser as the reload script asks for: a page at `address`
+/// whose body is one text, with four style sheets. `tell` is the server's event.
+const BROWSER: &str = r#"
+const links = ["/assets/style.css?t=1", "/assets/my%20style.css", "/assets/100%.css", "/assets/%C3%A9t%C3%A9.css"].map((path) => ({ href: "http://127.0.0.1" + path }));
+const said = [];
+const heard = {};
+let text = "one";
+globalThis.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+const body = (data) => ({ nodeType: 3, nodeName: "text", childNodes: [], data });
+globalThis.document = { currentScript: { dataset: { seen: "12ab" } }, body: body(text), querySelectorAll: () => links };
+globalThis.location = { pathname: address, reload: () => said.push("reload") };
+globalThis.fetch = async () => ({ text: async () => text });
+globalThis.DOMParser = class { parseFromString(data) { return { body: body(data) }; } };
+globalThis.EventSource = class { addEventListener(type, listener) { heard[type] = listener; } };
+const settle = () => new Promise((done) => setTimeout(done, 5));
+const tell = async (type, data) => {
+  const before = links.map((link) => link.href);
+  text = "two";
+  await heard[type]({ data });
+  links.forEach((link, i) => link.href !== before[i] && said.push("swap " + new URL(link.href).pathname));
+  if (document.body.data === "two") said.push("patch");
+  console.log(`${type} ${data}: ${said.splice(0).join(", ") || "nothing"}`);
+  document.body.data = "one";
+};
+"#;
+
+/// Runs the reload script in Node.
+fn told(address: &str, events: &[(&str, &str)]) -> String {
+    let dir = folder("told");
+    let mut program = format!("const address = {address:?};\n{BROWSER}{}(async () => {{\nawait settle();\n", watch::RELOAD_JS);
+    for (event, path) in events {
+        program.push_str(&format!("await tell({event:?}, {path:?});\n"));
+    }
+    program.push_str("})();\n");
+    fs::write(dir.join("told.js"), program).unwrap();
+    let run = std::process::Command::new("node").arg(dir.join("told.js")).output().expect("node runs (the stack tests need Node.js)");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    String::from_utf8(run.stdout).unwrap()
+}
+
+#[test]
+fn an_edited_sheet_or_page_shows_whatever_its_name_and_however_it_is_loaded() {
+    let events = [
+        ("style", "assets/style.css"),
+        ("style", "assets/my style.css"),
+        ("style", "assets/100%.css"),
+        // On the disk of a Mac an accent can be a character of its own; the address has `é` as one.
+        ("style", "assets/e\u{301}te\u{301}.css"),
+        // No link names it: another sheet may import it.
+        ("style", "assets/base.css"),
+        ("markup", "index.html"),
+        ("markup", "our team.html"),
+    ];
+    let shown = told("/our%20team.html", &events);
+    let want = [
+        "style assets/style.css: swap /assets/style.css",
+        "style assets/my style.css: swap /assets/my%20style.css",
+        "style assets/100%.css: swap /assets/100%.css",
+        "style assets/e\u{301}te\u{301}.css: swap /assets/%C3%A9t%C3%A9.css",
+        "style assets/base.css: reload",
+        "markup index.html: nothing",
+        "markup our team.html: patch",
+    ];
+    assert_eq!(shown.lines().collect::<Vec<_>>(), want);
+    for (address, file) in [("/%C3%A9quipe.html", "e\u{301}quipe.html"), ("/e%CC%81quipe.html", "\u{e9}quipe.html")] {
+        let shown = told(address, &[("markup", file), ("markup", "equipe.html")]);
+        assert_eq!(shown, format!("markup {file}: patch\nmarkup equipe.html: nothing\n"));
+    }
+}
+
 #[test]
 fn serve_streams_each_change_and_never_watches_dot_files_or_dist() {
     let dir = folder("watch");
@@ -378,6 +577,20 @@ impl Write for Closing {
     fn flush(&mut self) -> io::Result<()> {
         self.begun()
     }
+}
+
+#[test]
+fn serve_names_the_address_that_is_taken_and_the_folder_that_is_not_there() {
+    let dir = folder("serve-names");
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let error = run::serve(&dir, port).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    assert!(error.to_string().starts_with(&format!("cannot listen on 127.0.0.1:{port}: ")), "{error}");
+    let gone = dir.join("gone");
+    let error = run::serve(&gone, port).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().starts_with(&format!("{}: ", gone.display())), "{error}");
 }
 
 #[test]
@@ -457,14 +670,14 @@ fn an_apps_settings_are_taken_whole_or_refused_with_the_key_at_fault() {
         package::config(&json::encode(&json::Value::Object(fields)))
     };
     let long = "é".repeat(package::MAX_NAME);
-    for (key, good) in [("name", "Shop"), ("name", "Tea & co."), ("name", &long), ("id", "a.b"), ("id", "com.Ex-1.shop2"),
+    for (key, good) in [("name", "Shop"), ("name", "Tea & co."), ("name", "a\\b"), ("name", &long), ("id", "a.b"), ("id", "com.Ex-1.shop2"),
                         ("version", "0"), ("version", "10.0.9999"), ("macos", "13.3"), ("copyright", "© 2026 A <b>"), ("maintainer", "Tea é Co. <a.b+c@example.com>"),
                         ("description", "Sells tea: 3 \\ cup"), ("camera", "To scan a <code>"), ("microphone", "Pour parler à l'équipe"), ("depends", "libc6"), ("depends", "libc6 (>= 2.34), libssl3|libssl1.1 (<< 1:2~rc1)")] {
         let good = good.trim_end_matches('.');
         assert!(with(key, good).is_ok(), "{key} {good:?} was refused");
     }
     let longer = "a".repeat(package::MAX_NAME + 1);
-    for (key, bad) in [("name", ""), ("name", ".Shop"), ("name", "Shop."), ("name", " Shop"), ("name", "a/b"), ("name", "a:b"), ("name", "..\\\\x"), ("name", "\\\\b"), ("name", "a\nb"),
+    for (key, bad) in [("name", ""), ("name", ".Shop"), ("name", "Shop."), ("name", " Shop"), ("name", "a/b"), ("name", "a:b"), ("name", "..\\\\x"), ("name", "\\\\b"), ("name", "a\\..\\b"), ("name", "a\\. .\\b"), ("name", "a\\"), ("name", "a\nb"),
                        ("name", ".."), ("name", &longer), ("id", "shop"), ("id", ""), ("id", "com..shop"), ("id", "com.shop."), ("id", "com.my_shop"),
                        ("id", "com.é"), ("version", ""), ("version", "1.2.3.4"), ("version", "1."), ("version", "v1"), ("version", "01"),
                        ("version", "1-beta"), ("macos", "11.x"), ("copyright", "a\0"), ("nmae", "Shop"),
@@ -584,6 +797,51 @@ fn a_packaged_app_has_the_program_its_icon_and_its_files() {
     }
     let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
     assert!(plist.contains(&format!("<string>{}</string>", inside.file_name().unwrap().to_str().unwrap())));
+}
+
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "only a Mac has these marks")]
+fn the_marks_and_the_lock_that_finder_puts_on_a_file_stay_out_of_the_app() {
+    let dir = settings("package-marks");
+    let prices = dir.join("files/deep/prices.txt");
+    let program_file = dir.join("shop");
+    fs::copy(program(), &program_file).unwrap();
+    let run_tool = |tool: &str, args: &[&str], path: &Path| {
+        assert!(std::process::Command::new(tool).args(args).arg(path).status().unwrap().success(), "{tool} {args:?}");
+    };
+    let marks = |path: &Path| String::from_utf8(std::process::Command::new("/usr/bin/xattr").arg(path).output().unwrap().stdout).unwrap();
+    // "Hide extension" in Finder's window about a file: the byte 0x10 of its flags.
+    let hidden = format!("{}10{}", "00".repeat(8), "00".repeat(23));
+    for path in [&prices, &program_file] {
+        run_tool("/usr/bin/xattr", &["-wx", "com.apple.FinderInfo", &hidden], path);
+        assert!(marks(path).contains("com.apple.FinderInfo"));
+    }
+    run_tool("/usr/bin/chflags", &["uchg"], &prices);
+    let (config, out) = (dir.join("app.json"), dir.join("out"));
+    let ask = run::Package { program: &program_file, config: &config, out: &out, sign: None, dmg: false };
+    let packaged = run::package(&ask).and_then(|_| run::package(&ask)); // the second one replaces the first
+    run_tool("/usr/bin/chflags", &["-R", "nouchg"], &dir); // so that the folder can go
+    let app = packaged.unwrap().app;
+    assert_eq!(names(&out), ["My Shop.app"], "something was left beside the app");
+    for copy in ["Contents/Resources/deep/prices.txt", "Contents/MacOS/shop"] {
+        assert!(!marks(&app.join(copy)).contains("com.apple.FinderInfo"), "{copy}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_resource_that_can_be_run_can_be_run_in_the_app() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = settings("package-modes");
+    for (name, mode) in [("tool.sh", 0o755), ("read-only.txt", 0o444)] {
+        fs::write(dir.join("files").join(name), "x").unwrap();
+        fs::set_permissions(dir.join("files").join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let ask = run::Package { program: &program(), config: &dir.join("app.json"), out: &dir.join("out"), sign: None, dmg: false };
+    let resources = run::package(&ask).unwrap().app.join("Contents/Resources");
+    for (name, mode) in [("tool.sh", 0o755), ("read-only.txt", 0o444)] {
+        assert_eq!(fs::metadata(resources.join(name)).unwrap().permissions().mode() & 0o777, mode, "{name}");
+    }
 }
 
 #[test]
@@ -854,8 +1112,8 @@ fn doctor_says_how_to_get_what_is_missing() {
 #[test]
 fn doctor_refuses_a_tool_that_is_too_old_or_has_no_version() {
     for (said, good) in [
-        ("rustc 1.85.0 (4d91de4e4 2025-02-17)", true),
-        ("rustc 1.84.1 (e71f9a9a9 2025-01-27)", false),
+        ("rustc 1.95.0 (59807616e 2026-04-14)", true),
+        ("rustc 1.94.1 (e408947bf 2026-03-25)", false),
         ("rustc 1.100.0-nightly (abc 2026-12-01)", true),
         ("rustc 2.0.0", true),
         ("rustc 1.9.0", false),
@@ -924,7 +1182,6 @@ fn a_program_that_does_not_end_is_stopped() {
 }
 
 /// This test was compiled here, so rustc is here and links programs.
-#[cfg(panic = "unwind")]
 #[test]
 fn doctor_finds_the_compiler_that_built_this_test() {
     let findings = run::doctor().unwrap();
@@ -975,8 +1232,9 @@ fn a_link_in_the_place_of_the_resources_is_refused() {
 fn link(to: &Path, link: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(to, link).unwrap();
+    // (`mklink` reads a `/` as the start of a switch: the names are written with `\` alone)
     #[cfg(windows)]
-    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([link, to]).output().unwrap().status.success());
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([link, to].map(|p| p.components().collect::<std::path::PathBuf>())).output().unwrap().status.success());
 }
 
 #[test]
@@ -999,10 +1257,74 @@ fn nothing_is_written_through_a_link_that_came_with_the_app() {
     }
     let app = run::create(&dir, "site").unwrap();
     link(&mine, &app.join(args::DEFAULT_OUT));
-    for out in [None, Some(app.join(args::DEFAULT_OUT)), Some(app.join("dist/deep"))] {
+    // The folder of the assets in an output folder that is elsewhere, too.
+    let elsewhere = folder("output-links-elsewhere");
+    link(&mine, &elsewhere.join("assets"));
+    for out in [None, Some(app.join(args::DEFAULT_OUT)), Some(app.join("dist/deep")), Some(elsewhere.clone())] {
         let error = run::bundle(&app, out.as_deref()).unwrap_err();
         assert!(error.contains("is a link"), "{out:?}: {error}");
+        // The folder of the assets has its name from `bundle`, so there the error does not say to name another.
+        assert_eq!(error.contains("name that folder itself"), out.as_ref() != Some(&elsewhere), "{error}");
         kept();
+    }
+}
+
+#[test]
+fn a_bundle_goes_to_the_folder_that_was_looked_at_or_nowhere() {
+    // A link takes the place of the app's folder with the output in it, and of an output folder elsewhere.
+    for (out, linked) in [("site/dist", "site"), ("out", "out")] {
+        let parent = folder("late-link");
+        let app = run::create(&parent, "site").unwrap();
+        let mine = run::create(&parent, "mine").unwrap();
+        fs::create_dir_all(mine.join("dist/assets")).unwrap();
+        let theirs = || [run::snapshot(&mine), run::snapshot(&mine.join(args::DEFAULT_OUT))];
+        let before = theirs();
+        let app = place::Base::find(&app).unwrap();
+        let to = place::no_link(&app, &parent.join(out)).and_then(place::make).unwrap();
+        fs::rename(parent.join(linked), parent.join("aside")).unwrap();
+        link(&mine, &parent.join(linked));
+        let bundled = run::bundle_into(app.path(), &to);
+        assert_eq!(theirs(), before, "{out} was written where the link at {linked} leads");
+        let error = bundled.unwrap_err();
+        assert!(error.contains("nothing is written there"), "{error}");
+    }
+}
+
+#[test]
+fn a_deb_goes_to_the_folder_that_was_looked_at_or_nowhere() {
+    // The output folder in that of the settings, there already and not yet, and one elsewhere.
+    for (out, there) in [("shop/dist", true), ("shop/dist", false), ("out", true)] {
+        let parent = folder("late-deb");
+        fs::rename(deb::settings("late-deb-settings"), parent.join("shop")).unwrap();
+        fs::create_dir(parent.join("mine")).unwrap();
+        let (program, config, out) = (parent.join("shop/shop"), parent.join("shop/app.json"), parent.join(out));
+        if there {
+            fs::create_dir(&out).unwrap();
+        }
+        let to = place::no_link(&place::Base::find(&parent.join("shop")).unwrap(), &out).unwrap();
+        if there {
+            fs::rename(&out, parent.join("aside")).unwrap();
+        }
+        link(&parent.join("mine"), &out);
+        let made = run::deb_into(&program, &config, &to);
+        assert_eq!(names(&parent.join("mine")), [""; 0], "it was written where the link leads");
+        let error = made.unwrap_err();
+        assert!(error.contains("nothing is written there"), "{error}");
+    }
+}
+
+#[test]
+fn bundle_and_deb_look_at_each_place_once_by_construction() {
+    // To look again would follow a link that has been put there since, and no test can be sure to meet that moment.
+    for (start, calls) in [
+        ("pub fn bundle(", [("Base::find(", 1), ("project(", 0), ("app.path()", 2)]),
+        ("pub fn deb(", [("Base::find(", 0), ("project(", 1), ("project.path()", 1)]),
+    ] {
+        let lines = include_str!("run.rs").lines().skip_while(|line| !line.starts_with(start)).take_while(|line| *line != "}");
+        let body = lines.collect::<Vec<_>>().join("\n");
+        for (call, times) in calls.into_iter().chain([("no_link(", 1), ("real(", 0), ("canonicalize(", 0)]) {
+            assert_eq!(body.matches(call).count(), times, "{call} in {body}");
+        }
     }
 }
 
@@ -1088,4 +1410,173 @@ fn a_folder_that_is_there_is_left_alone() {
     assert!(first.join("theirs").is_file() && !second.join("theirs").exists());
     std::fs::remove_dir_all(&first).unwrap();
     std::fs::remove_dir_all(&second).unwrap();
+}
+
+/// Debian policy 5.6.1: a package name starts with a letter or a digit; a line of its own in `Depends` would be
+/// another field of the control file.
+#[test]
+fn a_dependency_starts_with_a_letter_or_digit_and_stays_on_its_line() {
+    for good in ["libc6", "libc6 (>= 2.34), a | b", "0ad", "a (= 1:2.0~rc1+b2)"] {
+        assert!(package::valid_depends(good), "{good:?}");
+    }
+    for bad in ["", "-x", "+x", ".x", "a, ", "a\nPre-Depends: x", "a (>= 1)\n", "a (>= -1)", "a (>= 1) x"] {
+        assert!(!package::valid_depends(bad), "{bad:?}");
+    }
+}
+
+/// PNG section 5: the signature, then `IHDR` as the first chunk, with width and height in network order.
+#[test]
+fn the_size_of_a_png_is_read_from_the_header_chunk_and_nothing_else() {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\0\0\0\x02\0".to_vec();
+    assert_eq!(package::png_size(&png), Ok((1024, 512)));
+    assert!(package::png_size(&png[..23]).is_err());
+    assert!(package::png_size(b"").is_err());
+    png[12..16].copy_from_slice(b"tEXt");
+    assert!(package::png_size(&png).is_err());
+}
+
+/// Without the server, whose reader of HTTP refuses some of these before the question is asked.
+#[test]
+fn a_host_is_local_only_by_its_whole_name() {
+    for local in ["localhost", "a.localhost:1", "127.1.2.3", "[::1]", "[::1]:80"] {
+        assert!(page::is_local(local), "{local:?}");
+    }
+    for other in ["", "[::1]evil.example", "[::1].localhost", "[evil.example]", "[::1", "::1", "localhost.evil.example:80", "user@127.0.0.1"] {
+        assert!(!page::is_local(other), "{other:?}");
+    }
+}
+
+/// The longest bundle identifier that the Mac's store takes has 155 characters.
+#[test]
+fn an_app_id_is_at_most_155_characters_of_letters_digits_hyphens_and_dots() {
+    let longest = format!("com.{}", "a".repeat(151));
+    assert!(package::valid_id(&longest));
+    assert!(!package::valid_id(&format!("{longest}a")));
+    assert!(package::valid_id("com.example.a-1"));
+    for bad in ["com", "com..a", ".com", "com.", "com.a_b", "com.a/b", "com.\u{e9}"] {
+        assert!(!package::valid_id(bad), "{bad:?}");
+    }
+}
+
+/// Takes nothing, for the reason it holds.
+struct Ends(std::io::ErrorKind);
+
+impl std::io::Write for Ends {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let gone = crate::run::print("a\n", &mut Ends(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(gone, Ok(()));
+    let full = crate::run::print("a\n", &mut Ends(std::io::ErrorKind::StorageFull)).unwrap_err();
+    assert!(full.starts_with("can't write to standard output: "), "{full}");
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("app-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("app");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "app", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("app={}", libraries.join("libapp.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    for (words, status) in [(&["--help"][..], 0), (&["completions", "bash"], 0), (&["new", "x"], 0), (&["bundle", "x"], 0), (&["new", "x"], 1), (&["nope"], 2)] {
+        assert_eq!(ends(words, ""), Some(status), "{words:?}");
+    }
+    assert!(work.join("x/dist").is_dir());
+    assert!(matches!(ends(&["doctor"], ""), Some(0 | 1)));
+    // The server says where it listens, to nobody, and serves all the same. So its port can't be read from it:
+    // it is given one below the ports that the system hands out itself, or another if that one is taken
+    // (status 1), and it is asked once the system shows, by the child's pid, that this child listens there.
+    // That is read from /proc, so on a Unix other than Linux this part is left out.
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
+        let listens = |pid: u32, port: u16| {
+            let sockets: Vec<_> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+                .collect();
+            // Of each socket: its number, its own address, the far one, its state (0A: listening), ..., its inode.
+            let table = std::fs::read_to_string(format!("/proc/{pid}/net/tcp")).unwrap_or_default();
+            table.lines().skip(1).any(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                fields.len() > 9
+                    && fields[1].ends_with(&format!(":{port:04X}"))
+                    && fields[3] == "0A"
+                    && sockets.iter().any(|socket| socket.to_str() == Some(&format!("socket:[{}]", fields[9])))
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (mut server, port) = 'listening: {
+            for attempt in 0..20 {
+                let port = 10000 + ((std::process::id() + attempt * 997) % 20000) as u16;
+                let mut server = Command::new(&program)
+                    .args(["serve", "x", "--port", &port.to_string()])
+                    .current_dir(&work)
+                    .stdout(gone())
+                    .stderr(gone())
+                    .spawn()
+                    .unwrap();
+                while server.try_wait().unwrap().is_none() {
+                    if listens(server.id(), port) {
+                        break 'listening (server, port);
+                    }
+                    assert!(Instant::now() < deadline, "the server does not listen");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(server.wait().unwrap().code(), Some(1), "the server ended");
+            }
+            panic!("no port was free");
+        };
+        let answer = std::net::TcpStream::connect(("127.0.0.1", port)).and_then(|mut stream| {
+            stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+            stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+            let mut status = [0; 12];
+            stream.read_exact(&mut status)?;
+            Ok(status)
+        });
+        let _ = server.kill();
+        let _ = server.wait();
+        assert_eq!(&answer.expect("the server does not answer"), b"HTTP/1.1 200");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
 }

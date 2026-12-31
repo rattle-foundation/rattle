@@ -13,6 +13,7 @@ that one, which is what the failure summary on GitHub tells you to do.
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -39,6 +40,26 @@ class Step:
 
     def shell(self):
         return " ".join(c if re.fullmatch(r"[\w./:=@+,-]+", c) else repr(c) for c in self.cmd)
+
+
+def has_gnu_version(tool):
+    path = shutil.which(tool)
+    if not path:
+        return False
+    try:
+        result = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return result.returncode == 0 and b"GNU" in result.stdout
+
+
+def not_gnu(*tools):
+    """Says which of TOOLS are not GNU's on this system, or None. On Linux they are taken to be: there the step runs, whatever it says."""
+    if sys.platform == "linux":
+        return None
+    others = [t for t in tools if not has_gnu_version(t)]
+    return f"needs GNU's {', '.join(others)} (coreutils and findutils) first in PATH" if others else None
 
 
 def script(name, *args):
@@ -93,7 +114,13 @@ def script_steps():
     add("tests-partners", "scripts", "unit tests of the partner check", PY + ["-m", "unittest", "discover", "-s", "tools/partners", "-p", "test_*.py"])
     add("tests-release", "scripts", "unit tests of the release scoreboard", PY + ["-m", "unittest", "discover", "-s", "tools/release", "-p", "test_*.py"])
     add("tests-release-sh", "scripts", "unit tests of the script that packs a release",
-        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_release_sh.py"])
+        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_release_sh.py"],
+        skip=not_gnu("find", "seq", "sha256sum", "sort", "xargs"))
+    add("tests-package-scripts", "scripts", "the scripts of the Linux package need no GNU tool",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_package_scripts.py"])
+    add("tests-notices-sh", "scripts", "unit tests of the script that collects the notices",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_notices_sh.py"],
+        skip=None if sys.platform == "linux" else "needs Linux: bash with GNU tools")
     add("tests-proofs", "scripts", "unit tests of the proof tools", PY + ["-m", "unittest", "discover", "-s", "tools/proofs", "-p", "test_*.py"])
     add("tests-fuzz", "scripts", "unit tests of the random program fuzzer", PY + ["-m", "unittest", "discover", "-s", "tools/fuzz", "-p", "test_*.py"])
     add("tests-contracts", "scripts", "unit tests of the list of library contracts",
@@ -104,6 +131,10 @@ def script_steps():
     add("tests-library", "scripts", "unit tests of the comparison with Rust's library", PY + ["-m", "unittest", "discover", "-s", "tools/library", "-p", "test_*.py"])
     add("tests-bazel-words", "scripts", "unit tests of the words that Starlark and Python read alike",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bazel", "-p", "test_*.py"])
+    add("tests-a64check", "scripts", "unit tests of the ARM64 branch and call comparison",
+        PY + ["-m", "unittest", "discover", "-s", "arm64-model/oracle/a64check", "-t", "arm64-model/oracle"])
+    add("tests-deploy", "scripts", "unit tests of what the live script sends to the machine that builds",
+        PY + ["-m", "unittest", "discover", "-s", "stack/deploy/live", "-p", "test_*.py"], need="bash", hint="bash is not installed")
     add("tests-cargo-rattle", "scripts", "unit tests of cargo-rattle",
         PY + ["-m", "unittest", "discover", "-s", "stack/cargo-rattle/tests", "-p", "test_*.py"])
     add("tests-stack", "scripts", "unit tests of stack/rattle.sh and of each crate's Rattle.json",
@@ -112,6 +143,10 @@ def script_steps():
     add("tests-learn", "scripts", "ten small proofs: the pages are true (and the proofs too, with a compiler)",
         PY + ["-m", "unittest", "discover", "-s", "rattle/examples/learn", "-p", "test_*.py"])
 
+    add("tests-programs", "scripts", "five small programs: the files are whole (with a compiler, they prove and each wrong body is refused)",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/examples/programs", "-p", "test_*.py"])
+    add("tests-report", "scripts", "the report example: the files are whole (with a compiler, it is proved and each wrong body is refused)",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/examples/report", "-p", "test_*.py"])
     add("tests-rust-bench", "scripts", "unit tests of the comparison with Rust",
         PY + ["-m", "unittest", "discover", "-s", "rattle/benchmarks/rust", "-p", "test_*.py"])
     linux = None if sys.platform.startswith("linux") else "needs Linux"
@@ -119,6 +154,8 @@ def script_steps():
         PY + ["rattle/examples/kernel/tools/shared_folders_test.py"], skip=linux)
     add("tests-everyday", "scripts", "ten everyday functions: the files are as the page says, and the count is right",
         PY + ["-m", "unittest", "discover", "-s", "rattle/benchmarks/everyday", "-p", "test_*.py"])
+    add("tests-verus-contracts", "scripts", "twenty Verus/Rattle contract trials: files, counts, and runner checks",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/benchmarks/verus-contracts", "-p", "test_*.py"])
 
     add("tests-from-rust", "scripts", "a Rust program that calls a proved Rattle function: the page is true (and the example too, with a compiler)",
         PY + ["-m", "unittest", "discover", "-s", "rattle/examples/from-rust", "-p", "test_*.py"])
@@ -126,8 +163,16 @@ def script_steps():
         PY + ["-m", "unittest", "discover", "-s", "antt/bench/proofs", "-p", "test_*.py"])
     add("tests-mathlib-link", "scripts", "unit tests of the tool that joins translated names to the Mathlib library",
         PY + ["-m", "unittest", "discover", "-s", "antt/mathlib/tools/port", "-p", "test_*.py"])
+    add("tests-antt-lrat", "scripts", "unit tests of AnTT's LRAT benchmark",
+        PY + ["-m", "unittest", "discover", "-s", "antt/bench/lrat", "-p", "test_*.py"])
     add("tests-windows-std", "scripts", "unit tests of the comparison with Rust on Windows",
         PY + ["-m", "unittest", "discover", "-s", "rattle/tests/windows/std", "-p", "test_*.py"])
+    add("tests-mathlib-workers", "scripts", "unit tests of the worker processes of Mathlib's scripts",
+        PY + ["-m", "unittest", "discover", "-s", "antt/mathlib/tools/port", "-p", "test_*.py"])
+    add("tests-known-faults", "scripts", "unit tests of the check of the known faults",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/tests/known_faults", "-p", "test_*.py"])
+    add("tests-compatibility", "scripts", "the programs that patch releases must keep building: the list, the programs and the records agree",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/tests/compatibility", "-p", "test_*.py"])
     add("tests-winget", "scripts", "unit tests of the winget manifest writer",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_winget.py"])
     add("tests-release-files", "scripts", "unit tests of the check of a published release",
@@ -135,8 +180,6 @@ def script_steps():
     add("tests-match-laws", "scripts", "unit tests of where the match-laws programs may write",
         PY + ["-m", "unittest", "discover", "-s", "antt/tools/match-laws/law2", "-p", "test_*.py"])
     linux = None if sys.platform == "linux" else "needs Linux: bash with GNU tools"
-    add("tests-notices-sh", "scripts", "unit tests of the script that collects the notices",
-        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_notices_sh.py"], skip=linux)
     add("tests-windows-sh", "scripts", "unit tests of the script that builds the compiler for Windows",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_windows_sh.py"], skip=linux)
     add("tests-image-sh", "scripts", "unit tests of the build of the compiler's image",

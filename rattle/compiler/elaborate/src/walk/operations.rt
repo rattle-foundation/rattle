@@ -524,17 +524,28 @@ impl<'a> Walk<'a> {
         Value::Move(length)
     }
 
-    /// A proof forgets a slice's length once its elements may have been written, so an index that runs
-    /// code is followed by the checks of the slices before it.
-    pub(crate) fn check_rows_again(&mut self, span: Span, whole: Place, index: Expr)
+    /// Rust reads the pointers on the way to `whole` after the index, so an index that runs code is followed by
+    /// opening again the boxes that were opened from `start` on.
+    ///
+    /// A proof forgets a slice's length once its elements may have been written, so then come the checks of
+    /// the slices before it.
+    pub(crate) fn check_rows_again(
+        &mut self,
+        span: Span,
+        base: Expr,
+        whole: Place,
+        index: Expr,
+        start: usize,
+    )
         requires whole { Has self.old whole }
-        requires known { IsReady self.old × HasExpr self.old index }
+        requires known { IsReady self.old × HasExpr self.old base × HasExpr self.old index }
         ensures { Keeps self.old self.new }
     {
-        let rows = self.slice_elements(whole);
-        if rows.is_empty() || self.effect_of(index) == Effect::Reads {
+        if self.effect_of(index) == Effect::Reads {
             return;
         }
+        self.open_again(base, whole, start);
+        let rows = self.slice_elements(whole);
         for back in (0..rows.len()).rev() {
             self.check_index(span, rows[back]);
         }

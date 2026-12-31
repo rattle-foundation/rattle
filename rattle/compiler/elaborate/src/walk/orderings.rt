@@ -76,7 +76,7 @@ fn refusal(operation: &str, position: usize, variant: u32) -> Option<Error> {
             Error::StoreAcquires,
         ),
         "load" => (1, releases(variant), Error::LoadReleases),
-        "fetch_update" => (2, releases(variant), Error::LoadReleases),
+        "fetch_update" | "try_update" => (2, releases(variant), Error::LoadReleases),
         "compare_exchange" | "compare_exchange_weak" => (4, releases(variant), Error::LoadReleases),
         "fence" | "compiler_fence" => (0, variant == RELAXED, Error::RelaxedFence),
         _ => return None,

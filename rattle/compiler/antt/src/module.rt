@@ -27,6 +27,7 @@ pub struct Module {
     used: Vec<ItemPath>,
     passed_on: Vec<(ItemPath, Name)>,
     unfolded: Vec<(ItemPath, Name)>,
+    unfolded_for_values: Vec<(ItemPath, Name)>,
     signature: Signature,
     definitions: Vec<Definition>,
 }
@@ -128,6 +129,7 @@ impl Module {
             used: Vec::new(),
             passed_on: Vec::new(),
             unfolded: Vec::new(),
+            unfolded_for_values: Vec::new(),
             signature: Signature::plain(),
             definitions: Vec::new(),
         }
@@ -186,6 +188,15 @@ impl Module {
         ensures { (definitions_of {l}) self.new ≡ (definitions_of {l}) self.old }
     {
         self.unfolded.push((module, Name::new(item)));
+    }
+
+    /// Has antt look for values at which one of its definitions fails, once the check has failed. For that only, each
+    /// of its bodies sees through this `unfoldable` item, which would else keep antt from computing a goal.
+    pub fn unfold_for_values<level l>(&mut self, module: ItemPath, item: &str)
+        logic l
+        ensures { (definitions_of {l}) self.new ≡ (definitions_of {l}) self.old }
+    {
+        self.unfolded_for_values.push((module, Name::new(item)));
     }
 
     /// The definitions that follow take these levels.
@@ -329,6 +340,10 @@ impl Module {
 
     pub(crate) fn unfolded(&self) -> &[(ItemPath, Name)] {
         self.unfolded.as_slice()
+    }
+
+    pub(crate) fn unfolded_for_values(&self) -> &[(ItemPath, Name)] {
+        self.unfolded_for_values.as_slice()
     }
 
     pub(crate) fn passed_on(&self) -> &[(ItemPath, Name)] {

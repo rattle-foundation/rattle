@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import test_prove
+from test_build import write
 from test_cargo_rattle import cargo_rattle
 
 NOTE = "Some checks run only on a whole program"
@@ -47,12 +48,67 @@ class Alone(test_prove.ProveBase):
         self.assertNotIn("alone", json.loads(out.strip().splitlines()[-1]))
 
     def test_the_last_line_keeps_the_three_kinds_of_less_apart(self):
-        with mock.patch.object(cargo_rattle, "_foreign_assumed", lambda project, args: (["getpid"], 1)):
+        with mock.patch.object(cargo_rattle, "_foreign_assumed", lambda project, args, proved: (["getpid"], 1)):
             out, err = self.said("--message-format", "json", deps=["std", "used", "low"])
         end = json.loads(out.strip().splitlines()[-1])
         self.assertEqual((end["assumed"], end["assumed_may_lack"], end["alone"]), (["getpid"], True, ["spare"]))
         self.assertIn("may be too short", err)
         self.assertIn(NOTE, err)
+
+
+class LeftOut(test_prove.ProveBase):
+    """What the package has and this run did not prove is named, by what was proved and not by the options."""
+
+    def both(self, folder, name):
+        """A package with a library and a program."""
+        return self.one(folder, name, "lib.rt", "main.rt")
+
+    def one(self, folder, name, *roots):
+        write(folder / "Rattle.json", json.dumps({"name": name, "version": "0.1.0",
+                                                  "crates": {name: {"path": ".", "deps": ["std"]}}}))
+        for root in roots:
+            write(folder / "src" / root, "fn main() {}\n" if root == "main.rt" else "pub fn f() {}\n")
+        return folder
+
+    def said(self, folder, *argv):
+        status, out, err = self.prove(folder, *argv)
+        self.assertEqual(status, 0, err)
+        return out, " ".join(err.split())
+
+    def test_the_program_that_lib_leaves_out_is_named(self):
+        folder = self.both(self.work / "p", "two")
+        self.assertIn("note: not proved, so nothing is said of it: program `two_main`", self.said(folder, "--lib")[1])
+        self.assertNotIn("not proved, so", self.said(folder)[1])
+
+    def test_the_last_line_of_the_json_names_what_was_left_out(self):
+        folder = self.both(self.work / "p", "two")
+        end = json.loads(self.said(folder, "--lib", "--message-format", "json")[0].strip().splitlines()[-1])
+        self.assertEqual(end["targets_not_proved"], [{"kind": "program", "name": "two_main"}])
+        end = json.loads(self.said(folder, "--message-format", "json")[0].strip().splitlines()[-1])
+        self.assertNotIn("targets_not_proved", end)
+
+    def test_tests_examples_and_benches_are_counted_in_the_note_and_named_in_the_json(self):
+        folder = self.both(self.work / "p", "two")
+        for where, name in (("tests", "slow"), ("examples", "demo"), ("benches", "speed")):
+            write(folder / where / (name + ".rt"), "fn main() {}\n")
+        write(folder / "tests" / "quick.rt", "fn main() {}\n")
+        err = self.said(folder)[1]
+        self.assertIn("nothing is said of it: 2 programs of tests/, 1 program of examples/, 1 program of benches/", err)
+        self.assertNotIn("slow", err)
+        end = json.loads(self.said(folder, "--message-format", "json")[0].strip().splitlines()[-1])
+        self.assertEqual([(t["kind"], t["name"]) for t in end["targets_not_proved"]],
+                         [("test", "quick"), ("test", "slow"), ("example", "demo"), ("bench", "speed")])
+
+    def test_a_workspace_is_not_claimed_while_lib_leaves_a_program_out(self):
+        ws = self.work / "ws"
+        self.both(ws / "a", "a")
+        self.one(ws / "b", "b", "lib.rt")
+        (ws / "Rattle.json").write_text(json.dumps({"workspace": {"members": ["a", "b"]}}), encoding="utf-8")
+        err = self.said(ws, "--lib")[1]
+        self.assertNotIn("Proved the workspace", err)
+        self.assertIn("but not the whole workspace", err)
+        self.assertIn("Not proved: program `a_main` of a", err)
+        self.assertIn("Proved the workspace", self.said(ws)[1])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@ The contract check (`.github/scripts/contracts.py`) compares the contracts of tw
 function whose promise got weaker. It prints a table for a person. With `--message-format json` (the word that
 [`cargo rattle prove`](PROVE-JSON.md) uses) it prints the same findings as data: one JSON object per line on standard
 output, for a script or another project's tool. The table is not printed; `--summary FILE` still gets it.
+`cargo rattle contracts` prints other lines, the contracts of one package: they have
+[their own page](../../rattle/docs/CONTRACTS-JSON.md).
 
 ```console
 $ python3 -B -I .github/scripts/contracts.py --base v0.1.0-preview.1 --head v0.1.0-preview.2 --message-format json > findings.jsonl

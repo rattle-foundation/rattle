@@ -1,0 +1,172 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Impls that Rust's library has for its own types, and ours lacks.
+//!
+//! Method lookup passes over an impl whose bound fails, and may then find another method than Rust does. So it
+//! first asks whether the bound fails only for want of one of these, with [`Pretense::RustImpls`].
+
+ghost { from Rattle.traits.specs.Assumptions use HasAsked };
+ghost { from Rattle.traits.specs.Solving use IsReady };
+ghost { from Rattle.types.specs.Known use IsTrait };
+ghost { from Rattle.types.specs.Table use Has };
+
+use crate::Pretense;
+use crate::proved::Solver;
+use crate::solver::Asked;
+use types::proved::Inference;
+use types::{Head, LangItem, Ty};
+
+impl Solver<'_> {
+    pub(crate) fn is_lacking(&self, inference: &Inference, asked: &Asked) -> bool
+        requires ready { IsReady self.now inference.now }
+        requires asked { HasAsked inference.now.table asked.now }
+        requires is_trait { IsTrait self.now.items.now asked.now.trait_id }
+    {
+        let (item, ty) = (self.items().known(asked.trait_id), asked.self_ty);
+        if self.pretense() != Pretense::RustImpls || !item.is_in_library() {
+            return false;
+        }
+        let owner = self.library_name(inference.head(ty));
+        match item.lang() {
+            // What has one of these has text, a slice or a `dyn` for its target.
+            Some(LangItem::Deref) => {
+                !self.asks_a_scalar_target(inference, asked)
+                    && (owner == "RefStr"
+                        || self.lends_by(inference, LangItem::DerefStr, ty)
+                        || self.lends_by(inference, LangItem::DerefSlice, ty)
+                        || self.lends_by(inference, LangItem::DerefUnsized, ty))
+            }
+            Some(LangItem::DerefMut) => {
+                lacks(item.name(), owner)
+                    || self.lends_by(inference, LangItem::DerefSliceMut, ty)
+                    || self.lends_by(inference, LangItem::DerefUnsizedMut, ty)
+            }
+            Some(LangItem::Index | LangItem::IndexMut) => {
+                (inference.head(ty) == Head::Array || lacks("Index", owner))
+                    && self.may_be_a_range(inference, asked)
+            }
+            _ => lacks(item.name(), owner),
+        }
+    }
+
+    /// Whether the bound gives the target as a scalar, which no `str`, slice or `dyn` is.
+    fn asks_a_scalar_target(&self, inference: &Inference, asked: &Asked) -> bool
+        requires ready { IsReady self.now inference.now }
+        requires asked { HasAsked inference.now.table asked.now }
+    {
+        let Some(bound) = asked.whole else {
+            return false;
+        };
+        for &child in inference.children(bound) {
+            if matches!(inference.head(child), Head::Binding(_))
+                && let Some(&target) = inference.children(child).first()
+                && matches!(inference.head(target), Head::Scalar(_))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn lends_by(&self, inference: &Inference, lang: LangItem, ty: Ty) -> bool
+        requires ready { IsReady self.now inference.now }
+        requires has { Has inference.now.table ty }
+    {
+        match self.items().lang(lang) {
+            Some(trait_id) => self.has_candidate(inference, trait_id, ty),
+            None => false,
+        }
+    }
+
+    /// The name of the library's type that has this head, or nothing.
+    fn library_name(&self, head: Head) -> &str {
+        if let Head::Named(id) = head
+            && let Some(item) = self.items().find(id)
+            && item.is_in_library()
+        {
+            item.name()
+        } else {
+            ""
+        }
+    }
+
+    /// Whether the index that is asked for may be a range.
+    fn may_be_a_range(&self, inference: &Inference, asked: &Asked) -> bool
+        requires ready { IsReady self.now inference.now }
+        requires asked { HasAsked inference.now.table asked.now }
+    {
+        let Some(bound) = asked.whole else {
+            return true;
+        };
+        let Some(&index) = inference.children(bound).get(1) else {
+            return true;
+        };
+        match inference.head(index) {
+            Head::Unknown(_) => true,
+            head => matches!(
+                self.library_name(head),
+                "Range"
+                    | "RangeFrom"
+                    | "RangeFull"
+                    | "RangeInclusive"
+                    | "RangeTo"
+                    | "RangeToInclusive"
+            ),
+        }
+    }
+}
+
+/// Whether Rust's library has the trait for a type of this name, where ours doesn't.
+fn lacks(trait_name: &str, owner: &str) -> bool {
+    match trait_name {
+        "Any" => matches!(owner, "LazyCell" | "LazyLock" | "OnceState"),
+        "Debug" => matches!(
+            owner,
+            "Command"
+                | "Entry"
+                | "LazyCell"
+                | "OccupiedEntry"
+                | "OnceState"
+                | "Output"
+                | "PeekMut"
+                | "PinRef"
+                | "PrefixComponent"
+                | "ScopedJoinHandle"
+                | "Stdio"
+                | "VacantEntry"
+        ),
+        "Default" => matches!(owner, "LazyCell" | "LazyLock"),
+        "DerefMut" => matches!(
+            owner,
+            "BoxPath"
+                | "BoxStr"
+                | "LazyCell"
+                | "LazyLock"
+                | "OsString"
+                | "PathBuf"
+                | "PinBox"
+                | "PinRef"
+                | "String"
+        ),
+        "Display" | "ToString" => owner == "PinRef",
+        "Eq" | "PartialEq" => matches!(
+            owner,
+            "BuildHasherDefault"
+                | "Components"
+                | "Location"
+                | "OnceLock"
+                | "PinRef"
+                | "RawWaker"
+                | "RawWakerVTable"
+        ),
+        "Hash" => matches!(owner, "IntErrorKind" | "Location" | "PinRef" | "Poll"),
+        "Index" => matches!(owner, "CString" | "OsString" | "String" | "Vec"),
+        "Ord" | "PartialOrd" => matches!(owner, "Components" | "Location" | "PinRef" | "Poll"),
+        "Pointer" => matches!(
+            owner,
+            "BoxDyn" | "BoxPath" | "BoxSlice" | "BoxStr" | "MutDyn" | "PinRef" | "RefDyn"
+        ),
+        _ => false,
+    }
+}

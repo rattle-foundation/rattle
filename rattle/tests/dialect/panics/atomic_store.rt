@@ -1,0 +1,11 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+use core::hint::black_box;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+fn main() {
+    AtomicBool::new(true).store(false, black_box(Ordering::AcqRel));
+}

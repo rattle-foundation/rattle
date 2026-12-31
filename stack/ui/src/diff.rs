@@ -292,3 +292,11 @@ fn node_at<'a>(tree: &'a mut Element, path: &Path) -> Result<&'a mut Node, BadPa
         Element::Text(_) => Err(BadPath(path.clone())),
     }
 }
+
+impl std::fmt::Display for BadPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a patch names a node that is not there")
+    }
+}
+
+impl std::error::Error for BadPath {}

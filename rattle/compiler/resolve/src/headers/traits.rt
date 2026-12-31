@@ -29,7 +29,7 @@ use crate::terms::{TraitBound, trait_of};
 use crate::{Definitions, Error};
 use base::{ItemId, Name};
 use limits::Limit;
-use syntax::{Bound, ItemKind as Written};
+use syntax::{Bound, ExprKind, ItemKind as Written};
 use types::proved::Inference;
 use types::{GhostMembers, Head, Item, LangItem, Part, Trait, Ty};
 
@@ -374,6 +374,7 @@ fn trait_pieces<'a>(
     let ghosts = ghost_members(written, is_default_in_dyn(entry.item)?);
     declared.set_ghosts(ghosts, has_contracts(written));
     declared.set_final_methods(final_methods);
+    declared.set_one_of(one_of(entry.path.id(), entry.item, written)?);
     declared.set_inner_bounds(inner_bounds);
     Ok((table, generics, declared))
 }
@@ -456,6 +457,47 @@ fn final_methods(trait_id: ItemId, written: syntax::Trait<'_>) -> Vec<ItemId> {
         }
     }
     ids
+}
+
+/// `#[rustc_must_implement_one_of(..)]`, as rustc's: it names two or more methods that have a default.
+fn one_of(
+    trait_id: ItemId,
+    item: syntax::Item<'_>,
+    written: syntax::Trait<'_>,
+) -> Outcome<Vec<ItemId>> {
+    let mut ids = Vec::new();
+    let Some(attribute) = find(item.attributes(), "rustc_must_implement_one_of") else {
+        return Ok(ids);
+    };
+    let span = attribute.name().span();
+    let arguments = attribute.arguments();
+    if attribute.value().is_some() || arguments.len() < 2 {
+        return Err((span, Error::MalformedAttribute));
+    }
+    for position in 0..arguments.len() {
+        let ExprKind::Path(path) = arguments.element(position).kind() else {
+            return Err((span, Error::MalformedAttribute));
+        };
+        let Some(name) = path.as_ident() else {
+            return Err((span, Error::MalformedAttribute));
+        };
+        if !has_default(written, name.as_str()) {
+            return Err((span, Error::MalformedAttribute));
+        }
+        ids.push(trait_id.child(name.as_str()));
+    }
+    Ok(ids)
+}
+
+fn has_default(written: syntax::Trait<'_>, name: &str) -> bool {
+    for index in 0..written.members().len() {
+        if let Written::Function(function) = written.members().element(index).kind()
+            && function.name().as_str() == name
+        {
+            return function.body().is_some();
+        }
+    }
+    false
 }
 
 fn has_contracts(written: syntax::Trait<'_>) -> bool {

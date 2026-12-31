@@ -44,6 +44,9 @@ pub struct Settings {
     pub unpinned_pointers: bool,
     /// A closure captures whole variables, and not only the parts that it uses.
     pub whole_captures: bool,
+    /// A call of a function that trusts its caller's bound goes to its twin, which tests it. Only a build that
+    /// proves nothing sets this.
+    pub checked_bounds: bool,
 }
 
 impl Settings {
@@ -66,6 +69,7 @@ impl Settings {
             unconfined_by_default: false,
             unpinned_pointers: false,
             whole_captures: false,
+            checked_bounds: false,
         }
     }
 }

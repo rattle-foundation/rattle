@@ -1,0 +1,19 @@
+{
+  "name": "twocrates",
+  "version": "0.1.0",
+  "crates": {
+    "twocrates": {
+      "path": ".",
+      "deps": [
+        "std",
+        "shapes"
+      ]
+    },
+    "shapes": {
+      "path": "crates/shapes",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

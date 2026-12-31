@@ -9,6 +9,56 @@ Cookies and signed sessions for the Rattle back end. Read a `Cookie` field, writ
 | `base64url` | `encode` and `decode`: RFC 4648 section 5 with no padding, and a reader that takes exactly what `encode` writes |
 | `store` | The list of live session ids on the server, so a logout can forget a session. The `Store` trait (`create`, `create_with`, `get`, `renew`, `delete`, `delete_all`) and `Memory`, an in-memory store that is thread-safe, bounded and expiring, with the clock passed in |
 
+## A first signed cookie value
+
+A value that the client keeps and cannot change. With `cargo rattle` installed, take the source of `session`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/session
+cargo rattle add --path ../rattle/stack/crypto
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use session::signed::{self, Keys, Policy};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[unconfined]
+fn main() {
+    // A real server keeps its key: with a new one, everybody is signed out.
+    let Ok(key) = crypto::random::array::<32>() else { return println!("no random bytes") };
+    let Ok(keys) = Keys::new(&[&key]) else { return println!("the key is too short") };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let Ok(value) = signed::sign(&keys, "sid", b"user=42", now) else { return println!("refused") };
+    match signed::verify(&keys, "sid", &value, now, &Policy::new(3600)) {
+        Ok(session) => println!("{}", String::from_utf8_lossy(&session.payload)),
+        Err(_) => println!("not signed in"),
+    }
+    let changed = format!("{value}x");
+    println!("changed value taken: {}", signed::verify(&keys, "sid", &changed, now, &Policy::new(3600)).is_ok());
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+user=42
+changed value taken: false
+```
+
+The value is signed, not secret: the client can read it. In a server, `signed::issue` and `signed::read` put it in a cookie, as below.
+
+## More
+
 ```rust
 let keys = Keys::new(&[&key_from_the_os])?;            // 32 bytes or more
 let policy = Policy::new(3600);                         // one hour, 30 s of clock leeway
@@ -116,8 +166,22 @@ stack/test.sh session
 python3 -B stack/controls.py session
 ```
 
-Tests cover each rule above, including every single flipped bit of a signed value, and send a session through `server`. The `store` tests cover create, look up, renew, delete one, delete all of one user, the bound, the expiry edge, malformed input and the logout flow through a signed cookie. Each of 12 controls plants one bug (a lax base64 reader, a dropped check on the name, the leeway, the expiry edge, the rotation, the key length, the compare cut short, the duplicate name, a `;` in a path, the `__Host-` rules, the size edge and the field name) and names the one test that must fail.
+Tests cover each rule above, including every single flipped bit of a signed value, and send a session through `server`. The `store` tests cover create, look up, renew, delete one, delete all of one user, the bound, the expiry edge, malformed input and the logout flow through a signed cookie. Each of 14 controls plants one bug (a lax base64 reader, a dropped check on the name, the leeway, the expiry edge, the rotation, the key length, the compare cut short, the duplicate name, a `;` in a path, the `__Host-` rules, the size edge, the field name, and two places that could panic) and names the one test that must fail.
 
 Completes the row `server-cookies-sessions` of `docs/project/FUNCTIONALITY-CHECKLIST.yaml`.
 
 Reading a cookie that a client sent never panics: a program built with Rattle aborts on a panic, so one bad cookie would end the whole server. `no_part_of_the_session_code_can_panic_by_construction` scans `src/` with [`no-panic`](../no-panic/README.md); the two places that index on purpose carry their reason.
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh cookie 1200   # from this folder
+```
+
+One libFuzzer target, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `cookie` | any bytes as the `Cookie` fields of a request | every pair that is kept has a name and takes at most `MAX_PAIR` bytes; the pairs written as one field and read again are the same, in the same order |
+
+**First run:** AlxcBTW, on Linux at `8e5bb81b4` with clang 21, ten minutes each on one core: `cookie` 77,362,250 inputs, nothing found.

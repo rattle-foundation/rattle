@@ -1,0 +1,10 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {},
+ "prove": "proved",
+ "proved": [
+  "`clauses`"
+ ],
+ "source": "f478cd79a31fa96b7d25cc49072e23eb4aab03e46c89adbfb8962d7ed3dc3d41"
+}

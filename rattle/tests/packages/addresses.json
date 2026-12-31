@@ -1,0 +1,206 @@
+{
+  "description": "Shared canonical RFC 0000 package `from` address vectors read by rattle/tests/packages/check.sh, .github/scripts/test_crate_index.py, and stack/cargo-rattle/tests/test_rfc723_requires_from.py. `refusal` is the fixed text rattle/tests/packages/check.sh expects `bazel query` to say for that address.",
+  "valid": [
+    "github.com/org/repo",
+    "github.com/someone/http",
+    "github.com/org/repo/crates/foo",
+    "codeberg.org/a.b/c-d_e",
+    "pkg-1.example.co.uk/a/b",
+    "github.com/a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "maraca.dev/seeds/http",
+    "github.com/org/my.git.repo",
+    "example.org/sse_events",
+    "gitlab.com/owner/repo/subfolder",
+    "a.io/x",
+    "maraca.dev/seeds/hex_codec~1.0",
+    "github.com/a/b.git~c",
+    "github.com/a/1.0"
+  ],
+  "invalid": [
+    {
+      "address": "",
+      "case": "the empty address",
+      "refusal": "non-empty package address"
+    },
+    {
+      "address": "github.com",
+      "case": "no `/` and no path",
+      "refusal": "lowercase host name followed by `/`"
+    },
+    {
+      "address": "localhost/a/b",
+      "case": "a host label without a dot",
+      "refusal": "not a domain name with a dot in it"
+    },
+    {
+      "address": "/github.com/a/b",
+      "case": "a host that starts with a slash",
+      "refusal": "not a domain name with a dot in it"
+    },
+    {
+      "address": "github.com/a/b/",
+      "case": "a path that ends in `/`",
+      "refusal": "path that ends in `/`"
+    },
+    {
+      "address": "github.com//a/b",
+      "case": "an empty path part between slashes",
+      "refusal": "empty, `.` or `..` part"
+    },
+    {
+      "address": ".github.com/a/b",
+      "case": "a host label that starts with a dot",
+      "refusal": "not a domain name with a dot in it"
+    },
+    {
+      "address": "github-.com/a/b",
+      "case": "a host label that ends with a hyphen",
+      "refusal": "not a domain name with a dot in it"
+    },
+    {
+      "address": "-github.com/a/b",
+      "case": "a host label that starts with a hyphen",
+      "refusal": "not a domain name with a dot in it"
+    },
+    {
+      "address": "github..com/a/b",
+      "case": "consecutive dots in a host",
+      "refusal": "not a domain name with a dot in it"
+    },
+    {
+      "address": "GitHub.com/a/b",
+      "case": "an uppercase host",
+      "refusal": "host with characters other than lowercase"
+    },
+    {
+      "address": "github.com/Someone/larger",
+      "case": "an uppercase path",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "https://github.com/a/b",
+      "case": "an https:// protocol",
+      "refusal": "cannot include a protocol"
+    },
+    {
+      "address": "git://github.com/a/b",
+      "case": "a git:// protocol",
+      "refusal": "cannot include a protocol"
+    },
+    {
+      "address": "http:github.com/a/b",
+      "case": "an http: protocol",
+      "refusal": "cannot include a protocol"
+    },
+    {
+      "address": "HTTPS:github.com/a/b",
+      "case": "an HTTPS: protocol",
+      "refusal": "cannot include a protocol"
+    },
+    {
+      "address": "github.com:443/a/b",
+      "case": "a port in the host",
+      "refusal": "cannot include a port"
+    },
+    {
+      "address": "github.com/a/b?x=1",
+      "case": "a query",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "github.com/a/b#top",
+      "case": "a fragment",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "user@github.com/a/b",
+      "case": "user info in the host",
+      "refusal": "host with characters other than lowercase"
+    },
+    {
+      "address": "github.com/a/./b",
+      "case": "a `.` path part",
+      "refusal": "empty, `.` or `..` part"
+    },
+    {
+      "address": "github.com/a/../b",
+      "case": "a `..` path part",
+      "refusal": "empty, `.` or `..` part"
+    },
+    {
+      "address": "github.com/a/b.git",
+      "case": "a path part that ends in `.git`",
+      "refusal": "path part that ends in `.git`"
+    },
+    {
+      "address": "github.com/a/b.git/sub",
+      "case": "a path part that ends in `.git` under a subpath",
+      "refusal": "path part that ends in `.git`"
+    },
+    {
+      "address": "github.com/a/foo bar",
+      "case": "a space in the path",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "github.com/a/foo\tbar",
+      "case": "a tab in the path",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "github.com/a/foo\u0001bar",
+      "case": "a control character in the path",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "github.com/a/b\\c",
+      "case": "a backslash in the path",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "github.com/a/bé",
+      "case": "a non-ASCII character in the path",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "github.com/a/b%20c",
+      "case": "a percent escape in the path",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "github.com/a/foo+bar",
+      "case": "a `+` in the path",
+      "refusal": "path with characters other than lowercase"
+    },
+    {
+      "address": "github.com/",
+      "case": "only a host and a trailing `/`",
+      "refusal": "empty, `.` or `..` part"
+    },
+    {
+      "address": "git_hub.com/a/b",
+      "case": "an underscore in the host",
+      "refusal": "host with characters other than lowercase"
+    },
+    {
+      "address": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com/a/b",
+      "case": "a 64-character host label (one over DNS label limit)",
+      "refusal": "not a domain name with a dot in it"
+    },
+    {
+      "address": "github.com/a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "case": "201 characters, one over the limit",
+      "refusal": "at most 200"
+    },
+    {
+      "address": "127.0.0.1/a/b",
+      "case": "a host that looks like an IP address",
+      "refusal": "looks like an IP address"
+    },
+    {
+      "address": "a.123/a/b",
+      "case": "a last host label that is all digits",
+      "refusal": "looks like an IP address"
+    }
+  ]
+}

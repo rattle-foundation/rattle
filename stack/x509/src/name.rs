@@ -25,7 +25,8 @@
 //! to 63 bytes (no `-` at the start or the end), at most 253 bytes in all, no
 //! trailing dot, and a `*` only as the whole first label, followed by at least
 //! two more labels. An `iPAddress` is 4 or 16 bytes, and in a name constraint 8
-//! or 32 bytes (the address and a mask of leading ones). `rfc822Name` and
+//! or 32 bytes (the address and a mask of leading ones). An `otherName` is a type and one value
+//! in `[0]`; the value itself is not looked at. `rfc822Name` and
 //! `uniformResourceIdentifier` are IA5String without bytes of 0x00 to 0x1F or 0x7F. The four types
 //! that this crate does not take apart (`otherName`, `x400Address`,
 //! `ediPartyName`, `registeredID`) are kept as bytes under their own variant, so
@@ -75,6 +76,23 @@ impl<'a> Name<'a> {
     /// critical subject alternative name) and never for an issuer.
     pub fn is_empty(&self) -> bool {
         self.content.is_empty()
+    }
+
+    /// The relative distinguished names in order, each with the types and values of its attributes.
+    pub(crate) fn rdns(&self) -> Result<Vec<Vec<(&'a [u8], Tlv<'a>)>>> {
+        let mut out = Vec::new();
+        let mut rdns = Reader::new(self.content);
+        while !rdns.is_empty() {
+            let mut attrs = Reader::new(rdns.read()?.content);
+            let mut rdn = Vec::new();
+            while !attrs.is_empty() {
+                let mut fields = Reader::new(attrs.read()?.content);
+                let id = fields.read()?.content;
+                rdn.push((id, fields.read()?));
+            }
+            out.push(rdn);
+        }
+        Ok(out)
     }
 
     /// The first value of an attribute, as the bytes of the string without its
@@ -158,7 +176,7 @@ impl<'a> GeneralName<'a> {
         let c = tlv.content;
         let bad = Error::BadGeneralName;
         match tlv.tag {
-            t if t == context(0) => Ok(GeneralName::OtherName(c)),
+            t if t == context(0) => other_name(c).map(GeneralName::OtherName),
             t if t == context_primitive(1) => ia5(c).map(GeneralName::Rfc822Name),
             t if t == context_primitive(2) => match use_ {
                 Use::Alternative if valid_dns_name(c, true) => Ok(GeneralName::DnsName(c)),
@@ -190,6 +208,18 @@ impl<'a> GeneralName<'a> {
             _ => Err(bad),
         }
     }
+}
+
+/// `OtherName ::= SEQUENCE { type-id OID, value [0] EXPLICIT ANY }`, tagged `[0]` itself. Only the
+/// shape is checked: the value is one element of whatever type.
+fn other_name(c: &[u8]) -> Result<&[u8]> {
+    let mut r = Reader::new(c);
+    der::oid(r.expect(tag::OID)?.content)?;
+    let mut value = Reader::new(r.expect(context(0))?.content);
+    r.finish()?;
+    value.read()?;
+    value.finish()?;
+    Ok(c)
 }
 
 /// IA5String with no control characters, the shape of an address or a URI.

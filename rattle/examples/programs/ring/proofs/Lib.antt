@@ -1,0 +1,8 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `elements` has the laws of `get_or`, which `contents` reads the array with.
+from Rattle.core.specs.Lemmas.Auto use with_reads
+from native.List use elements
+
+pub ruleset default_tactic = (with_reads, elements)

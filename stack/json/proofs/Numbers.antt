@@ -1,0 +1,404 @@
+-- What the automaton does with a number, whose bytes the code reads by their places.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.scan.specs.Machine use
+    Mode, Stays, final, is_19, is_digit, is_e, m_after, m_e, m_exponent, m_fraction, m_int, m_minus, m_point, m_sign,
+    m_value, m_zero, run, starts_number, step, step_after, stop, within
+from Rattle.scan.crate.proofs.Sound use bounds, final_exponent, final_fraction, final_int, final_zero, stopped, to_e
+from Rattle.scan.specs use e_byte
+from native.Decide use dec_le
+from Rattle.scan.crate.proofs.Complete use eq_false, fraction_e, int_e, zero_e, within_over, within_true, within_under
+from Rattle.scan.crate.proofs.Steps use at_end, at_step
+
+pub the : (A : Type 0) → A → A
+the _ x = x
+
+pub none_past : (s : List ℕ) (i : ℕ) → get_elem? s i ≡ None → length s ≤ i
+none_past [] _ _ = omega
+none_past (_ ∷ _) zero h = absurd (cc h)
+none_past (_ ∷ rest) (suc n) h = omega (none_past rest n h)
+
+-- What is true of the byte at a place, if there is one, and of the end of the text, is true of the run from there.
+pub from_here : (s : List ℕ) (p : ℕ) (m m2 : Mode) → ((k : List Bool) → final m k ≡ final m2 k)
+    → ((b : ℕ) → get_elem? s p ≡ Some b → (k : List Bool) → step m k b ≡ step m2 k b)
+    → (k : List Bool) → run (drop p s) (m, k) ≡ run (drop p s) (m2, k)
+from_here s p m m2 ends steps k = go (get_elem? s p) refl
+  where
+    go : (o : Option ℕ) → get_elem? s p ≡ o → run (drop p s) (m, k) ≡ run (drop p s) (m2, k)
+    go None h =
+        at_end s p m k (none_past s p h) ∙ ends k ∙ sym (at_end s p m2 k (none_past s p h))
+    go (Some b) h =
+        at_step s p b m k h ∙ ap (λ c. run (drop (p + 1) s) c) (steps b h k) ∙ sym (at_step s p b m2 k h)
+
+pub refused_here : (s : List ℕ) (p : ℕ) (m : Mode) → ((k : List Bool) → final m k ≡ false)
+    → ((b : ℕ) → get_elem? s p ≡ Some b → (k : List Bool) → step m k b ≡ stop)
+    → (k : List Bool) → run (drop p s) (m, k) ≡ false
+refused_here s p m ends steps k = go (get_elem? s p) refl
+  where
+    go : (o : Option ℕ) → get_elem? s p ≡ o → run (drop p s) (m, k) ≡ false
+    go None h = at_end s p m k (none_past s p h) ∙ ends k
+    go (Some b) h = at_step s p b m k h ∙ ap (λ c. run (drop (p + 1) s) c) (steps b h k) ∙ stopped (drop (p + 1) s)
+
+-- A digit after `0` ends the reading.
+pub zero_digit : (b : ℕ) (k : List Bool) → is_digit b ≡ true → step m_zero k b ≡ stop
+zero_digit b k d =
+    let r = bounds 48 57 b d in
+    rw (eq_false b 46 omega, eq_false b 101 omega, eq_false b 69 omega, eq_false b 32 omega, eq_false b 9 omega,
+          eq_false b 10 omega, eq_false b 13 omega, eq_false b 44 omega, eq_false b 93 omega, eq_false b 125 omega) refl
+
+pub zero_first : (k : List Bool) → step m_value k 48 ≡ (m_zero, k)
+zero_first _ = refl
+
+pub zero_after_minus : (k : List Bool) → step m_minus k 48 ≡ (m_zero, k)
+zero_after_minus _ = refl
+
+pub one_to_nine : (b : ℕ) → is_digit b ≡ true → eqb b 48 ≡ false → is_19 b ≡ true
+one_to_nine b d n =
+    let r = bounds 48 57 b d in
+    let other = (eqb-eq-false_iff b 48).0 n in
+    within_true 49 57 b (omega (r.0, other)) r.1
+
+pub value_19 : (b : ℕ) → is_19 b ≡ true → (k : List Bool) → step m_value k b ≡ (m_int, k)
+value_19 b d k =
+    let r = bounds 49 57 b d in
+    rw (eq_false b 32 omega, eq_false b 9 omega, eq_false b 10 omega, eq_false b 13 omega, eq_false b 34 omega,
+          eq_false b 45 omega, eq_false b 48 omega, d) refl
+
+pub minus_19 : (b : ℕ) → is_19 b ≡ true → (k : List Bool) → step m_minus k b ≡ (m_int, k)
+minus_19 b d k =
+    let r = bounds 49 57 b d in
+    rw (eq_false b 48 omega, d) refl
+
+pub int_digit : (b : ℕ) (k : List Bool) → is_digit b ≡ true → step m_int k b ≡ (m_int, k)
+int_digit b k d = rw d refl
+
+pub point_digit : (b : ℕ) (k : List Bool) → is_digit b ≡ true → step m_point k b ≡ step m_fraction k b
+point_digit b k d = rw d refl
+
+pub exponent_digit : (m : Mode) (b : ℕ) (k : List Bool) → (m ≡ m_e) ⊎ (m ≡ m_sign) → is_digit b ≡ true
+    → step m k b ≡ step m_exponent k b
+exponent_digit m b k which d =
+    let r = bounds 48 57 b d in
+    elim which
+      [ inl e ↦
+          let one : step m_e k b ≡ (m_exponent, k) = rw (eq_false b 43 omega, eq_false b 45 omega, d) refl in
+          let two : step m_exponent k b ≡ (m_exponent, k) = rw d refl in
+          ap (λ x. step x k b) e ∙ one ∙ sym two
+      | inr e ↦
+          let one : step m_sign k b ≡ (m_exponent, k) = rw d refl in
+          let two : step m_exponent k b ≡ (m_exponent, k) = rw d refl in
+          ap (λ x. step x k b) e ∙ one ∙ sym two ]
+
+pub point_other : (b : ℕ) (k : List Bool) → is_digit b ≡ false → step m_point k b ≡ stop
+point_other b k d = rw d refl
+
+pub sign_other : (b : ℕ) (k : List Bool) → is_digit b ≡ false → step m_sign k b ≡ stop
+sign_other b k d = rw d refl
+
+pub e_other : (b : ℕ) (k : List Bool) → is_digit b ≡ false → eqb b 43 ≡ false → eqb b 45 ≡ false → step m_e k b ≡ stop
+e_other b k d p m = rw (p, m, d) refl
+
+pub minus_other : (b : ℕ) (k : List Bool) → is_digit b ≡ false → step m_minus k b ≡ stop
+minus_other b k d = go (eqb b 48) refl (is_19 b) refl
+  where
+    go : (z : Bool) → eqb b 48 ≡ z → (o : Bool) → is_19 b ≡ o → step m_minus k b ≡ stop
+    go true z _ _ =
+        let is : b ≡ 48 = (eqb-eq-true_iff b 48).0 z in
+        absurd (cc (the (is_digit 48 ≡ false) (ap is_digit (sym is) ∙ d)))
+    go false z false o = rw (z, o) refl
+    go false _ true o =
+        let r = bounds 49 57 b o in
+        absurd (cc (sym (within_true 48 57 b (omega r.0) r.1) ∙ d))
+
+-- Where a mantissa may stand: after `int`, or in the digits of `frac`.
+abbrev pub Mantissa : Mode → Type 0
+Mantissa m = (m ≡ m_zero) ⊎ ((m ≡ m_int) ⊎ (m ≡ m_fraction))
+
+abbrev pub Mid : List ℕ → ℕ → ℕ → Type 0
+Mid s from p = (m : Mode) × Mantissa m × ((k : List Bool) → run (drop from s) (m_value, k) ≡ run (drop p s) (m, k))
+
+-- Where the digits start: after a `-`, or at once.
+abbrev pub Start : List ℕ → ℕ → ℕ → Type 0
+Start s from start =
+    ((get_elem? s from ≡ Some 45) × (start ≡ from + 1)) ⊎ (((get_elem? s from ≡ Some 45) → ⊥) × (start ≡ from))
+
+abbrev pub Lead : List ℕ → ℕ → ℕ → Type 0
+Lead s from start =
+    (q : Mode) × ((k : List Bool) → step q k 48 ≡ (m_zero, k))
+      × ((b : ℕ) → is_19 b ≡ true → (k : List Bool) → step q k b ≡ (m_int, k))
+      × ((k : List Bool) → run (drop from s) (m_value, k) ≡ run (drop start s) (q, k))
+
+pub lead : (s : List ℕ) (from start : ℕ) → Start s from start → Lead s from start
+lead s from start which = elim which
+    [ inl m ↦
+        (m_minus, zero_after_minus, minus_19,
+            λ k. at_step s from 45 m_value k m.0 ∙ ap (λ j. run (drop j s) (m_minus, k)) (sym m.1))
+    | inr p ↦ (m_value, zero_first, value_19, λ k. ap (λ j. run (drop j s) (m_value, k)) (sym p.1)) ]
+
+pub has_byte : (s : List ℕ) (i : ℕ) → i < length s → (b : ℕ) × (get_elem? s i ≡ Some b)
+has_byte s i inside = go (get_elem? s i) refl
+  where
+    go : (o : Option ℕ) → get_elem? s i ≡ o → (b : ℕ) × (get_elem? s i ≡ Some b)
+    go None h = absurd (omega (none_past s i h, inside))
+    go (Some b) h = (b, h)
+
+pub not_digit_first : (s : List ℕ) (from : ℕ) → starts_number (get_elem? s from) ≡ true
+    → ((get_elem? s from ≡ Some 45) → ⊥) → ((b : ℕ) → get_elem? s from ≡ Some b → is_digit b ≡ false) → ⊥
+not_digit_first s from yes_start not_minus past = go (get_elem? s from) refl
+  where
+    go : (o : Option ℕ) → get_elem? s from ≡ o → ⊥
+    go None h = absurd (cc (ap starts_number (sym h) ∙ yes_start))
+    go (Some b) h = bytewise (eqb b 45) refl
+      where
+        bytewise : (t : Bool) → eqb b 45 ≡ t → ⊥
+        bytewise true e = not_minus (h ∙ ap (λ x. Some x) ((eqb-eq-true_iff b 45).0 e))
+        bytewise false e =
+            let as_start : cond (eqb b 45) true (is_digit b) ≡ true = ap starts_number (sym h) ∙ yes_start in
+            let digit : is_digit b ≡ true = sym (ap (λ t. cond t true (is_digit b)) e) ∙ as_start in
+            absurd (cc (sym digit ∙ past b h))
+
+-- No digit where the digits should be.
+pub no_digit : (s : List ℕ) (from start : ℕ) → starts_number (get_elem? s from) ≡ true → Start s from start
+    → ((b : ℕ) → get_elem? s start ≡ Some b → is_digit b ≡ false)
+    → (k : List Bool) → run (drop from s) (m_value, k) ≡ false
+no_digit s from start first which past k = elim which
+    [ inl m ↦
+        at_step s from 45 m_value k m.0
+          ∙ ap (λ j. run (drop j s) (m_minus, k)) (sym m.1)
+          ∙ refused_here s start m_minus (λ _. refl) (λ b h j. minus_other b j (past b h)) k
+    | inr p ↦ absurd (not_digit_first s from first p.0 (λ b h. past b (subst (λ j. get_elem? s j ≡ Some b) (sym p.1) h))) ]
+
+pub one_digit : (start i : ℕ) → start < i → (1 < i - start → ⊥) → start + 1 ≡ i
+one_digit start i inside short_ = omega (at_most, inside)
+  where
+    at_most : i - start ≤ 1
+    at_most = go (dec_le (i - start) 1)
+      where
+        go : Dec (i - start ≤ 1) → i - start ≤ 1
+        go (yes p) = p
+        go (no p) = absurd (short_ (omega p))
+
+abbrev pub IntMid : List ℕ → ℕ → ℕ → Type 0
+IntMid s from i =
+    (m : Mode) × ((m ≡ m_zero) ⊎ (m ≡ m_int)) × ((k : List Bool) → run (drop from s) (m_value, k) ≡ run (drop i s) (m, k))
+
+pub int_part : (s : List ℕ) (from start i : ℕ) → Start s from start → start ≤ i → i ≤ length s → (i ≡ start → ⊥)
+    → ((b : ℕ) → start < i → get_elem? s start ≡ Some b → is_digit b ≡ true)
+    → (1 < i - start → get_elem? s start ≡ Some 48 → ⊥)
+    → ((k : List Bool) → run (drop start s) (m_int, k) ≡ run (drop i s) (m_int, k))
+    → IntMid s from i
+int_part s from start i which low high some_digits first no_zero same =
+    let q = lead s from start which in
+    let inside : start < i = omega (low, some_digits) in
+    let b = has_byte s start (omega (inside, high)) in
+    let digit : is_digit b.0 ≡ true = first b.0 inside b.1 in
+    go q b digit (eqb b.0 48) refl
+  where
+    go : Lead s from start → (b : (b : ℕ) × (get_elem? s start ≡ Some b)) → is_digit b.0 ≡ true
+        → (t : Bool) → eqb b.0 48 ≡ t → IntMid s from i
+    go q b digit true e =
+        let is : b.0 ≡ 48 = (eqb-eq-true_iff b.0 48).0 e in
+        let found : get_elem? s start ≡ Some 48 = b.1 ∙ ap (λ x. Some x) is in
+        let one : start + 1 ≡ i = one_digit start i (omega (low, some_digits)) (λ long. no_zero long found) in
+        (m_zero, inl refl,
+            λ k. q.3 k ∙ at_step s start 48 q.0 k found ∙ ap (λ c. run (drop (start + 1) s) c) (q.1 k)
+                ∙ ap (λ j. run (drop j s) (m_zero, k)) one)
+    go q b digit false e =
+        let nineteen = one_to_nine b.0 digit e in
+        (m_int, inr refl,
+            λ k. q.3 k ∙ at_step s start b.0 q.0 k b.1 ∙ ap (λ c. run (drop (start + 1) s) c) (q.2 b.0 nineteen k)
+                ∙ sym (ap (λ c. run (drop (start + 1) s) c) (int_digit b.0 k digit))
+                ∙ sym (at_step s start b.0 m_int k b.1) ∙ same k)
+
+-- `.` and the digits after it.
+pub to_point : (s : List ℕ) (from i : ℕ) → IntMid s from i → get_elem? s i ≡ Some 46
+    → (k : List Bool) → run (drop from s) (m_value, k) ≡ run (drop (i + 1) s) (m_point, k)
+to_point s from i mid found k =
+    let step46 : step mid.0 k 46 ≡ (m_point, k) = elim mid.1
+          [ inl z ↦ ap (λ x. step x k 46) z ∙ (the (step m_zero k 46 ≡ (m_point, k)) (refl))
+          | inr n ↦ ap (λ x. step x k 46) n ∙ (the (step m_int k 46 ≡ (m_point, k)) (refl)) ] in
+    mid.2 k ∙ at_step s i 46 mid.0 k found ∙ ap (λ c. run (drop (i + 1) s) c) step46
+
+pub fraction_part : (s : List ℕ) (from i end : ℕ) → IntMid s from i → get_elem? s i ≡ Some 46 → i + 1 ≤ end
+    → end ≤ length s → (end ≡ i + 1 → ⊥)
+    → ((b : ℕ) → i + 1 < end → get_elem? s (i + 1) ≡ Some b → is_digit b ≡ true)
+    → ((k : List Bool) → run (drop (i + 1) s) (m_fraction, k) ≡ run (drop end s) (m_fraction, k))
+    → Mid s from end
+fraction_part s from i end mid found low high some_digits first same =
+    let inside : i + 1 < end = omega (low, some_digits) in
+    let b = has_byte s (i + 1) (omega (inside, high)) in
+    let digit : is_digit b.0 ≡ true = first b.0 inside b.1 in
+    (m_fraction, inr (inr refl),
+        λ k. to_point s from i mid found k
+            ∙ at_step s (i + 1) b.0 m_point k b.1
+            ∙ ap (λ c. run (drop (i + 1 + 1) s) c) (point_digit b.0 k digit)
+            ∙ sym (at_step s (i + 1) b.0 m_fraction k b.1) ∙ same k)
+
+pub no_fraction : (s : List ℕ) (from i : ℕ) → IntMid s from i → get_elem? s i ≡ Some 46
+    → ((b : ℕ) → get_elem? s (i + 1) ≡ Some b → is_digit b ≡ false)
+    → (k : List Bool) → run (drop from s) (m_value, k) ≡ false
+no_fraction s from i mid found past k =
+    to_point s from i mid found k ∙ refused_here s (i + 1) m_point (λ _. refl) (λ b h j. point_other b j (past b h)) k
+
+pub of_int : (s : List ℕ) (from i : ℕ) → IntMid s from i → Mid s from i
+of_int s from i mid = (mid.0, elim mid.1 [ inl z ↦ inl z | inr n ↦ inr (inl n) ], mid.2)
+
+-- `e`, the sign and the digits after them.
+pub mantissa_e : (m : Mode) → Mantissa m → (b : ℕ) → is_e b ≡ true → (k : List Bool) → step m k b ≡ (m_e, k)
+mantissa_e m which b yes_e k =
+    let x = to_e b yes_e in
+    elim which
+      [ inl z ↦ ap (λ mm. step mm k b) z ∙ sym (ap (step m_zero k) x.1) ∙ zero_e k x.0
+      | inr rest ↦ elim rest
+        [ inl n ↦ ap (λ mm. step mm k b) n ∙ sym (ap (step m_int k) x.1) ∙ int_e k x.0
+        | inr f ↦ ap (λ mm. step mm k b) f ∙ sym (ap (step m_fraction k) x.1) ∙ fraction_e k x.0 ] ]
+
+-- Where the digits of an exponent start: after its sign, or at once.
+abbrev pub SignAt : List ℕ → ℕ → ℕ → Type 0
+SignAt s at q =
+    ((b : ℕ) × (get_elem? s at ≡ Some b) × ((b ≡ 43) ⊎ (b ≡ 45)) × (q ≡ at + 1))
+      ⊎ (((b : ℕ) → get_elem? s at ≡ Some b → (eqb b 43 ≡ false) × (eqb b 45 ≡ false)) × (q ≡ at))
+
+abbrev pub ToE : List ℕ → ℕ → ℕ → Type 0
+ToE s from q = (m : Mode) × ((m ≡ m_e) ⊎ (m ≡ m_sign)) × ((k : List Bool) → run (drop from s) (m_value, k) ≡ run (drop q s) (m, k))
+      × ((b : ℕ) → get_elem? s q ≡ Some b → is_digit b ≡ false → (k : List Bool) → step m k b ≡ stop)
+
+pub sign_step : (b : ℕ) → (b ≡ 43) ⊎ (b ≡ 45) → (k : List Bool) → step m_e k b ≡ (m_sign, k)
+sign_step b which k = elim which
+    [ inl p ↦ ap (step m_e k) p ∙ (the (step m_e k 43 ≡ (m_sign, k)) (refl))
+    | inr m ↦ ap (step m_e k) m ∙ (the (step m_e k 45 ≡ (m_sign, k)) (refl)) ]
+
+pub to_exponent : (s : List ℕ) (from p q e : ℕ) → Mid s from p → get_elem? s p ≡ Some e → is_e e ≡ true
+    → SignAt s (p + 1) q → ToE s from q
+to_exponent s from p q e mid found yes_e sign =
+    let at_e : (k : List Bool) → run (drop from s) (m_value, k) ≡ run (drop (p + 1) s) (m_e, k) =
+        λ k. mid.2 k ∙ at_step s p e mid.0 k found
+            ∙ ap (λ c. run (drop (p + 1) s) c) (mantissa_e mid.0 mid.1 e yes_e k) in
+    elim sign
+      [ inl w ↦
+          (m_sign, inr refl,
+              λ k. at_e k ∙ at_step s (p + 1) w.0 m_e k w.1
+                  ∙ ap (λ c. run (drop (p + 1 + 1) s) c) (sign_step w.0 w.2 k)
+                  ∙ ap (λ j. run (drop j s) (m_sign, k)) (sym w.3),
+              λ b _ d k. sign_other b k d)
+      | inr w ↦
+          (m_e, inl refl, λ k. at_e k ∙ ap (λ j. run (drop j s) (m_e, k)) (sym w.1),
+              λ b h d k.
+                let no_sign = w.0 b (subst (λ j. get_elem? s j ≡ Some b) w.1 h) in
+                e_other b k d no_sign.0 no_sign.1) ]
+
+pub exponent_part : (s : List ℕ) (from q end : ℕ) → ToE s from q → q ≤ end → end ≤ length s → (end ≡ q → ⊥)
+    → ((b : ℕ) → q < end → get_elem? s q ≡ Some b → is_digit b ≡ true)
+    → ((k : List Bool) → run (drop q s) (m_exponent, k) ≡ run (drop end s) (m_exponent, k))
+    → (k : List Bool) → run (drop from s) (m_value, k) ≡ run (drop end s) (m_exponent, k)
+exponent_part s from q end to low high some_digits first same k =
+    let inside : q < end = omega (low, some_digits) in
+    let b = has_byte s q (omega (inside, high)) in
+    let digit : is_digit b.0 ≡ true = first b.0 inside b.1 in
+    to.2 k ∙ at_step s q b.0 to.0 k b.1
+      ∙ ap (λ c. run (drop (q + 1) s) c) (exponent_digit to.0 b.0 k to.1 digit)
+      ∙ sym (at_step s q b.0 m_exponent k b.1) ∙ same k
+
+pub no_exponent : (s : List ℕ) (from q : ℕ) → ToE s from q → ((b : ℕ) → get_elem? s q ≡ Some b → is_digit b ≡ false)
+    → (k : List Bool) → run (drop from s) (m_value, k) ≡ false
+no_exponent s from q to past k =
+    to.2 k ∙ refused_here s q to.0 (ends to.1) (λ b h j. to.3 b h (past b h) j) k
+  where
+    ends : (to.0 ≡ m_e) ⊎ (to.0 ≡ m_sign) → (j : List Bool) → final to.0 j ≡ false
+    ends which j = elim which
+        [ inl e ↦ ap (λ m. final m j) e ∙ (the (final m_e j ≡ false) (refl))
+        | inr e ↦ ap (λ m. final m j) e ∙ (the (final m_sign j ≡ false) (refl)) ]
+
+-- A number ends where nothing goes on.
+pub finish : (s : List ℕ) (p : ℕ) (m : Mode) → Mantissa m
+    → ((b : ℕ) → get_elem? s p ≡ Some b → is_e b ≡ false)
+    → ((b : ℕ) → get_elem? s p ≡ Some b → is_digit b ≡ false)
+    → (m ≡ m_fraction) ⊎ ((b : ℕ) → get_elem? s p ≡ Some b → eqb b 46 ≡ false)
+    → (k : List Bool) → run (drop p s) (m, k) ≡ run (drop p s) (m_after, k)
+finish s p m which no_e no_digit_ no_point k = elim which
+    [ inl z ↦
+        let point : (b : ℕ) → get_elem? s p ≡ Some b → eqb b 46 ≡ false = elim no_point
+              [ inl f ↦ absurd (cc (the (m_zero ≡ m_fraction) (sym z ∙ f))) | inr n ↦ n ] in
+        ap (λ mm. run (drop p s) (mm, k)) z
+          ∙ from_here s p m_zero m_after final_zero
+              (λ b h j. rw (point b h, no_e b h) refl) k
+    | inr rest ↦ elim rest
+      [ inl n ↦
+          let point : (b : ℕ) → get_elem? s p ≡ Some b → eqb b 46 ≡ false = elim no_point
+                [ inl f ↦ absurd (cc (the (m_int ≡ m_fraction) (sym n ∙ f))) | inr n2 ↦ n2 ] in
+          ap (λ mm. run (drop p s) (mm, k)) n
+            ∙ from_here s p m_int m_after final_int
+                (λ b h j. rw (no_digit_ b h, point b h, no_e b h) refl) k
+      | inr f ↦
+          ap (λ mm. run (drop p s) (mm, k)) f
+            ∙ from_here s p m_fraction m_after final_fraction (λ b h j. rw (no_digit_ b h, no_e b h) refl) k ] ]
+
+pub finish_exponent : (s : List ℕ) (p : ℕ) → ((b : ℕ) → get_elem? s p ≡ Some b → is_digit b ≡ false)
+    → (k : List Bool) → run (drop p s) (m_exponent, k) ≡ run (drop p s) (m_after, k)
+finish_exponent s p past k = from_here s p m_exponent m_after final_exponent (λ b h j. rw (past b h) refl) k
+
+pub fraction_stays : Stays m_fraction
+fraction_stays b k d = rw d refl
+
+pub exponent_stays : Stays m_exponent
+exponent_stays b k d = rw d refl
+
+pub int_stays : Stays m_int
+int_stays b k d = int_digit b k d
+
+pub none_at : (s : List ℕ) (i : ℕ) → length s ≤ i → get_elem? s i ≡ None
+none_at [] _ _ = refl
+none_at (_ ∷ rest) zero h = absurd (omega h)
+none_at (_ ∷ rest) (suc n) h = none_at rest n (omega h)
+
+pub start_of : (s : List ℕ) (from start v : ℕ) → get_elem? s from ≡ Some v
+    → ((v ≡ 45) × (start ≡ from + 1)) ⊎ (((v ≡ 45) → ⊥) × (start ≡ from)) → Start s from start
+start_of s from start v found which = elim which
+    [ inl m ↦ inl (found ∙ ap (λ x. Some x) m.0, m.1)
+    | inr p ↦ inr (λ h. p.0 (cc (found, h)), p.1) ]
+
+-- A second digit after a `0`.
+pub leading_zero : (s : List ℕ) (from start i : ℕ) → Start s from start → start + 1 < i → i ≤ length s
+    → get_elem? s start ≡ Some 48
+    → ((b : ℕ) → start + 1 < i → get_elem? s (start + 1) ≡ Some b → is_digit b ≡ true)
+    → (k : List Bool) → run (drop from s) (m_value, k) ≡ false
+leading_zero s from start i which long high found second k =
+    let q = lead s from start which in
+    let b = has_byte s (start + 1) (omega (long, high)) in
+    let digit : is_digit b.0 ≡ true = second b.0 long b.1 in
+    q.3 k ∙ at_step s start 48 q.0 k found ∙ ap (λ c. run (drop (start + 1) s) c) (q.1 k)
+      ∙ at_step s (start + 1) b.0 m_zero k b.1
+      ∙ ap (λ c. run (drop (start + 1 + 1) s) c) (zero_digit b.0 k digit)
+      ∙ stopped (drop (start + 1 + 1) s)
+
+-- The mantissa, ending at `p`, with what is known of the byte there.
+abbrev pub Done : List ℕ → ℕ → ℕ → Type 0
+Done s from p = (mid : Mid s from p) × ((b : ℕ) → get_elem? s p ≡ Some b → is_digit b ≡ false)
+      × ((mid.0 ≡ m_fraction) ⊎ ((b : ℕ) → get_elem? s p ≡ Some b → eqb b 46 ≡ false))
+
+pub done_fraction : (s : List ℕ) (from i end p : ℕ) → IntMid s from i → get_elem? s i ≡ Some 46 → i + 1 ≤ end
+    → end ≤ length s → (end ≡ i + 1 → ⊥)
+    → ((b : ℕ) → i + 1 < end → get_elem? s (i + 1) ≡ Some b → is_digit b ≡ true)
+    → ((b : ℕ) → get_elem? s end ≡ Some b → is_digit b ≡ false)
+    → ((k : List Bool) → run (drop (i + 1) s) (m_fraction, k) ≡ run (drop end s) (m_fraction, k))
+    → p ≡ end → Done s from p
+unfolding fraction_part
+done_fraction s from i end p mid found low high some_digits first past same here =
+    subst (λ j. Done s from j) (sym here) (fraction_part s from i end mid found low high some_digits first same, past, inl refl)
+
+pub done_int : (s : List ℕ) (from i p : ℕ) → IntMid s from i → ((b : ℕ) → get_elem? s i ≡ Some b → is_digit b ≡ false)
+    → ((b : ℕ) → get_elem? s i ≡ Some b → eqb b 46 ≡ false) → p ≡ i → Done s from p
+done_int s from i p mid past no_point here =
+    subst (λ j. Done s from j) (sym here) (of_int s from i mid, past, inr no_point)
+
+-- The number ends with its mantissa.
+pub done_end : (s : List ℕ) (from p end : ℕ) → Done s from p → ((b : ℕ) → get_elem? s p ≡ Some b → is_e b ≡ false) → end ≡ p
+    → (k : List Bool) → run (drop from s) (m_value, k) ≡ run (drop end s) (m_after, k)
+done_end s from p end done no_e here k =
+    done.0.2 k ∙ finish s p done.0.0 done.0.1 no_e done.1 done.2 k ∙ ap (λ j. run (drop j s) (m_after, k)) (sym here)

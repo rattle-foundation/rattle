@@ -6,6 +6,7 @@
 //! Computing a value owes no proof, so each part of it that has an invariant is a goal.
 
 use super::shared::Shown;
+use super::{NOT_WHOLE, TOO_LONG, start_and_length};
 use crate::Unsupported;
 use crate::builder::Builder;
 use crate::items::Callable;
@@ -18,8 +19,10 @@ use mir::Constant;
 use std::collections::BTreeSet;
 use types::{Head, Item, LangItem};
 
+/// It says `limits::MAX_PROVED_ELEMENTS`.
 const NO_MODEL: &str =
-    "a constant or a static with an invariant, whose value is recursive, very large or not just its fields";
+    "a constant or a static with an invariant, whose value is recursive, not just its fields, or made of over 10,000 \
+     scalars (write a longer string as a literal, and keep it and longer tables out of a type with its own invariant)";
 
 /// The invariant of one value, or that one function keeps a pointer's contract.
 #[derive(Clone, Drop)]
@@ -232,15 +235,17 @@ impl<'a> Builder<'a> {
             if lang_of(ty.named) == Some(LangItem::RefStr) {
                 self.check_text(constant)?;
             }
-            let (&Constant::Aggregate(_, variant, _), Some(term)) = (
-                constant,
-                self.plan
-                    .values()
-                    .model_as(&mut terms.scope, stated.clone(), within, constant),
-            ) else {
+            let &Constant::Aggregate(_, variant, _) = constant else {
                 return self.unsupported(NO_MODEL);
             };
-            let model = self.import(&term, &[]);
+            let written = self
+                .plan
+                .values()
+                .model_as(&mut terms.scope, stated.clone(), within, constant);
+            let model = match written {
+                Some(term) => self.import(&term, &[]),
+                None => self.model_of_long_string(ty, constant)?,
+            };
             if seen.insert(model.number()) {
                 values.push((model, variant, self.claim_of(ty, variant, model)));
             }
@@ -260,6 +265,51 @@ impl<'a> Builder<'a> {
             models: x.at(models),
             proof: x.at(proof),
         })
+    }
+
+    /// Has the checker read the bytes from the MIR, since writing out the model takes a term for each of them.
+    fn model_of_long_string(
+        &self,
+        ty: &Type<'a>,
+        string: &Constant<'a>,
+    ) -> Result<Expr<'a>, Unsupported> {
+        let (Some(LangItem::RefStr | LangItem::RefCStr), Constant::Aggregate(_, _, fields)) = (
+            lang_of(ty.named),
+            string,
+        ) else {
+            return self.unsupported(NO_MODEL);
+        };
+        let Some((id, length)) = fields.clone().next().and_then(start_and_length) else {
+            return self.unsupported(NOT_WHOLE);
+        };
+        if self.plan.is_too_large(id) {
+            return self.unsupported(TOO_LONG);
+        }
+
+        // A long repeat's elements don't compute.
+        let (Some(it), Some(Constant::Aggregate(_, _, bytes))) = (
+            self.plan.read_only(id),
+            self.plan.values().value_in(id),
+        ) else {
+            return self.unsupported(NO_MODEL);
+        };
+        if bytes.len() as u64 != length {
+            return self.unsupported(NOT_WHOLE);
+        }
+
+        let x = self.exprs;
+        let reader = x.call(
+            "array_reader",
+            &[
+                self.too_many_to_list(),
+                x.library("scalar_reader"),
+                x.add(Node::Number(length)),
+            ],
+        );
+        let mir = self.import(&it.declared().mir(), &[]);
+        let slice = x.call("static_model", &[mir, reader]);
+        let variant = self.import(&statements::logic("constant_variant"), &[]);
+        Ok(x.apply(variant, &[x.number(0), x.list(&[slice])]))
     }
 
     fn claim_of(&mut self, ty: &Type<'a>, variant: u32, model: Expr<'a>) -> Claim<'a> {

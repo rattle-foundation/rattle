@@ -5,7 +5,8 @@
 
 ghost { from Rattle.borrowck.specs.Ids.Rows use len };
 ghost {
-  from Rattle.borrowck.specs.Ids.Tables use AddsAmong, AreAmong, Grows, IsPlaced, IsRegion, IsShape
+  from Rattle.borrowck.specs.Ids.Tables use
+    AddsAmong, AreAmong, Grows, HasOrigin, IsPlaced, IsRegion, IsShape
 };
 ghost { from Rattle.known.specs.Scopes use reach, seen };
 ghost { from Rattle.known.specs.World use IsData, lifetimes_of, parameters_of };
@@ -16,7 +17,7 @@ ghost { from RattleLemmas.Quantifiers use All };
 use super::roles::{Role, Shared};
 use super::{Implied, Placed, Position, Shape, pointee_len};
 use crate::context::Scope;
-use crate::ids::{ImpliedId, PositionId, key};
+use crate::ids::{ImpliedId, OriginId, PositionId, key};
 use crate::range::{IdRange, successor};
 use crate::regions::Region;
 use crate::tables::Tables;
@@ -78,6 +79,42 @@ impl Tables {
             has_lifetimes: part.has_lifetimes || !scope.table.lifetimes_at(ty).is_empty(),
             has_applied: part.has_applied,
             shared,
+        }
+    }
+
+    /// The shape of a returned `impl Trait` that is read as a generic associated type. `usual` is the one that it
+    /// has otherwise, and its bounds are all between the arguments.
+    pub(super) fn behind_family(&mut self, usual: Shape, family: OriginId) -> Shape
+        requires usual { IsShape self.old usual }
+        requires family { HasOrigin self.old family }
+        ensures grows { Grows self.old self.new }
+        ensures valid { IsShape self.new result }
+    {
+        let start = self.next_position();
+        self.append(usual, Role::held(Variance::Covariant, DropUse::Drops), false);
+        self.push_position(Position {
+            fixed: Some(Region::Applied {
+                family,
+                count: usual.len(),
+            }),
+            role: Role::held(Variance::Invariant, DropUse::Uses),
+            binders: 0,
+            pointee: 0,
+        });
+
+        let positions = self.positions_since(start);
+        let arguments = Placed {
+            shape: usual,
+            offset: 1,
+        };
+        let first = inherit_all(self, positions, &[arguments]);
+        Shape {
+            positions,
+            implied: self.implied_since(first),
+            // To relate two of its lists makes their families equal, also without a lifetime.
+            has_lifetimes: true,
+            has_applied: true,
+            shared: usual.shared,
         }
     }
 

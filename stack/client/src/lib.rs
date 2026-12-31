@@ -74,14 +74,15 @@ use proxy::Proxy;
 use request::Request;
 use url::Url;
 use http::chunked::Decoder;
-use response::{chunk_error, chunk_limits, framing, parse_head, Framing, Head, Parsed};
+use response::{chunk_error, chunk_limits, framing, parse_more, Framing, Head, Parsed};
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tls::client::{ClientConfig, ServerName};
-use tls::stream::TlsStream;
+use tls::stream::{unless_ended, TlsStream};
 use x509::trust::RootVerifier;
 
 pub use x509::trust::Roots;
@@ -138,7 +139,7 @@ pub enum Error {
     BadUrl(&'static str),
     /// A method or a field the caller gave, which would break the request.
     BadRequest(&'static str),
-    /// The host did not resolve or nothing accepted the connection.
+    /// No address was found for the host (`NotFound`), or nothing accepted the connection.
     Connect(io::ErrorKind),
     /// The deadline passed.
     Timeout,
@@ -154,6 +155,29 @@ pub enum Error {
     /// A proxy answered `CONNECT` with this status, not a 2xx one: there is no tunnel.
     Tunnel(u16),
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::BadUrl(w) => write!(f, "bad URL: {w}"),
+            Error::BadRequest(w) => write!(f, "bad request: {w}"),
+            Error::Connect(io::ErrorKind::NotFound) => f.write_str("cannot connect: no address was found for the host"),
+            // std has no kind for some errors of the system, and Rattle's std has none for too many open files.
+            Error::Connect(k) if k.to_string() == "uncategorized error" => {
+                f.write_str("cannot connect: an error of the system without a name here, perhaps too many open files")
+            }
+            Error::Connect(k) => write!(f, "cannot connect: {k}"),
+            Error::Timeout => f.write_str("timed out"),
+            Error::Io(k) => write!(f, "connection failed: {k}"),
+            Error::Malformed(w) => write!(f, "bad answer: {w}"),
+            Error::TooLarge(w) => write!(f, "too large: {w}"),
+            Error::Tls(e) => e.fmt(f),
+            Error::Tunnel(status) => write!(f, "the proxy opened no tunnel: it answered {status}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// Sends `request` and reads the final answer.
 pub fn send(request: &Request, options: &Options) -> Result<Response, Error> {
@@ -237,6 +261,13 @@ pub(crate) fn converse<L: Link>(link: &mut L, request: &Request, proxy: Option<&
 enum Conn {
     Plain(Within),
     Tls(TlsStream<TcpStream>),
+}
+
+#[cfg(test)]
+impl Drop for Conn {
+    fn drop(&mut self) {
+        pool::seam::closing();
+    }
 }
 
 impl Conn {
@@ -343,25 +374,38 @@ fn connect(url: &Url, deadline: Instant) -> Result<TcpStream, Error> {
 /// Connects to `host`:`port` by `deadline`, trying each address.
 fn connect_to(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, Error> {
     let host = host.to_string();
-    let mut addresses = resolve(deadline, move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect))?.into_iter();
+    let addresses = resolve(deadline, move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect))?;
+    let stream = first_to_answer(&addresses, deadline, TcpStream::connect_timeout)?;
+    // The end of a handshake, a request after it and a WebSocket frame are small writes: none may wait for the
+    // server's delayed ACK (Nagle).
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
+/// Connects to the first of `addresses` that answers by `deadline`. `connect` tries one, for so long at most: for its
+/// share of the time that is left, or one that never answers would leave the others none.
+fn first_to_answer<T>(addresses: &[SocketAddr], deadline: Instant, mut connect: impl FnMut(&SocketAddr, Duration) -> io::Result<T>) -> Result<T, Error> {
     let mut failed = io::ErrorKind::NotFound;
-    loop {
-        let Some(address) = addresses.next() else { return Err(Error::Connect(failed)) };
+    for (tried, address) in addresses.iter().enumerate() {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(Error::Timeout);
         }
-        match TcpStream::connect_timeout(&address, left) {
-            Ok(stream) => {
-                // The end of a handshake, a request after it and a WebSocket frame are small writes: none may wait for
-                // the server's delayed ACK (Nagle).
-                let _ = stream.set_nodelay(true);
-                return Ok(stream);
-            }
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => return Err(Error::Timeout),
+        match connect(address, share(left, addresses.len() - tried)) {
+            Ok(stream) => return Ok(stream),
+            // That one did not answer counts more than what the others said, whatever their order.
+            Err(_) if failed == io::ErrorKind::TimedOut => {}
             Err(e) => failed = e.kind(),
         }
     }
+    Err(if failed == io::ErrorKind::TimedOut { Error::Timeout } else { Error::Connect(failed) })
+}
+
+/// What one address gets of the time that is `left`, where `waiting` of them, itself too, have not been tried: as much
+/// as the others, but two seconds at least, so that a long list leaves enough for a server that is far away. Go's
+/// `net.Dialer` shares it like this too.
+fn share(left: Duration, waiting: usize) -> Duration {
+    (left / waiting as u32).max(Duration::from_secs(2)).min(left)
 }
 
 /// An answer whose body is read as it arrives, not held whole: from `open`.
@@ -376,8 +420,8 @@ pub struct Opened {
 /// that is an `UnexpectedEof` error), or when the server closes.
 pub struct Body {
     stream: Option<Conn>,
-    /// Bytes read with the head that belong to the body.
-    early: Vec<u8>,
+    /// Read the bytes that came with the head without moving the rest on every read.
+    early: io::Cursor<Vec<u8>>,
     /// Bytes still to come, when the length is known.
     left: Option<usize>,
     idle: Duration,
@@ -389,21 +433,16 @@ impl Read for Body {
         if room == 0 {
             return Ok(0);
         }
-        let n = if !self.early.is_empty() {
-            let n = room.min(self.early.len());
-            buf[..n].copy_from_slice(&self.early[..n]);
-            self.early.drain(..n);
-            n
-        } else {
+        let mut n = self.early.read(&mut buf[..room])?;
+        if n == 0 {
             let Some(stream) = self.stream.as_mut() else { return Ok(0) };
             // Each read waits at most `idle`, whatever is left of the first deadline.
             stream.set_deadline(Instant::now().checked_add(self.idle).ok_or(io::ErrorKind::InvalidInput)?);
-            let n = stream.read(&mut buf[..room])?;
+            n = stream.read(&mut buf[..room])?;
             if n == 0 && self.left.is_some() {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            n
-        };
+        }
         if let Some(left) = self.left.as_mut() {
             *left -= n;
         }
@@ -425,8 +464,13 @@ pub fn open(request: &Request, options: &Options) -> Result<Opened, Error> {
 pub fn open_via(request: &Request, proxy: Option<&Proxy>, options: &Options) -> Result<Opened, Error> {
     let deadline = Instant::now().checked_add(options.timeout).ok_or(Error::BadRequest("the timeout is too long"))?;
     let mut conn = dial_via(request.url(), proxy, options, deadline)?;
-    conn.write_all(&request.write_to(forwarding(request.url(), proxy))).map_err(|e| conn.explain(e))?;
-    let (head, _, early) = read_head(&mut conn, options, 0)?;
+    // A server may answer, with 413 say, and close before it has read the
+    // whole body. The writing fails then, but the answer is there to read.
+    let written = conn.write_all(&request.write_to(forwarding(request.url(), proxy))).map_err(|e| conn.explain(e));
+    let (head, _, early) = match read_head(&mut conn, options, 0) {
+        Ok(head) => head,
+        Err(error) => return written.and(Err(error)),
+    };
     let (stream, left) = match framing(request.method(), &head, options)? {
         Framing::None => (None, Some(0)),
         Framing::Length(n) => (Some(conn), Some(n)),
@@ -437,7 +481,7 @@ pub fn open_via(request: &Request, proxy: Option<&Proxy>, options: &Options) -> 
         Some(n) => early.into_iter().take(n).collect(),
         None => early,
     };
-    Ok(Opened { head, body: Body { stream, early, left, idle: options.timeout } })
+    Ok(Opened { head, body: Body { stream, early: io::Cursor::new(early), left, idle: options.timeout } })
 }
 
 /// Runs `look`, a lookup of a host's addresses, and waits for it only until
@@ -447,9 +491,20 @@ fn resolve(deadline: Instant, look: impl FnOnce() -> io::Result<Vec<SocketAddr>>
     let (done, answer) = channel();
     std::thread::Builder::new().spawn(move || drop(done.send(look()))).map_err(|e| Error::Connect(e.kind()))?;
     match answer.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(found) => found.map_err(|e| Error::Connect(e.kind())),
+        Ok(found) => found.map_err(unresolved),
         Err(RecvTimeoutError::Timeout) => Err(Error::Timeout),
         Err(RecvTimeoutError::Disconnected) => Err(Error::Connect(io::ErrorKind::Other)),
+    }
+}
+
+/// What a lookup that failed is told as. For a name without an address, std gives no code of the system (on Windows one
+/// from 11001 to 11004) and the kind "uncategorized", which tells nobody what to look at. An error that has another code
+/// keeps its kind, such as too many open files. (glibc gives no code either if the first lookup of a program finds no
+/// file left to open.)
+fn unresolved(e: io::Error) -> Error {
+    match e.raw_os_error() {
+        None | Some(11001..=11004) => Error::Connect(io::ErrorKind::NotFound),
+        Some(_) => Error::Connect(e.kind()),
     }
 }
 
@@ -473,14 +528,14 @@ impl Within {
 
 impl Read for Within {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.left()?))?;
+        unless_ended(self.stream.set_read_timeout(Some(self.left()?)))?;
         self.stream.read(buf)
     }
 }
 
 impl Write for Within {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.left()?))?;
+        unless_ended(self.stream.set_write_timeout(Some(self.left()?)))?;
         self.stream.write(&buf[..buf.len().min(WRITE_SLICE)])
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -558,8 +613,9 @@ fn read_more(stream: &mut (impl Read + Explain), buf: &mut Vec<u8>) -> Result<us
 /// head, the answer's HTTP version, and the bytes read after it.
 fn read_head(stream: &mut (impl Read + Explain), options: &Options, mut interim: usize) -> Result<(Head, (u8, u8), Vec<u8>), Error> {
     let mut buf = Vec::new();
+    let mut seen = 0;
     let (head, used) = loop {
-        match parse_head(&buf, options)? {
+        match parse_more(&buf, options, &mut seen)? {
             Parsed::Done(head, used) if head.status < 200 => {
                 interim += 1;
                 if interim > MAX_INTERIM {
@@ -608,8 +664,9 @@ enum Interim {
 /// the answer, and dropping them would lose it.
 fn read_interim(stream: &mut (impl Read + Explain), options: &Options, skipped: &mut usize) -> Result<Interim, Error> {
     let mut buf = Vec::new();
+    let mut seen = 0;
     loop {
-        match parse_head(&buf, options)? {
+        match parse_more(&buf, options, &mut seen)? {
             Parsed::Done(head, used) if head.status == 100 => {
                 return Ok(Interim::Continue(buf.split_off(used)));
             }

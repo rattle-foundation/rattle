@@ -125,17 +125,17 @@ find = record {
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.alloc.specs.Lemmas.Collecting use with_iterators
 from Rattle.sift.crate.needs use find-returns-clause-miss-goal
 -- the imports above
 
-pub ruleset default_tactic = (auto, append-nil, append_assoc)
+pub ruleset default_tactic = (with_iterators, append-nil, append_assoc)
 
 pub find-returns-clause-miss {𝓁} : find-returns-clause-miss-goal {𝓁}
 find-returns-clause-miss known _ i found = grind (elements, known.loop-i.invariant i)
 ```
 
-The guide's `pub from .. use auto as default_tactic` is the same as a rule set of just `auto`. A clause in `.rt` sees only the names of `RattleGenerated.Prelude`, `specs.NAME`, `types.NAME` and what a `ghost { from .. use .. };` brings.
+`cargo rattle new` writes `pub from .. use with_iterators as default_tactic`, which is `auto` with the laws of iterators. Name `with_iterators` in a rule set of your own to keep them. A clause in `.rt` sees only the names of `RattleGenerated.Prelude`, `specs.NAME`, `types.NAME` and what a `ghost { from .. use .. };` brings.
 
 ## How clauses see values
 
@@ -192,11 +192,12 @@ below-append limit (x ∷ xs) ys = grind (append_assoc, below-append limit xs ys
 | For | Add to the rule set, or to a call of `grind` | From |
 |---|---|---|
 | `get_or`, push and pop, `==` on slices | `with_elements`, `with_lists` | `Rattle.core.specs.Lemmas.Auto` |
+| A read past the end, after `set` or behind `++`; equal lists; `l ++ []` | `with_reads` | The same |
 | `1 << k` | `with_powers` | The same |
 | `get_or` of `++`, `take`, `drop`, `set` | `elements`, `lengths` | `native.List` |
 | `get_elem?` of those, loops over indices, swaps | `at_front`, `at_back`, `at_take`, `at_set_same`, `at_set_other`, `take_next`, `drop_next`, `swap_permutes` | The imports above |
 | One bit of a word (`test_bit`), masks | `digit_laws`, `bit_laws` | `native.Bits` |
-| Iterator adapters and `collect` | `with_iterators` | `Rattle.alloc.specs.Lemmas.Collecting` |
+| Iterator adapters, `collect`, `sum`, `product`, `max`, `min` | `with_iterators` | `Rattle.alloc.specs.Lemmas.Collecting` |
 | Hash maps | `with_maps` | `Rattle.std.specs.Lemmas.Lookups` |
 | SIMD lanes | `lanes` | `Rattle.core.specs.Lemmas.Numbers.Simd` |
 | Signed division | `signed` | `Rattle.core.specs.Lemmas.Numbers.Integers.Signed` |
@@ -217,7 +218,7 @@ A library function's contract is in its source, as in `grep -Rn -A6 'fn swap' ra
 - Raw pointers need a proof by hand, which is much more work. Where you can choose, use indices, `split_at_mut`, `Simd`, `std::slot` (`Slot`, and `Slots` on the heap) or the library's collections. Where you can't, label one block and give `f-LABEL` in `Invariants.antt`, since a label alone does nothing.
 - An impl can't add clauses. Put them on the trait, over a `ghost` member.
 - `println!` needs `#[unconfined]`, and then `main` can promise nothing. Put the contract on a function that it calls, or copy `cat` below.
-- A name in a clause's pattern binds a variable, so `Some limit ↦ ..` matches anything. `Some LIMIT ↦ ..`, `Some u8::MAX ↦ ..`, `n+1 ↦ ..`, `let (LIMIT , n) = ..` and `λ (LIMIT , n). ..` are refused. Write `result ≡ Some types.LIMIT`.
+- A name in a clause's pattern binds a variable, so `Some limit ↦ ..` matches anything. `Some LIMIT ↦ ..`, `Some u8::MAX ↦ ..`, `n+1 ↦ ..`, `let (LIMIT , n) = ..` and `λ (LIMIT , n). ..` are refused, and so is a name that the crate's `types` have, like a unit struct `Origin`, a variant `Idle` or a `const N`. Write `result ≡ Some types.LIMIT`. A file in `specs/` is plain AnTT: these refusals don't reach it, so `Some Red` there matches anything.
 
 A contract can be too weak and still prove. Cover each case of the result and the new state, then break the body on purpose and check that the build refuses it.
 

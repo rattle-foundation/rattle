@@ -120,3 +120,18 @@ impl Rng {
         self.0 % n
     }
 }
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::close::Error::TooBig("frame")), "over the limit: frame");
+    assert_eq!(text(crate::encode::SendError::Closed), "a close frame was sent already");
+    assert_eq!(text(crate::handshake::Refusal::Version), "the WebSocket version is not 13");
+    assert_eq!(text(crate::hub::Error::NoSuchRoom), "no subscriber is in this room");
+}

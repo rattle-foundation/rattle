@@ -31,3 +31,7 @@ pub fn accepted(flag: &AtomicBool, failure: Ordering) {
     fence(AcqRel);
     store(0, 0, AcqRel);
 }
+
+pub fn tries(flag: &AtomicBool) {
+    let _ = flag.try_update(AcqRel, Release, |old| Some(!old));
+}

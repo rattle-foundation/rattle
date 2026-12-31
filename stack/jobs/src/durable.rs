@@ -41,7 +41,7 @@
 //! read the file and can't be given to the new one.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The largest payload `enqueue` accepts: 1 MiB.
@@ -169,7 +169,9 @@ impl Durable {
     /// Opens the file and replays it; `lock` is already held.
     fn open_locked(path: &Path, lock: File) -> Result<Durable, Error> {
         let mut reader = private().read(true).write(true).create(true).open(path)?;
-        let (entries, next_id, kept) = replay(&mut reader)?;
+        // Use the same buffer for the records and the lookahead for a torn tail.
+        // Truncation uses the number of bytes replayed, not the file's read-ahead position.
+        let (entries, next_id, kept) = replay(&mut BufReader::new(&mut reader))?;
         let cut_bytes = reader.metadata()?.len().saturating_sub(kept);
         // A torn record left in place would sit in front of the next one.
         if cut_bytes > 0 {
@@ -328,8 +330,9 @@ impl Durable {
     /// record and its failure records — and renames the new file over the
     /// old one, so done jobs stop taking space. If it is interrupted, the
     /// old file is still there and the leftover new file is ignored on the
-    /// next open. After a flush or a rename that failed the queue is broken:
-    /// drop it and reopen the path.
+    /// next open. If the disk has no room for the new file, that one is taken
+    /// away and the queue goes on as it was. After a flush or a rename that
+    /// failed the queue is broken: drop it and reopen the path.
     pub fn compact(&mut self) -> Result<(), Error> {
         self.compact_into(|tmp, old| {
             let out = create_beside(tmp)?;
@@ -348,7 +351,7 @@ impl Durable {
             return Err(broken_error());
         }
         let tmp = with_suffix(&self.path, ".compact");
-        {
+        let written = (|| {
             let mut out = create(&tmp, &self.file)?;
             for entry in &self.entries {
                 out.write_all(&record(&enqueue_body(&entry.job)))?;
@@ -361,6 +364,12 @@ impl Durable {
                 self.broken = true;
                 return Err(Error::Io(e));
             }
+            Ok(())
+        })();
+        if written.is_err() {
+            // On a full disk it would hold the room that is left, which the next records need.
+            let _ = std::fs::remove_file(&tmp);
+            return written;
         }
         // POSIX lets a rename that ends in EIO have changed the name all the
         // same. Records added to `self.file` would then be in no file.
@@ -501,7 +510,7 @@ fn find(entries: &[Entry], id: u64) -> Option<usize> {
 
 /// Reads until `buf` is full or the file ends; returns how many bytes were
 /// read.
-fn read_up_to(file: &mut File, buf: &mut [u8]) -> Result<usize, Error> {
+fn read_up_to(file: &mut impl Read, buf: &mut [u8]) -> Result<usize, Error> {
     let mut done = 0;
     while done < buf.len() {
         match file.read(&mut buf[done..]) {
@@ -640,7 +649,7 @@ fn apply(entries: &mut Vec<Entry>, last_id: &mut u64, body: &[u8]) -> Result<(),
 /// Whether all the rest of the file is zeros, as in a file that grew in a crash
 /// before its data was written. The tail may be any length: it is read in
 /// pieces.
-fn only_zeros_left(file: &mut File) -> Result<bool, Error> {
+fn only_zeros_left(file: &mut impl Read) -> Result<bool, Error> {
     let mut piece = [0u8; 8192];
     loop {
         let read = read_up_to(file, &mut piece)?;
@@ -682,7 +691,7 @@ fn holds_a_record(bytes: &[u8]) -> bool {
 /// one and torn. Its length can't say where it ends, so what is left has to fit
 /// in one record and to hold no whole one. A payload that holds the bytes of a
 /// whole record makes the answer no, for they may be a record that was synced.
-fn is_torn_tail(file: &mut File, header: &[u8]) -> Result<bool, Error> {
+fn is_torn_tail(file: &mut impl Read, header: &[u8]) -> Result<bool, Error> {
     let mut rest = vec![0u8; MAX_BODY + 1];
     let read = read_up_to(file, &mut rest)?;
     rest.truncate(read);
@@ -695,7 +704,7 @@ fn is_torn_tail(file: &mut File, header: &[u8]) -> Result<bool, Error> {
 /// Replays the file: the jobs not done in id order, the next id and how many bytes
 /// the complete records take. A torn last record is left out of that count;
 /// damage before it is `Error::Corrupt`.
-fn replay(file: &mut File) -> Result<(Vec<Entry>, u64, u64), Error> {
+fn replay(file: &mut impl Read) -> Result<(Vec<Entry>, u64, u64), Error> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut last_id = 0u64;
     let mut kept = 0u64;

@@ -1,0 +1,237 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Prim.Native.Nat use max
+from std.List use List, [], ◌++◌, ◌∷◌, length
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+
+-- The grammar of RFC 8259, one definition for each rule of its ABNF. A text is JSON exactly when it is the text of a
+-- syntax tree. Every tree is well formed: the types of its parts say which bytes may stand where.
+--
+-- One rule is stricter than the ABNF: a `\u` escape of a surrogate must be half of a pair (RFC 7493 section 2.1,
+-- RFC 8259 section 8.2). The bytes of a string from 0x80 on are not decoded here: a caller hands over UTF-8.
+
+-- ws = *( %x20 / %x09 / %x0A / %x0D )
+pub mod Machine
+
+pub data Blank : Type 0 where
+  space : Blank
+  tab : Blank
+  line_feed : Blank
+  carriage_return : Blank
+
+abbrev pub blank : Blank → ℕ
+blank space = 32
+blank tab = 9
+blank line_feed = 10
+blank carriage_return = 13
+
+abbrev pub ws : List Blank → List ℕ
+ws [] = []
+ws (b ∷ rest) = blank b ∷ ws rest
+
+-- DIGIT = %x30-39
+abbrev pub Digit : Type 0
+Digit = (b : ℕ) × (48 ≤ b) × (b ≤ 57)
+
+abbrev pub digits : List Digit → List ℕ
+digits [] = []
+digits (d ∷ rest) = d.0 ∷ digits rest
+
+-- digit1-9 = %x31-39
+abbrev pub Digit19 : Type 0
+Digit19 = (b : ℕ) × (49 ≤ b) × (b ≤ 57)
+
+-- int = zero / ( digit1-9 *DIGIT )
+pub data Int : Type 0 where
+  zero_int : Int
+  nonzero : Digit19 → List Digit → Int
+
+abbrev pub int_text : Int → List ℕ
+int_text zero_int = [ 48 ]
+int_text (nonzero first rest) = first.0 ∷ digits rest
+
+-- frac = decimal-point 1*DIGIT
+pub data Frac : Type 0 where
+  no_frac : Frac
+  frac : Digit → List Digit → Frac
+
+abbrev pub frac_text : Frac → List ℕ
+frac_text no_frac = []
+frac_text (frac first rest) = 46 ∷ first.0 ∷ digits rest
+
+-- e = %x65 / %x45
+pub data E : Type 0 where
+  small_e : E
+  big_e : E
+
+abbrev pub e_byte : E → ℕ
+e_byte small_e = 101
+e_byte big_e = 69
+
+-- [ minus / plus ]
+pub data Sign : Type 0 where
+  unsigned : Sign
+  plus : Sign
+  minus : Sign
+
+abbrev pub sign_text : Sign → List ℕ
+sign_text unsigned = []
+sign_text plus = [ 43 ]
+sign_text minus = [ 45 ]
+
+-- exp = e [ minus / plus ] 1*DIGIT
+pub data Exp : Type 0 where
+  no_exp : Exp
+  exp : E → Sign → Digit → List Digit → Exp
+
+abbrev pub exp_text : Exp → List ℕ
+exp_text no_exp = []
+exp_text (exp e s first rest) = e_byte e ∷ sign_text s ++ (first.0 ∷ digits rest)
+
+-- number = [ minus ] int [ frac ] [ exp ]
+pub data Minus : Type 0 where
+  no_minus : Minus
+  minus_sign : Minus
+
+abbrev pub minus_text : Minus → List ℕ
+minus_text no_minus = []
+minus_text minus_sign = [ 45 ]
+
+pub data Number : Type 0 where
+  number : Minus → Int → Frac → Exp → Number
+
+abbrev pub number_text : Number → List ℕ
+number_text (number m i f e) = minus_text m ++ (int_text i ++ (frac_text f ++ exp_text e))
+
+-- HEXDIG, in either case
+abbrev pub Hex : Type 0
+Hex = (b : ℕ) × (((48 ≤ b) × (b ≤ 57)) ⊎ (((65 ≤ b) × (b ≤ 70)) ⊎ ((97 ≤ b) × (b ≤ 102))))
+
+-- a HEXDIG other than D and d
+abbrev pub NotD : Type 0
+NotD = (h : Hex) × (h.0 ≢ 68) × (h.0 ≢ 100)
+
+pub data Dee : Type 0 where
+  big_d : Dee
+  small_d : Dee
+
+abbrev pub dee : Dee → ℕ
+dee big_d = 68
+dee small_d = 100
+
+-- 0-7
+abbrev pub Octal : Type 0
+Octal = (b : ℕ) × (48 ≤ b) × (b ≤ 55)
+
+-- 8, 9, A, B: the second digit of a high surrogate, D800 to DBFF
+abbrev pub HighSecond : Type 0
+HighSecond = (b : ℕ) × (((56 ≤ b) × (b ≤ 57)) ⊎ (((65 ≤ b) × (b ≤ 66)) ⊎ ((97 ≤ b) × (b ≤ 98))))
+
+-- C, D, E, F: the second digit of a low surrogate, DC00 to DFFF
+abbrev pub LowSecond : Type 0
+LowSecond = (b : ℕ) × (((67 ≤ b) × (b ≤ 70)) ⊎ ((99 ≤ b) × (b ≤ 102)))
+
+-- The two-character escapes
+pub data Short : Type 0 where
+  quote : Short
+  reverse_solidus : Short
+  solidus : Short
+  backspace : Short
+  form_feed : Short
+  new_line : Short
+  return_key : Short
+  tabulation : Short
+
+abbrev pub short_byte : Short → ℕ
+short_byte quote = 34
+short_byte reverse_solidus = 92
+short_byte solidus = 47
+short_byte backspace = 98
+short_byte form_feed = 102
+short_byte new_line = 110
+short_byte return_key = 114
+short_byte tabulation = 116
+
+-- char = unescaped / escape ( ... / %x75 4HEXDIG ). %x5C is `\`, %x75 is `u`.
+pub data Char : Type 0 where
+  plain : (b : ℕ) → 32 ≤ b → b ≢ 34 → b ≢ 92 → Char
+  short : Short → Char
+  unicode : NotD → Hex → Hex → Hex → Char
+  unicode_d : Dee → Octal → Hex → Hex → Char
+  pair : Dee → HighSecond → Hex → Hex → Dee → LowSecond → Hex → Hex → Char
+
+abbrev pub char_text : Char → List ℕ
+char_text (plain b _ _ _) = [ b ]
+char_text (short s) = 92 ∷ [ short_byte s ]
+char_text (unicode a b c d) = 92 ∷ 117 ∷ a.0.0 ∷ b.0 ∷ c.0 ∷ [ d.0 ]
+char_text (unicode_d a b c d) = 92 ∷ 117 ∷ dee a ∷ b.0 ∷ c.0 ∷ [ d.0 ]
+char_text (pair a b c d e f g h) =
+    92 ∷ 117 ∷ dee a ∷ b.0 ∷ c.0 ∷ d.0 ∷ 92 ∷ 117 ∷ dee e ∷ f.0 ∷ g.0 ∷ [ h.0 ]
+
+abbrev pub chars : List Char → List ℕ
+chars [] = []
+chars (c ∷ rest) = char_text c ++ chars rest
+
+-- Which part of the grammar a tree is.
+pub data Sort : Type 0 where
+  a_value : Sort
+  elements : Sort
+  members : Sort
+
+pub data Syn : Sort → Type 0 where
+  -- value = false / null / true / object / array / number / string
+  jnull : Syn a_value
+  jtrue : Syn a_value
+  jfalse : Syn a_value
+  jnumber : Number → Syn a_value
+  jstring : List Char → Syn a_value
+  empty_array : List Blank → Syn a_value
+  array : Syn elements → Syn a_value
+  empty_object : List Blank → Syn a_value
+  object : Syn members → Syn a_value
+  -- value *( value-separator value ), with the white space around each
+  last : List Blank → Syn a_value → List Blank → Syn elements
+  more : List Blank → Syn a_value → List Blank → Syn elements → Syn elements
+  -- member = string name-separator value
+  last_member : List Blank → List Char → List Blank → List Blank → Syn a_value → List Blank → Syn members
+  more_members : List Blank → List Char → List Blank → List Blank → Syn a_value → List Blank → Syn members → Syn members
+
+abbrev pub text : (s : Sort) → Syn s → List ℕ
+text _ jnull = [ 110, 117, 108, 108 ]
+text _ jtrue = [ 116, 114, 117, 101 ]
+text _ jfalse = [ 102, 97, 108, 115, 101 ]
+text _ (jnumber n) = number_text n
+text _ (jstring cs) = 34 ∷ chars cs ++ [ 34 ]
+text _ (empty_array w) = 91 ∷ ws w ++ [ 93 ]
+text _ (array e) = 91 ∷ text elements e ++ [ 93 ]
+text _ (empty_object w) = 123 ∷ ws w ++ [ 125 ]
+text _ (object m) = 123 ∷ text members m ++ [ 125 ]
+text _ (last a v b) = ws a ++ (text a_value v ++ ws b)
+text _ (more a v b rest) = ws a ++ (text a_value v ++ (ws b ++ (44 ∷ text elements rest)))
+text _ (last_member a k b c v d) = ws a ++ (34 ∷ chars k ++ (34 ∷ ws b ++ (58 ∷ ws c ++ (text a_value v ++ ws d))))
+text _ (more_members a k b c v d rest) =
+    ws a ++ (34 ∷ chars k ++ (34 ∷ ws b ++ (58 ∷ ws c ++ (text a_value v ++ (ws d ++ (44 ∷ text members rest))))))
+
+-- How many arrays and objects stand inside one another.
+abbrev pub depth : (s : Sort) → Syn s → ℕ
+depth _ jnull = 0
+depth _ jtrue = 0
+depth _ jfalse = 0
+depth _ (jnumber _) = 0
+depth _ (jstring _) = 0
+depth _ (empty_array _) = 1
+depth _ (array e) = 1 + depth elements e
+depth _ (empty_object _) = 1
+depth _ (object m) = 1 + depth members m
+depth _ (last _ v _) = depth a_value v
+depth _ (more _ v _ rest) = max (depth a_value v) (depth elements rest)
+depth _ (last_member _ _ _ _ v _) = depth a_value v
+depth _ (more_members _ _ _ _ v _ rest) = max (depth a_value v) (depth members rest)
+
+-- JSON-text = ws value ws, nested at most `limit` deep.
+pub record Json (limit : ℕ) (bytes : List ℕ) : Type 0 where
+  pub before : List Blank
+  pub value : Syn a_value
+  pub after : List Blank
+  pub shallow : depth a_value value ≤ limit
+  pub written : ws before ++ (text a_value value ++ ws after) ≡ bytes

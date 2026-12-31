@@ -1,4 +1,5 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
 //! Taking some elements out of a `LinkedList`.
@@ -6,9 +7,14 @@
 use super::LinkedList;
 use core::mem;
 
+ghost { from Rattle.alloc.specs.Extracting use ChoosesIn };
+
 impl<T: Drop> LinkedList<T> {
     /// What it hasn't tested goes back when it is dropped.
-    pub fn extract_if<F: FnMut(&mut T) -> bool + Unconditional>(&mut self, test: F) -> ExtractIf<'_, T, F> {
+    pub fn extract_if<F: FnMut(&mut T) -> bool + Unconditional>(&mut self, test: F) -> ExtractIf<'_, T, F>
+        ensures { (result.kept.old ≡ []) × (result.rest ≡ self.old) × (result.test ≡ test) }
+        ensures returns { result.kept.new ≡ self.new }
+    {
         let rest = mem::replace(self, LinkedList::new());
         ExtractIf { kept: self, rest, test }
     }
@@ -22,6 +28,15 @@ pub struct ExtractIf<'a, T, F> {
 
 impl<T: Drop, F: FnMut(&mut T) -> bool + Unconditional> Iterator for ExtractIf<'_, T, F> {
     type Item = T;
+
+    // As for Vec::extract_if, each element is yielded or kept as the callback left it.
+    ghost next_gives = {
+        λ before item after.
+            ChoosesIn F-FnMut.post before.test before.kept.old before.rest item
+              (record { kept = after.kept.old; rest = after.rest; test = after.test })
+            × (after.kept.new ≡ before.kept.new)
+    };
+    ghost has_left = { λ it. Some λ n. n ≤ length it.rest };
 
     fn next(&mut self) -> Option<T> {
         while !self.rest.is_empty() {
@@ -43,6 +58,8 @@ impl<T: Drop, F: FnMut(&mut T) -> bool + Unconditional> Iterator for ExtractIf<'
 }
 
 impl<T: Drop, F: Drop> Drop for ExtractIf<'_, T, F> {
+    ghost dropped = { λ it. (it.kept.new ≡ it.kept.old ++ it.rest) × F-Drop.dropped it.test };
+
     fn drop(&mut self) {
         self.kept.append(&mut self.rest);
     }

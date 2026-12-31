@@ -114,13 +114,17 @@ docker_config() {
   later "rm -rf $conf"
 }
 
+# sources: a tar of the files of stack/ that Git tracks, as they are in the folder. Nothing else that lies there
+# (a key, a .env, what a build left) leaves this machine.
+sources() { git -C "$root" ls-files -z -- stack | tar -C "$root" --null -T - -cf -; }
+
 # build_push IMAGE ACCOUNT [CONTAINERFILE]: builds the file (default: the notes image of stack/cloud) and pushes it
 # with a token of ACCOUNT, which needs the right to write to the repository.
 build_push() {
   local host=$REGION-docker.pkg.dev conf
   docker_config
   say "build and push"
-  (cd "$root" && tar -cf - stack) | dk build -q -f "${3:-stack/cloud/Containerfile}" -t "$1" - >&2
+  sources | dk build -q -f "${3:-stack/cloud/Containerfile}" -t "$1" - >&2
   later "dk rmi $1 > /dev/null"
   later "dk --config $(printf %q "$conf") logout $host >&2"
   login() { gc auth print-access-token --impersonate-service-account="$account_push" | dk --config "$conf" login -u oauth2accesstoken --password-stdin "$host" >&2; }
@@ -131,7 +135,8 @@ build_push() {
 
 # deploy WORDS...: builds stack/deploy and prints what `deploy WORDS...` writes.
 deploy() {
-  (cd "$root" && tar -cf - stack) | dk run -i --rm --name "$id-deploy" --cpus 4 --memory 8g rust:1.98.0-bookworm \
+  sources | dk run -i --rm --name "$id-deploy" --cpus 4 --memory 8g \
+    rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 \
     bash -c 'mkdir /w && cd /w && tar -xf - && STACK_BUILD_ONLY=1 STACK_OUT=/out stack/test.sh deploy >&2 && /out/deploy "$@"' deploy "$@"
 }
 

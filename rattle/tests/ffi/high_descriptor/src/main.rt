@@ -1,0 +1,20 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A descriptor far above 4096 and without `CLOEXEC` doesn't reach a child, also where the system refuses
+//! `close_range`, so that the child has to find the descriptors in another way.
+
+use std::process::Command;
+
+unsafe extern "C" {
+    safe fn hold_a_high_descriptor() -> i32;
+}
+
+fn main() {
+    assert!(hold_a_high_descriptor() == 0);
+    let mut command = Command::new("sh");
+    command.arg("-c").arg("if test -e /proc/self/fd/5000; then echo inherited; else echo closed; fi");
+    let output = command.output().unwrap();
+    assert!(output.status.success());
+    print!("{}", String::from_utf8(output.stdout).unwrap());
+}

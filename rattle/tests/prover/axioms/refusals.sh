@@ -106,6 +106,13 @@ check() {
     [ "$(sed -n "/^axiom $1, in /{n;p}" "$work/$list")" = "    $3" ]
   done
 
+  # A second run with the same --output takes the list that the first one left, which beside MIR begins otherwise.
+  verdict --axiom "$1" 2> "$work/notes"
+  verdict --axiom "$1" --mir 2> "$work/notes"
+  verdict --axiom "$1" --mir 2> "$work/notes"
+  [ "$(head -n 1 "$work/app.verdict.axioms")" = 'this verdict is conditional: its proofs may use these axioms' ]
+  verdict --axiom "$1" 2> "$work/notes"
+
   # Another tool that writes over the executable leaves a list that no longer fits it.
   names "$work/app.verdict"
   cp "$work/app.verdict" "$work/app.copy" && cp "$work/app.verdict.axioms" "$work/app.copy.axioms"

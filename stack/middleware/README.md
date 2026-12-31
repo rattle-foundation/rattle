@@ -1,6 +1,43 @@
 # middleware
 
-Layers around [`server`](../server/README.md) handlers: CORS, gzip, a rate limit and protection against cross-site request forgery. Tracking: [#35](https://github.com/rattle-foundation/rattle/issues/35).
+Layers around [`server`](../server/README.md) handlers: CORS, gzip, a rate limit, protection against cross-site request forgery and security headers. Tracking: [#35](https://github.com/rattle-foundation/rattle/issues/35).
+
+## A first rate limit
+
+A server that answers each client three times a minute. With `cargo rattle` installed, take the source of `middleware`, make a program beside it, and add the crates from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/middleware
+cargo rattle add --path ../rattle/stack/server
+cargo rattle add --path ../rattle/stack/http
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use http::{response::Response, router::Router};
+use middleware::{limit, Stack};
+use server::{serve, Call, Handler};
+use std::time::Duration;
+
+#[unconfined]
+fn main() -> std::io::Result<()> {
+    let router = Router::new().route("GET", "/", Box::new(|_: &Call| Response::text(200, "hello")) as Handler);
+    let Ok(limit) = limit::Config::new(3, Duration::from_secs(60)).build() else { return Ok(()) };
+    let router = Stack::new().layer(limit).router(router);
+    serve(std::net::TcpListener::bind("127.0.0.1:8080")?, router)
+}
+```
+
+```sh
+cargo rattle run  # then, in a second terminal, four times: curl.exe -i http://127.0.0.1:8080/
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+The fourth answer is `429`. (`curl.exe` is what Windows PowerShell needs; elsewhere type `curl`.)
 
 ## What a middleware is
 
@@ -18,7 +55,7 @@ server::serve(listener, router)?;
 
 **Order.** The first layer added is the outermost: `new().layer(a).layer(b)` runs `a`, then `b`, then the handler, then the rest of `b`, then the rest of `a`. A request meets the layers in the order you wrote them, and the response goes back the other way. Put the layer that must see everything (logging, metrics) first.
 
-**A whole router.** `Stack::router(router)` returns a router with one `fallback` handler: the layers around a dispatcher that does what the server does with a router (404, 405 with `Allow`, `HEAD` as `GET`). So a layer also sees the requests that no route takes, and CORS can answer a preflight, which is an `OPTIONS` request that no route has. The answers are the bare router's, byte for byte (tested). One difference: a request with a body that no route takes now has its body read before the 404, since the layers have to run.
+**A whole router.** `Stack::router(router)` returns a router with one `fallback` handler: the layers around a dispatcher that does what the server does with a router (404, 405 with `Allow`, `HEAD` takes the first matching `HEAD` or `GET` route). So a layer also sees the requests that no route takes, and CORS can answer a preflight, which is an `OPTIONS` request that no route has. The answers are the bare router's, byte for byte (tested). One difference: a request with a body that no route takes now has its body read before the 404, since the layers have to run.
 
 `http` got one new function for this, `Router::fallback(handler)`: the handler for every request that no route takes. A route pattern cannot match every method and path, so there was no other way for a layer to see a 404. `server` is not changed.
 
@@ -63,7 +100,7 @@ let router = Stack::new().layer(limit).router(router);   // 100 a minute for eac
 | A rate that cannot work | Refused by `build`: no requests, no time, no burst, no table, more than one request a nanosecond, an exempt path without a leading `/` |
 | The sums | Steps of `1 / requests` of a nanosecond in `u128`, so `per / requests` is exact: no floating point, no drift; the largest `Duration` does not overflow |
 
-The count is in memory, in one process: with several copies of the server each has its own, so the limit is `requests` times the copies. Use the layer with `Stack::router`, so that probes of paths that do not exist are counted too. Tests: `src/limit/tests.rs`.
+The count is in memory, in one process: with several copies of the server each has its own, so the limit is `requests` times the copies. Use the layer with `Stack::router`, so that probes of paths that do not exist are counted too. A handler that limits only itself can call `Limit::check(call)`, which gives the `429` to answer with, so that the refusal is logged and counted like any answer of that handler. Tests: `src/limit/tests.rs`.
 
 ## Cross-site request forgery
 
@@ -84,7 +121,7 @@ let router = Stack::new().layer(cors).layer(csrf).router(router);   // CORS outs
 | `GET`, `HEAD`, `OPTIONS` | Pass. Never change anything on these methods: that is the app's part of the bargain |
 | Other method, `Sec-Fetch-Site: same-origin` or `none` | Pass (the app's own page, or the user typed the address) |
 | Other method, any other `Sec-Fetch-Site` (`cross-site`, `same-site`, an unknown or differently cased value) | 403 |
-| Other method, no `Sec-Fetch-Site`, `Origin` is `scheme://` and the request's `Host` (port included, any case) | Pass. The scheme is not compared, as in Go |
+| Other method, no `Sec-Fetch-Site`, `Origin` is `scheme://` and the request's `Host` (port included, any case) | Pass for `https://`. For `http://` only on a loopback host (`localhost`, 127.0.0.0/8, `[::1]`) or with `plain_http`; else 403 |
 | Other method, no `Sec-Fetch-Site`, any other `Origin` (`null`, another host, a lookalike, one with a path or user) | 403 |
 | Neither header | Pass: not a browser, or too old to say |
 | An empty header | As if missing |
@@ -92,9 +129,36 @@ let router = Stack::new().layer(cors).layer(csrf).router(router);   // CORS outs
 | `trust_origin(o)`, an exact match of `Origin` | Pass, also from another site. `build` refuses `null` and anything not in the form a browser sends |
 | `exempt_path(p)`, an exact match of the path without the query | Pass |
 
-Where it differs from Go: an `Origin` must be a bare `scheme://host[:port]`; an empty host never matches (in Go, `null` and a missing `Host` are both empty, so equal); names are compared without regard to case; a second `Origin` or `Sec-Fetch-Site` header is refused, where Go reads the first; exempt paths are exact, where Go takes `ServeMux` patterns; there is no deny handler. The module doc has the reasons.
+An app that browsers reach over plain HTTP under another name than a loopback one, on a local network for example, says `csrf::Config::new().plain_http()`.
 
-What it does not do: a browser from before 2023 sends no `Sec-Fetch-Site`, and `Origin` has no scheme to compare, so an `http://` page can post to the `https://` app (send `Strict-Transport-Security`). It does not stop a script that runs on the app's own page, where every request is same-origin. CORS does not replace it: an origin that CORS allows to read answers still has to be named in `trust_origin` to post. Tests: `src/csrf/tests.rs`.
+Where it differs from Go: an `http://` origin is refused by default, as in [`rpc`](../rpc/README.md) and `ui-live`; an `Origin` must be a bare `scheme://host[:port]`; an empty host never matches (in Go, `null` and a missing `Host` are both empty, so equal); names are compared without regard to case; a second `Origin` or `Sec-Fetch-Site` header is refused, where Go reads the first; exempt paths are exact, where Go takes `ServeMux` patterns; there is no deny handler. The module doc has the reasons.
+
+What it does not do: with `plain_http`, or on a loopback host, an `http://` page can post to the `https://` app of the same name in a browser from before 2023, which sends no `Sec-Fetch-Site`. It does not stop a script that runs on the app's own page, where every request is same-origin. CORS does not replace it: an origin that CORS allows to read answers still has to be named in `trust_origin` to post. Tests: `src/csrf/tests.rs`.
+
+## Security headers
+
+`security::Config::new().build()?` is a layer that adds the headers that tell a browser to be stricter with an answer.
+
+```rust
+use middleware::{security, Stack};
+use std::time::Duration;
+
+let security = security::Config::new()
+    .strict_transport(Duration::from_secs(31_536_000))   // only when the host serves HTTPS
+    .content_security_policy("default-src 'self'")
+    .build()?;
+let router = Stack::new().layer(security).router(router);   // first, so every layer's answer has them
+```
+
+| Header | Value |
+|---|---|
+| `X-Content-Type-Options` | `nosniff`, always |
+| `X-Frame-Options` | `DENY`. `frames(Frames::SameOrigin)` sends `SAMEORIGIN`, `frames(Frames::Any)` sends nothing |
+| `Referrer-Policy` | `strict-origin-when-cross-origin`. `referrer_policy(p)` takes another of the standard's policies |
+| `Strict-Transport-Security` | Only with `strict_transport(age)` or `strict_transport_with_subdomains(age)`, because a browser remembers it |
+| `Content-Security-Policy` | Only with `content_security_policy(p)`: what a page may load is the app's to say |
+
+A header that the handler set itself is left as it is, so one route can differ. `build` refuses a value that cannot be sent. The layer does not see what the server answers by itself: a request that it cannot read, or a handler that panics. Tests: `src/security/tests.rs`.
 
 ## A time limit for a handler: left out
 

@@ -34,3 +34,21 @@ fn is_source(src: &str) -> bool {
         // An empty part refuses a leading "/" (another site with "//") too.
         && src.split('/').all(|part| !part.is_empty() && part != "..")
 }
+
+impl std::fmt::Display for LazyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LazyError::BadSource(_) => f.write_str("the source of a chunk is not a relative path to a .wasm file"),
+            LazyError::Build(_) => f.write_str("the element of a chunk cannot be built"),
+        }
+    }
+}
+
+impl std::error::Error for LazyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            LazyError::Build(inner) => Some(inner),
+            _ => None,
+        }
+    }
+}

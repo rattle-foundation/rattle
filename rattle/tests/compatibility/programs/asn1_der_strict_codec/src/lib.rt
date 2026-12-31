@@ -1,0 +1,282 @@
+// Copyright 2026 maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified (`full_spec`)** X.690 ASN.1 Strict Canonical DER
+//! Length & Tag Codec (`asn1_der_strict_codec v0.1.0`):
+//! - Bijective single-byte DER tag encode/decode
+//! - Short-form definite length validator (b <= 127) & rejection of BER indefinite 0x80
+//! - Long-form definite length byte-count validator (129..=132 -> 1..=4 octets, rejects 0x80, 0xFF)
+//! - Strict DER minimal-length canonical check
+//! - DER BOOLEAN canonical encoding validator (only 0x00 or 0xFF in DER)
+//! - DER INTEGER minimal two's-complement leading-byte check
+//! - DER BIT STRING unused-bits count validator (0..=7, 0 when empty)
+//! - DER NULL exact TLV check (tag == 5 && len == 0)
+//! - DER TLV overflow-free slice bounds guard
+//! - DER nesting depth clamping [1..=32]
+//! - DER OID first-byte sub-identifier split
+
+#![targets("x86_64-linux")]
+
+ghost {
+    from Rattle.asn1_der_strict_codec.specs use
+        der_tag_encode_spec,
+        der_short_length_valid_spec,
+        der_long_length_byte_count_valid_spec,
+        der_minimal_length_canonical_spec,
+        der_boolean_canonical_spec,
+        der_integer_minimal_spec,
+        der_bitstring_unused_bits_valid_spec,
+        der_null_tlv_spec,
+        der_tlv_bounds_safe_spec,
+        der_depth_clamp_spec,
+        der_oid_first_byte_split_spec
+};
+
+// 1. Bijective single-byte DER tag encode: tag_class 0..=3, constructed bool, tag_num 0..=30.
+//    tag byte = (tag_class * 64) + (if constructed then 32 else 0) + tag_num
+#[total]
+pub fn der_tag_encode(tag_class: u8, constructed: bool, tag_num: u8) -> u8
+    requires { tag_class ≤ 3 }
+    requires { tag_num ≤ 30 }
+    ensures { result ≡ der_tag_encode_spec tag_class constructed tag_num }
+{
+    if constructed {
+        (tag_class << 6) + 32 + tag_num
+    } else {
+        (tag_class << 6) + tag_num
+    }
+}
+
+// 2. Short-form definite length validator: b <= 127; rejects 0x80 (= 128, BER indefinite).
+#[total]
+pub fn der_short_length_valid(b: u8) -> bool
+    ensures { result ≡ der_short_length_valid_spec b }
+{
+    b <= 127
+}
+
+// 3. Long-form definite length byte-count validator: first byte 129..=132 means
+//    1..=4 length octets follow; rejects 0x80 (indefinite) and 0xFF (> 4 octets).
+#[total]
+pub fn der_long_length_byte_count_valid(first_byte: u8) -> bool
+    ensures { result ≡ der_long_length_byte_count_valid_spec first_byte }
+{
+    first_byte >= 129 && first_byte <= 132
+}
+
+// 4. Strict DER minimal-length canonical check:
+//    1-byte long form requires len >= 128; 2-byte requires len >= 256;
+//    3-byte requires len >= 65536; 4-byte requires len >= 16777216.
+#[total]
+pub fn der_minimal_length_canonical(num_octets: u8, len: u32) -> bool
+    ensures { result ≡ der_minimal_length_canonical_spec num_octets len }
+{
+    if num_octets == 1 { len >= 128 }
+    else if num_octets == 2 { len >= 256 }
+    else if num_octets == 3 { len >= 65536 }
+    else { len >= 16777216 }
+}
+
+// 5. DER BOOLEAN canonical encoding validator: only 0x00 or 0xFF allowed in DER.
+//    Rejects 0x01..0xFE.
+#[total]
+pub fn der_boolean_canonical(b: u8) -> bool
+    ensures { result ≡ der_boolean_canonical_spec b }
+{
+    b == 0x00 || b == 0xFF
+}
+
+// 6. DER INTEGER minimal two's-complement leading-byte check:
+//    forbids redundant 0x00 followed by < 0x80, or 0xFF followed by >= 0x80.
+#[total]
+pub fn der_integer_minimal(leading_byte: u8, second_byte: u8) -> bool
+    ensures { result ≡ der_integer_minimal_spec leading_byte second_byte }
+{
+    !((leading_byte == 0x00 && second_byte < 0x80) ||
+      (leading_byte == 0xFF && second_byte >= 0x80))
+}
+
+// 7. DER BIT STRING unused-bits count validator: 0..=7, and 0 when empty.
+#[total]
+pub fn der_bitstring_unused_bits_valid(unused: u8, is_empty: bool) -> bool
+    ensures { result ≡ der_bitstring_unused_bits_valid_spec unused is_empty }
+{
+    if is_empty { unused == 0 }
+    else { unused <= 7 }
+}
+
+// 8. DER NULL exact TLV check: tag == 5 && len == 0.
+#[total]
+pub fn der_null_tlv(tag: u8, len: u8) -> bool
+    ensures { result ≡ der_null_tlv_spec tag len }
+{
+    tag == 5 && len == 0
+}
+
+// 9. DER TLV overflow-free slice bounds guard: hdr_len >= 2 && hdr_len + val_len <= buf_len.
+#[total]
+pub fn der_tlv_bounds_safe(hdr_len: u32, val_len: u32, buf_len: u32) -> bool
+    requires { hdr_len ≤ 1024 }
+    requires { val_len ≤ 1024 }
+    requires { buf_len ≤ 2048 }
+    ensures { result ≡ der_tlv_bounds_safe_spec hdr_len val_len buf_len }
+{
+    hdr_len >= 2 && (hdr_len + val_len) <= buf_len
+}
+
+// 10. DER nesting depth clamping [1..=32] returning (val, was_clamped: bool).
+#[total]
+pub fn der_depth_clamp(val: u32) -> (u32, bool)
+    ensures { result ≡ der_depth_clamp_spec val }
+{
+    if val < 1 {
+        (1, true)
+    } else if val < 32 {
+        (val, false)
+    } else {
+        (32, val >= 32)
+    }
+}
+
+// 11. DER OID first-byte sub-identifier split:
+//     first_arc = b / 40 when b < 80 else 2, second_arc = b % 40 or b - 80.
+//     Returns (first_arc, second_arc) as a pair.
+#[total]
+pub fn der_oid_first_byte_split(b: u8) -> (u8, u8)
+    requires { b ≤ 255 }
+    ensures { result ≡ der_oid_first_byte_split_spec b }
+{
+    if b <= 79 {
+        (b / 40, b % 40)
+    } else {
+        (2, b - 80)
+    }
+}
+
+// 12. DER OID first arc computation: first_arc = b / 40 when b < 80 else 2.
+#[total]
+pub fn der_oid_first_arc(b: u8) -> u8
+    requires { b ≤ 255 }
+    ensures { result ≡ cond (leb b 79) (b / 40) 2 }
+{
+    if b < 80 {
+        b / 40
+    } else {
+        2
+    }
+}
+
+// 13. DER OID second arc computation: second_arc = b % 40 when b < 80 else b - 80.
+#[total]
+pub fn der_oid_second_arc(b: u8) -> u8
+    requires { b ≤ 255 }
+    ensures { result ≡ cond (leb b 79) (b % 40) (b - 80) }
+{
+    if b < 80 {
+        b % 40
+    } else {
+        b - 80
+    }
+}
+
+// ===== TESTS =====
+
+#[test]
+#[unconfined]
+pub fn test_tag_encode_and_null_tlv() {
+    // Tag encode: universal (class=0), primitive, tag_num=5 (NULL/INTEGER/etc.)
+    assert_eq!(der_tag_encode(0, false, 5), 0x05);
+    // Tag encode: universal (class=0), constructed, tag_num=16 (SEQUENCE)
+    assert_eq!(der_tag_encode(0, true, 16), 0x30);
+    // Tag encode: application (class=1), primitive, tag_num=0
+    assert_eq!(der_tag_encode(1, false, 0), 0x40);
+    // NULL TLV
+    assert!(der_null_tlv(5, 0));
+    assert!(!der_null_tlv(5, 1));
+    assert!(!der_null_tlv(4, 0));
+}
+
+#[test]
+#[unconfined]
+pub fn test_length_validators() {
+    // Short-form: 0..=127 valid, 128 (0x80) rejected
+    assert!(der_short_length_valid(0));
+    assert!(der_short_length_valid(127));
+    assert!(!der_short_length_valid(128));
+    assert!(!der_short_length_valid(255));
+    // Long-form byte count: 129..=132 valid; 0x80 and 0xFF rejected
+    assert!(der_long_length_byte_count_valid(129)); // 1 octet
+    assert!(der_long_length_byte_count_valid(130)); // 2 octets
+    assert!(der_long_length_byte_count_valid(131)); // 3 octets
+    assert!(der_long_length_byte_count_valid(132)); // 4 octets
+    assert!(!der_long_length_byte_count_valid(128)); // 0x80 indefinite
+    assert!(!der_long_length_byte_count_valid(133)); // > 4 octets
+    assert!(!der_long_length_byte_count_valid(255)); // 0xFF
+}
+
+#[test]
+#[unconfined]
+pub fn test_minimal_length_and_boolean() {
+    // Minimal-length canonical check
+    assert!(der_minimal_length_canonical(1, 128));   // 1 octet, len=128 >= 128 ✓
+    assert!(!der_minimal_length_canonical(1, 127));  // 1 octet, len=127 < 128 ✗
+    assert!(der_minimal_length_canonical(2, 256));   // 2 octets, len=256 >= 256 ✓
+    assert!(!der_minimal_length_canonical(2, 255));  // 2 octets, len=255 < 256 ✗
+    assert!(der_minimal_length_canonical(3, 65536)); // 3 octets ✓
+    assert!(der_minimal_length_canonical(4, 16777216)); // 4 octets ✓
+    // BOOLEAN canonical: only 0x00 or 0xFF
+    assert!(der_boolean_canonical(0x00));
+    assert!(der_boolean_canonical(0xFF));
+    assert!(!der_boolean_canonical(0x01));
+    assert!(!der_boolean_canonical(0x02));
+    assert!(!der_boolean_canonical(0xFE));
+}
+
+#[test]
+#[unconfined]
+pub fn test_integer_minimal_and_bitstring() {
+    // INTEGER minimal two's-complement:
+    assert!(der_integer_minimal(0x01, 0x02));   // no redundancy
+    assert!(!der_integer_minimal(0x00, 0x01));  // redundant 0x00 + < 0x80
+    assert!(der_integer_minimal(0x00, 0x80));   // 0x00 + >= 0x80 ok
+    assert!(!der_integer_minimal(0xFF, 0x80));  // redundant 0xFF + >= 0x80
+    assert!(der_integer_minimal(0xFF, 0x7F));   // 0xFF + < 0x80 ok
+    // BIT STRING unused bits
+    assert!(der_bitstring_unused_bits_valid(0, false));
+    assert!(der_bitstring_unused_bits_valid(7, false));
+    assert!(!der_bitstring_unused_bits_valid(8, false));
+    assert!(der_bitstring_unused_bits_valid(0, true));
+    assert!(!der_bitstring_unused_bits_valid(1, true)); // empty must be 0
+}
+
+#[test]
+#[unconfined]
+pub fn test_tlv_bounds_and_depth_clamp() {
+    // TLV bounds guard
+    assert!(der_tlv_bounds_safe(2, 10, 12));
+    assert!(!der_tlv_bounds_safe(2, 10, 11));
+    assert!(!der_tlv_bounds_safe(1, 10, 20)); // hdr_len < 2
+    // Depth clamping [1..=32]
+    assert_eq!(der_depth_clamp(0), (1, true));
+    assert_eq!(der_depth_clamp(1), (1, false));
+    assert_eq!(der_depth_clamp(31), (31, false));
+    assert_eq!(der_depth_clamp(32), (32, true));
+    assert_eq!(der_depth_clamp(100), (32, true));
+}
+
+#[test]
+#[unconfined]
+pub fn test_oid_first_byte_split() {
+    // b=0: first_arc=0, second_arc=0
+    assert_eq!(der_oid_first_byte_split(0), (0, 0));
+    // b=39: first_arc=0, second_arc=39
+    assert_eq!(der_oid_first_byte_split(39), (0, 39));
+    // b=40: first_arc=1, second_arc=0
+    assert_eq!(der_oid_first_byte_split(40), (1, 0));
+    // b=79: first_arc=1, second_arc=39
+    assert_eq!(der_oid_first_byte_split(79), (1, 39));
+    // b=80: first_arc=2, second_arc=0
+    assert_eq!(der_oid_first_byte_split(80), (2, 0));
+    // b=83: first_arc=2, second_arc=3 (e.g., OID 2.3 = iso member body)
+    assert_eq!(der_oid_first_byte_split(83), (2, 3));
+}

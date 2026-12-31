@@ -35,17 +35,22 @@ write(Path::new("site"), &app, "index.html", &["index.html", "app.js", "pwa.js",
 |---|---|
 | Caches every listed file and the manifest when it installs, bypassing the HTTP cache | An install never keeps a stale copy |
 | Answers same-origin `GET`s from its cache first, everything else from the network | Other origins and writes never come from a cache |
+| Answers a page asked for by its folder (`/` for `index.html`) or with a query (`/?from=mail`) from its cache too | The address people use shows the page and the scripts of one version, and works offline |
+| Gives a page without the redirect it came by, where the host sends `/index.html` on to `/` | A browser refuses a redirected answer from a worker for a page |
+| Finds a kept file also where the host sends `Vary: Origin` or the like | A file is the same whichever headers ask for it |
 | Gives a navigation it cannot fetch the shell page | A link opened offline still shows the app |
 | Is named by a digest of every file's name and bytes, each with its length | Any change, and only a change, makes a new version |
 | Deletes only its own older caches when it takes over: a cache is named `ui-pwa-`, the worker's scope and the version | The app's own caches, and those of another app in another folder of the same origin, are left alone |
 | Waits until `apply()` is called, then the page reloads once | An update never interrupts what the user is doing |
+
+A kept page is shown until the update is applied, also at `/` and with any query. So don't list a page that your server makes anew for each visit.
 
 A path that is empty, absolute, climbs with `..`, or needs escaping in a URL is refused, and nothing is written. Each file is written beside its place and then moved there, so a host never serves half a worker.
 
 ## Run the tests
 
 ```sh
-stack/test.sh ui-pwa
+stack/test.sh ui-pwa             # one test runs the worker in Node.js, and fails without it
 python3 stack/ui-pwa/test.py     # installs it in headless Chrome, goes offline, updates it
 stack/controls.py ui-pwa
 ```

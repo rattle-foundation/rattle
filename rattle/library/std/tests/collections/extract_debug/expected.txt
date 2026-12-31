@@ -1,0 +1,7 @@
+ExtractIf { retained: [1], remainder: [2, 3, 4, 5], skipped_tail: [6, 7, 8], .. }
+Some(3)
+ExtractIf { retained: [1, 2], remainder: [4, 5], skipped_tail: [6, 7, 8], .. }
+Some(5)
+None
+ExtractIf { retained: [1, 2, 4], remainder: [], skipped_tail: [6, 7, 8], .. }
+[1, 2, 4, 6, 7, 8]

@@ -163,6 +163,7 @@ impl<'src> Checker<'src> {
                 site.argument(index),
                 self.cx.type_in(begun.parameters, index),
             );
+            self.decide_comparisons_for(ty);
             let later = OpenCall {
                 callee,
                 next: index + 1,

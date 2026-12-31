@@ -1,0 +1,23 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: it counts the `=` before it says where it is, so the key is a byte too long.
+#[total]
+pub fn key_length(text: &str) -> Option<usize>
+    ensures found {
+        (i : ℕ) → get_elem? text.now i ≡ Some 61 → ((j : ℕ) → j < i → get_elem? text.now j ≢ Some 61)
+            → result ≡ Some i
+    }
+    ensures none { ((i : ℕ) → get_elem? text.now i ≢ Some 61) → result ≡ None }
+{
+    let mut at = 0;
+    for byte in text.bytes() {
+        at += 1;
+        if byte == b'=' {
+            return Some(at);
+        }
+    }
+    None
+}

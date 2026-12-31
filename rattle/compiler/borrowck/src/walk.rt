@@ -195,7 +195,7 @@ impl Walk {
         };
         self.relations.tables.start_traces(traced, unreached);
         self.result = IdRange::empty();
-        self.summary.fill(&context.scope);
+        self.summary.fill(&self.relations, &context.scope);
         self.point = Point::from_index(0);
         self.is_reachable = true;
 

@@ -159,6 +159,14 @@ fn constant_motive(p: &mut Prelude) -> Typed<Val> {
     typed(motive, ty)
 }
 
+/// `λ _. ℕ` at `ty`.
+fn constant_motive_over(p: &mut Prelude, ty: Val) -> Typed<Val> {
+    let (x, _) = p.m.generic("_", ty);
+    let motive = p.m.lam_value(x, p.nat);
+    let of_it = p.m.arrow(ty, p.type0);
+    typed(motive, of_it)
+}
+
 #[test]
 fn a_written_motive_gives_the_kernels_methods_and_its_hypothesis() {
     let mut p = Prelude::new();
@@ -1325,4 +1333,50 @@ fn with_no_motive_a_name_on_a_field_of_another_sort_of_a_mutual_family_is_refuse
             })
         ));
     }
+}
+
+/// The steps told of a local `elim` over a type of 64 constructors that has a case for each, in the given form.
+fn told_of_many_cases(with_a_motive: bool) -> usize {
+    let mut p = Prelude::new();
+    let sort = p.m.declare_data("E", 0, vec![], vec![]);
+    let ty = p.m.data_value(sort, vec![], vec![]);
+    let cons: Vec<ConId> = (0..64)
+        .map(|n| p.m.declare_con(sort, &format!("c{n}"), vec![], vec![]))
+        .collect();
+    let nat = p.nat;
+    let (_, a) = p.m.outer("a", nat);
+    let mut all = Vec::new();
+    for (id, &con) in (0..).zip(&cons) {
+        body(&mut p, id, move |m, _| m.quote(a));
+        all.push(case(id, c(con, vec![]), vec![]));
+    }
+    let f = cases(&p, all);
+    let (_, e) = p.m.outer("e", ty);
+    let scrutinee = typed(e, ty);
+    let form = match with_a_motive {
+        true => LocalForm::Motive {
+            scrutinee,
+            motive: constant_motive_over(&mut p, ty),
+            others: Vec::new(),
+        },
+        false => LocalForm::NoMotive {
+            scrutinee,
+            expected: Some(nat),
+        },
+    };
+    assert!(made(&mut p, form, &f).is_ok(), "the cases are admitted");
+    p.m.told
+}
+
+const WITHOUT_A_MOTIVE: usize = 3 * 64 * 4;
+const WITH_A_MOTIVE: usize = 64 * 4;
+
+/// 4.6: a case's constructor is looked for among all of the type's, and there is a case for each, so each such search tells its
+/// steps: 64 cases with 4 steps each, at each place that looks through the cases.
+#[test]
+fn the_searches_for_the_constructors_of_the_cases_tell_their_steps() {
+    // (the cases are looked through for the names that are calls, when the split is made, and for recursive fields)
+    let (without, with) = (told_of_many_cases(false), told_of_many_cases(true));
+    assert!(without >= WITHOUT_A_MOTIVE, "{without}");
+    assert!(with >= WITH_A_MOTIVE, "{with}");
 }

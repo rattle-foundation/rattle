@@ -50,21 +50,28 @@
 //! | State | Message | Result |
 //! |---|---|---|
 //! | `WaitServerHello` | `ServerHello` | suite, version, session id echo, group and key share checked; keys derived |
+//! | `WaitServerHello` | a `ServerHello` that names another version | `illegal_parameter` |
+//! | `WaitServerHello` | one that names none: TLS 1.2 or older | `protocol_version`; `illegal_parameter` if the server speaks 1.3 |
+//! | `WaitServerHello` | one of TLS 1.3 whose `legacy_version` is not 0x0303 | `protocol_version` (section 4.2.3) |
 //! | `WaitServerHello` | `HelloRetryRequest`, the first | a second hello with a share for that group and the cookie |
 //! | `WaitServerHello` | a second `HelloRetryRequest` | `unexpected_message` (section 4.1.4) |
 //! | `WaitServerHello` | a request that asks for nothing, or for a group not offered or sent | `illegal_parameter` |
-//! | `WaitEncryptedExtensions` | `EncryptedExtensions` | ALPN kept; another extension: `unsupported_extension` |
+//! | `WaitEncryptedExtensions` | `EncryptedExtensions` | ALPN kept; an extension not asked for: `unsupported_extension` |
 //! | `WaitCertificate` | `Certificate` | a context: `illegal_parameter`; entry extensions: `unsupported_extension` |
+//! | any of the handshake | an extension that is only for other messages (section 4.3, table 1) | `illegal_parameter` |
 //! | `WaitCertificate` | `Certificate` with no certificate | `decode_error` |
 //! | `WaitCertificateVerify` | `CertificateVerify` | scheme not offered: `illegal_parameter`; the verifier's alert |
 //! | `WaitFinished` | `Finished`, right `verify_data` | `Connected`; our `Finished` is written |
 //! | `WaitFinished` | `Finished` with a wrong value | `decrypt_error` |
 //! | any other state | any other handshake message | `unexpected_message` |
 //! | `Connected` | `KeyUpdate`, 0 or 1 | new read keys; an answer (once) if 1 |
-//! | `Connected` | `NewSessionTicket` | dropped (no resumption here) |
+//! | `Connected` | `NewSessionTicket` | read, then dropped (no resumption here); malformed: `decode_error` |
 //! | `Connected` | any other handshake message | `unexpected_message` |
 //! | any | a protected `close_notify` | the peer's end |
 //! | any | any other alert, protected or not | `Failed` with that alert; none is sent back |
+//!
+//! An alert of ours is in the clear only before the `ServerHello`; between it and our `Finished` it goes under the
+//! handshake keys.
 //!
 //! The verifier's refusals become alerts as `CertError::alert` says (sections 6.2 and 4.4.2.4). A server that
 //! chooses a suite, a group or a signature scheme that was not offered is `illegal_parameter` (sections 4.1.3,
@@ -89,7 +96,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 pub use crate::connection::Failed;
-use crate::connection::{Limits, Random, Truncated};
+use crate::connection::{copy_queued, take_queued, Limits, Random, Truncated};
 use crate::error::{Alert, AlertDescription, Error, Result};
 use crate::extension::{self, Extension, Extensions, KeyShareEntry, types};
 use crate::handshake::{self, Message, types as handshake_types};
@@ -570,8 +577,12 @@ impl ClientConnection {
 
     /// Up to `max` bytes of application data that have come.
     pub fn read(&mut self, max: usize) -> Vec<u8> {
-        let n = max.min(self.queue.len());
-        self.queue.drain(..n).collect()
+        take_queued(&mut self.queue, max, |front, back| [front, back].concat())
+    }
+
+    /// Like `read`, into the caller's buffer. Zero means no bytes were copied, not necessarily EOF.
+    pub fn read_into(&mut self, buf: &mut [u8]) -> usize {
+        copy_queued(&mut self.queue, buf)
     }
 
     /// Sends application data; takes what fits (see `ServerConnection::write`), none before `Connected`. Our key
@@ -611,6 +622,7 @@ impl ClientConnection {
         if self.state != State::Connected {
             self.deaf = true;
         }
+        self.protect_alerts();
         // (a write can fail only for a used up sequence number: the connection is over anyway)
         let _ = self.layer.write_alert(Alert::close_notify());
     }
@@ -618,6 +630,18 @@ impl ClientConnection {
     /// `Ok` only after the peer's `close_notify`: an end of the transport before it is a truncation.
     pub fn end_of_input(&mut self) -> std::result::Result<(), Truncated> {
         if self.peer_closed { Ok(()) } else { Err(Truncated) }
+    }
+
+    /// The application protocol that the server chose (RFC 7301), once the handshake is done: also after the server's
+    /// `close_notify`, when `status` says `Closing` and no longer says what was chosen.
+    pub fn alpn(&self) -> Option<&[u8]> {
+        if self.handshake_done() { self.alpn.as_deref() } else { None }
+    }
+
+    /// Whether the handshake came to its end, whatever came after it. A server that ends its side right behind its
+    /// `Finished` takes `status` from `Handshaking` to `Closing`.
+    pub(crate) fn handshake_done(&self) -> bool {
+        self.state == State::Connected
     }
 
     pub fn status(&self) -> Status {
@@ -629,12 +653,26 @@ impl ClientConnection {
         }
     }
 
+    /// Before our `Finished`, and once the server's hello has given the handshake keys, an alert of ours goes under
+    /// them (section 6: alerts are protected as the connection state says). Only for the last bytes we write: the
+    /// flight is gone after it.
+    fn protect_alerts(&mut self) {
+        let Some(flight) = self.flight.take() else { return };
+        // (as before a second flight, appendix E.4; it can fail only where nothing could be written at all)
+        if !self.session_id.is_empty() {
+            let _ = self.layer.write_compatibility_ccs();
+        }
+        self.layer.set_write_keys(&flight.client);
+    }
+
     fn fail(&mut self, error: Error) -> Failed {
         let from_peer = self.from_peer.is_some();
         let alert = self.from_peer.unwrap_or_else(|| Alert::from_error(&error));
         let failed = Failed { alert, reason: error.reason(), from_peer };
-        if !from_peer {
+        // (section 6.1: a `close_notify` says that nothing more is sent)
+        if !from_peer && !self.we_closed {
             // (a refusal that the record layer made leaves it usable for writing: see its doc)
+            self.protect_alerts();
             let _ = self.layer.write_alert(alert);
         }
         self.failed = Some(failed);
@@ -695,8 +733,8 @@ impl ClientConnection {
             (State::WaitCertificateVerify, handshake_types::CERTIFICATE_VERIFY) => self.on_certificate_verify(&message),
             (State::WaitFinished, handshake_types::FINISHED) => self.on_finished(&message),
             (State::Connected, handshake_types::KEY_UPDATE) => self.on_key_update(&message),
-            // A server may send tickets after its Finished; none was asked for and none is kept.
-            (State::Connected, handshake_types::NEW_SESSION_TICKET) => Ok(()),
+            // A server may send tickets after its Finished; none was asked for and none is kept, but one has to be one.
+            (State::Connected, handshake_types::NEW_SESSION_TICKET) => check_ticket(message.body()),
             _ => Err(unexpected("a handshake message that this state does not take")),
         }
     }
@@ -706,11 +744,8 @@ impl ClientConnection {
     }
 
     fn on_server_hello(&mut self, message: &Message) -> Result<()> {
+        // (this reader takes TLS 1.3 alone, the one version that is offered, and refuses a hello of another)
         let hello = ServerHello::parse_message(message.as_bytes())?;
-        // Section 4.2.1: a server that does not select 1.3 is not talked to; this client has nothing else.
-        if hello.selected_version != TLS_1_3 {
-            return Err(Error::new(AlertDescription::ProtocolVersion, "the server did not select TLS 1.3"));
-        }
         if hello.legacy_session_id_echo != self.session_id {
             return Err(Error::illegal("the session id is not echoed"));
         }
@@ -822,7 +857,7 @@ impl ClientConnection {
         let list = server::parse_encrypted_extensions(message.body())?;
         for e in list.iter() {
             match e.kind {
-                types::ALPN => {
+                types::ALPN if !self.config.alpn.is_empty() => {
                     let name = extension::parse_alpn_selected(e.data)?;
                     if !self.config.alpn.iter().any(|offered| offered == name) {
                         return Err(Error::illegal("a protocol that was not offered"));
@@ -830,22 +865,29 @@ impl ClientConnection {
                     self.alpn = Some(name.to_vec());
                 }
                 types::SERVER_NAME => {
-                    if !e.data.is_empty() || !matches!(self.config.server_name, ServerName::Dns(_)) {
+                    if !matches!(self.config.server_name, ServerName::Dns(_)) {
                         return Err(Error::new(
                             AlertDescription::UnsupportedExtension,
                             "a server_name answer not asked for",
                         ));
                     }
+                    if !e.data.is_empty() {
+                        return Err(Error::decode("a server_name answer that is not empty"));
+                    }
                 }
-                // Section 4.2.7: a server may tell its own groups.
-                types::SUPPORTED_GROUPS => {}
+                // Section 4.3.7: a server may tell its own groups. (Nothing here uses them.)
+                types::SUPPORTED_GROUPS => {
+                    extension::parse_supported_groups(e.data)?;
+                }
                 kind if self.also_allowed.contains(&kind) => {}
-                _ => {
+                // These may be in this message, and only as the answer to an offer.
+                types::ALPN | types::EARLY_DATA => {
                     return Err(Error::new(
                         AlertDescription::UnsupportedExtension,
                         "an extension that was not asked for",
                     ));
                 }
+                kind => return Err(extension::out_of_place(kind, "an extension that was not asked for")),
             }
         }
         self.add(message)?;
@@ -853,9 +895,9 @@ impl ClientConnection {
         Ok(())
     }
 
-    /// Section 4.3.2: a server may ask for a certificate (some ask every client, such as PostgreSQL with a CA
+    /// Section 4.4.2: a server may ask for a certificate (some ask every client, such as PostgreSQL with a CA
     /// configured). This client has none and answers with an empty `Certificate` before its `Finished`
-    /// (section 4.4.2); whether that will do is for the server to say.
+    /// (section 4.5.1); whether that will do is for the server to say.
     fn on_certificate_request(&mut self, message: &Message) -> Result<()> {
         let mut r = Reader::new(message.body());
         let context = r.vec8()?;
@@ -863,6 +905,18 @@ impl ClientConnection {
         r.finish()?;
         if !context.is_empty() {
             return Err(Error::illegal("a request context in a CertificateRequest of the handshake"));
+        }
+        // An extension that is not known is passed over; section 4.3: one that is has to be for this message
+        // (a `server_name` may be, by RFC 9261).
+        let allowed = [types::SIGNATURE_ALGORITHMS, types::SIGNATURE_ALGORITHMS_CERT, types::SERVER_NAME];
+        if list.iter().any(|e| extension::is_known(e.kind) && !allowed.contains(&e.kind)) {
+            return Err(Error::illegal("an extension that a CertificateRequest cannot have"));
+        }
+        // (this client signs nothing, so the two lists are only checked)
+        for e in list.iter() {
+            if matches!(e.kind, types::SIGNATURE_ALGORITHMS | types::SIGNATURE_ALGORITHMS_CERT) {
+                extension::parse_signature_algorithms(e.data)?;
+            }
         }
         if !list.iter().any(|e| e.kind == types::SIGNATURE_ALGORITHMS) {
             return Err(Error::new(
@@ -885,12 +939,9 @@ impl ClientConnection {
         }
         let mut chain = Vec::new();
         for entry in certificate.entries() {
-            // Status and timestamps were not asked for (sections 4.4.2 and 4.2).
-            if !entry.extensions.is_empty() {
-                return Err(Error::new(
-                    AlertDescription::UnsupportedExtension,
-                    "a certificate extension not asked for",
-                ));
+            // Status and timestamps, which are for this message, were not asked for (sections 4.5.1 and 4.3).
+            if let Some(e) = entry.extensions.iter().next() {
+                return Err(extension::out_of_place(e.kind, "a certificate extension not asked for"));
             }
             chain.push(entry.cert_data.to_vec());
         }
@@ -916,12 +967,14 @@ impl ClientConnection {
     }
 
     fn on_finished(&mut self, message: &Message) -> Result<()> {
-        let Some(flight) = self.flight.take() else { return Err(internal("no handshake secrets")) };
+        // (the flight stays until the `Finished` checks out: a refusal goes under its keys)
+        let Some(flight) = &self.flight else { return Err(internal("no handshake secrets")) };
         let given = server::parse_finished(message.body(), crate::schedule::HASH_LEN)?;
         if !flight.server.finished_key().verify(&self.transcript.hash(), given) {
             return Err(Error::new(AlertDescription::DecryptError, "the server's Finished does not check out"));
         }
         self.add(message)?;
+        let Some(flight) = self.flight.take() else { return Err(internal("no handshake secrets")) };
         let hash = self.transcript.hash();
         let main = flight.handshake.into_main();
         let (application_client, application_server) = (main.client_traffic(&hash), main.server_traffic(&hash));
@@ -991,6 +1044,19 @@ impl ClientConnection {
         self.sent_records = 0;
         Ok(())
     }
+}
+
+/// Reads the body of a `NewSessionTicket` (section 4.6.1), which is then dropped.
+fn check_ticket(body: &[u8]) -> Result<()> {
+    let mut r = Reader::new(body);
+    // ticket_lifetime and ticket_age_add
+    r.take(8)?;
+    r.vec8()?;
+    if r.vec16()?.is_empty() {
+        return Err(Error::decode("a NewSessionTicket with an empty ticket"));
+    }
+    Extensions::read(&mut r)?;
+    r.finish()
 }
 
 impl std::fmt::Debug for ClientConnection {
@@ -1089,3 +1155,38 @@ pub(crate) mod harness {
         Some((conn.write_secret.as_ref()?.bytes(), conn.read_secret.as_ref()?.bytes()))
     }
 }
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartError::NoRandom => f.write_str("the system gave no random bytes"),
+            StartError::BadConfig(why) => write!(f, "bad configuration: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+impl std::fmt::Display for NameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not a server name")
+    }
+}
+
+impl std::error::Error for NameError {}
+
+impl std::fmt::Display for CertError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CertError::Bad => f.write_str("the certificate is not usable"),
+            CertError::NotForName => f.write_str("the certificate is for another name"),
+            CertError::Unsupported => f.write_str("a kind of certificate or key that is not taken"),
+            CertError::Expired => f.write_str("the certificate has expired"),
+            CertError::UnknownIssuer => f.write_str("no path to a trusted root"),
+            CertError::BadSignature => f.write_str("the signature of the certificate check is wrong"),
+            CertError::Unknown => f.write_str("the certificate was refused"),
+        }
+    }
+}
+
+impl std::error::Error for CertError {}

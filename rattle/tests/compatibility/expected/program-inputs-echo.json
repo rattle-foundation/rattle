@@ -1,0 +1,33 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "echo": {
+   "echo": [
+    "OUTPUT",
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "lines",
+    "main",
+    "print"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`echo`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "one\n\ntwo words\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "one\n\ntwo words\n"
+ },
+ "source": "97a7b64adff12f149f3d2b194601c21b352dd035726dbb4ce2b0943b405727d9"
+}

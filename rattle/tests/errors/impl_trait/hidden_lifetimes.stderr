@@ -1,0 +1,117 @@
+error[short-lifetime]: a lifetime may not live long enough
+  --> hidden_lifetimes.rs:44:21
+   |
+44 |     plain(own).kept(|_| own)
+   |                     ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> hidden_lifetimes.rs:48:28
+   |
+48 |     plain(own).kept_inside(|_| own)
+   |                            ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> hidden_lifetimes.rs:52:5
+   |
+52 |     plain(own).kept_by(own, |_, own| own)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> hidden_lifetimes.rs:57:35
+   |
+57 |     let lasting = plain(own).kept(|_| own);
+   |                                   ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> hidden_lifetimes.rs:66:23
+   |
+66 |     of_type(own).kept(|_| own)
+   |                       ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> hidden_lifetimes.rs:79:20
+   |
+79 |     near(own).kept(|_| own)
+   |                    ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+  --> hidden_lifetimes.rs:87:36
+   |
+87 |     each(own).next().unwrap().kept(|_| own)
+   |                                    ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> hidden_lifetimes.rs:105:29
+    |
+105 |     finish(later(own)).kept(|_| own)
+    |                             ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> hidden_lifetimes.rs:121:26
+    |
+121 |     Maker.make(own).kept(|_| own)
+    |                          ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> hidden_lifetimes.rs:142:29
+    |
+142 |     lender().lend(own).kept(|_| own)
+    |                             ^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> hidden_lifetimes.rs:148:51
+    |
+148 |         println!("{}", bad_again(own, false).kept(|_| own));
+    |                                                   ^^^^^^^
+
+error[short-lifetime]: a generic type may not live long enough
+   --> hidden_lifetimes.rs:176:44
+    |
+176 |     first(0u8, own).boxed(first(own, 0u8), |_, it| Box::new(it))
+    |                                            ^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> hidden_lifetimes.rs:198:5
+    |
+198 |     picker(own).boxed(own, |it, own| Box::new(it.pick(own)))
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> hidden_lifetimes.rs:222:5
+    |
+222 |     turner(own).kept_box(own, |it, own| Box::new(it.turn(own)))
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> hidden_lifetimes.rs:246:1
+    |
+246 | fn bad_promise<'a>(own: &'a u64) -> impl for<'x> Read<'x, Out = &'x (impl Lasts + Copy + use<'a>)> {
+    | ^
+
+error[short-lived-value]: a value is dropped while it is borrowed
+   --> hidden_lifetimes.rs:272:5
+    |
+272 |     }
+    |     ^
+note: the borrow is at hidden_lifetimes.rs:267:20
+    |
+267 |         let held = &held;
+    |                    ^^^^^
+
+error[short-lived-value]: a value is dropped while it is borrowed
+   --> hidden_lifetimes.rs:303:5
+    |
+303 |     }
+    |     ^
+note: the borrow is at hidden_lifetimes.rs:302:21
+    |
+302 |         keeper.keep(&short);
+    |                     ^^^^^^
+
+error[short-lifetime]: a lifetime may not live long enough
+   --> hidden_lifetimes.rs:317:16
+    |
+317 |     let make = || async move { *own };
+    |                ^^^^^^^^^^^^^^^^^^^^^^
+
+found 18 errors

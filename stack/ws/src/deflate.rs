@@ -23,11 +23,9 @@
 //!
 //! RFC 7692 section 7.2 gives a compressed payload as a raw DEFLATE stream
 //! flushed with a sync flush, its trailing `00 00 ff ff` removed by the
-//! sender and appended back by the receiver. `compress` writes only complete
-//! streams, so the encoder uses the other form the RFC allows (section
-//! 7.2.3.4): a stream with its final block set, followed by one zero octet,
-//! which is the start of the empty block that the receiver's `00 00 ff ff`
-//! completes. `decompress` reads both forms. The size limit of a connection
+//! sender and appended back by the receiver. The encoder writes that form.
+//! `decompress` reads it, and also the other form the RFC allows (section
+//! 7.2.3.4): a stream with its final block set, followed by one zero octet. The size limit of a connection
 //! applies after decompression: a small compressed payload may expand to a
 //! message over the limit.
 //!
@@ -35,7 +33,7 @@
 //! frames (`decode`, `encode`). Those call into this module for the
 //! extension's part.
 
-use compress::{deflate, inflate};
+use compress::inflate;
 
 /// The extension token (RFC 7692 section 7.1).
 pub const NAME: &str = "permessage-deflate";
@@ -274,12 +272,11 @@ pub fn check_client(offered: &[&str], answer: &[&str]) -> Result<(), &'static st
 }
 
 /// Compresses a whole message payload. Each call is independent: the
-/// result is a complete DEFLATE stream with its final block set, then one
-/// zero octet (RFC 7692 section 7.2.3.4).
+/// result is a sync flush without its `00 00 ff ff` (RFC 7692 section
+/// 7.2.1), and no block of it is final, so a peer that keeps one inflater
+/// for the connection, as Node's client does, reads the next message too.
 pub fn compress(data: &[u8]) -> Vec<u8> {
-    let mut out = deflate(data);
-    out.push(0x00);
-    out
+    compress::deflate_sync(data)
 }
 
 /// Decompresses a whole message payload, refusing an output longer than

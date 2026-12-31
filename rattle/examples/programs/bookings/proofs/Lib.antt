@@ -1,0 +1,22 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front
+from Rattle.bookings.specs use Apart, Free, NoClash
+from Rattle.bookings.types use Booking
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌++◌, Some, ◌≡◌, ◌⊎◌, inl, inr
+from native.List use elements, get_elem?, length, length-append
+from std.Path use subst, sym
+
+-- A booking that is free of all the others can be added at the end.
+pub noclash-push : (xs : List Booking) (x : Booking) → NoClash xs → Free xs x → NoClash (xs ++ [ x ])
+noclash-push xs x clean free i j a b lt ga gb =
+  let inside : j < length xs + 1 = grind only (at_bound (xs ++ [ x ]) j gb, length-append xs [ x ]) in
+  let cases : (j < length xs) ⊎ (j ≡ length xs) = omega in
+  elim cases [
+    inl below ↦ clean i j a b lt (grind only (ga, at_front xs [ x ] i (omega))) (grind only (gb, at_front xs [ x ] j below))
+  | inr end ↦
+      let ga2 : get_elem? xs i ≡ Some a = grind only (ga, at_front xs [ x ] i (omega)) in
+      let bx : b ≡ x = grind only (gb, at_back xs [ x ] j 0 (omega)) in
+      subst (λ y. Apart a y) (sym bx) (free i a ga2) ]
+
+pub ruleset default_tactic = (auto, elements, noclash-push)

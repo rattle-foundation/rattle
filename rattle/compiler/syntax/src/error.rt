@@ -30,6 +30,10 @@ pub enum Error {
     UnendedItem,
     UnclosedComment,
     UnknownCharacter,
+    /// A `"` that nothing closes.
+    UnclosedString,
+    /// A `'` that starts no character and no lifetime, such as that of `''` or of `'ab'`.
+    UnclosedCharacter,
     /// A character that a file may not hold anywhere, like a lone carriage return.
     ForbiddenCharacter,
 
@@ -67,6 +71,9 @@ impl Error {
             (_, Reserved) => Feature::Keyword,
             (_, SlashStar) => return Error::UnclosedComment,
             (_, Unknown) if starts_with_letter(rest) => Feature::NonAsciiName,
+            // The lexer reads a quote as nothing only where no token can be made of it.
+            (_, Unknown) if opens_string(rest) => return Error::UnclosedString,
+            (_, Unknown) if opens_character(rest) => return Error::UnclosedCharacter,
             (_, Unknown) => return Error::UnknownCharacter,
 
             _ if self.takes_name() && found.is_contract_word() => {
@@ -114,6 +121,14 @@ impl Error {
                 | Error::ExpectedType
         )
     }
+}
+
+fn opens_string(rest: &[u8]) -> bool {
+    matches!(rest, [b'"', ..] | [b'b' | b'c', b'"', ..])
+}
+
+fn opens_character(rest: &[u8]) -> bool {
+    matches!(rest, [b'\'', ..] | [b'b', b'\'', ..])
 }
 
 fn ends_with_union(text: &[u8]) -> bool {

@@ -16,4 +16,6 @@ allowances = [
   ("disk::edited", calls_named [ "close", "fstat", "newfstatat", "openat", "read", "statx" ]),
   ("disk::impl-Files-for-Disk::read", calls_named [ "close", "fstat", "openat", "read" ]),
   ("disk::is_stream", calls_named [ "newfstatat", "statx" ]),
+  ("disk::read_up_to", calls_named [ "close", "openat", "read" ]),
+  ("disk::start_of", calls_named [ "close", "openat", "read" ]),
 ]

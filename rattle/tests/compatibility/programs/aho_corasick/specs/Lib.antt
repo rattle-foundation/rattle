@@ -1,0 +1,80 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Value-level AnTT specifications for Aho-Corasick Multi-Pattern Automaton
+-- (`aho_corasick v0.2.0`).
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, eqb, false, ltb, true, ◌&&◌, ◌≡◌
+from native.Bool use leb
+from std.Bool use ◌||◌
+
+-- 1. Valid automaton state ID (`num_states >= 1` and `state < num_states`).
+abbrev pub ac_valid_state_id_spec : ℕ → ℕ → Bool
+ac_valid_state_id_spec state num_states =
+  leb 1 num_states && ltb state num_states
+
+-- 2. Pack `(state_id, byte)` into flat DFA transition table index (`state <= 16777215`).
+abbrev pub ac_encode_transition_key_spec : ℕ → ℕ → Option ℕ
+ac_encode_transition_key_spec state byte =
+  cond (leb state 16777215 && leb byte 255)
+    (Some (state * 256 + byte))
+    None
+
+-- 3. Unpack flat DFA transition table index -> `(state_id, byte)`.
+abbrev pub ac_decode_transition_key_spec : ℕ → (ℕ × ℕ)
+ac_decode_transition_key_spec key =
+  (key / 256, key % 256)
+
+-- 4. Failure-link strict depth decrease (guarantees O(n) automaton termination).
+abbrev pub ac_failure_depth_decreasing_spec : ℕ → ℕ → Bool
+ac_failure_depth_decreasing_spec state_depth fail_depth =
+  leb 1 state_depth && ltb fail_depth state_depth
+
+-- 5. Root state failure invariant (root state 0 must fail to root state 0).
+abbrev pub ac_root_failure_invariant_spec : ℕ → ℕ → Bool
+ac_root_failure_invariant_spec state fail_target =
+  cond (eqb state 0) (eqb fail_target 0) true
+
+-- 6. Valid match span reconstruction `(end_pos - pat_len, end_pos)`.
+abbrev pub ac_match_span_valid_spec : ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+ac_match_span_valid_spec haystack_len end_pos pat_len =
+  cond (leb 1 pat_len && leb pat_len end_pos && leb end_pos haystack_len)
+    (Some (end_pos - pat_len, end_pos))
+    None
+
+-- 7. Leftmost-First match priority (`s1 < s2` or `s1 == s2 && pat_id_1 < pat_id_2`).
+abbrev pub ac_leftmost_first_better_spec : ℕ → ℕ → ℕ → ℕ → Bool
+ac_leftmost_first_better_spec s1 p1 s2 p2 =
+  ltb s1 s2 || (eqb s1 s2 && ltb p1 p2)
+
+-- 8. Leftmost-Longest match priority (`s1 < s2` or `s1 == s2 && end_1 > end_2`).
+abbrev pub ac_leftmost_longest_better_spec : ℕ → ℕ → ℕ → ℕ → Bool
+ac_leftmost_longest_better_spec s1 e1 s2 e2 =
+  ltb s1 s2 || (eqb s1 s2 && ltb e2 e1)
+
+-- 9. Next non-overlapping scan offset after match ending at `match_end`.
+abbrev pub ac_next_non_overlapping_pos_spec : ℕ → ℕ → Option ℕ
+ac_next_non_overlapping_pos_spec match_end haystack_len =
+  cond (leb match_end haystack_len) (Some match_end) None
+
+-- 10. Pattern length envelope update `(min_len, max_len, changed)`.
+abbrev pub ac_pattern_len_bounds_spec : ℕ → ℕ → ℕ → Option (ℕ × ℕ × Bool)
+ac_pattern_len_bounds_spec min_len max_len pat_len =
+  cond (leb 1 min_len && leb min_len max_len && leb 1 pat_len)
+    (cond (ltb pat_len min_len) (Some (pat_len, max_len, true))
+    (cond (ltb max_len pat_len) (Some (min_len, pat_len, true))
+      (Some (min_len, max_len, false))))
+    None
+
+-- 11. Checked flat DFA transition table size (`1 <= num_states <= 65536` -> `num_states * 256`).
+abbrev pub ac_dfa_table_entries_spec : ℕ → Option ℕ
+ac_dfa_table_entries_spec num_states =
+  cond (leb 1 num_states && leb num_states 65536)
+    (Some (num_states * 256))
+    None
+
+-- 12. ASCII case-insensitive byte folding (`'A'..'Z'` -> `'a'..'z'`).
+abbrev pub ac_ascii_fold_lower_spec : ℕ → ℕ
+ac_ascii_fold_lower_spec b =
+  cond (leb 65 b && leb b 90) (b + 32) b

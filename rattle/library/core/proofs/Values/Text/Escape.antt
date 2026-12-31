@@ -79,7 +79,3 @@ char-utf16-impl-Iterator-for-DecodeUtf16-I-next-returns-then-not-is_high _ it =
         | some c ↦ λ gives. grind only ((gives c).0 refl)
       ] it.from_u32.ensures.value in
     grind (it.ok_or.ensures.value ∙ by_case)
-
-pub third_party-unicode-marks-is_mark-overflow_add-code :
-    needs.third_party-unicode-marks-is_mark-overflow_add-code-goal
-third_party-unicode-marks-is_mark-overflow_add-code it = grind auto

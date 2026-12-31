@@ -3,16 +3,56 @@
 SHA-2 (256, 384, 512), HMAC with each of the three, SHA-1 and HMAC-SHA-1 (for one-time codes only), RSA and P-384 signature verification, HKDF, PBKDF2, ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM, X25519, ML-KEM-768, SHA-3 and SHAKE, ECDSA P-256,
 random bytes from the operating system and constant-time compare for Rattle.
 
+## A first message code
+
+A code that shows that a message came from somebody who has the key. With `cargo rattle` installed, take the source of `crypto`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/crypto
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use crypto::hmac::{hmac_sha256, HmacSha256};
+
+#[unconfined]
+fn main() {
+    let key = b"a shared secret";
+    let tag = hmac_sha256(key, b"the message it signs");
+    for message in [&b"the message it signs"[..], b"another message"] {
+        let mut mac = HmacSha256::new(key);
+        mac.update(message);
+        println!("{}", mac.verify(&tag)); // use `verify` for this, never `==`
+    }
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+true
+false
+```
+
 ## Read this first
 
-This is plain Rust, **tested**, and only these parts are **proved**: the Montgomery arithmetic under P-256 (see [The Montgomery arithmetic of P-256 is proved](#the-montgomery-arithmetic-of-p-256-is-proved)), SHA-256, SHA-384, SHA-512, then
+This is plain Rust, **tested**, and only these parts are **proved**: the Montgomery arithmetic under P-256 (see [The Montgomery arithmetic of P-256 is proved](#the-montgomery-arithmetic-of-p-256-is-proved)), the addition and doubling of its points, the loops of its scalar multiplications and the way to affine form (see [The point arithmetic of P-256 is proved](#the-point-arithmetic-of-p-256-is-proved)), SHA-256, SHA-384, SHA-512, then
 HMAC-SHA-256 on top of SHA-256, HKDF-SHA-256 and PBKDF2-HMAC-SHA-256 on top of that HMAC, the ChaCha20 cipher, Poly1305, the
-ChaCha20-Poly1305 AEAD with the constant-time compare that join the last two, and AES-128-GCM and AES-256-GCM (see [SHA-256 is proved](#sha-256-is-proved),
+ChaCha20-Poly1305 AEAD with the constant-time compare that join the last two, AES-128-GCM and AES-256-GCM, and X25519 (see [SHA-256 is proved](#sha-256-is-proved),
 [SHA-512 and SHA-384 are proved](#sha-512-and-sha-384-are-proved), [HMAC-SHA-256 is proved](#hmac-sha-256-is-proved),
 [HKDF-SHA-256 is proved](#hkdf-sha-256-is-proved), [PBKDF2-HMAC-SHA-256 is proved](#pbkdf2-hmac-sha-256-is-proved),
-[ChaCha20 is proved](#chacha20-is-proved), [Poly1305 is proved](#poly1305-is-proved) and
+[ChaCha20 is proved](#chacha20-is-proved), [Poly1305 is proved](#poly1305-is-proved), [X25519 is proved](#x25519-is-proved) and
 [ChaCha20-Poly1305 is proved](#chacha20-poly1305-is-proved), whose last points are about AES-GCM), and, in `stack/tls`, the key
-schedule of TLS 1.3 and the sealing and opening of a record with ChaCha20-Poly1305 (see
+schedule of TLS 1.3 and the sealing and opening of a record with ChaCha20-Poly1305 and AES-128-GCM (see
 [The TLS 1.3 key schedule is proved](#the-tls-13-key-schedule-is-proved)). Each section says what the contracts promise, and
 then what they leave out. That these functions end and never panic is tested too: with `panic!()` as the
 body of each one written there, the proof refuses all but the `Display` of the AEAD's `Error` (`stack/proof_controls.py
@@ -42,6 +82,10 @@ which reads every byte whatever the first difference is, while `==` stops at
 the first one and the time it takes then says how many bytes of a forged tag
 were right. `verify` also wants all 32 bytes of the tag; a shorter one is
 refused rather than cut to fit.
+
+## With cargo rattle
+
+Every contract that this page calls proved is proved **with Bazel only**. `cargo rattle prove` of a program that uses `crypto` checks none of them: the program builds the `.rs` files, which carry no contracts, and the specs and proofs here are about crates that only Bazel builds. It proves of this package's code only that it has no undefined behavior, and says so beside `Proved`. In this folder itself `cargo rattle prove` refuses, since it checks all of your own package or says no: the specs name crates that `Rattle.json` does not list, and some tests read files outside `src/`.
 
 ## SHA-256 is proved
 
@@ -420,6 +464,47 @@ time, and trusts both compilers):
   calls it where 2.8 says is the proof of the AEAD.
 - **One key, one message** is the caller's rule; nothing here can check it. The one-time key is not wiped.
 
+## X25519 is proved
+
+Rattle proves that `x25519(k, u)` is the function X25519 of RFC 7748, section 5, for every scalar and every
+u-coordinate of 32 bytes. It is a crate of its own, `x25519/`, which uses only Rattle's `std`:
+
+- `x25519/specs/Lib.antt`: section 5 in AnTT, over natural numbers with no bound, with the names of the RFC's
+  pseudo-code: the clamped scalar, the top bit of `u` dropped, the field operations mod p = 2^255 - 19, the swap,
+  the 255 turns of the ladder, x_2 * z_2^(p-2) and the encoding. It is meant to be read beside the RFC.
+  `x25519/specs/Vectors.antt` computes the test vectors of section 5.2 (the two single cases and one iteration) and
+  of section 6.1 from it, or the specification does not check.
+- `x25519/src/x25519.rt`: the code of `src/x25519.rs` (its constants, the field functions, the ladder and
+  `x25519`), with contracts. `src/x25519.rs` has the same text without the contracts between its marks
+  `BEGIN x25519/src/x25519.rt` and `END x25519/src/x25519.rt`, and its test `x25519::proved` fails if the two
+  differ by anything but the contracts and the header. Change both together.
+- `x25519/proofs/`: the proofs of the contracts.
+
+| Function (all private) | What Rattle proves |
+|---|---|
+| `from_bytes(b)` | The value of the limbs is the bytes, read little-endian, mod 2^255 |
+| `add`, `sub`, `mul`, `square`, `mul_small` | The result is the sum, difference, product, square or small multiple mod p, and its limbs are small enough for the next operation |
+| `invert(z)` | The result is z^(p-2) mod p |
+| `freeze`, `to_bytes` | The one number below p with the same value mod p, and its 32 bytes, little-endian |
+| `cswap(bit, a, b)` | `(a, b)` for bit 0 and `(b, a)` for bit 1 |
+| `ladder_step` | The new x_2, z_2, x_3, z_3 are those of the RFC's loop body |
+| `x25519(k, u)` | `result ≡ specs.x25519 k u` |
+
+All of them are `#[total]`: they end and never panic, and no sum or product overflows.
+
+Check the proof with:
+
+    cd stack/crypto && bazel build //:x25519
+
+What the proof does not say, beyond what the SHA-256 proof leaves out:
+
+- **Nothing about the curve.** RFC 7748 defines X25519 by the ladder, and the specification follows it. That the
+  ladder computes a scalar multiple of a point on Curve25519, and so that both sides of a key exchange get the
+  same secret, is not proved.
+- **Nothing about time.** The source has no branch and no index that depends on a secret; no proof says so, and
+  none says what the compiler makes of it.
+- **`public_key`, `shared_secret` and the zero check** are outside the marks: tested, not proved.
+
 ## ChaCha20-Poly1305 is proved
 
 Rattle proves that `seal`, `open` and their `_in_place` variants compute the AEAD of RFC 8439, section 2.8, over
@@ -445,8 +530,8 @@ It is a crate of its own, `aead/`, with two modules, `ct` and `aead`. It uses th
 | `ct::eq(a, b)` | `true` exactly when `a` and `b` are the same list |
 | `poly1305_key(key, nonce)` | The first 32 bytes of `specs.block key 0 nonce` |
 | `tag(key, nonce, aad, ciphertext)` (private) | `specs.mac key nonce aad ciphertext`: Poly1305 of the string of 2.8 under the one-time key, for any lengths |
-| `seal_in_place(key, nonce, aad, buf)` | Above 2^38 − 64 bytes, an error and `buf` as it was. Otherwise `Ok`, and `buf` is `specs.sealed key nonce aad buf.old`: the ciphertext and then the tag |
-| `seal(key, nonce, aad, plaintext)` | The same, as a new vector |
+| `seal_in_place(key, nonce, aad, buf)` | Above 2^38 − 64 bytes, `TooLong` and `buf` as it was. Otherwise `Ok`, and `buf` is `specs.sealed key nonce aad buf.old`: the ciphertext and then the tag |
+| `seal(key, nonce, aad, plaintext)` | Above 2^38 − 64 bytes, `TooLong`. Otherwise the ciphertext and tag in a new vector |
 | `open_in_place(key, nonce, aad, buf)` | Fewer than 16 bytes, or a text above the limit, or a tag that is not `specs.mac` of the ciphertext: an error and `buf` as it was. Otherwise `Ok`, and `buf` is the plaintext, `specs.crypt` of the ciphertext |
 | `open(key, nonce, aad, sealed)` | The same, as a new vector |
 
@@ -469,19 +554,19 @@ What the proof does not say, beyond what the SHA-256, ChaCha20 and Poly1305 proo
 - **Block counter 0 is the key's.** `seal` starts the data at block 1, as 2.8 says, and the limit of 2^38 − 64
   bytes is what keeps the last block within `u32`; both are in the contracts.
 - **`Error`'s `Display` and `Error`** have no contract: tested, not proved.
-- **AES-GCM** has its specification in `gcm/specs/Lib.antt`, FIPS 197 and SP 800-38D, which computes the published examples (`bazel build //:gcm`). Of the code, `reverse_bits`, `clmul_low`, `clmul`, `mul`, `load`, `store`, `GHash::new`, `GHash::update_block`, `GHash::update_padded`, `GHash::finish` and `ghash_of` of `ghash.rs` and `counter_block`, `counter_blocks`, `Gcm::new`, `Gcm::duplicate`, `Gcm::apply_keystream`, `Gcm::tag`, `Gcm::check_lengths`, `Gcm::seal_in_place` and `Gcm::open_in_place` of `gcm.rs` are proved against it. `Gcm::duplicate` promises a copy with the same key and the same `H`. `Gcm::clone` calls it and has no contract of its own, nor has `clone` of `Aes128Gcm` and `Aes256Gcm`: no theorem says that a clone has the key of the original, and no test looks at it. The text of each is one call. `ghash_of` is what `gcm.rs` calls for the tag (new, the additional data, the ciphertext, `finish`), and its result is `specs.ghash` of the key, the additional data and the ciphertext, for lengths below 2^61. `apply_keystream` XORs the stream into the data: for any data up to `MAX_PLAINTEXT` bytes the result is `specs.gctr` of the key, the nonce, the counter 2 and the data. Within that limit no block of the data gets a counter of 2^32 or more. `tag` is `specs.gcm_tag` of the key, the nonce, the additional data and the ciphertext, for lengths below 2^61, where `H` is the encryption of the zero block: a `Gcm` keeps that as its type invariant (`Gcm::new` makes it and nothing changes it), so `tag` and the two methods below do not need it as a premise. `seal_in_place` leaves `specs.gcm_seal` (`ciphertext || tag`) in the buffer, and gives an error with the buffer unchanged for a message above `specs.max_plaintext` (2^36 - 32 bytes) or additional data above `specs.max_aad` (2^61 - 1 bytes). The code of `open_in_place` compares the tag before it decrypts anything. What its contract says is this: when the sealed message does not open (`specs.gcm_open` is `None`) it gives an error and the buffer is exactly as it was, and when it opens and is within the limits the buffer holds the plaintext. Above a limit the message is refused whatever its tag is, and the buffer is unchanged too. These two methods are `pub(crate)`. `new`, `seal`, `open`, `seal_in_place` and `open_in_place` of `Aes128Gcm` and `Aes256Gcm` (the crate `aesgcm`, `bazel build //:aesgcm`) call them and are proved too: each promises what `Gcm` promises, with the key of the value, and in the words of `aead` where the promise is the same (`refused`, `sealed`, `short`, `opened`); `open` and `open_in_place` give an error and leave the buffer as it was when the string is shorter than the tag, when the tag is wrong, or when a limit is passed. The model of each type is its key, `new` says that the model of the result is the key it was given (so a swap of `new_128` and `new_256` fails the proof), and the type invariant says that the key has 16 (32) bytes. So AES-GCM is proved, from the cipher to the public functions of `Aes128Gcm` and `Aes256Gcm` (the next paragraph). The public `Aes128Gcm` and `Aes256Gcm` are proved in the same way, but TLS's use of them (`GcmSealer`, `GcmOpener`, the key update and the limit of records per key) is tested only. Of the functions of `ghash.rs` and `gcm.rs` named above, all but `Gcm::duplicate` and `Gcm::open_in_place` are also `#[total]` (the public functions of `Aes128Gcm` and `Aes256Gcm` are not): for every input that meets their `requires`, they end and do not panic (no out-of-range index, no overflow), as long as the methods of `BlockCipher` end and do not panic, which `impl BlockCipher for Aes` has not been shown to do yet. `Gcm::open_in_place` is not `#[total]` because `ct::eq` of the crate `aead` is not. A contract alone says only what a function that returns has done. Nothing here is proved about constant time.
+- **AES-GCM** has its specification in `gcm/specs/Lib.antt`, FIPS 197 and SP 800-38D, which computes the published examples (`bazel build //:gcm`). Of the code, `reverse_bits`, `clmul_low`, `clmul`, `mul`, `load`, `store`, `GHash::new`, `GHash::update_block`, `GHash::update_padded`, `GHash::finish` and `ghash_of` of `ghash.rs` and `counter_block`, `counter_blocks`, `Gcm::new`, `Gcm::duplicate`, `Gcm::apply_keystream`, `Gcm::tag`, `Gcm::check_lengths`, `Gcm::seal_in_place` and `Gcm::open_in_place` of `gcm.rs` are proved against it. `Gcm::duplicate` promises a copy with the same key and the same `H`. `Gcm::clone` calls it and has no contract of its own, nor has `clone` of `Aes128Gcm` and `Aes256Gcm`: no theorem says that a clone has the key of the original, and no test looks at it. The text of each is one call. `ghash_of` is what `gcm.rs` calls for the tag (new, the additional data, the ciphertext, `finish`), and its result is `specs.ghash` of the key, the additional data and the ciphertext, for lengths below 2^61. `apply_keystream` XORs the stream into the data: for any data up to `MAX_PLAINTEXT` bytes the result is `specs.gctr` of the key, the nonce, the counter 2 and the data. Within that limit no block of the data gets a counter of 2^32 or more. `tag` is `specs.gcm_tag` of the key, the nonce, the additional data and the ciphertext, for lengths below 2^61, where `H` is the encryption of the zero block: a `Gcm` keeps that as its type invariant (`Gcm::new` makes it and nothing changes it), so `tag` and the two methods below do not need it as a premise. `seal_in_place` leaves `specs.gcm_seal` (`ciphertext || tag`) in the buffer, and gives an error with the buffer unchanged for a message above `specs.max_plaintext` (2^36 - 32 bytes) or additional data above `specs.max_aad` (2^61 - 1 bytes). The code of `open_in_place` compares the tag before it decrypts anything. What its contract says is this: when the sealed message does not open (`specs.gcm_open` is `None`) it gives an error and the buffer is exactly as it was, and when it opens and is within the limits the buffer holds the plaintext. Above a limit the message is refused whatever its tag is, and the buffer is unchanged too. These two methods are `pub(crate)`. `new`, `seal`, `open`, `seal_in_place` and `open_in_place` of `Aes128Gcm` and `Aes256Gcm` (the crate `aesgcm`, `bazel build //:aesgcm`) call them and are proved too: each promises what `Gcm` promises, with the key of the value, and in the words of `aead` where the promise is the same (`refused`, `sealed`, `short`, `opened`); `open` and `open_in_place` give an error and leave the buffer as it was when the string is shorter than the tag, when the tag is wrong, or when a limit is passed. The model of each type is its key, `new` says that the model of the result is the key it was given (so a swap of `new_128` and `new_256` fails the proof), and the type invariant says that the key has 16 (32) bytes. So AES-GCM is proved, from the cipher to the public functions of `Aes128Gcm` and `Aes256Gcm` (the next paragraph). The public `Aes128Gcm` and `Aes256Gcm` are proved in the same way, and so is what `GcmSealer` and `GcmOpener` of TLS do with `Aes128Gcm` (see [the record section](#the-nonce-and-the-header-of-each-record)); the key update is tested only. The functions of `ghash.rs` and `gcm.rs` named above are also `#[total]`, and so are the public functions of `Aes128Gcm` and `Aes256Gcm`: for every input that meets their `requires`, they end and do not panic (no out-of-range index, no overflow), as long as the methods of `BlockCipher` do, which is proved for `Aes` (below). A contract alone says only what a function that returns has done. Nothing here is proved about constant time.
   `gcm.rs` takes its block cipher through the trait `BlockCipher`, whose contract is FIPS 197 (`specs.aes_encrypt`), and what is proved of `Gcm` is proved for any type that keeps that contract. `impl BlockCipher for Aes` is proved. In simple words: AnTT has checked that, for every key of 16 or 32 bytes made by `Aes::new_128` or `Aes::new_256` and for every block, the code computes the encryption of FIPS 197 (as `gcm/specs/Lib.antt` writes it, which gives the published examples). `Aes::encrypt_block` and `Aes::encrypt_blocks` give `specs.aes_encrypt` and `specs.ecb` of the key of the `Aes`. An `Aes` has a type invariant: its 15 round keys are those of one key, in all 4 block slots, and its model is that key. `Aes::new` makes it from the key schedule, which is proved against FIPS 197 section 5.2, and nothing changes it. All of `aes/src/aes.rt` is proved this way: the bit-sliced S-box, ShiftRows, MixColumns, AddRoundKey, the transposition to and from the planes, the round loop, `expand_key` with `sub_word`, `rcon` and the schedule, `Aes::new`, `encrypt_blocks` and `encrypt_block`. AES here is written without tables and without AES instructions, and every machine runs the same portable code. "Proved" means: if the code returns, it has computed this. It does not mean that it cannot fail.
 
   What stands beside that sentence:
   - **No panic and no endless loop, from the block cipher up to `seal` and `open`.** Every function of `aes.rs` that has a contract, the three methods of `impl BlockCipher for Aes`, and `new`, `seal`, `open`, `seal_in_place` and `open_in_place` of `Aes128Gcm` and `Aes256Gcm` are `#[total]`: for an input that meets its `requires`, each ends and does not panic (no index out of range, no overflow, no shift by 64 or more). The public ones have no `requires`. The `#[total]` of `Gcm` rests on the methods of `BlockCipher` being so too, and for `Aes` that is proved. Allocation (`Vec`) can still fail, and what the two `clone` copy has no contract, only that they end and never panic.
   - **Nothing is proved or measured about time or cache behavior.** Constant time is a property of the source text, and nothing shows that rustc and LLVM keep it.
-  - **TLS's use of `Aes128Gcm` is tested, not proved.** Nor is the key a caller passes, or that the nonce is never used twice.
+  - **What a caller does with the public functions is the caller's.** That the key is the right one and that no nonce is used twice is not said by their contracts. For the records of TLS see [the record section](#the-nonce-and-the-header-of-each-record).
   - **What the proof rests on.** The proof is about the Rattle text; the Rust text that rustc builds is tied to it by a test that compares lines. Neither rustc, nor the Rattle compiler, nor the AnTT kernel is verified. The specification is read against the standard by people.
   - **Keys are not wiped from memory** (`Clone` and `duplicate` copy the expanded key), and there has been **no outside review**.
   - **`Gcm` has to stay private.** `BlockCipher` is `pub` so that the `aes` crate can implement it. The theorems of `Gcm` hold for any type that keeps the contract of the trait, and nothing stops another crate from writing a type that does not; that cannot reach `Gcm` only because `Gcm` and its methods are `pub(crate)` in `gcm.rs` (they are `pub` in the Rattle text, for the crate `aesgcm`, and the test that compares the two texts reads `pub(crate)` as `pub`) and `Aes128Gcm` and `Aes256Gcm` hold it in a private field.
 
   It is also slow, about a tenth of ChaCha20-Poly1305 ([Speed](#speed-1) has the numbers). That is the price of constant time without the processor's own AES instructions.
-- **What has no crate with a `BUILD.bazel` of its own** (X25519, RSA, the curves, SHA-1) is not proved. The TLS 1.3 key schedule and record layer are, in the next section.
+- **What has no crate with a `BUILD.bazel` of its own** (RSA, the curves, SHA-1) is not proved. The TLS 1.3 key schedule and record layer are, in the next section.
 
 ## The TLS 1.3 key schedule is proved
 
@@ -514,6 +599,7 @@ this folder, since a package's `specs/` and `proofs/` belong to its one crate an
 | `HandshakeSecret::into_main()` | `specs.main_secret handshake` |
 | `MainSecret::client_traffic(hash)`, `server_traffic(hash)` | `specs.client_application_traffic_secret_0`, `specs.server_application_traffic_secret_0` |
 | `TrafficSecret::keys()` | key `specs.write_key 32 secret`, IV `specs.write_iv secret` |
+| `TrafficSecret::aes_128_keys()` (private to the crate) | key `specs.write_key 16 secret`, IV `specs.write_iv secret` |
 | `TrafficSecret::finished_key()` | `specs.finished_key secret` |
 | `TrafficSecret::next()` | `specs.next_traffic_secret secret` |
 
@@ -528,8 +614,8 @@ What the proof does not say, beyond what the HKDF proof leaves out:
   inputs. The types make a wrong order of calls hard to write; no theorem says it.
 - **The transcript hash** (`Transcript`), **X25519 and P-256**, **certificates**, **`FinishedKey::verify_data` and
   `verify`**, and the rest of the handshake are not proved.
-- **Only `TLS_CHACHA20_POLY1305_SHA256`**: the key is 32 bytes. `specs.write_key` takes the key length, so the
-  other SHA-256 suite (AES-128-GCM, 16 bytes) is the same formula, but the code does not have it.
+- **Only the two suites with SHA-256**, `TLS_CHACHA20_POLY1305_SHA256` and `TLS_AES_128_GCM_SHA256`: there is no
+  schedule over SHA-384.
 - **Two private functions can panic**, and their contracts say when: `expand` and `derive_secret` for a label or a
   length that HKDF refuses, where `expand` calls `expect`. No call here has one: every other function of this
   section ends and never panics (`#[total]`).
@@ -539,7 +625,7 @@ What the proof does not say, beyond what the HKDF proof leaves out:
 
 `stack/tls/src/record.rs` seals and opens the records. Rattle proves the part of it where a mistake is silent: which
 nonce a record gets, and that the counter that makes it goes up by one with each record and never wraps, for as long as a
-`Sealer` or `Opener` keeps its key. The text between the marks
+`Sealer`, `Opener`, `GcmSealer` or `GcmOpener` keeps its key. The text between the marks
 `BEGIN tls/src/record.rt` and `END tls/src/record.rt` is tied by `proved::text_is_that_of_record_rt` as above, and
 `plaintext.rs` has the marks of `tls/src/plaintext.rt` (the constants and `ContentType`, whose two conversions have contracts).
 
@@ -551,11 +637,15 @@ nonce a record gets, and that the counter that makes it goes up by one with each
 | `Sealer::new`, `Opener::new` | The key and IV of `specs.write_key`, `specs.write_iv` of the secret, and the counter at `Some 0`: a new key starts at 0 |
 | `Sealer::seal_into` | With the counter at `None`: `Err(SequenceExhausted)`, the buffer as it was, nothing encrypted. With the counter at `Some n` and a body that fits: the record is `specs.header ++ specs.sealed key (specs.nonce iv n) header plaintext`, and the counter after it is `After n`; key and IV are unchanged |
 | `Opener::open_body` | With the counter at `None`: `Err(SequenceExhausted)` before the tag is looked at. A tag that is wrong for `specs.nonce iv n` and the header, or a body that is too short or too long: `Err(BadRecordMac)`, and the counter is as it was. A tag that is right: the plaintext of `specs.crypt`, and the counter after it is `After n` |
-| `Sealer::seal` | A change-cipher-spec type: `Err(NotProtectable)`, nothing changed. Otherwise, for a content of a type whose byte is `t` (21, 22 or 23; 23 if the content is empty) and `length content + 1 + padding <= 16385`: with the counter at `Some n`, the record is `specs.seal_record key iv [3, 3] n (specs.inner content t padding)`, that is the header, then the AEAD of the inner plaintext of 5.4 (content, type byte, `padding` zero bytes); with the counter at `None`: `Err(SequenceExhausted)`. Key and IV are unchanged. A content that makes the inner plaintext longer than 16385 bytes gives an error, a handshake or an alert without content `Err(EmptyContent)`, and both leave the key, the IV and the counter as they were |
-| `Opener::open_one`, `Opener::open` | Taken from a whole record, five header bytes and exactly the length they say, then `open_body`, then the removal of the padding. **Round trip:** for a record that is `specs.seal_record key iv [a, b] n (specs.inner c t p)` with a counter at `Some n` and `c`, `t`, `p` that fit a record, `open` returns `Ok` with that content `c` and that padding `p` and the content type of `t`, the counter is `After n`, key and IV are unchanged, `failed` is still false. **Only what sealing makes:** for every `Ok o` that `open` returns with the counter at `Some n` and with the type alert, handshake or application data, the record is `specs.seal_record key iv [version bytes of the record] n (specs.inner o.content t' o.padding)` with `t'` the byte of `o.content_type`, so it is byte for byte the record that sealing `o` with this key and this number gives. That nobody but the holder of the key could make it is not proved (see below), of what the type is, `open` promises that it is never the fourth, change-cipher-spec. With the counter at `None` no clause of `open` or `open_one` says that the result is an error (that is said of `open_body`, which they call). **Within the limits of the RFC:** content, type byte and padding together have at most `16385` bytes, and only application data can be empty (5.1, 5.4). An `Opener` whose `failed` is set answers `Closed` and changes nothing, and every error sets `failed` |
+| `Sealer::seal` | A change-cipher-spec type: `Err(NotProtectable)`, nothing changed. Otherwise, for a content of a type whose byte is `t` (21, 22 or 23; 23 if the content is empty) and `length content + 1 + padding <= 16385`: with the counter at `Some n`, the record is `specs.seal_record key iv [3, 3] n (specs.inner content t padding)`, that is the header, then the AEAD of the inner plaintext of 5.4 (content, type byte, `padding` zero bytes); with the counter at `None`: `Err(SequenceExhausted)`. Key and IV are unchanged. A handshake or an alert without content gives `Err(EmptyContent)`, whatever the padding; else an inner plaintext longer than 16385 bytes gives `Err(TooLong)`. Both leave the key, the IV and the counter as they were |
+| `Opener::open_one`, `Opener::open` | Taken from a whole record, five header bytes and exactly the length they say, then `open_body`, then the removal of the padding. **Round trip:** for a record that is `specs.seal_record key iv [a, b] n (specs.inner c t p)` with a counter at `Some n` and `c`, `t`, `p` that fit a record, `open` returns `Ok` with that content `c` and that padding `p` and the content type of `t`, the counter is `After n`, key and IV are unchanged, `failed` is still false. **Only what sealing makes:** for every `Ok o` that `open` returns with the counter at `Some n` and with the type alert, handshake or application data, the record is `specs.seal_record key iv [version bytes of the record] n (specs.inner o.content t' o.padding)` with `t'` the byte of `o.content_type`, so it is byte for byte the record that sealing `o` with this key and this number gives. That nobody but the holder of the key could make it is not proved (see below), of what the type is, `open` promises that it is never the fourth, change-cipher-spec. **Errors by name:** a record of under 5 bytes, or whose length field is not the number of bytes that follow, is `Err(Malformed)`; else an outer type other than 23 is `Err(NotProtected)`; else more than 16640 bytes after the header are `Err(RecordOverflow)`; else with the counter at `None` it is `Err(SequenceExhausted)`; and with `Some n` and fewer than 16 bytes after the header it is `Err(BadRecordMac)`, with the counter as it was. Which error a wrong tag on a longer record gives is said of `open_body`, which they call. **Within the limits of the RFC:** content, type byte and padding together have at most `16385` bytes, and only application data can be empty (5.1, 5.4). An `Opener` whose `failed` is set answers `Closed` and changes nothing, and every error sets `failed` |
 | `split_inner` | The inner plaintext `specs.inner c t p` (of at most 16385 bytes, with a type byte of 21, 22 or 23, and `c` not empty unless the type is 23) is taken apart into content `c`, padding `p` and type; for a result `Ok o` with one of these three types, the inner plaintext was `specs.inner o.content t o.padding`. The scan for the last nonzero byte (`last_nonzero`) has a loop invariant |
 | `inner_plaintext` | For at most 16385 bytes in all, which it requires: the vector is `specs.inner content type padding` |
 | `ContentType::from_u8`, `to_u8` | 20 to 23 are the four types, anything else is `None` |
+| `GcmSealer::new`, `GcmOpener::new` | `TLS_AES_128_GCM_SHA256`: the key and IV of `specs.write_key 16`, `specs.write_iv` of the secret, and the counter at `Some 0` |
+| `GcmSealer::seal` | The refusals of `Sealer::seal`, with key, IV and counter as they were. With the counter at `Some n`, `n < 2^24`, and a content that fits: the record is `specs.seal_record_aes128_gcm key iv [3, 3] n (specs.inner content t padding)`, the header and then AES-128-GCM of SP 800-38D (`//gcm`'s specification) of the inner plaintext with the header as additional data, and the counter after it is `After n`. **The limit:** with `n >= 2^24` it is `Err(SequenceExhausted)` and nothing changes. With the counter at `None`: `Err(SequenceExhausted)` |
+| `GcmOpener::open_body` (private) | With the counter at `None`: `Err(SequenceExhausted)`. With the counter at `Some n`: if `specs.gcm_open` of SP 800-38D under the nonce of `n` and the header gives nothing (a wrong tag, or fewer than 16 bytes), `Err(BadRecordMac)` and the counter is as it was; if it gives `p` (and the header and body are within the limits of GCM), the result is `p` and the counter is `After n`; and every `Ok p` is what `specs.gcm_open` gives |
+| `GcmOpener::open_one`, `GcmOpener::open` | As for `Opener`, with `specs.seal_record_aes128_gcm`: the round trip, only what sealing makes, the limits of the RFC, every error sets `failed`, a failed opener answers `Closed`. There is no limit of 2^24 records on opening |
 | `Sealer::rekey`, `Opener::rekey` | After a key update (RFC 9846, 7.2) the sealer or opener is replaced whole: the key and IV are those of `specs.write_key`, `specs.write_iv` of `specs.next_traffic_secret secret`, the counter is `Some 0` (and an opener has not failed). The contract says nothing of `self.old`, so no byte of the old key, counter or failure flag survives in the object, and the old key is not used again through it. `RecordLayer` and `client.rs` do not call `rekey` yet: `set_write_keys(&secret.next())` is the same two steps, unproved |
 
 **What the opener needs of the AEAD, and where it is proved.** The round trip and "only what sealing makes" use three
@@ -566,32 +656,34 @@ and that encrypting twice with one key, counter and nonce gives the message back
 the proof writes `encrypt` as the message xored with the key stream, and the xor is its own inverse),
 `poly1305/specs` that a tag is 16 bytes, and `aead/specs` states the three about `crypt` and `mac`
 (`crypt_involutive`, `crypt_length`, `mac_length`). So the contracts `roundtrip` and `accepted` of `open_one` and `open`
-have no premise. `specs.AeadAssumption` in `tls/specs` is the same three facts as a type: for another AEAD, AES-GCM for
-one, a theorem would take it as a premise, and nobody has proved those facts for AES-GCM here.
+have no premise. `specs.AeadAssumption` in `tls/specs` is the same three facts as a type.
+
+The contracts of `GcmOpener` have no premise either. `tls/proofs/Gcm.antt` proves from the specification of AES and GCM
+(`gcm/specs`) that under a 16-byte key counter mode applied twice gives the input back and keeps the length, that a tag
+is 16 bytes, that what is sealed opens (`open_sealed`), and that only what sealing makes opens (`only_sealed`). That the
+key has 16 bytes is the type invariant of `GcmSealer` and `GcmOpener`, which `new` establishes.
 
 `tls/proofs/Facts.antt` proves, about the specification, that the padded sequence number tells the number
 (`padded_inj`), that two different 64-bit numbers give two different nonces under one IV (`nonce_distinct`), that after
 a record that used `n` and left the counter at `Some k` every later number `m >= k` has a nonce that is not that of `n`
 (`never_again`), and that a counter at `None` means that `n + 1 = 2^64` (`after_none`): the counter stops, it does not
 wrap. Read together with the contracts above (each record uses the number in `next` and stores `After n`), this means that
-no two records of one `Sealer` get the same nonce while it keeps its key, up to the limit where the code stops with an
+no two records of one `Sealer` (or `GcmSealer`, whose contracts use the counter in the same way) get the same nonce while it keeps its key, up to the limit where the code stops with an
 error. That step from one call to a whole connection is this reading, not a theorem. Two `Sealer`s made from the same
 secret both start at 0 and would use the same nonces: that only one is made for each secret is the caller's part.
 
 What the record proof does not say:
 
-- **AES-128-GCM** (`TLS_AES_128_GCM_SHA256`, added by [pull request 84](https://github.com/rattle-foundation/rattle/pull/84)) is beside the proved text, not in it: `GcmSealer` and
-  `GcmOpener` in `stack/tls/src/record.rs` repeat the checks of `seal` and `open` around `crypto::gcm`, whose public
-  functions are proved now (the crate `aesgcm`) while these two are not, and use the proved `nonce`, `header`, `after`, `inner_plaintext` and `split_inner`.
-  `SuiteSealer` and `SuiteOpener` choose between the two. AES and the public functions of `crypto::gcm` are proved now. When these two have a contract too, the GCM halves move into
-  `record.rt` and `specs.AeadAssumption` is the premise to start from. The AES-GCM limit of 2^24 records per key and
-  the key update before it are tested, not proved.
+- **The 2^24 records of one AES-GCM key, across a key update.** That one `GcmSealer` seals no record with a number
+  of 2^24 or more is proved (above). That `client.rs` and `connection.rs` change the key in time (`records_left`, which
+  has no contract, and the `KeyUpdate`) is tested only, and so is `SuiteSealer` and `SuiteOpener`, which choose between
+  the two suites.
 - **Secrecy and unforgeability.** That a record is secret, or cannot be forged, is a property of the cipher that no
-  proof here says: what is proved is that `open` hands out only what `seal_record` makes, by the tag check that
-  `open_body` does. For **AES-GCM** the three facts above are not stated yet, and would be a premise.
-- **`TlsStream` and `RecordLayer`** (which choose the version bytes, read from a socket, and hold a `Sealer` and an
-  `Opener`) are plain Rust and not in the proved text.
-- **A new key is a new `Sealer` or `Opener`.** That a key update makes one, with the keys of `TrafficSecret::next`,
+  proof here says: what is proved is that `open` hands out only what `seal_record` (for AES-128-GCM
+  `seal_record_aes128_gcm`) makes, by the tag check.
+- **`TlsStream` and `RecordLayer`** (which choose the version bytes, read from a socket, and hold a `SuiteSealer` and a
+  `SuiteOpener`) are plain Rust and not in the proved text.
+- **A new key is a new sealer or opener.** That a key update makes one, with the keys of `TrafficSecret::next`,
   and that nothing keeps using the old one, is the state machine's. The proof says that every new one starts at 0
   and that no counter of one object goes down.
 - **The handshake's order, X25519, ML-KEM and P-256, how the two secrets of the hybrid are joined, certificates, the transcript hash, the `Finished` check,** and that the
@@ -602,17 +694,20 @@ Every function of the record text that has a contract ends and never panics (`#[
 ## The Montgomery arithmetic of P-256 is proved
 
 Rattle proves the arithmetic under the P-256 field and the group order: the Montgomery product, the sum, the
-difference and the final subtraction on four 64-bit limbs, for a modulus `m` of 256 bits. It is
+difference and the final subtraction on four 64-bit limbs, the constants of a modulus, the ways into and out of
+Montgomery form and the power, for every odd modulus `m` with `2^255 < m < 2^256 − 2^192`. It is
 a crate of its own, `mont/`, which uses only Rattle's `std`:
 
 - `mont/specs/Lib.antt`: `value` is the number that four limbs write, `l0 + l1·2^64 + l2·2^128 + l3·2^192`, and
   `value5` the number of five limbs, with the fifth one at `2^256`.
 - `mont/src/mont.rt`: the code of `src/mont.rs` (`mac`, `adc`, `sbb`, `add_raw`, `sub_raw`, `mask`, `select`,
-  `final_subtract`, `add`, `sub`, `round` and `mul`), with contracts. Every function is `#[total]`: it never
-  stops, whatever it is given. `src/mont.rs` has the same text without the contracts between its marks `BEGIN
+  `final_subtract`, `add`, `sub`, `round`, `mul`, `zero_mask`, `from_be_bytes`, `lt`, `is_zero_mask`,
+  `to_be_bytes` and `Modulus`), with contracts. Every function is `#[total]`: it ends and does
+  not panic for whatever meets its `requires`. Outside them `Modulus::new` stops on an `assert!` and `Modulus::mul`
+  has a `debug_assert!`. `src/mont.rs` has the same text without the contracts between its marks `BEGIN
   mont/src/mont.rt` and `END mont/src/mont.rt`, and its test `mont::tests::text_is_that_of_mont_rt` fails if the
   two differ by anything but the contracts and the header. `Modulus::mul`, `add` and `sub` call these functions.
-  Change both together.
+  Change both together. `Modulus::sub` and `neg` are for the tests only and stand outside the marks.
 - `mont/proofs/`: the proofs of the contracts.
 
 | Function | What Rattle proves |
@@ -622,12 +717,17 @@ a crate of its own, `mont/`, which uses only Rattle's `std`:
 | `select(mask, a, b)` | If `mask` is 0 or `2^64 − 1`, the result is `b` or `a`, limb by limb |
 | `final_subtract(x, top, m)` | If `x + 2^256·top < 2m`, the result is `(x + 2^256·top) mod m`, so below `m` |
 | `add(a, b, m)`, `sub(a, b, m)` | If `a` and `b` are below `m`, the result is `(a + b) mod m` and `(a − b) mod m`, so below `m` |
+| `lt(a, b)`, `zero_mask(x)`, `is_zero_mask(a)` | 1 if `a < b`, else 0; all ones if `x` (or the value of `a`) is 0, else 0 |
+| `from_be_bytes(b)`, `to_be_bytes(a)` | The value of the limbs is the number that the 32 bytes write, the most significant first |
 | `round(t, a, bi, m, n0)` | One step of the product: the result times `2^64` is `t + a·bi + q·m` for a `q` below `2^64`, and it is below `2m` |
 | `mul(a, b, m, n0)` | If `a` is below `m`, the result times `2^256`, modulo `m`, is `a·b` modulo `m`, and the result is below `m` |
+| `Modulus::new(m, n0)` | For an odd `m` with `2^255 <= m`, a top limb below `2^64 − 1` and `m0·n0 = −1 mod 2^64` its checks pass, and the constants are `2^256 mod m`, `2^512 mod m` and `m − 2`. Every `Modulus` keeps these facts |
+| `Modulus::to_mont(x)`, `from_mont(h)`, `reduce_once(x)` | `x·2^256 mod m`; for `h < m`, the `x mod m` whose Montgomery form `h` is; `x mod m` |
+| `Modulus::pow(a, e)`, `inv(a)` | If `a` is the Montgomery form of `x`, the result is that of `x^e mod m` and of `x^(m−2) mod m` |
 
 For `round` and `mul` the contract needs two facts about `m`, written as `requires`: `m0·n0 + 1` is divisible
 by `2^64` (`n0` is the inverse of `−m0`), and `m + 2^192 < 2^256` (the top limb of `m` is not `2^64 − 1`).
-The modulus of P-256 and the order of its group satisfy both; `Modulus::new` stops on a modulus that does not.
+The modulus of P-256 and the order of its group satisfy both; `Modulus::new` requires them.
 The module doc of `mont.rs` said that each step stays below `m·2^64`; that bound was too large by `m − 2^64`
 and is now the proved one, `t < 2m`.
 
@@ -643,13 +743,164 @@ What the proof does not say:
   `src/mont.rs` with `rustc`, and a test holds the two texts equal but for the contracts. So the step from the
   Rust text to the Rattle text rests on both languages meaning the same by it (wrapping `u64` arithmetic, shifts,
   array indexing), not on a theorem.
-- **Only these functions.** `pow`, `inv`, the conversions, the bytes, the points of `p256` and ECDSA have no
-  proof yet. `p256`'s own use of `Modulus` is tested, not proved.
+- **The contract of `inv` is the power `x^(m−2)`.** That this is `1/x` needs `m` to be prime. `p256point` proves
+  that `p` and `n` are prime and states the inverse for `p` (`invert`); for `n` no contract says it.
+- **Only these functions.** What is proved of the points and of ECDSA is below. The rest of ECDSA is
+  tested, not proved, and so is that the two constants of `p256` (`FIELD` and `ORDER`) meet what `Modulus::new`
+  requires: the compiler of Rust checks it with the same `assert!`s when it computes them.
 - **Nothing about time.** That the code has no branch and no index that depends on a value is shown by reading
   the source and the machine code of an `-O3` build (no conditional jump in `mul`, `add`, `sub`,
   `final_subtract`, `select` and `round`), not by a theorem. A later compiler may change it.
-- **Only P-256's moduli are used here.** `Modulus` still takes any odd modulus that satisfies the two
-  facts above; the P-384 field has its own six limbs and is not part of this.
+- **Only P-256's moduli are used here.** The P-384 field has its own six limbs and is not part of this.
+
+## The point arithmetic of P-256 is proved
+
+The crate is `p256point/`, over `mont/`, and over `hmac/` and `sha256` for the nonce of signing. Its code is the text that `src/p256.rs` also holds, between marks
+`BEGIN p256point/src/NAME.rt` and `END p256point/src/NAME.rt` for `point`, `affine`, `scalar`, `ecdsa`, `key`, `ecdh`, `sign`, `nonce`, `tables` and `element`. The test
+`p256::tests::text_is_that_of_point_rt` fails if a pair differs by anything but the contracts.
+
+- `p256point/specs/Lib.antt`: the prime, the field element `x · 2^-256 mod p` that a stored number stands for,
+  the six polynomials, and the recursions that the scalar multiplications are held to. `specs/Vectors.antt`
+  computes the polynomials on the base point, its double, its negative and the point at infinity.
+- `p256point/src/`: the code, with contracts.
+- `p256point/proofs/`: the proofs. `Primes.antt` proves Fermat's little theorem and Pocklington's criterion,
+  and `Certificate.antt` uses them to prove that `p` and the order `n` of the group are prime. The numbers in the
+  certificates were found outside and are not trusted: each is checked.
+
+| Function | What Rattle proves |
+|---|---|
+| `+`, `-`, `*` on `Fe` | The sum, difference and product of the field elements. The result is below `p` again |
+| `Point::add`, `Point::double` | The three coordinates are the polynomials of the complete formulas of Renes, Costello and Batina for `a = -3` ([IACR ePrint 2015/1060](https://eprint.iacr.org/2015/1060), equation (1) and section 3.2) in those of the arguments |
+| `lookup(table, i)` | The entry `table[i]`, and the point at infinity from 16 up |
+| `table(P)` | Entry `j` is `multiple(P, j)`: infinity, `P`, and then the formula applied to the entry before and `P` |
+| `mul_point(P, k)` (`Point::mul`, and ECDH) | The recursion `scalar_mul(P, k)`: from infinity, for the 64 digits of `k` in base 16 from the top, four times the doubling formula and then the addition of `multiple(P, digit)` |
+| `generator_tables()` | Table `i` is that of `G` doubled `32 i` times |
+| `GENERATOR_TABLES`, `mul_generator(k)` (`Point::mul_generator`) | The constant holds those tables, each entry computed again from `G` by the proof, so `mul_generator(k)` is `base_mul(k)` |
+| `read_scalar(n, bytes)` | Accepted exactly if the number that the 32 bytes write is in `1..n`, and then it is that number |
+| `mul_with_tables(tables, k)` | Given those tables, the recursion `base_mul(k)`: 8 steps of four doublings and the additions of one entry of each table |
+| `power(z, e)`, `invert(z)` | `z^e mod p`; `z^(p-2) mod p`, which for `z` other than 0 is `1/z mod p` |
+| `to_affine(P)` | `X · Z^(p-2)` and `Y · Z^(p-2)`; for `Z` other than 0 these are `X/Z` and `Y/Z`: times `Z` they give `X` and `Y` |
+| `to_limbs(x)` | The number that the Montgomery form stands for |
+| `in_range(n, v)` | True exactly if `0 < v < n` |
+| `scalars(n, e, r, s)` | `e · s^(n-2)` and `r · s^(n-2)` mod the order `n` |
+| `point_matches(n, R, r)` | True exactly if `Z` of `R` is not 0 and `X · Z^(p-2) mod p`, taken mod `n`, is `r` |
+| `verify(n, tables, Q, h, r, s)` | True exactly if `r` and `s` are in `1..n` and `R = u1 G + u2 Q` passes `point_matches`, where `u1 = e w`, `u2 = r w`, `w = s^(n-2)` mod `n` and `e` is `h` as a number (FIPS 186-5 section 6.4.2). `u1 G` is `base_mul(u1)`, `u2 Q` is `scalar_mul(Q, u2)` and the sum is the addition formula |
+| `read_point(field, x, y)` | Accepted exactly if the numbers that the 32 bytes of `x` and of `y` write are below `p` and `y^2 = x^3 - 3x + b` mod `p`; then the two field elements are these numbers |
+| `write_point(x, y)` (`VerifyingKey::to_bytes`, both `public_key`s) | `specs.point_bytes x y`: `04`, then the two numbers in 32 bytes each, the most significant first |
+| `read_public_key(field, bytes)` (`VerifyingKey::from_bytes`, the peer's key of ECDH) | Accepted only if `bytes` is `specs.point_bytes x y` for the `x`, `y` it gives and `is_point x y` holds; and every such string is accepted and gives these two. So a key that is read is written back as the same bytes |
+| `write_scalar(d)`, `read_scalar(n, bytes)` (`from_bytes` of the private keys) | `write_scalar` gives the 32 bytes of the number; `read_scalar` accepts exactly the writings of `1..n` and gives the number back. No public method writes a private key: `sign_digest` uses `write_scalar` for the nonce |
+| `shared_point_x(k, Q)` | With `R = scalar_mul(Q, k)`: 1 exactly if `Z` of `R` is 0; else 2 exactly if `x = X · Z^(p-2) mod p` is 0; else 0, and the 32 bytes write `x` |
+| `sign_with_k(n, tables, d, z, k)` | FIPS 186-5 section 6.4.1 for a given `k`: with `R = base_mul(k)`, `r = x(R)` mod `n` and `s = k^(n-2) (z + r d)` mod `n`, it gives `r` and `s` exactly if `k` is in `1..n` and neither is 0, and else refuses |
+| `nonce_seed`, `nonce_mac`, `nonce_mac_refused`, `nonce_mac_seed` | Steps b to g of RFC 6979 section 3.2 with HMAC-SHA-256, and the three messages: `V`, `V \|\| 0x00` and `V \|\| tag \|\| x \|\| h`, each in an array on the stack. Nothing is wiped |
+| `sign_rfc6979(n, tables, d, z, x, h)` | When it returns: `(r, s)` is the signature of `z` with `k = candidate(x, h, i)` for the first `i` whose candidate `sign_with_k` takes (all before it are refused). The candidates are those of RFC 6979 section 3.2, steps b to h (`specs/Lib.antt`: `seed`, `draw`, `reject`) |
+| `sign_digest(n, tables, d, h1)` (`SigningKey::sign`, with `h1` the SHA-256 of the message) | For `d` in `1..n`, when it returns: that signature for `z = h1` mod `n` and for `x`, `h` the 32 bytes of `d` and `z` (`specs.bytes_of 32`); and `verify`'s contract accepts `(r, s)` for `h1` and the public key `d G` |
+| `write_der(r, s)` (`Signature::to_der`) | `specs.der r s`, the DER of `SEQUENCE { INTEGER r, INTEGER s }` for the 32 big-endian bytes of the two numbers (X.690: each INTEGER the shortest form, a zero byte in front if the top bit is set, the lengths in one byte) |
+| `read_der(der)` (inside `Signature::from_der`) | Accepted only if `der` is `specs.der r s` for the 32 bytes `r`, `s` that it returns; and `specs.der r s` for any `r`, `s` of 32 bytes is accepted and gives these two. So what is written is read, and what is read has one writing |
+| `read_integer(der, pos)` | The same for one INTEGER at `pos`, followed by anything |
+
+`w` is `1/s` mod `n` (`s-inverse-is` in `proofs/Ecdsa.antt`): `n` is proved prime. "The point at infinity" above
+means `Z = 0`.
+
+All of them end and do not panic. `p256point` is proved for x86_64-linux only (`#![targets]` in its `lib.rt`).
+
+### The two formulas against chord and tangent
+
+`p256point/proofs/Chord.antt` proves this of the formulas, for points of the curve `y^2 = x^3 - 3x + b` mod `p`.
+An affine point `(x, y)` stands as `(x z : y z : z)` with any `z` in `1..p`, infinity as `(0 : k : 0)` with any
+`k` in `1..p`; "stands for `(x, y)`" means `Z` is not 0, `X = x Z` and `Y = y Z`.
+
+| Theorem | What it says |
+|---|---|
+| `add-chord` | For `x1` other than `x2`, the addition formula gives a triple that stands for the textbook sum: slope `l = (y2 - y1) / (x2 - x1)`, `x3 = l^2 - x1 - x2`, `y3 = l (x1 - x3) - y1` |
+| `add-tangent`, `double-tangent` | For a point added to itself, both the addition and the doubling formula give the tangent's point: `l = (3 x^2 - 3) / (2 y)` |
+| `add-negatives` | `(x, y) + (x, -y)` is infinity (`X = Z = 0`, `Y` not 0) |
+| `add-infinity-right`, `add-infinity-left` | A point plus infinity is that point |
+| `add-infinity-infinity`, `double-infinity` | Infinity plus infinity and twice infinity are infinity |
+| `same-x` | Two points with the same `x` have the same `y` or opposite ones, so the cases above are all |
+| `chord-on-curve`, `tangent-on-curve` | The third point of the chord or tangent is on the curve again |
+| `no-root` (`NoRoot.antt`) | `x^3 - 3x + b` has no root mod `p`: no point has `y = 0`, so no denominator above is 0 |
+
+The loops stay on the curve (`Closure.antt`). `on_curve T` says that the triple `T` stands for an affine point of
+the curve or for infinity. `add-closed` and `double-closed` keep it through one addition and one doubling, whatever
+the two points are, and from them: the base point (`base-on`), the tables' entries (`multiple-on`), `scalar_mul`
+of such a point (`scalar_mul-on`), `base_mul` of any number (`base_mul-on`), and the sum that `verify` takes the
+`x` of, for a public key that was accepted (`affine-on`, `verify-on`). So the theorems of the table above apply to
+every addition and doubling of a run of these loops.
+
+Each is a polynomial identity modulo the curve equations. `Poly.antt` decides such identities by computing, and is
+proved correct in the one direction that is used. The cofactors in `Chord.antt` were found outside and are not
+trusted: each is checked.
+
+Associativity (`Group.antt`). `affine_of T` is the affine point that the code computes from a triple,
+`(X / Z, Y / Z)` with `1 / Z` as the power `Z^(p-2)`; infinity gives `(0, 0)`, which is not on the curve. For any
+`P`, `Q`, `R` with `on_curve`:
+
+    affine_of ((P + Q) + R) = affine_of (P + (Q + R))        (add-assoc)
+
+and the point that `P + Q` stands for depends only on the points that `P` and `Q` stand for (`add-cong`). The core is
+`Assoc.antt`: for three affine points, `X Z' = X' Z` and `Y Z' = Y' Z` between the two sides, with no case told
+apart, since the formula is complete. Both sides are computed as polynomials in the six coordinates, with
+`y^2 = x^3 - 3x + b` applied after each product (`Curved.antt`, proved to keep the value mod `p`), and compared.
+
+The result is `k` times the point (`Times.antt`). `multiple P n` is `P` added to itself `n` times by the addition
+formula. For `P` with `on_curve` and any `k` below `2^256`:
+
+    affine_of (scalar_mul P k) = affine_of (multiple P k)        (scalar_mul-multiple)
+    affine_of (base_mul k) = affine_of (scalar_mul G k)          (base_mul-scalar_mul, any k)
+
+so the window method and the generator's tables give the point that repeated addition gives.
+
+The group (`Laws.antt`, `group-law`, stated as `is_group` in the specifications). The triples of `on_curve`,
+with the addition formula and equality of `affine_of`, are a commutative group: the sum is again such a triple and
+depends only on the two points, it is associative, `(0 : 1 : 0)` is neutral, `(X : -Y : Z)` is the inverse, and
+`P + Q` and `Q + P` are the same triple.
+
+The order of the base point (`Order.antt`). `multiple G n` is infinity for the order `n` of the curve's
+specification (`order-base`), so `multiple G k` and `multiple G (k mod n)` are the same point for every `k`
+(`multiple-mod`). The checker runs the loop of `scalar_mul` on `n` to see it, one doubling or addition at a time
+against triples written in the file, which are not trusted. That `n` is the number of points of the curve is not
+proved and not used.
+
+What `verify` answers (`Verdict.antt`). For a public key `Q` on the curve, what its contract says holds exactly if
+`r` and `s` are in `1..n` and `R = u1 G + u2 Q`, with `u1 G` and `u2 Q` as repeated addition, is not infinity and the
+`x` of `R`, taken mod `n`, is `r` (`in-group`, `from-group`; `u1 = e / s`, `u2 = r / s` mod `n`). So `true` gives
+this (`verify-true`) and `false` rules it out (`verify-false`), for every key that `from_bytes` accepts.
+
+A signature that was made is accepted (`Signed.antt`, `signed-accepted`). For `d` in `1..n` and a `k` that signing
+takes (`signs d z k`: `k` in `1..n`, `r` and `s` not 0), the public key `multiple G d` is a point `(x, y)` of the
+curve, and what `verify`'s contract asks holds for it, the hash `z` and the `r` and `s` of `sign_with_k`. The inverses
+mod `n` are the powers that the code takes; `n` is prime by the certificate in `Certificate.antt`. This is about the
+numbers that the two contracts speak of; that the Rust around them passes the same hash and key to both is not
+proved.
+
+Check the proof with:
+
+    cd stack/crypto && bazel build //:p256point
+
+What the proof does not say:
+
+- **The field type carries `limbs < p`.** Every function of the `.rt` files that makes an element keeps it,
+  `Fe::element` (behind the test builds' `Fe::new`) among them. That no Rust outside the marks writes the field
+  `limbs` itself is read from the source, not proved.
+- **The postcondition of `verify` is stated with the loops.** In words of the group it is a theorem beside it
+  (above). Nothing is said about forging. That `verify` is called with `ORDER`, `GENERATOR_TABLES` and a public key
+  read by `from_bytes`, and the SHA-256 of the message, is Rust outside the marks.
+- **Keys and ECDH.** `read_point` is called by `VerifyingKey::from_bytes` and by ECDH's reading of the peer's key,
+  `shared_point_x` by `SecretKey::shared_secret`. That the input has 65 bytes and starts with `04`, the cutting into
+  `x` and `y`, and the turning of the three answers into errors are Rust outside the marks.
+- **Private keys and signatures.** `read_scalar` reads the private key of `SigningKey::from_bytes` and of ECDH's
+  `SecretKey::from_bytes`, and `r` and `s` of `Signature::from_bytes`: it gives the number exactly if it is in
+  `1..n`. That `d` is in `1..n`, which `signed-accepted` takes, is so proved where the key is read. That the struct
+  keeps that number until signing is Rust outside the marks, as is the drawing of a fresh secret key.
+- **That signing ends is not proved.** The loop of `sign_rfc6979` has no bound, as in the RFC: it would not end if
+  every candidate were refused, and no proof rules that out. It does not panic, and what it returns is as above.
+  That `h1` is the SHA-256 of the message and `d` the private key, and that `SigningKey::sign` passes them on, is
+  Rust outside the marks. Whether RFC 6979's nonce is unpredictable is a question about HMAC that nothing here answers.
+- **Only these.** The reading of PEM has no proof. The DER proofs say nothing about
+  the range of `r` and `s`: `Signature::from_bytes` checks that with `read_scalar`.
+- **The proof is about the `.rt` files, not about the Rust the server runs**, as for `mont` above. The test build
+  of `src/p256.rs` also counts the operations; `point.rt` calls a function that does nothing.
+- **Nothing about time.** The proofs say nothing about constant time.
 
 ## What is here
 
@@ -726,7 +977,9 @@ operation, no key generation, no encryption.
   every acceptable case and the first three cases of each result and set of flags, with the commit,
   the license (Apache-2.0) and what was changed in the header of each file. `wycheproof.py` makes
   them from the JSON, and with `--all OUT` writes every case of all RSA files for the ignored test
-  `the_whole_wycheproof_files_pass` (2,330 PKCS#1 and 785 PSS cases, all pass).
+  `the_whole_wycheproof_files_pass` (2,330 PKCS#1 and 785 PSS cases, all pass). With `--all OUT` it
+  also writes every case of the files for AES-GCM, ChaCha20-Poly1305, ML-KEM-768, HKDF-SHA-256 and HMAC, for the
+  other `#[ignore]`d `the_whole_wycheproof_*` tests; a case that the API cannot express is counted and named.
   `testdata/rsa_made.txt` (made by `make_rsa_vectors.py` with a fixed seed and Python's `hashlib`)
   has keys that Wycheproof lacks: 2049, 2055 and 4093 bits, the exponents 3, 17 and 2^32 - 1, signatures
   under each hash with several salts, a Bleichenbacher forgery for the exponent 3, and PSS
@@ -874,6 +1127,14 @@ key sizes) and 150 copies with one flipped bit; all agree.
 9B45: AES-128-GCM about 63 MiB/s, AES-256-GCM about 48 MiB/s, and ChaCha20-Poly1305 about 641 MiB/s in
 the same run. That is a tenth: there is no SIMD.
 
+`gcm::tests::speed` measures the three:
+
+    STACK_OUT=$PWD/out STACK_RUSTFLAGS="-C opt-level=3" stack/test.sh crypto
+    out/crypto-tests --ignored gcm::tests::speed --nocapture
+
+At `ca179581d`, on an x86-64 desktop (6 cores, 16 GB, Windows 11, rustc 1.97.1) that was in use, two runs:
+AES-128-GCM 82 MiB/s, AES-256-GCM 66 to 68, ChaCha20-Poly1305 359 to 422.
+
 These numbers are of the code before the proved one, whose S-box was the plain definition. Side by side on a busy
 machine, the proved code took about 18% less time than that code for the same record (32.9 against 40.3 ns per byte
 with AES-128, 45.2 against 55.4 with AES-256), and the circuit of 115 gates made it 3.3 times as fast again.
@@ -881,8 +1142,8 @@ with AES-128, 45.2 against 55.4 with AES-256), and the circuit of 115 gates made
 ## X25519 (RFC 7748)
 
 Step 4 of [the HTTPS plan](../../rfcs/0000-https.md): the key exchange that TLS
-1.3 will use. Plain Rust, `std` only, no `unsafe`. Tested and not proved, and no
-outside review. Each side makes a fresh secret of 32 random bytes (the caller
+1.3 will use. Plain Rust, `std` only, no `unsafe`. `x25519(k, u)` is
+[proved](#x25519-is-proved), the rest is tested; no outside review. Each side makes a fresh secret of 32 random bytes (the caller
 supplies them; the plan's `random` module is step 2), sends `public_key(secret)`,
 and gets the same 32 bytes from `shared_secret` with the other's public key.
 
@@ -915,7 +1176,9 @@ bounds of the module doc checked on every output; the final reduction on all
 32,768 combinations of edge limbs; `u` from p up to 2^255 - 1; all seven
 encodings of the small-order points, with the top bit of `u` clear and set,
 refused; two shared secrets with a zero first or last byte, which must not be
-refused; the clamp and the top bit of `u`, bit by bit. The 1,000,000-iteration
+refused; the clamp and the top bit of `u`, bit by bit; and `x25519` against the
+code as it was before it was proved (`src/x25519_old.rs`), on values around p and
+2^255, the points of small order and 100,000 random inputs. The 1,000,000-iteration
 case of the RFC is an ignored test (`--ignored rfc7748_one_million`, 36 seconds
 built with `-O`); it passed. Every planted bug for it is in `stack/controls.py`.
 
@@ -1059,7 +1322,7 @@ review, constant time **by construction and not checked by machine**.
   points, including `P + P`, `P + (-P)` and infinity, so no case depends on the
   secret. A scalar is used in 64 windows of 4 bits; each window does 4 doublings and
   one addition, also when the bits are 0, and chooses its table entry by reading all
-  16 and keeping one with a mask. For `G` there are 8 tables, made at first use, so 32 doublings are
+  16 and keeping one with a mask. For `G` there are 8 tables, written out as constants, so 32 doublings are
   left of the 256.
 - **Timing.** No branch and no index depends on the key, the nonce or `s`. The loop
   of the nonce branches on a candidate being out of range (probability about
@@ -1152,8 +1415,9 @@ server signs once per handshake, so this is enough for now. These numbers are of
 
 ## ECDH on P-256 (SP 800-56A, RFC 9846)
 
-The `secp256r1` key exchange of TLS 1.3, next to X25519. Plain Rust, `std` only, no `unsafe`. Tested and not proved,
-and no outside review. A side makes `SecretKey::generate()` (32 bytes from `random`, kept if they are in `1..n`),
+The `secp256r1` key exchange of TLS 1.3, next to X25519. Plain Rust, `std` only, no `unsafe`. Tested; of it only the
+multiplication `d * Q` is proved, as the recursion of [The point arithmetic of P-256](#the-point-arithmetic-of-p-256-is-proved).
+No outside review. A side makes `SecretKey::generate()` (32 bytes from `random`, kept if they are in `1..n`),
 sends `public_key()` (the 65 bytes `04 || x || y` of a key share) and gets 32 bytes from `shared_secret(peer)`: the
 x-coordinate of `d * Q`, leading zeros kept.
 
@@ -1169,7 +1433,7 @@ x-coordinate of `d * Q`, leading zeros kept.
   and the point code for what a secret could change: every `mont` function runs the same operations for every value
   (masks and selects, a branch only on the public exponent of `pow` and in the constructor), and the point formulas are
   one fixed list of field operations. So the field code is reused as it is. The loop that multiplies by the secret is
-  written out in `ecdh_p256.rs`: 64 windows of 4 bits from the top, each with 4 doublings and one addition, also for
+  `p256`'s `mul_point`: 64 windows of 4 bits from the top, each with 4 doublings and one addition, also for
   zero bits, and the table entry is chosen by looking at all 16 and keeping one with a mask. A test counts the field
   operations and requires the same number for scalars of every shape. The public key uses the tables of the generator
   in `p256`, under the same rules. **Nothing checks timing by machine**: the

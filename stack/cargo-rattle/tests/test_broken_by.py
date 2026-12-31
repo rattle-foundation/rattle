@@ -19,7 +19,9 @@ Run: python3 -m unittest discover -s tests -v
 import json
 import os
 import re
+import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -84,7 +86,7 @@ class Probe:
 
     def __call__(self, command, seconds):
         self.calls.append(list(command))
-        if Path(command[0]).name == "rattle":
+        if Path(command[0]).name in ("rattle", "rattle.exe"):
             app = [a for a in command if a.startswith("app=")][0]
             self.programs.append(Path(app.split("=", 1)[1].split(",")[0]).read_text(encoding="utf-8"))
             return self.build, "" if self.build == 0 else "error: does not compile\n"
@@ -135,6 +137,104 @@ class Reading(unittest.TestCase):
         self.assertEqual(cargo_rattle._bb_read([take, "the hypotheses hold"]), (None, None, False))
         values, _, _ = cargo_rattle._bb_read([take, "All of that holds, and the goal fails, at `known.args.y` = 4"])
         self.assertEqual([(n, v) for _, n, _, v in values], [("y", 4)])
+
+    def test_the_values_that_the_compiler_says_are_taken_as_they_are(self):
+        start = "all that is known holds, and the goal fails, at "
+        read = lambda text: cargo_rattle._bb_read([start + text, "Take `known.args.a` = `5`: the hypotheses hold, "
+                                                                 "and the goal fails, since it does not hold"])
+        values, caveat, zero = read("v = [7, 9], p = { x: 1, y: -2 }, o = Some((3, 4)), balance.old = 5, "
+                                    "w.len() = 2, w[0] = 7, now.i = 6, if-a.value = NaN (quiet, payload 0), result = 2, usize::BITS = 32")
+        self.assertEqual([(n, v, g) for _, n, g, v in values], [
+            ("v", "[7, 9]", "arg"), ("p", "{ x: 1, y: -2 }", "arg"), ("o", "Some((3, 4))", "arg"),
+            ("balance.old", 5, "arg"), ("w.len()", 2, "arg"), ("w[0]", 7, "arg"), ("now.i", 6, "loop"),
+            ("if-a.value", "NaN (quiet, payload 0)", "step"), ("result", 2, "step"),
+            ("usize::BITS", 32, "step")])
+        self.assertEqual((caveat, zero), (None, False))
+        # a line that is cut off or has other words is not half read: the tactic's own values are
+        for broken in ("v = [7", "a is 3", "1a = 3"):
+            values, _, _ = read(broken)
+            self.assertEqual([(n, v) for _, n, _, v in values], [("a", 5)], broken)
+
+    def test_the_compilers_own_line_is_read_for_lists_options_floats_and_structs(self):
+        # `checked.txt` is what the compiler printed for `rattle/tests/prover/values.sh`
+        read = {function: cargo_rattle._bb_read(goal["notes"])[0] for function, goal in goals_of("checked")}
+        said = {function: values and [(n, v) for _, n, _, v in values] for function, values in read.items()}
+        self.assertEqual(said, {
+            "number": [("a", 3), ("usize::BITS", 32)],
+            "option": [("o", "None"), ("result", 0)],
+            "list": [("v.now", "[2, 0]"), ("result", 0), ("usize::BITS", 32)],
+            "array": [("a", "[2, 0, 0]"), ("result", 0), ("usize::BITS", 32)],
+            "larger": [("a", "-inf"), ("b", "inf"), ("result", "inf")],
+            "below": [("a", "-inf")],
+            "variant": [("s", "Line(1)"), ("result", 1)],
+            "field": [("p.y", 0), ("p.x", 0)],
+            "changed": [("x.new", 1), ("x.old", 0), ("p.0", 1)],
+            "whole": [("p.y", 0), ("q.y", 1), ("p.x", 0), ("q.x", 0)],
+            "behind": [("x.now", 4294967295)],
+            "clock": [("c.now", 1), ("c.end", 0)],
+            "position": [("args.now.i", 9), ("result", 10)],
+            "declared": [("count!", 255)],
+            "unknown": None})
+        self.assertEqual([group for _, _, group, _ in read["position"]], ["arg", "step"])
+
+    def test_a_goal_about_a_parameter_behind_a_reference_is_computed(self):
+        # the goal says `args.x.now`, and so does the value
+        goal = dict(goals_of("checked"))["behind"]
+        values, _, _ = cargo_rattle._bb_read(goal["notes"])
+        self.assertEqual(cargo_rattle._bb_claim(goal["text"], values, goal["notes"]), {
+            "claim": "(x.now + 1) < (2 ^ 32)", "numbers": "(4294967295 + 1) < (2 ^ 32)"})
+
+    def test_a_claim_about_a_parameter_that_is_said_with_its_path_is_computed(self):
+        notes = ["all that is known holds, and the goal fails, at args.now.i = 255, loop-i.i = 3, a = 1",
+                 "Take `known.args.now.i` = `255`, `known.loop-i.i` = `3`, `known.args.a` = `1`"]
+        values, _, _ = cargo_rattle._bb_read(notes)
+        self.assertEqual(cargo_rattle._bb_claim("(args.now.i + args.a) < (2 ^ 8)", values, notes), {
+            "claim": "(args.now.i + a) < (2 ^ 8)", "numbers": "(255 + 1) < (2 ^ 8)"})
+
+    def test_a_field_of_a_parameter_called_args_is_not_taken_for_another_parameter(self):
+        def claim(message, said, terms):
+            notes = ["all that is known holds, and the goal fails, at " + said, "Take " + terms]
+            return cargo_rattle._bb_claim(message, cargo_rattle._bb_read(notes)[0], notes)
+        terms = "`known.args.args.i` = `255`, `known.args.i` = `1`"
+        for said in ("args.i = 255, i = 1", "i = 1, args.i = 255"):
+            self.assertEqual(claim("(args.args.i + args.i) < (2 ^ 8)", said, terms), {
+                "claim": "(args.i + i) < (2 ^ 8)", "numbers": "(255 + 1) < (2 ^ 8)"}, said)
+        # nothing is computed for a parameter of which no value is said
+        self.assertIsNone(claim("args.i < 9", "args.i = 255", "`known.args.args.i` = `255`"))
+
+    def test_a_name_that_a_macro_gives_is_kept_with_its_mark(self):
+        goal = dict(goals_of("checked"))["declared"]
+        without = [note for note in goal["notes"] if not note.startswith("all that is known holds")]
+        self.assertEqual(len(without), len(goal["notes"]) - 1)
+        for notes in (goal["notes"], without):  # what the compiler says, and the tactic's own term
+            values, _, _ = cargo_rattle._bb_read(notes)
+            self.assertEqual([(n, g, v) for _, n, g, v in values], [("count!", "arg", 255)])
+            self.assertEqual(cargo_rattle._bb_claim(goal["text"], values, notes), {
+                "claim": "(count! + 1) < (2 ^ 8)", "numbers": "(255 + 1) < (2 ^ 8)"})
+        # a second one, a loop's variable, and the length of a list
+        notes = ["The hypotheses hold, and the goal fails, at `known.args.count!2` = `1`, `known.loop-i!.i!` = `2`, "
+                 "`length known.args.v!.now` = `3`"]
+        self.assertEqual([(n, g) for _, n, g, _ in cargo_rattle._bb_read(notes)[0]],
+                         [("count!2", "arg"), ("now.i!", "loop"), ("v!.len()", "arg")])
+
+    def test_the_group_of_a_value_goes_by_the_tactics_own_term(self):
+        start = "all that is known holds, and the goal fails, at "
+        read = lambda text, terms: [(n, g) for _, n, g, _ in cargo_rattle._bb_read([start + text, "Take " + ", ".join(
+            "`%s` = `1`" % term for term in terms)])[0]]
+        # a parameter called `now`, and parameters with a field `value` or `result`
+        self.assertEqual(read("now.old = 1, now.new = 1, p.value = 1, q.result = 1, now.v.now = [1], now.i = 1, f.value = 1", [
+            "known.args.now.old", "known.args.now.new", "known.args.p.value", "known.args.q.result",
+            "length known.loop-i.args.now.v.now", "known.loop-i.i", "known.f.value"]), [
+            ("now.old", "arg"), ("now.new", "arg"), ("p.value", "arg"), ("q.result", "arg"), ("now.v.now", "arg"),
+            ("now.i", "loop"), ("f.value", "step")])
+        # where a parameter and a loop's variable share a name, the compiler says their paths
+        self.assertEqual(read("args.now.i = 1, loop-i.i = 1", ["known.args.now.i", "known.loop-i.i"]), [
+            ("args.now.i", "arg"), ("loop-i.i", "loop")])
+        self.assertEqual(read("args.now.value = 1, loop-i.args.x = 1", ["known.args.now.value", "known.loop-i.args.x"]), [
+            ("args.now.value", "arg"), ("loop-i.args.x", "arg")])
+        self.assertEqual(read("args.now.i = 1, loop-i.i = 1", ["known.args.a"]), [("args.now.i", "arg"), ("loop-i.i", "loop")])
+        # a loop's variable has the name too, so the name decides
+        self.assertEqual(read("now.old = 1", ["known.args.now.old", "known.loop-i.old"]), [("now.old", "loop")])
 
     def test_names_that_have_no_name_of_the_users_are_dropped(self):
         name = cargo_rattle._bb_name
@@ -271,6 +371,13 @@ class Lines(Setup):
         self.assertIn("a = 0, b = 1 fit everything that is known here, and the claim `b ≤ a` is false for them (1 ≤ 0)", lines[0])
         self.assertNotIn("known.", "".join(lines))
 
+    def test_the_line_says_then_only_after_something(self):
+        entry = {"function": "main", "place": "src/main.rt:14", "what": "the goal", "ran": None, "claim": None,
+                 "caveat": None, "values": [{"name": "usize::BITS", "value": "32", "group": "step"}]}
+        self.assertIn("does not follow. usize::BITS = 32 fit", cargo_rattle.BrokenBy.say(None, entry))
+        entry["values"].insert(0, {"name": "a", "value": "1", "group": "arg"})
+        self.assertIn("a = 1, then usize::BITS = 32 fit", cargo_rattle.BrokenBy.say(None, entry))
+
     def test_a_fits_line_never_says_counterexample_and_names_what_may_be_missing(self):
         for case in CASES:
             self.lib(case)
@@ -354,6 +461,17 @@ class Runs(Setup):
                       "So the values are no run of this program", line)
         self.assertNotIn("is false", line)
 
+    def test_on_windows_a_run_is_said_to_be_of_another_program_than_the_proof(self):
+        """`geo.windows.rt` can return 0 where `geo.rt`, which the proof reads, returns 1."""
+        self.windows = True
+        self.setUp()
+        self.lib("c11-count")
+        self.probe("0\n")
+        line = [l for l in said(self.human()) if l.startswith("broken by:")][0]
+        self.assertIn("I ran count(0) as a program for Windows: it returns 0, and the clause `result ≡ n` holds for that (0 ≡ 0). The proof is "
+                      "about the program for x86_64-linux. If that one does the same, the values are no run of it: something", line)
+        self.assertNotIn("this program", line)
+
     def test_a_clause_that_cannot_be_computed_is_not_called_false(self):
         self.lib("c05-withdraw")
         self.probe("4294967295\n")
@@ -394,6 +512,15 @@ class Runs(Setup):
         self.lib("c06-sum3", text)
         probe = self.probe("2\n")
         self.assertTrue(said(self.human())[0].startswith("values at this goal:"))
+        self.assertEqual(probe.calls, [])
+
+    def test_nothing_is_run_on_the_value_of_a_parameter_that_a_macro_names(self):
+        # here the tactic says 0 for all that it leaves out, and `c` is not 0: it is `c!`
+        text = text_of("c06-sum3").replace("known.args.c` = `0`", "known.args.c!` = `7`, at 0 for every atom that is left")
+        self.assertIn("c!` = `7`", text)
+        self.lib("c06-sum3", text)
+        probe = self.probe("2\n")
+        self.assertIn("c! = 7", said(self.human())[0])
         self.assertEqual(probe.calls, [])
 
     def test_a_value_out_of_the_range_of_its_type_is_not_run(self):
@@ -443,8 +570,8 @@ class Json(Setup):
         first, second = self.goals("c03-distance")
         ran = second["broken_by"]["ran"]
         self.assertEqual(second["broken_by"]["how"], "ran")
-        self.assertEqual((ran["call"], ran["returned"], ran["holds"], ran["expected"]),
-                         ("distance(0, 1)", "4294967295", False, None))
+        self.assertEqual((ran["target"], ran["call"], ran["returned"], ran["holds"], ran["expected"]),
+                         ("x86_64-linux", "distance(0, 1)", "4294967295", False, None))
 
     def test_a_goal_with_no_values_has_null_and_the_notes_are_as_they_were(self):
         self.probe()
@@ -550,27 +677,41 @@ class TheCodeOfAPackageIsNotStartedByProve(Setup):
         self.assertEqual(list(elsewhere.iterdir()), [])
 
 
-@unittest.skipUnless(os.name == "posix", "groups and limits are the system's of Linux and macOS")
+class TheCompilerOfTheProbe(unittest.TestCase):
+    def test_it_is_found_by_the_name_that_it_has_in_the_package(self):
+        for windows, exe in ((True, "rattle.exe"), (False, "rattle")):
+            with self.subTest(exe), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(cargo_rattle, "IS_WINDOWS", windows), \
+                    mock.patch.object(cargo_rattle, "doc_crates", lambda f: [("c", f / "src/lib.rt", [])]):
+                compiler, calls = Path(tmp) / "compiler", []
+                (compiler / "std").mkdir(parents=True)
+                (compiler / exe).write_bytes(b"")
+                by = cargo_rattle.BrokenBy(tmp, compiler, lambda file, n: None, may_run=True,
+                                           exec_=lambda command, seconds: calls.append(command[0]) or (1, ""))
+                by.build_and_run("c", ("f", [("a", "u32", False)], "u32"), {"a": 1})
+                self.assertEqual(len(calls), 1)  # it was found, so the probe is built
+
+
 class TheProbeIsHeldInCheck(unittest.TestCase):
-    def test_what_the_program_started_ends_with_it_when_time_is_up(self):
+    def what_it_started_ends(self, sleeps, seconds, wait=40):
+        """The status of a probe that starts another program and then sleeps, once that program has ended too."""
         with tempfile.TemporaryDirectory() as folder:
             pid_file = Path(folder) / "pid"
             code = ("import subprocess, sys, time\n"
                     "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
                     "open(sys.argv[1], 'w').write(str(child.pid))\n"
-                    "time.sleep(60)\n")
-            status, text = cargo_rattle._bb_exec([sys.executable, "-c", code, str(pid_file)], 2)
-            self.assertIsNone(status)
+                    "time.sleep(%d)\n" % sleeps)
+            status, text = cargo_rattle._bb_exec([sys.executable, "-c", code, str(pid_file)], seconds)
             pid = int(pid_file.read_text())
-            for _ in range(40):
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    break
-                time.sleep(0.1)
-            else:
-                os.kill(pid, signal.SIGKILL)
-                self.fail("the program that the probe started was still running")
+            for tenth in range(wait + 1):
+                time.sleep(0.1 if tenth else 0)
+                if not cargo_rattle._process_runs(pid):
+                    return status
+            os.kill(pid, signal.SIGKILL if os.name == "posix" else signal.SIGTERM)
+            self.fail("the program that the probe started was still running")
+
+    def test_what_the_program_started_ends_with_it_when_time_is_up(self):
+        self.assertIsNone(self.what_it_started_ends(60, 2))
 
     def test_what_it_prints_is_cut_at_a_size_and_never_held_in_memory_whole(self):
         status, text = cargo_rattle._bb_exec(
@@ -578,5 +719,151 @@ class TheProbeIsHeldInCheck(unittest.TestCase):
         self.assertLessEqual(len(text), 1 << 20)
         self.assertNotEqual(status, 0)  # the limit on what it writes stopped it
 
+    @unittest.skipUnless(os.name == "nt", "the other systems have limits for this")
+    def test_on_windows_somebody_looks_at_how_much_it_prints(self):
+        endless = "import sys\nwhile True: sys.stdout.write('x' * 65536)"
+        self.assertEqual(cargo_rattle._bb_exec([sys.executable, "-c", endless], 20), (None, "stopped by a limit"))
+        with tempfile.TemporaryFile() as out:  # one that has printed a byte too much and ended before anybody looked
+            program = subprocess.Popen([sys.executable, "-c", "print('x' * ((1 << 20) + 1), end='')"], stdout=out)
+            program.wait()
+            self.assertIsNone(cargo_rattle._bb_wait(program, out, 20))
+        self.assertEqual(cargo_rattle._bb_exec([sys.executable, "-c", "print('x' * (1 << 20), end='')"], 20), (0, "x" * (1 << 20)))
+
+    @unittest.skipUnless(os.name == "nt" and sys.maxsize > 1 << 32, "the other systems have limits for this, and 32 bits are one")
+    def test_on_windows_its_memory_has_a_limit(self):
+        for gigabytes, ended_well in ((3, True), (5, False)):
+            with self.subTest(gigabytes):
+                self.assertEqual(cargo_rattle._bb_exec([sys.executable, "-c", "x = bytearray(%d << 30)" % gigabytes], 20)[0] == 0, ended_well)
+
+    @unittest.skipUnless(os.name == "nt", "the jobs of Windows")
+    def test_on_windows_what_the_program_left_behind_has_ended_and_holds_no_folder(self):
+        for sleeps, seconds, status in ((0, 20, 0), (60, 1, None)):
+            with self.subTest(sleeps=sleeps):
+                self.assertEqual(self.what_it_started_ends(sleeps, seconds, wait=0), status)
+                folder = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, folder, True)
+                code = ("import subprocess, sys, time\n"
+                        "for _ in range(12):\n"
+                        "    subprocess.Popen([sys.executable, '-S', '-c', 'import time; time.sleep(60)'], cwd=sys.argv[1])\n"
+                        "time.sleep(%d)\n" % sleeps)
+                cargo_rattle._bb_exec([sys.executable, "-c", code, str(folder)], seconds)
+                folder.rmdir()  # Windows refuses while a process has it for its folder
+
+    @unittest.skipUnless(os.name == "nt", "the jobs of Windows")
+    def test_on_windows_a_program_that_windows_refuses_a_step_for_does_not_run(self):
+        """The steps: make the job, set its limits, put the program in, let it run."""
+        import ctypes
+        cargo_rattle._children_end_with_us()  # its own job is made once, and not from the answers below
+        real, windll = cargo_rattle._WindowsJob.done, ctypes.WinDLL
+        for refused in range(4):
+            steps = iter(range(4))
+
+            def done(answer):
+                if next(steps) == refused:
+                    time.sleep(0.5)  # a program that runs already would have made its file by now
+                    raise OSError("refused")
+                return real(answer)
+
+            def load(name, **how):  # the last step has its own way to say no
+                return mock.Mock(**{"NtResumeProcess.return_value": -1}) if refused == 3 and name == "ntdll" else windll(name, **how)
+            with self.subTest(refused), tempfile.TemporaryDirectory() as folder, mock.patch.object(ctypes, "WinDLL", load), \
+                    mock.patch.object(cargo_rattle._WindowsJob, "done", staticmethod(done)):
+                ran = Path(folder) / "ran"
+                status, why = cargo_rattle._bb_exec([sys.executable, "-c", "import sys; open(sys.argv[1], 'w')", str(ran)], 3)
+                self.assertEqual((status, why), (None, "refused" if refused < 3 else "Windows does not let the program run: status 0xFFFFFFFF"))
+                self.assertFalse(ran.exists())
+
+    @unittest.skipUnless(os.name == "nt", "the jobs of Windows")
+    def test_on_windows_what_is_left_behind_prints_nothing_over_the_answer(self):
+        code = ("import subprocess, sys\n"
+                "print('answer', flush=True)\n"
+                "subprocess.Popen([sys.executable, '-c', 'while True: print(1, flush=True)'])\n"
+                "import time; time.sleep(0.2)\n")
+        for _ in range(5):
+            status, text = cargo_rattle._bb_exec([sys.executable, "-c", code], 20)
+            self.assertEqual((status, text[:6]), (0, "answer"))
+
+    @unittest.skipUnless(os.name == "nt", "the jobs of Windows")
+    def test_on_windows_a_job_knows_each_process_in_it(self):
+        cargo_rattle._children_end_with_us()  # else they would stay, suspended, if this test fails
+        with cargo_rattle._WindowsJob() as job:
+            self.assertEqual(job.numbers(), [])
+            programs = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], creationflags=cargo_rattle._CREATE_SUSPENDED) for _ in range(12)]
+            for program in programs:
+                job.start(program)
+            self.assertEqual(set(job.numbers()) & {p.pid for p in programs}, {p.pid for p in programs})
+        self.assertEqual([p.wait(0) for p in programs], [1] * 12)  # they have ended, by the job
+
+    @unittest.skipUnless(os.name == "nt", "the jobs of Windows")
+    def test_on_windows_a_job_looks_again_for_what_was_started_while_it_ended(self):
+        cargo_rattle._children_end_with_us()
+        real, looks, programs = cargo_rattle._WindowsJob.numbers, [], []
+
+        def start(job):
+            programs.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], creationflags=cargo_rattle._CREATE_SUSPENDED))
+            job.start(programs[-1])
+
+        def numbers(job, room=1):
+            looks.append(real(job, 64))
+            if len(looks) == 1:
+                start(job)  # nobody has seen this one
+            return looks[-1]
+        with mock.patch.object(cargo_rattle._WindowsJob, "numbers", numbers), cargo_rattle._WindowsJob() as job:
+            start(job)
+        self.assertEqual(looks[-1], [])
+        self.assertEqual([p.wait(0) for p in programs], [1, 1])
+
+    @unittest.skipUnless(os.name == "nt", "the jobs of Windows")
+    def test_on_windows_a_job_that_does_not_get_empty_gives_no_answer(self):
+        cargo_rattle._children_end_with_us()
+        with mock.patch.object(cargo_rattle._WindowsJob, "numbers", lambda self: [0]), \
+                mock.patch.object(cargo_rattle._WindowsJob, "patience", 0.1):
+            self.assertEqual(cargo_rattle._bb_exec([sys.executable, "-c", "print(7)"], 20), (None, "what the program started does not end"))
+            with self.assertRaises(KeyboardInterrupt), cargo_rattle._WindowsJob():
+                raise KeyboardInterrupt  # and hides no other error
+
+    @unittest.skipUnless(os.name == "nt", "the other systems have limits for this")
+    def test_on_windows_what_was_printed_after_the_last_look_counts_too(self):
+        with mock.patch.object(cargo_rattle, "_bb_wait", lambda proc, out, seconds: proc.wait()):
+            for more, answer in ((0, (0, "x" * (1 << 20))), (1, (None, "stopped by a limit"))):
+                with self.subTest(more):
+                    code = "print('x' * ((1 << 20) + %d), end='')" % more
+                    self.assertEqual(cargo_rattle._bb_exec([sys.executable, "-c", code], 20), answer)
+
+    @unittest.skipUnless(os.name == "nt", "the jobs of Windows")
+    def test_on_windows_a_program_that_is_not_put_into_the_job_ends_too(self):
+        import ctypes
+        cargo_rattle._children_end_with_us()
+        windll, popen, programs = ctypes.WinDLL, subprocess.Popen, []
+
+        def load(name, **how):
+            dll = windll(name, **how)
+            if name == "kernel32":
+                dll.AssignProcessToJobObject = lambda *_: 0
+            return dll
+        with mock.patch.object(ctypes, "WinDLL", load), \
+                mock.patch.object(subprocess, "Popen", lambda *a, **k: programs.append(popen(*a, **k)) or programs[-1]):
+            status, _ = cargo_rattle._bb_exec([sys.executable, "-c", "import time; time.sleep(60)"], 3)
+        self.assertEqual((status, len(programs)), (None, 1))
+        self.assertIsNotNone(programs[0].poll())  # it has ended, though the job doesn't have it
+
+    @unittest.skipUnless(os.name == "nt", "the handles of Windows")
+    def test_on_windows_no_handle_stays_open(self):
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+
+        def handles():
+            number = wintypes.DWORD()
+            kernel.GetProcessHandleCount(wintypes.HANDLE(kernel.GetCurrentProcess()), ctypes.byref(number))
+            return number.value
+        code = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])"
+        for turn in range(12):
+            if turn == 2:  # the first ones load what stays loaded
+                before = handles()
+            self.assertEqual(cargo_rattle._bb_exec([sys.executable, "-c", code], 20), (0, ""))
+        self.assertLess(handles() - before, 10)
+
     def test_a_normal_program_gives_its_status_and_its_text(self):
-        self.assertEqual(cargo_rattle._bb_exec([sys.executable, "-c", "print(7)"], 20), (0, "7\n"))
+        self.assertEqual(cargo_rattle._bb_exec([sys.executable, "-c", "print(7)"], 20), (0, "7" + os.linesep))

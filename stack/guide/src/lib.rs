@@ -30,28 +30,44 @@
 //!   `Host`, or `Sec-Fetch-Site` other than `same-origin` and `none`) gets
 //!   403 and changes nothing.
 //! - A store that fails gives 500 with no detail, and the app goes on.
+//! - A client may try to sign in or up `LOGINS_A_MINUTE` times a minute, and
+//!   then gets 429: a hash costs the server real time. A form that is refused
+//!   before any hash is not counted.
+//! - Each request to the app writes one JSON log line with a request id, and
+//!   is counted and timed. No log line holds a password, a cookie, a body or a
+//!   path.
+//! - `/livez` answers while the program runs; `/readyz` says 503 when the
+//!   store cannot be used and from the moment a stop begins.
 //!
-//! Not here: a limit on login tries (a hash costs the server real time, so
-//! put a limit in front), a way to end a session on the server before its
-//! time (the cookie is signed, not looked up), and TLS (see `server`).
+//! Not here: a way to end a session on the server before its time (the cookie
+//! is signed, not looked up), and TLS (see `server`).
 
+pub mod config;
 pub mod database;
-pub mod form;
 pub mod pages;
 pub mod store;
 
 use auth::password;
+use http::form;
 use http::response::Response;
 use http::router::Router;
-use json::Value;
+use log::otlp::Exporter;
+use log::{field, Ctx, Level, Logger, Requests, Routed};
+use metrics::{Health, Instrument, Registry, Shutdown};
+use middleware::limit::{self, Limit};
 use server::{Call, Handler};
 use session::cookie::{Cookies, SetCookie};
 use session::signed::{self, Keys, Policy};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+use std::time::Duration;
 use store::Store;
 
 pub const MAX_NOTE: usize = 500;
 pub const MAX_NOTES: usize = 100;
+/// The tries to sign in or up that one client has in a minute.
+pub const LOGINS_A_MINUTE: u32 = 10;
+/// A form of this app has two fields at most: more than this is not one of them.
+const FORM: form::Limits = form::Limits { max_fields: 20, max_bytes: form::MAX_BYTES };
 /// How long a login lasts.
 pub const SESSION_SECONDS: u64 = 3600;
 /// The most iterations a stored hash may ask of one login check.
@@ -71,10 +87,19 @@ pub struct Settings {
     pub now: Box<dyn Fn() -> u64 + Send + Sync>,
     /// Fills the buffer with random bytes; `false` when it cannot.
     pub random: Box<dyn Fn(&mut [u8]) -> bool + Send + Sync>,
+    /// Where the log lines go.
+    pub logger: Logger,
+    /// Behind a proxy: the header in which it puts the client's address, for
+    /// the limit on login tries. Without it the peer of the connection is the
+    /// client.
+    pub client_header: Option<String>,
+    /// The collector that gets a span for each request.
+    pub traces: Option<Exporter>,
 }
 
 struct App {
-    store: Mutex<Box<dyn Store>>,
+    store: Box<dyn Store>,
+    logins: Limit,
     settings: Settings,
     /// The hash that an unknown name is checked against, so that it costs
     /// the same as a known one.
@@ -83,32 +108,90 @@ struct App {
 
 const LOGIN_FAILED: &str = "wrong name or password";
 
-/// The app's routes over a store.
-pub fn app(store: Box<dyn Store>, settings: Settings) -> Result<Router<Handler>, String> {
-    let decoy = new_hash(&settings, "a password nobody has")?;
-    let app = Arc::new(App { store: Mutex::new(store), settings, decoy });
-    let router = Router::new();
-    let router = route(router, "GET", "/", &app, home);
-    let router = route(router, "GET", "/login", &app, |_, _| login_page(200, None));
-    let router = route(router, "POST", "/login", &app, log_in);
-    let router = route(router, "POST", "/signup", &app, sign_up);
-    let router = route(router, "POST", "/logout", &app, log_out);
-    let router = route(router, "POST", "/notes", &app, add_from_form);
-    let router = route(router, "GET", "/api/notes", &app, api_list);
-    let router = route(router, "POST", "/api/notes", &app, api_add);
-    Ok(router.route("GET", "/health", Box::new(|_: &Call| Response::text(200, "ok")) as Handler))
+/// The limit on login tries. Behind a proxy every peer is the proxy, so the
+/// client is read from the header that the proxy sets; a request without a
+/// readable one shares a single bucket with all such requests.
+///
+/// Only the last entry counts, of the last field of that name: a proxy that
+/// appends (as with `X-Forwarded-For`) leaves what the client wrote before
+/// its own entry, and the client writes what it likes.
+fn login_limit(settings: &Settings) -> Result<Limit, String> {
+    let mut limit = limit::Config::new(LOGINS_A_MINUTE, Duration::from_secs(60));
+    if let Some(header) = settings.client_header.clone() {
+        limit = limit.key(move |call: &Call| {
+            let (_, value) = call.request.headers.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case(&header))?;
+            Some(limit::client(value.rsplit(',').next()?.trim().parse().ok()?))
+        });
+    }
+    limit.build().map_err(|why| format!("{why:?}"))
 }
 
-fn route(router: Router<Handler>, method: &str, path: &str, app: &Arc<App>, run: fn(&App, &Call) -> Response) -> Router<Handler> {
-    let app = app.clone();
-    router.route(method, path, Box::new(move |call: &Call| run(&app, call)) as Handler)
+/// What a route of the app runs.
+type Run = fn(&App, &Ctx, &Call) -> Response;
+
+/// Adds the app's routes to a router, each with a log line and a count.
+struct Routes {
+    app: Arc<App>,
+    requests: Requests,
+    instrument: Instrument,
+    router: Router<Handler>,
+}
+
+impl Routes {
+    fn route(mut self, method: &str, path: &str, run: Run) -> Routes {
+        let app = self.app.clone();
+        let logged = self.requests.wrap(path, Box::new(move |call: &Call, ctx: &Ctx| run(&app, ctx, call)) as Routed);
+        self.router = self.router.route(method, path, self.instrument.wrap(path, logged));
+        self
+    }
+}
+
+/// The app's routes over a store, and the switch that turns `/readyz` to 503.
+/// The metrics of its requests are made in `registry`.
+pub fn app(store: Box<dyn Store>, settings: Settings, registry: &Registry) -> Result<(Router<Handler>, Shutdown), String> {
+    let decoy = new_hash(&settings, "a password nobody has")?;
+    let logins = login_limit(&settings)?;
+    let logger = settings.logger.clone();
+    let health_log = logger.clone();
+    let traces = settings.traces.clone();
+    let app = Arc::new(App { store, logins, settings, decoy });
+    let ids = app.clone();
+    // Ids for log lines: they have to differ, not to be secret, so a failed read leaves zeros.
+    let mut requests = Requests::new(logger, move |bytes: &mut [u8]| {
+        (ids.settings.random)(bytes);
+    });
+    if let Some(traces) = traces {
+        requests = requests.exporting(traces);
+    }
+    let routes = Routes {
+        app: app.clone(),
+        requests,
+        instrument: Instrument::new(registry).map_err(|why| format!("{why:?}"))?,
+        router: Router::new(),
+    };
+    let routes = routes
+        .route("GET", "/", home)
+        .route("GET", "/login", |_, _, _| login_page(200, None))
+        .route("POST", "/login", log_in)
+        .route("POST", "/signup", sign_up)
+        .route("POST", "/logout", log_out)
+        .route("POST", "/notes", add_from_form)
+        .route("GET", "/api/notes", api_list)
+        .route("POST", "/api/notes", api_add);
+    // Anyone who can reach the app can read `/readyz`, so what failed goes to the log and not into the answer.
+    let log = health_log;
+    let health = Health::new().ready_check("store", move || {
+        app.store.ping().map_err(|why| {
+            log.log(Level::Warn, "the store is not ready", || vec![field("error", why.0.clone())]);
+            "unavailable".to_string()
+        })
+    });
+    let shutdown = health.shutdown();
+    let router = health.routes(routes.router);
+    Ok((router.route("GET", "/health", Box::new(|_: &Call| Response::text(200, "ok")) as Handler), shutdown))
 }
 
 impl App {
-    fn store(&self) -> MutexGuard<'_, Box<dyn Store>> {
-        self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn cookie_name(&self) -> &'static str {
         if self.settings.secure { "__Host-sid" } else { "sid" }
     }
@@ -142,8 +225,8 @@ fn server_error() -> Response {
 }
 
 /// Logs what failed, and tells the browser nothing about it.
-fn store_failed(why: store::StoreError) -> Response {
-    eprintln!("guide: the store failed: {}", why.0);
+fn store_failed(ctx: &Ctx, why: store::StoreError) -> Response {
+    ctx.logger.log(Level::Error, "the store failed", || vec![field("error", why.0)]);
     server_error()
 }
 
@@ -178,25 +261,33 @@ fn cross_site(app: &App, call: &Call) -> bool {
     }
 }
 
-fn home(app: &App, call: &Call) -> Response {
-    let notes = match app.store().notes() {
+// The JSON that the API reads and writes: `json::record!` declares each type with its JSON form.
+json::record! {
+    struct NoteList { notes: Vec<String> }
+}
+json::record! {
+    struct Count { count: usize }
+}
+json::record! {
+    struct NewNote { text: String }
+}
+
+fn home(app: &App, ctx: &Ctx, call: &Call) -> Response {
+    let notes = match app.store.notes() {
         Ok(notes) => notes,
-        Err(why) => return store_failed(why),
+        Err(why) => return store_failed(ctx, why),
     };
     html(200, pages::home(&notes, app.user(call).as_deref()))
 }
 
-fn api_list(app: &App, _: &Call) -> Response {
-    match app.store().notes() {
-        Ok(notes) => {
-            let items = notes.into_iter().map(Value::String).collect();
-            with_type(Response::new(200), "application/json", json::encode(&Value::Object(vec![("notes".into(), Value::Array(items))])))
-        }
-        Err(why) => store_failed(why),
+fn api_list(app: &App, ctx: &Ctx, _: &Call) -> Response {
+    match app.store.notes() {
+        Ok(notes) => with_type(Response::new(200), "application/json", json::to_string(&NoteList { notes })),
+        Err(why) => store_failed(ctx, why),
     }
 }
 
-fn api_add(app: &App, call: &Call) -> Response {
+fn api_add(app: &App, ctx: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }
@@ -207,48 +298,45 @@ fn api_add(app: &App, call: &Call) -> Response {
         Ok(note) => note,
         Err(why) => return Response::text(400, why),
     };
-    let mut store = app.store();
-    let counted = store.add_note(&note).and_then(|()| store.notes());
+    let counted = app.store.add_note(&note).and_then(|()| app.store.notes());
     match counted {
         Ok(notes) => {
-            let count = Value::Object(vec![("count".into(), Value::Number(notes.len() as f64))]);
-            with_type(Response::new(201), "application/json", json::encode(&count))
+            let count = Count { count: notes.len() };
+            with_type(Response::new(201), "application/json", json::to_string(&count))
         }
-        Err(why) => store_failed(why),
+        Err(why) => store_failed(ctx, why),
     }
 }
 
-fn add_from_form(app: &App, call: &Call) -> Response {
+fn add_from_form(app: &App, ctx: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }
     if app.user(call).is_none() {
         return redirect("/login");
     }
-    let fields = match form::parse(call.body) {
+    let fields = match form::parse(call.body, &FORM) {
         Ok(fields) => fields,
-        Err(why) => return Response::text(400, why),
+        Err(why) => return Response::text(400, &why.to_string()),
     };
     let note = match check_note(form::get(&fields, "text").unwrap_or("")) {
         Ok(note) => note,
         Err(why) => return Response::text(400, why),
     };
-    match app.store().add_note(note) {
+    match app.store.add_note(note) {
         Ok(()) => redirect("/"),
-        Err(why) => store_failed(why),
+        Err(why) => store_failed(ctx, why),
     }
 }
 
 /// `{"text": "..."}` and nothing else.
 fn read_note(body: &[u8]) -> Result<String, &'static str> {
     let text = std::str::from_utf8(body).map_err(|_| "the body is not UTF-8")?;
-    let value = json::decode(text).map_err(|_| "the body is not JSON")?;
-    let Value::Object(entries) = value else { return Err("send {\"text\": \"...\"}") };
-    let [(key, Value::String(note))] = entries.as_slice() else { return Err("send {\"text\": \"...\"}") };
-    if key != "text" {
-        return Err("send {\"text\": \"...\"}");
-    }
-    check_note(note).map(str::to_string)
+    let NewNote { text } = json::from_str(text).map_err(|why| match why {
+        json::Unreadable::Text(_) => "the body is not JSON",
+        _ => "send {\"text\": \"...\"}",
+    })?;
+    check_note(&text).map(str::to_string)
 }
 
 fn check_note(note: &str) -> Result<&str, &'static str> {
@@ -273,7 +361,7 @@ fn valid_password(password: &str) -> bool {
 
 /// The `name` and `password` of a sign-in or sign-up form.
 fn credentials(call: &Call) -> Result<(String, String), Response> {
-    let fields = form::parse(call.body).map_err(|why| login_page(400, Some(why)))?;
+    let fields = form::parse(call.body, &FORM).map_err(|why| login_page(400, Some(&why.to_string())))?;
     let name = form::get(&fields, "name").unwrap_or("").to_string();
     let password = form::get(&fields, "password").unwrap_or("").to_string();
     Ok((name, password))
@@ -287,7 +375,7 @@ fn new_hash(settings: &Settings, password: &str) -> Result<String, String> {
     password::hash(password.as_bytes(), &salt, settings.iterations).map_err(|why| format!("cannot hash a password: {why:?}"))
 }
 
-fn sign_up(app: &App, call: &Call) -> Response {
+fn sign_up(app: &App, ctx: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }
@@ -301,15 +389,19 @@ fn sign_up(app: &App, call: &Call) -> Response {
     if !valid_password(&password) {
         return login_page(400, Some("a password is 8 to 200 bytes"));
     }
+    // Only a try that costs a hash counts.
+    if let Err(refused) = app.logins.check(call) {
+        return refused;
+    }
     let Ok(hash) = new_hash(&app.settings, &password) else { return server_error() };
-    match app.store().add_user(&name, &hash) {
+    match app.store.add_user(&name, &hash) {
         Ok(true) => app.start_session(&name),
         Ok(false) => login_page(409, Some("that name is taken")),
-        Err(why) => store_failed(why),
+        Err(why) => store_failed(ctx, why),
     }
 }
 
-fn log_in(app: &App, call: &Call) -> Response {
+fn log_in(app: &App, ctx: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }
@@ -320,9 +412,13 @@ fn log_in(app: &App, call: &Call) -> Response {
     if !valid_name(&name) || !valid_password(&password) {
         return login_page(401, Some(LOGIN_FAILED));
     }
-    let stored = match app.store().hash_of(&name) {
+    // Only a try that costs a hash counts.
+    if let Err(refused) = app.logins.check(call) {
+        return refused;
+    }
+    let stored = match app.store.hash_of(&name) {
         Ok(stored) => stored,
-        Err(why) => return store_failed(why),
+        Err(why) => return store_failed(ctx, why),
     };
     // An unknown name is checked against the decoy, so it takes as long.
     let known = stored.is_some();
@@ -331,13 +427,13 @@ fn log_in(app: &App, call: &Call) -> Response {
         Ok(true) if known => app.start_session(&name),
         Ok(_) => login_page(401, Some(LOGIN_FAILED)),
         Err(why) => {
-            eprintln!("guide: a stored hash is not usable: {why:?}");
+            ctx.logger.log(Level::Error, "a stored hash is not usable", || vec![field("error", format!("{why:?}"))]);
             server_error()
         }
     }
 }
 
-fn log_out(app: &App, call: &Call) -> Response {
+fn log_out(app: &App, _: &Ctx, call: &Call) -> Response {
     if cross_site(app, call) {
         return Response::text(403, "cross-site request");
     }

@@ -1,0 +1,10 @@
+#![dialect(Rust)]
+
+fn main() {
+    let xs = [2.0f64, 9.0, 16.0];
+    let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+    println!("{:.4} {:.4} {}", mean, mean.sqrt(), (mean * 1000.0) as u8);
+    println!("{} {} {}", 300u32 as u8, -1i64 as u32, -7i32 / 2);
+    println!("{:?} {:?} {}", 5u8.checked_sub(6), 5i32.checked_rem(0), 250u8.saturating_add(10));
+    println!("{} {:?}", u64::MAX.wrapping_add(3), 200u8.overflowing_add(100));
+}

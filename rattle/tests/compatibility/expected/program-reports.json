@@ -1,0 +1,38 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "reports": {
+   "reports": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`reports`"
+ ],
+ "proved_run": {
+  "status": -4,
+  "stderr": [
+   "panicked: there is no seven"
+  ],
+  "stdout": ""
+ },
+ "run": {
+  "status": -4,
+  "stderr": [
+   "panicked at src/main.rt:",
+   "there is no seven"
+  ],
+  "stdout": ""
+ },
+ "source": "542fdcde7ae03ebaaf26dc07efee42e3d85c208ed87825ea9d2bede33a172046"
+}

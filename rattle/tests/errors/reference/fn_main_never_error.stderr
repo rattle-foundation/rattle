@@ -1,0 +1,7 @@
+error: `Result<(), !>` doesn't implement `Termination`, since `!` doesn't implement `Debug`
+ --> fn_main_never_error.rt:8:14
+  |
+8 | fn main() -> Result<(), !> {
+  |              ^^^^^^^^^^^^^
+
+found 1 error

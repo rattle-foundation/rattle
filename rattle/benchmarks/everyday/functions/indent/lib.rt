@@ -1,0 +1,21 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Measures how far a line is indented, for a formatter that has to put the line back.
+///
+/// The contract in words: the answer counts the ASCII spaces (byte 32) and tabs (byte 9) at the start of the line and
+/// stops at the first other byte. A line that starts with something else has no indent, and neither has an empty one.
+/// `specs.antt` counts those bytes from the front.
+#[total]
+pub fn indent(text: &str) -> usize
+    ensures { result ≡ specs.leading text.now }
+{
+    let mut spaces = 0;
+    for byte in text.bytes() {
+        if byte != b' ' && byte != b'\t' {
+            return spaces;
+        }
+        spaces += 1;
+    }
+    spaces
+}

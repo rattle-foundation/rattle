@@ -40,6 +40,9 @@ pub(super) fn write(values: &[Value<'_>]) -> Result<TokenBuf, Error> {
         if matches!(token.origin(), Origin::Crate(_)) {
             text.push('$');
         }
+        if token.is_raw() {
+            text.push_str("r#");
+        }
         text.push_str(next);
         if next == "{" {
             spaced_braces.push(!token.is_joint());

@@ -2,6 +2,8 @@
 
 `cargo rattle contracts --message-format json` prints each function of a package with its signature and its contract, one JSON object on each line, for a tool that reads contracts. Without the option it prints them for a person. `rattle contract-list ROOT --crate-name NAME --output FILE`, with the options of the `interface` step, writes the list of one crate.
 
+The check that compares the contracts of two revisions prints other lines, which end with a `contracts-finished` too: they have [their own page](../../stack/cargo-rattle/CONTRACTS-JSON.md).
+
 The list comes after macros are expanded, names are resolved and headers are checked. It reads no body and no file of `proofs/` or `specs/`, so it needs no proof kit, and it is the same whether the proofs pass, fail or aren't there. It says what a contract is, and never that it is proved: `cargo rattle status` says that.
 
 Every line has `reason` and `version`. `version` is `1`. A reader skips a `reason` and a key that it doesn't know, and refuses a `version` that it doesn't know. The number changes when a key goes away or means something else, and not when one is added.
@@ -10,9 +12,9 @@ Every line has `reason` and `version`. `version` is `1`. A reader skips a `reaso
 |---|---|
 | `crate` | each crate, before its other lines |
 | `type` | each struct and enum that a signature names, or that a field of such a type names |
-| `function` | each function |
-| `error` | what the compiler refuses, as in [`prove`'s lines](../../stack/cargo-rattle/PROVE-JSON.md). Only `cargo rattle` writes it |
-| `contracts-finished` | the end, with the number of `types`, `functions` and `clauses`. Without it, the list was cut off. `cargo rattle` adds `crates`, `errors`, `exit_status` and `message` |
+| `function` | each function, also the four that `std` adds to a program for its memory (`from_macro` is `true`, and the path has `__default_allocator`), which the list for a person leaves out |
+| `error` | what the compiler refuses or warns of (`severity`), as in [`prove`'s lines](../../stack/cargo-rattle/PROVE-JSON.md). Only `cargo rattle` writes it |
+| `contracts-finished` | the end, with the number of `types`, `functions` and `clauses`. Without it, the list was cut off. `cargo rattle` adds `crates`, `errors` (without the warnings), `exit_status` and `message` (`null`, or why there is no list: it could not run, or the compiler crashed or failed with no error in the code), and its `crate` is `null` |
 
 A **place** is `{"file", "line", "column", "end_line", "end_column", "byte_start", "byte_end"}`. Lines and columns count from 1, and columns are characters. The bytes count from 0 in the file as it is on disk, so they cut the text out exactly. The end is always the first position after. What a macro wrote has the place of the macro's call.
 
@@ -27,7 +29,7 @@ A **type** is `{"written", "resolved"}`. `written` is the source's text, or `nul
 | `files` | Each source file that the compiler read, with its `path` and `module`, those of a `#[path]` too |
 | `included_files` | The files that `include_str!` and `include_bytes!` read |
 | `built_in_reads` | Each call of `include_str!`, `include_bytes!`, `include!`, `file!`, `line!`, `column!`, `module_path!`, `env!` or `option_env!`, with `macro`, `text` and `at`. Such a call can give something else in a copy of the crate. One in the rules of a `macro_rules!` is there once, and `in_rules_of` names that macro. A call that another crate's macro writes isn't there |
-| `package`, `package_version`, `kind`, `settings` | Only from `cargo rattle`: `kind` is `lib` or `bin`, and `settings` are the crate's other keys in `Rattle.json`. There, not in a mark, a crate says that it or a module of it is left unproved: `"proved": false` or `"unproved": ["io-error"]` |
+| `package`, `package_version`, `kind`, `settings` | Only from `cargo rattle`: `kind` is `lib` or `bin`, and `settings` are the crate's other keys in `Rattle.json`. There, not in a mark, a crate names its modules that are left unproved: `"unproved": ["io-error"]` |
 
 ## `function`
 

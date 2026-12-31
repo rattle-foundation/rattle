@@ -10,6 +10,7 @@ Run: python3 -m unittest discover -s tests -v
 import argparse
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -59,6 +60,17 @@ class TheCommandThatAMessageNames(unittest.TestCase):
                                   ("checkout", "none", ["build"])):
             with self.subTest(where=where, path=path, argv=argv):
                 self.assertIn("`cargo rattle new NAME` starts a package", self.said(where, path, *argv))
+
+
+    def test_json_is_never_rewritten_a_list_as_little_as_an_object(self):
+        """`proof-status --json` prints a list, and the texts in it are those of rattle.toml."""
+        (self.tmp / "work" / "rattle.toml").write_text(
+            '[package]\nname = "tiny"\n\n[proof]\nchecked_by = "cargo rattle prove"\n', encoding="utf-8")
+        for argv in (["proof-status", "--json"], ["metadata"]):
+            with self.subTest(argv=argv):
+                (self.tmp / "work" / "Rattle.json").write_text(json.dumps(
+                    {"name": "tiny", "version": "0.1.0", "rattle": "cargo rattle"}), encoding="utf-8")
+                self.assertIn('"cargo rattle', self.said("package", "none", *argv))
 
 
 class TheNameInFrontOfAMessage(unittest.TestCase):

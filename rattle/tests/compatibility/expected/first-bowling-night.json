@@ -1,0 +1,78 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "bowling_night": {
+   "bowling_night": [
+    "Frame-impl-Drop-drop",
+    "Frame-impl-LoosePartialEq-eq",
+    "Scorecard-impl-Default-default",
+    "Scorecard-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Frame-mark",
+    "impl-Frame-mark-promoted-0",
+    "impl-Frame-mark-string-0",
+    "impl-Frame-mark-string-1",
+    "impl-Frame-mark-string-2",
+    "impl-Frame-mark-string-3",
+    "impl-crate-fmt-Debug-for-Frame-fmt",
+    "impl-crate-fmt-Debug-for-Frame-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Frame-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Frame-fmt-string-2",
+    "impl-crate-fmt-Debug-for-Frame-fmt-string-3",
+    "impl-crate-fmt-Debug-for-Scorecard-fmt",
+    "impl-crate-fmt-Debug-for-Scorecard-fmt-string-0",
+    "impl-crate-fmt-Debug-for-Scorecard-fmt-string-1",
+    "impl-crate-fmt-Debug-for-Scorecard-fmt-string-2",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-11",
+    "main-string-12",
+    "main-string-13",
+    "main-string-14",
+    "main-string-15",
+    "main-string-16",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9",
+    "parse_rolls",
+    "score",
+    "score-promoted-0"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`bowling_night`"
+ ],
+ "proved_run": {
+  "status": -4,
+  "stderr": [
+   "panicked at target/prove/in/bowling_night/src/main.rt:",
+   "index out of bounds: the len is 18 but the index is 18"
+  ],
+  "stdout": "ALLEY CATS knocked down 102 pins\n| X  | 7/ | 9- | X  | -8 | 8/ | -6 | X  | X  | X  | 167\nTURKEYS knocked down 120 pins\n| X  | X  | X  | X  | X  | X  | X  | X  | X  | X  | 300\nSkipping Gutter Gang: invalid digit found in string\nSLOW ROLLERS knocked down 91 pins\n| 14 | 45 | 6/ | 5/ | X  | -1 | 7/ | 6/ | X  | 2/ | 133\nPIN PUSHERS knocked down 90 pins\n"
+ },
+ "run": {
+  "status": -4,
+  "stderr": [
+   "panicked at src/main.rt:",
+   "index out of bounds: the len is 18 but the index is 18"
+  ],
+  "stdout": "ALLEY CATS knocked down 102 pins\n| X  | 7/ | 9- | X  | -8 | 8/ | -6 | X  | X  | X  | 167\nTURKEYS knocked down 120 pins\n| X  | X  | X  | X  | X  | X  | X  | X  | X  | X  | 300\nSkipping Gutter Gang: invalid digit found in string\nSLOW ROLLERS knocked down 91 pins\n| 14 | 45 | 6/ | 5/ | X  | -1 | 7/ | 6/ | X  | 2/ | 133\nPIN PUSHERS knocked down 90 pins\n"
+ },
+ "source": "950a0ae9ad55238176ac1cc9670c2eaf1b6d3135a1bf2dfb50161086fb82893a"
+}

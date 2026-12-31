@@ -207,7 +207,7 @@ impl<'src> Checker<'src> {
         let mut derefs = Derefs::new();
         loop {
             let ty = self.cx.ty(base);
-            match self.head(ty) {
+            match self.needed_head(ty) {
                 Head::Tuple => {
                     if let Ok(index) = name.as_str().parse::<u32>()
                         && (name.as_str() == "0" || !name.as_str().starts_with("0"))

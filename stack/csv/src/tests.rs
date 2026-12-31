@@ -178,6 +178,28 @@ fn a_bare_cr_ends_a_record_too() {
 }
 
 #[test]
+fn a_record_is_on_the_line_where_it_began() {
+    let text: &[u8] = b"a,b\r\n1,\"two\r\nlines\"\n\n\"\n\",2\r3,4";
+    for cut in 0..=text.len() {
+        let mut reader = Reader::new(b',', loose());
+        let mut lines = Vec::new();
+        for mut part in [&text[..cut], &text[cut..]] {
+            while !part.is_empty() {
+                let (used, record) = reader.feed(part).unwrap();
+                part = &part[used..];
+                if record.is_some() {
+                    lines.push(reader.record_line());
+                }
+            }
+        }
+        if reader.finish().unwrap().is_some() {
+            lines.push(reader.record_line());
+        }
+        assert_eq!(lines, [1, 2, 4, 5, 7], "split at {cut}");
+    }
+}
+
+#[test]
 fn a_quote_in_an_unquoted_field_is_refused_with_its_line() {
     let limits = loose();
     let err = read_all(b"ok,fine\r\nbad\"quote,x\r\n", b',', limits).unwrap_err();
@@ -281,6 +303,27 @@ fn the_header_row_is_kept_and_lookup_is_by_name() {
 }
 
 #[test]
+fn wide_headers_keep_the_first_match_and_can_be_replaced() {
+    let mut reader = Reader::new(b',', Limits::new(128, 256, 5)).with_header();
+    let mut names: Record = (0..100).rev().map(|i| format!("field{i}")).collect();
+    names[4] = "имя".to_string();
+    names[71] = "имя".to_string();
+    reader.feed((names.join(",") + "\n").as_bytes()).unwrap();
+    let mut record: Record = (0..100).map(|i| i.to_string()).collect();
+    assert_eq!(reader.header(), Some(names.as_slice()));
+    assert_eq!(reader.get(&record, "имя"), Some("4"));
+    assert_eq!(reader.get(&record, "field0"), Some("99"));
+    assert_eq!(reader.get(&record, "field99"), Some("0"));
+    assert_eq!(reader.get(&record, "field1a"), None);
+    record.truncate(5);
+    assert_eq!(reader.get(&record, "field0"), None);
+    let mut reader = reader.with_header();
+    reader.feed(b"a,b\n").unwrap();
+    assert_eq!(reader.get(&record, "b"), Some("1"));
+    assert_eq!(reader.get(&record, "имя"), None);
+}
+
+#[test]
 fn the_header_row_counts_toward_the_record_limit() {
     let limits = Limits::new(100, 10, 2);
     let mut reader = Reader::new(b',', limits).with_header();
@@ -343,11 +386,19 @@ fn the_formula_guard_prefixes_dangerous_fields() {
     assert_eq!(writer.record(&["-1"]), "'-1\r\n");
     assert_eq!(writer.record(&["@sum"]), "'@sum\r\n");
     assert_eq!(writer.record(&["\ttab"]), "'\ttab\r\n");
-    // A field starting with CR is quoted (it contains CR) after the prefix.
+    // A field starting with CR or LF is quoted after the prefix.
     assert_eq!(writer.record(&["\ra"]), "\"'\ra\"\r\n");
-    // = not at the start, and safe fields, are unchanged.
+    assert_eq!(writer.record(&["\na"]), "\"'\na\"\r\n");
+    // Leading spaces, VT, FF, or BOM before a formula trigger are guarded too.
+    assert_eq!(writer.record(&[" =1+1"]), "' =1+1\r\n");
+    assert_eq!(writer.record(&["  +1"]), "'  +1\r\n");
+    assert_eq!(writer.record(&["\x0b=1+1"]), "'\x0b=1+1\r\n");
+    assert_eq!(writer.record(&["\x0c@sum"]), "'\x0c@sum\r\n");
+    assert_eq!(writer.record(&["\u{feff}=1+1"]), "'\u{feff}=1+1\r\n");
+    // = not at the start, and safe fields (including leading spaces), are unchanged.
     assert_eq!(writer.record(&["a=b"]), "a=b\r\n");
     assert_eq!(writer.record(&["hello"]), "hello\r\n");
+    assert_eq!(writer.record(&[" hello"]), " hello\r\n");
     // With the guard off there is no prefix.
     let plain = Writer::new(b',');
     assert_eq!(plain.record(&["=1+1"]), "=1+1\r\n");
@@ -574,4 +625,16 @@ fn the_end_of_the_input_still_checks_the_last_field_and_half_a_mark() {
     let mut reader = Reader::new(b',', Limits::new(100, 2, 10));
     reader.feed(b"\xef\xbb").unwrap();
     assert_eq!(reader.finish().unwrap_err().kind, ErrorKind::NotUtf8);
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::Error { line: 3, kind: crate::ErrorKind::AfterQuote }), "line 3: text after a closing quote");
 }

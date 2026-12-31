@@ -1,0 +1,13 @@
+#![total]
+#![targets("x86_64-linux")]
+
+pub fn result_unwrap_or<T: Drop, E: Drop>(res: Result<T, E>, default: T) -> T
+    ensures chooses { result ≡ elim res [ Ok value ↦ value | Err _ ↦ default ] }
+    ensures drops_default { (value : T) → res ≡ Ok value → T-Drop.dropped default }
+    ensures drops_err { (error : E) → res ≡ Err error → E-Drop.dropped error }
+{
+    match res {
+        Ok(value) => value,
+        Err(_) => default,
+    }
+}

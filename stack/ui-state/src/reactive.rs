@@ -419,3 +419,16 @@ fn subscribe<T>(
     }
     *old = new;
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::UnknownSignal(_) => f.write_str("the signal is not of this store, or is gone"),
+            Error::ReadOnly(_) => f.write_str("a memo cannot be written"),
+            Error::Cycle => f.write_str("an effect writes one of its inputs"),
+            Error::Runaway => f.write_str("the effects do not settle"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

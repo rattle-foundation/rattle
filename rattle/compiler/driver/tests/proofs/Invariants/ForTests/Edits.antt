@@ -7,8 +7,8 @@ from Prim.Native.Nat use ◌-◌
 use Rattle.driver_tests.crate.given {𝓁} as goal
 use Rattle.goal_lemmas.specs.Loops as loops
 
-abbrev pub edits-build_from : goal.edits-build_from-given {0}
-edits-build_from = record {
+abbrev pub edits-checked : goal.edits-checked-given {0}
+edits-checked = record {
   loop-batch = λ now. Unit;
   loop-function = λ now.
       loops.Counted now.function-iterator-initial now.function-iterator λ function-index. Unit;

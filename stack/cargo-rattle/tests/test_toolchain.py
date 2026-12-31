@@ -10,20 +10,71 @@ Run: python3 -m unittest discover -s tests -v
 """
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
 import os
+import stat
 import tarfile
 import tempfile
 import unittest
 import urllib.request
+import zipfile
 from pathlib import Path
 from unittest import mock
 
-from test_cargo_rattle import _cwd, cargo_rattle, run_cargo_rattle
+from test_cargo_rattle import _cwd, cargo_rattle, no_compiler_to_find, run_cargo_rattle
 
 FILES = (("rattle", b"#!/bin/sh\necho one\n", 0o755), ("std/std.rti", b"std", 0o644))
+
+
+def deny_access(shut, *behind):
+    """Use the real mode of `shut` unless this runner can search it anyway.
+
+    Root is answered yes by `os.access` for any folder carrying one execute bit, and reads through
+    the mode as well, so on a root runner -- a container, a CI image -- the mode proves nothing.
+    Standing the answer in keeps the test about what the code does with a refusal, rather than
+    skipping where a refusal cannot be arranged; `tests/test_which_unreadable.py` stands `os.stat`
+    in for the same reason.
+
+    Both of what the code asks are stood in, not only `os.access`: `_compiler_problem` reads the
+    two parts first and asks `_unsearchable` only when one is missing, so as root -- which reads
+    them through a shut folder -- the package counts as complete and the refusal is never looked
+    for. Reported by AlxcBTW in review, who ran it as root on Linux and found `_compiler_problem`
+    answering None there with only `os.access` stood in.
+
+    `behind` names what is reached through `shut` and is not in it, as `pack` is in `shut/../pack`.
+
+    Making `os.access` answer yes is not enough to see that without being root: the mode still
+    refuses the two reads, so the cases pass with `os.path.isfile` left alone.
+    """
+    if not os.access(shut, os.X_OK):
+        return contextlib.nullcontext()
+    real_access, real_isfile = os.access, os.path.isfile
+
+    # By what the paths are, not by how they are spelled: past a link the walk may ask about
+    # `<link>/shut` where the test holds `<target>/shut`.
+    def same(path):
+        return os.path.realpath(path) == os.path.realpath(shut)
+
+    hidden = {Path(os.path.realpath(folder)) for folder in (shut, *behind)}
+
+    def under(path):
+        return not hidden.isdisjoint(Path(os.path.realpath(path)).parents)
+
+    def answer(path, mode, *args, **kwargs):
+        if mode == os.X_OK and isinstance(path, (str, os.PathLike)) and same(path):
+            return False
+        return real_access(path, mode, *args, **kwargs)
+
+    def isfile(path):
+        return not under(path) and real_isfile(path)
+
+    both = contextlib.ExitStack()
+    both.enter_context(mock.patch.object(os, "access", answer))
+    both.enter_context(mock.patch.object(os.path, "isfile", isfile))
+    return both
 
 
 def tar(entries, mode="w:gz"):
@@ -146,6 +197,25 @@ class Install(Case):
         found = sorted(p.name for p in self.folder().rglob("*") if p.is_file())
         self.assertEqual(found, [".rattle-toolchain.json", "rattle", "std.rti"])
 
+    def test_what_finder_and_the_zip_of_macos_add_is_left_out(self):
+        """`ditto` writes an entry for the folder __MACOSX itself. It isn't a second folder beside the package's.
+        What only looks like these names is installed."""
+        inside = [("__MACOSX2/" + n, d, b) for n, d, b in (*FILES, (".DS_Store2", b"", 0o644), ("__MACOSX/f", b"", 0o644))]
+        self.install("tar", [(".DS_Store", b"x", 0o644), *inside, ("__MACOSX2/std/.DS_Store", b"x", 0o644)])
+        path = self.base / "mac.zip"
+        with zipfile.ZipFile(path, "w") as out:
+            for name, data, bits in inside:
+                entry = zipfile.ZipInfo(name)
+                entry.external_attr = (0o100000 | bits) << 16
+                out.writestr(entry, data)
+            for name in ("__MACOSX/", "__MACOSX/__MACOSX2/", "__MACOSX/__MACOSX2/._rattle", ".DS_Store"):
+                out.writestr(name, b"")
+        self.tc("install", "zip", str(path), "--sha256", hashlib.sha256(path.read_bytes()).hexdigest())
+        for name in ("tar", "zip"):
+            found = sorted(p.name for p in self.folder(name).rglob("*") if p.is_file())
+            self.assertEqual(found, [".DS_Store2", ".rattle-toolchain.json", "f", "rattle", "std.rti"], name)
+            self.assertEqual(sorted(p.name for p in self.folder(name).iterdir() if p.is_dir()), ["__MACOSX", "std"], name)
+
     def test_another_sha256_installs_nothing(self):
         path, sha = self.archive()
         err = self.tc("install", "one", path, "--sha256", "0" * 64, code=1)
@@ -258,6 +328,401 @@ class LinkAndRemove(Case):
     def test_a_folder_with_no_compiler_is_not_linked(self):
         self.assertIn("is not a compiler package", self.tc("link", "dev", str(self.work), code=1))
 
+    def test_a_folder_missing_one_part_is_told_which_one(self):
+        """The refusal must not name the part that is there.
+
+        The test was an `or` while the sentence said `and`, so a folder holding one of the two was
+        told it held neither, and the reader went looking for a file that was on the disk. The
+        words are written out here rather than read from the module, so that rewording the
+        sentence has to touch this test too.
+        """
+        for gone, there in (("rattle", "std/std.rti"), ("std/std.rti", "rattle")):
+            with self.subTest(missing=gone):
+                pack = self.built("without-" + gone.replace("/", "-"))
+                (pack / gone).unlink()
+                said = self.tc("link", "dev", str(pack), code=1)
+                self.assertIn("is not a compiler package", said)
+                self.assertIn("it has no `%s`" % gone, said)
+                self.assertNotIn("`%s`" % there, said)
+
+    def test_a_folder_missing_both_parts_says_no_before_each(self):
+        """The sentence `no ` + `rattle` + ` and ` + `std/std.rti` reads as though the second were
+        there, so the message says `and no`. A backslash before a backtick is no escape in Python:
+        one on this line made Python warn about it."""
+        said = self.tc("link", "dev", str(self.work), code=1)
+        self.assertIn("it has no `rattle` and no `std/std.rti`", said)
+
+    @unittest.skipIf(os.name == "nt", "a folder without a search bit is a POSIX test")
+    def test_a_folder_that_cannot_be_searched_is_not_called_empty(self):
+        """A part that is there, under a folder that refuses, must not be reported as absent.
+
+        Three kinds of folder are read through on the way to the two parts, and each is shut in
+        turn over a package that is complete: the `std/`, the package's own folder, and a folder
+        above it. The last one matters because the path arrives absolute, so nothing walked down
+        to the package and a refusal above it was never met.
+
+        Up to 3.13 `Path.is_file()` raises here and the command ended in a traceback, which `main`
+        turned into `cannot write ...: permission denied` about a file nothing was writing; from
+        3.14 it answers `False`, and the refusal was reported as absence.
+        """
+        for where in ("std", "itself", "above"):
+            with self.subTest(shut=where):
+                above = self.base / ("above-" + where)
+                above.mkdir()
+                pack = above / "pack"
+                (pack / "std").mkdir(parents=True)
+                for file, data, bits in FILES:  # Both there: the refusal must not deny either.
+                    (pack / file).write_bytes(data)
+                    os.chmod(pack / file, bits)
+                shut = {"std": pack / "std", "itself": pack, "above": above}[where]
+                os.chmod(shut, stat.S_IRUSR | stat.S_IWUSR)
+                try:
+                    with deny_access(shut):
+                        said = cargo_rattle._compiler_problem(pack)
+                    self.assertIsNotNone(said)
+                    self.assertIn("cannot be searched", said)
+                    self.assertIn(str(shut), said)
+                    self.assertNotIn("has no", said)
+                finally:
+                    os.chmod(shut, stat.S_IRWXU)
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_a_refusal_is_found_through_a_link_and_through_a_dot_dot(self):
+        """A complete package is not called empty however the path that names it is spelled.
+
+        `_unsearchable` walked `os.path.abspath(folder)`, which answers neither shape: it does not
+        follow a link, and it removes `..` before anything is asked, while the walk the system
+        makes passes through the folder that precedes the `..`. Both printed "it has no `rattle`
+        and no `std/std.rti`" about two files that were on the disk. Found by CodeRabbit on #824.
+
+        Through a link the sentence names both paths, because the reader typed one of them and
+        the mode that has to change belongs to the other.
+        """
+        for shape in ("link", "dot-dot", "link-to-a-dot-dot"):
+            with self.subTest(path=shape):
+                above = self.base / ("through-" + shape)
+                above.mkdir()
+                if shape == "dot-dot":
+                    # The package is a sibling of the shut folder, not under it: `..` has to
+                    # erase the refusal for the fault to show. A `..` that leaves a folder and
+                    # comes back leaves it on the normalised path, so `abspath` still finds it
+                    # and the test would pass against the code it is meant to catch.
+                    pack = self.base / "beside-dot-dot"
+                    named = above / ".." / pack.name
+                else:
+                    self.need_links()
+                    pack = above / "pack" if shape == "link" else self.base / "beside-link"
+                    named = self.base / ("alias-" + shape)
+                self.built(pack.relative_to(self.base))
+                if shape == "link":
+                    named.symlink_to(pack)
+                elif shape == "link-to-a-dot-dot":
+                    # The `..` is in the link's TARGET, one indirection further in. Normalising
+                    # the joined target, as the precedent does, erases the refusal again.
+                    named.symlink_to(str(above) + "/.." + "/" + pack.name)
+                os.chmod(above, stat.S_IRUSR | stat.S_IWUSR)
+                try:
+                    with deny_access(above, pack):
+                        said = cargo_rattle._compiler_problem(named)
+                    self.assertIsNotNone(said)
+                    if shape == "dot-dot":
+                        self.assertEqual(said, "`%s` cannot be searched, so what it holds cannot be read" % above)
+                    else:
+                        self.assertEqual(said, "`%s` leads to `%s`, which cannot be searched" % (named, above))
+                finally:
+                    os.chmod(above, stat.S_IRWXU)
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_a_link_straight_to_the_shut_folder_names_both(self):
+        """`os.access` follows a link, so the link itself seemed to refuse. Found by CodeRabbit on #910."""
+        self.need_links()
+        shut = self.built("shut")
+        alias, second = self.base / "alias", self.base / "second"
+        alias.symlink_to(shut)
+        second.symlink_to(alias)
+        os.chmod(shut, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with deny_access(shut):
+                said = [cargo_rattle._compiler_problem(path) for path in (alias, second, shut)]
+        finally:
+            os.chmod(shut, stat.S_IRWXU)
+        self.assertEqual(said, ["`%s` leads to `%s`, which cannot be searched" % (alias, shut),
+                                "`%s` leads to `%s`, which cannot be searched" % (second, shut),
+                                "`%s` cannot be searched, so what it holds cannot be read" % shut])
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_a_link_that_is_not_followed_is_asked_about_itself(self):
+        """macOS lets a link refuse to be read, and past the limit none is followed: then the link is all we can name."""
+        self.need_links()
+        shut, alias = self.built("shut"), self.base / "alias"
+        alias.symlink_to(shut)
+        os.chmod(shut, stat.S_IRUSR | stat.S_IWUSR)
+        refused = "`%s` cannot be searched, so what it holds cannot be read" % alias
+        read = os.readlink
+
+        def refuse(path, *args, **kwargs):  # Only to the walk, which asks with a `Path`: `deny_access` reads links too.
+            if isinstance(path, Path):
+                raise PermissionError
+            return read(path, *args, **kwargs)
+
+        try:
+            with deny_access(shut):
+                with mock.patch.object(cargo_rattle.os, "readlink", refuse):
+                    self.assertEqual(cargo_rattle._compiler_problem(alias), refused)
+                with mock.patch.object(cargo_rattle, "_LINKS_FOLLOWED_MOST", 0):
+                    self.assertEqual(cargo_rattle._compiler_problem(alias), refused)
+        finally:
+            os.chmod(shut, stat.S_IRWXU)
+
+    @unittest.skipIf(os.name == "nt", "a backslash cannot be part of a name on Windows")
+    def test_only_windows_takes_a_prefix_off_the_target_of_a_link(self):
+        """Elsewhere `\\\\?\\closed` is a name like any other, and `closed` is another folder.
+
+        Found by CodeRabbit on #910.
+        """
+        self.need_links()
+        prefixed, closed = self.base / "\\\\?\\closed", self.base / "closed"
+        for folder in (prefixed, closed):
+            folder.mkdir()
+        alias, full = self.base / "alias", self.base / "full"
+        alias.symlink_to(prefixed.name)
+        full.symlink_to("\\\\?\\" + str(closed))  # As Windows writes a target that it keeps as a full name.
+        os.chmod(closed, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with deny_access(closed):
+                self.assertEqual(cargo_rattle._compiler_problem(alias), "it has no `rattle` and no `std/std.rti`")
+                with mock.patch.object(cargo_rattle, "IS_WINDOWS", True):
+                    self.assertEqual(cargo_rattle._unsearchable(full), (closed, str(full)))
+        finally:
+            os.chmod(closed, stat.S_IRWXU)
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_a_link_in_the_middle_of_a_path_keeps_what_follows_it(self):
+        """What comes after a link is still asked, and a folder off the way is not named."""
+        self.need_links()
+        nest = self.base / "nest"
+        nest.mkdir()
+        real = self.base / "real"
+        pack = real / "b"
+        (pack / "std").mkdir(parents=True)
+        (pack / "std" / "std.rti").write_bytes(b"std")  # Present; `rattle` is not.
+        beside = real / "std"  # Off the way to the package, and shut.
+        beside.mkdir()
+        (nest / "link").symlink_to(real)
+        named = nest / "link" / "b"
+        os.chmod(beside, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with deny_access(beside):
+                said = cargo_rattle._compiler_problem(named)
+            self.assertIsNotNone(said)
+            self.assertNotIn(str(beside), said)       # It is not on the way, so it is not named.
+            self.assertNotIn("cannot be searched", said)
+            self.assertIn("rattle", said)             # The truth: the compiler is the missing part.
+        finally:
+            os.chmod(beside, stat.S_IRWXU)
+        os.chmod(pack, stat.S_IRUSR | stat.S_IWUSR)   # Now shut the package itself, behind the link.
+        try:
+            with deny_access(pack):
+                said = cargo_rattle._compiler_problem(named)
+            self.assertIn("cannot be searched", said)
+            self.assertIn(str(named), said)
+            # The folder named is the one the walk reached, which is this package and not the link
+            # above it. Compared by what the paths are, since the walk spells it through the link.
+            inside = said.split("`")[3]
+            self.assertEqual(os.path.realpath(inside), os.path.realpath(pack))
+            self.assertNotEqual(os.path.realpath(inside), os.path.realpath(nest / "link"))
+        finally:
+            os.chmod(pack, stat.S_IRWXU)
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_links_the_system_gives_up_on_are_named_before_a_refusal(self):
+        """The walk still finds the shut folder behind them, but opening it would not help."""
+        self.need_links()
+        far, pack = self.base / "far", self.built("whole")
+        shut = far / "shut"
+        self.built("far/shut/pack")
+        (pack / "std").rename(far / "std")
+        previous = far
+        for step in range(cargo_rattle._LINKS_FOLLOWED_MOST + 2):
+            link = self.base / ("hop%d" % step)
+            link.symlink_to(previous)
+            previous = link
+        (pack / "std").symlink_to(previous / "std")
+        for closed, folder, named in ((shut, previous / "shut" / "pack", previous / "shut" / "pack"),
+                                      (far / "std", pack, pack / "std")):
+            with self.subTest(closed=closed.name):
+                os.chmod(closed, stat.S_IRUSR | stat.S_IWUSR)
+                try:
+                    with deny_access(closed), self.assertRaises(OSError) as why:
+                        os.stat(named)
+                    self.assertEqual(why.exception.errno, errno.ELOOP)
+                    with deny_access(closed):
+                        found, _ = cargo_rattle._unsearchable(folder)
+                        said = cargo_rattle._compiler_problem(folder)
+                    self.assertIsNotNone(found)
+                    self.assertTrue(os.path.samefile(found, closed))
+                    self.assertEqual(said, "`%s` is reached through more links than this system will follow" % named)
+                finally:
+                    os.chmod(closed, stat.S_IRWXU)
+
+    @unittest.skipIf(os.name == "nt", "making a link needs a privilege on Windows")
+    def test_a_link_that_points_at_itself_ends_the_walk(self):
+        """Following links ends rather than spins, and says something rather than raising.
+
+        `os.readlink` reads the link itself and opens nothing where it leads, so a link that
+        points at itself raises nothing; `resolve()` would raise a `RuntimeError` on one up to
+        3.12, where `main` catches only `OSError`.
+        """
+        self.need_links()
+        loop = self.base / "loop"
+        loop.symlink_to(loop)
+        self.assertEqual(cargo_rattle._unsearchable(loop), (None, None))
+        said = cargo_rattle._compiler_problem(loop)
+        self.assertIsNotNone(said)
+        self.assertIn("more links than this system will follow", said)
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_a_path_is_asked_about_from_its_first_component(self):
+        """`$RATTLE_COMPILER` reaches `_compiler_problem` as it was typed, so a path may be relative."""
+        self.need_links()
+        above = self.base / "shut-above"
+        pack = self.built("shut-above/pack")
+        (self.base / "typed").symlink_to(pack)
+        plain = "`%s` cannot be searched, so what it holds cannot be read"
+        for shut, where, typed, expected in (
+                (above, self.base, "shut-above/pack", plain % above),
+                (pack / "std", pack, ".", plain % (pack / "std")),
+                (above, self.base, "/.." + str(pack), plain % above),
+                (above, self.base, "typed", "`typed` leads to `%s`, which cannot be searched" % above)):
+            with self.subTest(typed=typed), _cwd(where):
+                os.chmod(shut, stat.S_IRUSR | stat.S_IWUSR)
+                try:
+                    with deny_access(shut):
+                        said = cargo_rattle._compiler_problem(Path(typed))
+                finally:
+                    os.chmod(shut, stat.S_IRWXU)
+                self.assertEqual(said, expected)
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_the_walk_ends_where_the_system_does(self):
+        """A shut folder after a name that is missing, or is a file, is not what stops the reader."""
+        self.need_links()
+        shut = self.base / "shut"
+        self.built("shut/pack")
+        (self.base / "file").write_bytes(b"x")
+        (self.base / "dangling").symlink_to(self.base / "gone")
+        os.chmod(shut, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with deny_access(shut):
+                for first in ("missing", "file", "dangling", "a\0b"):
+                    with self.subTest(first=first):
+                        named = self.base / first / ".." / "shut" / "pack"
+                        self.assertEqual(cargo_rattle._unsearchable(named), (None, None))
+        finally:
+            os.chmod(shut, stat.S_IRWXU)
+
+    def test_a_name_the_system_cannot_take_is_only_missing(self):
+        self.assertEqual(cargo_rattle._compiler_problem(self.base / "a\0b"), "it has no `rattle` and no `std/std.rti`")
+
+    @unittest.skipIf(os.name == "nt", "a folder in use cannot be removed on Windows")
+    def test_an_absolute_path_needs_no_current_folder(self):
+        gone = self.base / "gone"
+        gone.mkdir()
+        with _cwd(gone):
+            gone.rmdir()
+            said = cargo_rattle._compiler_problem(self.work)
+        self.assertEqual(said, "it has no `rattle` and no `std/std.rti`")
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_a_relative_target_starts_beside_its_link(self):
+        self.need_links()
+        shut = self.base / "real" / "pack"
+        self.built("real/pack")
+        (self.base / "names").mkdir()
+        link = self.base / "names" / "relative"
+        link.symlink_to(Path("..") / "real")
+        os.chmod(shut, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with deny_access(shut):
+                said = cargo_rattle._compiler_problem(link / "pack")
+        finally:
+            os.chmod(shut, stat.S_IRWXU)
+        self.assertEqual(said, "`%s` leads to `%s`, which cannot be searched" % (link / "pack", shut))
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_a_line_end_in_a_name_starts_no_line(self):
+        """`die` keeps a line end before a space, and a link's target is not what the reader typed."""
+        self.need_links()
+        shut = self.base / "first\n second"
+        pack = self.built("first\n second/pack")
+        link, loop = self.base / "a\n link", self.base / "a\n loop"
+        link.symlink_to(pack)
+        loop.symlink_to(loop)
+        os.chmod(shut, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with deny_access(shut):
+                said = [cargo_rattle._compiler_problem(path) for path in (pack, link, loop)]
+        finally:
+            os.chmod(shut, stat.S_IRWXU)
+        first, link, loop = (str(path).replace("\n", "\ufffd") for path in (shut, link, loop))
+        self.assertEqual(said, ["`%s` cannot be searched, so what it holds cannot be read" % first,
+                                "`%s` leads to `%s`, which cannot be searched" % (link, first),
+                                "`%s` is reached through more links than this system will follow" % loop])
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_the_walk_follows_as_many_links_as_its_limit(self):
+        self.need_links()
+        shut = self.base / "shut"
+        previous = self.built("shut/pack")
+        for step in range(cargo_rattle._LINKS_FOLLOWED_MOST):
+            link = self.base / ("link%d" % step)
+            link.symlink_to(previous)
+            previous = link
+        os.chmod(shut, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with deny_access(shut):
+                self.assertEqual(cargo_rattle._unsearchable(previous), (shut, str(previous)))
+        finally:
+            os.chmod(shut, stat.S_IRWXU)
+
+    @unittest.skipIf(os.name == "nt", "a refusing mode and a link both need a POSIX system")
+    def test_a_dot_dot_after_a_link_is_the_parent_of_its_target(self):
+        """One link more than the walk follows, so the last is still a link when `..` comes."""
+        self.need_links()
+        (self.base / "real" / "x").mkdir(parents=True)
+        shut = self.base / "real" / "beside"
+        shut.mkdir()
+        previous = self.base / "real" / "x"
+        for step in range(cargo_rattle._LINKS_FOLLOWED_MOST + 1):
+            link = self.base / ("up%d" % step)
+            link.symlink_to(previous)
+            previous = link
+        os.chmod(shut, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with deny_access(shut):
+                for path in (previous / ".." / "beside", previous / ".." / ".." / "real" / "beside"):
+                    with self.subTest(path=path):
+                        found, _ = cargo_rattle._unsearchable(path)
+                        self.assertIsNotNone(found)
+                        self.assertTrue(os.path.samefile(found, shut))
+        finally:
+            os.chmod(shut, stat.S_IRWXU)
+
+    @unittest.skipIf(os.name == "nt", "making a link needs a privilege on Windows")
+    def test_a_link_to_a_package_that_can_be_read_is_still_accepted(self):
+        """The walk refuses nothing on its own.
+
+        Asked of `_unsearchable` as well, because `_compiler_problem` calls the walk only when a
+        part is missing and so never reaches it for a complete package.
+        """
+        self.need_links()
+        pack = self.base / "open-pack"
+        self.built("open-pack")
+        named = self.base / "alias-open"
+        named.symlink_to(pack)
+        self.assertEqual(cargo_rattle._unsearchable(named), (None, None))
+        self.assertIsNone(cargo_rattle._compiler_problem(named))
+
     def test_uninstall_removes_all_or_none_and_clears_the_default(self):
         self.install()
         self.install("two")
@@ -282,6 +747,10 @@ class Choose(Case):
         super().setUp()
         for name in ("one", "two", "three"):
             self.install(name)
+            # on Windows the compiler of a toolchain is `rattle.exe`, and `find_compiler` looks for that
+            program = self.folder(name) / cargo_rattle.compiler_names()[0]
+            if not program.exists():
+                program.write_bytes(b"one")
 
     def shown(self, *plus, cwd=None):
         return self.run_in(*plus, "toolchain", "show", cwd=cwd).split(" ")[0].strip()
@@ -313,7 +782,7 @@ class Choose(Case):
 
     def test_no_choice_is_no_compiler(self):
         self.tc("uninstall", "one")
-        with _cwd(self.work):
+        with _cwd(self.work), no_compiler_to_find():
             self.assertIsNone(cargo_rattle.find_compiler(None))
         self.assertIn("no toolchain is chosen", self.tc("show", code=1))
 

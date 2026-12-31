@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: swaps the two thresholds, so every reading between them flips the setting.
+#[total]
+pub fn heating_on(was_on: bool, temperature: i32, start: i32, stop: i32) -> Option<bool>
+    ensures invalid { stop ≤ℤ start → result ≡ None }
+    ensures cold { start <ℤ stop → temperature ≤ℤ start → result ≡ Some true }
+    ensures warm { start <ℤ stop → stop ≤ℤ temperature → result ≡ Some false }
+    ensures between { start <ℤ temperature → temperature <ℤ stop → result ≡ Some was_on }
+{
+    if start >= stop {
+        None
+    } else if was_on {
+        Some(temperature < start)
+    } else {
+        Some(temperature <= stop)
+    }
+}

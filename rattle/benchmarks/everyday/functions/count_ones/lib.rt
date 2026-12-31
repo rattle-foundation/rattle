@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Counts the flags that are on in a byte of settings, for a line such as "3 of 8 on".
+///
+/// The contract in words: the answer is how many of the eight bits of the byte are 1, so a byte of zero has none and
+/// 255 has eight. `specs.antt` reads the value bit by bit from the lowest.
+#[total]
+pub fn count_ones(flags: u8) -> u32
+    ensures { result ≡ specs.set_bits 8 flags }
+{
+    let mut value = flags;
+    let mut count: u32 = 0;
+    while value > 0 {
+        count += (value % 2) as u32;
+        value = value / 2;
+    }
+    count
+}

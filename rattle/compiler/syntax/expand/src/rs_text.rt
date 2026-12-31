@@ -6,9 +6,12 @@
 use crate::docs;
 use syntax::{Input, Token, TokenBuf, TokenKind};
 
+/// What `r#gen` becomes, which is as long.
+const RAW_GEN: &str = "gen  ";
+
 /// The same text, in which each `ensures`, `gen`, `ghost` and `requires` is a token that counts as a name.
-/// A name has one spelling, so `r#gen` becomes `gen` and two spaces. It is `None` if the text has none of
-/// them and no invisible character, and so is read as a `.rt` file's is.
+/// A name has one spelling, so `r#gen` becomes `gen` and two spaces, and its token says so. It is `None` if the
+/// text has none of them and no invisible character, and so is read as a `.rt` file's is.
 pub fn rs_tokens(text: &str) -> Option<TokenBuf> {
     let may_change = has_around(text, "ens", 'u', "res")
         || has_around(text, "g", 'h', "ost")
@@ -37,13 +40,20 @@ pub fn rs_tokens(text: &str) -> Option<TokenBuf> {
         if (is_raw || is_name)
             && let Some(word) = Token::after(text, start.saturating_add(2 * is_raw as usize)).1
         {
-            // No token looks past its stretch of source, so one that ended in `1.` would end in a float.
-            let cut = position.saturating_sub((previous == TokenKind::Dot) as usize);
+            // No token looks past its stretch of source. So the token before the word gets the spaces between
+            // them, and a stretch that ended in `1.` would end in a float.
+            let cut = if previous == TokenKind::Dot {
+                position.saturating_sub(1)
+            } else {
+                start
+            };
             append(text, copied, cut, &mut out);
             append(text, cut, start, &mut out);
-            out.push(&word.into_name());
             if is_raw {
-                out.append(Input::source("  "));
+                out.push(&word.into_raw_name());
+                out.append(Input::source(RAW_GEN.trim_start_matches("gen")));
+            } else {
+                out.push(&word.into_name());
             }
             copied = end;
         }
@@ -55,6 +65,23 @@ pub fn rs_tokens(text: &str) -> Option<TokenBuf> {
     }
     append(text, copied, text.len(), &mut out);
     Some(out)
+}
+
+/// The text that [`rs_tokens`] reads as these tokens, in which each `r#gen` is as it was written.
+pub(crate) fn text_of(tokens: Input<'_>) -> String {
+    let text = tokens.as_str();
+    let (mut out, mut copied) = (String::with_capacity(text.len()), 0usize);
+    if text.contains(RAW_GEN) {
+        for (start, token) in &tokens.tokens().unwrap_or(Vec::new()) {
+            if token.is_raw() && text.get(*start..).unwrap_or("").starts_with(RAW_GEN) {
+                out.push_str(text.get(copied..*start).unwrap_or(""));
+                out.push_str("r#gen");
+                copied = start.saturating_add(RAW_GEN.len());
+            }
+        }
+    }
+    out.push_str(text.get(copied..).unwrap_or(""));
+    out
 }
 
 fn rest_of(text: &str, position: usize) -> &[u8] {

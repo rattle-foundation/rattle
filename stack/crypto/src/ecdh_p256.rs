@@ -55,9 +55,8 @@
 //! which are correct for every pair of points, `P + P`, `P + (-P)` and the point at infinity
 //! included, so no case depends on the secret and nothing branches to choose among them. The
 //! field is the Montgomery arithmetic of `crate::mont`, whose every function runs the same
-//! operations for every value (masks, no branches, no table indexes). What this module adds is
-//! the loop (the same one as the signer's, written out here so that the path of the
-//! key exchange can be read and tested on its own): the secret is read in 64 windows of 4 bits
+//! operations for every value (masks, no branches, no table indexes). The multiplication is the
+//! one of [`crate::p256`], `mul_point`: the secret is read in 64 windows of 4 bits
 //! from the top, and **each window runs 4 doublings and 1 addition**, also when its bits are 0
 //! (the table entry is then the point at infinity). The entry `j * Q` is picked by reading all
 //! 16 and keeping one with a mask, so no memory address depends on the secret. A test counts
@@ -69,7 +68,9 @@
 //!
 //! # What this is not
 //!
-//! Plain Rust, **tested and not proved**. No outside review. Constant time **by construction,
+//! Plain Rust, **tested**; **proved** are the reading of the secret key (`read_scalar`) and of the two coordinates
+//! of the peer's key (`read_public_key`), and the `x` of `d * Q` with the two refusals (`shared_point_x`), as far as
+//! [`crate::p256`] says. No outside review. Constant time **by construction,
 //! not checked by machine**: the compiler may turn a mask into a branch (it is allowed to),
 //! a 64-bit multiplication takes the same time for any value on current x86-64 and 64-bit Arm
 //! cores because of the processor, and the tests only count operations. The secret key and
@@ -78,9 +79,10 @@
 //! in a case that must end the exchange anyway. Compressed points and the other curves are
 //! not here (P-384 and P-521 are TLS groups too; X25519 is [`crate::x25519`]).
 
-use crate::ct;
-use crate::mont::{from_be_bytes, is_zero_mask, lt, to_be_bytes, Limbs};
-use crate::p256::{Fe, Point, B, FIELD, ORDER};
+#[cfg(test)]
+use crate::mont::to_be_bytes;
+use crate::mont::Limbs;
+use crate::p256::{read_public_key, read_scalar, shared_point_x, write_point, Fe, Point, FIELD, ORDER};
 use crate::random;
 
 /// Bytes in a secret key and in a shared secret.
@@ -157,8 +159,8 @@ impl SecretKey {
 
     /// The key `d` from 32 big-endian bytes, or [`Error::KeyOutOfRange`] if `d` is 0 or at least `n`.
     pub fn from_bytes(bytes: &[u8; SECRET_KEY_LEN]) -> Result<SecretKey, Error> {
-        let d = from_be_bytes(bytes);
-        if is_zero_mask(&d) != 0 || lt(&d, &ORDER.m) == 0 {
+        let (taken, d) = read_scalar(&ORDER, bytes);
+        if !taken {
             return Err(Error::KeyOutOfRange);
         }
         Ok(SecretKey { d })
@@ -167,11 +169,7 @@ impl SecretKey {
     /// The public key `d * G`: `0x04 || x || y`, to send as the key share.
     pub fn public_key(&self) -> [u8; PUBLIC_KEY_LEN] {
         let (x, y) = Point::mul_generator(&self.d).to_affine();
-        let mut out = [0u8; PUBLIC_KEY_LEN];
-        out[0] = 4;
-        out[1..33].copy_from_slice(&to_be_bytes(&x.to_limbs()));
-        out[33..].copy_from_slice(&to_be_bytes(&y.to_limbs()));
-        out
+        write_point(x, y)
     }
 
     /// The x-coordinate of `d * Q`, where `Q` is the point in `peer`: see the module doc for
@@ -183,20 +181,8 @@ impl SecretKey {
 
 /// The point of `04 || x || y`, with the three checks of the module doc.
 fn parse_point(bytes: &[u8]) -> Result<Point, Error> {
-    if bytes.len() != PUBLIC_KEY_LEN || bytes[0] != 4 {
-        return Err(Error::InvalidPublicKey);
-    }
-    let (mut xb, mut yb) = ([0u8; 32], [0u8; 32]);
-    xb.copy_from_slice(&bytes[1..33]);
-    yb.copy_from_slice(&bytes[33..]);
-    let (x, y) = (from_be_bytes(&xb), from_be_bytes(&yb));
-    if lt(&x, &FIELD.m) == 0 || lt(&y, &FIELD.m) == 0 {
-        return Err(Error::InvalidPublicKey);
-    }
-    let (x, y) = (Fe::new(x), Fe::new(y));
-    // y^2 = x^3 - 3x + b
-    let rhs = x * x * x - (x + x + x) + B;
-    if (y * y).0 != rhs.0 {
+    let (ok, x, y) = read_public_key(&FIELD, bytes);
+    if !ok {
         return Err(Error::InvalidPublicKey);
     }
     Ok(Point { x, y, z: Fe::ONE })
@@ -204,38 +190,22 @@ fn parse_point(bytes: &[u8]) -> Result<Point, Error> {
 
 /// The x-coordinate of `k * q`, 32 bytes, or why there is none or why it must not be used.
 fn shared_x(k: &Limbs, q: &Point) -> Result<[u8; SHARED_SECRET_LEN], Error> {
-    let r = mul(k, q);
-    if r.is_identity() {
-        return Err(Error::PointAtInfinity);
+    match shared_point_x(k, q) {
+        (1, _) => Err(Error::PointAtInfinity),
+        (2, _) => Err(Error::ZeroSharedSecret),
+        (_, z) => Ok(z),
     }
-    let x = (r.x * r.z.invert()).to_limbs();
-    let z = to_be_bytes(&x);
-    if ct::eq(&z, &[0u8; SHARED_SECRET_LEN]) {
-        return Err(Error::ZeroSharedSecret);
-    }
-    Ok(z)
 }
 
 /// `k * q` for any `k < 2^256`: the windows of the module doc.
+#[cfg(test)]
 fn mul(k: &Limbs, q: &Point) -> Point {
-    let mut table = [Point::IDENTITY; 16];
-    table[1] = *q;
-    for i in 2..16 {
-        table[i] = table[i - 1].add(q);
-    }
-    let mut acc = Point::IDENTITY;
-    for window in (0..64).rev() {
-        for _ in 0..4 {
-            acc = acc.double();
-        }
-        let bits = (k[window / 16] >> (4 * (window % 16))) & 15;
-        acc = acc.add(&Point::lookup(&table, bits));
-    }
-    acc
+    q.mul(k)
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::mont::from_be_bytes;
     use super::*;
     use crate::ecdh_p256_vectors::{CAVP, OPENSSL, WYCHEPROOF};
     use crate::p256::{self, OPS};

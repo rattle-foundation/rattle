@@ -1,0 +1,51 @@
+#![dialect(Rust)]
+
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+struct Yield(bool);
+
+impl Future for Yield {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            Poll::Pending
+        }
+    }
+}
+
+async fn double(n: u32) -> u32 {
+    Yield(false).await;
+    n * 2
+}
+
+async fn sum(upto: u32) -> u32 {
+    let mut total = 0;
+    for n in 0..upto {
+        total += double(n).await;
+    }
+    total
+}
+
+fn run<F: Future>(future: F) -> (F::Output, u32) {
+    let mut future = Box::pin(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut polls = 1;
+    loop {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return (out, polls);
+        }
+        polls += 1;
+    }
+}
+
+fn main() {
+    let (total, polls) = run(sum(5));
+    println!("{total} after {polls} polls");
+    let block = async { sum(3).await + 1 };
+    println!("{}", run(block).0);
+}

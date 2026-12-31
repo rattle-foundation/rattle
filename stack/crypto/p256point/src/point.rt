@@ -1,0 +1,192 @@
+#![dialect(Rust)]
+
+use crate::count::count;
+use mont::{add, mul, sub, Limbs};
+
+/// The prime `p` of P-256, in four limbs.
+pub const P: Limbs = [0xffff_ffff_ffff_ffff, 0x0000_0000_ffff_ffff, 0, 0xffff_ffff_0000_0001];
+
+/// A number mod `p`, in Montgomery form (see `mont`): always below `p`.
+#[derive(Clone, Copy, Debug)]
+pub struct Fe {
+    pub limbs: Limbs,
+    ghost reduced: { specs.value limbs < specs.P },
+}
+
+impl std::ops::Add for Fe {
+    type Output = Fe;
+
+    ghost gives = { λ a b result. specs.is_sum a.limbs b.limbs result.limbs };
+
+    #[total]
+    fn add(self, o: Fe) -> Fe {
+        count(0);
+        Fe { limbs: add(&self.limbs, &o.limbs, &P) }
+    }
+}
+
+impl std::ops::Sub for Fe {
+    type Output = Fe;
+
+    ghost gives = { λ a b result. specs.is_difference a.limbs b.limbs result.limbs };
+
+    #[total]
+    fn sub(self, o: Fe) -> Fe {
+        count(1);
+        Fe { limbs: sub(&self.limbs, &o.limbs, &P) }
+    }
+}
+
+impl std::ops::Mul for Fe {
+    type Output = Fe;
+
+    ghost gives = { λ a b result. specs.is_product a.limbs b.limbs result.limbs };
+
+    #[total]
+    fn mul(self, o: Fe) -> Fe {
+        count(2);
+        Fe { limbs: mul(&self.limbs, &o.limbs, &P, 1) }
+    }
+}
+
+/// The curve constant `b` of `y^2 = x^3 - 3x + b` (FIPS 186-5 D.1.2.3), in Montgomery form.
+pub const B: Fe = Fe {
+    limbs: [
+        0xd89c_df62_29c4_bddf,
+        0xacf0_05cd_7884_3090,
+        0xe5a2_20ab_f721_2ed6,
+        0xdc30_061d_0487_4834,
+    ],
+};
+
+/// A point of the curve, `(X : Y : Z)`; see the module doc.
+#[derive(Clone, Copy, Debug)]
+pub struct Point {
+    pub x: Fe,
+    pub y: Fe,
+    pub z: Fe,
+}
+
+impl Point {
+    /// `self + o`: Algorithm 4 of Renes, Costello and Batina for `a = -3`. The
+    /// numbering of the steps is the paper's.
+    #[total]
+    pub fn add(&self, o: &Point) -> Point
+        ensures x {
+            specs.el result.x.limbs ≡ specs.add_x specs.curve_b
+                (specs.el self.now.x.limbs) (specs.el self.now.y.limbs) (specs.el self.now.z.limbs)
+                (specs.el o.now.x.limbs) (specs.el o.now.y.limbs) (specs.el o.now.z.limbs)
+        }
+        ensures y {
+            specs.el result.y.limbs ≡ specs.add_y specs.curve_b
+                (specs.el self.now.x.limbs) (specs.el self.now.y.limbs) (specs.el self.now.z.limbs)
+                (specs.el o.now.x.limbs) (specs.el o.now.y.limbs) (specs.el o.now.z.limbs)
+        }
+        ensures z {
+            specs.el result.z.limbs ≡ specs.add_z specs.curve_b
+                (specs.el self.now.x.limbs) (specs.el self.now.y.limbs) (specs.el self.now.z.limbs)
+                (specs.el o.now.x.limbs) (specs.el o.now.y.limbs) (specs.el o.now.z.limbs)
+        }
+    {
+        let (x1, y1, z1) = (self.x, self.y, self.z);
+        let (x2, y2, z2) = (o.x, o.y, o.z);
+        let mut t0 = x1 * x2; // 1
+        let mut t1 = y1 * y2; // 2
+        let mut t2 = z1 * z2; // 3
+        let mut t3 = x1 + y1; // 4
+        let mut t4 = x2 + y2; // 5
+        t3 = t3 * t4; // 6
+        t4 = t0 + t1; // 7
+        t3 = t3 - t4; // 8
+        t4 = y1 + z1; // 9
+        let mut x3 = y2 + z2; // 10
+        t4 = t4 * x3; // 11
+        x3 = t1 + t2; // 12
+        t4 = t4 - x3; // 13
+        x3 = x1 + z1; // 14
+        let mut y3 = x2 + z2; // 15
+        x3 = x3 * y3; // 16
+        y3 = t0 + t2; // 17
+        y3 = x3 - y3; // 18
+        let mut z3 = B * t2; // 19
+        x3 = y3 - z3; // 20
+        z3 = x3 + x3; // 21
+        x3 = x3 + z3; // 22
+        z3 = t1 - x3; // 23
+        x3 = t1 + x3; // 24
+        y3 = B * y3; // 25
+        t1 = t2 + t2; // 26
+        t2 = t1 + t2; // 27
+        y3 = y3 - t2; // 28
+        y3 = y3 - t0; // 29
+        t1 = y3 + y3; // 30
+        y3 = t1 + y3; // 31
+        t1 = t0 + t0; // 32
+        t0 = t1 + t0; // 33
+        t0 = t0 - t2; // 34
+        t1 = t4 * y3; // 35
+        t2 = t0 * y3; // 36
+        y3 = x3 * z3; // 37
+        y3 = y3 + t2; // 38
+        x3 = t3 * x3; // 39
+        x3 = x3 - t1; // 40
+        z3 = t4 * z3; // 41
+        t1 = t3 * t0; // 42
+        z3 = z3 + t1; // 43
+        Point { x: x3, y: y3, z: z3 }
+    }
+
+    /// `2 * self`: Algorithm 6 of Renes, Costello and Batina for `a = -3`.
+    #[total]
+    pub fn double(&self) -> Point
+        ensures x {
+            specs.el result.x.limbs ≡ specs.double_x specs.curve_b
+                (specs.el self.now.x.limbs) (specs.el self.now.y.limbs) (specs.el self.now.z.limbs)
+        }
+        ensures y {
+            specs.el result.y.limbs ≡ specs.double_y specs.curve_b
+                (specs.el self.now.x.limbs) (specs.el self.now.y.limbs) (specs.el self.now.z.limbs)
+        }
+        ensures z {
+            specs.el result.z.limbs ≡ specs.double_z specs.curve_b
+                (specs.el self.now.x.limbs) (specs.el self.now.y.limbs) (specs.el self.now.z.limbs)
+        }
+    {
+        let (x, y, z) = (self.x, self.y, self.z);
+        let mut t0 = x * x; // 1
+        let t1 = y * y; // 2
+        let mut t2 = z * z; // 3
+        let mut t3 = x * y; // 4
+        t3 = t3 + t3; // 5
+        let mut z3 = x * z; // 6
+        z3 = z3 + z3; // 7
+        let mut y3 = B * t2; // 8
+        y3 = y3 - z3; // 9
+        let mut x3 = y3 + y3; // 10
+        y3 = x3 + y3; // 11
+        x3 = t1 - y3; // 12
+        y3 = t1 + y3; // 13
+        y3 = x3 * y3; // 14
+        x3 = x3 * t3; // 15
+        t3 = t2 + t2; // 16
+        t2 = t2 + t3; // 17
+        z3 = B * z3; // 18
+        z3 = z3 - t2; // 19
+        z3 = z3 - t0; // 20
+        t3 = z3 + z3; // 21
+        z3 = z3 + t3; // 22
+        t3 = t0 + t0; // 23
+        t0 = t3 + t0; // 24
+        t0 = t0 - t2; // 25
+        t0 = t0 * z3; // 26
+        y3 = y3 + t0; // 27
+        t0 = y * z; // 28
+        t0 = t0 + t0; // 29
+        z3 = t0 * z3; // 30
+        x3 = x3 - z3; // 31
+        z3 = t0 * t1; // 32
+        z3 = z3 + z3; // 33
+        z3 = z3 + z3; // 34
+        Point { x: x3, y: y3, z: z3 }
+    }
+}

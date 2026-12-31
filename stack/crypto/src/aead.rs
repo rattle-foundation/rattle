@@ -374,6 +374,50 @@ mod tests {
         }
         println!("outside cases: {valid} valid, {invalid} invalid");
     }
+    /// A file that `wycheproof.py --all` wrote into `WYCHEPROOF_DIR`: the count of its `# total` line and its cases.
+    fn whole_file(name: &str) -> (usize, Vec<Vec<String>>) {
+        let dir = std::env::var("WYCHEPROOF_DIR").expect("set WYCHEPROOF_DIR to the folder that `wycheproof.py --all` wrote");
+        let text = std::fs::read_to_string(format!("{dir}/{name}")).unwrap();
+        let total = text.lines().find_map(|line| line.strip_prefix("# total ")).expect("the total").parse().unwrap();
+        let cases = text.lines().filter(|line| !line.starts_with('#'))
+            .map(|line| line.split(' ').map(|f| if f == "-" { String::new() } else { f.to_owned() }).collect())
+            .collect();
+        (total, cases)
+    }
+
+    #[test]
+    #[ignore]
+    fn the_whole_wycheproof_chacha20_poly1305_file_passes() {
+        let (total, cases) = whole_file("chacha20_poly1305.txt");
+        let (mut run, mut iv_length) = (0, Vec::new());
+        for f in &cases {
+            let (id, result) = (&f[0], f[1].as_str());
+            if unhex(&f[3]).len() != NONCE_LEN {
+                assert_eq!(result, "invalid", "tc {id}");
+                iv_length.push(id.clone());
+                continue;
+            }
+            let (key, iv): ([u8; KEY_LEN], [u8; NONCE_LEN]) = (arr(&f[2]), arr(&f[3]));
+            let (aad, msg) = (unhex(&f[4]), unhex(&f[5]));
+            let sealed = [unhex(&f[6]), unhex(&f[7])].concat();
+            match result {
+                "valid" => {
+                    assert_eq!(seal(&key, &iv, &aad, &msg).unwrap(), sealed, "seal tc {id}");
+                    assert_eq!(open(&key, &iv, &aad, &sealed).unwrap(), msg, "open tc {id}");
+                }
+                "invalid" => {
+                    let mut buf = sealed.clone();
+                    assert_eq!(open_in_place(&key, &iv, &aad, &mut buf), Err(Error::Forged), "tc {id} accepted");
+                    assert_eq!(buf, sealed, "tc {id}: the buffer changed");
+                }
+                other => panic!("tc {id}: result {other}"),
+            }
+            run += 1;
+        }
+        println!("{run} ChaCha20-Poly1305 cases; a nonce that is not 12 bytes: {iv_length:?}");
+        assert_eq!(run + iv_length.len(), total);
+        assert_eq!((run, iv_length.len()), (316, 9));
+    }
 }
 
 /// The test that ties the rustc text above to the proved one. It is not in `mod tests`, which

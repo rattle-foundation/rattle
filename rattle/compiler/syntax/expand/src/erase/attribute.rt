@@ -143,6 +143,8 @@ pub(super) fn role_of(name: &str, next: &str, third: &str) -> Role {
             Role::Inert,
         // The build sets the limits.
         "doc" | "recursion_limit" | "type_length_limit" => Role::Inert,
+        // The build names the crate and says what it makes, and a debugger's scripts don't change the program.
+        "crate_name" | "crate_type" | "debugger_visualizer" => Role::Inert,
         _ => Role::Other,
     }
 }

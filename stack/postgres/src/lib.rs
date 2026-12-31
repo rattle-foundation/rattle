@@ -84,7 +84,7 @@ use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tls::client::{ClientConfig, ServerName};
-use tls::stream::TlsStream;
+use tls::stream::{unless_ended, TlsStream};
 use x509::trust::RootVerifier;
 
 /// The protocol name that PostgreSQL 17 sends and expects in ALPN.
@@ -193,7 +193,9 @@ pub struct Options {
     pub connect_timeout: Duration,
     /// For one statement: writing it and reading its whole answer. One
     /// deadline, so a server that sends a byte now and then cannot hold the
-    /// caller. When it passes the connection is unusable.
+    /// caller. When it passes the connection is unusable. The server is not
+    /// told and goes on with the statement: give the role a
+    /// `statement_timeout` below this (see the README).
     pub timeout: Duration,
     /// The largest single message from the server. While signing in it is `login::MAX_MESSAGE` (30,000 bytes), if
     /// that is less.
@@ -263,10 +265,47 @@ fn resolve(deadline: Instant, look: impl FnOnce() -> io::Result<Vec<SocketAddr>>
     let (done, answer) = channel();
     std::thread::Builder::new().spawn(move || drop(done.send(look()))).map_err(|e| Error::Connect(e.kind()))?;
     match answer.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(found) => found.map_err(|e| Error::Connect(e.kind())),
+        Ok(found) => found.map_err(unresolved),
         Err(RecvTimeoutError::Timeout) => Err(Error::Timeout),
         Err(RecvTimeoutError::Disconnected) => Err(Error::Connect(io::ErrorKind::Other)),
     }
+}
+
+/// What a lookup that failed is told as. For a name without an address, std gives no code of the system (on Windows one
+/// from 11001 to 11004) and the kind "uncategorized", which tells nobody what to look at. An error that has another code
+/// keeps its kind, such as too many open files. (glibc gives no code either if the first lookup of a program finds no
+/// file left to open.)
+fn unresolved(e: io::Error) -> Error {
+    match e.raw_os_error() {
+        None | Some(11001..=11004) => Error::Connect(io::ErrorKind::NotFound),
+        Some(_) => Error::Connect(e.kind()),
+    }
+}
+
+/// Connects to the first of `addresses` that answers by `deadline`. `connect` tries one, for so long at most: for its
+/// share of the time that is left, or one that never answers would leave the others none.
+fn first_to_answer<T>(addresses: &[SocketAddr], deadline: Instant, mut connect: impl FnMut(&SocketAddr, Duration) -> io::Result<T>) -> Result<T, Error> {
+    let mut failed = io::ErrorKind::NotFound;
+    for (tried, address) in addresses.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Error::Timeout);
+        }
+        match connect(address, share(left, addresses.len() - tried)) {
+            Ok(stream) => return Ok(stream),
+            // That one did not answer counts more than what the others said, whatever their order.
+            Err(_) if failed == io::ErrorKind::TimedOut => {}
+            Err(e) => failed = e.kind(),
+        }
+    }
+    Err(if failed == io::ErrorKind::TimedOut { Error::Timeout } else { Error::Connect(failed) })
+}
+
+/// What one address gets of the time that is `left`, where `waiting` of them, itself too, have not been tried: as much
+/// as the others, but two seconds at least, so that a long list leaves enough for a server that is far away. Go's
+/// `net.Dialer` shares it like this too.
+fn share(left: Duration, waiting: usize) -> Duration {
+    (left / waiting as u32).max(Duration::from_secs(2)).min(left)
 }
 
 /// Gives a TLS stream the deadline of the call about to be made: every read and write of the socket under it is
@@ -318,7 +357,7 @@ impl Wire {
             let slice = &bytes[..bytes.len().min(WRITE_SLICE)];
             let result = match &mut self.transport {
                 Transport::Plain(stream) => {
-                    stream.set_write_timeout(Some(Self::left(deadline)?)).map_err(failure)?;
+                    unless_ended(stream.set_write_timeout(Some(Self::left(deadline)?))).map_err(failure)?;
                     stream.write(slice)
                 }
                 Transport::Tls(stream) => {
@@ -345,14 +384,15 @@ impl Wire {
     }
 
     fn read_message(&mut self, deadline: Instant) -> Result<Backend, Error> {
-        let mut chunk = [0u8; 32 * 1024];
         loop {
             if let Some(message) = self.decoder.next_message()? {
                 return Ok(message);
             }
+            // Zeroed only when a read is needed: most of a long answer is already decoded from the last one.
+            let mut chunk = [0u8; 32 * 1024];
             let result = match &mut self.transport {
                 Transport::Plain(stream) => {
-                    stream.set_read_timeout(Some(Self::left(deadline)?)).map_err(failure)?;
+                    unless_ended(stream.set_read_timeout(Some(Self::left(deadline)?))).map_err(failure)?;
                     stream.read(&mut chunk)
                 }
                 Transport::Tls(stream) => {
@@ -412,7 +452,7 @@ fn request_tls(stream: &mut TcpStream, deadline: Instant) -> Result<(), Error> {
     let request = frontend::ssl_request();
     let mut at = 0;
     while at < request.len() {
-        stream.set_write_timeout(Some(Wire::left(deadline)?)).map_err(failure)?;
+        unless_ended(stream.set_write_timeout(Some(Wire::left(deadline)?))).map_err(failure)?;
         match stream.write(&request[at..]) {
             Ok(0) => return Err(Error::Io(io::ErrorKind::WriteZero)),
             Ok(n) => at += n,
@@ -422,7 +462,7 @@ fn request_tls(stream: &mut TcpStream, deadline: Instant) -> Result<(), Error> {
     }
     let mut byte = [0u8; 1];
     loop {
-        stream.set_read_timeout(Some(Wire::left(deadline)?)).map_err(failure)?;
+        unless_ended(stream.set_read_timeout(Some(Wire::left(deadline)?))).map_err(failure)?;
         match stream.read(&mut byte) {
             Ok(0) => return Err(Error::Io(io::ErrorKind::UnexpectedEof)),
             Ok(_) => break,
@@ -471,20 +511,8 @@ impl Connection {
             frontend::startup(&pairs)?
         };
         let (host, port) = (config.host.clone(), config.port);
-        let mut addresses = resolve(deadline, move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect))?.into_iter();
-        let mut failed = io::ErrorKind::NotFound;
-        let stream = loop {
-            let Some(address) = addresses.next() else { return Err(Error::Connect(failed)) };
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Error::Timeout);
-            }
-            match TcpStream::connect_timeout(&address, left) {
-                Ok(stream) => break stream,
-                Err(e) if e.kind() == io::ErrorKind::TimedOut => return Err(Error::Timeout),
-                Err(e) => failed = e.kind(),
-            }
-        };
+        let addresses = resolve(deadline, move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect))?;
+        let stream = first_to_answer(&addresses, deadline, TcpStream::connect_timeout)?;
         let _ = stream.set_nodelay(true);
         // TLS comes first and carries everything else: the start-up message, which names the user, and the
         // password proof only go out once the server's certificate has been checked.
@@ -676,6 +704,11 @@ impl Connection {
     /// connection is being read on to `ReadyForQuery` after a server error
     /// is an error instead, because the state of that answer is then
     /// unknown.
+    ///
+    /// `Ok(None)` does not say that the server is still there: one that went
+    /// without a word looks the same, for ever. Run a statement now and then
+    /// (`SELECT 1`), which ends with an error when nobody answers; what comes
+    /// in meanwhile is kept for the next wait.
     pub fn next_notification(&mut self, timeout: Duration) -> Result<Option<Notification>, Error> {
         if self.unusable {
             return Err(Error::Unusable);
@@ -780,6 +813,23 @@ impl Connection {
     fn make_unusable(&mut self) {
         self.unusable = true;
         self.wire.shut_down();
+    }
+
+    /// Whether nothing has come from the server since the last answer. For a connection that has sat idle: a
+    /// server that restarted, or ended the session, has sent its last words or closed the socket, and that is seen
+    /// here without writing anything, so no statement is lost to it. (What `go-sql-driver/mysql` does before it
+    /// reuses a connection.) It cannot see a peer that vanished without a word.
+    /// Last words that came in the same read as the last answer are in the decoder, not on the socket.
+    pub(crate) fn is_quiet(&self) -> bool {
+        let socket = match &self.wire.transport {
+            Transport::Plain(stream) => stream,
+            Transport::Tls(stream) => stream.get_ref(),
+        };
+        if socket.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let nothing = matches!(socket.peek(&mut [0u8; 1]), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+        socket.set_nonblocking(false).is_ok() && nothing && !self.wire.decoder.has_pending()
     }
 
     /// Whether the connection can run another statement.

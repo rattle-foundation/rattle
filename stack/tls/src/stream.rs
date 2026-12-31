@@ -8,28 +8,38 @@
 //! - **An end of the socket without a `close_notify` is an error** (RFC 9846 section 6.1, "truncation
 //!   attack"). A `read` returns `Ok(0)` only after the peer's `close_notify`; before that, the end of the socket is
 //!   `ErrorKind::UnexpectedEof` carrying [`Error::Truncated`], also during the handshake. Without this, an attacker
-//!   who cuts the connection turns a short answer into what looks like a complete one.
+//!   who cuts the connection turns a short answer into what looks like a complete one. (A `close_notify` that comes
+//!   before the handshake is done ends it at once, as an alert of the server's.)
 //! - **`close` sends a `close_notify`** and flushes it; dropping a connected stream does the same, best effort.
 //!   A drop does not wait: its write gets `DROP_WAIT` (20 ms) at most, whatever the deadline of the stream is, and
 //!   a peer that reads nothing, with the send buffer full, loses the `close_notify` and nothing else. (An explicit
 //!   `close` waits as long as the deadline of the stream allows: with `None`, as long as the socket does.) Nothing
 //!   waits for the peer's `close_notify` (section 6.1 allows that).
+//! - **A drop never makes a message that was cut look whole.** After a `write` that gave an error, or with data that
+//!   the socket has not taken and a deadline that has passed, a drop sends neither data nor a `close_notify`: to the
+//!   peer that is a truncation. (With a new deadline the stream goes on where it was, and so does the drop.)
 //! - **A deadline reaches the socket.** With `Some(deadline)`, every read and write on the socket is given a
 //!   timeout of what is left before it (a write of at most 64 KiB at a time, since the timeout of a socket counts
 //!   each wait and not the whole call on some systems), and the call fails with `ErrorKind::TimedOut` once it has
 //!   passed. A caller that wants each read to wait at most some time sets a new deadline before the read
-//!   (`set_deadline`). With `None` the stream does not touch the timeouts of the socket at all.
+//!   (`set_deadline`). With `None` the stream does not touch the timeouts of the socket, except that a drop sets the
+//!   write timeout, which another handle of the same socket sees.
 //! - **A failure stays a failure.** After a handshake or channel error every call gives the same error again, a
 //!   `read` once it has given the data that came before the failure (each record of it was checked);
-//!   the alert of ours has been written to the socket if it could be. `connect` gives a [`ConnectError`]; a read
-//!   or a write gives an `io::Error` (its text says what happened, and its kind is `UnexpectedEof` for a
-//!   truncation and `InvalidData` for a failure), and [`TlsStream::error`] gives the [`Error`] itself, which is
-//!   set exactly when the stream gave such an error. (An `io::Error` cannot be taken apart in Rattle's `std`, so
-//!   the structured error does not travel inside it.)
+//!   the alert of ours has been written to the socket if it could be, and none after a `close`. `connect` gives a
+//!   [`ConnectError`]; a read or a write gives an `io::Error` (its text says what happened, and its kind is
+//!   `UnexpectedEof` for a truncation and `InvalidData` for a failure), and [`TlsStream::error`] gives the [`Error`]
+//!   itself, which is set exactly when the stream gave such an error. (An `io::Error` cannot be taken apart in
+//!   Rattle's `std`, so the structured error does not travel inside it.)
 //! - **Nothing is lost on a timeout.** Bytes that the state machine wants to send are kept until the socket has
 //!   taken them, so a write that timed out does not leave a hole in the stream; bytes that came in and are not yet
 //!   handled are kept as well. A `read` that has data gives it and writes nothing: what the connection has to say
 //!   goes out before the next read from the socket, or with the next write.
+//! - **A socket that takes no more is still read.** A server may answer, with a 413 say, and reset the connection
+//!   while the client still sends. Once connected, a `read` leaves out that the socket refused a write for that: it
+//!   gives what came in, and then the socket says how it ended. Every later call that has to write gives the
+//!   refusal. Only a `close_notify` makes that an end of the data, here as anywhere. (Windows can drop what came
+//!   in when the reset arrives.)
 //! - **On Windows a write that timed out ends the writing.** The system says that the connection is then in an
 //!   indeterminate state (`SO_SNDTIMEO`), and bytes of a send that reported a timeout can still arrive: sending
 //!   them again would double them. So nothing more is written, not even a `close_notify`, and every call that
@@ -50,6 +60,7 @@ use std::time::{Duration, Instant};
 
 use crate::client::{ClientConfig, ClientConnection, StartError, Status};
 use crate::connection::{Failed, Random, SystemRandom};
+use crate::error::Alert;
 
 /// The most bytes given to the socket in one `write`.
 const WRITE_SLICE: usize = 64 * 1024;
@@ -58,7 +69,8 @@ const READ_SIZE: usize = 16 * 1024;
 /// The most that dropping a stream waits for the socket to take its `close_notify`.
 const DROP_WAIT: Duration = Duration::from_millis(20);
 
-/// What a socket must be able to do for a deadline: the timeouts of `TcpStream`.
+/// What a socket must be able to do for a deadline: the timeouts of `TcpStream`. The error `InvalidInput` is taken to
+/// say that the connection is over, and the read or the write is then tried without the timeout.
 pub trait Timeouts {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
@@ -70,6 +82,17 @@ impl Timeouts for TcpStream {
     }
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         TcpStream::set_write_timeout(self, timeout)
+    }
+}
+
+/// What setting a timeout came to. macOS refuses it with `InvalidInput` on a connection that has
+/// ended both ways, as a reset leaves it. A read or a write there returns at once, and only it says
+/// what happened, so this one refusal is left out. (A timeout of zero is refused the same way: ask
+/// for none, but give up, when no time is left.)
+pub fn unless_ended(set: io::Result<()>) -> io::Result<()> {
+    match set {
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        other => other,
     }
 }
 
@@ -90,7 +113,7 @@ impl fmt::Display for Error {
             Error::Failed(failed) if failed.from_peer => {
                 write!(f, "TLS: the server sent the alert {:?}: {}", failed.alert.description, failed.reason)
             }
-            Error::Failed(failed) => write!(f, "TLS: {} (alert {:?} sent)", failed.reason, failed.alert.description),
+            Error::Failed(failed) => write!(f, "TLS: {} (alert {:?})", failed.reason, failed.alert.description),
             Error::Truncated => f.write_str("TLS: the connection ended without a close_notify, so the data may be cut short"),
             Error::Start(StartError::NoRandom) => f.write_str("TLS: the system has no random numbers to give"),
             Error::Start(StartError::BadConfig(why)) => write!(f, "TLS: the configuration cannot be used: {why}"),
@@ -161,14 +184,22 @@ pub struct TlsStream<S: Read + Write + Timeouts> {
     /// Bytes for the socket that it has not taken yet, from `sent` on.
     outbox: Vec<u8>,
     sent: usize,
+    /// Where in `outbox` the caller's data ends: what is behind it is ours, such as an alert.
+    data: usize,
     /// Whether the system makes a socket unusable when a write on it times out: Windows does.
     pub(crate) timeout_ends_writing: bool,
     /// Such a timeout happened: nothing more goes to the socket.
     stalled: bool,
+    /// The last `write` gave an error: what the caller had to say is not whole.
+    refused: bool,
+    /// How the socket refused a write because the connection is over: nothing more goes to it, and it is still read.
+    broken: Option<io::ErrorKind>,
     failed: Option<Failed>,
     /// The last failure or truncation that a call gave.
     error: Option<Error>,
     closed: bool,
+    /// A `close` came to its end: there is nothing left to say.
+    ended: bool,
 }
 
 impl<S: Read + Write + Timeouts> TlsStream<S> {
@@ -194,11 +225,15 @@ impl<S: Read + Write + Timeouts> TlsStream<S> {
             pending: Vec::new(),
             outbox: Vec::new(),
             sent: 0,
+            data: 0,
             timeout_ends_writing: cfg!(windows),
             stalled: false,
+            refused: false,
+            broken: None,
             failed: None,
             error: None,
             closed: false,
+            ended: false,
         };
         match stream.handshake() {
             Ok(()) => Ok(stream),
@@ -215,9 +250,15 @@ impl<S: Read + Write + Timeouts> TlsStream<S> {
             match self.conn.status() {
                 Status::Connected { .. } => return Ok(()),
                 Status::Failed(failed) => return Err(self.fail(failed)),
-                // (a `close_notify` of the server's before the handshake is done is read past: the rest of the
-                // input is dropped, and the end of the socket after it is a truncation)
-                Status::Handshaking | Status::Closing => {}
+                // The server ended its side right behind its `Finished`: what it said in between is there to read.
+                Status::Closing if self.conn.handshake_done() => return Ok(()),
+                // It did so before that, and what still comes is ignored (section 6.1): nothing to wait for. (Not
+                // `fail`: no alert of ours went out, and the drop answers with a `close_notify`.)
+                Status::Closing => {
+                    let (alert, reason) = (Alert::close_notify(), "before the handshake was done");
+                    return Err(self.failure(Failed { alert, reason, from_peer: true }));
+                }
+                Status::Handshaking => {}
             }
             if self.read_socket()? == 0 {
                 return Err(self.truncated());
@@ -227,10 +268,7 @@ impl<S: Read + Write + Timeouts> TlsStream<S> {
 
     /// The protocol that ALPN agreed on, if any.
     pub fn alpn(&self) -> Option<Vec<u8>> {
-        match self.conn.status() {
-            Status::Connected { alpn } => alpn,
-            _ => None,
-        }
+        self.conn.alpn().map(|name| name.to_vec())
     }
 
     /// The failure or truncation that the last call gave as an error, if it was one: what to tell the user. A
@@ -254,16 +292,22 @@ impl<S: Read + Write + Timeouts> TlsStream<S> {
         &mut self.inner
     }
 
-    /// Sends our `close_notify` and flushes. Nothing is read: the peer's own `close_notify` is not waited for.
+    /// Sends our `close_notify` and flushes. Nothing is read: the peer's own `close_notify` is not waited for. After a
+    /// timeout it can be called again and goes on with what the socket has not taken.
+    ///
+    /// To the peer a `close_notify` says that it has everything. After a `write` that gave an error, drop the stream
+    /// instead.
     pub fn close(&mut self) -> io::Result<()> {
-        if self.closed || self.failed.is_some() {
+        if self.failed.is_some() || self.ended {
             return Ok(());
         }
         self.closed = true;
         self.conn.close();
         self.flush_output()?;
         self.arm_write()?;
-        self.inner.flush()
+        self.inner.flush()?;
+        self.ended = true;
+        Ok(())
     }
 
     fn truncated(&mut self) -> io::Error {
@@ -296,14 +340,14 @@ impl<S: Read + Write + Timeouts> TlsStream<S> {
 
     fn arm_read(&self) -> io::Result<()> {
         match self.left()? {
-            Some(left) => self.inner.set_read_timeout(Some(left)),
+            Some(left) => unless_ended(self.inner.set_read_timeout(Some(left))),
             None => Ok(()),
         }
     }
 
     fn arm_write(&self) -> io::Result<()> {
         match self.left()? {
-            Some(left) => self.inner.set_write_timeout(Some(left)),
+            Some(left) => unless_ended(self.inner.set_write_timeout(Some(left))),
             None => Ok(()),
         }
     }
@@ -314,9 +358,14 @@ impl<S: Read + Write + Timeouts> TlsStream<S> {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS: a write timed out, and nothing more can be written"));
         }
         let more = self.conn.output();
+        if let Some(kind) = self.broken {
+            // (`more` is dropped: it can go nowhere)
+            return Err(kind.into());
+        }
         if self.sent == self.outbox.len() {
             self.outbox.clear();
             self.sent = 0;
+            self.data = 0;
         }
         self.outbox.extend_from_slice(&more);
         while self.sent < self.outbox.len() {
@@ -328,6 +377,9 @@ impl<S: Read + Write + Timeouts> TlsStream<S> {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => {
                     self.stalled = self.timeout_ends_writing && e.kind() == io::ErrorKind::TimedOut;
+                    if matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted) {
+                        self.broken = Some(e.kind());
+                    }
                     return Err(e);
                 }
             }
@@ -348,13 +400,16 @@ impl<S: Read + Write + Timeouts> TlsStream<S> {
         Ok(())
     }
 
-    /// `take_in`, and then what the connection has to say goes out.
+    /// `take_in`, and then what the connection has to say goes out, if the socket still takes anything.
     fn feed(&mut self) -> io::Result<()> {
         if let Err(failed) = self.take_in() {
             return Err(self.fail(failed));
         }
         // An answer to a `KeyUpdate`, say, goes out before anything else is read.
-        self.flush_output()
+        match self.flush_output() {
+            Err(_) if self.broken.is_some() => Ok(()),
+            result => result,
+        }
     }
 
     /// One read from the socket, handed to the connection. The number of bytes read: 0 is the end of the socket.
@@ -385,14 +440,13 @@ impl<S: Read + Write + Timeouts> Read for TlsStream<S> {
         }
         loop {
             // The data comes before a failure that is known already: it may have come in with the record that failed.
-            let data = self.conn.read(buf.len());
-            if !data.is_empty() {
-                buf[..data.len()].copy_from_slice(&data);
+            let n = self.conn.read_into(buf);
+            if n != 0 {
                 // What was waiting for room in the read queue can come in now. No error may leave this call any
-                // more, since `data` is out of the connection: so nothing is written here, where the socket may
+                // more, since the data is in the caller's buffer: so nothing is written here, where the socket may
                 // not take it, and a failure of the connection is what the next call says.
                 let _ = self.take_in();
-                return Ok(data.len());
+                return Ok(n);
             }
             if let Some(failed) = self.failed {
                 return Err(self.failure(failed));
@@ -447,6 +501,7 @@ impl<S: Read + Write + Timeouts> Write for TlsStream<S> {
         if self.closed {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "the TLS stream was closed"));
         }
+        self.refused = true; // until the connection has taken the data
         // A deadline that has passed refuses the data before the connection takes it.
         self.left()?;
         self.flush_output()?;
@@ -455,9 +510,11 @@ impl<S: Read + Write + Timeouts> Write for TlsStream<S> {
             Ok(n) => n,
             Err(failed) => return Err(self.fail(failed)),
         };
+        self.refused = false;
         // The `n` bytes are the connection's now. If the socket does not take them yet, they wait in `outbox` and
         // the next call says why: failing here would make the caller send them again.
         let _ = self.flush_output();
+        self.data = self.outbox.len();
         Ok(n)
     }
 
@@ -470,16 +527,28 @@ impl<S: Read + Write + Timeouts> Write for TlsStream<S> {
 
 impl<S: Read + Write + Timeouts> Drop for TlsStream<S> {
     fn drop(&mut self) {
-        // Best effort: a stream that was never connected or closed has nothing to say, nor one whose failure a call has
-        // given (`fail` wrote its alert). A failure that came in behind data that a `read` gave has its alert still
-        // queued, when no call came after that one: it goes out here.
-        if !self.closed && self.failed.is_none() && matches!(self.conn.status(), Status::Connected { .. } | Status::Failed(_)) {
-            // Never wait: with no deadline the write would block as long as the peer reads nothing, and a deadline
-            // that is far away would hold the drop until then. What the socket does not take in `DROP_WAIT` is lost.
-            let soon = Instant::now().checked_add(DROP_WAIT).unwrap_or_else(Instant::now);
-            self.deadline = Some(self.deadline.map_or(soon, |deadline| deadline.min(soon)));
-            let _ = self.close();
+        // Best effort: what our side has not said yet goes out, a `close_notify` or the alert of a failure, also when a
+        // deadline kept the call that should have sent it from doing so. A server that closed first gets our
+        // `close_notify` all the same (RFC 9846 section 6.1: each party sends one), inside the handshake under the handshake
+        // keys, as every alert of ours behind the `ServerHello`.
+        let silent = match self.conn.status() {
+            Status::Handshaking => true,
+            Status::Failed(_) => false,
+            // A message that was cut is not ended as if it were whole.
+            Status::Connected { .. } | Status::Closing => self.refused,
+        };
+        // Data that a deadline held back stays here: the call that met it gave an error, and the caller may have sent
+        // the same again on another connection.
+        let held = self.sent < self.data && self.left().is_err();
+        if silent || held {
+            return;
         }
+        // A deadline of its own: with none the write would block as long as the peer reads nothing, one that is far away
+        // would hold the drop until then, and behind one that has passed nothing would go out. What the socket does not
+        // take in `DROP_WAIT` is lost.
+        let soon = Instant::now().checked_add(DROP_WAIT).unwrap_or_else(Instant::now);
+        self.deadline = Some(soon);
+        let _ = if self.failed.is_some() { self.flush_output() } else { self.close() };
     }
 }
 

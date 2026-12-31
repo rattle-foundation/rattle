@@ -25,6 +25,7 @@ pub extern "C" fn frame_len(data: &[u8]) -> usize
 #[total]
 pub extern "C" fn frame_byte(data: &[u8], index: usize) -> u8
     requires { index < length data.now }
+    ensures { get_elem? data.now index ≡ Some result }
 {
     data[index]
 }

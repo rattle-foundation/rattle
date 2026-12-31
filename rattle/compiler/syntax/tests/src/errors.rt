@@ -35,6 +35,15 @@ fn mistakes() {
 }
 
 #[test]
+fn a_quote_that_nothing_closes_is_named() {
+    check("{ \"a }", "\"", Error::UnclosedString);
+    check("{ b\"a }", "b\"", Error::UnclosedString);
+    check("{ c\"a }", "c\"", Error::UnclosedString);
+    check("{ '' }", "'", Error::UnclosedCharacter);
+    check("{ ` }", "`", Error::UnknownCharacter);
+}
+
+#[test]
 fn block_comments_nest() {
     assert!(syntax::parse_body("{ a /*b // */ + /*/ /**/ */ c }").is_ok());
     check("{ a /* /* */ }", "/* /* */ }", Error::UnclosedComment);

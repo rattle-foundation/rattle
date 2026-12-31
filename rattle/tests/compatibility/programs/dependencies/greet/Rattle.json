@@ -1,0 +1,12 @@
+{
+  "name": "greet",
+  "version": "0.1.0",
+  "crates": {
+    "greet": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

@@ -7,12 +7,14 @@
 
 Standard library only. No measurement is made; every number below is invented.
 """
-import copy, os, sys, unittest
+import os, subprocess, sys, unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import report
 
-PROGS = report.PROGRAMS
+# Keep the original eight as a fixture for the published results.
+PROGS = ["sha256", "sieve", "matmul", "nbody", "sort", "wordcount", "binary_trees", "numbers"]
 SAME, FAT = report.RUST_SAME, report.RUST_FAT
 RUST_RUN = list(report.RUST_BUILDS)
 
@@ -28,14 +30,14 @@ def entry(median, below=0.01, above=0.01):
     return {"samples": [], "summary": {"wall": s, "cpu": s, "maxrss_kb": s}}
 
 
-def make():
+def make(progs=PROGS):
     """Results in which Rattle is exactly as fast as Rust everywhere, built in every way the real script builds it."""
     r = {"args": {"runs": 20, "warmup": 2, "proof_runs": 3},
          "environment": {"perf_counters_usable": {"instructions": False, "cycles": False}, "cgroup_cpu_max": "400000 100000",
                          "affinity": [0, 1, 2, 3], "rustc": "rustc 1.99.0 (made up)", "rattle_package_VERSION": "version 0.0.0 (made up)",
                          "cpu": "Made-up CPU", "kernel": "6.0.0-made-up"},
          "build": {}, "run": {}, "run_debug": {}, "run_diag": {}, "size": {}, "proof": {}}
-    for p in PROGS:
+    for p in progs:
         for v in RUST_RUN:
             r["run"][f"{v}/{p}"] = entry(1.0)
         r["run"][f"rattle-O3/{p}"] = entry(1.0)
@@ -44,7 +46,7 @@ def make():
             r["build"][f"{t}/{p}"] = entry(x)
         for v, x in {"rust-debug": 1.0, "rust-debug-o1": 0.5, "rattle-dev": 0.4}.items():
             r["run_debug"][f"{v}/{p}"] = entry(x)
-    for p in PROGS + ["hello"]:
+    for p in progs + ["hello"]:
         r["size"][p] = {"rattle-O3": {"bytes": 100_000, "stripped_bytes": 80_000}, "rust-release": {"bytes": 500_000, "stripped_bytes": 200_000}}
     for name in ("binary_trees", "wordcount", "wordcount_fx", "wordcount_sip"):
         for v in (SAME, SAME + "-mimalloc", "rattle-O3"):
@@ -63,7 +65,41 @@ def set_run(r, p, v, median, below=0.01, above=0.01):
     r["run"][f"{v}/{p}"] = entry(median, below, above)
 
 
+class CommandLine(unittest.TestCase):
+    def test_report_help_as_module_and_script(self):
+        for args in (["-m", "rattle.benchmarks.rust.report"], ["rattle/benchmarks/rust/report.py"]):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, "-B", *args, "--help"], cwd=Path(__file__).resolve().parents[3],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--page", result.stdout)
+                self.assertEqual(result.stderr, "")
+
+
 class Page(unittest.TestCase):
+    def test_added_programs_in_both_tables_and_alone(self):
+        added = ["csv_sales", "lz77", "glob_match", "par_sort", "json_query", "http_headers", "ini_merge",
+                 "formula", "huffman", "delta_rle", "invoice_sort", "radix_sort", "merge_logs", "lru_cache",
+                 "routes", "inverted_index", "line_diff", "utf8_words", "lu_solve", "sobel", "fft",
+                 "prefix_trie"]
+        self.assertEqual(report.PROGRAMS, PROGS + added)
+        for progs in [report.PROGRAMS, added, PROGS]:
+            r = make(progs)
+            self.assertEqual(report.facts(r)["progs"], progs)
+            for p in added:
+                self.assertEqual(f"<code>{p}</code>" in page(r), p in progs)
+                self.assertEqual(p in report.text_tables(r), p in progs)
+
+    def test_threads_and_affinity_describe_the_measured_subset(self):
+        self.assertIn("more than one thread", page(make()))
+        r = make(["par_sort"])
+        self.assertIn("four worker threads", page(r))
+        self.assertIn("CPU affinity for par_sort was not recorded", page(r))
+        self.assertNotIn("more than one thread", page(r))
+        r["args"]["pin"] = False
+        self.assertIn("affinity was left unchanged", page(r))
+        self.assertNotIn("was pinned", page(r))
+
     def test_made_up_results_make_a_page(self):
         text = page(make())
         self.assertEqual(text.count("Rattle is level on 8 of 8, faster on 0 and slower on 0"), 2)     # once against each of the two Rust comparisons
@@ -87,6 +123,30 @@ class Page(unittest.TestCase):
         self.assertIn("2.0 (v3 + LTO)", text)
         self.assertIn(f"all {len(RUST_RUN)} Rust builds", text)
         self.assertNotIn("three Rust columns", text)
+
+    def test_a_missing_time_cannot_hide_a_loss_or_remove_a_rust_build(self):
+        for variant in RUST_RUN + ["rattle-O3"]:
+            r = make(["sieve", "sort"])
+            set_run(r, "sieve", "rattle-O3", 1.5)
+            set_run(r, "sort", "rust-release-fat", 0.5)
+            key = variant + "/sieve"
+            del r["run"][key]
+            for render in (page, report.text_tables):
+                with self.subTest(key=key, render=render.__name__), self.assertRaisesRegex(SystemExit, key):
+                    render(r)
+
+    def test_a_whole_program_missing_from_the_run_is_named(self):
+        for selection in ({"program_lines": {"sort": 19, "sieve": 33}}, {"args": {"only": "sort,sieve"}}):
+            r = make(["sort"])
+            r.update(selection)
+            with self.subTest(selection=selection), self.assertRaisesRegex(SystemExit, "sieve"):
+                report.text_tables(r)
+
+    def test_a_new_program_among_known_ones_cannot_drop_out_of_the_totals(self):
+        r = make(["sort", "larger_sort"])
+        for render in (page, report.text_tables):
+            with self.subTest(render=render.__name__), self.assertRaisesRegex(SystemExit, "larger_sort"):
+                render(r)
 
     def test_one_limit_for_no_difference(self):
         r = make()
@@ -147,6 +207,29 @@ class Page(unittest.TestCase):
                 page(r)
             self.assertIn(f"`{stage}`", str(e.exception))
             self.assertIn("--stages", str(e.exception))
+
+    def test_no_proof_stage_makes_no_safety_claim(self):
+        r = make(["csv_sales"])
+        r["proof"] = {}
+        text = page(r)
+        self.assertIn("This run recorded no proofs.", text)
+        for claim in ("verdict", "are safe", "undefined behavior", "proved against", "proof is timed"):
+            self.assertNotIn(claim, text)
+
+    def test_partial_proofs_apply_only_to_rows_in_the_proof_table(self):
+        r = make(["sha256", "csv_sales"])
+        r["proof"] = {k: v for k, v in r["proof"].items() if k.startswith("sha256@")}
+        text = page(r)
+        self.assertIn("Proof results apply only to the packages listed in this table.", text)
+        self.assertIn("I did not try the proof of <code>csv_sales</code>.", text)
+        self.assertNotIn("verdict on them", text)
+        self.assertNotIn("proved against", text)
+
+    def test_empty_samples_do_not_count_as_a_proof(self):
+        r = make()
+        r["proof"]["sha256@1cpu"]["samples"] = []
+        with self.assertRaisesRegex(SystemExit, "no proof samples"):
+            page(r)
 
     def test_programs_without_a_proof_are_named(self):
         text = page(make())

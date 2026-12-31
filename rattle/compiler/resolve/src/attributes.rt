@@ -38,7 +38,7 @@ fn check_known(attribute: Attribute<'_>) -> Outcome<()> {
         | "rust_path"
         | "system_call"
         | "unsafe" => Ok(()),
-        "uses" if !attribute.arguments().is_empty() => Ok(()),
+        "uses" | "rustc_must_implement_one_of" if !attribute.arguments().is_empty() => Ok(()),
         "export_name" | "no_mangle" => Err((
             attribute.name().span(),
             Error::Foreign(ForeignError::ExportWithoutExtern),
@@ -148,7 +148,7 @@ pub(crate) fn check_on_item(attribute: Attribute<'_>, kind: Kind, derives: bool)
         "non_exhaustive" => kind == Kind::Type,
         "ignore" | "should_panic" | "test" => kind == Kind::Function,
         "must_use" => matches!(kind, Kind::Function | Kind::Type | Kind::Trait),
-        "default_in_dyn" => kind == Kind::Trait,
+        "default_in_dyn" | "rustc_must_implement_one_of" => kind == Kind::Trait,
         "derived" | "long_tuples" => return check_mark(attribute, kind == Kind::Impl),
         "default" | "link" | "link_name" | "rust_name" | "rust_path" => false,
         "kernel" | "track_caller" => return check_mark(attribute, kind == Kind::Function),
@@ -263,7 +263,7 @@ pub(crate) fn string<'s>(attributes: Attributes<'s>, name: &str) -> Outcome<Opti
 
 pub(crate) fn string_in(value: Expr<'_>) -> Option<&str> {
     if let ExprKind::Literal(token) = value.kind()
-        && let Ok(Literal::String(text)) = token.value()
+        && let Ok(Literal::String(text) | Literal::RawString(text)) = token.value()
     {
         return Some(text);
     }

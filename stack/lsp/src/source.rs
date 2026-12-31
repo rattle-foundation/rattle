@@ -28,6 +28,13 @@ pub enum What {
     Variant,
 }
 
+/// A module with braces, and the next one around it. They are linked, since a path for each would repeat a long name.
+#[derive(Debug)]
+pub struct Around {
+    pub name: Rc<str>,
+    pub next: Option<Rc<Around>>,
+}
+
 #[derive(Debug)]
 pub struct Decl {
     pub name: String,
@@ -46,6 +53,8 @@ pub struct Decl {
     pub member: bool,
     /// Whether it is a `mod NAME;`, whose items are in another file.
     pub elsewhere: bool,
+    /// The modules of this file whose braces it is in, for the folder of that other file.
+    pub around: Option<Rc<Around>>,
 }
 
 /// A variable or type parameter, and where its name means it.
@@ -113,6 +122,7 @@ impl Source {
             impls: Vec::new(),
             imports: Vec::new(),
             attributes: Vec::new(),
+            around: None,
         };
         reader.items(0, lexed.tokens.len(), None, 0);
         reader.variables();
@@ -301,6 +311,8 @@ struct Reader<'a> {
     impls: Vec<Impl>,
     imports: Vec<Range<usize>>,
     attributes: Vec<Range<usize>>,
+    /// The modules whose items are being read.
+    around: Option<Rc<Around>>,
 }
 
 /// Looking ahead (for the end of a statement, of a pattern, of an arm) costs a step for each token it
@@ -383,6 +395,7 @@ impl<'a> Reader<'a> {
             owner: owner.map(|(name, _)| Rc::clone(name)),
             member: owner.is_some_and(|(_, member)| member),
             elsewhere: what == What::Mod && self.is(end, ";"),
+            around: self.around.clone(),
         });
     }
 
@@ -495,7 +508,7 @@ impl<'a> Reader<'a> {
         let stop = self.find(name, end, &["{", ";"]);
         let close = if self.is(stop, "{") { self.pairs[stop].min(end) } else { stop };
         let whole = matches!(what, What::Struct | What::Enum | What::Union)
-            && self.text[self.start(start)..self.end(close)].lines().count() <= MAX_SHOWN;
+            && self.text[self.start(start)..self.end(close)].lines().flat_map(|row| row.split('\r')).count() <= MAX_SHOWN;
         let shown_to = if whole && close > stop { close + 1 } else { stop };
         self.declare(what, [first, start, name, shown_to, close + 1], owner);
         let of: Rc<str> = self.word(name).unwrap_or("").into();
@@ -505,7 +518,12 @@ impl<'a> Reader<'a> {
             What::Enum if close > stop => self.variants(stop + 1, close, &of),
             What::Trait | What::Mod if close > stop => {
                 self.owners.push((of.to_string(), self.start(stop)..self.start(close)));
+                let around = self.around.clone();
+                if what == What::Mod {
+                    self.around = Some(Rc::new(Around { name: Rc::clone(&of), next: around.clone() }));
+                }
                 self.items(stop + 1, close, Some((&of, what == What::Trait)), depth + 1);
+                self.around = around;
             }
             _ => {}
         }

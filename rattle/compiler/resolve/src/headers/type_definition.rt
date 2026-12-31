@@ -29,7 +29,8 @@ use crate::{Definitions, Error, ImplError};
 use base::{ItemId, Name, checked};
 use forms::check_forms;
 use repr::{
-    align_of, check_packed, check_repr, check_transparent, fixes_layout, keeps_order, tag_of,
+    align_of, check_packed, check_repr, check_transparent, fixes_layout, has_c_tag, keeps_order,
+    named_integer, tag_of,
 };
 pub use repr::{OwnLayout, own_layout};
 use syntax::{Bound, FieldKind, Fields, ItemKind as Written};
@@ -145,7 +146,8 @@ pub(crate) fn type_with_fields<'a>(
         variants: Vec::new(),
     };
     let tag = tag_of(entry)?;
-    let discriminants = builder.push_all(types, source, entry, tag)?;
+    let int = named_integer(entry)?.unwrap_or(IntTy::Isize);
+    let discriminants = builder.push_all(types, source, entry, int)?;
 
     builder.mark_default(marked_default(definitions, entry)?);
 
@@ -153,6 +155,7 @@ pub(crate) fn type_with_fields<'a>(
 
     let (table, mut it) = with_bounds(builder, types, entry, &written, &keys)?;
     it.set_discriminants(tag, discriminants);
+    it.widen_c_tag(table.table());
     let whole = finish_type(definitions.items(), entry, table, generics, it)?;
     Ok(with_stage(whole, item.stage() != 0, item.stage()))
 }
@@ -465,7 +468,7 @@ fn definition<'a>(
     let is_enum = matches!(entry.item.kind(), Written::Enum(_));
     check_packed(entry)?;
     let (has_repr, align) = (fixes_layout(entry)?, align_of(entry)?);
-    let is_transparent = repr::transparent(entry)?.is_some();
+    let (is_transparent, has_c_tag) = (repr::transparent(entry)?.is_some(), has_c_tag(entry)?);
     let definition = Definition::new(
         Origin::Written,
         meaning,
@@ -478,7 +481,7 @@ fn definition<'a>(
     );
     Ok(
         definition
-            .with_repr(has_repr, is_transparent)
+            .with_repr(has_repr, is_transparent, has_c_tag)
             .with_align(align)
             .with_non_exhaustive(may_gain_variants(entry))
             .with_never_zero(find(entry.item.attributes(), "never_zero").is_some()),
@@ -545,7 +548,7 @@ impl<'a> Variants<'a> {
         types: &mut Inference,
         source: WrittenType<'a>,
         entry: &Declared<'a>,
-        tag: Option<IntTy>,
+        int: IntTy,
     ) -> Outcome<Vec<(u32, Ty)>>
         requires ready { IsReady self.old.scope types.old }
         requires variants { HasVariants self.old.table.table self.old.variants }
@@ -575,7 +578,7 @@ impl<'a> Variants<'a> {
             self.push_discriminant(
                 types,
                 variant.discriminant(),
-                tag,
+                int,
                 index,
                 &mut discriminants,
             )?;
@@ -594,7 +597,7 @@ impl<'a> Variants<'a> {
         &mut self,
         types: &mut Inference,
         written: Option<syntax::Expr<'a>>,
-        tag: Option<IntTy>,
+        int: IntTy,
         index: usize,
         all: &mut Vec<(u32, Ty)>,
     ) -> Outcome<()>
@@ -609,9 +612,7 @@ impl<'a> Variants<'a> {
         let Some(value) = written else {
             return Ok(());
         };
-        let number = self
-            .scope
-            .discriminant(types, value, Scalar::Int(tag.unwrap_or(IntTy::Isize)))?;
+        let number = self.scope.discriminant(types, value, Scalar::Int(int))?;
         all.push((
             checked::to_u32(index),
             intern(types, number, &mut self.table),

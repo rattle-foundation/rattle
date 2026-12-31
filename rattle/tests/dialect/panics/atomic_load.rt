@@ -1,0 +1,11 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+use core::hint::black_box;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+fn main() {
+    AtomicU32::new(1).load(black_box(Ordering::Release));
+}

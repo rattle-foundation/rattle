@@ -34,7 +34,9 @@ impl Checker<'_> {
 
     #[inline(always)]
     pub(super) fn has_unsolved(&self) -> bool {
-        !self.cx.pending().is_empty() || !self.undecided.is_empty()
+        !self.cx.pending().is_empty()
+            || !self.undecided.is_empty()
+            || !self.late_comparisons.is_empty()
     }
 
     #[inline(never)]
@@ -42,10 +44,18 @@ impl Checker<'_> {
         ensures { Grows self.old.cx self.new.cx }
     {
         // Each goal or operator may take two rounds of its own. Those that they lead to may never end.
-        let count = self.cx.pending().len().saturating_add(self.undecided.len());
+        let count = self
+            .cx
+            .pending()
+            .len()
+            .saturating_add(self.undecided.len())
+            .saturating_add(self.late_comparisons.len());
         let half = count.saturating_add(self.cx.search_depth() as usize);
         for _ in 0..half.saturating_add(half).saturating_add(1) {
-            let has_advanced = self.solve_each() || self.decide_operators() || self.deduce_each();
+            let has_advanced = self.solve_each()
+                || self.decide_operators()
+                || self.settle_each(None)
+                || self.deduce_each();
             if !has_advanced || !self.has_unsolved() {
                 self.merge_repeated_goals();
                 return self.let_goals_sleep();

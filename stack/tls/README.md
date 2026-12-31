@@ -2,9 +2,49 @@
 
 TLS 1.3 ([RFC 9846](https://www.rfc-editor.org/rfc/rfc9846), which obsoletes RFC 8446) for the Rattle back end, as pure code with no input or output. Two halves: the formats (records, handshake messages, the `ClientHello` that a server reads, the messages that it writes, and alerts: bytes in, values out, and values in, bytes out), and the keys (the key schedule and the protection of records for `TLS_CHACHA20_POLY1305_SHA256` and `TLS_AES_128_GCM_SHA256`). Step 6 of [the HTTPS plan](../../rfcs/0000-https.md) and the first half of step 7 (key schedule and record protection), the tested half.
 
+## A first certificate
+
+Read the certificate and the key of a server from PEM text. To make a pair for trying it out (in PowerShell, `openssl` comes with Git: type `& "C:\Program Files\Git\usr\bin\openssl.exe"` in its place), run in the new program's folder: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 30 -keyout privkey.pem -out fullchain.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost`. A program that serves or calls over TLS uses [`https`](../https/README.md) or [`client`](../client/README.md), not this crate by itself. With `cargo rattle` installed, take the source of `tls`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/tls
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use tls::pem;
+
+#[unconfined]
+fn main() {
+    let (Ok(chain), Ok(key)) = (std::fs::read_to_string("fullchain.pem"), std::fs::read_to_string("privkey.pem"))
+    else {
+        return println!("no certificate or key here");
+    };
+    let Ok(certificates) = pem::certificates(&chain) else { return println!("no certificate in fullchain.pem") };
+    println!("{} certificate", certificates.len());
+    println!("a P-256 key: {}", pem::p256_key(&key).is_ok());
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+1 certificate
+a P-256 key: true
+```
+
 ## Read this first
 
-This is plain Rust, **tested and mostly not proved**: the key schedule (`schedule.rs`) and the nonce, header and counter of the records (`record.rs`) are proved against RFC 9846, 7.1, 5.2 and 5.3 (see the README of `stack/crypto`), the rest is not. No grammar and no theorem cover it yet (see "Shaped for a grammar" below), and it has had **no outside review**. The formats handle no secret, so nothing in them depends on timing. `schedule` and `record` do handle keys: **nothing checks by machine that their running time is independent of secrets**, and they do not wipe keys from memory (the module docs go through every branch and index). The job of the formats is to read what strangers send before anything has been checked, and the rules for that are the ones the tests hold it to:
+This is plain Rust, **tested and mostly not proved**: the key schedule (`schedule.rs`) and the sealing and opening of a record with ChaCha20-Poly1305 and with AES-128-GCM (`record.rs`: its nonce, header, counter, padding and tag) are proved against RFC 9846, 7.1 and 5.2 to 5.4 ([what, and what not](../crypto/README.md#the-nonce-and-the-header-of-each-record)); the rest is not, the key update and the choice of the suite included. No grammar and no theorem cover the formats yet (see "Shaped for a grammar" below), and it has had **no outside review**. The formats handle no secret, so nothing in them depends on timing. `schedule` and `record` do handle keys: **nothing checks by machine that their running time is independent of secrets**, and they do not wipe keys from memory (the module docs go through every branch and index). The job of the formats is to read what strangers send before anything has been checked, and the rules for that are the ones the tests hold it to:
 
 - No panic and no read past the end for any input.
 - No allocation that grows with a length field. Reading allocates nothing but the one message that is being joined from records, and that is bounded by a limit that the caller sets (see `handshake`).
@@ -29,7 +69,7 @@ Nothing here sends anything, except `stream`, which writes to the socket it was 
 | `record` | `Sealer` and `Opener` (sections 5.2 to 5.5): the inner plaintext (content, type, padding), the additional data, the nonce from the sequence number, the limits of 2^14, a sequence number that never wraps |
 | `connection` | `ServerConnection`: one server connection as bytes in and bytes out (`receive`, `output`, `read`, `write`, `close`, `end_of_input`, `status`, `alpn`). A `ClientHello` becomes the whole flight (ServerHello, EncryptedExtensions, Certificate, CertificateVerify, Finished) with [X25519MLKEM768 or X25519](#the-group) and `TLS_CHACHA20_POLY1305_SHA256` or `TLS_AES_128_GCM_SHA256` ([the suite](#the-suite-of-the-server)), the client's `Finished` is checked, then data goes both ways until a `close_notify`. One HelloRetryRequest at most, no cookie, KeyUpdate both ways. The caller gives the randomness (`Random`) and the key (`Signer`) |
 | `client` | `ClientConnection`: one client connection as bytes in and bytes out, with the calls of `ServerConnection`. The first hello is in `output()`; the server's flight is checked (suite, group, share, session id echo, extensions, one HelloRetryRequest at most) and the chain, the name and the bytes that `CertificateVerify` signs go to a `CertVerifier` that the caller passes (there is no default and none that accepts everything outside the tests). It offers X25519MLKEM768, X25519 and secp256r1 (P-256), all with a key share in the first hello ([the group](#the-group); the hello is about 1.5 KB, and a server that has only P-256, such as PostgreSQL before 18, answers it without a HelloRetryRequest), and two suites: ChaCha20-Poly1305 first, then AES-128-GCM, which many servers take and not the first (the server takes AES-128-GCM too, from a client that offers no ChaCha20-Poly1305). An AES-GCM key seals at most 2^24 records (RFC 9846 section 5.5); client and server change their key before that. **It does not check certificate chains**, so on its own it is not usable against real servers |
-| `stream` | `TlsStream<S>`: `ClientConnection` over a socket (`S: Read + Write` that has timeouts, `TcpStream`) as `Read + Write`. `connect` runs the handshake with the `CertVerifier` of the `ClientConfig`; `close` and a dropped stream send `close_notify` (a drop waits 20 ms for the socket at most, so a peer that reads nothing cannot hold it); **the end of the socket without the peer's `close_notify` is `ErrorKind::UnexpectedEof` carrying `Error::Truncated`**, in the handshake too; `connect` gives a `ConnectError` and a read or write an `io::Error` with the kind `UnexpectedEof` (truncation) or `InvalidData` (failure), and `TlsStream::error()` gives the structured `Error`; a deadline gives each socket call a timeout of what is left, and a write that timed out leaves no hole (on Windows it ends the writing, since the system makes the socket unusable); an error stays the same error. The only module here with I/O |
+| `stream` | `TlsStream<S>`: `ClientConnection` over a socket (`S: Read + Write` that has timeouts, `TcpStream`) as `Read + Write`. `connect` runs the handshake with the `CertVerifier` of the `ClientConfig`; `close` and a dropped stream send `close_notify` (a drop waits 20 ms for the socket at most, so a peer that reads nothing cannot hold it, and it sends none after a `write` that gave an error or with data that a passed deadline holds back: what was cut must not look whole); **the end of the socket without the peer's `close_notify` is `ErrorKind::UnexpectedEof` carrying `Error::Truncated`**, in the handshake too; `connect` gives a `ConnectError` and a read or write an `io::Error` with the kind `UnexpectedEof` (truncation) or `InvalidData` (failure), and `TlsStream::error()` gives the structured `Error`; a deadline gives each socket call a timeout of what is left, and a write that timed out leaves no hole (on Windows it ends the writing, since the system makes the socket unusable); an error stays the same error. The only module here with I/O |
 | `negotiate` | `first_hello` and `second_hello`: what a server answers to a `ClientHello`, as a function of the hello and a `Policy` (its ALPN names and signature algorithm): proceed with a suite, the one group and share, ask for a retry, or refuse with the alert of section 4.2.1, 9.2 or RFC 7301; and the check that a second hello is the first one but for its share (4.2.2) |
 | `recordlayer` | `RecordLayer`: the record layer of one connection. Finds records in the bytes it is given, decides what each one is before anything is opened (only outer type 23 reaches `Opener::open`), drops the compatibility `change_cipher_spec` inside its window, joins handshake fragments, refuses a key change inside a message (a plain alert is the one record that may come inside one: it is the peer's alert), and cuts what is written into records of at most 2^14 bytes |
 | `pem` | `certificates` and `p256_key`: the certificates and the P-256 private key of a server from PEM text (RFC 7468), and `certificate_p256_key`, which finds the public key in a certificate so that a key file that does not belong to it can be told. Strict base64 and strict DER; other keys are refused by name |
@@ -38,7 +78,7 @@ Nothing here sends anything, except `stream`, which writes to the socket it was 
 
 The order is the server's and is fixed: `TLS_CHACHA20_POLY1305_SHA256` if the client offers it, else `TLS_AES_128_GCM_SHA256`. The order of the client's list does not matter.
 
-- **Why this order.** Of the records of the first, the nonce, header, counter and AEAD are proved (`stack/crypto`), of the second they are tested only, and AES-GCM here is about ten times slower than ChaCha20-Poly1305. The second is there because RFC 9846 section 9.1 makes it a MUST and some clients offer no ChaCha20: Windows' own `curl` (Schannel) offers `TLS_AES_256_GCM_SHA384` and `TLS_AES_128_GCM_SHA256`, and could not connect to this server before.
+- **Why this order.** The records of both are proved (`stack/crypto`), but AES-GCM here is about ten times slower than ChaCha20-Poly1305. The second is there because RFC 9846 section 9.1 makes it a MUST and some clients offer no ChaCha20: Windows' own `curl` (Schannel) offers `TLS_AES_256_GCM_SHA384` and `TLS_AES_128_GCM_SHA256`, and could not connect to this server before.
 - **Retry.** A `HelloRetryRequest` and the `ServerHello` after it name the same suite, and a second `ClientHello` whose suites differ from the first is refused (`illegal_parameter`).
 - **No resumption, no early data.** `negotiate` reads neither `pre_shared_key` nor `early_data`, and `connection` answers with `pre_shared_key: None` and sends no ticket.
 - **The limit of an AES-GCM key** (section 5.5). A key seals at most 2^24 records. Server and client send a `KeyUpdate` and change their key before a write that would not leave room for it; `rekey_after` can only make that earlier.
@@ -116,7 +156,7 @@ Each `write_*` returns the whole message with its header, ready for records and 
 
 ## Shaped for a grammar
 
-The reader is written so that a grammar like [`rattle/examples/http`](../../rattle/examples/http/README.md) can be written for it and the theorem "what it reads is the one reading" (as `head_reads` and `one_head` there) added later. Each message is read by one function that takes a `Reader`, reads the fields in the order of the RFC's `struct`, and calls `finish` where the struct ends; each variable-length field goes through `vec8`, `vec16` or `vec24` and then one range check; lists are checked once and then walked by an iterator that cannot fail. The hello writes back to the bytes that were read (`to_body`), which is the second half of such a theorem. **None of that is done: there is no grammar, no AnTT and no proof in this crate.** What exists is the tests below.
+The reader is written so that a grammar like [`rattle/examples/http`](../../rattle/examples/http/README.md) can be written for it and the theorem "what it reads is the one reading" (as `head_reads` and `one_head` there) added later. Each message is read by one function that takes a `Reader`, reads the fields in the order of the RFC's `struct`, and calls `finish` where the struct ends; each variable-length field goes through `vec8`, `vec16` or `vec24` and then one range check; lists are checked once and then walked by an iterator that cannot fail. The hello writes back to the bytes that were read (`to_body`), which is the second half of such a theorem. **None of that is done: there is no grammar of the messages and no proof about reading them.** What exists is the tests below.
 
 ## Tests
 
@@ -143,7 +183,7 @@ The reader is written so that a grammar like [`rattle/examples/http`](../../ratt
 
 ## Not done
 
-- A grammar and proofs (above), and nothing in AnTT.
+- A grammar of the messages, and proofs about reading them (above).
 - A cookie in the connection (the next pull request).
 - The client: P-256 key exchange and AES-128-GCM, RSA and P-384 signatures in `CertificateVerify` and the checking of certificate chains (`x509-verify`), resumption, client certificates (a `CertificateRequest` is answered with an empty `Certificate`). The client has no outside review and is not usable against real servers.
 - PSK, 0-RTT and resumption (so no binder key, no `exp master`, no `res master`), exporters, and the SHA-384 suite (`TLS_AES_256_GCM_SHA384`).

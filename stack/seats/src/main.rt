@@ -1,0 +1,97 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Book seats in a browser. The bookings are in `seats.db`.
+//! `cargo rattle prove` checks what `book` promises: it gives no seat past the last one.
+#![dialect(Rust)]
+
+use db::store::Database;
+use db::value::Value;
+use http::{response::Response, router::Router};
+use server::{serve, Call, Handler};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+/// The seats of the house.
+const SEATS: u32 = 20;
+
+/// The seats taken after `want` more, or `None` when they don't fit.
+#[total]
+fn book(taken: u32, want: u32) -> Option<u32>
+    ensures fits { (now : _) → result ≡ Some now → now ≤ 20 × now ≡ taken + want }
+{
+    if taken <= SEATS && want <= SEATS - taken { Some(taken + want) } else { None }
+}
+
+#[derive(Drop)]
+struct App { db: Mutex<Database> }
+
+/// The seats that are booked already.
+fn taken(db: &mut Database) -> Option<u32> {
+    let output = db.execute("SELECT seats FROM booking", &[]).ok()?;
+    let mut sum: u32 = 0;
+    for row in output.rows {
+        let Some(Value::Int(seats)) = row.into_iter().next() else {
+            return None;
+        };
+        sum = sum.checked_add(u32::try_from(seats).ok()?)?;
+    }
+    Some(sum)
+}
+
+fn page(status: u16, taken: u32, message: &str) -> Response {
+    let free = SEATS.saturating_sub(taken);
+    Response::html(status, &format!(
+        "<!doctype html><meta charset=utf-8><title>Seats</title>\
+         <h1>{free} of {} seats are free</h1><p>{message}</p>\
+         <form method=post action=/book><label>Seats <input name=seats type=number min=1 required></label> \
+         <button>Book</button></form>",
+        SEATS,
+    ))
+}
+
+fn failed() -> Response { Response::text(500, "internal server error") }
+
+fn show(app: &App, _: &Call) -> Response {
+    let Ok(mut db) = app.db.lock() else { return failed() };
+    match taken(&mut db) {
+        Some(taken) => page(200, taken, ""),
+        None => failed(),
+    }
+}
+
+fn post(app: &App, call: &Call) -> Response {
+    let body = std::str::from_utf8(call.body).unwrap_or("");
+    let want: Option<u32> = body.strip_prefix("seats=").and_then(|n| n.parse().ok());
+    // One lock for the reading and the writing: two requests can't both take the last seat.
+    let Ok(mut db) = app.db.lock() else { return failed() };
+    let Some(before) = taken(&mut db) else { return failed() };
+    let Some(want) = want.filter(|&n| n > 0) else {
+        return page(400, before, "Write a number of seats.");
+    };
+    let Some(after) = book(before, want) else {
+        return page(409, before, "That many seats are not free.");
+    };
+    match db.execute("INSERT INTO booking (seats) VALUES (?)", &[Value::Int(i64::from(want))]) {
+        Ok(_) => page(200, after, "Booked."),
+        Err(_) => failed(),
+    }
+}
+
+fn router(db: Database) -> Router<Handler> {
+    let app = Arc::new(App { db: Mutex::new(db) });
+    Router::new()
+        .route("GET", "/", server::with(&app, show))
+        .route("POST", "/book", server::with(&app, post))
+}
+
+fn main() -> std::io::Result<()> {
+    let mut db = Database::open(Path::new("seats.db")).map_err(std::io::Error::other)?;
+    db.execute("CREATE TABLE IF NOT EXISTS booking (id INTEGER PRIMARY KEY, seats INTEGER NOT NULL)", &[])
+        .map_err(std::io::Error::other)?;
+    println!("seats: http://127.0.0.1:8080/");
+    serve(std::net::TcpListener::bind("127.0.0.1:8080")?, router(db))
+}
+
+#[cfg(test)]
+mod tests;

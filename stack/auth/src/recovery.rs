@@ -177,3 +177,23 @@ fn part<const N: usize>(text: &str) -> Result<[u8; N], Refused> {
     let bytes = base64url::decode(text).map_err(|_| Refused::Malformed)?;
     bytes.try_into().map_err(|_| Refused::Malformed)
 }
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Count => f.write_str("the number of codes is out of range"),
+            Refused::Random(_) => f.write_str("the system gave no random bytes"),
+            Refused::Code => f.write_str("the text is not a recovery code"),
+            Refused::Malformed => f.write_str("the stored code cannot be read"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Refused::Random(inner) => Some(inner),
+            _ => None,
+        }
+    }
+}

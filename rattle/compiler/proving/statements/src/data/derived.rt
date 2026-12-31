@@ -13,7 +13,7 @@ mod recursive;
 use crate::data::clones::{clones_by_copy, clones_given_to, is_for_copy};
 use crate::data::values::field_name;
 use crate::data::{Ring, built_in, has_recursive_reader};
-use crate::names::{Library, Named, apply_all, list, name_of};
+use crate::names::{Library, Named, apply_all, list, logic, name_of};
 use crate::scope::{Arguments, Form, Region, Scope, Shape, Value};
 use crate::stating::{Stated, Written};
 use crate::terms::{Selection, Terms};
@@ -22,8 +22,8 @@ use antt::Term;
 use base::{ItemId, ItemPath, Name, checked};
 use std::collections::BTreeMap;
 use types::{
-    BoundRef, ClosedItems, DataRef, Field, Head, ItemKind, LangItem, Origin, ParameterRef, PartRef,
-    ProofView, TraitImplRef, TraitRef, TypeRef, Variant,
+    BoundRef, ClosedItems, DataRef, Field, FunctionRef, Head, HeadRef, ItemKind, LangItem, Origin,
+    OwnerRef, ParameterRef, PartRef, ProofView, TraitImplRef, TraitRef, TypeRef, Variant,
 };
 
 /// Whether an impl's members go by its type's fields.
@@ -41,6 +41,136 @@ pub fn goes_by_fields(it: TraitImplRef<'_>) -> bool {
                     | LangItem::Hash
             )
         )
+}
+
+/// Whether a method is a derived `drop` or `clone` of a recursive type whose values the logic can see, which
+/// has no generics. Then its contracts have `NAME-size`, the ring's `size` of its receiver.
+pub fn is_sized_derive(method: FunctionRef<'_>) -> bool {
+    sized_derive(method).is_some()
+}
+
+fn sized_derive<'a>(method: FunctionRef<'a>) -> Option<(DataRef<'a>, Ring<'a>)> {
+    let OwnerRef::Impl(owner) = method.owner() else {
+        return None;
+    };
+    if owner.get().origin() != Origin::Derived {
+        return None;
+    }
+    let is_sized = match owner.trait_of()?.item().lang() {
+        Some(LangItem::Drop) => true,
+        Some(LangItem::Clone) => method.item().name() == "clone",
+        _ => false,
+    };
+    if !is_sized {
+        return None;
+    }
+    let HeadRef::Named(ty) = owner.self_ty().head_ref() else {
+        return None;
+    };
+    let generics = ty.item().generics();
+    if !generics.lifetimes().is_empty() || !generics.parameters().is_empty() {
+        return None;
+    }
+    let ring = Ring::of(ty)?;
+    if ring
+        .members
+        .iter()
+        .any(|it| !it.ty.get().discriminants().is_empty())
+    {
+        return None;
+    }
+    Some((ty, ring))
+}
+
+/// Where a variant stands in its type's ring, for the proofs that a drop's calls are at smaller values.
+#[derive(Drop)]
+pub struct RingPlace<'a> {
+    pub leader: DataRef<'a>,
+    /// The type's position in the ring.
+    pub member: usize,
+    pub members: Vec<ItemId>,
+    /// The variant's name in the ring's definitions.
+    pub constructor: String,
+    pub has_copy: bool,
+}
+
+pub fn ring_place<'a>(data: DataRef<'a>, variant: usize) -> Option<RingPlace<'a>> {
+    let ring = Ring::of(data)?;
+    let mut members = Vec::new();
+    for member in &ring.members {
+        members.push(member.ty.id());
+    }
+    let member = members.iter().position(|it| *it == data.id())?;
+    let constructor = ring.members.get(member)?.constructors.get(variant)?;
+    Some(RingPlace {
+        leader: ring.leader,
+        member,
+        constructor: constructor.variant.name().to_string(),
+        has_copy: constructor.has_copy(),
+        members,
+    })
+}
+
+/// Defines the size of each method of a derive that `is_sized_derive`.
+pub(crate) fn define_derived_sizes<'a>(
+    written: &Written<'a>,
+    it: TraitImplRef<'a>,
+    stated: &mut Stated,
+) -> Result<(), Error> {
+    for method in it.implementation.methods() {
+        let Some((ty, ring)) = sized_derive(method) else {
+            continue;
+        };
+        let leader = ring.leader.id();
+        if !stated.inductions.contains(&leader) {
+            stated.inductions.push(leader);
+            ring.define_induction(written, &deriving_module(it.bound.of), stated)?;
+        }
+
+        let mut terms = Terms::new(written.item)?;
+        let own = terms.scope.own();
+        let whole = terms.scope.evaluate(it.bound.subject, &own)?;
+        let value = terms.value_type(&whole)?;
+        let size = terms.cite(
+            Library::Contracts,
+            ty.item(),
+            "size",
+            &whole.arguments(),
+            Selection::Types,
+        )?;
+        let (of_size, body) = if it.bound.of.item().lang() == Some(LangItem::Drop) {
+            (Term::pi("_", value, logic("ℕ")), size)
+        } else {
+            over_references(method, size)?
+        };
+        written.for_item(method.item()).define(
+            stated,
+            Library::Contracts,
+            "size",
+            Named::new(),
+            of_size,
+            body,
+        );
+    }
+    Ok(())
+}
+
+/// The type and the body of the `NAME-size` of a method that takes a shared reference: the size of what
+/// it leads to.
+fn over_references<'a>(method: FunctionRef<'a>, size: Term) -> Result<(Term, Term), Error> {
+    let mut terms = Terms::new(method.item())?;
+    let own = terms.scope.own();
+    let mut types = Vec::new();
+    for parameter in terms.signature(method, &own)?.into_iter().skip(1) {
+        types.push(terms.value_type(&parameter)?);
+    }
+
+    let now = Term::project(Term::Variable(Name::new("this-self")), "now");
+    let mut of_size = logic("ℕ");
+    for ty in types.into_iter().rev() {
+        of_size = Term::pi("_", ty, of_size);
+    }
+    Ok((of_size, Term::lambda("this-self", size.apply(now))))
 }
 
 /// The module that has the members and the lemmas for a derived trait.
@@ -307,10 +437,7 @@ pub fn discriminants(ty: DataRef<'_>) -> Vec<i128> {
             && let Some(value) = table.iter().find(|it| it.get() == written.1)
             && let Head::Number(bits) = value.head()
         {
-            discriminant = definition
-                .tag()
-                .unwrap_or(types::IntTy::Isize)
-                .value_of(bits);
+            discriminant = definition.discriminant_type().value_of(bits);
         }
         all.push(discriminant);
         discriminant = discriminant.wrapping_add(1);

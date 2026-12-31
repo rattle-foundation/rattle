@@ -1,0 +1,17 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use core::slice;
+
+ghost { from Rattle.core.specs.Sequences.Slice use GetsOr, IsKept };
+
+pub fn as_mut_array<'a, T, const N: usize>(slice: &'a mut [T]) -> Option<&'a mut [T; N]>
+    ensures {
+        GetsOr (length slice.old ≡ N)
+            (λ it. (it.old ≡ slice.old) × (length it.new ≡ N → slice.new ≡ it.new))
+            (IsKept slice) result
+    }
+{
+    let _ = slice;
+    None
+}

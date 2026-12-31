@@ -1,0 +1,12 @@
+{
+  "name": "t05_slice_as_mut_array_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t05_slice_as_mut_array_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

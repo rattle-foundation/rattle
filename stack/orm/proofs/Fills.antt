@@ -1,0 +1,364 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Each placeholder stands for its own value: put the values back, and the request is what it was.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.sql.specs.Request use joined, insert_many, map_row, map_rows, number_row, number_rows, values_rows,
+    Condition, Given, Request, blank, both, compare, count, folded, create, delete, either, insert, is_null, map_cells, map_condition,
+    map_option, map_request, negation, number_cells, number_condition, number_filter, number_option, number_request,
+    select, shape_of, update, value_at, values_cells, values_condition, values_filter, values_option, values_request
+from Rattle.sql.specs.Text use columns_text
+from Rattle.sql.types use Aggregate, Dialect
+from native.List use get_elem?, length, length-append
+from native.Nat use add_assoc
+from std.Bool use Bool, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+at_front : {V : Type 0} (front : List V) (v : V) (back : List V)
+    → get_elem? (front ++ (v ∷ back)) (length front) ≡ some v
+at_front [] v back = refl
+at_front (x ∷ front) v back = at_front front v back
+
+-- `values` are some before, those of the condition, and some after.
+fill_condition : {V : Type 0} (c : Condition V) (values front back : List V)
+    → values ≡ front ++ (values_condition c ++ back)
+    → map_condition (value_at values) (number_condition (length front) c) ≡ map_condition some c
+fill_condition (compare c op v) values front back e =
+    ap (λ x. compare c op x) (rw e (at_front front v back))
+fill_condition (is_null c) values front back e = refl
+fill_condition (negation a) values front back e = ap negation (fill_condition a values front back e)
+fill_condition (both a b) values front back e =
+    let va = values_condition a in
+    let vb = values_condition b in
+    let first = fill_condition a values front (vb ++ back) (e ∙ ap (λ x. front ++ x) (append_assoc va vb back)) in
+    let second = fill_condition b values (front ++ va) back
+        (e ∙ ap (λ x. front ++ x) (append_assoc va vb back) ∙ sym (append_assoc front va (vb ++ back))) in
+    let second' = rw (length-append front va) at second in
+    rw (first, second') refl
+fill_condition (either a b) values front back e =
+    let va = values_condition a in
+    let vb = values_condition b in
+    let first = fill_condition a values front (vb ++ back) (e ∙ ap (λ x. front ++ x) (append_assoc va vb back)) in
+    let second = fill_condition b values (front ++ va) back
+        (e ∙ ap (λ x. front ++ x) (append_assoc va vb back) ∙ sym (append_assoc front va (vb ++ back))) in
+    let second' = rw (length-append front va) at second in
+    rw (first, second') refl
+
+fill_filter : {V : Type 0} (w : Option (Condition V)) (values front back : List V)
+    → values ≡ front ++ (values_filter w ++ back)
+    → map_option (map_condition (value_at values)) (number_filter (length front) w)
+      ≡ map_option (map_condition some) w
+fill_filter none values front back e = refl
+fill_filter (some c) values front back e = ap some (fill_condition c values front back e)
+
+fill_option : {V : Type 0} (o : Option V) (values front back : List V)
+    → values ≡ front ++ (values_option o ++ back)
+    → map_option (value_at values) (number_option (length front) o) ≡ map_option some o
+fill_option none values front back e = refl
+fill_option (some v) values front back e = ap some (rw e (at_front front v back))
+
+fill_cells : {V : Type 0} (cells : List (Given V)) (values front back : List V)
+    → values ≡ front ++ (values_cells cells ++ back)
+    → map_cells (value_at values) (number_cells (length front) cells) ≡ map_cells some cells
+fill_cells [] values front back e = refl
+fill_cells (c ∷ rest) values front back e =
+    let here : value_at values (suc (length front)) ≡ some c.1 =
+        rw e (at_front front c.1 (values_cells rest ++ back)) in
+    let later = fill_cells rest values (front ++ [ c.1 ]) back
+        (e ∙ sym (append_assoc front [ c.1 ] (values_cells rest ++ back))) in
+    let size : length (front ++ [ c.1 ]) ≡ suc (length front) = length-append front [ c.1 ] ∙ omega in
+    let later' = rw size at later in
+    rw (here, later') refl
+
+fill_row : {V : Type 0} (vs : List V) (values front back : List V)
+    → values ≡ front ++ (vs ++ back)
+    → map_row (value_at values) (number_row (length front) vs) ≡ map_row some vs
+fill_row [] values front back e = refl
+fill_row (v ∷ rest) values front back e =
+    let at : get_elem? values (length front) ≡ some v = rw e (at_front front v (rest ++ back)) in
+    let later = fill_row rest values (front ++ [ v ]) back (e ∙ sym (append_assoc front [ v ] (rest ++ back))) in
+    let long : length (front ++ [ v ]) ≡ suc (length front) = length-append front [ v ] ∙ omega in
+    rw (at, sym long, later) refl
+
+fill_rows : {V : Type 0} (rows : List (List V)) (values front back : List V)
+    → values ≡ front ++ (values_rows rows ++ back)
+    → map_rows (value_at values) (number_rows (length front) rows) ≡ map_rows some rows
+fill_rows [] values front back e = refl
+fill_rows (r ∷ rows) values front back e =
+    let here = fill_row r values front (values_rows rows ++ back)
+          (e ∙ ap (λ x. front ++ x) (append_assoc r (values_rows rows) back)) in
+    let later = fill_rows rows values (front ++ r) back
+          (e ∙ ap (λ x. front ++ x) (append_assoc r (values_rows rows) back) ∙ sym (append_assoc front r (values_rows rows ++ back))) in
+    rw (here, sym (length-append front r), later) refl
+
+pub fill_request : {V : Type 0} (r : Request V)
+    → map_request (value_at (values_request r)) (number_request r) ≡ map_request some r
+fill_request (create t fields) = refl
+fill_request (insert t cells) =
+    ap (λ x. insert t x) (fill_cells cells (values_cells cells) [] [] (sym (append-nil _)))
+fill_request (insert_many t cells extra) =
+    let vc = values_cells cells in
+    let vr = values_rows extra in
+    let a = fill_cells cells (vc ++ vr) [] vr refl in
+    let b = fill_rows extra (vc ++ vr) vc [] (ap (λ x. vc ++ x) (sym (append-nil vr))) in
+    rw (a, b) refl
+fill_request (joined u t x cs xs on w o l s) =
+    let vw = values_filter w in
+    let vl = values_option l in
+    let vs = values_option s in
+    let all = vw ++ (vl ++ vs) in
+    let a = fill_filter w all [] (vl ++ vs) refl in
+    let b = fill_option l all vw vs refl in
+    let c = fill_option s all (vw ++ vl) []
+        (sym (append_assoc vw vl vs) ∙ ap (λ x. (vw ++ vl) ++ x) (sym (append-nil vs))) in
+    let c' = rw (length-append vw vl) at c in
+    rw (a, b, c') refl
+fill_request (select t cs w o l s) =
+    let vw = values_filter w in
+    let vl = values_option l in
+    let vs = values_option s in
+    let all = vw ++ (vl ++ vs) in
+    let a = fill_filter w all [] (vl ++ vs) refl in
+    let b = fill_option l all vw vs refl in
+    let c = fill_option s all (vw ++ vl) []
+        (sym (append_assoc vw vl vs) ∙ ap (λ x. (vw ++ vl) ++ x) (sym (append-nil vs))) in
+    let c' = rw (length-append vw vl) at c in
+    rw (a, b, c') refl
+fill_request (count t w) =
+    ap (λ x. count t x) (fill_filter w (values_filter w) [] [] (sym (append-nil _)))
+fill_request (folded t g c w) =
+    ap (λ x. folded t g c x) (fill_filter w (values_filter w) [] [] (sym (append-nil _)))
+fill_request (update t cells w) =
+    let all = values_cells cells ++ values_filter w in
+    let a = fill_cells cells all [] (values_filter w) refl in
+    let b = fill_filter w all (values_cells cells) [] (ap (λ x. values_cells cells ++ x) (sym (append-nil _))) in
+    rw (a, b) refl
+fill_request (delete t w) =
+    ap (λ x. delete t x) (fill_filter w (values_filter w) [] [] (sym (append-nil _)))
+
+-- ---- There are as many numbers as values
+
+size_condition : {V : Type 0} (n : ℕ) (c : Condition V)
+    → length (values_condition (number_condition n c)) ≡ length (values_condition c)
+size_condition n (compare c op v) = refl
+size_condition n (is_null c) = refl
+size_condition n (negation a) = size_condition n a
+size_condition n (both a b) =
+    let va = values_condition a in
+    let vb = values_condition b in
+    let m = n + length va in
+    length-append (values_condition (number_condition n a)) (values_condition (number_condition m b))
+    ∙ rw (size_condition n a, size_condition m b) (sym (length-append va vb))
+size_condition n (either a b) =
+    let va = values_condition a in
+    let vb = values_condition b in
+    let m = n + length va in
+    length-append (values_condition (number_condition n a)) (values_condition (number_condition m b))
+    ∙ rw (size_condition n a, size_condition m b) (sym (length-append va vb))
+
+size_filter : {V : Type 0} (n : ℕ) (w : Option (Condition V))
+    → length (values_filter (number_filter n w)) ≡ length (values_filter w)
+size_filter n none = refl
+size_filter n (some c) = size_condition n c
+
+size_option : {V : Type 0} (n : ℕ) (o : Option V)
+    → length (values_option (number_option n o)) ≡ length (values_option o)
+size_option n none = refl
+size_option n (some v) = refl
+
+size_cells : {V : Type 0} (n : ℕ) (cells : List (Given V))
+    → length (values_cells (number_cells n cells)) ≡ length (values_cells cells)
+size_cells n [] = refl
+size_cells n (c ∷ rest) = ap suc (size_cells (suc n) rest)
+
+size_row : {V : Type 0} (n : ℕ) (vs : List V) → length (number_row n vs) ≡ length vs
+size_row n [] = refl
+size_row n (v ∷ rest) = ap (λ k. suc k) (size_row (suc n) rest)
+
+size_rows : {V : Type 0} (n : ℕ) (rows : List (List V))
+    → length (values_rows (number_rows n rows)) ≡ length (values_rows rows)
+size_rows n [] = refl
+size_rows n (r ∷ rows) =
+    length-append (number_row n r) (values_rows (number_rows (n + length r) rows))
+    ∙ rw (size_row n r, size_rows (n + length r) rows) (sym (length-append r (values_rows rows)))
+
+pub size_request : {V : Type 0} (r : Request V)
+    → length (values_request (number_request r)) ≡ length (values_request r)
+size_request (create t fields) = refl
+size_request (insert t cells) = size_cells 0 cells
+size_request (insert_many t cells extra) =
+    let vc = values_cells cells in
+    let n = length vc in
+    length-append (values_cells (number_cells 0 cells)) (values_rows (number_rows n extra))
+    ∙ rw (size_cells 0 cells, size_rows n extra) (sym (length-append vc (values_rows extra)))
+size_request (joined u t x cs xs on w o l s) =
+    let vw = values_filter w in
+    let vl = values_option l in
+    let vs = values_option s in
+    let n = length vw in
+    let m = n + length vl in
+    let kw = values_filter (number_filter 0 w) in
+    let kl = values_option (number_option n l) in
+    let ks = values_option (number_option m s) in
+    let left : length (kw ++ (kl ++ ks)) ≡ length kw + (length kl + length ks) =
+        length-append kw (kl ++ ks) ∙ ap (λ x. length kw + x) (length-append kl ks) in
+    let right : length (vw ++ (vl ++ vs)) ≡ length vw + (length vl + length vs) =
+        length-append vw (vl ++ vs) ∙ ap (λ x. length vw + x) (length-append vl vs) in
+    left ∙ rw (size_filter 0 w, size_option n l, size_option m s) (sym right)
+size_request (select t cs w o l s) =
+    let vw = values_filter w in
+    let vl = values_option l in
+    let vs = values_option s in
+    let n = length vw in
+    let m = n + length vl in
+    let kw = values_filter (number_filter 0 w) in
+    let kl = values_option (number_option n l) in
+    let ks = values_option (number_option m s) in
+    let left : length (kw ++ (kl ++ ks)) ≡ length kw + (length kl + length ks) =
+        length-append kw (kl ++ ks) ∙ ap (λ x. length kw + x) (length-append kl ks) in
+    let right : length (vw ++ (vl ++ vs)) ≡ length vw + (length vl + length vs) =
+        length-append vw (vl ++ vs) ∙ ap (λ x. length vw + x) (length-append vl vs) in
+    left ∙ rw (size_filter 0 w, size_option n l, size_option m s) (sym right)
+size_request (count t w) = size_filter 0 w
+size_request (folded t g c w) = size_filter 0 w
+size_request (update t cells w) =
+    let vc = values_cells cells in
+    let vw = values_filter w in
+    let n = length vc in
+    length-append (values_cells (number_cells 0 cells)) (values_filter (number_filter n w))
+    ∙ rw (size_cells 0 cells, size_filter n w) (sym (length-append vc vw))
+size_request (delete t w) = size_filter 0 w
+
+-- Numbering changes no name.
+pub names_of_numbered : {V : Type 0} (d : Dialect) (comma : Bool) (n : ℕ) (cells : List (Given V))
+    → columns_text d comma (number_cells n cells) ≡ columns_text d comma cells
+names_of_numbered d comma n [] = refl
+names_of_numbered d comma n (c ∷ rest) = rw (names_of_numbered d true (suc n) rest) refl
+
+-- ---- Values change nothing but values
+
+-- `map_request f` keeps the number of the values, so the numbers of the placeholders stay.
+count_condition : {A B : Type 0} (f : A → B) (c : Condition A)
+    → length (values_condition (map_condition f c)) ≡ length (values_condition c)
+count_condition f (compare c op v) = refl
+count_condition f (is_null c) = refl
+count_condition f (negation a) = count_condition f a
+count_condition f (both a b) =
+    length-append (values_condition (map_condition f a)) (values_condition (map_condition f b))
+    ∙ omega (count_condition f a, count_condition f b) ∙ sym (length-append (values_condition a) (values_condition b))
+count_condition f (either a b) =
+    length-append (values_condition (map_condition f a)) (values_condition (map_condition f b))
+    ∙ omega (count_condition f a, count_condition f b) ∙ sym (length-append (values_condition a) (values_condition b))
+
+count_filter : {A B : Type 0} (f : A → B) (w : Option (Condition A))
+    → length (values_filter (map_option (map_condition f) w)) ≡ length (values_filter w)
+count_filter f none = refl
+count_filter f (some c) = count_condition f c
+
+count_option : {A B : Type 0} (f : A → B) (o : Option A)
+    → length (values_option (map_option f o)) ≡ length (values_option o)
+count_option f none = refl
+count_option f (some a) = refl
+
+count_cells : {A B : Type 0} (f : A → B) (cells : List (Given A))
+    → length (values_cells (map_cells f cells)) ≡ length (values_cells cells)
+count_cells f [] = refl
+count_cells f (c ∷ cells) = ap (λ n. suc n) (count_cells f cells)
+
+blind_condition : {A B : Type 0} (f : A → B) (n : ℕ) (c : Condition A)
+    → number_condition n (map_condition f c) ≡ number_condition n c
+blind_condition f n (compare c op v) = refl
+blind_condition f n (is_null c) = refl
+blind_condition f n (negation a) = ap negation (blind_condition f n a)
+blind_condition f n (both a b) =
+    rw (count_condition f a, blind_condition f n a, blind_condition f (n + length (values_condition a)) b) refl
+blind_condition f n (either a b) =
+    rw (count_condition f a, blind_condition f n a, blind_condition f (n + length (values_condition a)) b) refl
+
+blind_filter : {A B : Type 0} (f : A → B) (n : ℕ) (w : Option (Condition A))
+    → number_filter n (map_option (map_condition f) w) ≡ number_filter n w
+blind_filter f n none = refl
+blind_filter f n (some c) = ap some (blind_condition f n c)
+
+blind_option : {A B : Type 0} (f : A → B) (n : ℕ) (o : Option A) → number_option n (map_option f o) ≡ number_option n o
+blind_option f n none = refl
+blind_option f n (some a) = refl
+
+blind_cells : {A B : Type 0} (f : A → B) (n : ℕ) (cells : List (Given A))
+    → number_cells n (map_cells f cells) ≡ number_cells n cells
+blind_cells f n [] = refl
+blind_cells f n (c ∷ cells) = ap (λ r. (c.0, suc n) ∷ r) (blind_cells f (suc n) cells)
+
+blind_row : {A B : Type 0} (f : A → B) (n : ℕ) (vs : List A) → number_row n (map_row f vs) ≡ number_row n vs
+blind_row f n [] = refl
+blind_row f n (v ∷ rest) = ap (λ r. suc n ∷ r) (blind_row f (suc n) rest)
+
+count_row : {A B : Type 0} (f : A → B) (vs : List A) → length (map_row f vs) ≡ length vs
+count_row f [] = refl
+count_row f (v ∷ rest) = ap (λ k. suc k) (count_row f rest)
+
+blind_rows : {A B : Type 0} (f : A → B) (n : ℕ) (rows : List (List A))
+    → number_rows n (map_rows f rows) ≡ number_rows n rows
+blind_rows f n [] = refl
+blind_rows f n (r ∷ rows) = rw (blind_row f n r, count_row f r, blind_rows f (n + length r) rows) refl
+
+shape_row : {A B : Type 0} (f : A → B) (vs : List A) → map_row blank (map_row f vs) ≡ map_row blank vs
+shape_row f [] = refl
+shape_row f (v ∷ rest) = ap (λ r. 0 ∷ r) (shape_row f rest)
+
+shape_rows : {A B : Type 0} (f : A → B) (rows : List (List A)) → map_rows blank (map_rows f rows) ≡ map_rows blank rows
+shape_rows f [] = refl
+shape_rows f (r ∷ rows) = rw (shape_row f r, shape_rows f rows) refl
+
+pub number_blind : {A B : Type 0} (f : A → B) (r : Request A) → number_request (map_request f r) ≡ number_request r
+number_blind f (create t fields) = refl
+number_blind f (insert t cells) = ap (insert t) (blind_cells f 0 cells)
+number_blind f (insert_many t cells extra) =
+    rw (count_cells f cells, blind_cells f 0 cells, blind_rows f (length (values_cells cells)) extra) refl
+number_blind f (joined u t x cs xs on w o l s) =
+    rw (count_filter f w, count_option f l, blind_filter f 0 w, blind_option f (length (values_filter w)) l,
+        blind_option f (length (values_filter w) + length (values_option l)) s) refl
+number_blind f (select t cs w o l s) =
+    rw (count_filter f w, count_option f l, blind_filter f 0 w, blind_option f (length (values_filter w)) l,
+        blind_option f (length (values_filter w) + length (values_option l)) s) refl
+number_blind f (count t w) = ap (count t) (blind_filter f 0 w)
+number_blind f (folded t g c w) = ap (folded t g c) (blind_filter f 0 w)
+number_blind f (update t cells w) =
+    rw (count_cells f cells, blind_cells f 0 cells, blind_filter f (length (values_cells cells)) w) refl
+number_blind f (delete t w) = ap (delete t) (blind_filter f 0 w)
+
+shape_condition : {A B : Type 0} (f : A → B) (c : Condition A)
+    → map_condition blank (map_condition f c) ≡ map_condition blank c
+shape_condition f (compare c op v) = refl
+shape_condition f (is_null c) = refl
+shape_condition f (negation a) = ap negation (shape_condition f a)
+shape_condition f (both a b) = rw (shape_condition f a, shape_condition f b) refl
+shape_condition f (either a b) = rw (shape_condition f a, shape_condition f b) refl
+
+shape_filter : {A B : Type 0} (f : A → B) (w : Option (Condition A))
+    → map_option (map_condition blank) (map_option (map_condition f) w) ≡ map_option (map_condition blank) w
+shape_filter f none = refl
+shape_filter f (some c) = ap some (shape_condition f c)
+
+shape_option : {A B : Type 0} (f : A → B) (o : Option A) → map_option blank (map_option f o) ≡ map_option blank o
+shape_option f none = refl
+shape_option f (some a) = refl
+
+shape_cells : {A B : Type 0} (f : A → B) (cells : List (Given A))
+    → map_cells blank (map_cells f cells) ≡ map_cells blank cells
+shape_cells f [] = refl
+shape_cells f (c ∷ cells) = ap (λ r. (c.0, 0) ∷ r) (shape_cells f cells)
+
+pub shape_blind : {A B : Type 0} (f : A → B) (r : Request A) → shape_of (map_request f r) ≡ shape_of r
+shape_blind f (create t fields) = refl
+shape_blind f (insert t cells) = ap (insert t) (shape_cells f cells)
+shape_blind f (insert_many t cells extra) = rw (shape_cells f cells, shape_rows f extra) refl
+shape_blind f (joined u t x cs xs on w o l s) = rw (shape_filter f w, shape_option f l, shape_option f s) refl
+shape_blind f (select t cs w o l s) = rw (shape_filter f w, shape_option f l, shape_option f s) refl
+shape_blind f (count t w) = ap (count t) (shape_filter f w)
+shape_blind f (folded t g c w) = ap (folded t g c) (shape_filter f w)
+shape_blind f (update t cells w) = rw (shape_cells f cells, shape_filter f w) refl
+shape_blind f (delete t w) = ap (delete t) (shape_filter f w)

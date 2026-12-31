@@ -6,6 +6,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod Slice {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 use Rattle.core.crate.given {𝓁} as asked_for
+from Rattle.core.specs.Sequences.Array use StepsTo
 from Rattle.core.specs.Traits.Clone use AreClones, Relation, or_itself
 from Rattle.core.specs.Unsafe.Slot use filled
 from RattleOwnership.References use MutValue
@@ -86,6 +87,20 @@ slice-slots-put_clones_of g = record {
       × AreClones (or_itself g.T-Clone.is_clone) (replicate it.index it.value.now) made;
   loop-index-measure = λ it. it.end - it.index;
 }
+
+-- The iterator carries both the remaining inputs and what will be written there. Prepending the
+-- current call to any run on that suffix gives a run on the original slice.
+abbrev pub slice-moves-impl-MutSlice-a-T-fill_with :
+    (g : _) → asked_for.slice-moves-impl-MutSlice-a-T-fill_with-given g
+slice-moves-impl-MutSlice-a-T-fill_with g =
+    let fills = StepsTo (λ before old made after. g.F-FnMut.post before tt made after × g.T-Drop.dropped old) in
+    record {
+      loop-item = λ now.
+          let rest = now.item-iterator.rest in
+          (length now.args.self.new + length rest.old ≡ length now.args.self.old + length rest.new)
+          × ((last : g.F.Value) → fills now.make rest.old rest.new last
+              → fills now.args.make now.args.self.old now.args.self.new last);
+    }
 
 abbrev pub slice-moves-impl-MutSlice-a-T-clone_each_from :
     (g : _) → asked_for.slice-moves-impl-MutSlice-a-T-clone_each_from-given g

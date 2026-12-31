@@ -1,0 +1,26 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Reads one flag of a byte of settings, such as a display option that a user turned on.
+///
+/// The contract in words: bits are numbered from zero, the lowest. A bit past the eighth is in no byte, which gives
+/// `None`. Otherwise the answer says whether that bit is 1.
+#[total]
+pub fn flag_on(flags: u8, bit: u32) -> Option<bool>
+    ensures invalid { result ≡ None ↔ 8 ≤ bit }
+    ensures on { bit < 8 → bit_and flags (2 ^ bit) ≡ 2 ^ bit → result ≡ Some true }
+    ensures off { bit < 8 → bit_and flags (2 ^ bit) ≢ 2 ^ bit → result ≡ Some false }
+{
+    let mask: u8 = match bit {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        3 => 8,
+        4 => 16,
+        5 => 32,
+        6 => 64,
+        7 => 128,
+        _ => return None,
+    };
+    Some((flags & mask) != 0)
+}

@@ -585,6 +585,7 @@ fn copies_of(items: &Items, entries: &[&Declared<'_>]) -> Vec<Option<Item>> {
 fn check_allowed(definitions: &Definitions, item: &Item, written: syntax::Item<'_>) -> Outcome<()> {
     let is_special = item.lang().is_some()
         || crate::attributes::find(written.attributes(), "default_in_dyn").is_some()
+        || crate::attributes::find(written.attributes(), "rustc_must_implement_one_of").is_some()
         || crate::attributes::find(written.attributes(), "never_zero").is_some()
         // The compiler may leave out calls of such a type's `deref` and `deref_mut`.
         || implements_lang(definitions, item) == Some(LangItem::DerefMove);

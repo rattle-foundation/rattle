@@ -1,0 +1,73 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Noughts and crosses: a move takes an empty square, and nothing else on the board changes.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+ghost { from native.List use set };
+
+pub const EMPTY: u8 = b'.';
+
+/// Puts `mark` on `square`. Says `false`, and changes nothing, if there is no such square or it is taken.
+#[total]
+pub fn play(board: &mut [u8; 9], square: usize, mark: u8) -> bool
+    ensures accepts { specs.free square board.old → result ≡ true }
+    ensures only { result ≡ true → specs.free square board.old }
+    ensures placed { result ≡ true → board.new ≡ set board.old square mark }
+    ensures refused { result ≡ false → board.new ≡ board.old }
+{
+    if square >= 9 || board[square] != EMPTY {
+        return false;
+    }
+    board[square] = mark;
+    true
+}
+
+/// How many squares are still empty.
+#[total]
+pub fn left(board: &[u8; 9]) -> usize
+    ensures { result ≡ specs.empties board.now }
+{
+    let mut count = 0;
+    for &square in board.iter() {
+        if square == EMPTY {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[unconfined]
+fn main() {
+    let mut board = [EMPTY; 9];
+    play(&mut board, 4, b'X');
+    play(&mut board, 0, b'O');
+    if !play(&mut board, 4, b'O') {
+        println!("taken");
+    }
+    for row in board.chunks(3) {
+        println!("{}{}{}", row[0] as char, row[1] as char, row[2] as char);
+    }
+    println!("{} left", left(&board));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{left, play, EMPTY};
+
+    #[test]
+    fn marks_an_empty_square() {
+        let mut board = [EMPTY; 9];
+        assert!(play(&mut board, 4, b'X'));
+        assert_eq!(board[4], b'X');
+        assert_eq!(left(&board), 8);
+    }
+
+    #[test]
+    fn has_no_square_nine() {
+        let mut board = [EMPTY; 9];
+        assert!(!play(&mut board, 9, b'X'));
+        assert_eq!(board, [EMPTY; 9]);
+    }
+}

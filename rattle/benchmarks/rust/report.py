@@ -11,7 +11,11 @@ allocator, a hash function, machine code) is written by hand next to the numbers
 """
 import argparse, html, json, math, re, statistics, sys
 
-PROGRAMS = ["sha256", "sieve", "matmul", "nbody", "sort", "wordcount", "binary_trees", "numbers"]
+if __package__:
+    from .bench import PROGRAMS
+else:
+    from bench import PROGRAMS
+
 NO_DIFFERENCE = 0.10   # a ratio within 10 percent of 1 is not a difference: the one limit, for the counts and for every sentence
 RUST_DEFAULT, RUST_SAME, RUST_FAT = "rust-release", "rust-release-v3-checked", "rust-release-fat-checked"
 # every Rust build whose run time is measured; "the fastest Rust" is the fastest of all of them
@@ -45,18 +49,26 @@ def gmean(xs):
 
 
 def facts(r):
-    progs = [p for p in PROGRAMS if f"{RUST_SAME}/{p}" in r["run"]]
+    # Use this run's selection, not today's full list or one build that may itself be incomplete.
+    selected = set(r.get("program_lines", {}))
+    if only := r.get("args", {}).get("only"):
+        selected.update(only.split(","))
+    selected.update(k.partition("/")[2] for k in r["run"])
+    unknown = selected.difference(PROGRAMS)
+    if unknown:
+        raise SystemExit("results.json names programs this report does not know: " + ", ".join(sorted(unknown)))
+    progs = [p for p in PROGRAMS if p in selected]
+    if not progs:
+        raise SystemExit("results.json has no run times for a benchmark program")
     f = {"progs": progs, "run": {}, "build": {}, "size": {}, "proof": {}, "diag": {}, "debug": {}}
-    bests = [v for v in RUST_BUILDS if all(f"{v}/{p}" in r["run"] for p in progs)]
-    f["rust_builds"] = bests
-    for v in (RUST_DEFAULT, RUST_SAME, RUST_FAT):
-        if v not in bests:
-            raise SystemExit(f"results.json has no run times of `{v}` for every program; the `run` stage has to measure all the Rust builds")
+    variants = (*RUST_BUILDS, "rattle-O3")
     for p in progs:
-        row = {v: med(r, "run", v, p) for v in bests}
-        row["rattle-O3"] = med(r, "run", "rattle-O3", p)
+        for v in variants:
+            if f"{v}/{p}" not in r["run"]:
+                raise SystemExit(f"results.json has no run time for `{v}/{p}`; rerun the `run` stage")
+        row = {v: med(r, "run", v, p) for v in variants}
         row["ratio"] = row["rattle-O3"] / row[RUST_SAME]
-        fastest = min(bests, key=lambda v: row[v])
+        fastest = min(RUST_BUILDS, key=row.get)
         row["best_name"] = fastest
         row["ratio_best"] = row["rattle-O3"] / row[fastest]
         row["spread_rattle"] = spread(r, "run", "rattle-O3", p)
@@ -105,6 +117,8 @@ def facts(r):
         f["size_ratio_raw"] = gmean([r["size"][p]["rust-release"]["bytes"] / r["size"][p]["rattle-O3"]["bytes"] for p in progs])
     # proofs
     for k, v in r.get("proof", {}).items():
+        if not v["samples"]:
+            raise SystemExit(f"results.json has no proof samples for {k}")
         f["proof"][k] = {"wall": v["summary"]["wall"]["median"], "min": v["summary"]["wall"]["min"], "max": v["summary"]["wall"]["max"],
                          "n": v["summary"]["wall"]["n"], "ok": all(s["proved"] for s in v["samples"])}
     # diagnostics
@@ -113,15 +127,31 @@ def facts(r):
     return f
 
 
+def pinning_note(r, progs):
+    if "par_sort" not in progs:
+        return ""
+    if not r["args"].get("pin", True):
+        return "CPU affinity was left unchanged for all program runs."
+    cpus = r["environment"].get("program_cpus", {}).get("par_sort")
+    if not cpus:
+        return "CPU affinity for par_sort was not recorded."
+    note = f"par_sort was pinned to {count(len(cpus), 'CPU')}."
+    if len(progs) > 1:
+        note += " Each other program was pinned to one CPU."
+    return note
+
+
 def text_tables(r):
     f = facts(r)
     out = []
-    out.append(f"RUN (wall s, median)  rust default | rust same work | rust same work LTO | rattle -O3 | ratio vs same work | vs fastest of {len(f['rust_builds'])} Rust builds")
+    out.append(f"RUN (wall s, median)  rust default | rust same work | rust same work LTO | rattle -O3 | ratio vs same work | vs fastest of {len(RUST_BUILDS)} Rust builds")
     for p in f["progs"]:
         x = f["run"][p]
         out.append(f"{p:13s} {x[RUST_DEFAULT]:.4f} {x[RUST_SAME]:.4f} {x[RUST_FAT]:.4f} {x['rattle-O3']:.4f}  {x['ratio']:.2f}  {x['ratio_best']:.2f} ({RUST_BUILDS[x['best_name']]})"
                    f"  (spread rattle ±{x['spread_rattle']*100:.1f}% rust ±{x['spread_rust']*100:.1f}%)")
     out.append(f"win {f['win']} level {f['level']} lose {f['lose']}  gmean {f['ratio_gmean']:.2f}  (no difference within {NO_DIFFERENCE:.0%} or the spread)")
+    if note := pinning_note(r, f["progs"]):
+        out.append(note)
     if f["build"]:
         out.append("BUILD (median over programs, wall s / cpu s)")
         for t, x in f["build"].items():
@@ -218,10 +248,19 @@ def render(r, label, raw=None, quiet=QUIET):
     cmax = counts[-1] if counts else 1
     plural = "s" if cmax > 1 else ""
     proof4 = f["proof"].get(f"hello@{cmax}cpu", {}).get("wall")
-    nb = len(f["rust_builds"])
-    best_names = ", ".join(RUST_BUILDS[v] for v in f["rust_builds"])
+    nb = len(RUST_BUILDS)
+    best_names = ", ".join(RUST_BUILDS.values())
     runs, warm = r["args"]["runs"], r["args"]["warmup"]
     programs = count(n, "program")
+    threaded = "par_sort" in f["progs"]
+    note = pinning_note(r, f["progs"])
+    if threaded:
+        pinning = "<code>par_sort</code> starts four worker threads."
+    elif r["args"].get("pin", True):
+        pinning = "Programs are pinned to one processor."
+    else:
+        pinning = "The runner left processor affinity unchanged."
+    omitted = "Other processors and other operating systems" if threaded else "Other processors, other operating systems, and more than one thread"
 
     def side(label, win, lose, level, key):
         """One comparison as a sentence part: the counts, and the worst loss only among the programs that lose by the rule."""
@@ -290,6 +329,7 @@ def render(r, label, raw=None, quiet=QUIET):
 {rows}</tbody>
 </table>
 </div>
+{f"<p>{note}</p>" if note else ""}
 <p>In every row the middle half of the runs lies within ±{max(x["spread_rattle"] for x in run.values())*100:.0f}% of the median for Rattle and within ±{max(x["spread_rust"] for x in run.values())*100:.0f}% for Rust (the larger of the two distances from the median, the widest row). I call a ratio a difference only when it is more than {NO_DIFFERENCE:.0%} away from 1 and also farther than the spread of both numbers in its row; the counts above use the same rule. Rust, default is <code>cargo build --release</code> with nothing set. Same work adds <code>-C target-cpu=x86-64-v3 -C overflow-checks=on -C panic=abort</code>. The LTO column adds <code>lto="fat"</code> and <code>codegen-units=1</code>. Rattle’s ratio against the fastest Rust build of each row is {ratios_text}.</p>
 </div>
 </div>''')
@@ -378,14 +418,14 @@ def render(r, label, raw=None, quiet=QUIET):
         counts_text = " and ".join(str(c) for c in counts)
         pheads = "".join(f'<th scope="col">{c} processor{"s" if c > 1 else ""}</th>' for c in counts)
         proved = [p for p in f["progs"] if f"{p}@{counts[0]}cpu" in f["proof"]]
-        prows = prow("<code>hello</code>", "hello", "prints one line") + prow("<code>count_above</code> and <code>midpoint</code>", "spikes", "two functions with a contract, one with a loop invariant") \
+        prows = prow("<code>hello</code>", "hello", "prints one line") + prow("<code>count_above</code> and <code>midpoint</code>", "spikes", "two functions proved against their contracts, one with a loop invariant") \
             + "".join(prow(f"<code>{p}</code>", p, "the program from above") for p in proved)
         skipped = [p for p in f["progs"] if p not in proved]
         not_tried = (f" I did not try the proof of {', '.join(f'<code>{p}</code>' for p in skipped)}." if skipped else "")
         A(f'''<div class="part">
 <h2>How long the proof takes</h2>
 <div class="body">
-<p>Rust has no proof step, so there is nothing to put beside these. <code>cargo-rattle prove</code> on a new package, nothing built before, median of {r["args"]["proof_runs"]} runs, on {counts_text} processor{plural}. A refused proof stops the measurement, so every time here is the time of a proof that went through. A program in Rust’s syntax gets a verdict that it is safe, which says it has no undefined behavior and nothing about what it computes. The two functions with contracts are proved to do what the contract says.{not_tried}</p>
+<p>Rust has no proof step, so there is nothing to put beside these. <code>cargo-rattle prove</code> on a new package, nothing built before, median of {r["args"]["proof_runs"]} runs, on {counts_text} processor{plural}. A refused proof stops the measurement, so every time here is the time of a proof that went through. Proof results apply only to the packages listed in this table. For a Rust program listed here, a proof rules out undefined behavior but says nothing about what the program computes.{not_tried}</p>
 <div class="scroll" tabindex="0">
 <table>
 <thead><tr><th scope="col">Package</th>{pheads}<th scope="col">What it is</th></tr></thead>
@@ -396,7 +436,7 @@ def render(r, label, raw=None, quiet=QUIET):
 </div>
 </div>''')
     else:
-        A('<div class="part">\n<h2>How long the proof takes</h2>\n<div class="body">\n<p>The proofs were not timed in this run (no <code>proof</code> stage).</p>\n</div>\n</div>')
+        A('<div class="part">\n<h2>How long the proof takes</h2>\n<div class="body">\n<p>This run recorded no proofs.</p>\n</div>\n</div>')
 
     # --- how
     raw_text = (f' The raw samples of every run are in <a href="{{{{repo}}}}/tree/main/rattle/benchmarks/rust/{raw}">the results file</a>.' if raw else "")
@@ -406,10 +446,10 @@ def render(r, label, raw=None, quiet=QUIET):
 <div class="body">
 <ul>
 <li>One source file per program, the same file for <code>rustc</code> and for <code>rattle build</code> (Rust syntax, in a <code>.rs</code> file). Inputs come from files made with fixed seeds. Before the builds are timed, all {WORDS[len(b)] if len(b) < len(WORDS) else len(b)} of them (the plain <code>rustc</code> ones too) run on a small input, and before each run stage is timed the builds of that stage run on its input; the script stops if two outputs differ.</li>
-<li>{warm} warm-up run{"s" if warm > 1 else ""} that {"are" if warm > 1 else "is"} not counted, then {runs} runs of each program and build. In every round the order of all programs and compilers is shuffled. Programs are pinned to one processor.</li>
+<li>{warm} warm-up run{"s" if warm > 1 else ""} that {"are" if warm > 1 else "is"} not counted, then {runs} runs of each program and build. In every round the order of all programs and compilers is shuffled. {pinning}</li>
 <li>Wall clock, and CPU time (user plus system) of the child, from <code>wait4</code>. Median, and the middle half of the runs as the spread. I do not record memory: Linux gives a child the peak of the process that started it, so a small program would show the script’s.{raw_text}</li>
 <li>Rust {html.escape(e["rustc"].replace("rustc ", ""))}, stable. “Rust, default” is <code>cargo build --release</code>: <code>opt-level=3</code>, <code>codegen-units=16</code>, no LTO, no overflow checks, unwinding panics, the processor <code>x86-64</code>. The other columns add what they say, through <code>RUSTFLAGS</code> and <code>CARGO_PROFILE_RELEASE_*</code>. Rattle has no flag for the processor and no <code>lto</code>: its package needs AVX2 and <code>-O3</code> optimizes the program with the library.</li>
-<li>Rattle {html.escape(e["rattle_package_VERSION"].splitlines()[0].replace("version ", ""))}, the downloadable package, <code>rattle build --unproved</code> and with <code>-O3</code>. Nothing is proved in a timed build; the proof is timed on its own.</li>
+<li>Rattle {html.escape(e["rattle_package_VERSION"].splitlines()[0].replace("version ", ""))}, the downloadable package, <code>rattle build --unproved</code> and with <code>-O3</code>. Timed builds use no proofs.</li>
 <li>{html.escape(e["cpu"])}, a virtual machine of a cloud server, in a container that could use {cpus_text}, Linux {html.escape(e["kernel"].split("-")[0])}. {quiet}</li>
 </ul>
 <p>{INSTR}</p>
@@ -423,8 +463,8 @@ def render(r, label, raw=None, quiet=QUIET):
 <li>Large programs. {small_programs} not a compiler’s test suite, and a build of a big crate may not behave like these.</li>
 <li>Rust’s incremental builds, and Rattle’s. All builds here are cold.</li>
 <li>Memory use.</li>
-<li>Other processors, other operating systems, and more than one thread. Rattle’s package needs AVX2.</li>
-<li>Proofs of larger programs. The programs above have {line_range}, and the verdict on them says only that they are safe. The two functions with contracts are small.</li>
+<li>{omitted}. Rattle’s package needs AVX2.</li>
+<li>Proofs of larger programs. The programs above have {line_range}.</li>
 <li>Programs written for speed in either language, or with inline assembly, and the ray tracer and zlib examples of the repository, which have their own benchmarks.</li>
 </ul>
 </div>
@@ -436,12 +476,13 @@ def render(r, label, raw=None, quiet=QUIET):
 <p>One script, one container file. Unpack the Rattle package, then:</p>
 <pre><code>tar -xf rattle-x86_64-linux.tar.xz
 bash run.sh rattle-x86_64-linux out --runs 20</code></pre>
-<p>It needs Docker and four processors that nothing else uses, and takes about half an hour. It writes <code>out/results.json</code> with every sample, <code>out/tables.txt</code>, and the tables of this page. The script, the programs and the container file are in <a href="{{{{repo}}}}/tree/main/rattle/benchmarks/rust">the repository</a>{raw_repeat}.</p>
+<p>It needs Docker and four processors that nothing else uses, and writes <code>out/results.json</code> with every sample, <code>out/tables.txt</code>, and the tables of this page. The script, the programs and the container file are in <a href="{{{{repo}}}}/tree/main/rattle/benchmarks/rust">the repository</a>{raw_repeat}.</p>
 </div>
 </div>''')
     body = "\n\n".join(parts)
+    proof_description = ", plus proof times where measured" if f["proof"] else ""
     return ("title: How fast is Rattle compared to Rust?\n"
-            f"description: Rattle against Rust on {programs}: how long a build takes, how fast the program runs, how big it is and how long the proof takes, with the cases Rattle loses.\n\n" + body + "\n")
+            f"description: Rattle against Rust on {programs}: how long a build takes, how fast the program runs and how big it is{proof_description}, with the cases Rattle loses.\n\n" + body + "\n")
 
 
 def chart(f):

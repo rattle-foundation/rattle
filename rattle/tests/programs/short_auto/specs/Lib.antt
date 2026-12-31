@@ -1,0 +1,16 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The number that decimal digits write, kept modulo 2 ^ 64.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, ltb, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌||◌, ◌∷◌
+
+abbrev pub go : ℕ → List ℕ → Option ℕ
+go acc [] = Some acc
+go acc (b ∷ rest) = cond (ltb b 48 || ltb 57 b) None (go ((acc * 10 + (b - 48)) % 2 ^ 64) rest)
+
+abbrev pub written : List ℕ → Option ℕ
+written [] = None
+written (b ∷ rest) = go 0 (b ∷ rest)

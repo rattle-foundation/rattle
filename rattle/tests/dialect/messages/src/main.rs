@@ -32,9 +32,19 @@ fn main() {
         "wide_divide" => (1 / u128::from(bytes[1])) as u8,
         "wide_multiply" => (i128::MAX * i128::from(bytes[0] + 1)) as u8,
         "wide_negate" => -(i128::MIN + i128::from(bytes[1])) as u8,
+        "wide_precision" => {
+            println!("{:.*}", 65_535 + bytes.len(), way);
+            0
+        }
         "wide_remainder" => (1 % i128::from(bytes[1])) as u8,
         "wide_shift" => (1u128 << (127 + bytes[0])) as u8,
         "wide_subtract" => (u128::from(bytes[1]) - u128::from(bytes[0])) as u8,
+        "wide_width" => format!("{:1$}", 1, 65_535 + bytes.len()).len() as u8,
+        "wide_written" => {
+            let mut text = String::new();
+            std::fmt::Write::write_fmt(&mut text, format_args!("{:>1$}", 1, usize::MAX)).unwrap();
+            text.len() as u8
+        }
         "within" => {
             bytes.copy_within(..=2, 0);
             0

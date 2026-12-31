@@ -107,6 +107,24 @@ impl Layout {
         Layout { size: round_up(self.size, self.align), align: self.align }
     }
 
+    /// The layout of `count` of these one after another, and how far each is from the one before. The last one has
+    /// no padding after it.
+    pub const fn repeat(&self, count: usize) -> Result<(Layout, usize), LayoutError>
+        ensures {
+            specs.layout.IsValid usize_bits self.now
+            → (let stride = (specs.layout.padded self.now).size in
+               let all = specs.layout.shape (cond (eqb count 0) 0 (stride * (count - 1) + self.now.size)) self.now.align in
+               specs.layout.OkIf result (specs.layout.IsValid usize_bits all) (all, stride))
+        }
+    {
+        let stride = round_up(self.size, self.align);
+        let size = if count == 0 { 0 } else { stride.saturating_mul(count - 1).saturating_add(self.size) };
+        match Layout::from_size_align(size, self.align) {
+            Ok(all) => Ok((all, stride)),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The layout of this and then `next`, and where `next` starts.
     pub const fn extend(&self, next: Layout) -> Result<(Layout, usize), LayoutError>
         ensures {

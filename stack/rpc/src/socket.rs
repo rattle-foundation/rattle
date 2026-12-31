@@ -91,7 +91,7 @@ impl<In: Wire, Out: Wire> Socket<In, Out> {
             }
         };
         let read = Format::Json.decode(text.as_bytes()).map_err(|m| format!("not JSON at byte {}: {}", m.at, m.why));
-        match read.and_then(|value| In::from_value(&value).map_err(|m| m.0.to_string())) {
+        match read.and_then(|value| In::from_value(&value).map_err(|m| m.why.to_string())) {
             Ok(message) => Ok(Some(message)),
             Err(why) => {
                 self.give_up(CloseCode::INVALID_DATA, "a message of the wrong type");
@@ -148,7 +148,12 @@ pub(crate) fn answer(call: &Call, checks: &[Check], state: &std::sync::Arc<crate
         }
     }
     if form::from_elsewhere(&cx) {
-        return Response::text(403, "a socket from a page of another site");
+        let why = if form::only_plain_http(&cx) {
+            "a socket over plain HTTP: if this app is meant to be reached that way, see rpc::PlainHttp"
+        } else {
+            "a socket from a page of another site"
+        };
+        return Response::text(403, why);
     }
     let handshake = match accept(call.request, &[]) {
         Ok(handshake) => handshake,
@@ -167,6 +172,25 @@ pub(crate) fn answer(call: &Call, checks: &[Check], state: &std::sync::Arc<crate
     let mut response = cx.apply(response);
     response.status = 101;
     response
+}
+
+impl std::fmt::Display for SocketError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SocketError::Io(why) => write!(f, "the socket failed: {why}"),
+            SocketError::Malformed(_) => f.write_str("a message is not JSON of the type"),
+            SocketError::Binary => f.write_str("a binary message came"),
+        }
+    }
+}
+
+impl std::error::Error for SocketError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SocketError::Io(inner) => Some(inner),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

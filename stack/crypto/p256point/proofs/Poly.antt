@@ -1,0 +1,264 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Polynomial identities mod m, decided by computing: an expression in up to eight variables is turned into its list
+-- of monomials, and two expressions with the same list mod m have the same value mod m at every point. Only this
+-- direction is needed, so nothing is proved about the order of the monomials.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from native.Nat use add-mod, mod-mod, mul-mod
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub data Expr : Type 0 where
+  atom : List ℕ → Expr
+  lit : ℕ → Expr
+  plus : Expr → Expr → Expr
+  times : Expr → Expr → Expr
+
+abbrev pub power : ℕ → ℕ → ℕ
+power r zero = 1
+power r (suc n) = r * power r n
+
+-- The value of a monomial: the list of its exponents.
+abbrev pub monomial : List ℕ → List ℕ → ℕ
+monomial [] _ = 1
+monomial (_ ∷ _) [] = 1
+monomial (r ∷ rs) (e ∷ es) = power r e * monomial rs es
+
+abbrev pub eval : List ℕ → Expr → ℕ
+eval point (atom es) = monomial point es
+eval point (lit c) = c
+eval point (plus a b) = eval point a + eval point b
+eval point (times a b) = eval point a * eval point b
+
+abbrev pub value : List ℕ → List (List ℕ × ℕ) → ℕ
+value point [] = 0
+value point (t ∷ rest) = t.1 * monomial point t.0 + value point rest
+
+abbrev pub and-then : Bool → Bool → Bool
+and-then true b = b
+and-then false _ = false
+
+abbrev pub or-else : Bool → Bool → Bool
+or-else true _ = true
+or-else false b = b
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ xs) (b ∷ ys) = and-then (eqb a b) (same xs ys)
+
+abbrev pub less : List ℕ → List ℕ → Bool
+less [] [] = false
+less [] (_ ∷ _) = true
+less (_ ∷ _) [] = false
+less (a ∷ xs) (b ∷ ys) = or-else (ltb a b) (and-then (eqb a b) (less xs ys))
+
+abbrev pub pick :
+    Bool → Bool → List (List ℕ × ℕ) → List (List ℕ × ℕ) → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+pick true _ equal _ _ = equal
+pick false true _ first _ = first
+pick false false _ _ second = second
+
+-- Puts the monomials of the second list into the first, adding the coefficients of equal ones.
+abbrev pub insert : ℕ → List ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+insert c es [] = [ (es, c) ]
+insert c es (t ∷ rest) =
+    pick (same es t.0) (less es t.0) ((es, c + t.1) ∷ rest) ((es, c) ∷ t ∷ rest)
+      (t ∷ insert c es rest)
+
+abbrev pub merge : List (List ℕ × ℕ) → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+merge [] ys = ys
+merge (t ∷ xs) ys = insert t.1 t.0 (merge xs ys)
+
+abbrev pub exponents : List ℕ → List ℕ → List ℕ
+exponents [] ys = ys
+exponents (a ∷ xs) [] = a ∷ xs
+exponents (a ∷ xs) (b ∷ ys) = (a + b) ∷ exponents xs ys
+
+abbrev pub scale : List ℕ → ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+scale es c [] = []
+scale es c (t ∷ rest) = (exponents es t.0, c * t.1) ∷ scale es c rest
+
+abbrev pub product : List (List ℕ × ℕ) → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+product [] q = []
+product (t ∷ rest) q = merge (scale t.0 t.1 q) (product rest q)
+
+abbrev pub nothing : ℕ → List ℕ
+nothing zero = []
+nothing (suc n) = 0 ∷ nothing n
+
+abbrev pub normal : Expr → List (List ℕ × ℕ)
+normal (atom es) = [ (es, 1) ]
+normal (lit c) = [ (nothing 8, c) ]
+normal (plus a b) = merge (normal a) (normal b)
+normal (times a b) = product (normal a) (normal b)
+
+abbrev pub keep : List ℕ → ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+keep es zero rest = rest
+keep es (suc c) rest = (es, suc c) ∷ rest
+
+abbrev pub clean : ℕ → List (List ℕ × ℕ) → List (List ℕ × ℕ)
+clean m [] = []
+clean m (t ∷ rest) = keep t.0 (t.1 % m) (clean m rest)
+
+abbrev pub reduced : ℕ → Expr → List (List ℕ × ℕ)
+reduced m e = clean m (normal e)
+
+-- ---- soundness
+
+same-head : (x y : Bool) → and-then x y ≡ true → (x ≡ true) × (y ≡ true)
+same-head true true _ = (refl, refl)
+same-head true false h = absurd (cc h)
+same-head false y h = absurd (cc h)
+
+pub same-sound : (xs ys : List ℕ) → same xs ys ≡ true → xs ≡ ys
+same-sound [] [] h = refl
+same-sound [] (b ∷ ys) h = absurd (cc h)
+same-sound (a ∷ xs) [] h = absurd (cc h)
+same-sound (a ∷ xs) (b ∷ ys) h =
+    let both = same-head (eqb a b) (same xs ys) h in
+    λ i. (eqb-eq-true_iff a b).0 both.0 i ∷ same-sound xs ys both.1 i
+
+power-sum : (r a b : ℕ) → power r (a + b) ≡ power r a * power r b
+power-sum r zero b =
+    let none : zero + b ≡ b = omega in
+    let one : power r zero * power r b ≡ power r b = omega in ap (power r) none ∙ sym one
+power-sum r (suc a) b =
+    let more : suc a + b ≡ suc (a + b) = omega in
+    let moved : r * (power r a * power r b) ≡ r * power r a * power r b = grind in
+    ap (power r) more ∙ ap (λ v. r * v) (power-sum r a b) ∙ moved
+
+times-one : (v : ℕ) → v ≡ v * 1
+times-one v = omega
+
+one-times : (v : ℕ) → v ≡ 1 * v
+one-times v = omega
+
+pub monomial-product : (point xs ys : List ℕ)
+    → monomial point (exponents xs ys) ≡ monomial point xs * monomial point ys
+monomial-product [] xs ys = refl
+monomial-product (r ∷ rs) [] ys = one-times (monomial (r ∷ rs) ys)
+monomial-product (r ∷ rs) (a ∷ xs) [] = times-one (power r a * monomial rs xs)
+monomial-product (r ∷ rs) (a ∷ xs) (b ∷ ys) =
+    let moved : (u v w z : ℕ) → u * v * (w * z) ≡ u * w * (v * z) = λ u v w z. grind in
+    ap (λ v. v * monomial rs (exponents xs ys)) (power-sum r a b)
+    ∙ ap (λ v. power r a * power r b * v) (monomial-product rs xs ys)
+    ∙ moved (power r a) (power r b) (monomial rs xs) (monomial rs ys)
+
+-- ---- values of lists
+
+value-placed : (point es : List ℕ) (c : ℕ) (t : List ℕ × ℕ) (rest : List (List ℕ × ℕ))
+    → value point (insert c es rest) ≡ c * monomial point es + value point rest
+    → (x : Bool) → same es t.0 ≡ x
+    → (y : Bool)
+    → value point (pick x y ((es, c + t.1) ∷ rest) ((es, c) ∷ t ∷ rest) (t ∷ insert c es rest))
+      ≡ c * monomial point es + value point (t ∷ rest)
+value-placed point es c t rest more true is y =
+    let joined : (u m v : ℕ) → (c + u) * m + v ≡ c * m + (u * m + v) = λ u m v. grind in
+    joined t.1 (monomial point es) (value point rest)
+    ∙ ap (λ m. c * monomial point es + (t.1 * m + value point rest))
+        (ap (monomial point) (same-sound es t.0 is))
+value-placed point es c t rest more false _ true = refl
+value-placed point es c t rest more false _ false =
+    let moved : (a b d : ℕ) → a + (b + d) ≡ b + (a + d) = λ a b d. omega in
+    ap (λ v. t.1 * monomial point t.0 + v) more
+    ∙ moved (t.1 * monomial point t.0) (c * monomial point es) (value point rest)
+
+value-insert : (point es : List ℕ) (c : ℕ) (p : List (List ℕ × ℕ))
+    → value point (insert c es p) ≡ c * monomial point es + value point p
+value-insert point es c [] = refl
+value-insert point es c (t ∷ rest) =
+    value-placed point es c t rest (value-insert point es c rest) (same es t.0) refl (less es t.0)
+
+value-merge : (point : List ℕ) (p q : List (List ℕ × ℕ))
+    → value point (merge p q) ≡ value point p + value point q
+value-merge point [] q = one-times-sum (value point q)
+  where
+    one-times-sum : (v : ℕ) → v ≡ 0 + v
+    one-times-sum v = omega
+value-merge point (t ∷ rest) q =
+    let moved : (a b d : ℕ) → a + (b + d) ≡ a + b + d = λ a b d. omega in
+    value-insert point t.0 t.1 (merge rest q)
+    ∙ ap (λ v. t.1 * monomial point t.0 + v) (value-merge point rest q)
+    ∙ moved (t.1 * monomial point t.0) (value point rest) (value point q)
+
+value-scale : (point es : List ℕ) (c : ℕ) (q : List (List ℕ × ℕ))
+    → value point (scale es c q) ≡ c * monomial point es * value point q
+value-scale point es c [] =
+    let none : (v : ℕ) → 0 ≡ v * 0 = λ v. omega in none (c * monomial point es)
+value-scale point es c (t ∷ rest) =
+    let moved : (d m n v : ℕ) → c * d * (m * n) + c * m * v ≡ c * m * (d * n + v) =
+      λ d m n v. grind in
+    ap (λ m. c * t.1 * m + value point (scale es c rest)) (monomial-product point es t.0)
+    ∙ ap (λ v. c * t.1 * (monomial point es * monomial point t.0) + v) (value-scale point es c rest)
+    ∙ moved t.1 (monomial point es) (monomial point t.0) (value point rest)
+
+value-product : (point : List ℕ) (p q : List (List ℕ × ℕ))
+    → value point (product p q) ≡ value point p * value point q
+value-product point [] q = let none : (v : ℕ) → 0 ≡ 0 * v = λ v. omega in none (value point q)
+value-product point (t ∷ rest) q =
+    let moved : (a b v : ℕ) → a * v + b * v ≡ (a + b) * v = λ a b v. grind in
+    value-merge point (scale t.0 t.1 q) (product rest q)
+    ∙ ap (λ v. v + value point (product rest q)) (value-scale point t.0 t.1 q)
+    ∙ ap (λ v. t.1 * monomial point t.0 * value point q + v) (value-product point rest q)
+    ∙ moved (t.1 * monomial point t.0) (value point rest) (value point q)
+
+pub zeros : (n : ℕ) (point : List ℕ) → monomial point (nothing n) ≡ 1
+zeros zero [] = refl
+zeros zero (r ∷ rs) = refl
+zeros (suc n) [] = refl
+zeros (suc n) (r ∷ rs) =
+    let one : (v : ℕ) → 1 * v ≡ v = λ v. omega in one (monomial rs (nothing n)) ∙ zeros n rs
+
+value-normal : (point : List ℕ) (e : Expr) → value point (normal e) ≡ eval point e
+value-normal point (atom es) =
+    let one : (v : ℕ) → 1 * v + 0 ≡ v = λ v. omega in one (monomial point es)
+value-normal point (lit c) =
+    let one : (v : ℕ) → v * 1 + 0 ≡ v = λ v. omega in ap (λ m. c * m + 0) (zeros 8 point) ∙ one c
+value-normal point (plus a b) =
+    value-merge point (normal a) (normal b)
+    ∙ ap (λ v. v + value point (normal b)) (value-normal point a)
+    ∙ ap (λ v. eval point a + v) (value-normal point b)
+value-normal point (times a b) =
+    value-product point (normal a) (normal b)
+    ∙ ap (λ v. v * value point (normal b)) (value-normal point a)
+    ∙ ap (λ v. eval point a * v) (value-normal point b)
+
+-- ---- mod m
+
+value-keep : (point es : List ℕ) (c : ℕ) (p : List (List ℕ × ℕ))
+    → value point (keep es c p) ≡ c * monomial point es + value point p
+value-keep point es zero p =
+    let none : (m v : ℕ) → v ≡ 0 * m + v = λ m v. omega in none (monomial point es) (value point p)
+value-keep point es (suc c) p = refl
+
+pub value-clean : (m : ℕ) (point : List ℕ) (p : List (List ℕ × ℕ))
+    → value point (clean m p) % m ≡ value point p % m
+value-clean m point [] = refl
+value-clean m point (t ∷ rest) =
+    let mono = monomial point t.0 in
+    let head : (t.1 % m * mono) % m ≡ (t.1 * mono) % m =
+      mul-mod (t.1 % m) mono m
+      ∙ ap (λ v. v * (mono % m) % m) (mod-mod t.1 m)
+      ∙ sym (mul-mod t.1 mono m) in
+    ap (λ v. v % m) (value-keep point t.0 (t.1 % m) (clean m rest))
+    ∙ add-mod (t.1 % m * mono) (value point (clean m rest)) m
+    ∙ ap (λ v. (v + value point (clean m rest) % m) % m) head
+    ∙ ap (λ v. ((t.1 * mono) % m + v) % m) (value-clean m point rest)
+    ∙ sym (add-mod (t.1 * mono) (value point rest) m)
+
+-- Two expressions with the same reduced list have the same value mod m, wherever they are taken.
+pub identity : (m : ℕ) (point : List ℕ) (a b : Expr)
+    → reduced m a ≡ reduced m b
+    → eval point a % m ≡ eval point b % m
+identity m point a b same-list =
+    let left : value point (reduced m a) % m ≡ eval point a % m =
+      value-clean m point (normal a) ∙ ap (λ v. v % m) (value-normal point a) in
+    let right : value point (reduced m b) % m ≡ eval point b % m =
+      value-clean m point (normal b) ∙ ap (λ v. v % m) (value-normal point b) in
+    sym left ∙ ap (λ v. value point v % m) same-list ∙ right

@@ -108,7 +108,7 @@ fn counted(format: Format) -> (Route, Arc<AtomicUsize>) {
     let runs = Arc::new(AtomicUsize::new(0));
     let seen = runs.clone();
     let route = Route::new("double", format, move |_: &mut Context, args: &[Value]| {
-        let [x] = args else { return Err(Mismatch("wrong number of arguments")) };
+        let [x] = args else { return Err(Mismatch::new("wrong number of arguments")) };
         let x = u32::from_value(x)?;
         seen.fetch_add(1, Ordering::SeqCst);
         Ok(Outcome::of::<u64, ()>(Ok(u64::from(x) * 2)))
@@ -426,6 +426,11 @@ fn decoders_refuse_what_is_not_one_value() {
         (Format::Cbor, "1b0020000000000000", "an integer beyond 2^53 - 1"),
         (Format::Cbor, "3b001fffffffffffff", "an integer beyond 2^53 - 1"),
         (Format::Cbor, "62c328", "a string that is not UTF-8"),
+        (Format::Cbor, "f97e00", "a number that is not finite"),
+        (Format::Cbor, "fa7f800000", "a number that is not finite"),
+        (Format::Cbor, "81fbfff0000000000000", "a number that is not finite"),
+        (Format::MessagePack, "ca7fc00000", "a number that is not finite"),
+        (Format::MessagePack, "91cb7ff0000000000000", "a number that is not finite"),
         (Format::MessagePack, "", "truncated"),
         (Format::MessagePack, "c0c0", "bytes after the value"),
         (Format::MessagePack, "ddffffffff", "a length longer than the input"),
@@ -464,7 +469,7 @@ fn wire_types_refuse_values_of_another_shape() {
     assert!(u8::from_value(&n(256.0)).is_err());
     assert!(u32::from_value(&n(-1.0)).is_err());
     assert!(i32::from_value(&n(1.5)).is_err());
-    assert_eq!(i64::from_value(&n(-9_007_199_254_740_992.0)), Err(Mismatch("a whole number beyond 2^53 - 1, which a JSON number may round")));
+    assert_eq!(i64::from_value(&n(-9_007_199_254_740_992.0)), Err(Mismatch::new("a whole number beyond 2^53 - 1, which a JSON number may round")));
     assert!(u64::from_value(&n(9_007_199_254_740_994.0)).is_err());
     assert!(String::from_value(&n(1.0)).is_err());
     assert_eq!(Option::<u8>::from_value(&Value::Null), Ok(None));
@@ -525,6 +530,9 @@ fn a_client_build_holds_no_server_body() {
     let client = build_shop("client", &[]);
     let server = build_shop("server", &["--cfg", "rpc_server"]);
     assert!(holds(&server, marker), "the server build lost the body, so this test proves nothing");
+    // `cargo rattle` sets no bare `--cfg`: there the server is a build with `--features rpc_server`.
+    let feature = build_shop("feature", &["--cfg", "feature=\"rpc_server\""]);
+    assert!(holds(&feature, marker), "the build with the feature `rpc_server` lost the body");
     assert!(holds(&client, "/rpc/") || holds(&client, "total"), "the client build has no caller");
     assert!(!holds(&client, marker), "the client build holds a server function's body");
 }
@@ -627,4 +635,21 @@ fn keys_from_the_wire_are_kept_in_no_set_with_a_fixed_hash() {
             assert!(!code.contains("HashMap") && !code.contains("HashSet"), "{file}:{}: {line}", n + 1);
         }
     }
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::Malformed { at: 4, why: "a value is missing" }), "a value is missing, at byte 4");
+    assert_eq!(text(crate::BadStatus(204)), "an answer cannot have the status 204");
+    assert_eq!(text(crate::BadForm("not UTF-8")), "not a form: not UTF-8");
+    assert_eq!(text(crate::sse::BadField("id")), "a field that an event cannot hold: id");
+    assert_eq!(text(crate::sse::TooLarge::Line), "a line of the event stream is too long");
+    assert_eq!(text(crate::Error::<String>::Status(500, "token=s3cret".to_string())), "the server answered with status 500");
 }

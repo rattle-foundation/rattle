@@ -1,0 +1,8 @@
+#![dialect(Rust)]
+
+use shapes::Shape;
+
+fn main() {
+    let all = [Shape::Square(3), Shape::Line];
+    println!("{}", all.iter().map(Shape::area).sum::<u64>());
+}

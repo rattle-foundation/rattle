@@ -14,7 +14,7 @@
 //! `Host`, or whose `Sec-Fetch-Site` says it came from another site.
 
 use crate::{Context, Outcome, Value};
-use http::origin::is_this_site;
+use http::origin::{is_this_site, needs_https};
 use http::response::Response;
 use http::router::percent_decode;
 use server::Call;
@@ -48,6 +48,14 @@ pub struct Form {
 /// Why a body is not a form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BadForm(pub &'static str);
+
+impl std::fmt::Display for BadForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not a form: {}", self.0)
+    }
+}
+
+impl std::error::Error for BadForm {}
 
 impl Form {
     pub fn new() -> Form {
@@ -112,7 +120,8 @@ impl Form {
                     "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
                     escape(&file.field),
                     escape(&file.name),
-                    file.content_type.replace(['\r', '\n'], " ")
+                    // A file of no known type (RFC 7578 section 4.4).
+                    if file.content_type.is_empty() { "application/octet-stream".to_string() } else { file.content_type.replace(['\r', '\n'], " ") }
                 )
                 .as_bytes(),
             );
@@ -171,14 +180,15 @@ fn params(mut rest: &str) -> Vec<(String, String)> {
     loop {
         rest = rest.trim_start_matches([';', ' ', '\t']);
         let Some((key, after)) = rest.split_once('=') else { return out };
+        // A quoted value is kept as it is; a bare one loses the blanks after it.
         let (value, next) = match after.strip_prefix('"') {
             Some(quoted) => match quoted.find('"') {
                 Some(end) => (&quoted[..end], &quoted[end + 1..]),
                 None => (quoted, ""),
             },
-            None => after.split_once(';').unwrap_or((after, "")),
+            None => after.split_once(';').map_or((after.trim_end(), ""), |(value, next)| (value.trim_end(), next)),
         };
-        out.push((key.trim().to_string(), value.trim_end().to_string()));
+        out.push((key.trim().to_string(), value.to_string()));
         rest = next;
     }
 }
@@ -197,8 +207,27 @@ fn read_urlencoded(body: &[u8]) -> Result<Form, BadForm> {
     Ok(form)
 }
 
+/// Where `needle` first starts at or after `from`.
+///
+/// The search looks at the byte of the haystack under the needle's last one,
+/// and moves on by as much as that byte allows (Horspool). A boundary has
+/// some 40 bytes, so most of an uploaded file is never looked at.
 fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    haystack.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|i| i + from)
+    let tail = haystack.get(from..)?;
+    let last = needle.len().checked_sub(1)?;
+    // How far the needle can move on when the byte under its last one is this.
+    let mut skip = [needle.len(); 256];
+    for (i, &byte) in needle.iter().take(last).enumerate() {
+        skip[usize::from(byte)] = last - i;
+    }
+    let mut at = 0;
+    while let Some(window) = tail.get(at..at + needle.len()) {
+        if window == needle {
+            return Some(from + at);
+        }
+        at += skip[usize::from(window[last])];
+    }
+    None
 }
 
 fn read_multipart(boundary: &[u8], body: &[u8]) -> Result<Form, BadForm> {
@@ -267,18 +296,37 @@ fn authority(url: &str) -> Option<&str> {
 }
 
 /// Put in the `State` of an app that browsers reach over TLS (served with `https`, or behind a proxy that ends
-/// it): a form function or a socket then takes no `http://` origin. Without it both schemes are taken, since the
-/// app cannot see what a proxy does, and `Sec-Fetch-Site`, where a browser sends it, still refuses.
+/// it): a form function or a socket then takes no `http://` origin. Without it, and without [`PlainHttp`], an
+/// `http://` origin is taken only for a loopback host (`localhost`, `127.0.0.1`, `[::1]`) or with a
+/// `Sec-Fetch-Site` of `same-origin` or `none`, since the app cannot see what a proxy does.
 #[derive(Clone, Copy, Debug)]
 pub struct OverTls;
+
+/// Put in the `State` of an app that browsers reach over plain HTTP under another name than a loopback one: a
+/// form function or a socket then takes its `http://` origin. [`OverTls`] wins over it.
+#[derive(Clone, Copy, Debug)]
+pub struct PlainHttp;
 
 /// Whether the request came from a page of another site.
 pub(crate) fn from_elsewhere(cx: &Context<'_>) -> bool {
     let host = cx.header("host");
-    let over_tls = cx.state::<OverTls>().is_some();
+    let site = cx.header("sec-fetch-site");
+    let declared = cx.state::<OverTls>().is_some();
+    let by_default = cx.state::<PlainHttp>().is_none() && needs_https(host, site);
+    let over_tls = declared || by_default;
     let origin_elsewhere = cx.header("origin").is_some_and(|o| !host.is_some_and(|host| is_this_site(o, host, over_tls)));
-    let fetched_elsewhere = cx.header("sec-fetch-site").is_some_and(|s| !matches!(s.trim(), "same-origin" | "none"));
+    let fetched_elsewhere = site.is_some_and(|s| !matches!(s.trim(), "same-origin" | "none"));
     origin_elsewhere || fetched_elsewhere
+}
+
+/// Whether only the default about plain HTTP refuses the request: its `http://` origin names this host, and the app
+/// has said neither [`OverTls`] nor [`PlainHttp`]. The refusal then says what to do.
+pub(crate) fn only_plain_http(cx: &Context<'_>) -> bool {
+    let host = cx.header("host");
+    cx.state::<OverTls>().is_none()
+        && cx.state::<PlainHttp>().is_none()
+        && needs_https(host, cx.header("sec-fetch-site"))
+        && cx.header("origin").zip(host).is_some_and(|(o, host)| o.starts_with("http://") && is_this_site(o, host, false))
 }
 
 /// Whether a script asked for the envelope.
@@ -300,7 +348,13 @@ fn back(cx: &Context<'_>) -> String {
     let path = path.split('#').next().unwrap_or("");
     // A backslash is not a URI character (RFC 3986 section 2.3) and a client reads it as a slash,
     // so `/\evil.test` would go to another host: only a plain path of this host goes back.
-    if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') { path.to_string() } else { "/".to_string() }
+    if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+        && !path.bytes().any(|b| b < b' ' || b == 0x7f)
+    {
+        path.to_string()
+    } else {
+        "/".to_string()
+    }
 }
 
 pub(crate) type FormRun = Box<dyn Fn(&mut Context<'_>, Form) -> Outcome + Send + Sync>;
@@ -314,7 +368,12 @@ pub(crate) fn answer(call: &Call, checks: &[crate::Check], state: &std::sync::Ar
     }
     let mut cx = Context::new(call, state.clone());
     if from_elsewhere(&cx) {
-        return Response::text(403, "a form from another site");
+        let why = if only_plain_http(&cx) {
+            "a form over plain HTTP: if this app is meant to be reached that way, see rpc::PlainHttp"
+        } else {
+            "a form from another site"
+        };
+        return Response::text(403, why);
     }
     for check in checks {
         if let Err(refusal) = check(&mut cx) {

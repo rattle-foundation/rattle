@@ -1,4 +1,51 @@
-next 1
-next 2
-next 3
-generic: Some(3)
+own nth(2)
+box: Some(102)
+own nth(3)
+lent by the box: Some(205)
+own nth(0)
+counted by the box: Some(305)
+own nth(4)
+references to the box: Some(409)
+own nth(5)
+box in a box: Some(514)
+own nth(0)
+next 101
+reference: Some(100) Some(101)
+own nth(1)
+in a generic function: Some(202)
+own nth(1)
+own nth_back(2)
+next_back 1108
+both ways: Some(101) Some(1103) Some(1108)
+own nth(6)
+subtrait: Some(106) own
+own nth(2)
+field: Some(102)
+own nth(1)
+element: Some(111)
+plain 21
+plain 22
+element: Some(22)
+own nth_back(7)
+adapter: Some(1007)
+own nth(2)
+path, dyn: Some(102)
+next 103
+next 104
+next 105
+path, box: Some(105)
+next 106
+next 107
+next 108
+next 109
+skip: Some(109)
+next 110
+next 111
+box as a dyn: Some(111)
+another trait's: jump over 1
+own nth(2)
+not on a reference: Some(102)
+plain 1
+plain 2
+not a subtrait's: Some(2)
+but on the `dyn`: source of 2

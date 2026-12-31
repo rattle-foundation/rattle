@@ -20,7 +20,7 @@ pub(crate) fn read(text: &str) -> Result<Document, Refused> {
         context_depth: 0,
     };
     reader.document()?;
-    Ok(Document::new(reader.root.into_entries()))
+    Ok(Document::new(reader.root.into_entries(), KEYS_BEFORE_INDEX))
 }
 
 /// A refusal at byte `at` of `bytes`: the 1-based line and column.
@@ -121,8 +121,9 @@ impl Node {
             n if n == KEYS_BEFORE_INDEX + 1 => 0,
             n => n - 1,
         };
-        for (i, (key, _)) in self.entries.iter().enumerate().skip(from) {
-            self.index.insert(key.clone(), i);
+        // On Rattle, skipping after enumerate walks all the earlier keys.
+        for i in from..self.entries.len() {
+            self.index.insert(self.entries[i].0.clone(), i);
         }
     }
 

@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+from Rattle.alloc.specs.Vec use Makes
+from Rattle.t04_slice_fill_with_right.crate.given use fill_with-given
+from native.List use length
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub fill_with {𝓁} : (g : _) → fill_with-given {𝓁, _} g
+fill_with g = record {
+  loop-item = λ now.
+      (made : List g.T.Value)
+      × (length made + length now.item-iterator.rest.old ≡ length now.args.slice.old)
+      × (now.args.slice.new ≡ made ++ now.item-iterator.rest.new)
+      × ((more : List g.T.Value)
+          → Makes g.F-FnMut.post now.make more
+          → Makes g.F-FnMut.post now.args.make (made ++ more));
+}

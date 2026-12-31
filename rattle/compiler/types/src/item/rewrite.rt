@@ -14,6 +14,7 @@ impl Item {
             ItemKind::Type(it) => {
                 let mut copy = it.with_types(variants(it.variants(), new), new.all_at(it.bounds()));
                 copy.set_discriminants(it.tag(), indexed(it.discriminants(), new));
+                copy.widen_c_tag(new.table());
                 ItemKind::Type(copy)
             }
             ItemKind::Trait(_) => return None,

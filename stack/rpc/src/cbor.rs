@@ -116,9 +116,9 @@ fn read(reader: &mut Reader, depth: usize) -> Result<Value, Malformed> {
             20 => Ok(Value::Bool(false)),
             21 => Ok(Value::Bool(true)),
             22 => Ok(Value::Null),
-            25 => Ok(Value::Number(half(reader.uint(2)? as u16))),
-            26 => Ok(Value::Number(f64::from(f32::from_bits(reader.uint(4)? as u32)))),
-            27 => Ok(Value::Number(f64::from_bits(reader.uint(8)?))),
+            25 => { let n = half(reader.uint(2)? as u16); reader.float(n) }
+            26 => { let n = f64::from(f32::from_bits(reader.uint(4)? as u32)); reader.float(n) }
+            27 => { let n = f64::from_bits(reader.uint(8)?); reader.float(n) }
             _ => Err(Malformed { at: start, why: "a simple value with no Value" }),
         };
     }

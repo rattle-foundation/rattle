@@ -52,7 +52,37 @@ class AddErrorTests(unittest.TestCase):
     def assert_nothing_written(self):
         self.assertFalse((self.prog / "Rattle.json").exists())
 
+    # --- what `add` says of the entries that it writes
+
+    def test_an_archive_that_replaces_a_version_says_which(self):
+        urls = [self.archive([("evil-%s/Rattle.json" % v, manifest(version=v))], "evil-%s.zip" % v).as_uri()
+                for v in ("0.1.0", "0.2.0")]
+        out, _ = self.add(urls[0], 0)
+        self.assertNotIn("replaces", out)
+        out, _ = self.add(urls[1], 0)
+        self.assertIn("  it replaces evil 0.1.0 (%s)\n  to go back: cargo rattle add %s\n" % (urls[0], urls[0]), out)
+        self.assertNotIn("replaces", self.add(urls[1], 0)[0])  # the same again replaces nothing
+
+    def test_a_package_that_another_one_brought_is_not_added_a_second_time(self):
+        for name, extra in (("http", {}), ("server", {"packages": {"http": {"version": "0.1.0", "path": "../http"}}})):
+            (self.dir / name / "src").mkdir(parents=True)
+            (self.dir / name / "src" / "lib.rt").write_text("pub fn f() {}\n", encoding="utf-8")
+            (self.dir / name / "Rattle.json").write_text(
+                json.dumps(dict(json.loads(manifest(name)), **extra)), encoding="utf-8")
+        (self.prog / "Rattle.json").write_text(json.dumps({"name": "prog", "version": "0.1.0", "crates": {
+            "prog": {"path": ".", "deps": ["std"]}}}), encoding="utf-8")
+        said = ""
+        for name in ("server", "http"):
+            with _cwd(self.prog):
+                code, out, err = run_cargo_rattle("add", "--path", "../" + name)
+            self.assertEqual(code, 0, err)
+            said += out
+        self.assertEqual(said.count("added http"), 1, said)
+        self.assertIn("http 0.1.0 is ../http already", said)
+        self.assertIn("named http in the `deps` of the crate prog", said)
+
     # --- a download that fails
+
 
     def test_an_answer_that_is_not_200_is_a_refusal_not_a_traceback(self):
         def opener(self_, request, timeout=None):

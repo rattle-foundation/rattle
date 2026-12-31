@@ -1,0 +1,36 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The grammar reads the text of a request as that request, and each number stands for its own value.
+
+from Rattle.sql.crate.proofs.Fills use fill_request, shape_blind, size_request
+from Rattle.sql.crate.proofs.Parsing use can_ask_numbered, tokens_read
+from Rattle.sql.crate.proofs.Parts use request_reads, request_tokens
+from Rattle.sql.specs.Grammar use Asks, Unambiguous, and_then, read, read_request
+from Rattle.sql.specs.Request use Request, can_ask, number_request, shape_of, value_at, values_request
+from Prim.Native.Nat use ℕ
+from Rattle.sql.specs.Text use request_text
+from Rattle.sql.types use Dialect
+from std.Bool use true
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+read_back : {V : Type 0} (d : Dialect) (r : Request V) → can_ask r ≡ true
+    → read d (request_text d (number_request r)) ≡ some (number_request r)
+unfolding read and_then
+read_back d r h =
+    ap (λ ts. and_then ts (read_request d)) (request_reads d r h) ∙ tokens_read d (number_request r) (can_ask_numbered r ∙ h)
+
+pub asks : {V : Type 0} (d : Dialect) (r : Request V) → can_ask r ≡ true
+    → Asks d (request_text d (number_request r)) (values_request r) r
+asks d r h = (number_request r, read_back d r h, fill_request r, size_request r)
+
+-- The grammar is a function, so one text is read as one request, and both of the requests have its shape.
+pub unambiguous : Unambiguous
+unambiguous d text a b one other =
+    let same : one.0 ≡ other.0 = some_is one.0 other.0 (sym one.1 ∙ other.1) in
+    sym (shape_blind some a) ∙ ap shape_of (sym one.2) ∙ shape_blind (value_at (values_request a)) one.0
+    ∙ ap shape_of same ∙ sym (shape_blind (value_at (values_request b)) other.0) ∙ ap shape_of other.2 ∙ shape_blind some b
+  where
+    some_is : (x y : Request ℕ) → some x ≡ some y → x ≡ y
+    some_is x y e = cc only e

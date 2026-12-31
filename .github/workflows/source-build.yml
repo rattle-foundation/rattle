@@ -1,0 +1,67 @@
+# Can the compiler still be built from source? A build from source starts with the reference front end
+# (rattle/reference), which takes less of the language than the compiler. Every other job starts from a compiler,
+# so code that the reference refuses stayed green until a whole build from source, more than an hour in.
+#
+# This runs the first part of that build, parsing to MIR, on the crates that a pull request touches
+# (tools/ci/source_check.py, `stage0.sh --check`). It reaches neither the backend nor stages 2 to 5.
+# Of AnTT, only a change of its library (antt/lib) starts it: the front end loads that. A change of the elaborator
+# does not, since that would start a long run on many pull requests. A run by hand translates every crate.
+name: source-build
+
+on:
+  pull_request:
+    paths:
+      - rattle/**
+      - third_party/**
+      - antt/lib/**
+      - tools/ci/source_check.py
+      - .github/workflows/source-build.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: source-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  translate:
+    name: the reference front end takes the changed crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - id: crates
+        name: Which crates
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # The base is the first parent of the merge commit, as in ci.yml. The event's base.sha is where main was before, so
+          # the crates that others have changed since would be translated too, for hours.
+          if [ "$EVENT" = pull_request ]; then which=(--base "$(git rev-parse HEAD^1)"); else which=(--all); fi
+          python3 -B tools/ci/source_check.py "${which[@]}" --list
+      - if: ${{ steps.crates.outputs.crates != '' }}
+        uses: ./.github/actions/setup
+        with:
+          rust-key: source-build
+          rust-workspaces: antt -> ../rattle/build/cargo
+      - name: AnTT
+        if: ${{ steps.crates.outputs.crates != '' }}
+        working-directory: antt
+        run: >
+          cargo build --release --locked --package antt --target-dir ../rattle/build/cargo
+          --config profile.release.lto=false --config profile.release.codegen-units=16
+      - name: The check still sees a planted bug
+        if: ${{ steps.crates.outputs.crates != '' }}
+        run: python3 -B tools/ci/source_check.py --planted
+      - name: Translate
+        if: ${{ steps.crates.outputs.crates != '' }}
+        env:
+          CRATES: ${{ steps.crates.outputs.crates }}
+        run: python3 -B tools/ci/source_check.py --crates "$CRATES"

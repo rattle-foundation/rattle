@@ -61,6 +61,7 @@ trait id path methods = item id path no_table (
       ghosts = GhostMembers.Absent;
       constants = [];
       final_methods = [];
+      one_of = [];
       inner_bounds = [];
     }))
 
@@ -95,6 +96,7 @@ impl id path its members =
         namesakes = [];
         unsized_trait = None;
         wide_heads = [];
+        passing = [];
         witnesses = [];
       }))
 

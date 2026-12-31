@@ -9,6 +9,7 @@
     "http": {"version": "0.1.0", "path": "../http"},
     "json": {"version": "0.1.0", "path": "../json"},
     "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
     "crypto": {"version": "0.1.0", "path": "../crypto"},
     "session": {"version": "0.1.0", "path": "../session"},
     "db": {"version": "0.1.0", "path": "../db"},

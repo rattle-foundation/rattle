@@ -1,0 +1,225 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Copyright 2026 Rattle Foundation contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Settings of CodeRabbit, the review bot that reads our pull requests. It is one
+# more reader: it approves nothing and writes no code, and a finding can be wrong.
+# The rules restate CONTRIBUTING.md, AGENTS.md and rattle/docs/THREAT_MODEL.md.
+language: en-US
+tone_instructions: >-
+  Plain, short and friendly. Give the input, file or edit that goes wrong and
+  what happens then; "might" without a case is not a finding. If nothing is
+  wrong, say so in one sentence.
+
+reviews:
+  profile: chill
+  auto_approvals:
+    enabled: false
+  # The author writes the pull request's text, and CI reads it.
+  high_level_summary: false
+  high_level_summary_in_walkthrough: true
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    # The free plan has few reviews an hour, so each pull request gets one by
+    # itself. `@coderabbitai review` asks for another after new commits.
+    auto_incremental_review: false
+    # Pull requests that are stacked on another branch are read too.
+    base_branches:
+      - ".*"
+  # A commit here needs its author's name and trailers, so the bot makes none.
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+  # CI checks titles and texts. The checks of our own only warn: they point a
+  # reader to a place, and a pull request can merge with a warning.
+  pre_merge_checks:
+    docstrings:
+      mode: "off"
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    custom_checks:
+      - name: Contract got weaker
+        mode: warning
+        instructions: |
+          Fail if a contract or a definition that a contract rests on (`.rt` files,
+          `specs/`, `rattle/logic/`) says less than before: an `ensures` dropped or loosened, a
+          `requires` added or made stronger, `#[total]` removed. Pass if the pull
+          request lists that change under `## Contracts`, or if there is none.
+          Name the file and the clause.
+      - name: New axiom or unproved code
+        mode: warning
+        instructions: |
+          Fail if the change adds `axiom`, `postulate`, `unproved`, `axioms = `,
+          `proved = False` or `--unproved` to code, proofs, build files or commands
+          and the text of the pull request does not name it and say why it is
+          sound. Pass if none is added, or if the word stands only in prose, in a
+          comment or in a test that expects a refusal.
+      - name: Bug fix without a test
+        mode: warning
+        instructions: |
+          Only for a pull request that fixes wrong behavior of code; pass for all
+          others. Fail if no test in the change, and none that the text names,
+          would fail without the fix. Say which behavior has no test.
+      - name: A check got looser
+        mode: warning
+        instructions: |
+          Fail if a test, planted bug, limit, lint or CI job is removed, skipped,
+          loosened or no longer started for files that it guarded, and the text
+          of the pull request does not say why the new form still catches what the
+          old one did. Pass if no check changes, or if checks are only added.
+      - name: Text claims more than was checked
+        mode: warning
+        instructions: |
+          Compare the text of the pull request and the changed documentation with
+          the runs that it names. Fail if a sentence says proved, tested, faster,
+          supported or fixed and goes further than those runs show. What stands
+          under "What I could not check" is not a claim. Quote the sentence.
+  # CI runs these, or a style of our own holds.
+  tools:
+    clippy:
+      enabled: false
+    languagetool:
+      enabled: false
+    markdownlint:
+      enabled: false
+    yamllint:
+      enabled: false
+  path_filters:
+    - "!**/*.png"
+    - "!**/*.jpg"
+    - "!**/*.gif"
+    - "!**/*.svg"
+    - "!**/*.woff2"
+    - "!antt/mathlib/third_party/mathlib/src/Names/**"
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Rattle is a Rust-like language whose contracts and proofs are written in
+        AnTT, a proof assistant. `.rt` and `.antt` files are not Rust, Lean or
+        Agda: do not report syntax that only differs from those languages.
+
+        What matters most, in this order:
+        1. A false proof that is accepted. A wrong refusal is a nuisance; a wrong
+           acceptance is the worst fault that this project can have.
+        2. A program that behaves differently from its contract, or in silence
+           from the same program in Rust.
+        3. A check that no longer checks: a test that skips, a CI job that does
+           not start for the files it guards, an error that is caught and dropped.
+        4. Input from outside in `stack/`: lengths, depths, early ends, time limits.
+
+        A check, test, limit, planted bug or required CI job must not be removed,
+        skipped, loosened or made to pass without checking. If one changes, the
+        pull request must say why the new form still catches what the old one did.
+
+        No new `axiom`, `postulate`, `unproved`, `axioms = `, `proved = False` or
+        `--unproved` may enter code, proofs, build files or commands unless the
+        pull request names it and says why it is sound.
+
+        A bug fix needs a test that fails without the fix. Report a fix with no
+        such test, and a test that would still pass if the fix were undone.
+
+        If the change is sound but its text claims more than was checked, say
+        which sentence.
+
+        If you see a way to get a false proof accepted in code that is already on
+        `main`, do not describe it. Say in one general sentence that there may be
+        one and point to SECURITY.md, which explains how to report it privately.
+
+        Do not report style, formatting, names, spelling or commit messages (CI
+        checks them), long proofs or proof terms that could be shorter, or files
+        under `third_party/` that the change does not edit by hand.
+    - path: "{antt/kernels,antt/lib,rattle/logic,rattle/library,rattle/compiler,rattle/bootstrap,rattle/bazel,rattle/reference,x86-model/x86,x86-model/x86-user}/**"
+      instructions: |
+        In the kernels, the compiler and the machine models, an error, an unknown
+        case, an overflow or a limit must end in a refusal, never in acceptance.
+        Look for a path that accepts, or that skips a case in silence.
+    - path: "antt/crates/{antt-core,antt-elab,antt-terms,antt-formats,antt-native}/**"
+      instructions: |
+        An error, an unknown case, an overflow or a limit must end in a refusal,
+        never in acceptance. Look for a path that accepts, or that skips a case in
+        silence.
+    - path: "{**/*.rt,**/specs/**,rattle/logic/**}"
+      instructions: |
+        A contract must not get weaker: no dropped or loosened `ensures`, no
+        stronger `requires`, no removed `#[total]`, no new clause that says less
+        than the code does, and no weaker definition that a contract rests on. If
+        one changes, the pull request must list it under `## Contracts`.
+    - path: "**/*.{rs,rt,c}"
+      instructions: |
+        A new `unsafe` block, raw pointer or foreign function needs its safety
+        condition stated, and every caller must meet it. Check sizes, alignment,
+        lifetimes and the error path.
+    - path: "stack/**"
+      instructions: |
+        Bytes from the network, a file or a user must be bounded before they are
+        used as a length, an index, a recursion depth or an allocation size. A
+        partial read, an early end and a repeated field must be handled.
+    - path: "stack/{crypto,tls}/**"
+      instructions: |
+        Cryptographic code must not branch on a secret, index memory with one, or
+        compare one with an early exit.
+    - path: "{.github,tools}/**"
+      instructions: |
+        Workflows keep the least permissions and pin actions to a full commit
+        hash. They never put text from a pull request straight into a `run:`
+        script, never use `pull_request_target` to run a change's own code, and
+        add no secret, download or `curl | sh`. `docs/ci.md` says how CI plans its
+        jobs and which proofs it leaves out.
+    - path: "rattle/library/**"
+      instructions: |
+        A change to a function that has a Linux, Windows or macOS twin must keep
+        the twins' behavior and contracts the same, or say why they differ.
+    - path: "**/*.md"
+      instructions: |
+        A number, an output or a claim such as proved, faster or supported must
+        come from a run that the pull request names. Report claims that go further
+        than what was checked.
+
+chat:
+  art: false
+
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - AGENTS.md
+      - CONTRIBUTING.md
+      # A name alone holds only for the folder that the file is in.
+      - files: .github/CODEOWNERS
+        applyTo: "**"
+      - files: docs/project/MISTAKES.yaml
+        applyTo: "**"
+      - files: docs/ci.md
+        applyTo: ".github/**,tools/**"
+      - files: rattle/docs/THREAT_MODEL.md
+        applyTo: "antt/**,rattle/**,x86-model/**"
+      - files: skills/rattle/SKILL.md
+        applyTo: "**/*.rt"
+      - files: skills/antt/SKILL.md
+        applyTo: "**/*.antt"
+  learnings:
+    scope: local
+
+# No plans or labels on issues unless somebody asks for them.
+issue_enrichment:
+  auto_enrich:
+    enabled: false
+  planning:
+    auto_planning:
+      enabled: false

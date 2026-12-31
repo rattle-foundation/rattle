@@ -25,6 +25,8 @@ pub const SLOP: f64 = 10.0;
 pub const TAP_SPREAD: f64 = 40.0;
 /// The shortest swipe.
 pub const SWIPE_LENGTH: f64 = 30.0;
+/// What a time in seconds may lose to rounding.
+const ROUNDING: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -178,7 +180,8 @@ impl Gestures {
 
     fn long_press(&mut self, now: f64) -> Option<Event<'static>> {
         let finger = self.fingers[0]?;
-        if self.moved || self.spent || now - self.began < LONG_PRESS {
+        // A wake at the deadline can measure a hair short: (0.2 + 0.5) - 0.2 is less than 0.5.
+        if self.moved || self.spent || now - self.began < LONG_PRESS - ROUNDING {
             return None;
         }
         self.spent = true;

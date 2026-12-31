@@ -22,7 +22,7 @@ fn text(t: &str) -> Value {
 fn run(tables: &mut Tables, sql: &str) -> Result<Output, String> {
     let (statement, wanted) = parse::parse(sql)?;
     assert_eq!(wanted, 0, "{sql}");
-    engine::run(tables, &statement, &[])
+    engine::run(tables, &statement, &[]).map_err(|e| e.to_string())
 }
 
 fn rows(tables: &mut Tables, sql: &str) -> Vec<Vec<Value>> {

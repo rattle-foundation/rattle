@@ -1,0 +1,24 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Writes as much of a message as fits at an offset in a fixed buffer.
+///
+/// The contract in words: copy the longest prefix that fits, in order, and report how many bytes were written.
+/// All other bytes stay as they were. An offset at or beyond the end, or an empty message, writes nothing.
+#[total]
+pub fn copy_into(buffer: &mut [u8], offset: usize, message: &[u8]) -> usize
+    ensures count { result ≡ min (length message.now) (length buffer.old - offset) }
+    ensures contents {
+        buffer.new ≡ take offset buffer.old ++ (take result message.now ++ drop (offset + result) buffer.old)
+    }
+{
+    if offset >= buffer.len() {
+        return 0;
+    }
+    let room = buffer.len() - offset;
+    let count = if message.len() < room { message.len() } else { room };
+    for i in 0..count {
+        buffer[offset + i] = message[i];
+    }
+    count
+}

@@ -2,6 +2,9 @@
   "name": "bindgen",
   "version": "0.1.0",
   "crates": {
-    "bindgen": {"path": ".", "deps": ["std"]}
+    "bindgen": {"path": ".", "deps": ["std", "foreign"]}
+  },
+  "packages": {
+    "foreign": {"version": "0.1.0", "path": "../foreign"}
   }
 }

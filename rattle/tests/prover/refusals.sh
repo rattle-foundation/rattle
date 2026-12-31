@@ -38,6 +38,15 @@ echo 'fn main() -> u8 requires { ⊥ } { 7 } fn other() {}' > "$work/main.rt"
 step contracts
 refused "may have only" --only other
 
+# Under a limit that has no room for antt's thread, a step says so and exits with 1, before antt reads a text for it.
+limited() {
+  (ulimit -v 1000000 && "$@")
+}
+for it in contracts theorem; do
+  fails limited step $it
+  grep -q "^error: can't start a thread for antt" "$work/errors"
+done
+
 # However a crate imports its own variant from its types, a clause spells the fields in order. A comment imports nothing.
 for spelling in 'Rattle.app.types use '{'Oblong }; Oblong','Shape }; Shape.Oblong','Other, Shape as S }; S.Oblong'} \
   'std.List use map {- lists, types, more -} }; types.Oblong'; do

@@ -43,6 +43,10 @@ const NO_STREAM: u32 = 0xffff_ffff;
 const F_SETFD: u32 = 2;
 const F_DUPFD_CLOEXEC: u32 = 1030;
 const CLOSE_RANGE_CLOEXEC: u32 = 4;
+const RLIMIT_NOFILE: u32 = 7;
+/// Where the marking of every number stops, when nothing lists the descriptors: the kernel's usual ceiling for the
+/// limit of open files (`fs.nr_open`).
+const MOST_DESCRIPTORS: u64 = 1 << 20;
 const SIGPIPE: u32 = 13;
 const EINTR: isize = -4;
 
@@ -489,6 +493,64 @@ fn fail(plan: &Plan, number: isize) -> ! {
     crate::intrinsics::abort()
 }
 
+/// For a kernel older than Linux 5.11 or a filter that refuses `close_range`: marks every descriptor above 2 that
+/// `/proc/self/fd` lists to close on `execve`, as glibc's `closefrom` and CPython's `subprocess` find them. It
+/// allocates nothing. `false` if the list could not be read to its end.
+#[partial]
+#[unconfined]
+fn mark_listed() -> bool {
+    let list = linux::open(b"/proc/self/fd\0", O_CLOEXEC, 0);
+    if list < 0 {
+        return false;
+    }
+    // Entries of `struct linux_dirent64`: two `u64`, the length of the entry (`u16`), a type, and the name.
+    let mut buffer = [0u8; 512];
+    loop {
+        let got = linux::getdents64(list as u32, &mut buffer, 512);
+        if got <= 0 {
+            return got == 0;
+        }
+        let mut at = 0;
+        while at < got as usize {
+            let length = buffer[at + 16] as usize | (buffer[at + 17] as usize) << 8;
+            let mut digit = at + 19;
+            let mut fd = 0u32;
+            while digit < at + length && buffer[digit] >= b'0' && buffer[digit] <= b'9' {
+                fd = fd * 10 + (buffer[digit] - b'0') as u32;
+                digit += 1;
+            }
+            // (`.` and `..` leave 0)
+            if fd > 2 {
+                linux::fcntl_setfd(fd, F_SETFD, 1);
+            }
+            at += length;
+        }
+    }
+}
+
+/// Where there is no `/proc`: marks every number below the hard limit of open files, `MOST_DESCRIPTORS` at most. A
+/// descriptor that was opened before the limit was lowered below it stays.
+#[partial]
+#[unconfined]
+fn mark_up_to_limit() {
+    let mut limit = [0u8; 16];
+    let mut end = MOST_DESCRIPTORS;
+    if linux::prlimit64(0, RLIMIT_NOFILE, 0, &mut limit) == 0 {
+        // `struct rlimit64`: the soft limit, then the hard one.
+        let hard = u64::from_le_bytes([
+            limit[8], limit[9], limit[10], limit[11], limit[12], limit[13], limit[14], limit[15],
+        ]);
+        if hard < end {
+            end = hard;
+        }
+    }
+    let mut fd = 3;
+    while (fd as u64) < end {
+        linux::fcntl_setfd(fd, F_SETFD, 1);
+        fd += 1;
+    }
+}
+
 /// What the child does between the `fork` and the `execve`. It allocates nothing and takes no lock, and it never
 /// returns: it ends in `execve`, or writes why not and ends.
 #[partial]
@@ -530,12 +592,8 @@ fn run_child(plan: &Plan) -> ! {
 
     // Every descriptor above 2 closes on `execve`: the ends of the pipes that the parent made, and any that another
     // thread of the parent had open without `O_CLOEXEC`.
-    if linux::close_range_cloexec(3, 0xffff_ffff, CLOSE_RANGE_CLOEXEC) < 0 {
-        let mut fd = 3;
-        while fd < 4096 {
-            linux::fcntl_setfd(fd, F_SETFD, 1);
-            fd += 1;
-        }
+    if linux::close_range_cloexec(3, 0xffff_ffff, CLOSE_RANGE_CLOEXEC) < 0 && !mark_listed() {
+        mark_up_to_limit();
     }
 
     // The files that `execvp` would try, in its order. It goes on after a missing file, a path that is not a

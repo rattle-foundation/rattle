@@ -1,0 +1,13 @@
+#![total]
+#![targets("x86_64-linux")]
+
+use std::alloc::Allocator;
+use std::vec::Vec;
+
+pub fn vec_new_in<T, A: Allocator>(alloc: A) -> Vec<T, A>
+    ensures { result ≡ [] }
+    total_if { ⊤ }
+    panics_only_if { ⊥ }
+{
+    Vec::with_capacity_in(0, alloc)
+}

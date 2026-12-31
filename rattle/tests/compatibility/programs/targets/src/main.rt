@@ -1,0 +1,16 @@
+#![targets("x86_64-linux")]
+
+#[total]
+fn midpoint(low: usize, high: usize) -> usize
+    requires { low ≤ high }
+    requires { high < 1000 }
+    ensures above { low ≤ result }
+    ensures below { result ≤ high }
+{
+    low + (high - low) / 2
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", midpoint(3, 10));
+}

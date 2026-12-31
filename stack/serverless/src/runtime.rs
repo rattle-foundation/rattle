@@ -123,3 +123,22 @@ pub(crate) fn failure(kind: &str, message: &str) -> String {
         ("errorType".into(), Value::String(kind.into())),
     ]))
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::BadApi => f.write_str("AWS_LAMBDA_RUNTIME_API is missing or not a host and port"),
+            Error::Runtime(_) => f.write_str("the runtime API cannot be reached"),
+            Error::Status(status) => write!(f, "the runtime API answered with status {status}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Runtime(inner) => Some(inner),
+            _ => None,
+        }
+    }
+}

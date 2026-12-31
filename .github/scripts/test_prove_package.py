@@ -7,6 +7,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -17,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prove_package as pp  # noqa: E402
 
+DOCS = Path(__file__).resolve().parents[2] / "rattle/docs"
 LIB = "pub fn double(x: u8) -> u8\n    requires { x < 128 }\n    " + pp.CONTRACT + "\n{\n    x + x\n}\n"
 TACTIC = "-- Turns on the default tactic.\npub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n"
 
@@ -67,13 +70,26 @@ print(PROVED, file=sys.stderr); sys.exit(0)
 ''' % {"proved": PROVED, "false": FALSE, "hole": HOLE, "lib": LIB, "tactic": TACTIC}
 
 
+VERSION = f"version 0.1.0-preview.9\ncommit {'c' * 40}\nrepository https://github.com/rattle-foundation/rattle\n"
+
+
+def seal(folder):
+    """The package's own SHA256SUMS: every file but itself and the links, as `sha256sum -b` writes them."""
+    names = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file() and not p.is_symlink())
+    lines = [f"{hashlib.sha256((folder / n).read_bytes()).hexdigest()} *{n}\n" for n in names if n != "SHA256SUMS"]
+    (folder / "SHA256SUMS").write_text("".join(lines), encoding="utf-8", newline="\n")
+
+
 def package(folder, mode):
     folder = Path(tempfile.mkdtemp(dir=folder)) / "rattle-x86_64-linux"
-    (folder / "prove").mkdir(parents=True)
-    (folder / "prove/KIT.json").write_text("{}")
-    (folder / "rattle").write_bytes(b"\x7fELF")
-    (folder / "cargo-rattle").write_text(STAND_IN, encoding="utf-8")
-    (folder / "mode.txt").write_text(mode)
+    for name, text in (("rattle", "\x7fELF"), ("cargo-rattle", STAND_IN), ("antt", "\x7fELF"), ("antt-core", "\x7fELF"), ("VERSION", VERSION),
+                       ("lib/antt-project.json", "{}"), ("std/std.rto", "object"), ("prove/KIT.json", "{}"),
+                       ("prove/source/library/std/src/lib.rt", ""), ("prove/prebuilt/library/std/std.theorem", ""), ("mode.txt", mode)):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8", newline="\n")
+    if os.name == "posix":
+        (folder / "std/std.rts").symlink_to("std.rto")
+    seal(folder)
     return folder
 
 
@@ -178,6 +194,19 @@ class Run(unittest.TestCase):
         with self.assertRaises(SystemExit):
             run(Path(self.tmp.name), )
 
+    def test_a_tool_that_reads_fill_py_needs_it_in_the_package(self):
+        """`prove --fill` reads fill.py beside the program; without it the option guesses nothing, and says so."""
+        folder = package(self.tmp.name, "honest")
+        self.assertEqual(run(folder)[0], 0)  # an older tool has no --fill and needs no such file
+        (folder / "cargo_rattle.py").write_text('source = Path(__file__).resolve().with_name("fill.py")\n', encoding="utf-8")
+        seal(folder)
+        with self.assertRaises(SystemExit) as stop:
+            run(folder)
+        self.assertIn("fill.py", str(stop.exception.code))
+        (folder / "fill.py").write_text("", encoding="utf-8")
+        seal(folder)
+        self.assertEqual(run(folder)[0], 0)
+
     def test_the_package_runs_with_no_checkout_on_the_path_and_an_empty_home(self):
         env = pp.clean_env(Path(self.tmp.name) / "home")
         self.assertEqual(env["PATH"], "/usr/bin:/bin")
@@ -188,6 +217,111 @@ class Run(unittest.TestCase):
         path.write_text("fn f() {}\n", encoding="utf-8")
         with self.assertRaises(SystemExit):
             pp.edit(path, pp.CONTRACT, pp.FALSE_CONTRACT)
+
+
+class Layout(unittest.TestCase):
+    """rattle/docs/package-layout.md, "What will not change": what the tools that install a package may count on."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def differs(self, change, sealed=True):
+        folder = package(self.tmp.name, "honest")
+        change(folder)
+        if sealed:
+            seal(folder)
+        return pp.layout(folder)
+
+    def test_a_package_as_the_page_says_has_nothing_to_report(self):
+        self.assertEqual(self.differs(lambda folder: None, sealed=False), [])
+
+    def test_the_cache_of_python_is_no_part_of_the_package(self):
+        def start(folder):
+            (folder / "__pycache__").mkdir()
+            (folder / "__pycache__/cargo_rattle.cpython-312.pyc").write_bytes(b"")
+        self.assertEqual(self.differs(start, sealed=False), [])
+
+    def test_a_new_file_is_allowed(self):
+        self.assertEqual(self.differs(lambda folder: (folder / "std/new.rto").write_text("")), [])
+
+    @unittest.skipUnless(DOCS.is_dir(), "this copy of the tree holds no rattle/docs, as the one of tools/ci/controls.py")
+    def test_the_page_promises_each_path_that_is_kept(self):
+        page = (DOCS / "package-layout.md").read_text(encoding="utf-8")
+        promise = page[page.index("## What will not change"):]
+        for name in pp.KEPT_FILES + pp.KEPT_FOLDERS:
+            with self.subTest(name):
+                self.assertRegex(promise, f"`{re.escape(name)}/?`")
+
+    def test_each_path_that_is_kept_is_missed(self):
+        for name in pp.KEPT_FILES + pp.KEPT_FOLDERS:
+            with self.subTest(name):
+                def remove(folder):
+                    path = folder / name
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
+                problems = self.differs(remove, sealed=name != "SHA256SUMS")
+                self.assertEqual([p.replace("/`", "`") for p in problems], [f"`{name}` is not there"])
+
+    def test_the_three_lines_of_VERSION(self):
+        for text in ("", VERSION.replace("version ", "", 1), VERSION.replace("c" * 40, "c" * 12), VERSION.rsplit("repository", 1)[0],
+                     VERSION + "built today\n", VERSION.replace("rattle-foundation/rattle", "somebody/else")):
+            with self.subTest(text):
+                self.assertEqual(self.differs(lambda folder: (folder / "VERSION").write_text(text, encoding="utf-8")),
+                                 ["VERSION is not the three lines `version`, `commit` and `repository`"])
+
+    def test_SHA256SUMS_lists_each_file_with_its_sum(self):
+        def sums(old, new):
+            def change(folder):
+                path = folder / "SHA256SUMS"
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(text.count(old), 1)
+                path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+            return change
+        for change, says in ((lambda folder: (folder / "antt").write_text("another"), "`antt` is not the file that SHA256SUMS lists"),
+                             (lambda folder: (folder / "std/new.rto").write_text(""), "SHA256SUMS does not list `std/new.rto`"),
+                             (lambda folder: (folder / "std/std.rto").unlink(), "SHA256SUMS lists `std/std.rto`, which is not there"),
+                             (sums(" *antt\n", "  antt\n"), "SHA256SUMS has a line that is not `sha256 *name`: ")):
+            with self.subTest(says):
+                self.assertIn(says, "\n".join(self.differs(change, sealed=False)))
+
+    @unittest.skipUnless(os.name == "posix", "the links of the package")
+    def test_line_ends_links_and_a_name_that_is_listed_twice(self):
+        def windows(name):
+            return lambda folder: (folder / name).write_bytes((folder / name).read_bytes().replace(b"\n", b"\r\n"))
+
+        def link(name, to):
+            def change(folder):
+                path = folder / name
+                shutil.rmtree(path) if path.is_dir() else path.unlink()
+                path.symlink_to(to)
+            return change
+
+        def twice(folder):
+            path = folder / "SHA256SUMS"
+            path.write_text("0" * 64 + " *antt\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+
+        def cache(folder):
+            (folder / "__pycache__").mkdir()
+            (folder / "__pycache__/a.pyc").write_bytes(b"")
+        for change, sealed, says in (
+                (windows("VERSION"), True, "VERSION is not the three lines"), (windows("SHA256SUMS"), False, "a line that is not `sha256 *name`"),
+                (link("antt-core", "antt"), True, "`antt-core` is a link"), (link("lib", "/usr/lib"), True, "`lib` is a link"),
+                (link("std/std.rts", "gone.rto"), True, "`std/std.rts` is a link"), (twice, False, "SHA256SUMS lists `antt` twice")):
+            with self.subTest(says):
+                self.assertIn(says, "\n".join(self.differs(change, sealed)))
+        self.assertEqual(self.differs(cache), [])  # a package may hold it, and then its list names it
+
+    def test_run_refuses_a_package_that_differs_and_names_what_does(self):
+        folder = package(self.tmp.name, "honest")
+        for number in range(30):
+            (folder / f"std/new{number:02}.rto").write_text("")
+        (folder / "antt-core").unlink()
+        with self.assertRaises(SystemExit) as stop:
+            run(folder)
+        text = str(stop.exception.code)
+        self.assertIn("not as rattle/docs/package-layout.md promises:\n  `antt-core` is not there\n", text)
+        self.assertIn("\n  and 12 more", text)
+        self.assertEqual(run(folder, "--plant", "true-refused")[0], 1)  # the planted faults are about the answers of `prove`
 
 
 def release(tag, published, assets, draft=False):

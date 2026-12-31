@@ -1,0 +1,82 @@
+#![dialect(Rust)]
+
+use crate::affine::{to_affine, to_limbs, FE_ONE};
+use crate::point::{Fe, Point};
+use crate::scalar::{mul_point, mul_with_tables};
+use mont::{from_be_bytes, is_zero_mask, lt, Limbs, Modulus};
+
+/// Whether `v` is in `1..n`.
+#[total]
+pub fn in_range(n: &Modulus, v: &Limbs) -> bool
+    ensures { specs.verdict result (specs.is_scalar (specs.value n.now.m) (specs.value v.now)) }
+{
+    if is_zero_mask(v) != 0 {
+        false
+    } else {
+        lt(v, &n.m) != 0
+    }
+}
+
+/// `u1 = e / s` and `u2 = r / s` mod `n`, the order of the group, with `1/s` as `s^(n-2)`.
+#[total]
+pub fn scalars(n: &Modulus, e: &Limbs, r: &Limbs, s: &Limbs) -> (Limbs, Limbs)
+    requires order { specs.value n.now.m ≡ specs.order }
+    ensures u1 { specs.value result.0 ≡ specs.u1 (specs.value e.now) (specs.value s.now) }
+    ensures u2 { specs.value result.1 ≡ specs.u2 (specs.value r.now) (specs.value s.now) }
+{
+    let w = n.inv(&n.to_mont(s));
+    (n.from_mont(&n.mul(&n.to_mont(e), &w)), n.from_mont(&n.mul(&n.to_mont(r), &w)))
+}
+
+/// Whether `point` is finite and its affine `x`, taken mod `n`, is `r`.
+#[total]
+pub fn point_matches(n: &Modulus, point: &Point, r: &Limbs) -> bool
+    requires order { specs.value n.now.m ≡ specs.order }
+    ensures { specs.verdict result (specs.matches (specs.pt point.now) (specs.value r.now)) }
+{
+    if is_zero_mask(&point.z.limbs) != 0 {
+        false
+    } else {
+        let (x, _) = to_affine(point);
+        let xr = n.reduce_once(&to_limbs(x));
+        if lt(&xr, r) != 0 {
+            false
+        } else {
+            lt(r, &xr) == 0
+        }
+    }
+}
+
+/// ECDSA verification of FIPS 186-5 section 6.4.2: the public key `(qx, qy)`, the hash `h1` of the message and the
+/// signature `(r, s)`. `r` and `s` must be in `1..n`, and `u1 G + u2 Q` a finite point whose `x` mod `n` is `r`.
+#[total]
+pub fn verify(
+    n: &Modulus,
+    tables: &[[Point; 16]; 8],
+    qx: Fe,
+    qy: Fe,
+    h1: &[u8; 32],
+    r: &[u8; 32],
+    s: &[u8; 32],
+) -> bool
+    requires order { specs.value n.now.m ≡ specs.order }
+    requires from_generator { specs.are_generator_tables tables.now }
+    ensures {
+        specs.verdict result (specs.accepts (specs.big_endian h1.now) (specs.big_endian r.now)
+            (specs.big_endian s.now) (specs.coordinates (specs.el qx.limbs) (specs.el qy.limbs) 1))
+    }
+{
+    let r = from_be_bytes(r);
+    let s = from_be_bytes(s);
+    if !in_range(n, &r) {
+        false
+    } else if !in_range(n, &s) {
+        false
+    } else {
+        let e = from_be_bytes(h1);
+        let (u1, u2) = scalars(n, &e, &r, &s);
+        let q = Point { x: qx, y: qy, z: FE_ONE };
+        let point = mul_with_tables(tables, &u1).add(&mul_point(&q, &u2));
+        point_matches(n, &point, &r)
+    }
+}

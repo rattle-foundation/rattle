@@ -1,4 +1,4 @@
--- Copyright 2026 Open Rattle contributors
+-- Copyright 2026 Rattle Foundation contributors
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Numbers of 256 bits in four limbs of 64 bits, least significant first, as `[u64; 4]` reads in a clause (a list).
@@ -6,7 +6,8 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from native.List use get_or
 from std.List use []
-from std.List use List
+from std.List use List, ◌∷◌
+from native.List use length
 from std.Path use ◌≡◌
 
 -- The number that four limbs stand for.
@@ -16,3 +17,15 @@ value l = get_or l 0 0 + 2 ^ 64 * get_or l 1 0 + 2 ^ 128 * get_or l 2 0 + 2 ^ 19
 -- The number of five limbs (the running sum of `mul`).
 abbrev pub value5 : List ℕ → ℕ
 value5 l = value l + 2 ^ 256 * get_or l 4 0
+
+-- The number that bytes write, the most significant first.
+abbrev pub big_endian : List ℕ → ℕ
+big_endian [] = 0
+big_endian (byte ∷ rest) = byte * 256 ^ length rest + big_endian rest
+
+-- What the constants of a modulus have to be: the modulus `m`, `-1/m mod 2^64`, `R mod m` and `R^2 mod m` for
+-- `R = 2^256`, and `m - 2`.
+abbrev pub is_modulus : List ℕ → ℕ → List ℕ → List ℕ → List ℕ → Type 0
+is_modulus m n0 one r2 m2 =
+    (value m % 2 ≡ 1) × (2 ^ 255 < value m) × (value m + 2 ^ 192 < 2 ^ 256) × ((get_or m 0 0 * n0 + 1) % 2 ^ 64 ≡ 0)
+    × (value one ≡ 2 ^ 256 % value m) × (value r2 ≡ 2 ^ 512 % value m) × (value m2 ≡ value m - 2)

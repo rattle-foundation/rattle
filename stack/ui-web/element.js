@@ -13,6 +13,9 @@ import {mount} from "./ui.js";
 // `data-on-ui-attribute`. Each event the app emits (`ui_web::emit::emit`)
 // leaves the element as a CustomEvent that bubbles out of the shadow root.
 // Moving the element keeps its app; removing it stops the app.
+// The element fires `ui-ready` once its app shows. When the app cannot be
+// loaded or started it fires `ui-error` instead, with detail {"message"}: the
+// element stays empty, so show something else in its place.
 export function define(tag, instantiate, {attributes = []} = {}) {
     class AppElement extends HTMLElement {
         static observedAttributes = [...attributes];
@@ -26,6 +29,9 @@ export function define(tag, instantiate, {attributes = []} = {}) {
             let app;
             try {
                 app = await instantiate(this);
+            } catch (error) {
+                this.#loading = false;
+                this.#failed(error);
             } finally {
                 this.#loading = false;
             }
@@ -34,14 +40,26 @@ export function define(tag, instantiate, {attributes = []} = {}) {
                 app.ui_stop?.();
                 return;
             }
-            this.#stop = mount(this.#root, app, {
-                emit: (name, detail) => this.dispatchEvent(
-                    new CustomEvent(name, {detail, bubbles: true, composed: true})),
-            });
+            try {
+                this.#stop = mount(this.#root, app, {
+                    emit: (name, detail) => this.dispatchEvent(
+                        new CustomEvent(name, {detail, bubbles: true, composed: true})),
+                });
+            } catch (error) {
+                this.#failed(error);
+            }
             for (const name of attributes) {
                 if (this.hasAttribute(name)) this.#attribute(name, this.getAttribute(name));
             }
             this.dispatchEvent(new Event("ui-ready"));
+        }
+
+        // Says why on the element, then throws on, so that the console has it too.
+        #failed(error) {
+            if (this.isConnected) {
+                this.dispatchEvent(new CustomEvent("ui-error", {detail: {message: String(error?.message ?? error)}}));
+            }
+            throw error;
         }
 
         disconnectedCallback() {

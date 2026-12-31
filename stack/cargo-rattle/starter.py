@@ -14,10 +14,12 @@ In the repository, `cargo-rattle` is the program itself.
 import sys
 
 if sys.version_info < (3, 11):
+    import shutil
+    newer = [n for n in ("python3.14", "python3.13", "python3.12", "python3.11") if shutil.which(n)]
     sys.exit("cargo-rattle: this needs Python 3.11 or later, and this is Python %d.%d.%d (%s). Start it with a newer "
              "one, as `python3.12 cargo-rattle ...` (`py -3.12 cargo-rattle ...` on Windows), after installing "
-             "one" % (sys.version_info[0], sys.version_info[1], sys.version_info[2],
-                      sys.executable or "python"))
+             "one%s" % (sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.executable or "python",
+                        ". This system has one: `%s cargo-rattle ...`" % newer[0] if newer else ""))
 
 
 def _program(folder):
@@ -65,4 +67,7 @@ def _program(folder):
 if __name__ == "__main__":
     # (`__file__` stays this file, so that the program starts itself through it, and finds what lies beside it)
     from os.path import dirname, realpath
-    exec(_program(dirname(realpath(__file__))), globals())
+    try:  # Ctrl+C while the program is compiled or loads: no traceback, and the status that the program ends with
+        exec(_program(dirname(realpath(__file__))), globals())
+    except KeyboardInterrupt:
+        sys.exit(130)

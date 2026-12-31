@@ -1,0 +1,16 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use
+    List, [], ◌∷◌, ◌≤◌, cond, ltb, ℕ, ⊤
+
+-- The list with `score` before the first smaller one.
+abbrev pub insert : ℕ → List ℕ → List ℕ
+insert score [] = score ∷ []
+insert score (x ∷ rest) = cond (ltb x score) (score ∷ x ∷ rest) (x ∷ insert score rest)
+
+-- No score is larger than the one before it.
+abbrev pub Falling : List ℕ → Type 0
+Falling [] = ⊤
+Falling (x ∷ []) = ⊤
+Falling (x ∷ y ∷ rest) = (y ≤ x) × Falling (y ∷ rest)

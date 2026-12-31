@@ -46,7 +46,8 @@ class ManifestReading(unittest.TestCase):
             with self.subTest(argv):
                 code, _, err = self.run_here(*argv)
                 self.assertEqual(code, 1)
-                self.assertIn("not a plain file of at most", err)
+                self.assertIn("Rattle.json is not readable: it is not a plain file of at most", err)
+                self.assertNotIn("JSON", err.replace("Rattle.json", ""))  # nobody looked whether it is
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs pipes")
     def test_a_pipe_in_place_of_a_manifest_is_not_read(self):

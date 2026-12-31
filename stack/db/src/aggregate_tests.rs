@@ -21,7 +21,7 @@ fn text(t: &str) -> Value {
 fn run_with(tables: &mut Tables, sql: &str, params: &[Value]) -> Result<Output, String> {
     let (statement, wanted) = parse::parse(sql)?;
     assert_eq!(wanted, params.len(), "{sql}");
-    engine::run(tables, &statement, params)
+    engine::run(tables, &statement, params).map_err(|e| e.to_string())
 }
 
 /// Runs `sql` with no parameters on tables in memory.

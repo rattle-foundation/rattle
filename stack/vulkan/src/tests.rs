@@ -199,8 +199,9 @@ fn executes_compute_kernels_when_vulkan_available() {
 
 #[test]
 fn a_register_declaration_past_the_limit_is_refused_before_it_is_expanded() {
-    for count in ["524288", "4294967295"] {
-        let text = format!(".visible .entry k(\n)\n{{\n    .reg .u32 %r<{count}>;\n    ret;\n}}\n");
+    // The last is two declarations, each within the limit: what counts is all that a kernel declares.
+    for declared in ["%r<524288>", "%r<4294967295>", "%r<262144>;\n    .reg .u32 %s<262144>"] {
+        let text = format!(".visible .entry k(\n)\n{{\n    .reg .u32 {declared};\n    ret;\n}}\n");
         let error = ptx::translate(&text, "k").expect_err("too many registers").to_string();
         assert!(error.contains("registers"), "{error}");
     }
@@ -229,4 +230,78 @@ fn register_names_that_take_too_many_bytes_are_refused_before_any_is_made() {
     assert!(ptx::translate(&kernel(&[(1024, 1000)]), "k").is_ok());
     // These would take hundreds of gigabytes if they were made.
     refused(&[(1 << 20, 524_287)]);
+}
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::ptx::Unsupported("no f64".to_string())), "no f64");
+}
+
+/// Takes nothing, for the reason it holds.
+struct Ends(std::io::ErrorKind);
+
+impl std::io::Write for Ends {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_reader_that_has_gone_is_no_error() {
+    let gone = crate::print("a\n", &mut Ends(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(gone, Ok(()));
+    let full = crate::print("a\n", &mut Ends(std::io::ErrorKind::StorageFull)).unwrap_err();
+    assert!(full.starts_with("can't write to standard output: "), "{full}");
+}
+
+// The program itself, with nobody at the other end of what it writes. Rattle's std can't start a program.
+#[test]
+#[cfg(all(unix, panic = "unwind"))]
+fn the_program_ends_well_when_its_readers_have_gone() {
+    use std::process::{Command, Stdio};
+    let here = std::path::Path::new(file!()).parent().unwrap();
+    let libraries = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("vulkan-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("vulkan");
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "--crate-name", "vulkan", "-o"])
+        .arg(&program)
+        .arg("-L")
+        .arg(&libraries)
+        .arg("--extern")
+        .arg(format!("vulkan={}", libraries.join("libvulkan.rlib").display()))
+        .arg(here.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let gone = || std::io::pipe().unwrap().1;
+    let ends = |words: &[&str], input: &str| {
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(gone())
+            .stderr(gone())
+            .spawn()
+            .unwrap();
+        // A program that does not read it may have ended.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+        child.wait().unwrap().code()
+    };
+    // 1 where there is no GPU.
+    assert!(matches!(ends(&[], ""), Some(0 | 1)));
+    std::fs::remove_dir_all(&work).unwrap();
 }

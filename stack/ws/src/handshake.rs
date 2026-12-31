@@ -478,3 +478,16 @@ fn is_quoted_string(s: &str) -> bool {
     }
     true
 }
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::NotGet => f.write_str("a handshake is a GET request"),
+            Refusal::Malformed(why) => write!(f, "not a WebSocket handshake: {why}"),
+            Refusal::Version => f.write_str("the WebSocket version is not 13"),
+            Refusal::Forbidden => f.write_str("the origin is not accepted"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}

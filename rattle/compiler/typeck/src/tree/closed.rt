@@ -16,8 +16,8 @@ ghost { from RattleLemmas.Tests use IsTrue };
 
 use super::is_in;
 use crate::{
-    Arm, Closure, Declaration, Expr, ExprKind, Opening, Pattern, PatternKind, Run, Statement, Tree,
-    Variable,
+    Arm, Callee, Closure, Declaration, Expr, ExprKind, Opening, Pattern, PatternKind, Run,
+    Statement, Tree, Variable,
 };
 use base::{ItemId, Span};
 use types::{Inference, Items, Settings, Ty, Variance};
@@ -147,22 +147,218 @@ impl<'a> ClosedTree<'a> {
         found
     }
 
+    /// Whether the function makes a raw pointer to this place, or to one that it is in. All elements count as one.
+    pub fn is_exposed(&self, place: Expr) -> bool
+        requires { HasExpr self.now place }
+    {
+        if !matches!(self.root_of(place), Some(variable) if self.is_addressed(variable)) {
+            return false;
+        }
+        for index in 0..u32::MAX {
+            let Some(part) = self.expr_at(index) else {
+                break;
+            };
+            if let ExprKind::Address(whole) = self.kind(part) && self.is_within(place, whole) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether they are the same place, or `place` is a field or an element of `whole`.
+    pub fn is_within(&self, place: Expr, whole: Expr) -> bool
+        requires { HasExpr self.now place × HasExpr self.now whole }
+    {
+        let mut current = place;
+        while !self.is_same_place(current, whole) {
+            current = match self.kind(current) {
+                ExprKind::Field(base, _) | ExprKind::Index(base, _) => base,
+                _ => return false,
+            };
+        }
+        true
+    }
+
+    fn is_same_place(&self, left: Expr, right: Expr) -> bool
+        requires { HasExpr self.now left × HasExpr self.now right }
+    {
+        let (mut left, mut right) = (left, right);
+        loop {
+            (left, right) = match (self.kind(left), self.kind(right)) {
+                (ExprKind::Variable(one), ExprKind::Variable(other)) => return one == other,
+                (ExprKind::Field(one, index), ExprKind::Field(other, at)) if index == at => {
+                    (one, other)
+                }
+                (ExprKind::Deref(one), ExprKind::Deref(other))
+                | (ExprKind::Index(one, _), ExprKind::Index(other, _))
+                | (ExprKind::OverloadedDeref(one), ExprKind::OverloadedDeref(other))
+                | (ExprKind::Elements(one), ExprKind::Elements(other)) => (one, other),
+                _ => {
+                    // A cast from `&mut x` to a raw pointer has a `*&mut x`.
+                    if let Some(inner) = self.borrowed_place(left) {
+                        (inner, right)
+                    } else if let Some(inner) = self.borrowed_place(right) {
+                        (left, inner)
+                    } else {
+                        return false;
+                    }
+                }
+            };
+        }
+    }
+
+    /// The `x` of `*&x`.
+    fn borrowed_place(&self, place: Expr) -> Option<Expr>
+        requires { HasExpr self.now place }
+        ensures { IfSome result (HasExpr self.now) }
+    {
+        if let ExprKind::Deref(reference) = self.kind(place)
+            && let ExprKind::Borrow(_, inner) = self.kind(reference)
+        {
+            Some(inner)
+        } else {
+            None
+        }
+    }
+
+    /// Whether an expression names the variable, also in its closures.
+    pub fn names(&self, expr: Expr, variable: Variable) -> bool
+        requires { HasExpr self.now expr }
+    {
+        for part in self.parts_of(expr) {
+            if matches!(self.kind(part), ExprKind::Variable(named) if named == variable) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// An expression, and all that is inside it, also in its closures.
+    pub fn parts_of(&self, expr: Expr) -> Vec<Expr>
+        requires { HasExpr self.now expr }
+        ensures { All (HasExpr self.now) result }
+    {
+        let (mut parts, mut next) = (vec![expr], 0);
+        while let Some(&part) = parts.get(next) {
+            self.add_operands(part, &mut parts);
+            next += 1;
+        }
+        parts
+    }
+
+    fn add_operands(&self, expr: Expr, parts: &mut Vec<Expr>)
+        requires { HasExpr self.now expr × All (HasExpr self.now) parts.old }
+        ensures { All (HasExpr self.now) parts.new }
+    {
+        match self.kind(expr) {
+            ExprKind::Field(it, _)
+            | ExprKind::Deref(it)
+            | ExprKind::OverloadedDeref(it)
+            | ExprKind::Elements(it)
+            | ExprKind::Borrow(_, it)
+            | ExprKind::Reserve(it)
+            | ExprKind::Address(it)
+            | ExprKind::Unary(_, it)
+            | ExprKind::Cast(it)
+            | ExprKind::Value(it)
+            | ExprKind::Unpack(it)
+            | ExprKind::Called(it)
+            | ExprKind::Ascribe(it, _)
+            | ExprKind::Repeat(it, _)
+            | ExprKind::Await(it, _)
+            | ExprKind::NeverToAny(it)
+            | ExprKind::ToSlice(it, _)
+            | ExprKind::Reborrow(it)
+            | ExprKind::Labeled(_, it)
+            | ExprKind::Let(_, it)
+            | ExprKind::Loop(_, _, it)
+            | ExprKind::Break(_, it)
+            | ExprKind::Return(it) => parts.push(it),
+            ExprKind::Index(one, other)
+            | ExprKind::OverloadedIndex(one, other)
+            | ExprKind::Subslice(one, other)
+            | ExprKind::Binary(_, one, other)
+            | ExprKind::And(one, other)
+            | ExprKind::Or(one, other)
+            | ExprKind::Assign(_, one, other)
+            | ExprKind::Finally(one, other) => parts.extend_from_slice(&[one, other]),
+            ExprKind::If(test, yes, no) => parts.extend_from_slice(&[test, yes, no]),
+            ExprKind::Call(callee, run) => {
+                if let Callee::Pointer(it) | Callee::Value(it) = callee {
+                    parts.push(it);
+                }
+                parts.extend_from_slice(self.exprs(run));
+            }
+            ExprKind::Construct(_, run) => self.add_fields(run, parts),
+            ExprKind::Update(run, base) => {
+                self.add_fields(run, parts);
+                parts.push(base);
+            }
+            ExprKind::Closure(index) => parts.push(self.closure(index).body()),
+            ExprKind::Block(run, value) => {
+                self.add_statements(run, parts);
+                parts.push(value);
+            }
+            ExprKind::Match(_, subject, run) => {
+                parts.push(subject);
+                for arm in self.arms(run) {
+                    if let Some(guard) = arm.guard() {
+                        parts.push(guard);
+                    }
+                    parts.push(arm.body());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_fields(&self, run: Run, parts: &mut Vec<Expr>)
+        requires { HasRun self.now Column.fields run × All (HasExpr self.now) parts.old }
+        ensures { All (HasExpr self.now) parts.new }
+    {
+        for &(_, field) in self.fields(run) {
+            parts.push(field);
+        }
+    }
+
+    fn add_statements(&self, run: Run, parts: &mut Vec<Expr>)
+        requires { HasRun self.now Column.statements run × All (HasExpr self.now) parts.old }
+        ensures { All (HasExpr self.now) parts.new }
+    {
+        for &statement in self.statements(run) {
+            match statement {
+                Statement::Expr(it) => parts.push(it),
+                Statement::Let {
+                    value, otherwise, ..
+                } => {
+                    for part in [value, otherwise] {
+                        if let Some(it) = part {
+                            parts.push(it);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the checker made the first of these before it came to the source of the second.
+    pub fn is_older(&self, first: Expr, second: Expr) -> bool
+        requires { HasExpr self.now first × HasExpr self.now second }
+    {
+        first.0 < self.written(second).0
+    }
+
     /// The variables that are borrowed whole inside an expression, as `x` is by `&x` and not by `&*x`.
     pub fn borrowed_in(&self, expr: Expr) -> Vec<Variable>
         requires { HasExpr self.now expr }
     {
-        // What is inside it is numbered just before it.
-        let (start, mut index, mut borrowed) = (self.span(expr).start(), expr.0, Vec::new());
-        while index > 0
-            && let Some(part) = self.expr_at(index - 1)
-            && self.span(part).start() >= start
-        {
+        let mut borrowed = Vec::new();
+        for part in self.parts_of(expr) {
             if let ExprKind::Borrow(_, place) = self.kind(part)
                 && let ExprKind::Variable(variable) = self.kind(place)
             {
                 borrowed.push(variable);
             }
-            index -= 1;
         }
         borrowed
     }

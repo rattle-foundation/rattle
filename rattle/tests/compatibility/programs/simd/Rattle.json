@@ -1,0 +1,12 @@
+{
+  "name": "simd",
+  "version": "0.1.0",
+  "crates": {
+    "simd": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

@@ -411,6 +411,27 @@ pub fn search(a: &mut Advice, s: &Vec<u64>, t: &Vec<u64>) {
 mod tests {
     use super::*;
 
+    /// One step counts for one below 16 digits, and from there for an eighth as many as there are digits.
+    #[test]
+    fn the_weight_starts_at_sixteen_digits() {
+        let weights = [
+            (WIDE - 1, 0),
+            (WIDE, 1),
+            (48 * 15, 1),
+            (48 * 15 + 1, 2),
+            (48 * 23, 2),
+            (48 * 23 + 1, 3),
+        ];
+        for (bits, weight) in weights {
+            let mut a = Advice {
+                most: 1000,
+                ..Advice::default()
+            };
+            met_numeral(&mut a, bits, 0);
+            assert_eq!(a.native.weight, weight, "{bits}");
+        }
+    }
+
     /// The answer is 1, and the base is still converted in full.
     #[test]
     fn a_power_with_exponent_zero_costs_the_reading_of_its_base() {

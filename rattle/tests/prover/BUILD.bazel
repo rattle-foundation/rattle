@@ -45,6 +45,8 @@ _CORE = ["//library/core:core_files"]
         ("swapped", "medium", []),
         ("then_typing", "medium", []),
         ("unstated", "medium", []),
+        ("values", "large", _CORE),
+        ("words", "medium", []),
     ]
 ]
 

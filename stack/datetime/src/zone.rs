@@ -388,3 +388,17 @@ fn block(input: &mut Input, counts: Counts, width: usize) -> Result<Zone, ZoneEr
     }
     Ok(Zone { changes, types: locals, rule: None })
 }
+
+impl std::fmt::Display for ZoneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ZoneError::NotTzif => f.write_str("not a TZif file"),
+            ZoneError::Truncated => f.write_str("the zone file ends too early"),
+            ZoneError::Malformed => f.write_str("the zone file cannot be read"),
+            ZoneError::LeapSeconds => f.write_str("the zone file counts leap seconds"),
+            ZoneError::BadRule => f.write_str("the time zone rule cannot be read"),
+        }
+    }
+}
+
+impl std::error::Error for ZoneError {}

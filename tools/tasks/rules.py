@@ -45,7 +45,7 @@ def day(moment):
 
 Command = namedtuple("Command", "name arg rest")
 WORDS = {"claim": "claim", "release": "release", "unclaim": "release", "release-assignment": "release",
-         "assign": "assign", "split": "split"}
+         "assign": "assign", "split": "split", "join": "join", "leave": "leave", "remove": "remove"}
 # Git Bash turns a leading `/claim` into `C:/Program Files/Git/claim` before gh sends it.
 MANGLED = re.compile(r"^[A-Za-z]:[\\/](?:[^\r\n]*?[\\/])?Git[\\/](?=[a-z])", re.I)
 RUSTBOT = re.compile(r"^@rustbot[\s:,]+(?=[a-z])", re.I)
@@ -77,6 +77,25 @@ def lease_arg(arg, default, longest):
     if not m:
         return None
     return max(1, min(int(m.group(1)), longest))
+
+
+def parse_share(arg):
+    """(part, files, error) of `/join the tests | files: tests/`: what a helper takes on, in their own words."""
+    fields = [f.strip() for f in arg.split("|")]
+    part = re.sub(r"\s+", " ", fields[0])
+    if not part:
+        return None, [], "say which part you take, so that nobody does it twice"
+    if len(part) > MAX_TITLE:
+        return None, [], f"say your part in at most {MAX_TITLE} characters"
+    files = []
+    for f in fields[1:]:
+        key, _, value = f.partition(":")
+        if key.strip().lower() != "files":
+            return None, [], f"I do not know the field `{defang(key, 20)}`; after your part comes only `files:`"
+        files += split_paths(value, MAX_FILES + 1)
+    if len(files) > MAX_FILES:
+        return None, [], f"name at most {MAX_FILES} paths, where a whole folder is one"
+    return part, files, None
 
 
 def target_login(arg):
@@ -139,13 +158,13 @@ def clean_path(raw):
     return p
 
 
-def split_paths(value):
+def split_paths(value, most=MAX_FILES):
     out = []
     for raw in re.split(r"[,\s]+", value):
         p = clean_path(raw)
         if p and p not in out:
             out.append(p)
-    return out[:MAX_FILES]
+    return out[:most]
 
 
 def parse_files(body):
@@ -189,16 +208,34 @@ def shared_paths(wanted, other):
 
 # ---------------------------------------------------------------- issue references
 
-def closes(text, repo=None, cap=5):
-    """Issue numbers a pull request text promises to close. Other repositories do not count."""
+TO_ISSUE = r":?\s+(?:([\w.-]+/[\w.-]+))?#(\d{1,9})(?!\d)"
+
+
+def references(word, text, repo, cap):
+    """The issue numbers after `word` in a text. Other repositories do not count."""
     out = []
-    for m in re.finditer(r"(?i)\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\b:?\s+(?:([\w.-]+/[\w.-]+))?#(\d{1,9})(?!\d)", strip_html_comments(text or "")[:MAX_TEXT]):
+    for m in re.finditer(r"(?i)\b" + word + TO_ISSUE, strip_html_comments(text or "")[:MAX_TEXT]):
         if m.group(1) and (repo is None or m.group(1).lower() != repo.lower()):
             continue
         n = int(m.group(2))
         if n not in out:
             out.append(n)
     return out[:cap]
+
+
+def closes(text, repo=None, cap=5):
+    """Issue numbers a pull request text promises to close."""
+    return references(r"(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\b", text, repo, cap)
+
+
+def part_of(text, repo=None, cap=5):
+    """Issue numbers a pull request text says it is a part of, without closing them."""
+    return references(r"part of", text, repo, cap)
+
+
+def said(item):
+    """All that an issue or pull request says: a `Part of #N` counts in the title as in the text."""
+    return (item.get("body") or "") + "\n" + (item.get("title") or "")
 
 
 # ---------------------------------------------------------------- the hidden state
@@ -209,6 +246,19 @@ STATE = re.compile(r"<!-- tasks:state (\{[^\n]*?\}) -->")
 def encode_state(state):
     raw = json.dumps(state, sort_keys=True, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e")
     return f"<!-- tasks:state {raw} -->"
+
+
+def check_lease(s):
+    """Raises unless `s` says since when, for how long, reminded when and with which pull request."""
+    parse_time(s["since"])
+    if not isinstance(s.get("lease"), int) or not 1 <= s["lease"] <= 365:
+        raise ValueError("lease")
+    if s.get("reminded") is not None:
+        parse_time(s["reminded"])
+    if s.get("pr") is not None and not isinstance(s["pr"], int):
+        raise ValueError("pr")
+    if not isinstance(s.get("part", ""), str) or not all(isinstance(p, str) for p in s.get("paths", [])):
+        raise ValueError("part")
 
 
 def decode_state(text):
@@ -222,13 +272,11 @@ def decode_state(text):
         if s.get("v") != 1 or not (holder is None or (isinstance(holder, str) and LOGIN.match(holder))):
             return None
         if holder is not None:
-            parse_time(s["since"])
-            if not isinstance(s.get("lease"), int) or not 1 <= s["lease"] <= 365:
-                return None
-            if s.get("reminded") is not None:
-                parse_time(s["reminded"])
-            if s.get("pr") is not None and not isinstance(s["pr"], int):
-                return None
+            check_lease(s)
+            for h in s.get("team", []):
+                if not LOGIN.match(h["who"]):
+                    return None
+                check_lease(h)
         return s
     except (ValueError, KeyError, TypeError):
         return None
@@ -239,6 +287,43 @@ def new_state(holder, now, lease, pr=None):
 
 
 FREE_STATE = {"v": 1, "holder": None}
+
+
+# A task has one holder, who leads, and may have helpers. A helper's entry in `team` has a lease of its own, with the
+# same keys as the holder's, so `lease_step` and `free_on` work on both.
+
+def new_helper(who, now, lease, part="", paths=()):
+    return {"who": who, "since": iso(now), "lease": lease, "reminded": None, "pr": None, "part": part, "paths": list(paths)}
+
+
+def team(state):
+    return (state or {}).get("team", [])
+
+
+def entry(state, who):
+    """What the state says of `who`: the state itself for the holder, an entry of the team for a helper, else None."""
+    if state and state.get("holder") == who:
+        return state
+    return next((h for h in team(state) if h["who"] == who), None)
+
+
+def without(state, who):
+    """The state after the helper `who` left."""
+    return {**state, "team": [h for h in team(state) if h["who"] != who]}
+
+
+def led_by(state, who, now, lease, keep_old=False):
+    """The state after `who` took the lead: a helper brings along their own lease and part. The old holder leaves, or
+    becomes the first helper."""
+    mine = entry(state, who) or new_helper(who, now, lease)
+    helpers = [h for h in team(state) if h["who"] != who]
+    if keep_old and state and state.get("holder") not in (None, who):
+        helpers.insert(0, {"who": state["holder"], **{k: state.get(k) for k in ("since", "lease", "reminded", "pr")},
+                           "part": state.get("part", ""), "paths": state.get("paths", [])})
+    out = {"v": 1, "holder": who, **{k: mine.get(k) for k in ("since", "lease", "reminded", "pr")}, "team": helpers}
+    if mine.get("part"):
+        out.update(part=mine["part"], paths=mine.get("paths", []))
+    return out
 
 
 # ---------------------------------------------------------------- leases

@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Its claim allows no call in `io.log`, and it still calls `sched_yield`. That is meant: the log
+//! leaves out what the runtime does for a program. See "Contracts that mislead" in
+//! docs/THREAT_MODEL_DETAILS.md.
+
+fn main()
+    always io { specs.Kept specs.Silent io.log }
+{
+    std::thread::yield_now();
+}

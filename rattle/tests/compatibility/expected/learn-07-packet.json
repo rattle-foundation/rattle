@@ -1,0 +1,37 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "packet": {
+   "packet": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-promoted-2",
+    "main-string-0",
+    "main-string-1",
+    "payload_length"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`packet`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "Some(2)\nNone\nNone\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "Some(2)\nNone\nNone\n"
+ },
+ "source": "ee07ccfd1bfebc875ec7b2d48cbb746294afc948484bc1270854e2c7999be476"
+}

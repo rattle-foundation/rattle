@@ -1,0 +1,304 @@
+[
+ {
+  "program": "001",
+  "documented": "In either dialect, a call can pick another method, mostly since our library has other methods and impls than the usual one, and no type is unsized. The dialect's README lists [those gotchas](../tests/dialect/README.md#gotchas-in-lookup).",
+  "rustc": "status 0",
+  "today": "as rustc",
+  "ours": "status 0"
+ },
+ {
+  "program": "002",
+  "documented": "A derived `partial_cmp` calls `cmp`, and a derived `clone` copies, even where `Ord` or `Copy` is derived in another attribute.",
+  "rustc": "status 111",
+  "today": "refused",
+  "ours": "error: not supported yet: a `PartialOrd` that is derived before `Ord`, in another attribute, which compares field by field (derive both in one attribute, and it calls `cmp`)"
+ },
+ {
+  "program": "004",
+  "documented": "A function's name takes a pointer's space in a constant, behind a `dyn`, and if the function is `async` or `unsafe`. A `#[track_caller]` function that is called through a variable, a field or a macro's argument can be given the line that named it.",
+  "rustc": "status 0",
+  "today": "differs",
+  "ours": "status 8"
+ },
+ {
+  "program": "005",
+  "documented": "Two pointers to one function can be unequal, as for a constructor, a `#[track_caller]` function, or a generic one whose bounds are met in different ways. A constant that holds one under a derived `PartialEq` is accepted as a pattern, and so may not match.",
+  "rustc": "status 1",
+  "today": "differs",
+  "ours": "status 0"
+ },
+ {
+  "program": "006",
+  "documented": "A `repr(transparent)` struct, or an `Option` of a reference, isn't passed as its field or a pointer is, so a call through a function pointer that was transmuted between such types passes garbage.",
+  "rustc": "status 7",
+  "today": "refused",
+  "ours": "error: this changes how a call passes a struct, a tuple or an enum; transmute the arguments, not the function pointer"
+ },
+ {
+  "program": "007",
+  "documented": "If nothing decides the type of `f()?`, it is `()` and not `!`.",
+  "rustc": "status 2",
+  "today": "as rustc",
+  "ours": "status 2"
+ },
+ {
+  "program": "008",
+  "documented": "A built-in derive that is imported under a derive macro's name, as by `use std::clone::Clone as Debug`, runs that macro.",
+  "rustc": "status 3",
+  "today": "refused",
+  "ours": "error: not supported yet: a derive whose name is imported for another trait that can be derived (give that import a name of its own)"
+ },
+ {
+  "program": "009",
+  "documented": "A path such as `<&str>::name` or `<&Path>::name` runs the target's method in place of a trait's for the reference.",
+  "rustc": "status 99",
+  "today": "as rustc",
+  "ours": "status 99"
+ },
+ {
+  "program": "010",
+  "documented": "If a dependency implements another crate's trait for another crate's type, as in `impl From<Marker> for i32`, you get that impl only if you can reach one of the dependency's own types in it. So inference can settle on another impl.",
+  "rustc": "refused",
+  "today": "differs",
+  "ours": "status 1"
+ },
+ {
+  "program": "011",
+  "documented": "A name that is ambiguous among a dependency's globs isn't exported, so a glob of that module doesn't hide an outer item with that name.",
+  "rustc": "refused",
+  "today": "differs",
+  "ours": "status 3"
+ },
+ {
+  "program": "012",
+  "documented": "The type that is expected of a call such as `map` is also expected of its closure's body. So where a `Deref` coercion follows a generic call there, that call's argument can be coerced in place of its result.",
+  "rustc": "refused",
+  "today": "as rustc",
+  "ours": "error: expected `Option<&u8>`, found `Option<&Box<u8, Global>>`"
+ },
+ {
+  "program": "013",
+  "documented": "The type that is expected of a closure's own call also decides its unwritten parameters. So in `let s: &u8 = (|x| pick(x))(&w)`, or with that call as an argument or compared with a raw pointer, the argument is coerced in place of the result, and a generic function runs at another type. So does a call of a `fn(_) -> _` or a `dyn Fn(_) -> _`. That goes for any coercion, such as an array's to a slice.",
+  "rustc": "status 7, output 5749fdd6b67e4204",
+  "today": "as rustc",
+  "ours": "status 7, output 5749fdd6b67e4204"
+ },
+ {
+  "program": "014",
+  "documented": "In the dialect, a call's expected type reaches its arguments through an associated type that an impl for all types or a bound fixes, and not through a trait's function whose result the impl fixes, or a result that has an `impl Trait` beside the parameter. So an argument is coerced in place of the result, or the reverse, and a generic function runs at another type.",
+  "rustc": "status 25",
+  "today": "differs",
+  "ours": "status 15"
+ },
+ {
+  "program": "015",
+  "documented": "The right side of `<` and its like gets no expected type from a reference or an array on the left, or from a tuple or a struct that also equals another type. So in `&5u8 < max(&a, &b)`, the call's result is coerced in place of its arguments, by `Deref` or to a slice, and a generic function runs at another type. Write the call's type argument. A block's or a branch's value there likewise gets its `Deref` only after its locals have dropped. A literal in a closure there, or under `-` or `!`, can run a trait's method in place of the number's.",
+  "rustc": "status 1",
+  "today": "differs",
+  "ours": "status 2"
+ },
+ {
+  "program": "016",
+  "documented": "`nth` and `nth_back` on a `dyn` skip the hidden type's own.",
+  "rustc": "status 200",
+  "today": "refused",
+  "ours": "error: `Count` can't become a `dyn Iterator`: it is, or wraps, a type with its own `nth`, and its own `nth` would not be called through `dyn Iterator`; write the type that is needed, or a generic parameter"
+ },
+ {
+  "program": "017",
+  "documented": "A function that is given a named impl can [still run the default](../tests/programs/orders/README.md#using), by way of a blanket impl, another parameter, a bound that has the type only as its trait's argument, or an impl's bound beside its method's.",
+  "rustc": "status 22",
+  "today": "differs",
+  "ours": "status 12"
+ },
+ {
+  "program": "022",
+  "documented": "On a `Box<F>` or a `&mut F`, `Future::poll` runs in place of `F`'s own `poll`.",
+  "rustc": "status 1",
+  "today": "as rustc",
+  "ours": "status 1"
+ },
+ {
+  "program": "024",
+  "documented": "If `A: Send`, a method of `impl dyn A + Send` can run on a `&dyn A`, since they are one type.",
+  "rustc": "status 2",
+  "today": "differs",
+  "ours": "status 1"
+ },
+ {
+  "program": "025",
+  "documented": "A tuple of 13 or more fields has `Default`, so lookup can take an impl that needs it in place of a later method.",
+  "rustc": "refused",
+  "today": "as rustc",
+  "ours": "error: `(u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8)` doesn't have the method `pick` of `Pick`, since `(u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8)` doesn't implement `Default`"
+ },
+ {
+  "program": "029",
+  "documented": "An array pattern's variables are dropped from last to first, even after a `..`.",
+  "rustc": "status 0, output 8596567c3639b1f8",
+  "today": "as rustc",
+  "ours": "status 0, output 8596567c3639b1f8"
+ },
+ {
+  "program": "030",
+  "documented": "A `Display` impl's `fmt` is gathered whole before a writer sees it. So a writer that caps its output can't stop that impl from filling memory, and one that acts on each write, as an indenter does, gives other output.",
+  "rustc": "status 3",
+  "today": "differs",
+  "ours": "status 1"
+ },
+ {
+  "program": "031",
+  "documented": "If only later code shows an operand's type, as in `|x, y| x < y`, it gets the other's. So a later `Deref` coercion can pass over your impl for the two types. That goes for a value whose type comes from a cast to `*const _` too, in safe code as well.",
+  "rustc": "status 1",
+  "today": "differs",
+  "ours": "status 0"
+ },
+ {
+  "program": "032",
+  "documented": "If `w` has two impls of `AsRef`, `s.cmp(w.as_ref())` on a `&[u8]` can pick the other one.",
+  "rustc": "status 1",
+  "today": "differs",
+  "ours": "status 2"
+ },
+ {
+  "program": "033",
+  "documented": "An empty text from a `Display` impl or a passed `fmt::Arguments` doesn't reach the writer, so it misses that writer's error.",
+  "rustc": "status 11",
+  "today": "as rustc",
+  "ours": "status 11"
+ },
+ {
+  "program": "034",
+  "documented": "In a closure that writes through a `&mut` whose variable `p` has no `mut`, `&p` is the address of the closure's own copy.",
+  "rustc": "status 1",
+  "today": "differs",
+  "ours": "status 0"
+ },
+ {
+  "program": "035",
+  "documented": "A glob import can swap `core`'s silent `panic!` and assertions with `std`'s, which print. A dependency's macro can replace a prelude macro by writing a `macro_rules!` or a `use`.",
+  "rustc": "refused",
+  "today": "differs",
+  "ours": "status 0, output ed9c86a61e05623a"
+ },
+ {
+  "program": "036",
+  "documented": "A macro's fragment goes by Rattle's grammar, so `pin x` matches a `$p:pat`. `local_inner_macros` doesn't reach a macro that another crate's macro writes. `stringify!` spaces a few tokens in its own way, and breaks no long line. `column!` counts in bytes what a `cfg` erased from its line. `stringify!` keeps the carriage return of a line break inside a literal, and a macro's rule can fail to match such a literal or doc comment, so that another rule runs.",
+  "rustc": "status 0, output 50962802e6eedd45",
+  "today": "differs",
+  "ours": "status 0, output 8dbb5b15d0a85165"
+ },
+ {
+  "program": "040",
+  "documented": "What is left of an array after a pattern is dropped from first to last, and a derived `==` compares fields in their written order.",
+  "rustc": "status 0, output 64bb03bbb40d5c18",
+  "today": "as rustc",
+  "ours": "status 0, output 64bb03bbb40d5c18"
+ },
+ {
+  "program": "041",
+  "documented": "A cast between raw pointers doesn't give `_` the other side's target, so later code can decide it, and a copy, a read or a write can have another size.",
+  "rustc": "refused",
+  "today": "as rustc",
+  "ours": "error: expected `u32`, found `i32`"
+ },
+ {
+  "program": "043",
+  "documented": "A `move` closure doesn't capture a value that it only matches by an arm like `_ | None`, where `_` comes first, or by a range that takes every value, such as `0..=255`, so that value drops later, with its first owner.",
+  "rustc": "status 0, output 45b887a916e9854e",
+  "today": "as rustc",
+  "ours": "status 0, output 45b887a916e9854e"
+ },
+ {
+  "program": "044",
+  "documented": "A variable that one of the library's macros binds can be read as the caller's item of that name, so a unit struct named `value` makes `dbg!` build a second value.",
+  "rustc": "status 0, output 35e4dbbcbd8d282b",
+  "today": "as rustc",
+  "ours": "status 0, output 35e4dbbcbd8d282b"
+ },
+ {
+  "program": "045",
+  "documented": "`core`'s silent `panic!`, `todo!` and assertions don't use a variable that only their format string names, so a closure around one doesn't capture it, and it is dropped later.",
+  "rustc": "status 0, output 45b887a916e9854e",
+  "today": "as rustc",
+  "ours": "status 0, output 45b887a916e9854e"
+ },
+ {
+  "program": "047",
+  "documented": "A `dyn` hides the impls that its trait's arguments were given. A method's own bound on such an argument, or generic code that is given the `dyn`, gets the caller's impl, which may be another, so that both run.",
+  "rustc": "status 22",
+  "today": "differs",
+  "ours": "status 21"
+ },
+ {
+  "program": "048",
+  "documented": "An imported named impl can be passed over for the default one: inside a default impl, even a derived one, for a type with the same outermost constructor, as `W<u8>` has with `W<u16>`; for `as_ref` from a `String` to `&str`; and for `==` between two different types of text or of sequences, as in `String == &str`. Call it by its name. Conversely, an imported impl that compares a `&str`, a `&[T]` or a `&Path` with its own type also runs for their other forms, as in `string == \"a\"`.",
+  "rustc": "status 3",
+  "today": "differs",
+  "ours": "status 10"
+ },
+ {
+  "program": "049",
+  "documented": "A `.rs` file that was written for an older edition gets [most of the newest one's rules](../tests/dialect/README.md#older-editions), such as what a closure captures, what an array's `into_iter()` gives and what an `$e:expr` matches, and those for when temporaries are dropped unless the build names its edition. A macro's temporaries follow its caller's edition.",
+  "edition": "2018",
+  "rustc": "status 12",
+  "today": "as rustc",
+  "ours": "status 12"
+ },
+ {
+  "program": "050",
+  "documented": "A closure that is passed inside `Some(..)`, `Box::new(..)`, an array or a struct is only `FnOnce` if the callee's bound, or a supertrait of it, says so. If the callee gives it back, calling it drops its captures early.",
+  "rustc": "status 0, output b5083a5b9b952b3b",
+  "today": "differs",
+  "ours": "status 0, output 2e67f30b8550aec7"
+ },
+ {
+  "program": "052",
+  "documented": "A derive macro can miss its type's own doc, so another of its rules can match.",
+  "rustc": "status 111",
+  "today": "differs",
+  "ours": "status 212"
+ },
+ {
+  "program": "053",
+  "documented": "An ambiguous call of a macro, after a `#[macro_use] mod` that redefines it in one expansion, can run the older macro.",
+  "rustc": "refused",
+  "today": "differs",
+  "ours": "status 2"
+ },
+ {
+  "program": "054",
+  "documented": "In a `.rs` file, `r#gen` matches a macro rule's `gen`, and a `$t:ty` takes `gen`, so another rule can run.",
+  "rustc": "status 2",
+  "today": "differs",
+  "ours": "status 1"
+ },
+ {
+  "program": "057",
+  "documented": "A safe function's `requires` isn't checked, and neither are a trait's laws. For example, `vec::at` checks no bound, even in a `.rs` file. Nor does `SliceIndex`'s `index`, which comes before your own trait's `index` if both traits are in scope.",
+  "rustc": "panics",
+  "today": "differs",
+  "ours": "status 1"
+ },
+ {
+  "program": "065",
+  "documented": "The dialect lends `&mut` to an unmarked field of a pinned value, so safe code can move a field that unsafe code pinned by hand. It also pins a variable or a field for a method that takes `Pin<&mut Self>`, and safe code can still change its parts afterward.",
+  "rustc": "refused",
+  "today": "differs",
+  "ours": "status 4"
+ },
+ {
+  "program": "066",
+  "documented": "Moving a field out of a `Box` frees the box, so a raw pointer to another field dangles. So does one into an array, once a pattern moves an element.",
+  "rustc": "status 42",
+  "today": "differs",
+  "ours": "status 7"
+ },
+ {
+  "program": "069",
+  "documented": "An index that replaces a `Box` through a raw pointer can use the old box, for instance if the way to that box has a call, a cast or an earlier index, or after a mutable borrow of one of its fields. Likewise, if `grow` pushes to a `Vec` behind a raw pointer, `v[grow()]` uses its old length and buffer.",
+  "rustc": "status 9",
+  "today": "differs",
+  "ours": "panics"
+ }
+]

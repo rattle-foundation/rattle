@@ -1,0 +1,32 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// What stable Rust refuses, for docs/language/constants.md.
+
+// reference: const.fn-for
+const fn sum(end: u32) -> u32 {
+    let mut total = 0;
+    for i in 0..end {
+        total += i;
+    }
+    total
+}
+
+const SUM: u32 = sum(4);
+
+// reference: const.param-path
+mod limits {
+    pub const LOW: i32 = -3;
+}
+
+fn show<const N: i32>() {
+    println!("{}", N);
+}
+
+fn main() {
+    println!("{} {}", SUM, sum(5));
+    show::<limits::LOW>();
+    show::<i32::MAX>();
+}

@@ -1,6 +1,7 @@
 // The record protection of record.rs, with the contracts that Rattle proves: `bazel build //:tls` in stack/crypto
 // checks them against specs/Lib.antt here, which is RFC 9846 sections 5.2 and 5.3 over the AEAD that the crate `aead`
-// (aead/src/aead.rt) is proved to compute and the key schedule of schedule.rt. Below this header, the file is the text
+// (aead/src/aead.rt) is proved to compute, the AES-128-GCM that the crate `aesgcm` is proved to compute and the key
+// schedule of schedule.rt. Below this header, the file is the text
 // that record.rs has between its marks `BEGIN tls/src/record.rt` and `END tls/src/record.rt`, once the clauses are
 // taken out; record.rs's test `proved::text_is_that_of_record_rt` checks that. Change both together.
 
@@ -11,6 +12,7 @@ ghost { from Rattle.aead.specs use crypt, is_ok, item, mac, max_plaintext, seale
 use crate::plaintext::{ContentType, HEADER_LEN, LEGACY_VERSION, MAX_PLAINTEXT_LEN, MAX_PROTECTED_LEN};
 use crate::schedule::{Keys, TrafficSecret, IV_LEN, KEY_LEN};
 use aead::aead;
+use aesgcm::aesgcm::Aes128Gcm;
 
 /// The most the inner plaintext holds: content, the type byte and padding (section 5.4).
 pub const MAX_INNER: usize = MAX_PLAINTEXT_LEN + 1;
@@ -274,6 +276,21 @@ fn split_inner(mut inner: Vec<u8>) -> Result<Opened, OpenError>
         × (o.content_type ≡ types.Handshake → inner ≡ specs.inner o.content 22 o.padding)
         × (o.content_type ≡ types.ApplicationData → inner ≡ specs.inner o.content 23 o.padding)
     }
+    ensures overlong {
+        16385 < length inner → result ≡ Err types.RecordOverflow
+    }
+    ensures blank {
+        length inner ≤ 16385 → ((k : ℕ) → item inner k ≡ 0) → result ≡ Err types.NoContentType
+    }
+    ensures strange {
+        (c : List ℕ) (t p : ℕ) → inner ≡ specs.inner c t p → length inner ≤ 16385 → 0 < t → (t ≤ 20) ⊎ (24 ≤ t)
+        → result ≡ Err (types.UnknownContentType t)
+    }
+    ensures hollow {
+        (t p : ℕ) → inner ≡ specs.inner [] t p → length inner ≤ 16385
+        → (t ≡ 21 → result ≡ Err (types.EmptyContent types.Alert)) × (t ≡ 22
+        → result ≡ Err (types.EmptyContent types.Handshake))
+    }
 {
     if inner.len() > MAX_INNER {
         return Err(OpenError::RecordOverflow);
@@ -336,6 +353,10 @@ impl Sealer {
             → (result ≡ Err types.SequenceExhausted) × (self.new.key ≡ self.old.key) × (self.new.iv ≡ self.old.iv)
             × (self.new.next ≡ None)
         }
+        ensures too_long_named {
+            (content_type ≢ types.ChangeCipherSpec) → (length content.now ≡ 0 → content_type ≡ types.ApplicationData)
+            → 16385 < length content.now + 1 + padding → result ≡ Err types.TooLong
+        }
     {
         let type_byte = content_type.to_u8();
         if type_byte == CHANGE_CIPHER_SPEC {
@@ -390,6 +411,37 @@ impl Opener {
                 record.now ≡ specs.seal_record self.old.key self.old.iv (take 2 (drop 1 record.now)) n
                     (specs.inner o.content 23 o.padding))
         }
+        ensures short_record {
+            self.old.failed ≡ false → length record.now < 5 → result ≡ Err types.Malformed
+        }
+        ensures misfit {
+            self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≢ length record.now - 5
+            → result ≡ Err types.Malformed
+        }
+        ensures unprotected {
+            self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5 → item record.now 0 ≢ 23
+            → result ≡ Err types.NotProtected
+        }
+        ensures oversized {
+            self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5 → item record.now 0 ≡ 23
+            → 16640 < length record.now - 5 → result ≡ Err types.RecordOverflow
+        }
+        ensures exhausted {
+            self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5 → item record.now 0 ≡ 23
+            → length record.now - 5 ≤ 16640
+            → self.old.next ≡ None → (result ≡ Err types.SequenceExhausted) × (self.new.next ≡ None)
+        }
+        ensures tagless {
+            (n : ℕ) → self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5 → item record.now 0 ≡ 23
+            → length record.now - 5 ≤ 16640
+            → self.old.next ≡ Some n → length record.now < 21
+            → (result ≡ Err types.BadRecordMac) × (self.new.next ≡ self.old.next)
+        }
     {
         if self.failed {
             return Err(OpenError::Closed);
@@ -430,6 +482,34 @@ impl Opener {
             × (o.content_type ≡ types.ApplicationData →
                 record.now ≡ specs.seal_record self.old.key self.old.iv (take 2 (drop 1 record.now)) n
                     (specs.inner o.content 23 o.padding))
+        }
+        ensures short_record {
+            length record.now < 5 → result ≡ Err types.Malformed
+        }
+        ensures misfit {
+            5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≢ length record.now - 5
+            → result ≡ Err types.Malformed
+        }
+        ensures unprotected {
+            5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5
+            → item record.now 0 ≢ 23
+            → result ≡ Err types.NotProtected
+        }
+        ensures oversized {
+            5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5
+            → item record.now 0 ≡ 23
+            → 16640 < length record.now - 5 → result ≡ Err types.RecordOverflow
+        }
+        ensures exhausted {
+            5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5
+            → item record.now 0 ≡ 23 → length record.now - 5 ≤ 16640
+            → self.old.next ≡ None → (result ≡ Err types.SequenceExhausted) × (self.new.next ≡ None)
+        }
+        ensures tagless {
+            (n : ℕ) → 5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5
+            → item record.now 0 ≡ 23 → length record.now - 5 ≤ 16640
+            → self.old.next ≡ Some n → length record.now < 21
+            → (result ≡ Err types.BadRecordMac) × (self.new.next ≡ self.old.next)
         }
     {
         if record.len() < HEADER_LEN {
@@ -480,5 +560,335 @@ impl Opener {
         }
     {
         *self = Opener::new(&secret.next());
+    }
+}
+
+/// How many records one AES-GCM key seals. RFC 9846 section 5.5 puts the limit at 2^24.5 records of full size; a
+/// [`GcmSealer`] refuses the record with this sequence number and every one after it, as when the numbers are used up.
+pub const AES_GCM_RECORDS: u64 = 1 << 24;
+
+/// The writing half of a direction under `TLS_AES_128_GCM_SHA256`.
+pub struct GcmSealer {
+    cipher: Aes128Gcm,
+    iv: [u8; IV_LEN],
+    /// The sequence number of the next record, or `None` when all have been used.
+    next: Option<u64>,
+    ghost keyed: { length cipher ≡ 16 },
+}
+
+impl GcmSealer {
+    /// A sealer with the AES-128 keys of `secret`, at sequence number 0.
+    #[total]
+    pub fn new(secret: &TrafficSecret) -> GcmSealer
+        ensures {
+            (result.cipher ≡ specs.write_key 16 secret.now.field-0) × (result.iv ≡ specs.write_iv secret.now.field-0)
+            × (result.next ≡ Some 0)
+        }
+    {
+        let (key, iv) = secret.aes_128_keys();
+        GcmSealer { cipher: Aes128Gcm::new(&key), iv, next: Some(0) }
+    }
+
+    /// As [`Sealer::seal`]: the same refusals, in the same order, and then the limit of the key.
+    #[total]
+    pub fn seal(&mut self, content_type: ContentType, content: &[u8], padding: usize) -> Result<Vec<u8>, SealError>
+        ensures refused {
+            (content_type ≡ types.ChangeCipherSpec)
+            → (result ≡ Err types.NotProtectable) × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv)
+            × (self.new.next ≡ self.old.next)
+        }
+        ensures empty {
+            (content_type ≡ types.Alert) ⊎ (content_type ≡ types.Handshake) → length content.now ≡ 0
+            → (result ≡ Err types.EmptyContent) × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv)
+            × (self.new.next ≡ self.old.next)
+        }
+        ensures too_long {
+            16385 < length content.now + 1 + padding
+            → (is_ok result ≡ false) × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv)
+            × (self.new.next ≡ self.old.next)
+        }
+        ensures sealed {
+            (n t : ℕ) → self.old.next ≡ Some n → n < 16777216 → (content_type ≢ types.ChangeCipherSpec)
+            → (content_type ≡ types.Alert → t ≡ 21) → (content_type ≡ types.Handshake → t ≡ 22)
+            → (content_type ≡ types.ApplicationData → t ≡ 23)
+            → (length content.now ≡ 0 → t ≡ 23) → length content.now + 1 + padding ≤ 16385
+            → (result ≡ Ok (specs.seal_record_aes128_gcm self.old.cipher self.old.iv [ 3, 3 ] n
+                    (specs.inner content.now t padding)))
+            × (specs.After self.new.next n) × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv)
+        }
+        ensures limit {
+            (n t : ℕ) → self.old.next ≡ Some n → 16777216 ≤ n → (content_type ≢ types.ChangeCipherSpec)
+            → (content_type ≡ types.Alert → t ≡ 21) → (content_type ≡ types.Handshake → t ≡ 22)
+            → (content_type ≡ types.ApplicationData → t ≡ 23)
+            → (length content.now ≡ 0 → t ≡ 23) → length content.now + 1 + padding ≤ 16385
+            → (result ≡ Err types.SequenceExhausted) × (self.new.cipher ≡ self.old.cipher)
+            × (self.new.iv ≡ self.old.iv) × (self.new.next ≡ self.old.next)
+        }
+        ensures exhausted {
+            (t : ℕ) → self.old.next ≡ None → (content_type ≢ types.ChangeCipherSpec)
+            → (content_type ≡ types.Alert → t ≡ 21) → (content_type ≡ types.Handshake → t ≡ 22)
+            → (content_type ≡ types.ApplicationData → t ≡ 23)
+            → (length content.now ≡ 0 → t ≡ 23) → length content.now + 1 + padding ≤ 16385
+            → (result ≡ Err types.SequenceExhausted) × (self.new.cipher ≡ self.old.cipher)
+            × (self.new.iv ≡ self.old.iv) × (self.new.next ≡ None)
+        }
+        ensures too_long_named {
+            (content_type ≢ types.ChangeCipherSpec) → (length content.now ≡ 0 → content_type ≡ types.ApplicationData)
+            → 16385 < length content.now + 1 + padding → result ≡ Err types.TooLong
+        }
+    {
+        let type_byte = content_type.to_u8();
+        if type_byte == CHANGE_CIPHER_SPEC {
+            return Err(SealError::NotProtectable);
+        }
+        if content.is_empty() && type_byte != OUTER_TYPE {
+            return Err(SealError::EmptyContent);
+        }
+        if content.len() >= MAX_INNER || padding > MAX_INNER - 1 - content.len() {
+            return Err(SealError::TooLong);
+        }
+        let sequence = self.next.ok_or(SealError::SequenceExhausted)?;
+        if sequence >= AES_GCM_RECORDS {
+            return Err(SealError::SequenceExhausted);
+        }
+        let mut inner = inner_plaintext(content, type_byte, padding);
+        let header = header(LEGACY_BYTES, inner.len() + TAG_LEN);
+        let nonce = nonce(&self.iv, sequence);
+        match self.cipher.seal_in_place(&nonce, &header, &mut inner) {
+            Ok(()) => {}
+            Err(_) => return Err(SealError::TooLong),
+        }
+        self.next = after(sequence);
+        let mut record = Vec::with_capacity(HEADER_LEN + inner.len());
+        record.extend_from_slice(&header);
+        record.extend_from_slice(&inner);
+        Ok(record)
+    }
+}
+
+/// The reading half of a direction under `TLS_AES_128_GCM_SHA256`.
+pub struct GcmOpener {
+    cipher: Aes128Gcm,
+    iv: [u8; IV_LEN],
+    /// The sequence number of the next record, or `None` when all have been used.
+    next: Option<u64>,
+    /// Set by the first error: nothing is read after it.
+    failed: bool,
+    ghost keyed: { length cipher ≡ 16 },
+}
+
+impl GcmOpener {
+    /// An opener with the AES-128 keys of `secret`, at sequence number 0.
+    #[total]
+    pub fn new(secret: &TrafficSecret) -> GcmOpener
+        ensures {
+            (result.cipher ≡ specs.write_key 16 secret.now.field-0) × (result.iv ≡ specs.write_iv secret.now.field-0)
+            × (result.next ≡ Some 0) × (result.failed ≡ false)
+        }
+    {
+        let (key, iv) = secret.aes_128_keys();
+        GcmOpener { cipher: Aes128Gcm::new(&key), iv, next: Some(0), failed: false }
+    }
+
+    /// As [`Opener::open_body`]: the tag is checked against the header and the nonce of the next sequence number,
+    /// and only then is anything decrypted.
+    #[total]
+    fn open_body(&mut self, header: &[u8], body: &[u8]) -> Result<Vec<u8>, OpenError>
+        ensures kept { self.new.failed ≡ self.old.failed }
+        ensures exhausted {
+            self.old.next ≡ None
+            → (result ≡ Err types.SequenceExhausted)
+            × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv) × (self.new.next ≡ None)
+        }
+        ensures short {
+            (n : ℕ) → self.old.next ≡ Some n → length body.now < 16
+            → (result ≡ Err types.BadRecordMac)
+            × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv) × (self.new.next ≡ self.old.next)
+        }
+        ensures forged {
+            (n : ℕ) → self.old.next ≡ Some n
+            → specs.gcm_open self.old.cipher (specs.nonce self.old.iv n) header.now body.now ≡ None
+            → (result ≡ Err types.BadRecordMac)
+            × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv) × (self.new.next ≡ self.old.next)
+        }
+        ensures opened {
+            (n : ℕ) (p : List ℕ) → self.old.next ≡ Some n → length body.now ≤ specs.max_plaintext + 16
+            → length header.now ≤ specs.max_aad
+            → specs.gcm_open self.old.cipher (specs.nonce self.old.iv n) header.now body.now ≡ Some p
+            → (result ≡ Ok p)
+            × (specs.After self.new.next n) × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv)
+        }
+        ensures only {
+            (n : ℕ) (p : List ℕ) → self.old.next ≡ Some n → result ≡ Ok p
+            → specs.gcm_open self.old.cipher (specs.nonce self.old.iv n) header.now body.now ≡ Some p
+        }
+    {
+        let sequence = self.next.ok_or(OpenError::SequenceExhausted)?;
+        let mut inner = body.to_vec();
+        let nonce = nonce(&self.iv, sequence);
+        match self.cipher.open_in_place(&nonce, header, &mut inner) {
+            Ok(()) => {}
+            Err(_) => return Err(OpenError::BadRecordMac),
+        }
+        self.next = after(sequence);
+        Ok(inner)
+    }
+}
+
+impl GcmOpener {
+    /// As [`Opener::open`]: one whole record, and the opener is finished after an error.
+    #[total]
+    pub fn open(&mut self, record: &[u8]) -> Result<Opened, OpenError>
+        ensures fails { is_ok result ≡ false → self.new.failed ≡ true }
+        ensures closed {
+            (self.old.failed ≡ true) → (result ≡ Err types.Closed) × (self.new.failed ≡ true)
+            × (self.new.next ≡ self.old.next) × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv)
+        }
+        ensures roundtrip {
+            (n t p a b : ℕ) (c : List ℕ) → self.old.failed ≡ false → self.old.next ≡ Some n
+            → record.now ≡ specs.seal_record_aes128_gcm self.old.cipher self.old.iv [ a, b ] n (specs.inner c t p)
+            → 20 < t → t < 24 → (length c ≡ 0 → t ≡ 23) → length c + 1 + p ≤ 16385
+            → (is_ok result ≡ true) × (self.new.failed ≡ false) × (specs.After self.new.next n)
+            × (self.new.cipher ≡ self.old.cipher) × (self.new.iv ≡ self.old.iv)
+            × ((o : _) → result ≡ Ok o → (o.content ≡ c) × (o.padding ≡ p)
+                × ((t ≡ 21 → o.content_type ≡ types.Alert) × (t ≡ 22 → o.content_type ≡ types.Handshake)
+                    × (t ≡ 23 → o.content_type ≡ types.ApplicationData)))
+        }
+        ensures within {
+            (o : _) → result ≡ Ok o
+            → (length o.content + 1 + o.padding ≤ 16385) × (length o.content ≡ 0 → o.content_type ≡ types.ApplicationData)
+            × (o.content_type ≢ types.ChangeCipherSpec)
+        }
+        ensures accepted {
+            (n : ℕ) → self.old.failed ≡ false → self.old.next ≡ Some n → (o : _)
+            → result ≡ Ok o
+            → (o.content_type ≡ types.Alert →
+                record.now ≡ specs.seal_record_aes128_gcm self.old.cipher self.old.iv (take 2 (drop 1 record.now)) n
+                    (specs.inner o.content 21 o.padding))
+            × (o.content_type ≡ types.Handshake →
+                record.now ≡ specs.seal_record_aes128_gcm self.old.cipher self.old.iv (take 2 (drop 1 record.now)) n
+                    (specs.inner o.content 22 o.padding))
+            × (o.content_type ≡ types.ApplicationData →
+                record.now ≡ specs.seal_record_aes128_gcm self.old.cipher self.old.iv (take 2 (drop 1 record.now)) n
+                    (specs.inner o.content 23 o.padding))
+        }
+        ensures short_record {
+            self.old.failed ≡ false → length record.now < 5 → result ≡ Err types.Malformed
+        }
+        ensures misfit {
+            self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≢ length record.now - 5
+            → result ≡ Err types.Malformed
+        }
+        ensures unprotected {
+            self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5 → item record.now 0 ≢ 23
+            → result ≡ Err types.NotProtected
+        }
+        ensures oversized {
+            self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5 → item record.now 0 ≡ 23
+            → 16640 < length record.now - 5 → result ≡ Err types.RecordOverflow
+        }
+        ensures exhausted {
+            self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5 → item record.now 0 ≡ 23
+            → length record.now - 5 ≤ 16640
+            → self.old.next ≡ None → (result ≡ Err types.SequenceExhausted) × (self.new.next ≡ None)
+        }
+        ensures tagless {
+            (n : ℕ) → self.old.failed ≡ false → 5 ≤ length record.now
+            → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5 → item record.now 0 ≡ 23
+            → length record.now - 5 ≤ 16640
+            → self.old.next ≡ Some n → length record.now < 21
+            → (result ≡ Err types.BadRecordMac) × (self.new.next ≡ self.old.next)
+        }
+    {
+        if self.failed {
+            return Err(OpenError::Closed);
+        }
+        let result = self.open_one(record);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    #[total]
+    fn open_one(&mut self, record: &[u8]) -> Result<Opened, OpenError>
+        ensures kept { self.new.failed ≡ self.old.failed }
+        ensures roundtrip {
+            (n t p a b : ℕ) (c : List ℕ) → self.old.next ≡ Some n
+            → record.now ≡ specs.seal_record_aes128_gcm self.old.cipher self.old.iv [ a, b ] n (specs.inner c t p)
+            → 20 < t → t < 24 → (length c ≡ 0 → t ≡ 23) → length c + 1 + p ≤ 16385
+            → (is_ok result ≡ true) × (specs.After self.new.next n) × (self.new.cipher ≡ self.old.cipher)
+            × (self.new.iv ≡ self.old.iv)
+            × ((o : _) → result ≡ Ok o → (o.content ≡ c) × (o.padding ≡ p)
+                × ((t ≡ 21 → o.content_type ≡ types.Alert) × (t ≡ 22 → o.content_type ≡ types.Handshake)
+                    × (t ≡ 23 → o.content_type ≡ types.ApplicationData)))
+        }
+        ensures within {
+            (o : _) → result ≡ Ok o
+            → (length o.content + 1 + o.padding ≤ 16385) × (length o.content ≡ 0 → o.content_type ≡ types.ApplicationData)
+            × (o.content_type ≢ types.ChangeCipherSpec)
+        }
+        ensures accepted {
+            (n : ℕ) → self.old.next ≡ Some n → (o : _) → result ≡ Ok o
+            → (o.content_type ≡ types.Alert →
+                record.now ≡ specs.seal_record_aes128_gcm self.old.cipher self.old.iv (take 2 (drop 1 record.now)) n
+                    (specs.inner o.content 21 o.padding))
+            × (o.content_type ≡ types.Handshake →
+                record.now ≡ specs.seal_record_aes128_gcm self.old.cipher self.old.iv (take 2 (drop 1 record.now)) n
+                    (specs.inner o.content 22 o.padding))
+            × (o.content_type ≡ types.ApplicationData →
+                record.now ≡ specs.seal_record_aes128_gcm self.old.cipher self.old.iv (take 2 (drop 1 record.now)) n
+                    (specs.inner o.content 23 o.padding))
+        }
+        ensures short_record {
+            length record.now < 5 → result ≡ Err types.Malformed
+        }
+        ensures misfit {
+            5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≢ length record.now - 5
+            → result ≡ Err types.Malformed
+        }
+        ensures unprotected {
+            5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5
+            → item record.now 0 ≢ 23
+            → result ≡ Err types.NotProtected
+        }
+        ensures oversized {
+            5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5
+            → item record.now 0 ≡ 23
+            → 16640 < length record.now - 5 → result ≡ Err types.RecordOverflow
+        }
+        ensures exhausted {
+            5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5
+            → item record.now 0 ≡ 23 → length record.now - 5 ≤ 16640
+            → self.old.next ≡ None → (result ≡ Err types.SequenceExhausted) × (self.new.next ≡ None)
+        }
+        ensures tagless {
+            (n : ℕ) → 5 ≤ length record.now → item record.now 3 * 256 + item record.now 4 ≡ length record.now - 5
+            → item record.now 0 ≡ 23 → length record.now - 5 ≤ 16640
+            → self.old.next ≡ Some n → length record.now < 21
+            → (result ≡ Err types.BadRecordMac) × (self.new.next ≡ self.old.next)
+        }
+    {
+        if record.len() < HEADER_LEN {
+            return Err(OpenError::Malformed);
+        }
+        let header = &record[..HEADER_LEN];
+        let body = &record[HEADER_LEN..];
+        let length = usize::from(header[3]) * 256 + usize::from(header[4]);
+        if length != body.len() {
+            return Err(OpenError::Malformed);
+        }
+        if header[0] != OUTER_TYPE {
+            return Err(OpenError::NotProtected);
+        }
+        if length > MAX_PROTECTED_LEN {
+            return Err(OpenError::RecordOverflow);
+        }
+        let inner = self.open_body(header, body)?;
+        split_inner(inner)
     }
 }

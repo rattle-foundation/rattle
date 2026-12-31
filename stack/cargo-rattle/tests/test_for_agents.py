@@ -117,6 +117,11 @@ class Texts(unittest.TestCase):
             for path, text in files_of(package).items():
                 self.assertNotIn("-- IMPORTS", text)
 
+    def test_every_example_is_for_windows_too(self):
+        # `check`, `run` and `build` are for the machine's own system: on Windows they refuse a crate that lists only Linux
+        for package, files in PACKAGES.items():
+            self.assertIn('#![targets("x86_64-linux", "x86_64-windows")]\n', files["src/lib.rt"], package)
+
     def test_no_line_of_the_guide_is_long_to_read_in_a_terminal_without_a_break(self):
         for n, line in enumerate(GUIDE.splitlines(), 1):
             if not line.startswith(("|", "    ", "```")):
@@ -149,7 +154,7 @@ class Writes(unittest.TestCase):
         got, out, err = self.run_in("new", "hello", "--no-agents")
         self.assertEqual(got, 0, err)
         self.assertEqual(sorted(p.name for p in (self.work / "hello").iterdir()),
-                         [".gitignore", "Rattle.json", "proofs", "src"])
+                         [".gitattributes", ".gitignore", "Rattle.json", "proofs", "src"])
         self.assertNotIn("coding agents", err)
         folder = self.work / "there"
         folder.mkdir()
@@ -280,7 +285,7 @@ class Examples(unittest.TestCase):
                 self.assertEqual(got, 0, said)
                 self.assertRegex(said, r"%s::\w+ +src/lib.rt:\d+ +\(contract: " % package)
                 self.assertNotIn("no-contract", said)
-                self.assertIn("no verdict covers this library", said)
+                self.assertIn("no verdict of a program covers it", said)
 
     def test_the_console_lines_of_the_guide_are_what_prove_prints(self):
         shown = [l.strip() for block in CONSOLES for l in block.splitlines() if not l.startswith("$ ")]
@@ -288,7 +293,9 @@ class Examples(unittest.TestCase):
         self.assertEqual(got, 0, said)
         for line in shown:
             want = re.sub(r"\d+\.\d+s", "N.Ns", line)
-            self.assertIn(want, [re.sub(r"\d+\.\d+s", "N.Ns", l.strip()) for l in said.splitlines()], said)
+            # the guide shows what Linux prints; on Windows the line says in addition that no `.exe` is proved
+            self.assertIn(want, [re.sub(r"\d+\.\d+s", "N.Ns", l.strip()).removesuffix(", not for Windows")
+                                 for l in said.splitlines()], said)
 
     def test_a_wrong_body_is_refused(self):
         for package, old, new in (("tally", "total += x as u64;", "total += (x as u64) + 1;"),

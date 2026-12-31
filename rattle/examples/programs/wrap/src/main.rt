@@ -1,0 +1,70 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `wrap [-w N] FILE`: prints the file with no line longer than N bytes.
+
+#![dialect(Rust)]
+#![targets("x86_64-linux", "x86_64-windows")]
+
+use std::io::Write;
+
+use args::{Arg, Command};
+
+/// Writes one line of the file, cut to the width. An empty line stays one.
+fn print_line(line: &[u8], width: usize, out: &mut Vec<u8>)
+    requires { 0 < width }
+{
+    let pieces = wrap::wrap(line, width);
+    if pieces.is_empty() {
+        out.push(b'\n');
+    }
+    for piece in &pieces {
+        out.extend_from_slice(piece);
+        out.push(b'\n');
+    }
+}
+
+#[unconfined]
+fn main() {
+    let command = Command::new("wrap")
+        .about("Prints a file with no line longer than a width, in bytes.")
+        .version("0.1.0")
+        .arg(Arg::option("width", "N").short('w').default("72").help("bytes in a line"))
+        .arg(Arg::positional("FILE").required().os());
+    let matches = command.parse_env();
+    let width: usize = match matches.need("width") {
+        Ok(width) => width,
+        Err(stop) => stop.exit(),
+    };
+    if width == 0 {
+        eprintln!("wrap: the width must be at least 1");
+        std::process::exit(2);
+    }
+    let path = match matches.os_value("FILE") {
+        Some(path) => path,
+        None => matches.missing("FILE").exit(),
+    };
+    let text = match std::fs::read(path) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("wrap: {error}");
+            std::process::exit(1);
+        }
+    };
+    let mut out = Vec::new();
+    let mut line = Vec::new();
+    for &byte in &text {
+        if byte == b'\n' {
+            print_line(&line, width, &mut out);
+            line.clear();
+        } else {
+            line.push(byte);
+        }
+    }
+    if !line.is_empty() {
+        print_line(&line, width, &mut out);
+    }
+    if std::io::stdout().write_all(&out).is_err() {
+        std::process::exit(1);
+    }
+}

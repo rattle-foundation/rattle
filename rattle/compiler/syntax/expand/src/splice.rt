@@ -536,11 +536,12 @@ impl Expander {
         conditions: Conditions<'_>,
         called: &Macro,
         is_derive: bool,
-        input: Arguments<'_>,
+        mut input: Arguments<'_>,
         call: Trace,
     ) -> Result<Written, Error>
         requires { AreRead input }
     {
+        input.is_in_rs = conditions.allows_any;
         let tokens = &called.tokens;
         if !self.is_deriving && has_contract(&input.tokens, conditions.allows_any) {
             return Err(Error::TakesContract);

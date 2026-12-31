@@ -45,12 +45,33 @@ class PackVersionTests(unittest.TestCase):
                 self.assertIn("is not a version", err)
                 self.assertEqual(written, [])
 
+    def test_a_version_that_add_refuses_is_refused_too(self):
+        for version in ("1.0", "1", "1.0.0.0", "01.0.0", "1.0.0-rc1", "1.0.0+x", "v1.0.0"):
+            with self.subTest(version=version):
+                code, _, err, written = self.pack(version=version)
+                self.assertEqual(code, 1, err)
+                self.assertIn("three numbers", err)
+                self.assertEqual(written, [])
+
     def test_a_name_with_a_newline_at_its_end_is_refused(self):
         # `$` in a pattern matches before a final newline; the name would be a file name.
         code, _, err, written = self.pack(name="demo\n")
         self.assertEqual(code, 1, err)
         self.assertIn("not a package name", err)
         self.assertEqual(written, [])
+
+    def test_started_in_src_pack_and_publish_name_the_folder_of_the_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve() / "pkg"
+            (folder / "src").mkdir(parents=True)
+            (folder / "Rattle.json").write_text('{"name": "demo", "version": "0.1.0"}', encoding="utf-8")
+            for command in (("pack",), ("publish", "--license", "Apache-2.0")):
+                with self.subTest(command=command[0]), _cwd(folder / "src"):
+                    code, _, err = run_cargo_rattle(*command)
+                    self.assertEqual(code, 1, err)
+                    self.assertIn("The package is in %s: run this there" % folder, err)
+                    self.assertNotIn("write a Rattle.json", err)
+                    self.assertEqual(sorted(folder.rglob("*.zip")), [])
 
     def test_a_name_or_version_that_is_not_text_is_refused(self):
         for key, value in (("name", 5), ("name", ["demo"]), ("version", 1), ("version", ["0.1.0"])):

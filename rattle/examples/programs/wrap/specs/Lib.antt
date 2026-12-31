@@ -1,0 +1,18 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌++◌, ◌≡◌, ⊤, length
+
+-- The pieces, one after the other.
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (p ∷ rest) = p ++ joined rest
+
+-- Every piece is as long as the width, but the last one, which may be shorter and is not empty.
+abbrev pub Cut : ℕ → List (List ℕ) → Type 0
+Cut _ [] = ⊤
+Cut width (p ∷ []) = (0 < length p) × (length p ≤ width)
+Cut width (p ∷ q ∷ rest) = (length p ≡ width) × Cut width (q ∷ rest)
+
+-- Every piece is exactly as long as the width. The loop's invariant says this of the pieces it has finished.
+abbrev pub Full : ℕ → List (List ℕ) → Type 0
+Full _ [] = ⊤
+Full width (p ∷ rest) = (length p ≡ width) × Full width rest

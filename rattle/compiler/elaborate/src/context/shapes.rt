@@ -73,7 +73,7 @@ impl<'a> Context<'a> {
             && matches!(self.types.head(ty), Head::Named(id) if self.is_from_other_crate(id))
     }
 
-    fn is_from_other_crate(&self, id: ItemId) -> bool {
+    pub(super) fn is_from_other_crate(&self, id: ItemId) -> bool {
         let items = self.types.items();
         matches!((items.find(id), items.find(self.item)), (Some(it), Some(own)) if it.krate() != own.krate())
     }

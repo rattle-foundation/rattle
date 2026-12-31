@@ -1,0 +1,33 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "importing": {
+   "importing": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Shelf-N-spare",
+    "main"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`importing`"
+ ],
+ "proved_run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 42,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "f8995f4a0f722fca5e698fa054b11d6ef6eca332b809a2b57870e9c49147eae2"
+}

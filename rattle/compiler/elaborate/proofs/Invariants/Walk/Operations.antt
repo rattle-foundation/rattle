@@ -14,8 +14,10 @@ from native.List use length
 abbrev pub walk-operations-impl-Walk-a-check_rows_again :
     walk-operations-impl-Walk-a-check_rows_again-given {0}
 walk-operations-impl-Walk-a-check_rows_again = record {
-  loop-back =
-      λ now. Keeps now.args.self.old now.self.old × (now.back-iterator.end ≤ length now.rows);
+  loop-back = λ now.
+      Keeps now.args.self.old now.self.old
+      × Keeps now.self-initial.old now.self.old
+      × (now.back-iterator.end ≤ length now.rows);
 }
 
 abbrev pub walk-operations-impl-Walk-a-is_in_element :

@@ -52,7 +52,7 @@ use crate::os::windows::error::{EBADF, ENAMETOOLONG, ENOENT, ENOTDIR, errno_of};
 use crate::os::windows::files::tag_of;
 use crate::os::windows::kernel32::{CloseHandle, GetFinalPathNameByHandleW, GetFullPathNameW, GetLastError};
 use crate::os::windows::types::Handle;
-use crate::os::windows::wide::to_wide;
+use crate::os::windows::wide::{from_wide, to_wide};
 use crate::vec::Vec;
 
 use self::pure::{
@@ -144,6 +144,15 @@ fn full_name(name: &[u16]) -> Result<Vec<u16>, u16> {
         buffer.truncate(got as usize);
         return Ok(buffer);
     }
+}
+
+/// The absolute form of the path `bytes`, as bytes: what `std::path::absolute` answers.
+#[partial]
+#[unconfined]
+pub fn absolute_name(bytes: &[u8]) -> Result<Vec<u8>, u16> {
+    let name = to_wide(bytes)?;
+    let whole = full_name(name.as_slice())?;
+    Ok(from_wide(whole.as_slice()))
 }
 
 /// `name` (`final_path_of`'s answer) without its `\\?\`, if it means the same file then, and else as it is.

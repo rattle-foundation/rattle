@@ -31,12 +31,26 @@ harness() {
     $RATTLE link --unproved --crate-name harness --output "$1.$2.unproved" {core,os,access,heap,global,alloc,std,"$1",harness}.rto
 }
 
+# limit HARNESS LIST TEST: HARNESS gives TEST, which never ends, 2 seconds.
+limit() {
+  local id
+  id=$(awk -v name="$3" '$2 == name { print $1 }' "$2")
+  [ -n "$id" ] || { echo "$2 has no test $3"; exit 1; }
+  mv "$1" "$1.limited"
+  printf '#!/bin/bash\n[ "$1" = "%s" ] && exec timeout 2 "%s" "$1"\nexec "%s" "$@"\n' \
+    "$id" "$PWD/$1.limited" "$PWD/$1.limited" > "$1"
+  chmod +x "$1"
+}
+
+# run_tests CRATE ROOT [TEST]: each test gets 30 seconds, which a busy machine doesn't use up, and one that ends
+# doesn't wait for them. TEST never ends, so it alone gets a short limit.
 run_tests() {
   test_list "$1" "$2" &&
     library . "$1" "$2" --tests "${below[@]}" &&
     harness "$1" plain &&
     harness "$1" with_io &&
-    bash "$here/../../bazel/run_tests.sh" "$1".{plain,with_io}.unproved "$1.tests" 2 > "$1.txt"
+    { [ $# -lt 3 ] || { limit "$1.plain.unproved" "$1.tests" "$3" && limit "$1.with_io.unproved" "$1.tests" "$3"; }; } &&
+    bash "$here/../../bazel/run_tests.sh" "$1".{plain,with_io}.unproved "$1.tests" 30 > "$1.txt"
 }
 
 lower=()
@@ -50,7 +64,7 @@ diff "$here/stack/report.txt" stack.txt
 
 run_tests headers "$here/headers/src/lib.rt"
 
-if run_tests endings "$here/endings/src/main.rt"; then exit 1; fi
+if run_tests endings "$here/endings/src/main.rt" endings::tests::never_ends; then exit 1; fi
 diff "$here/endings/report.txt" endings.txt
 
 if run_tests expectations "$here/expectations/src/lib.rs" 2> expectations.stderr; then exit 1; fi

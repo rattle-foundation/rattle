@@ -1,0 +1,5 @@
+"Rattle-hex-contracts.main-ensures-as-written" = (lam this_target (lam these-ghosts (lam unnamed-variable (lam result (let this-call (record "RattleGenerated.Logic.Special.MainCall" 𝓁) ((def "RattleGenerated.Logic.Special.only_inputs" 𝓁) (. unnamed-variable ends)) (def "RattleGenerated.Prelude.⊤"))))))
+"Rattle-hex-crate-contracts.from_hex-ensures-as-written.@abbrev" = (lam these-ghosts (lam this-call (lam c (lam result ((((def "std.Path.◌≡◌" 0) ((def "Rattle-core-crate-declarations.option-Option-Value") (data "Prim.Native.Nat.ℕ"))) result) ((def "Rattle-hex-specs.hex_value") c))))))
+"Rattle-hex-crate-contracts.round_trip-ensures-as-written.@abbrev" = (lam these-ghosts (lam this-call (lam byte (lam result ((((def "std.Path.◌≡◌" 0) (data "Prim.Native.Nat.ℕ")) result) byte)))))
+"Rattle-hex-crate-contracts.to_hex-ensures-as-written.@abbrev" = (lam these-ghosts (lam this-call (lam n (lam result ((((def "std.Path.◌≡◌" 0) (data "Prim.Native.Nat.ℕ")) result) ((def "Rattle-hex-specs.hex_char") n))))))
+"Rattle-hex-crate-contracts.to_hex-requires-as-written.@abbrev" = (lam these-ghosts (lam this-call (lam n (((def "Prim.Native.Nat.◌<◌") n) (lit nat [10])))))

@@ -13,7 +13,7 @@ use crate::inputs::{Inputs, StoredInputs};
 use crate::sources::Sources;
 use antt::{Interface, StoredInterface};
 use base::{IdVec, Name};
-use cli::arguments::{Arguments, name_and_path};
+use cli::arguments::{Arguments, Step, name_and_path};
 use cli::disk::Summed;
 use cli::header::{self, Kind};
 use cli::steps::{open_summed, whole_crate};
@@ -67,6 +67,21 @@ fn begin_logic(known: &KnownLogic, folder: &str) -> Result<(), String> {
     disk::write(&begun, &known.stamp(&[]))
 }
 
+/// The files that this step writes beside its output, or in it.
+#[never_panics]
+pub fn written_beside(arguments: &Arguments<'_>) -> Vec<String> {
+    let output = arguments.output;
+    match arguments.step {
+        Step::Logic => vec![list_in(output)],
+        Step::Contracts => vec![
+            beside::path_of(output, beside::PASSED),
+            beside::path_of(output, beside::LAYOUTS),
+            beside::path_of(output, beside::RECORDS),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 /// The file that says which libraries a checked logic has.
 #[never_panics]
 fn list_in(checked: &str) -> String {
@@ -113,13 +128,14 @@ pub fn contracts(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
         )?;
     }
 
+    let closures = closure_types(session.items(), &bodies);
     let (contracts, interface, passed, layouts) = prover
         .check_contracts(
             sources.krate(),
             session.take_definitions(),
             &from_bodies,
             &bodies,
-            &closure_types(&bodies),
+            &closures,
             &whole_crate(&all),
             &below,
             &interfaces,
@@ -186,14 +202,17 @@ fn bodies_of(
 
 /// A returned one is among the crate's items already.
 #[never_panics]
-fn closure_types(functions: &[Elaborated]) -> Vec<types::Item> {
+fn closure_types(items: &types::Items, functions: &[Elaborated]) -> Vec<types::Item> {
     let mut found = Vec::new();
     for bodies in functions {
         for item in bodies.items() {
             let is_future = statements::block_of(item.path()).is_some()
                 && matches!(item.kind(), types::ItemKind::Type(_));
-            if (is_future || bodies.closures().iter().any(|it| it.0 == item.id()))
+            // A type that holds a closure can name the closure's impls.
+            let is_impl = matches!(item.kind(), types::ItemKind::Impl(_));
+            if (is_future || is_impl || bodies.closures().iter().any(|it| it.0 == item.id()))
                 && !bodies.exported().iter().any(|it| it.id() == item.id())
+                && items.find(item.id()).is_none()
             {
                 found.push(item.clone());
             }
@@ -356,6 +375,13 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     let mut sources = Sources::new(arguments.crate_name, &session, computed, expansions);
     let specs = sources.read_library(&arguments.spec_files, arguments.tests)?;
     let proofs = sources.read_library(&arguments.antt_files, arguments.tests)?;
+    // A file keeps its number even when the prover moves it to another library.
+    let mut paths = std::collections::BTreeMap::new();
+    if let Some(folder) = arguments.antt_lsp {
+        for file in &proofs {
+            paths.insert(file.location().file(), format!("{folder}/{}", file.path()));
+        }
+    }
     let mut inputs = Inputs::new(arguments, &session, &summed, &sources)?;
     let (contracts, interfaces) = read_contracts(arguments, &known, &mut inputs, pool)?;
     if !specs.is_empty()
@@ -400,6 +426,11 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
                 is_sliced: arguments.is_sliced,
                 uses_avx512: arguments.uses_avx512,
                 is_trial: arguments.is_trial,
+                editor: arguments.antt_lsp.map(
+                    |_|
+                        panics_only_if { ⊥ }
+                    { &paths },
+                ),
                 skips_callees: arguments.skips_callees,
                 has_records: !arguments.records.is_empty(),
             },
@@ -718,11 +749,15 @@ fn known_logic_of(arguments: &Arguments<'_>) -> Result<(KnownLogic, Vec<Files>),
     }
 }
 
-/// A step calls this before it makes any id that it goes on to use. Each keeps antt's cache beside its output.
+/// A step calls this before it makes any id that it goes on to use, and before antt reads a text for it. Each keeps antt's
+/// cache beside its output.
 #[unconfined]
 fn start(arguments: &Arguments<'_>) -> Result<(Prover, KnownLogic), String>
     panics_only_if { AnttMayPanic }
 {
+    if let Err(refusal) = antt::reserve_thread() {
+        return Err(format!("error: {refusal}"));
+    }
     base::start_claims();
     if arguments.contracts.len() < arguments.interfaces.len() {
         return Err(String::from("error: this step needs `--contracts` for each `--interface`"));

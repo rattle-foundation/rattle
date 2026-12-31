@@ -1,0 +1,11 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.alloc.specs.Lemmas.Collecting use with_iterators
+from Rattle.alloc.specs.Lemmas.Totals use with_sums
+from native.List use lengths
+
+pub ruleset default_tactic = (with_iterators, lengths, with_sums)

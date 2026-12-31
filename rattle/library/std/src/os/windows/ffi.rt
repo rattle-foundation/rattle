@@ -7,6 +7,7 @@
 //! they were.
 
 use crate::ffi::{OsStr, OsString};
+use crate::fmt::{self, Debug, Formatter};
 use crate::os::windows::wide::{decode_one, from_wide};
 
 pub trait OsStrExt<'a> {
@@ -72,3 +73,10 @@ impl Iterator for EncodeWide<'_> {
 }
 
 impl core::iter::FusedIterator for EncodeWide<'_> {}
+
+impl Debug for EncodeWide<'_> {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("EncodeWide { .. }")
+    }
+}

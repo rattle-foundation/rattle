@@ -1,0 +1,38 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "span": {
+   "span": [
+    "Span",
+    "Span-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Span-len",
+    "impl-Span-new",
+    "impl-Span-shrink",
+    "main",
+    "main-string-0",
+    "main-string-1"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`span`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "15\n10\ntrue\n"
+ },
+ "reject0": "refused",
+ "run": {
+  "status": 0,
+  "stdout": "15\n10\ntrue\n"
+ },
+ "source": "33bf412a28b8c329df79117d27dd3e49f950cae74ccf43d90e3fc5ba7ab1232e"
+}

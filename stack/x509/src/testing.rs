@@ -102,8 +102,10 @@ pub fn ec_spki(curve: &[u8], point_len: usize, first: u8) -> Vec<u8> {
     seq(&[&alg(oid::EC_PUBLIC_KEY, Some(&oid_el(curve))), &bits(0, &point)])
 }
 
+/// A P-256 key that is on the curve, as the verifier wants one of a server.
 pub fn p256_spki() -> Vec<u8> {
-    ec_spki(oid::SECP256R1, 65, 0x04)
+    let key = crypto::p256::SigningKey::from_bytes(&[9; 32]).unwrap();
+    seq(&[&alg(oid::EC_PUBLIC_KEY, Some(&oid_el(oid::SECP256R1))), &bits(0, &key.public_key())])
 }
 
 /// A DER INTEGER of big-endian digits that is positive (a `0x00` is put in front

@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Iterator use begins, turns
+from Rattle.t07_slice_is_sorted_by_right.crate.needs use
+    is_sorted_by-loop-later-init-goal, is_sorted_by-loop-later-preserved-goal
+from std.Path use refl
+
+pub ruleset default_tactic = (auto)
+
+pub is_sorted_by-loop-later-init {𝓁} : is_sorted_by-loop-later-init-goal {𝓁}
+is_sorted_by-loop-later-init _ _ = begins
+
+pub is_sorted_by-loop-later-preserved {𝓁} : is_sorted_by-loop-later-preserved-goal {𝓁}
+is_sorted_by-loop-later-preserved _ known =
+    turns _ _ _ known.in-Some-next.field-0.now _ _ _ known.loop-later.invariant
+      (rw known.in-Some-next.is at known.next.ensures.value)
+      (refl, rw known.if-not-is_in_order.is at known.is_in_order.ensures.value)

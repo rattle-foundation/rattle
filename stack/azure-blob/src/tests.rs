@@ -302,3 +302,16 @@ fn a_link_reads_one_blob_until_its_end() {
         assert!(matches!(store.link("a", NOW, seconds), Err(Error::BadTime(_))), "{seconds}");
     }
 }
+
+#[test]
+fn an_error_goes_through_question_mark() {
+    fn through<E: std::error::Error + 'static>(error: E) -> Result<(), Box<dyn std::error::Error>> {
+        Err::<(), E>(error)?;
+        Ok(())
+    }
+    fn text<E: std::error::Error + 'static>(error: E) -> String {
+        through(error).unwrap_err().to_string()
+    }
+    assert_eq!(text(crate::ServerError { status: 404, code: "BlobNotFound".to_string() }), "the storage service refused with status 404 (BlobNotFound)");
+    assert_eq!(text(crate::ServerError { status: 403, code: "sig=s3cret".to_string() }), "the storage service refused with status 403");
+}

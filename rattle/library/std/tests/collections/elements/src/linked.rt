@@ -1,0 +1,40 @@
+// Copyright 2026 The Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::LinkedList;
+
+fn unstarted(list: &mut LinkedList<u8>)
+    ensures { list.new ≡ list.old }
+{
+    list.extract_if(|it| { *it = 0; true });
+}
+
+// The first write is kept, the second is returned, and the suffix is not visited.
+fn through_first_match(list: &mut LinkedList<u8>) -> Option<u8>
+    ensures {
+        (rest : List ℕ) → list.old ≡ 1 ∷ 2 ∷ rest → (result ≡ Some 9) × (list.new ≡ 9 ∷ rest)
+    }
+{
+    list.extract_if(
+        |it: &mut u8| -> bool
+            ensures { (result ≡ eqb it.old 2) × (it.new ≡ 9) }
+        {
+            let take = *it == 2;
+            *it = 9;
+            take
+        },
+    ).next()
+}
+
+fn no_match(list: &mut LinkedList<u8>) -> Option<u8>
+    ensures { list.old ≡ [ 1, 2 ] → (result ≡ None) × (list.new ≡ [ 0, 0 ]) }
+{
+    list.extract_if(
+        |it: &mut u8| -> bool
+            ensures { (result ≡ false) × (it.new ≡ 0) }
+        {
+            *it = 0;
+            false
+        },
+    ).next()
+}

@@ -12,8 +12,8 @@ ghost { from RattleLemmas.Quantifiers use All };
 
 use super::Context;
 use base::{ItemId, SmallVec};
-use traits::{Implements, Mixing, Pretense, Progress};
-use types::{Goal, Head, Item, Owner, Ty};
+use traits::{Covers, Implements, Mixing, Pretense, Progress};
+use types::{Access, Goal, Head, Item, Owner, Ty};
 
 impl Context<'_> {
     #[inline]
@@ -39,6 +39,15 @@ impl Context<'_> {
         ensures { Grows self.old self.new }
     {
         self.solver.probe(&mut self.inference, trait_id, ty)
+    }
+
+    /// Whether the type may implement the trait, if these impls are taken as given.
+    pub(crate) fn may_implement(&mut self, pretense: Pretense, trait_id: ItemId, ty: Ty) -> bool
+        requires { HasTrait self.old trait_id × HasTy self.old ty }
+        ensures { Grows self.old self.new }
+    {
+        self.solver
+            .may_implement(pretense, &mut self.inference, trait_id, ty)
     }
 
     #[inline]
@@ -77,6 +86,30 @@ impl Context<'_> {
         requires { HasTy self.now ty }
     {
         self.solver.has_own_unsized_impl(&self.inference, id, ty)
+    }
+
+    pub(crate) fn covers_target(&self, id: ItemId, pointer: Ty, lent: Option<Access>) -> Covers
+        requires { HasTy self.now pointer }
+    {
+        self.solver
+            .covers_target(&self.inference, id, pointer, lent)
+    }
+
+    pub(crate) fn passes_calls_on(&self, id: ItemId, ty: Ty) -> bool
+        requires { HasTy self.now ty }
+    {
+        self.solver.passes_calls_on(&self.inference, id, ty)
+    }
+
+    pub(crate) fn runs_the_same(&self, id: ItemId, ty: Ty, name: &str) -> bool
+        requires { HasTy self.now ty }
+    {
+        self.solver.runs_the_same(&self.inference, id, ty, name)
+    }
+
+    #[inline]
+    pub(crate) fn has_written_impl(&self, id: ItemId, subject: Head) -> bool {
+        self.solver.has_written_impl(id, subject)
     }
 
     #[inline]
@@ -249,7 +282,14 @@ impl Context<'_> {
         requires { HasTy self.old ty × HasImpl self.old id }
         ensures { Grows self.old self.new }
     {
-        self.solver.fails_impl(&mut self.inference, id, ty)
+        // Where only an impl that Rust's library has is lacking, the call gets that error, and not another method.
+        let pretense = if self.settings().loose_comparisons {
+            Pretense::RustImpls
+        } else {
+            Pretense::AnyWitness
+        };
+        self.solver
+            .fails_impl(pretense, &mut self.inference, id, ty)
     }
 
     #[inline]
@@ -338,6 +378,10 @@ impl Context<'_> {
         ensures { Grows self.old self.new }
     {
         self.solver.replaced_part(&mut self.inference, witness)
+    }
+
+    pub(crate) fn knows_own_nth(&self) -> bool {
+        self.solver.knows_own_nth()
     }
 
     #[inline]

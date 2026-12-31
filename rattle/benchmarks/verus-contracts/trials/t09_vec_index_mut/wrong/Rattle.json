@@ -1,0 +1,12 @@
+{
+  "name": "t09_vec_index_mut_wrong",
+  "version": "0.1.0",
+  "crates": {
+    "t09_vec_index_mut_wrong": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}

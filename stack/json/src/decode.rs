@@ -1,16 +1,15 @@
 //! Reading JSON text into a `Value`.
 //!
-//! Owns: the grammar of RFC 8259 and the nesting limit.
-//! Never absorbs: writing, which is `encode.rs`.
+//! Owns: the values that the parts of a text make, the two refusals that are not grammar (a repeated key, a number
+//! too large for an `f64`) and the words of every refusal.
+//! Never absorbs: the grammar of RFC 8259 and the nesting limit, which are `scan.rs`; writing, which is `encode.rs`.
 
+use crate::scan::{next, Expect, Scanner, Token, Why};
 use crate::Value;
 use std::collections::BTreeSet;
 
 /// How many keys an object has before its keys are kept in a set.
 const KEYS_BEFORE_SET: usize = 16;
-
-/// The deepest nesting of arrays and objects `decode` reads.
-pub const MAX_DEPTH: usize = 128;
 
 /// Why the text is not JSON, and the byte offset where that was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,245 +18,200 @@ pub struct Refused {
     pub why: &'static str,
 }
 
-pub fn decode(text: &str) -> Result<Value, Refused> {
-    let mut reader = Reader { text, bytes: text.as_bytes(), at: 0 };
-    let value = reader.value(0)?;
-    reader.space();
-    if reader.at != reader.bytes.len() {
-        return reader.refuse("text after the value");
-    }
-    Ok(value)
+/// An array or object that is not closed yet.
+enum Open {
+    Array(Vec<Value>),
+    Object(Entries),
 }
 
-struct Reader<'a> {
-    text: &'a str,
-    bytes: &'a [u8],
-    at: usize,
+#[derive(Default)]
+struct Entries {
+    entries: Vec<(String, Value)>,
+    // Past a few keys, a set tells a repeated key at once: looking through
+    // all the keys before it makes the time grow with the square of their
+    // number, and a megabyte of short keys then takes many seconds.
+    // The set is ordered and not hashed: with a hash that starts from a fixed
+    // value, as a build with Rattle has, the keys could be chosen to collide.
+    seen: Option<BTreeSet<String>>,
+    // The key whose value is read next.
+    key: String,
 }
 
-impl Reader<'_> {
-    fn refuse<T>(&self, why: &'static str) -> Result<T, Refused> {
-        Err(Refused { at: self.at, why })
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.at).copied()
-    }
-
-    fn space(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
-        }
-    }
-
-    fn eat(&mut self, word: &[u8]) -> bool {
-        if self.bytes[self.at..].starts_with(word) {
-            self.at += word.len();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn value(&mut self, depth: usize) -> Result<Value, Refused> {
-        self.space();
-        match self.peek() {
-            Some(b'n') if self.eat(b"null") => Ok(Value::Null),
-            Some(b't') if self.eat(b"true") => Ok(Value::Bool(true)),
-            Some(b'f') if self.eat(b"false") => Ok(Value::Bool(false)),
-            Some(b'"') => Ok(Value::String(self.string()?)),
-            Some(b'-' | b'0'..=b'9') => self.number(),
-            Some(b'[') | Some(b'{') if depth == MAX_DEPTH => self.refuse("nested too deep"),
-            Some(b'[') => self.array(depth + 1),
-            Some(b'{') => self.object(depth + 1),
-            None => self.refuse("no value"),
-            _ => self.refuse("not a value"),
-        }
-    }
-
-    fn array(&mut self, depth: usize) -> Result<Value, Refused> {
-        self.at += 1;
-        let mut items = Vec::new();
-        self.space();
-        if self.eat(b"]") {
-            return Ok(Value::Array(items));
-        }
-        loop {
-            items.push(self.value(depth)?);
-            self.space();
-            if self.eat(b"]") {
-                return Ok(Value::Array(items));
-            }
-            if !self.eat(b",") {
-                return self.refuse("expected , or ]");
-            }
-        }
-    }
-
-    fn object(&mut self, depth: usize) -> Result<Value, Refused> {
-        self.at += 1;
-        let mut entries: Vec<(String, Value)> = Vec::new();
-        // Past a few keys, a set tells a repeated key at once: looking through
-        // all the keys before it makes the time grow with the square of their
-        // number, and a megabyte of short keys then takes many seconds.
-        // The set is ordered and not hashed: with a hash that starts from a fixed
-        // value, as a build with Rattle has, the keys could be chosen to collide.
-        let mut seen: Option<BTreeSet<String>> = None;
-        self.space();
-        if self.eat(b"}") {
-            return Ok(Value::Object(entries));
-        }
-        loop {
-            self.space();
-            if self.peek() != Some(b'"') {
-                return self.refuse("expected a key");
-            }
-            let key_at = self.at;
-            let key = self.string()?;
-            let repeated = match &mut seen {
-                Some(set) => !set.insert(key.clone()),
-                None => entries.iter().any(|(k, _)| *k == key),
-            };
-            if repeated {
-                return Err(Refused { at: key_at, why: "repeated key" });
-            }
-            self.space();
-            if !self.eat(b":") {
-                return self.refuse("expected :");
-            }
-            let value = self.value(depth)?;
-            entries.push((key, value));
-            if seen.is_none() && entries.len() >= KEYS_BEFORE_SET {
-                seen = Some(entries.iter().map(|(k, _)| k.clone()).collect());
-            }
-            self.space();
-            if self.eat(b"}") {
-                return Ok(Value::Object(entries));
-            }
-            if !self.eat(b",") {
-                return self.refuse("expected , or }");
-            }
-        }
-    }
-
-    fn number(&mut self) -> Result<Value, Refused> {
-        let start = self.at;
-        self.eat(b"-");
-        let digits = |r: &mut Self| {
-            let from = r.at;
-            while matches!(r.peek(), Some(b'0'..=b'9')) {
-                r.at += 1;
-            }
-            r.at - from
+impl Entries {
+    /// Keeps `key` for the value that follows, or says that the object has it already.
+    fn name(&mut self, key: String) -> bool {
+        let repeated = match &mut self.seen {
+            Some(set) => !set.insert(key.clone()),
+            None => self.entries.iter().any(|(k, _)| *k == key),
         };
-        let int_start = self.at;
-        match digits(self) {
-            0 => return self.refuse("expected a digit"),
-            n if n > 1 && self.bytes[int_start] == b'0' => {
-                return Err(Refused { at: int_start, why: "leading zero" })
-            }
-            _ => {}
-        }
-        if self.eat(b".") && digits(self) == 0 {
-            return self.refuse("expected a digit after .");
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.at += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.at += 1;
-            }
-            if digits(self) == 0 {
-                return self.refuse("expected a digit in the exponent");
-            }
-        }
-        // Most numbers are short integers. Up to 15 digits fit an f64 exactly,
-        // and -0 keeps its sign.
-        let digits = &self.bytes[int_start..self.at];
-        if digits.len() <= 15 && digits.iter().all(u8::is_ascii_digit) {
-            let n = digits.iter().fold(0u64, |n, &d| n * 10 + u64::from(d - b'0')) as f64;
-            return Ok(Value::Number(if int_start > start { -n } else { n }));
-        }
-        // The grammar above is a subset of what Rust's float parser takes.
-        let n: f64 = self.text[start..self.at].parse().expect("checked above");
-        if !n.is_finite() {
-            return Err(Refused { at: start, why: "number too large" });
-        }
-        Ok(Value::Number(n))
+        self.key = key;
+        !repeated
     }
 
-    fn string(&mut self) -> Result<String, Refused> {
-        self.at += 1;
-        let mut out = String::new();
-        loop {
-            let Some(b) = self.peek() else { return self.refuse("unclosed string") };
-            match b {
-                b'"' => {
-                    self.at += 1;
-                    return Ok(out);
-                }
-                b'\\' => {
-                    self.at += 1;
-                    out.push(self.escape()?);
-                }
-                0..=0x1f => return self.refuse("control character in string"),
-                _ => {
-                    // Copy a run at once. Only ASCII bytes can stop it, so
-                    // both ends are UTF-8 boundaries in the original &str.
-                    let start = self.at;
-                    self.at += 1;
-                    while let Some(next) = self.peek() {
-                        if matches!(next, b'"' | b'\\' | 0..=0x1f) {
-                            break;
-                        }
-                        self.at += 1;
+    fn add(&mut self, value: Value) {
+        let Entries { entries, seen, key } = self;
+        entries.push((std::mem::take(key), value));
+        if seen.is_none() && entries.len() >= KEYS_BEFORE_SET {
+            *seen = Some(entries.iter().map(|(k, _)| k.clone()).collect());
+        }
+    }
+}
+
+pub fn decode(text: &str) -> Result<Value, Refused> {
+    let bytes = text.as_bytes();
+    let mut scanner = Scanner { at: 0, expect: Expect::Value, open: Vec::new() };
+    // What `scanner.open` holds, with the parts read so far.
+    let mut open: Vec<Open> = Vec::new();
+    // The value of the whole text, once it is read.
+    let mut whole = Value::Null;
+    loop {
+        let value = match next(bytes, &mut scanner) {
+            Token::Null => Value::Null,
+            Token::True => Value::Bool(true),
+            Token::False => Value::Bool(false),
+            Token::Number { start, end } => number(text, start, end)?,
+            Token::Text { start, end, escaped } => Value::String(string(&text[start..end], escaped)),
+            Token::Member { start, end, escaped } => {
+                if let Some(Open::Object(object)) = open.last_mut() {
+                    if !object.name(string(&text[start..end], escaped)) {
+                        // At the quote before the key.
+                        return Err(Refused { at: start - 1, why: "repeated key" });
                     }
-                    out.push_str(&self.text[start..self.at]);
                 }
+                continue;
             }
+            Token::Array => {
+                open.push(Open::Array(Vec::new()));
+                continue;
+            }
+            Token::Object => {
+                open.push(Open::Object(Entries::default()));
+                continue;
+            }
+            Token::Close => match open.pop() {
+                Some(Open::Array(items)) => Value::Array(items),
+                Some(Open::Object(object)) => Value::Object(object.entries),
+                None => continue,
+            },
+            Token::End => return Ok(whole),
+            Token::Refused(fault) => return Err(Refused { at: fault.at, why: words(fault.why) }),
+        };
+        match open.last_mut() {
+            Some(Open::Array(items)) => items.push(value),
+            Some(Open::Object(object)) => object.add(value),
+            None => whole = value,
         }
     }
+}
 
-    fn escape(&mut self) -> Result<char, Refused> {
-        let Some(b) = self.peek() else { return self.refuse("unclosed escape") };
-        self.at += 1;
-        Ok(match b {
-            b'"' => '"',
-            b'\\' => '\\',
-            b'/' => '/',
+fn words(why: Why) -> &'static str {
+    match why {
+        Why::NoValue => "no value",
+        Why::NotAValue => "not a value",
+        Why::TooDeep => "nested too deep",
+        Why::ArrayNext => "expected , or ]",
+        Why::ObjectNext => "expected , or }",
+        Why::AfterValue => "text after the value",
+        Why::NoKey => "expected a key",
+        Why::NoColon => "expected :",
+        Why::NoDigit => "expected a digit",
+        Why::LeadingZero => "leading zero",
+        Why::NoFraction => "expected a digit after .",
+        Why::NoExponent => "expected a digit in the exponent",
+        Why::Unclosed => "unclosed string",
+        Why::Control => "control character in string",
+        Why::UnclosedEscape => "unclosed escape",
+        Why::UnknownEscape => "unknown escape",
+        Why::ShortHex => "short \\u escape",
+        Why::BadHex => "bad \\u escape",
+        Why::LoneLow => "lone low surrogate",
+        Why::LoneHigh => "lone high surrogate",
+    }
+}
+
+/// The number at `start..end`, which `scan` has read as one of JSON.
+fn number(text: &str, start: usize, end: usize) -> Result<Value, Refused> {
+    let written = &text.as_bytes()[start..end];
+    // Most numbers are short integers. Up to 15 digits fit an f64 exactly,
+    // and -0 keeps its sign.
+    let (negative, digits) = match written.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, written),
+    };
+    if digits.len() <= 15 && digits.iter().all(u8::is_ascii_digit) {
+        let n = digits.iter().fold(0u64, |n, &d| n * 10 + u64::from(d - b'0')) as f64;
+        return Ok(Value::Number(if negative { -n } else { n }));
+    }
+    // JSON's numbers are a subset of what Rust's float parser takes.
+    let n: f64 = text[start..end].parse().expect("a number of JSON");
+    if !n.is_finite() {
+        return Err(Refused { at: start, why: "number too large" });
+    }
+    Ok(Value::Number(n))
+}
+
+/// The text of a string from what stands between its quotes, which `scan` has read as such.
+fn string(inner: &str, escaped: bool) -> String {
+    if !escaped {
+        return inner.to_owned();
+    }
+    let bytes = inner.as_bytes();
+    let mut out = String::with_capacity(inner.len());
+    let mut at = 0;
+    // A `\` is ASCII, so both sides of one are boundaries of characters.
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            // A run without an escape is copied at once.
+            let from = at;
+            while at < bytes.len() && bytes[at] != b'\\' {
+                at += 1;
+            }
+            out.push_str(&inner[from..at]);
+            continue;
+        }
+        // Escapes often follow one another, and most are one letter: no search and no new slice for those.
+        let letter = bytes[at + 1];
+        at += 2;
+        out.push(match letter {
             b'b' => '\u{8}',
             b'f' => '\u{c}',
             b'n' => '\n',
             b'r' => '\r',
             b't' => '\t',
             b'u' => {
-                let high = self.hex4()?;
-                if (0xdc00..0xe000).contains(&high) {
-                    return self.refuse("lone low surrogate");
-                }
-                if !(0xd800..0xdc00).contains(&high) {
-                    return Ok(char::from_u32(high).expect("not a surrogate"));
-                }
-                if !self.eat(b"\\u") {
-                    return self.refuse("lone high surrogate");
-                }
-                let low = self.hex4()?;
-                if !(0xdc00..0xe000).contains(&low) {
-                    return self.refuse("lone high surrogate");
-                }
-                char::from_u32(0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00)).expect("pair")
+                let (character, length) = unicode(&inner[at..]);
+                at += length;
+                character
             }
-            _ => return self.refuse("unknown escape"),
-        })
+            // `"`, `\` and `/` stand for themselves.
+            other => char::from(other),
+        });
     }
+    out
+}
 
-    fn hex4(&mut self) -> Result<u32, Refused> {
-        let Some(hex) = self.bytes.get(self.at..self.at + 4) else {
-            return self.refuse("short \\u escape");
-        };
-        if !hex.iter().all(u8::is_ascii_hexdigit) {
-            return self.refuse("bad \\u escape");
+/// The character of a `\u` escape whose digits `text` starts with, and how many bytes of `text` belong to it.
+fn unicode(text: &str) -> (char, usize) {
+    let high = hex4(&text[0..4]);
+    if !(0xd800..0xdc00).contains(&high) {
+        return (char::from_u32(high).expect("not a surrogate"), 4);
+    }
+    // `\uD8xx\uDCxx`: two halves of one character.
+    let low = hex4(&text[6..10]);
+    let both = 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+    (char::from_u32(both).expect("a pair"), 10)
+}
+
+fn hex4(digits: &str) -> u32 {
+    u32::from_str_radix(digits, 16).expect("four hexadecimal digits")
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused { at, why } => write!(f, "{why}, at byte {at}"),
         }
-        self.at += 4;
-        Ok(u32::from_str_radix(std::str::from_utf8(hex).expect("hex"), 16).expect("hex"))
     }
 }
+
+impl std::error::Error for Refused {}

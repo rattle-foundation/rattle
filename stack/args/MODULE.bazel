@@ -1,0 +1,7 @@
+"""Rattle's proof of the parser's core in src/scan.rt. `bazel build //:scan` here checks it."""
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../../rattle",
+)

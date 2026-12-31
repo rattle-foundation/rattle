@@ -7,9 +7,12 @@ library again, from the kit's texts and the results of earlier steps, is refused
 Run: python3 -m unittest discover -s tests -v
 """
 
+import io
 import json
 import os
 import re
+import shutil
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -66,9 +69,10 @@ def replayed(recipe):
     return steps
 
 
-@unittest.skipUnless(os.name == "posix", "`prove` is for Linux only")
 class Recheck(ProveBase):
     """`--recheck` trusts no result of the kit, so a recipe that does not make each of them again is refused."""
+
+    windows = os.name == "nt"  # so that no test here needs the right to make a link
 
     def setUp(self):
         super().setUp()
@@ -109,11 +113,113 @@ class Recheck(ProveBase):
         self.assertEqual(len(lines), 1, err)
         self.assertIn("Later.antt.later", lines[0])
 
+    def short(self, windows, now, most):
+        self.memory.return_value = (now, most)
+        package = self.work / "p"
+        if not package.exists():
+            self.package(package, {"sift": ("lib", ["std"], {})})
+            write(self.kit / "recipe.json", json.dumps(self.recipe))
+            seal(self.compiler)
+        self.exec.calls.clear()
+        if windows is None:  # this system, so that the steps can run
+            return self.prove(package, "--recheck", "--message-format", "json")
+        with mock.patch.object(cargo_rattle, "IS_WINDOWS", windows):  # the check comes before the compiler is looked for
+            return self.prove(package, "--recheck")
+
+    def test_short_of_memory_it_says_so_and_goes_on(self):
+        for most in (None, 1 << 40):  # a page file that Windows manages, and swap enough
+            status, out, err = self.short(None, 6 << 30, most)
+            self.assertEqual(status, 0, err)
+            self.assertTrue(self.exec.calls)
+            self.assertIn("and only 6.0 GB are free now: the computer may become slow", err)
+            first = json.loads(out.splitlines()[0])
+            self.assertEqual((first["reason"], first["free"]), ("low-memory", 6 << 30))
+            self.assertIn(first["message"], err)
+
+    def test_a_plain_prove_is_not_called_light_where_its_tables_take_memory(self):
+        for why, said in ((None, True), ("the disk has less than 8.6 GB free", False)):
+            with mock.patch.object(cargo_rattle, "_tables_in_memory", return_value=why):
+                _, _, err = self.short(None, 6 << 30, None)
+            self.assertEqual("needs far less" in err, said, err)
+
+    def test_with_no_way_past_it_starts_nothing(self):
+        for windows, need in ((True, 13), (False, 10)):
+            status, _, err = self.short(windows, 6 << 30, 8 << 30)
+            self.assertEqual((status, self.exec.calls), (1, []), err)
+            self.assertIn("needs about %d GB" % need, err)
+            self.assertIn("this computer can give it 8.0 GB at most", err)
+            self.assertEqual("page file" in err, windows, err)
+
+    def test_how_far_the_page_files_may_grow(self):
+        for files, most in ((["C:\\pagefile.sys 16384 16384"], 16 << 30), (["C:\\pagefile.sys 1024 2048", "D:\\pagefile.sys 0 0"], None),
+                            (["?:\\pagefile.sys"], None), (["c:\\pagefile.sys 0 0"], None), ([], 0), ([""], 0)):
+            registry = mock.MagicMock()
+            registry.QueryValueEx.return_value = (files, 7)
+            with mock.patch.dict(sys.modules, {"winreg": registry}):
+                self.assertEqual(cargo_rattle._windows_page_file_most(), most, files)
+
+    def test_a_fixed_page_file_counts_what_it_may_still_grow(self):
+        status = mock.Mock(total=16 << 30, most=20 << 30, to_commit=6 << 30)
+        with mock.patch.object(cargo_rattle, "IS_WINDOWS", True), \
+                mock.patch.object(cargo_rattle, "_windows_memory_status", return_value=status), \
+                mock.patch.object(cargo_rattle, "_windows_page_file_most", return_value=8 << 30):
+            self.assertEqual(self.real_memory(), (6 << 30, 10 << 30))
+
+    def test_on_linux_swap_counts_and_a_hard_limit_bounds(self):
+        files = {"/proc/meminfo": b"MemAvailable: 4194304 kB\nSwapFree: 2097152 kB\n"}
+
+        def read(path, mode="r"):
+            if path not in files:
+                raise FileNotFoundError(path)
+            return io.BytesIO(files[path])
+
+        with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), mock.patch.object(cargo_rattle, "open", read, create=True):
+            self.assertEqual(self.real_memory(), (4 << 30, 6 << 30))
+            files["/sys/fs/cgroup/memory.max"] = b"%d\n" % (5 << 30)
+            self.assertEqual(self.real_memory()[1], 5 << 30)
+
     def test_a_recipe_with_every_step_is_replayed(self):
         status, _, err = self.recheck(self.recipe)
         self.assertEqual(status, 0, err)
         self.assertIn("rechecked from its texts", err)
         self.assertEqual(len(self.exec.calls), len(self.recipe) + 5)
+
+    @unittest.skipUnless(os.name == "nt", "the other systems let each account make a link")
+    def test_on_windows_the_sources_are_copied(self):
+        with mock.patch.object(os, "symlink", side_effect=OSError(1314, "A required privilege is not held by the client")):
+            self.test_a_recipe_with_every_step_is_replayed()
+
+    def test_a_copy_of_what_is_read_only_can_be_written_and_removed(self):
+        """Else a `--recheck` with a read-only kit leaves files that stop each later `prove`, also one that is killed after its first file."""
+        source, dest = self.work / "source", self.work / "copy"
+        write(source / "deep/lib.rt", "fn f() {}\n")
+        was = {path: path.stat().st_mode for path in (source / "deep/lib.rt", source / "deep", source)}
+        for path in was:
+            os.chmod(path, 0o555 if path.is_dir() else 0o444)
+        copied = []
+
+        def copy(was, now):
+            shutil_copyfile(was, now)
+            copied.append([path.stat().st_mode & 0o200 for path in (Path(now), *Path(now).parents) if dest in (path, *path.parents)])
+        shutil_copyfile = shutil.copyfile
+        try:
+            with mock.patch.object(shutil, "copyfile", copy):
+                cargo_rattle._copy_to_write(source, dest)
+        finally:
+            for path, mode in reversed(was.items()):
+                os.chmod(path, mode)
+        self.assertEqual(copied, [[0o200] * 3])
+        for path in (dest, dest / "deep", dest / "deep/lib.rt"):
+            self.assertTrue(path.stat().st_mode & 0o200, path)
+        self.assertEqual((dest / "deep/lib.rt").read_bytes(), (source / "deep/lib.rt").read_bytes())
+        shutil.rmtree(dest)
+        self.assertFalse(dest.exists())
+
+    def test_a_copy_that_would_lack_something_is_an_error(self):
+        write(self.work / "source/lib.rt", "fn f() {}\n")
+        for source in ("source/lib.rt", "gone"):
+            with self.subTest(source), self.assertRaises(OSError):
+                cargo_rattle._copy_to_write(self.work / source, self.work / "copy")
 
     def test_a_recipe_that_leaves_a_result_unchecked_is_refused_before_any_step(self):
         kept = "prebuilt/library/std/std.contracts"  # a file of the kit in the place of what a step makes

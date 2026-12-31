@@ -425,3 +425,19 @@ fn a_full_table_is_not_gone_over_again_for_each_refused_client() {
     assert_eq!(from(100_000), 200);
     assert_eq!(limit.tracked(), 1);
 }
+
+#[test]
+fn a_handler_can_ask_for_itself_and_gets_the_refusal_to_answer_with() {
+    let clock = Moved::default();
+    let limit = limited(2, 60, &clock).exempt_path("/health").build().unwrap();
+    let ask = |path: &str| {
+        let raw = format!("GET {path} HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+        let Ok(Parsed::Done(request, _)) = parse(raw.as_bytes()) else { panic!("not a request") };
+        let call = Call { request: &request, params: Vec::new(), body: &[], peer: None };
+        limit.check(&call).map_err(|refused| (refused.status, retry_after(&refused)))
+    };
+    assert_eq!(ask("/login"), Ok(()));
+    assert_eq!(ask("/login"), Ok(()));
+    assert_eq!(ask("/login"), Err((429, vec!["30".to_string()])));
+    assert_eq!(ask("/health"), Ok(()));
+}

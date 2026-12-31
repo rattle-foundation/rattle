@@ -178,7 +178,13 @@ fn migrate_locked(conn: &mut Connection, migrations: &[Migration]) -> Result<Vec
     )?;
     // Before a row is read. By its full name from here on, whatever a migration does to the `search_path`.
     let table = trusted_table(conn, "schema_migrations")?.ok_or(Error::BadRequest("the table schema_migrations is not on the search_path"))?;
-    let rows = conn.query(&format!("SELECT version, name, sql_sha256 FROM {table} ORDER BY version"), &[])?;
+    let rows = conn.query(&format!("SELECT version, name, sql_sha256 FROM {table} ORDER BY version"), &[]).map_err(|why| match why {
+        // (42703: undefined column)
+        Error::Server(server) if server.sqlstate == "42703" => Error::BadRequest(
+            "the table schema_migrations was not made by postgres::migrate: the `migrate` crate keeps another one under the same name, and a database takes one of the two",
+        ),
+        other => other,
+    })?;
     let mut applied: Vec<i64> = Vec::new();
     for row in &rows {
         let version = row.get_i64(0)?.ok_or(Error::BadValue("a migration version is NULL"))?;

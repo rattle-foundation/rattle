@@ -1,8 +1,8 @@
-"""Fail when a Markdown file links to a file in the repo that isn't there.
+"""Fail when a Markdown file links to a file or a heading in the repo that isn't there.
 
-Checks relative links ([text](path) and [text](path#anchor)) in every
-tracked .md file outside third_party/. Web links, mailto: and in-page
-#anchors are not checked. Prints a GitHub error per broken link.
+Checks relative links ([text](path), [text](path#heading) and [text](#heading)) in every
+tracked .md file outside third_party/. Web links and mailto: are not checked, nor is a
+place in a file that is not Markdown. Prints a GitHub error per broken link.
 
 It also fails a link to an issue or pull request of Open Rattle's tracker
 (github.com/openrattleorg/rattle/issues/N or pull/N): its numbers mean nothing in
@@ -11,10 +11,13 @@ link. The files in ALLOWED_ORIGIN may keep one, where they tell where the projec
 
 Usage: md_links.py [FILE ...]   (no files: every tracked .md file)
 """
+import functools
+import html
 import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 from project_dir import PROJECT
 
@@ -24,7 +27,10 @@ LINK = re.compile(r"(?<!\\)\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 FOREIGN = re.compile(r"github\.com/openrattleorg/rattle/(?:issues|pull)/\d+")
 ALLOWED_ORIGIN = ("README.md", "GOVERNANCE.md", "SECURITY.md", PROJECT + "/SYNC.md")
-SKIP = ("http://", "https://", "mailto:", "#", "ftp://")
+SKIP = ("http://", "https://", "mailto:", "ftp://")
+HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+HTML_ID = re.compile(r"<[^>]*\b(?:id|name)=[\"']([^\"']+)")
 
 
 def tracked_markdown():
@@ -32,9 +38,8 @@ def tracked_markdown():
     return [p for p in out.decode().split("\0") if p and "third_party/" not in p]
 
 
-def broken(rel, text):
-    """Yield (line number, target) for each relative link whose file is missing."""
-    base = (ROOT / rel).parent
+def prose(text):
+    """Yield (line number, line) for each line of `text` that is not in a fenced block of code."""
     opener = ""
     for n, line in enumerate(text.splitlines(), 1):
         fence = FENCE.match(line)
@@ -49,16 +54,53 @@ def broken(rel, text):
             if marker[0] == "~" or "`" not in tail:
                 opener = marker
                 continue
+        yield n, line
+
+
+def anchors(text):
+    """What a link into the Markdown file `text` can name after its #: each heading, as GitHub names it, and HTML ids.
+    A heading in a quote, a list or HTML, and an underlined one of two lines, are not read: link to another place."""
+    names, above = {"top"}, ""
+    seen = {}
+    for _, line in prose(text):
+        names.update(name.lower() for name in HTML_ID.findall(line))
+        found = HEADING.match(line)
+        title = found[1] if found else above if above.strip() and UNDERLINE.match(line) else ""
+        above = line
+        if not title:
+            continue
+        code = []  # inline code stands as it is: `Vec<T>` holds no tag and `__init__` no emphasis
+        title = re.sub(r"(`+)(.+?)(?<!`)\1(?!`)", lambda m: code.append(m[2]) or "\0%d\0" % (len(code) - 1), title)
+        title = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", lambda m: "" if m[0][0] == "!" else m[1], title)  # of a link, its text
+        title = html.unescape(re.sub(r"(?<!\w)(_+)(.+?)\1(?!\w)", r"\2", re.sub(r"<[^>]+>", "", title)))
+        title = re.sub("\0(\\d+)\0", lambda m: code[int(m[1])], title).strip().lower()
+        name = re.sub(r"[^\w\- ]", "", title).replace(" ", "-")
+        names.add(name if name not in seen else "%s-%d" % (name, seen[name]))
+        seen[name] = seen.get(name, 0) + 1
+    return names
+
+
+@functools.lru_cache(maxsize=None)
+def anchors_of(file):
+    return anchors(file.read_text(encoding="utf-8"))
+
+
+def broken(rel, text):
+    """Yield (line number, target) for each relative link whose file, or whose heading in a Markdown file, is missing."""
+    base = (ROOT / rel).parent
+    for n, line in prose(text):
         line = re.sub(r"`[^`]*`", "", line)  # inline code is not a link
         for target in LINK.findall(line):
             if target.startswith(SKIP):
                 continue
-            path = target.split("#", 1)[0].split("?", 1)[0]
-            if not path:
-                continue
+            path, _, heading = target.partition("#")
+            path = path.split("?", 1)[0]
             where = ROOT / path.lstrip("/") if path.startswith("/") else base / path
-            if not where.exists():
+            if path and not where.exists():
                 yield n, target
+            elif heading and (not path or where.suffix == ".md"):
+                if unquote(heading).lower() not in (anchors_of(where) if path else anchors(text)):
+                    yield n, target
 
 
 def foreign(rel, text):

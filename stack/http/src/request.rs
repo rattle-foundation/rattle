@@ -376,6 +376,19 @@ fn header_line(line: &str) -> Result<(String, String), Refused> {
 
 /// The tests that tie the text above, between its two marks, and the types that it uses to the proved ones:
 /// `framing/src/framing.rt` without its contracts. Not in `mod tests`, for the reason that `head::proved` gives.
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Malformed => f.write_str("the request cannot be read"),
+            Refused::TooLarge => f.write_str("the request head is over the limit"),
+            Refused::Version => f.write_str("the HTTP version is not 1.0 or 1.1"),
+            Refused::Unsupported => f.write_str("the transfer coding is not chunked"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
 #[cfg(test)]
 mod proved {
     use crate::head::proved::without_clauses;

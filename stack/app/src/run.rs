@@ -9,13 +9,14 @@
 //! starting the programs `doctor` asks about.
 
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use assets::{Manifest, place};
+use assets::Manifest;
+use assets::place::{self, Base, Place};
 use files::Files;
 use http::response::Response;
 use http::router::Router;
@@ -68,6 +69,9 @@ pub fn router(dir: &Path) -> io::Result<Router<Handler>> {
             }
             None => files.respond(call.request),
         };
+        // A browser may keep a file that says nothing about it for a share of its age, also over a
+        // reload, so an edit of an old one would not show. With this it asks each time.
+        let response = response.header("Cache-Control", "no-cache").unwrap_or_else(|_| Response::new(500));
         with_reload(response, &mark)
     };
     let script = |_: &Call| {
@@ -195,10 +199,13 @@ pub fn changes(dir: PathBuf, poll: Duration, page: Option<&str>) -> Response {
 }
 
 /// Serves `dir` at http://127.0.0.1:`port`/ until the process is stopped.
+/// The error names the folder that can't be read, or the address that can't be
+/// listened on.
 pub fn serve(dir: &Path, port: u16) -> io::Result<()> {
-    let router = router(dir)?;
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
-    eprintln!("app: serving {} at http://{}/", dir.display(), listener.local_addr()?);
+    let router = router(dir).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))?;
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot listen on 127.0.0.1:{port}: {e}")))?;
+    let _ = writeln!(std::io::stderr(), "app: serving {} at http://{}/", dir.display(), listener.local_addr()?);
     server::serve(listener, router)
 }
 
@@ -216,13 +223,18 @@ pub struct Bundled {
 /// A page that names a missing asset stops it before any page is written.
 pub fn bundle(dir: &Path, out: Option<&Path>) -> Result<Bundled, String> {
     let shown = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
-    let named = dir;
-    let dir = fs::canonicalize(named).map_err(|e| shown(named, e))?;
-    let out = out.map_or_else(|| dir.join(crate::args::DEFAULT_OUT), Path::to_path_buf);
-    place::no_link(named, &out).and_then(|()| fs::create_dir_all(&out)).map_err(|e| shown(&out, e))?;
-    let out = fs::canonicalize(&out).map_err(|e| shown(&out, e))?;
-    if dir.starts_with(&out) {
-        return Err(format!("{} would write over the app in {}", out.display(), dir.display()));
+    let app = Base::find(dir).map_err(|e| shown(dir, e))?;
+    let out = out.map_or_else(|| app.path().join(crate::args::DEFAULT_OUT), Path::to_path_buf);
+    let out = place::no_link(&app, &out).and_then(place::make).map_err(|e| shown(&out, e))?;
+    bundle_into(app.path(), &out)
+}
+
+/// `bundle` once the way to `out` has been looked at: from here on it is that
+/// place, whatever its path leads to by then.
+pub(crate) fn bundle_into(dir: &Path, out: &Place) -> Result<Bundled, String> {
+    let shown = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
+    if dir.starts_with(out.path()) {
+        return Err(format!("{} would write over the app in {}", out.path().display(), dir.display()));
     }
     let source = dir.join(page::ASSETS);
     if fs::symlink_metadata(&source).is_ok_and(|about| about.file_type().is_symlink()) {
@@ -230,14 +242,15 @@ pub fn bundle(dir: &Path, out: Option<&Path>) -> Result<Bundled, String> {
     }
     let manifest = if source.is_dir() {
         let options = assets::Options { minify_css: true, minify_js: true, ..assets::Options::default() };
-        assets::build_with(&source, &out.join(page::ASSETS), options).map_err(|e| format!("{e:?}"))?
+        let to = out.folder(Path::new(page::ASSETS)).map_err(|e| shown(out.path(), e))?;
+        assets::build_into(&source, &to, options).map_err(|e| format!("{e:?}"))?
     } else {
         Manifest::default()
     };
     let map = manifest.import_map(&format!("/{}", page::ASSETS));
     let mut names: Vec<String> = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(|e| shown(&dir, e))? {
-        let entry = entry.map_err(|e| shown(&dir, e))?;
+    for entry in fs::read_dir(dir).map_err(|e| shown(dir, e))? {
+        let entry = entry.map_err(|e| shown(dir, e))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(".html") && entry.file_type().map_err(|e| shown(&entry.path(), e))?.is_file() {
             names.push(name);
@@ -253,9 +266,9 @@ pub fn bundle(dir: &Path, out: Option<&Path>) -> Result<Bundled, String> {
         pages.push((name, text));
     }
     for (name, text) in &pages {
-        place::write(&out, Path::new(name), text.as_bytes()).map_err(|e| shown(&out.join(name), e))?;
+        place::write(out, Path::new(name), text.as_bytes()).map_err(|e| shown(&out.path().join(name), e))?;
     }
-    Ok(Bundled { out, pages: names, manifest })
+    Ok(Bundled { out: out.path().to_path_buf(), pages: names, manifest })
 }
 
 /// What `package` is asked for.
@@ -283,6 +296,13 @@ pub struct Packaged {
     pub signed: bool,
 }
 
+/// The folder that the settings `config` are in.
+fn project(config: &Path) -> Result<Base, String> {
+    // Before a bare name there is no folder: it is in the current one.
+    let beside = config.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    Base::find(beside).map_err(|e| format!("{}: {e}", beside.display()))
+}
+
 /// Writes `NAME.app` into `out`, signed, and a disk image of it if asked.
 /// The app is made whole beside its place and then moved there, so a failure
 /// leaves the app that was there before.
@@ -308,7 +328,7 @@ pub fn package(ask: &Package) -> Result<Packaged, String> {
             return Err(format!("{} is there and is not {}: move it away first", app.display(), config.id));
         }
     }
-    place::no_link(beside_config, ask.out).and_then(|()| fs::create_dir_all(ask.out)).map_err(|e| shown(ask.out, e))?;
+    place::no_link(&project(ask.config)?, ask.out).and_then(place::make).map_err(|e| shown(ask.out, e))?;
     let work = Work::new(ask.out)?;
     let new = work.0.join(format!("{}.app", config.name));
     let contents = new.join("Contents");
@@ -332,7 +352,7 @@ pub fn package(ask: &Package) -> Result<Packaged, String> {
         put(resources.join(package::ICON), &package::icns(&png).map_err(|e| format!("{}: {e}", path.display()))?)?;
     }
     let inside = contents.join("MacOS").join(program);
-    fs::copy(ask.program, &inside).map_err(|e| shown(ask.program, e))?;
+    copy_file(ask.program, &inside).map_err(|e| shown(ask.program, e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -379,6 +399,16 @@ pub fn package(ask: &Package) -> Result<Packaged, String> {
 /// Makes the `.deb` of `program` in `out`, on any system, and gives its place.
 /// It is written beside its place first, so a failure leaves an earlier one whole.
 pub fn deb(program: &Path, config: &Path, out: &Path) -> Result<PathBuf, String> {
+    let project = project(config)?;
+    let place = place::no_link(&project, out).map_err(|e| format!("{}: {e}", out.display()))?;
+    // Read where their folder was found: by the name that was given they could be those of another project by now.
+    let config = project.path().join(config.file_name().unwrap_or_default());
+    deb_into(program, &config, &place).map(|name| out.join(name))
+}
+
+/// `deb` once the way to `out` has been looked at, as `bundle_into` is for
+/// `bundle`. Gives the name of the package.
+pub(crate) fn deb_into(program: &Path, config: &Path, out: &Place) -> Result<String, String> {
     let shown = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
     let read = |path: &Path| fs::read(path).map_err(|e| shown(path, e));
     let text = fs::read_to_string(config).map_err(|e| shown(config, e))?;
@@ -392,17 +422,14 @@ pub fn deb(program: &Path, config: &Path, out: &Path) -> Result<PathBuf, String>
         collect(&inside(beside_config, folder)?, "", &mut resources)?;
     }
     let made = deb::build(&settings, name, &bytes, icon.as_deref(), &resources)?;
-    place::no_link(beside_config, out).and_then(|()| fs::create_dir_all(out)).map_err(|e| shown(out, e))?;
     if let Some(folder) = &settings.resources {
-        let whole = |path: &Path| fs::canonicalize(path).map_err(|e| shown(path, e));
         let folder = beside_config.join(folder);
-        if whole(out)?.starts_with(whole(&folder)?) {
+        if out.path().starts_with(place::real(&folder).map_err(|e| shown(&folder, e))?) {
             return Err(format!("{} would be packed into the next package: write outside it", folder.display()));
         }
     }
-    let place = out.join(&made.name);
-    place::write(out, Path::new(&made.name), &made.bytes).map_err(|e| shown(&place, e))?;
-    Ok(place)
+    place::write(out, Path::new(&made.name), &made.bytes).map_err(|e| shown(&out.path().join(&made.name), e))?;
+    Ok(made.name)
 }
 
 /// Reads the files under `folder` into `files`, their paths after `prefix`.
@@ -458,6 +485,20 @@ fn inside(base: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(place)
 }
 
+/// Copies what is in a file, and its permissions. On a Mac `fs::copy` would also take Finder's marks on the
+/// file, which `codesign` refuses, and a lock, with which the copy could not be deleted again.
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = File::open(from)?;
+    // Nobody else can open it before it has its permissions, and it has them before the content.
+    let mut new = File::options();
+    new.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    let mut target = new.open(to)?;
+    target.set_permissions(source.metadata()?.permissions())?;
+    io::copy(&mut source, &mut target).map(|_| ())
+}
+
 /// Copies the files and folders of `from` into `to`, which is there. A link is
 /// refused: outside this machine it would point at nothing, or at the wrong file.
 fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
@@ -472,7 +513,7 @@ fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
         } else if kind.is_file() {
             // Finder's own notes about a folder.
             if entry.file_name() != ".DS_Store" {
-                fs::copy(&path, &target).map_err(|e| shown(&path, e))?;
+                copy_file(&path, &target).map_err(|e| shown(&path, e))?;
             }
         } else {
             return Err(format!("{}: only files and folders can go into an app", path.display()));
@@ -531,7 +572,6 @@ fn tool(program: &str, args: &[&OsStr]) -> Result<(), String> {
     Err(format!("{program}: {}", String::from_utf8_lossy(&done.stderr).trim()))
 }
 /// Looks for the tools a build needs, on this machine.
-#[cfg(panic = "unwind")]
 pub fn doctor() -> Result<Vec<doctor::Finding>, String> {
     let system = if cfg!(target_os = "macos") {
         doctor::System::Mac
@@ -552,15 +592,8 @@ pub fn doctor() -> Result<Vec<doctor::Finding>, String> {
     Ok(findings)
 }
 
-/// Rattle's standard library, whose panics abort, can't start a program.
-#[cfg(not(panic = "unwind"))]
-pub fn doctor() -> Result<Vec<doctor::Finding>, String> {
-    Err("doctor starts other programs, which an app command built with Rattle can't do yet: build it with rustc".into())
-}
-
 /// Starts one program, and waits for it for `limit`: a program that is still running then is stopped, and is
 /// `Hung`. What it compiles goes into `scratch`.
-#[cfg(panic = "unwind")]
 pub(crate) fn start(ask: &doctor::Ask, scratch: &Path, limit: Duration) -> doctor::Answer {
     use std::io::Read;
     use std::process::{Command, Stdio};
@@ -621,5 +654,14 @@ pub(crate) fn start(ask: &doctor::Ask, scratch: &Path, limit: Duration) -> docto
     } else {
         let said = if stderr.is_empty() { stdout } else { stderr };
         doctor::Answer::Failed(String::from_utf8_lossy(&said).into_owned())
+    }
+}
+
+/// Writes `text` to `out`. A reader that has gone, such as `head` when it has its lines, has what it
+/// wanted: that is no error.
+pub fn print(text: &str, out: &mut impl std::io::Write) -> Result<(), String> {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("can't write to standard output: {error}")),
+        _ => Ok(()),
     }
 }

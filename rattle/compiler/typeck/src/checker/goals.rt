@@ -66,6 +66,22 @@ impl Checker<'_> {
         self.cx.head(ty)
     }
 
+    /// The same, for code that can't go on without it. No comparison waits any longer then to tell it.
+    #[inline]
+    pub(super) fn needed_head(&mut self, ty: Ty) -> Head
+        requires { HasTy self.old.cx ty }
+        ensures { Grows self.old.cx self.new.cx × HasHead self.new.cx result }
+    {
+        let head = self.head(ty);
+        if self.late_comparisons.is_empty()
+            || self.cx.unknown_kind(ty) != Some(UnknownKind::Any)
+        {
+            return head;
+        }
+        self.settle_comparisons_of(ty);
+        self.cx.head(ty)
+    }
+
     /// The same, for code that can leave a trait's argument to the rest of the body.
     #[inline]
     pub(super) fn head_so_far(&mut self, ty: Ty) -> Head

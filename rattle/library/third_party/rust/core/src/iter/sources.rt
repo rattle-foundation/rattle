@@ -97,6 +97,16 @@ impl<T: Clone> Iterator for Repeat<T> {
     fn nth(&mut self, _index: usize) -> Option<T> {
         Self::next(self)
     }
+
+    #[partial]
+    fn count(self) -> usize {
+        crate::panicking::abort("iterator is infinite")
+    }
+
+    #[partial]
+    fn last(self) -> Option<T> {
+        crate::panicking::abort("iterator is infinite")
+    }
 }
 
 impl<T: Clone> DoubleEndedIterator for Repeat<T> {
@@ -173,6 +183,15 @@ pub fn repeat_n<T: Clone + Drop>(value: T, count: usize) -> RepeatN<T>
     RepeatN { value: if count == 0 { None } else { Some(value) }, count }
 }
 
+/// It yields nothing.
+impl<T: Clone + Drop> Default for RepeatN<T> {
+    ghost is_default = { λ it. it ≡ record { value = None; count = 0 } };
+
+    fn default() -> RepeatN<T> {
+        RepeatN { value: None, count: 0 }
+    }
+}
+
 impl<T: Clone> Iterator for RepeatN<T> {
     type Item = T;
 
@@ -195,6 +214,37 @@ impl<T: Clone> Iterator for RepeatN<T> {
         hints::exactly(self.count)
     }
 
+    /// As rustc's: the items that it passes are neither cloned nor dropped.
+    fn nth(&mut self, index: usize) -> Option<T>
+    where
+        T: Drop,
+    {
+        if index == 0 || self.value.is_none() {
+            return self.next();
+        }
+        if index < self.count {
+            self.count -= index;
+        } else {
+            self.count = 0;
+            self.value = None;
+        }
+        self.next()
+    }
+
+    fn count(self) -> usize
+    where
+        Self: Drop,
+        T: Drop,
+    {
+        if self.value.is_none() {
+            0
+        } else if self.count == 0 {
+            1
+        } else {
+            self.count
+        }
+    }
+
     fn last(self) -> Option<T> {
         self.value
     }
@@ -208,6 +258,13 @@ impl<T: Clone> DoubleEndedIterator for RepeatN<T> {
 
     fn next_back(&mut self) -> Option<T> {
         Self::next(self)
+    }
+
+    fn nth_back(&mut self, index: usize) -> Option<T>
+    where
+        T: Drop,
+    {
+        Iterator::nth(self, index)
     }
 }
 

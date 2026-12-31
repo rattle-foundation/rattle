@@ -1,0 +1,19 @@
+// Copyright 2026 The Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// `std::vec` has an `at` of its own, which Rust's lacks and which checks no bound. A glob of
+// `std::vec` leaves it out, so this calls the `at` below, which adds 10, as rustc does.
+
+fn at(list: &[u8], position: usize) -> u8 {
+    list[position] + 10
+}
+
+fn main() {
+    use std::vec::*;
+
+    let list = vec![1u8, 2, 3];
+    println!("glob {}", at(&list, 1));
+    println!("len {}", list.len());
+}

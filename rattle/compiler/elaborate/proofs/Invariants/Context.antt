@@ -13,7 +13,8 @@ from Prim.Native.Nat use ◌-◌, ◌≤◌
 from Rattle.elaborate.crate.given {𝓁} use
     context-impl-Context-a-add_size-given, context-impl-Context-a-has_all-given,
     context-impl-Context-a-may_hold_raw_pointer-given,
-    context-impl-Context-a-parts_but_pointers-given
+    context-impl-Context-a-parts_but_pointers-given, context-impl-Context-a-raw_pointees-given,
+    context-impl-Context-a-written-given
 from Rattle.elaborate.specs.Internal.Typing use Extends, HasTys
 use Rattle.goal_lemmas.specs.Loops as loops
 
@@ -47,4 +48,29 @@ context-impl-Context-a-parts_but_pointers = record {
         λ variant-at.
           Extends now.self-initial.old.types now.self.old.types
           × HasTys now.self.old.types now.parts;
+}
+
+abbrev pub context-impl-Context-a-raw_pointees : context-impl-Context-a-raw_pointees-given {0}
+context-impl-Context-a-raw_pointees = record {
+  loop-pending = λ now.
+      loops.Ranged now.for-counter-initial
+        (λ at. now.for-counter-initial ≤ now.for-end → at ≤ now.for-end) now.for-counter
+        λ pending-at.
+          Extends now.self-initial.old.types now.self.old.types
+          × HasTys now.self.old.types now.pending
+          × HasTys now.self.old.types now.pointees;
+  loop-variant = λ now.
+      loops.Ranged now.variant-initial
+        (λ at. now.variant-initial ≤ now.variant-end → at ≤ now.variant-end) now.variant
+        λ variant-at.
+          Extends now.self-initial.old.types now.self.old.types
+          × HasTys now.self.old.types now.pending;
+}
+
+abbrev pub context-impl-Context-a-written : context-impl-Context-a-written-given {0}
+context-impl-Context-a-written = record {
+  loop-pending = λ now.
+      loops.Ranged now.for-counter-initial
+        (λ at. now.for-counter-initial ≤ now.for-end → at ≤ now.for-end) now.for-counter
+        λ pending-at. HasTys now.self.now.types now.pending;
 }

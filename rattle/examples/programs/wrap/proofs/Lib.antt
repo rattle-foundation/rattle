@@ -1,0 +1,25 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wrap.specs use Cut, Full, joined
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌++◌, ◌≡◌, ⊤, length
+from std.List use append-nil, append_assoc
+
+pub joined-push : (ps : List (List ℕ)) (p : List ℕ) → joined (ps ++ [ p ]) ≡ joined ps ++ p
+joined-push [] p = grind (append-nil)
+joined-push (q ∷ ps) p = grind (append_assoc, joined-push ps p)
+
+pub full-push : (w : ℕ) (ps : List (List ℕ)) (p : List ℕ) → Full w ps → length p ≡ w → Full w (ps ++ [ p ])
+full-push w [] p _ len = (len, tt)
+full-push w (q ∷ ps) p full len = (full.0, full-push w ps p full.1 len)
+
+pub full-cut : (w : ℕ) (ps : List (List ℕ)) → 0 < w → Full w ps → Cut w ps
+full-cut w [] _ _ = tt
+full-cut w (p ∷ []) pos full = (omega only (pos, full.0), omega only (full.0))
+full-cut w (p ∷ q ∷ rest) pos full = (full.0, full-cut w (q ∷ rest) pos full.1)
+
+pub full-last : (w : ℕ) (ps : List (List ℕ)) (p : List ℕ) → Full w ps → 0 < length p → length p ≤ w → Cut w (ps ++ [ p ])
+full-last w [] p _ some fits = (some, fits)
+full-last w (a ∷ []) p full some fits = (full.0, (some, fits))
+full-last w (a ∷ b ∷ rest) p full some fits = (full.0, full-last w (b ∷ rest) p full.1 some fits)
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, joined-push, full-push, full-cut, full-last)

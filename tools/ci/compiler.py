@@ -6,6 +6,7 @@
     python3 tools/ci/compiler.py status [--pin tools/ci/compiler.json]       # exit 0 when a compiler is pinned
     python3 tools/ci/compiler.py sha256 [--pin ...]                          # print the pinned sum (a cache key is made of it)
     python3 tools/ci/compiler.py fetch --out rattle/build/rattle [--pin ...] # download, check the sum, unpack
+    python3 tools/ci/compiler.py fetch-main [--rev HEAD] [--out FILE]       # get the matching Linux compiler for local work
     python3 tools/ci/compiler.py stamp [--rev HEAD] [--root .]               # the hash of the trees a compiler is built from
     python3 tools/ci/compiler.py key [--rev HEAD] [--root .] [--pin ...]     # the cache key of a compiler built from that tree
     python3 tools/ci/compiler.py main-sums (--stamp S | --key K) --repo R    # the sums that main published for that tree (GH_TOKEN)
@@ -31,12 +32,13 @@ and `main-compiler-sha-STAMP-SUM`, which no other run can make look like that (a
 push to main of this very repository, of that workflow, and it must have succeeded). `main-sums` finds them through the API of
 GitHub, `verify` compares the sum of a file with them.
 
-Standard library only.
+Standard library only. The local fetch-main command uses the GitHub CLI for both lookups and the download.
 """
 import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import sys
@@ -44,6 +46,7 @@ import tarfile
 import subprocess
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -236,14 +239,12 @@ def named(name, repo, token, get, enough):
             return
 
 
-def main_sums(stamp, repo, token, get=api_get):
-    """The sha256 sums of the compilers that main published for the trees with this stamp: the artifacts `main-compiler-STAMP` of
-    runs that are a successful push to the default branch of `repo` itself, in the workflow that publishes, and the sums that the same
-    runs name in `main-compiler-sha-STAMP-SUM`. Nothing that a pull request, a fork or another workflow uploads is looked at."""
+def _publications(stamp, repo, token, get, enough):
+    """Yield each successful push of compiler.yml on main with its own sums and artifacts. Never pair two runs."""
     if not STAMP.match(stamp) or not REPO.match(repo):
         raise ValueError("a stamp is 64 hexadecimal digits and a repository is OWNER/NAME")
-    sums, seen = set(), set()
-    for artifact in named(f"main-compiler-{stamp}", repo, token, get, lambda: sums):
+    seen = set()
+    for artifact in named(f"main-compiler-{stamp}", repo, token, get, enough):
         run = artifact.get("workflow_run") or {}
         if artifact.get("expired") or run.get("head_branch") != "main" or run.get("head_repository_id") != run.get("repository_id"):
             continue
@@ -256,16 +257,77 @@ def main_sums(stamp, repo, token, get=api_get):
             continue
         if (info.get("head_repository") or {}).get("full_name") != repo:
             continue
-        for other in get(f"{API}/repos/{repo}/actions/runs/{rid}/artifacts?per_page=100", token).get("artifacts", []):
+        files = get(f"{API}/repos/{repo}/actions/runs/{rid}/artifacts?per_page=100", token).get("artifacts", [])
+        sums = set()
+        for other in files:
             m = re.match(rf"^main-compiler-sha-{stamp}-([0-9a-f]{{64}})$", other.get("name", ""))
             if m and not other.get("expired"):
                 sums.add(m.group(1))
+        if sums:
+            yield rid, sums, files
+
+
+def main_sums(stamp, repo, token, get=api_get):
+    """The sha256 sums that main published for these compiler inputs, including builds no longer downloadable."""
+    sums = set()
+    for _, published, _ in _publications(stamp, repo, token, get, lambda: sums):
+        sums.update(published)
     return sums
+
+
+def _gh_get(url, _token):
+    # Use the same gh login as the download, without reading a token out of gh.
+    if not url.startswith(API + "/"):
+        raise SystemExit("only the API of GitHub is asked")
+    return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", url[len(API) + 1:]], timeout=60))
+
+
+def _download_artifact(repo, artifact, dest):
+    # Let gh handle GitHub's authenticated redirect. Use the artifact ID, not a URL or a path from the archive.
+    subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{repo}/actions/artifacts/{artifact}/zip"],
+                   stdout=dest, check=True)
+
+
+def fetch_main(trees, out, get, download_artifact=_download_artifact):
+    """Install only a verified executable for these inputs. Never replace a contributor's own build."""
+    repo = "rattle-foundation/rattle"
+    out = Path(out)
+    if out.is_symlink() or (out.exists() and not (out.is_file() and os.access(out, os.X_OK))):
+        raise ValueError(f"{out} is not a regular executable; choose another --out")
+    existing = sha256_of(out) if out.exists() else None
+    for rid, sums, files in _publications(trees, repo, None, get, lambda: False):
+        if existing:
+            if existing in sums:
+                return rid, existing
+            continue
+        for entry in files:
+            if entry.get("name") != "rattle-compiler" or entry.get("expired") or not isinstance(entry.get("id"), int):
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=out.parent) as folder:
+                binary = Path(folder) / "rattle"
+                with tempfile.TemporaryFile(dir=folder) as archive:
+                    download_artifact(repo, entry["id"], archive)
+                    with zipfile.ZipFile(archive) as source:
+                        if source.namelist() != ["rattle"]:
+                            raise ValueError(f"unexpected compiler archive from run {rid}")
+                        with source.open("rattle") as src, binary.open("wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                digest = sha256_of(binary)
+                if digest not in sums:
+                    raise ValueError(f"compiler sha256 {digest} differs from what run {rid} published")
+                binary.chmod(0o755)
+                os.link(binary, out)  # Publish in one step. Fail if another build got there first.
+                return rid, digest
+    if existing:
+        raise ValueError(f"cannot verify {out} for {trees}; leaving it alone, choose another --out")
+    raise ValueError(f"no downloadable compiler from main for {trees}; the artifact may have expired. "
+                     "Try --rev with your base commit or build from source.")
 
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["status", "sha256", "fetch", "stamp", "key", "main-sums", "verify"])
+    ap.add_argument("command", choices=["status", "sha256", "fetch", "fetch-main", "stamp", "key", "main-sums", "verify"])
     ap.add_argument("--rev", default="HEAD")
     ap.add_argument("--root", default=".")
     ap.add_argument("--pin", default=str(DEFAULT_PIN))
@@ -276,6 +338,21 @@ def main(argv):
     ap.add_argument("--file", help="for verify: the compiler to check")
     ap.add_argument("--cache", help="a folder that holds the compiler alone, from an earlier run")
     args = ap.parse_args(argv)
+    if args.command == "fetch-main":
+        try:
+            if platform.system() != "Linux" or platform.machine() != "x86_64":
+                raise ValueError("main publishes a compiler only for x86-64 Linux")
+            root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=args.root, text=True).rstrip("\n"))
+            out = Path(args.out) if args.out else root / "rattle/build/rattle"
+            rev = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", args.rev + "^{commit}"],
+                                          cwd=root, text=True).strip()
+            trees = stamp(rev, root)
+            rid, digest = fetch_main(trees, out, _gh_get)
+        except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as e:
+            print(f"cannot fetch main's compiler: {e}", file=sys.stderr)
+            return 1
+        print(f"{out}: verified sha256 {digest} from run {rid} for {rev} (inputs {trees})")
+        return 0
     if args.command == "stamp":
         print(stamp(args.rev, args.root))
         return 0

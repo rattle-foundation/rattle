@@ -99,3 +99,26 @@ pub fn unauthorized(realm: &str, error: Option<Error>) -> Option<Response> {
     };
     Response::text(status, "authorization required\n").header("WWW-Authenticate", &challenge).ok()
 }
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Missing => f.write_str("the request has no Authorization field"),
+            Refused::Malformed => f.write_str("the Authorization field is not one bearer token"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::InvalidRequest => f.write_str("the request is malformed"),
+            Error::InvalidToken => f.write_str("the token is not valid"),
+            Error::InsufficientScope => f.write_str("the token does not reach this"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

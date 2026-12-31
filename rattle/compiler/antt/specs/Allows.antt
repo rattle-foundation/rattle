@@ -58,6 +58,7 @@ allowances = [
   ("project::impl-Project::withhold", allocations),
   ("project::moved_by_split", unrestricted),
   ("project::raw_files", unrestricted),
+  ("reserve_thread", unrestricted),
   ("send", unrestricted),
   ("send::Locations::impl-Drop::drop", fallible_allocations),
   ("send::add_location", allocations),

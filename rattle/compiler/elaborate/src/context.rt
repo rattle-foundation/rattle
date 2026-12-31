@@ -30,6 +30,7 @@ use crate::scratch::Memory;
 use crate::writer::openings::{Opened, Openings};
 use crate::{Error, Flaw};
 use base::{Diagnostics, ItemId, SmallVec, Span};
+use std::collections::HashSet;
 pub(crate) use erasing::{erased_whole, is_bare};
 use typeck::{ClosedTree, Expr, ExprKind};
 use types::{FloatTy, Head, Inference, Item, ItemKind, LangItem, Scalar, Ty};
@@ -371,6 +372,69 @@ impl<'a> Context<'a> {
         }
         self.types.give_up();
         false
+    }
+
+    /// What the raw pointers in values of these types point to, as far as the types show them: in their arguments,
+    /// behind references, among what a closure captures, and in the fields of a type that this crate declares.
+    pub fn raw_pointees(&mut self, types: Vec<Ty>) -> Vec<Ty>
+        requires known { HasTys self.old.types types }
+        ensures typed { Extends self.old.types self.new.types × HasTys self.new.types result }
+    {
+        let (mut pending, mut seen, mut pointees) = (types, Seen::new(), Vec::new());
+        // A field's type is a new entry of the table each time, so `seen` never knows a recursive type again.
+        let mut declared = HashSet::new();
+        for _ in 0..self.types.limits().max_type_size() {
+            let Some(ty) = pending.pop() else {
+                return pointees;
+            };
+            if !seen.is_new(ty) {
+                continue;
+            }
+            let head = self.types.head(ty);
+            if matches!(head, Head::Pointer { .. }) || self.lang_of(ty) == Some(LangItem::NonNull) {
+                pointees.push(self.types.child(ty, 0));
+                continue;
+            }
+            if let Head::Closure(index) | Head::AsyncBlock(index) = head
+                && let Some(captures) = self.types.captures(index)
+            {
+                pending.extend_from_slice(captures.types().as_slice());
+            } else if matches!(
+                head,
+                Head::Array | Head::MaybeUninit | Head::Tuple | Head::Reference(_) | Head::Named(_)
+            ) {
+                pending.extend_from_slice(self.types.children(ty));
+            }
+            // An equal type has put its fields on the list, so this one adds nothing. One too long to compare is opened.
+            if let Head::Named(id) = head
+                && !self.is_from_other_crate(id)
+                && self.written(ty).is_none_or(|it| declared.insert(it))
+            {
+                for variant in 0..self.variant_count(ty) {
+                    pending.extend_from_slice(self.fields(ty, variant).as_slice());
+                }
+            }
+        }
+        // There may be more.
+        pointees.append(&mut pending);
+        pointees
+    }
+
+    /// The constructors of a type, from the outside in, each with how many parts it has, so that equal answers mean
+    /// equal types but for lifetimes. It gives up on a type that is too long.
+    fn written(&self, whole: Ty) -> Option<Vec<(Head, usize)>>
+        requires known { HasTy self.now.types whole }
+    {
+        let (mut pending, mut written) = (vec![whole], Vec::new());
+        for _ in 0..self.types.limits().max_type_size() {
+            let Some(ty) = pending.pop() else {
+                return Some(written);
+            };
+            let parts = self.types.children(ty);
+            written.push((self.types.head(ty), parts.len()));
+            pending.extend_from_slice(parts);
+        }
+        None
     }
 
     /// The types that one holds directly, unless it is taken for a raw pointer.

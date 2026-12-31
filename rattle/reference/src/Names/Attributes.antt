@@ -41,7 +41,7 @@ known_attributes = [ "derive", "allow", "deny", "deprecated", "doc", "expect", "
     "cold", "must_use", "dyn_form", "macro_export", "macro_use", "may_dangle", "inline", "linear",
     "never_panics", "partial", "repr", "total", "unconfined", "unsafe", "form_in", "ref_form",
     "sized_form", "slice_form", "str_form", "tail_form", "tail_ref_form", "global_allocator",
-    "link" ]
+    "link", "rustc_must_implement_one_of" ]
 
 abbrev pub attributes_of : (in_core : Bool) → Ast Sort.attribute → Result (List (Text × Text))
 attributes_of in_core (Ast.attribute_named _ written value arguments) = do

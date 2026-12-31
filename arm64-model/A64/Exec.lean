@@ -414,6 +414,12 @@ def step (s : State) : Option State :=
     | none => none
     | some i => if spFault s i then none else some (exec s i)
 
+/-- The local execution rule for a fetched, decoded, stack-safe instruction. -/
+theorem step_of_decode {s : State} {w : BitVec 32} {i : Instr}
+    (hw : s.code s.pc.toNat = some w) (hi : decode w = some i)
+    (ok : spFault s i = false) : step s = some (exec s i) := by
+  simp [step, hw, hi, ok]
+
 end A64
 
 end -- public section

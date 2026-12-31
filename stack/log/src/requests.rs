@@ -21,12 +21,16 @@
 //! Every line of the handler and the request line also carry `trace_id` and
 //! `span_id` (see `trace`), and the request line `parent_id` when the request
 //! came with a valid `traceparent`.
+//! With `exporting`, each request is also a span for a collector (`otlp`): a
+//! trace that starts here is sampled, and one that came in is sent as its
+//! caller's `sampled` bit says.
 //! The request id is made here from `IdSource` (the caller's randomness: this
 //! stack has none yet). An `X-Request-Id` that a client sends is not taken:
 //! it is the client's text, and would be in every line.
 
 use crate::field::field;
 use crate::logger::Logger;
+use crate::otlp::{Exporter, Finished};
 use crate::trace::Span;
 use crate::Level;
 use http::response::Response;
@@ -34,7 +38,7 @@ use http::router::Router;
 use server::{Call, Handler};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Where random bytes come from. Any `Fn(&mut [u8])` is one. Ids need to be
 /// different from each other, not secret.
@@ -66,11 +70,18 @@ pub type Routed = Box<dyn Fn(&Call, &Ctx) -> Response + Send + Sync>;
 pub struct Requests {
     logger: Logger,
     ids: Arc<dyn IdSource>,
+    traces: Option<Exporter>,
 }
 
 impl Requests {
     pub fn new(logger: Logger, ids: impl IdSource + 'static) -> Requests {
-        Requests { logger, ids: Arc::new(ids) }
+        Requests { logger, ids: Arc::new(ids), traces: None }
+    }
+
+    /// Also sends each request's span to `exporter`.
+    pub fn exporting(mut self, exporter: Exporter) -> Requests {
+        self.traces = Some(exporter);
+        self
     }
 
     /// `handler`, logged as route `pattern`.
@@ -80,14 +91,16 @@ impl Requests {
             let mut bytes = [0u8; 8];
             me.ids.fill(&mut bytes);
             let request_id = hex(&bytes);
-            let span = Span::begin(call.request, &*me.ids);
+            let mut span = Span::begin(call.request, &*me.ids);
+            // A trace that starts here is one that a collector gets, so what this request calls is told so.
+            span.sampled |= me.traces.is_some() && span.parent_id.is_none();
             let logger = me.logger.with(vec![
                 field("request_id", request_id.as_str()),
                 field("trace_id", hex(&span.trace_id)),
                 field("span_id", hex(&span.span_id)),
             ]);
             let ctx = Ctx { logger, request_id, span };
-            let start = Instant::now();
+            let (start, began) = (Instant::now(), SystemTime::now());
             let result = catch_unwind(AssertUnwindSafe(|| handler(call, &ctx)));
             let status = result.as_ref().map_or(500, |response| response.status);
             let level = if status >= 500 { Level::Error } else { Level::Info };
@@ -102,6 +115,19 @@ impl Requests {
                 fields.extend(span.parent_id.map(|parent| field("parent_id", hex(&parent))));
                 fields
             });
+            if let Some(traces) = me.traces.as_ref().filter(|_| span.sampled) {
+                let start_nanos = began.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+                traces.record(Finished {
+                    trace_id: span.trace_id,
+                    span_id: span.span_id,
+                    parent_id: span.parent_id,
+                    method: call.request.method.clone(),
+                    route: pattern.clone(),
+                    status,
+                    start: start_nanos,
+                    end: start_nanos + start.elapsed().as_nanos(),
+                });
+            }
             result.unwrap_or_else(|panic| resume_unwind(panic))
         })
     }
@@ -112,6 +138,13 @@ impl Requests {
     }
 }
 
+/// The bytes as lower case hex digits, written into one string.
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(2 * bytes.len());
+    for &byte in bytes {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    out
 }

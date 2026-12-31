@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+pub from Rattle.std.specs.System.Files use Kept
+from RattleDescriptions.Io.Sessions use Log, no_calls, then_call
+
+pub data Never : Type 0 where
+
+abbrev pub Silent : Log → Type 0
+Silent no_calls = Unit {0}
+Silent (then_call earlier session call) = Never

@@ -1,0 +1,16 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it removes hyphens as well as spaces.
+#[total]
+pub fn strip_spaces(text: &str) -> String
+    ensures { result ≡ specs.without_spaces text.now }
+{
+    let mut code = String::new();
+    for c in text.chars() {
+        if c != ' ' && c != '-' {
+            code.push(c);
+        }
+    }
+    code
+}

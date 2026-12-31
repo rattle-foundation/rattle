@@ -31,7 +31,9 @@ fn main() {
     println!("{:?}", s.try_push_str("a"));
     // A function without `self` isn't a method, so the library's is found after a dot.
     println!("{:?}", v.try_extend_from_slice(&[2]));
-    // The type's name still calls the library's method beside the trait's.
-    let _ = Vec::try_push(&mut v, 3);
-    println!("{v:?}");
+    // By the type's name, too, Rust finds the trait's.
+    println!("{:?}", Vec::try_push(&mut v, 3));
+    // The trait has no impl for a `String`, so there the type's name still calls the library's.
+    println!("{:?}", String::try_push(&mut s, 'b'));
+    println!("{v:?} {s}");
 }

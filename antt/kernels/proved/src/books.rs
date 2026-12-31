@@ -67,6 +67,7 @@ fn uses(items: &Items, table: usize, id: u64) -> &[u64] {
 /// Gives a new hand's advice what the session shares.
 pub fn join(a: &mut Advice, t: &Table) -> Items {
     (a.cof.symbols, a.door.ranks) = (t.m.adv.cof.symbols.clone(), t.m.adv.door.ranks.clone());
+    a.door.late = t.m.adv.door.late.clone();
     t.items.share()
 }
 
@@ -184,7 +185,10 @@ pub fn enter(t: &mut Table, p: &Part, Notes(rank, used, below): Notes) -> Res {
     t.torn = true;
     learn(t, key_of(p), rank, used);
     let found = reach(&t.items, p);
-    if found > 0
+    if found > 0 && matches!(p.body, Body::Gift(_)) {
+        // (a body that comes later counts from where it is opened, so that no cost turns on when it came)
+        t.m.adv.door.late.at(p.id).store(found, Relaxed);
+    } else if found > 0
         && !matches!(
             p.body,
             Body::BindSort(_) | Body::BindOp(..) | Body::Judge(..)
@@ -391,4 +395,88 @@ fn term<'a>(
     }
     nodes.push(node);
     nodes.len() as u64 - 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::put;
+    use crate::Kernel;
+
+    /// The answer to a part under a limit of `most` steps.
+    fn ask(kernel: &Kernel, most: u64, part: &[u8]) -> Vec<u8> {
+        let (mut frame, mut answer) = (Vec::new(), Vec::new());
+        put(&mut frame, &[most, 1 << 30]);
+        frame.extend(part);
+        assert!(kernel.connect().exchange(&frame, 0, &mut answer));
+        answer
+    }
+
+    /// The steps that the answer to a part reports, which must be a yes.
+    fn steps(kernel: &Kernel, part: &[u8]) -> u64 {
+        let answer = ask(kernel, 1 << 30, part);
+        // (a yes, the toil, and the steps)
+        assert_eq!(answer[..2], [0, 0]);
+        let digits = &answer[2..];
+        let end = digits
+            .iter()
+            .position(|&b| b < 128)
+            .expect("the end of a number");
+        digits[..=end]
+            .iter()
+            .rev()
+            .fold(0, |n, &b| n << 7 | u64::from(b & 127))
+    }
+
+    /// Gives the definition `id` the numeral 2 to the power of 8 times `bytes`.
+    fn give(id: u64, bytes: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        put(&mut out, &[4, id, 1, 48, 3]);
+        out.extend(b"nat");
+        put(&mut out, &[bytes + 1]);
+        out.extend((0..bytes).map(|_| 0).chain([1]));
+        put(&mut out, &[0]);
+        out
+    }
+
+    /// The reach of a part does not hold what a body that comes later has, so it is counted where the body is opened.
+    #[test]
+    #[cfg_attr(miri, ignore = "too many for Miri")]
+    fn a_numeral_in_a_body_that_came_later_counts() {
+        let cost = |bytes, bodies_first: bool| {
+            let kernel = Kernel::open();
+            // data 0 with `zero` and `suc n`; nat literals are its own
+            let nat = [
+                2, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, b'n', 0, 0, 0, 0, 0, 0, 0,
+            ];
+            let bind = [6, 3, b'n', b'a', b't', 0];
+            // 1 and 2 : data 0, their bodies to come
+            let late = |id| [1, id, 1, 11, 0, 0, 0, 0, 0, 4, 0];
+            for part in [&nat[..], &bind, &late(1), &late(2)] {
+                steps(&kernel, part);
+            }
+            // 3 := 1 and 4 := 2, which may be checked before the bodies come or after
+            let outer = |id, of| [1, id, 2, 11, 0, 0, 0, 1, of, 0, 0, 1, 0, 0, 1];
+            let outer = [outer(3, 1), outer(4, 2)];
+            let gifts = [give(1, bytes), give(2, bytes)];
+            for k in 0..2 {
+                if bodies_first {
+                    steps(&kernel, &gifts[k]);
+                    steps(&kernel, &outer[k]);
+                } else {
+                    steps(&kernel, &outer[k]);
+                    steps(&kernel, &gifts[k]);
+                }
+            }
+            // 3 = 4 : data 0
+            let judged = [5, 3, 11, 0, 0, 0, 1, 3, 0, 1, 4, 0, 0, 0, 2, 1, 2, 0];
+            let cost = steps(&kernel, &judged);
+            // (the report divides by `A_STEP` downward, so a limit of one step more is surely enough)
+            assert_eq!(ask(&kernel, cost + 1, &judged)[..2], [0, 0], "{cost}");
+            assert_ne!(ask(&kernel, cost - 1, &judged)[..2], [0, 0], "{cost}");
+            cost
+        };
+        let (narrow, wide) = (cost(16, false), cost(6144, false));
+        assert!(wide > 100 + narrow * 16, "{narrow} {wide}");
+        assert_eq!(wide, cost(6144, true));
+    }
 }

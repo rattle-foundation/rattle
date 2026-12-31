@@ -1,0 +1,73 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "shape_report": {
+   "shape_report": [
+    "Circle-impl-Drop-drop",
+    "Rectangle-impl-Drop-drop",
+    "Shape-describe",
+    "Shape-describe-string-0",
+    "Shape-describe-string-1",
+    "Triangle-impl-Drop-drop",
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "impl-Shape-for-Circle-area",
+    "impl-Shape-for-Circle-name",
+    "impl-Shape-for-Circle-name-string-0",
+    "impl-Shape-for-Circle-perimeter",
+    "impl-Shape-for-Rectangle-area",
+    "impl-Shape-for-Rectangle-name",
+    "impl-Shape-for-Rectangle-name-string-0",
+    "impl-Shape-for-Rectangle-name-string-1",
+    "impl-Shape-for-Rectangle-perimeter",
+    "impl-Shape-for-Triangle-area",
+    "impl-Shape-for-Triangle-name",
+    "impl-Shape-for-Triangle-name-string-0",
+    "impl-Shape-for-Triangle-perimeter",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnMut",
+    "main-closure-1-FnMut-call_mut",
+    "main-closure-2",
+    "main-closure-2-FnMut",
+    "main-closure-2-FnMut-call_mut",
+    "main-closure-3",
+    "main-closure-3-FnMut",
+    "main-closure-3-FnMut-call_mut",
+    "main-promoted-0",
+    "main-promoted-1",
+    "main-promoted-2",
+    "main-string-0",
+    "main-string-1",
+    "main-string-10",
+    "main-string-2",
+    "main-string-3",
+    "main-string-4",
+    "main-string-5",
+    "main-string-6",
+    "main-string-7",
+    "main-string-8",
+    "main-string-9"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`shape_report`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "   shape          area  perimeter\n1. circle        19.63      15.71\n2. rectangle     13.50      15.00\n3. triangle       6.00      12.00\n4. square         4.00       8.00\nTotal area 43.13, with 2 shapes above the average of 10.78\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "   shape          area  perimeter\n1. circle        19.63      15.71\n2. rectangle     13.50      15.00\n3. triangle       6.00      12.00\n4. square         4.00       8.00\nTotal area 43.13, with 2 shapes above the average of 10.78\n"
+ },
+ "source": "3617007697a431934995216f672105f986b9638266a638515a30ea13a4ed7f11"
+}

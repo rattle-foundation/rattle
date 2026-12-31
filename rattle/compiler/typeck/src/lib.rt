@@ -31,7 +31,7 @@ pub use message::{mixed, name_of_type, scalar_name, unimplemented};
 pub use missing::Missing;
 pub use node::{
     ARRAY_REST, Arm, BinaryOp, Callee, Closure, ExprKind, Label, Maker, Opening, Origin,
-    PatternKind, Statement, UnaryOp, element_index,
+    PatternKind, Statement, UnaryOp, Unwritten, element_index,
 };
 pub use tree::{ClosedTree, Declaration, Expr, Pattern, Run, Tree, Variable};
 pub use variants::reads_variant;

@@ -19,6 +19,7 @@ The compiler is the stand-in of test_build.py. Run: python3 -m unittest discover
 """
 
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -118,6 +119,59 @@ class New(Base):
                 if hint:
                     self.assertIn("try `%s`" % hint, err)
         self.assertEqual(sorted(p.name for p in self.work.iterdir()), [])
+
+    def test_a_keyword_is_no_name_for_a_new_package(self):
+        """Cargo refuses it too: no code can say `match::f()`, and the tests of a library of that name did not build."""
+        folder = self.work / "try"
+        folder.mkdir()
+        for where, words, name, more in ((self.work, ("new", "match"), "match", "; name it with --name"),
+                                         (self.work, ("new", "x", "--lib", "--name", "type"), "type", ""),
+                                         (folder, ("init",), "try", "; name it with --name")):
+            with self.subTest(words):
+                code, _, err = self.run_in(where, *words)
+                self.assertEqual((code, err), (1, "cargo rattle: `%s` is a keyword of the language%s\n" % (name, more)))
+        self.assertEqual([p.name for p in self.work.rglob("*")], ["try"])
+        self.assertEqual(self.run_in(folder, "init", "--name", "trial")[0], 0)
+
+    def test_a_crate_named_use_is_refused_by_name(self):
+        """The compiler takes `use` for a crate only to end in "two paths have the same hash". It takes the other
+        keywords that are no path words, so a written manifest keeps them."""
+        folder = package_folder(self.work, "uses", crates={"use": {"path": ".", "deps": ["std"]}})
+        code, _, err = self.run_in(folder, "build", "--compiler", str(self.compiler))
+        self.assertEqual((code, err), (1, "cargo rattle: the compiler cannot take a crate named `use` (%s): give it "
+                                          "another name in `crates`\n" % (folder.resolve() / "Rattle.json")))
+        folder = package_folder(self.work, "types", crates={"type": {"path": ".", "deps": ["std"]}})
+        code, _, err = self.run_in(folder, "build", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, err)
+
+    def test_the_name_of_the_folder_of_the_tests_is_no_name_for_a_new_package(self):
+        """A program `test` built, and then `cargo rattle test` found a file where it needs its folder."""
+        folder = self.work / "test"
+        folder.mkdir()
+        for where, words, more in ((self.work, ("new", "x", "--name", "test"), ""),
+                                   (folder, ("init",), "; name it with --name")):
+            with self.subTest(words):
+                code, _, err = self.run_in(where, *words)
+                self.assertEqual((code, err), (1, "cargo rattle: `test` is the name of the folder in target/ that "
+                                 "`cargo rattle test` builds in%s\n" % more))
+        self.assertEqual([p.name for p in self.work.rglob("*")], ["test"])
+
+    def test_a_hand_written_program_named_test_builds_and_is_tested(self):
+        """`new` refuses the name; a hand-written Rattle.json can have it. `build` writes target/debug/test, so
+        the tests are built beside it."""
+        folder = self.project("written", extra={"crates": {"test": {"path": ".", "deps": ["std"]}}})
+        code, out, err = self.build(folder)
+        self.assertEqual(code, 0, out + err)
+        code, out, err = self.run_in(folder, "test", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue((folder / "target" / "debug" / "test").is_file())
+
+    def test_the_keywords_are_those_of_the_compiler(self):
+        table = Path(__file__).resolve().parents[3] / "rattle/compiler/syntax/src/keyword.rt"
+        if not table.is_file():
+            self.skipTest("needs the repository")
+        words = set(re.findall(r'^    \("(\w+)", TokenKind::', table.read_text(encoding="utf-8"), re.M))
+        self.assertEqual(cargo_rattle._KEYWORDS, words - {"_", "Self"})  # which are no package names anyway
 
     def test_a_name_that_is_a_device_of_windows_is_refused_on_every_system(self):
         code, _, err = self.run_in(self.work, "new", "--name", "nul", "x")
@@ -454,9 +508,48 @@ class Index(unittest.TestCase):
     def test_a_dashed_package_has_crates_with_underscores(self):
         cargo_rattle.check_version_record(self.record(crates=["tokio_util", "tokio_util_more"]), "tokio-util")
         cargo_rattle.check_version_record(self.record("tokio_util", crates=["tokio_util"]), "tokio_util")
-        for crates in (["tokio-util"], ["tokio"], ["tokio_util_more-x"], ["other"]):
+        cargo_rattle.check_version_record(self.record(crates=["other", "tokio_util___more"]), "tokio-util")
+        cargo_rattle.check_version_record(self.record("a---b", crates=["a___b", "a___b___more"]), "a---b")
+        for crates in (["tokio-util"], ["Tokio"], ["tokio_util_more-x"], ["_other"], [""], ["other___more"]):
             self.assertEqual(self.refusal(cargo_rattle.check_version_record, self.record(crates=crates),
                                           "tokio-util"), "crates-form", crates)
+
+    def test_what_publish_takes_and_a_reader_does_not_mind(self):
+        for crate in ("other", "tokio", "tokio_util", "tokio_util___codec"):
+            self.assertTrue(cargo_rattle._crate_ok(crate, "tokio-util"), crate)
+        for crate in ("owner___parser", "owner___parser___codec"):
+            self.assertTrue(cargo_rattle._crate_ok(crate, "owner---parser"), crate)
+        self.assertFalse(cargo_rattle._crate_ok("owner___other", "owner---parser"))
+        for crate in ("tokio-util", "0tokio", "_tokio", "tokio_A", "a" * 65, "con", "nul", "std", "core", "other___codec",
+                      "tokio_util___", "tokio_util____codec", "tokio_util___a___b", "tokio_util___a__b", "tokio_util___a_"):
+            self.assertFalse(cargo_rattle._crate_ok(crate, "tokio-util"), crate)
+
+    def test_only_a_crate_named_after_a_package_is_taken_for_its_own(self):
+        """`publish` takes any name, so that rule can't say whose crate a name is."""
+        self.assertIsNone(cargo_rattle._provider("other", {"tokio": 1, "tokio-util": 1}))
+        self.assertEqual(cargo_rattle._provider("tokio_util_more", {"tokio": 1, "tokio-util": 1}), "tokio-util")
+        program = {"name": "app", "crates": {"app": {"path": ".", "deps": ["std"]}}}
+        self.assertIsNone(cargo_rattle._name_in_deps(program, "tokio", ["other"]))
+        self.assertEqual(program["crates"]["app"]["deps"], ["std"])
+
+    def test_a_record_is_read_with_crate_names_of_128_characters_and_published_with_64(self):
+        def publish(crate):
+            return cargo_rattle.build_version(
+                {"name": "tokio-util", "version": "0.1.0", "crates": {crate: {}}}, license="MIT", size=9000,
+                url="https://github.com/x/y/releases/download/v0.1.0/y.zip", sha256="0" * 64)
+
+        def named(length):
+            return "tokio_util_" + "a" * (length - 11)
+
+        cargo_rattle.check_version_record(self.record(crates=[named(128)]), "tokio-util")
+        self.assertEqual(self.refusal(cargo_rattle.check_version_record, self.record(crates=[named(129)]),
+                                      "tokio-util"), "crates-form")
+        self.assertEqual(publish(named(64))["crates"], [named(64)])
+        # `gpu` and the other optional crates of Rattle's library are free to use (rfcs/0000-packages.md).
+        for crate in ("gpu", "arena", "bump", "half"):
+            self.assertEqual(publish(crate)["crates"], [crate])
+        for crate in (named(65), "con", "std", "alloc"):
+            self.assertEqual(self.refusal(publish, crate), "crates-form", crate)
 
     def test_requires_may_not_name_one_crate_twice_or_the_package_itself_by_its_other_spelling(self):
         self.assertEqual(self.refusal(cargo_rattle.check_version_record, self.record(

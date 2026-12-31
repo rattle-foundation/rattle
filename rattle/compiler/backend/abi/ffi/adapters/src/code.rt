@@ -634,7 +634,8 @@ enum Step {
     Emit(Instruction),
     Refer(RelativeOp, Symbol),
     /// Reads one word of each page between `rsp` and the address in `rax`, from the highest page down.
-    /// This uses `r11`, and changes the flags.
+    /// This uses `rdi`, and changes the flags. It can't use `r11`, where a large result's address still is;
+    /// `rdi` is saved by then, here or by the shim of an export.
     Probe,
     /// Puts the address of the `Continue` that follows in `r11`.
     LoadContinuation,
@@ -676,12 +677,12 @@ fn probe(asm: &mut Assembler)
     ensures labels { Settles asm.old asm.new }
 {
     let done = asm.new_label();
-    asm.emit(Mov(R11, Reg(Rsp)));
+    asm.emit(Mov(Rdi, Reg(Rsp)));
     let next = asm.label_here();
-    asm.emit(Alu(Sub, R11, Imm(PAGE_BYTES as i32)));
-    asm.emit(Alu(Cmp, R11, Reg(Rax)));
+    asm.emit(Alu(Sub, Rdi, Imm(PAGE_BYTES as i32)));
+    asm.emit(Alu(Cmp, Rdi, Reg(Rax)));
     asm.jump(JumpIf(Condition::BelowOrEqual), done.label());
-    asm.emit(Alu(Cmp, Rax, Mem(at(R11, 0))));
+    asm.emit(Alu(Cmp, Rax, Mem(at(Rdi, 0))));
     asm.jump(Jump, next);
     asm.bind(done);
     asm.emit(Alu(Cmp, Rax, Mem(at(Rax, 0))));

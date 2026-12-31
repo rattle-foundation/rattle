@@ -1,11 +1,13 @@
 -- Copyright 2026 The Rattle contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- What the tactic leaves of each collection's own `extend`.
+-- Extending a collection, through its own method or through the trait.
 from RattleGenerated.Prelude use ThisTarget
 mod Extending {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.alloc.specs.Lists use KeepsFront
 from Rattle.core.specs.Lemmas.Traits.Draining use maps_by
 from Rattle.core.specs.Lemmas.Traits.Iterator use takes_one_more, then_drains, yields_one_more
+from Rattle.core.specs.Traits.Cmp use Perm
 from Rattle.core.specs.Traits.Iterator use Takes
 from Rattle.core.specs.Traits.Iterator.Accumulate use AlwaysTakes
 use Rattle.std.crate.needs {𝓁} as needs
@@ -13,10 +15,38 @@ from Rattle.std.crate.proofs.Collections.Built {𝓁} use stays_stored
 from Rattle.std.specs.Collections.Built use KeepsStored
 use Rattle.std.specs.Collections.Hashed as hashed
 from Rattle.std.specs.Lemmas.Hashed use adding_admits, inserting_admits
-from native.List use take_left
+from native.List use drop, length, take-append-drop, take_left
 from std.List use List, [], append-nil, append_assoc, map, map-append, ◌++◌, ◌∷◌
 from Prim.Native.Nat use ℕ
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Only the initialized prefix is known after push_each. Mending can move it.
+pub collections-binary_heap-impl-Extend-T-for-BinaryHeap-T-extend-returns :
+    needs.collections-binary_heap-impl-Extend-T-for-BinaryHeap-T-extend-returns-goal
+collections-binary_heap-impl-Extend-T-for-BinaryHeap-T-extend-returns _ known =
+    let old = known.args.self.old in
+    let both = known.borrow-push_each.new in
+    let more = drop (length old) both in
+    let before : known.as_mut_slice.result.old ≡ old ++ more =
+      grind (known.push_each.ensures.value, take-append-drop (length old) both) in
+    let after : known.borrow.new ≡ known.args.self.new = grind in
+    (more, subst (λ it. Perm it (old ++ more)) after
+      (subst (Perm known.borrow.new) before known.mend_from.ensures.contents))
+
+push_keeps : {A : Type 0} {old before after : List A} (x : A)
+    → KeepsFront old before → after ≡ before ++ [ x ] → KeepsFront old after
+push_keeps {old = old} x (xs, so_far) pushed =
+    (xs ++ [ x ], grind only (so_far, pushed, append_assoc old xs [ x ]))
+
+pub collections-linked_list-traits-impl-Extend-T-for-LinkedList-T-extend-loop-value-preserved :
+    needs.collections-linked_list-traits-impl-Extend-T-for-LinkedList-T-extend-loop-value-preserved-goal
+collections-linked_list-traits-impl-Extend-T-for-LinkedList-T-extend-loop-value-preserved _ known =
+    push_keeps known.in-Some.field-0 known.loop-value.invariant known.push_back.ensures.value
+
+pub collections-linked_list-traits-impl-Extend-a-T-for-LinkedList-T-extend-loop-item-preserved :
+    needs.collections-linked_list-traits-impl-Extend-a-T-for-LinkedList-T-extend-loop-item-preserved-goal
+collections-linked_list-traits-impl-Extend-a-T-for-LinkedList-T-extend-loop-item-preserved _ known =
+    push_keeps known.in-Some.field-0.now known.loop-item.invariant known.push_back.ensures.value
 
 one_more : {A B : Type 0} (view : A → B) (old : List B) (xs : List A) (x : A) (before after : List B)
     → before ≡ old ++ map view xs

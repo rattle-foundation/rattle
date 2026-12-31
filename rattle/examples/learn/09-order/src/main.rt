@@ -8,6 +8,7 @@ fn order(readings: &mut [u32], low: usize, high: usize)
     requires { high < length readings.old }
     ensures same { Perm readings.new readings.old }
     ensures ordered { (a b : ℕ) → get_elem? readings.new low ≡ Some a → get_elem? readings.new high ≡ Some b → a ≤ b }
+    ensures others { (i : ℕ) → i ≢ low → i ≢ high → get_elem? readings.new i ≡ get_elem? readings.old i }
 {
     if readings[low] > readings[high] {
         readings.swap(low, high);

@@ -1,0 +1,138 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `sign_with_k` gives for a private key d in 1..n, `verify` accepts for the public key d G. The order n is
+-- prime (Certificate.antt), which gives the inverses of d, k and s mod n.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌%◌
+from Rattle.p256point.specs use
+    Triple, accepts, affine_of, base, base_mul, coordinates, identity, is_accepted_signature, is_point, is_scalar,
+    multiple, on_curve, order, point_add, s_inverse, scalar_mul, sig_r, sig_s, signs, stands_for_infinity, u1, u2
+from Rattle.p256point.crate.proofs.Certificate use n-prime
+from Rattle.p256point.crate.proofs.Closure use affine-on, base-on, identity-on, multiple-on
+from Rattle.p256point.crate.proofs.Field use cong-add, cong-mul
+from Rattle.p256point.crate.proofs.Group use of-finite, of-infinity, times-one, unit-one
+from Rattle.p256point.crate.proofs.Order use identity-times, multiple-mod
+from Rattle.p256point.crate.proofs.Primes use inverse
+from Rattle.p256point.crate.proofs.Times use
+    base_mul-scalar_mul, scalar_mul-multiple, sum-same, sum-times, times-same, times-times
+from Rattle.p256point.crate.proofs.Verdict use finite-stands, from-group
+from native.Nat use mod-eq_of_lt, mod-lt, mod-mod
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- the numbers mod m
+
+-- With w = 1/s, k s = z + r d and s as signing computes it: u1 + d u2 = k mod m.
+solved : (m z r d k ki w : ℕ) → (ki * k) % m ≡ 1 % m → (w * (ki * ((z + r * d) % m) % m)) % m ≡ 1 % m
+    → ((z * w) % m + d * ((r * w) % m)) % m ≡ k % m
+solved m z r d k ki w of-k of-s =
+    let h = (z + r * d) % m in
+    let s = ki * h % m in
+    let first : ((z * w) % m + d * ((r * w) % m)) % m ≡ (z * w + d * (r * w)) % m =
+      cong-add ((z * w) % m) (z * w) (d * ((r * w) % m)) (d * (r * w)) m (mod-mod (z * w) m)
+        (cong-mul d d ((r * w) % m) (r * w) m refl (mod-mod (r * w) m)) in
+    let gathered : z * w + d * (r * w) ≡ (z + r * d) * w = grind in
+    let second : ((z + r * d) * w) % m ≡ (h * w) % m =
+      cong-mul (z + r * d) h w w m (sym (mod-mod (z + r * d) m)) refl in
+    let turned : k * (ki * h) ≡ ki * k * h = grind in
+    let one-h : 1 * h ≡ h = omega in
+    let third : (k * s) % m ≡ h % m =
+      cong-mul k k s (ki * h) m refl (mod-mod (ki * h) m)
+      ∙ ap (λ v. v % m) turned
+      ∙ cong-mul (ki * k) 1 h h m of-k refl
+      ∙ ap (λ v. v % m) one-h in
+    let swapped : k * s * w ≡ k * (w * s) = grind in
+    let one-k : k * 1 ≡ k = omega in
+    let fourth : (h * w) % m ≡ k % m =
+      cong-mul h (k * s) w w m (sym third) refl
+      ∙ ap (λ v. v % m) swapped
+      ∙ cong-mul k k (w * s) 1 m refl of-s
+      ∙ ap (λ v. v % m) one-k in
+    first ∙ ap (λ v. v % m) gathered ∙ second ∙ fourth
+
+one-mod : 1 % order ≡ 1
+one-mod = refl
+
+inverted : (a : ℕ) → 0 < a → a < order → (s_inverse a * a) % order ≡ 1 % order
+inverted a positive small = inverse order a n-prime positive small ∙ sym one-mod
+
+-- ---- the points
+
+-- d G is not infinity for d in 1..n: G has order n.
+pub public-finite : (d : ℕ) → 0 < d → d < order → stands_for_infinity (multiple base d) → ⊥
+public-finite d positive small nothing =
+    let e = s_inverse d in
+    let D = multiple base d in
+    let onD = multiple-on base base-on d in
+    let none : affine_of D ≡ affine_of identity =
+      let zeroed : affine_of identity ≡ (0, 0) = of-infinity identity refl in
+      nothing ∙ sym zeroed in
+    let turned : d * e ≡ e * d = grind in
+    let one : (d * e) % order ≡ 1 = ap (λ v. v % order) turned ∙ inverted d positive small ∙ one-mod in
+    let infinite : affine_of (multiple base (d * e)) ≡ affine_of identity =
+      sym (times-times base base-on d e)
+      ∙ times-same D identity onD identity-on none e
+      ∙ identity-times e in
+    let is-base : affine_of (multiple base 1) ≡ affine_of identity =
+      sym (ap (λ v. affine_of (multiple base v)) one) ∙ multiple-mod (d * e) ∙ infinite in
+    let zeroed : affine_of identity ≡ (0, 0) = of-infinity identity refl in
+    let visible : 0 < base.2 = omega in
+    finite-stands base base-on visible (is-base ∙ zeroed)
+
+-- d G has coordinates on the curve.
+pub public-point : (d : ℕ) → 0 < d → d < order
+    → (x : ℕ) × (y : ℕ) × is_point x y × (affine_of (multiple base d) ≡ (x, y))
+public-point d positive small = found (multiple-on base base-on d)
+  where
+    found : on_curve (multiple base d) → (x : ℕ) × (y : ℕ) × is_point x y × (affine_of (multiple base d) ≡ (x, y))
+    found (inl a) =
+        (a.0, a.1, a.2, of-finite a.0 a.1 (multiple base d).2 a.2 a.3 (multiple base d) a.4 a.5 refl)
+    found (inr a) =
+        absurd (public-finite d positive small (of-infinity (multiple base d) a.2))
+
+pub signed-accepted : (d z k : ℕ) → is_scalar order d → signs d z k → is_accepted_signature d z k
+signed-accepted d z k key made =
+    let found = public-point d key.0 key.1 in
+    let x = found.0 in
+    let y = found.1 in
+    let on : is_point x y = found.2 in
+    let r = sig_r k in
+    let s = sig_s d z k in
+    let small-r : r < order = mod-lt _ omega in
+    let small-s : s < order = mod-lt _ omega in
+    let is-r : is_scalar order r = (made.1, small-r) in
+    let is-s : is_scalar order s = (made.2, small-s) in
+    let a = u1 z s in
+    let b = u2 r s in
+    let Q = coordinates x y 1 in
+    let onQ = affine-on x y on in
+    let D = multiple base d in
+    let onD = multiple-on base base-on d in
+    let key-same : affine_of Q ≡ affine_of D =
+      let as-q : affine_of Q ≡ (x, y) =
+        of-finite x y 1 on unit-one Q (sym (times-one x on.0)) (sym (times-one y on.1)) refl in
+      as-q ∙ sym found.3 in
+    let S = point_add (multiple base a) (multiple Q b) in
+    let second : affine_of (multiple Q b) ≡ affine_of (multiple base (d * b)) =
+      times-same Q D onQ onD key-same b ∙ times-times base base-on d b in
+    let summed : affine_of S ≡ affine_of (multiple base (a + d * b)) =
+      sum-same (multiple base a) (multiple base a) (multiple Q b) (multiple base (d * b)) (multiple-on base base-on a)
+          (multiple-on base base-on a) (multiple-on Q onQ b) (multiple-on base base-on (d * b)) refl second
+      ∙ sym (sum-times base base-on a (d * b)) in
+    let number : (a + d * b) % order ≡ k =
+      solved order z r d k (s_inverse k) (s_inverse s) (inverted k made.0.0 made.0.1)
+        (inverted s made.2 small-s)
+      ∙ mod-eq_of_lt made.0.1 in
+    let times-k : affine_of S ≡ affine_of (multiple base k) =
+      summed ∙ sym (multiple-mod (a + d * b)) ∙ ap (λ v. affine_of (multiple base v)) number in
+    let width : k < 2 ^ 256 =
+      let below : order < 2 ^ 256 = omega in
+      omega (made.0.1, below) in
+    let loops : affine_of (base_mul k) ≡ affine_of (multiple base k) =
+      base_mul-scalar_mul k ∙ scalar_mul-multiple base base-on k width in
+    let x-is : (affine_of S).0 % order ≡ r =
+      ap (λ (v : ℕ × ℕ). v.0 % order) (times-k ∙ sym loops) in
+    let visible : stands_for_infinity S → ⊥ =
+      λ nothing. public-finite k made.0.0 made.0.1 (sym times-k ∙ nothing) in
+    (x, y, on, found.3, from-group z r s Q onQ (is-r, is-s, visible, x-is))

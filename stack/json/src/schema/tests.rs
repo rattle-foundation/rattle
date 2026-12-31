@@ -314,6 +314,10 @@ fn malformed_schemas_are_refused() {
     assert_eq!(refused(r##"{"items":5}"##).why, "not a schema: expected an object or a boolean");
     assert_eq!(refused(r##"{"not":5}"##).why, "not a schema: expected an object or a boolean");
     assert_eq!(refused(r##"{"prefixItems":5}"##).why, "prefixItems must be an array of schemas");
+    let empty = refused(r##"{"properties":{"a/b":{"prefixItems":[]}}}"##);
+    assert_eq!(empty.at, "/properties/a~1b/prefixItems");
+    assert_eq!(empty.why, "must not be an empty array");
+    assert!(validate(&schema(r##"{"prefixItems":[false]}"##), "[]").is_empty());
     assert_eq!(refused(r##"{"prefixItems":[5]}"##).why, "not a schema: expected an object or a boolean");
     assert_eq!(refused(r##"{"allOf":[]}"##).why, "must not be an empty array");
     assert_eq!(refused(r##"{"allOf":{}}"##).why, "expected an array of schemas");

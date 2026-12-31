@@ -1,0 +1,23 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it numbers the bits from one, so the first flag it reads is the second bit.
+#[total]
+pub fn flag_on(flags: u8, bit: u32) -> Option<bool>
+    ensures invalid { result ≡ None ↔ 8 ≤ bit }
+    ensures on { bit < 8 → bit_and flags (2 ^ bit) ≡ 2 ^ bit → result ≡ Some true }
+    ensures off { bit < 8 → bit_and flags (2 ^ bit) ≢ 2 ^ bit → result ≡ Some false }
+{
+    let mask: u8 = match bit {
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 8,
+        5 => 16,
+        6 => 32,
+        7 => 64,
+        8 => 128,
+        _ => return None,
+    };
+    Some((flags & mask) != 0)
+}

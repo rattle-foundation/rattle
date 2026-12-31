@@ -39,6 +39,7 @@ pub mod Recursion
 pub mod Clones
 pub mod Defaults
 pub mod Drops
+pub mod Ends
 
 -- ---- The laws
 

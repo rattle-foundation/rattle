@@ -1,0 +1,4 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.CmpLoops use both_ended, lengths_differ, passing
+
+pub ruleset default_tactic = (auto, passing, lengths_differ, both_ended)

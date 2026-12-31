@@ -2,6 +2,45 @@
 
 Structured logs for the Rattle back end: one JSON object for each line, a sink that many threads write to, and one line for each request. Built on `json` (every line is written by its encoder). Tracking: [#35](https://github.com/rattle-foundation/rattle/issues/35).
 
+## A first line
+
+One line of JSON for each event. A `Secret` is never written. With `cargo rattle` installed, take the source of `log`, make a program beside it, and add the crate from there:
+
+```sh
+git clone https://github.com/rattle-foundation/rattle
+cargo rattle new hello
+cd hello
+cargo rattle add --path ../rattle/stack/log
+```
+
+Replace all of `src/main.rt` with this. `#[unconfined]` says that a function may do input and output:
+
+```rust
+use log::{field, Level, Logger, Secret, Sink};
+
+#[unconfined]
+fn main() {
+    let logger = Logger::new(Sink::stdout(), Level::Info);
+    logger.log(Level::Debug, "not written: below Info", Vec::new);
+    logger.log(Level::Info, "listening", || vec![field("port", 8080), field("token", Secret("abc"))]);
+}
+```
+
+```sh
+cargo rattle run
+cargo rattle prove  # x86_64 Linux only: proves that it has no undefined behavior; it may still panic
+```
+
+`run` prints this, after its own lines:
+
+```text
+{"time":"2026-12-29T12:00:00.000Z","level":"info","msg":"listening","port":8080,"token":"[hidden]"}
+```
+
+The time is that of your run.
+
+## More
+
 ```rust
 use log::{field, Ctx, Level, Logger, Requests, Routed, Secret, Sink};
 use server::Call;
@@ -38,7 +77,20 @@ No global state and no macros: the caller makes a `Logger` and passes it. `Reque
 
 Random ids: `log` makes no random bytes itself. `Requests::new` takes an `IdSource`, which is any `Fn(&mut [u8]) + Send + Sync`. `crypto::random::fill` reads the system's random bytes (on Unix and Windows). It returns a `Result`, so the closure has to handle the error.
 
-Not here: an exporter (OpenTelemetry's protocol, OTLP, is out of scope), `tracestate` (neither read nor written), a decision to sample, log rotation, sampling, and a global logger.
+## Traces out
+
+`log::otlp::Exporter::new("127.0.0.1:4318", "shop")` sends spans to an OpenTelemetry collector by [OTLP over HTTP with JSON](https://opentelemetry.io/docs/specs/otlp/) (`POST /v1/traces`), and `Requests::exporting(exporter)` makes each request a span: the method and the route's pattern as its name, the status, the times, and the parent from `traceparent`. A trace that starts here is sampled; one that came in is sent only if its caller set the `sampled` bit. Call `exporter.flush(limit)` when the program ends.
+
+| Rule | |
+|---|---|
+| A request never waits and never fails because of the collector | Recording pushes to a queue of at most 2,048 spans; a full queue drops the span and `counts()` says how many |
+| One export | At most 256 spans, one deadline of 5 s for connecting, writing and the status line |
+| 429, 502, 503, 504 or no connection | Tried again after 1 s, then twice as long, up to 30 s. `Retry-After` is not read |
+| Another status that is not 2xx | The batch is dropped and counted |
+
+No TLS and no HTTPS: the collector is on the same machine or a private network. No OTLP for logs or metrics, no gRPC, no protobuf.
+
+Not here: `tracestate` (neither read nor written), sampling by rate, log rotation, and a global logger.
 
 ```sh
 stack/test.sh log

@@ -1,0 +1,7 @@
+error: `Infallible` doesn't implement `Termination`
+ --> fn_main_infallible.rt:8:14
+  |
+8 | fn main() -> std::convert::Infallible {
+  |              ^^^^^^^^^^^^^^^^^^^^^^^^
+
+found 1 error

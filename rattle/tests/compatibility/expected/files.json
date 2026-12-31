@@ -1,0 +1,42 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "files": {
+   "files": [
+    "__default_allocator-HEAP",
+    "file-path-0",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-string-0",
+    "main-string-1",
+    "work",
+    "work-string-0",
+    "work-string-1",
+    "work-string-2",
+    "work-string-3",
+    "work-string-4",
+    "work-string-5",
+    "work-string-6",
+    "work-string-7"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`files`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": "2 lines, 8 bytes\nthree\ntrue\n"
+ },
+ "run": {
+  "status": 0,
+  "stdout": "2 lines, 8 bytes\nthree\ntrue\n"
+ },
+ "source": "04cc80e4a21aff96bf5de0158704356e21d7d875c94f50ebf2a0e66fea5a1fe0"
+}

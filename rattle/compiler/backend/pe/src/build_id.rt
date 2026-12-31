@@ -3,13 +3,14 @@
 
 //! The build id: a hash of the whole file, which the debug directory's entry of type `IMAGE_DEBUG_TYPE_REPRO` holds.
 //!
-//! It is the SHA-256 of the file, taken with the hash's own 32 bytes read as zeros. The same file gives the same hash, and
-//! nobody knows two files that have the same one.
+//! It is the SHA-256 of the file, taken with the hash's own 32 bytes read as zeros. The same file gives the same hash.
+//! That two different files, each with its hash filled in by `seal`, don't have the same one rests on the assumption that
+//! nobody finds two inputs with one SHA-256.
 //!
 //! antt, in a program that this writer wrote, names the build by it (`repro_hash_of` in `antt-elab`; the DLL that holds
 //! antt adds its own), and trusts what a build of the same name has checked. So every byte has to count, whatever the file
 //! holds. `FoldHasher` doesn't give that: where eight bytes at a certain place are the hasher's own multiplier, it forgets
-//! all that it has read before, and that number is in every program that uses it.
+//! all that it has read before. `rattle.exe` uses that hasher, and holds the number at such places.
 
 use crate::format::*;
 use pe_hash::put_own_hash;

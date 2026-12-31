@@ -17,8 +17,10 @@ would.
 
 1. Copy every `*.yaml` from the folder above to your repository root, and copy
    `check_project_yaml.py` next to your other scripts (for example `tools/`).
-   `antt init --project-notes` writes any missing template for you; the script
-   you copy yourself.
+   `antt init --project-notes` writes any missing root file for you; the script
+   you copy yourself. Also copy the blank `*.yaml` files to
+   `docs/templates/project-yaml/` in your repository, and leave them blank: the
+   checker in step 3 compares your root files with them.
 2. Fill each file from your repository, using the sample of the same name as a
    guide to the shape of a row. Keep `schema:`, `document:`, `enforced_by:`
    and `row_shapes:` as they are: the checker keys on them.

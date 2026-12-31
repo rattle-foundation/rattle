@@ -1,0 +1,238 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+pub mod Decide
+pub mod Examples
+-- Ordered reverse unit propagation, the positive-hint fragment of LRAT.
+from std.Binary use Bin, b0, b1, b2
+from std.Bool use Bool, and-eq-true_iff, beq, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Literal : Type 0
+Literal = Bin × Bool
+
+abbrev pub Clause : Type 0
+Clause = List Literal
+
+abbrev pub Formula : Type 0
+Formula = List (Bin × Clause)
+
+abbrev pub Valuation : Type 0
+Valuation = Bin → Bool
+
+-- A literal is true when the variable has the given sign. A clause
+-- is satisfied when it is impossible for all its literals to be false.
+abbrev pub Denied : Valuation → Clause → Type 0
+Denied v [] = Unit
+Denied v (x ∷ xs) = (¬ (v x.0 ≡ x.1)) × Denied v xs
+
+abbrev pub Sat : Valuation → Formula → Type 0
+Sat v [] = Unit
+Sat v (entry ∷ db) = (¬ Denied v entry.1) × Sat v db
+
+abbrev same : Bin → Bin → Bool
+same b0 b0 = true
+same b0 (b1 j) = false
+same b0 (b2 j) = false
+same (b1 i) b0 = false
+same (b1 i) (b1 j) = same i j
+same (b1 i) (b2 j) = false
+same (b2 i) b0 = false
+same (b2 i) (b1 j) = false
+same (b2 i) (b2 j) = same i j
+
+-- The clauses by identifier. The digits of an identifier, least first, lead
+-- to its clause, so the cost of a lookup is the length of the numeral.
+pub data Index : Type 0 where
+  leaf : Index
+  node : Option Clause → Index → Index → Index
+
+abbrev lookup : Bin → Index → Option Clause
+lookup i leaf = none
+lookup b0 (node c l r) = c
+lookup (b1 i) (node c l r) = lookup i l
+lookup (b2 i) (node c l r) = lookup i r
+
+-- Storing 'none' deletes. A clause replaces an older one of the same name.
+abbrev store : Bin → Option Clause → Index → Index
+store b0 c leaf = node c leaf leaf
+store (b1 i) c leaf = node none (store i c leaf) leaf
+store (b2 i) c leaf = node none leaf (store i c leaf)
+store b0 c (node old l r) = node c l r
+store (b1 i) c (node old l r) = node old (store i c l) r
+store (b2 i) c (node old l r) = node old l (store i c r)
+
+-- The first of several entries with one identifier counts.
+abbrev index : Formula → Index
+index [] = leaf
+index (e ∷ db) = store e.0 (some e.1) (index db)
+
+-- The trail lists literals known false. Remove these from a hinted clause.
+abbrev member : Literal → Clause → Bool
+member x [] = false
+member x (y ∷ ys) = (beq x.1 y.1 && same x.0 y.0) || member x ys
+
+abbrev reduce_clause : Clause → Clause → Clause
+reduce_clause trail [] = []
+reduce_clause trail (x ∷ xs) =
+    let rest = reduce_clause trail xs in cond (member x trail) rest (x ∷ rest)
+
+abbrev opposite : Literal → Literal
+opposite x = (x.0, not x.1)
+
+-- Only the last hint may conflict. Each earlier one must force a single literal.
+abbrev last_hint : List Bin → Bool
+last_hint [] = true
+last_hint (i ∷ ids) = false
+
+abbrev advance : Clause → Clause → Bool → (Clause → Bool) → Bool
+advance [] trail last k = last
+advance [ x ] trail last k = not (member (opposite x) trail) && k (opposite x ∷ trail)
+advance (x ∷ y ∷ xs) trail last k = false
+
+abbrev visit : Option Clause → Clause → Bool → (Clause → Bool) → Bool
+visit none trail last k = false
+visit (some c) trail last k = advance (reduce_clause trail c) trail last k
+
+abbrev rup : Index → List Bin → Clause → Bool
+rup db [] trail = false
+rup db (i ∷ ids) trail = visit (lookup i db) trail (last_hint ids) (rup db ids)
+
+-- A final addition of [] has no use for a fresh identifier. A trace
+-- that runs out without that addition ends with 'stop' and is rejected.
+pub data Proof : Type 0 where
+  stop : Proof
+  finish : List Bin → Proof
+  add : Bin → Clause → List Bin → Proof → Proof
+  delete : Bin → Proof → Proof
+
+abbrev replay : Index → Proof → Bool
+replay db stop = false
+replay db (finish ids) = rup db ids []
+replay db (add i c ids rest) = rup db ids c && replay (store i (some c) db) rest
+replay db (delete i rest) = replay (store i none db) rest
+
+abbrev pub verify : Formula → Proof → Bool
+verify db p = replay (index db) p
+
+-- Soundness. Only the test on literals needs a proof of equality.
+-- Any choice of a stored clause is safe, so no fact about identifiers is needed.
+same_eq : (i j : Bin) → same i j ≡ true → i ≡ j
+same_eq b0 b0 h = refl
+same_eq b0 (b1 j) h = absurd (false≢true h)
+same_eq b0 (b2 j) h = absurd (false≢true h)
+same_eq (b1 i) b0 h = absurd (false≢true h)
+same_eq (b1 i) (b1 j) h = ap b1 (same_eq i j h)
+same_eq (b1 i) (b2 j) h = absurd (false≢true h)
+same_eq (b2 i) b0 h = absurd (false≢true h)
+same_eq (b2 i) (b1 j) h = absurd (false≢true h)
+same_eq (b2 i) (b2 j) h = ap b2 (same_eq i j h)
+
+sign_eq : (a b : Bool) → beq a b ≡ true → a ≡ b
+sign_eq true true h = refl
+sign_eq true false h = absurd (false≢true h)
+sign_eq false true h = absurd (false≢true h)
+sign_eq false false h = refl
+
+choose : {A : Type 0} (a b : Bool) → (a || b) ≡ true → (a ≡ true → A) → (b ≡ true → A) → A
+choose true b h f g = f refl
+choose false b h f g = g h
+
+mod _ (v : Valuation) where
+  member_false : (x : Literal) (ys : Clause) → Denied v ys → member x ys ≡ true → ¬ (v x.0 ≡ x.1)
+  member_false x [] d h = absurd (false≢true h)
+  member_false x (y ∷ ys) d h =
+      choose (beq x.1 y.1 && same x.0 y.0) (member x ys) h
+        (λ e p.
+          let q = (and-eq-true_iff (beq x.1 y.1) (same x.0 y.0)).0 e in
+          d.0 (sym (ap v (same_eq x.0 y.0 q.1)) ∙ p ∙ sign_eq x.1 y.1 q.0))
+        (member_false x ys d.1)
+
+  -- When the residual clause is false, the original was false too.
+  restore : (t c : Clause) → Denied v t → Denied v (reduce_clause t c) → Denied v c
+  restore t [] d = λ h. tt
+  restore t (x ∷ xs) d = go (member x t) refl (restore t xs d)
+    where
+      go : (b : Bool)
+          → member x t ≡ b
+          → (Denied v (reduce_clause t xs) → Denied v xs)
+          → Denied v (cond b (reduce_clause t xs) (x ∷ reduce_clause t xs))
+          → Denied v (x ∷ xs)
+      go true e ih h = (member_false x t d e, ih h)
+      go false e ih h = (h.0, ih h.1)
+
+  abbrev Found : Option Clause → Type 0
+  Found none = Unit
+  Found (some c) = ¬ Denied v c
+
+  abbrev Holds : Index → Type 0
+  Holds leaf = Unit
+  Holds (node c l r) = Found c × Holds l × Holds r
+
+  lookup_holds : (i : Bin) (db : Index) → Holds db → Found (lookup i db)
+  lookup_holds i leaf s = tt
+  lookup_holds b0 (node c l r) s = s.0
+  lookup_holds (b1 i) (node c l r) s = lookup_holds i l s.1
+  lookup_holds (b2 i) (node c l r) s = lookup_holds i r s.2
+
+  store_holds :
+      (i : Bin) (c : Option Clause) (db : Index) → Found c → Holds db → Holds (store i c db)
+  store_holds b0 c leaf h s = (h, tt, tt)
+  store_holds (b1 i) c leaf h s = (tt, store_holds i c leaf h tt, tt)
+  store_holds (b2 i) c leaf h s = (tt, tt, store_holds i c leaf h tt)
+  store_holds b0 c (node old l r) h s = (h, s.1, s.2)
+  store_holds (b1 i) c (node old l r) h s = (s.0, store_holds i c l h s.1, s.2)
+  store_holds (b2 i) c (node old l r) h s = (s.0, s.1, store_holds i c r h s.2)
+
+  index_holds : (db : Formula) → Sat v db → Holds (index db)
+  index_holds [] s = tt
+  index_holds (e ∷ db) s = store_holds e.0 (some e.1) (index db) s.0 (index_holds db s.1)
+
+  -- The continuation refutes every denied trail it accepts.
+  abbrev Refutes : (Clause → Bool) → Type 0
+  Refutes k = (t : Clause) → k t ≡ true → ¬ Denied v t
+
+  clash : (b : Bool) → ¬ (not b ≡ b)
+  clash true e = false≢true e
+  clash false e = false≢true (sym e)
+
+  advance_sound : (c t : Clause) (last : Bool) (k : Clause → Bool)
+      → Refutes k
+      → (¬ Denied v c)
+      → advance c t last k ≡ true
+      → ¬ Denied v t
+  advance_sound [] t last k ih s h d = s tt
+  advance_sound [ x ] t last k ih s h d =
+      let ok = (and-eq-true_iff (not (member (opposite x) t)) (k (opposite x ∷ t))).0 h in
+      ih (opposite x ∷ t) ok.1 (λ e. s (λ p. clash x.1 (sym e ∙ p), tt), d)
+  advance_sound (x ∷ y ∷ xs) t last k ih s h d = false≢true h
+
+  visit_sound : (o : Option Clause) (t : Clause) (last : Bool) (k : Clause → Bool)
+      → Refutes k
+      → Found o
+      → visit o t last k ≡ true
+      → ¬ Denied v t
+  visit_sound none t last k ih s h d = false≢true h
+  visit_sound (some c) t last k ih s h d =
+      advance_sound (reduce_clause t c) t last k ih (λ f. s (restore t c d f)) h d
+
+  rup_sound : (db : Index) (ids : List Bin) → Holds db → Refutes (rup db ids)
+  rup_sound db [] s t = λ h d. false≢true h
+  rup_sound db (i ∷ ids) s t =
+      visit_sound (lookup i db) t (last_hint ids) (rup db ids) (rup_sound db ids s)
+        (lookup_holds i db s)
+
+  replay_sound : (db : Index) (p : Proof) → replay db p ≡ true → Holds db → ⊥
+  replay_sound db stop h s = false≢true h
+  replay_sound db (finish ids) h s = rup_sound db ids s [] h tt
+  replay_sound db (add i c ids rest) h s =
+      let ok = (and-eq-true_iff (rup db ids c) (replay (store i (some c) db) rest)).0 h in
+      replay_sound (store i (some c) db) rest ok.1
+        (store_holds i (some c) db (rup_sound db ids s c ok.0) s)
+  replay_sound db (delete i rest) h s =
+      replay_sound (store i none db) rest h (store_holds i none db tt s)
+
+pub sound : (db : Formula) (p : Proof) → verify db p ≡ true → (v : Valuation) → Sat v db → ⊥
+sound db p h v s = replay_sound v (index db) p h (index_holds v db s)

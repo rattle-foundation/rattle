@@ -9,7 +9,7 @@
 //! `max_headers` fields is refused, never cut; the answer's HTTP version,
 //! (1, 1) or (1, 0), is read from the status line by `version_of`; the
 //! body length follows
-//! RFC 9112 section 6.3: none for HEAD, 204 and 304, `Content-Length` when
+//! RFC 9112 section 6.3: none for HEAD, 1xx, 204 and 304, `Content-Length` when
 //! it is a single number, chunked when that is the only transfer coding,
 //! else the connection's end; a `Content-Length` beside `Transfer-Encoding`,
 //! two different ones, a bad one or any other transfer coding is refused, so
@@ -47,12 +47,25 @@ pub enum Parsed {
 
 /// Reads the head at the start of `input`.
 pub fn parse_head(input: &[u8], options: &Options) -> Result<Parsed, Error> {
+    parse_more(input, options, &mut 0)
+}
+
+/// As `parse_head`, when more bytes are appended after `Incomplete`.
+/// Start `seen` at zero. It goes back to zero for the head after a 1xx.
+pub(crate) fn parse_more(input: &[u8], options: &Options, seen: &mut usize) -> Result<Parsed, Error> {
+    // A blank line can start up to three bytes before this read.
+    debug_assert!(*seen <= input.len());
+    let from = seen.saturating_sub(3);
     let too_large = Error::TooLarge("the head");
-    let end = match input.windows(4).position(|w| w == b"\r\n\r\n") {
-        Some(i) => i + 4,
+    let end = match input[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(i) => from + i + 4,
         None if input.len() >= options.max_head => return Err(too_large),
-        None => return Ok(Parsed::Incomplete),
+        None => {
+            *seen = input.len();
+            return Ok(Parsed::Incomplete);
+        }
     };
+    *seen = 0;
     if end > options.max_head {
         return Err(too_large);
     }
@@ -129,7 +142,7 @@ pub enum Framing {
 
 /// Where the body of the answer to a `method` request ends.
 pub fn framing(method: &str, head: &Head, options: &Options) -> Result<Framing, Error> {
-    if method == "HEAD" || head.status == 204 || head.status == 304 {
+    if method == "HEAD" || matches!(head.status, 100..=199 | 204 | 304) {
         return Ok(Framing::None);
     }
     let named = |name: &'static str| head.headers.iter().filter(move |(n, _)| n.eq_ignore_ascii_case(name));

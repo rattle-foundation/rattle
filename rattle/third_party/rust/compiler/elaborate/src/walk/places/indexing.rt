@@ -12,14 +12,17 @@ ghost { from RattleLemmas.Options use IfSome };
 use crate::op::Op;
 use crate::place::{Origin, Place, Step, Use};
 use crate::subtrees::Exprs;
+use crate::walk::effects::Effect;
 use crate::walk::task::Task;
 use crate::walk::tasks::{Tasks, then};
 use crate::walk::{Need, Walk};
 use base::Span;
 use typeck::{Expr, ExprKind};
-use types::{Access, Head, Ty};
+use types::{Access, Head, LangItem, Ty};
 
 const BOXED_SLICE: &str = "alloc::boxed::slice::BoxSlice";
+const STRING: &str = "std::string::String";
+const VEC: &str = "alloc::vec::Vec";
 
 impl<'a> Walk<'a> {
     /// Whether finding a place opens each box on its way, of which there is one or more, and runs no
@@ -47,17 +50,73 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// The list that these are the elements of, if an index or a range has to run before they are found. In Rust
+    /// a list has an `Index` of its own, which gets the list and the index. The index might grow or replace the
+    /// list through a raw pointer, unless it only reads.
+    pub(crate) fn list_to_index(&self, elements: Expr, index: Expr) -> Option<Expr>
+        requires known { IsReady self.now × HasExpr self.now elements × HasExpr self.now index }
+        ensures typed { IfSome result (HasExpr self.now) }
+    {
+        let ExprKind::Elements(owner) = self.tree.kind(elements) else {
+            return None;
+        };
+        // A `*` that the source wrote around the list comes first, as in `(*list)[index()]`.
+        if self.tree.is_older(elements, index) {
+            return None;
+        }
+        let ty = self.tree.ty(owner);
+        if self.tree.settings().checked_operations
+            && (self.is_named(ty, VEC) || self.is_named(ty, STRING))
+            && self.effect_of(index) != Effect::Reads
+        {
+            Some(owner)
+        } else {
+            None
+        }
+    }
+
+    /// Borrows a list, evaluates the index, and only then finds the elements.
+    pub(super) fn index_list(
+        &mut self,
+        todo: &mut Tasks<'a>,
+        span: Span,
+        list: Expr,
+        elements: Ty,
+        index: Expr,
+        ty: Ty,
+    )
+        requires known {
+            IsReady self.old
+            × HasExpr self.old list
+            × HasTy self.old elements
+            × HasExpr self.old index
+            × HasTy self.old ty
+        }
+        requires todo { OwesPlace self.old todo.old }
+        ensures { Settles self.old self.new todo.new }
+    {
+        let holder = self.temporary(span, elements);
+        let position = self.temporary(span, self.tree.ty(index));
+        if self.checks_at_run_time() {
+            todo.push(self, Task::CheckIndex(span));
+        }
+        then!(self, todo, after self.lend_after(todo, holder, list, position, index), [
+            Task::Holder(holder),
+            Task::Element(position, ty),
+        ]);
+    }
+
     /// Whether a use of a box can share an earlier borrow of it. An index might end that.
     fn is_open(&mut self, boxed: Expr, need: Need) -> bool
         requires known { IsReady self.old × HasExpr self.old boxed }
         ensures { Keeps self.old self.new }
     {
         if self.open.draft.has_opened()
-            && !self.may_change_unseen(boxed)
             && let Some(place) = self.box_place(boxed)
         {
             let is_written = need != Need::Read;
-            return self.open.draft.opened_content(place, is_written).is_some();
+            return self.open.draft.opened_content(place, is_written).is_some()
+                && !self.may_be_another(boxed, place);
         }
         false
     }
@@ -70,18 +129,20 @@ impl<'a> Walk<'a> {
     {
         match self.tree.kind(place) {
             ExprKind::OverloadedDeref(owner) if self.has_deref_mut(owner).is_none() => Some(owner),
-            ExprKind::Elements(owner) if self.is_boxed_slice(self.tree.ty(owner)) => Some(owner),
+            ExprKind::Elements(owner) if self.is_named(self.tree.ty(owner), BOXED_SLICE) => {
+                Some(owner)
+            }
             _ => None,
         }
     }
 
-    fn is_boxed_slice(&self, ty: Ty) -> bool
+    fn is_named(&self, ty: Ty, path: &str) -> bool
         requires known { IsReady self.now × HasTy self.now ty }
     {
         let Head::Named(id) = self.cx.types.head(ty) else {
             return false;
         };
-        matches!(self.cx.types.find(id), Some(item) if item.path().as_str() == BOXED_SLICE)
+        matches!(self.cx.types.find(id), Some(item) if item.path().as_str() == path)
     }
 
     /// Opens the boxes of `base` after the index, which may use them or change which they are.
@@ -115,6 +176,7 @@ impl<'a> Walk<'a> {
         );
     }
 
+    /// The place was found by the statements from `start` on.
     pub(crate) fn indexed(
         &mut self,
         todo: &mut Tasks<'a>,
@@ -123,6 +185,7 @@ impl<'a> Walk<'a> {
         found: Place,
         index: Expr,
         ty: Ty,
+        start: usize,
     )
         requires found { Has self.old found }
         requires known {
@@ -148,7 +211,7 @@ impl<'a> Walk<'a> {
         todo.give_place(self, found);
         if self.checks_at_run_time() {
             return then!(self, todo, after self.index_into(todo, span, position, index, holders), [
-                Task::CheckRowsAgain(span, whole, index),
+                Task::CheckRowsAgain(span, base, whole, index, start),
                 Task::Element(position, ty),
                 Task::CheckIndex(span),
             ]);
@@ -262,21 +325,60 @@ impl<'a> Walk<'a> {
         ensures holders { HasAll self.new holders.new }
     {
         let (mut current, mut inside) = (expr, whole);
+        while let Some((owner, _, boxed)) = self.next_box(current, inside, 0) {
+            self.hold_box(span, boxed, holders);
+            (current, inside) = (owner, boxed);
+        }
+    }
+
+    /// Opens each box on the way to `whole` again, the outermost one first, after an index that may have replaced
+    /// it through a raw pointer. One that was open before `start` stays, as it has other uses.
+    pub(crate) fn open_again(&mut self, expr: Expr, whole: Place, start: usize)
+        requires whole { Has self.old whole }
+        requires known { IsReady self.old × HasExpr self.old expr }
+        ensures { Keeps self.old self.new }
+    {
+        let (mut current, mut inside, mut calls) = (expr, whole, Vec::new());
+        while let Some((owner, call, boxed)) = self.next_box(current, inside, start) {
+            calls.push(call);
+            (current, inside) = (owner, boxed);
+        }
+        for &call in calls.iter().rev() {
+            self.add_again(call.saturating_sub(1));
+            self.add_again(call);
+        }
+    }
+
+    /// The innermost box on the way to `inside`, which `expr` gave, if it was opened from `start` on. Its place
+    /// comes with the position of the call that opened it.
+    fn next_box(&mut self, expr: Expr, inside: Place, start: usize) -> Option<(Expr, usize, Place)>
+        requires inside { Has self.old inside }
+        requires known { IsReady self.old × HasExpr self.old expr }
+        ensures keeps { Keeps self.old self.new }
+        ensures typed { IfSome result (λ it. HasExpr self.old it.0 × Has self.new it.2) }
+    {
+        let mut current = expr;
         loop {
             current = match self.tree.kind(current) {
                 ExprKind::Field(base, _) | ExprKind::Index(base, _) | ExprKind::Deref(base) => base,
                 _ => {
-                    let Some(owner) = self.box_around(current) else {
-                        return;
-                    };
-                    let Some(boxed) = self.open.draft.lender_of(inside) else {
-                        return;
-                    };
-                    self.hold_box(span, boxed, holders);
-                    inside = boxed;
-                    owner
+                    let owner = self.box_around(current)?;
+                    let (call, boxed) = self.open.draft.opening_of(inside, start)?;
+                    return Some((owner, call, boxed));
                 }
             };
+        }
+    }
+
+    /// Adds a borrow or a call that the draft has already.
+    fn add_again(&mut self, position: usize)
+        requires known { IsReady self.old }
+        ensures { Keeps self.old self.new }
+    {
+        if let Some((op, span, _)) = self.open.draft.op(position)
+            && matches!(op, Op::Assign(..) | Op::Call(..))
+        {
+            self.push(span, op);
         }
     }
 

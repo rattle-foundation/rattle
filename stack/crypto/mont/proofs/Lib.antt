@@ -1,18 +1,27 @@
--- Copyright 2026 Open Rattle contributors
+-- Copyright 2026 Rattle Foundation contributors
 -- SPDX-License-Identifier: Apache-2.0
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+pub mod Bytes
 pub mod Limbs
+pub mod Modular
+pub mod Modulus
+pub mod Windows
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use bit_or, bit_xor
 from Rattle.mont.specs use value, value5
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleGenerated.Prelude use [], ◌∷◌, ◌≡◌
+from Rattle.mont.specs use big_endian
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
 from Rattle.mont.crate.proofs.Limbs use flag, fs-math, item, mul-math, value5-zero, pick, redc, round-math, sub-math, value-lt
 from Rattle.mont.crate.needs use final_subtract-returns-clause-bound-goal, mul-returns-goal, mul-round-t-requires-clause-unnamed-1-goal, final_subtract-returns-goal, round-returns-clause-bound-goal, round-returns-goal, sbb-returns-goal, select-returns-goal, sub-returns-clause-bound-goal, sub-returns-goal
+from Rattle.mont.crate.needs use from_be_bytes-returns-goal, zero_mask-returns-goal, zero_mask-returns-clause-either-goal
+from Rattle.mont.crate.proofs.Bytes use big-endian-words, listed, zero-bits
 
 pub ruleset default_tactic = (auto)
 
@@ -199,3 +208,71 @@ mul-returns known =
     let hR : value known.final_subtract.result ≡ T4 % M = rw hx known.final_subtract.ensures.value in
     rw (b0, b1, b2, b3) (mul-math A known.element-b.value known.element-b-2.value known.element-b-3.value known.element-b-4.value M T1 T2 T3 T4
       s1.0 s2.0 s3.0 s4.0 (value known.final_subtract.result) (omega known.requires.unnamed-1) e1 e2 e3 e4 hR)
+
+pub zero_mask-returns {𝓁} : zero_mask-returns-goal {𝓁}
+zero_mask-returns known =
+    let both = zero-bits known.args.x known.wrapping_neg.result known.wrapping_sub-zero.result known.ranges.x
+          known.wrapping_neg.ensures.value known.wrapping_sub-zero.ensures.value in
+    ( λ none. known.black_box.ensures.value ∙ both.0 none
+    , λ other. known.black_box.ensures.value ∙ both.1 other )
+
+pub zero_mask-returns-clause-either {𝓁} : zero_mask-returns-clause-either-goal {𝓁}
+zero_mask-returns-clause-either known =
+    let both = zero-bits known.args.x known.wrapping_neg.result known.wrapping_sub-zero.result known.ranges.x
+          known.wrapping_neg.ensures.value known.wrapping_sub-zero.ensures.value in
+    let cases : (known.args.x ≡ 0) ⊎ (0 < known.args.x) = omega in
+    elim cases [
+      inl none ↦ inr (known.black_box.ensures.value ∙ both.0 none)
+    | inr more ↦ inl (known.black_box.ensures.value ∙ both.1 (λ none. absurd (omega (none, more))))
+    ]
+
+pub from_be_bytes-returns {𝓁} : from_be_bytes-returns-goal {𝓁}
+from_be_bytes-returns known =
+    let B = known.args.b.now in
+    let c0 = known.element-b.value in
+    let c1 = known.element-b-2.value in
+    let c2 = known.element-b-3.value in
+    let c3 = known.element-b-4.value in
+    let c4 = known.element-b-5.value in
+    let c5 = known.element-b-6.value in
+    let c6 = known.element-b-7.value in
+    let c7 = known.element-b-8.value in
+    let c8 = known.element-b-9.value in
+    let c9 = known.element-b-10.value in
+    let c10 = known.element-b-11.value in
+    let c11 = known.element-b-12.value in
+    let c12 = known.element-b-13.value in
+    let c13 = known.element-b-14.value in
+    let c14 = known.element-b-15.value in
+    let c15 = known.element-b-16.value in
+    let c16 = known.element-b-17.value in
+    let c17 = known.element-b-18.value in
+    let c18 = known.element-b-19.value in
+    let c19 = known.element-b-20.value in
+    let c20 = known.element-b-21.value in
+    let c21 = known.element-b-22.value in
+    let c22 = known.element-b-23.value in
+    let c23 = known.element-b-24.value in
+    let c24 = known.element-b-25.value in
+    let c25 = known.element-b-26.value in
+    let c26 = known.element-b-27.value in
+    let c27 = known.element-b-28.value in
+    let c28 = known.element-b-29.value in
+    let c29 = known.element-b-30.value in
+    let c30 = known.element-b-31.value in
+    let c31 = known.element-b-32.value in
+    let list : B ≡ [ c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31 ] =
+      listed B [ c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31 ] known.ranges.b-length
+        (known.element-b.is, (known.element-b-2.is, (known.element-b-3.is, (known.element-b-4.is, (known.element-b-5.is, (known.element-b-6.is, (known.element-b-7.is, (known.element-b-8.is, (known.element-b-9.is, (known.element-b-10.is, (known.element-b-11.is, (known.element-b-12.is, (known.element-b-13.is, (known.element-b-14.is, (known.element-b-15.is, (known.element-b-16.is, (known.element-b-17.is, (known.element-b-18.is, (known.element-b-19.is, (known.element-b-20.is, (known.element-b-21.is, (known.element-b-22.is, (known.element-b-23.is, (known.element-b-24.is, (known.element-b-25.is, (known.element-b-26.is, (known.element-b-27.is, (known.element-b-28.is, (known.element-b-29.is, (known.element-b-30.is, (known.element-b-31.is, (known.element-b-32.is, tt)))))))))))))))))))))))))))))))) in
+    let w3 : known.word-w3.result ≡ c7 + 256 * (c6 + 256 * (c5 + 256 * (c4 + 256 * (c3 + 256 * (c2 + 256 * (c1 + 256 * (c0))))))) = known.word-w3.ensures.value in
+    let w2 : known.word-w2.result ≡ c15 + 256 * (c14 + 256 * (c13 + 256 * (c12 + 256 * (c11 + 256 * (c10 + 256 * (c9 + 256 * (c8))))))) = known.word-w2.ensures.value in
+    let w1 : known.word-w1.result ≡ c23 + 256 * (c22 + 256 * (c21 + 256 * (c20 + 256 * (c19 + 256 * (c18 + 256 * (c17 + 256 * (c16))))))) = known.word-w1.ensures.value in
+    let w0 : known.word-w0.result ≡ c31 + 256 * (c30 + 256 * (c29 + 256 * (c28 + 256 * (c27 + 256 * (c26 + 256 * (c25 + 256 * (c24))))))) = known.word-w0.ensures.value in
+    let words = big-endian-words c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15 c16 c17 c18 c19 c20 c21 c22 c23 c24 c25 c26 c27 c28 c29 c30 c31 in
+    let whole : big_endian B ≡ known.word-w3.result * 2 ^ 192 + known.word-w2.result * 2 ^ 128
+          + known.word-w1.result * 2 ^ 64 + known.word-w0.result =
+      ap big_endian list ∙ words
+      ∙ (λ i. sym w3 i * 2 ^ 192 + sym w2 i * 2 ^ 128 + sym w1 i * 2 ^ 64 + sym w0 i) in
+    let sum : known.word-w0.result + 2 ^ 64 * known.word-w1.result + 2 ^ 128 * known.word-w2.result
+          + 2 ^ 192 * known.word-w3.result ≡ big_endian B = omega (whole) in
+    sum

@@ -9,7 +9,7 @@
 //! `END tls/src/NAME.rt`, and a test in that file calls [`same_text`]. Change the two together.
 
 /// `rt` without what rustc can't read: its header (comments that start `//!`, and blank lines), the
-/// dialect and target lines, `ghost` imports, `#[total]` and `#[never_panics]`, loop labels, and each
+/// dialect and target lines, `ghost` imports and fields, `#[total]` and `#[never_panics]`, loop labels, and each
 /// `requires` or `ensures` clause, to the line where its braces close. A `{` that is alone on its line
 /// (at any indent: the methods of an `impl` have one) goes back to the line before.
 fn without_clauses(rt: &str) -> Vec<String> {
@@ -25,6 +25,10 @@ fn without_clauses(rt: &str) -> Vec<String> {
         }
         if ["requires ", "ensures ", "total_if ", "panics_only_if "].iter().any(|w| text.starts_with(w)) {
             depth = braces;
+            continue;
+        }
+        // A `ghost` field states a type's invariant; rustc does not see it.
+        if text.starts_with("ghost ") && text.ends_with("},") && !text.starts_with("ghost {") {
             continue;
         }
         if text.starts_with("#![dialect(") || text.starts_with("#![targets(") || text.starts_with("ghost {") {

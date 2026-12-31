@@ -1,0 +1,91 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The library's methods that Rust's types lack, beside a trait with a method of that name.
+
+#![dialect(Rust)]
+
+trait Latch { fn close(&self); fn try_push(&self, value: u8); }
+struct Door;
+impl Latch for Door { fn close(&self) {} fn try_push(&self, _value: u8) {} }
+
+// The program's own type has the library's name.
+struct File;
+// NoSuchMethod
+fn own_type() { File.close() }
+
+struct Vec;
+// NoSuchMethod
+fn own_list() { Vec.try_push(1) }
+
+// PassedOver
+fn list(mut v: std::vec::Vec<u8>) { let _ = v.try_push(1); }
+
+// PassedOver
+fn file(f: std::fs::File) { let _ = f.close(); }
+
+mod numbers {
+    trait Letters { fn make_ascii_lowercase(&mut self) -> u8 { 1 } fn make_ascii_uppercase(&mut self) {} }
+    impl Letters for u16 {}
+
+    fn text(mut s: String) { s.make_ascii_lowercase(); s.make_ascii_uppercase(); }
+    fn lent_text(s: &mut String) { s.make_ascii_lowercase(); let _x: u8 = 1u16.make_ascii_lowercase(); }
+}
+
+mod texts {
+    // `str`'s own comes first, for it takes `&mut self` too.
+    trait Letters { fn make_ascii_lowercase(&mut self) -> u8 { 1 } }
+    impl Letters for str {}
+    fn text(mut s: String) { let () = s.make_ascii_lowercase(); }
+}
+
+mod shared {
+    trait Letters { fn make_ascii_lowercase(&self) -> u8; }
+    impl Letters for str { fn make_ascii_lowercase(&self) -> u8 { 1 } }
+    fn text(mut s: String) { let _x: u8 = s.make_ascii_lowercase(); }
+}
+
+mod strings {
+    trait Letters { fn make_ascii_lowercase(&mut self) -> u8; }
+    impl Letters for String { fn make_ascii_lowercase(&mut self) -> u8 { 1 } }
+    fn text(mut s: String) { let _x: u8 = s.make_ascii_lowercase(); }
+    fn by_path(mut s: String) { let _x: u8 = String::make_ascii_lowercase(&mut s); }
+}
+
+mod anything {
+    trait Letters { fn make_ascii_lowercase(&mut self) -> u8 { 1 } }
+    impl<T> Letters for T {}
+    fn text(mut s: String) { let _x: u8 = s.make_ascii_lowercase(); }
+}
+
+mod scalars {
+    trait Round { fn exp_nearest(self) -> u8; fn kind(&self) -> u8; }
+    impl Round for u16 { fn exp_nearest(self) -> u8 { 1 } fn kind(&self) -> u8 { 2 } }
+
+    // PassedOver
+    fn number(x: f64) -> f64 { x.exp_nearest() }
+    // PassedOver
+    fn error(e: std::num::ParseFloatError) { e.kind(); }
+    fn by_path(x: f64) -> f64 { f64::exp_nearest(x) }
+    fn own(x: u16) -> u8 { x.exp_nearest() + x.kind() }
+}
+
+mod mutable_references {
+    trait Letters { fn make_ascii_lowercase(&mut self) -> u8; }
+    impl Letters for &mut String { fn make_ascii_lowercase(&mut self) -> u8 { 1 } }
+    fn borrowed(mut s: &mut String) { let _x: u8 = s.make_ascii_lowercase(); }
+    fn owned(mut s: String) { let () = s.make_ascii_lowercase(); }
+}
+
+mod references {
+    trait Letters { fn make_ascii_lowercase(&self) -> u8; }
+    impl Letters for &str { fn make_ascii_lowercase(&self) -> u8 { 1 } }
+    fn text(mut s: String) { let () = s.make_ascii_lowercase(); let _x: u8 = "a".make_ascii_lowercase(); }
+}
+
+mod without_self {
+    trait Letters { fn make_ascii_lowercase(text: &str) -> u8; fn try_push(value: u8) -> u8; }
+    impl Letters for String { fn make_ascii_lowercase(_: &str) -> u8 { 1 } fn try_push(value: u8) -> u8 { value } }
+    fn text(mut s: String) { let () = s.make_ascii_lowercase(); let _ = s.try_push('a').is_ok(); }
+    fn by_path() { let _x: u8 = String::make_ascii_lowercase("a") + String::try_push(1); }
+}

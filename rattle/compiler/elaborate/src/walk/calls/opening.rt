@@ -1,7 +1,7 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Opening the `dyn` that a call takes as `self`, after its other arguments.
+//! Lending or opening the `dyn` that a call takes as `self`, after its other arguments.
 
 ghost { from Rattle.elaborate.specs.Internal.Typing use HasId };
 ghost {
@@ -12,12 +12,63 @@ ghost { from RattleLemmas.Options use IfSome };
 
 use crate::Error;
 use crate::op::{Callee, List, Op, Value};
-use crate::place::Place;
+use crate::place::{Place, Step};
 use crate::walk::{Need, Walk};
 use base::{ItemId, Span};
-use types::{Head, Item, LangItem, Ty};
+use types::{Access, Head, Item, LangItem, Lifetime, Ty};
 
 impl Walk<'_> {
+    /// If a call on a `dyn` got a borrow of a pointer to that, its operands with the `dyn` itself first.
+    pub(super) fn lend_receiver(&mut self, span: Span, operands: List) -> Option<List>
+        requires operands { HasOperands self.old operands }
+        requires known { IsReady self.old }
+        ensures keeps { Keeps self.old self.new }
+        ensures has { IfSome result (HasOperands self.new) }
+    {
+        let Value::Move(borrow) = self.open.draft.first_value(operands)? else {
+            return None;
+        };
+        let pointee = self.cx.types.pointee(self.ty_of(borrow))?;
+        let place = self.step(borrow, Step::Deref, pointee);
+        let pointer = self.innermost_pointer(span, place)?;
+        let object = self.cx.object_behind(self.ty_of(pointer))?;
+        let ty = self
+            .cx
+            .lang_type(span, LangItem::MutDyn, &[Lifetime::Inferred], object);
+        let lent = self.temporary(span, ty);
+        self.reborrow_from(span, lent, Access::Unique, pointer);
+        Some(self.open.draft.with_first(operands, lent))
+    }
+
+    /// The pointer to a `dyn` that references and boxes in this place lead to.
+    fn innermost_pointer(&mut self, span: Span, mut place: Place) -> Option<Place>
+        requires place { Has self.old place }
+        requires known { IsReady self.old }
+        ensures keeps { Keeps self.old self.new }
+        ensures has { IfSome result (Has self.new) }
+    {
+        'inward: loop {
+            let ty = self.ty_of(place);
+            if self.cx.object_behind(ty).is_some() {
+                return Some(place);
+            }
+            if let Some(pointee) = self.cx.types.pointee(ty) {
+                place = self.step(place, Step::Deref, pointee);
+                continue;
+            }
+
+            // Only a box has this witness.
+            self.cx.witness(LangItem::DerefMove, ty)?;
+            let content = self.cx.types.child(ty, 0);
+            let reference = self.cx.types.reference(Access::Unique, content);
+            let (_, callee) = self.find_method(span, LangItem::DerefMut, ty, None, reference)?;
+            let boxed = self.borrowed(span, Access::Unique, place);
+            let lent = self.temporary(span, reference);
+            self.push_call(span, lent, callee, &[boxed]);
+            place = self.step(lent, Step::Deref, content);
+        }
+    }
+
     /// If this call's `dyn` is still to be opened, its operands with a pointer to the hidden type first.
     #[inline(never)]
     pub(super) fn open_receiver(&mut self, span: Span, callee: Callee, values: List) -> Option<List>

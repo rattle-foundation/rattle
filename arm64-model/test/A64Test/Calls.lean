@@ -11,10 +11,6 @@ exception: a load or store through SP stops when SP is not a multiple of 16
 namespace A64Test.Functions
 open A64
 
-def loaded (code : Nat → Option (BitVec 32)) : Word → List (BitVec 32) → Prop
-  | _, [] => True
-  | pc, w :: ws => code pc.toNat = some w ∧ loaded code (pc + 4) ws
-
 private theorem loadedOfIndex (code : Nat → Option (BitVec 32)) (pc : Nat)
     (words : List (BitVec 32)) (fits : pc + 4 * words.length ≤ 2^64)
     (get : ∀ i, i < words.length → code (pc + 4*i) = words[i]?) :
@@ -43,17 +39,6 @@ theorem loadedImage (pc : Nat) (words : Array (BitVec 32)) (aligned : pc % 4 = 0
   intro i _
   have ok : (pc + 4*i) % 4 = 0 := by omega
   simp [imageAt, ok, show ¬pc + 4*i < pc by omega]
-
-/-- The caller can observe every register, the flags, and all memory
-outside the space used by the callee. -/
-structure Returns (s t : State) (result : Word) (space : Nat) : Prop where
-  value : t.regs 0 = result
-  other : ∀ i, i ≠ 0 → t.regs i = s.regs i
-  pc : t.pc = s.regs 30
-  sp : t.sp = s.sp
-  flags : t.flags = s.flags
-  code : t.code = s.code
-  mem : ∀ a : Nat, a < s.sp.toNat - space ∨ s.sp.toNat ≤ a → t.mem a = s.mem a
 
 private theorem fetch {s : State} {i : Instr} (word : s.code s.pc.toNat = some (encode i))
     (roundtrip : decode (encode i) = some i) (sp : spFault s i = false) (n : Nat) :

@@ -626,17 +626,18 @@ fn slots_that_grow_move_clear_of_their_neighbors() {
     }
 }
 
+fn constant(item: u64, words: [u64; 3]) -> Batch {
+    let mut bytes = Vec::new();
+    for it in words {
+        bytes.extend_from_slice(&it.to_le_bytes());
+    }
+    let contents = Contents::Constant(Data::new(bytes, Vec::new(), 8));
+    Batch::new(vec![Definition::new(declaration(symbol(item), 0), contents)])
+}
+
 /// `FoldHasher`, which made the new build id before, forgot the first link at a patch whose second word is this number.
 #[test]
 fn a_patch_keeps_what_the_build_id_says_of_the_first_link() {
-    let constant = |item: u64, words: [u64; 3]| {
-        let mut bytes = Vec::new();
-        for it in words {
-            bytes.extend_from_slice(&it.to_le_bytes());
-        }
-        let contents = Contents::Constant(Data::new(bytes, Vec::new(), 8));
-        Batch::new(vec![Definition::new(declaration(symbol(item), 0), contents)])
-    };
     let id_after_patch = |first: u64| {
         let (entry, mut output) = (calls_main(), Output::new());
         for word in [0, 0x9e37_79b9_7f4a_7c15] {
@@ -650,4 +651,45 @@ fn a_patch_keeps_what_the_build_id_says_of_the_first_link() {
         number(&output.file, 0x1d8, 8)
     };
     assert_ne!(id_after_patch(1), id_after_patch(2));
+}
+
+/// Links a program with this constant, then changes another one. Gives the id of the first link, the patches but for that
+/// of the id, and the new id.
+fn ids_and_patches(first: u64) -> (usize, Vec<(u64, Vec<u8>)>, usize) {
+    let (mut relinker, pool) = (Relinker::new(), Pool::new(1));
+    let (entry, kept) = (calls_main(), constant(4, [first; 3]));
+    let mut link = |word: u64| {
+        let batches = with_main(&entry, &[kept.clone(), constant(9, [5, word, 6])]);
+        relinker
+            .link(vec![Object::from_batches(batches, Vec::new())], &pool)
+            .expect("the program links")
+    };
+
+    let Update::Whole(file) = link(0) else {
+        panic!("the first link is whole");
+    };
+    let Update::Patches(all) = link(0x9e37_79b9_7f4a_7c15) else {
+        panic!("the second link is a patch");
+    };
+
+    let mut patches = Vec::new();
+    for it in &all {
+        patches.push((it.offset(), it.bytes().to_vec()));
+    }
+    let (offset, id) = patches.pop().expect("there is a patch");
+    assert_eq!(offset, 0x1d8);
+    (number(&file.to_vec(), 0x1d8, 8), patches, number(&id, 0, 8))
+}
+
+/// What `after_patches_injective` says of `hash_all`, on two programs. `hash_all` starts from a hash of the file's first
+/// run, which holds the id of the first link.
+#[test]
+fn two_build_ids_stay_different_after_the_same_patches() {
+    let (first_id, first_patches, first_new) = ids_and_patches(1);
+    let (second_id, second_patches, second_new) = ids_and_patches(2);
+
+    assert_ne!(first_id, second_id);
+    assert!(!first_patches.is_empty());
+    assert_eq!(first_patches, second_patches);
+    assert_ne!(first_new, second_new);
 }

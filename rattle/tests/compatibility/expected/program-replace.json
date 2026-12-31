@@ -1,0 +1,34 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "replace": {
+   "replace": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "replace",
+    "replace-promoted-0",
+    "replace-string-0",
+    "replace-string-1"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`replace`"
+ ],
+ "proved_run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "run": {
+  "status": 0,
+  "stdout": ""
+ },
+ "source": "5e1079ab0fe2f77b1c0d0adc7108344bd8c400bead82a23ed55f3624621a4191"
+}

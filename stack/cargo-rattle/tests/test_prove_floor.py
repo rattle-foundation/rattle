@@ -309,47 +309,61 @@ class StartedFromAThread(unittest.TestCase):
             self.assertEqual((status, out.strip()), (0, "finished"), err)
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "the step dies with its parent on Linux")
-class KilledParent(unittest.TestCase):
-    def test_a_step_does_not_outlive_a_prove_that_is_killed(self):
-        self.assertTrue(self.step_is_gone_after_the_kill(planted=False),
-                        "the step is still running after its parent was killed")
-
-    def test_control_without_the_parent_death_signal_the_step_would_run_on(self):
-        self.assertFalse(self.step_is_gone_after_the_kill(planted=True))
-
-    def step_is_gone_after_the_kill(self, planted):
+class Kill:
+    def step_is_gone_after_the_kill(self, planted="", start="m._prove_exec([sys.executable, '-c', %r], %r, {}, 'a step')"):
+        """Whether a step has ended soon after its `prove` was killed. PLANTED is run before, to take the guard away."""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         pidfile = tmp / "step.pid"
         step = "import os, time; open(%r, 'w').write(str(os.getpid())); time.sleep(120)" % str(pidfile)
         driver = (
-            "import importlib.machinery, importlib.util, sys\n"
+            "import contextlib, importlib.machinery, importlib.util, sys\n"
             "l = importlib.machinery.SourceFileLoader('cr', %r)\n"
             "s = importlib.util.spec_from_loader('cr', l); m = importlib.util.module_from_spec(s); l.exec_module(m)\n"
-            "%sm._prove_exec([sys.executable, '-c', %r], %r, {}, 'a step')\n" % (str(SCRIPT), "m._die_with_parent = lambda: None\n" if planted else "", step, str(tmp)))
+            "%s\n%s\n" % (str(SCRIPT), planted, start % ((step, str(tmp))[:start.count("%r")])))
         proc = subprocess.Popen([sys.executable, "-c", driver])
         deadline = time.monotonic() + 20
-        while not pidfile.exists() and time.monotonic() < deadline:
+        while not (pidfile.exists() and pidfile.read_text()) and time.monotonic() < deadline:
             time.sleep(0.05)
         time.sleep(0.2)
         child = int(pidfile.read_text())
-        os.kill(proc.pid, signal.SIGKILL)  # no chance to clean up
+        proc.kill()  # no chance to clean up
         proc.wait()
         gone = False
         for _ in range(100):
             try:
-                os.kill(child, 0)
-                state = Path("/proc/%d/stat" % child).read_text().split(") ")[1][0]
-                gone = state == "Z"
-            except (ProcessLookupError, FileNotFoundError):
+                gone = not cargo_rattle._process_runs(child)
+                if POSIX and not gone:
+                    gone = Path("/proc/%d/stat" % child).read_text().split(") ")[1][0] == "Z"
+            except (FileNotFoundError, ProcessLookupError):  # it can also end while the file is read
                 gone = True
             if gone:
                 break
             time.sleep(0.05)
         if not gone:
-            os.kill(child, signal.SIGKILL)
+            os.kill(child, signal.SIGKILL if POSIX else signal.SIGTERM)  # on Windows this one ends it at once too
         return gone
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "the step dies with its parent on Linux")
+class KilledParent(Kill, unittest.TestCase):
+    def test_a_step_does_not_outlive_a_prove_that_is_killed(self):
+        self.assertTrue(self.step_is_gone_after_the_kill(), "the step is still running after its parent was killed")
+
+    def test_control_without_the_parent_death_signal_the_step_would_run_on(self):
+        self.assertFalse(self.step_is_gone_after_the_kill("m._die_with_parent = lambda: None"))
+
+
+@unittest.skipUnless(os.name == "nt", "the jobs of Windows")
+class KilledParentOnWindows(Kill, unittest.TestCase):
+    def test_on_windows_a_step_does_not_outlive_a_prove_that_is_killed(self):
+        self.assertTrue(self.step_is_gone_after_the_kill(), "the step is still running after its parent was killed")
+
+    def test_on_windows_a_probe_does_not_outlive_a_prove_that_is_killed(self):
+        self.assertTrue(self.step_is_gone_after_the_kill(start="m._bb_exec([sys.executable, '-c', %r], 100)"))
+
+    def test_control_without_the_job_the_step_would_run_on(self):
+        self.assertFalse(self.step_is_gone_after_the_kill("m._children_end_with_us = lambda: None"))
 
 
 class Threads(unittest.TestCase):

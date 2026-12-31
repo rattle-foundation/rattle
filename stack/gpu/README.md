@@ -1,5 +1,7 @@
 # gpu
 
+**`cargo rattle` does not build this crate yet** (build it with `rustc`): it loads the CUDA driver at run time (`GetProcAddress`), which the compiler does not let a program import on Windows.
+
 Runs kernels on NVIDIA GPUs through the CUDA driver: it loads a module of PTX, allocates the device's memory, copies to and from it, and launches kernels, at once or on a stream that events time. It loads `nvcuda.dll` or `libcuda.so.1` when a program asks for a GPU, so a program that has it starts on a machine with no driver. Only `Gpu::blas` needs the CUDA toolkit. Tracked in [#41](https://github.com/rattle-foundation/rattle/issues/41).
 
 `Gpu::blas` loads cuBLAS of CUDA 12 or 13, which comes with the CUDA toolkit: `sgemm`, `gemm_tf32` and `gemm_f16_f32` multiply row-major matrices, `sdot` and `saxpy` take vectors, and each call waits for the GPU. On Windows only the toolkit that `CUDA_PATH` names is searched, never the current folder or `PATH`. On a machine without cuBLAS it returns `Error::NoCublas`.

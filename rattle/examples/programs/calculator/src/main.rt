@@ -1,0 +1,76 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A pocket calculator on whole numbers. It answers exactly or not at all: no wrap-around, no panic.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+/// One key press and its number.
+#[derive(Clone, Copy)]
+pub enum Op {
+    Add(u32),
+    Sub(u32),
+    Mul(u32),
+    Div(u32),
+}
+
+/// `total` after one step. `None` if the answer is not a `u32`: too large, below zero, or divided by zero.
+#[total]
+pub fn step(total: u32, op: Op) -> Option<u32>
+    ensures { result ≡ specs.step total op }
+{
+    match op {
+        Op::Add(x) => total.checked_add(x),
+        Op::Sub(x) => total.checked_sub(x),
+        Op::Mul(x) => total.checked_mul(x),
+        Op::Div(x) => total.checked_div(x),
+    }
+}
+
+/// Starts at zero and takes the steps in order. One step without an answer ends the whole sum without one.
+#[total]
+pub fn run(ops: &[Op]) -> Option<u32>
+    ensures { result ≡ specs.after ops.now (Some 0) }
+{
+    let mut total = 0;
+    for &op in ops {
+        match step(total, op) {
+            Some(next) => total = next,
+            None => return None,
+        }
+    }
+    Some(total)
+}
+
+#[unconfined]
+fn main() {
+    let sum = [Op::Add(2), Op::Mul(21)];
+    match run(&sum) {
+        Some(total) => println!("{}", total),
+        None => println!("no answer"),
+    }
+    match run(&[Op::Add(1), Op::Div(0)]) {
+        Some(total) => println!("{}", total),
+        None => println!("no answer"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{run, Op};
+
+    #[test]
+    fn adds_and_multiplies() {
+        assert_eq!(run(&[Op::Add(2), Op::Mul(21)]), Some(42));
+    }
+
+    #[test]
+    fn subtracts_and_divides() {
+        assert_eq!(run(&[Op::Add(10), Op::Sub(1), Op::Div(3)]), Some(3));
+    }
+
+    #[test]
+    fn has_no_answer_below_zero() {
+        assert_eq!(run(&[Op::Sub(1)]), None);
+    }
+}

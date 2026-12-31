@@ -1,0 +1,109 @@
+-- Copyright 2026 maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.bech32.crate.needs {𝓁} use
+    polymod-loop-i-preserved-goal,
+    polymod-returns-goal,
+    hrp_expand-loop-i-preserved-goal,
+    hrp_expand-loop-j-init-goal,
+    hrp_expand-loop-j-preserved-goal,
+    hrp_expand-returns-goal,
+    is_valid_hrp-returns-then-b-gt126-goal,
+    is_valid_hrp-loop-i-preserved-goal,
+    is_valid_hrp-returns-goal
+from Rattle.bech32.specs use
+    polymod_fold, hrp_hi_spec, hrp_lo_spec, all_hrp_bytes
+from native.List use drop, get_elem?, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+list_append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+list_append_nil [] = refl
+list_append_nil (x ∷ xs) = ap (λ t. x ∷ t) (list_append_nil xs)
+
+list_append_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+list_append_assoc [] _ _ = refl
+list_append_assoc (x ∷ xs) b c = ap (λ t. x ∷ t) (list_append_assoc xs b c)
+
+drop_all_nil : (xs : List ℕ) (k : ℕ) → length xs ≤ k → drop k xs ≡ []
+drop_all_nil [] zero _ = refl
+drop_all_nil [] (suc _) _ = refl
+drop_all_nil (_ ∷ _) zero h = absurd (omega only h)
+drop_all_nil (_ ∷ xs) (suc k) h = drop_all_nil xs k (omega only h)
+
+drop_cons_suc : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (suc k) xs
+drop_cons_suc [] zero _ h = absurd (grind only h)
+drop_cons_suc [] (suc _) _ h = absurd (grind only h)
+drop_cons_suc (x ∷ xs) zero v h = grind only h
+drop_cons_suc (x ∷ xs) (suc k) v h = drop_cons_suc xs k v h
+
+drop_cons : (xs : List ℕ) (k : ℕ) (v : ℕ)
+  → get_elem? xs k ≡ some v
+  → drop k xs ≡ v ∷ drop (k + 1) xs
+drop_cons xs k v h = grind only (drop_cons_suc xs k v h)
+
+pub polymod-loop-i-preserved : polymod-loop-i-preserved-goal
+unfolding polymod_fold
+polymod-loop-i-preserved known =
+  let hd = drop_cons known.args.values.now known.loop-i.i known.element-values.value known.element-values.is in
+  grind (default_tactic, hd)
+
+pub polymod-returns : polymod-returns-goal
+unfolding polymod_fold
+polymod-returns known =
+  let hd = drop_all_nil known.args.values.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)
+
+pub hrp_expand-loop-i-preserved : hrp_expand-loop-i-preserved-goal
+unfolding hrp_hi_spec
+hrp_expand-loop-i-preserved known =
+  let hd = drop_cons known.args.hrp.now known.loop-i.i known.element-hrp.value known.element-hrp.is in
+  let ha = list_append_assoc known.loop-i.out ((known.element-hrp.value / 32) ∷ []) (hrp_hi_spec (drop (known.loop-i.i + 1) known.args.hrp.now)) in
+  grind (default_tactic, hd, ha)
+
+pub hrp_expand-loop-j-init : hrp_expand-loop-j-init-goal
+unfolding hrp_hi_spec
+hrp_expand-loop-j-init known =
+  let hd = drop_all_nil known.args.hrp.now known.loop-i.i (omega) in
+  let hn = list_append_nil known.loop-i.out in
+  grind (default_tactic, hd, hn)
+
+pub hrp_expand-loop-j-preserved : hrp_expand-loop-j-preserved-goal
+unfolding hrp_lo_spec
+hrp_expand-loop-j-preserved known =
+  let hd = drop_cons known.args.hrp.now known.loop-j.j known.element-hrp.value known.element-hrp.is in
+  let ha = list_append_assoc known.loop-j.out (bit_and known.element-hrp.value 31 ∷ []) (hrp_lo_spec (drop (known.loop-j.j + 1) known.args.hrp.now)) in
+  grind (default_tactic, hd, ha)
+
+pub hrp_expand-returns : hrp_expand-returns-goal
+unfolding hrp_lo_spec
+hrp_expand-returns known =
+  let hd = drop_all_nil known.args.hrp.now known.loop-j.j (omega) in
+  let hn = list_append_nil known.loop-j.out in
+  grind (default_tactic, hd, hn)
+
+pub is_valid_hrp-returns-then-b-gt126 : is_valid_hrp-returns-then-b-gt126-goal
+unfolding all_hrp_bytes
+is_valid_hrp-returns-then-b-gt126 known =
+  let hd = drop_cons known.args.hrp.now known.loop-i.i known.element-hrp.value known.element-hrp.is in
+  grind (default_tactic, hd)
+
+pub is_valid_hrp-loop-i-preserved : is_valid_hrp-loop-i-preserved-goal
+unfolding all_hrp_bytes
+is_valid_hrp-loop-i-preserved known =
+  let hd = drop_cons known.args.hrp.now known.loop-i.i known.element-hrp.value known.element-hrp.is in
+  grind (default_tactic, hd)
+
+pub is_valid_hrp-returns : is_valid_hrp-returns-goal
+unfolding all_hrp_bytes
+is_valid_hrp-returns known =
+  let hd = drop_all_nil known.args.hrp.now known.loop-i.i (omega) in
+  grind (default_tactic, hd)

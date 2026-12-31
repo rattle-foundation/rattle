@@ -1,0 +1,49 @@
+{
+ "axioms": [],
+ "build": "ok",
+ "items": {
+  "game": {
+   "cards": [
+    "Card-impl-Clone-clone",
+    "Card-impl-Clone-clone_in_bulk",
+    "always",
+    "always-closure-1-Fn-call",
+    "any_suit",
+    "count_in",
+    "impl-Score-for-Card-score",
+    "impl-Score-for-u64-u8-score",
+    "impl-Suit-for-Card-count",
+    "impl-Suit-for-Card-has",
+    "left_score",
+    "worth"
+   ],
+   "game": [
+    "__default_allocator-HEAP",
+    "global-extern-Held",
+    "global-extern-allocate",
+    "global-extern-allocate_zeroed",
+    "global-extern-deallocate",
+    "global-extern-reallocate",
+    "main",
+    "main-closure-1",
+    "main-closure-1-FnOnce",
+    "main-closure-1-FnOnce-call_once"
+   ]
+  }
+ },
+ "prove": "proved",
+ "proved": [
+  "`cards`, `game`"
+ ],
+ "proved_run": {
+  "status": 9,
+  "stderr": [],
+  "stdout": ""
+ },
+ "run": {
+  "status": 9,
+  "stderr": [],
+  "stdout": ""
+ },
+ "source": "32ca0abc4866f2a6b15f3eb47197b902e8ba5f20316ac9fe74f45a6e2d2100f1"
+}

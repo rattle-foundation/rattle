@@ -1,0 +1,332 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `max` and `min` gave, said of the items: it is one of them, and none is beyond it. A tactic takes each at what
+-- the method says of its result. `alloc`'s `with_iterators` has those for the integers.
+
+from Rattle.core.specs.Lemmas.Traits.Iterator use then_drains, yields_one_more
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, int_cmp, nat_cmp
+from Rattle.core.specs.Traits.Iterator use Drains, Plain, Reduces, Runs, Steps, Yields, begins, turns
+from Rattle.core.specs.Traits.Iterator.Results use Picks, greater, lesser
+from RattleIntegers.Integer use ℤ, ◌≤ℤ◌
+from RattleOwnership.References use RefValue
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from native.List use get_elem?
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {A N : Type 0} (view : A → N) (cmp : N → N → Ordering) (pick : Ordering → A → A → A) (op : N → N → N)
+    (picked : (k x : A) → view (pick (cmp (view k) (view x)) k x) ≡ op (view k) (view x)) where
+  folded_snoc : (start : N) (xs : List A) (y : A)
+      → foldl op start (map view (xs ++ [ y ])) ≡ op (foldl op start (map view xs)) (view y)
+  folded_snoc _ [] _ = refl
+  folded_snoc start (x ∷ xs) y = folded_snoc (op start (view x)) xs y
+
+  chosen : {S : Type 0} {steps : Steps {ℓ} S A} {source : S} {start : A} {rest : S} {f : Unit {0}} {kept : A}
+      → Runs steps (Plain {ℓ} (Picks pick (λ x y. cmp (view x) (view y)))) source tt start rest f kept
+      → (xs : List A) × Yields steps source xs rest × (view kept ≡ foldl op (view start) (map view xs))
+  chosen begins = ([], record { lower = refl }, refl)
+  chosen {steps = steps} {source = source} {start = start} (turns _ _ kept y _ _ next runs step turned) =
+      let (xs, yields, is) = chosen {steps = steps} {source = source} runs in
+      (xs ++ [ y ], yields_one_more steps source xs yields step,
+        ap view turned.lower ∙ picked kept y ∙ ap (λ it. op it (view y)) is ∙ sym (folded_snoc (view start) xs y))
+
+  reduced : {S : Type 0} {steps : Steps {ℓ} S A} {source : S} {result : Option A} {m : A}
+      → Reduces steps (Plain {ℓ} (Picks pick (λ x y. cmp (view x) (view y)))) source tt result
+      → result ≡ some m
+      → (first : A) × (xs : List A) × Drains steps source (first ∷ xs)
+        × (view m ≡ foldl op (view first) (map view xs))
+  reduced {steps = steps} {source = source} {result = result} {m = m} reduces is_some =
+      let (first, next, step, (rest, f, runs, after, ends)) =
+        subst (λ it. Reduces steps (Plain (Picks pick (λ x y. cmp (view x) (view y)))) source tt it) is_some
+          reduces in
+      let (xs, yields, is) = chosen {steps = steps} {source = next} runs in
+      (first, xs, (next, step, then_drains steps next xs yields ends), is)
+
+mod _ {N : Type 0} (op : N → N → N) (within : N → N → Type 0)
+    (same : (a : N) → within a a)
+    (chain : (a b c : N) → within a b → within b c → within a c)
+    (before : (a b : N) → within a (op a b))
+    (after : (a b : N) → within b (op a b))
+    (either : (a b : N) → (op a b ≡ a) ⊎ (op a b ≡ b)) where
+  bound : (s : N) (xs : List N) → within s (foldl op s xs)
+  bound s [] = same s
+  bound s (x ∷ xs) = chain s (op s x) (foldl op (op s x) xs) (before s x) (bound (op s x) xs)
+
+  all_within : (s : N) (xs : List N) (i : ℕ) (x : N) → get_elem? (s ∷ xs) i ≡ some x → within x (foldl op s xs)
+  all_within s xs zero x is =
+      subst (λ it. within it (foldl op s xs)) (ap (λ o. elim o [ none ↦ x | some it ↦ it ]) is) (bound s xs)
+  all_within s [] (suc i) x is = absurd (grind only (is))
+  all_within s (y ∷ xs) (suc zero) x is =
+      subst (λ it. within it (foldl op (op s y) xs)) (ap (λ o. elim o [ none ↦ x | some it ↦ it ]) is)
+        (chain y (op s y) (foldl op (op s y) xs) (after s y) (bound (op s y) xs))
+  all_within s (y ∷ xs) (suc (suc i)) x is = all_within (op s y) xs (suc i) x is
+
+  one_step : (s x : N) (xs : List N) (v : N) (i : ℕ) → get_elem? (op s x ∷ xs) i ≡ some v
+      → (k : ℕ) × get_elem? (s ∷ x ∷ xs) k ≡ some v
+  one_step s x xs v zero is =
+      let chosen_is : op s x ≡ v = ap (λ o. elim o [ none ↦ v | some it ↦ it ]) is in
+      elim (either s x) [
+        | inl p ↦ (zero, ap some (sym p ∙ chosen_is))
+        | inr p ↦ (suc zero, ap some (sym p ∙ chosen_is))
+      ]
+  one_step _ _ _ _ (suc j) is = (suc (suc j), is)
+
+  among : (s : N) (xs : List N) → (i : ℕ) × get_elem? (s ∷ xs) i ≡ some (foldl op s xs)
+  among _ [] = (zero, refl)
+  among s (x ∷ xs) =
+      let (i, is) = among (op s x) xs in
+      one_step s x xs (foldl op (op s x) xs) i is
+
+-- What `greater` and `lesser` keep is one of the two, whatever they were told.
+greater_either : {A : Type 0} (o : Ordering) (k x : A) → (greater o k x ≡ k) ⊎ (greater o k x ≡ x)
+greater_either Less _ _ = inr refl
+greater_either Equal _ _ = inr refl
+greater_either Greater _ _ = inl refl
+
+lesser_either : {A : Type 0} (o : Ordering) (k x : A) → (lesser o k x ≡ k) ⊎ (lesser o k x ≡ x)
+lesser_either Less _ _ = inl refl
+lesser_either Equal _ _ = inl refl
+lesser_either Greater _ _ = inr refl
+
+greater_viewed : {A N : Type 0} (view : A → N) (o : Ordering) (k x : A)
+    → view (greater o k x) ≡ greater o (view k) (view x)
+greater_viewed _ Less _ _ = refl
+greater_viewed _ Equal _ _ = refl
+greater_viewed _ Greater _ _ = refl
+
+lesser_viewed : {A N : Type 0} (view : A → N) (o : Ordering) (k x : A)
+    → view (lesser o k x) ≡ lesser o (view k) (view x)
+lesser_viewed _ Less _ _ = refl
+lesser_viewed _ Equal _ _ = refl
+lesser_viewed _ Greater _ _ = refl
+
+abbrev pub larger : ℕ → ℕ → ℕ
+larger = λ k x. greater (nat_cmp k x) k x
+
+larger-before : (a b : ℕ) → a ≤ larger a b
+larger-before a b = grind
+
+larger-after : (a b : ℕ) → b ≤ larger a b
+larger-after a b = grind
+
+pub largest {ℓ} : {S : Type 0} {steps : Steps {ℓ} S (ℕ)} {source : S} {result : Option (ℕ)}
+    {m : ℕ}
+    → Reduces steps (Plain (Picks greater (λ x y. nat_cmp x y))) source tt result
+    → result ≡ some m
+    → (first : ℕ) × (xs : List (ℕ)) × Drains steps source (first ∷ xs)
+      × (m ≡ foldl larger first (map (λ it. it) xs))
+      × ((i : ℕ) (x : ℕ) → get_elem? (first ∷ map (λ it. it) xs) i ≡ some x → x ≤ m)
+      × ((i : ℕ) × get_elem? (first ∷ map (λ it. it) xs) i ≡ some m)
+largest {steps = steps} {source = source} {result = result} {m = m} reduces is_some =
+    let (first, xs, drains, is) =
+      reduced (λ it. it) nat_cmp greater larger
+        (λ k x. greater_viewed (λ it. it) (nat_cmp k x) k x)
+        {steps = steps} {source = source} {result = result} {m = m} reduces is_some in
+    let numbers = map (λ it. it) xs in
+    (first, xs, drains, is,
+      λ i x at. subst (λ it. x ≤ it) (sym is)
+        (all_within larger (λ a b. a ≤ b) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) larger-before larger-after
+          (λ a b. greater_either (nat_cmp a b) a b) first numbers i x at),
+      subst (λ it. (i : ℕ) × get_elem? (first ∷ numbers) i ≡ some it) (sym is)
+        (among larger (λ a b. a ≤ b) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) larger-before larger-after
+          (λ a b. greater_either (nat_cmp a b) a b) first numbers))
+
+pub largest_refs {ℓ} : {S : Type 0} {steps : Steps {ℓ} S (RefValue ℕ)} {source : S} {result : Option (RefValue ℕ)}
+    {m : RefValue ℕ}
+    → Reduces steps (Plain (Picks greater (λ x y. nat_cmp x.now y.now))) source tt result
+    → result ≡ some m
+    → (first : RefValue ℕ) × (xs : List (RefValue ℕ)) × Drains steps source (first ∷ xs)
+      × (m.now ≡ foldl larger first.now (map (λ it. it.now) xs))
+      × ((i : ℕ) (x : ℕ) → get_elem? (first.now ∷ map (λ it. it.now) xs) i ≡ some x → x ≤ m.now)
+      × ((i : ℕ) × get_elem? (first.now ∷ map (λ it. it.now) xs) i ≡ some m.now)
+largest_refs {steps = steps} {source = source} {result = result} {m = m} reduces is_some =
+    let (first, xs, drains, is) =
+      reduced (λ it. it.now) nat_cmp greater larger
+        (λ k x. greater_viewed (λ it. it.now) (nat_cmp k.now x.now) k x)
+        {steps = steps} {source = source} {result = result} {m = m} reduces is_some in
+    let numbers = map (λ it. it.now) xs in
+    (first, xs, drains, is,
+      λ i x at. subst (λ it. x ≤ it) (sym is)
+        (all_within larger (λ a b. a ≤ b) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) larger-before larger-after
+          (λ a b. greater_either (nat_cmp a b) a b) first.now numbers i x at),
+      subst (λ it. (i : ℕ) × get_elem? (first.now ∷ numbers) i ≡ some it) (sym is)
+        (among larger (λ a b. a ≤ b) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) larger-before larger-after
+          (λ a b. greater_either (nat_cmp a b) a b) first.now numbers))
+
+abbrev pub smaller : ℕ → ℕ → ℕ
+smaller = λ k x. lesser (nat_cmp k x) k x
+
+smaller-before : (a b : ℕ) → smaller a b ≤ a
+smaller-before a b = grind
+
+smaller-after : (a b : ℕ) → smaller a b ≤ b
+smaller-after a b = grind
+
+pub smallest {ℓ} : {S : Type 0} {steps : Steps {ℓ} S (ℕ)} {source : S} {result : Option (ℕ)}
+    {m : ℕ}
+    → Reduces steps (Plain (Picks lesser (λ x y. nat_cmp x y))) source tt result
+    → result ≡ some m
+    → (first : ℕ) × (xs : List (ℕ)) × Drains steps source (first ∷ xs)
+      × (m ≡ foldl smaller first (map (λ it. it) xs))
+      × ((i : ℕ) (x : ℕ) → get_elem? (first ∷ map (λ it. it) xs) i ≡ some x → m ≤ x)
+      × ((i : ℕ) × get_elem? (first ∷ map (λ it. it) xs) i ≡ some m)
+smallest {steps = steps} {source = source} {result = result} {m = m} reduces is_some =
+    let (first, xs, drains, is) =
+      reduced (λ it. it) nat_cmp lesser smaller
+        (λ k x. lesser_viewed (λ it. it) (nat_cmp k x) k x)
+        {steps = steps} {source = source} {result = result} {m = m} reduces is_some in
+    let numbers = map (λ it. it) xs in
+    (first, xs, drains, is,
+      λ i x at. subst (λ it. it ≤ x) (sym is)
+        (all_within smaller (λ a b. b ≤ a) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) smaller-before smaller-after
+          (λ a b. lesser_either (nat_cmp a b) a b) first numbers i x at),
+      subst (λ it. (i : ℕ) × get_elem? (first ∷ numbers) i ≡ some it) (sym is)
+        (among smaller (λ a b. b ≤ a) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) smaller-before smaller-after
+          (λ a b. lesser_either (nat_cmp a b) a b) first numbers))
+
+pub smallest_refs {ℓ} : {S : Type 0} {steps : Steps {ℓ} S (RefValue ℕ)} {source : S} {result : Option (RefValue ℕ)}
+    {m : RefValue ℕ}
+    → Reduces steps (Plain (Picks lesser (λ x y. nat_cmp x.now y.now))) source tt result
+    → result ≡ some m
+    → (first : RefValue ℕ) × (xs : List (RefValue ℕ)) × Drains steps source (first ∷ xs)
+      × (m.now ≡ foldl smaller first.now (map (λ it. it.now) xs))
+      × ((i : ℕ) (x : ℕ) → get_elem? (first.now ∷ map (λ it. it.now) xs) i ≡ some x → m.now ≤ x)
+      × ((i : ℕ) × get_elem? (first.now ∷ map (λ it. it.now) xs) i ≡ some m.now)
+smallest_refs {steps = steps} {source = source} {result = result} {m = m} reduces is_some =
+    let (first, xs, drains, is) =
+      reduced (λ it. it.now) nat_cmp lesser smaller
+        (λ k x. lesser_viewed (λ it. it.now) (nat_cmp k.now x.now) k x)
+        {steps = steps} {source = source} {result = result} {m = m} reduces is_some in
+    let numbers = map (λ it. it.now) xs in
+    (first, xs, drains, is,
+      λ i x at. subst (λ it. it ≤ x) (sym is)
+        (all_within smaller (λ a b. b ≤ a) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) smaller-before smaller-after
+          (λ a b. lesser_either (nat_cmp a b) a b) first.now numbers i x at),
+      subst (λ it. (i : ℕ) × get_elem? (first.now ∷ numbers) i ≡ some it) (sym is)
+        (among smaller (λ a b. b ≤ a) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) smaller-before smaller-after
+          (λ a b. lesser_either (nat_cmp a b) a b) first.now numbers))
+
+abbrev pub larger_signed : ℤ → ℤ → ℤ
+larger_signed = λ k x. greater (int_cmp k x) k x
+
+larger_signed-before : (a b : ℤ) → a ≤ℤ larger_signed a b
+larger_signed-before a b = grind
+
+larger_signed-after : (a b : ℤ) → b ≤ℤ larger_signed a b
+larger_signed-after a b = grind
+
+pub largest_signed {ℓ} : {S : Type 0} {steps : Steps {ℓ} S (ℤ)} {source : S} {result : Option (ℤ)}
+    {m : ℤ}
+    → Reduces steps (Plain (Picks greater (λ x y. int_cmp x y))) source tt result
+    → result ≡ some m
+    → (first : ℤ) × (xs : List (ℤ)) × Drains steps source (first ∷ xs)
+      × (m ≡ foldl larger_signed first (map (λ it. it) xs))
+      × ((i : ℕ) (x : ℤ) → get_elem? (first ∷ map (λ it. it) xs) i ≡ some x → x ≤ℤ m)
+      × ((i : ℕ) × get_elem? (first ∷ map (λ it. it) xs) i ≡ some m)
+largest_signed {steps = steps} {source = source} {result = result} {m = m} reduces is_some =
+    let (first, xs, drains, is) =
+      reduced (λ it. it) int_cmp greater larger_signed
+        (λ k x. greater_viewed (λ it. it) (int_cmp k x) k x)
+        {steps = steps} {source = source} {result = result} {m = m} reduces is_some in
+    let numbers = map (λ it. it) xs in
+    (first, xs, drains, is,
+      λ i x at. subst (λ it. x ≤ℤ it) (sym is)
+        (all_within larger_signed (λ a b. a ≤ℤ b) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) larger_signed-before larger_signed-after
+          (λ a b. greater_either (int_cmp a b) a b) first numbers i x at),
+      subst (λ it. (i : ℕ) × get_elem? (first ∷ numbers) i ≡ some it) (sym is)
+        (among larger_signed (λ a b. a ≤ℤ b) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) larger_signed-before larger_signed-after
+          (λ a b. greater_either (int_cmp a b) a b) first numbers))
+
+pub largest_signed_refs {ℓ} : {S : Type 0} {steps : Steps {ℓ} S (RefValue ℤ)} {source : S} {result : Option (RefValue ℤ)}
+    {m : RefValue ℤ}
+    → Reduces steps (Plain (Picks greater (λ x y. int_cmp x.now y.now))) source tt result
+    → result ≡ some m
+    → (first : RefValue ℤ) × (xs : List (RefValue ℤ)) × Drains steps source (first ∷ xs)
+      × (m.now ≡ foldl larger_signed first.now (map (λ it. it.now) xs))
+      × ((i : ℕ) (x : ℤ) → get_elem? (first.now ∷ map (λ it. it.now) xs) i ≡ some x → x ≤ℤ m.now)
+      × ((i : ℕ) × get_elem? (first.now ∷ map (λ it. it.now) xs) i ≡ some m.now)
+largest_signed_refs {steps = steps} {source = source} {result = result} {m = m} reduces is_some =
+    let (first, xs, drains, is) =
+      reduced (λ it. it.now) int_cmp greater larger_signed
+        (λ k x. greater_viewed (λ it. it.now) (int_cmp k.now x.now) k x)
+        {steps = steps} {source = source} {result = result} {m = m} reduces is_some in
+    let numbers = map (λ it. it.now) xs in
+    (first, xs, drains, is,
+      λ i x at. subst (λ it. x ≤ℤ it) (sym is)
+        (all_within larger_signed (λ a b. a ≤ℤ b) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) larger_signed-before larger_signed-after
+          (λ a b. greater_either (int_cmp a b) a b) first.now numbers i x at),
+      subst (λ it. (i : ℕ) × get_elem? (first.now ∷ numbers) i ≡ some it) (sym is)
+        (among larger_signed (λ a b. a ≤ℤ b) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) larger_signed-before larger_signed-after
+          (λ a b. greater_either (int_cmp a b) a b) first.now numbers))
+
+abbrev pub smaller_signed : ℤ → ℤ → ℤ
+smaller_signed = λ k x. lesser (int_cmp k x) k x
+
+smaller_signed-before : (a b : ℤ) → smaller_signed a b ≤ℤ a
+smaller_signed-before a b = grind
+
+smaller_signed-after : (a b : ℤ) → smaller_signed a b ≤ℤ b
+smaller_signed-after a b = grind
+
+pub smallest_signed {ℓ} : {S : Type 0} {steps : Steps {ℓ} S (ℤ)} {source : S} {result : Option (ℤ)}
+    {m : ℤ}
+    → Reduces steps (Plain (Picks lesser (λ x y. int_cmp x y))) source tt result
+    → result ≡ some m
+    → (first : ℤ) × (xs : List (ℤ)) × Drains steps source (first ∷ xs)
+      × (m ≡ foldl smaller_signed first (map (λ it. it) xs))
+      × ((i : ℕ) (x : ℤ) → get_elem? (first ∷ map (λ it. it) xs) i ≡ some x → m ≤ℤ x)
+      × ((i : ℕ) × get_elem? (first ∷ map (λ it. it) xs) i ≡ some m)
+smallest_signed {steps = steps} {source = source} {result = result} {m = m} reduces is_some =
+    let (first, xs, drains, is) =
+      reduced (λ it. it) int_cmp lesser smaller_signed
+        (λ k x. lesser_viewed (λ it. it) (int_cmp k x) k x)
+        {steps = steps} {source = source} {result = result} {m = m} reduces is_some in
+    let numbers = map (λ it. it) xs in
+    (first, xs, drains, is,
+      λ i x at. subst (λ it. it ≤ℤ x) (sym is)
+        (all_within smaller_signed (λ a b. b ≤ℤ a) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) smaller_signed-before smaller_signed-after
+          (λ a b. lesser_either (int_cmp a b) a b) first numbers i x at),
+      subst (λ it. (i : ℕ) × get_elem? (first ∷ numbers) i ≡ some it) (sym is)
+        (among smaller_signed (λ a b. b ≤ℤ a) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) smaller_signed-before smaller_signed-after
+          (λ a b. lesser_either (int_cmp a b) a b) first numbers))
+
+pub smallest_signed_refs {ℓ} : {S : Type 0} {steps : Steps {ℓ} S (RefValue ℤ)} {source : S} {result : Option (RefValue ℤ)}
+    {m : RefValue ℤ}
+    → Reduces steps (Plain (Picks lesser (λ x y. int_cmp x.now y.now))) source tt result
+    → result ≡ some m
+    → (first : RefValue ℤ) × (xs : List (RefValue ℤ)) × Drains steps source (first ∷ xs)
+      × (m.now ≡ foldl smaller_signed first.now (map (λ it. it.now) xs))
+      × ((i : ℕ) (x : ℤ) → get_elem? (first.now ∷ map (λ it. it.now) xs) i ≡ some x → m.now ≤ℤ x)
+      × ((i : ℕ) × get_elem? (first.now ∷ map (λ it. it.now) xs) i ≡ some m.now)
+smallest_signed_refs {steps = steps} {source = source} {result = result} {m = m} reduces is_some =
+    let (first, xs, drains, is) =
+      reduced (λ it. it.now) int_cmp lesser smaller_signed
+        (λ k x. lesser_viewed (λ it. it.now) (int_cmp k.now x.now) k x)
+        {steps = steps} {source = source} {result = result} {m = m} reduces is_some in
+    let numbers = map (λ it. it.now) xs in
+    (first, xs, drains, is,
+      λ i x at. subst (λ it. it ≤ℤ x) (sym is)
+        (all_within smaller_signed (λ a b. b ≤ℤ a) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) smaller_signed-before smaller_signed-after
+          (λ a b. lesser_either (int_cmp a b) a b) first.now numbers i x at),
+      subst (λ it. (i : ℕ) × get_elem? (first.now ∷ numbers) i ≡ some it) (sym is)
+        (among smaller_signed (λ a b. b ≤ℤ a) (λ a. omega)
+          (λ a b c p q. omega only (p, q)) smaller_signed-before smaller_signed-after
+          (λ a b. lesser_either (int_cmp a b) a b) first.now numbers))

@@ -1,0 +1,111 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The bookings of one room. A booking holds the minutes from `start` up to, but not at, `stop`.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+ghost { from native.List use get_elem? };
+
+#[derive(Clone, Copy, Debug)]
+pub struct Booking {
+    pub start: u32,
+    pub stop: u32,
+}
+
+/// Adds `request` to the bookings if it has at least one minute and no booking has one of its minutes.
+/// Says whether it did. An empty or reversed request is refused.
+#[total]
+pub fn book(list: &mut Vec<Booking>, request: Booking) -> bool
+    requires { specs.NoClash list.old }
+    ensures apart { specs.NoClash list.new }
+    ensures added { result ≡ true → list.new ≡ list.old ++ [ request ] }
+    ensures refused { result ≡ false → list.new ≡ list.old }
+    ensures accepts { specs.Free list.old request → request.start < request.stop → result ≡ true }
+    ensures only_free { result ≡ true → (request.start < request.stop) × specs.Free list.old request }
+{
+    if request.start >= request.stop {
+        return false;
+    }
+    let mut i = 0;
+    while i < list.len() {
+        let other = list[i];
+        if request.start < other.stop && other.start < request.stop {
+            return false;
+        }
+        i += 1;
+    }
+    list.push(request);
+    true
+}
+
+/// Reads `9:30` as the minute of the day. For the program's own times only.
+#[total]
+fn at(hour: u8, minute: u8) -> u32 {
+    hour as u32 * 60 + minute as u32
+}
+
+#[unconfined]
+fn main() {
+    let mut list = Vec::new();
+    let requests = [
+        ("standup", at(9, 0), at(9, 15)),
+        ("review", at(10, 0), at(11, 0)),
+        ("call", at(10, 30), at(11, 30)),
+        ("lunch", at(11, 0), at(12, 0)),
+        ("workshop", at(9, 30), at(13, 0)),
+    ];
+    for (name, start, stop) in requests {
+        let answer = if book(&mut list, Booking { start, stop }) { "booked" } else { "taken" };
+        println!("{}: {}", name, answer);
+    }
+    println!("{} bookings", list.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{book, Booking};
+
+    fn slot(start: u32, stop: u32) -> Booking {
+        Booking { start, stop }
+    }
+
+    #[test]
+    fn takes_a_free_slot() {
+        let mut list = Vec::new();
+        assert!(book(&mut list, slot(60, 120)));
+        assert!(book(&mut list, slot(200, 260)));
+        assert_eq!(list.len(), 2);
+    }
+
+    #[test]
+    fn refuses_an_overlap_at_either_side() {
+        let mut list = Vec::new();
+        assert!(book(&mut list, slot(60, 120)));
+        assert!(!book(&mut list, slot(30, 90)));
+        assert!(!book(&mut list, slot(90, 150)));
+        assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn refuses_the_same_slot_and_one_inside_it() {
+        let mut list = Vec::new();
+        assert!(book(&mut list, slot(60, 120)));
+        assert!(!book(&mut list, slot(60, 120)));
+        assert!(!book(&mut list, slot(70, 80)));
+    }
+
+    #[test]
+    fn takes_slots_that_touch() {
+        let mut list = Vec::new();
+        assert!(book(&mut list, slot(60, 120)));
+        assert!(book(&mut list, slot(120, 180)));
+        assert!(book(&mut list, slot(0, 60)));
+    }
+
+    #[test]
+    fn refuses_an_empty_slot() {
+        let mut list = Vec::new();
+        assert!(!book(&mut list, slot(60, 60)));
+    }
+}

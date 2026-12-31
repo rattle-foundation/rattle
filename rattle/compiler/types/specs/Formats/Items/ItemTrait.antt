@@ -21,6 +21,7 @@ format = do
   methods ← format_of_IdVec {K = Unit {0}} format_of_ItemId
   constants ← format_of_IdVec {K = Unit {0}} format_of_ItemId
   final_methods ← format_of_IdVec {K = Unit {0}} format_of_ItemId
+  one_of ← format_of_IdVec {K = Unit {0}} format_of_ItemId
   inner_bounds ← format_of_IdVec {K = Unit {0}} format_of_u32
   return (record {
     is_marker = is_marker;
@@ -31,5 +32,6 @@ format = do
     methods = methods;
     constants = constants;
     final_methods = final_methods;
+    one_of = one_of;
     inner_bounds = inner_bounds;
   })

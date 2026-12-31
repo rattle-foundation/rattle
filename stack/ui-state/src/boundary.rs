@@ -46,3 +46,20 @@ impl<E> Boundary<E> {
         }
     }
 }
+
+impl<E> std::fmt::Display for Failure<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure { component, .. } => write!(f, "the component {component} failed"),
+        }
+    }
+}
+
+impl<E> std::error::Error for Failure<E>
+where
+    E: std::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}

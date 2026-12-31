@@ -1,4 +1,5 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Open Rattle contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
 //! Asking whether a bound could hold, without setting any unknown.
@@ -27,7 +28,7 @@ use crate::solver::{Asked, Budget};
 use base::{ItemId, SmallVec};
 pub(crate) use contests::declared_contests;
 use types::proved::Inference;
-use types::{Goal, Head, LangItem, Survey, Ty, UnknownKind};
+use types::{Goal, Head, LangItem, Sort, Survey, Ty, UnknownKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Implements {
@@ -48,6 +49,8 @@ pub enum Pretense {
     MissingImpls,
     /// Those, and any other that the library could gain for one of its own types.
     AnyLibraryImpl,
+    /// A blanket method's receiver derefs to text or a slice. The flag is for a mutable slice.
+    UnsizedDeref(Ty, bool),
     /// An impl with a `?Sized` parameter, where that would have no size.
     UnsizedArguments,
     /// The missing impls. It also lets an associated type differ by a witness. Only method lookup asks this.
@@ -56,6 +59,15 @@ pub enum Pretense {
     OtherCrates,
     /// `Drop` for each parameter and associated type, which the dialect's types leave unwritten.
     ImplicitDrops,
+    /// What `AnyWitness` takes, an impl whose parameter would have no size, and those that Rust's library has and ours
+    /// lacks. Method lookup asks this before it moves on.
+    RustImpls,
+}
+
+impl Pretense {
+    pub(crate) fn takes_any_witness(self) -> bool {
+        matches!(self, Pretense::AnyWitness | Pretense::RustImpls)
+    }
 }
 
 impl<'a> Solver<'a> {
@@ -97,6 +109,30 @@ impl<'a> Solver<'a> {
         }
     }
 
+    /// Whether the type may implement the trait, if these impls are taken as given.
+    pub fn may_implement(
+        &self,
+        pretense: Pretense,
+        inference: &mut Inference,
+        trait_id: ItemId,
+        self_ty: Ty,
+    ) -> bool
+        requires ready { IsReady self.now inference.old }
+        requires has { Has inference.old.table self_ty }
+        requires is_trait { IsTrait self.now.items.now trait_id }
+        ensures { Continues self.now inference.old inference.new }
+    {
+        if inference.is_too_large(self_ty, self.items().limits()) {
+            return false;
+        }
+        let checkpoint = inference.checkpoint();
+        let bound = self.bound_with_any(inference, trait_id, self_ty);
+        let loose = self.without_witnesses(inference, bound);
+        let progress = self.attempt_with(pretense, inference, loose);
+        inference.rewind(checkpoint);
+        progress != Progress::Failed
+    }
+
     fn plainly_implements(&self, inference: &mut Inference, trait_id: ItemId, self_ty: Ty) -> bool
         requires ready { IsReady self.now inference.old }
         requires has { Has inference.old.table self_ty }
@@ -134,7 +170,13 @@ impl<'a> Solver<'a> {
     }
 
     /// Whether an inherent impl's bounds can't hold at this type, whatever is inferred later.
-    pub fn fails_impl(&self, inference: &mut Inference, id: ItemId, self_ty: Ty) -> bool
+    pub fn fails_impl(
+        &self,
+        pretense: Pretense,
+        inference: &mut Inference,
+        id: ItemId,
+        self_ty: Ty,
+    ) -> bool
         requires ready { IsReady self.now inference.old }
         requires has { Has inference.old.table self_ty }
         requires is_item { IsItem self.now.items.now id }
@@ -158,26 +200,26 @@ impl<'a> Solver<'a> {
             &mut goals,
         );
         inference.require_bounds(item, arguments.as_slice(), &mut goals);
-        let fails = inference.unify(declared, found) && self.any_fails(inference, &goals);
+        let fails = inference.unify(declared, found) && self.any_fails(pretense, inference, &goals);
         inference.rewind(checkpoint);
         fails
     }
 
     /// Like a probe of a trait, this overlooks a lacking marker, and which witness a type holds.
-    fn any_fails(&self, inference: &mut Inference, goals: &[Goal]) -> bool
+    fn any_fails(&self, pretense: Pretense, inference: &mut Inference, goals: &[Goal]) -> bool
         requires ready { IsReady self.now inference.old }
         requires has { HasGoals inference.old.table goals.now }
         ensures { Continues self.now inference.old inference.new }
     {
         for &goal in goals {
-            if self.surely_fails(inference, goal) {
+            if self.surely_fails(pretense, inference, goal) {
                 return true;
             }
         }
         false
     }
 
-    fn surely_fails(&self, inference: &mut Inference, goal: Goal) -> bool
+    fn surely_fails(&self, pretense: Pretense, inference: &mut Inference, goal: Goal) -> bool
         requires ready { IsReady self.now inference.old }
         requires has { HasGoal inference.old.table goal }
         ensures { Continues self.now inference.old inference.new }
@@ -189,7 +231,7 @@ impl<'a> Solver<'a> {
             return false;
         }
         let loose = self.without_witnesses(inference, bound);
-        self.attempt_with(Pretense::AnyWitness, inference, loose) == Progress::Failed
+        self.attempt_with(pretense, inference, loose) == Progress::Failed
     }
 
     /// With any arguments for the trait.
@@ -206,8 +248,38 @@ impl<'a> Solver<'a> {
             let loose = self.without_witnesses(inference, bound);
             progress = self.attempt_with(Pretense::AnyWitness, inference, loose);
         }
+        // Don't change the probe for Deref itself: it decides how to dereference
+        // e.g. Cow<str>, whose other instantiations have a sized Target.
+        if progress == Progress::Failed
+            && !self.is_in_library(trait_id)
+            && self.impls().has_blanket(self.items(), trait_id)
+            && matches!(inference.head(self_ty), Head::Named(id) if self.is_in_library(id))
+            && (self.has_deref(inference, self_ty, LangItem::DerefStr)
+                || self.has_deref(inference, self_ty, LangItem::DerefSlice))
+        {
+            let mutable = self.has_deref(inference, self_ty, LangItem::DerefSliceMut);
+            let form = Pretense::UnsizedDeref(inference.resolve(self_ty), mutable);
+            progress = self.attempt_with(form, inference, bound);
+        }
         inference.rewind(checkpoint);
         progress
+    }
+
+    fn has_deref(&self, inference: &mut Inference, ty: Ty, form: LangItem) -> bool
+        requires ready { IsReady self.now inference.old }
+        requires has { Has inference.old.table ty }
+        ensures { Continues self.now inference.old inference.new }
+    {
+        let items = self.items();
+        let Some(id) = items.lang(form) else {
+            return false;
+        };
+        if !items.has(id, Sort::Trait) || !self.impls().has_for_head(items, id, inference.head(ty)) {
+            return false;
+        }
+        // The impl can have bounds of its own, such as Vec's on the allocator.
+        let bound = self.bound_with_any(inference, id, ty);
+        self.attempt(inference, bound) == Progress::Solved
     }
 
     fn bound_with_any(&self, inference: &mut Inference, trait_id: ItemId, self_ty: Ty) -> Ty
@@ -303,9 +375,20 @@ impl<'a> Solver<'a> {
         {
             return true;
         }
+        if self.is_lacking(inference, asked) {
+            return true;
+        }
         match self.items().known(asked.trait_id).lang() {
-            Some(LangItem::Deref | LangItem::DerefMut) => {
+            Some(lang @ (LangItem::Deref | LangItem::DerefMut)) => {
                 let head = inference.head(ty);
+                // A fixed Target is sized, so neither str nor [T] can meet it.
+                if let Pretense::UnsizedDeref(receiver, mutable) = self.pretense()
+                    && receiver == ty
+                    && asked.whole.is_none()
+                    && (lang == LangItem::Deref || mutable)
+                {
+                    return true;
+                }
                 self.is_pointer(inference, ty)
                     || matches!(head, Head::Named(id) if self.items().lang(LangItem::PinRef) == Some(id))
             }

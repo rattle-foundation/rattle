@@ -1,0 +1,807 @@
+-- Soundness: what the automaton accepts is the text of a tree that is nested no deeper than the limit.
+from Prim.Native.Nat use suc, zero, ℕ, max, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌, append-nil, append_assoc
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.scan.specs.Machine use
+    Cfg, Mode, ended, final, is_19, is_dee, is_digit, is_e, is_hex, is_high, is_low, is_octal, is_short, is_ws, limit, m_after,
+    m_colon, m_dee, m_e, m_escape, m_exponent, m_first, m_first_key, m_fraction, m_hex, m_high, m_int, m_key, m_low_dee,
+    m_low_second, m_low_solidus, m_low_u, m_minus, m_point, m_sign, m_stop, m_string, m_u, m_value, m_word, m_zero, run,
+    step, step_after, step_close, step_comma, step_key, step_value, stop, within
+from Rattle.scan.specs use
+    Blank, Char, Dee, Digit, Digit19, E, Exp, Frac, Hex, HighSecond, Int, Json, LowSecond, Minus, NotD, Number, Octal, Short,
+    Sign, Sort, Syn, a_value, array, big_d, big_e, backspace, blank, carriage_return, char_text, chars, dee, depth, digits,
+    e_byte, elements, empty_array, empty_object, exp, exp_text, form_feed, frac, frac_text, int_text, jfalse, jnull,
+    jnumber, jstring, jtrue, last, last_member, line_feed, members, minus, minus_sign, minus_text, more, more_members,
+    new_line, no_exp, no_frac, no_minus, nonzero, number, number_text, object, pair, plain, plus, quote, return_key,
+    reverse_solidus, short, short_byte, sign_text, small_d, small_e, solidus, space, tab, tabulation, text, unicode,
+    unicode_d, unsigned, ws, zero_int
+from Rattle.scan.crate.proofs.Complete use
+    Blanks, skips_after, skips_colon, skips_first, skips_first_key, skips_key, skips_value, ws_run
+
+-- Reading the tests of a step backwards
+
+pub pick : (t : Bool) → (t ≡ true) ⊎ (t ≡ false)
+pick true = inl refl
+pick false = inr refl
+
+pub true_not_false : (b : Bool) → b ≡ true → b ≡ false → ⊥
+true_not_false true _ q = absurd (cc q)
+true_not_false false p _ = absurd (cc p)
+
+pub stopped : (s : List ℕ) → run s stop ≡ false
+stopped [] = refl
+stopped (_ ∷ s) = stopped s
+
+pub not_stop : (s : List ℕ) → run s stop ≡ true → ⊥
+not_stop s p = true_not_false (run s stop) p (stopped s)
+
+pub either : (s : List ℕ) (t : Bool) (a b : Cfg) → run s (cond t a b) ≡ true
+    → ((t ≡ true) × (run s a ≡ true)) ⊎ ((t ≡ false) × (run s b ≡ true))
+either _ true _ _ p = inl (refl, p)
+either _ false _ _ p = inr (refl, p)
+
+pub guard : (s : List ℕ) (t : Bool) (a : Cfg) → run s (cond t a stop) ≡ true → (t ≡ true) × (run s a ≡ true)
+guard _ true _ p = (refl, p)
+guard s false _ p = absurd (not_stop s p)
+
+-- The next_byte byte of a text that may not end here.
+pub uncons : (s : List ℕ) (m : Mode) (k : List Bool) → final m k ≡ false → run s (m, k) ≡ true
+    → (b : ℕ) × (rest : List ℕ) × (s ≡ b ∷ rest) × (run rest (step m k b) ≡ true)
+uncons [] m k shut p = absurd (true_not_false (final m k) p shut)
+uncons (b ∷ rest) _ _ _ p = (b, rest, refl, p)
+
+pub is_byte : (b c : ℕ) → eqb b c ≡ true → b ≡ c
+is_byte b c p = (eqb-eq-true_iff b c).0 p
+
+pub not_byte : (b c : ℕ) → eqb b c ≡ false → b ≢ c
+not_byte b c p = (eqb-eq-false_iff b c).0 p
+
+pub bounds : (low high b : ℕ) → within low high b ≡ true → (low ≤ b) × (b ≤ high)
+bounds low high b p = go (leb low b) refl
+  where
+    go : (t : Bool) → leb low b ≡ t → (low ≤ b) × (b ≤ high)
+    go true e = ((leb-eq-true_iff low b).0 e,
+        (leb-eq-true_iff b high).0 (subst (λ x. cond x (leb b high) false ≡ true) e p))
+    go false e = absurd (true_not_false (within low high b) p (rw e refl))
+
+-- One byte that has to be `c`.
+pub expect : (s : List ℕ) (m : Mode) (k : List Bool) (c : ℕ) (next_byte : Cfg) → final m k ≡ false
+    → ((b : ℕ) → step m k b ≡ cond (eqb b c) next_byte stop) → run s (m, k) ≡ true
+    → (rest : List ℕ) × (s ≡ c ∷ rest) × (run rest next_byte ≡ true)
+expect s m k c next_byte shut is p =
+    let u = uncons s m k shut p in
+    let g = guard u.1 (eqb u.0 c) next_byte (subst (λ x. run u.1 x ≡ true) (is u.0) u.3) in
+    (u.1, u.2 ∙ ap (λ x. x ∷ u.1) (is_byte u.0 c g.0), g.1)
+
+pub the_word : (c : ℕ) (word : List ℕ) (s : List ℕ) (k : List Bool) → run s (m_word (c ∷ word), k) ≡ true
+    → (rest : List ℕ) × (s ≡ (c ∷ word) ++ rest) × (run rest (m_after, k) ≡ true) × (length rest < length s)
+the_word c [] s k p =
+    let e = expect s (m_word [ c ]) k c (m_after, k) refl (λ _. refl) p in
+    (e.0, e.1, e.2, omega (ap length e.1))
+the_word c (d ∷ word) s k p =
+    let e = expect s (m_word (c ∷ d ∷ word)) k c (m_word (d ∷ word), k) refl (λ _. refl) p in
+    let r = the_word d word e.0 k e.2 in
+    (r.0, e.1 ∙ ap (λ x. c ∷ x) r.1, r.2, omega (ap length e.1, r.3))
+
+-- Strings
+
+pub to_hex : (b : ℕ) → is_hex b ≡ true → (h : Hex) × (h.0 ≡ b)
+to_hex b p = elim (pick (within 48 57 b))
+    [ inl d ↦ ((b, inl (bounds 48 57 b d)), refl)
+    | inr nd ↦ elim (pick (within 65 70 b))
+        [ inl u ↦ ((b, inr (inl (bounds 65 70 b u))), refl)
+        | inr nu ↦ ((b, inr (inr (bounds 97 102 b (rw (nd, nu) at p)))), refl) ] ]
+
+pub hex_byte : (s : List ℕ) (m : Mode) (k : List Bool) (next_byte : Cfg) → final m k ≡ false
+    → ((b : ℕ) → step m k b ≡ cond (is_hex b) next_byte stop) → run s (m, k) ≡ true
+    → (h : Hex) × (rest : List ℕ) × (s ≡ h.0 ∷ rest) × (run rest next_byte ≡ true)
+hex_byte s m k next_byte shut is p =
+    let u = uncons s m k shut p in
+    let g = guard u.1 (is_hex u.0) next_byte (subst (λ x. run u.1 x ≡ true) (is u.0) u.3) in
+    let h = to_hex u.0 g.0 in
+    (h.0, u.1, u.2 ∙ ap (λ x. x ∷ u.1) (sym h.1), g.1)
+
+pub to_dee : (b : ℕ) → is_dee b ≡ true → (d : Dee) × (dee d ≡ b)
+to_dee b p = elim (pick (eqb b 68))
+    [ inl e ↦ (big_d, sym (is_byte b 68 e))
+    | inr ne ↦ (small_d, sym (is_byte b 100 (rw ne at p))) ]
+
+pub to_octal : (b : ℕ) → is_octal b ≡ true → (o : Octal) × (o.0 ≡ b)
+to_octal b p = ((b, (bounds 48 55 b p).0, (bounds 48 55 b p).1), refl)
+
+pub to_high : (b : ℕ) → is_high b ≡ true → (h : HighSecond) × (h.0 ≡ b)
+to_high b p = elim (pick (within 56 57 b))
+    [ inl d ↦ ((b, inl (bounds 56 57 b d)), refl)
+    | inr nd ↦ elim (pick (within 65 66 b))
+        [ inl u ↦ ((b, inr (inl (bounds 65 66 b u))), refl)
+        | inr nu ↦ ((b, inr (inr (bounds 97 98 b (rw (nd, nu) at p)))), refl) ] ]
+
+pub to_low : (b : ℕ) → is_low b ≡ true → (l : LowSecond) × (l.0 ≡ b)
+to_low b p = elim (pick (within 67 70 b))
+    [ inl u ↦ ((b, inl (bounds 67 70 b u)), refl)
+    | inr nu ↦ ((b, inr (bounds 99 102 b (rw nu at p))), refl) ]
+
+pub to_short : (b : ℕ) → is_short b ≡ true → (x : Short) × (short_byte x ≡ b)
+to_short b p =
+    elim (pick (eqb b 34))
+      [ inl e ↦ (quote, sym (is_byte b 34 e))
+      | inr n1 ↦ elim (pick (eqb b 92))
+        [ inl e ↦ (reverse_solidus, sym (is_byte b 92 e))
+        | inr n2 ↦ elim (pick (eqb b 47))
+          [ inl e ↦ (solidus, sym (is_byte b 47 e))
+          | inr n3 ↦ elim (pick (eqb b 98))
+            [ inl e ↦ (backspace, sym (is_byte b 98 e))
+            | inr n4 ↦ elim (pick (eqb b 102))
+              [ inl e ↦ (form_feed, sym (is_byte b 102 e))
+              | inr n5 ↦ elim (pick (eqb b 110))
+                [ inl e ↦ (new_line, sym (is_byte b 110 e))
+                | inr n6 ↦ elim (pick (eqb b 114))
+                  [ inl e ↦ (return_key, sym (is_byte b 114 e))
+                  | inr n7 ↦ (tabulation, sym (is_byte b 116 (rw (n1, n2, n3, n4, n5, n6, n7) at p))) ] ] ] ] ] ] ]
+
+-- One escape_rest, after its `\`.
+abbrev pub Escaped : Bool → List Bool → List ℕ → Type 0
+Escaped key k s =
+    (c : Char) × (rest : List ℕ) × (92 ∷ s ≡ char_text c ++ rest) × (run rest (m_string key, k) ≡ true)
+      × (length rest < length s)
+
+pub two_hex : (s : List ℕ) (key : Bool) (k : List Bool) → run s (m_hex key 2, k) ≡ true
+    → (a : Hex) × (b : Hex) × (rest : List ℕ) × (s ≡ a.0 ∷ b.0 ∷ rest) × (run rest (m_string key, k) ≡ true)
+two_hex s key k p =
+    let a = hex_byte s (m_hex key 2) k (m_hex key 1, k) refl (λ _. refl) p in
+    let b = hex_byte a.1 (m_hex key 1) k (m_string key, k) refl (λ _. refl) a.3 in
+    (a.0, b.0, b.1, a.2 ∙ ap (λ x. a.0.0 ∷ x) b.2, b.3)
+
+pub unicode_escape : (s : List ℕ) (key : Bool) (k : List Bool) → run s (m_u key, k) ≡ true
+    → (c : Char) × (rest : List ℕ) × (92 ∷ 117 ∷ s ≡ char_text c ++ rest) × (run rest (m_string key, k) ≡ true)
+      × (length rest < length s)
+unicode_escape s key k p =
+    let u = uncons s (m_u key) k refl p in
+    elim (either u.1 (is_dee u.0) (m_dee key, k) (cond (is_hex u.0) (m_hex key 3, k) stop) u.3)
+      [ inl way ↦ after_dee u.0 (to_dee u.0 way.0) u.1 (u.2 ∙ ap (λ x. x ∷ u.1) (sym (to_dee u.0 way.0).1)) way.1
+      | inr way ↦
+          let g = guard u.1 (is_hex u.0) (m_hex key 3, k) way.1 in
+          other u.0 way.0 (to_hex u.0 g.0) u.1 u.2 g.1 ]
+  where
+    other : (b : ℕ) → is_dee b ≡ false → (h : (h : Hex) × (h.0 ≡ b)) → (s1 : List ℕ) → s ≡ b ∷ s1
+        → run s1 (m_hex key 3, k) ≡ true
+        → (c : Char) × (rest : List ℕ) × (92 ∷ 117 ∷ s ≡ char_text c ++ rest) × (run rest (m_string key, k) ≡ true)
+          × (length rest < length s)
+    other b off h s1 is q =
+        let n1 : h.0.0 ≢ 68 = λ e. true_not_false (is_dee b) (rw (sym h.1, e) refl) off in
+        let n2 : h.0.0 ≢ 100 = λ e. true_not_false (is_dee b) (rw (sym h.1, e) refl) off in
+        let a = hex_byte s1 (m_hex key 3) k (m_hex key 2, k) refl (λ _. refl) q in
+        let t = two_hex a.1 key k a.3 in
+        let whole : s ≡ h.0.0 ∷ a.0.0 ∷ t.0.0 ∷ t.1.0 ∷ t.2 =
+            is ∙ ap (λ x. x ∷ s1) (sym h.1) ∙ ap (λ x. h.0.0 ∷ x) (a.2 ∙ ap (λ x. a.0.0 ∷ x) t.3) in
+        (unicode (h.0, n1, n2) a.0 t.0 t.1, t.2, ap (λ x. 92 ∷ 117 ∷ x) whole, t.4, omega (ap length whole))
+    after_dee : (b : ℕ) (d : (d : Dee) × (dee d ≡ b)) (s1 : List ℕ) → s ≡ dee d.0 ∷ s1 → run s1 (m_dee key, k) ≡ true
+        → (c : Char) × (rest : List ℕ) × (92 ∷ 117 ∷ s ≡ char_text c ++ rest) × (run rest (m_string key, k) ≡ true)
+          × (length rest < length s)
+    after_dee _ d s1 is q =
+        let v = uncons s1 (m_dee key) k refl q in
+        elim (either v.1 (is_octal v.0) (m_hex key 2, k) (cond (is_high v.0) (m_high key 2, k) stop) v.3)
+          [ inl way ↦
+              let o = to_octal v.0 way.0 in
+              let t = two_hex v.1 key k way.1 in
+              let whole : s ≡ dee d.0 ∷ o.0.0 ∷ t.0.0 ∷ t.1.0 ∷ t.2 =
+                  is ∙ ap (λ x. dee d.0 ∷ x)
+                    (v.2 ∙ ap (λ x. x ∷ v.1) (sym o.1) ∙ ap (λ x. o.0.0 ∷ x) t.3) in
+              (unicode_d d.0 o.0 t.0 t.1, t.2, ap (λ x. 92 ∷ 117 ∷ x) whole, t.4, omega (ap length whole))
+          | inr way ↦
+              let g = guard v.1 (is_high v.0) (m_high key 2, k) way.1 in
+              let h = to_high v.0 g.0 in
+              let c = hex_byte v.1 (m_high key 2) k (m_high key 1, k) refl (λ _. refl) g.1 in
+              let e = hex_byte c.1 (m_high key 1) k (m_low_solidus key, k) refl (λ _. refl) c.3 in
+              let f = expect e.1 (m_low_solidus key) k 92 (m_low_u key, k) refl (λ _. refl) e.3 in
+              let i = expect f.0 (m_low_u key) k 117 (m_low_dee key, k) refl (λ _. refl) f.2 in
+              let j = uncons i.0 (m_low_dee key) k refl i.2 in
+              let jg = guard j.1 (is_dee j.0) (m_low_second key, k) j.3 in
+              let second = to_dee j.0 jg.0 in
+              let l = uncons j.1 (m_low_second key) k refl jg.1 in
+              let lg = guard l.1 (is_low l.0) (m_hex key 2, k) l.3 in
+              let low = to_low l.0 lg.0 in
+              let t = two_hex l.1 key k lg.1 in
+              let tail : i.0 ≡ dee second.0 ∷ low.0.0 ∷ t.0.0 ∷ t.1.0 ∷ t.2 =
+                  j.2 ∙ ap (λ x. x ∷ j.1) (sym second.1)
+                    ∙ ap (λ x. dee second.0 ∷ x) (l.2 ∙ ap (λ x. x ∷ l.1) (sym low.1) ∙ ap (λ x. low.0.0 ∷ x) t.3) in
+              let whole : s ≡ dee d.0 ∷ h.0.0 ∷ c.0.0 ∷ e.0.0 ∷ 92 ∷ 117 ∷ dee second.0 ∷ low.0.0 ∷ t.0.0 ∷ t.1.0 ∷ t.2 =
+                  is ∙ ap (λ x. dee d.0 ∷ x)
+                    (v.2 ∙ ap (λ x. x ∷ v.1) (sym h.1)
+                      ∙ ap (λ x. h.0.0 ∷ x)
+                        (c.2 ∙ ap (λ x. c.0.0 ∷ x)
+                          (e.2 ∙ ap (λ x. e.0.0 ∷ x) (f.1 ∙ ap (λ x. 92 ∷ x) (i.1 ∙ ap (λ x. 117 ∷ x) tail))))) in
+              (pair d.0 h.0 c.0 e.0 second.0 low.0 t.0 t.1, t.2, ap (λ x. 92 ∷ 117 ∷ x) whole, t.4,
+                  omega (ap length whole)) ]
+
+pub escape_rest : (s : List ℕ) (key : Bool) (k : List Bool) → run s (m_escape key, k) ≡ true → Escaped key k s
+escape_rest s key k p =
+    let u = uncons s (m_escape key) k refl p in
+    elim (either u.1 (eqb u.0 117) (m_u key, k) (cond (is_short u.0) (m_string key, k) stop) u.3)
+      [ inl way ↦
+          let r = unicode_escape u.1 key k way.1 in
+          let is : s ≡ 117 ∷ u.1 = u.2 ∙ ap (λ x. x ∷ u.1) (is_byte u.0 117 way.0) in
+          (r.0, r.1, ap (λ x. 92 ∷ x) is ∙ r.2, r.3, omega (ap length is, r.4))
+      | inr way ↦
+          let g = guard u.1 (is_short u.0) (m_string key, k) way.1 in
+          let x = to_short u.0 g.0 in
+          let is : s ≡ short_byte x.0 ∷ u.1 = u.2 ∙ ap (λ y. y ∷ u.1) (sym x.1) in
+          (short x.0, u.1, ap (λ y. 92 ∷ y) is, g.1, omega (ap length is)) ]
+
+-- The rest of a string_rest, its closing quote, and what follows.
+abbrev pub Str : Bool → List Bool → List ℕ → Type 0
+Str key k s =
+    (cs : List Char) × (rest : List ℕ) × (s ≡ chars cs ++ (34 ∷ rest)) × (run rest (ended key, k) ≡ true)
+      × (length rest < length s)
+
+pub string_rest : (n : ℕ) (s : List ℕ) (key : Bool) (k : List Bool) → length s < n → run s (m_string key, k) ≡ true → Str key k s
+string_rest zero _ _ _ fits _ = absurd omega
+string_rest (suc n) s key k fits p =
+    let u = uncons s (m_string key) k refl p in
+    elim (either u.1 (eqb u.0 34) (ended key, k) (cond (eqb u.0 92) (m_escape key, k) (cond (leb 32 u.0) (m_string key, k) stop)) u.3)
+      [ inl way ↦
+          let is : s ≡ 34 ∷ u.1 = u.2 ∙ ap (λ x. x ∷ u.1) (is_byte u.0 34 way.0) in
+          ([], u.1, is, way.1, omega (ap length is))
+      | inr way ↦ elim (either u.1 (eqb u.0 92) (m_escape key, k) (cond (leb 32 u.0) (m_string key, k) stop) way.1)
+        [ inl esc ↦
+            let is : s ≡ 92 ∷ u.1 = u.2 ∙ ap (λ x. x ∷ u.1) (is_byte u.0 92 esc.0) in
+            let c = escape_rest u.1 key k esc.1 in
+            let r = string_rest n c.1 key k (omega (ap length is, c.4)) c.3 in
+            (c.0 ∷ r.0, r.1,
+                is ∙ c.2 ∙ ap (λ x. char_text c.0 ++ x) r.2 ∙ sym (append_assoc (char_text c.0) (chars r.0) (34 ∷ r.1)),
+                r.3, omega (ap length is, c.4, r.4))
+        | inr other ↦
+            let g = guard u.1 (leb 32 u.0) (m_string key, k) other.1 in
+            let r = string_rest n u.1 key k (omega (ap length u.2)) g.1 in
+            (plain u.0 ((leb-eq-true_iff 32 u.0).0 g.0) (not_byte u.0 34 way.0) (not_byte u.0 92 other.0) ∷ r.0, r.1,
+                u.2 ∙ ap (λ x. u.0 ∷ x) r.2, r.3, omega (ap length u.2, r.4)) ] ]
+
+-- Numbers
+
+abbrev pub AfterValue : List Bool → List ℕ → Type 0
+AfterValue k s = (rest : List ℕ) × (s ≡ rest) × (run rest (m_after, k) ≡ true)
+
+-- A text that may end in a number mode may end after a value too.
+pub final_after : (m : Mode) (k : List Bool) → ((l : List Bool) → final m l ≡ final m_after l)
+    → run [] (m, k) ≡ true → run [] (m_after, k) ≡ true
+final_after _ k same p = sym (same k) ∙ p
+
+pub final_zero : (l : List Bool) → final m_zero l ≡ final m_after l
+final_zero [] = refl
+final_zero (_ ∷ _) = refl
+
+pub final_int : (l : List Bool) → final m_int l ≡ final m_after l
+final_int [] = refl
+final_int (_ ∷ _) = refl
+
+pub final_fraction : (l : List Bool) → final m_fraction l ≡ final m_after l
+final_fraction [] = refl
+final_fraction (_ ∷ _) = refl
+
+pub final_exponent : (l : List Bool) → final m_exponent l ≡ final m_after l
+final_exponent [] = refl
+final_exponent (_ ∷ _) = refl
+
+pub to_digit : (b : ℕ) → is_digit b ≡ true → (d : Digit) × (d.0 ≡ b)
+to_digit b p = ((b, (bounds 48 57 b p).0, (bounds 48 57 b p).1), refl)
+
+pub to_digit19 : (b : ℕ) → is_19 b ≡ true → (d : Digit19) × (d.0 ≡ b)
+to_digit19 b p = ((b, (bounds 49 57 b p).0, (bounds 49 57 b p).1), refl)
+
+pub to_e : (b : ℕ) → is_e b ≡ true → (e : E) × (e_byte e ≡ b)
+to_e b p = elim (pick (eqb b 101))
+    [ inl x ↦ (small_e, sym (is_byte b 101 x))
+    | inr other ↦ (big_e, sym (is_byte b 69 (rw other at p))) ]
+
+abbrev pub ExpRest : List Bool → List ℕ → Type 0
+ExpRest k s = (x : Exp) × (rest : List ℕ) × (s ≡ exp_text x ++ rest) × (run rest (m_after, k) ≡ true) × (length rest ≤ length s)
+
+pub exp_digits : (s : List ℕ) (k : List Bool) → run s (m_exponent, k) ≡ true
+    → (ds : List Digit) × (rest : List ℕ) × (s ≡ digits ds ++ rest) × (run rest (m_after, k) ≡ true) × (length rest ≤ length s)
+exp_digits [] k p = ([], [], refl, final_after m_exponent k final_exponent p, omega)
+exp_digits (b ∷ t) k p =
+    elim (either t (is_digit b) (m_exponent, k) (step_after k b) p)
+      [ inl way ↦
+          let d = to_digit b way.0 in
+          let r = exp_digits t k way.1 in
+          (d.0 ∷ r.0, r.1, ap (λ x. x ∷ t) (sym d.1) ∙ ap (λ x. d.0.0 ∷ x) r.2, r.3, omega r.4)
+      | inr way ↦ ([], b ∷ t, refl, way.1, omega) ]
+
+pub signed_exp : (e : E) (s : List ℕ) (k : List Bool) → run s (m_e, k) ≡ true
+    → (sg : Sign) × (d : Digit) × (ds : List Digit) × (rest : List ℕ) × (s ≡ sign_text sg ++ (d.0 ∷ digits ds ++ rest))
+      × (run rest (m_after, k) ≡ true) × (length rest ≤ length s)
+signed_exp _ s k p =
+    let u = uncons s m_e k refl p in
+    elim (either u.1 (eqb u.0 43) (m_sign, k) (cond (eqb u.0 45) (m_sign, k) (cond (is_digit u.0) (m_exponent, k) stop)) u.3)
+      [ inl way ↦ after plus u.0 (ap (λ y. y ∷ []) (is_byte u.0 43 way.0)) u.1 u.2 way.1
+      | inr way ↦ elim (either u.1 (eqb u.0 45) (m_sign, k) (cond (is_digit u.0) (m_exponent, k) stop) way.1)
+        [ inl neg ↦ after minus u.0 (ap (λ y. y ∷ []) (is_byte u.0 45 neg.0)) u.1 u.2 neg.1
+        | inr digit ↦
+            let g = guard u.1 (is_digit u.0) (m_exponent, k) digit.1 in
+            let d = to_digit u.0 g.0 in
+            let r = exp_digits u.1 k g.1 in
+            let whole : s ≡ d.0.0 ∷ digits r.0 ++ r.1 = u.2 ∙ ap (λ x. x ∷ u.1) (sym d.1) ∙ ap (λ x. d.0.0 ∷ x) r.2 in
+            (unsigned, d.0, r.0, r.1, whole, r.3, omega (ap length u.2, r.4)) ] ]
+  where
+    after : (sg : Sign) (b : ℕ) → b ∷ [] ≡ sign_text sg → (t : List ℕ) → s ≡ b ∷ t → run t (m_sign, k) ≡ true
+        → (sg : Sign) × (d : Digit) × (ds : List Digit) × (rest : List ℕ) × (s ≡ sign_text sg ++ (d.0 ∷ digits ds ++ rest))
+          × (run rest (m_after, k) ≡ true) × (length rest ≤ length s)
+    after sg b same t is q =
+        let v = uncons t m_sign k refl q in
+        let g = guard v.1 (is_digit v.0) (m_exponent, k) v.3 in
+        let d = to_digit v.0 g.0 in
+        let r = exp_digits v.1 k g.1 in
+        let tail : t ≡ d.0.0 ∷ digits r.0 ++ r.1 = v.2 ∙ ap (λ x. x ∷ v.1) (sym d.1) ∙ ap (λ x. d.0.0 ∷ x) r.2 in
+        let whole : s ≡ sign_text sg ++ (d.0.0 ∷ digits r.0 ++ r.1) =
+            is ∙ ap (λ x. b ∷ x) tail ∙ ap (λ x. x ++ (d.0.0 ∷ digits r.0 ++ r.1)) same in
+        (sg, d.0, r.0, r.1, whole, r.3, omega (ap length is, ap length v.2, r.4))
+
+-- What stands where an exponent may begin.
+abbrev pub AtE : List Bool → List ℕ → Type 0
+AtE k s = ((s ≡ []) × (run s (m_after, k) ≡ true))
+    ⊎ ((b : ℕ) × (t : List ℕ) × (s ≡ b ∷ t) × (run t (cond (is_e b) (m_e, k) (step_after k b)) ≡ true))
+
+pub maybe_exp : (s : List ℕ) (k : List Bool) → AtE k s → ExpRest k s
+maybe_exp s k here = elim here
+    [ inl end ↦ (no_exp, s, refl, end.1, omega)
+    | inr next_byte ↦ elim (either next_byte.1 (is_e next_byte.0) (m_e, k) (step_after k next_byte.0) next_byte.3)
+      [ inl way ↦
+          let e = to_e next_byte.0 way.0 in
+          let x = signed_exp e.0 next_byte.1 k way.1 in
+          let is : s ≡ e_byte e.0 ∷ next_byte.1 = next_byte.2 ∙ ap (λ y. y ∷ next_byte.1) (sym e.1) in
+          (exp e.0 x.0 x.1 x.2, x.3,
+              is ∙ ap (λ y. e_byte e.0 ∷ y) x.4 ∙ ap (λ y. e_byte e.0 ∷ y) (sym (append_assoc (sign_text x.0) (x.1.0 ∷ digits x.2) x.3)),
+              x.5, omega (ap length is, x.6))
+      | inr way ↦
+          (no_exp, s, refl, subst (λ y. run y (m_after, k) ≡ true) (sym next_byte.2) way.1, omega) ] ]
+
+abbrev pub FracDigits : List Bool → List ℕ → Type 0
+FracDigits k s =
+    (ds : List Digit) × (x : Exp) × (rest : List ℕ) × (s ≡ digits ds ++ (exp_text x ++ rest)) × (run rest (m_after, k) ≡ true)
+      × (length rest ≤ length s)
+
+pub fraction_digits : (s : List ℕ) (k : List Bool) → run s (m_fraction, k) ≡ true → FracDigits k s
+fraction_digits [] k p = ([], no_exp, [], refl, final_after m_fraction k final_fraction p, omega)
+fraction_digits (b ∷ t) k p =
+    elim (either t (is_digit b) (m_fraction, k) (cond (is_e b) (m_e, k) (step_after k b)) p)
+      [ inl way ↦
+          let d = to_digit b way.0 in
+          let r = fraction_digits t k way.1 in
+          (d.0 ∷ r.0, r.1, r.2, ap (λ y. y ∷ t) (sym d.1) ∙ ap (λ y. d.0.0 ∷ y) r.3, r.4, omega r.5)
+      | inr way ↦
+          let r = maybe_exp (b ∷ t) k (inr (b, t, refl, way.1)) in
+          ([], r.0, r.1, r.2, r.3, r.4) ]
+
+abbrev pub NumRest : List Bool → List ℕ → Type 0
+NumRest k s =
+    (f : Frac) × (x : Exp) × (rest : List ℕ) × (s ≡ frac_text f ++ (exp_text x ++ rest)) × (run rest (m_after, k) ≡ true)
+      × (length rest ≤ length s)
+
+-- What stands where a fraction may begin.
+abbrev pub AtPoint : List Bool → List ℕ → Type 0
+AtPoint k s = ((s ≡ []) × (run s (m_after, k) ≡ true))
+    ⊎ ((b : ℕ) × (t : List ℕ) × (s ≡ b ∷ t)
+        × (run t (cond (eqb b 46) (m_point, k) (cond (is_e b) (m_e, k) (step_after k b))) ≡ true))
+
+pub maybe_frac : (s : List ℕ) (k : List Bool) → AtPoint k s → NumRest k s
+maybe_frac s k here = elim here
+    [ inl end ↦
+        let r = maybe_exp s k (inl (end.0, end.1)) in
+        (no_frac, r.0, r.1, r.2, r.3, r.4)
+    | inr next_byte ↦ elim (either next_byte.1 (eqb next_byte.0 46) (m_point, k) (cond (is_e next_byte.0) (m_e, k) (step_after k next_byte.0)) next_byte.3)
+      [ inl way ↦
+          let v = uncons next_byte.1 m_point k refl way.1 in
+          let g = guard v.1 (is_digit v.0) (m_fraction, k) v.3 in
+          let d = to_digit v.0 g.0 in
+          let r = fraction_digits v.1 k g.1 in
+          let tail : next_byte.1 ≡ d.0.0 ∷ digits r.0 ++ (exp_text r.1 ++ r.2) =
+              v.2 ∙ ap (λ y. y ∷ v.1) (sym d.1) ∙ ap (λ y. d.0.0 ∷ y) r.3 in
+          let is : s ≡ 46 ∷ next_byte.1 = next_byte.2 ∙ ap (λ y. y ∷ next_byte.1) (is_byte next_byte.0 46 way.0) in
+          (frac d.0 r.0, r.1, r.2, is ∙ ap (λ y. 46 ∷ y) tail, r.4, omega (ap length is, ap length v.2, r.5))
+      | inr way ↦
+          let r = maybe_exp s k (inr (next_byte.0, next_byte.1, next_byte.2, way.1)) in
+          (no_frac, r.0, r.1, r.2, r.3, r.4) ] ]
+
+pub zero_rest : (s : List ℕ) (k : List Bool) → run s (m_zero, k) ≡ true → NumRest k s
+zero_rest [] k p = maybe_frac [] k (inl (refl, final_after m_zero k final_zero p))
+zero_rest (b ∷ t) k p = maybe_frac (b ∷ t) k (inr (b, t, refl, p))
+
+abbrev pub IntDigits : List Bool → List ℕ → Type 0
+IntDigits k s =
+    (ds : List Digit) × (f : Frac) × (x : Exp) × (rest : List ℕ) × (s ≡ digits ds ++ (frac_text f ++ (exp_text x ++ rest)))
+      × (run rest (m_after, k) ≡ true) × (length rest ≤ length s)
+
+pub int_digits : (s : List ℕ) (k : List Bool) → run s (m_int, k) ≡ true → IntDigits k s
+int_digits [] k p =
+    let r = maybe_frac [] k (inl (refl, final_after m_int k final_int p)) in
+    ([], r.0, r.1, r.2, r.3, r.4, r.5)
+int_digits (b ∷ t) k p =
+    elim (either t (is_digit b) (m_int, k) (cond (eqb b 46) (m_point, k) (cond (is_e b) (m_e, k) (step_after k b))) p)
+      [ inl way ↦
+          let d = to_digit b way.0 in
+          let r = int_digits t k way.1 in
+          (d.0 ∷ r.0, r.1, r.2, r.3, ap (λ y. y ∷ t) (sym d.1) ∙ ap (λ y. d.0.0 ∷ y) r.4, r.5, omega r.6)
+      | inr way ↦
+          let r = maybe_frac (b ∷ t) k (inr (b, t, refl, way.1)) in
+          ([], r.0, r.1, r.2, r.3, r.4, r.5) ]
+
+-- `int`, from either of the two modes that may read it: the byte has been taken.
+abbrev pub IntRest : ℕ → List Bool → List ℕ → Type 0
+IntRest b k s =
+    (i : Int) × (f : Frac) × (x : Exp) × (rest : List ℕ) × (b ∷ s ≡ int_text i ++ (frac_text f ++ (exp_text x ++ rest)))
+      × (run rest (m_after, k) ≡ true) × (length rest ≤ length s)
+
+pub int_part : (b : ℕ) (s : List ℕ) (k : List Bool) → run s (cond (eqb b 48) (m_zero, k) (cond (is_19 b) (m_int, k) stop)) ≡ true
+    → IntRest b k s
+int_part b s k p =
+    elim (either s (eqb b 48) (m_zero, k) (cond (is_19 b) (m_int, k) stop) p)
+      [ inl way ↦
+          let r = zero_rest s k way.1 in
+          (zero_int, r.0, r.1, r.2, ap (λ y. y ∷ s) (is_byte b 48 way.0) ∙ ap (λ y. 48 ∷ y) r.3, r.4, r.5)
+      | inr way ↦
+          let g = guard s (is_19 b) (m_int, k) way.1 in
+          let d = to_digit19 b g.0 in
+          let r = int_digits s k g.1 in
+          (nonzero d.0 r.0, r.1, r.2, r.3, ap (λ y. y ∷ s) (sym d.1) ∙ ap (λ y. d.0.0 ∷ y) r.4, r.5, r.6) ]
+
+-- A number, from its first byte.
+abbrev pub NumberFrom : ℕ → List Bool → List ℕ → Type 0
+NumberFrom b k s =
+    (n : Number) × (rest : List ℕ) × (b ∷ s ≡ number_text n ++ rest) × (run rest (m_after, k) ≡ true) × (length rest ≤ length s)
+
+pub number_flat : (m : Minus) (i : Int) (f : Frac) (x : Exp) (rest : List ℕ)
+    → minus_text m ++ (int_text i ++ (frac_text f ++ (exp_text x ++ rest))) ≡ number_text (number m i f x) ++ rest
+number_flat m i f x rest =
+    sym (append_assoc (minus_text m) (int_text i ++ (frac_text f ++ exp_text x)) rest
+      ∙ ap (λ y. minus_text m ++ y)
+          (append_assoc (int_text i) (frac_text f ++ exp_text x) rest
+            ∙ ap (λ y. int_text i ++ y) (append_assoc (frac_text f) (exp_text x) rest)))
+
+pub plain_number : (b : ℕ) (s : List ℕ) (k : List Bool) → run s (cond (eqb b 48) (m_zero, k) (cond (is_19 b) (m_int, k) stop)) ≡ true
+    → NumberFrom b k s
+plain_number b s k p =
+    let r = int_part b s k p in
+    (number no_minus r.0 r.1 r.2, r.3, r.4 ∙ number_flat no_minus r.0 r.1 r.2 r.3, r.5, r.6)
+
+pub minus_number : (s : List ℕ) (k : List Bool) → run s (m_minus, k) ≡ true → NumberFrom 45 k s
+minus_number s k p =
+    let u = uncons s m_minus k refl p in
+    let r = int_part u.0 u.1 k u.3 in
+    (number minus_sign r.0 r.1 r.2, r.3, ap (λ y. 45 ∷ y) (u.2 ∙ r.4) ∙ number_flat minus_sign r.0 r.1 r.2 r.3, r.5,
+        omega (ap length u.2, r.6))
+
+-- White space, as much of it as there is
+
+abbrev pub NoBlank : List ℕ → Type 0
+NoBlank [] = ◌≡◌ {A = ℕ} 0 0
+NoBlank (b ∷ _) = is_ws b ≡ false
+
+pub to_blank : (b : ℕ) → is_ws b ≡ true → (x : Blank) × (blank x ≡ b)
+to_blank b p = elim (pick (eqb b 32))
+    [ inl e ↦ (space, sym (is_byte b 32 e))
+    | inr n1 ↦ elim (pick (eqb b 9))
+      [ inl e ↦ (tab, sym (is_byte b 9 e))
+      | inr n2 ↦ elim (pick (eqb b 10))
+        [ inl e ↦ (line_feed, sym (is_byte b 10 e))
+        | inr n3 ↦ (carriage_return, sym (is_byte b 13 (rw (n1, n2, n3) at p))) ] ] ]
+
+abbrev pub Trimmed : List ℕ → Type 0
+Trimmed s = (w : List Blank) × (rest : List ℕ) × (s ≡ ws w ++ rest) × NoBlank rest × (length rest ≤ length s)
+
+pub trim : (s : List ℕ) → Trimmed s
+trim [] = ([], [], refl, refl, omega)
+trim (b ∷ t) =
+    elim (pick (is_ws b))
+      [ inl yes_ws ↦
+          let x = to_blank b yes_ws in
+          let r = trim t in
+          (x.0 ∷ r.0, r.1, ap (λ y. y ∷ t) (sym x.1) ∙ ap (λ y. blank x.0 ∷ y) r.2, r.3, omega r.4)
+      | inr no_ws ↦ ([], b ∷ t, refl, no_ws, omega) ]
+
+-- The run goes over the same white space.
+pub over : (s : List ℕ) (m : Mode) → Blanks m → (k : List Bool) → (t : Trimmed s) → run s (m, k) ≡ true → run t.1 (m, k) ≡ true
+over s m skips k t p = sym (ws_run m skips t.0 t.1 k) ∙ subst (λ y. run y (m, k) ≡ true) t.2 p
+
+pub head_not_blank : (s : List ℕ) (b : ℕ) (rest : List ℕ) → s ≡ b ∷ rest → NoBlank s → is_ws b ≡ false
+head_not_blank s b rest is n = subst NoBlank is n
+
+-- The next_byte byte after white space: it is none.
+abbrev pub Next : List ℕ → Mode → List Bool → Type 0
+Next s m k =
+    (w : List Blank) × (b : ℕ) × (rest : List ℕ) × (s ≡ ws w ++ (b ∷ rest)) × (is_ws b ≡ false)
+      × (run rest (step m k b) ≡ true) × (length rest < length s)
+
+pub next_byte : (s : List ℕ) (m : Mode) → Blanks m → (k : List Bool) → final m k ≡ false → run s (m, k) ≡ true → Next s m k
+next_byte s m skips k shut p =
+    let t = trim s in
+    let u = uncons t.1 m k shut (over s m skips k t p) in
+    (t.0, u.0, u.1, t.2 ∙ ap (λ y. ws t.0 ++ y) u.2, head_not_blank t.1 u.0 u.1 u.2 t.3, u.3, omega (ap length u.2, t.4))
+
+-- Values
+
+abbrev pub Claim : Sort → List Bool → List ℕ → Type 0
+Claim a_value k s =
+    run s (m_value, k) ≡ true → length k ≤ 128
+      → (w : List Blank) × (v : Syn a_value) × (rest : List ℕ) × (s ≡ ws w ++ (text a_value v ++ rest))
+        × (run rest (m_after, k) ≡ true) × (length k + depth a_value v ≤ 128) × (length rest < length s)
+Claim elements k s =
+    run s (m_value, false ∷ k) ≡ true → length k < 128
+      → (e : Syn elements) × (rest : List ℕ) × (s ≡ text elements e ++ (93 ∷ rest)) × (run rest (m_after, k) ≡ true)
+        × (length k + 1 + depth elements e ≤ 128) × (length rest < length s)
+Claim members k s =
+    run s (m_key, true ∷ k) ≡ true → length k < 128
+      → (ms : Syn members) × (rest : List ℕ) × (s ≡ text members ms ++ (125 ∷ rest)) × (run rest (m_after, k) ≡ true)
+        × (length k + 1 + depth members ms ≤ 128) × (length rest < length s)
+
+-- A value that begins with the byte `b`, which is read.
+abbrev pub Bare : ℕ → List Bool → List ℕ → Type 0
+Bare b k t =
+    (v : Syn a_value) × (rest : List ℕ) × (b ∷ t ≡ text a_value v ++ rest) × (run rest (m_after, k) ≡ true)
+      × (length k + depth a_value v ≤ 128) × (length rest ≤ length t)
+
+abbrev pub Below : ℕ → Type 0
+Below n = (so : Sort) (k : List Bool) (s : List ℕ) → length s < n → Claim so k s
+
+pub array_value : (n : ℕ) → Below n → (t : List ℕ) (k : List Bool) → length t < n → length k < 128
+    → run t (m_first, false ∷ k) ≡ true → Bare 91 k t
+array_value n below t k fits room p =
+    let x = next_byte t m_first skips_first (false ∷ k) refl p in
+    elim (either x.2 (is_ws x.1) (m_first, false ∷ k)
+            (cond (eqb x.1 93) (step_close false (false ∷ k)) (step_value (false ∷ k) x.1)) x.5)
+      [ inl bad ↦ absurd (true_not_false (is_ws x.1) bad.0 x.4)
+      | inr go ↦ elim (either x.2 (eqb x.1 93) (step_close false (false ∷ k)) (step_value (false ∷ k) x.1) go.1)
+        [ inl shut ↦
+            let is : t ≡ ws x.0 ++ (93 ∷ x.2) = x.3 ∙ ap (λ y. ws x.0 ++ (y ∷ x.2)) (is_byte x.1 93 shut.0) in
+            let whole : 91 ∷ t ≡ text a_value (empty_array x.0) ++ x.2 =
+                ap (λ y. 91 ∷ y) (is ∙ sym (append_assoc (ws x.0) [ 93 ] x.2)) in
+            (empty_array x.0, x.2, whole, shut.1, omega, omega (ap length x.3, x.6))
+        | inr full ↦
+            let again : run t (m_value, false ∷ k) ≡ true =
+                subst (λ y. run y (m_value, false ∷ k) ≡ true) (sym x.3)
+                  (ws_run m_value skips_value x.0 (x.1 ∷ x.2) (false ∷ k) ∙ full.1) in
+            let e = below elements k t fits again room in
+            (array e.0, e.1, ap (λ y. 91 ∷ y) (e.2 ∙ sym (append_assoc (text elements e.0) [ 93 ] e.1)), e.3, omega e.4,
+                omega e.5) ] ]
+
+pub object_value : (n : ℕ) → Below n → (t : List ℕ) (k : List Bool) → length t < n → length k < 128
+    → run t (m_first_key, true ∷ k) ≡ true → Bare 123 k t
+object_value n below t k fits room p =
+    let x = next_byte t m_first_key skips_first_key (true ∷ k) refl p in
+    elim (either x.2 (is_ws x.1) (m_first_key, true ∷ k)
+            (cond (eqb x.1 125) (step_close true (true ∷ k)) (step_key (true ∷ k) x.1)) x.5)
+      [ inl bad ↦ absurd (true_not_false (is_ws x.1) bad.0 x.4)
+      | inr go ↦ elim (either x.2 (eqb x.1 125) (step_close true (true ∷ k)) (step_key (true ∷ k) x.1) go.1)
+        [ inl shut ↦
+            let is : t ≡ ws x.0 ++ (125 ∷ x.2) = x.3 ∙ ap (λ y. ws x.0 ++ (y ∷ x.2)) (is_byte x.1 125 shut.0) in
+            let whole : 123 ∷ t ≡ text a_value (empty_object x.0) ++ x.2 =
+                ap (λ y. 123 ∷ y) (is ∙ sym (append_assoc (ws x.0) [ 125 ] x.2)) in
+            (empty_object x.0, x.2, whole, shut.1, omega, omega (ap length x.3, x.6))
+        | inr full ↦
+            let again : run t (m_key, true ∷ k) ≡ true =
+                subst (λ y. run y (m_key, true ∷ k) ≡ true) (sym x.3)
+                  (ws_run m_key skips_key x.0 (x.1 ∷ x.2) (true ∷ k) ∙ full.1) in
+            let e = below members k t fits again room in
+            (object e.0, e.1, ap (λ y. 123 ∷ y) (e.2 ∙ sym (append_assoc (text members e.0) [ 125 ] e.1)), e.3, omega e.4,
+                omega e.5) ] ]
+
+pub word_value : (c : ℕ) (word : List ℕ) (b : ℕ) (t : List ℕ) (k : List Bool) → length k ≤ 128
+    → (v : Syn a_value) → text a_value v ≡ b ∷ c ∷ word → depth a_value v ≡ 0 → run t (m_word (c ∷ word), k) ≡ true
+    → Bare b k t
+word_value c word b t k room v is flat p =
+    let r = the_word c word t k p in
+    (v, r.0, ap (λ y. b ∷ y) r.1 ∙ ap (λ y. y ++ r.0) (sym is), r.2, omega (flat, room), omega r.3)
+
+pub number_value : (b : ℕ) (t : List ℕ) (k : List Bool) → length k ≤ 128 → NumberFrom b k t → Bare b k t
+number_value b t k room r = (jnumber r.0, r.1, r.2, r.3, omega room, r.4)
+
+pub bare : (n : ℕ) → Below n → (b : ℕ) (t : List ℕ) (k : List Bool) → length t < n → length k ≤ 128 → is_ws b ≡ false
+    → run t (step_value k b) ≡ true → Bare b k t
+bare n below b t k fits room nws p =
+    elim (either t (is_ws b) (m_value, k) r1 p)
+      [ inl bad ↦ absurd (true_not_false (is_ws b) bad.0 nws)
+      | inr g1 ↦ elim (either t (eqb b 34) (m_string false, k) r2 g1.1)
+        [ inl w ↦
+            let q = is_byte b 34 w.0 in
+            let r = string_rest (suc (length t)) t false k omega w.1 in
+            let whole : b ∷ t ≡ text a_value (jstring r.0) ++ r.1 =
+                ap (λ y. y ∷ t) q ∙ ap (λ y. 34 ∷ y) (r.2 ∙ sym (append_assoc (chars r.0) [ 34 ] r.1)) in
+            (jstring r.0, r.1, whole, r.3, omega room, omega r.4)
+        | inr g2 ↦ elim (either t (eqb b 45) (m_minus, k) r3 g2.1)
+          [ inl w ↦ number_value b t k room (subst (λ y. NumberFrom y k t) (sym (is_byte b 45 w.0)) (minus_number t k w.1))
+          | inr g3 ↦ elim (either t (eqb b 48) (m_zero, k) r4 g3.1)
+            [ inl w ↦
+                let q : run t (cond (eqb b 48) (m_zero, k) (cond (is_19 b) (m_int, k) stop)) ≡ true = rw w.0 w.1 in
+                number_value b t k room (plain_number b t k q)
+            | inr g4 ↦ elim (either t (is_19 b) (m_int, k) r5 g4.1)
+              [ inl w ↦
+                  let q : run t (cond (eqb b 48) (m_zero, k) (cond (is_19 b) (m_int, k) stop)) ≡ true = rw (g4.0, w.0) w.1 in
+                  number_value b t k room (plain_number b t k q)
+              | inr g5 ↦ elim (either t (eqb b 116) (m_word [ 114, 117, 101 ], k) r6 g5.1)
+                [ inl w ↦
+                    word_value 114 [ 117, 101 ] b t k room jtrue (ap (λ y. y ∷ [ 114, 117, 101 ]) (sym (is_byte b 116 w.0))) refl w.1
+                | inr g6 ↦ elim (either t (eqb b 102) (m_word [ 97, 108, 115, 101 ], k) r7 g6.1)
+                  [ inl w ↦
+                      word_value 97 [ 108, 115, 101 ] b t k room jfalse (ap (λ y. y ∷ [ 97, 108, 115, 101 ]) (sym (is_byte b 102 w.0))) refl w.1
+                  | inr g7 ↦ elim (either t (eqb b 110) (m_word [ 117, 108, 108 ], k) r8 g7.1)
+                    [ inl w ↦
+                        word_value 117 [ 108, 108 ] b t k room jnull (ap (λ y. y ∷ [ 117, 108, 108 ]) (sym (is_byte b 110 w.0))) refl w.1
+                    | inr g8 ↦ elim (either t (eqb b 91) (cond (ltb (length k) limit) (m_first, false ∷ k) stop) r9 g8.1)
+                      [ inl w ↦
+                          let g = guard t (ltb (length k) limit) (m_first, false ∷ k) w.1 in
+                          let room2 : length k < 128 = (ltb-eq-true_iff (length k) 128).0 g.0 in
+                          let r = array_value n below t k fits room2 g.1 in
+                          subst (λ y. Bare y k t) (sym (is_byte b 91 w.0)) r
+                      | inr g9 ↦
+                          let h = guard t (eqb b 123) (cond (ltb (length k) limit) (m_first_key, true ∷ k) stop) g9.1 in
+                          let g = guard t (ltb (length k) limit) (m_first_key, true ∷ k) h.1 in
+                          let room2 : length k < 128 = (ltb-eq-true_iff (length k) 128).0 g.0 in
+                          let r = object_value n below t k fits room2 g.1 in
+                          subst (λ y. Bare y k t) (sym (is_byte b 123 h.0)) r ] ] ] ] ] ] ] ] ]
+  where
+    r9 : Cfg
+    r9 = cond (eqb b 123) (cond (ltb (length k) limit) (m_first_key, true ∷ k) stop) stop
+    r8 : Cfg
+    r8 = cond (eqb b 91) (cond (ltb (length k) limit) (m_first, false ∷ k) stop) r9
+    r7 : Cfg
+    r7 = cond (eqb b 110) (m_word [ 117, 108, 108 ], k) r8
+    r6 : Cfg
+    r6 = cond (eqb b 102) (m_word [ 97, 108, 115, 101 ], k) r7
+    r5 : Cfg
+    r5 = cond (eqb b 116) (m_word [ 114, 117, 101 ], k) r6
+    r4 : Cfg
+    r4 = cond (is_19 b) (m_int, k) r5
+    r3 : Cfg
+    r3 = cond (eqb b 48) (m_zero, k) r4
+    r2 : Cfg
+    r2 = cond (eqb b 45) (m_minus, k) r3
+    r1 : Cfg
+    r1 = cond (eqb b 34) (m_string false, k) r2
+
+pub value_of : (n : ℕ) → Below n → (k : List Bool) (s : List ℕ) → length s < suc n → Claim a_value k s
+value_of n below k s fits = λ p room.
+    let x = next_byte s m_value skips_value k refl p in
+    let r = bare n below x.1 x.2 k (omega x.6) room x.4 x.5 in
+    (x.0, r.0, r.1, x.3 ∙ ap (λ y. ws x.0 ++ y) r.2, r.3, r.4, omega (r.5, x.6))
+
+pub flat3 : (a b c d e : List ℕ) (x : ℕ) → (a ++ (b ++ (c ++ (x ∷ d)))) ++ e ≡ a ++ (b ++ (c ++ (x ∷ (d ++ e))))
+flat3 a b c d e x = simp (append_assoc) refl
+
+pub flat2 : (a b c e : List ℕ) → (a ++ (b ++ c)) ++ e ≡ a ++ (b ++ (c ++ e))
+flat2 a b c e = simp (append_assoc) refl
+
+pub bounded : (a b c : ℕ) → c + a ≤ 128 → c + b ≤ 128 → c + max a b ≤ 128
+bounded a b c x y = omega
+
+pub elements_of : (n : ℕ) → Below n → (k : List Bool) (s : List ℕ) → length s < suc n → Claim elements k s
+elements_of n below k s fits = λ p room.
+    let a = (value_of n below (false ∷ k) s fits) p (omega room) in
+    let x = next_byte a.2 m_after skips_after (false ∷ k) refl a.4 in
+    let start : s ≡ ws a.0 ++ (text a_value a.1 ++ (ws x.0 ++ (x.1 ∷ x.2))) =
+        a.3 ∙ ap (λ y. ws a.0 ++ (text a_value a.1 ++ y)) x.3 in
+    let short : length x.2 < n = omega (x.6, a.6) in
+    elim (either x.2 (is_ws x.1) (m_after, false ∷ k)
+            (cond (eqb x.1 44) (step_comma (false ∷ k)) (cond (eqb x.1 93) (step_close false (false ∷ k))
+              (cond (eqb x.1 125) (step_close true (false ∷ k)) stop))) x.5)
+      [ inl bad ↦ absurd (true_not_false (is_ws x.1) bad.0 x.4)
+      | inr go ↦ elim (either x.2 (eqb x.1 44) (step_comma (false ∷ k))
+              (cond (eqb x.1 93) (step_close false (false ∷ k)) (cond (eqb x.1 125) (step_close true (false ∷ k)) stop)) go.1)
+        [ inl comma ↦
+            let r = below elements k x.2 short comma.1 room in
+            let is : s ≡ ws a.0 ++ (text a_value a.1 ++ (ws x.0 ++ (44 ∷ (text elements r.0 ++ (93 ∷ r.1))))) =
+                start ∙ ap (λ y. ws a.0 ++ (text a_value a.1 ++ (ws x.0 ++ (y ∷ x.2)))) (is_byte x.1 44 comma.0)
+                  ∙ ap (λ y. ws a.0 ++ (text a_value a.1 ++ (ws x.0 ++ (44 ∷ y)))) r.2 in
+            (more a.0 a.1 x.0 r.0, r.1,
+                is ∙ sym (flat3 (ws a.0) (text a_value a.1) (ws x.0) (text elements r.0) (93 ∷ r.1) 44), r.3,
+                bounded (depth a_value a.1) (depth elements r.0) (length k + 1) (omega a.5) (omega r.4),
+                omega (r.5, x.6, a.6))
+        | inr no_comma ↦ elim (either x.2 (eqb x.1 93) (step_close false (false ∷ k))
+                (cond (eqb x.1 125) (step_close true (false ∷ k)) stop) no_comma.1)
+          [ inl shut ↦
+              let is : s ≡ ws a.0 ++ (text a_value a.1 ++ (ws x.0 ++ (93 ∷ x.2))) =
+                  start ∙ ap (λ y. ws a.0 ++ (text a_value a.1 ++ (ws x.0 ++ (y ∷ x.2)))) (is_byte x.1 93 shut.0) in
+              (last a.0 a.1 x.0, x.2, is ∙ sym (flat2 (ws a.0) (text a_value a.1) (ws x.0) (93 ∷ x.2)), shut.1,
+                  omega a.5, omega (x.6, a.6))
+          | inr other ↦
+              let wrong = guard x.2 (eqb x.1 125) (step_close true (false ∷ k)) other.1 in
+              absurd (not_stop x.2 wrong.1) ] ] ]
+
+pub members_of : (n : ℕ) → Below n → (k : List Bool) (s : List ℕ) → length s < suc n → Claim members k s
+members_of n below k s fits = λ p room.
+    let x = next_byte s m_key skips_key (true ∷ k) refl p in
+    elim (either x.2 (is_ws x.1) (m_key, true ∷ k) (cond (eqb x.1 34) (m_string true, true ∷ k) stop) x.5)
+      [ inl bad ↦ absurd (true_not_false (is_ws x.1) bad.0 x.4)
+      | inr go ↦
+          let q = guard x.2 (eqb x.1 34) (m_string true, true ∷ k) go.1 in
+          let key = string_rest (suc (length x.2)) x.2 true (true ∷ k) omega q.1 in
+          let y = next_byte key.1 m_colon skips_colon (true ∷ k) refl key.3 in
+          elim (either y.2 (is_ws y.1) (m_colon, true ∷ k) (cond (eqb y.1 58) (m_value, true ∷ k) stop) y.5)
+            [ inl bad ↦ absurd (true_not_false (is_ws y.1) bad.0 y.4)
+            | inr go2 ↦
+                let c = guard y.2 (eqb y.1 58) (m_value, true ∷ k) go2.1 in
+                let a = (value_of n below (true ∷ k) y.2 (omega (y.6, key.4, x.6))) c.1 (omega room) in
+                let z = next_byte a.2 m_after skips_after (true ∷ k) refl a.4 in
+                let short : length z.2 < n = omega (z.6, a.6, y.6, key.4, x.6) in
+                let lead : s ≡ ws x.0 ++ (34 ∷ (chars key.0 ++ (34 ∷ (ws y.0 ++ (58 ∷ (ws a.0 ++ (text a_value a.1
+                        ++ (ws z.0 ++ (z.1 ∷ z.2))))))))) =
+                    x.3 ∙ ap (λ o. ws x.0 ++ (o ∷ x.2)) (is_byte x.1 34 q.0)
+                      ∙ ap (λ o. ws x.0 ++ (34 ∷ o))
+                        (key.2 ∙ ap (λ o. chars key.0 ++ (34 ∷ o))
+                          (y.3 ∙ ap (λ o. ws y.0 ++ (o ∷ y.2)) (is_byte y.1 58 c.0)
+                            ∙ ap (λ o. ws y.0 ++ (58 ∷ o)) (a.3 ∙ ap (λ o. ws a.0 ++ (text a_value a.1 ++ o)) z.3))) in
+                let lengths : length z.2 < length s = omega (z.6, a.6, y.6, key.4, x.6) in
+                elim (either z.2 (is_ws z.1) (m_after, true ∷ k)
+                        (cond (eqb z.1 44) (step_comma (true ∷ k)) (cond (eqb z.1 93) (step_close false (true ∷ k))
+                          (cond (eqb z.1 125) (step_close true (true ∷ k)) stop))) z.5)
+                  [ inl bad ↦ absurd (true_not_false (is_ws z.1) bad.0 z.4)
+                  | inr go3 ↦ elim (either z.2 (eqb z.1 44) (step_comma (true ∷ k))
+                          (cond (eqb z.1 93) (step_close false (true ∷ k)) (cond (eqb z.1 125) (step_close true (true ∷ k)) stop)) go3.1)
+                    [ inl comma ↦
+                        let r = below members k z.2 short comma.1 room in
+                        let is = lead
+                          ∙ ap (λ o. ws x.0 ++ (34 ∷ (chars key.0 ++ (34 ∷ (ws y.0 ++ (58 ∷ (ws a.0 ++ (text a_value a.1
+                                ++ (ws z.0 ++ o)))))))))
+                              (ap (λ o. o ∷ z.2) (is_byte z.1 44 comma.0) ∙ ap (λ o. 44 ∷ o) r.2) in
+                        (more_members x.0 key.0 y.0 a.0 a.1 z.0 r.0, r.1,
+                            is ∙ sym (member_flat x.0 key.0 y.0 a.0 a.1 z.0 (44 ∷ text members r.0) (125 ∷ r.1)), r.3,
+                            bounded (depth a_value a.1) (depth members r.0) (length k + 1) (omega a.5) (omega r.4),
+                            omega (r.5, lengths))
+                    | inr no_comma ↦ elim (either z.2 (eqb z.1 93) (step_close false (true ∷ k))
+                            (cond (eqb z.1 125) (step_close true (true ∷ k)) stop) no_comma.1)
+                      [ inl wrong ↦ absurd (not_stop z.2 wrong.1)
+                      | inr other ↦
+                          let w = guard z.2 (eqb z.1 125) (step_close true (true ∷ k)) other.1 in
+                          let is = lead
+                            ∙ ap (λ o. ws x.0 ++ (34 ∷ (chars key.0 ++ (34 ∷ (ws y.0 ++ (58 ∷ (ws a.0 ++ (text a_value a.1
+                                  ++ (ws z.0 ++ (o ∷ z.2))))))))))
+                                (is_byte z.1 125 w.0) in
+                          (last_member x.0 key.0 y.0 a.0 a.1 z.0, z.2,
+                              is ∙ sym (last_flat x.0 key.0 y.0 a.0 a.1 z.0 (125 ∷ z.2)), w.1, omega a.5, lengths) ] ] ] ] ]
+  where
+    member_flat : (w1 : List Blank) (cs : List Char) (w2 w3 : List Blank) (v : Syn a_value) (w4 : List Blank) (d e : List ℕ)
+        → (ws w1 ++ (34 ∷ (chars cs ++ (34 ∷ (ws w2 ++ (58 ∷ (ws w3 ++ (text a_value v ++ (ws w4 ++ d))))))))) ++ e
+          ≡ ws w1 ++ (34 ∷ (chars cs ++ (34 ∷ (ws w2 ++ (58 ∷ (ws w3 ++ (text a_value v ++ (ws w4 ++ (d ++ e)))))))))
+    member_flat w1 cs w2 w3 v w4 d e = simp (append_assoc) refl
+    last_flat : (w1 : List Blank) (cs : List Char) (w2 w3 : List Blank) (v : Syn a_value) (w4 : List Blank) (e : List ℕ)
+        → text members (last_member w1 cs w2 w3 v w4) ++ e
+          ≡ ws w1 ++ (34 ∷ (chars cs ++ (34 ∷ (ws w2 ++ (58 ∷ (ws w3 ++ (text a_value v ++ (ws w4 ++ e))))))))
+    last_flat w1 cs w2 w3 v w4 e = simp (append_assoc) refl
+
+pub sound_below : (n : ℕ) → Below n
+sound_below zero _ _ _ fits = absurd omega
+sound_below (suc n) a_value k s fits = value_of n (sound_below n) k s fits
+sound_below (suc n) elements k s fits = elements_of n (sound_below n) k s fits
+sound_below (suc n) members k s fits = members_of n (sound_below n) k s fits
+
+pub sound : (bytes : List ℕ) → run bytes (m_value, []) ≡ true → Json limit bytes
+sound bytes p =
+    let n = length bytes in
+    let a = (value_of n (sound_below n) [] bytes omega) p omega in
+    let t = trim a.2 in
+    close a.0 a.1 t.0 t.1 (a.3 ∙ ap (λ y. ws a.0 ++ (text a_value a.1 ++ y)) t.2) t.3 (over a.2 m_after skips_after [] t a.4) (omega a.5)
+  where
+    close : (w : List Blank) (v : Syn a_value) (w2 : List Blank) (r : List ℕ)
+        → bytes ≡ ws w ++ (text a_value v ++ (ws w2 ++ r)) → NoBlank r → run r (m_after, []) ≡ true → depth a_value v ≤ 128
+        → Json limit bytes
+    close w v w2 [] is _ _ shallow =
+        record {
+          before = w;
+          value = v;
+          after = w2;
+          shallow = shallow;
+          written = sym (is ∙ ap (λ y. ws w ++ (text a_value v ++ y)) (append-nil (ws w2)));
+        }
+    close w v w2 (b ∷ rest) _ clean q _ =
+        let g = either rest (is_ws b) (m_after, []) (cond (eqb b 44) stop (cond (eqb b 93) stop (cond (eqb b 125) stop stop))) q in
+        elim g
+          [ inl bad ↦ absurd (true_not_false (is_ws b) bad.0 clean)
+          | inr go ↦ elim (either rest (eqb b 44) stop (cond (eqb b 93) stop (cond (eqb b 125) stop stop)) go.1)
+            [ inl x ↦ absurd (not_stop rest x.1)
+            | inr y ↦ elim (either rest (eqb b 93) stop (cond (eqb b 125) stop stop) y.1)
+              [ inl x ↦ absurd (not_stop rest x.1)
+              | inr z ↦ elim (either rest (eqb b 125) stop stop z.1)
+                [ inl x ↦ absurd (not_stop rest x.1)
+                | inr x ↦ absurd (not_stop rest x.1) ] ] ] ]
