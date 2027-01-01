@@ -140,6 +140,7 @@ class Values(unittest.TestCase):
         values = self.types.values
         big = "[u8; 65]"
         self.assertEqual(values(f"Option<{big}>"), [("None",)])
+        self.assertEqual(values("Option<f64>"), [("None",)])
         self.assertEqual(values("Option<u8>", depth=3), [("None",)])
         self.assertEqual(values(f"Result<{big}, bool>", excluded=[("Err", False)]), [("Err", True)])
         self.assertEqual(values(f"Result<{big}, bool>"), [("Err", False), ("Err", True)])
@@ -150,6 +151,53 @@ class Values(unittest.TestCase):
                 values(kind, excluded=excluded)
             self.assertEqual(str(error.exception), big)
         self.assertEqual(values(f"Option<{big}>"), [("None",)])
+
+    def made_from(self, argument, fields="raw: u8", clause="result.raw ≡ 0", more=""):
+        """The types of a crate with a struct `Id` of private fields, and its constructor `from`."""
+        source = ("pub struct Id { %s }\nimpl Id { #[total] pub fn from(x: %s) -> Id ensures { %s } { todo }\n%s }\n"
+                  % (fields, argument, clause, more))
+        functions, _ = cargo_rattle._st_functions(source, Path("lib.rt"))
+        return cargo_rattle._StTypes(cargo_rattle._st_structs(source), [], closed=["Id"],
+                                     ctors=cargo_rattle._st_constructors(functions))
+
+    def test_a_constructor_that_lacks_a_payload_leaves_the_fields_to_a_result(self):
+        for argument, first in (("Option<[u8; 65]>", "None"), ("Result<[u8; 65], bool>", "Err(false)"),
+                                ("Option<f64>", "None"), ("Result<Option<f64>, bool>", "Ok(None)")):
+            with self.subTest(argument=argument):
+                types = self.made_from(argument)
+                for _ in range(2):  # the second time from the cache
+                    # a result, or the input of a caller: one that the constructor says to be 0 isn't enough
+                    self.assertEqual([types.code("Id", v) for v in types.values("Id")][:2], ["Id { raw: 0u8 }", "Id { raw: 1u8 }"])
+                    self.assertEqual(types.code("Id", types.values("Id", for_twins=True)[0]), "Id::from(%s)" % first)
+                    self.assertIn(("Some", types.values("Id")[1]), types.values("Option<Id>"))
+
+    def test_a_constructor_with_all_its_values_comes_before_one_that_lacks_a_payload(self):
+        types = self.made_from("Option<f64>", more="#[total] pub fn new(n: u8) -> Id ensures { result.raw ≡ n } { todo }")
+        for twins in (False, True):
+            self.assertEqual({v["by"].name for v in types.values("Id", for_twins=twins)}, {"new"})
+
+    def test_a_constructor_that_lacks_a_payload_is_used_if_the_fields_have_no_values(self):
+        types = self.made_from("Option<f64>", fields="raw: f64", clause="⊤")
+        self.assertEqual([types.code("Id", v) for v in types.values("Id")], ["Id::from(None)"])
+
+    def test_the_only_value_of_a_constructor_stays_if_the_fields_have_no_values(self):
+        types = self.made_from("()", fields="raw: String", clause="⊤")
+        for twins in (False, True):
+            for kind, wanted in (("Id", ["Id::from(())"]), ("Option<Id>", ["None", "Some(Id::from(()))"]),
+                                 ("(Id, bool)", ["(Id::from(()),false,)", "(Id::from(()),true,)"])):
+                with self.subTest(kind=kind, twins=twins):
+                    self.assertEqual([types.code(kind, v) for v in types.values(kind, for_twins=twins)], wanted)
+
+    def test_a_constructor_lacks_a_payload_also_inside_the_value_of_another(self):
+        # `Out::from` can take `None`, but only since `Id` has no value without a payload left out.
+        types, outer = self.made_from("Option<f64>", fields="raw: f64", clause="⊤"), self.made_from("Option<Id>")
+        types.structs["Out"], types.ctors["Out"] = outer.structs["Id"], outer.ctors["Id"]
+        types.closed.add("Out")
+        self.assertEqual([types.code("Out", v) for v in types.values("Out")][:2], ["Out { raw: 0u8 }", "Out { raw: 1u8 }"])
+
+    def test_the_first_payload_that_cannot_be_sampled_is_named(self):
+        with self.assertRaisesRegex(cargo_rattle._StNoValues, r"^\[u8; 65\]$"):
+            self.types.values("Result<[u8; 65], [u8; 66]>")
 
     def test_option_requirements_choose_inputs_without_mutating_the_payload_domain(self):
         f = read_one("""pub fn f(a: Option<u8>, b: &Option<u8>, c: &mut Option<u8>) -> u8

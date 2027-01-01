@@ -750,9 +750,9 @@ contract on `Err(1)`, not just on some error. The command skips inputs it cannot
 clause. For example, it can still try `None` for `Option<Amount>` when it cannot write the payload
 of `Some`. If `requires` rules out `None`, that example cannot be used.
 
-The same choice applies when a payload is too large to sample. For example, the command writes
-arrays of up to 64 elements. For a result of type `Result<[u8; 65], bool>`, it can still try
-`Err(false)` and `Err(true)` and check whether both meet the contract for the same input.
+The same choice applies when a payload can't be sampled: an array of more than 64 elements, or a
+type that the command can't write, such as `f64` or `String`. For `Result<[u8; 65], bool>`, it can
+still try `Err(false)` and `Err(true)` and check whether both meet the contract for the same input.
 
 For an enum result, `strength` can try unit variants and variants with one or two fields, each an
 integer or a `bool`. For example, `Quote::Line(0, false)` and `Quote::Line(0, true)` can show that a

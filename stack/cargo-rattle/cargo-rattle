@@ -17718,8 +17718,9 @@ class _StTypes:
         self.closed = set(closed)  # structs with a field that is not `pub`
         self.defs, self.models = defs or {}, set(models)
         self.enums, self.ctors = enums or {}, ctors or {}
-        self.made = {}  # (type, depth, for_twins): what `values` found, or why it found nothing
+        self.made = {}  # (type, depth, for_twins, whole): what `values` found, or why it found nothing
         self.turn = 0
+        self.whole = False  # no payload may be left out
 
     def for_function(self, f, turn=0):
         numbers = _st_numbers(f, self.consts, turn)
@@ -17861,7 +17862,7 @@ class _StTypes:
         # Push it through each tag before that arm spends its payload budget.
         if excluded:
             return [v for v in self._values(kind, depth, excluded, for_twins=for_twins) if v not in excluded]
-        key = kind, depth, for_twins
+        key = kind, depth, for_twins, self.whole
         if key not in self.made:
             try:
                 self.made[key] = self._values(kind, depth, for_twins=for_twins)
@@ -17896,6 +17897,8 @@ class _StTypes:
             try:
                 return self.values(payload, depth + 1, omit)
             except _StNoValues as why:
+                if self.whole:
+                    raise
                 missing.append(why.args)
                 return []
 
@@ -17958,30 +17961,47 @@ class _StTypes:
                     arms.append([("variant", kind, name, *zip(fields, values, strict=True))
                                  for values in self.product(domains, most=limit)])
             return [arm[i] for i in range(limit) for arm in arms if i < len(arm)][:limit]
+        made = []
         if kind in self.ctors and (kind in self.closed or kind not in self.structs):
-            made = self._constructed(kind, depth)
+            made = self._constructed(kind, depth, whole=True)
             if made:
+                return made
+            # Left: constructors that lack some of their arguments' values. What they make may not tell two
+            # results apart or meet a `requires`, so it is used for a twin's input, or if the fields have no values.
+            made = self._constructed(kind, depth)
+            if made and for_twins:
                 return made
         if kind in self.structs:
             fields = self.structs[kind]
-            if len(fields) > _ST_MOST_FIELDS:  # a value holds all of them, at each depth
-                raise _StNoValues(kind)
-            return [{"struct": kind, "fields": list(zip([n for n, _ in fields], values))}
-                    for values in self.product([self.values(t, depth + 1, for_twins=for_twins) for _, t in fields])]
+            try:
+                if len(fields) > _ST_MOST_FIELDS:  # a value holds all of them, at each depth
+                    raise _StNoValues(kind)
+                return [{"struct": kind, "fields": list(zip([n for n, _ in fields], values))}
+                        for values in self.product([self.values(t, depth + 1, for_twins=for_twins) for _, t in fields])]
+            except _StNoValues:
+                if not made:
+                    raise
+        if made:
+            return made
         raise _StNoValues(kind)
 
-    def _constructed(self, kind, depth):
-        made = []
-        for f in self.ctors[kind][:3]:
-            try:
-                args = self.product([self.values(k, depth + 1) for _, k, _ in f.params], most=3)
-                for values in args:
-                    value = {"made": kind, "by": f, "args": values}
-                    self.facts("x", kind, value)  # a clause that can't be said of these arguments raises
-                    made.append(value)
-            except _StNoValues:
-                continue
-        return made
+    def _constructed(self, kind, depth, whole=False):
+        """Values that the constructors of a type make. With `whole`, only of those whose arguments leave no payload out."""
+        before, self.whole = self.whole, self.whole or whole
+        try:
+            made = []
+            for f in self.ctors[kind][:3]:
+                try:
+                    args = self.product([self.values(k, depth + 1) for _, k, _ in f.params], most=3)
+                    for values in args:
+                        value = {"made": kind, "by": f, "args": values}
+                        self.facts("x", kind, value)  # a clause that can't be said of these arguments raises
+                        made.append(value)
+                except _StNoValues:
+                    continue
+            return made
+        finally:
+            self.whole = before
 
     @staticmethod
     def product(lists, most=12):
