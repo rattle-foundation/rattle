@@ -4179,6 +4179,25 @@ for old, new, test in (
     CONTROLS.append(("rattle/tests/windows/std/compare.py", old, new, "test_compare", test))
 
 
+# The planted bugs in the shards of these controls.
+CONTROLS += [
+    (CI + "controls.py", "rows[part - 1" + "::parts]", "rows[part::parts]", "test_controls_choice",
+     "test_the_shards_together_are_every_row_and_no_row_twice"),
+    (CI + "controls.py", "if not " + "controls:", "if not controls and only:",
+     "test_controls_choice",
+     "test_a_shard_with_no_row_fails"),
+    (CI + "controls.py", 'environ.pop("CONTROLS' + '_SHARD", "")',
+     'environ.get("CONTROLS_SHARD", "")',
+     "test_controls_choice", "test_the_shard_comes_from_the_environment_and_is_taken_out_of_it"),
+    (CI + "plan.py", "math.ceil(rows / ROWS_PER_PART)", "1", "test_plan",
+     "test_few_rows_are_one_job_and_many_are_several_and_none_is_empty"),
+    (".github/workflows/ci.yml",
+     "part: ${{ fromJSON(needs.plan.outputs.controls_parts || '[1]') }}", "part: [1]",
+     "test_workflow_rules", "test_every_part_of_the_planted_bugs_is_a_job_that_is_told_its_part"),
+    (".github/workflows/ci.yml", '          export CONTROLS_SHARD="$PART/$PARTS"\n', "",
+     "test_workflow_rules", "test_every_part_of_the_planted_bugs_is_a_job_that_is_told_its_part"),
+]
+
 def apply(base, rel, old, new):
     path = base / rel
     text = path.read_text(encoding="utf-8")
@@ -4247,11 +4266,29 @@ def names(test):
     return "+".join(test) if isinstance(test, tuple) else test
 
 
+def arguments(argv, environ):
+    """The command line, with the shard that ci.yml names in CONTROLS_SHARD. It is taken out of the
+    environment: the tests that the rows run start this file too."""
+    shard = environ.pop("CONTROLS_SHARD", "")
+    return argv + [f"--shard={shard}"] if shard else argv
+
+
+def shard_of(rows, shard):
+    """The rows of shard "I/N": every Nth one, so that the slow rows of one module are spread."""
+    part, parts = map(int, shard.split("/"))
+    if not 1 <= part <= parts:
+        raise SystemExit(f"ci-controls: there is no shard {shard}")
+    return rows[part - 1::parts]
+
+
 def main(argv):
     only = [a for a in argv if not a.startswith("--")]  # words: only the rows whose file or module has one
     controls = [c for c in CONTROLS if not only or any(o in c[0] or o in c[3] for o in only)]
-    if not controls:  # a word that picks no row is a typo, not a pass
-        print(f"ci-controls: no control matches {only}: nothing was run", file=sys.stderr)
+    for shard in (a.partition("=")[2] for a in argv if a.startswith("--shard=")):
+        controls = shard_of(controls, shard)
+    if not controls:  # a word that picks no row is a typo, a shard with no row checks nothing
+        print(f"ci-controls: no control matches {only} in this shard: nothing was run",
+              file=sys.stderr)
         return 2
     if "--list" in argv:
         for rel, _, _, module, test in controls:
@@ -4283,4 +4320,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(arguments(sys.argv[1:], os.environ)))

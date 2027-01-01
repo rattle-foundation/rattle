@@ -52,6 +52,7 @@ jobs:
       plan: ${{ steps.plan.outputs.plan }}
       antt_shards: ${{ steps.plan.outputs.antt_shards }}
       stack_parts: ${{ steps.plan.outputs.stack_parts }}
+      controls_parts: ${{ steps.plan.outputs.controls_parts }}
     steps:
       # The planner and the gate come from the base of the change: a change cannot loosen
       # the rule that says what it must pass. The change itself is only read as data.
@@ -182,13 +183,20 @@ jobs:
           python3 -B tools/check.py --ci --group scripts --base HEAD --plan-file "$RUNNER_TEMP/plan.json" --summary "$GITHUB_STEP_SUMMARY"
 
   ci-controls:
-    name: stage 1, planted bugs in the CI tools
+    name: >-
+      stage 1, planted bugs in the CI tools,
+      part ${{ matrix.part }} of ${{ strategy.job-total }}
     needs: plan
     if: ${{ fromJSON(needs.plan.outputs.plan).ci }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # the plan of a base that does not name parts yet: one job
+        part: ${{ fromJSON(needs.plan.outputs.controls_parts || '[1]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -199,8 +207,11 @@ jobs:
       - name: Each planted bug must fail exactly its tests
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
         run: |
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          export CONTROLS_SHARD="$PART/$PARTS"
           python3 -B tools/check.py --ci --group ci-controls --base HEAD --plan-file "$RUNNER_TEMP/plan.json" --summary "$GITHUB_STEP_SUMMARY"
 
   stage1-rust:

@@ -667,6 +667,26 @@ class Rattle(unittest.TestCase):
             self.assertIn(job, P.HEAVY)
 
 
+class ControlsParts(unittest.TestCase):
+    def test_few_rows_are_one_job_and_many_are_several_and_none_is_empty(self):
+        run = {"ci": True}
+        self.assertEqual(P.controls_parts(run, 1), [1])
+        self.assertEqual(P.controls_parts(run, P.ROWS_PER_PART), [1])
+        self.assertEqual(P.controls_parts(run, P.ROWS_PER_PART + 1), [1, 2])
+        self.assertEqual(P.controls_parts(run, 3 * P.ROWS_PER_PART), [1, 2, 3])
+        parts = P.controls_parts(run)
+        self.assertGreater(len(parts), 1)
+        self.assertLessEqual(len(parts), len(P.controls.CONTROLS))
+        self.assertEqual(P.controls_parts({"ci": False}), [1])
+
+    def test_the_plan_writes_the_parts_for_the_workflow(self):
+        out = io.StringIO()
+        made = plan(["tools/ci/plan.py"])
+        P.github_output(made, out)
+        line = next(l for l in out.getvalue().splitlines() if l.startswith("controls_parts="))
+        self.assertEqual(json.loads(line.partition("=")[2]), P.controls_parts(made))
+
+
 class NoGraph(unittest.TestCase):
     def test_a_graph_that_cannot_be_read_makes_no_plan(self):
         with tempfile.TemporaryDirectory() as tmp:

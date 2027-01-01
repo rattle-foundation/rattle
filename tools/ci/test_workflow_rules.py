@@ -325,6 +325,16 @@ class BaseChange(unittest.TestCase):
         self.assertLess(job.index("A run against another base"), job.index("gate.py"))
 
 
+class ControlsParts(unittest.TestCase):
+    def test_every_part_of_the_planted_bugs_is_a_job_that_is_told_its_part(self):
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = text[text.index("\n  ci-controls:\n"):text.index("\n  stage1-rust:\n")]
+        self.assertIn("part: ${{ fromJSON(needs.plan.outputs.controls_parts || '[1]') }}", job)
+        self.assertIn("PARTS: ${{ strategy.job-total }}", job)
+        self.assertIn('export CONTROLS_SHARD="$PART/$PARTS"', job)
+        self.assertIn("controls_parts: ${{ steps.plan.outputs.controls_parts }}", text)
+
+
 class RequiredChecks(unittest.TestCase):
     """A required check must report for every pull request and every merge group, or a change waits for it for ever."""
 

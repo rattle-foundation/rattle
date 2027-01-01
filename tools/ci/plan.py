@@ -20,6 +20,7 @@ Standard library only, so a contributor's machine can run it too.
 """
 import argparse
 import json
+import math
 import re
 import subprocess
 import sys
@@ -29,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import compiler  # noqa: E402
+import controls  # noqa: E402
 import stack_scope  # noqa: E402
 import shards  # noqa: E402
 import unread  # noqa: E402
@@ -36,6 +38,9 @@ import unread  # noqa: E402
 # The antt tests that a pull request runs in its first stage: crates whose tests
 # together take about this long on one runner. The rest wait for stage 2, in shards.
 FAST_SECONDS = 240
+# The rows of controls.py that one job of `ci-controls` takes. A run takes every row. 1,426 rows did
+# not end in the 40 minutes of one runner (1 January 2027); 500 take about 15 minutes at that pace.
+ROWS_PER_PART = 500
 MODELS = ("x86-model", "arm64-model", "ptx-model", "win-model")
 
 # Paths that change nothing a test can see.
@@ -482,6 +487,12 @@ def controls_before(event, base, root=ROOT):
     return None if done.returncode else done.stdout
 
 
+def controls_parts(plan, rows=None):
+    """The matrix of the job `ci-controls`: one job, or as many as keep each near 15 minutes."""
+    rows = len(controls.CONTROLS) if rows is None else rows
+    return list(range(1, max(1, math.ceil(rows / ROWS_PER_PART)) + 1)) if plan["ci"] else [1]
+
+
 def github_output(plan, fh):
     """Lines for $GITHUB_OUTPUT: the plan as one JSON value plus the few matrices a job reads."""
     a = plan["antt"]
@@ -490,6 +501,7 @@ def github_output(plan, fh):
     fh.write("plan=" + json.dumps(small, separators=(",", ":"), sort_keys=True) + "\n")
     fh.write("antt_shards=" + json.dumps(ids) + "\n")
     fh.write("stack_parts=" + json.dumps(plan["stack"]["parts"]) + "\n")
+    fh.write("controls_parts=" + json.dumps(controls_parts(plan)) + "\n")
     fh.write("antt_fast=" + " ".join(a["fast"]) + "\n")
 
 
