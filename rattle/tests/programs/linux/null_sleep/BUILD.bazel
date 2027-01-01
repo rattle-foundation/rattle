@@ -3,9 +3,7 @@
 
 load("//tests:defs.bzl", "program_test")
 
-# The test is of the built program, not of the interpreter's own sleep.
 program_test(
     name = "null_sleep",
-    interpret = False,
     deps = ["//library/std"],
 )

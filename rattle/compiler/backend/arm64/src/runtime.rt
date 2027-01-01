@@ -1787,7 +1787,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(RET);
         }
         CallKind::Nanosleep => {
-            // Linux answers a null time to sleep with EFAULT. It must not reach libc, which reads it.
+            // Linux answers a null time to sleep with EFAULT, and Darwin's nanosleep with EINVAL.
             let fault = b.new_label();
             b.cbz(X0, fault);
             b.emit(stp_pre(FP, LR, SP, -2));
