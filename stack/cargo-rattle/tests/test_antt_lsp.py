@@ -92,6 +92,9 @@ class Transport(unittest.TestCase):
             (proofs / "Lib.antt").write_text("mod proofs")
             self.assertNotEqual(cargo._proof_inputs([base], []), before)
 
+    def test_a_folder_that_is_gone_by_now_has_no_files(self):
+        self.assertEqual(list(cargo._editor_files(Path("there/is/no such folder"))), [])
+
     def test_restored_time_new_and_deleted_input(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
@@ -316,6 +319,19 @@ signal.pause()
             self.assertEqual(self.read(5), {"jsonrpc": "2.0", "id": key, "result": None})
         cached.write_bytes(b"invalid")
         self.assertIn("sha256", str(self.read(5)))
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid(), "needs permissions that hold for this user")
+    def test_a_folder_that_cannot_be_read_is_reported_and_the_server_goes_on(self):
+        self.launch("interface")
+        shut = self.root / "dep/src"
+        self.addCleanup(shut.chmod, 0o755)
+        shut.chmod(0)
+        self.assertIn("Permission denied: '%s'" % shut, self.read(5)["params"]["diagnostics"][0]["message"])
+        shut.chmod(0o755)
+        self.send("textDocument/didSave", {"textDocument": {"uri": self.uri}})
+        self.started()
+        self.proc.terminate()
+        self.ended(143)
 
     def test_worker_lost_mid_frame(self):
         pid = self.launch("theorem")

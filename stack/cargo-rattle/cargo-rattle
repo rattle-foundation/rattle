@@ -19161,7 +19161,11 @@ def _editor_files(base):
         return (name.startswith(".#") or name.endswith("~") or (name.startswith("#") and name.endswith("#"))
                 or (name.startswith(".") and name.endswith((".swp", ".swo", ".swn"))))
 
-    for parent, dirs, files in _walk_all(base):
+    def stop(error):  # not `die`: the server reports it and goes on
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    for parent, dirs, files in os.walk(base, onerror=stop):
         yield parent, dirs, [name for name in files if not temporary(name)]
 
 
