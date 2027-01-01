@@ -3,8 +3,8 @@
 """`status` finds each function of an `impl` under the name that the compiler gives it.
 
 FILES is a package with a header of each kind, and NAMES what the proof of the real compiler named of it (Preview 4 for
-Linux x86-64: `main` and each name in an `impl`). With $RATTLE_COMPILER naming a compiler package with a proof
-kit, the last test proves the package and compares. That takes minutes."""
+Linux x86-64: `main` and each name in an `impl`). MORE is a second one. With $RATTLE_COMPILER naming a compiler package
+with a proof kit, the last two tests prove the packages and compare. That takes minutes."""
 
 import json
 import os
@@ -133,6 +133,29 @@ def check(test, report):
     test.assertTrue(all(f["file"] == "src/names.rt" for f in proved), proved)
 
 
+# Functions with no body, with `final` and with the name `gen`, and what the proof of that compiler named of them.
+MORE = {
+    "src/main.rt": "#![total]\nmod old;\nstruct Held { x: Box<u8> }\nimpl Drop for Held { fn drop(&mut self); }\n"
+                   "trait Tr {\n    fn m(&self) -> u8 ensures { result \u2261 1 };\n"
+                   "    final fn fixed(&self) -> u8 ensures { result \u2261 1 } { 1 }\n}\n"
+                   "impl Tr for Held { fn m(&self) -> u8 { 1 } }\n#[partial] #[unconfined]\nfn main() {}\n",
+    "src/old.rs": "pub struct Old { pub gen: u8 }\nimpl Old { pub fn r#gen(&self) -> u8 { self.r#gen } }\n"
+                  "pub fn r#match() -> u8 { 1 }\npub mod r#gen { pub fn gen() -> u8 { 1 } }\n"
+                  "pub struct Gone(pub Box<u8>);\nimpl Drop for Gone { fn drop(&mut self); }\n",
+}
+MORE_PROVED = {
+    "Tr-fixed": "app::Tr::fixed", "impl-Drop-for-Held-drop": "app::Held::drop", "impl-Tr-for-Held-m": "app::Held::m",
+    "old-gen-gen": "app::old::gen::gen", "old-impl-Drop-for-Gone-drop": "app::old::Gone::drop",
+    "old-impl-Old-gen": "app::old::Old::gen", "old-r#match": "app::old::r#match",
+}
+MORE_NAMES = [*MORE_PROVED, "main"]
+
+
+def check_more(test, report):
+    states = {f["name"]: f["state"] for f in functions_of(report)}
+    test.assertEqual(states, dict(dict.fromkeys(MORE_PROVED.values(), "proved"), **{"app::main": "no-contract"}))
+
+
 # The methods whose name stands in more than one `impl`, each on the line of its header.
 SHARED = {
     "impl-Tr-for-T-3-m": "impl<T: Copy> Tr for [T; 3] {", "impl-Tr-for-a-Plain-m": "impl<'a> Tr for &'a Plain {",
@@ -183,6 +206,35 @@ class ImplNames(ProveBase):
             scan = cargo_rattle._scan_crate(mock.Mock(root=root), root.parent)
             self.assertEqual([f.spelling for f in scan.functions], [name + "-m"], header)
 
+    def test_a_function_is_shown_under_its_type(self):
+        root = self.dir / "src/names.rt"
+        for header, shown, name in (  # NAME is that of `contract-list` of Preview 4
+                ("impl Foo<[for<'a> fn(&'a u8); 4]>", "Foo", "impl-Foo-for-a-fn-a-u8-4"),
+                ("impl Foo<(for<'a> fn(&'a u8), u8)>", "Foo", "impl-Foo-for-a-fn-a-u8-u8"),
+                ("impl<T: Big<{ 1 < 2 }>> Foo<T>", "Foo", "impl-Foo-T"),
+                ("impl<T> Foo<T> where for<'a> T: Of<'a>", "Foo", "impl-Foo-T"),
+                ("impl<F: Fn(u8) -> u8> Fun<F>", "Fun", "impl-Fun-F"),
+                ("impl Tr for for<'a> fn(&'a u8)", "fn", "impl-Tr-for-for-a-fn-a-u8"),
+                ("impl<'a> Tr for &'a mut Plain", "Plain", "impl-Tr-for-a-mut-Plain"),
+                ("impl Tr for Plain as Second", "Plain", "impl-Tr-for-Plain-as-Second"),
+                ("impl Ty<for<'a> fn(&'a u8)> for Plain", "Plain", "impl-Ty-for-a-fn-a-u8-for-Plain"),
+                ("impl logic for Plain", "Plain", "impl-logic-for-Plain"),
+                ("impl logic where u8: Copy", "logic", "impl-logic"),
+                ("impl Tr for logic as Fourth", "logic", "impl-Tr-for-logic-as-Fourth"),
+                ("impl Tr for logic", "logic", "impl-Tr-for-logic"), ("impl Tr for logic<u8>", "logic", "impl-Tr-for-logic-u8"),
+                ("impl Foo<(Foo<u8>, for<'a> fn(&'a u8))>", "Foo", "impl-Foo-Foo-u8-for-a-fn-a-u8"),
+                ("impl Tr for () as Third", "?", "impl-Tr-for-as-Third"),
+                # a shift or a comparison in the length of an array
+                ("impl Tr for [u8; 8 >> 1] where u8: Copy", "u8", "impl-Tr-for-u8-8-1"),
+                ("impl Tr for [u8; (1 < 2) as usize] where u8: Copy", "u8", "impl-Tr-for-u8-1-2-as-usize"),
+                ("impl Ty<[u8; 1 << 2]> for Plain", "Plain", "impl-Ty-u8-1-2-for-Plain"),
+                ("impl<T: Ty<[u8; 1 << 2]>> Ty<T> for Plain", "Plain", "impl-Ty-T-for-Plain"),
+                ("impl<T: Ty<[u8; 8 >> 1]>> Ty<T> for Plain", "Plain", "impl-Ty-T-for-Plain"),
+                ("impl Tr for r#match", "r#match", "impl-Tr-for-r-match"), ("trait r#trait", "r#trait", "r#trait")):
+            root.write_text(impl(header, "m"), encoding="utf-8")
+            scan = cargo_rattle._scan_crate(mock.Mock(root=root), root.parent)
+            self.assertEqual([(f.path[1:], f.spelling) for f in scan.functions], [([shown, "m"], name + "-m")], header)
+
     def test_a_header_that_has_no_body_ends(self):
         root = self.dir / "src/names.rt"
         for text, found in (("trait Short = Long<[u8; 4]>;\nfn f() {}\n", ["f"]), ("fn f() {}\nimpl Foo<[u8; 4]>", ["f"]),
@@ -214,6 +266,80 @@ class ImplNames(ProveBase):
         self.assertEqual(len(set(found)), 36)
         self.assertFalse([f for f in functions_of(self.with_names(["main"])) if f["state"] == "proved"])
 
+    def test_a_function_with_no_body_a_final_one_and_one_called_gen_are_found(self):
+        self.dir = self.work / "more"
+        test_status.write_package(self.dir, CRATES, MORE)
+        check_more(self, self.with_names(MORE_NAMES))
+        for name, shown in MORE_PROVED.items():
+            functions = functions_of(self.with_names(set(MORE_NAMES) - {name}))
+            self.assertEqual([f["name"] for f in functions if f["state"] == "unproved"], [shown])
+
+    def test_what_a_trait_asks_for_is_not_listed(self):
+        root = self.dir / "src/names.rt"
+        for text, found in (
+                ("trait Tr { fn a(&self); final fn b(&self) {} fn drop(&mut self); }", ["Tr-b"]),
+                ("impl Tr for Foo { fn drop(&mut self) total_if { \u22a4 }; fn b(&self) {} }",
+                 ["impl-Tr-for-Foo-drop", "impl-Tr-for-Foo-b"]),
+                ("trait Tr { final const unsafe fn a() {} unsafe final fn b(&self) -> [u8; 4] {} }", ["Tr-a", "Tr-b"]),
+                ("fn drop(); fn a() {}", ["a"]), ("fn a() {} pub final", ["a"]), ("impl Foo { fn a(&self); }", []),
+                ("mod m { impl Tr for Foo { fn drop(&mut self); } fn a() {} }", ["m-impl-Tr-for-Foo-drop", "m-a"])):
+            root.write_text(text, encoding="utf-8")
+            scan = cargo_rattle._scan_crate(mock.Mock(root=root), root.parent)
+            self.assertEqual([f.spelling for f in scan.functions], found, text)
+
+    def test_an_asm_fn_is_listed(self):
+        """`asm` and `safe` are no keywords: a function and a macro may have such a name."""
+        root = self.dir / "src/names.rt"
+        root.write_text("asm fn a(x: u8) -> u8 for \"x86-64-v3\" { specs.a } requires { x \u2261 1 } { x }\nfn b() {}\n",
+                        encoding="utf-8")
+        scan = cargo_rattle._scan_crate(mock.Mock(root=root), root.parent)
+        self.assertEqual([(f.spelling, f.contract) for f in scan.functions], [("a", ["requires"]), ("b", [])])
+        root.write_text("#[total]\npub asm fn a(x: u8) -> u8 ensures { result \u2261 x } for \"x86-64-v3\" { specs.a } { x }\n"
+                        "fn asm() {}\nfn safe() {}\npub unsafe extern \"C\" { safe fn b(); }\n", encoding="utf-8")
+        scan = cargo_rattle._scan_crate(mock.Mock(root=root), root.parent)
+        self.assertEqual([(f.spelling, f.kind, f.contract) for f in scan.functions],
+                         [("a", "fn", ["total", "ensures"]), ("asm", "fn", []), ("safe", "fn", []), ("b", "foreign", [])])
+        for name in ("asm", "safe"):  # what the macro writes may shift the number of the second `impl`
+            root.write_text("impl Foo { fn a() {} }\nimpl Foo { fn b() {} }\n%s! { x }\n" % name, encoding="utf-8")
+            scan = cargo_rattle._scan_crate(mock.Mock(root=root), root.parent)
+            self.assertEqual([len(f.doubts) for f in scan.functions], [1, 1], name)
+            self.assertEqual(scan.macros, 1)
+
+    def test_only_a_rs_file_has_gen_as_a_name(self):
+        """In a `.rt` file `gen` is a keyword, so its name is `r#gen` for the compiler too."""
+        text = "fn r#gen() {}\nfn r#general() {}\nfn r#match() {}\n"
+        rest = ["r#general", "r#match"]
+        for file, found in (("names.rt", ["r#gen"] + rest), ("names.rs", ["gen"] + rest)):
+            root = self.dir / "src" / file
+            root.write_text(text, encoding="utf-8")
+            scan = cargo_rattle._scan_crate(mock.Mock(root=root), root.parent)
+            self.assertEqual([f.spelling for f in scan.functions], found, file)
+
+    def test_gen_in_a_string_of_a_rs_file_stays(self):
+        text = ('impl Num<{ b"r#gen"[0] as usize }> { fn m() {} }\n'
+                'impl Num<{ r#gen() }> { fn m() {} }\n')
+        root = self.dir / "src" / "names.rs"
+        root.write_text(text, encoding="utf-8")
+        scan = cargo_rattle._scan_crate(mock.Mock(root=root), root.parent)
+        self.assertEqual([f.spelling for f in scan.functions], ["impl-Num-b-r-gen-0-as-usize-m", "impl-Num-gen-m"])
+
+    def test_level_in_a_bound_declares_no_level(self):
+        text = ("impl<T, U: Tr<{ choose!(level T) }>> Foo<T, U> { fn m() {} }\n"
+                "impl<T: Tr<{ choose!(level T) }>, level l> Foo<T, l> { fn n() {} }\n")
+        root = self.dir / "src" / "names.rt"
+        root.write_text(text, encoding="utf-8")
+        scan = cargo_rattle._scan_crate(mock.Mock(root=root), root.parent)
+        self.assertEqual([f.spelling for f in scan.functions], ["impl-Foo-T-U-m", "impl-Foo-T-n"])
+
+    def test_two_functions_of_one_name_are_not_proved_when_one_has_no_body(self):
+        two = "impl Drop for Foo {%s fn drop(&mut self); }\n"
+        self.dir = self.work / "two"
+        for other in ("", "\n    #[cfg(not(feature = \"wide\"))]\n   "):
+            main = "#![total]\nstruct Foo { x: u8 }\n" + two % "" + two % other + "fn main() {}\n"
+            test_status.write_package(self.dir, CRATES, {"src/main.rt": main})
+            states = [f["state"] for f in functions_of(self.with_names(["main", "impl-Drop-for-Foo-drop"]))]
+            self.assertEqual(states, ["unproved", "unproved", "proved"], other)
+
 
 @unittest.skipUnless(REAL and POSIX and (Path(REAL) / "prove").is_dir(),
                      "needs $RATTLE_COMPILER, a compiler package for Linux with a proof kit")
@@ -224,15 +350,21 @@ class Real(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
-    def test_the_compiler_gives_these_names(self):
+    def named(self, files, checked):
+        """The names that the proof of FILES gives, once CHECKED has seen what `status` says of it."""
         with tempfile.TemporaryDirectory() as tmp:
-            test_status.write_package(Path(tmp), CRATES, dict(FILES, **{
+            test_status.write_package(Path(tmp), CRATES, dict(files, **{
                 "proofs/Lib.antt": "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n"}))
             self.cargo(tmp, "prove")
-            check(self, json.loads(self.cargo(tmp, "status", "--json")))
+            checked(self, json.loads(self.cargo(tmp, "status", "--json")))
             [listed] = Path(tmp).rglob("app.theorem.cache/Rattle-app-crate-src.oantt")
-            named = cargo_rattle._named_functions(listed.parent.with_suffix(""))
-            self.assertEqual(sorted(n for n in named if "impl-" in n or n == "main"), NAMES)
+            return sorted(cargo_rattle._named_functions(listed.parent.with_suffix("")))
+
+    def test_the_compiler_gives_these_names(self):
+        self.assertEqual([n for n in self.named(FILES, check) if "impl-" in n or n == "main"], NAMES)
+
+    def test_the_compiler_gives_these_names_to_the_others(self):
+        self.assertLessEqual(set(MORE_NAMES), set(self.named(MORE, check_more)))
 
 
 if __name__ == "__main__":

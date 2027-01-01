@@ -10782,20 +10782,45 @@ def _module_file(folder, name, windows):
     return (found[0] if found else None), None
 
 
+def _impl_parts(head):
+    """What an `impl` consists of, for its label and its spelling: (the words of its generics, its parts). A part is
+    (the word before it, its start and its end in HEAD): the trait, the type after `for`, and the name after `as`.
+    What stands in brackets divides nothing, and a clause after the last part is none."""
+    start, generics = 1, []
+    if head[1:2] == ["<"]:
+        depth = inside = 0
+        for k, w in enumerate(head[1:], 1):
+            inside += (w in "([{") - (w in ")]}")  # in `{ 1 < 2 }` and `[u8; 1 << 2]` a `<` opens nothing
+            depth += ((w == "<") - (w == ">")) * (inside == 0)
+            if depth == 0:
+                start, generics = k + 1, head[2:k]
+                break
+    parts, word, end = [], None, len(head)
+    depth = inside = 0
+    for k in range(start, len(head)):
+        w = head[k]
+        inside += (w in "([{") - (w in ")]}")
+        depth += ((w == "<") - (w == ">")) * (inside == 0)
+        if depth == inside == 0:
+            if w == "where" or (w == "logic" and k + 1 < len(head)
+                                and re.fullmatch(r"(?!(?:for|as|where)$)(?:r#)?[A-Za-z_]\w*", head[k + 1])):
+                end = k
+                break
+            if w == "as" or (w == "for" and not parts):  # a second one is of a type: `for for<'a> fn(&'a u8)`
+                parts.append((word, start, k))
+                word, start = w, k + 1
+    return generics, parts + [(word, start, end)]
+
+
 def _impl_label(head):
     """The name that a function of this `impl` or `trait` goes under: the type, or the trait."""
     words = head[1:]
     if head[0] == "impl":
-        if "for" in words:
-            words = words[words.index("for") + 1:]
-        elif words[:1] == ["<"]:  # `impl<T> Type<T>`: skip the generics
-            depth = 0
-            for k, w in enumerate(words):
-                depth += (w == "<") - (w == ">")
-                if depth == 0:
-                    words = words[k + 1:]
-                    break
-    names = [w for w in words if re.fullmatch(r"[A-Za-z_]\w*", w) and w not in ("dyn", "mut", "where")]
+        parts = _impl_parts(head)[1]
+        _, start, end = next((part for part in parts if part[0] == "for"), parts[0])
+        words = head[start:end]
+    names = [w for before, w in zip([""] + words, words) if re.fullmatch(r"(?:r#)?[A-Za-z_]\w*", w)
+             and before != "'" and w not in ("dyn", "mut", "for")]  # nor the lifetime of `&'a Foo`
     return names[0] if names else "?"
 
 
@@ -10808,54 +10833,15 @@ def _impl_spelling(head, source=None):
     of `'x'` is one, and a `/` hides the rest of its line."""
     if head[0] == "trait":
         return _impl_label(head)
-    words = head[1:]
-    levels = set()
-    if words[:1] == ["<"]:
-        depth = braces = 0
-        for k, w in enumerate(words):
-            braces += (w == "{") - (w == "}")  # in `{ 1 < 2 }` a `<` opens nothing
-            depth += ((w == "<") - (w == ">")) * (braces == 0)
-            if depth == 0:
-                gen = words[1:k]
-                gdepth = 0
-                gi = 0
-                while gi < len(gen):
-                    gw = gen[gi]
-                    if gw in ("<", "(", "["):
-                        gdepth += 1
-                    elif gw in (">", ")", "]"):
-                        gdepth = max(0, gdepth - 1)
-                    elif (gdepth == 0 and gw == "level" and gi + 1 < len(gen)
-                          and re.fullmatch(r"(?:r#)?[A-Za-z_]\w*", gen[gi + 1])):
-                        levels.add(gen[gi + 1])
-                        gi += 1
-                    gi += 1
-                words = words[k + 1:]
-                break
-    if words[:1] in (["!"], ["?"]):
-        words = words[1:]
+    generics, parts = _impl_parts(head)
+    levels, inside = set(), 0
+    for word, name in zip(generics, generics[1:]):
+        inside += (word in "([{") - (word in ")]}")
+        if word == "level" and inside == 0:  # not in what a macro is given in a bound
+            levels.add(name)
     source = source or (lambda a, b: " ".join(head[a:b]))
-    start, parts, since = len(head) - len(words), [], 0
-    depth = braces = 0
-    for k, w in enumerate(words):
-        braces += (w == "{") - (w == "}")
-        if braces:
-            continue
-        if w in ("<", "(", "["):
-            depth += 1
-        elif w in (">", ")", "]"):
-            depth = max(0, depth - 1)
-        elif depth == 0:
-            if w == "where":
-                words = words[:k]
-                break
-            if w == "logic" and k + 1 < len(words) and re.fullmatch(r"(?:r#)?[A-Za-z_]\w*", words[k + 1]):
-                words = words[:k]
-                break
-            if w in ("for", "as"):  # what stands between the trait, the type and the name isn't theirs
-                parts += [source(start + since, start + k), w]
-                since = k + 1
-    written = " ".join(parts + [source(start + since, start + len(words))])
+    # what stands between the trait, the type and the name isn't theirs
+    written = " ".join(text for word, a, b in parts for text in (word, source(a, b)) if text)
     if levels:
         kept, arg, is_arg = [], [], False
         for ch in written:
@@ -11066,6 +11052,9 @@ def _scan_crate(crate, root_folder, windows=False):
             end = text.find("\n")  # a `#!` line, which the compiler skips; `#![..]` is an attribute
             end = len(text) if end < 0 else end
             text = " " * end + text[end:]
+        if file.suffix == ".rs" and "r#gen" in text:  # the compiler reads it as `gen` there, but not in a string
+            for name in re.finditer(r"r#gen(?!\w)", _blank(text)):
+                text = text[:name.start()] + "gen  " + text[name.end():]
         files.add(file)
         scan.files = len(files)
         _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_test, trail, doubt)
@@ -11145,6 +11134,9 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
                 fn.has_body = False
                 return j + 1
             if t == "{":
+                if lexemes[j - 1][0].startswith('"'):  # `for "x86-64-v3" {..}`, the machine code of an `asm fn`
+                    j = skip_balanced(j)  # a clause may follow it
+                    continue
                 near = lexemes[max(j - 4, 0):j]
                 words = [x[0] for x in near]
                 kw = None
@@ -11217,8 +11209,10 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
             here = tuple(d for d in (_doubt_of(b) for b in outer) if d)
             cfg_test = any(_cfg_is_test_only(b) for b in outer)
             marks = [m for m in _MARKS if m in names]
-            while i < n and lexemes[i][0] in ("pub", "unsafe", "async", "const", "default", "safe",
-                                             "extern", "("):
+            while i < n and lexemes[i][0] in ("pub", "unsafe", "async", "const", "default", "final",
+                                             "asm", "safe", "extern", "("):
+                if [w for w, _ in lexemes[i + 1:i + 2]] == ["!"]:  # a call of a macro with that name: `safe! {}`
+                    break
                 if lexemes[i][0] == "(":  # `pub(crate)`
                     i = skip_balanced(i)
                     continue
@@ -11259,7 +11253,8 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
                         fn.notes.append("`#[%s]` is not a Rattle attribute and proves nothing"
                                         % " ".join(body))
                 i = header(i + 2, fn)
-                if fn.has_body:
+                # the compiler writes the body of `fn drop(&mut self);` in an `impl`; a trait only asks for a function
+                if fn.has_body or (name == "drop" and trail and trail[-1].startswith("impl-")):
                     scan.functions.append(fn)
                 continue
             if word == "mod" and i + 1 < n:
