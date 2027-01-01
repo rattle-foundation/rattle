@@ -12,7 +12,7 @@
 //! `tests/plural.rs` compares every language named here with the answers of
 //! another implementation of CLDR.
 //!
-//! The rules are those of CLDR 48: Unicode License v3, Copyright © 1991-2025
+//! The rules are those of CLDR 49: Unicode License v3, Copyright © 1991-2025
 //! Unicode, Inc. The license is in
 //! `rattle/library/core/src/third_party/unicode`.
 
@@ -150,7 +150,7 @@ fn category(locale: &str, x: &Number) -> Plural {
     // The form of the first condition that holds; `Other` when none does.
     let pick = |forms: &[(bool, Plural)]| forms.iter().find(|(holds, _)| *holds).map_or(Other, |(_, form)| *form);
     match if locale == "pt-pt" { locale } else { locale.split('-').next().unwrap_or("") } {
-        "ast" | "de" | "en" | "et" | "fi" | "fy" | "gl" | "ia" | "ie" | "io" | "lij" | "nl" | "sc" | "sv" | "sw"
+        "ast" | "de" | "en" | "et" | "fi" | "fy" | "ia" | "ie" | "io" | "lij" | "nl" | "sc" | "sv" | "sw"
         | "ur" | "yi" => pick(&[(exact && x.part(1, 1), One)]),
 
         "af" | "an" | "asa" | "az" | "bal" | "bem" | "bez" | "bg" | "brx" | "ce" | "cgg" | "chr" | "ckb" | "dv"
@@ -161,7 +161,7 @@ fn category(locale: &str, x: &Number) -> Plural {
         | "st" | "syr" | "ta" | "te" | "teo" | "tig" | "tk" | "tn" | "tr" | "ts" | "ug" | "uz" | "ve" | "vo"
         | "vun" | "wae" | "xh" | "xog" => pick(&[(x.is(1, 1), One)]),
 
-        "am" | "as" | "bn" | "doi" | "fa" | "gu" | "hi" | "kn" | "kok" | "pcm" | "zu" => {
+        "am" | "as" | "bn" | "doi" | "fa" | "gu" | "hi" | "kn" | "kok" | "pcm" | "tg" | "vi" | "zu" => {
             pick(&[(x.part(0, 0) || x.is(1, 1), One)])
         }
         "ak" | "bho" | "csw" | "guw" | "ln" | "mg" | "nso" | "pa" | "ti" | "wa" => pick(&[(x.is(0, 1), One)]),
@@ -171,7 +171,7 @@ fn category(locale: &str, x: &Number) -> Plural {
         "tzm" => pick(&[(x.is(0, 1) || x.is(11, 99), One)]),
 
         "fr" | "pt" => pick(&[(x.part(0, 1), One), (x.millions(), Many)]),
-        "ca" | "it" | "lld" | "scn" | "vec" | "pt-pt" => pick(&[(exact && x.part(1, 1), One), (x.millions(), Many)]),
+        "ca" | "gl" | "it" | "lld" | "scn" | "vec" | "pt-pt" => pick(&[(exact && x.part(1, 1), One), (x.millions(), Many)]),
         "es" => pick(&[(x.is(1, 1), One), (x.millions(), Many)]),
 
         "is" => pick(&[(
