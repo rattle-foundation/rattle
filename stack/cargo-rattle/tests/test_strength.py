@@ -1079,6 +1079,17 @@ class Enums(unittest.TestCase):
         self.assertEqual(merge(others, {"Error": ["Other"]}), {"Error": ["Other"], "Kind": ["A"]})
         self.assertEqual(merge(others, {}), {"Kind": ["A"]})
 
+    def test_one_argument_that_no_clause_describes_leaves_the_input_out(self):
+        source = "pub enum E { A, B }\npub fn f(x: Option<E>, n: u8) -> u8 ensures { ⊤ } { 0 }\n"
+        job, root = job_for(source)
+        self.addCleanup(shutil.rmtree, root.parent, True)
+        functions, _ = cargo_rattle._st_functions(source, root)
+        types = cargo_rattle._StTypes({}, [], enums=cargo_rattle._st_enums(source))
+        check = fake_checker(refused=("strength_canary_det", "_det", "_no"))
+        with mock.patch.object(cargo_rattle._Strength, "check_crate", check):
+            [v] = cargo_rattle._st_one_crate(job, "c", functions, types)
+        self.assertEqual(v.verdict, "loose", v.why)
+
 
 class TrialProof(unittest.TestCase):
     def test_a_compiler_that_asks_for_then_typing_gets_it_and_no_other_does(self):
