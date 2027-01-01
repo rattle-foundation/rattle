@@ -60,7 +60,7 @@ impl Arm64Os {
 
 use crate::arm64::{b_rel, bl_rel, movk, movz};
 use crate::buf::*;
-use crate::darwin::{DylibImport, LIBSYSTEM_IMPORTS, LIMIT_IMPORTS};
+use crate::darwin::{ANY_LIBRARY, DylibImport, LIBSYSTEM_IMPORTS, LIMIT_IMPORTS};
 use crate::data::{EncodedData, Interner};
 use crate::linux_runtime::linux_base_imports;
 use crate::macho::{LayoutOffsets, refuse_imports};
@@ -823,7 +823,8 @@ fn emit_program(
                             ));
                         }
                         uses_foreign_dylib = true;
-                        2
+                        // A C function doesn't say which library has it, and it can be one of C's own.
+                        if matches!(crossing.role(), Role::ShimImport) { 2 } else { ANY_LIBRARY }
                     } else {
                         1
                     };
