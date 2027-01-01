@@ -1,0 +1,129 @@
+#![targets("x86_64-linux")]
+
+//! What ends a program, and what C sees of it. The argument names one way, and `check_native.py` has the output and the
+//! status of each. A return from `main` and `process::exit` run C's `exit`, so its streams are flushed and its handlers
+//! run, the last one first. A panic, an abort and a full stack do neither. Standard output has to be a pipe, which C
+//! buffers.
+
+use std::env;
+use std::ffi::{c_char, c_int};
+use std::process;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
+
+unsafe extern "C" {
+    fn puts(text: *const c_char) -> c_int;
+
+    safe fn atexit(handler: extern "C" fn()) -> c_int;
+}
+
+fn say_in_c(text: &[u8]) {
+    unsafe { puts(text.as_ptr() as *const c_char) };
+}
+
+#[thread_local]
+static LOCAL: AtomicU64;
+
+fn local() -> u64 {
+    unsafe { LOCAL.load(Ordering::Relaxed) }
+}
+
+fn set_local(value: u64) {
+    unsafe { LOCAL.store(value, Ordering::Relaxed) }
+}
+
+static STEPS: AtomicU64 = AtomicU64::new(0);
+
+static MEETING: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn first_handler() {
+    say_in_c(b"first handler\0");
+}
+
+/// It uses the allocator, the thread locals and standard output, on the thread that exits.
+extern "C" fn second_handler() {
+    let words = vec![String::from("second"), String::from("handler")];
+    println!("{} {}, local {}", words[0], words[1], local());
+}
+
+#[unconfined]
+extern "C" fn exits_again() {
+    say_in_c(b"exits again\0");
+    process::exit(10)
+}
+
+/// The other thread goes on while the handlers run.
+extern "C" fn waits_for_steps() {
+    let before = STEPS.load(Ordering::Relaxed);
+    while STEPS.load(Ordering::Relaxed) < before + 1000 {
+        thread::yield_now();
+    }
+    say_in_c(b"the other thread goes on\0");
+}
+
+fn work_forever() {
+    loop {
+        let word = String::from("a string on the heap");
+        STEPS.fetch_add(word.len() as u64, Ordering::Relaxed);
+    }
+}
+
+#[unconfined]
+fn exit_together(status: i32) {
+    MEETING.fetch_add(1, Ordering::SeqCst);
+    while MEETING.load(Ordering::SeqCst) < 2 {}
+    process::exit(status)
+}
+
+/// It never ends, so it runs out of room.
+#[inline(never)]
+fn too_deep(depth: u64) -> u64 {
+    let words = [depth; 64];
+    too_deep(depth + 1) + words[(depth % 64) as usize]
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let arguments: Vec<String> = env::args().collect();
+    let way = arguments[1].as_str();
+
+    set_local(2);
+    println!("from Rattle");
+    say_in_c(b"from C\0");
+    atexit(first_handler);
+    atexit(second_handler);
+
+    if way == "exit" {
+        process::exit(8);
+    }
+    if way == "thread" {
+        thread::spawn(|| {
+            set_local(7);
+            process::exit(9)
+        }).join();
+    }
+    if way == "again" {
+        atexit(exits_again);
+        process::exit(3);
+    }
+    if way == "busy" {
+        thread::spawn(work_forever);
+        atexit(waits_for_steps);
+        return 11;
+    }
+    if way == "together" {
+        thread::spawn(|| exit_together(12));
+        exit_together(12);
+    }
+    if way == "panic" {
+        panic!("on purpose");
+    }
+    if way == "abort" {
+        process::abort();
+    }
+    if way == "room" {
+        println!("{}", too_deep(0));
+    }
+    7
+}

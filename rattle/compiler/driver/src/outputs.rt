@@ -30,7 +30,7 @@ use crate::passes::frames::check_frames;
 use crate::passes::markers::{export_markers, refute_assumed};
 use crate::results::{self, build, build_headers, build_items};
 use crate::scope::reals::reveal;
-use crate::{Key, Session};
+use crate::{Key, Session, Target};
 use base::{ItemId, Span};
 use codegen::Unit;
 use object::{Declaration, Object};
@@ -41,12 +41,13 @@ use std::sync::Arc;
 
 pub type Errors = Vec<Diagnostic>;
 
-/// The target that the session builds for: Linux unless `--target x86_64-windows` was given.
+/// What a crate's `#![targets]` line is checked against. The line has names for the two x86-64 targets only. A build
+/// for ARM64 counts as one for `x86_64-linux`, since crates that do build for ARM64 list just that, the compiler's own
+/// among them.
 fn target_of(session: &Session) -> BuildTarget {
-    if session.is_windows {
-        BuildTarget::X64Windows
-    } else {
-        BuildTarget::X64Linux
+    match session.configuration.target {
+        Target::X86_64Linux | Target::Arm64Macos | Target::Arm64Linux => BuildTarget::X64Linux,
+        Target::X86_64Windows => BuildTarget::X64Windows,
     }
 }
 

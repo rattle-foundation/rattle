@@ -51,7 +51,7 @@ struct Stream {
 
 #[partial]
 fn error_of(errno: u16) -> Error {
-    Error::from_raw_os_error(errno as i32)
+    Error::from_linux(errno as i32)
 }
 
 /// UTF-16 for `bytes`, with no zero. A text that is neither UTF-8 nor the three bytes of a lone surrogate, or

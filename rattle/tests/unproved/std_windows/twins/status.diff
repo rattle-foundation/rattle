@@ -1,6 +1,6 @@
 --- process/status.rt
 +++ process/status.windows.rt
-@@ -3,48 +3,31 @@
+@@ -3,55 +3,31 @@
 
 -//! How a child ended, as Linux's `wait` reports it. A Windows twin, `status.windows.rt`, would hold a plain exit code.
 +//! The twin of `status.rt` for `--target x86_64-windows`: how a child ended on Windows is the 32-bit code that it
@@ -37,22 +37,29 @@
 +        ExitStatus(code)
      }
 
+-    /// The word that `wait4` gave `std`: Linux's on every system. `from_wait` is for the word that a program gives.
+-    pub(crate) fn from_linux_wait(word: i32) -> ExitStatus
+-        ensures { result ≡ word }
+-    {
+-        ExitStatus(word)
++    pub(crate) fn from_wait(raw: i32) -> ExitStatus {
++        ExitStatus(raw.cast_unsigned())
+     }
+
 -    pub(crate) fn wait_word(self) -> i32
 -        ensures { result ≡ self }
 -    {
 -        self.0
-+    pub(crate) fn from_wait(raw: i32) -> ExitStatus {
-+        ExitStatus(raw.cast_unsigned())
++    pub(crate) fn wait_word(self) -> i32 {
++        self.0.cast_signed()
      }
 
 -    fn exited(self) -> bool
 -        ensures { result ≡ specs.exit_status.has_exited self }
 -    {
 -        self.0 & 0x7f == 0
-+    pub(crate) fn wait_word(self) -> i32 {
-+        self.0.cast_signed()
-     }
-
+-    }
+-
 -    fn signaled(self) -> bool {
 -        let low = self.0 & 0x7f;
 -        low != 0 && low != 0x7f
@@ -66,7 +73,7 @@
 +    /// True only for the code 0.
 +    pub fn success(&self) -> bool {
          self.0 == 0
-@@ -52,11 +35,6 @@
+@@ -59,11 +35,6 @@
 
 -    /// The code that the child passed to `exit`, if it exited. A child that a signal ended has none.
 -    pub fn code(&self) -> Option<i32>
@@ -82,7 +89,7 @@
 +    pub fn code(&self) -> Option<i32> {
 +        Some(self.0.cast_signed())
      }
-@@ -64,7 +42,3 @@
+@@ -71,7 +42,3 @@
      pub(crate) fn terminating_signal(self) -> Option<i32> {
 -        if self.signaled() {
 -            Some(self.0 & 0x7f)
@@ -91,12 +98,12 @@
 -        }
 +        None
      }
-@@ -72,3 +46,3 @@
+@@ -79,3 +46,3 @@
      pub(crate) fn dumped_core(self) -> bool {
 -        self.signaled() && self.0 & 0x80 != 0
 +        false
      }
-@@ -76,7 +50,3 @@
+@@ -83,7 +50,3 @@
      pub(crate) fn stopping_signal(self) -> Option<i32> {
 -        if self.0 & 0xff == 0x7f {
 -            Some((self.0 >> 8) & 0xff)
@@ -105,17 +112,17 @@
 -        }
 +        None
      }
-@@ -84,3 +54,3 @@
+@@ -91,3 +54,3 @@
      pub(crate) fn did_continue(self) -> bool {
 -        self.0 == 0xffff
 +        false
      }
-@@ -89,3 +59,3 @@
+@@ -96,3 +59,3 @@
  impl Default for ExitStatus {
 -    /// A child that exited with 0.
 +    /// A child that gave 0.
      fn default() -> ExitStatus {
-@@ -95,5 +65,6 @@
+@@ -102,5 +65,6 @@
 
 +/// Rust prints the status inside another one that has the same name.
  impl Debug for ExitStatus {
@@ -123,7 +130,7 @@
 -        f.debug_tuple("ExitStatus").field(&Raw(self.0)).finish()
 +        f.debug_tuple("ExitStatus").field(&Inner(self.0)).finish()
      }
-@@ -102,45 +73,7 @@
+@@ -109,45 +73,7 @@
  #[derive(Drop)]
 -struct Raw(i32);
 +struct Inner(u32);
@@ -172,7 +179,7 @@
 -        _ => "",
 +        f.debug_tuple("ExitStatus").field(&self.0).finish()
      }
-@@ -149,19 +82,9 @@
+@@ -156,19 +82,9 @@
  impl Display for ExitStatus {
 +    /// A code with the highest bit set usually means a crash or another failure of the system, and is easier to look
 +    /// up in hexadecimal.

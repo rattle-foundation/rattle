@@ -1275,6 +1275,7 @@ class TwoBefore(unittest.TestCase):
         self.assertNotIn("specs/Lib.antt", self.said(self.FIB, [("fib", {"name": "returns", "text": "x"}, "src/lib.rt")]))
 
 
+@unittest.skipIf(cargo_rattle.IS_MAC, "`prove` does not run on a Mac: nothing models macOS")
 @unittest.skipUnless(os.environ.get("RATTLE_COMPILER"), "set RATTLE_COMPILER to a compiler package")
 class HiddenGoalReal(unittest.TestCase):
     """The crate of public issue #1076, proved by the real compiler, then changed so that its proof by hand no
@@ -2077,6 +2078,7 @@ class WrittenBounds(unittest.TestCase):
             self.assertIn(line, said)
 
 
+@unittest.skipIf(cargo_rattle.IS_MAC, "`prove` does not run on a Mac: nothing models macOS")
 @unittest.skipUnless(os.environ.get("RATTLE_COMPILER"), "set RATTLE_COMPILER to a compiler package")
 class Pasted(unittest.TestCase):
     """What `prove` prints for a plain loop, pasted and proved by the real compiler: once into the function as

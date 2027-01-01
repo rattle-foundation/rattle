@@ -1,0 +1,69 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Questions about a type handle, asked only of the table that it came from.
+//!
+//! `Types` requires its own handle, and a handle is a plain number that travels through the backend. So each question
+//! first asks the table, as `lower` and `ffi/adapters` do. Every handle here comes from the table that is asked, so
+//! the other answer is never taken. To see a handle's form, use `Types::try_view`.
+
+use base::ItemId;
+use layout::{Concrete, Environment, Error, Layout, Types};
+use mir::Generics;
+
+#[partial]
+pub(crate) fn lay_out(types: &mut Types<'_>, ty: Concrete) -> Result<Layout, Error> {
+    if !types.owns(ty) {
+        return Err(Error::Malformed);
+    }
+    types.layout(ty)
+}
+
+#[partial]
+pub(crate) fn instantiate(
+    types: &mut Types<'_>,
+    generics: &Generics<'_>,
+    arguments: &[Concrete],
+) -> Result<Environment, Error> {
+    if !types.owns_all(arguments) {
+        return Err(Error::Malformed);
+    }
+    types.instantiate(generics, arguments)
+}
+
+#[partial]
+pub(crate) fn argument_count(types: &Types<'_>, witness: Concrete) -> Result<usize, Error> {
+    if !types.owns(witness) {
+        return Err(Error::Malformed);
+    }
+    types.argument_count(witness)
+}
+
+#[partial]
+pub(crate) fn arguments_of(types: &Types<'_>, handle: Concrete) -> Vec<Concrete> {
+    if !types.owns(handle) {
+        return Vec::new();
+    }
+    types.arguments_of(handle)
+}
+
+#[partial]
+pub(crate) fn part(types: &mut Types<'_>, witness: Concrete, index: u32) -> Result<Concrete, Error> {
+    if !types.owns(witness) {
+        return Err(Error::Malformed);
+    }
+    types.part(witness, index)
+}
+
+#[partial]
+pub(crate) fn method(
+    types: &mut Types<'_>,
+    witness: Concrete,
+    trait_id: ItemId,
+    index: u32,
+) -> Result<(ItemId, Vec<Concrete>), Error> {
+    if !types.owns(witness) {
+        return Err(Error::Malformed);
+    }
+    types.method(witness, trait_id, index)
+}

@@ -61,11 +61,11 @@ pub fn addresses_of(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         return Err(unknown());
     }
     if let Err(errno) = start() {
-        return Err(Error::from_raw_os_error(errno as i32));
+        return Err(Error::from_linux(errno as i32));
     }
     let name = match to_wide(host.as_bytes()) {
         Ok(name) => name,
-        Err(errno) => return Err(Error::from_raw_os_error(errno as i32)),
+        Err(errno) => return Err(Error::from_linux(errno as i32)),
     };
     if let Ok(list) = unsafe { ask(name.as_slice(), AI_NUMERICHOST) } {
         unsafe { FreeAddrInfoW(list) };
@@ -79,7 +79,7 @@ pub fn addresses_of(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
                 Uncategorized,
                 "failed to lookup address information: no name server answered"
             )),
-            other => Error::from_raw_os_error(errno_of(other as u32) as i32),
+            other => Error::from_linux(errno_of(other as u32) as i32),
         }),
     };
     let mut found = Vec::new();

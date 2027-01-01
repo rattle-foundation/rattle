@@ -4,7 +4,7 @@ TLS 1.3 ([RFC 9846](https://www.rfc-editor.org/rfc/rfc9846), which obsoletes RFC
 
 ## A first certificate
 
-Read the certificate and the key of a server from PEM text. To make a pair for trying it out (in PowerShell, `openssl` comes with Git: type `& "C:\Program Files\Git\usr\bin\openssl.exe"` in its place), run in the new program's folder: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 30 -keyout privkey.pem -out fullchain.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost`. A program that serves or calls over TLS uses [`https`](../https/README.md) or [`client`](../client/README.md), not this crate by itself. With `cargo rattle` installed, take the source of `tls`, make a program beside it, and add the crate from there:
+Read the certificate and the key of a server from PEM text. To make a pair for trying it out (in PowerShell, `openssl` comes with Git: type `& "C:\Program Files\Git\usr\bin\openssl.exe"` in its place), run in the new program's folder: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 30 -keyout privkey.pem -out fullchain.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost`. A program that serves or calls over TLS uses [`https`](../https/README.md) or [`client`](../client/README.md), not this crate by itself. With `cargo rattle` installed, take the source of `tls`, make a program beside it, and add the crate from there:
 
 ```sh
 git clone https://github.com/rattle-foundation/rattle

@@ -10,16 +10,20 @@ use base::{IdVec, Name};
 use cli::arguments::Arguments;
 use cli::disk::Summed;
 use cli::{disk, paths, steps};
-use driver::Session;
+use driver::{Session, Tests};
 use encoding::stored_checksum;
+use files::{Disk, Files};
 use pool::Pool;
 use std::collections::HashMap;
+use std::io;
 
 type Checksums = IdVec<(), (Name, u64)>;
 
 type Pair = (Checksums, Checksums);
 
-pub type StoredInputs = ((Pair, Pair), (Pair, (IdVec<(), Name>, IdVec<(), Name>)));
+type Names = IdVec<(), Name>;
+
+pub type StoredInputs = (((Pair, bool), Pair), (Pair, ((Names, Names), Names)));
 
 /// A step that is `--untracked` records nothing of its own.
 #[derive(Drop)]
@@ -31,11 +35,16 @@ pub struct Inputs {
     /// The files that were written beside contracts, by their extensions.
     beside: Checksums,
     /// The paths at which a file would make the crate fail to load.
-    missing: IdVec<(), Name>,
+    missing: Names,
+    /// Others, whose names mean `x86_64-linux` though no target reads them. They aren't in `missing`, which has two for
+    /// each module.
+    misnamed: Names,
     /// The absolute path that the step wrote its file at, if it recorded anything.
-    written_at: IdVec<(), Name>,
+    written_at: Names,
     /// This and the next two are by crate.
     options: Checksums,
+    /// The source mode of this crate, even when the verdict also reads ordinary dependencies.
+    kept_tests: bool,
     read_interfaces: Checksums,
     /// What the crate's source gives. Only a theorem has them.
     own_interfaces: Checksums,
@@ -58,8 +67,10 @@ impl Inputs {
             antt_files: Checksums::new(),
             beside: Checksums::new(),
             missing: IdVec::new(),
+            misnamed: IdVec::new(),
             written_at: IdVec::new(),
             options: Checksums::new(),
+            kept_tests: !arguments.is_untracked && arguments.tests == Tests::Kept,
             read_interfaces: Checksums::new(),
             own_interfaces: Checksums::new(),
             by_path: HashMap::new(),
@@ -82,6 +93,9 @@ impl Inputs {
         for module in session.modules().iter().skip(1) {
             for path in &module.rival_paths() {
                 inputs.missing.push(Name::new(path));
+            }
+            for path in &module.wrong_paths(arguments.target) {
+                inputs.misnamed.push(Name::new(path));
             }
         }
         for it in interfaces {
@@ -199,11 +213,12 @@ impl Inputs {
     #[never_panics]
     #[unconfined]
     fn check_copy(&self, proof: &str) -> Result<(), String> {
-        let Some(written_at) = self.written_at.as_slice().first() else {
+        // The current folder may have no path, and only a proof that recorded something needs one.
+        if self.written_at.as_slice().is_empty() {
             return Ok(());
-        };
+        }
         let now_at = disk::absolute(proof)?;
-        let Some((old, new)) = paths::copied_roots(written_at.as_str(), &now_at) else {
+        let Some((old, new)) = self.copied_roots(&now_at) else {
             return Ok(());
         };
 
@@ -233,16 +248,36 @@ impl Inputs {
                 "error: {proof} is out of date, since {copy} can't be read, though others of its files are beside this copy of it"
             ));
         }
-        for path in self.missing.as_slice() {
-            if let Some(copy) = paths::moved(&disk::absolute(path.as_str())?, old, new)
-                && std::fs::metadata(&copy).is_ok_and(|it| it.is_file())
+        for (path, other) in self.others() {
+            if let Some(copy) = paths::moved(&disk::absolute(path)?, old, new)
+                && other.stops_load(&Disk.read(&copy))
             {
-                return Err(format!(
-                    "error: {proof} is out of date, since {copy} is a second file for its module"
-                ));
+                return Err(other.error(proof, &copy));
             }
         }
         Ok(())
+    }
+
+    /// The paths at which a file would make the crate fail to load, and what to know of each.
+    #[never_panics]
+    fn others(&self) -> Vec<(&str, Other)> {
+        // Each module has two (`rival_paths`), and only the second can be its `NAME/mod.rs`.
+        let (mut others, mut folder) = (Vec::new(), None);
+        for path in self.missing.as_slice() {
+            let path = path.as_str();
+            let is_inner = match folder.take() {
+                None => {
+                    folder = path.rsplit_once('.').map(|it| it.0);
+                    false
+                }
+                Some(folder) => path.strip_suffix("/mod.rs") == Some(folder),
+            };
+            others.push((path, if is_inner { Other::Inner } else { Other::Second }));
+        }
+        for path in self.misnamed.as_slice() {
+            others.push((path.as_str(), Other::Misnamed));
+        }
+        others
     }
 
     /// Fails if a file has changed, or if this step has other options for the crate. `proof` is the path
@@ -260,12 +295,9 @@ impl Inputs {
             }
         }
 
-        for path in self.missing.as_slice() {
-            let path = path.as_str();
-            if std::fs::metadata(path).is_ok_and(|it| it.is_file()) {
-                return Err(format!(
-                    "error: {proof} is out of date, since {path} is a second file for its module"
-                ));
+        for (path, other) in self.others() {
+            if other.stops_load(&Disk.read(path)) {
+                return Err(other.error(proof, path));
             }
         }
 
@@ -280,6 +312,49 @@ impl Inputs {
             }
         }
         Ok(())
+    }
+
+    /// The crate that these were recorded for, unless the step was `--untracked`.
+    #[never_panics]
+    pub fn krate(&self) -> Option<&str> {
+        Some(self.options.as_slice().first()?.0.as_str())
+    }
+
+    #[never_panics]
+    pub fn tests(&self) -> Tests {
+        if self.kept_tests { Tests::Kept } else { Tests::Erased }
+    }
+
+    /// The path of the crate's root file, unless the step was `--untracked`.
+    #[never_panics]
+    pub fn root(&self) -> Option<&str> {
+        // `new` adds the crate's modules first, and their root before the others.
+        Some(self.files.as_slice().first()?.0.as_str())
+    }
+
+    /// Where the files of the crate's submodules are, each with no extension. A crate's root file and a file
+    /// that a `#[path]` names have no other names, so they aren't here.
+    #[never_panics]
+    pub fn places(&self) -> Vec<String> {
+        let mut places = Vec::new();
+        // Each module has two (`rival_paths`), and the first is `NAME.rt` or `NAME.rs`.
+        let mut is_first = true;
+        for path in self.missing.as_slice() {
+            let path = path.as_str();
+            if is_first && let Some((place, _)) = path.rsplit_once('.') {
+                places.push(String::from(place));
+            }
+            is_first = !is_first;
+        }
+        places.sort();
+        places.dedup();
+        places
+    }
+
+    /// The old tree and the new one, if the proof that is at the absolute path `now_at` was moved or copied.
+    #[never_panics]
+    pub fn copied_roots<'a>(&'a self, now_at: &'a str) -> Option<(&'a str, &'a str)> {
+        paths::copied_roots(self.written_at.as_slice().first()?.as_str(), now_at)
     }
 
     /// Fails if a theorem read an interface that its dependency's proved source doesn't give.
@@ -306,34 +381,71 @@ impl Inputs {
             antt_files,
             beside,
             missing,
+            misnamed,
             written_at,
             options,
+            kept_tests,
             read_interfaces,
             own_interfaces,
             ..
         } = self;
         let by_crate = (read_interfaces, own_interfaces);
         (
-            ((files, options), by_crate),
-            ((antt_files, beside), (missing, written_at)),
+            (((files, options), kept_tests), by_crate),
+            ((antt_files, beside), ((missing, misnamed), written_at)),
         )
     }
 
     #[never_panics]
     pub fn from_stored(stored: StoredInputs) -> Self {
-        let (((files, options), by_crate), ((antt_files, beside), at)) = stored;
-        let (missing, written_at) = at;
+        let ((((files, options), kept_tests), by_crate), ((antt_files, beside), at)) = stored;
+        let ((missing, misnamed), written_at) = at;
         let (read_interfaces, own_interfaces) = by_crate;
         Inputs {
             files,
             antt_files,
             beside,
             missing,
+            misnamed,
             written_at,
             options,
+            kept_tests,
             read_interfaces,
             own_interfaces,
             by_path: HashMap::new(),
+        }
+    }
+}
+
+/// A file that would make the crate fail to load.
+#[derive(Clone, Copy)]
+enum Other {
+    /// A second one for its module.
+    Second,
+    /// The same, as `NAME/mod.rs`.
+    Inner,
+    Misnamed,
+}
+
+impl Other {
+    /// Whether a load would stop at it, by what a read of its path gives. That is asked as `file_for` in `driver` does: a
+    /// folder counts as not there, and so does a `NAME/mod.rs` that can't be read, but no other file.
+    #[never_panics]
+    fn stops_load(self, read: &io::Result<Vec<u8>>) -> bool {
+        match read {
+            Ok(_) => true,
+            Err(error) => !matches!(self, Other::Inner) && error.kind() != io::ErrorKind::NotFound,
+        }
+    }
+
+    #[never_panics]
+    fn error(self, proof: &str, path: &str) -> String {
+        match self {
+            Other::Misnamed => format!(
+                "error: {proof} is out of date, since {path} is there, and no target reads a file with that name"
+            ),
+            Other::Second | Other::Inner =>
+                format!("error: {proof} is out of date, since {path} is a second file for its module"),
         }
     }
 }

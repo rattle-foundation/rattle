@@ -5,11 +5,9 @@ use crate::fmt::{self, Debug, Formatter};
 use crate::fs::AsPath;
 use crate::io::{self, Error, message};
 use crate::net::socket::{AF_UNIX, RawAddress};
+use crate::os::SOCKET_PATH_BYTES;
 use crate::path::{RefPath, split_at_first};
 use crate::write;
-
-/// This counts the zero at the end.
-const MAX_PATH_BYTES: usize = 108;
 
 #[derive(Clone)]
 pub struct SocketAddr {
@@ -25,7 +23,7 @@ impl SocketAddr {
         if split_at_first(name, 0).is_some() {
             return Err(Error::with_message(message!(InvalidInput, "paths must not contain interior null bytes")));
         }
-        if name.len() >= MAX_PATH_BYTES {
+        if name.len() >= SOCKET_PATH_BYTES {
             return Err(Error::with_message(message!(InvalidInput, "path must be shorter than SUN_LEN")));
         }
         let mut raw = RawAddress::new(AF_UNIX);
@@ -73,7 +71,7 @@ impl SocketAddrExt for SocketAddr {
     #[never_panics]
     fn from_abstract_name<N: AsRef<[u8]>>(name: N) -> io::Result<SocketAddr> {
         let bytes = name.as_ref();
-        if bytes.len() >= MAX_PATH_BYTES {
+        if bytes.len() >= SOCKET_PATH_BYTES {
             let message = message!(InvalidInput, "abstract socket name must be shorter than SUN_LEN");
             return Err(Error::with_message(message));
         }

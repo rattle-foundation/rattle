@@ -1,0 +1,13 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What is the same for every program built for ARM64 macOS.
+
+pub const ARCH: &str = "aarch64";
+pub const FAMILY: &str = "unix";
+pub const OS: &str = "macos";
+pub const DLL_EXTENSION: &str = "dylib";
+pub const DLL_PREFIX: &str = "lib";
+pub const DLL_SUFFIX: &str = ".dylib";
+pub const EXE_EXTENSION: &str = "";
+pub const EXE_SUFFIX: &str = "";

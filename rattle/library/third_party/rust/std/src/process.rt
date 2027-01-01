@@ -18,8 +18,8 @@ use crate::io::shared_stream::OUTPUT;
 use crate::os::linux;
 use core::marker::Model;
 
-/// Empties standard output's buffer, ends every thread at once, and drops nothing.
-/// Linux keeps only the low 8 bits of the code.
+/// Empties standard output's buffer, ends every thread, and drops nothing. Linux keeps only the low 8 bits of the code.
+/// On macOS, and on x86-64 Linux with foreign code, the handlers of C's `atexit` run first, while other threads go on.
 #[partial]
 #[unconfined]
 pub fn exit(code: i32) -> !

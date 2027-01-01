@@ -71,7 +71,7 @@ The others say what a clause sees of it. `has_ghost_fields` is `true`, `false`, 
 ## What isn't in the list
 
 - Closures, methods that an `impl` takes over from its trait unchanged, and functions that a derive makes with no text, such as `clone`. A derive that writes text, as `Debug` does, has `"from_macro": true`.
-- What a `cfg` leaves out, since the list is of one build. `--tests` adds what only the test build has, with `"test_only": true`. `rattle contract-list` takes `--target x86_64-windows`.
+- What a `cfg` leaves out, since the list is of one build. `--tests` adds what only the test build has, with `"test_only": true`. `rattle contract-list` takes `--target x86_64-windows`, `arm64-macos` and `aarch64-linux`, and reads the files of that target.
 - The rest of a type whose text has more than 65,536 bytes. It ends in `..`.
 
 ## Example

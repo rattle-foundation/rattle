@@ -1,0 +1,154 @@
+#![targets("x86_64-linux")]
+
+//! C calls Rattle back on the main thread, on a thread that Rattle started and on one that C started.
+//! Each has its own thread locals, which are dropped when it ends. The first half is `tests/ffi/callbacks`
+//! without its small stacks: the ARM64 backend runs a callback on the stack that C gives it.
+
+use std::thread;
+
+type Callback = extern "C" fn(u64) -> u64;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Point {
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Mixed {
+    weight: f64,
+    count: i32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Pair {
+    low: u64,
+    high: u64,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Large {
+    bytes: [u8; 21],
+}
+
+unsafe extern "C" {
+    safe fn call_here(callback: Callback, argument: u64) -> u64;
+
+    safe fn call_twice_on_new_thread(callback: Callback) -> u64;
+
+    safe fn call_as_this_thread_ends(callback: Callback);
+
+    safe fn add_to_dropped(amount: u64) -> u64;
+
+    safe fn points(add: extern "C" fn(Point, Point) -> Point) -> bool;
+
+    safe fn mixed(scale: extern "C" fn(Mixed, i32) -> Mixed) -> bool;
+
+    safe fn pair_after_seven(after: extern "C" fn(i32, i32, i32, i32, i32, i32, i32, Pair, u64) -> u64) -> bool;
+
+    safe fn large(reversed: extern "C" fn(Large) -> Large) -> bool;
+
+    safe fn nine_floats(ninth: extern "C" fn(f64, f64, f64, f64, f64, f64, f64, f32, f64, i32) -> f64) -> bool;
+}
+
+struct Total(u64);
+
+impl Drop for Total {
+    fn drop(&mut self) {
+        call_here(report, self.0);
+    }
+}
+
+access::thread_local! {
+    #[uses(std::alloc::Global)]
+    static TOTAL: Option<Box<Total>> = None;
+}
+
+extern "C" fn report(amount: u64) -> u64 {
+    add_to_dropped(amount)
+}
+
+/// Adds to this thread's total, and returns that.
+extern "C" fn add(amount: u64) -> u64 {
+    let mut total = match TOTAL.replace(None) {
+        Some(total) => total,
+        None => Box::new(Total(0)),
+    };
+    total.0 += amount;
+
+    let sum = total.0;
+    TOTAL.replace(Some(total));
+    sum
+}
+
+extern "C" fn add_now_and_at_end(amount: u64) -> u64 {
+    call_as_this_thread_ends(add);
+    add(amount)
+}
+
+extern "C" fn descend_through_c(depth: u64) -> u64 {
+    if depth == 0 { 0 } else { call_here(descend_through_c, depth - 1) + 1 }
+}
+
+extern "C" fn add_points(a: Point, b: Point) -> Point {
+    Point { x: a.x + b.x, y: a.y + b.y }
+}
+
+extern "C" fn scale(it: Mixed, by: i32) -> Mixed {
+    Mixed { weight: it.weight * by as f64, count: it.count * by }
+}
+
+extern "C" fn after_seven(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, pair: Pair, last: u64) -> u64 {
+    (a + b + c + d + e + f + g) as u64 + 10 * pair.low + 100 * pair.high + 1000 * last
+}
+
+extern "C" fn reversed(mut it: Large) -> Large {
+    it.bytes.reverse();
+    it
+}
+
+extern "C" fn ninth(_: f64, _: f64, _: f64, _: f64, _: f64, _: f64, _: f64, h: f32, i: f64, times: i32) -> f64 {
+    i * times as f64 + h as f64
+}
+
+fn main() -> u8 {
+    if add(5) != 5 || call_here(add, 2) != 7 || add(0) != 7 {
+        return 1;
+    }
+
+    if thread::spawn(|| add(1) + call_here(add, 9)).join() != 11 || add_to_dropped(0) != 10 {
+        return 2;
+    }
+
+    if call_twice_on_new_thread(add) != 3 || add_to_dropped(0) != 13 {
+        return 3;
+    }
+
+    // C's destructors run after ours, so their calls get new thread locals, which are dropped too.
+    if call_twice_on_new_thread(add_now_and_at_end) != 3 || add_to_dropped(0) != 18 {
+        return 4;
+    }
+    if thread::spawn(|| add_now_and_at_end(4)).join() != 4 {
+        return 5;
+    }
+
+    if call_here(descend_through_c, 200) != 200 || call_twice_on_new_thread(descend_through_c) != 2 {
+        return 6;
+    }
+
+    if !points(add_points) || !mixed(scale) || !pair_after_seven(after_seven) || !large(reversed) || !nine_floats(ninth) {
+        return 7;
+    }
+
+    let before = add_to_dropped(0);
+    for _ in 0..20_000 {
+        if call_twice_on_new_thread(add) != 3 {
+            return 8;
+        }
+    }
+    if add_to_dropped(0) - before >= 60_000 && add(0) == 7 { 42 } else { 9 }
+}

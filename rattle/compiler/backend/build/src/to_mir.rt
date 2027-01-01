@@ -1,0 +1,99 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! O3 for a generator that takes MIR, up to where the code generators of this crate start.
+//!
+//! These are the stages of [`crate::build`], for a program that has other roots than `main`. No theorem covers it.
+
+use crate::optimize::{apply, check_ids, hollow, prune, remove_atomics};
+use crate::passes::{Pass, fold_statics, named_by};
+use crate::signature::crates_suit;
+use crate::units::Units;
+use crate::{Config, Program, exposed, recur, rewrites};
+use base::ItemId;
+use codegen::{BuildError, Unit};
+use mir_optimizer::Outgrown;
+use pool::Pool;
+use profile::Profile;
+use static_loads::fold_loads;
+
+/// Run the target-independent part of O3 for a generator which consumes MIR.
+/// Keep indirect calls on the generic ABI: the ARM64 generator does its own
+/// monomorphization and does not use the x86 runtime's descriptor copies.
+///
+/// `others` are the functions that the generator calls itself. No MIR of `main`'s names them, so they
+/// would go as unused: they stay, with all that they reach.
+pub fn optimized_mir<level l>(
+    program: Program<'_>,
+    mut config: Config,
+    others: &[ItemId],
+    pool: &Pool,
+) -> Result<Option<Vec<Unit>>, BuildError>
+where
+    l >= 1,
+    logic l
+{
+    let mut units = Units::Given(program.crates);
+    for pass in config.passes() {
+        units = run_pass(*pass, units, program, others, pool)?;
+    }
+    let Some(optimizer) = config.optimizer_mut() else {
+        return Ok(None);
+    };
+    optimizer.budget.specializes_pointers = false;
+
+    let original = units.as_slice();
+    if !crates_suit(original, program.main) {
+        return Err(BuildError::NoMain);
+    }
+    let plain = remove_atomics(original, optimizer);
+    let source = plain.as_slice();
+    let (profile, outgrown) = (Profile::none(), Outgrown::none());
+    let runs = rewrites::run(original, source, *optimizer, program, &profile, &outgrown, pool);
+    check_ids(program, &runs)?;
+
+    let mut roots = exposed::ids(&exposed::all(&runs));
+    roots.extend_from_slice(others);
+    let applied = apply(source, &runs, program.limits)?;
+    let recurred = recur::crates(&applied, pool);
+    let folded = fold_loads(&recurred, pool);
+    let hollowed = hollow(folded, program.main, &roots, pool);
+    Ok(Some(prune(&hollowed, program.main, roots, pool)?))
+}
+
+fn run_pass<'a, level l>(
+    pass: Pass,
+    units: Units<'a>,
+    program: Program<'_>,
+    others: &[ItemId],
+    pool: &Pool,
+) -> Result<Units<'a>, BuildError>
+where
+    l >= 1,
+    logic l
+{
+    let given = units.as_slice();
+    let emptied = match pass {
+        Pass::Prune => return pruned(given, program.main, others, pool),
+        Pass::FoldStatics => return Ok(fold_statics(units, program, pool)),
+        Pass::PruneMethods => pruning::hollow(given, program.main, others, pool),
+        Pass::EmptyStatics => {
+            let mut named = named_by(program.assembly);
+            named.extend_from_slice(others);
+            pruning::vacate(given, program.main, &named, program.limits, pool)
+        }
+    };
+    match emptied {
+        Some(emptied) => pruned(&emptied, program.main, others, pool),
+        None => Ok(units),
+    }
+}
+
+fn pruned<'a>(
+    crates: &[Unit],
+    main: ItemId,
+    others: &[ItemId],
+    pool: &Pool,
+) -> Result<Units<'a>, BuildError> {
+    Ok(Units::Changed(prune(crates, main, others.to_vec(), pool)?))
+}

@@ -72,6 +72,8 @@ LLVM libc (https://libc.llvm.org), commit acfb7759cf64
 Apache-2.0 with LLVM's exceptions. See library/std/src/third_party/llvm_libc.
 - error_texts.rt there has the messages of its posix_errors.h, stdc_errors.h, linux_extension_errors.h and
   error_to_string.cpp. The header is that of the first, from which the others' differ only in their titles.
+- error_texts.arm64-macos.rt there is the macOS twin of that file and was made from it. Its messages are not LLVM's: they
+  are what macOS's strerror gives for each number. Apple's Libc has them from BSD's errlist.
 
 
 Followed
@@ -448,6 +450,9 @@ See third_party/rust.
   process.rt above and was made from it, so what this notice says of that holds for it too.
 - Added by the Open Rattle contributors: in library/std/src, fs/links.windows.rt. It is the Windows twin of
   fs/links.rt above and was made from it, so what this notice says of that holds for it too.
+- Added by the Open Rattle contributors: in library/std/src, fs/status.arm64-macos.rt, and in
+  library/third_party/rust/std/src, fs/options.arm64-macos.rt and io/error.arm64-macos.rt. They are the macOS twins of
+  the files of the same names and were made from them, so what this notice says of those holds for them too.
 - Added by the Open Rattle contributors, and close to Rust 1.94.1 (its library/std/src/sys/args/windows.rs,
   function parse_lp_cmd_line): in library/std/src, os/windows/env/parse.rt. It cuts a Windows command line into
   arguments by the rules of the C runtime.

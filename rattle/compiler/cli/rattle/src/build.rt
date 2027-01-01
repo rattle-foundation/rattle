@@ -22,7 +22,7 @@ mod whole;
 use crate::{bodies, config};
 use backend::Generator;
 use base::ItemId;
-use cli::arguments::Arguments;
+use cli::arguments::{Arguments, Level, Target};
 use cli::exports::Export;
 use cli::{disk, messages, steps, stored};
 use crates::Crate;
@@ -83,10 +83,12 @@ fn build_listed<'a>(
     if arguments.debugs_without_frames() {
         disk::note("at this level some code has no unwind tables, so a backtrace may stop early")?;
     }
+    let is_arm64 = matches!(arguments.target, Target::Arm64Macos | Target::Arm64Linux);
+    let level = if is_arm64 { Level::O3 } else { arguments.level() };
     let schedule = Schedule::new(
         arguments.limits,
         arguments.effort(),
-        arguments.level(),
+        level,
         arguments.has_debug_info,
     );
     let mut build = Build::new();
@@ -96,6 +98,15 @@ fn build_listed<'a>(
         build.add_at_once(schedule, listed, pool, started, most_threads)?;
     }
     steps::check_versions(&build.versions)?;
+
+    if is_arm64 {
+        if matches!(arguments.level(), Level::O3) {
+            pool.grow(most_threads, started);
+            pool.set_brief(false);
+        }
+        whole::write_executable(arguments, &build.bodies, &build.positions, pool)?;
+        return note_unproved(arguments, listed);
+    }
 
     match config::of(arguments).generator() {
         Generator::Baseline => link(arguments, joined(&build.own), build, pool)?,

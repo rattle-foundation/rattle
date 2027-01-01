@@ -4,8 +4,8 @@
 
 """check.py STD_SRC [--write]
 
-A hand-written Windows twin (`NAME.windows.rt`) is a copy of its original (`NAME.rt`) with a few lines changed. For each
-pair named in `PAIRS` this checks two things.
+A hand-written Windows twin (`NAME.windows.rt`) or Mac twin (`NAME.arm64-macos.rt`) is a copy of its original (`NAME.rt`)
+with a few lines changed. For each pair named in `PAIRS` this checks two things.
 
 1. The public interface is the same. The interface of a file is its text with every function body cut out: the item
    headers and their contracts (`requires`, `ensures`, `spec`, `always`, `ghost`, `panics_only_if`, ...) stay. The two
@@ -13,7 +13,10 @@ pair named in `PAIRS` this checks two things.
    exactly those.
 2. Every other difference is listed. The unified diff between the original and the twin is kept in `twins/NAME.diff`;
    a change of the original (new lines, a changed contract) or of the twin that is not in that file fails the check, so
-   that whoever changes `env.rt` reads the twin next to it. `--write` writes the files again."""
+   that whoever changes `env.rt` reads the twin next to it. `--write` writes the files again.
+
+And no file `NAME.arm64-macos.rt` may be missing from `PAIRS`, except `env/consts`, which
+`tests/dialect/conditions/targets` compares with rustc."""
 import difflib
 import os
 import re
@@ -21,6 +24,7 @@ import sys
 
 PAIRS = {
     "links": ("fs/links.rt", "fs/links.windows.rt"),
+    "consts": ("env/consts.rt", "env/consts.windows.rt"),
     "env": ("env.rt", "env.windows.rt"),
     "strings": ("env/strings.rt", "env/strings.windows.rt"),
     "lookup": ("net/lookup.rt", "net/lookup.windows.rt"),
@@ -29,6 +33,13 @@ PAIRS = {
     "control": ("fs/control.rt", "fs/control.windows.rt"),
     "process": ("process.rt", "process.windows.rt"),
     "status": ("process/status.rt", "process/status.windows.rt"),
+    "macos-error": ("io/error.rt", "io/error.arm64-macos.rt"),
+    "macos-error-texts": ("third_party/llvm_libc/error_texts.rt", "third_party/llvm_libc/error_texts.arm64-macos.rt"),
+    "macos-metadata": ("fs/status.rt", "fs/status.arm64-macos.rt"),
+    "macos-options": ("fs/options.rt", "fs/options.arm64-macos.rt"),
+    "macos-os": ("os.rt", "os.arm64-macos.rt"),
+    "macos-signal": ("signal.rt", "signal.arm64-macos.rt"),
+    "macos-status": ("process/status.rt", "process/status.arm64-macos.rt"),
 }
 
 # What the interfaces of a pair may differ in: (pair, a line of the original, its line in the twin, the reason).
@@ -53,13 +64,20 @@ INTERFACE_DIFFERENCES = {
         ("pub struct ExitStatus(i32);", "pub struct ExitStatus(u32);", "an exit code has 32 bits and no sign"),
         ("use core::marker::Model;\nimpl Model for ExitStatus {\n    ghost Value = { ℤ };\n    ghost ExitStatus = { λ word. word };\n}", "", "the model is the word of `wait4`, and an exit code isn't one"),
         ("        ensures { result ≡ specs.exit_status.is_success self.now }\n    {\n        ensures { result ≡ specs.exit_status.code self.now }\n    {", "", "`specs.exit_status` reads the bits of that word: `code` is the byte in bits 8 to 15 there, and all 32 bits on Windows"),
-        ("    pub(crate) fn from_wait(raw: i32) -> ExitStatus\n        ensures { result ≡ raw }\n    {\n        ExitStatus(raw)", "    pub(crate) fn from_wait(raw: i32) -> ExitStatus {\n        ExitStatus(raw.cast_unsigned())", "takes the code; no contract without the model"),
-        ("    pub(crate) fn wait_word(self) -> i32\n        ensures { result ≡ self }\n    {\n        self.0", "    pub(crate) fn wait_word(self) -> i32 {\n        self.0.cast_signed()\n    }", "gives the code; no contract without the model"),
-        ("", "    pub(crate) fn from_code(code: u32) -> ExitStatus {\n        ExitStatus(code)", "`child.windows.rt` makes a status from a code"),
+        ("        ensures { result ≡ raw }\n    {\n        ensures { result ≡ self }\n    {", "", "`from_wait` and `wait_word` take and give the code; no contract without the model"),
+        ("    pub(crate) fn from_linux_wait(word: i32) -> ExitStatus\n        ensures { result ≡ word }\n    {", "", "there is no `wait4` on Windows, and `child.windows.rt` uses `from_code`"),
+        ("", "    pub(crate) fn from_code(code: u32) -> ExitStatus", "`child.windows.rt` makes a status from a code"),
         ("    fn exited(self) -> bool\n        ensures { result ≡ specs.exit_status.has_exited self }\n    {\n    fn signaled(self) -> bool\nfn signal_name(signal: i32) -> &'static str", "", "private; a child on Windows always exits, and no signal ends it"),
-        ("        if self.signaled() {\n            Some(self.0 & 0x7f)\n        } else {\n            None\n        }\n        if self.0 & 0xff == 0x7f {\n            Some((self.0 >> 8) & 0xff)\n        } else {\n            None\n        }", "        None\n        None", "no signal ends or stops a child"),
-        ("        self.signaled() && self.0 & 0x80 != 0\n        self.0 == 0xffff", "        false\n        false", "no core dump, and nothing to continue"),
         ("struct Raw(i32);\nimpl Debug for Raw {", "struct Inner(u32);\nimpl Debug for Inner {", "private; Rust prints another name around the number"),
+    ],
+    "consts": [
+        ("pub const FAMILY: &str = \"unix\";", "pub const FAMILY: &str = \"windows\";", "the constants of the target"),
+        ("pub const OS: &str = \"linux\";", "pub const OS: &str = \"windows\";", "the constants of the target"),
+        ("pub const DLL_EXTENSION: &str = \"so\";", "pub const DLL_EXTENSION: &str = \"dll\";", "the constants of the target"),
+        ("pub const DLL_PREFIX: &str = \"lib\";", "pub const DLL_PREFIX: &str = \"\";", "the constants of the target"),
+        ("pub const DLL_SUFFIX: &str = \".so\";", "pub const DLL_SUFFIX: &str = \".dll\";", "the constants of the target"),
+        ("pub const EXE_EXTENSION: &str = \"\";", "pub const EXE_EXTENSION: &str = \"exe\";", "the constants of the target"),
+        ("pub const EXE_SUFFIX: &str = \"\";", "pub const EXE_SUFFIX: &str = \".exe\";", "the constants of the target"),
     ],
     "control": [
         ("use crate::fs::{AsPath, File, Metadata, OpenOptions, Permissions};",
@@ -74,13 +92,6 @@ INTERFACE_DIFFERENCES = {
         ('#[never_panics]\nfn set_of(signals: &[Signal]) -> [u8; 8]\n    ensures value { result ≡ specs.signals.as_bytes (specs.signals.bits signals.now) }\n    ensures allowed { specs.linux.may_start "rt_sigprocmask_block" [ result ] ≡ true }\n{', '', '`set_of` makes the signal mask of Linux and is gone'),
     ],
     "env": [
-        ("    pub const FAMILY: &str = \"unix\";", "    pub const FAMILY: &str = \"windows\";", "the constants of the target"),
-        ("    pub const OS: &str = \"linux\";", "    pub const OS: &str = \"windows\";", "the constants of the target"),
-        ("    pub const DLL_EXTENSION: &str = \"so\";", "    pub const DLL_EXTENSION: &str = \"dll\";", "the constants of the target"),
-        ("    pub const DLL_PREFIX: &str = \"lib\";", "    pub const DLL_PREFIX: &str = \"\";", "the constants of the target"),
-        ("    pub const DLL_SUFFIX: &str = \".so\";", "    pub const DLL_SUFFIX: &str = \".dll\";", "the constants of the target"),
-        ("    pub const EXE_EXTENSION: &str = \"\";", "    pub const EXE_EXTENSION: &str = \"exe\";", "the constants of the target"),
-        ("    pub const EXE_SUFFIX: &str = \"\";", "    pub const EXE_SUFFIX: &str = \".exe\";", "the constants of the target"),
         ("", "use crate::os::windows::env::{environment, inputs};", "the twin reads `inputs::ensure` and compares names"),
         ("fn after_name(mut name: &[u8], mut entry: &'static [u8]) -> Option<&'static [u8]>", "fn after_name(name: &[u8], entry: &'static [u8]) -> Option<&'static [u8]>", "private; the twin does not walk `name` and `entry` away"),
     ],
@@ -117,9 +128,63 @@ INTERFACE_DIFFERENCES = {
          "    ghost remaining = { specs.env.splitting_paths λ it. it.bytes };", "",
          "the clauses say that a colon splits a list of paths, which is false on Windows"),
     ],
+    # The Mac's twins. No proof reads them, since `contracts` and `theorem` take no ARM64 target. A clause that is false for
+    # macOS's numbers is not in them.
+    "macos-os": [
+        ("", "pub(crate) mod darwin;", "the tables of macOS's numbers"),
+        ("pub(crate) const SOCKET_PATH_BYTES: usize = 108;", "pub(crate) const SOCKET_PATH_BYTES: usize = 104;", "macOS's `sockaddr_un`"),
+    ],
+    "macos-error": [
+        ("", "use crate::os::darwin::{darwin_error, named_in_linux};", "an error keeps macOS's number"),
+        ("", "    Linux(i32),\n          | types.io-error-Cause.Linux code ↦ specs.io.error_number (Some code)", "private; an error of Linux that macOS has none for"),
+        ("    ensures { result ≡ specs.io.described answer λ errno. errno.field-0 }\n{", "", "`described`: an `Errno` has Linux's number, and the error macOS's"),
+        ("        ensures { result ≡ specs.io.error_number (Some code) }\n    {", "", "`from_linux`: the same"),
+        ("        ensures { result ≡ errno.field-0 }\n    {", "", "`from_errno`: the same"),
+        ("    ghost from_gives = { λ errno error. error ≡ errno.field-0 };", "", "`From<Errno>`: the same"),
+        ("        ensures { specs.errors.IsKindOf self.now result }\n    {", "", "`kind`: `specs.errors` has the kinds of Linux's numbers"),
+        ("        ensures {\n            (specs.io.error_number result ≡ self.now)\n            ⊎ ((result ≡ None) × ((self.now ≡ 2) ⊎ (self.now ≡ 4)))\n        }\n    {", "", "`raw_os_error`: an error of Linux that macOS has none for gives `None`"),
+        ("        ensures {\n            (specs.io.error_number result ≡ self.now)\n            ⊎ ((result ≡ None) × ((self.now ≡ 2) ⊎ (self.now ≡ 4)))\n        }\n    {", "", "`linux_error`: Linux's number, not the error's own"),
+        ("", "fn kind_here(code: i32) -> ErrorKind", "private; the kind of a number of macOS"),
+    ],
+    "macos-error-texts": [
+        ("pub(crate) const UNKNOWN_ERROR: &str = \"Unknown error\";", "pub(crate) const UNKNOWN_ERROR: &str = \"Unknown error:\";", "as macOS's `strerror` says it"),
+    ],
+    "macos-metadata": [
+        ("", "fn for_program(device: u64) -> u64", "private; macOS's `dev_t`"),
+    ],
+    "macos-options": [
+        ("const O_ASYNC: u32 = 0o20000;\nconst O_DIRECT: u32 = 0o40000;", "use crate::os::darwin::linux_open_flags;", "`linux_open_flags` refuses each flag that Linux lacks, but O_NOFOLLOW_ANY"),
+        ("        requires io {\n            (specs.control.are_valid self.now ≡ true)\n            × specs.fs.IsPath (P-AsPath.text path)\n            × specs.fs.MayOpen File-ghosts.allows this-call.ends io.old\n                (specs.control.IsOpenBy self.now (P-AsPath.text path ++ [ 0 ]))\n        }\n        always io { specs.fs.Follows File-ghosts.allows io.log }\n        ensures io {\n            specs.fs.Opens (λ error. error) this-call.ends io.old io.new\n              (specs.control.IsOpenBy self.now (P-AsPath.text path ++ [ 0 ])) result\n        }", "", "`open`: `specs.control` reads the custom flags as Linux's"),
+        ("        ensures valid { specs.control.are_valid self.now ≡ true → result ≡ None }\n        ensures may_add { result ≡ None → specs.control.may_add self.now.custom ≡ true }\n    {", "", "`refusal`: the same"),
+        ("        requires { specs.control.may_add self.now.custom ≡ true }\n        ensures may_open { specs.fs.may_open result.0 result.1 ≡ true }\n        ensures flags { result.0 ≡ specs.control.flags self.now }\n        ensures mode {\n            result.1 ≡ cond (specs.control.creates self.now || specs.control.needs_mode self.now.custom) self.now.mode 0\n        }\n    {", "", "`for_linux`: the same"),
+    ],
+    "macos-signal": [
+        ("", "use crate::os::darwin::{darwin_signal, linux_signal};", "convert between public Darwin numbers and the Linux numbers used by the runtime"),
+        ("", "        ensures value { result ≡ specs.signals.darwin_number self }\n        ensures range { 1 ≤ result × result ≤ 31 }\n    {",
+         "`number` returns the Darwin number, in the same range as a signal in a Mac wait status"),
+        ("", "    pub fn from_number(number: u32) -> Option<Signal>\n        ensures { (it : _) → (result ≡ Some it) ↔ (specs.signals.darwin_number it ≡ number) }\n    {",
+         "`from_number` accepts the public Darwin number"),
+        ("", "    fn linux_number(self) -> u32", "the private helper keeps the Linux contract for the signal mask"),
+        ("    pub fn from_number(number: u32) -> Option<Signal>", "    fn from_linux_number(number: u32) -> Option<Signal>",
+         "the private helper keeps the Linux contract for signals read from the runtime"),
+        ("const NEW_DESCRIPTOR: u32 = 0xffff_ffff;\nconst SFD_CLOEXEC: u32 = 0x8_0000;", "const EVFILT_SIGNAL: i16 = -6;\nconst EV_ADD: u16 = 1;",
+         "private; macOS has no `signalfd`, and a kqueue takes its place"),
+        ("", "#[derive(Clone, Copy)]\n#[repr(C)]\nstruct Event {\n    ident: usize,\n    filter: i16,\n    flags: u16,\n    filter_flags: u32,\n    data: isize,\n    user_data: usize,\n}",
+         "private; Darwin's `struct kevent`"),
+        ("", "#[system_call = \"kqueue\"]\nunsafe fn raw_kqueue() -> isize;\n#[system_call = \"kevent\"]\nunsafe fn raw_kevent(\n    queue: u32, changes: *const Event, change_count: u32, events: *mut Event, event_count: u32, timeout: *const u8,\n) -> isize;",
+         "private; Darwin's own calls"),
+        ("        always io { specs.io.Own (specs.signals.IsSubscribing signals.now io.old) io.log }\n        ensures io { specs.signals.Subscribes signals.now io.old io.new result }\n    {", "",
+         "`new`: the clauses are about Linux's `signalfd4`"),
+        ("        always io { specs.io.Own (specs.signals.IsWaiting self.now io.old) io.log }\n        ensures io { (it : specs.signals.IsWaiting self.now io.old io.new) × specs.signals.Gives it.last.call result }\n    {", "",
+         "`wait`: the clauses are about a read of Linux's `signalfd_siginfo`"),
+    ],
+    "macos-status": [
+        ("        ensures { result ≡ word }\n    {", "use crate::os::darwin::darwin_wait_word;", "`from_linux_wait` makes macOS's word of it"),
+    ],
 }
-KEYWORD = re.compile(r"^\s*(pub\s+)?(const\s+)?(unsafe\s+)?(extern\s+\"[^\"]*\"\s+)?fn\b")
+KEYWORD = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?(const\s+)?(unsafe\s+)?(extern\s+\"[^\"]*\"\s+)?fn\b")
 
+CLAUSE = re.compile(r"^\s*(requires|ensures|always|panics_only_if|spec|ghost)\b")
 
 def read(path):
     with open(path, encoding="utf-8") as f:
@@ -135,9 +200,16 @@ def interface(text):
         line = lines[i]
         if KEYWORD.match(line):
             # The header runs to the line that opens the body: a `{` that nothing closes on its line.
+            # The braces of a clause over several lines are not the body's.
+            clause = 0
             while True:
                 out.append(lines[i])
-                if lines[i].count("{") > lines[i].count("}"):
+                opened = lines[i].count("{") - lines[i].count("}")
+                if clause or CLAUSE.match(lines[i]):
+                    clause += opened
+                    i += 1
+                    continue
+                if opened > 0:
                     break
                 if lines[i].rstrip().endswith(";"):
                     # A function without a body (`fn drop(&mut self);`): its header ends here.
@@ -160,11 +232,16 @@ def main():
     write = "--write" in sys.argv
     here = os.path.dirname(os.path.abspath(__file__))
     bad = []
+    for folder, _, files in os.walk(std):
+        for file in files:
+            path = os.path.relpath(os.path.join(folder, file), std).replace(os.sep, "/")
+            if path.endswith(".arm64-macos.rt") and path != "env/consts.arm64-macos.rt" and path not in [twin for _, twin in PAIRS.values()]:
+                bad.append(f"{path} isn't in PAIRS")
     for name, (original, twin) in PAIRS.items():
         a, b = read(os.path.join(std, original)), read(os.path.join(std, twin))
         # 1. The interface.
         ia, ib = interface(a), interface(b)
-        allowed = INTERFACE_DIFFERENCES[name]
+        allowed = INTERFACE_DIFFERENCES.get(name, [])
         differ = [l for l in difflib.unified_diff(ia, ib, lineterm="", n=0)
                   if l[:1] in "+-" and l[:3] not in ("+++", "---")]
         expected = []
@@ -177,7 +254,7 @@ def main():
                        f"or lacks allowed ones {missing}")
         # 2. The diff.
         diff = "".join(l.rstrip() + "\n"
-                       for l in difflib.unified_diff(a.split("\n"), b.split("\n"), original, twin, lineterm="", n=1))
+                       for l in difflib.unified_diff(a.splitlines(), b.splitlines(), original, twin, lineterm="", n=1))
         path = os.path.join(here, name + ".diff")
         if write:
             with open(path, "w", encoding="utf-8", newline="\n") as f:

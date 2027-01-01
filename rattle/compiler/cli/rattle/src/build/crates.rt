@@ -3,8 +3,9 @@
 
 //! The crates that the command line lists.
 
-use cli::arguments::{Arguments, has_name, name_and_path, parse_name};
+use cli::arguments::{Arguments, Target, has_name, name_and_path, parse_name};
 use cli::disk;
+use cli::header::{self, Kind};
 use link_versions::Versions;
 use mir_library::Layouts;
 use resolve::Interface;
@@ -26,8 +27,7 @@ pub struct Crate<'a> {
     pub has_checks: bool,
     pub edition: Option<u16>,
     pub variables: Vec<(String, String)>,
-    /// Whether a `.windows.rt` file stands in for its `.rt` file.
-    pub is_windows: bool,
+    pub target: Target,
     pub is_library: bool,
     /// Whether some source depends on it.
     pub is_wanted: bool,
@@ -71,9 +71,18 @@ impl Interfaces {
     /// The caller has to see whether the layouts turn out to be damaged.
     #[never_panics]
     #[unconfined]
-    pub fn open(stem: &str) -> Result<Interfaces, String> {
-        let (of_types, types) = disk::read_interface(&format!("{stem}.rti"))?;
-        let (of_layouts, layouts) = disk::open_layouts(&format!("{stem}.rtc"))?;
+    pub fn open(stem: &str, target: Target) -> Result<Interfaces, String> {
+        let path = format!("{stem}.rti");
+        let file = disk::read(&path)?;
+        let made = header::made_for(&path, &file, Kind::Interface)?;
+        header::check_for_build(&path, made, Kind::Interface, target)?;
+        let (of_types, types) = disk::interface_in(&path, file)?;
+
+        let path = format!("{stem}.rtc");
+        let file = disk::read(&path)?;
+        let made = header::made_for(&path, &file, Kind::CodegenInterface)?;
+        header::check_for_build(&path, made, Kind::CodegenInterface, target)?;
+        let (of_layouts, layouts) = disk::layouts_in(&path, file)?;
         Ok(Interfaces {
             types,
             layouts,
@@ -227,7 +236,7 @@ fn parse_one<'a>(
         has_checks: arguments.has_checks(name),
         edition: arguments.edition_of(name),
         variables: arguments.variables_of(name),
-        is_windows: arguments.is_windows,
+        target: arguments.target,
         is_library: has_name(&arguments.library_crates, name),
         is_wanted: false,
         given: dependencies.clone(),

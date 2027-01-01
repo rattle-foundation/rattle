@@ -1,0 +1,69 @@
+--- fs/options.rt
++++ fs/options.arm64-macos.rt
+@@ -1,2 +1,6 @@
+ // Modified by Anthropic, 2026-12-14
++// Modified by the Open Rattle contributors, 2026.
++
++//! The twin of `options.rt` for `--target arm64-macos`: `custom_flags` takes macOS's flags. No proof reads this file, and
++//! the clauses that are false for macOS's flags are not in it.
+
+@@ -8,2 +12,3 @@
+ use crate::io::{self, Error, Message, message};
++use crate::os::darwin::linux_open_flags;
+ use crate::os::unix::fs::OpenOptionsExt;
+@@ -12,4 +17,2 @@
+ const O_APPEND: u32 = 0o2000;
+-const O_ASYNC: u32 = 0o20000;
+-const O_DIRECT: u32 = 0o40000;
+ const O_TMPFILE: u32 = 0o20000000;
+@@ -27,2 +30,3 @@
+     mode: u32,
++    /// macOS's flags.
+     custom: u32,
+@@ -106,13 +110,2 @@
+         }
+-        requires io {
+-            (specs.control.are_valid self.now ≡ true)
+-            × specs.fs.IsPath (P-AsPath.text path)
+-            × specs.fs.MayOpen File-ghosts.allows this-call.ends io.old
+-                (specs.control.IsOpenBy self.now (P-AsPath.text path ++ [ 0 ]))
+-        }
+-        always io { specs.fs.Follows File-ghosts.allows io.log }
+-        ensures io {
+-            specs.fs.Opens (λ error. error) this-call.ends io.old io.new
+-              (specs.control.IsOpenBy self.now (P-AsPath.text path ++ [ 0 ])) result
+-        }
+     {
+@@ -126,6 +119,3 @@
+
+-    fn refusal(&self) -> Option<&'static Message>
+-        ensures valid { specs.control.are_valid self.now ≡ true → result ≡ None }
+-        ensures may_add { result ≡ None → specs.control.may_add self.now.custom ≡ true }
+-    {
++    fn refusal(&self) -> Option<&'static Message> {
+         let (writes, creates) = (self.write || self.append, self.create || self.create_new);
+@@ -138,4 +128,4 @@
+         }
+-        if has_flag(self.custom, O_ASYNC) || has_flag(self.custom, O_DIRECT) {
+-            return Some(message!(InvalidInput, "asynchronous signals and direct access aren't supported"));
++        if linux_open_flags(self.custom).is_none() {
++            return Some(message!(InvalidInput, "one of the custom flags isn't supported"));
+         }
+@@ -144,10 +134,3 @@
+
+-    fn for_linux(&self) -> (u32, u32)
+-        requires { specs.control.may_add self.now.custom ≡ true }
+-        ensures may_open { specs.fs.may_open result.0 result.1 ≡ true }
+-        ensures flags { result.0 ≡ specs.control.flags self.now }
+-        ensures mode {
+-            result.1 ≡ cond (specs.control.creates self.now || specs.control.needs_mode self.now.custom) self.now.mode 0
+-        }
+-    {
++    fn for_linux(&self) -> (u32, u32) {
+         let (writes, creates) = (self.write || self.append, self.create || self.create_new);
+@@ -155,3 +138,4 @@
+         let others = with_choices(access, self.create_new, self.truncate && !self.create_new, self.append);
+-        flags_and_mode(others, creates, self.mode, self.custom)
++        // `refusal` has seen that each flag has a counterpart.
++        flags_and_mode(others, creates, self.mode, linux_open_flags(self.custom).unwrap_or(0))
+     }

@@ -19,6 +19,7 @@ mod recur;
 mod rewrites;
 mod signature;
 mod steps;
+mod to_mir;
 mod units;
 
 ghost { from Rattle.backend.specs.Build use Builds };
@@ -44,6 +45,7 @@ use specializer::Policy;
 pub use steps::{
     compile_crate, compile_crate_noting, executable_from, rewrite_crate, rewrite_crate_by,
 };
+pub use to_mir::optimized_mir;
 use units::Units;
 
 #[derive(Clone, Copy)]

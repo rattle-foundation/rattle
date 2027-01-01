@@ -54,6 +54,7 @@ import math
 import os
 import posixpath
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -6574,7 +6575,7 @@ _TEST_SLOW_SECONDS = 60  # as `cargo test`: it says that a test is still running
 _TEST_OUTPUT_MOST = 1 << 20  # of one failed test, the last MiB is shown
 # Said before the first test starts, so not "tests ran".
 _TESTS_RUN_NOTE = ("note: this runs tests, and nothing was proved. A test tries the inputs that it names; "
-                   "`cargo rattle prove` proves the contracts for all of them.")
+                   "`cargo rattle prove`%s proves the contracts for all of them.")
 # With --no-run or --list, or where there is none, or none of that name. (Doc tests may still follow.)
 _NO_TEST_RAN_NOTE = "note: no `#[test]` function runs, and nothing was proved."
 _NO_CHECKS_NOTE = ("warning: this compiler makes no run-time checks of index, sum, division and shift, "
@@ -6973,7 +6974,10 @@ def build_tests(job, target):
     # what it names, and taken back after.
     project.crates[plain.name] = _for_tests(project, plain)
     try:
-        _build_tests(job, target, project.crates[plain.name])
+        if job.compiler.system == "macOS":
+            build_tests_mac(job, target)
+        else:
+            _build_tests(job, target, project.crates[plain.name])
     finally:
         project.crates[plain.name] = plain
 
@@ -7020,6 +7024,106 @@ def _build_tests(job, target, crate):
     target.program = link_harness(job, target, io=False)
 
 
+def _mac_libs(job):
+    have = job.libraries()
+    return [lib for lib in _MAC_LIBRARY_ORDER if lib in have]
+
+
+def _mac_step(job, crate, step, extra, sees, output, root):
+    """One step of the Mac compiler for the crate `crate`, which sees the interfaces in `sees`."""
+    command = [str(job.compiler.exe), step, "--library-crates", ",".join(_mac_libs(job)),
+               "--crate-name", crate] + job.target_flags() + extra
+    for rti in sees:
+        command += ["--interface", job.path(rti), "--codegen-interface", job.path(rti.with_suffix(".rtc"))]
+    return job.run(command + ["--output", job.path(output), job.path(root)])
+
+
+def _mac_interface_and_mir(job, name, extra, sees, folder, root, failed):
+    """`name.rti`, `name.rtc` and `name.mir` in `folder`. `failed` is what the command blames."""
+    rti = folder / (name + ".rti")
+    for step, more, output in (("interface", ["--codegen-output", job.path(rti.with_suffix(".rtc"))], rti),
+                               ("mir", [], folder / (name + ".mir"))):
+        status, out, err = _mac_step(job, name, step, extra + more, sees, output, root)
+        job.show_output(out, err)
+        if status != 0:
+            job.fail(failed)
+            sys.exit(FAILED)
+
+
+def _mac_crate(job, name, folder, failed, tests=False):
+    """A crate of the package (or the harness) for a Mac, with the run-time checks that `build` has."""
+    crate = job.project.crates[name]
+    extra = job.project.feature_flags([name]) + ["--lossy-casts", name]
+    if not job.unchecked and job.has_checks:
+        extra += ["--checks", name]
+    if tests:
+        extra += ["--tests"]
+    sees = [folder / (lib + ".rti") for lib in job.visible(crate)]
+    sees += [folder / (dep + ".rti") for dep in job.own_deps(crate)]
+    job.announce([name])
+    _mac_interface_and_mir(job, name, extra, sees, folder, crate.root, failed)
+
+
+def build_tests_mac(job, target):
+    """`build_tests` on a Mac. `rattle build` takes no `--tests`, so this asks for the steps one by one:
+    each crate's interface and MIR, the libraries from their sources, and `arm64-link` for the program.
+    Nothing is kept from one run to the next."""
+    project, crate = job.project, job.project.crates[target.crate.name]  # with the crates of its `test_deps`
+    if job.release:
+        die("`cargo rattle test --release` is not there on a Mac yet: leave out --release. The tests then run with the "
+            "same checks, but without the optimizer; `cargo rattle build --release` builds your programs optimized")
+    folder = job.out / "test" / "mac"
+    folder.mkdir(parents=True, exist_ok=True)
+    guard(project, folder / ".fingerprint")
+    drop_links_in(folder)
+    if not getattr(job, "mac_libraries_built", False):
+        for lib in _mac_libs(job):
+            below = [folder / (other + ".rti") for other in _MAC_LIBRARY_BELOW[lib]]
+            _mac_interface_and_mir(job, lib, [], below, folder, _std_marker(job.compiler.std, lib), project.package)
+        job.mac_libraries_built = True
+    order = crate_order(project, [crate.name])
+    for name in order[:-1]:
+        plain_sources(project.crates[name].package.folder, project.crates[name].folder / "src")
+        _mac_crate(job, name, folder, project.crates[name])
+    _mac_crate(job, crate.name, folder, crate, tests=True)
+    listing = folder / (crate.name + ".tests")
+    sees = [folder / (lib + ".rti") for lib in job.visible(crate)]
+    sees += [folder / (dep + ".rti") for dep in job.own_deps(crate)]
+    status, out, err = _mac_step(job, crate.name, "test-list", ["--tests"] + project.feature_flags([crate.name]),
+                                 sees, listing, crate.root)
+    none = status != 0 and re.search(r"(?m)^error: `%s` has no tests$" % crate.name, err) is not None
+    if not none:
+        job.show_output(out, err)
+        if status != 0:
+            job.fail(crate)
+            sys.exit(FAILED)
+    text = "" if none else listing.read_text(encoding="utf-8", errors="replace")
+    target.tests, target.order = parse_test_list(text), order
+    if not target.tests:
+        if target.kind == "test":
+            _refuse_own_harness(project, target)
+        return
+    target.program = link_harness(job, target, io=False)
+
+
+def _link_harness_mac(job, target, name):
+    """The test program of the harness `name`, from the MIR that `build_tests_mac` left."""
+    folder = job.out / "test" / "mac"
+    _mac_crate(job, name, folder, target.crate)
+    program = folder / name
+    part = folder / (".%s.part" % name)
+    command = [str(job.compiler.exe), "arm64-link", "--unproved", "--library-crates", ",".join(_mac_libs(job)),
+               "--crate-name", name] + job.target_flags() + ["--output", job.path(part)]
+    command += [job.path(folder / (n + ".mir")) for n in _mac_libs(job) + list(target.order) + [name]]
+    status, out, err = job.run(command)
+    job.show_output(out, err)
+    if status != 0 or not part.is_file() or part.stat().st_size == 0:
+        job.fail(target.crate)
+        sys.exit(FAILED)
+    os.replace(part, program)
+    return program
+
+
 def _tree_sum(package, folder):
     h = hashlib.sha256()
     for rel, path in plain_sources(package, folder):
@@ -7055,6 +7159,8 @@ def link_harness(job, target, io):
         source.write_text(text, encoding="utf-8", newline="\n")
     package = Package(name, "0.0.0", folder / (name + "-crate"), "path")
     project.crates[name] = Crate(name, folder / (name + "-crate"), source, "bin", target.order[::-1], package, {})
+    if job.compiler.system == "macOS":
+        return _link_harness_mac(job, target, name)
     if not job.steps([name], "object", placed={tested.name, name}):
         sys.exit(FAILED)
     suffix = ".exe" if job.compiler.windows else ""
@@ -7341,7 +7447,8 @@ def run_package_tests(args):
             % ("optimized" if job.release else "unoptimized", time.monotonic() - job.started), job.quiet)
         some = any(test[2] != "ignored" or opts.ignored or opts.include_ignored
                    for target in targets for test in select_tests(target.tests, opts))
-        print(_TESTS_RUN_NOTE if some and not (args.no_run or opts.list) else _NO_TEST_RAN_NOTE, file=sys.stderr)
+        print(_TESTS_RUN_NOTE % (", not on this system yet," if no_proofs() else "")
+              if some and not (args.no_run or opts.list) else _NO_TEST_RAN_NOTE, file=sys.stderr)
         if job.unchecked and not job.quiet:
             print(UNCHECKED_NOTE, file=sys.stderr)
         failed = []
@@ -7517,6 +7624,49 @@ def cmd_test(args):
 # `rattle_test`'s job, through Bazel), and the compiler is the one that `build` takes.
 
 _DOC_LIBRARIES = ("core", "os", "access", "heap", "global", "alloc", "std")  # the standard library
+# On a Mac the package has the library as sources (`library/NAME/src/lib.rt`), which `rattle build` compiles with
+# each program, and no `std/*.rti`: the Mac compiler builds a whole program and has no separate steps. The crates
+# below each crate of it, as `build.sh` of the package lists them.
+_MAC_LIBRARY_BELOW = {"core": [], "os": ["core"], "global": ["core"], "access": ["core", "os"],
+                      "alloc": ["core", "global"], "heap": ["core", "os", "access", "alloc"],
+                      "std": ["core", "os", "access", "heap", "global", "alloc"]}
+_MAC_LIBRARY_ORDER = ("core", "os", "global", "access", "alloc", "heap", "std")
+
+
+def _std_name():
+    """The folder of the standard library in a compiler package."""
+    return "library" if IS_MAC else "std"
+
+
+def _std_marker(std, lib):
+    """The file that shows that the package has the library crate LIB: its interface, or on a Mac its sources."""
+    return std / lib / "src" / "lib.rt" if IS_MAC else std / (lib + ".rti")
+
+
+def _package_parts():
+    """The two parts of a compiler package that the texts of this script name."""
+    return "`rattle` and `%s/`" % _std_name()
+
+
+def _std_marker_text():
+    return "library/std/src/lib.rt" if IS_MAC else "std/std.rti"
+
+
+def _library_words(std, libs, base):
+    """The words NAME=PATH that give a build the standard library: interfaces, or on a Mac sources with the crates below."""
+    if IS_MAC:
+        return [compiler_word(lib, _std_marker(std, lib), base, _MAC_LIBRARY_BELOW[lib])
+                for lib in _MAC_LIBRARY_ORDER if lib in libs]
+    return [compiler_word(lib, std / (lib + ".rti"), base, []) for lib in libs]
+
+
+def refuse_on_mac(compiler, what, *, library=False):
+    """The Mac compiler builds whole programs only: what needs its steps one by one says so, and does not fail late."""
+    if compiler.system == "macOS":
+        message = "%s is not there on a Mac yet: the compiler for the Mac builds a whole program." % what
+        if library:
+            message += " Use `cargo rattle check` or `watch` to check a library on its own (nothing is proved there)"
+        die(message)
 _DOC_BUILD_SECONDS = 600
 _DOC_RUN_SECONDS = 60
 # A panic aborts a Rattle program with an illegal instruction: the shell says 132 (stack/rattle.sh),
@@ -7916,15 +8066,17 @@ def build_command(compiler, crates, test, example, output, features=None, unchec
     of the `test_deps` of the crate under test, which its examples name too, as Cargo's see dev-dependencies."""
     needs = list(dict.fromkeys(list(crates[test.crate][1]) + list(test_deps)))
     direct = [test.crate] + [d for d in needs if d in crates and d != test.crate]
-    return app_command(compiler, crates, direct, example, output, features=features, unchecked=unchecked)
+    return app_command(compiler, crates, direct, example, output, features=features, unchecked=unchecked, mac=True)
 
 
-def app_command(compiler, crates, direct, example, output, features=None, unchecked=False):
+def app_command(compiler, crates, direct, example, output, features=None, unchecked=False, mac=False):
     """The `rattle build` command line for a program, `example`, that uses the crates `direct`
     of the package (each one's own crates below it are built first). It runs in the current folder."""
+    if IS_MAC and not mac:  # only the doc tests and `bench` have been made to build the way a Mac does
+        die("this is not there on a Mac yet: the compiler for the Mac builds a whole program")
     base = Path.cwd().resolve()
     std = std_folder(compiler)
-    libraries = [lib for lib in _DOC_LIBRARIES if (std / (lib + ".rti")).is_file()]
+    libraries = [lib for lib in _DOC_LIBRARIES if os.path.isfile(_std_marker(std, lib))]
     own = "app"
     while own in crates:  # a library may have any name, and the program's must be another
         own += "_program"
@@ -7937,13 +8089,15 @@ def app_command(compiler, crates, direct, example, output, features=None, unchec
         for crate in order:
             for feat in features.get(crate, ()):
                 command += ["--feature", "%s/%s" % (crate, feat)]
-    command += [compiler_word(lib, std / (lib + ".rti"), base, []) for lib in libraries]
+    command += _library_words(std, libraries, base)
     for crate in order:
         below = [d for d in crates[crate][1] if d in crates]
         command.append(compiler_word(crate, crates[crate][0], base, ["core", "alloc", "std"] + below))
     command.append(compiler_word(own, example, base, ["core", "std"] + direct))
     if IS_WINDOWS:  # as `build` does for a dev build: without these it looks for a Linux std
         command[3:3] = ["--baseline", "--target", compiler_names()[2]]
+    elif IS_MAC:  # no level for a dev build, as `build` on a Mac
+        command[3:3] = ["--target", compiler_names()[2]]
     return command
 
 
@@ -8514,7 +8668,7 @@ def cmd_bench(args):
     for name, file in chosen:
         program = folder / (name + ".bin")
         command = app_command(compiler, crates, list(dict.fromkeys(own + [d for d in needs if d in crates])), file,
-                              program, features=features)
+                              program, features=features, mac=True)
         shown = visible(file.relative_to(package).as_posix())
         try:
             built = _compiled(command, _DocProcesses())
@@ -10160,20 +10314,36 @@ def cmd_uninstall(args):
 # beside `Rattle.json`, which `clean` removes. Nothing here uses a shell.
 
 IS_WINDOWS = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
+
+
+def no_proofs():
+    """Nothing models macOS, so nothing there is proved. Windows proves with its proof kit."""
+    return IS_MAC
+
+
 RELEASES = "https://github.com/rattle-foundation/rattle/releases"
 INSTALL_PAGE = "https://rattlefoundation.org/install/"
 # The name of each package on the release page. A test keeps every message and every page of this folder to it.
 LINUX_PACKAGE = "rattle-x86_64-linux.tar.xz"
 WINDOWS_PACKAGE = "rattle-x86_64-windows.zip"
+MACOS_PACKAGE = "rattle-aarch64-macos.tar.gz"
+MACOS_OLDEST = 15  # the programs that the compiler writes, and the compiler, ask for macOS 15.0 (`minos` in the Mach-O file)
+# What a person runs when macOS has put its quarantine mark on a download that a browser made.
+QUARANTINE_FIX = "xattr -dr com.apple.quarantine %s"
 NOT_PROVED = "note: nothing was proved, so the program comes with no guarantee."
 NOT_CHECKED = "note: nothing was proved: this read the code and checked its types, not its contracts"
 # A package from `new` is plain Rattle. A build with no proof checks each index, sum, division and shift as the
 # program runs, as Rust's debug build does, and a proved build has none of those checks. A newcomer is told once
 # per build, in the one place they read.
-PLAIN_DIALECT_NOTE = ("note: this is plain Rattle: a build with no proof checks each index, sum, division and "
+def _plain_dialect_note():
+    return ("note: this is plain Rattle: a build with no proof checks each index, sum, division and "
                       "shift as the program runs, as Rust's debug build does. To show that none of them can "
-                      "fail, run `cargo rattle prove`; to leave the checks out of a build, add `--unchecked`. "
-                      "No check is added to the standard library's own code.")
+                      "fail, run `cargo rattle prove`%s; to leave the checks out of a build, add `--unchecked`. "
+                      "No check is added to the standard library's own code." % (", not on this system yet" if no_proofs() else ""))
+
+
+PLAIN_DIALECT_NOTE = _plain_dialect_note()
 UNCHECKED_NOTE = ("note: `--unchecked` left the checks of index, sum, division and shift out of plain Rattle: an overflow "
                   "gives a wrong number (it need not wrap), an index past the end reads or writes other memory, and "
                   "`panic!` and `assert!` print no message. Code in the Rust dialect keeps its checks.")
@@ -10301,7 +10471,7 @@ def exit_hint(code, unchecked=False):
     trap (rattle/docs/REFERENCE.md, "A panic aborts"). None for any other end.
     UNCHECKED: the build left the run-time checks out, and then `panic!` prints nothing."""
     names = {-4: "ill", 0xC000001D: "ill", -8: "fpe", 0xC0000094: "fpe", -11: "segv", 0xC0000005: "segv",
-             -7: "segv", -5: "trap", 0x80000003: "trap"}
+             -10 if IS_MAC else -7: "segv", -5: "trap", 0x80000003: "trap"}
     kind = names.get(code if code < 0 else code & 0xFFFFFFFF)
     if kind == "ill":
         return "note: a Rattle program stops with an illegal instruction when it panics" + (
@@ -10316,8 +10486,8 @@ def exit_hint(code, unchecked=False):
     if kind == "fpe":
         return ("note: an integer division or remainder by zero ends the program like this when the checks are "
                 "left out (`--unchecked`, or the standard library's own code, which gets none). A build "
-                "with its checks panics with a message instead; `cargo rattle prove` asks you to show that a "
-                "divisor is not zero")
+                "with its checks panics with a message instead; `cargo rattle prove`%s asks you to show that a "
+                "divisor is not zero" % (", not on this system yet," if no_proofs() else ""))
     if kind == "segv":
         return ("note: the program used memory that is not its own. A build checks each index as the program "
                 "runs, so an index past the end panics with a message; a fault like this comes from "
@@ -10416,6 +10586,8 @@ def compiler_names():
     """(executable, package folder, target) for the system that this runs on."""
     if IS_WINDOWS:
         return "rattle.exe", "rattle-x86_64-windows", "x86_64-windows"
+    if IS_MAC:
+        return "rattle", "rattle-aarch64-macos", "arm64-macos"
     return "rattle", "rattle-x86_64-linux", "x86_64-linux"
 
 
@@ -10432,9 +10604,18 @@ class Compiler:
     def windows(self):
         return self.target == "x86_64-windows"
 
+    @property
+    def foreign(self):
+        """A package that is not for Linux: its compiler is told the target, and its library is the whole of it."""
+        return self.target != "x86_64-linux"
+
+    @property
+    def system(self):
+        return {"x86_64-windows": "Windows", "arm64-macos": "macOS"}.get(self.target, "Linux")
+
     def libraries(self):
         """The standard library's crates that this package has, in the order of the package."""
-        return [lib for lib in _DOC_LIBRARIES if (self.std / (lib + ".rti")).is_file()]
+        return [lib for lib in _DOC_LIBRARIES if os.path.isfile(_std_marker(self.std, lib))]
 
     def identity(self, project=None):
         """What makes a build out of date when it changes: the compiler and its library. What they are (the
@@ -10450,6 +10631,11 @@ class Compiler:
                 parts.append(str(file))
         parts.append("version %s" % facts["version"])
         parts.append("sha256 %s %s" % (facts["exe"], facts["std"]))
+        if self.system == "macOS":
+            # The Mac compiler reads library sources, including modules below each lib.rt.
+            sources = hashlib.sha256()
+            _digest_sources(sources, self.std, self.std)
+            parts.append("library " + sources.hexdigest())
         return "\n".join(parts)
 
 
@@ -10472,9 +10658,10 @@ _compiler_facts_memory = {}
 
 
 def _std_files(std):
-    """The files of the compiler's folder STD, in the order of their names."""
+    """The files of the compiler's folder STD, in the order of their names. A Mac package has its library as a tree
+    of sources there, so on a Mac they are all the files below it."""
     try:
-        return sorted(path for path in std.iterdir() if path.is_file())
+        return sorted(path for path in (std.rglob("*") if IS_MAC else std.iterdir()) if path.is_file())
     except OSError:
         return []
 
@@ -10488,10 +10675,10 @@ def _facts_keys(exe, std):
         try:
             key = _stat_key(os.stat(file))
         except OSError:
-            keys.append([file.name, None])
+            keys.append([str(file), None])
             old = False
             continue
-        keys.append([file.name, list(key)])
+        keys.append([str(file), list(key)])
         if key[3] == 0 or max(key[1:3]) >= time.time_ns() - _COMPILER_FACTS_AGE_NS:
             old = False
     return keys, old
@@ -10508,7 +10695,7 @@ def _std_sum(std):
             digest = _hash_file(file)
         except OSError:
             digest = "unreadable"
-        h.update(("%s\0%s\n" % (file.name, digest)).encode("utf-8", "surrogateescape"))
+        h.update(("%s\0%s\n" % (file.relative_to(std).as_posix(), digest)).encode("utf-8", "surrogateescape"))
     return h.hexdigest()
 
 
@@ -10580,14 +10767,14 @@ def _compiler_facts(exe, std, project=None):
 
 def std_folder(folder):
     """The folder of the standard library for the compiler in `folder`: `std/` beside it, or $RATTLE_STD."""
-    return Path(os.environ.get("RATTLE_STD") or (Path(folder) / "std"))
+    return Path(os.environ.get("RATTLE_STD") or (Path(folder) / _std_name()))
 
 
 def _compiler_in(folder):
     """The Compiler that `folder` holds, or None."""
     exe, std = Path(folder) / compiler_names()[0], std_folder(folder)
     # Not `Path.is_file()`, for the reason written in `_compiler_exe`.
-    if os.path.isfile(exe) and os.path.isfile(std / "std.rti"):
+    if os.path.isfile(exe) and os.path.isfile(_std_marker(std, "std")):
         return Compiler(exe, std)
     return None
 
@@ -10599,18 +10786,19 @@ def _named_problem(folder):
     $RATTLE_STD, and it refuses a `rattle` that is not executable, which a build reports itself.
     """
     name, elsewhere = compiler_names()[0], os.environ.get("RATTLE_STD")
-    exe, std = folder / name, Path(elsewhere or folder / "std")
-    no_exe, no_std = not os.path.isfile(exe), not os.path.isfile(std / "std.rti")
+    exe, std = folder / name, Path(elsewhere or folder / _std_name())
+    marker = _std_marker(std, "std")
+    no_exe, no_std = not os.path.isfile(exe), not os.path.isfile(marker)
     # A folder before the part in it, which may itself be a link into a folder that refuses.
-    for path in ((folder, exe) if no_exe else ()) + ((std, std / "std.rti") if no_std else ()):
+    for path in ((folder, exe) if no_exe else ()) + ((std, marker) if no_std else ()):
         why = _unreachable(path, inside=())
         if why is not None:
             return why
     if elsewhere and not no_exe:
-        return "$RATTLE_STD names %s, which has no `std.rti`" % visible(elsewhere)
+        return "$RATTLE_STD names %s, which has no `%s`" % (visible(elsewhere), marker.relative_to(std).as_posix())
     if no_exe and no_std and not elsewhere:
-        return "it has no `%s` and no `std/std.rti`" % name
-    return "it has no `%s`" % (name if no_exe else "std/std.rti")
+        return "it has no `%s` and no `%s`" % (name, _std_marker_text())
+    return "it has no `%s`" % (name if no_exe else _std_marker_text())
 
 
 def _named_compiler(text, where):
@@ -10710,9 +10898,11 @@ def find_c_compiler():
 
 
 # The help of `--compiler`: where `locate_compiler` looks, in its order.
-COMPILER_HELP = ("the folder of a compiler package (`rattle` and `std/`), or its `rattle` (default: +NAME, "
-                 "$RATTLE_COMPILER, rattle-toolchain.toml, the default toolchain, the package that this script is "
-                 "in, the `rattle` on PATH, then a package beside this script, in ~/.rattle, ~/Downloads or ~)")
+def compiler_help():
+    """The help of --compiler. It names the folders of this system's package."""
+    return ("the folder of a compiler package (" + _package_parts() + "), or its `rattle` (default: +NAME, "
+            "$RATTLE_COMPILER, rattle-toolchain.toml, the default toolchain, the package that this "
+            "script is in, the `rattle` on PATH, then a package beside this script, in ~/.rattle, ~/Downloads or ~)")
 
 
 def refuse_two_compilers(option):
@@ -10772,9 +10962,9 @@ def get_a_compiler():
     """What to do where no compiler is found."""
     return ("install it with the one line on %s, or download %s from %s, unpack it, "
             "and name its folder with --compiler or $RATTLE_COMPILER (or leave it in ~/Downloads or ~/.rattle)%s"
-            % (INSTALL_PAGE, WINDOWS_PACKAGE if IS_WINDOWS else LINUX_PACKAGE, RELEASES,
-               "" if sys.platform in ("linux", "win32") else
-               "; there is none for this system yet, only for Linux and Windows on x86-64"))
+            % (INSTALL_PAGE, WINDOWS_PACKAGE if IS_WINDOWS else MACOS_PACKAGE if IS_MAC else LINUX_PACKAGE, RELEASES,
+               "" if sys.platform in ("linux", "win32", "darwin") else
+               "; there is none for this system yet, only for Linux and Windows on x86-64 and macOS on Apple silicon"))
 
 
 # --- the project -----------------------------------------------------------
@@ -11937,6 +12127,25 @@ def plain_sources(package, folder):
     return sorted(found)
 
 
+def _digest_sources(h, package, folder):
+    """Include each source's relative name, location and contents in the build key."""
+    whole, told = Path(package).resolve(), {"."}
+    for rel, path in plain_sources(package, folder):
+        # Where it and each folder on its path really are, too: a folder with two paths has its files in the
+        # hash at one of them only, and the other says no more than which folder it is.
+        new, at = [], Path(rel)
+        while at.as_posix() not in told:  # (each folder once, or a deep one takes the square of its depth)
+            told.add(at.as_posix())
+            new.append(at)
+            at = at.parent
+        h.update(b"%d\0" % len(new))
+        for at in new:
+            place = (folder / at).resolve().relative_to(whole)
+            for name in (at, place):
+                h.update(name.as_posix().encode("utf-8", "surrogateescape") + b"\0")
+        h.update(b"folder" if path.is_dir() else sha256_file(path).encode("ascii"))
+
+
 def source_digest(project, order):
     """One hash of the sources of these crates: every file below each crate's `src/`. Each build asks for it
     before the compiler starts, so it is also where a source that `plain_sources` refuses stops one."""
@@ -11944,21 +12153,7 @@ def source_digest(project, order):
     for name in order:
         crate = project.crates[name]
         h.update(("crate %s %s\n" % (name, crate.kind)).encode("utf-8"))
-        whole, told = Path(crate.package.folder).resolve(), {"."}
-        for rel, path in plain_sources(crate.package.folder, crate.folder / "src"):
-            # Where it and each folder on its path really are, too: a folder with two paths has its files in the
-            # hash at one of them only, and the other says no more than which folder it is.
-            new, at = [], Path(rel)
-            while at.as_posix() not in told:  # (each folder once, or a deep one takes the square of its depth)
-                told.add(at.as_posix())
-                new.append(at)
-                at = at.parent
-            h.update(b"%d\0" % len(new))
-            for at in new:
-                place = (crate.folder / "src" / at).resolve().relative_to(whole)
-                for name in (at, place):
-                    h.update(name.as_posix().encode("utf-8", "surrogateescape") + b"\0")
-            h.update(b"folder" if path.is_dir() else sha256_file(path).encode("ascii"))
+        _digest_sources(h, crate.package.folder, crate.folder / "src")
     return h.hexdigest()
 
 
@@ -12113,7 +12308,7 @@ class Build:
         guard(self.project, self.out / ".fingerprint")  # the folders that a build writes in, each part of the path
         if mode != "check":  # a check gives the compiler no such word; a build says now what it could not take
             for lib in self.libraries():
-                compiler_word(lib, self.compiler.std / (lib + ".rti"), self.project.folder, [])
+                compiler_word(lib, _std_marker(self.compiler.std, lib), self.project.folder, [])
             for crate in self.project.crates.values():
                 compiler_word(crate.name, self.path(crate.root), self.project.folder, [])
         self.started = time.monotonic()
@@ -12139,7 +12334,7 @@ class Build:
         return self.compiler.libraries()
 
     def target_flags(self):
-        return ["--target", self.compiler.target] if self.compiler.windows else []
+        return ["--target", self.compiler.target] if self.compiler.foreign else []
 
     def visible(self, crate):
         """The standard library crates that `crate` may name: its `deps` that are the library's
@@ -12300,24 +12495,7 @@ class Build:
             return final
         self.out.mkdir(parents=True, exist_ok=True)
         part = self.out / (".%s.part%s" % (crate.name, suffix))
-        libraries = self.libraries()
-        command = [str(self.compiler.exe), "build", "--unproved"]
-        if self.unchecked:
-            command.append("--unchecked")
-        if self.compiler.windows:
-            command += ["-O3" if self.release else "--baseline"] + self.target_flags()
-        elif self.release:
-            command += ["-O3"]
-        if getattr(self.args, "jobs", None):
-            command += ["--threads", str(self.args.jobs)]
-        command += ["--crate-name", crate.name, "--output", self.path(part),
-                    "--library-crates", ",".join(libraries)]
-        command += self.project.feature_flags(order)
-        command += [compiler_word(lib, self.compiler.std / (lib + ".rti"), self.project.folder, []) for lib in libraries]
-        for name in order:
-            member = self.project.crates[name]
-            command.append(compiler_word(name, self.path(member.root), self.project.folder,
-                                         self.visible(member) + self.own_deps(member)))
+        command = self.program_command(crate.name, order, part)
         self.announce(order)
         self.unchanged(order)  # notes a source that was saved before the compiler reads it
         foreign = self.known_foreign(crate, key)
@@ -12390,9 +12568,9 @@ class Build:
     def image_compiler(self, name, function):
         """The C compiler for the image of the program `name`, which calls `function`, or None."""
         asked = "the program calls foreign code through `%s`" % function
-        if self.compiler.windows:
-            print("error: %s, so it needs an image, and `cargo rattle` makes none for Windows yet"
-                  % asked, file=sys.stderr)
+        if self.compiler.foreign:
+            print("error: %s, so it needs an image, and `cargo rattle` makes none for %s yet"
+                  % (asked, self.compiler.system), file=sys.stderr)
             return None
         cc = find_c_compiler()
         if cc is None:
@@ -12434,6 +12612,72 @@ class Build:
                 if file.exists():
                     file.unlink()
         return ok
+
+    def program_command(self, root, order, output):
+        """Build ROOT from the sources in ORDER, with the target and options of this job."""
+        libraries = self.libraries()
+        command = [str(self.compiler.exe), "build", "--unproved"]
+        if self.unchecked:
+            command.append("--unchecked")
+        if self.compiler.windows:
+            command += ["-O3" if self.release else "--baseline"] + self.target_flags()
+        elif self.compiler.foreign:
+            # a Mac: as `build.sh` of its package does, no level for a dev build
+            command += (["-O3", "--whole-program"] if self.release else []) + self.target_flags()
+        elif self.release:
+            command += ["-O3"]
+        if getattr(self.args, "jobs", None):
+            command += ["--threads", str(self.args.jobs)]
+        command += ["--crate-name", root, "--output", self.path(output),
+                    "--library-crates", ",".join(libraries)]
+        command += self.project.feature_flags(order)
+        command += _library_words(self.compiler.std, libraries, self.project.folder)
+        for name in order:
+            member = self.project.crates[name]
+            command.append(compiler_word(name, self.path(member.root), self.project.folder,
+                                         self.visible(member) + self.own_deps(member)))
+        return command
+
+    def steps_on_mac(self, order, upto):
+        """The Mac compiler reads a whole program at once. Build the selected programs, then check
+        any libraries they did not reach by giving them a temporary program that calls nothing."""
+        if upto == "object":
+            refuse_on_mac(self.compiler, "a shared object of a library (`--shared`)", library=True)
+        if upto == "interface":
+            refuse_on_mac(self.compiler, "`cargo rattle contracts`")
+        programs = [name for name in order if self.project.crates[name].kind == "bin"]
+        covered = set(crate_order(self.project, programs))
+        libraries = crate_order(self.project, [name for name in order if name not in covered])
+        # Ordinary builds check each source tree when making the cache key. The temporary
+        # program has no key. Check the same paths, including shared dependencies, before use.
+        for name in libraries:
+            crate = self.project.crates[name]
+            plain_sources(crate.package.folder, crate.folder / "src")
+        self.out.mkdir(parents=True, exist_ok=True)
+        for name in programs:
+            if self.build_program(self.project.crates[name]) is None:
+                return False
+        return not libraries or self.check_mac_libraries(libraries)
+
+    def check_mac_libraries(self, order):
+        """Check even unused functions. Never run the result or save a fingerprint for it."""
+        root = "rattle_check"
+        while root in self.project.crates:
+            root += "_"
+        self.announce(order)
+        with tempfile.TemporaryDirectory(dir=self.out, prefix=".library-") as folder:
+            source, output = Path(folder) / "main.rt", Path(folder) / "program"
+            source.write_text("fn main() {}\n", encoding="utf-8", newline="\n")
+            command = self.program_command(root, order, output)
+            needs = [lib for lib in _usual_std("bin") if lib in self.libraries()] + order
+            command.append(compiler_word(root, self.path(source), self.project.folder, needs))
+            if not self.compile(command):
+                # A single build can check several libraries. Name the package in that case.
+                self.fail(self.project.crates[order[0]] if len(order) == 1 else self.project.package)
+                return False
+            if output.is_symlink() or not output.is_file() or output.stat().st_size == 0:
+                die("the Mac compiler made no program while checking the libraries")
+            return True
 
     @_in_turn
     def build_shared(self, crate, order):
@@ -12523,6 +12767,8 @@ class Build:
         """Run `interface`, `bodies` and (for `upto` == "object") `object` for each crate, or for
         `upto` == "interface" only that one. True when all succeeded. For `test`, the crate `tested` keeps
         its tests, and the crates of `placed` have their files in `tests_folder`."""
+        if self.compiler.system == "macOS":
+            return self.steps_on_mac(order, upto)
         self.out.mkdir(parents=True, exist_ok=True)
         libs = self.libraries()
         std = self.compiler.std
@@ -12610,7 +12856,8 @@ class Build:
                 continue
             deps = self.own_deps(crate)
             file = self.out / (name + ".lints")
-            key = self.key([name] + deps, ["lint"])
+            # the target's flags are in the key, since they choose the files and the `cfg` that the warnings are about
+            key = self.key([name] + deps, ["lint"] + self.target_flags())
             kept = read_regular(file, _LINTS_MOST) if self.is_fresh(file.name, key, [file]) else None
             denied = False
             if kept is not None:
@@ -12930,8 +13177,9 @@ def _module_file(folder, name, windows):
             continue
         if place.name in names and not place.is_symlink() and place.is_file():
             found.append(place)
-    twin = folder / (name + ".windows.rt")  # for Windows the compiler takes it in place of NAME.rt
-    if windows and twin.is_file() and not twin.is_symlink() and all(f == folder / (name + ".rt") for f in found):
+    word = "windows" if windows else "arm64-macos" if IS_MAC else ""
+    twin = folder / (name + "." + word + ".rt")  # for Windows or a Mac the compiler takes it in place of NAME.rt
+    if word and twin.is_file() and not twin.is_symlink() and all(f == folder / (name + ".rt") for f in found):
         found = [twin]
     if len(found) > 1:
         return None, "has two files, which the compiler refuses, so none is read: %s" % (" and ".join(
@@ -14296,7 +14544,9 @@ def status_report(project, target, everything=False, compiler=None):
         # the logic's axioms that a crate below this one accepts (its own, or a dependency's): a verdict
         # that took them in is "proved up to" them, never plain `proved`
         logic_axioms = sorted({ax for b in below for ax in _crate_axioms(crates[b])})
-        if blocked(name):
+        if IS_MAC:  # `prove` refuses here, so no reason may send the reader to it
+            state, why = "unproved", "not proved here: proofs need Linux (nothing models macOS)"
+        elif blocked(name):
             state, why = "unproved", blocked(name)
         elif name in covered:
             why = "covered by the verdict of %s" % ", ".join("`%s`" % p for p in sorted(covered[name]))
@@ -14489,7 +14739,7 @@ def status_text(report):
         out.append("this list of what is assumed may be too short: %d place%s in the source (a macro that holds `extern`, "
                    "or code that was not read; `--all` shows those of dependencies)"
                    % (report["assumptions_may_lack"], "" if report["assumptions_may_lack"] == 1 else "s"))
-    out.append(_STATUS_SCANS + _PROVE_ASKS)
+    out.append(_STATUS_SCANS + ("" if no_proofs() else _PROVE_ASKS))
     if report.get("reused_steps"):
         out.append("the last proof took the results of %d step%s from an earlier run: for a verdict that others "
                    "rely on, run `cargo rattle prove --no-cache`"
@@ -14681,6 +14931,8 @@ def run_build(args, mode):
                     made = job.build_program(crate)
                     ok = ok and made is not None
                     programs.append(made)
+                elif job.compiler.system == "macOS" and not getattr(args, "shared", False):
+                    continue  # the Mac compiler makes no file of a library: `build_libraries_on_mac`
                 else:
                     order = crate_order(job.project, [name])
                     ok = job.steps(order, "object") and ok
@@ -14688,6 +14940,8 @@ def run_build(args, mode):
                         ok = job.build_shared(crate, order)
                 if not ok:
                     break
+            if ok and job.compiler.system == "macOS" and not getattr(args, "shared", False):
+                ok = build_libraries_on_mac(job, wanted)
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
         sys.exit(_BUILD_INTERRUPTED)
@@ -14700,6 +14954,30 @@ def run_build(args, mode):
         sys.exit(FAILED)
     job.finish(dialect)
     return job, programs
+
+
+def build_libraries_on_mac(job, wanted):
+    """What `build` on a Mac does for the libraries of `wanted`: those that no program of `wanted` uses are compiled
+    with a temporary program, which is thrown away, so that the build finds their errors. No file of a library is
+    written, and the note says so."""
+    project = job.project
+    libraries = [n for n in wanted if project.crates[n].kind != "bin"]
+    if not libraries:
+        return True
+    used = crate_order(project, [n for n in wanted if project.crates[n].kind == "bin"])
+    rest = [n for n in libraries if n not in used]
+    if rest and not job.steps(crate_order(project, rest), "bodies"):
+        return False
+    if job.quiet:
+        return True
+    if used:
+        print("note: a library gets no file of its own on a Mac: its code is in the programs that use it",
+              file=sys.stderr)
+    if rest:
+        print("note: %s: compiled with a temporary program that was then thrown away. Nothing linked against %s was "
+              "written, and nothing is proved on a Mac" % (
+                  ", ".join("`%s`" % n for n in rest), "it" if len(rest) == 1 else "them"), file=sys.stderr)
+    return True
 
 
 def cmd_build(args):
@@ -15965,7 +16243,7 @@ class _KitSeal:
     def find(folder, project=None, make=False):
         """The place of the seal of the kit in FOLDER, or None (Windows, `CARGO_RATTLE_KIT_SEAL=0`, no folder of
         the user's to keep it in, or one that is not theirs alone)."""
-        if IS_WINDOWS or os.environ.get(_KIT_SEAL_ENV) == "0":
+        if IS_WINDOWS or IS_MAC or os.environ.get(_KIT_SEAL_ENV) == "0":
             return None
         try:
             real = os.path.realpath(folder)
@@ -17396,6 +17674,9 @@ class Prove:
     walk_inputs = staticmethod(_walk)
 
     def __init__(self, args):
+        if IS_MAC:  # first, so that no one is asked for a package or a compiler to no end
+            die("`prove` does not run on a Mac: nothing models macOS, so nothing there is proved. To prove the "
+                "contracts, run `cargo rattle prove` on x86-64 Linux; its proof is about the program built for Linux")
         self.args = args
         self.quiet = getattr(args, "quiet", False)
         self.verbose = getattr(args, "verbose", False)
@@ -26075,7 +26356,8 @@ def _for_the_target():
 
 def not_checked_note():
     """The last line of every check: what it was, and which command proves."""
-    return NOT_CHECKED + "; `cargo rattle prove` proves them%s." % (" for " + PROOF_TARGET if IS_WINDOWS else "")
+    where = " on x86-64 Linux" if IS_MAC else " for " + PROOF_TARGET if IS_WINDOWS else ""
+    return NOT_CHECKED + "; `cargo rattle prove` proves them%s." % where
 
 
 class CheckResult:
@@ -27141,6 +27423,8 @@ class Watch:
         """Between two looks: start the proof when you have been quiet, and show what a command that ran beside us ended with."""
         if self.prove_at is not None and self.clock() >= self.prove_at and self.result and self.result.ok:
             self.prove_at = None
+            if no_proofs():
+                return
             phase = self.phases["prove"] = _Phase("prove", self._command("prove", "--message-format", "json"),
                                                   self.folder, 3600).start()
             with self.lock:  # a look that is still going on would write over what the proof says
@@ -27310,11 +27594,11 @@ class Watch:
                     text += "  changed since the proof: %s%s" % (", ".join(names[:5]), " and %d more" % (len(names) - 5) if len(names) > 5 else "")
                 else:
                     text += "  %s" % (_plain(s.get("why") or "") or "the files changed since the proof")
-            elif s["unproved"] and (not s.get("why") or s["why"].startswith(NOT_PROVED_HERE)):
+            elif s["unproved"] and (no_proofs() or not s.get("why") or s["why"].startswith(NOT_PROVED_HERE)):
                 one = s["unproved"] == 1
                 text += "  %d function%s a contract that no proof covers; `cargo rattle prove` proves %s%s" % (
                     s["unproved"], " states" if one else "s state", "it" if one else "them",
-                    " for " + PROOF_TARGET if IS_WINDOWS else "")
+                    " on x86-64 Linux" if IS_MAC else " for " + PROOF_TARGET if IS_WINDOWS else "")
             else:  # `prove` may have said yes and still not cover this, a library alone for one: what `status` says
                 text += "  " + (_plain(s.get("why") or "") or "`cargo rattle status` says what is open")
             return text
@@ -27976,11 +28260,42 @@ def _doctor_check_python():
     return "ok", "Python", "%d.%d.%d" % (v.major, v.minor, v.micro), None
 
 
+def _macos_version():
+    """The macOS version as text. A Python that was built for an old SDK says 10.16 for every later macOS, so then
+    `sw_vers` is asked."""
+    version = _platform.mac_ver()[0] or ""
+    if version.startswith("10.") or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
+        try:
+            done = subprocess.run(["/usr/bin/sw_vers", "-productVersion"], capture_output=True, text=True,
+                                  timeout=5)
+            said = done.stdout.strip()
+            if done.returncode == 0 and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", said):
+                version = said
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return version or "unknown"
+
+
+def _doctor_check_macos_version():
+    version = _macos_version()
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
+        return ("warning", "macOS", version, "cannot determine the macOS version: run `sw_vers`; "
+                "the compiler needs macOS %d or newer" % MACOS_OLDEST)
+    major = version.split(".")[0]
+    if int(major) < MACOS_OLDEST:
+        if major == "10" and version.split(".")[:2] == ["10", "16"]:
+            return ("warning", "macOS", "%s (a Python for an old SDK says this for every later macOS)" % version,
+                    "the compiler needs macOS %d or newer: run `sw_vers` to see which this is" % MACOS_OLDEST)
+        return ("error", "macOS", version, "the compiler and the programs it builds need macOS %d or newer: "
+                "update macOS, or use the Linux package in a VM (%s)" % (MACOS_OLDEST, _INSTALL_URL))
+    return "ok", "macOS", version, None
+
+
 def _doctor_check_os():
     """The operating system and version."""
     system = _platform.system()
     if system == "Darwin":
-        return "ok", "macOS", _platform.mac_ver()[0] or "unknown", None
+        return _doctor_check_macos_version()
     if system == "Linux":
         try:
             info = _platform.freedesktop_os_release()
@@ -27992,6 +28307,15 @@ def _doctor_check_os():
         return "ok", "Windows", _platform.version(), None
     return ("warning", "OS", "%s (untested)" % system,
             "only Linux, Windows and macOS are tried; see %s" % _INSTALL_URL)
+
+
+def _rosetta():
+    """True when this process is an Intel program that Rosetta runs on an Apple silicon Mac."""
+    try:
+        return subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"], capture_output=True, text=True,
+                              timeout=5).stdout.strip() == "1"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _doctor_check_arch():
@@ -28014,6 +28338,13 @@ def _doctor_check_arch():
                     "no compiler package for arm64 Linux yet (see #31)")
         if system == "Darwin":
             return "ok", "Architecture", label, None  # macOS: see Compiler line
+    if label == "x86_64" and _platform.system() == "Darwin":
+        if _rosetta():
+            return ("error", "Architecture", "x86_64 (this Python runs under Rosetta)",
+                    "this Mac has Apple silicon, but the Python that runs cargo-rattle is an Intel one: install a Python "
+                    "for Apple silicon (arm64) and run cargo rattle with it")
+        return ("error", "Architecture", "x86_64 (an Intel Mac)",
+                "the compiler for the Mac is for Apple silicon (M1 or newer) only; there is none for Intel Macs")
     return "ok", "Architecture", label, None
 
 
@@ -28053,8 +28384,13 @@ def _other_kit_fix(folder, kit_commit=None):
     return "%s. Remove the folder %s. %s" % (which, folder / KIT_FOLDER, _windows_kit_fix(folder))
 _FOLDER_FIX = "run this from a folder that exists and that you can read, and check that your home folder is there"
 _DOCTOR_SECONDS = 180  # one step of the trial package; a step that takes longer is a hang
+# What the proof of the smallest package peaks at. Said once here, so that the floor below and the
+# three sentences that quote it cannot drift apart again: the floor used to read 1.5 GiB, this
+# comment 1.15 GiB and the printed sentence 1.2 GiB, three numbers for one fact. All three
+# sentences read it now -- the Memory warning as well, which the first round of this left behind.
+_PROOF_PEAK_GIB = 1.15
+_MIN_FREE_MEMORY = 1536 << 20  # the peak above, with room for the rest of the system
 _SERVER_MEMORY = 6 << 30  # the proof of a program that serves with `server`
-_MIN_FREE_MEMORY = 1536 << 20  # the proof of the smallest package peaks at about 1.15 GiB
 
 
 def _doctor_check_compiler(compiler, compiler_error=None):
@@ -28066,7 +28402,8 @@ def _doctor_check_compiler(compiler, compiler_error=None):
         system = _platform.system()
         if system == "Darwin":
             return ("error", "Compiler", "not found",
-                    "no compiler package for macOS yet (see #32): %s" % _INSTALL_URL)
+                    "download %s from %s (the install page has a one-line install): %s"
+                    % (MACOS_PACKAGE, RELEASES, _INSTALL_URL))
         machine = _platform.machine().lower()
         if machine in ("arm64", "aarch64"):
             return ("error", "Compiler", "not found",
@@ -28105,10 +28442,49 @@ def _doctor_check_other_compiler(compiler):
             "this `cargo-rattle` takes the compiler of its own package (%s); $RATTLE_COMPILER names another" % ours)
 
 
+def _quarantined(path):
+    """True when macOS has put its quarantine mark on `path` (a download that a browser made). Only on a Mac."""
+    if _platform.system() != "Darwin":
+        return False
+    try:
+        return subprocess.run(["/usr/bin/xattr", "-p", "com.apple.quarantine", str(path)], capture_output=True,
+                              timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _quarantined_part(compiler):
+    """What carries the mark: the compiler, else the library beside it, which stays marked after `xattr -d` with
+    no `-r`. None for neither."""
+    for what, file in (("the compiler", compiler.exe), ("libantt_facade.dylib", compiler.exe.parent / "libantt_facade.dylib")):
+        if _quarantined(file):
+            return what
+    return None
+
+
+def _doctor_check_mac_package(compiler):
+    """On a Mac: the library beside the compiler, and no quarantine mark on it. Anything else: None, no line."""
+    if compiler is None or _platform.system() != "Darwin":
+        return None
+    folder = compiler.exe.parent
+    if not (folder / "libantt_facade.dylib").is_file():
+        return ("error", "Mac package", "libantt_facade.dylib is not beside %s" % compiler.exe.name,
+                "unpack %s again from %s and keep its files together" % (MACOS_PACKAGE, RELEASES))
+    marked = _quarantined_part(compiler)
+    if marked:
+        return ("error", "Mac package", "macOS has marked %s as downloaded from the internet" % marked,
+                "run `%s` once; the install script and Homebrew never set this mark, a browser download does"
+                % (QUARANTINE_FIX % shlex.quote(str(folder))))
+    return "ok", "Mac package", "the library is beside the compiler, and neither is quarantined", None
+
+
 def _doctor_check_compiler_runs(compiler):
     """The compiler answers --help, with something to read."""
     if compiler is None:
         return "skip", "Compiler runs", "no compiler", None
+    marked = _quarantined_part(compiler)
+    if marked:  # the start would wait for a dialog that has no way to say yes
+        return "skip", "Compiler runs", "not tried: macOS holds %s back (see Mac package)" % marked, None
     again = ("unpack the compiler package again from %s; if it still fails, run `%s --help` "
              "and read what it says" % (_INSTALL_URL, compiler.exe))
     try:
@@ -28133,16 +28509,16 @@ def _doctor_check_stdlib(compiler):
     """The standard library beside the compiler: at least core, alloc, std."""
     if compiler is None:
         return "skip", "Standard library", "no compiler", None
-    again = "keep `std/` beside `rattle`: unpack the whole package again from %s" % _INSTALL_URL
+    again = "keep `%s/` beside `rattle`: unpack the whole package again from %s" % (_std_name(), _INSTALL_URL)
     try:
         missing = [crate for crate in ("core", "alloc", "std")
-                   if not (compiler.std / (crate + ".rti")).is_file()]
+                   if not _std_marker(compiler.std, crate).is_file()]
         if missing:
             return "error", "Standard library", "missing: %s" % ", ".join(missing), again
     except OSError as e:
         return "error", "Standard library", str(e), again
     try:  # the three are there: a folder that is locked is a finding, any other failure of the listing only costs the count
-        count = sum(1 for f in compiler.std.iterdir() if f.is_file() and f.suffix == ".rti")
+        count = len(compiler.libraries()) if IS_MAC else sum(1 for f in compiler.std.iterdir() if f.is_file() and f.suffix == ".rti")
     except PermissionError as e:
         return "error", "Standard library", str(e), again
     except OSError:
@@ -28161,6 +28537,9 @@ def _doctor_check_prove_kit(compiler, quick=False):
     times that an earlier full check sealed (see `_KitSeal`). `doctor` is the place that asks what is in the files
     now, so it reads and hashes every file (about 2.4 s for the 10,838 files of a package, with 4 processors). Only
     `--quick` takes the seal, and then it says so, and does not say that the files were read."""
+    if IS_MAC:
+        return "skip", "Proof kit", "proofs need Linux", ("proofs need Linux: use a Linux machine or a Linux VM; nothing "
+                                                         "that a program does on a Mac is proved")
     if compiler is None:
         return "skip", "Proof kit", "no compiler", None
     if _windows_without_kit(compiler):
@@ -28197,6 +28576,26 @@ def _doctor_check_avx2():
         return "skip", "AVX2", "cannot read /proc/cpuinfo", None
 
 
+_XCODE_FIX = "xcode-select --install"
+
+
+def _c_compiler_fix(found):
+    """What to do about a `cc` that is there but does not work. On a Mac that is almost always the
+    command line tools: /usr/bin/cc is on every install and is a stub that fails until they are
+    there, so a Mac without them never reaches the `not found` arm below -- it lands here, and this
+    is the only place that can tell it about `xcode-select`."""
+    if IS_MAC:
+        # Not every failing cc on a Mac means the tools are missing: with Xcode installed but its
+        # licence not yet accepted, cc fails too, and installing again does not mend that. So the
+        # command comes first, to be pasted, and the older sentence stays behind it. In backticks,
+        # because a comma follows it here: review found that copying the line took the comma along,
+        # and `xcode-select --install,` is an error. Bare where a remedy is only the command and
+        # nothing can be swept up with it, as below.
+        return "`%s`, or if they are already there, check that %s works" % (_XCODE_FIX, found)
+    # Left as it was, bare: this is prose and not a command, like the two AnTT ones below it.
+    return "check that %s works" % found
+
+
 def _doctor_check_c_compiler():
     """A C compiler for linking programs that call foreign code."""
     if IS_WINDOWS:
@@ -28208,16 +28607,16 @@ def _doctor_check_c_compiler():
                                   text=True, timeout=5)
             if done.returncode != 0:
                 return ("warning", "C compiler", "%s exits %d" % (found.name, done.returncode),
-                        "check that %s works" % found)
+                        _c_compiler_fix(found))
             version = done.stdout.split("\n")[0].strip() or str(found)
         except (OSError, subprocess.TimeoutExpired):
             return ("warning", "C compiler", "%s found but cannot run" % found.name,
-                    "check that %s works" % found)
+                    _c_compiler_fix(found))
         return "ok", "C compiler", version, None
     system = _platform.system()
     if system == "Darwin":
         return ("warning", "C compiler", "not found (a program that calls C code needs one)",
-                "xcode-select --install")
+                _XCODE_FIX)
     return ("warning", "C compiler", "not found (a program that calls C code needs one)",
             "install gcc or clang")
 
@@ -28282,18 +28681,35 @@ def _doctor_check_home_dir():
     if home is None:
         return "warning", "Home directory", "cannot determine home", None
     rattle_dir = Path(home) / ".rattle"
-    # os.path.isdir returns False instead of raising PermissionError when the
-    # parent cannot be searched (0o444), unlike Path.is_dir on Python 3.13+.
+    # os.path.isdir returns False instead of raising PermissionError when the parent cannot be
+    # searched (0o444), unlike Path.is_dir. Measured on a parent at 0444: Path.is_dir raises on
+    # 3.9.6, 3.11.13, 3.12.16 and 3.13.12, and 3.14.7 is the one that stopped and returns False.
+    # So this is not a "3.13 and later" matter -- os.path is the one that never raises, on any of them.
     if os.path.isdir(rattle_dir):
         if os.access(rattle_dir, os.W_OK):
             return "ok", "Home directory", str(rattle_dir), None
         return "error", "Home directory", "%s is not writable" % rattle_dir, \
-            "chmod u+w %s" % rattle_dir
+            "chmod u+w %s" % shlex.quote(str(rattle_dir))
+    # Something that is not a folder sits there. Saying "(will be created)" below would be a promise
+    # this check cannot keep: the mkdir would answer EEXIST. lexists, not exists, so that a link
+    # pointing at nothing is seen rather than read through.
+    if os.path.lexists(rattle_dir):
+        if os.path.islink(rattle_dir) and not os.path.exists(rattle_dir):
+            what = "is a link to nothing"
+        elif os.path.isfile(rattle_dir):
+            what = "is a file, not a folder"
+        else:
+            what = "is not a folder"
+        # No shlex.quote here: `move or delete` is not a command and nobody pastes it, so this is
+        # prose, like `check that <cc> works`. Quoting it would single out one sentence of the four
+        # that are prose and leave the rest unquoted.
+        return ("error", "Home directory", "%s %s" % (rattle_dir, what),
+                "move or delete %s, then run this again" % rattle_dir)
     # The parent must be writable so .rattle can be created.
     if os.access(home, os.W_OK):
         return "ok", "Home directory", "%s (will be created)" % rattle_dir, None
     return ("warning", "Home directory", "home is not writable",
-            "chmod u+w %s, or run as the user who owns it" % home)
+            "run `chmod u+w %s`, or run as the user who owns it" % shlex.quote(str(home)))
 
 
 def _doctor_check_memory():
@@ -28324,8 +28740,8 @@ def _doctor_check_memory():
     detail = "%s free of %s" % (_bytes(free), _bytes(total))
     if free < _MIN_FREE_MEMORY:
         return ("warning", "Memory", detail,
-                "the proof of the smallest package needs about 1.2 GiB, and a bigger one more: "
-                "close programs, or use a machine with more memory")
+                "the proof of the smallest package needs about %.2f GiB, and a bigger one more: "
+                "close programs, or use a machine with more memory" % _PROOF_PEAK_GIB)
     serves = "and" if free >= _SERVER_MEMORY else "not"
     return "ok", "Memory", ("%s: enough to prove a new program, %s one that serves with `server` (about 6 GiB)"
                             % (detail, serves)), None
@@ -28377,8 +28793,38 @@ def _doctor_step(args, cwd, compiler):
     return proc.returncode, (errors or said or ["it said nothing"])[-1], out, time.time() - start
 
 
-_LOW_MEMORY = ("the system stopped it for lack of memory (the proof of the smallest package needs about "
-               "1.2 GiB): close programs, or use a machine with more memory")
+_LOW_MEMORY = ("the system stopped it for lack of memory (the proof of the smallest package peaks at "
+               "about %.2f GiB): close programs, or use a machine with more memory" % _PROOF_PEAK_GIB)
+
+# macOS answers a binary whose signature does not match its pages with the same signal 9 as the
+# out-of-memory killer, so this check cannot tell the two apart and must not guess. Measured on an
+# M1 Pro: with the signature removed the compiler is killed at once (returncode -9); with one byte of
+# __TEXT changed after signing it is killed when that page runs, and `codesign -v` then says
+# "invalid signature (code or signature have been modified)". A binary straight from the linker is
+# signed ad hoc by the linker itself, so it is not this.
+# The sentence below says "any problem" rather than naming one answer, because there are two and the
+# first round of this named only the second: a signature that was removed gives "code object is not
+# signed at all" (measured on an M1 Pro, exit 1), and one that was altered gives "invalid signature".
+# Naming only the latter sent the removed case, which this check can produce, to the memory advice.
+_KILLED_ON_MAC = ("the system stopped it with signal 9, which on a Mac is two different faults wearing "
+                  "one number and this check cannot tell which: too little memory (the proof of the "
+                  "smallest package peaks at about %.2f GiB), or a code signature that no longer "
+                  "matches the binary. Run `codesign -v %%s` to tell them apart: if it reports any "
+                  "problem, unpack the package again; if it is quiet, close programs or "
+                  "use a machine with more memory" % _PROOF_PEAK_GIB)
+
+
+def _killed_fix(compiler):
+    """The remedy for a step that signal 9 stopped. On a Mac that signal has a second cause."""
+    if not IS_MAC:
+        return _LOW_MEMORY
+    exe = getattr(compiler, "exe", None)
+    if exe is None:
+        return _KILLED_ON_MAC % shlex.quote("rattle")
+    # The library is signed on its own, so `codesign -v` on the program alone is quiet when the
+    # library is the damaged file, and the sentence would then blame memory. Name both.
+    return _KILLED_ON_MAC % " ".join(shlex.quote(str(p)) for p in
+                                     (exe, exe.parent / "libantt_facade.dylib"))
 
 
 def _doctor_trial(compiler, kit_works=True):
@@ -28400,13 +28846,15 @@ def _doctor_trial(compiler, kit_works=True):
                 status, said = 1, "the program printed %r instead of its answer" % out.strip()[:60]
             if status != 0:
                 what = "%s failed" % args[0] if status is not None else args[0]
-                fix = (_LOW_MEMORY if status in (-9, 137) or "SIGKILL" in said else
+                fix = (_killed_fix(compiler) if status in (-9, 137) or "SIGKILL" in said else
                        "run `cargo rattle new hello` and `cargo rattle %s` yourself to read the whole "
                        "message. The trial uses the temporary folder: if it is full, or does not allow "
                        "programs to run (a `noexec` mount), set TMPDIR (TEMP on Windows) to another folder"
                        % args[0])
                 return [("error", "Trial build", "%s: %s" % (what, said), fix), skipped]
         build = ("ok", "Trial build", "a new package built and ran", None)
+        if IS_MAC:
+            return [build, ("skip", "Trial proof", "proofs need Linux (see Proof kit)", None)]
         if _windows_without_kit(compiler):
             return [build, ("skip", "Trial proof", "no proof kit (see Proof kit)", None)]
         if not kit_works:
@@ -28446,6 +28894,9 @@ def _run_doctor_checks(quick=False):
     other = _doctor_check_other_compiler(compiler)
     if other is not None:
         results.append(other)
+    mac = _doctor_check_mac_package(compiler)
+    if mac is not None:
+        results.append(mac)
     results.append(_doctor_check_compiler_runs(compiler))
     results.append(_doctor_check_stdlib(compiler))
     results.append(_doctor_check_prove_kit(compiler, quick))
@@ -28495,7 +28946,7 @@ def _doctor_text(results):
         lines.append("  All checks passed.")
     if not errors and any(r[0] == "skip" and r[1] == "Trial build" and "--quick" in (r[2] or "") for r in results):
         lines.append("  The trial was left out (--quick): without it, `cargo rattle doctor` shows that a new "
-                     "package builds, runs and is proved.")
+                     "package %s." % ("builds and runs" if no_proofs() else "builds, runs and is proved"))
     return "\n".join(lines)
 
 
@@ -31248,6 +31699,7 @@ def cmd_try(args):
         die("%s has no readable Cargo.toml: `try` reads a Cargo project (a Rattle package has Rattle.json, and "
             "`build` takes it)" % folder)
     compiler = compiler_or_die(getattr(args, "compiler", None))
+    refuse_on_mac(compiler, "`cargo rattle try`")
     members = _try_members(folder, table)
     if args.package:
         members = [m for m in members if (_try_read_manifest(m / "Cargo.toml") or {}).get("package", {}).get("name")
@@ -31900,17 +32352,17 @@ def _compiler_problem(folder):
     cannot be read is the lesser of the two, because the other answer would be a guess.
     """
     exe = _compiler_exe(folder)
-    has_std = os.path.isfile(folder / "std" / "std.rti")
+    has_std = os.path.isfile(_std_marker(folder / _std_name(), "std"))
     if exe is None or not has_std:
         why = _unreachable(folder)
         if why is not None:
             return why
     if exe is None and not has_std:
-        return "it has no `rattle` and no `std/std.rti`"
+        return "it has no `rattle` and no `%s`" % _std_marker_text()
     if exe is None:
         return "it has no `rattle`"
     if not has_std:
-        return "it has no `std/std.rti`"
+        return "it has no `%s`" % _std_marker_text()
     # Not on Windows, where `os.access` reads only the bit `W_OK` stands for, against
     # FILE_ATTRIBUTE_READONLY, so the answer there is about writing rather than running.
     # `find_program` skips it on Windows too, though it does not say why. What a real Windows host
@@ -33069,7 +33521,7 @@ def main():
     _feature_flags(p)
     p.add_argument("--manifest-path", metavar="FILE", help="the Rattle.json to read")
     p.add_argument("--target-dir", metavar="DIR", help="the folder that `prove` wrote to")
-    p.add_argument("--compiler", metavar="DIR", help="the folder with `rattle` and `std/` that `prove` "
+    p.add_argument("--compiler", metavar="DIR", help="the folder with " + _package_parts() + " that `prove` "
                    "used: a verdict counts only if this compiler and its proof kit are the ones that made it")
     _select_flags(p)
     p.set_defaults(fn=cmd_status)
@@ -33254,7 +33706,7 @@ def main():
     p.add_argument("--target-dir", metavar="DIR", help="where the output goes (default: target)")
     p.add_argument("-q", "--quiet", action="store_true", help="one mark for each test")
     p.add_argument("-v", "--verbose", action="store_true", help="print each compiler command")
-    p.add_argument("--compiler", metavar="PATH", help=COMPILER_HELP)
+    p.add_argument("--compiler", metavar="PATH", help=compiler_help())
     p.add_argument("-j", "--jobs", type=_jobs, metavar="N", help="the compiler's threads, and how many doc "
                    "tests are built at once")
     p.add_argument("--locked", action="store_true",
@@ -33283,7 +33735,7 @@ def main():
     p.add_argument("--warm-up-time", type=float, default=1.0, metavar="SECONDS",
                    help="run the program for this long before timing, at least once "
                         "(default: %(default)s)")
-    p.add_argument("--compiler", metavar="PATH", help=COMPILER_HELP)
+    p.add_argument("--compiler", metavar="PATH", help=compiler_help())
     p.add_argument("--locked", action="store_true",
                    help="fail unless Rattle.lock.json agrees with Rattle.json (see `lock --locked`)")
     p.add_argument("--offline", action="store_true", help="never open a network connection")
@@ -33337,7 +33789,7 @@ def main():
                    "the target is deterministic")
     q.add_argument("--timeout", type=float, default=_FUZZ_TIMEOUT, metavar="SECONDS",
                    help="one run that takes longer is a crash (default: %(default)s)")
-    q.add_argument("--compiler", metavar="PATH", help=COMPILER_HELP)
+    q.add_argument("--compiler", metavar="PATH", help=compiler_help())
     q.set_defaults(fn=cmd_fuzz_run)
     q = fz.add_parser("tmin", help="shrink a crashing input")
     q.add_argument("target")
@@ -33345,7 +33797,7 @@ def main():
     q.add_argument("--runs", type=int, default=_FUZZ_TMIN_RUNS, metavar="N",
                    help="the most attempts (default: %(default)s)")
     q.add_argument("--timeout", type=float, default=_FUZZ_TIMEOUT, metavar="SECONDS")
-    q.add_argument("--compiler", metavar="PATH", help=COMPILER_HELP)
+    q.add_argument("--compiler", metavar="PATH", help=compiler_help())
     q.set_defaults(fn=cmd_fuzz_tmin)
 
     p = sub.add_parser(
@@ -33410,7 +33862,7 @@ def main():
                    "index (refused for now: no RFC says what a package builds)")
     p.add_argument("--path", metavar="DIR", help="the folder of a package with a program, or of a "
                    "Bazel module that has a `rattle_binary`")
-    p.add_argument("--compiler", metavar="PATH", help=COMPILER_HELP)
+    p.add_argument("--compiler", metavar="PATH", help=compiler_help())
     _feature_flags(p)
     p.add_argument("--version", dest="version", metavar="VERSION", help=argparse.SUPPRESS)
     p.add_argument("--bin", metavar="NAME", help="the program to build: a target name, or "
@@ -33501,7 +33953,7 @@ def main():
                        "(default: the nearest one, here or above)")
         p.add_argument("--target-dir", metavar="DIR", help="where the output goes "
                        "(default: target, beside Rattle.json)")
-        p.add_argument("--compiler", metavar="PATH", help=COMPILER_HELP)
+        p.add_argument("--compiler", metavar="PATH", help=compiler_help())
         p.add_argument("--locked", action="store_true",
                        help="fail unless Rattle.lock.json agrees with Rattle.json (see `lock --locked`)")
         p.add_argument("--offline", action="store_true", help="download no package")
@@ -33541,9 +33993,9 @@ def main():
     p.set_defaults(fn=cmd_run)
 
     p = sub.add_parser(
-        "check", help="read the package and check its types, and make no program",
-        description="Check the package and its dependencies as far as the compiler can without "
-                    "making a program, into target/check. Nothing is proved.")
+        "check", help="check the package and its types without running it",
+        description="Check the package and its dependencies in target/check. On a Mac this builds "
+                    "programs and checks any remaining libraries with a temporary program. Nothing is proved.")
     build_flags(p, checks=True)
     _select_flags(p)
     check_flags(p)
@@ -33693,7 +34145,8 @@ def main():
         "doctor", help="check that the system is ready to build and prove",
         description="Check the system for a working Rattle setup: Python version, compiler, "
                     "standard library, proof kit, free memory, AVX2, C compiler, AnTT proof checker, "
-                    "toolchain and home directory. Then build, run and prove a new package in a temporary folder. "
+                    "toolchain and home directory. Then it builds and runs a new package in a temporary folder, "
+                    "and proves it where `prove` runs. "
                     "Exit 0 when that works (no error), 101 when a required part is missing.")
     p.add_argument("--json", action="store_true", help="print the results as JSON")
     p.add_argument("--quick", action="store_true",
@@ -33715,7 +34168,7 @@ def main():
     p.add_argument("--features", action="append", metavar="LIST", help="turn on these features (comma or space)")
     p.add_argument("--no-default-features", action="store_true", help="leave out the default features")
     p.add_argument("--all-features", action="store_true", help="turn on every feature (also the optional crates)")
-    p.add_argument("--compiler", metavar="PATH", help=COMPILER_HELP)
+    p.add_argument("--compiler", metavar="PATH", help=compiler_help())
     p.add_argument("--target-dir", metavar="DIR", help="where the copy goes (default: target, in the folder)")
     p.add_argument("--vendor", metavar="DIR", help="read the sources of dependencies from this `cargo vendor` folder")
     p.add_argument("--rounds", type=int, metavar="N", help="at most N rounds of setting aside and asking again "
@@ -33746,7 +34199,7 @@ def main():
                                   "rattle-toolchain.toml pins.")
     q.add_argument("name", nargs="?", metavar="NAME|VERSION")
     q.add_argument("archive", nargs="?", metavar="ARCHIVE", help="a .tar.gz, .tar.xz, .tar.bz2 "
-                   "or .zip with `rattle` and `std/`: a file or an https:// URL")
+                   "or .zip with " + _package_parts() + ": a file or an https:// URL")
     q.add_argument("--sha256", metavar="HEX", help="the sha256 of ARCHIVE (required with it)")
     q.add_argument("--force", action="store_true", help="replace a toolchain of that name")
     q.add_argument("--no-default", action="store_true", help="do not make it the default, also "
@@ -33758,7 +34211,7 @@ def main():
     q.set_defaults(fn=lambda a: run_refusals(cmd_toolchain_update, a))
     q = tc.add_parser("link", help="use a compiler folder that you built, under a name")
     q.add_argument("name", metavar="NAME")
-    q.add_argument("folder", metavar="DIR", help="the folder with `rattle` and `std/`; it stays "
+    q.add_argument("folder", metavar="DIR", help="the folder with " + _package_parts() + "; it stays "
                    "where it is")
     q.set_defaults(fn=cmd_toolchain_link)
     q = tc.add_parser("uninstall", help="remove toolchains (of a linked one, only the link)")

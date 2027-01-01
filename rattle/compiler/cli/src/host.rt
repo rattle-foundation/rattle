@@ -7,7 +7,7 @@
 
 /// The target that this program runs on, as `--target` spells it.
 pub fn target() -> &'static str {
-    "x86_64-linux"
+    option_env!("RATTLE_HOST_TARGET").unwrap_or("x86_64-linux")
 }
 
 /// Whether this program can write a program for Windows: only a compiler built for Windows has its linker.

@@ -678,6 +678,8 @@ class TheCodeOfAPackageIsNotStartedByProve(Setup):
 
 
 class TheCompilerOfTheProbe(unittest.TestCase):
+    @unittest.skipIf(cargo_rattle.IS_MAC, "the probe of one function builds an example alone, and the compiler for a Mac "
+                     "builds only a whole program")
     def test_it_is_found_by_the_name_that_it_has_in_the_package(self):
         for windows, exe in ((True, "rattle.exe"), (False, "rattle")):
             with self.subTest(exe), tempfile.TemporaryDirectory() as tmp, \

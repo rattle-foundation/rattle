@@ -133,7 +133,7 @@ pub fn remove_dir_all<P: AsPath + Drop>(path: P) -> io::Result<()> {
 
         match Emptied::open(parent, &name) {
             Ok(child) => open.push(child),
-            Err(error) if matches!(error.raw_os_error(), Some(NOT_A_DIRECTORY | IS_A_LINK)) => remove_in(parent, &name, 0)?,
+            Err(error) if matches!(error.linux_error(), Some(NOT_A_DIRECTORY | IS_A_LINK)) => remove_in(parent, &name, 0)?,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }

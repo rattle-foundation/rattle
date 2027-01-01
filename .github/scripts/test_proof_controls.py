@@ -7,11 +7,13 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock as mock
 from pathlib import Path
 from unittest import mock
 
@@ -621,6 +623,62 @@ class FromTheCommandLine(unittest.TestCase):
                 self.meanwhile = {when: {"crate/specs/Lib.antt": "allows"}}
                 self.assertIn("changed while its proofs ran", self.run_it("--report", str(self.report), "--kind", kind))
                 self.assertEqual(self.report.read_bytes() if self.report.exists() else None, before)
+
+
+class Sources(unittest.TestCase):
+    @contextlib.contextmanager
+    def crate(self, root, names):
+        """The folder of a crate with these sources."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            (folder / "src").mkdir()
+            (folder / "BUILD.bazel").write_text('rattle_library(name = "c", root = "src/%s")' % root, encoding="utf-8")
+            for name in names:
+                (folder / "src" / name).write_text("fn f() { x = 1; }", encoding="utf-8")
+            yield folder
+
+    def planted_files(self, root, names):
+        """The files that get a change, of a crate with these sources."""
+        with self.crate(root, names) as folder:
+            found = controls.planted(controls.Crate(folder), ["*"], [], ("write",), ("none",))
+            return sorted(path.name for path, _, _ in found)
+
+    def listed(self, names, *words):
+        """What `--list` prints and what it says beside that, of a crate with these sources."""
+        out, err = io.StringIO(), io.StringIO()
+        with self.crate("lib.rt", names) as folder:
+            with mock.patch.object(sys, "argv", ["proof_controls.py", str(folder), "--list", *words]):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(controls.main(), 0)
+        return out.getvalue(), err.getvalue()
+
+    def test_only_the_files_of_other_targets_are_left_out(self):
+        others = ["a.windows.rt", "a.arm64-macos.rt", "a.aarch64-linux.rt"]
+        named = ["a.rt", "foo.v2.rt", "lib.rt", "windows.rt", "x.y.rt"]
+        self.assertEqual(self.planted_files("lib.rt", named + others), named)
+
+    def test_the_root_is_planted_whatever_it_is_called(self):
+        for root in ("foo.v2.rt", "foo.windows.rt"):
+            with self.subTest(root):
+                self.assertEqual(self.planted_files(root, [root, "a.rt"]), [root])
+
+    def test_the_files_left_out_as_another_targets_are_named_beside_the_list(self):
+        out, err = self.listed(["lib.rt", "a.windows.rt", "b.arm64-macos.rt"])
+        self.assertEqual(err, "left out as another target's: src/a.windows.rt, src/b.arm64-macos.rt\n")
+        self.assertNotIn(".windows.rt", out)
+        self.assertNotIn(".arm64-macos.rt", out)
+
+    def test_no_line_when_no_file_is_left_out_as_another_targets(self):
+        self.assertEqual(self.listed(["lib.rt", "foo.v2.rt"])[1], "")
+        # a file that `--files` leaves out anyway
+        self.assertEqual(self.listed(["lib.rt", "a.windows.rt"], "--files", "src/lib.rt")[1], "")
+
+    def test_the_words_of_other_targets_are_those_of_the_compiler(self):
+        text = (TOP / "rattle/compiler/syntax/expand/src/target.rt").read_text(encoding="utf-8")
+        body = re.search(r"pub fn file_word\(self\).*?\n    }\n", text, re.S).group(0)
+        words = set(re.findall(r'=> "([^"]+)"', body))
+        # The proof is for x86_64-linux, whose files have no word.
+        self.assertEqual(words - {"x86_64-linux"}, set(controls.OTHER_TARGETS))
 
 
 class EveryProvedCrate(unittest.TestCase):

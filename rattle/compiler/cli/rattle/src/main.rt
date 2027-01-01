@@ -117,7 +117,7 @@ fn run() -> Result<(), String>
         disk::check_left_by_rattle(&disk::partial_path(arguments.output), &starts)?;
     }
     disk::remove_old_output(arguments.output)?;
-    if !arguments.if_io_tests.is_empty() && !testing::has_io_test(&arguments.if_io_tests)? {
+    if !arguments.if_io_tests.is_empty() && !testing::has_io_test(&arguments)? {
         return disk::write(arguments.output, &[]);
     }
 
@@ -168,7 +168,8 @@ fn run() -> Result<(), String>
         | Step::Mir
         | Step::Object
         | Step::Imports
-        | Step::Link => { cli::compile(&arguments, &pool) }
+        | Step::Link
+        | Step::Arm64Link => { cli::compile(&arguments, &pool) }
         Step::TestList => testing::list(&arguments, &pool),
         Step::ContractList => contract_list::run(&arguments, &pool),
     };

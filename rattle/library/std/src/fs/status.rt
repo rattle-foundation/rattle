@@ -163,6 +163,11 @@ impl Metadata {
         FileType(self.mode / 0x1000 % 16)
     }
 
+    /// The numbers of its device and of the one that it stands for, as Linux has them on every system.
+    pub(crate) fn linux_devices(&self) -> (u64, u64) {
+        (self.device, self.others.special_device)
+    }
+
     pub fn permissions(&self) -> Permissions {
         Permissions { mode: self.mode }
     }

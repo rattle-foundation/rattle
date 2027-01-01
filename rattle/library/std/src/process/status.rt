@@ -25,6 +25,13 @@ impl ExitStatus {
         ExitStatus(raw)
     }
 
+    /// The word that `wait4` gave `std`: Linux's on every system. `from_wait` is for the word that a program gives.
+    pub(crate) fn from_linux_wait(word: i32) -> ExitStatus
+        ensures { result ≡ word }
+    {
+        ExitStatus(word)
+    }
+
     pub(crate) fn wait_word(self) -> i32
         ensures { result ≡ self }
     {

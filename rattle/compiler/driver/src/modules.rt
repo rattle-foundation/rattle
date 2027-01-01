@@ -4,7 +4,8 @@
 //! Finding a crate's files. The module `a::b` is in `a/b.rt`, `a/b.rs` or `a/b/mod.rs`, beside the root,
 //! unless a `#[path]` says otherwise.
 //!
-//! For Windows, a file `a/b.windows.rt` stands in for `a/b.rt`, if it is there. See [`file_for`].
+//! For Windows, a file `a/b.windows.rt` stands in for `a/b.rt`, if it is there, and the ARM64 targets have such
+//! files too. See [`file_for`].
 //!
 //! The files are read before any macro runs. So a `mod name;` in a macro's text is *uncertain*, as is all
 //! below it. Its file is read if it can be, and counts only if an expansion declares it. Where a macro
@@ -17,7 +18,7 @@ mod included;
 mod paths;
 pub(crate) mod rs_files;
 
-use crate::Session;
+use crate::{Session, Target};
 use crate::error::Error;
 pub use again::Change;
 use base::{ItemId, SourceFile, Span};
@@ -120,6 +121,7 @@ impl Module {
     }
 
     /// The other names that a submodule's file could have. A load fails if one is taken.
+    /// `Inputs::places` in `cli/rattle` relies on two for each module, with `NAME.rt` or `NAME.rs` first.
     pub fn rival_paths(&self) -> Vec<String> {
         let (rt, rs, inner) = names_in(self.place.folder.as_str());
         let mut names = vec![rt, rs, inner];
@@ -127,6 +129,19 @@ impl Module {
             return Vec::new();
         }
         names.retain(|it| *it != self.place.path);
+        names
+    }
+
+    /// The names that mean a submodule's file for this target, and that no target reads
+    /// ([`Target::wrong_file_words`]). A load for it fails if one is taken.
+    pub fn wrong_paths(&self, target: Target) -> Vec<String> {
+        let mut names = Vec::new();
+        if self.place.route == Route::ByPath {
+            return names;
+        }
+        for word in target.wrong_file_words() {
+            names.push(wrong_path(self.place.folder.as_str(), word));
+        }
         names
     }
 
@@ -322,6 +337,10 @@ pub enum LoadError {
     RepeatedId,
     /// Its module has a `.rs` file too.
     TwoFiles,
+    /// It isn't there, and its module has a file for another target ([`Target::WORDS_FOR_EACH`]).
+    NoFileForTarget,
+    /// Its name means this target, but no target reads it ([`Target::wrong_file_words`]). The target's file is this one.
+    WrongFileWord(String),
     /// It has a `#[path]` that isn't a plain string, or that leaves the folder of the crate's root.
     PathOutside,
     /// It is a `.rt` file, and a `#[path]` leads to it.
@@ -329,6 +348,13 @@ pub enum LoadError {
     /// It is the file of a module inside its own.
     CyclicPath,
     TooManyFiles,
+}
+
+impl LoadError {
+    /// Whether the target's rules for files refuse the module, whose plain file may be there.
+    fn is_of_target(&self) -> bool {
+        matches!(self, LoadError::NoFileForTarget | LoadError::WrongFileWord(_))
+    }
 }
 
 impl Session {
@@ -364,11 +390,10 @@ impl Session {
         self.configuration.variables = variables;
     }
 
-    /// Makes the crate one for Windows, so that [`file_for`] prefers a `.windows.rt` file and `cfg` finds
-    /// Windows' values. Call this before the first [`Self::load`].
-    pub fn set_windows(&mut self, is_windows: bool) {
-        self.is_windows = is_windows;
-        self.configuration.is_windows = is_windows;
+    /// Makes the crate one for this target, so that [`file_for`] prefers the target's files and `cfg` finds its
+    /// values. Call this before the first [`Self::load`].
+    pub fn set_target(&mut self, target: Target) {
+        self.configuration.target = target;
     }
 
     /// Reads the root and every file that it leads to. An error comes with its file's path, and leaves
@@ -392,9 +417,10 @@ impl Session {
             is_certain: true,
         }];
         let (old, configuration) = (contents_by_id(&self.modules), self.configuration.clone());
-        let is_windows = self.is_windows;
+        let target = configuration.target;
         let (mut loaded, mut edited, mut ids) = (Vec::new(), Vec::new(), HashSet::new());
         let (mut declared, mut wanted, asked) = (Declared::new(), 1usize, &self.asked_modules);
+        let mut refused = Vec::new();
 
         while !next.is_empty() {
             for place in &next {
@@ -433,15 +459,17 @@ impl Session {
             declared.add(&level, &children)?;
             loaded.append(&mut level);
             next.clear();
-            for child in pool.map(
-                &children,
-                |child| excused(child.is_certain, locate(files, child, is_windows)),
-            ) {
-                next.extend(child?);
+            for (child, outcome) in children.iter().zip(pool.map(&children, |child| locate(files, child, target))) {
+                match outcome {
+                    Err((path, error)) if !child.is_certain && error.is_of_target() =>
+                        refused.push((child.id, path, error)),
+                    _ => next.extend(excused(child.is_certain, outcome)?),
+                }
             }
         }
 
         self.has_every_file = loaded.len() == wanted;
+        self.refused_modules = refused;
         self.set_modules(loaded, &edited);
         Ok(())
     }
@@ -526,11 +554,11 @@ fn excused<T>(
 fn locate<F: Files>(
     files: &F,
     child: &Child,
-    is_windows: bool,
+    target: Target,
 ) -> Result<Place, (String, LoadError)> {
     let path = match &child.file {
         Some(path) => path.clone(),
-        None => file_for(files, child.folder.as_str(), is_windows)?,
+        None => file_for(files, child.folder.as_str(), target)?,
     };
     // A macro could lose a module's contracts, just as it could those in its arguments.
     if (child.route != Route::ByName || !child.is_certain) && path.as_str().ends_with(".rt") {
@@ -569,21 +597,36 @@ fn file_in<F: Files>(files: &F, folder: &str) -> Result<String, (String, LoadErr
 }
 
 /// The file of a submodule. For Windows it is `NAME.windows.rt` if that is there, in place of `NAME.rt`, and
-/// otherwise [`file_in`]'s. Nothing else changes: the submodules of either file are in the folder `NAME/`, and a
+/// otherwise [`file_in`]'s. The ARM64 targets have such files too ([`Target::file_word`]), but they never fall back
+/// in silence: once a module has a file for one of them, `NAME.rt` is the file of `x86_64-linux` alone, and each other
+/// target needs its own. A file whose word is a wrong one for the target is an error too, for every target
+/// ([`Target::wrong_file_words`]). Nothing else changes: the submodules of either file are in the folder `NAME/`, and a
 /// `NAME.rs` or `NAME/mod.rs` beside `NAME.windows.rt` is a second file, as it is beside `NAME.rt`. A `#[path]`
 /// and the crate's root file never come here. No module's `.rt` file can be spelled like a `.windows.rt` one:
 /// a module's name is an identifier, which has no `.`.
 fn file_for<F: Files>(
     files: &F,
     folder: &str,
-    is_windows: bool,
+    target: Target,
 ) -> Result<String, (String, LoadError)> {
     let chosen = file_in(files, folder)?;
-    if !is_windows {
+    let is_plain = target == Target::X86_64Linux;
+    let twin = if is_plain { names_in(folder).0 } else { format!("{folder}.{}.rt", target.file_word()) };
+    for word in target.wrong_file_words() {
+        let wrong = wrong_path(folder, word);
+        if exists(files, &wrong)? {
+            return Err((wrong, LoadError::WrongFileWord(twin)));
+        }
+    }
+    if is_plain {
         return Ok(chosen);
     }
-    let twin = format!("{folder}.windows.rt");
     if !exists(files, &twin)? {
+        for other in Target::WORDS_FOR_EACH {
+            if exists(files, &format!("{folder}.{other}.rt"))? {
+                return Err((twin, LoadError::NoFileForTarget));
+            }
+        }
         return Ok(chosen);
     }
     if chosen == names_in(folder).0 {
@@ -591,6 +634,10 @@ fn file_for<F: Files>(
     } else {
         Err((twin, LoadError::TwoFiles))
     }
+}
+
+fn wrong_path(folder: &str, word: &str) -> String {
+    format!("{folder}.{word}.rt")
 }
 
 fn exists<F: Files>(files: &F, path: &str) -> Result<bool, (String, LoadError)> {

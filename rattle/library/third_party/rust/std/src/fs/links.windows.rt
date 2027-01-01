@@ -50,7 +50,7 @@ pub fn read_link<P: AsPath + Drop>(path: P) -> io::Result<PathBuf> {
     let path = to_string(path)?;
     match unsafe { dirs::text_of_link(AT_FDCWD, path.as_ptr(), path.len()) } {
         Ok(target) => Ok(PathBuf::from(OsString::from_vec(target))),
-        Err(answer) => Err(Error::from_raw_os_error(-answer as i32)),
+        Err(answer) => Err(Error::from_linux(-answer as i32)),
     }
 }
 
@@ -93,6 +93,6 @@ pub fn canonicalize<P: AsPath + Drop>(path: P) -> io::Result<PathBuf> {
     let path = to_string(path)?;
     match unsafe { files::canonical(path.as_ptr(), path.len()) } {
         Ok(name) => Ok(PathBuf::from(OsString::from_vec(name))),
-        Err(errno) => Err(Error::from_raw_os_error(errno as i32)),
+        Err(errno) => Err(Error::from_linux(errno as i32)),
     }
 }

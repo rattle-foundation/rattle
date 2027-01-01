@@ -1,0 +1,108 @@
+#![targets("x86_64-linux")]
+
+//! Locals of 1, 24 and 16 bytes that live across calls. The last is aligned to 16 bytes and the others to 8, so the
+//! order of their homes decides how many bytes they take. If one lies outside the frame, a call spoils it.
+//! The exit code is 42, or the number of the first check that failed.
+
+use std::process::ExitCode;
+
+#[inline(never)]
+fn flag_of(n: u64) -> bool {
+    n & 1 == 0
+}
+
+#[inline(never)]
+fn words_of(n: u64) -> [u64; 3] {
+    [n, !n, n << 32]
+}
+
+#[inline(never)]
+fn wide_of(n: u64) -> u128 {
+    (!n as u128) << 64 | n as u128
+}
+
+/// Whether the three have the values for `n`.
+#[inline(never)]
+fn are_of(n: u64, flag: bool, words: [u64; 3], wide: u128) -> bool {
+    flag == (n & 1 == 0) && words[0] == n && words[1] == !n && words[2] == n << 32 && wide as u64 == n
+        && (wide >> 64) as u64 == !n
+}
+
+/// The next value of each, which needs the two others to be right.
+#[inline(never)]
+fn next_flag(flag: bool, words: [u64; 3], wide: u128) -> bool {
+    flag != (words[0] == wide as u64)
+}
+
+/// `flag` has its next value here.
+#[inline(never)]
+fn next_words(flag: bool, words: [u64; 3], wide: u128) -> [u64; 3] {
+    let n = if flag == (words[0] & 1 == 1) { wide as u64 + 1 } else { 0 };
+    words_of(n)
+}
+
+/// `flag` and `words` have their next values here.
+#[inline(never)]
+fn next_wide(flag: bool, words: [u64; 3], wide: u128) -> u128 {
+    if flag == (words[0] & 1 == 0) && wide as u64 + 1 == words[0] { wide_of(words[0]) } else { 0 }
+}
+
+/// One of each.
+#[inline(never)]
+fn three(start: u64) -> bool {
+    let mut flag = flag_of(start);
+    let mut words = words_of(start);
+    let mut wide = wide_of(start);
+    let mut n = start;
+    while n < start + 100 {
+        if !are_of(n, flag, words, wide) { return false; }
+        flag = next_flag(flag, words, wide);
+        words = next_words(flag, words, wide);
+        wide = next_wide(flag, words, wide);
+        n += 1;
+    }
+    true
+}
+
+/// `are_of` as a number. A `bool` here would lie nearer SP than those of `thirty_six` and be read at once, so that no
+/// call could spoil it.
+#[inline(never)]
+fn count_of(n: u64, flag: bool, words: [u64; 3], wide: u128) -> u64 {
+    are_of(n, flag, words, wide) as u64
+}
+
+/// Gives each three locals the values for a number, and reads them only when all have theirs. The numbers are literals,
+/// since the locals of a sum would lie between these, and could make both orders take as many bytes.
+macro_rules! hold {
+    ($($n:literal $flag:ident $words:ident $wide:ident),*) => {{
+        $(
+            let $flag = flag_of($n);
+            let $words = words_of($n);
+            let $wide = wide_of($n);
+        )*
+        let mut right = 0u64;
+        $(
+            right = right.wrapping_add(count_of($n, $flag, $words, $wide));
+        )*
+        right
+    }};
+}
+
+/// Twelve of each, for which the orders differ by more bytes than the slot of 16 that a frame has below its homes. That
+/// is also more `bool`s than there are registers to keep them in.
+#[inline(never)]
+fn thirty_six() -> bool {
+    let right = hold!(
+        1 a1 b1 c1, 2 a2 b2 c2, 3 a3 b3 c3, 4 a4 b4 c4, 5 a5 b5 c5, 6 a6 b6 c6, 7 a7 b7 c7, 8 a8 b8 c8, 9 a9 b9 c9,
+        10 a10 b10 c10, 11 a11 b11 c11, 12 a12 b12 c12
+    );
+    right == 12
+}
+
+#[unconfined]
+fn main() -> ExitCode {
+    let n = std::env::args().count() as u64;
+    if !three(n) { return ExitCode::from(1); }
+    if !thirty_six() { return ExitCode::from(2); }
+    ExitCode::from(42)
+}

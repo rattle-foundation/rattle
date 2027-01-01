@@ -182,7 +182,7 @@
 -    /// Unlike a drop, this reports a failure. The descriptor is closed either way.
 +    /// Unlike a drop, this reports a failure, and there is none to report here: it answers 0.
      #[partial]
-@@ -131,43 +175,82 @@
+@@ -131,42 +175,81 @@
      #[unconfined]
 -    pub fn close(self) -> io::Result<usize>
 -        always io { specs.io.Own (specs.linux.Appends (specs.signals.closing self) io.old) io.log }
@@ -283,7 +283,6 @@
 -    }
 -    [(set % 256) as u8, (set / 0x100 % 256) as u8, (set / 0x1_0000 % 256) as u8, (set / 0x100_0000) as u8, 0, 0, 0, 0]
 -}
--
 +#[unconfined]
 +fn install() -> io::Result<()> {
 +    loop {
@@ -294,7 +293,7 @@
 +                    let errno = errno_of(GetLastError());
 +                    HANDLER.store(NOT_YET, Ordering::SeqCst);
 +                    futex::wake_all(&HANDLER);
-+                    return Err(Error::from_raw_os_error(errno as i32));
++                    return Err(Error::from_linux(errno as i32));
 +                }
 +                HANDLER.store(ADDED, Ordering::SeqCst);
 +                futex::wake_all(&HANDLER);
@@ -305,4 +304,3 @@
 +        }
 +    }
 +}
-+

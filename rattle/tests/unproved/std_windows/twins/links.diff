@@ -42,7 +42,7 @@
 +    let path = to_string(path)?;
 +    match unsafe { dirs::text_of_link(AT_FDCWD, path.as_ptr(), path.len()) } {
 +        Ok(target) => Ok(PathBuf::from(OsString::from_vec(target))),
-+        Err(answer) => Err(Error::from_raw_os_error(-answer as i32)),
++        Err(answer) => Err(Error::from_linux(-answer as i32)),
      }
 -
 -    // Linux cuts a target that doesn't fit.
@@ -78,7 +78,7 @@
 -        resolved.push(name);
 -        if symlink_metadata(&resolved)?.is_symlink() {
 -            if links >= MAX_LINKS {
--                return Err(Error::from_raw_os_error(TOO_MANY_LINKS));
+-                return Err(Error::from_linux(TOO_MANY_LINKS));
 -            }
 -            links += 1;
 -            push_reversed(&mut pending, read_link(&resolved)?.as_path());
@@ -98,5 +98,5 @@
 +    let path = to_string(path)?;
 +    match unsafe { files::canonical(path.as_ptr(), path.len()) } {
 +        Ok(name) => Ok(PathBuf::from(OsString::from_vec(name))),
-+        Err(errno) => Err(Error::from_raw_os_error(errno as i32)),
++        Err(errno) => Err(Error::from_linux(errno as i32)),
      }

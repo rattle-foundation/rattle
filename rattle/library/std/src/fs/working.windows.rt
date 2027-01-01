@@ -38,7 +38,7 @@ fn absolute(buffer: &[u8], answer: isize) -> io::Result<PathBuf> {
 
     // Linux gives a relative path for a directory that is outside the root.
     let path = PathBuf::from(RefOsStr::from_bytes(bytes));
-    if path.as_path().is_absolute() { Ok(path) } else { Err(Error::from_raw_os_error(NOT_FOUND)) }
+    if path.as_path().is_absolute() { Ok(path) } else { Err(Error::from_linux(NOT_FOUND)) }
 }
 
 #[partial]
@@ -56,6 +56,6 @@ pub fn current_exe() -> io::Result<PathBuf> {
     // `GetModuleFileNameW` of the running program (page `win32/api/libloaderapi/nf-libloaderapi-getmodulefilenamew`).
     match crate::os::windows::dirs::cwd::current_exe_bytes() {
         Ok(bytes) => Ok(PathBuf::from(RefOsStr::from_bytes(bytes.as_slice()))),
-        Err(minus) => Err(Error::from_raw_os_error((-minus) as i32)),
+        Err(minus) => Err(Error::from_linux((-minus) as i32)),
     }
 }

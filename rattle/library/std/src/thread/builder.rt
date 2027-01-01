@@ -92,6 +92,6 @@ pub(super) fn or_error<H, F: Drop>(started: Result<H, F>) -> io::Result<H>
 {
     match started {
         Ok(handle) => Ok(handle),
-        Err(_work) => Err(io::Error::from_raw_os_error(TRY_AGAIN)),
+        Err(_work) => Err(io::Error::from_linux(TRY_AGAIN)),
     }
 }

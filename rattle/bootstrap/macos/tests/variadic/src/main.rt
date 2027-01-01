@@ -1,0 +1,214 @@
+#![targets("x86_64-linux")]
+
+//! Calls variadic C functions with each kind of argument, after no more and after more fixed parameters than there are
+//! registers, and on several threads at once. Apple's ARM64 ABI passes every argument for `...` on the stack.
+//! `tests/ffi/variadic` has the calls that every target makes.
+
+use std::ffi::{c_char, c_int};
+use std::thread;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Small {
+    bytes: [u8; 3],
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Point {
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Space {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Mixed {
+    weight: f64,
+    count: i32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Quad {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Large {
+    bytes: [u8; 21],
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Wide {
+    value: u128,
+}
+
+unsafe extern "C" {
+    fn snprintf(buffer: *mut c_char, size: usize, format: *const c_char, ...) -> c_int;
+    fn fcntl(file: c_int, command: c_int, ...) -> c_int;
+
+    fn after_one(kinds: *const c_char, ...) -> f64;
+    fn after_eight_words(
+        kinds: *const c_char, b: c_int, c: c_int, d: c_int, e: c_int, f: c_int, g: c_int, h: c_int, ...
+    ) -> f64;
+    fn after_nine_words(
+        kinds: *const c_char, b: c_int, c: c_int, d: c_int, e: c_int, f: c_int, g: c_int, h: c_int, i: c_int, ...
+    ) -> f64;
+    fn after_eleven_words(
+        kinds: *const c_char, b: c_int, c: c_int, d: c_int, e: c_int, f: c_int, g: c_int, h: c_int, i: i8, j: c_int,
+        k: c_int, ...
+    ) -> f64;
+    fn after_nine_floats(
+        kinds: *const c_char, a: f64, b: f32, c: f64, d: f32, e: f64, f: f32, g: f64, h: f32, i: f32,
+        j: c_int, ...
+    ) -> f64;
+    fn quad_after(count: c_int, ...) -> Quad;
+    fn large_after(count: c_int, ...) -> Large;
+}
+
+fn text(bytes: &'static [u8]) -> *const c_char {
+    bytes.as_ptr() as *const c_char
+}
+
+fn check(name: &str, found: f64, wanted: f64) {
+    if found != wanted {
+        println!("{}: found {}, wanted {}", name, found, wanted);
+        std::process::exit(1);
+    }
+}
+
+fn prints(n: i32) -> bool {
+    let mut buffer = [0u8; 64];
+    let at = buffer.as_mut_ptr() as *mut c_char;
+    let count = unsafe {
+        snprintf(at, 64, text(b"%d %ld %.2f %s %d\0"), n, n as i64 * 5_000_000_000, n as f64 * 0.25, text(b"end\0"), -n)
+    };
+    let wanted = format!("{} {} {:.2} end {}", n, n as i64 * 5_000_000_000, n as f64 * 0.25, -n);
+    count as usize == wanted.len() && &buffer[..wanted.len()] == wanted.as_bytes()
+}
+
+/// `n` keeps the arguments from being constants.
+fn each_kind(n: i32) {
+    let (small, point) = (Small { bytes: [1, 2, 3] }, Point { x: 1.5, y: -2.0 });
+    let (near, far) = (Space { x: 1.5, y: -2.5, z: 1.0 }, Space { x: 10.0, y: 20.0, z: 30.5 });
+    let (mixed, wide) = (Mixed { weight: 0.5, count: -n }, Wide { value: (7u128 << 64) | 9 });
+    let (quad, mut large) = (Quad { a: 1.0, b: 2.0, c: 3.0, d: 4.0 }, Large { bytes: [0; 21] });
+    for index in 0..21 {
+        large.bytes[index] = index as u8;
+    }
+    let (x, items) = (12.5f64, [1.0f64, 2.0, 4.0]);
+    let long = n as i64 * 5_000_000_000;
+
+    unsafe {
+        check("no more arguments", after_one(text(b"\0")), 0.0);
+        check("an int", after_one(text(b"i\0"), -n), -3.0);
+        check("a long", after_one(text(b"l\0"), long), 15_000_000_000.0);
+        check("a pointer", after_one(text(b"p\0"), &x as *const f64), 12.5);
+        check("a double", after_one(text(b"d\0"), 2.25f64), 2.25);
+        check("a slice", after_one(text(b"si\0"), &items[..], n), 7.0 + 6.0);
+        check("mixed", after_one(text(b"idlpdi\0"), n, 0.5f64, long, &x as *const f64, 1.5f64, -n), 45_000_000_043.5);
+
+        check("a small struct", after_one(text(b"iSi\0"), n, small, n), 3.0 + 2.0 * 321.0 + 9.0);
+        check("floats in a struct", after_one(text(b"iPi\0"), n, point, n), 3.0 - 2.0 * 18.5 + 9.0);
+        // Each has 12 bytes and takes two slots.
+        check("three floats in a struct, twice", after_one(text(b"FFi\0"), near, far, n), 76.5 + 2.0 * 3260.0 + 9.0);
+        check("a struct of 16 bytes", after_one(text(b"iMi\0"), n, mixed, n), 3.0 - 2.0 * 29.5 + 9.0);
+        check("four doubles in a struct", after_one(text(b"iQi\0"), n, quad, n), 3.0 + 2.0 * 4321.0 + 9.0);
+        check("a struct by reference", after_one(text(b"iLi\0"), n, large, n), 3.0 + 2.0 * 3080.0 + 9.0);
+        check("a struct that lies on 16 bytes", after_one(text(b"iWi\0"), n, wide, n), 3.0 + 2.0 * 16.0 + 9.0);
+
+        check(
+            "twenty arguments",
+            after_one(
+                text(b"idididididididididid\0"),
+                1, 2.0, 3, 4.0, 5, 6.0, 7, 8.0, 9, 10.0, 11, 12.0, 13, 14.0, 15, 16.0, 17, 18.0, 19, 20.0,
+            ),
+            2870.0,
+        );
+    }
+}
+
+fn after_many(n: i32) {
+    let (x, point) = (12.5f64, Point { x: 1.5, y: -2.0 });
+    unsafe {
+        check("eight words", after_eight_words(text(b"\0"), 1, 1, 1, 1, 1, 1, n), 42_000_000.0);
+        check(
+            "after eight words",
+            after_eight_words(text(b"idp\0"), 1, 1, 1, 1, 1, 1, n, -n, 0.5, &x as *const f64),
+            42_000_000.0 - 3.0 + 1.0 + 37.5,
+        );
+        check(
+            "floats in a struct after nine words",
+            after_nine_words(text(b"Pi\0"), 1, 1, 1, 1, 1, 1, n, -2, point, n),
+            26_000_000.0 - 18.5 + 6.0,
+        );
+        check("eleven words", after_eleven_words(text(b"\0"), 1, 1, 1, 1, 1, 1, 1, -2, -300, 5), -2_638_000_000.0);
+        check(
+            "after eleven words",
+            after_eleven_words(text(b"idp\0"), 1, 1, 1, 1, 1, 1, 1, -2, -300, 5, n, 0.5, &x as *const f64),
+            -2_638_000_000.0 + 3.0 + 1.0 + 37.5,
+        );
+        check(
+            "after nine floats",
+            after_nine_floats(text(b"idl\0"), 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 2, n, 0.5, 4i64),
+            60_500_000.0 + 3.0 + 1.0 + 12.0,
+        );
+
+        let quad = quad_after(3, 1.5, n, 2.5);
+        check("a result by address", quad.a + 10.0 * quad.b + 100.0 * quad.c + 1000.0 * quad.d, 3281.5);
+        let large = large_after(3, 7, n, 9);
+        check("a result of 21 bytes", large.bytes[0] as f64 + 10.0 * large.bytes[1] as f64, 37.0);
+        check("its third byte", large.bytes[2] as f64 + large.bytes[20] as f64, 9.0);
+    }
+}
+
+fn on_threads() {
+    let mut threads = Vec::new();
+    for id in 1..9i32 {
+        threads.push(thread::spawn(move || {
+            let mut good = 0;
+            for round in 0..500i32 {
+                let n = id * 1000 + round;
+                let sum = unsafe { after_one(text(b"idi\0"), n, n as f64 * 0.5, -n) };
+                if prints(n) && sum == n as f64 * -1.0 {
+                    good += 1;
+                }
+            }
+            good
+        }));
+    }
+    for it in threads {
+        check("calls on a thread", it.join() as f64, 500.0);
+    }
+}
+
+fn main() {
+    if !prints(3) || !prints(-70_000) {
+        println!("snprintf");
+        std::process::exit(1);
+    }
+    // `F_DUPFD`, whose argument is the lowest number that the copy may have.
+    let copy = unsafe { fcntl(1, 0, 100) };
+    if copy < 100 {
+        println!("fcntl: {}", copy);
+        std::process::exit(1);
+    }
+
+    each_kind(3);
+    after_many(3);
+    on_threads();
+    std::process::exit(42);
+}

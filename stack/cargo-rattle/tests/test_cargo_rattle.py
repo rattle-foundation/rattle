@@ -42,6 +42,12 @@ LOADER.exec_module(cargo_rattle)
 cargo_rattle._toolchains_home = lambda: SCRIPT.parent / "no-such-home" / ".rattle"
 
 
+def interface_package(*, windows=False):
+    """The stand-ins with std/*.rti model Linux or Windows, even when the tests run on a Mac.
+    Select both flags together and restore the host when this fixture ends."""
+    return unittest.mock.patch.multiple(cargo_rattle, IS_MAC=False, IS_WINDOWS=windows)
+
+
 def run_cargo_rattle(*argv, by_cargo=True):
     """Run main() with argv; return (exit_code, stdout, stderr).
 
@@ -557,7 +563,9 @@ class OsErrorTests(unittest.TestCase):
         """Another terminal, or a branch that has no such folder."""
         code = ("import os, runpy, sys; os.rmdir(os.getcwd()); sys.argv = sys.argv[1:]; "
                 "runpy.run_path(sys.argv[0], run_name='__main__')")
-        for argv in (("build",), ("new", "hello"), ("+other", "check"), ("nosuch",), ("prove", "--message-format", "json")):
+        # On a Mac `prove` says first that it does not run there.
+        proving = () if cargo_rattle.IS_MAC else (("prove", "--message-format", "json"),)
+        for argv in (("build",), ("new", "hello"), ("+other", "check"), ("nosuch",), *proving):
             with self.subTest(argv), tempfile.TemporaryDirectory() as tmp:
                 (Path(tmp) / "gone").mkdir()
                 run = subprocess.run([sys.executable, "-B", "-c", code, str(SCRIPT), *argv], cwd=Path(tmp) / "gone",

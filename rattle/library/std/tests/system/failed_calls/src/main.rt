@@ -1,0 +1,42 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Calls that must fail: `chdir`, `mkdir`, `unlink` and `connect`. The exit status names the first that did not fail as
+//! it should.
+
+#![dialect(Rust)]
+
+use std::env;
+use std::fs;
+use std::io;
+use std::os::unix::net::UnixStream;
+
+/// Whether the call failed with this error number, which Linux and Darwin share.
+fn failed_with<T>(result: io::Result<T>, number: i32) -> bool {
+    matches!(result.err().and_then(|error| error.raw_os_error()), Some(found) if found == number)
+}
+
+fn run() -> u8 {
+    if env::set_current_dir(env::args().nth(1).unwrap()).is_err() {
+        return 1;
+    }
+    // ENOENT is 2 and EEXIST 17.
+    if !failed_with(env::set_current_dir("none"), 2) {
+        return 2;
+    }
+    if fs::create_dir("folder").is_err() || !failed_with(fs::create_dir("folder"), 17) {
+        return 3;
+    }
+    if !failed_with(fs::remove_file("none"), 2) {
+        return 4;
+    }
+    if !failed_with(UnixStream::connect("none"), 2) {
+        return 5;
+    }
+    0
+}
+
+#[unconfined]
+fn main() -> u8 {
+    run()
+}

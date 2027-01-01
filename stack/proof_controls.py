@@ -1293,16 +1293,26 @@ def table(rows):
     return "\n".join(out)
 
 
-def planted(crate, patterns, wanted, kinds, promises):
-    """Every change that can be planted in the crate's sources, with the file and its text."""
+# A file `NAME.WORD.rt` with one of these words takes the place of `NAME.rt` for another target than x86_64-linux, which
+# the proof is for. They are the words of `file_word` in rattle/compiler/syntax/expand/src/target.rt, and a test compares.
+# A `#[path]` may name such a file for x86_64-linux too, and it is left out all the same, so `main` names those left out.
+OTHER_TARGETS = ("windows", "arm64-macos", "aarch64-linux")
+
+
+def planted(crate, patterns, wanted, kinds, promises, others=None):
+    """Every change that can be planted in the crate's sources, with the file and its text. `others` gets the names of
+    the files that are left out as another target's."""
     found, number = [], 0
     top = crate.root.parent
     for path in sorted(top.rglob("*.rt")):
         name = path.relative_to(crate.folder).as_posix()
-        if name.endswith(".windows.rt"):
-            continue
         if crate.root.parent == path.parent and crate.root.name != "lib.rt" and path != crate.root:
             continue  # its folder also holds other crates, as stack/crypto/src does
+        _, dot, word = path.stem.rpartition(".")
+        if dot and word in OTHER_TARGETS and path != crate.root:  # the root is proved, whatever it is called
+            if others is not None and any(fnmatch.fnmatch(name, p) for p in patterns):
+                others.append(name)
+            continue
         text = path.read_text(encoding="utf-8")
         asked = any(fnmatch.fnmatch(name, p) for p in patterns)
         try:
@@ -1369,7 +1379,11 @@ def main():
         parser.error("one crate at a time")
 
     crate = Crate(Path(args.crate[0]).resolve())
-    found = planted(crate, args.files or ["*"], args.function, args.kind or KINDS, args.promise or ("own", "trait", "none"))
+    others = []
+    found = planted(crate, args.files or ["*"], args.function, args.kind or KINDS, args.promise or ("own", "trait", "none"),
+                    others)
+    if others:  # not on stdout, where the list and the tables are
+        print("left out as another target's: %s" % ", ".join(others), file=sys.stderr)
     if args.only is not None:
         found = [f for f in found if f[2].number == args.only]
         if not found:

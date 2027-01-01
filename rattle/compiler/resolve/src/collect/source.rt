@@ -40,6 +40,8 @@ pub struct Unread {
     pub name: String,
     /// What its `#[path]` says.
     pub path: Option<String>,
+    /// Whether its file may be asked for: no macro's text has the name or the `#[path]`.
+    pub may_ask: bool,
 }
 
 /// A source's index, with its id, so that nobody has to look that up.

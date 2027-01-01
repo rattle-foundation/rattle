@@ -98,3 +98,8 @@ diff <(grep '"reason":"function"' tests.jsonl | grep -v '"test_only":true') <(gr
 
 contracts whole windows.jsonl --target x86_64-windows
 head -n 1 windows.jsonl | grep -q '"target":"x86_64-windows"'
+# An ARM64 target has a name of its own there, which isn't that of the default.
+for name in arm64-macos aarch64-linux; do
+    contracts whole $name.jsonl --target $name
+    head -n 1 $name.jsonl | grep -q "\"target\":\"$name\""
+done

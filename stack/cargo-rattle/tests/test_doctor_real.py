@@ -17,6 +17,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import sys
 import tempfile
 import time
@@ -25,7 +26,7 @@ import unittest.mock as mock
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
-from test_cargo_rattle import cargo_rattle
+from test_cargo_rattle import cargo_rattle, interface_package
 from test_doctor import _fake_compiler
 
 POSIX = os.name != "nt"
@@ -125,6 +126,7 @@ class NoTracebackTests(unittest.TestCase):
             os.rmdir(base)
         self.assertEqual(len(results), 15)
 
+    @interface_package()
     def test_the_standard_library_cannot_be_listed(self):
         with tempfile.TemporaryDirectory() as tmp:
             compiler = _fake_compiler(tmp)
@@ -135,6 +137,7 @@ class NoTracebackTests(unittest.TestCase):
         self.assertTrue(remedy)
 
 
+@mock.patch.object(cargo_rattle, "_quarantined", lambda path: False)
 class CompilerAnswersTests(unittest.TestCase):
     def check(self, **run):
         with tempfile.TemporaryDirectory() as tmp:
@@ -160,6 +163,8 @@ class CompilerAnswersTests(unittest.TestCase):
 class EveryProblemHasAFixTests(unittest.TestCase):
     """The rule of the command: a line that is an error or a warning says the one thing to do."""
 
+    @interface_package()
+    @mock.patch.object(cargo_rattle, "_quarantined", lambda path: False)
     def problems(self):
         import subprocess
         out = []
@@ -210,7 +215,7 @@ class ProofKitTests(unittest.TestCase):
             (Path(tmp) / "prove" / "KIT.json").write_text(
                 json.dumps({"format": cargo_rattle.KIT_FORMAT, "files": {}, "compiler_sha256": "0" * 64}),
                 encoding="utf-8")
-            with mock.patch.object(cargo_rattle, "IS_WINDOWS", False):
+            with interface_package():
                 status, _, detail, remedy = cargo_rattle._doctor_check_prove_kit(compiler)
         self.assertEqual(status, "error")
         self.assertIn("another compiler", detail)
@@ -220,7 +225,7 @@ class ProofKitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             compiler = _fake_compiler(tmp, with_prove_kit=True)
             for windows in (False, True):
-                with self.subTest(windows=windows), mock.patch.object(cargo_rattle, "IS_WINDOWS", windows):
+                with self.subTest(windows=windows), interface_package(windows=windows):
                     status, _, detail, _ = cargo_rattle._doctor_check_prove_kit(compiler)
                     self.assertEqual(status, "error")  # the file is `{}`
 
@@ -250,9 +255,12 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("3.0GiB free of 4.0GiB: enough to prove a new program, not one that serves", detail)
 
     def test_less_than_the_smallest_proof_needs(self):
+        """The figure comes from _PROOF_PEAK_GIB, not from a number written here: this sentence
+        said 1.2 GiB while a killed trial said 1.15, which is what review found."""
         status, _, _, remedy = self.check(self.info(4, 1))
         self.assertEqual(status, "warning")
-        self.assertIn("1.2 GiB", remedy)
+        self.assertIn("%.2f GiB" % cargo_rattle._PROOF_PEAK_GIB, remedy)
+        self.assertNotIn("1.2 GiB", remedy)
 
     def test_a_limit_of_the_container_counts(self):
         status, _, detail, _ = self.check(self.info(64, 60), cgroup=(str(512 << 20), str(100 << 20)))
@@ -335,7 +343,7 @@ class TrialTests(unittest.TestCase):
             compiler = _fake_compiler(tmp, with_prove_kit=kit)
             with mock.patch.object(cargo_rattle, "_doctor_step", side_effect=step), \
                  mock.patch.object(cargo_rattle, "_tables_in_memory", return_value=None), \
-                 mock.patch.object(cargo_rattle, "IS_WINDOWS", windows):
+                 interface_package(windows=windows):
                 return cargo_rattle._doctor_trial(compiler), steps
 
     RUN = (0, "", "Hello, Rattle! Twice 21 is 42.\n", 0.2)
@@ -371,6 +379,73 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(results[0][0], "ok")
         self.assertEqual(results[1][0], "error")
         self.assertIn("lack of memory", results[1][3])
+
+    def mac_trial(self, answers):
+        """The same as `trial`, but with the Mac flag set, which is what `interface_package` turns
+        off so that the rest of these tests model Linux on whatever host they run on."""
+        steps = []
+
+        def step(args, cwd, compiler):
+            steps.append(args[0])
+            return answers.get(args[0], (0, "", "", 1.0))
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = _fake_compiler(tmp)
+            with mock.patch.object(cargo_rattle, "_doctor_step", side_effect=step), \
+                 mock.patch.multiple(cargo_rattle, IS_MAC=True, IS_WINDOWS=False):
+                return cargo_rattle._doctor_trial(compiler), steps
+
+    def test_a_killed_step_on_a_mac_names_the_signature_beside_the_memory(self):
+        """macOS answers a binary whose signature does not match its pages with the same signal 9 as
+        the out-of-memory killer, so this check cannot tell them apart and must not pick one.
+        Measured on an M1 Pro: with the signature removed the compiler is killed at once with
+        returncode -9; the memory was not the reason."""
+        said = "error: `hello` crashed (signal: 9, SIGKILL)"
+        (results, _) = self.mac_trial({"build": (137, said, "", 2.0)})
+        self.assertEqual(results[0][0], "error")
+        remedy = results[0][3]
+        self.assertIn("signature", remedy)
+        self.assertIn("memory", remedy)
+        self.assertIn("codesign -v", remedy)
+
+    def test_the_signature_advice_does_not_name_one_codesign_answer(self):
+        """`codesign -v` has two ways of saying the signature is wrong, and this check can produce
+        either. Measured on an M1 Pro: a signature removed gives "code object is not signed at all"
+        (exit 1), one altered after signing gives "invalid signature". The sentence used to name
+        only the second, which sent the first -- the case the description measured -- to the memory
+        advice instead. Both answers are written out here, not read from the code."""
+        said = cargo_rattle._KILLED_ON_MAC
+        self.assertIn("if it reports any problem", said)
+        self.assertNotIn("invalid signature", said)
+        self.assertNotIn("not signed at all", said)
+
+    def test_the_mac_remedy_quotes_the_compiler_path(self):
+        """`codesign -v <path>` is meant to be pasted, so a space must not split it."""
+        steps = []
+
+        def step(args, cwd, compiler):
+            steps.append(args[0])
+            return {"build": (137, "signal: 9, SIGKILL", "", 2.0)}.get(args[0], (0, "", "", 1.0))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "My Tools"
+            folder.mkdir()
+            compiler = _fake_compiler(folder)
+            with mock.patch.object(cargo_rattle, "_doctor_step", side_effect=step), \
+                 mock.patch.multiple(cargo_rattle, IS_MAC=True, IS_WINDOWS=False):
+                results = cargo_rattle._doctor_trial(compiler)
+        command = results[0][3].split("`")[1]
+        # The library is signed on its own, so codesign on the program alone is quiet when the
+        # library is the damaged file. Review found that, and both are named now.
+        self.assertEqual(shlex.split(command),
+                         ["codesign", "-v", str(compiler.exe),
+                          str(compiler.exe.parent / "libantt_facade.dylib")])
+
+    def test_off_a_mac_a_killed_step_still_speaks_only_of_memory(self):
+        """The control: the second cause is a Mac one, and naming it on Linux would be noise."""
+        said = "error: `hello` crashed (signal: 9, SIGKILL)"
+        results, _ = self.trial({"build": (137, said, "", 2.0)})
+        self.assertEqual(results[0][0], "error")
+        self.assertIn("lack of memory", results[0][3])
+        self.assertNotIn("signature", results[0][3])
 
     def test_a_failed_proof(self):
         results, _ = self.trial({"run": self.RUN, "prove": (1, "error: no proof", "", 3.0)})
@@ -434,17 +509,20 @@ class RealStepTests(unittest.TestCase):
     """_doctor_step starts this script for real, with a stand-in for the compiler."""
 
     def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, RATTLE_STD=""))
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
 
     def compiler(self, body):
         folder = self.tmp / "pkg"
-        (folder / "std").mkdir(parents=True)
-        (folder / "std" / "std.rti").write_text("", encoding="utf-8")
+        # _doctor_step starts another Python, which reads the host's actual package layout.
+        marker = folder / ("library/std/src/lib.rt" if sys.platform == "darwin" else "std/std.rti")
+        marker.parent.mkdir(parents=True)
+        marker.write_text("", encoding="utf-8")
         exe = folder / "rattle"
-        exe.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        exe.write_text('#!/bin/sh\nif [ "$1" = --version ]; then exit 0; fi\n' + body, encoding="utf-8")
         exe.chmod(0o755)
-        return cargo_rattle.Compiler(exe, folder / "std")
+        return cargo_rattle.Compiler(exe, folder / cargo_rattle._std_name())
 
     def test_new_makes_the_package(self):
         compiler = self.compiler("exit 0\n")
@@ -454,7 +532,7 @@ class RealStepTests(unittest.TestCase):
 
     def test_a_compiler_that_hangs_is_stopped_with_what_it_started(self):
         marker = self.tmp / "started"
-        compiler = self.compiler("echo $$ > %s\nsleep 60\n" % marker)
+        compiler = self.compiler("echo $$ > %s\nsleep 60\n" % shlex.quote(str(marker)))
         cargo_rattle._doctor_step(["new", "hello"], self.tmp, compiler)
         # The step's limit also counts the start of this script, which on a busy machine alone takes over
         # 3 seconds: the step was then stopped before there was any compiler. So the limit starts here
@@ -489,7 +567,7 @@ class RealStepTests(unittest.TestCase):
         cargo_rattle._doctor_step(["new", "hello"], self.tmp, compiler)
         status, said, _, _ = cargo_rattle._doctor_step(["build"], self.tmp / "hello", compiler)
         self.assertNotEqual(status, 0)
-        self.assertTrue(said)
+        self.assertIn("could not compile `hello`", said)
 
 
 if __name__ == "__main__":

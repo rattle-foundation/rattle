@@ -1,0 +1,24 @@
+--- env/consts.rt
++++ env/consts.windows.rt
+@@ -4,13 +4,11 @@
+
+-//! What is the same for every program built for x86-64 Linux. Each other target has a file of its
+-//! own beside this one, and `std` doesn't build for a target that has none. `tests/dialect/conditions/targets`
+-//! compares them all with Rust's.
++//! What is the same for every program built for x86-64 Windows.
+
+ pub const ARCH: &str = "x86_64";
+-pub const FAMILY: &str = "unix";
+-pub const OS: &str = "linux";
+-pub const DLL_EXTENSION: &str = "so";
+-pub const DLL_PREFIX: &str = "lib";
+-pub const DLL_SUFFIX: &str = ".so";
+-pub const EXE_EXTENSION: &str = "";
+-pub const EXE_SUFFIX: &str = "";
++pub const FAMILY: &str = "windows";
++pub const OS: &str = "windows";
++pub const DLL_EXTENSION: &str = "dll";
++pub const DLL_PREFIX: &str = "";
++pub const DLL_SUFFIX: &str = ".dll";
++pub const EXE_EXTENSION: &str = "exe";
++pub const EXE_SUFFIX: &str = ".exe";

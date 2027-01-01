@@ -1,0 +1,39 @@
+#![targets("x86_64-linux")]
+
+//! A finished thread must give its stack back. The program starts and joins the number of threads
+//! that its first argument gives, in batches, prints `done`, and then waits for a line on its standard
+//! input, so that a script can measure its memory while it is still alive.
+
+use std::env;
+use std::io;
+use std::process::ExitCode;
+use std::thread;
+
+#[unconfined]
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().collect();
+    let mut total: u64 = 0;
+    if args.len() > 1 {
+        for &digit in args[1].as_bytes() {
+            if digit < b'0' || digit > b'9' { return ExitCode::from(2); }
+            total = total * 10 + (digit - b'0') as u64;
+        }
+    }
+    let mut started: u64 = 0;
+    while started < total {
+        let mut batch = Vec::new();
+        let mut index = 0;
+        while index < 8 && started < total {
+            batch.push(thread::spawn(move || { 7u64 }));
+            started += 1;
+            index += 1;
+        }
+        for handle in batch {
+            if handle.join() != 7 { return ExitCode::from(1); }
+        }
+    }
+    println!("done");
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+    ExitCode::from(42)
+}

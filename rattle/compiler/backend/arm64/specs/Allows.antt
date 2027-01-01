@@ -1,0 +1,45 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the compiler's incremental state of this backend may do: making it and dropping it only takes and gives back memory,
+-- and so does what its hash maps call on their keys. Every other function has no line and may do anything.
+
+mod Allows {𝓁} where
+from Prim.Native.String use String
+from RattleDescriptions.Mode {𝓁} use Allowance, allocations, fallible_allocations, no_more
+from std.List use List, [], ◌∷◌
+
+abbrev pub allowances : List (String × Allowance)
+allowances = [
+  ("buf::CodeBuf::impl-Drop::drop", allocations),
+  ("buf::ItemKey::impl-Hash::hash", allocations),
+  ("buf::ItemKey::impl-PartialEq::eq", allocations),
+  ("data::CalleeKey::impl-Drop::drop", allocations),
+  ("data::CalleeKey::impl-Hash::hash", allocations),
+  ("data::CalleeKey::impl-PartialEq::eq", allocations),
+  ("data::EncodedData::impl-Drop::drop", allocations),
+  ("data::Interner::impl-Drop::drop", allocations),
+  ("impl-Arm64Os::default_cpu", no_more),
+  ("incremental::Arm64Incremental::impl-Drop::drop", allocations),
+  ("incremental::CachedCode::impl-Drop::drop", allocations),
+  ("incremental::CachedData::impl-Drop::drop", allocations),
+  ("incremental::CachedFunc::impl-Drop::drop", allocations),
+  ("incremental::CachedLocal::impl-Drop::drop", allocations),
+  ("incremental::CachedStatic::impl-Drop::drop", allocations),
+  ("incremental::CanonCalleeKey::impl-Drop::drop", allocations),
+  ("incremental::CanonCalleeKey::impl-Hash::hash", allocations),
+  ("incremental::CanonCalleeKey::impl-PartialEq::eq", allocations),
+  ("incremental::CanonCallees::impl-Drop::drop", allocations),
+  ("incremental::CanonNode::impl-Drop::drop", allocations),
+  ("incremental::CanonNode::impl-Hash::hash", allocations),
+  ("incremental::CanonNode::impl-PartialEq::eq", allocations),
+  ("incremental::CanonSyscalls::impl-Drop::drop", allocations),
+  ("incremental::CanonTypes::impl-Drop::drop", allocations),
+  ("incremental::CrateSnapshot::impl-Drop::drop", allocations),
+  ("incremental::DeclEntry::impl-Drop::drop", allocations),
+  ("incremental::FuncEntry::impl-Drop::drop", allocations),
+  ("incremental::impl-Arm64Incremental::new", allocations),
+  ("incremental::impl-CanonCallees::new", allocations),
+  ("incremental::impl-CanonSyscalls::new", allocations),
+  ("incremental::impl-CanonTypes::new", allocations),
+]

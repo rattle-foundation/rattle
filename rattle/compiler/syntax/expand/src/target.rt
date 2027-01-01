@@ -1,0 +1,61 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a crate is compiled for, and which files that chooses.
+
+/// No `match` on it has a `_`, so a new target doesn't compile until each of them names it. Nothing asks for it in
+/// `TARGETS`, in `WORDS_FOR_EACH`, or where `matches!` or `==` picks some targets, as for the steps of `cli`: look
+/// through those by hand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    X86_64Linux,
+    X86_64Windows,
+    Arm64Macos,
+    Arm64Linux,
+}
+
+impl Target {
+    /// What `--target` calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::X86_64Linux => "x86_64-linux",
+            Target::X86_64Windows => "x86_64-windows",
+            Target::Arm64Macos => "arm64-macos",
+            Target::Arm64Linux => "aarch64-linux",
+        }
+    }
+
+    /// The words of the files that say that a module differs for each target. If a module has one of them, a target
+    /// with no file of its own is an error. A `.windows.rt` file says only that Windows differs. No `match` asks for a
+    /// new target's word here, so add it by hand.
+    pub const WORDS_FOR_EACH: [&'static str; 2] = ["arm64-macos", "aarch64-linux"];
+
+    /// The `WORD` of the files `NAME.WORD.rt` that take the place of `NAME.rt` for this target. `x86_64-linux`
+    /// has no such files, so nothing looks for its word: its file is `NAME.rt` itself.
+    pub fn file_word(self) -> &'static str {
+        match self {
+            Target::X86_64Linux => "x86_64-linux",
+            Target::X86_64Windows => "windows",
+            Target::Arm64Macos => "arm64-macos",
+            Target::Arm64Linux => "aarch64-linux",
+        }
+    }
+
+    /// Other words that people write for this target, such as an alias of `--target`. A file with one of them would be
+    /// ignored in silence, so it is an error for the target that it means. Any other word is not looked for.
+    pub fn wrong_file_words(self) -> &'static [&'static str] {
+        match self {
+            Target::X86_64Linux => &["x86_64-linux", "linux"],
+            Target::X86_64Windows => &["x86_64-windows"],
+            Target::Arm64Macos => &["aarch64-macos", "macos"],
+            Target::Arm64Linux => &["arm64-linux", "linux"],
+        }
+    }
+
+    pub fn is_windows(self) -> bool {
+        match self {
+            Target::X86_64Windows => true,
+            Target::X86_64Linux | Target::Arm64Macos | Target::Arm64Linux => false,
+        }
+    }
+}

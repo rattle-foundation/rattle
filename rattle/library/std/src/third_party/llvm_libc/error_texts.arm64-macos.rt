@@ -1,0 +1,139 @@
+//===-- Map of POSIX error numbers to strings -------------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+// Modified by Anthropic, 2026-12-14
+// Modified by the Open Rattle contributors, 2026.
+
+//! The text of each of macOS's error numbers. The shape of this file is LLVM's, and the texts are what macOS's `strerror`
+//! gives, which Apple's Libc has from BSD. `tools/library/test_darwin_numbers.py` compares them on a Mac.
+
+/// What comes before a number that has no text.
+pub(crate) const UNKNOWN_ERROR: &str = "Unknown error:";
+
+pub(crate) fn error_text(code: i32) -> Option<&'static str> {
+    match code {
+        0 => Some("Undefined error: 0"),
+        1 => Some("Operation not permitted"),
+        2 => Some("No such file or directory"),
+        3 => Some("No such process"),
+        4 => Some("Interrupted system call"),
+        5 => Some("Input/output error"),
+        6 => Some("Device not configured"),
+        7 => Some("Argument list too long"),
+        8 => Some("Exec format error"),
+        9 => Some("Bad file descriptor"),
+        10 => Some("No child processes"),
+        11 => Some("Resource deadlock avoided"),
+        12 => Some("Cannot allocate memory"),
+        13 => Some("Permission denied"),
+        14 => Some("Bad address"),
+        15 => Some("Block device required"),
+        16 => Some("Resource busy"),
+        17 => Some("File exists"),
+        18 => Some("Cross-device link"),
+        19 => Some("Operation not supported by device"),
+        20 => Some("Not a directory"),
+        21 => Some("Is a directory"),
+        22 => Some("Invalid argument"),
+        23 => Some("Too many open files in system"),
+        24 => Some("Too many open files"),
+        25 => Some("Inappropriate ioctl for device"),
+        26 => Some("Text file busy"),
+        27 => Some("File too large"),
+        28 => Some("No space left on device"),
+        29 => Some("Illegal seek"),
+        30 => Some("Read-only file system"),
+        31 => Some("Too many links"),
+        32 => Some("Broken pipe"),
+        33 => Some("Numerical argument out of domain"),
+        34 => Some("Result too large"),
+        35 => Some("Resource temporarily unavailable"),
+        36 => Some("Operation now in progress"),
+        37 => Some("Operation already in progress"),
+        38 => Some("Socket operation on non-socket"),
+        39 => Some("Destination address required"),
+        40 => Some("Message too long"),
+        41 => Some("Protocol wrong type for socket"),
+        42 => Some("Protocol not available"),
+        43 => Some("Protocol not supported"),
+        44 => Some("Socket type not supported"),
+        45 => Some("Operation not supported"),
+        46 => Some("Protocol family not supported"),
+        47 => Some("Address family not supported by protocol family"),
+        48 => Some("Address already in use"),
+        49 => Some("Can't assign requested address"),
+        50 => Some("Network is down"),
+        51 => Some("Network is unreachable"),
+        52 => Some("Network dropped connection on reset"),
+        53 => Some("Software caused connection abort"),
+        54 => Some("Connection reset by peer"),
+        55 => Some("No buffer space available"),
+        56 => Some("Socket is already connected"),
+        57 => Some("Socket is not connected"),
+        58 => Some("Can't send after socket shutdown"),
+        59 => Some("Too many references: can't splice"),
+        60 => Some("Operation timed out"),
+        61 => Some("Connection refused"),
+        62 => Some("Too many levels of symbolic links"),
+        63 => Some("File name too long"),
+        64 => Some("Host is down"),
+        65 => Some("No route to host"),
+        66 => Some("Directory not empty"),
+        67 => Some("Too many processes"),
+        68 => Some("Too many users"),
+        69 => Some("Disc quota exceeded"),
+        70 => Some("Stale NFS file handle"),
+        71 => Some("Too many levels of remote in path"),
+        72 => Some("RPC struct is bad"),
+        73 => Some("RPC version wrong"),
+        74 => Some("RPC prog. not avail"),
+        75 => Some("Program version wrong"),
+        76 => Some("Bad procedure for program"),
+        77 => Some("No locks available"),
+        78 => Some("Function not implemented"),
+        79 => Some("Inappropriate file type or format"),
+        80 => Some("Authentication error"),
+        81 => Some("Need authenticator"),
+        82 => Some("Device power is off"),
+        83 => Some("Device error"),
+        84 => Some("Value too large to be stored in data type"),
+        85 => Some("Bad executable (or shared library)"),
+        86 => Some("Bad CPU type in executable"),
+        87 => Some("Shared library version mismatch"),
+        88 => Some("Malformed Mach-o file"),
+        89 => Some("Operation canceled"),
+        90 => Some("Identifier removed"),
+        91 => Some("No message of desired type"),
+        92 => Some("Illegal byte sequence"),
+        93 => Some("Attribute not found"),
+        94 => Some("Bad message"),
+        95 => Some("EMULTIHOP (Reserved)"),
+        96 => Some("No message available on STREAM"),
+        97 => Some("ENOLINK (Reserved)"),
+        98 => Some("No STREAM resources"),
+        99 => Some("Not a STREAM"),
+        100 => Some("Protocol error"),
+        101 => Some("STREAM ioctl timeout"),
+        102 => Some("Operation not supported on socket"),
+        103 => Some("Policy not found"),
+        104 => Some("State not recoverable"),
+        105 => Some("Previous owner died"),
+        106 => Some("Interface output queue is full"),
+        107 => Some("Capabilities insufficient"),
+        _ => None,
+    }
+}
+
+/// A print that fails panics with one of these. Each is whole, since joining it then would allocate.
+macro_rules! failed_print_text {
+    (EIO) => { "failed printing to stdout: Input/output error" };
+    (EAGAIN) => { "failed printing to stdout: Resource temporarily unavailable" };
+    (ENOSPC) => { "failed printing to stdout: No space left on device" };
+    (EPIPE) => { "failed printing to stdout: Broken pipe" };
+}
+
+pub(crate) use failed_print_text;

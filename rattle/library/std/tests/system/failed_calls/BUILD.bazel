@@ -1,0 +1,13 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# Calls that fail, of the kind that libSystem answers with a C `int`: on a Mac only the low 32 bits of the register hold
+# it, so a test of all 64 bits takes the failure for a success. It has no proofs/.
+program_test(
+    name = "failed_calls",
+    interpret = False,
+    proved = False,
+    deps = ["//library/std"],
+)

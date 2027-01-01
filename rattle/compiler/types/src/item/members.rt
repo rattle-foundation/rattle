@@ -273,7 +273,7 @@ impl Signature {
             inline,
             is_extern_c: false,
             is_win64: false,
-            is_variadic: false,
+            variadic: None,
             export: None,
             is_asm: false,
             is_cold: false,
@@ -350,7 +350,13 @@ impl Signature {
     /// Whether an import ends its parameters with `...`. A call passes any number of arguments after the
     /// others, and the link makes a function of its own for each list of types.
     pub fn is_variadic(&self) -> bool {
-        self.is_variadic
+        self.variadic.is_some()
+    }
+
+    /// How many parameters a variadic import has before the `...`. The function that is made for one call of
+    /// it has the same number, and its other parameters are that call's arguments for the `...`.
+    pub fn fixed_count(&self) -> Option<u32> {
+        self.variadic
     }
 
     /// The symbol that foreign code calls it by.
@@ -372,11 +378,12 @@ impl Signature {
         self.is_win64 = true;
     }
 
-    /// Makes it a variadic import: `extern "C" { fn printf(format: *const u8, ...); }`.
-    pub fn make_variadic(&mut self)
+    /// Makes it a variadic import with `fixed` parameters before the `...`:
+    /// `extern "C" { fn printf(format: *const u8, ...); }` has one.
+    pub fn make_variadic(&mut self, fixed: u32)
         ensures { (self.new.owner ≡ self.old.owner) × (self.new.ty ≡ self.old.ty) }
     {
-        self.is_variadic = true;
+        self.variadic = Some(fixed);
     }
 
     /// If so, its body is the reference for some machine code.

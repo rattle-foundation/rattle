@@ -4,7 +4,7 @@ X.509 certificates ([RFC 5280](https://www.rfc-editor.org/rfc/rfc5280)) as pure 
 
 ## A first certificate
 
-Read a certificate. First make one: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 30 -keyout key.pem -outform der -out cert.der -subj /CN=localhost -addext subjectAltName=DNS:localhost` (in PowerShell, `openssl` comes with Git: type `& "C:\Program Files\Git\usr\bin\openssl.exe"` in its place). Run it in the new program's folder. With `cargo rattle` installed, take the source of `x509`, make a program beside it, and add the crate from there:
+Read a certificate. First make one: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 30 -keyout key.pem -outform der -out cert.der -subj /CN=localhost -addext subjectAltName=DNS:localhost` (in PowerShell, `openssl` comes with Git: type `& "C:\Program Files\Git\usr\bin\openssl.exe"` in its place). Run it in the new program's folder. With `cargo rattle` installed, take the source of `x509`, make a program beside it, and add the crate from there:
 
 ```sh
 git clone https://github.com/rattle-foundation/rattle

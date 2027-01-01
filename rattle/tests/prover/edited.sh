@@ -60,6 +60,16 @@ step contracts lib "${logic[@]}" --checked-logic "$work/lib.logic" --untracked "
 printf '%s\n' "$text" | step interface lib /dev/stdin || { echo "a source on standard input was refused"; exit 1; }
 step interface lib <(printf '%s\n' "$text") || { echo "a source in <(..) was refused"; exit 1; }
 
+# A null device gives the same empty input on every open, even through a link.
+ln -s /dev/null "$work/null.rt"
+for source in /dev/null "$work/null.rt"; do
+  rm -f "$work/lib.interface"
+  step interface lib "$source" && [ -s "$work/lib.interface" ] || {
+    echo "expected an interface for $source"
+    exit 1
+  }
+done
+
 # refuses FILE STEP ARGUMENT...: the step ends by itself, with 4, says that FILE is a pipe now, and writes nothing.
 refuses() {
   local status=0

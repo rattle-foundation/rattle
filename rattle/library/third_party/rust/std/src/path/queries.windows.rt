@@ -32,7 +32,7 @@ pub fn absolute<P: AsPath + Drop>(path: P) -> io::Result<PathBuf> {
 #[never_panics]
 #[unconfined]
 fn full_path(bytes: &[u8]) -> io::Result<PathBuf> {
-    crate::os::windows::paths::absolute_name(bytes).map(|name| PathBuf::from(OsString::from_vec(name))).map_err(|errno| Error::from_raw_os_error(errno as i32))
+    crate::os::windows::paths::absolute_name(bytes).map(|name| PathBuf::from(OsString::from_vec(name))).map_err(|errno| Error::from_linux(errno as i32))
 }
 
 impl RefPath<'_> {

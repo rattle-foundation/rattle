@@ -80,7 +80,8 @@ std twin twin.linux
 
 for output in interface codegen-interface object; do
     cmp full.linux.$output pruned.linux.$output || { echo "the path twins change std's $output for Linux"; exit 1; }
-    if cmp -s full.linux.$output full.windows.$output; then echo "the Windows target read the same files as Linux (std's $output)"; exit 1; fi
+    # The first line of an interface says its target, so it isn't compared.
+    if cmp -s <(tail -n +2 full.linux.$output) <(tail -n +2 full.windows.$output); then echo "the Windows target read the same files as Linux (std's $output)"; exit 1; fi
     if cmp -s full.linux.$output twin.linux.$output; then echo "the copy with the twins in place has the same $output as Linux"; exit 1; fi
 done
 

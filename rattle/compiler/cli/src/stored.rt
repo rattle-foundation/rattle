@@ -204,7 +204,7 @@ impl ObjectFile {
         let start = footer_at.checked_sub(whole as u64)?;
         let first = start.checked_sub(object.front())?;
         let before = file.read_part(0, first as usize)?;
-        let versions = disk::check_header(path, &before, Kind::Object, limits)?;
+        let versions = disk::check_header(path, &before, limits)?;
         let opened = ObjectFile {
             path: String::from(path),
             limits,

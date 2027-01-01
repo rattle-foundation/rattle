@@ -1,0 +1,159 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// The operators `min` and `max` of floats, alone, in each lane of a vector and as a fold, on every
+// pair of edge cases and on random bits. What they have to give is worked out from the bits with
+// integers alone, as `float_binary` in `rattle/logic/semantics/language/src/Operators.antt` says it:
+//
+//     min x y = if x is a NaN or y < x then y else x
+//     max x y = if x is a NaN or x < y then y else x
+//
+// Two NaNs have no result there, so no pair has two.
+
+use core::hint::black_box;
+use core::simd::{LaneCount, SupportedLaneCount};
+use std::{
+    from_array, greatest, greatest_lanes, greatest_of, least, least_lanes, least_of, to_array,
+};
+
+const EDGES: usize = 24;
+
+/// Every pair of edge cases, and then this many others.
+const RANDOM: usize = 4096;
+
+// Each number and then its negation, but for the last NaNs. The last four of a list are signaling NaNs.
+const WIDE: [u64; EDGES] = [
+    0, 1 << 63,
+    1, 0x8000_0000_0000_0001,
+    0x000F_FFFF_FFFF_FFFF, 0x800F_FFFF_FFFF_FFFF,
+    0x0010_0000_0000_0000, 0x8010_0000_0000_0000,
+    0x3FF0_0000_0000_0000, 0xBFF0_0000_0000_0000,
+    0x3FF0_0000_0000_0001, 0xBFF0_0000_0000_0001,
+    0x7FEF_FFFF_FFFF_FFFF, 0xFFEF_FFFF_FFFF_FFFF,
+    0x7FF0_0000_0000_0000, 0xFFF0_0000_0000_0000,
+    0x7FF8_0000_0000_0000, 0xFFF8_0000_0000_0000,
+    0x7FFF_FFFF_FFFF_FFFF, 0xFFF8_0000_0000_1234,
+    0x7FF0_0000_0000_0001, 0xFFF0_0000_0000_0001,
+    0x7FF7_FFFF_FFFF_FFFF, 0xFFF4_0000_0000_0000,
+];
+
+const NARROW: [u32; EDGES] = [
+    0, 1 << 31,
+    1, 0x8000_0001,
+    0x007F_FFFF, 0x807F_FFFF,
+    0x0080_0000, 0x8080_0000,
+    0x3F80_0000, 0xBF80_0000,
+    0x3F80_0001, 0xBF80_0001,
+    0x7F7F_FFFF, 0xFF7F_FFFF,
+    0x7F80_0000, 0xFF80_0000,
+    0x7FC0_0000, 0xFFC0_0000,
+    0x7FFF_FFFF, 0xFFC0_1234,
+    0x7F80_0001, 0xFF80_0001,
+    0x7FBF_FFFF, 0xFFA0_0000,
+];
+
+/// SplitMix64, whose 64 bits depend on the number alone.
+fn random(number: usize) -> u64 {
+    let mut z = (number as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+macro_rules! grid {
+    ($name:ident: $F:ident $U:ident $I:ident, $edges:ident, $sign:expr, $infinity:expr, $one:expr, $shift:expr) => {
+        mod $name {
+            use super::*;
+
+            fn is_nan(a: $U) -> bool {
+                a & !$sign > $infinity
+            }
+
+            /// Orders the numbers as their values are, with both zeros at 0.
+            fn place(a: $U) -> $I {
+                let size = (a & !$sign) as $I;
+                if a & $sign != 0 { 0 - size } else { size }
+            }
+
+            fn low(a: $U, b: $U) -> $U {
+                if is_nan(a) || !is_nan(b) && place(b) < place(a) { b } else { a }
+            }
+
+            fn high(a: $U, b: $U) -> $U {
+                if is_nan(a) || !is_nan(b) && place(a) < place(b) { b } else { a }
+            }
+
+            fn pair(number: usize) -> ($U, $U) {
+                let (a, b) = if number < EDGES * EDGES {
+                    ($edges[number / EDGES], $edges[number % EDGES])
+                } else {
+                    let a = (random(number) >> $shift) as $U;
+                    let other = (random(number + RANDOM) >> $shift) as $U;
+                    // Of four, one pair differs only in its signs and one only at the bottom.
+                    let b = match number % 4 {
+                        0 => a ^ $sign,
+                        1 => a ^ (other & 3),
+                        _ => other,
+                    };
+                    (a, b)
+                };
+                (a, if is_nan(a) && is_nan(b) { $one } else { b })
+            }
+
+            /// 0, or which operation was wrong.
+            pub fn check<const N: usize>() -> u8
+            where
+                LaneCount<N>: SupportedLaneCount,
+            {
+                let mut first = 0;
+                while first < EDGES * EDGES + RANDOM {
+                    let (mut a, mut b) = ([0; N], [0; N]);
+                    let (mut x, mut y) = ([0.0; N], [0.0; N]);
+                    let mut i = 0;
+                    while i < N {
+                        (a[i], b[i]) = pair(first + i);
+                        (x[i], y[i]) = ($F::from_bits(black_box(a[i])), $F::from_bits(black_box(b[i])));
+                        if least(x[i], y[i]).to_bits() != low(a[i], b[i]) { return 1; }
+                        if greatest(x[i], y[i]).to_bits() != high(a[i], b[i]) { return 2; }
+                        i += 1;
+                    }
+
+                    let (v, w) = (from_array(x), from_array(y));
+                    let lows = to_array(least_lanes(v, w));
+                    let highs = to_array(greatest_lanes(v, w));
+                    let (mut lowest, mut highest) = (a[0], a[0]);
+                    i = 0;
+                    while i < N {
+                        if lows[i].to_bits() != low(a[i], b[i]) { return 3; }
+                        if highs[i].to_bits() != high(a[i], b[i]) { return 4; }
+                        lowest = low(lowest, b[i]);
+                        highest = high(highest, b[i]);
+                        i += 1;
+                    }
+                    if least_of(x[0], w).to_bits() as u64 != lowest as u64 { return 5; }
+                    if greatest_of(x[0], w).to_bits() as u64 != highest as u64 { return 6; }
+                    first += N;
+                }
+                0
+            }
+        }
+    };
+}
+
+grid!(wide: f64 u64 i64, WIDE, 1u64 << 63, 0x7FF0_0000_0000_0000, 0x3FF0_0000_0000_0000, 0);
+grid!(narrow: f32 u32 i32, NARROW, 1u32 << 31, 0x7F80_0000, 0x3F80_0000, 32);
+
+#[unconfined]
+fn main() -> u8 {
+    let checks = [
+        wide::check::<2>(), wide::check::<4>(), wide::check::<8>(),
+        narrow::check::<4>(), narrow::check::<8>(), narrow::check::<16>(),
+    ];
+    let mut i = 0;
+    while i < checks.len() {
+        // (from 101 on, so never the 55 of success)
+        if checks[i] != 0 { return 100 + (i as u8) * 10 + checks[i]; }
+        i += 1;
+    }
+    55
+}

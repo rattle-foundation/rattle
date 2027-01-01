@@ -1,0 +1,79 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What `Signals` says about signals that this process sends to itself: each of the seven kinds comes, one that is sent
+//! twice comes once, and the descriptor is ready exactly while one waits. It is the same on Linux and on macOS.
+
+use std::os::fd::AsRawFd;
+use std::os::{linux, unproved};
+use std::process::ExitCode;
+use std::signal::{Signal, Signals};
+use std::thread;
+
+/// With Linux's numbers, which `kill` takes on every system. By default the system ignores the last one.
+const ALL: [(Signal, u32); 7] = [
+    (Signal::Hangup, 1), (Signal::Interrupt, 2), (Signal::Quit, 3), (Signal::User1, 10), (Signal::User2, 12),
+    (Signal::Terminate, 15), (Signal::WindowChange, 28),
+];
+
+fn send(number: u32) {
+    assert_eq!(unproved::kill(linux::getpid() as i32, number), 0);
+}
+
+/// Whether `poll` says that the descriptor can be read, without waiting.
+fn is_ready(signals: &Signals) -> bool {
+    let mut entry = [0u8; 8];
+    entry[..4].copy_from_slice(&signals.as_raw_fd().to_le_bytes());
+    entry[4] = 1; // POLLIN
+    match linux::poll(&mut entry, 1, 0) {
+        0 => false,
+        1 => entry[6] == 1,
+        answer => panic!("poll answered {answer}"),
+    }
+}
+
+fn main() -> ExitCode {
+    let signals = match Signals::new(&ALL.map(|(signal, _)| signal)) {
+        Ok(it) => it,
+        Err(error) => {
+            println!("no subscription: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let flags = linux::fcntl_getfd(signals.as_raw_fd() as u32, 1);
+    println!("closed in a program that this one starts: {}", flags == 1);
+
+    // The thread blocks them too, or the first one would end the process.
+    thread::spawn_detached(|| loop {
+        thread::park();
+    });
+
+    println!("ready before any: {}", is_ready(&signals));
+    for (signal, number) in ALL {
+        send(number);
+        let before = is_ready(&signals);
+        let taken = signals.wait().ok();
+        println!("{signal:?}: ready {before}, taken {}, ready after {}", taken == Some(signal), is_ready(&signals));
+    }
+
+    send(15);
+    send(15);
+    let taken = signals.wait().ok();
+    println!("sent twice: {taken:?}, ready after {}", is_ready(&signals));
+
+    send(2);
+    send(15);
+    println!("two kinds: {:?}, ready {}", signals.wait().ok(), is_ready(&signals));
+    println!("then {:?}, ready {}", signals.wait().ok(), is_ready(&signals));
+
+    // One that is sent while this thread waits.
+    thread::scope(|s| {
+        s.spawn(|| {
+            thread::sleep(std::time::Duration::from_millis(50));
+            send(10);
+        });
+        println!("while it waits: {:?}", signals.wait().ok());
+    });
+    println!("closed: {}", signals.close().is_ok());
+    ExitCode::SUCCESS
+}

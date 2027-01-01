@@ -13,8 +13,8 @@
 
 #![targets("x86_64-linux", "x86_64-windows")]
 
-use cli::disk;
-use cli::header::Kind;
+use cli::header::Reader;
+use cli::{disk, exports};
 use limits::CompilationConfig;
 use mir_library::Bodies;
 use pool::Pool;
@@ -53,7 +53,7 @@ fn run(words: &[String]) -> Result<(), String> {
     let limits = CompilationConfig::default();
     let mut crates = Vec::new();
     for path in &paths {
-        let (_, bodies) = disk::read_with_limits::<Bodies>(path, Kind::Bodies, limits)?;
+        let (_, _, bodies) = exports::read_whole::<Bodies>(path, limits, Reader::Any)?;
         crates.push(bodies);
     }
     let text = ptx::compile(name, crates, limits, &Pool::new(1)).map_err(|error| format!("error: {error}"))?;

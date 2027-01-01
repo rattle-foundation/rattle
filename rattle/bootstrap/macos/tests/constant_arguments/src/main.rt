@@ -1,0 +1,86 @@
+#![targets("x86_64-linux")]
+
+//! A constant of 16 bytes is passed by the address of a slot in the caller's frame. Arguments from the seventh on
+//! go at the other end of that frame, and must not overwrite the slot.
+//! The exit code is 42, or the number of the first check that failed.
+
+use std::process::ExitCode;
+
+/// Its caller has to give the number an address, so it takes eight bytes of the frame.
+#[inline(never)]
+fn touch(x: &mut u64) {
+    *x = x.wrapping_add(1);
+}
+
+#[inline(never)]
+fn six(a: u64, b: u64, c: u64, d: u64, e: u64, k: u128) -> bool {
+    k == 7 && a == b && c == 3 && d == 4 && e == 5
+}
+
+#[inline(never)]
+fn seven(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, k: u128) -> bool {
+    k == 7 && a == b && c == 3 && d == 4 && e == 5 && f == 6
+}
+
+#[inline(never)]
+fn eight(k: u128, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) -> bool {
+    k == 7 && a == b && c == 3 && d == 4 && e == 5 && f == 6 && g == 7
+}
+
+#[inline(never)]
+fn nine(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, k: u128, g: u64, j: i128) -> bool {
+    k == 7 && j == 8 && a == b && c == 3 && d == 4 && e == 5 && f == 6 && g == 7
+}
+
+#[inline(never)]
+fn eleven(j: i128, a: u64, b: u64, c: u64, d: u64, k: u128, e: u64, f: u64, g: u64, h: u64, l: u128) -> bool {
+    k == 7 && l == 9 && j == 8 && a == b && c == 3 && d == 4 && e == 5 && f == 6 && g == 7 && h == 8
+}
+
+/// Two callers of a function, whose slots start after two numbers and after three, so one of them starts between
+/// multiples of 16 bytes. Each is a function of its own, since a function has one frame for all of its calls.
+macro_rules! callers {
+    ($two:ident, $three:ident, |$x:ident, $y:ident| $call:expr) => {
+        #[inline(never)]
+        fn $two(n: u64) -> bool {
+            let mut $x = n;
+            let mut $y = n;
+            touch(&mut $x);
+            touch(&mut $y);
+            $call
+        }
+
+        #[inline(never)]
+        fn $three(n: u64) -> bool {
+            let mut z = n;
+            let mut $x = n;
+            let mut $y = n;
+            touch(&mut z);
+            touch(&mut $x);
+            touch(&mut $y);
+            $call && z == $x
+        }
+    };
+}
+
+callers!(six_after_two, six_after_three, |x, y| six(x, y, 3, 4, 5, 7));
+callers!(seven_after_two, seven_after_three, |x, y| seven(x, y, 3, 4, 5, 6, 7));
+callers!(eight_after_two, eight_after_three, |x, y| eight(7, x, y, 3, 4, 5, 6, 7));
+callers!(nine_after_two, nine_after_three, |x, y| nine(x, y, 3, 4, 5, 6, 7, 7, 8));
+callers!(eleven_after_two, eleven_after_three, |x, y| eleven(8, x, y, 3, 4, 7, 5, 6, 7, 8, 9));
+
+#[unconfined]
+fn main() -> ExitCode {
+    let n = std::env::args().count() as u64;
+    if !six_after_two(n) { return ExitCode::from(1); }
+    if !six_after_three(n) { return ExitCode::from(2); }
+    if !seven_after_two(n) { return ExitCode::from(3); }
+    if !seven_after_three(n) { return ExitCode::from(4); }
+    if !eight_after_two(n) { return ExitCode::from(5); }
+    if !eight_after_three(n) { return ExitCode::from(6); }
+    if !nine_after_two(n) { return ExitCode::from(7); }
+    if !nine_after_three(n) { return ExitCode::from(8); }
+    if !eleven_after_two(n) { return ExitCode::from(9); }
+    if !eleven_after_three(n) { return ExitCode::from(10); }
+    ExitCode::from(42)
+}

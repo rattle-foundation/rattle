@@ -1,0 +1,153 @@
+--- signal.rt
++++ signal.arm64-macos.rt
+@@ -3,3 +3,3 @@
+
+-//! Receiving signals. No handler runs: a signal stays pending until the program reads it.
++//! Receiving signals, on macOS. No handler runs: a signal waits until the program reads it.
+ //!
+@@ -8,2 +8,19 @@
+ //! process that has foreign threads, which this library can't see.
++//!
++//! macOS has no `signalfd`. A `Signals` is a kqueue, which notes each signal that is sent to the process, also one that
++//! the process ignores or blocks. These things differ from Linux:
++//!
++//! - One that was taken stays pending in the process, since only the queue gives it up. It has its usual effect
++//!   once something unblocks it, also in the program that takes this one's place (`os::unproved::execve`). A child of
++//!   `fork` starts with none pending.
++//! - A child of `fork` doesn't have the queue, so `wait` fails there with EBADF.
++//! - One that was sent before `Signals::new` isn't in it, even if it is still pending.
++//! - Two `Signals` with the same signal both get it.
++//! - One that is sent to a single thread (`pthread_kill`) isn't in it.
++//! - If several wait, they come in the order in which they were sent, and not by their number.
++//! - A read of the descriptor is an error (ENXIO).
++//!
++//! The public numbers are macOS's, as in `ExitStatus`. The runtime takes Linux's.
++//! This target-specific file is outside the Linux proof. `Signals::new` and `wait` have no clauses about IO here, since
++//! the calls that they make are not Linux's.
+
+@@ -15,2 +32,3 @@
+ use crate::os::linux;
++use crate::os::darwin::{darwin_signal, linux_signal};
+ use crate::thread;
+@@ -18,4 +36,25 @@
+ const SIG_BLOCK: u32 = 0;
+-const NEW_DESCRIPTOR: u32 = 0xffff_ffff;
+-const SFD_CLOEXEC: u32 = 0x8_0000;
++const EVFILT_SIGNAL: i16 = -6;
++const EV_ADD: u16 = 1;
++
++/// Darwin's `struct kevent`.
++#[derive(Clone, Copy)]
++#[repr(C)]
++struct Event {
++    ident: usize,
++    filter: i16,
++    flags: u16,
++    filter_flags: u32,
++    data: isize,
++    user_data: usize,
++}
++
++/// The queue is closed in a program that this one starts, and a child of `fork` doesn't have it.
++#[system_call = "kqueue"]
++unsafe fn raw_kqueue() -> isize;
++
++#[system_call = "kevent"]
++unsafe fn raw_kevent(
++    queue: u32, changes: *const Event, change_count: u32, events: *mut Event, event_count: u32, timeout: *const u8,
++) -> isize;
+
+@@ -41,2 +80,16 @@
+     pub fn number(self) -> u32
++        ensures value { result ≡ specs.signals.darwin_number self }
++        ensures range { 1 ≤ result × result ≤ 31 }
++    {
++        darwin_signal(self.linux_number())
++    }
++
++    pub fn from_number(number: u32) -> Option<Signal>
++        ensures { (it : _) → (result ≡ Some it) ↔ (specs.signals.darwin_number it ≡ number) }
++    {
++        if number >= 32 { return None; }
++        Signal::from_linux_number(linux_signal(number))
++    }
++
++    fn linux_number(self) -> u32
+         ensures value { result ≡ specs.signals.number self }
+@@ -55,3 +108,3 @@
+
+-    pub fn from_number(number: u32) -> Option<Signal>
++    fn from_linux_number(number: u32) -> Option<Signal>
+         ensures { (it : _) → (result ≡ Some it) ↔ (specs.signals.number it ≡ number) }
+@@ -71,7 +124,4 @@
+
+-/// A subscription to some signals. Its descriptor is ready to read while one of them is pending.
+-/// One that is sent to a single thread can be read only there, and an epoll that threads share may miss it.
+-///
+-/// A contract sees the descriptor's number. A function with clauses about IO has to close it, or keep it in a
+-/// `ManuallyDrop`.
++/// A subscription to some signals. `poll` says that its descriptor is ready to read while one of them waits.
++/// Only `wait` takes it: a read of the descriptor is an error.
+ pub struct Signals(OwnedFd);
+@@ -91,6 +141,3 @@
+     #[unconfined]
+-    pub fn new(signals: &[Signal]) -> io::Result<Signals>
+-        always io { specs.io.Own (specs.signals.IsSubscribing signals.now io.old) io.log }
+-        ensures io { specs.signals.Subscribes signals.now io.old io.new result }
+-    {
++    pub fn new(signals: &[Signal]) -> io::Result<Signals> {
+         if thread::has_spawned() {
+@@ -99,25 +146,26 @@
+
+-        let set = set_of(signals);
+-        let descriptor = io::described(io::decode(linux::signalfd4(NEW_DESCRIPTOR, &set, 8, SFD_CLOEXEC)))? as u32;
+-        if let Err(error) = io::described(io::decode(linux::rt_sigprocmask_block(SIG_BLOCK, &set, 0, 8))) {
+-            unsafe { linux::close(descriptor) };
+-            return Err(error);
+-        }
+-        Ok(Signals(OwnedFd { descriptor }))
+-    }
+-
+-    /// Waits for one of the signals, and takes it. One that is sent again while it is pending may come only once.
+-    #[partial]
+-    #[never_panics]
+-    #[unconfined]
+-    pub fn wait(&self) -> io::Result<Signal>
+-        always io { specs.io.Own (specs.signals.IsWaiting self.now io.old) io.log }
+-        ensures io { (it : specs.signals.IsWaiting self.now io.old io.new) × specs.signals.Gives it.last.call result }
+-    {
+-        // A `signalfd_siginfo`, which starts with the number.
+-        let mut details: [u8; 128] = [0; 128];
++        // From here on an error closes the queue.
++        let queue = OwnedFd { descriptor: io::described(io::decode(unsafe { raw_kqueue() }))? as u32 };
++        for signal in signals {
++            let change = Event {
++                ident: signal.number() as usize, filter: EVFILT_SIGNAL, flags: EV_ADD, filter_flags: 0, data: 0, user_data: 0,
++            };
++            let answer = unsafe { raw_kevent(queue.descriptor, &raw const change, 1, 0 as *mut Event, 0, 0 as *const u8) };
++            io::described(io::decode(answer))?;
++        }
++        io::described(io::decode(linux::rt_sigprocmask_block(SIG_BLOCK, &set_of(signals), 0, 8)))?;
++        Ok(Signals(queue))
++    }
++
++    /// Waits for one of the signals, and takes it. One that is sent again before it is taken comes only once.
++    #[partial]
++    #[never_panics]
++    #[unconfined]
++    pub fn wait(&self) -> io::Result<Signal> {
++        let mut event = Event { ident: 0, filter: 0, flags: 0, filter_flags: 0, data: 0, user_data: 0 };
+         loop {
+-            match io::read(self.0.descriptor, &mut details) {
+-                Ok(0) => return Err(Error::from(ErrorKind::InvalidData)),
+-                Ok(_) => return Signal::from_number(details[0] as u32).ok_or(Error::from(ErrorKind::InvalidData)),
++            // Without a timeout it gives an event or an error, never 0.
++            let answer = unsafe { raw_kevent(self.0.descriptor, 0 as *const Event, 0, &raw mut event, 1, 0 as *const u8) };
++            match io::decode(answer) {
++                Ok(_) => return Signal::from_number(event.ident as u32).ok_or(Error::from(ErrorKind::InvalidData)),
+                 Err(errno) => Error::from_errno(errno).unless_interrupted()?,
+@@ -168,3 +216,3 @@
+     for signal in signals {
+-        set |= 1 << (signal.number() - 1);
++        set |= 1 << (signal.linux_number() - 1);
+     }

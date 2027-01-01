@@ -175,8 +175,9 @@ class FirstPages(unittest.TestCase):
         openssl = shutil.which("openssl")
         if not openssl:
             self.skipTest("no openssl on the PATH")
-        subprocess.run([openssl] + shlex.split(command.group(1))[1:], cwd=folder, check=True, capture_output=True,
-                       env={**os.environ, "MSYS_NO_PATHCONV": "1"})
+        done = subprocess.run([openssl] + shlex.split(command.group(1))[1:], cwd=folder, capture_output=True, text=True,
+                              errors="replace", env={**os.environ, "MSYS_NO_PATHCONV": "1"})
+        self.assertEqual(done.returncode, 0, "%s: %s" % (openssl, done.stderr))
 
     def built(self, folder, flags=()):
         self.run_in(folder, "build", *flags, "--compiler", self.compiler)
@@ -461,7 +462,8 @@ class FirstPages(unittest.TestCase):
         if not self.compiler:
             self.skipTest("no RATTLE_COMPILER: the app was not tested or proved")
         self.assertIn("test result: ok.", self.run_in(folder, "test", "--compiler", self.compiler))
-        self.run_in(folder, "fmt", "--check", "--compiler", self.compiler)
+        if sys.platform != "darwin":  # the package for a Mac has no `rattle_format`
+            self.run_in(folder, "fmt", "--check", "--compiler", self.compiler)
         if sys.platform.startswith("linux"):
             self.assertIn("Proved", self.run_in(folder, "prove", "--compiler", self.compiler))
 

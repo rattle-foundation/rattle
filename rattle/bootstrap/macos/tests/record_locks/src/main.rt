@@ -1,0 +1,297 @@
+#![dialect(Rust)]
+
+//! The six record locks of `fcntl`, by Linux's numbers and with Linux's `struct flock`: what each refuses, what `getlk`
+//! writes back, and a lock that another process holds. The program starts itself for that. The same program passes on
+//! Linux, where one answer is another. The exit code is 42.
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
+use std::os::linux;
+use std::path::Path;
+use std::process::{exit, Child, Command, Stdio};
+
+const READ: i16 = 0;
+const WRITE: i16 = 1;
+const UNLOCK: i16 = 2;
+
+const EBADF: isize = -9;
+const EAGAIN: isize = -11;
+const EFAULT: isize = -14;
+const EINVAL: isize = -22;
+const EOVERFLOW: isize = -75;
+
+const NAME: &str = "record_locks.tmp";
+
+/// Linux's `struct flock`. The bytes that the call must leave alone are 0xaa.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Lock {
+    kind: i16,
+    whence: i16,
+    start: i64,
+    len: i64,
+    pid: i32,
+}
+
+fn lock(kind: i16, start: i64, len: i64) -> Lock {
+    Lock { kind, whence: 0, start, len, pid: 0 }
+}
+
+impl Lock {
+    fn bytes(self) -> [u8; 32] {
+        let mut bytes = [0xaa; 32];
+        bytes[0..2].copy_from_slice(&self.kind.to_le_bytes());
+        bytes[2..4].copy_from_slice(&self.whence.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.start.to_le_bytes());
+        bytes[16..24].copy_from_slice(&self.len.to_le_bytes());
+        bytes[24..28].copy_from_slice(&self.pid.to_le_bytes());
+        bytes
+    }
+
+    fn read(bytes: &[u8; 32]) -> Lock {
+        assert!(bytes[4..8] == [0xaa; 4] && bytes[28..] == [0xaa; 4]);
+        Lock {
+            kind: i16::from_le_bytes(bytes[0..2].try_into().unwrap()),
+            whence: i16::from_le_bytes(bytes[2..4].try_into().unwrap()),
+            start: i64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+            len: i64::from_le_bytes(bytes[16..24].try_into().unwrap()),
+            pid: i32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Call {
+    Get,
+    Set,
+    Wait,
+    FileGet,
+    FileSet,
+    FileWait,
+}
+
+use Call::*;
+
+const CALLS: [Call; 6] = [Get, Set, Wait, FileGet, FileSet, FileWait];
+
+/// The answer of the call, and the lock that it leaves in the buffer.
+fn on(call: Call, fd: u32, lock: Lock) -> (isize, Lock) {
+    let mut bytes = lock.bytes();
+    let answer = match call {
+        Get => linux::fcntl_getlk(fd, 5, Some(&mut bytes)),
+        Set => linux::fcntl_setlk(fd, 6, Some(&bytes)),
+        Wait => linux::fcntl_setlkw(fd, 7, Some(&bytes)),
+        FileGet => linux::fcntl_ofd_getlk(fd, 36, Some(&mut bytes)),
+        FileSet => linux::fcntl_ofd_setlk(fd, 37, Some(&bytes)),
+        FileWait => linux::fcntl_ofd_setlkw(fd, 38, Some(&bytes)),
+    };
+    (answer, Lock::read(&bytes))
+}
+
+fn answer(call: Call, file: &File, lock: Lock) -> isize {
+    on(call, file.as_raw_fd() as u32, lock).0
+}
+
+fn answer_to_null(call: Call, fd: u32) -> isize {
+    match call {
+        Get => linux::fcntl_getlk(fd, 5, None),
+        Set => linux::fcntl_setlk(fd, 6, None),
+        Wait => linux::fcntl_setlkw(fd, 7, None),
+        FileGet => linux::fcntl_ofd_getlk(fd, 36, None),
+        FileSet => linux::fcntl_ofd_setlk(fd, 37, None),
+        FileWait => linux::fcntl_ofd_setlkw(fd, 38, None),
+    }
+}
+
+fn open() -> File {
+    OpenOptions::new().read(true).write(true).create(true).open(NAME).unwrap()
+}
+
+fn refusals() {
+    let file = open();
+    let fd = file.as_raw_fd() as u32;
+    let closed = 9999;
+    for call in CALLS {
+        // Darwin looks at less while the file has no lock.
+        assert_eq!(answer(call, &file, Lock { whence: 9, ..lock(UNLOCK, 0, 4) }), EINVAL, "{call:?}");
+        assert_eq!(answer(call, &file, Lock { whence: -1, ..lock(READ, 0, 4) }), EINVAL, "{call:?}");
+    }
+    for call in CALLS {
+        let of_file = matches!(call, FileGet | FileSet | FileWait);
+        let good = lock(WRITE, 0, 4);
+        let of_process = Lock { pid: 7, ..good };
+
+        // The descriptor comes first, whatever else is wrong.
+        assert_eq!(answer_to_null(call, closed), EBADF, "{call:?}");
+        for bad in [good, lock(9, 0, 4), of_process] {
+            assert_eq!(on(call, closed, bad), (EBADF, bad), "{call:?}");
+        }
+        assert_eq!(answer_to_null(call, fd), EFAULT, "{call:?}");
+
+        // 32 and -32 have the low bits of 0, the kind of a read lock.
+        for kind in [3, 4, 9, 32, 64, -1, -32, i16::MIN, i16::MAX] {
+            let bad = lock(kind, 0, 4);
+            assert_eq!(on(call, fd, bad), (EINVAL, bad), "{call:?} {kind}");
+        }
+        assert_eq!(answer(call, &file, Lock { whence: 9, ..good }), EINVAL, "{call:?}");
+        assert_eq!(answer(call, &file, lock(WRITE, -5, 4)), EINVAL, "{call:?}");
+        assert_eq!(answer(call, &file, lock(WRITE, i64::MAX, 5)), EOVERFLOW, "{call:?}");
+        assert_eq!(answer(call, &file, of_process), if of_file { EINVAL } else { 0 }, "{call:?}");
+        // Linux tells the file's own locks for `FileGet`, and Darwin has no such question.
+        let is_refused = call == Get || call == FileGet && !Path::new("/proc/self").exists();
+        assert_eq!(answer(call, &file, lock(UNLOCK, 0, 0)), if is_refused { EINVAL } else { 0 }, "{call:?}");
+    }
+
+    let reads = File::open(NAME).unwrap();
+    let writes = OpenOptions::new().write(true).open(NAME).unwrap();
+    for call in [Set, Wait, FileSet, FileWait] {
+        assert_eq!(answer(call, &reads, lock(WRITE, 0, 4)), EBADF, "{call:?}");
+        assert_eq!(answer(call, &writes, lock(READ, 0, 4)), EBADF, "{call:?}");
+    }
+}
+
+/// Two open files in one process, which only the locks of a file tell apart.
+fn open_files() {
+    let (a, b) = (open(), open());
+    let fd = b.as_raw_fd() as u32;
+    let held = Lock { pid: -1, ..lock(WRITE, 10, 4) };
+    assert_eq!(answer(FileSet, &a, lock(WRITE, 10, 4)), 0);
+    assert_eq!(answer(FileSet, &a, lock(WRITE, 10, 4)), 0);
+    for kind in [READ, WRITE] {
+        assert_eq!(answer(FileSet, &b, lock(kind, 13, 1)), EAGAIN);
+        assert_eq!(on(FileGet, fd, lock(kind, 0, 0)), (0, held));
+        // The process has no lock of its own, so this one is in the way of it too.
+        assert_eq!(answer(Set, &b, lock(kind, 13, 1)), EAGAIN);
+        assert_eq!(on(Get, fd, lock(kind, 0, 0)), (0, held));
+    }
+
+    // Beside the lock all is free, and only the kind changes.
+    let free = Lock { whence: 1, ..lock(WRITE, 14, 6) };
+    assert_eq!(on(FileGet, fd, free), (0, Lock { kind: UNLOCK, ..free }));
+    let free = Lock { pid: 77, ..free };
+    assert_eq!(on(Get, fd, free), (0, Lock { kind: UNLOCK, ..free }));
+    assert_eq!(answer(FileSet, &b, lock(WRITE, 14, 6)), 0);
+    assert_eq!(answer(FileSet, &b, lock(WRITE, 0, 10)), 0);
+    assert_eq!(answer(FileSet, &b, lock(UNLOCK, 0, 0)), 0);
+
+    // Two may read, and then neither may write.
+    assert_eq!(answer(FileSet, &a, lock(READ, 10, 4)), 0);
+    assert_eq!(answer(FileSet, &b, lock(READ, 10, 4)), 0);
+    assert_eq!(answer(FileSet, &a, lock(WRITE, 10, 4)), EAGAIN);
+    assert_eq!(on(FileGet, fd, lock(WRITE, 0, 0)), (0, Lock { kind: READ, ..held }));
+
+    // The end of the file's last descriptor is the end of its locks.
+    drop(a);
+    assert_eq!(answer(FileSet, &b, lock(WRITE, 0, 0)), 0);
+}
+
+/// The same lock from the start of the file, from where it is read, and from its end.
+fn origins() {
+    let (mut a, mut b) = (open(), open());
+    b.write_all(&[0; 20]).unwrap();
+    for file in [&mut a, &mut b] {
+        file.seek(SeekFrom::Start(8)).unwrap();
+    }
+    let held = lock(WRITE, 10, 4);
+    for (whence, start) in [(0, 10), (1, 2), (2, -10)] {
+        let same = Lock { whence, start, ..held };
+        assert_eq!(answer(FileSet, &a, same), 0);
+        assert_eq!(on(FileGet, b.as_raw_fd() as u32, same), (0, Lock { pid: -1, ..held }));
+        assert_eq!(answer(FileSet, &b, Lock { start: start - 1, len: 1, ..same }), 0);
+        assert_eq!(answer(FileSet, &b, Lock { start: start + 4, len: 1, ..same }), 0);
+        assert_eq!(answer(FileSet, &b, Lock { len: 1, ..same }), EAGAIN);
+        for file in [&a, &b] {
+            assert_eq!(answer(FileSet, file, lock(UNLOCK, 0, 0)), 0);
+        }
+    }
+}
+
+/// Starts this program again. It writes a byte when it has its lock, and ends when its input does.
+fn start(role: &str) -> Child {
+    Command::new(std::env::current_exe().unwrap())
+        .arg(role)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn byte_of(child: &mut Child) -> u8 {
+    let mut byte = [0];
+    child.stdout.as_mut().unwrap().read_exact(&mut byte).unwrap();
+    byte[0]
+}
+
+fn end(mut child: Child) {
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+}
+
+fn processes() {
+    let file = open();
+    let fd = file.as_raw_fd() as u32;
+    for (role, get, set, wait) in [("process", Get, Set, Wait), ("file", FileGet, FileSet, FileWait)] {
+        // The other process holds the lock: it is refused here, and `getlk` says whose it is.
+        let mut holder = start(role);
+        assert_eq!(byte_of(&mut holder), b'h');
+        let pid = if role == "file" { -1 } else { holder.id() as i32 };
+        assert_eq!(answer(set, &file, lock(READ, 107, 1)), EAGAIN);
+        assert_eq!(on(get, fd, lock(READ, 0, 0)), (0, Lock { pid, ..lock(WRITE, 100, 8) }));
+        assert_eq!(answer(set, &file, lock(WRITE, 108, 1)), 0);
+
+        // The holder ends, by itself or by a signal, and its lock with it. The call that waits gets it then.
+        if role == "file" {
+            holder.kill().unwrap();
+        } else {
+            drop(holder.stdin.take());
+        }
+        assert_eq!(answer(wait, &file, lock(WRITE, 100, 8)), 0);
+        holder.wait().unwrap();
+
+        // Now the lock is here, and the other process waits for it.
+        let mut waiter = start(if role == "file" { "file waits" } else { "process waits" });
+        assert_eq!(byte_of(&mut waiter), b'w');
+        assert_eq!(answer(set, &file, lock(UNLOCK, 0, 0)), 0);
+        assert_eq!(byte_of(&mut waiter), b'h');
+        assert_eq!(answer(set, &file, lock(WRITE, 100, 8)), EAGAIN);
+        end(waiter);
+        assert_eq!(answer(set, &file, lock(WRITE, 100, 8)), 0);
+        assert_eq!(answer(set, &file, lock(UNLOCK, 0, 0)), 0);
+    }
+}
+
+fn say(byte: u8) {
+    let mut out = std::io::stdout();
+    out.write_all(&[byte]).unwrap();
+    out.flush().unwrap();
+}
+
+/// The other process: it takes the lock that the first one tries, and holds it until its input ends.
+fn hold(role: &str) {
+    let file = open();
+    let (get, set, wait) = if role.starts_with("file") { (FileGet, FileSet, FileWait) } else { (Get, Set, Wait) };
+    if role.ends_with("waits") {
+        assert_eq!(answer(set, &file, lock(WRITE, 100, 8)), EAGAIN);
+        assert_eq!(on(get, file.as_raw_fd() as u32, lock(WRITE, 100, 8)).1.kind, WRITE);
+        say(b'w');
+        assert_eq!(answer(wait, &file, lock(WRITE, 100, 8)), 0);
+    } else {
+        assert_eq!(answer(set, &file, lock(WRITE, 100, 8)), 0);
+    }
+    say(b'h');
+    let _ = std::io::stdin().read(&mut [0]);
+}
+
+fn main() {
+    if let Some(role) = std::env::args().nth(1) {
+        hold(&role);
+        return;
+    }
+    let _ = std::fs::remove_file(NAME);
+    refusals();
+    open_files();
+    origins();
+    processes();
+    std::fs::remove_file(NAME).unwrap();
+    exit(42);
+}

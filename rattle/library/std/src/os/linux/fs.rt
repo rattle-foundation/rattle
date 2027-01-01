@@ -27,7 +27,7 @@ pub trait MetadataExt {
 
 impl MetadataExt for Metadata {
     fn st_dev(&self) -> u64 {
-        Unix::dev(self)
+        self.linux_devices().0
     }
 
     fn st_ino(&self) -> u64 {
@@ -51,7 +51,7 @@ impl MetadataExt for Metadata {
     }
 
     fn st_rdev(&self) -> u64 {
-        Unix::rdev(self)
+        self.linux_devices().1
     }
 
     fn st_size(&self) -> u64 {

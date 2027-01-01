@@ -1,0 +1,13 @@
+--- os.rt
++++ os.arm64-macos.rt
+@@ -3,4 +3,5 @@
+
+-//! What is particular to an operating system.
++//! What is particular to an operating system. This is the twin of `os.rt` for `--target arm64-macos`.
+
++pub(crate) mod darwin;
+ pub mod fd;
+@@ -12,2 +13,2 @@
+ /// The bytes of a Unix socket's path in the system's `sockaddr_un`, with the zero at its end.
+-pub(crate) const SOCKET_PATH_BYTES: usize = 108;
++pub(crate) const SOCKET_PATH_BYTES: usize = 104;

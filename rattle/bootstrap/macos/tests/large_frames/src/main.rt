@@ -1,0 +1,91 @@
+#![targets("x86_64-linux")]
+
+//! A frame that the stack has no room for ends the program as any stack overflow does, however large it is: one that
+//! would end below address 0, one near a multiple of 2^56 bytes, as an address ignores its top byte, and one whose
+//! parts add up to more than 2^64. The first argument picks the frame, and a second one puts it on another thread.
+//! Only frame 0 fits. The exit code is then 42.
+
+use std::hint::black_box;
+use std::process::ExitCode;
+use std::thread;
+
+/// `large` gets a value only if there is a third argument, and nobody gives one.
+#[inline(never)]
+fn one<const N: usize>(is_used: bool) -> u8 {
+    let large: [u8; N];
+    if is_used {
+        large = [1; N];
+        return black_box(&large)[N - 1];
+    }
+    42
+}
+
+/// Three such values, whose sizes can add up to more than 2^64.
+#[inline(never)]
+fn three<const N: usize>(is_used: bool) -> u8 {
+    let large: [u8; N];
+    let larger: [u8; N];
+    let largest: [u8; N];
+    if is_used {
+        large = [1; N];
+        larger = [2; N];
+        largest = [3; N];
+        return black_box(&large)[N - 1] ^ black_box(&larger)[N - 1] ^ black_box(&largest)[N - 1];
+    }
+    42
+}
+
+#[inline(never)]
+fn filled<const N: usize>(byte: u8) -> [u8; N] {
+    [byte; N]
+}
+
+#[inline(never)]
+fn last<const N: usize>(bytes: [u8; N]) -> u8 {
+    bytes[N - 1]
+}
+
+/// Two values that only move. The others here have an address, so they are in storage and not among the function's
+/// homes. Two of 2^63 - 1 bytes and the rest of the frame add up to a little more than 2^64.
+#[inline(never)]
+fn two<const N: usize>(is_used: bool) -> u8 {
+    if is_used {
+        let large = filled::<N>(1);
+        let larger = filled::<N>(2);
+        return last(large) ^ last(larger);
+    }
+    42
+}
+
+#[inline(never)]
+fn run(frame: usize, is_used: bool) -> u8 {
+    match frame {
+        0 => one::<4096>(is_used),
+        1 => one::<{ 1 << 30 }>(is_used),
+        2 => one::<{ 3 << 30 }>(is_used),
+        3 => one::<9_000_000_000>(is_used),
+        4 => one::<{ (1 << 47) + 4096 }>(is_used),
+        5 => one::<{ (1 << 56) - 4096 }>(is_used),
+        6 => one::<{ (1 << 57) - 6000 }>(is_used),
+        7 => one::<{ 3 << 61 }>(is_used),
+        8 => one::<{ (1 << 63) - 4096 }>(is_used),
+        9 => one::<{ (1 << 63) - 1 }>(is_used),
+        10 => three::<{ (1 << 63) - 4096 }>(is_used),
+        11 => two::<{ (1 << 63) - 1 }>(is_used),
+        _ => 1,
+    }
+}
+
+#[unconfined]
+fn main() -> ExitCode {
+    let mut arguments = std::env::args().skip(1);
+    let frame: usize = arguments.next().unwrap().parse().unwrap();
+    let is_on_thread = arguments.next().is_some();
+    let is_used = arguments.next().is_some();
+    let result = if is_on_thread {
+        thread::spawn(move || run(frame, is_used)).join()
+    } else {
+        run(frame, is_used)
+    };
+    ExitCode::from(result)
+}

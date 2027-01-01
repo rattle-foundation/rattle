@@ -3,7 +3,7 @@
 
 //! The files that only an expansion names.
 
-use super::{Asked, LoadError};
+use super::{Asked, LoadError, Module};
 use crate::error::Error;
 use crate::{Diagnostic, Session, scope};
 use base::ItemId;
@@ -25,7 +25,7 @@ impl Session {
     {
         let mut met = HashSet::new();
         for _ in 0..self.passes.effort.max_macro_depth {
-            if !self.may_ask() || !self.note_asked(&mut met, pool) {
+            if !self.may_ask() || !self.note_asked(&mut met, pool)? {
                 break;
             }
             self.load(files, root, pool)?;
@@ -33,20 +33,51 @@ impl Session {
         Ok(())
     }
 
+    /// The modules that are a part of the crate for its target. A load also reads the file of each `mod name;` in a
+    /// macro's text, and of a module that leaves itself out. Neither counts here, but for one that an expansion
+    /// declares. A macro of a dependency expands only if that crate's interface is set. Unlike [`Self::is_declared`],
+    /// this needs no crate that resolves without an error.
+    ///
+    /// The second result says whether there may be more: a macro call in the place of an item of a `.rs` file didn't
+    /// expand. If no `.rs` file has a call, [`Self::load_asked`] asks for no file, so there are none.
+    pub fn declared_modules(&self, pool: &Pool) -> (Vec<&Module>, bool) {
+        let (declared, is_unexpanded) = if self.may_ask() || !self.modules.iter().all(|it| it.is_certain()) {
+            let (_, declared, is_unexpanded) = scope::unread(self, pool);
+            (declared, is_unexpanded)
+        } else {
+            (HashSet::new(), false)
+        };
+        let mut modules = Vec::new();
+        for module in &self.modules {
+            if !module.is_left_out() && (module.is_certain() || declared.contains(&module.id())) {
+                modules.push(module);
+            }
+        }
+        (modules, is_unexpanded)
+    }
+
     fn may_ask(&self) -> bool {
         self.modules.iter().any(|it| it.extension() == Extension::Rs
             && it.file().file().has_calls())
     }
 
-    /// Says whether other files are asked for.
-    fn note_asked(&mut self, met: &mut HashSet<ItemId>, pool: &Pool) -> bool {
+    /// Says whether other files are asked for. A module that an expansion does declare, and whose file the target's
+    /// rules refused, is an error here, which names the file.
+    fn note_asked(&mut self, met: &mut HashSet<ItemId>, pool: &Pool) -> Result<bool, (String, LoadError)> {
         match self.resolve(pool) {
             Err(errors) if errors.iter().any(|it| lacks_file(it)) => {
-                let (unread, declared) = scope::unread(self, pool);
+                let (unread, declared, _) = scope::unread(self, pool);
+                let refused = self.refused_modules.iter().position(|(id, ..)| {
+                    unread.iter().any(|it| it.path.is_none() && it.parent.child(it.name.as_str()) == *id)
+                });
+                if let Some(index) = refused {
+                    let (_, path, error) = self.refused_modules.swap_remove(index);
+                    return Err((path, error));
+                }
                 let has_forgotten = forget_unused(&mut self.asked_modules, met, &declared);
-                note_all(&mut self.asked_modules, met, unread) || has_forgotten
+                Ok(note_all(&mut self.asked_modules, met, unread) || has_forgotten)
             }
-            _ => false,
+            _ => Ok(false),
         }
     }
 }
@@ -73,7 +104,7 @@ fn forget_unused(asked: &mut Asked, met: &HashSet<ItemId>, declared: &HashSet<It
 fn note_all(asked: &mut Asked, met: &mut HashSet<ItemId>, unread: Vec<Unread>) -> bool {
     let mut is_new = false;
     for it in unread {
-        if !met.insert(it.parent.child(it.name.as_str())) {
+        if !it.may_ask || !met.insert(it.parent.child(it.name.as_str())) {
             continue;
         }
         let mut siblings = asked.remove(&it.parent).unwrap_or_default();

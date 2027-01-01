@@ -12,7 +12,7 @@ cd "$TEST_TMPDIR"
 [ "$(cat first second)" = $'one\nhi' ]
 
 for program in "${programs[@]:1:2}"; do
-  [ "$("$program" | paste -sd ' ')" = "a b 4 0 1 2 1" ]
+  [ "$("$program" | paste -sd ' ' -)" = "a b 4 0 1 2 1" ]
   [ "$(< lines)" = a ]
   rm lines
 done

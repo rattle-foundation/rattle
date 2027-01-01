@@ -83,7 +83,7 @@ where
 }
 
 /// If the program starts a thread, this turns the setting off, so that no retry blames it.
-fn remove_atomics<'a>(crates: &'a [Unit], optimizer: &mut Optimizer) -> Units<'a>
+pub(crate) fn remove_atomics<'a>(crates: &'a [Unit], optimizer: &mut Optimizer) -> Units<'a>
     ensures { IsSourceFor crates.now result }
 {
     if optimizer.removes_atomics
@@ -96,7 +96,7 @@ fn remove_atomics<'a>(crates: &'a [Unit], optimizer: &mut Optimizer) -> Units<'a
 }
 
 /// A new function mustn't take the id of one that has no MIR.
-fn check_ids(program: Program<'_>, runs: &[Rewrite]) -> Result<(), BuildError>
+pub(crate) fn check_ids(program: Program<'_>, runs: &[Rewrite]) -> Result<(), BuildError>
     ensures { IfOk result λ _. Every (λ it. LacksAll program.assembly.now it.changed) runs.now }
 {
     for run in runs {
@@ -120,7 +120,7 @@ pub(crate) fn apply(
     }
 }
 
-fn hollow(crates: Vec<Unit>, main: ItemId, roots: &[ItemId], pool: &Pool) -> Vec<Unit>
+pub(crate) fn hollow(crates: Vec<Unit>, main: ItemId, roots: &[ItemId], pool: &Pool) -> Vec<Unit>
     ensures { IsHollowed crates main roots.now result }
 {
     match pruning::hollow(&crates, main, roots, pool) {

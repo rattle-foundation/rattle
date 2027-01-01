@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_cargo_rattle import _cwd, cargo_rattle, no_compiler_to_find, run_cargo_rattle
+from test_cargo_rattle import _cwd, cargo_rattle, interface_package, no_compiler_to_find, run_cargo_rattle
 from test_toolchain import deny_access
 
 
@@ -30,6 +30,8 @@ def make(folder, says):
 
 class Absolute(unittest.TestCase):
     def setUp(self):
+        self.enterContext(interface_package())
+        self.enterContext(mock.patch.dict(os.environ, RATTLE_STD=""))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
@@ -67,6 +69,7 @@ class OneChoice(unittest.TestCase):
     wherever that one is found."""
 
     def setUp(self):
+        self.enterContext(interface_package(windows=cargo_rattle.IS_WINDOWS))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
@@ -112,6 +115,7 @@ class OwnPackage(unittest.TestCase):
     """A new package unpacked beside an older install: its `cargo-rattle` builds with its own compiler."""
 
     def setUp(self):
+        self.enterContext(interface_package(windows=cargo_rattle.IS_WINDOWS))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
@@ -132,6 +136,16 @@ class OwnPackage(unittest.TestCase):
 
     def test_the_package_of_the_script_comes_before_path(self):
         self.assertEqual(self.chosen(self.new / "cargo-rattle"), self.new)
+
+    @unittest.skipIf(os.name == "nt", "a Mac's program is `rattle`, not `rattle.exe`")
+    def test_on_a_mac_too(self):
+        """A Mac's package has the sources of its library, and no interfaces."""
+        for folder in (self.new, self.old):
+            (folder / "std" / "std.rti").unlink()
+            (folder / "library" / "std" / "src").mkdir(parents=True)
+            (folder / "library" / "std" / "src" / "lib.rt").write_text("")
+        with mock.patch.multiple(cargo_rattle, IS_MAC=True, IS_WINDOWS=False):
+            self.assertEqual(self.chosen(self.new / "cargo-rattle"), self.new)
 
     def test_a_script_with_no_compiler_beside_it_leaves_path(self):
         checkout = self.root / "checkout"
@@ -180,6 +194,7 @@ class Refused(unittest.TestCase):
     """
 
     def setUp(self):
+        self.enterContext(interface_package(windows=cargo_rattle.IS_WINDOWS))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()

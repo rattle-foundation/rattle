@@ -25,8 +25,14 @@ pub struct Crossing {
     abi: Abi,
     symbol: Option<Name>,
     header: PackedFunction,
-    slices: IdVec<(), bool>,
+    /// For each parameter, `SLICE` and `VARIADIC`.
+    parameters: IdVec<(), u8>,
 }
+
+/// A slice, which is two parameters of C's.
+const SLICE: u8 = 1;
+/// A call's argument for the `...` of a variadic import.
+const VARIADIC: u8 = 2;
 
 /// The convention that foreign code follows at the border.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,7 +59,7 @@ pub enum Role {
 /// All that follows the function's id.
 type Rest = (
     (Name, u8),
-    (Option<Name>, (PackedFunction, IdVec<(), bool>)),
+    (Option<Name>, (PackedFunction, IdVec<(), u8>)),
 );
 
 impl Crossing {
@@ -92,9 +98,15 @@ impl Crossing {
             _ => return None,
         };
 
-        let (parts, mut slices) = (children_of(item, function.ty()), IdVec::new());
+        let (parts, mut parameters) = (children_of(item, function.ty()), IdVec::new());
         for index in 1..parts.len() {
-            slices.push(is_slice(items, head_of(item, parts[index])));
+            let slice = if is_slice(items, head_of(item, parts[index])) { SLICE } else { 0 };
+            // The result is the first part, so the last fixed parameter has the index `fixed`.
+            let variadic = match function.fixed_count() {
+                Some(fixed) if index > fixed as usize => VARIADIC,
+                _ => 0,
+            };
+            parameters.push(slice | variadic);
         }
         let abi = if function.is_win64() { Abi::Win64 } else { Abi::C };
         Some(Crossing {
@@ -104,7 +116,7 @@ impl Crossing {
             abi,
             symbol,
             header,
-            slices,
+            parameters,
         })
     }
 
@@ -125,14 +137,15 @@ impl Crossing {
             abi,
             symbol,
             header,
-            slices,
+            parameters,
         } = self;
-        // The convention is the high half of the role's byte, so a C function's bytes are as before.
+        // The convention is the high half of the role's byte, so a C function's bytes are as before. So are those
+        // of a parameter: a byte that says whether it is a slice, unless it is an argument for a `...`.
         let high = match abi {
             Abi::C => 0,
             Abi::Win64 => 16,
         };
-        let rest: Rest = ((name, role as u8 | high), (symbol, (header, slices)));
+        let rest: Rest = ((name, role as u8 | high), (symbol, (header, parameters)));
 
         let mut bytes = function.to_bits().to_le_bytes().to_vec();
         bytes.append(&mut encoding::to_bytes(&rest));
@@ -151,7 +164,7 @@ impl Crossing {
     #[total]
     pub fn from_bytes(bytes: &[u8]) -> Option<Crossing> {
         let (function, rest) = split(bytes)?;
-        let ((name, byte), (symbol, (header, slices))) = encoding::from_bytes::<Rest>(rest).ok()?;
+        let ((name, byte), (symbol, (header, parameters))) = encoding::from_bytes::<Rest>(rest).ok()?;
         let (number, convention) = (byte & 15, byte >> 4);
 
         // An author's static can pass for a crossing, and a zero would end its entry in the image's table.
@@ -159,6 +172,9 @@ impl Crossing {
             return None;
         }
 
+        if parameters.as_slice().iter().any(|it| *it > SLICE | VARIADIC) {
+            return None;
+        }
         let role = match number {
             0 => Role::Import,
             1 => Role::ShimImport,
@@ -179,7 +195,7 @@ impl Crossing {
             abi,
             symbol,
             header,
-            slices,
+            parameters,
         })
     }
 
@@ -187,7 +203,7 @@ impl Crossing {
     /// `extern "C"` imports from a DLL that the platform's compiler built, so the platform's convention for them is that one.
     /// An export or a call of a pointer keeps its own.
     ///
-    /// What it promises: the function, name, symbol, header and slices of the result are those of `self`; the role is
+    /// What it promises: the function, name, symbol, header and parameters of the result are those of `self`; the role is
     /// the same; the convention is `Abi::Win64` if the role is `Import` or `ShimImport`, and what it was otherwise.
     #[total]
     pub fn in_platform_convention(mut self) -> Crossing {
@@ -232,7 +248,13 @@ impl Crossing {
     /// Foreign code has two parameters for such a one: its address and its length.
     #[total]
     pub fn is_slice(&self, parameter: usize) -> bool {
-        matches!(self.slices.as_slice().get(parameter), Some(&true))
+        matches!(self.parameters.as_slice().get(parameter), Some(it) if *it & SLICE != 0)
+    }
+
+    /// Whether C reads it with `va_arg`, which some conventions pass in another place than a fixed parameter.
+    #[total]
+    pub fn is_variadic(&self, parameter: usize) -> bool {
+        matches!(self.parameters.as_slice().get(parameter), Some(it) if *it & VARIADIC != 0)
     }
 }
 

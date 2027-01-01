@@ -1,0 +1,14 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What is the same for every program built for ARM64 Linux. `ARCH` is still that of x86-64 Linux, as in `cfg`, since `std`
+//! takes and gives that target's numbers here: a program that picks a flag for `open` by it has to pick that one's.
+
+pub const ARCH: &str = "x86_64";
+pub const FAMILY: &str = "unix";
+pub const OS: &str = "linux";
+pub const DLL_EXTENSION: &str = "so";
+pub const DLL_PREFIX: &str = "lib";
+pub const DLL_SUFFIX: &str = ".so";
+pub const EXE_EXTENSION: &str = "";
+pub const EXE_SUFFIX: &str = "";

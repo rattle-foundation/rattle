@@ -74,7 +74,7 @@ It needs a certificate chain and its key in PEM files. The key must be P-256, no
 
 <!-- run -->
 ```sh
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 30 -keyout privkey.pem \
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 30 -keyout privkey.pem \
   -out fullchain.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost 2>/dev/null
 ./app 127.0.0.1:8443 fullchain.pem privkey.pem &
 curl -sS --retry 5 --retry-connrefused --cacert fullchain.pem -w 'HTTP/%{http_version}\n' https://localhost:8443/
@@ -216,8 +216,8 @@ It prints `hello`. For HTTPS, the `openssl` that comes with [Git for Windows](ht
 
 <!-- skip -->
 ```powershell
-& "C:\Program Files\Git\usr\bin\openssl.exe" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 `
-  -noenc -days 30 -keyout privkey.pem -out fullchain.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost
+& "C:\Program Files\Git\usr\bin\openssl.exe" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve `
+  -nodes -days 30 -keyout privkey.pem -out fullchain.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost
 $app = Start-Process .\app.exe -ArgumentList "127.0.0.1:8443","fullchain.pem","privkey.pem" -PassThru -NoNewWindow
 curl.exe -sS --retry 5 --retry-connrefused --cacert fullchain.pem https://localhost:8443/
 Stop-Process $app

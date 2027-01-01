@@ -24,7 +24,7 @@ use cli::steps::{open_lazily, open_source};
 use cli::{disk, render};
 use crate_items::CrateItems;
 use deprecated::{add_deprecated, add_deprecated_in_item};
-use driver::Session;
+use driver::{Session, Tests};
 use expected::{Seen, add_loose, live_functions, may_be_missed, unfulfilled};
 use imports::add_unused_imports;
 use levels::{Level, Lint, level_of};
@@ -56,7 +56,7 @@ pub fn run(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     let mut sessions = Vec::new();
     for word in arguments.inputs.iter().skip(1) {
         let (name, root) = name_and_path(word)?;
-        sessions.push((name, open_source(arguments, name, root, pool)?));
+        sessions.push((name, open_source(arguments, arguments.target, Tests::Erased, name, root, pool)?));
     }
 
     let (pages, mut below) = (pages_of(&session)?, Vec::new());

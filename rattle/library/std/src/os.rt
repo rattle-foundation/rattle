@@ -8,3 +8,6 @@ pub mod linux;
 pub mod raw;
 pub mod unix;
 pub mod unproved;
+
+/// The bytes of a Unix socket's path in the system's `sockaddr_un`, with the zero at its end.
+pub(crate) const SOCKET_PATH_BYTES: usize = 108;

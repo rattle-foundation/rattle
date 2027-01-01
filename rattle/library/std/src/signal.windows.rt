@@ -242,7 +242,7 @@ fn install() -> io::Result<()> {
                     let errno = errno_of(GetLastError());
                     HANDLER.store(NOT_YET, Ordering::SeqCst);
                     futex::wake_all(&HANDLER);
-                    return Err(Error::from_raw_os_error(errno as i32));
+                    return Err(Error::from_linux(errno as i32));
                 }
                 HANDLER.store(ADDED, Ordering::SeqCst);
                 futex::wake_all(&HANDLER);

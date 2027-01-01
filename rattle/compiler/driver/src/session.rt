@@ -19,7 +19,7 @@ use crate::batch::{Batch, Batches};
 use crate::callees::Callees;
 use crate::codegen_interface::Exported;
 use crate::imports::{Imported, Loaded};
-use crate::modules::{Asked, Module};
+use crate::modules::{Asked, LoadError, Module};
 use crate::passes::Claims;
 use crate::passes::markers::Markers;
 use crate::query::{Building, Key, Passes, Value};
@@ -45,14 +45,14 @@ pub struct Session {
     pub(crate) has_every_file: bool,
     pub(crate) has_news: bool,
     pub(crate) asked_modules: Asked,
+    /// The uncertain modules that the last load left out since the target has no file for them.
+    pub(crate) refused_modules: Vec<(ItemId, String, LoadError)>,
     pub(crate) dependencies: Vec<Interface>,
     pub(crate) imported: Imported,
     pub(crate) given: Given,
     /// See [`Session::start_from`].
     pub(crate) loaded: Option<Loaded>,
     pub(crate) configuration: Configuration,
-    /// Whether the crate is for Windows. See [`Session::set_windows`].
-    pub(crate) is_windows: bool,
     pub(crate) may_be_library: bool,
 
     /// The modules edited since the crate last resolved, or `None` if all of it has to resolve again.
@@ -141,6 +141,7 @@ impl Session {
             has_every_file: true,
             has_news: false,
             asked_modules: HashMap::new(),
+            refused_modules: Vec::new(),
             dependencies,
             imported,
             given: Given {
@@ -151,7 +152,6 @@ impl Session {
             },
             loaded: None,
             configuration: Configuration::without_features(tests),
-            is_windows: false,
             may_be_library: true,
             edited: None,
             batches,

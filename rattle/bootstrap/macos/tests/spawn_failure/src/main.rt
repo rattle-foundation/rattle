@@ -1,0 +1,85 @@
+#![targets("x86_64-linux")]
+
+//! A thread that can't get its own thread locals must not start, since it would share the main thread's.
+//! And one that didn't start gives back the memory for its locals.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::Builder;
+
+const LOCALS: usize = 64 << 20;
+
+/// So large that there can be memory for a stack but not for the thread locals.
+#[derive(Drop)]
+struct Locals {
+    mine: AtomicU64,
+    unused: [u8; LOCALS],
+}
+
+#[thread_local]
+static OWN: Locals;
+
+fn mine() -> u64 {
+    unsafe { OWN.mine.load(Ordering::Relaxed) }
+}
+
+fn set_mine(value: u64) {
+    unsafe { OWN.mine.store(value, Ordering::Relaxed) }
+}
+
+unsafe extern "C" {
+    fn mmap(address: *mut c_void, bytes: usize, protection: i32, flags: i32, file: i32, offset: i64) -> *mut c_void;
+    fn munmap(address: *mut c_void, bytes: usize) -> i32;
+}
+
+const FAILED: usize = usize::MAX;
+
+/// Address space that nobody may use.
+fn reserve(bytes: usize) -> usize {
+    unsafe { mmap(core::ptr::null_mut(), bytes, 0, 0x1002, -1, 0) as usize }
+}
+
+fn starts(stack: usize) -> bool {
+    match Builder::new().stack_size(stack).spawn(|| set_mine(2)) {
+        Ok(handle) => { handle.join(); true }
+        Err(_) => false,
+    }
+}
+
+fn main() -> u8 {
+    set_mine(1);
+    if !starts(0) || mine() != 1 {
+        return 1;
+    }
+
+    // Leave no room for the thread locals.
+    let room = reserve(1 << 30);
+    if room == FAILED {
+        return 2;
+    }
+    let mut bytes: usize = 1 << 46;
+    while bytes >= LOCALS / 2 {
+        if reserve(bytes) == FAILED {
+            bytes /= 2;
+        }
+    }
+
+    let started = starts(1 << 20);
+    if mine() != 1 {
+        return 3;
+    }
+    if started {
+        return 4;
+    }
+
+    // There is room for 15 of them now, and no thread gets a stack this large.
+    if unsafe { munmap(room as *mut c_void, 1 << 30) } != 0 {
+        return 5;
+    }
+    for _ in 0..100 {
+        if starts(1 << 60) {
+            return 6;
+        }
+    }
+    if starts(1 << 20) && mine() == 1 { 42 } else { 7 }
+}

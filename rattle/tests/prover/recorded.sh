@@ -52,6 +52,71 @@ for rival in part.rs part/mod.rs; do
   rm "$work/$rival"
 done
 
+# Nor may it have one whose word means x86_64-linux, which no target reads: a step that loads it would stop.
+for file in part.rt part.rs part/mod.rs; do
+  rm -f "$work/part.rt"
+  echo 'pub fn get() -> u8 { 7 }' > "$work/$file"
+  prove contracts app "$work/app.rt"
+  prove theorem app --contracts "$work/app.contracts" "$work/app.rt"
+  verdict
+  for word in linux x86_64-linux; do
+    echo > "$work/part.$word.rt"
+    refused "app.theorem is out of date, since .*/part.$word.rt is there, and no target reads a file with that name" verdict
+    refused "no target reads .*/part.$word.rt" step interface app "$work/app.rt"
+    mv "$work/part.$word.rt" "$work/kept.rt"
+    verdict
+  done
+  # Those of other targets, and one with the root's name, change nothing here.
+  for other in part.{windows,arm64-macos,aarch64-linux,macos,arm64-linux,x86_64-windows,other} app.linux; do
+    touch "$work/$other.rt"
+    verdict
+    rm "$work/$other.rt"
+  done
+  [ $file = part.rt ] || rm "$work/$file"
+done
+
+# What can't be read stops a load too, but for a `NAME/mod.rs`, and a folder counts as not there.
+# in_the_way PATH: the theorem is out of date with it, and a step that loads the crate stops at it.
+in_the_way() {
+  refused "app.theorem is out of date, since .*/$1 is " verdict
+  refused "can't read .*/$1" step interface app "$work/app.rt"
+}
+echo 'pub fn get() -> u8 { 7 }' > "$work/part.rt"
+prove theorem app "$work/app.rt"
+for file in part.rs part.linux.rt part.x86_64-linux.rt; do
+  mkdir "$work/$file"
+  verdict
+  step interface app "$work/app.rt"
+  rmdir "$work/$file"
+  # A link to itself can't be read, whoever runs this.
+  ln -s "$file" "$work/$file"
+  in_the_way "$file"
+  rm "$work/$file"
+done
+ln -s mod.rs "$work/part/mod.rs"
+verdict
+step interface app "$work/app.rt"
+rm "$work/part/mod.rs"
+# The file of `r#mod` is no `NAME/mod.rs`, though it is spelled like one.
+echo 'mod r#mod; fn main() -> u8 { r#mod::get() }' > "$work/app.rt"
+mkdir "$work/mod"
+echo 'pub fn get() -> u8 { 7 }' > "$work/mod/mod.rs"
+prove theorem app "$work/app.rt"
+verdict
+ln -s mod.rs "$work/mod.rs"
+in_the_way mod.rs
+rm "$work/mod.rs"
+rm -r "$work/mod"
+echo 'mod part; fn main() -> u8 { part::get() }' > "$work/app.rt"
+
+# Contracts record it too.
+echo 'pub fn get() -> u8 { 7 }' > "$work/part.rt"
+prove contracts app "$work/app.rt"
+echo > "$work/part.linux.rt"
+refused 'app.contracts is out of date, since .*/part.linux.rt is there' \
+  prove typing app --contracts "$work/app.contracts" "$work/app.theorem"
+rm "$work/part.linux.rt"
+
 # The files beside contracts go with them.
 echo 'pub struct It { pub value: u8 } pub fn get() -> u8 { 7 }' > "$work/lib.rt"
 prove contracts lib "$work/lib.rt"
@@ -96,7 +161,26 @@ verdict_in "$work/tree"
 cp "$work/tree/src/part.rt" "$work/copy/src/part.rt"
 touch "$work/copy/src/part.rs"
 refused 'copy/src/part.rs is a second file' verdict_in "$work/copy"
-rm "$work/copy/src/part.rs" "$work/copy/src/part.rt"
+rm "$work/copy/src/part.rs"
+for word in linux x86_64-linux; do
+  touch "$work/copy/src/part.$word.rt"
+  refused "out of date, since .*copy/src/part.$word.rt is there" verdict_in "$work/copy"
+  verdict_in "$work/tree"
+  mv "$work/copy/src/part.$word.rt" "$work/tree/src/part.$word.rt"
+  refused "out of date, since .*tree/src/part.$word.rt is there" verdict_in "$work/copy"
+  rm "$work/tree/src/part.$word.rt"
+  verdict_in "$work/copy"
+done
+for file in part.rs part.linux.rt part.x86_64-linux.rt; do
+  ln -s "$file" "$work/copy/src/$file"
+  refused "out of date, since .*copy/src/$file is " verdict_in "$work/copy"
+  rm "$work/copy/src/$file"
+done
+mkdir "$work/copy/src/part"
+ln -s mod.rs "$work/copy/src/part/mod.rs"
+verdict_in "$work/copy"
+rm -r "$work/copy/src/part"
+rm "$work/copy/src/part.rt"
 refused "copy/src/part.rt can't be read" verdict_in "$work/copy"
 
 # With no sources beside it, a proof still goes by those that it was made from.

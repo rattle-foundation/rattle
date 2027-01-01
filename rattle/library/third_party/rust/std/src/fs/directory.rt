@@ -88,7 +88,7 @@ impl ReadDir {
             if self.next >= self.end {
                 let answer = linux::getdents64(self.directory.descriptor, self.buffer.as_mut_slice(), BUFFER_BYTES);
                 self.end = match checked(answer) {
-                    Err(error) if matches!(error.raw_os_error(), Some(REMOVED)) => return Ok(None),
+                    Err(error) if matches!(error.linux_error(), Some(REMOVED)) => return Ok(None),
                     outcome => outcome?,
                 };
                 self.next = 0;

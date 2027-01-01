@@ -41,7 +41,7 @@ impl Socket {
     pub(crate) fn set_nonblocking(&self, is_on: bool) -> io::Result<()> {
         let descriptor = self.0.descriptor;
         if descriptor > 0x7fff_ffff {
-            return Err(Error::from_raw_os_error(BAD_DESCRIPTOR));
+            return Err(Error::from_linux(BAD_DESCRIPTOR));
         }
         done(linux::ioctl_fionbio(descriptor, FIONBIO, Some(&flag(is_on))))
     }
@@ -226,7 +226,7 @@ impl Socket {
         done(linux::getsockopt_error(self.0.descriptor, SOL_SOCKET, SO_ERROR, &mut value, &mut size))?;
         match i32::from_le_bytes([value[0], value[1], value[2], value[3]]) {
             0 => Ok(None),
-            code => Ok(Some(Error::from_raw_os_error(code))),
+            code => Ok(Some(Error::from_linux(code))),
         }
     }
 }

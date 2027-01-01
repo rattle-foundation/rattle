@@ -4,7 +4,7 @@
 //! A build after edits must check the same program as a first build for that target.
 
 use base::{ItemId, Span};
-use driver::{Change, LoadError, Session};
+use driver::{Change, LoadError, Session, Target};
 use engine::Mode;
 use files::Memory;
 use limits::{CompilationConfig, EffortConfig};
@@ -15,7 +15,7 @@ const ROOT: &str = "src/lib.rs";
 fn open(mode: Mode, windows: bool) -> Session {
     let (limits, effort) = (CompilationConfig::default(), EffortConfig::default());
     let mut session = Session::new(mode, "app", limits, effort, Vec::new(), &[]);
-    session.set_windows(windows);
+    session.set_target(if windows { Target::X86_64Windows } else { Target::X86_64Linux });
     session
 }
 

@@ -6,8 +6,9 @@
 use super::crates::{Crate, Interfaces};
 use crate::bodies::read_own;
 use base::ItemId;
-use cli::arguments::Level;
+use cli::arguments::{Level, Target};
 use cli::exports::Export;
+use cli::header::Reader;
 use cli::{messages, render, stored};
 use driver::{Diagnostic, Loaded, Scratches, Session};
 use engine::Mode;
@@ -97,7 +98,7 @@ pub fn open<'a>(
 ) -> Result<Opened<'a>, String> {
     if let Some(stem) = listed.built() {
         let interfaces = if listed.is_wanted {
-            Some(Interfaces::open(stem)?)
+            Some(Interfaces::open(stem, listed.target)?)
         } else {
             None
         };
@@ -129,7 +130,7 @@ pub fn new_session(
     session.set_checks(listed.has_checks);
     session.set_edition(listed.edition);
     session.set_variables(listed.variables.clone());
-    session.set_windows(listed.is_windows);
+    session.set_target(listed.target);
     session
 }
 
@@ -243,9 +244,9 @@ pub struct Finish<'a> {
 #[derive(Drop)]
 pub enum Input<'a> {
     Source(Parsed<'a>),
-    /// Its position, its files' path, the limits that they have to record, and its interfaces if
+    /// The crate, its files' path, the limits that they have to record, and its interfaces if
     /// any crate wants them.
-    Built(usize, &'a str, CompilationConfig, Option<Interfaces>),
+    Built(&'a Crate<'a>, &'a str, CompilationConfig, Option<Interfaces>),
 }
 
 /// A crate's position, and what came of it.
@@ -274,8 +275,8 @@ impl Finish<'_> {
         } = self;
         let mut parsed = match input {
             Input::Source(parsed) => parsed,
-            Input::Built(position, stem, limits, wanted) => {
-                return (position, read(stem, limits, &wanted, level, pool));
+            Input::Built(listed, stem, limits, wanted) => {
+                return (listed.position, read(stem, limits, &wanted, level, listed.target, pool));
             }
         };
 
@@ -286,7 +287,7 @@ impl Finish<'_> {
         } else {
             pool
         };
-        let is_windows = parsed.listed.is_windows;
+        let is_windows = parsed.listed.target.is_windows();
         (
             position,
             compile(&mut parsed.session, level, is_windows, has_debug_info, pool),
@@ -301,9 +302,10 @@ fn read(
     limits: CompilationConfig,
     wanted: &Option<Interfaces>,
     level: Level,
+    target: Target,
     pool: &Pool,
 ) -> Result<Compiled, String> {
-    let mut compiled = read_code(stem, limits, level, pool)?;
+    let mut compiled = read_code(stem, limits, level, target, pool)?;
     if let Some(interfaces) = wanted
         && let Compiled::Built(versions, ..) | Compiled::BuiltBodies(versions, _) = &mut compiled
     {
@@ -318,6 +320,7 @@ fn read_code(
     stem: &str,
     limits: CompilationConfig,
     level: Level,
+    target: Target,
     pool: &Pool,
 ) -> Result<Compiled, String> {
     match level {
@@ -327,12 +330,20 @@ fn read_code(
         }
         Level::Dev => {
             let (mut versions, object) = stored::Input::open(&format!("{stem}.rts"), limits, pool)?;
-            let (exported, export) = Export::open(&format!("{stem}.rtg"), limits)?;
+            let (exported, export) = Export::open(
+                &format!("{stem}.rtg"),
+                limits,
+                Reader::Build(target),
+            )?;
             versions.add_dependency(&exported);
             Ok(Compiled::Built(versions, object, Some(export)))
         }
         Level::O3 => {
-            let (versions, bodies) = read_own(&format!("{stem}.rtb"), limits)?;
+            let (_, versions, bodies) = read_own(
+                &format!("{stem}.rtb"),
+                limits,
+                Reader::Build(target),
+            )?;
             Ok(Compiled::BuiltBodies(versions, bodies))
         }
     }

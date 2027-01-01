@@ -10,6 +10,7 @@ use crate::{bodies, config};
 use backend::Generator;
 use cli::arguments::Arguments;
 use cli::exports::Export;
+use cli::header::Reader;
 use cli::{messages, steps};
 use object::Object;
 use objects::{Afterward, Policy};
@@ -36,7 +37,11 @@ pub fn objects(
             continue;
         };
         if let (Some(stem), Some(object)) = (it.built(), &kept.object) {
-            let (exported, export) = Export::open(&format!("{stem}.rtg"), arguments.limits)?;
+            let (exported, export) = Export::open(
+                &format!("{stem}.rtg"),
+                arguments.limits,
+                Reader::Build(arguments.target),
+            )?;
             exports.push(export);
             imported.extend(object.imports().iter().filter_map(|it| it.symbol().item()));
             let mut recorded = kept.versions.copy();

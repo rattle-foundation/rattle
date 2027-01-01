@@ -12,6 +12,7 @@ use crate::collect::{Declared, Foreign, is_identifier};
 use crate::error::Outcome;
 use crate::{Error, Feature, ForeignError};
 use base::Name;
+use base::checked::to_u32;
 use foreign::KERNEL_PREFIX;
 use syntax::{Attribute, ExprKind, Function, Literal, LiteralToken};
 use types::{Implementation, Signature};
@@ -52,7 +53,8 @@ pub(super) fn with_abi<'s>(
                 signature.make_win64();
             }
             if matches!(entry.foreign(), Some(Foreign::Function { is_variadic: true, .. })) {
-                signature.make_variadic();
+                // The `...` is the last of them.
+                signature.make_variadic(to_u32(written.parameters().len().saturating_sub(1)));
             }
         }
         return Ok(signature);

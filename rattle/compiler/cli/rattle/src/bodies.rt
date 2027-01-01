@@ -9,8 +9,8 @@ use crate::{config, notes};
 use base::ItemId;
 use cli::arguments::{Arguments, Level};
 use cli::exports::{self, Export};
-use cli::header::Kind;
-use cli::steps::{add_own_versions, check_layouts, check_versions, open_for_linking};
+use cli::header::{MadeFor, Reader};
+use cli::steps::{add_own_versions, check_layouts, check_versions, open_for_bodies};
 use cli::{disk, messages, render};
 use codegen::BuildError;
 use limits::CompilationConfig;
@@ -35,7 +35,7 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     if let Some(path) = arguments.export_output {
         disk::remove_old(path)?;
     }
-    let (mut session, mut versions) = open_for_linking(arguments, pool)?;
+    let (mut session, mut versions, made) = open_for_bodies(arguments, pool)?;
     let outcome = session.bodies_and_interfaces(pool);
     check_layouts(arguments, &session)?;
     let (bodies, interface, layouts) = match outcome {
@@ -49,11 +49,11 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     versions.add_encoded(ALL, &parts.0);
     versions.add_encoded(EXPORTED, &exported.0);
     if let Some(path) = arguments.export_output {
-        write_export(path, &versions, exported, arguments.limits)?;
+        write_export(path, made, &versions, exported, arguments.limits)?;
     }
 
     // The process is about to exit, so freeing these would only waste time.
-    let outcome = exports::write(arguments.output, versions, arguments.limits, parts);
+    let outcome = exports::write(arguments.output, made, versions, arguments.limits, parts);
     std::mem::forget((session, bodies));
     outcome
 }
@@ -64,21 +64,22 @@ pub fn export(arguments: &Arguments<'_>) -> Result<(), String> {
     let [path] = arguments.inputs.as_slice() else {
         return Err(String::from("error: expected one file of bodies"));
     };
-    let (versions, own) = read_own(path, arguments.limits)?;
+    let (made, versions, own) = read_own(path, arguments.limits, Reader::Any)?;
     let parts = mir_library::to_parts(&own.export(Visible::Generic), true);
-    write_export(arguments.output, &versions, parts, arguments.limits)
+    write_export(arguments.output, made, &versions, parts, arguments.limits)
 }
 
 #[never_panics]
 #[unconfined]
 fn write_export(
     path: &str,
+    made: MadeFor,
     versions: &Versions,
     parts: (Vec<u8>, Vec<u8>, Vec<u8>),
     limits: CompilationConfig,
 ) -> Result<(), String> {
     let versions = versions.of_encoded(EXPORTED, &parts.0);
-    exports::write(path, versions, limits, parts)
+    exports::write(path, made, versions, limits, parts)
 }
 
 #[never_panics]
@@ -92,7 +93,7 @@ pub fn object(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
             "error: `object` takes what `bodies` writes, or with `--baseline` a crate's source",
         ));
     }
-    let (mut versions, own) = read_own(first, arguments.limits)?;
+    let (_, mut versions, own) = read_own(first, arguments.limits, Reader::Object)?;
 
     let crates = if arguments.is_whole_program {
         // The object has every crate, so it depends on no other.
@@ -225,7 +226,7 @@ fn with_reached(
 ) -> Result<Vec<Bodies>, String> {
     let mut stored = Vec::new();
     for path in exports {
-        let (read, export) = Export::open(path, limits)?;
+        let (read, export) = Export::open(path, limits, Reader::Object)?;
         versions.add_dependency(&read);
         stored.push(export);
     }
@@ -286,7 +287,7 @@ fn with_whole(
 ) -> Result<Vec<Bodies>, String> {
     let mut crates = vec![own];
     for path in below {
-        let (read, bodies) = disk::read_with_limits::<Bodies>(path, Kind::Bodies, limits)?;
+        let (_, read, bodies) = exports::read_whole::<Bodies>(path, limits, Reader::Object)?;
         versions.add_dependency(&read);
         crates.push(bodies);
     }
@@ -304,7 +305,7 @@ fn as_one(
 ) -> Result<Bodies, String> {
     let (mut all, mut crates) = (vec![versions], vec![own]);
     'paths: for path in others {
-        let (versions, bodies) = read_own(path, arguments.limits)?;
+        let (_, versions, bodies) = read_own(path, arguments.limits, Reader::Object)?;
         all.push(versions);
         crates.push(bodies);
     }
@@ -330,12 +331,13 @@ fn joined(arguments: &Arguments<'_>, crates: Vec<Bodies>) -> Result<Bodies, Stri
     }
 }
 
+/// What guides a verdict's optimizations.
 #[never_panics]
 #[unconfined]
 pub fn read_all(paths: &[&str], limits: CompilationConfig) -> Result<Vec<Bodies>, String> {
     let mut all = Vec::new();
     for path in paths {
-        let (_, bodies) = disk::read_with_limits::<Bodies>(path, Kind::Bodies, limits)?;
+        let (_, _, bodies) = exports::read_whole::<Bodies>(path, limits, Reader::Any)?;
         all.push(bodies);
     }
     Ok(all)
@@ -346,12 +348,13 @@ pub fn read_all(paths: &[&str], limits: CompilationConfig) -> Result<Vec<Bodies>
 pub(crate) fn read_own(
     path: &str,
     limits: CompilationConfig,
-) -> Result<(Versions, Bodies), String> {
-    let (versions, bodies) = disk::read_with_limits::<Bodies>(path, Kind::Bodies, limits)?;
+    reader: Reader,
+) -> Result<(MadeFor, Versions, Bodies), String> {
+    let (made, versions, bodies) = exports::read_whole::<Bodies>(path, limits, reader)?;
     if !is_whole(&bodies) {
         return Err(format!("error: {path} lacks some of its crate's bodies"));
     }
-    Ok((versions, bodies))
+    Ok((made, versions, bodies))
 }
 
 #[never_panics]

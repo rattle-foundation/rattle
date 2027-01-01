@@ -24,7 +24,7 @@ The check of this list is tested, and no spec states it.
 
 Rattle masks a `bool` that comes from foreign code, but not an enum. If the other side leaves stray high bits in one, the import's or callback's result is invalid, and an import's axiom is false. For two values, use a `bool`, or `repr(u32)`, on both sides.
 
-A slice parameter is two of C's: its address and its length. The other side has to declare two as well, since a struct of both can be passed differently. C may pass null for an empty one, but not for a slice in a field. An import ends its parameters with `...` when C's function is variadic, as in Rust: `unsafe extern "C" { fn printf(format: *const c_char, ...) -> c_int; }`. It needs a parameter before the `...`, and can't be `safe`, since a call may pass what the callee won't read. A call passes the fixed arguments and then any number of others, typed as a call of any function is, so that an integer literal is a `c_int` and a float literal a `c_double`. The others are what C's default argument promotions leave: a call refuses an `f32`, a `bool`, a `char`, an integer that is narrower than 32 bits, an `i128` or `u128`, and `()` (cast it to `c_int`, `c_uint` or `c_double` first), as Rust does, and one with fewer arguments than the fixed parameters. The elaborator makes an import of its own for each such call, with the symbol of the declared one and the types of this call's arguments, so that the adapter that it gets passes each as C does; the stub of every import sets `al` to 8, which System V takes as an upper bound of the vector registers that the call uses, and the adapter of `"win64"` puts a float in the first four positions into the integer register of its position as well. A pointer to a variadic import takes only its fixed parameters. No verdict covers a variadic import: the prover refuses a program that declares one, and says so, as it does for an import that has no contract.
+A slice parameter is two of C's: its address and its length. The other side has to declare two as well, since a struct of both can be passed differently. C may pass null for an empty one, but not for a slice in a field. An import ends its parameters with `...` when C's function is variadic, as in Rust: `unsafe extern "C" { fn printf(format: *const c_char, ...) -> c_int; }`. It needs a parameter before the `...`, and can't be `safe`, since a call may pass what the callee won't read. A call passes the fixed arguments and then any number of others, typed as a call of any function is, so that an integer literal is a `c_int` and a float literal a `c_double`. The others are what C's default argument promotions leave: a call refuses an `f32`, a `bool`, a `char`, an integer that is narrower than 32 bits, an `i128` or `u128`, and `()` (cast it to `c_int`, `c_uint` or `c_double` first), as Rust does, and one with fewer arguments than the fixed parameters. The elaborator makes an import of its own for each such call, with the symbol of the declared one and the types of this call's arguments, so that the adapter that it gets passes each as C does; the stub of every import sets `al` to 8, which System V takes as an upper bound of the vector registers that the call uses, and the adapter of `"win64"` puts a float in the first four positions into the integer register of its position as well. On macOS (ARM64), the adapter passes each argument for the `...` on the stack, in 8 bytes or a multiple of them, as [Apple's convention](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms) has it, even if registers are left. On ARM64 Linux it passes them as it does the others. A pointer to a variadic import takes only its fixed parameters. No verdict covers a variadic import: the prover refuses a program that declares one, and says so, as it does for an import that has no contract.
 
 ## Callbacks and exports
 
@@ -44,6 +44,27 @@ An `extern "C" fn` has the same kinds of signature, and can't be generic except 
 `#[unsafe(no_mangle)]` exports a function under its own name, and `#[unsafe(export_name = "..")]` under another. An export with the name of one of libc's functions, like `close`, replaces it with no warning. A panic ends the process, and foreign code mustn't unwind or jump past a Rattle frame, as `pthread_exit` and cancellation do.
 
 An import can't return twice, as `setjmp` and `vfork` do. After a `fork`, only the calling thread goes on in the child. It mustn't return to Rattle code if another thread may have held a lock or been in the allocator. A child process inherits the runtime's ignored `SIGPIPE` and any signals that `Signals::new` blocked, even across an `exec`, so reset those in the child.
+
+On ARM64 (a Mac, or ARM64 Linux), C code can call a Rattle function through a pointer, not by its name: a build
+exports no name, so a C library that names one doesn't link. Give C the pointer:
+
+```rattle
+unsafe extern "C" {
+    safe fn call_here(function: extern "C" fn(u64) -> u64, argument: u64) -> u64;
+}
+
+extern "C" fn plus_one(it: u64) -> u64 {
+    it + 1
+}
+
+// call_here(plus_one, 41) == 42
+```
+
+```c
+uint64_t call_here(uint64_t (*function)(uint64_t), uint64_t argument) {
+    return function(argument);
+}
+```
 
 ## Microsoft's x64 convention
 
@@ -197,6 +218,8 @@ rattle_join(name = "app", crate = ":parser", image = ":image")
 ### Calls from foreign code
 
 Foreign code may call Rattle on any thread. A thread that it started gets its thread locals at its first call, and they are dropped when it ends. They aren't dropped if the process exits first, as it does when the thread itself calls `exit` or returns from `main`.
+
+On ARM64 a function that C calls, and what it calls, have at most 384 KiB of stack, since its frame counts: see [the stack of a function that C calls](../../../../bootstrap/macos/README.md#the-stack-of-a-function-that-c-calls).
 
 A call that doesn't come on one of Rattle's stacks borrows one of the default size, so C's own may be small or belong to a coroutine. But a coroutine's stack mustn't lie within one of Rattle's, as a local array would, since a call would then stay on it and could overrun it. Each call has to return, on the thread that made it. Nothing may unwind or `longjmp` past it, and it can't come from a signal handler.
 

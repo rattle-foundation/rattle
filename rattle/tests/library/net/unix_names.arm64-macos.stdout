@@ -1,0 +1,5 @@
+0: true None
+1: true Some(1)
+107: false None
+108: false None
+"a/b" (pathname) true

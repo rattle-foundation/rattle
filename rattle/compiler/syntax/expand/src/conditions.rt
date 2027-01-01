@@ -3,8 +3,8 @@
 
 //! The conditions of `cfg`. The target fixes all but `test`, `debug_assertions` and the features.
 
-use crate::Error;
 use crate::token::{Tokens, starts_word};
+use crate::{Error, Target};
 use base::{ItemId, Name};
 use syntax::Kind;
 
@@ -26,6 +26,18 @@ pub struct TestBelow {
     pub has_io: bool,
 }
 
+impl Target {
+    /// The values that depend on it.
+    fn values(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            // `std` takes and gives x86-64 Linux's numbers on ARM64 Linux too, so a crate has to choose that target's.
+            Target::X86_64Linux | Target::Arm64Linux => X86_64_LINUX_VALUES,
+            Target::X86_64Windows => X86_64_WINDOWS_VALUES,
+            Target::Arm64Macos => ARM64_MACOS_VALUES,
+        }
+    }
+}
+
 /// What a build chooses for one crate.
 #[derive(Clone, Drop)]
 pub struct Configuration {
@@ -36,8 +48,8 @@ pub struct Configuration {
     /// Whether `as` keeps a number's low bits in every file, as it does in a `.rs` file, when the number doesn't
     /// fit. Only a build that proves nothing says so.
     pub has_lossy_casts: bool,
-    /// Whether the crate is for Windows, so that `cfg` finds Windows' values of `target_os` and the rest.
-    pub is_windows: bool,
+    /// Its values are what `cfg` finds of `target_os` and the rest.
+    pub target: Target,
     /// Whether the crate's operators, indices and casts check at run time, as they do in the Rust dialect, and its
     /// panics print their message and place. Only a build that proves nothing says so.
     pub has_checks: bool,
@@ -57,7 +69,7 @@ impl Configuration {
             features: Vec::new(),
             has_debug_assertions: true,
             has_lossy_casts: false,
-            is_windows: false,
+            target: Target::X86_64Linux,
             has_checks: false,
             edition: Configuration::NEWEST_EDITION,
             variables: Vec::new(),
@@ -67,8 +79,7 @@ impl Configuration {
 
     /// The conditions that hold in a file that can have any, as `cfg` takes them, in order.
     pub fn settings(&self) -> Vec<String> {
-        let family = if self.is_windows { "windows" } else { "unix" };
-        let mut settings = vec![String::from(family)];
+        let mut settings = Vec::new();
         if self.has_debug_assertions {
             settings.push(String::from("debug_assertions"));
         }
@@ -78,8 +89,11 @@ impl Configuration {
         for feature in &self.features {
             settings.push(format!("feature=\"{feature}\""));
         }
-        for &(name, value) in SHARED_VALUES.iter().chain(self.os_values()) {
+        for &(name, value) in SHARED_VALUES.iter().chain(self.target.values()) {
             settings.push(format!("{name}=\"{value}\""));
+            if name == "target_family" {
+                settings.push(String::from(value));
+            }
         }
         settings.sort();
         settings.dedup();
@@ -110,11 +124,6 @@ impl Configuration {
             }
         }
         found
-    }
-
-    /// The values that depend on the operating system.
-    fn os_values(&self) -> &'static [(&'static str, &'static str)] {
-        if self.is_windows { WINDOWS_VALUES } else { LINUX_VALUES }
     }
 
     fn has_feature(&self, name: &str) -> bool {
@@ -182,18 +191,20 @@ impl Conditions<'_> {
             "test" => self.configuration.tests == Tests::Kept,
             "debug_assertions" => self.has_debug_assertions(),
             "true" => true,
-            "unix" => !self.configuration.is_windows,
-            "windows" => self.configuration.is_windows,
+            "unix" | "windows" => has_value(self.configuration, "target_family", name),
             _ => false,
         })
     }
 }
 
+// The values are those that `rustc --print cfg --target TRIPLE` prints. `tests/dialect/conditions/targets` has its
+// output for each target, and lists what differs here: a panic aborts, `core` has no 128-bit atomic, no
+// `target_feature` or `target_has_atomic_primitive_alignment` is set, and `target_env` is empty for Linux.
+
 /// Each name with a value that holds in every crate, whatever its target. A name may have several.
 const SHARED_VALUES: &[(&str, &str)] = &[
     ("panic", "abort"),
     ("target_abi", ""),
-    ("target_arch", "x86_64"),
     ("target_endian", "little"),
     ("target_has_atomic", "16"),
     ("target_has_atomic", "32"),
@@ -204,7 +215,8 @@ const SHARED_VALUES: &[(&str, &str)] = &[
 ];
 
 /// Those of `x86_64-linux`, which are `x86_64-unknown-linux-gnu`'s but for `target_env`.
-const LINUX_VALUES: &[(&str, &str)] = &[
+const X86_64_LINUX_VALUES: &[(&str, &str)] = &[
+    ("target_arch", "x86_64"),
     ("target_env", ""),
     ("target_family", "unix"),
     ("target_os", "linux"),
@@ -212,18 +224,28 @@ const LINUX_VALUES: &[(&str, &str)] = &[
 ];
 
 /// Those of `x86_64-windows`, which are `x86_64-pc-windows-msvc`'s, since the Windows work targets MSVC first.
-const WINDOWS_VALUES: &[(&str, &str)] = &[
+const X86_64_WINDOWS_VALUES: &[(&str, &str)] = &[
+    ("target_arch", "x86_64"),
     ("target_env", "msvc"),
     ("target_family", "windows"),
     ("target_os", "windows"),
     ("target_vendor", "pc"),
 ];
 
+/// Those of `arm64-macos`, which are `aarch64-apple-darwin`'s.
+const ARM64_MACOS_VALUES: &[(&str, &str)] = &[
+    ("target_arch", "aarch64"),
+    ("target_env", ""),
+    ("target_family", "unix"),
+    ("target_os", "macos"),
+    ("target_vendor", "apple"),
+];
+
 fn has_value(configuration: &Configuration, name: &str, value: &str) -> bool {
     if name == "feature" {
         return configuration.has_feature(value);
     }
-    for &(known, held) in SHARED_VALUES.iter().chain(configuration.os_values()) {
+    for &(known, held) in SHARED_VALUES.iter().chain(configuration.target.values()) {
         if known == name && held == value {
             return true;
         }

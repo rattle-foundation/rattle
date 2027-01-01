@@ -74,6 +74,9 @@ says() {
 says target-list << 'END'
 x86_64-linux
 x86_64-windows
+arm64-macos
+aarch64-linux
+arm64-linux
 END
 says compiler-path <<< "$(realpath "$rattle")"
 says cfg --crate-name app --feature app/fast --feature other/slow --no-debug-assertions app --tests << 'END'
@@ -96,6 +99,7 @@ test
 unix
 END
 "$rattle" --print cfg | grep -qx debug_assertions
+"$rattle" --print cfg --target arm64-macos | grep -qx 'target_os="macos"'
 diff <("$rattle" --print cfg) <("$rattle" --print cfg --target x86_64-linux)
 says cfg --target x86_64-windows << 'END'
 debug_assertions
@@ -116,11 +120,50 @@ target_vendor="pc"
 windows
 END
 says cfg --target plan9 <<< "error: unknown target \`plan9\`"
+says cfg --target arm64-windows <<< "error: unknown target \`arm64-windows\`"
 says sysroot <<< "error: \`--print\` takes \`target-list\`, \`cfg\` or \`compiler-path\`, and not \`sysroot\`"
 says target-list --tests <<< "error: this \`--print\` doesn't take \`--tests\`"
 says cfg --feature app/fast <<< "error: this option names a crate, so it needs \`--crate-name\`"
 for name in $("$rattle" --print target-list); do
-    "$rattle" interface --target "$name" --crate-name core --library-crates core --output "$name.interface" "$core"
+    case $name in
+    arm64-macos | aarch64-linux | arm64-linux)
+        # The steps that read source and write no code and no proof take these, for `cfg` and the target's files. Any
+        # other that makes no ARM64 code would write the x86-64 result.
+        mkdir -p arm64 && pushd arm64 > /dev/null
+        for step in object export imports interpret logic contracts theorem typing; do
+            refuses 'take an ARM64 `--target`' "$step" --target "$name" "$core"
+        done
+        refuses 'take an ARM64 `--target`' object --baseline --target "$name" "$core"
+        echo 'fn main() -> u8 { 7 } #[cfg(test)] mod tests { #[test] fn holds() {} }' > tested.rt
+        for step in interface codegen-interface shims mir bodies expand lint test-list contract-list; do
+            step "$step" tested --tests --target "$name" --interface ../core.interface --codegen-interface ../core.codegen-interface tested.rt
+        done
+        refuses 'take an ARM64 `--target`' link --unproved --target "$name" "$core"
+        # Once a module has a file for an ARM64 target, a target with none is refused, and the file is named.
+        echo 'mod own; fn main() -> u8 { own::VALUE }' > needs.rt
+        echo 'pub const VALUE: u8 = 7;' > own.rt
+        if [[ $name == arm64-macos ]]; then has=aarch64-linux lacks=arm64-macos; else has=arm64-macos lacks=aarch64-linux; fi
+        # If it has no other file than the target's, only that target reads it. `lint` is what `cargo rattle check` runs.
+        mkdir -p alone
+        cp needs.rt alone/needs.rt
+        cp own.rt "alone/own.$lacks.rt"
+        step lint alone --target "$name" --interface ../core.interface alone/needs.rt
+        refuses "own.rt" lint --interface ../core.interface alone/needs.rt
+        rm -f own.*.rt
+        cp own.rt "own.$has.rt"
+        refuses "there is no ./own.$lacks.rt, which this target needs" expand --target "$name" --interface ../core.interface needs.rt
+        # So is one that only a macro leads to, and a file whose word means the target but is no file's word.
+        echo 'macro_rules! m { () => { mod own; } } m!(); fn main() -> u8 { own::VALUE }' > needs.rs
+        refuses "there is no ./own.$lacks.rt, which this target needs" expand --target "$name" --interface ../core.interface needs.rs
+        if [[ $name == arm64-macos ]]; then wrong=macos; else wrong=arm64-linux; fi
+        cp own.rt "own.$wrong.rt"
+        refuses "no target reads ./own.$wrong.rt: for this target the module's file is ./own.$lacks.rt" expand --target "$name" --interface ../core.interface needs.rt
+        popd > /dev/null
+        ;;
+    *)
+        "$rattle" interface --target "$name" --crate-name core --library-crates core --output "$name.interface" "$core"
+        ;;
+    esac
 done
 
 # An option that would do nothing is refused.

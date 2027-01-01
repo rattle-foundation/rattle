@@ -1,0 +1,341 @@
+#![targets("x86_64-linux")]
+
+//! Calls through `extern "C" fn` pointers: to C's functions, to the program's own, and ones that C gave. It exits with
+//! the number of the first check that fails, or 42. With `panic`, a callback panics. With `deep`, calls through a
+//! pointer use up a thread's stack. With a number, a thread of so many MiB passes 4 MiB by value through a pointer.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::thread;
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+struct Point {
+    x: f32,
+    y: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+struct Four {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+struct Mixed {
+    weight: f64,
+    count: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+struct Three {
+    a: i32,
+    b: i32,
+    c: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+struct Large([u8; 21]);
+
+#[repr(i8)]
+#[derive(Clone, Copy)]
+enum Sign {
+    Minus = -1,
+}
+
+type Word = extern "C" fn(u64) -> u64;
+
+type Caller = extern "C" fn(Word, u64) -> u64;
+
+type Many = extern "C" fn(i8, u8, i16, u16, i32, u32, i64, u64, i8, u8, i16, bool, u16, i32, i8, i64) -> i64;
+
+type Floats = extern "C" fn(f32, f64, f32, f64, f32, f64, f32, f64, f32, f64, f32, Sign) -> f64;
+
+type Rotate = extern "C" fn(i32, i32, i32, i32, i32, i32, i32, Three, i32) -> Three;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Entry {
+    before: u64,
+    function: Option<Word>,
+    after: u64,
+}
+
+unsafe extern "C" {
+    safe fn twice(it: u64) -> u64;
+    safe fn many(
+        a: i8, b: u8, c: i16, d: u16, e: i32, f: u32, g: i64, h: u64, i: i8, j: u8, k: i16, l: bool, m: u16, n: i32,
+        o: i8, p: i64,
+    ) -> i64;
+    safe fn floats(
+        a: f32, b: f64, c: f32, d: f64, e: f32, f: f64, g: f32, h: f64, i: f32, j: f64, k: f32, last: Sign,
+    ) -> f64;
+    safe fn turned(it: Point) -> Point;
+    safe fn shifted(it: Four, by: f64) -> Four;
+    safe fn scaled(it: Mixed, by: i32) -> Mixed;
+    safe fn rotated(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, it: Three, last: i32) -> Three;
+    safe fn reversed(it: Large) -> Large;
+    safe fn negated(a: i32, it: i128) -> i128;
+    safe fn signs(a: Sign, b: i16) -> i64;
+    safe fn low_byte(it: i64) -> i8;
+    safe fn low_half(it: i64) -> u16;
+    safe fn minus_five() -> i32;
+    safe fn total(numbers: &[u32]) -> u32;
+
+    safe fn choose(ours: bool, other: Word) -> Word;
+    safe fn call_entry(it: Entry) -> u64;
+    safe fn fill_entry(it: &mut Entry);
+    safe fn pass_through(it: Option<Word>) -> Option<Word>;
+    safe fn call_here(function: Word, argument: u64) -> u64;
+    safe fn its_address() -> Caller;
+    safe fn call_lower(first: Word, second: Word, below: u64) -> u64;
+    safe fn call_on_new_thread(function: Word) -> u64;
+    safe fn call_and_tell(function: Word) -> u64;
+}
+
+thread_local! {
+    static CALLS: Cell<u64> = Cell::new(0);
+}
+
+/// Adds the number of this thread's calls.
+extern "C" fn counted(it: u64) -> u64 {
+    CALLS.with(|calls| {
+        calls.set(calls.get() + 1);
+        it + calls.get()
+    })
+}
+
+extern "C" fn our_many(
+    a: i8, b: u8, c: i16, d: u16, e: i32, f: u32, g: i64, h: u64, i: i8, j: u8, k: i16, l: bool, m: u16, n: i32,
+    o: i8, p: i64,
+) -> i64 {
+    many(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)
+}
+
+extern "C" fn our_floats(
+    a: f32, b: f64, c: f32, d: f64, e: f32, f: f64, g: f32, h: f64, i: f32, j: f64, k: f32, last: Sign,
+) -> f64 {
+    floats(a, b, c, d, e, f, g, h, i, j, k, last)
+}
+
+extern "C" fn our_rotated(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, it: Three, last: i32) -> Three {
+    rotated(a, b, c, d, e, f, g, it, last)
+}
+
+extern "C" fn our_reversed(mut it: Large) -> Large {
+    it.0.reverse();
+    it
+}
+
+extern "C" fn fails(it: u64) -> u64 {
+    let none: [u64; 1] = [it];
+    none[it as usize + 1]
+}
+
+extern "C" fn plus_one(it: u64) -> u64 {
+    it + 1
+}
+
+/// Calls C's `twice` at the address that C has for it, so x16 and x17 stay as the call leaves them.
+extern "C" fn twice_by_pointer(it: u64) -> u64 {
+    call(choose(true, plus_one), it)
+}
+
+#[inline(never)]
+fn through(caller: Caller, function: Word, it: u64) -> u64 {
+    caller(function, it)
+}
+
+static WORDS: [Word; 2] = [twice, counted];
+
+/// Needs more stack than a call from C is sure to have.
+extern "C" fn wide(it: u64) -> u64 {
+    let all = [it as u8; 600_000];
+    last(&all)
+}
+
+#[inline(never)]
+fn last(all: &[u8]) -> u64 {
+    all[all.len() - 1] as u64
+}
+
+extern "C" fn deeper(it: u64) -> u64 {
+    call(deeper, it + 1) + 1
+}
+
+#[inline(never)]
+fn call(function: Word, it: u64) -> u64 {
+    function(it)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Huge {
+    bytes: [u8; 4 << 20],
+}
+
+extern "C" fn first_byte(it: Huge) -> u8 {
+    it.bytes[0]
+}
+
+#[inline(never)]
+fn call_with_huge(function: extern "C" fn(Huge) -> u8, byte: u8) -> u8 {
+    function(Huge { bytes: [byte; 4 << 20] })
+}
+
+#[inline(never)]
+fn check_many(function: Many) -> bool {
+    function(-1, 200, -300, 60000, -5, 4_000_000_000, -7, 8, -9, 250, -11, true, 65535, -14, -15, 16) == 24_001_093_589
+}
+
+#[inline(never)]
+fn check_floats(function: Floats) -> bool {
+    function(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 0.5, Sign::Minus) == 378.5
+}
+
+#[inline(never)]
+fn check_rotated(function: Rotate) -> bool {
+    function(1, 1, 1, 1, 1, 1, 1, Three { a: 10, b: 20, c: 30 }, 5) == Three { a: 27, b: 30, c: 15 }
+}
+
+#[inline(never)]
+fn check_structs(
+    turn: extern "C" fn(Point) -> Point,
+    shift: extern "C" fn(Four, f64) -> Four,
+    scale: extern "C" fn(Mixed, i32) -> Mixed,
+    negate: extern "C" fn(i32, i128) -> i128,
+) -> bool {
+    turn(Point { x: 1.0, y: 2.0 }) == Point { x: -2.0, y: 1.0 }
+        && shift(Four { a: 1.0, b: 2.0, c: 3.0, d: 4.0 }, 0.5) == Four { a: 1.5, b: 2.5, c: 3.5, d: 4.5 }
+        && scale(Mixed { weight: 1.5, count: -2 }, 3) == Mixed { weight: 4.5, count: -6 }
+        && negate(1, 1 << 100) == 1 - (1 << 100)
+}
+
+#[inline(never)]
+fn check_reversed(function: extern "C" fn(Large) -> Large) -> bool {
+    let mut bytes = [0; 21];
+    bytes[0] = 7;
+    bytes[19] = 9;
+    let given = Large(bytes);
+    let got = function(given);
+    got.0[20] == 7 && got.0[1] == 9 && got.0[0] == 0 && given.0[0] == 7
+}
+
+#[inline(never)]
+fn check_narrow(
+    signs: extern "C" fn(Sign, i16) -> i64,
+    byte: extern "C" fn(i64) -> i8,
+    half: extern "C" fn(i64) -> u16,
+    five: extern "C" fn() -> i32,
+) -> bool {
+    signs(Sign::Minus, -2) == -1_000_002
+        && byte(0x1280) as i64 == -128
+        && half(-1) as i64 == 65535
+        && five() as i64 == -5
+}
+
+/// The elements' type is one of this function's parameters.
+fn sum<I: Iterator>(by: extern "C" fn(&[I::Item]) -> u32, items: &[I::Item]) -> u32 {
+    by(items)
+}
+
+fn apply<T>(function: Word, it: u64, extra: T) -> (u64, T) {
+    (function(it), extra)
+}
+
+fn main() -> u8 {
+    match std::env::args().nth(1).as_deref() {
+        Some("panic") => return call_and_tell(fails) as u8,
+        Some("deep") => return thread::spawn(|| call(deeper, 0)).join() as u8,
+        Some(size) => {
+            let builder = thread::Builder::new().stack_size(size.parse::<usize>().unwrap() << 20);
+            return builder.spawn(|| call_with_huge(first_byte, 42)).unwrap().join();
+        }
+        None => {}
+    }
+
+    // Pointers to C's functions and to ours, from a static, from C and out of a generic function.
+    if WORDS[0](21) != 42 || WORDS[1](21) != 22 || apply(twice, 4, "it").0 != 8 {
+        return 1;
+    }
+    if choose(true, counted)(8) != 16 || choose(false, counted)(8) != 10 {
+        return 2;
+    }
+
+    if !check_many(many) || !check_many(our_many) {
+        return 3;
+    }
+    if !check_floats(floats) || !check_floats(our_floats) {
+        return 4;
+    }
+    if !check_rotated(rotated) || !check_rotated(our_rotated) {
+        return 5;
+    }
+    if !check_structs(turned, shifted, scaled, negated) {
+        return 6;
+    }
+    if !check_reversed(reversed) || !check_reversed(our_reversed) {
+        return 7;
+    }
+    if !check_narrow(signs, low_byte, low_half, minus_five) {
+        return 8;
+    }
+    if sum::<Range<u32>>(total, &[4, 5, 6]) != 15 {
+        return 9;
+    }
+
+    // In a struct that goes to C, and one that C fills.
+    let mut entry = Entry { before: 5, function: Some(counted), after: 100 };
+    if call_entry(entry) != 108 {
+        return 10;
+    }
+    entry.function = None;
+    fill_entry(&mut entry);
+    if entry.before != 5 || entry.after != 100 || entry.function.unwrap()(6) != 12 || call_entry(entry) != 110 {
+        return 11;
+    }
+    if pass_through(None).is_some() || pass_through(Some(twice)).unwrap()(7) != 14 {
+        return 12;
+    }
+
+    // C calls both kinds with values of its own in our registers, and calls through a pointer reach C again.
+    if call_here(twice, 3) != 6 || call_here(counted, 3) != 7 || call_here(WORDS[0], 4) != 8 {
+        return 13;
+    }
+
+    // Each thread has its own locals, whoever started it.
+    if call_on_new_thread(counted) != 6 || call_on_new_thread(twice) != 10 {
+        return 14;
+    }
+    let spawned = thread::spawn(|| {
+        let call: extern "C" fn(Word, u64) -> u64 = call_here;
+        call(WORDS[1], 10) + call(WORDS[0], 10) + WORDS[1](0)
+    });
+    if spawned.join() != 33 || WORDS[1](0) != 5 {
+        return 15;
+    }
+
+    // Our call through a pointer offers its stack limit to the callee. C's function doesn't take it, and calls one of
+    // ours from a lower SP, with 2^63 - 1 where the limit was.
+    if through(its_address(), plus_one, 41) != 42
+        || thread::spawn(|| through(its_address(), plus_one, 41)).join() != 42
+    {
+        return 16;
+    }
+
+    // Nor is there an offer after such a call, if C then calls with the SP that the call had. One of these is that SP.
+    for step in 0..512 {
+        if call_lower(twice_by_pointer, plus_one, 16 * step) != 42 {
+            return 17;
+        }
+    }
+
+    // A call through a pointer has all the stack that a direct one has.
+    if call(wide, 7) != 7 || thread::spawn(|| call(wide, 8)).join() != 8 { 18 } else { 42 }
+}

@@ -11,13 +11,13 @@ core=(--crate-name core --library-crates core "$(dirname "$0")/../../library/cor
 "$RATTLE" interface "${core[@]}" --output "$work/core.rti" --codegen-output "$work/core.rtc"
 "$RATTLE" bodies "${core[@]}" --output "$work/core.rtb"
 
-for count in $(seq 64 127); do
+for ((count = 64; count <= 127; count++)); do
   {
     echo 'fn size<T>() -> usize { core::mem::size_of::<T>() }'
     echo 'static SIZE: fn() -> usize = size::<u8>;'
-    for n in $(seq "$count"); do echo "#[inline(never)] fn f$n(x: usize) -> usize { x ^ $n }"; done
+    for ((n = 1; n <= count; n++)); do echo "#[inline(never)] fn f$n(x: usize) -> usize { x ^ $n }"; done
     echo 'fn main() -> u8 { let mut x = SIZE();'
-    for n in $(seq "$count"); do echo "x = f$n(x);"; done
+    for ((n = 1; n <= count; n++)); do echo "x = f$n(x);"; done
     echo 'x as u8 }'
   } > "$work/app.rt"
   "$RATTLE" bodies --crate-name app --output "$work/app.rtb" \

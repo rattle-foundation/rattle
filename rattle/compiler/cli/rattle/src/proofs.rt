@@ -572,7 +572,7 @@ pub fn verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     panics_only_if { AnttMayPanic }
 {
     let (prover, known) = start(arguments)?;
-    let (theorems, proved, ids) = read_theorems(arguments, &known, pool)?;
+    let (theorems, proved, made_from, ids) = read_theorems(arguments, &known, pool)?;
 
     let verdict = prover
         .check_program(
@@ -599,7 +599,9 @@ pub fn verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
         list_axioms(arguments.output, &described)?;
         crate::proved::write_mir(arguments, verdict, ids)
     } else {
-        crate::proved::write_executable(arguments, &verdict, ids, config, &described, pool)
+        crate::proved::write_executable(
+            arguments, &verdict, &made_from, ids, config, &described, pool,
+        )
     };
     if let Err(message) = written {
         disk::remove_old(&disk::axioms_beside(arguments.output))?;
@@ -608,14 +610,14 @@ pub fn verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     Ok(())
 }
 
-/// All the crates' layers, each crate's interface, and the ids that their steps made.
+/// All the crates' layers, each crate's interface, what each was made from, and the ids that their steps made.
 #[never_panics]
 #[unconfined]
 fn read_theorems(
     arguments: &Arguments<'_>,
     known: &KnownLogic,
     pool: &Pool,
-) -> Result<(Vec<Theorem>, Vec<StoredInterface>, Ids), String> {
+) -> Result<(Vec<Theorem>, Vec<StoredInterface>, Vec<Inputs>, Ids), String> {
     let (mut made_from, mut crates, mut proved) = (Vec::new(), Vec::new(), Vec::new());
     let mut ids = Ids::new();
     for file in pool.map(
@@ -632,7 +634,7 @@ fn read_theorems(
     for (path, inputs) in arguments.inputs.iter().zip(&made_from) {
         inputs.check_interfaces(path, &made_from)?;
     }
-    Ok((all_layers(crates), proved, ids))
+    Ok((all_layers(crates), proved, made_from, ids))
 }
 
 /// For a program that calls foreign code.
@@ -641,7 +643,7 @@ pub fn conditional_verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(),
     panics_only_if { AnttMayPanic }
 {
     let (prover, known) = start(arguments)?;
-    let (theorems, proved, ids) = read_theorems(arguments, &known, pool)?;
+    let (theorems, proved, made_from, ids) = read_theorems(arguments, &known, pool)?;
 
     let verdict = prover
         .check_assuming(theorems, &proved, arguments.crate_name, arguments.limits)
@@ -652,7 +654,7 @@ pub fn conditional_verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(),
         .map_err(without_sources)?;
     note_limits(verdict.limits())?;
     note_space(arguments.runtime())?;
-    crate::hosted::write_executable(arguments, &verdict, ids, &described, pool)
+    crate::hosted::write_executable(arguments, &verdict, &made_from, ids, &described, pool)
 }
 
 /// This and the notes come before the executable, so that none is left without them.

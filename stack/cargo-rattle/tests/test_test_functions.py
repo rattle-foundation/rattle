@@ -27,7 +27,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_cargo_rattle import _cwd, cargo_rattle, run_cargo_rattle
+from test_cargo_rattle import _cwd, cargo_rattle, interface_package, run_cargo_rattle
 
 REAL = os.environ.get("RATTLE_COMPILER")
 HARNESS = Path(__file__).resolve().parents[3] / "rattle" / "bazel" / "harness"
@@ -326,6 +326,7 @@ class LeftOut(unittest.TestCase):
 @unittest.skipIf(os.name == "nt", "the stand-in compiler is a shell script")
 class Running(unittest.TestCase):
     def setUp(self):
+        self.enterContext(interface_package(windows=cargo_rattle.IS_WINDOWS))
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
         base = Path(self._dir.name).resolve()
@@ -359,6 +360,15 @@ class Running(unittest.TestCase):
         self.assertIn("test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out", out)
         self.assertIn("error: test failed, to rerun pass `--lib`", err)
         self.assertIn("nothing was proved", err)
+
+    def test_where_nothing_proves_the_note_does_not_send_the_reader_to_prove(self):
+        """A Mac and Windows: `prove` refuses there."""
+        for none, said in ((True, "`cargo rattle prove`, not on this system yet, proves"),
+                           (False, "`cargo rattle prove` proves")):
+            with self.subTest(no_proofs=none), mock.patch.object(cargo_rattle, "no_proofs", lambda: none):
+                code, out, err = self.run_tests("good")
+                self.assertEqual(code, 0, out + err)
+                self.assertIn(said, err)
 
     def test_a_program_named_test_and_its_tests_have_room_for_each_other(self):
         where = self.package / "target" / "debug"

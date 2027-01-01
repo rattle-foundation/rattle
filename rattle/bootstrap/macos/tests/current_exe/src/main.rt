@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The runner invokes this program through a symlink to a path longer than
+//! the first buffer in std::fs::read_link.
+
+use std::os::linux;
+
+#[unconfined]
+fn main() -> u8 {
+    let Ok(path) = std::env::current_exe() else { return 1; };
+    let Some(text) = path.as_path().to_str() else { return 2; };
+    let mut short = [0xa5u8; 8];
+    if linux::readlink(b"/proc/self/exe\0", &mut short[..5], 5) != 5 {
+        return 3;
+    }
+    if short[..5] != text.as_bytes()[..5] || short[5..] != [0xa5u8; 3] {
+        return 4;
+    }
+
+    // A link of the same length must still reach Darwin, as must a longer name.
+    let Ok(link) = std::fs::read_link("ordinary-alias") else { return 5; };
+    if link.as_path().to_str() != Some("payload") {
+        return 6;
+    }
+    if std::fs::read_link("/proc/self/exe.extra").is_ok() {
+        return 7;
+    }
+    println!("{text}");
+    0
+}

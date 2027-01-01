@@ -1,0 +1,4 @@
+x86_64-linux x86_64 linux unix "lib" ".so" "so" "" ""
+x86_64-windows x86_64 windows windows "" ".dll" "dll" ".exe" "exe"
+arm64-macos aarch64 macos unix "lib" ".dylib" "dylib" "" ""
+aarch64-linux aarch64 linux unix "lib" ".so" "so" "" ""

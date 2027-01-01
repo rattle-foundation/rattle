@@ -1,0 +1,568 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Apple Silicon Darwin / libSystem.B.dylib imports, foreign dylib imports, and syscall table.
+
+use crate::numbers::{darwin_signal, linux_signal};
+
+pub const LIBSYSTEM_IMPORTS: [&str; 115] = [
+    "_exit",                                 //  0
+    "___error",                              //  1
+    "_read",                                 //  2
+    "_write",                                //  3
+    "_openat",                               //  4
+    "_close",                                //  5
+    "_mmap",                                 //  6
+    "_munmap",                               //  7
+    "_lseek",                                //  8
+    "_pread",                                //  9
+    "_pwrite",                               // 10
+    "_fstat",                                // 11
+    "_mkdirat",                              // 12
+    "_unlinkat",                             // 13
+    "_renameat",                             // 14
+    "_getcwd",                               // 15
+    "_chdir",                                // 16
+    "_fchdir",                               // 17
+    "_getpid",                               // 18
+    "_getuid",                               // 19
+    "_geteuid",                              // 20
+    "_getgid",                               // 21
+    "_getegid",                              // 22
+    "_dup",                                  // 23
+    "_dup2",                                 // 24
+    "_pipe",                                 // 25
+    "_fcntl",                                // 26
+    "_ioctl",                                // 27
+    "_fsync",                                // 28
+    "_ftruncate",                            // 29
+    "_clock_gettime",                        // 30
+    "_getentropy",                           // 31
+    "_nanosleep",                            // 32
+    "_pthread_create",                       // 33
+    "_pthread_attr_init",                    // 34
+    "_pthread_attr_setstacksize",            // 35
+    "_pthread_attr_destroy",                 // 36
+    "_pthread_exit",                         // 37
+    "_os_sync_wait_on_address",              // 38
+    "_os_sync_wait_on_address_with_timeout", // 39
+    "_os_sync_wake_by_address_all",          // 40
+    "_os_sync_wake_by_address_any",          // 41
+    "_sched_yield",                          // 42
+    "_kill",                                 // 43
+    "_access",                               // 44
+    "_faccessat",                            // 45
+    "_chmod",                                // 46
+    "_fchmod",                               // 47
+    "_fchmodat",                             // 48
+    "_stat",                                 // 49
+    "_lstat",                                // 50
+    "_readlinkat",                           // 51
+    "_symlinkat",                            // 52
+    "_linkat",                               // 53
+    "_socket",                               // 54
+    "_bind",                                 // 55
+    "_listen",                               // 56
+    "_accept",                               // 57
+    "_connect",                              // 58
+    "_shutdown",                             // 59
+    "_sendto",                               // 60
+    "_recvfrom",                             // 61
+    "_setsockopt",                           // 62
+    "_getsockopt",                           // 63
+    "_getsockname",                          // 64
+    "_getpeername",                          // 65
+    "_poll",                                 // 66
+    "_sysconf",                              // 67
+    "_isatty",                               // 68
+    "_realpath",                             // 69
+    "_fstatat",                              // 70
+    "___getdirentries64",                    // 71
+    "_readv",                                // 72
+    "_writev",                               // 73
+    "_preadv",                               // 74
+    "_pwritev",                              // 75
+    "_mkdir",                                // 76
+    "_rmdir",                                // 77
+    "_flock",                                // 78
+    "_symlink",                              // 79
+    "_link",                                 // 80
+    "_readlink",                             // 81
+    "_truncate",                             // 82
+    "_chown",                                // 83
+    "_fchown",                               // 84
+    "_lchown",                               // 85
+    "_umask",                                // 86
+    "_getppid",                              // 87
+    "_socketpair",                           // 88
+    "_sendmsg",                              // 89
+    "_recvmsg",                              // 90
+    "_futimens",                             // 91
+    "_utimensat",                            // 92
+    "_renameatx_np",                         // 93
+    "_signal",                               // 94
+    "_pthread_attr_setdetachstate",          // 95
+    "_pthread_key_create",                   // 96
+    "_pthread_setspecific",                  // 97
+    "_pthread_getspecific",                  // 98
+    "_fork",                                 // 99
+    "_execve",                               // 100
+    "_wait4",                                // 101
+    "_pthread_sigmask",                      // 102
+    "_proc_pidinfo",                         // 103
+    "__exit",                                // 104
+    "_proc_pidpath",                         // 105
+    "_gettimeofday",                         // 106
+    "_settimeofday",                         // 107
+    "_clock_settime",                        // 108
+    "_time",                                 // 109
+    "_times",                                // 110
+    "_utime",                                // 111
+    "_pthread_main_np",                      // 112
+    "_kqueue",                               // 113
+    "_kevent",                               // 114
+];
+
+/// C's `exit`, which flushes its streams and runs its handlers, as in a hosted program on x86-64. `_exit` does neither.
+pub const IMP_EXIT: u32 = 0;
+pub const IMP_ERROR: u32 = 1;
+pub const IMP_READ: u32 = 2;
+pub const IMP_WRITE: u32 = 3;
+pub const IMP_OPENAT: u32 = 4;
+pub const IMP_CLOSE: u32 = 5;
+pub const IMP_MMAP: u32 = 6;
+pub const IMP_MUNMAP: u32 = 7;
+pub const IMP_LSEEK: u32 = 8;
+pub const IMP_PREAD: u32 = 9;
+pub const IMP_PWRITE: u32 = 10;
+pub const IMP_FSTAT: u32 = 11;
+pub const IMP_MKDIRAT: u32 = 12;
+pub const IMP_UNLINKAT: u32 = 13;
+pub const IMP_RENAMEAT: u32 = 14;
+pub const IMP_GETCWD: u32 = 15;
+pub const IMP_CHDIR: u32 = 16;
+pub const IMP_FCHDIR: u32 = 17;
+pub const IMP_GETPID: u32 = 18;
+pub const IMP_GETUID: u32 = 19;
+pub const IMP_GETEUID: u32 = 20;
+pub const IMP_GETGID: u32 = 21;
+pub const IMP_GETEGID: u32 = 22;
+pub const IMP_DUP: u32 = 23;
+pub const IMP_DUP2: u32 = 24;
+pub const IMP_PIPE: u32 = 25;
+pub const IMP_FCNTL: u32 = 26;
+pub const IMP_IOCTL: u32 = 27;
+pub const IMP_FSYNC: u32 = 28;
+pub const IMP_FTRUNCATE: u32 = 29;
+pub const IMP_CLOCK_GETTIME: u32 = 30;
+pub const IMP_GETENTROPY: u32 = 31;
+pub const IMP_NANOSLEEP: u32 = 32;
+pub const IMP_PTHREAD_CREATE: u32 = 33;
+pub const IMP_PTHREAD_ATTR_INIT: u32 = 34;
+pub const IMP_PTHREAD_ATTR_SETSTACKSIZE: u32 = 35;
+pub const IMP_PTHREAD_ATTR_DESTROY: u32 = 36;
+pub const IMP_WAIT_ADDR: u32 = 38;
+pub const IMP_WAIT_ADDR_TIMEOUT: u32 = 39;
+pub const IMP_WAKE_ALL: u32 = 40;
+pub const IMP_WAKE_ANY: u32 = 41;
+pub const IMP_SCHED_YIELD: u32 = 42;
+pub const IMP_KILL: u32 = 43;
+pub const IMP_ACCESS: u32 = 44;
+pub const IMP_FACCESSAT: u32 = 45;
+pub const IMP_CHMOD: u32 = 46;
+pub const IMP_FCHMOD: u32 = 47;
+pub const IMP_FCHMODAT: u32 = 48;
+pub const IMP_STAT: u32 = 49;
+pub const IMP_LSTAT: u32 = 50;
+pub const IMP_READLINKAT: u32 = 51;
+pub const IMP_SYMLINKAT: u32 = 52;
+pub const IMP_LINKAT: u32 = 53;
+pub const IMP_SOCKET: u32 = 54;
+pub const IMP_BIND: u32 = 55;
+pub const IMP_LISTEN: u32 = 56;
+pub const IMP_ACCEPT: u32 = 57;
+pub const IMP_CONNECT: u32 = 58;
+pub const IMP_SHUTDOWN: u32 = 59;
+pub const IMP_SENDTO: u32 = 60;
+pub const IMP_RECVFROM: u32 = 61;
+pub const IMP_SETSOCKOPT: u32 = 62;
+pub const IMP_GETSOCKOPT: u32 = 63;
+pub const IMP_GETSOCKNAME: u32 = 64;
+pub const IMP_GETPEERNAME: u32 = 65;
+pub const IMP_POLL: u32 = 66;
+pub const IMP_SYSCONF: u32 = 67;
+pub const IMP_FSTATAT: u32 = 70;
+pub const IMP_GETDIRENTRIES64: u32 = 71;
+pub const IMP_READV: u32 = 72;
+pub const IMP_WRITEV: u32 = 73;
+pub const IMP_PREADV: u32 = 74;
+pub const IMP_PWRITEV: u32 = 75;
+pub const IMP_MKDIR: u32 = 76;
+pub const IMP_RMDIR: u32 = 77;
+pub const IMP_FLOCK: u32 = 78;
+pub const IMP_SYMLINK: u32 = 79;
+pub const IMP_LINK: u32 = 80;
+pub const IMP_READLINK: u32 = 81;
+pub const IMP_TRUNCATE: u32 = 82;
+pub const IMP_CHOWN: u32 = 83;
+pub const IMP_FCHOWN: u32 = 84;
+pub const IMP_LCHOWN: u32 = 85;
+pub const IMP_UMASK: u32 = 86;
+pub const IMP_GETPPID: u32 = 87;
+pub const IMP_SOCKETPAIR: u32 = 88;
+pub const IMP_SENDMSG: u32 = 89;
+pub const IMP_RECVMSG: u32 = 90;
+pub const IMP_FUTIMENS: u32 = 91;
+pub const IMP_UTIMENSAT: u32 = 92;
+pub const IMP_RENAMEATX_NP: u32 = 93;
+pub const IMP_SIGNAL: u32 = 94;
+pub const IMP_PTHREAD_ATTR_SETDETACHSTATE: u32 = 95;
+pub const IMP_PTHREAD_KEY_CREATE: u32 = 96;
+pub const IMP_PTHREAD_SETSPECIFIC: u32 = 97;
+pub const IMP_PTHREAD_GETSPECIFIC: u32 = 98;
+pub const IMP_FORK: u32 = 99;
+pub const IMP_EXECVE: u32 = 100;
+pub const IMP_WAIT4: u32 = 101;
+pub const IMP_PTHREAD_SIGMASK: u32 = 102;
+pub const IMP_PROC_PIDINFO: u32 = 103;
+pub const IMP_EXIT_AT_ONCE: u32 = 104;
+pub const IMP_PROC_PIDPATH: u32 = 105;
+pub const IMP_GETTIMEOFDAY: u32 = 106;
+pub const IMP_SETTIMEOFDAY: u32 = 107;
+pub const IMP_CLOCK_SETTIME: u32 = 108;
+pub const IMP_TIME: u32 = 109;
+pub const IMP_TIMES: u32 = 110;
+pub const IMP_UTIME: u32 = 111;
+pub const IMP_PTHREAD_MAIN_NP: u32 = 112;
+pub const IMP_KQUEUE: u32 = 113;
+pub const IMP_KEVENT: u32 = 114;
+
+/// What `RT_LIMIT` calls, in this order. Only a program that C calls has these, in the next free slots.
+/// They have slots of their own even if the program declares the same symbols, since those can be from its `--image`.
+pub const LIMIT_IMPORTS: [&str; 3] = ["_pthread_self", "_pthread_get_stackaddr_np", "_pthread_get_stacksize_np"];
+
+pub const F_GETFL: u32 = 3;
+pub const F_GETLK: u32 = 7;
+pub const F_FULLFSYNC: u32 = 51;
+pub const F_OFD_GETLK: u32 = 92;
+
+/// The most bytes that one call moves, as on Linux (`MAX_RW_COUNT`), where a call that asks for more moves up to this
+/// many. Darwin answers EINVAL to a call that asks for more than 0x7FFF_FFFF, also if a list of buffers has more in all.
+pub const MOST_BYTES: u64 = 0x7FFF_F000;
+
+/// The most buffers in a list, on both systems.
+pub const MOST_BUFFERS: u32 = 1024;
+
+/// Numbers that a program writes as Linux's, and that Darwin gives to something else, or gives to the
+/// same thing under another number. Each has one function that says what it becomes, and `runtime.rt` writes the
+/// code from that function, so the two can't differ. The table is in `rattle/bootstrap/macos/README.md`.
+#[derive(Clone, Copy)]
+pub enum Translated {
+    /// The third argument of `lseek`.
+    Whence,
+    /// The second argument of `kill`.
+    Signal,
+    /// The signal in the word that `wait4` writes. It goes the other way: from Darwin's number to Linux's.
+    WaitSignal,
+    /// The first argument of `clock_gettime`.
+    Clock,
+}
+
+/// A number that Darwin has no use for: its calls answer EINVAL, and none of its signals or clocks is so high.
+pub const NO_SUCH_NUMBER: u32 = 64;
+
+/// The Darwin number for a Linux one. A number that is the same stays, and Darwin's own answers for one that it
+/// has no meaning for (a signal above 31, a clock that Linux alone has).
+pub fn darwin_value(table: Translated, linux: u32) -> u32 {
+    match table {
+        // Linux: SEEK_DATA 3, SEEK_HOLE 4. Darwin: SEEK_HOLE 3, SEEK_DATA 4 (`sys/_types/_seek_set.h`).
+        Translated::Whence => match linux {
+            3 => 4,
+            4 => 3,
+            other => other,
+        },
+        Translated::Signal => darwin_signal(linux),
+        // The other way: here `linux` is Darwin's number.
+        Translated::WaitSignal => linux_signal(linux),
+        // `time.h`. Linux: REALTIME 0, MONOTONIC 1, PROCESS_CPUTIME_ID 2, THREAD_CPUTIME_ID 3, MONOTONIC_RAW 4,
+        // REALTIME_COARSE 5, MONOTONIC_COARSE 6, BOOTTIME 7. Darwin: REALTIME 0, MONOTONIC_RAW 4,
+        // MONOTONIC_RAW_APPROX 5, MONOTONIC 6, UPTIME_RAW 8, PROCESS_CPUTIME_ID 12, THREAD_CPUTIME_ID 16.
+        // Linux's three MONOTONIC clocks stand still while the machine sleeps, and BOOTTIME goes on. On Darwin
+        // UPTIME_RAW stands still (as does 9, its approximate form, which can be milliseconds old), and the kernel
+        // measures its timeouts by it. But it isn't kept in step with the network's time, as Linux's 1 and 6 are:
+        // no clock of Darwin's both stands still and is. 8 and above are Linux's alarm and TAI clocks, or
+        // Darwin's, that a program for Linux doesn't mean.
+        Translated::Clock => match linux {
+            1 | 4 | 6 => 8,
+            2 => 12,
+            3 => 16,
+            5 => 0,
+            7 => 6,
+            0 => 0,
+            _ => NO_SUCH_NUMBER,
+        },
+    }
+}
+
+/// How the value of a socket's option differs from Linux's.
+#[derive(Clone, Copy)]
+pub enum Form {
+    Same,
+    Truth,
+    Errno,
+}
+
+#[derive(Clone, Copy)]
+pub enum CallKind {
+    /// A call whose result is a 32-bit number that cannot fail (`getpid`, `getuid`, `umask`): zero-extended.
+    DirectWord(u32),
+    /// The third argument is how many bytes to move.
+    Counted(u32),
+    Dirfd(u32),
+    Dirfd2(u32),
+    Symlinkat,
+    Readlink,
+    Unlink,
+    Unlinkat,
+    Rename,
+    Flock,
+    /// The slot of the import that ends the process.
+    Exit(u32),
+    Open,
+    Openat,
+    Stat(u32),
+    Newfstatat,
+    Getdents64,
+    SchedAffinity,
+    Report,
+    Clock,
+    Lseek,
+    Kill,
+    /// The same as `Direct` for C that returns an int, so only the low half of what it returns is set.
+    DirectInt(u32),
+    /// A call that gives a 64-bit number and -1 for an error (`time`, `times`).
+    DirectLong(u32),
+    ClockSet,
+    Settimeofday,
+    Gettimeofday,
+    Utimes,
+    Futimesat,
+    Wait4,
+    Sigaction,
+    Sigprocmask,
+    CloseRange,
+    Getrandom,
+    Pipe2,
+    Getcwd,
+    Socket,
+    /// The import, and the registers that hold the address it reads and its length.
+    SockaddrCall(u32, u32, u32),
+    /// The import, and the registers that point to the address it writes and to its length.
+    SockaddrResult(u32, u32, u32),
+    RecvfromNoAddress,
+    Setsockopt(u32, u32),
+    Getsockopt(u32, u32, Form),
+    /// Whether the call has flags.
+    Accept(bool),
+    Socketpair,
+    Sendmsg,
+    Recvmsg,
+    Dup3,
+    Fcntl(u32),
+    /// `fsync`, and then the disk's own cache.
+    Flush,
+    /// Darwin's command that takes a `struct flock`, and whether the lock is of the open file and not of the process.
+    RecordLock(u32, bool),
+    Ioctl(u64),
+    TerminalSettings,
+    Statx,
+    Utimensat,
+    NoFlags(u32),
+    Link,
+    Linkat,
+    Renameat2,
+    Vectored(u32),
+    /// The import that takes an offset, and the one that uses the file's position.
+    Vectored2(u32, u32),
+    Enosys,
+}
+
+pub fn lookup_syscall(name: &str) -> CallKind {
+    match name {
+        "read" => CallKind::Counted(IMP_READ),
+        "write" => CallKind::Counted(IMP_WRITE),
+        "readv" => CallKind::Vectored(IMP_READV),
+        "writev" => CallKind::Vectored(IMP_WRITEV),
+        "preadv" => CallKind::Vectored(IMP_PREADV),
+        "pwritev" => CallKind::Vectored(IMP_PWRITEV),
+        "close" => CallKind::DirectInt(IMP_CLOSE),
+        "lseek" => CallKind::Lseek,
+        "pread64" => CallKind::Counted(IMP_PREAD),
+        "pwrite64" => CallKind::Counted(IMP_PWRITE),
+        "dup" => CallKind::DirectInt(IMP_DUP),
+        "dup2" => CallKind::DirectInt(IMP_DUP2),
+        "chdir" => CallKind::DirectInt(IMP_CHDIR),
+        "fchdir" => CallKind::DirectInt(IMP_FCHDIR),
+        "getpid" => CallKind::DirectWord(IMP_GETPID),
+        "getuid" => CallKind::DirectWord(IMP_GETUID),
+        "geteuid" => CallKind::DirectWord(IMP_GETEUID),
+        "getgid" => CallKind::DirectWord(IMP_GETGID),
+        "getegid" => CallKind::DirectWord(IMP_GETEGID),
+        "fsync" | "fdatasync" => CallKind::Flush,
+        "ftruncate" => CallKind::DirectInt(IMP_FTRUNCATE),
+        "fstat" => CallKind::Stat(IMP_FSTAT),
+        "stat" => CallKind::Stat(IMP_STAT),
+        "lstat" => CallKind::Stat(IMP_LSTAT),
+        "newfstatat" => CallKind::Newfstatat,
+        "getdents64" => CallKind::Getdents64,
+        "mkdir" => CallKind::DirectInt(IMP_MKDIR),
+        "rmdir" => CallKind::DirectInt(IMP_RMDIR),
+        "mkdirat" => CallKind::Dirfd(IMP_MKDIRAT),
+        "unlink" => CallKind::Unlink,
+        "unlinkat" => CallKind::Unlinkat,
+        "rename" => CallKind::Rename,
+        "renameat" => CallKind::Dirfd2(IMP_RENAMEAT),
+        "renameat2" => CallKind::Renameat2,
+        "flock" => CallKind::Flock,
+        "access" => CallKind::DirectInt(IMP_ACCESS),
+        "faccessat" => CallKind::NoFlags(IMP_FACCESSAT),
+        "chmod" => CallKind::DirectInt(IMP_CHMOD),
+        "fchmod" => CallKind::DirectInt(IMP_FCHMOD),
+        "fchmodat" => CallKind::NoFlags(IMP_FCHMODAT),
+        "readlinkat" => CallKind::Dirfd(IMP_READLINKAT),
+        "symlinkat" => CallKind::Symlinkat,
+        "linkat" => CallKind::Linkat,
+        "kill" => CallKind::Kill,
+        "socket" => CallKind::Socket,
+        "bind" => CallKind::SockaddrCall(IMP_BIND, 1, 2),
+        "listen" => CallKind::DirectInt(IMP_LISTEN),
+        "accept" => CallKind::Accept(false),
+        "accept4" | "accept4_no_address" => CallKind::Accept(true),
+        "connect" => CallKind::SockaddrCall(IMP_CONNECT, 1, 2),
+        "shutdown" => CallKind::DirectInt(IMP_SHUTDOWN),
+        "sendto" => CallKind::SockaddrCall(IMP_SENDTO, 4, 5),
+        "recvfrom" => CallKind::SockaddrResult(IMP_RECVFROM, 4, 5),
+        "setsockopt_reuseaddr" => CallKind::Setsockopt(0xffff, 0x0004),
+        "setsockopt_reuseport" => CallKind::Setsockopt(0xffff, 0x0200),
+        "setsockopt_keepalive" => CallKind::Setsockopt(0xffff, 0x0008),
+        "setsockopt_broadcast" => CallKind::Setsockopt(0xffff, 0x0020),
+        "setsockopt_sndbuf" => CallKind::Setsockopt(0xffff, 0x1001),
+        "setsockopt_rcvbuf" => CallKind::Setsockopt(0xffff, 0x1002),
+        "setsockopt_nodelay" => CallKind::Setsockopt(6, 1),
+        "setsockopt_ipv6_v6only" => CallKind::Setsockopt(41, 27),
+        "setsockopt_rcvtimeo" => CallKind::Setsockopt(0xffff, 0x1006),
+        "setsockopt_sndtimeo" => CallKind::Setsockopt(0xffff, 0x1005),
+        "setsockopt_linger" => CallKind::Setsockopt(0xffff, 0x1080),
+        "setsockopt_keepidle" => CallKind::Setsockopt(6, 16),
+        "setsockopt_keepintvl" => CallKind::Setsockopt(6, 0x101),
+        "setsockopt_keepcnt" => CallKind::Setsockopt(6, 0x102),
+        "setsockopt_ip_ttl" => CallKind::Setsockopt(0, 4),
+        "setsockopt_ip_multicast_ttl" => CallKind::Setsockopt(0, 10),
+        "setsockopt_ip_multicast_loop" => CallKind::Setsockopt(0, 11),
+        "setsockopt_ip_add_membership" => CallKind::Setsockopt(0, 12),
+        "setsockopt_ip_drop_membership" => CallKind::Setsockopt(0, 13),
+        "setsockopt_ipv6_unicast_hops" => CallKind::Setsockopt(41, 4),
+        "setsockopt_ipv6_multicast_hops" => CallKind::Setsockopt(41, 10),
+        "setsockopt_ipv6_multicast_loop" => CallKind::Setsockopt(41, 11),
+        "setsockopt_ipv6_add_membership" => CallKind::Setsockopt(41, 12),
+        "setsockopt_ipv6_drop_membership" => CallKind::Setsockopt(41, 13),
+        "getsockopt_reuseaddr" => CallKind::Getsockopt(0xffff, 4, Form::Truth),
+        "getsockopt_reuseport" => CallKind::Getsockopt(0xffff, 0x200, Form::Truth),
+        "getsockopt_keepalive" => CallKind::Getsockopt(0xffff, 8, Form::Truth),
+        "getsockopt_broadcast" => CallKind::Getsockopt(0xffff, 32, Form::Truth),
+        "getsockopt_type" => CallKind::Getsockopt(0xffff, 0x1008, Form::Same),
+        "getsockopt_error" => CallKind::Getsockopt(0xffff, 0x1007, Form::Errno),
+        "getsockopt_rcvtimeo" => CallKind::Getsockopt(0xffff, 0x1006, Form::Same),
+        "getsockopt_sndtimeo" => CallKind::Getsockopt(0xffff, 0x1005, Form::Same),
+        "getsockopt_sndbuf" => CallKind::Getsockopt(0xffff, 0x1001, Form::Same),
+        "getsockopt_rcvbuf" => CallKind::Getsockopt(0xffff, 0x1002, Form::Same),
+        "getsockopt_linger" => CallKind::Getsockopt(0xffff, 0x1080, Form::Same),
+        "getsockopt_nodelay" => CallKind::Getsockopt(6, 1, Form::Truth),
+        "getsockopt_keepidle" => CallKind::Getsockopt(6, 16, Form::Same),
+        "getsockopt_keepintvl" => CallKind::Getsockopt(6, 0x101, Form::Same),
+        "getsockopt_keepcnt" => CallKind::Getsockopt(6, 0x102, Form::Same),
+        "getsockopt_ip_ttl" => CallKind::Getsockopt(0, 4, Form::Same),
+        "getsockopt_ip_multicast_ttl" => CallKind::Getsockopt(0, 10, Form::Same),
+        "getsockopt_ip_multicast_loop" => CallKind::Getsockopt(0, 11, Form::Same),
+        "getsockopt_ipv6_unicast_hops" => CallKind::Getsockopt(41, 4, Form::Same),
+        "getsockopt_ipv6_multicast_hops" => CallKind::Getsockopt(41, 10, Form::Same),
+        "getsockopt_ipv6_multicast_loop" => CallKind::Getsockopt(41, 11, Form::Same),
+        "getsockopt_ipv6_v6only" => CallKind::Getsockopt(41, 27, Form::Same),
+        "getsockname" => CallKind::SockaddrResult(IMP_GETSOCKNAME, 1, 2),
+        "getpeername" => CallKind::SockaddrResult(IMP_GETPEERNAME, 1, 2),
+        "poll" => CallKind::DirectInt(IMP_POLL),
+        "nanosleep" => CallKind::DirectInt(IMP_NANOSLEEP),
+        "fork" => CallKind::DirectInt(IMP_FORK),
+        "execve" => CallKind::DirectInt(IMP_EXECVE),
+        "wait4" => CallKind::Wait4,
+        "rt_sigaction" => CallKind::Sigaction,
+        // The second is the first with `how` 0 and no old mask, for `std::signal`.
+        "rt_sigprocmask" | "rt_sigprocmask_block" => CallKind::Sigprocmask,
+        // Darwin's own, with Darwin's arguments. Only the Mac's `std::signal` makes them.
+        "kqueue" => CallKind::DirectInt(IMP_KQUEUE),
+        "kevent" => CallKind::DirectInt(IMP_KEVENT),
+        "close_range_cloexec" => CallKind::CloseRange,
+        "fcntl_dupfd" => CallKind::Fcntl(0),
+        "fcntl_getfd" => CallKind::Fcntl(1),
+        "fcntl_setfd" => CallKind::Fcntl(2),
+        "fcntl_getfl" => CallKind::Fcntl(F_GETFL),
+        "fcntl_dupfd_cloexec" => CallKind::Fcntl(67),
+        "fcntl_getlk" => CallKind::RecordLock(F_GETLK, false),
+        "fcntl_setlk" => CallKind::RecordLock(8, false),
+        "fcntl_setlkw" => CallKind::RecordLock(9, false),
+        "fcntl_ofd_getlk" => CallKind::RecordLock(F_OFD_GETLK, true),
+        "fcntl_ofd_setlk" => CallKind::RecordLock(90, true),
+        "fcntl_ofd_setlkw" => CallKind::RecordLock(91, true),
+        "ioctl_fionbio" => CallKind::Ioctl(0x8004_667E),
+        "ioctl_fionread" => CallKind::Ioctl(0x4004_667F),
+        "ioctl_tiocoutq" => CallKind::Ioctl(0x4004_7473),
+        "ioctl_tiocgwinsz" => CallKind::Ioctl(0x4008_7468),
+        "ioctl_tcgets" => CallKind::TerminalSettings,
+        "exit_group" => CallKind::Exit(IMP_EXIT),
+        "exit_group_at_once" => CallKind::Exit(IMP_EXIT_AT_ONCE),
+        "open" => CallKind::Open,
+        "openat" => CallKind::Openat,
+        "clock_gettime" => CallKind::Clock,
+        "getrandom" => CallKind::Getrandom,
+        "pipe" | "pipe2" => CallKind::Pipe2,
+        "getcwd" => CallKind::Getcwd,
+        "sched_getaffinity" => CallKind::SchedAffinity,
+        "report" => CallKind::Report,
+        "symlink" => CallKind::DirectInt(IMP_SYMLINK),
+        "link" => CallKind::Link,
+        "readlink" => CallKind::Readlink,
+        "truncate" => CallKind::DirectInt(IMP_TRUNCATE),
+        "chown" => CallKind::DirectInt(IMP_CHOWN),
+        "fchown" => CallKind::DirectInt(IMP_FCHOWN),
+        "lchown" => CallKind::DirectInt(IMP_LCHOWN),
+        "umask" => CallKind::DirectWord(IMP_UMASK),
+        "getppid" => CallKind::DirectWord(IMP_GETPPID),
+        "dup3" => CallKind::Dup3,
+        "socketpair" => CallKind::Socketpair,
+        "sendmsg" => CallKind::Sendmsg,
+        "recvmsg" => CallKind::Recvmsg,
+        "recvfrom_no_address" => CallKind::RecvfromNoAddress,
+        "statx" => CallKind::Statx,
+        "utimensat" => CallKind::Utimensat,
+        "time" => CallKind::DirectLong(IMP_TIME),
+        "times" => CallKind::DirectLong(IMP_TIMES),
+        "utime" => CallKind::DirectInt(IMP_UTIME),
+        "settimeofday" => CallKind::Settimeofday,
+        "gettimeofday" => CallKind::Gettimeofday,
+        "clock_settime" => CallKind::ClockSet,
+        "utimes" => CallKind::Utimes,
+        "futimesat" => CallKind::Futimesat,
+        "preadv2" => CallKind::Vectored2(IMP_PREADV, IMP_READV),
+        "pwritev2" => CallKind::Vectored2(IMP_PWRITEV, IMP_WRITEV),
+        _ => CallKind::Enosys,
+    }
+}
+
+/// An imported symbol in the Mach-O `__DATA __got` page (bound by `LC_DYLD_CHAINED_FIXUPS`).
+#[derive(Clone, Drop)]
+pub struct DylibImport {
+    /// Mach-O symbol name (including leading `_`).
+    pub symbol: String,
+    /// Library ordinal: 1 = `/usr/lib/libSystem.B.dylib`, 2 = foreign dylib (e.g. `libantt_facade.dylib`).
+    pub ordinal: u8,
+}

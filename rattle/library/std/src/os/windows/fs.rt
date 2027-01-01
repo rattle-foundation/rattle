@@ -38,7 +38,7 @@ impl FileExt for File {
 
 fn count_of(answer: isize) -> io::Result<usize> {
     if answer < 0 {
-        return Err(Error::from_raw_os_error(-answer as i32));
+        return Err(Error::from_linux(-answer as i32));
     }
     Ok(answer as usize)
 }
@@ -66,6 +66,6 @@ fn make<P: AsPath + Drop, Q: AsPath + Drop>(original: P, link: Q, is_directory: 
     let (text, name) = (original.as_ref().as_os_str(), link.as_ref().as_os_str());
     match symlink_of_kind(text.as_encoded_bytes(), name.as_encoded_bytes(), is_directory) {
         0 => Ok(()),
-        answer => Err(Error::from_raw_os_error(-answer as i32)),
+        answer => Err(Error::from_linux(-answer as i32)),
     }
 }

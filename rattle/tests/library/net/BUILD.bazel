@@ -86,3 +86,15 @@ program_test(
     root = "backlog.rt",
     deps = ["//library/std"],
 )
+
+program_test(
+    name = "received_descriptors",
+    srcs = ["received_descriptors.rs"],
+    # The program calls `sendmsg`, so it is linked with libc.
+    cc_deps = [],
+    interpret = False,
+    output = "received_descriptors.stdout",
+    proved = False,
+    root = "received_descriptors.rs",
+    deps = ["//library/std"],
+)

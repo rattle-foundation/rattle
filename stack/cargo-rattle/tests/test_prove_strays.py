@@ -13,6 +13,7 @@ Run: python3 -m unittest discover -s tests -v
 import json
 import os
 import re
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock

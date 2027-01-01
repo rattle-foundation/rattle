@@ -127,10 +127,18 @@ impl Error {
         Error(Cause::Code(code))
     }
 
+    /// For `std` itself, which works with Linux's numbers on every system. `from_raw_os_error` is for programs, and takes
+    /// the system's.
+    pub(crate) fn from_linux(code: i32) -> Error
+        ensures { result ≡ specs.io.error_number (Some code) }
+    {
+        Error(Cause::Code(code))
+    }
+
     pub(crate) fn from_errno(errno: Errno) -> Error
         ensures { result ≡ errno.field-0 }
     {
-        Error::from_raw_os_error(errno.0 as i32)
+        Error::from_linux(errno.0 as i32)
     }
 
     pub(crate) fn with_message(message: &'static Message) -> Error
@@ -164,6 +172,19 @@ impl Error {
     }
 
     pub fn raw_os_error(&self) -> Option<i32>
+        ensures {
+            (specs.io.error_number result ≡ self.now)
+            ⊎ ((result ≡ None) × ((self.now ≡ 2) ⊎ (self.now ≡ 4)))
+        }
+    {
+        match &self.0 {
+            Cause::Code(code) => Some(*code),
+            _ => None,
+        }
+    }
+
+    /// Linux's number, which `std` compares with its own constants.
+    pub(crate) fn linux_error(&self) -> Option<i32>
         ensures {
             (specs.io.error_number result ≡ self.now)
             ⊎ ((result ≡ None) × ((self.now ≡ 2) ⊎ (self.now ≡ 4)))

@@ -1,0 +1,26 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:logic.bzl", "logic_test")
+
+logic_test(
+    name = "targets_test",
+    size = "medium",
+    compiler = "//bazel:rattle",
+    data = glob(["rustc/*.txt"]) + [
+        "consts.txt",
+        "device.rs",
+        "edge_cases.rs",
+        "main.rs",
+        "nofollow.rs",
+        "//library/access:access_files",
+        "//library/alloc:alloc_files",
+        "//library/core:core_files",
+        "//library/global:global_files",
+        "//library/heap:heap_files",
+        "//library/os:os_files",
+        "//library/std:std_files",
+    ],
+    program = "targets.sh",
+    tags = ["runs_program"],
+)

@@ -31,7 +31,7 @@ use limits::{CompilationConfig, EffortConfig};
 use parallel::{Shards, cheap_cuts, concat, unzip};
 use pool::Pool;
 use resolve::{
-    Bounded, Changes, Definitions, Expansion, Interface, Location, Rounds, Source, Transcript,
+    Bounded, Changes, Definitions, Expansion, Extension, Interface, Location, Rounds, Source, Transcript,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -335,14 +335,14 @@ fn sources_of(session: &Session) -> Vec<Source<'_>> {
     sources
 }
 
-/// The modules whose files the macros ask for, and those that are declared.
-pub(crate) fn unread(session: &Session, pool: &Pool) -> (Vec<resolve::Unread>, HashSet<ItemId>) {
+/// The modules whose files the macros ask for, those that are declared, and whether [`has_unexpanded`] says so.
+pub(crate) fn unread(session: &Session, pool: &Pool) -> (Vec<resolve::Unread>, HashSet<ItemId>, bool) {
     let (sources, rounds) = (sources_of(session), Rounds::repeating(None));
     let resolved = resolve::resolve_from(
         resolve::Setup {
             loaded: session.loaded.as_ref().map(|it| &it.types),
             asked: &KeyFilter::none(),
-            is_windows: session.is_windows,
+            is_windows: session.configuration.target.is_windows(),
         },
         pool,
         session.name.as_str(),
@@ -360,7 +360,58 @@ pub(crate) fn unread(session: &Session, pool: &Pool) -> (Vec<resolve::Unread>, H
             declared.insert(module.id());
         }
     }
-    (resolved.unread, declared)
+    let is_unexpanded = has_unexpanded(session, &declared, &resolved.expansions);
+    (resolved.unread, declared, is_unexpanded)
+}
+
+/// Whether a macro call in the place of an item, which could declare a module with a file, didn't expand. It may be in a
+/// declared module's `.rs` file or in what a macro wrote for one. In a `.rt` file no macro can lead to a file: a load
+/// asks for none there. What a false condition leaves out is in neither text.
+fn has_unexpanded(session: &Session, declared: &HashSet<ItemId>, expansions: &[Expansion]) -> bool {
+    let (mut expanded, mut parents) = (HashSet::new(), HashMap::new());
+    for it in expansions {
+        expanded.insert((it.parent, it.span.start()));
+        parents.insert(it.id, it.parent);
+    }
+    let mut asking = HashSet::new();
+    for module in &session.modules {
+        if module.extension() == Extension::Rs
+            && !module.is_left_out()
+            && (module.is_certain() || declared.contains(&module.id()))
+        {
+            if has_other_call(module.id(), module.file().file(), &expanded) {
+                return true;
+            }
+            asking.insert(module.id());
+        }
+    }
+    for it in expansions {
+        let mut source = it.parent;
+        while let Some(outer) = parents.get(&source) {
+            source = *outer;
+        }
+        if asking.contains(&source) && has_other_call(it.id, it.file.file(), &expanded) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_other_call(source: ItemId, file: &syntax::File<'_>, expanded: &HashSet<(ItemId, u32)>) -> bool {
+    let mut lists = vec![file.items()];
+    while let Some(items) = lists.pop() {
+        for index in 0..items.len() {
+            let item = items.element(index);
+            match item.kind() {
+                syntax::ItemKind::Macro { .. } if !expanded.contains(&(source, item.span().start())) => {
+                    return true;
+                }
+                syntax::ItemKind::Module { items: Some(inner), .. } => lists.push(inner),
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// `computed` has the numbers that earlier rounds found, and `written` what their macros wrote. The
@@ -394,7 +445,7 @@ pub fn resolve_round(
         resolve::Setup {
             loaded: session.loaded.as_ref().map(|it| &it.types),
             asked: &session.asked,
-            is_windows: session.is_windows,
+            is_windows: session.configuration.target.is_windows(),
         },
         pool,
         session.name.as_str(),

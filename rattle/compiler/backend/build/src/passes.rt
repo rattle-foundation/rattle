@@ -97,7 +97,11 @@ where
     Ok(kept)
 }
 
-fn fold_statics<'a, level l>(units: Units<'a>, program: Program<'_>, pool: &Pool) -> Units<'a>
+pub(crate) fn fold_statics<'a, level l>(
+    units: Units<'a>,
+    program: Program<'_>,
+    pool: &Pool,
+) -> Units<'a>
 where
     l >= 1,
     logic l
@@ -131,7 +135,7 @@ where
 }
 
 /// The link needs these as they are.
-fn named_by(assembly: &[Definition]) -> Vec<ItemId> {
+pub(crate) fn named_by(assembly: &[Definition]) -> Vec<ItemId> {
     let mut named = Vec::new();
     for definition in assembly {
         for relocation in definition.contents().relocations() {

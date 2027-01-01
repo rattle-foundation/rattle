@@ -16,7 +16,7 @@ pub(crate) fn checked(answer: isize) -> io::Result<usize>
     ensures { specs.io.IsAnswer answer → result ≡ specs.io.decode Ok Err answer }
 {
     if answer >= -4095 && answer < 0 {
-        return Err(Error::from_raw_os_error(-answer as i32));
+        return Err(Error::from_linux(-answer as i32));
     }
     Ok(answer.cast_unsigned())
 }

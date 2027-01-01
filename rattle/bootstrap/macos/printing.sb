@@ -1,0 +1,11 @@
+;; Copyright 2026 Open Rattle contributors
+;; SPDX-License-Identifier: Apache-2.0
+(version 1)
+(deny default)
+(allow process-exec (literal (param "PROGRAM")))
+(allow sysctl-read file-read-metadata file-map-executable)
+(allow file-read* (literal "/") (subpath "/System") (subpath "/usr/lib")
+    (literal "/dev/null") (literal "/dev/urandom")
+    (subpath (param "SOURCES")) (literal (param "PROGRAM"))
+    (subpath (param "SCRATCH")))
+(allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))

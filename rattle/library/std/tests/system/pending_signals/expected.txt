@@ -1,0 +1,14 @@
+closed in a program that this one starts: true
+ready before any: false
+Hangup: ready true, taken true, ready after false
+Interrupt: ready true, taken true, ready after false
+Quit: ready true, taken true, ready after false
+User1: ready true, taken true, ready after false
+User2: ready true, taken true, ready after false
+Terminate: ready true, taken true, ready after false
+WindowChange: ready true, taken true, ready after false
+sent twice: Some(Terminate), ready after false
+two kinds: Some(Interrupt), ready true
+then Some(Terminate), ready false
+while it waits: Some(User1)
+closed: true

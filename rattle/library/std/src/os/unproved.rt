@@ -53,9 +53,9 @@ unsafe fn raw_exit_group_at_once(status: u8) -> isize;
 /// child's threads only the caller's exists, so it may take no lock that another thread of the parent could hold,
 /// and may not allocate, until it calls `execve` or ends.
 ///
-/// In a program that links C, a return from `main` and `process::exit` end the child as they end any program, by C's
-/// `exit`. That takes locks, runs the handlers that the parent registered, and writes what the parent had left in C's
-/// buffers. `exit_group_at_once` does none of it.
+/// On macOS, and on Linux in a program that links C, a return from `main` ends the child as it ends any program, by C's
+/// `exit`, and so does `process::exit` except on ARM64 Linux. That takes locks, runs the handlers that the parent
+/// registered, and writes what the parent had left in C's buffers. `exit_group_at_once` does none of it.
 #[partial]
 #[unconfined]
 pub unsafe fn fork() -> isize

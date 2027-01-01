@@ -143,7 +143,7 @@ impl Child {
         }
         let answer = unproved::kill(self.id as i32, SIGKILL);
         if answer < 0 {
-            return Err(io::Error::from_raw_os_error(-answer as i32));
+            return Err(io::Error::from_linux(-answer as i32));
         }
         Ok(())
     }
@@ -159,11 +159,11 @@ impl Child {
         }
         match spawn::wait_for(self.id as i32, 0)? {
             Some(word) => {
-                let status = ExitStatus::from_wait(word);
+                let status = ExitStatus::from_linux_wait(word);
                 self.status = Some(status);
                 Ok(status)
             }
-            None => Err(io::Error::from_raw_os_error(10)),
+            None => Err(io::Error::from_linux(10)),
         }
     }
 
@@ -176,7 +176,7 @@ impl Child {
         }
         match spawn::wait_for(self.id as i32, 1)? {
             Some(word) => {
-                let status = ExitStatus::from_wait(word);
+                let status = ExitStatus::from_linux_wait(word);
                 self.status = Some(status);
                 Ok(Some(status))
             }
@@ -236,7 +236,7 @@ fn read_both(
             continue;
         }
         if answer < 0 {
-            return Err(io::Error::from_raw_os_error(-answer as i32));
+            return Err(io::Error::from_linux(-answer as i32));
         }
         // Anything found (data, hang-up or an error) is read, and the read says which.
         let out_ready = out.is_some() && (table[6] != 0 || table[7] != 0);

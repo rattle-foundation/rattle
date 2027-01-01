@@ -3455,7 +3455,7 @@ CONTROLS = [
      'test_compiler_identity', ('test_a_compiler_of_the_same_path_size_and_time_but_other_bytes_builds_again',)),
     ("stack/cargo-rattle/cargo-rattle", '        parts.append("sha256 %s %s" % (facts["exe"], facts["std"]))\n', '        parts.append("sha256 %s %s" % (facts["exe"], ""))\n',
      'test_compiler_identity', ('test_a_library_of_the_same_path_size_and_time_but_other_bytes_builds_again', 'test_each_other_file_of_std_that_changes_alone_builds_again')),
-    ("stack/cargo-rattle/cargo-rattle", '        return sorted(path for path in std.iterdir() if path.is_file())\n', '        return sorted(path for path in std.iterdir() if path.name == "std.rti")\n',
+    ("stack/cargo-rattle/cargo-rattle", '        return sorted(path for path in (std.rglob("*") if IS_MAC else std.iterdir()) if path.is_file())\n', '        return sorted(path for path in std.iterdir() if path.name == "std.rti")\n',
      'test_compiler_identity', ('test_each_other_file_of_std_that_changes_alone_builds_again', 'test_the_sums_are_kept_for_an_old_compiler_and_read_anew_when_it_changes')),
     ("stack/cargo-rattle/cargo-rattle", '        if key[3] == 0 or max(key[1:3]) >= time.time_ns() - _COMPILER_FACTS_AGE_NS:\n', '        if key[3] == 0:\n',
      'test_compiler_identity', ('test_a_compiler_that_tells_another_version_or_commit_builds_again', 'test_a_young_compiler_is_not_kept')),
@@ -3779,7 +3779,8 @@ CONTROLS = [
     ("stack/cargo-rattle/cargo-rattle", "        refuse_links(folder, target, \"name another folder with --index\")\n", "        pass\n",
      "test_publish", ("test_a_link_at_packages", "test_a_link_at_the_folder_of_the_prefix")),
     # The crate under test takes its place in the project, so that the key of each step has its `test_deps`.
-    ("stack/cargo-rattle/cargo-rattle", "    project.crates[plain.name] = _for_tests(project, plain)\n    try:\n        _build_tests(job, target, project.crates[plain.name])", "    try:\n        _build_tests(job, target, _for_tests(project, plain))",
+    ("stack/cargo-rattle/cargo-rattle", "    project.crates[plain.name] = _for_tests(project, plain)\n    try:\n        if job.compiler.system == \"macOS\":\n            build_tests_mac(job, target)\n        else:\n            _build_tests(job, target, project.crates[plain.name])",
+     "    try:\n        if job.compiler.system == \"macOS\":\n            build_tests_mac(job, target)\n        else:\n            _build_tests(job, target, _for_tests(project, plain))",
      "test_test_deps", ("test_an_edit_of_such_a_crate_builds_the_tests_again", "test_the_tests_program_names_and_links_the_crate")),
     ("stack/cargo-rattle/cargo-rattle", "    _refuse_test_circles(job.project)\n", "",
      "test_test_deps", ("test_crates_that_lead_back_to_each_other_are_refused_in_the_words_of_bazel",)),
@@ -3917,6 +3918,8 @@ CONTROLS = [
     # a copy of `try` leaves its folder
     ('stack/cargo-rattle/cargo-rattle', '    if is_link(work) or is_link(dest) or os.path.dirname(real) != os.path.normcase(os.path.realpath(work)):\n', '    if False:\n',
      'test_try', ('test_the_copy_refuses_to_leave_its_folder_when_nothing_is_there', 'test_the_copy_refuses_to_leave_its_folder_when_the_way_is_there')),
+    (".github/workflows/rattle-macos-ci.yml", "    needs: [cross, facade]\n", "    needs: cross\n",
+     "test_rattle_macos_package", "test_the_parts_of_the_tests_build_neither_the_facade_nor_antt"),
     # prove: a crate that is not built for the target of the proof is proved as an empty one
     ("stack/cargo-rattle/cargo-rattle", '            if name in wanted or own:\n', '            if False:\n',
      "test_prove", ("test_a_crate_that_is_not_built_for_the_target_is_not_proved",
@@ -4069,6 +4072,19 @@ for old, new, module, test in (
         ('", ".join(asked_missing or missing)', '", ".join(missing)', "test_workspace_commands",
          "test_a_failed_p_names_only_what_was_asked_for")):
     CONTROLS.append(("stack/cargo-rattle/cargo-rattle", old, new, module, test))
+# --- `build` on a Mac of a package whose libraries no program uses, and what it says of them
+_MAC_LIBRARY_TESTS = ("test_build_compiles_a_package_that_is_only_a_library_and_says_that_it_wrote_no_file",
+                      "test_build_makes_the_program_of_a_package_that_has_a_library_too")
+_MAC_LIBRARY_ERRORS = ("test_build_of_a_library_that_does_not_compile_fails_on_a_mac",
+                       "test_check_finds_a_broken_second_library_that_the_program_does_not_use")
+for old, new, test in (
+        ("ok = build_libraries_on_mac(job, wanted)", "ok = True", _MAC_LIBRARY_TESTS + _MAC_LIBRARY_ERRORS),
+        ("rest = [n for n in libraries if n not in used]", "rest = []", _MAC_LIBRARY_TESTS + _MAC_LIBRARY_ERRORS),
+        ("    if rest:\n        print(\"note: %s: compiled", "    if False:\n        print(\"note: %s: compiled",
+         _MAC_LIBRARY_TESTS),
+        ("leave out --release. The tests then run with the \"", "leave out --release\"",
+         "test_test_release_is_refused_on_a_mac_and_says_what_to_do_instead")):
+    CONTROLS.append(("stack/cargo-rattle/cargo-rattle", old, new, "test_macos_check", test))
 # What test_prove.py of cargo-rattle compares its own numbers with.
 COPY += ["rattle/compiler/backend/codegen/optimizing/worker/src/zeroed.windows.rt", "rattle/compiler/limits/src/lib.rt"]
 

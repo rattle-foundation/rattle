@@ -1,0 +1,4743 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Native ARM64 Darwin runtime routines, Linux->Darwin syscall adapters, and Apple Silicon
+//! AAPCS64 FFI shim adapters (for `libantt_facade.dylib`).
+
+ghost { from RattleLemmas.Options use IfSome };
+
+use crate::arm64::*;
+use crate::buf::*;
+use crate::checked;
+use crate::handles;
+use crate::darwin::*;
+use crate::numbers::{LAST_ERROR, ONLY_DARWINS, OPEN_FLAGS, linux_error};
+use crate::linux_runtime::{
+    LINUX_IMP_PTHREAD_GETSPECIFIC, LINUX_IMP_PTHREAD_KEY_CREATE, LINUX_IMP_PTHREAD_SETSPECIFIC, SYS_GETPID, SYS_GETTID,
+    SYS_WRITE, emit_svc,
+};
+use foreign::{Abi, Crossing, Role};
+use layout::{Concrete, Types, View};
+use mir::{Declaration, Format, IntTy, Ty};
+
+pub fn rt_key(id: u64) -> ItemKey {
+    ItemKey {
+        kind: KIND_RUNTIME,
+        id,
+        extra: 0,
+    }
+}
+
+pub fn is_word_type(types: &mut Types<'_>, c: Concrete) -> bool {
+    match types.try_view(c) {
+        Some(View::Scalar(Ty::Int(IntTy::U128 | IntTy::I128))) => false,
+        Some(View::Scalar(_)) => true,
+        // The internal ABI can carry a one-word wrapper in the same register
+        // as its contents. Do not read past a packed or zero-sized object.
+        _ => match handles::lay_out(types, c) {
+            Ok(layout) => matches!(layout.size(), 1 | 2 | 4 | 8),
+            Err(_) => false,
+        },
+    }
+}
+
+// ---- Trap routines
+
+/// Where a panic ends: SIGILL (exit status 132 in a shell), as on x86.
+pub fn emit_panic() -> CodeBuf {
+    let mut b = CodeBuf::new();
+    b.emit(udf(0));
+    b
+}
+
+/// Where a program that runs out of a resource ends: SIGTRAP (133), as on x86.
+pub fn emit_overflow() -> CodeBuf {
+    let mut b = CodeBuf::new();
+    b.emit(brk(2));
+    b
+}
+
+/// What a program says before it ends because its stack is full: on the main thread, and on any other. The same as on
+/// x86-64, and as Rust.
+pub const OVERFLOWED: [&str; 2] = [
+    "thread 'main' has overflowed its stack\nfatal runtime error: stack overflow\n",
+    "thread '<unknown>' has overflowed its stack\nfatal runtime error: stack overflow\n",
+];
+
+/// Where a stack check ends that finds no room (`CodeBuf::check_stack`): it writes `OVERFLOWED` to standard error and ends
+/// as `emit_overflow` does. The check comes before the function moves SP, so what the limit keeps free for C is free
+/// here. It makes one write and ignores the result, as on x86-64.
+pub fn emit_stack_overflow(is_linux: bool) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let texts = [b.new_label(), b.new_label()];
+    let write = b.new_label();
+    // `TLS_REG` can't tell the threads apart: it is zero on each if the program has no thread locals.
+    if is_linux {
+        emit_svc(&mut b, SYS_GETPID);
+        b.emit(mov_reg(X19, X0));
+        emit_svc(&mut b, SYS_GETTID);
+        b.emit(cmp_reg(X0, X19));
+        b.emit(cset(X9, Cond::Eq));
+    } else {
+        b.call_import(IMP_PTHREAD_MAIN_NP);
+        // An `int`: the ABI leaves the upper half of X0 open.
+        b.emit(uxt(Width::B32, X9, X0));
+    }
+    b.emit(movz(X0, 2, 0));
+    b.adr_label(X1, texts[0]);
+    b.emit(movz(X2, OVERFLOWED[0].len() as u32, 0));
+    b.cbnz(X9, write);
+    b.adr_label(X1, texts[1]);
+    b.emit(movz(X2, OVERFLOWED[1].len() as u32, 0));
+    b.bind(write);
+    if is_linux {
+        emit_svc(&mut b, SYS_WRITE);
+    } else {
+        b.call_import(IMP_WRITE);
+    }
+    b.jump_item(rt_key(RT_OVERFLOW));
+    for (label, text) in texts.into_iter().zip(OVERFLOWED) {
+        b.bind(label);
+        for bytes in text.as_bytes().chunks(4) {
+            let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
+            b.emit(u32::from_le_bytes([at(0), at(1), at(2), at(3)]));
+        }
+    }
+    b.resolve_labels();
+    b
+}
+
+// ---- Darwin errno conversion (-1 -> -linux_errno)
+
+/// X0 holds Darwin's number of an error, and then Linux's, from `linux_error`. It uses X9.
+#[partial]
+fn map_errno(b: &mut CodeBuf) {
+    let start = b.new_label();
+    let foreign = b.new_label();
+    let done = b.new_label();
+    b.emit(cmp_imm(X0, LAST_ERROR));
+    b.b_cond(Cond::Hi, foreign);
+    b.emit(adr(X9, 8)); // the table, two numbers to a word, after the next instruction
+    b.b(start);
+    let mut darwin: u32 = 0;
+    while darwin <= LAST_ERROR {
+        b.emit(linux_error(darwin) | (linux_error(darwin.wrapping_add(1)) << 16));
+        darwin = darwin.wrapping_add(2);
+    }
+    b.bind(start);
+    b.emit(add_reg(X9, X9, X0));
+    b.emit(add_reg(X9, X9, X0));
+    b.emit(ldr_uoff(Width::B16, X0, X9, 0));
+    b.b(done);
+    b.bind(foreign);
+    b.emit(add_imm(X0, X0, ONLY_DARWINS));
+    b.bind(done);
+}
+
+#[partial]
+fn check_posix_error(b: &mut CodeBuf) {
+    let ok = b.new_label();
+    b.emit(cmn_imm(X0, 1));
+    b.b_cond(Cond::Ne, ok);
+    b.call_import(IMP_ERROR);
+    b.emit(ldr_uoff(Width::B32, X0, X0, 0));
+    map_errno(b);
+    b.emit(neg_reg(X0, X0));
+    b.bind(ok);
+}
+
+/// The same after a function that returns an int, whose upper half is not set.
+#[partial]
+fn check_int_error(b: &mut CodeBuf) {
+    b.emit(sxt(Width::B32, X0, X0));
+    check_posix_error(b);
+}
+
+// ---- Memory management routines
+
+pub fn emit_map_pages() -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let nz = b.new_label();
+    let ok = b.new_label();
+    b.emit(stp_pre(FP, LR, SP, -2));
+    b.emit(mov_sp(FP, SP));
+    b.cbnz(X0, nz);
+    b.emit(movz(X0, 1, 0));
+    b.bind(nz);
+    b.emit(mov_reg(X1, X0));
+    b.emit(movz(X0, 0, 0));
+    b.emit(movz(X2, 3, 0));      // PROT_READ | PROT_WRITE
+    b.emit(movz(X3, 0x1002, 0)); // MAP_PRIVATE | MAP_ANON
+    b.emit(movn(X4, 0, 0));      // fd = -1
+    b.emit(movz(X5, 0, 0));      // offset = 0
+    b.call_import(IMP_MMAP);
+    b.emit(cmn_imm(X0, 1));
+    b.b_cond(Cond::Ne, ok);
+    b.emit(movz(X0, 0, 0));
+    b.bind(ok);
+    b.emit(ldp_post(FP, LR, SP, 2));
+    b.emit(RET);
+    b.resolve_labels();
+    b
+}
+
+pub fn emit_unmap_pages() -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let done = b.new_label();
+    b.emit(cmp_imm(X1, 0));
+    b.b_cond(Cond::Eq, done);
+    b.emit(stp_pre(FP, LR, SP, -2));
+    b.emit(mov_sp(FP, SP));
+    b.call_import(IMP_MUNMAP);
+    b.emit(ldp_post(FP, LR, SP, 2));
+    b.bind(done);
+    b.emit(RET);
+    b.resolve_labels();
+    b
+}
+
+pub fn emit_remap_pages() -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let fail = b.new_label();
+    let done = b.new_label();
+    b.emit(stp_pre(FP, LR, SP, -6));
+    b.emit(stp_off(X19, X20, SP, 2));
+    b.emit(stp_off(X21, X22, SP, 4));
+    b.emit(mov_sp(FP, SP));
+    b.emit(mov_reg(X19, X0)); // old_addr
+    b.emit(mov_reg(X20, X1)); // old_size
+    b.emit(mov_reg(X21, X2)); // new_size
+    b.emit(cmp_imm(X20, 0));
+    b.b_cond(Cond::Eq, fail);
+    b.emit(cmp_reg(X20, X21));
+    b.b_cond(Cond::Hi, fail);
+
+    b.emit(mov_reg(X1, X21));
+    b.emit(movz(X0, 0, 0));
+    b.emit(movz(X2, 3, 0));
+    b.emit(movz(X3, 0x1002, 0));
+    b.emit(movn(X4, 0, 0));
+    b.emit(movz(X5, 0, 0));
+    b.call_import(IMP_MMAP);
+    b.emit(cmn_imm(X0, 1));
+    b.b_cond(Cond::Eq, fail);
+
+    b.emit(mov_reg(X22, X0));
+    b.emit(mov_reg(X10, X22));
+    b.emit(mov_reg(X11, X19));
+    b.emit(mov_reg(X12, X20));
+    b.emit_memcpy_up(X10, X11, X12);
+
+    b.emit(mov_reg(X0, X19));
+    b.emit(mov_reg(X1, X20));
+    b.call_import(IMP_MUNMAP);
+    b.emit(mov_reg(X0, X22));
+    b.b(done);
+
+    b.bind(fail);
+    b.emit(movz(X0, 0, 0));
+    b.bind(done);
+    b.emit(ldp_off(X21, X22, SP, 4));
+    b.emit(ldp_off(X19, X20, SP, 2));
+    b.emit(ldp_post(FP, LR, SP, 6));
+    b.emit(RET);
+    b.resolve_labels();
+    b
+}
+
+// ---- Synchronization (os_sync_wait_on_address / os_sync_wake_by_address)
+
+pub fn emit_wait() -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let forever = b.new_label();
+    let do_yield = b.new_label();
+    let done = b.new_label();
+    b.emit(stp_pre(FP, LR, SP, -2));
+    b.emit(mov_sp(FP, SP));
+    b.emit(uxt(Width::B8, X2, X2));
+    b.emit(cmp_imm(X2, 0));
+    b.b_cond(Cond::Eq, forever);
+
+    b.emit(cmp_imm(X3, 0));
+    b.b_cond(Cond::Eq, do_yield);
+    b.emit(mov_reg(X5, X3));
+    b.emit(uxt(Width::B32, X1, X1));
+    b.emit(movz(X2, 4, 0));
+    b.emit(movz(X3, 0, 0));
+    b.emit(movz(X4, 32, 0)); // OS_CLOCK_MACH_ABSOLUTE_TIME
+    b.call_import(IMP_WAIT_ADDR_TIMEOUT);
+    b.b(done);
+
+    b.bind(do_yield);
+    b.call_import(IMP_SCHED_YIELD);
+    b.b(done);
+
+    b.bind(forever);
+    b.emit(uxt(Width::B32, X1, X1));
+    b.emit(movz(X2, 4, 0));
+    b.emit(movz(X3, 0, 0));
+    b.call_import(IMP_WAIT_ADDR);
+
+    b.bind(done);
+    b.emit(ldp_post(FP, LR, SP, 2));
+    b.emit(RET);
+    b.resolve_labels();
+    b
+}
+
+pub fn emit_wake() -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let wake_one = b.new_label();
+    let done = b.new_label();
+    b.emit(stp_pre(FP, LR, SP, -2));
+    b.emit(mov_sp(FP, SP));
+    b.emit(uxt(Width::B32, X1, X1));
+    b.emit(cmp_imm(X1, 1));
+    b.b_cond(Cond::Eq, wake_one);
+
+    b.emit(movz(X1, 4, 0));
+    b.emit(movz(X2, 0, 0));
+    b.call_import(IMP_WAKE_ALL);
+    b.b(done);
+
+    b.bind(wake_one);
+    b.emit(movz(X1, 4, 0));
+    b.emit(movz(X2, 0, 0));
+    b.call_import(IMP_WAKE_ANY);
+
+    b.bind(done);
+    b.emit(ldp_post(FP, LR, SP, 2));
+    b.emit(RET);
+    b.resolve_labels();
+    b
+}
+
+// ---- Thread spawning (`pthread_create` + ARM64 trampoline + per-thread TLS)
+
+/// Turns the stack that a program asks for in `size` into the bytes that the thread gets, or goes to `fail`
+/// when they can't be had. The default is 8 MiB, and more than 16 TiB fails so that rounding can't wrap.
+///
+/// A program sizes its stacks by x86-64's frames, and frames are larger here, since no two variables share a
+/// place. So a thread gets twice that, and the 256 KiB below its limit.
+pub fn emit_stack_size(b: &mut CodeBuf, size: u32, fail: usize) {
+    let have_stack = b.new_label();
+    let min_stack_ok = b.new_label();
+    b.emit(cmp_imm(size, 0));
+    b.b_cond(Cond::Ne, have_stack);
+    b.load_imm(size, 0x80_0000);
+    b.bind(have_stack);
+    b.load_imm(X9, 0x0000_1000_0000_0000);
+    b.emit(cmp_reg(size, X9));
+    b.b_cond(Cond::Hi, fail);
+    b.load_imm(X9, 0x10_0000);
+    b.emit(cmp_reg(size, X9));
+    b.b_cond(Cond::Hs, min_stack_ok);
+    b.emit(mov_reg(size, X9));
+    b.bind(min_stack_ok);
+    b.emit(add_reg(size, size, size));
+    b.load_imm(X9, 0x4_0000);
+    b.emit(add_reg(size, size, X9));
+}
+
+pub fn emit_spawn(has_callbacks: bool) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let fail_early = b.new_label();
+    let skip_tls = b.new_label();
+    let create_fail = b.new_label();
+    let fail_no_tls_free = b.new_label();
+    let ret_spawn = b.new_label();
+    let trampoline = b.new_label();
+    let no_tls_free = b.new_label();
+
+    b.emit(stp_pre(FP, LR, SP, -18));
+    b.emit(stp_off(X19, X20, SP, 2));
+    b.emit(stp_off(X21, X22, SP, 4));
+    b.emit(stp_off(X23, X24, SP, 6));
+    b.emit(mov_sp(FP, SP));
+    b.emit(mov_reg(X19, X0)); // entry_desc
+    b.emit(mov_reg(X20, X1)); // arg
+    b.emit(mov_reg(X21, X2)); // stack_size
+
+    // Allocate 4096-byte launch block
+    b.emit(movz(X0, 0, 0));
+    b.emit(movz(X1, 4096, 0));
+    b.emit(movz(X2, 3, 0));
+    b.emit(movz(X3, 0x1002, 0));
+    b.emit(movn(X4, 0, 0));
+    b.emit(movz(X5, 0, 0));
+    b.call_import(IMP_MMAP);
+    b.emit(cmn_imm(X0, 1));
+    b.b_cond(Cond::Eq, fail_early);
+
+    b.emit(mov_reg(X22, X0));
+    b.emit(movz(X23, 0, 0));
+    b.emit(movz(X24, 0, 0));
+
+    // Allocate per-thread TLS if locals_size > 0
+    b.load_item_offset(X9, rt_key(MARKER_LOCALS_SIZE), 0);
+    b.emit(cmp_imm(X9, 0));
+    b.b_cond(Cond::Eq, skip_tls);
+    b.emit(mov_reg(X1, X9));
+    b.emit(movz(X0, 0, 0));
+    b.emit(movz(X2, 3, 0));
+    b.emit(movz(X3, 0x1002, 0));
+    b.emit(movn(X4, 0, 0));
+    b.emit(movz(X5, 0, 0));
+    b.call_import(IMP_MMAP);
+    b.emit(cmn_imm(X0, 1));
+    // Without its own thread locals it would use the main thread's.
+    b.b_cond(Cond::Eq, fail_no_tls_free);
+    b.emit(mov_reg(X23, X0));
+    b.load_item_offset(X9, rt_key(MARKER_LOCALS_START), 0);
+    b.emit(add_reg(X9, BASE_REG, X9));
+    b.emit(sub_reg(X24, X23, X9));
+
+    b.bind(skip_tls);
+    // Fill launch block: [0]=entry_desc, [8]=arg, [16]=BaseReg, [24]=tls_delta, [32]=tls_base, [40]=tls_size, [48]=stack_size
+    b.emit(str_uoff(Width::B64, X19, X22, 0));
+    b.emit(str_uoff(Width::B64, X20, X22, 1));
+    b.emit(str_uoff(Width::B64, BASE_REG, X22, 2));
+    b.emit(str_uoff(Width::B64, X24, X22, 3));
+    b.emit(str_uoff(Width::B64, X23, X22, 4));
+    b.load_item_offset(X9, rt_key(MARKER_LOCALS_SIZE), 0);
+    b.emit(str_uoff(Width::B64, X9, X22, 5));
+
+    // pthread_attr_init(&attr at [SP+64])
+    b.emit(add_imm(X0, SP, 64));
+    b.call_import(IMP_PTHREAD_ATTR_INIT);
+
+    emit_stack_size(&mut b, X21, create_fail);
+    // Round stack size up to 16 KiB Apple Silicon page multiple!
+    b.load_imm(X9, 16383);
+    b.emit(add_reg(X21, X21, X9));
+    b.load_imm(X9, !16383u64);
+    b.emit(and_reg(X21, X21, X9));
+    b.emit(str_uoff(Width::B64, X21, X22, 6));
+
+    b.emit(add_imm(X0, SP, 64));
+    b.emit(mov_reg(X1, X21));
+    b.call_import(IMP_PTHREAD_ATTR_SETSTACKSIZE);
+    b.emit(uxt(Width::B32, X0, X0));
+    b.cbnz(X0, create_fail);
+
+    // Create the thread detached (PTHREAD_CREATE_DETACHED is 2 on macOS). Nobody calls pthread_join, so
+    // otherwise libSystem keeps every finished thread, about 16 KB of its stack, for as long as the
+    // process lives. The `join` in the library waits on its own, so it does not need the thread's handle.
+    b.emit(add_imm(X0, SP, 64));
+    b.emit(movz(X1, 2, 0));
+    b.call_import(IMP_PTHREAD_ATTR_SETDETACHSTATE);
+    b.emit(uxt(Width::B32, X0, X0));
+    b.cbnz(X0, create_fail);
+
+    b.emit(add_imm(X0, SP, 128));
+    b.emit(add_imm(X1, SP, 64));
+    b.adr_label(X2, trampoline);
+    b.emit(mov_reg(X3, X22));
+    b.call_import(IMP_PTHREAD_CREATE);
+    b.emit(uxt(Width::B32, X19, X0));
+    b.emit(add_imm(X0, SP, 64));
+    b.call_import(IMP_PTHREAD_ATTR_DESTROY);
+
+    b.emit(cmp_imm(X19, 0));
+    b.b_cond(Cond::Ne, create_fail);
+    b.emit(movz(X0, 1, 0));
+    b.b(ret_spawn);
+
+    b.bind(create_fail);
+    b.cbz(X23, fail_no_tls_free);
+    b.emit(mov_reg(X0, X23));
+    b.load_item_offset(X1, rt_key(MARKER_LOCALS_SIZE), 0);
+    b.call_import(IMP_MUNMAP);
+
+    b.bind(fail_no_tls_free);
+    b.emit(mov_reg(X0, X22));
+    b.emit(movz(X1, 4096, 0));
+    b.call_import(IMP_MUNMAP);
+
+    b.bind(fail_early);
+    b.emit(movz(X0, 0, 0));
+
+    b.bind(ret_spawn);
+    b.emit(ldp_off(X23, X24, SP, 6));
+    b.emit(ldp_off(X21, X22, SP, 4));
+    b.emit(ldp_off(X19, X20, SP, 2));
+    b.emit(ldp_post(FP, LR, SP, 18));
+    b.emit(RET);
+
+    // ---- Thread trampoline (X0 = launch_block)
+    b.bind(trampoline);
+    b.emit(stp_pre(FP, LR, SP, -10));
+    b.emit(stp_off(X19, X20, SP, 2));
+    b.emit(stp_off(X21, X22, SP, 4));
+    b.emit(stp_off(TLS_REG, BASE_REG, SP, 6));
+    b.emit(stp_off(LIMIT_REG, X23, SP, 8));
+    b.emit(mov_sp(FP, SP));
+    b.emit(mov_reg(X19, X0));
+    b.emit(ldr_uoff(Width::B64, BASE_REG, X19, 2));
+    b.emit(ldr_uoff(Width::B64, TLS_REG, X19, 3));
+    b.emit(ldr_uoff(Width::B64, X20, X19, 4));
+    b.emit(ldr_uoff(Width::B64, X21, X19, 5));
+    // Compute LimitReg = SP - (stack_size - 256 KiB)
+    b.emit(ldr_uoff(Width::B64, X9, X19, 6));
+    b.load_imm(X10, 0x4_0000); // 256 KiB guard margin
+    b.emit(sub_reg(X9, X9, X10));
+    b.emit(sub_sp_reg(LIMIT_REG, SP, X9));
+
+    if has_callbacks {
+        emit_note_locals(&mut b, false);
+    }
+    b.emit(ldr_uoff(Width::B64, X10, X19, 0)); // entry_desc
+    b.emit(ldr_uoff(Width::B64, X0, X19, 1));  // arg
+    b.emit(ldur(Width::B64, X16, X10, -8));    // *(entry_desc - 8)
+    b.emit(blr(X16));
+    if has_callbacks {
+        emit_forget_locals(&mut b, false);
+    }
+
+    b.emit(cmp_imm(X20, 0));
+    b.b_cond(Cond::Eq, no_tls_free);
+    if has_callbacks {
+        // A call from C that is still suspended uses the block, so it stays then, and is never freed.
+        b.emit(add_reg(X9, X20, X21));
+        b.emit(ldur(Width::B64, X9, X9, -8));
+        b.cbnz(X9, no_tls_free);
+    }
+    b.emit(mov_reg(X0, X20));
+    b.emit(mov_reg(X1, X21));
+    b.call_import(IMP_MUNMAP);
+    b.bind(no_tls_free);
+
+    b.emit(mov_reg(X0, X19));
+    b.emit(movz(X1, 4096, 0));
+    b.call_import(IMP_MUNMAP);
+
+    b.emit(movz(X0, 0, 0));
+    b.emit(ldp_off(LIMIT_REG, X23, SP, 8));
+    b.emit(ldp_off(TLS_REG, BASE_REG, SP, 6));
+    b.emit(ldp_off(X21, X22, SP, 4));
+    b.emit(ldp_off(X19, X20, SP, 2));
+    b.emit(ldp_post(FP, LR, SP, 10));
+    b.emit(RET);
+
+    b.resolve_labels();
+    b
+}
+
+// ---- SystemCall adapters
+
+fn fix_dirfd(b: &mut CodeBuf, r: u32) {
+    let ok = b.new_label();
+    b.emit(uxt(Width::B32, r, r));
+    b.load_imm(X9, 0xFFFF_FF9C);
+    b.emit(cmp_reg(r, X9));
+    b.b_cond(Cond::Ne, ok);
+    b.emit(movn(r, 1, 0)); // -2 = Darwin AT_FDCWD
+    b.bind(ok);
+}
+
+fn map_flag(b: &mut CodeBuf, lbit: u64, dbit: u64) {
+    let skip = b.new_label();
+    b.load_imm(X11, lbit);
+    b.emit(and_reg(X11, X9, X11));
+    b.emit(cmp_imm(X11, 0));
+    b.b_cond(Cond::Eq, skip);
+    b.load_imm(X12, dbit);
+    b.emit(orr_reg(X10, X10, X12));
+    b.bind(skip);
+}
+
+fn emit_openat_body(b: &mut CodeBuf) {
+    b.emit(sub_imm(SP, SP, 32));
+    b.emit(stp_off(FP, LR, SP, 2));
+    b.emit(add_imm(FP, SP, 16));
+    b.emit(str_uoff(Width::B64, X3, SP, 0)); // variadic `mode` at [SP+0] on Apple Silicon!
+    fix_dirfd(b, X0);
+    b.emit(mov_reg(X9, X2));
+    b.emit(movz(X11, 3, 0));
+    b.emit(and_reg(X10, X9, X11)); // O_ACCMODE
+    for (linux, darwin) in OPEN_FLAGS {
+        map_flag(b, u64::from(linux), u64::from(darwin));
+    }
+    b.emit(mov_reg(X2, X10));
+    b.call_import(IMP_OPENAT);
+    check_int_error(b);
+    b.emit(ldp_off(FP, LR, SP, 2));
+    b.emit(add_imm(SP, SP, 32));
+    b.emit(RET);
+}
+
+#[partial]
+fn emit_translate_stat_buf(b: &mut CodeBuf) {
+    // Zero 144 bytes at X20
+    let mut i: u32 = 0;
+    while i < 18 {
+        b.emit(str_uoff(Width::B64, XZR, X20, i));
+        i = i.wrapping_add(1);
+    }
+    b.emit(ldr_uoff(Width::B32, X9, X19, 0));
+    map_device(b);
+    b.emit(str_uoff(Width::B64, X9, X20, 0)); // st_dev
+    b.emit(ldr_uoff(Width::B64, X9, X19, 1));
+    b.emit(str_uoff(Width::B64, X9, X20, 1)); // st_ino
+    b.emit(ldr_uoff(Width::B16, X9, X19, 3));
+    b.emit(str_uoff(Width::B64, X9, X20, 2)); // st_nlink
+    b.emit(ldr_uoff(Width::B16, X9, X19, 2));
+    b.emit(str_uoff(Width::B32, X9, X20, 6)); // st_mode
+    b.emit(ldr_uoff(Width::B32, X9, X19, 4));
+    b.emit(str_uoff(Width::B32, X9, X20, 7)); // st_uid
+    b.emit(ldr_uoff(Width::B32, X9, X19, 5));
+    b.emit(str_uoff(Width::B32, X9, X20, 8)); // st_gid
+    b.emit(ldr_uoff(Width::B32, X9, X19, 6));
+    map_device(b);
+    b.emit(str_uoff(Width::B64, X9, X20, 5)); // st_rdev
+    b.emit(ldr_uoff(Width::B64, X9, X19, 12));
+    b.emit(str_uoff(Width::B64, X9, X20, 6)); // st_size
+    b.emit(ldr_uoff(Width::B32, X9, X19, 28));
+    b.emit(str_uoff(Width::B64, X9, X20, 7)); // st_blksize
+    b.emit(ldr_uoff(Width::B64, X9, X19, 13));
+    b.emit(str_uoff(Width::B64, X9, X20, 8)); // st_blocks
+    b.emit(ldr_uoff(Width::B64, X9, X19, 4));
+    b.emit(str_uoff(Width::B64, X9, X20, 9)); // st_atime
+    b.emit(ldr_uoff(Width::B64, X9, X19, 5));
+    b.emit(str_uoff(Width::B64, X9, X20, 10)); // st_atime_nsec
+    b.emit(ldr_uoff(Width::B64, X9, X19, 6));
+    b.emit(str_uoff(Width::B64, X9, X20, 11)); // st_mtime
+    b.emit(ldr_uoff(Width::B64, X9, X19, 7));
+    b.emit(str_uoff(Width::B64, X9, X20, 12)); // st_mtime_nsec
+    b.emit(ldr_uoff(Width::B64, X9, X19, 8));
+    b.emit(str_uoff(Width::B64, X9, X20, 13)); // st_ctime
+    b.emit(ldr_uoff(Width::B64, X9, X19, 9));
+    b.emit(str_uoff(Width::B64, X9, X20, 14)); // st_ctime_nsec
+}
+
+/// The flags of a message in the register, which Darwin numbers in its own way. A flag that it doesn't have is
+/// left out. MSG_NOSIGNAL has to reach it: a library's host may not ignore SIGPIPE, and a socket from C, `socketpair`
+/// or `accept` may lack SO_NOSIGPIPE. macOS 15.0, the oldest that our programs ask for, has the flag.
+fn map_message_flags(b: &mut CodeBuf, flags: u32) {
+    b.emit(mov_reg(X9, flags));
+    b.emit(movz(X11, 3, 0));
+    b.emit(and_reg(X10, X9, X11)); // MSG_OOB and MSG_PEEK
+    map_flag(b, 0x40, 0x80);  // MSG_DONTWAIT
+    map_flag(b, 0x80, 0x8);   // MSG_EOR
+    map_flag(b, 0x100, 0x40); // MSG_WAITALL
+    map_flag(b, 0x4000, 0x8_0000); // MSG_NOSIGNAL
+    b.emit(mov_reg(flags, X10));
+}
+
+/// Gives a new descriptor what Linux's flags ask for: O_NONBLOCK (0x800) and O_CLOEXEC (0x80000), which sockets
+/// and pipes share. Both registers are callee-saved. With clears, a descriptor that blocks is also set to.
+fn apply_descriptor_flags(b: &mut CodeBuf, descriptor: u32, flags: u32, clears: bool) {
+    let blocks = b.new_label();
+    let done = b.new_label();
+    b.emit(sub_imm(SP, SP, 16));
+    b.emit(lsr_imm(X10, flags, 11));
+    b.emit(movz(X11, 1, 0));
+    b.emit(and_reg(X10, X10, X11));
+    if !clears {
+        b.cbz(X10, blocks);
+    }
+    b.emit(str_uoff(Width::B64, X10, SP, 1));
+    b.emit(add_imm(X9, SP, 8));
+    b.emit(str_uoff(Width::B64, X9, SP, 0)); // Darwin takes a variadic argument on the stack.
+    b.emit(mov_reg(X0, descriptor));
+    b.load_imm(X1, 0x8004_667E); // FIONBIO
+    b.call_import(IMP_IOCTL);
+    b.bind(blocks);
+
+    b.emit(lsr_imm(X10, flags, 19));
+    b.emit(movz(X11, 1, 0));
+    b.emit(and_reg(X10, X10, X11));
+    b.cbz(X10, done);
+    b.emit(str_uoff(Width::B64, X10, SP, 0)); // FD_CLOEXEC
+    b.emit(mov_reg(X0, descriptor));
+    b.emit(movz(X1, 2, 0)); // F_SETFD
+    b.call_import(IMP_FCNTL);
+    b.bind(done);
+    b.emit(add_imm(SP, SP, 16));
+}
+
+/// X0 holds the answer of a call that writes two descriptors at X19, and X20 holds Linux's flags for them.
+fn apply_pair_flags(b: &mut CodeBuf) {
+    let failed = b.new_label();
+    b.cbnz(X0, failed);
+    b.emit(ldr_uoff(Width::B32, X21, X19, 0));
+    apply_descriptor_flags(b, X21, X20, false);
+    b.emit(ldr_uoff(Width::B32, X21, X19, 1));
+    apply_descriptor_flags(b, X21, X20, false);
+    b.emit(movz(X0, 0, 0));
+    b.bind(failed);
+}
+
+/// Saves X19 to X22 too.
+fn enter(b: &mut CodeBuf) {
+    b.emit(stp_pre(FP, LR, SP, -6));
+    b.emit(stp_off(X19, X20, SP, 2));
+    b.emit(stp_off(X21, X22, SP, 4));
+    b.emit(mov_sp(FP, SP));
+}
+
+fn leave(b: &mut CodeBuf) {
+    b.emit(ldp_off(X21, X22, SP, 4));
+    b.emit(ldp_off(X19, X20, SP, 2));
+    b.emit(ldp_post(FP, LR, SP, 6));
+    b.emit(RET);
+}
+
+/// X0 becomes how many bytes of this process's list of descriptors are in the buffer.
+fn list_descriptors(b: &mut CodeBuf, buffer: u32, size: u32) {
+    b.call_import(IMP_GETPID);
+    b.emit(movz(X1, 1, 0)); // PROC_PIDLISTFDS
+    b.emit(movz(X2, 0, 0));
+    b.emit(mov_reg(X3, buffer));
+    b.emit(mov_reg(X4, size));
+    b.call_import(IMP_PROC_PIDINFO);
+    b.emit(uxt(Width::B32, X0, X0));
+}
+
+fn answer_enosys(b: &mut CodeBuf) {
+    b.emit(movn(X0, 37, 0)); // -38 (-ENOSYS)
+    b.emit(RET);
+}
+
+/// X9 holds Darwin's number of a device, and then Linux's, as its makedev gives.
+fn map_device(b: &mut CodeBuf) {
+    b.emit(movz(X11, 0xFF, 0));
+    b.emit(and_reg(X12, X9, X11)); // the minor number's low byte
+    b.emit(lsr_imm(X13, X9, 24)); // the major number
+    b.emit(lsl_imm(X13, X13, 8));
+    b.emit(orr_reg(X12, X12, X13));
+    b.emit(lsr_imm(X9, X9, 8));
+    b.emit(movz(X11, 0xFFFF, 0));
+    b.emit(and_reg(X9, X9, X11)); // the rest of the minor number
+    b.emit(lsl_imm(X9, X9, 20));
+    b.emit(orr_reg(X9, X9, X12));
+}
+
+/// Writes at X20 the same statx that Linux would, from Darwin's stat at X19.
+#[partial]
+fn emit_translate_statx_buf(b: &mut CodeBuf) {
+    let mut i: u32 = 0;
+    while i < 32 {
+        b.emit(str_uoff(Width::B64, XZR, X20, i));
+        i = i.wrapping_add(1);
+    }
+    b.emit(movz(X9, 0xFFF, 0));
+    b.emit(str_uoff(Width::B32, X9, X20, 0)); // stx_mask: all that stat gives, and the time of creation
+    // Words of 32 bits, from Darwin's place to Linux's.
+    for (from, to) in [(28, 1), (4, 5), (5, 6)] {
+        b.emit(ldr_uoff(Width::B32, X9, X19, from));
+        b.emit(str_uoff(Width::B32, X9, X20, to)); // stx_blksize, stx_uid, stx_gid
+    }
+    b.emit(ldr_uoff(Width::B16, X9, X19, 3));
+    b.emit(str_uoff(Width::B32, X9, X20, 4)); // stx_nlink
+    b.emit(ldr_uoff(Width::B16, X9, X19, 2));
+    b.emit(str_uoff(Width::B16, X9, X20, 14)); // stx_mode
+    // Words of 64 bits: stx_ino, stx_size, stx_blocks, and the times of access, creation, change and modification.
+    for (from, to) in [(1, 4), (12, 5), (13, 6), (4, 8), (5, 9), (10, 10), (11, 11), (8, 12), (9, 13), (6, 14), (7, 15)] {
+        b.emit(ldr_uoff(Width::B64, X9, X19, from));
+        b.emit(str_uoff(Width::B64, X9, X20, to));
+    }
+    // stx_rdev and stx_dev, each a major and a minor number
+    for (from, to) in [(6, 32), (0, 34)] {
+        b.emit(ldr_uoff(Width::B32, X9, X19, from));
+        b.emit(lsr_imm(X10, X9, 24));
+        b.emit(str_uoff(Width::B32, X10, X20, to));
+        b.load_imm(X11, 0xFF_FFFF);
+        b.emit(and_reg(X9, X9, X11));
+        b.emit(str_uoff(Width::B32, X9, X20, to.wrapping_add(1)));
+    }
+}
+
+/// Copies one of Linux's timespecs, whose nanoseconds may be UTIME_NOW or UTIME_OMIT, from X2 to the stack.
+fn copy_file_time(b: &mut CodeBuf, at: u32) {
+    let plain = b.new_label();
+    b.emit(ldr_uoff(Width::B64, X9, X2, at));
+    b.emit(ldr_uoff(Width::B64, X10, X2, at.wrapping_add(1)));
+    b.load_imm(X11, 0x3FFF_FFFE);
+    b.emit(cmp_reg(X10, X11));
+    b.b_cond(Cond::Lo, plain);
+    b.load_imm(X11, 0x4000_0000);
+    b.emit(sub_reg(X10, X10, X11)); // -1 for UTIME_NOW and -2 for UTIME_OMIT
+    b.bind(plain);
+    b.emit(str_uoff(Width::B64, X9, SP, at));
+    b.emit(str_uoff(Width::B64, X10, SP, at.wrapping_add(1)));
+}
+
+/// Branches to `bad` if the signed 32-bit `tz_minuteswest` at the start of the timezone at `src` is
+/// outside -900 to 900, the range Linux accepts. xnu has no such check, so a privileged program
+/// would set a zone Linux refuses. Adding 900 and comparing unsigned catches both ends at once:
+/// a value in range lands in 0 to 1800, and anything else, negative included, lands above it.
+/// A null timezone passes, which both systems accept. It uses X10, and runs before any stack is
+/// taken, so `bad` has nothing to give back.
+fn refuse_wide_zone(b: &mut CodeBuf, src: u32, bad: usize) {
+    let fine = b.new_label();
+    b.cbz(src, fine);
+    b.emit(ldr_uoff(Width::B32, X10, src, 0));
+    b.emit(sxt(Width::B32, X10, X10));
+    b.emit(add_imm(X10, X10, 900));
+    b.emit(cmp_imm(X10, 1800));
+    b.b_cond(Cond::Hi, bad);
+    b.bind(fine);
+}
+
+/// Branches to `bad` if the number at `src`, `at` words in, is `limit` or more. Linux answers EINVAL
+/// for a second's fraction out of range; Darwin carries the excess into the seconds instead, so the
+/// call would move the time rather than refuse it. Measured on macOS 26.2: `utimensat` with a
+/// nanosecond count of two billion stores two seconds later, and `clock_settime` with a nanosecond
+/// count of a billion reaches `settimeofday` with a microsecond count of a million. The compare is
+/// unsigned, so a negative count, which Linux also refuses, is caught as a very large one. A null
+/// pointer means "now" and passes. It uses X9 and X10, and runs before any stack is taken, so `bad`
+/// has nothing to give back.
+fn refuse_wide_fraction(b: &mut CodeBuf, src: u32, at: u32, limit: u64, bad: usize) {
+    let fine = b.new_label();
+    b.cbz(src, fine);
+    b.load_imm(X9, limit);
+    b.emit(ldr_uoff(Width::B64, X10, src, at));
+    b.emit(cmp_reg(X10, X9));
+    b.b_cond(Cond::Hs, bad);
+    b.bind(fine);
+}
+
+/// Copies Linux's two timevals from `src` to two timespecs in the 32 bytes at SP, the microseconds
+/// becoming nanoseconds. `src` must be none of X9, X10 and X11, which this clobbers.
+/// `refuse_wide_fraction` has already turned away a count of a million or more, so the thousandfold
+/// cannot reach the top of the register.
+fn copy_timeval_pair(b: &mut CodeBuf, src: u32) {
+    b.load_imm(X11, 1000);
+    let mut at: u32 = 0;
+    while at < 4 {
+        b.emit(ldr_uoff(Width::B64, X9, src, at));
+        b.emit(ldr_uoff(Width::B64, X10, src, at.wrapping_add(1)));
+        b.emit(mul(X10, X10, X11));
+        b.emit(str_uoff(Width::B64, X9, SP, at));
+        b.emit(str_uoff(Width::B64, X10, SP, at.wrapping_add(1)));
+        at = at.wrapping_add(2);
+    }
+}
+
+/// Refuses a `tv_nsec` that Linux refuses, which is `nsec_valid` in `fs/utimes.c`: a thousand
+/// million or more, or negative, bar the two values that stand for `UTIME_NOW` and `UTIME_OMIT`.
+/// Read unsigned, one comparison covers both ends, since a negative nanosecond count reads as a
+/// number far above a thousand million.
+fn refuse_wide_nsec(b: &mut CodeBuf, at: u32, refused: usize) {
+    let fine = b.new_label();
+    b.emit(ldr_uoff(Width::B64, X9, X2, at));
+    b.load_imm(X10, 1_000_000_000);
+    b.emit(cmp_reg(X9, X10));
+    b.b_cond(Cond::Lo, fine);
+    b.load_imm(X10, 0x3FFF_FFFE); // UTIME_OMIT
+    b.emit(cmp_reg(X9, X10));
+    b.b_cond(Cond::Eq, fine);
+    b.load_imm(X10, 0x3FFF_FFFF); // UTIME_NOW
+    b.emit(cmp_reg(X9, X10));
+    b.b_cond(Cond::Ne, refused);
+    b.bind(fine);
+}
+
+/// Branches to `refused` if the flags have a bit besides `known`, since Linux refuses a flag that it doesn't
+/// know before it acts, while Darwin's call or the translation would drop it without a word. It uses X9 and X10.
+fn refuse_unknown_flags(b: &mut CodeBuf, flags: u32, known: u64, refused: usize) {
+    b.emit(uxt(Width::B32, X9, flags));
+    b.load_imm(X10, known ^ 0xFFFF_FFFF);
+    b.emit(and_reg(X9, X9, X10));
+    b.cbnz(X9, refused);
+}
+
+/// Branches away when the descriptor is Linux's `AT_FDCWD`, which stands for the working
+/// directory and never for a file of its own.
+fn leave_if_at_fdcwd(b: &mut CodeBuf, away: usize) {
+    b.emit(uxt(Width::B32, X9, X0));
+    b.load_imm(X10, 0xFFFF_FF9C);
+    b.emit(cmp_reg(X9, X10));
+    b.b_cond(Cond::Eq, away);
+}
+
+/// Translates Linux's sockaddr_in ([2, 0]), sockaddr_in6 ([10, 0]) and sockaddr_un ([1, 0]) to Darwin's
+/// ([16, 2], [28, 30] and [length, 1]) in a copy in the 128 bytes at SP, and points the register to it.
+/// It leaves an address in Darwin's form as it is.
+#[partial]
+fn map_sockaddr(b: &mut CodeBuf, addr: u32, len: u32) {
+    let passthrough = b.new_label();
+    let copy_loop = b.new_label();
+    let check_v6 = b.new_label();
+    let not_unix = b.new_label();
+    let do_call = b.new_label();
+
+    b.cbz(addr, passthrough);
+    b.cbz(len, passthrough);
+    b.emit(cmp_imm(len, 128));
+    b.b_cond(Cond::Hi, passthrough);
+
+    // Copy the address to SP.
+    b.emit(mov_reg(X9, len));
+    b.emit(mov_reg(X10, addr));
+    b.emit(mov_sp(X11, SP));
+    b.bind(copy_loop);
+    b.emit(ldr_uoff(Width::B8, X12, X10, 0));
+    b.emit(str_uoff(Width::B8, X12, X11, 0));
+    b.emit(add_imm(X10, X10, 1));
+    b.emit(add_imm(X11, X11, 1));
+    b.emit(sub_imm(X9, X9, 1));
+    b.cbnz(X9, copy_loop);
+
+    b.emit(ldr_uoff(Width::B8, X9, SP, 0));
+    b.emit(ldr_uoff(Width::B8, X10, SP, 1));
+
+    // Linux AF_INET: len >= 16, b0 == 2, b1 == 0 -> [16, 2]. Linux ignores what follows the
+    // address, but Darwin wants its exact length.
+    b.emit(cmp_imm(len, 16));
+    b.b_cond(Cond::Lo, check_v6);
+    b.emit(cmp_imm(X9, 2));
+    b.b_cond(Cond::Ne, check_v6);
+    b.cbnz(X10, check_v6);
+    b.emit(movz(X11, 16, 0));
+    b.emit(movz(X12, 2, 0));
+    b.emit(str_uoff(Width::B8, X11, SP, 0));
+    b.emit(str_uoff(Width::B8, X12, SP, 1));
+    b.emit(movz(len, 16, 0));
+    b.b(do_call);
+
+    // AF_UNIX: b0 == 1, b1 == 0 -> [len, 1]
+    b.bind(check_v6);
+    b.emit(cmp_imm(X9, 1));
+    b.b_cond(Cond::Ne, not_unix);
+    b.cbnz(X10, do_call);
+    b.emit(str_uoff(Width::B8, len, SP, 0));
+    b.emit(str_uoff(Width::B8, X9, SP, 1));
+    b.b(do_call);
+    b.bind(not_unix);
+
+    // Linux AF_INET6: len >= 28, b0 == 10, b1 == 0 -> [28, 30]
+    b.emit(cmp_imm(len, 28));
+    b.b_cond(Cond::Lo, do_call);
+    b.emit(cmp_imm(X9, 10));
+    b.b_cond(Cond::Ne, do_call);
+    b.cbnz(X10, do_call);
+    b.emit(movz(X11, 28, 0));
+    b.emit(movz(X12, 30, 0));
+    b.emit(str_uoff(Width::B8, X11, SP, 0));
+    b.emit(str_uoff(Width::B8, X12, SP, 1));
+    b.emit(movz(len, 28, 0));
+
+    b.bind(do_call);
+    b.emit(mov_sp(addr, SP));
+
+    b.bind(passthrough);
+}
+
+/// The room for the control messages of a receive, a cluster of xnu's (MCLBYTES). The most that one
+/// message can carry is 254 descriptors, which take 1028 bytes.
+const CONTROL_ROOM: u32 = 2048;
+
+/// Calls `recvmsg`, and closes every descriptor that came with the message. Darwin opens them all
+/// in the receiver, also where it has no room to tell of them, and also for `read` and `recv`, and
+/// Linux closes those that find no room, which here is every one: no control message reaches a
+/// program. X0, X1 and X2 are `recvmsg`'s, and X1's header has no control message's room.
+/// Afterwards X0 is the count or Linux's error, the header has its own pointer at 32 again, and its
+/// size at 40 is not zero if a control message came. It uses LR, and keeps X19 to X22.
+///
+/// With MSG_PEEK Darwin opens nothing, and with room for control messages it would give zeros as
+/// the descriptors, so then there is none.
+#[partial]
+fn receive_closing(b: &mut CodeBuf) {
+    let call = b.new_label();
+    let next = b.new_label();
+    let inner = b.new_label();
+    let skip = b.new_label();
+    let failed = b.new_label();
+    let done = b.new_label();
+
+    b.emit(sub_imm(SP, SP, 48));
+    b.emit(stp_off(X19, X20, SP, 0));
+    b.emit(stp_off(X21, X22, SP, 2));
+    b.emit(mov_reg(X19, X1));
+    b.emit(ldr_uoff(Width::B64, X9, X19, 4));
+    b.emit(str_uoff(Width::B64, X9, SP, 4));
+    b.emit(sub_imm(SP, SP, CONTROL_ROOM));
+    b.emit(mov_sp(X9, SP));
+    b.emit(movz(X10, CONTROL_ROOM, 0));
+    b.emit(movz(X11, 2, 0)); // MSG_PEEK
+    b.emit(and_reg(X11, X2, X11));
+    b.cbz(X11, call);
+    b.emit(movz(X9, 0, 0));
+    b.emit(movz(X10, 0, 0));
+    b.bind(call);
+    b.emit(str_uoff(Width::B64, X9, X19, 4));
+    b.emit(str_uoff(Width::B32, X10, X19, 10));
+    b.call_import(IMP_RECVMSG);
+    check_posix_error(b);
+    b.emit(mov_reg(X21, X0));
+    b.emit(cmp_imm(X21, 0));
+    b.b_cond(Cond::Lt, failed);
+
+    // X20 goes over the control messages. Each has its length (32 bits), level and kind, and then
+    // its data.
+    b.emit(mov_sp(X20, SP));
+    b.bind(next);
+    b.emit(mov_sp(X9, SP));
+    b.emit(ldr_uoff(Width::B32, X10, X19, 10));
+    b.emit(add_reg(X9, X9, X10)); // the end of what Darwin wrote
+    b.emit(add_imm(X10, X20, 12));
+    b.emit(cmp_reg(X10, X9));
+    b.b_cond(Cond::Hi, done);
+    b.emit(ldr_uoff(Width::B32, X11, X20, 0));
+    b.emit(cmp_imm(X11, 12));
+    b.b_cond(Cond::Lo, done);
+    b.emit(ldr_uoff(Width::B32, X12, X20, 1));
+    b.emit(movz(X13, 0xffff, 0)); // SOL_SOCKET
+    b.emit(cmp_reg(X12, X13));
+    b.b_cond(Cond::Ne, skip);
+    b.emit(ldr_uoff(Width::B32, X12, X20, 2));
+    b.emit(cmp_imm(X12, 1)); // SCM_RIGHTS
+    b.b_cond(Cond::Ne, skip);
+
+    // X22 goes over the descriptors, up to the message's length or the end of what was written.
+    b.emit(add_imm(X22, X20, 12));
+    b.bind(inner);
+    b.emit(mov_sp(X9, SP));
+    b.emit(ldr_uoff(Width::B32, X10, X19, 10));
+    b.emit(add_reg(X9, X9, X10));
+    b.emit(ldr_uoff(Width::B32, X11, X20, 0));
+    b.emit(add_reg(X11, X20, X11));
+    b.emit(cmp_reg(X11, X9));
+    b.emit(csel(X9, X11, X9, Cond::Lo));
+    b.emit(add_imm(X10, X22, 4));
+    b.emit(cmp_reg(X10, X9));
+    b.b_cond(Cond::Hi, skip);
+    b.emit(ldr_uoff(Width::B32, X0, X22, 0));
+    b.call_import(IMP_CLOSE);
+    b.emit(add_imm(X22, X22, 4));
+    b.b(inner);
+
+    b.bind(skip);
+    b.emit(ldr_uoff(Width::B32, X11, X20, 0));
+    b.emit(add_imm(X11, X11, 3));
+    b.emit(lsr_imm(X11, X11, 2));
+    b.emit(lsl_imm(X11, X11, 2));
+    b.emit(add_reg(X20, X20, X11));
+    b.b(next);
+
+    b.bind(failed);
+    b.emit(str_uoff(Width::B32, XZR, X19, 10));
+    b.bind(done);
+    b.emit(mov_reg(X0, X21));
+    b.emit(add_imm(SP, SP, CONTROL_ROOM));
+    b.emit(ldr_uoff(Width::B64, X9, SP, 4));
+    b.emit(str_uoff(Width::B64, X9, X19, 4));
+    b.emit(ldp_off(X19, X20, SP, 0));
+    b.emit(ldp_off(X21, X22, SP, 2));
+    b.emit(add_imm(SP, SP, 48));
+}
+
+/// `read`, or `readv` when `is_list` is set, with the arguments in X0 to X2, through
+/// `receive_closing`. What is no socket answers ENOTSOCK, and then the call itself is made. It uses
+/// LR, which the caller has saved, and gives the count or Linux's error.
+#[partial]
+fn read_closing(b: &mut CodeBuf, is_list: bool) {
+    let plain = b.new_label();
+    let done = b.new_label();
+
+    // A header of 48 bytes, one buffer of 16 for `read`, and the three arguments.
+    b.emit(sub_imm(SP, SP, 96));
+    b.emit(str_uoff(Width::B64, X0, SP, 8));
+    b.emit(str_uoff(Width::B64, X1, SP, 9));
+    b.emit(str_uoff(Width::B64, X2, SP, 10));
+    if is_list {
+        // `recvmsg` refuses a number of buffers with another error than `readv`, and receives
+        // nothing either way.
+        b.emit(sub_imm(X9, X2, 1));
+        b.emit(cmp_imm(X9, MOST_BUFFERS));
+        b.b_cond(Cond::Hs, plain);
+        b.emit(str_uoff(Width::B64, X1, SP, 2));
+        b.emit(str_uoff(Width::B64, X2, SP, 3));
+    } else {
+        b.emit(str_uoff(Width::B64, X1, SP, 6));
+        b.emit(str_uoff(Width::B64, X2, SP, 7));
+        b.emit(add_imm(X9, SP, 48));
+        b.emit(str_uoff(Width::B64, X9, SP, 2));
+        b.emit(movz(X9, 1, 0));
+        b.emit(str_uoff(Width::B64, X9, SP, 3));
+    }
+    for word in [0u32, 1, 4, 5] {
+        b.emit(str_uoff(Width::B64, XZR, SP, word));
+    }
+    b.emit(mov_sp(X1, SP));
+    b.emit(movz(X2, 0, 0));
+    receive_closing(b);
+    b.emit(cmn_imm(X0, 88)); // ENOTSOCK, as Linux numbers it
+    b.b_cond(Cond::Ne, done);
+
+    b.bind(plain);
+    b.emit(ldr_uoff(Width::B64, X0, SP, 8));
+    b.emit(ldr_uoff(Width::B64, X1, SP, 9));
+    b.emit(ldr_uoff(Width::B64, X2, SP, 10));
+    b.call_import(if is_list { IMP_READV } else { IMP_READ });
+    check_posix_error(b);
+    b.bind(done);
+    b.emit(add_imm(SP, SP, 96));
+}
+
+/// `recvfrom`, with its arguments in X0 to X5, through `receive_closing`. It uses LR, which the
+/// caller has saved, and gives the count or Linux's error.
+#[partial]
+fn receive_from_closing(b: &mut CodeBuf) {
+    let no_length = b.new_label();
+    let done = b.new_label();
+
+    // A header of 48 bytes, its one buffer, and where the address's length is.
+    b.emit(sub_imm(SP, SP, 80));
+    b.emit(str_uoff(Width::B64, X5, SP, 8));
+    b.emit(str_uoff(Width::B64, X4, SP, 0));
+    b.emit(movz(X9, 0, 0));
+    b.cbz(X5, no_length);
+    b.emit(ldr_uoff(Width::B32, X9, X5, 0));
+    b.bind(no_length);
+    b.emit(str_uoff(Width::B64, X9, SP, 1));
+    b.emit(str_uoff(Width::B64, X1, SP, 6));
+    b.emit(str_uoff(Width::B64, X2, SP, 7));
+    b.emit(add_imm(X9, SP, 48));
+    b.emit(str_uoff(Width::B64, X9, SP, 2));
+    b.emit(movz(X9, 1, 0));
+    b.emit(str_uoff(Width::B64, X9, SP, 3));
+    b.emit(str_uoff(Width::B64, XZR, SP, 4));
+    b.emit(str_uoff(Width::B64, XZR, SP, 5));
+    b.emit(mov_reg(X2, X3));
+    b.emit(mov_sp(X1, SP));
+    receive_closing(b);
+
+    // As `recvfrom` does, the length is written only where there is an address.
+    b.emit(cmp_imm(X0, 0));
+    b.b_cond(Cond::Lt, done);
+    b.emit(ldr_uoff(Width::B64, X9, SP, 0));
+    b.cbz(X9, done);
+    b.emit(ldr_uoff(Width::B64, X10, SP, 8));
+    b.cbz(X10, done);
+    b.emit(ldr_uoff(Width::B32, X9, SP, 2));
+    b.emit(str_uoff(Width::B32, X9, X10, 0));
+    b.bind(done);
+    b.emit(add_imm(SP, SP, 80));
+}
+
+/// Calls the import, and gives the address that it writes Linux's form: Darwin starts it with its length and a
+/// one-byte family, and Linux with a two-byte family, so [16, 2] becomes [2, 0] and [28, 30] becomes [10, 0].
+/// For a Unix socket with no name, Linux gives the family alone, and no bytes at all for a message's sender.
+#[partial]
+fn emit_sockaddr_result(b: &mut CodeBuf, imp: u32, addr: u32, len: u32) {
+    let sized = b.new_label();
+    let done = b.new_label();
+
+    b.emit(sub_imm(SP, SP, 48));
+    b.emit(stp_off(FP, LR, SP, 4));
+    b.emit(stp_off(addr, len, SP, 0));
+    // The buffer's size, which the call replaces with the address's whole length.
+    b.emit(movz(X9, 0, 0));
+    b.cbz(len, sized);
+    b.emit(ldr_uoff(Width::B32, X9, len, 0));
+    b.bind(sized);
+    b.emit(str_uoff(Width::B64, X9, SP, 2));
+
+    if imp == IMP_RECVFROM {
+        receive_from_closing(b);
+    } else {
+        // `accept`, `getsockname` and `getpeername` give an `int`.
+        b.call_import(imp);
+        check_int_error(b);
+    }
+
+    b.emit(cmp_imm(X0, 0));
+    b.b_cond(Cond::Lt, done);
+    b.emit(ldp_off(X10, X11, SP, 0));
+    b.cbz(X10, done);
+    b.cbz(X11, done);
+    b.emit(ldr_uoff(Width::B64, X12, SP, 2));
+    b.emit(ldr_uoff(Width::B32, X11, X11, 0));
+    map_family(b, X10, X12, X11);
+    b.emit(ldr_uoff(Width::B64, X13, SP, 1));
+    shorten_unnamed(b, X10, X12, X11, if imp == IMP_RECVFROM { 0 } else { 2 });
+    b.emit(str_uoff(Width::B32, X11, X13, 0));
+
+    b.bind(done);
+    b.emit(ldp_off(FP, LR, SP, 4));
+    b.emit(add_imm(SP, SP, 48));
+}
+
+/// The registers hold where an address is, the room for it and its whole length. It uses X9.
+fn map_family(b: &mut CodeBuf, addr: u32, room: u32, len: u32) {
+    let keep_family = b.new_label();
+    let done = b.new_label();
+    b.emit(cmp_imm(room, 2));
+    b.b_cond(Cond::Lo, done);
+    b.emit(cmp_imm(len, 2));
+    b.b_cond(Cond::Lo, done);
+    b.emit(ldr_uoff(Width::B8, X9, addr, 1));
+    b.emit(cmp_imm(X9, 30));
+    b.b_cond(Cond::Ne, keep_family);
+    b.emit(movz(X9, 10, 0));
+    b.bind(keep_family);
+    b.emit(str_uoff(Width::B8, X9, addr, 0));
+    b.emit(str_uoff(Width::B8, XZR, addr, 1));
+    b.bind(done);
+}
+
+/// Darwin gives a Unix socket with no name 16 bytes, where the path is zeros, and to Linux those are an abstract name.
+/// The registers hold what they hold for `map_family`, which has run, and `len` becomes the size that Linux gives. A
+/// room of less than 3 bytes doesn't show the path, so there the length stays. It uses X9.
+fn shorten_unnamed(b: &mut CodeBuf, addr: u32, room: u32, len: u32, unnamed: u32) {
+    let done = b.new_label();
+    b.emit(cmp_imm(room, 3));
+    b.b_cond(Cond::Lo, done);
+    b.emit(cmp_imm(len, 3));
+    b.b_cond(Cond::Lo, done);
+    b.emit(ldr_uoff(Width::B8, X9, addr, 0));
+    b.emit(cmp_imm(X9, 1)); // AF_UNIX
+    b.b_cond(Cond::Ne, done);
+    b.emit(ldr_uoff(Width::B8, X9, addr, 2));
+    b.cbnz(X9, done);
+    b.emit(movz(len, unnamed, 0));
+    b.bind(done);
+}
+
+/// The register holds a Linux number from `table` up to `last`, and then Darwin's. A number above `last` is left
+/// as it is, or with `above_is_invalid` made one that Darwin refuses. It writes the code from `darwin_value`, one
+/// branch for each number that differs, so nothing here is a table of its own.
+#[partial]
+pub fn translate_number(b: &mut CodeBuf, reg: u32, table: Translated, last: u32, above_is_invalid: bool)
+    requires { last < 32 }
+{
+    let done = b.new_label();
+    b.emit(uxt(Width::B32, reg, reg));
+    let mut n: u32 = 0;
+    while n <= last {
+        let value = darwin_value(table, n);
+        if value != n {
+            let next = b.new_label();
+            b.emit(cmp_imm(reg, n));
+            b.b_cond(Cond::Ne, next);
+            b.emit(movz(reg, value, 0));
+            b.b(done);
+            b.bind(next);
+        }
+        if n == last { break; }
+        n += 1;
+    }
+    if above_is_invalid {
+        b.emit(cmp_imm(reg, last));
+        b.b_cond(Cond::Ls, done);
+        b.emit(movz(reg, NO_SUCH_NUMBER, 0));
+    }
+    b.bind(done);
+}
+
+/// The register `to` gets the signal mask in `from` (bit n - 1 is signal n), with each signal at the number that
+/// `darwin_value` gives for it from `table`: `Signal` for Linux's mask into Darwin's, `WaitSignal` for the way back.
+/// A signal that the other system lacks is dropped: Linux's STKFLT, PWR and real-time ones, and Darwin's EMT and
+/// INFO. A mask of 31 signals is all that either has in common. It uses X11 and X12.
+#[partial]
+pub fn translate_mask(b: &mut CodeBuf, to: u32, from: u32, table: Translated) {
+    b.emit(movz(to, 0, 0));
+    let mut bit: u32 = 0;
+    while bit < 31 {
+        let value = darwin_value(table, bit + 1);
+        if value != 0 && value < 32 {
+            b.emit(lsr_imm(X11, from, bit));
+            b.emit(movz(X12, 1, 0));
+            b.emit(and_reg(X11, X11, X12));
+            b.emit(movz(X12, value - 1, 0));
+            b.emit(lslv(X11, X11, X12));
+            b.emit(orr_reg(to, to, X11));
+        }
+        bit += 1;
+    }
+}
+
+/// Cuts a number of bytes to what one call may move. It uses X9.
+fn cap_count(b: &mut CodeBuf, count: u32) {
+    b.load_imm(X9, MOST_BYTES);
+    b.emit(cmp_reg(count, X9));
+    b.emit(csel(count, count, X9, Cond::Ls));
+}
+
+/// The same for the bytes that a list of buffers has in all. A list with more gives a copy below SP, of up to 16 KiB,
+/// whose last buffer is cut. So a datagram that is too long is still refused and not sent in part. Afterwards the
+/// caller takes SP from FP. It uses X9 to X14.
+fn cap_buffers(b: &mut CodeBuf, list: u32, count: u32) {
+    let next = b.new_label();
+    let cut = b.new_label();
+    let copy = b.new_label();
+    let copied = b.new_label();
+    let done = b.new_label();
+    b.emit(cmp_imm(count, MOST_BUFFERS));
+    b.b_cond(Cond::Hi, done); // Darwin refuses it.
+    b.load_imm(X9, MOST_BYTES); // what is left for the buffers from here on
+    b.emit(mov_reg(X10, list));
+    b.emit(lsl_imm(X11, count, 4));
+    b.emit(add_reg(X11, X11, list));
+    b.bind(next);
+    b.emit(cmp_reg(X10, X11));
+    b.b_cond(Cond::Eq, done);
+    b.emit(ldr_uoff(Width::B64, X12, X10, 1));
+    b.emit(cmp_reg(X12, X9));
+    b.b_cond(Cond::Hi, cut);
+    b.emit(sub_reg(X9, X9, X12));
+    b.emit(add_imm(X10, X10, 16));
+    b.b(next);
+
+    b.bind(cut);
+    b.emit(ldr_uoff(Width::B64, X12, X10, 0));
+    b.emit(sub_reg(X11, X10, list)); // the bytes of the list before this buffer
+    b.emit(sub_sp_reg(SP, SP, X11));
+    b.emit(sub_imm(SP, SP, 16));
+    b.emit(add_sp_reg(X10, SP, X11));
+    b.emit(stp_off(X12, X9, X10, 0));
+    b.emit(lsr_imm(count, X11, 4));
+    b.emit(add_imm(count, count, 1));
+    b.bind(copy);
+    b.cbz(X11, copied);
+    b.emit(sub_imm(X11, X11, 16));
+    b.emit(add_reg(X12, list, X11));
+    b.emit(ldp_off(X13, X14, X12, 0));
+    b.emit(add_sp_reg(X12, SP, X11));
+    b.emit(stp_off(X13, X14, X12, 0));
+    b.b(copy);
+    b.bind(copied);
+    b.emit(mov_sp(list, SP));
+    b.bind(done);
+}
+
+/// Linux's current_exe reads this link. Darwin has no procfs, so ask the
+/// kernel for the running executable. Every other path goes to readlink.
+#[partial]
+fn emit_readlink(b: &mut CodeBuf) {
+    let ordinary = b.new_label();
+    let copy = b.new_label();
+    let check = b.new_label();
+    let done = b.new_label();
+    b.emit(stp_pre(FP, LR, SP, -2));
+    b.emit(mov_sp(FP, SP));
+
+    // The fourth argument is the size of the path, including the NUL.
+    let path = b"/proc/self/exe\0";
+    b.emit(cmp_imm(X3, path.len() as u32));
+    b.b_cond(Cond::Ne, ordinary);
+    for (i, &byte) in path.iter().enumerate() {
+        b.emit(ldr_uoff(Width::B8, X9, X0, base::checked::to_u32(i)));
+        b.emit(cmp_imm(X9, byte as u32));
+        b.b_cond(Cond::Ne, ordinary);
+    }
+
+    // proc_pidpath needs at least MAXPATHLEN even for a short path. Save
+    // the caller's buffer and count and use PROC_PIDPATHINFO_MAXSIZE here.
+    b.emit(uxt(Width::B32, X2, X2));
+    b.emit(stp_pre(X1, X2, SP, -2));
+    b.emit(sub_imm12(SP, SP, 1)); // 4096 bytes
+    b.call_import(IMP_GETPID);
+    b.emit(mov_sp(X1, SP));
+    b.emit(movz(X2, 4096, 0));
+    b.call_import(IMP_PROC_PIDPATH);
+    b.emit(sxt(Width::B32, X0, X0));
+    b.emit(cmp_imm(X0, 0));
+    b.b_cond(Cond::Gt, copy);
+    b.emit(movn(X0, 0, 0)); // proc_pidpath sets errno and returns zero on failure
+    b.b(check);
+
+    // Both calls return a count excluding the NUL. readlink truncates
+    // to the requested byte count and never appends a terminator.
+    b.bind(copy);
+    b.emit(ldp_off(X10, X12, FP, -2));
+    b.emit(cmp_reg(X0, X12));
+    b.emit(csel(X0, X0, X12, Cond::Lo));
+    b.emit(mov_sp(X11, SP));
+    b.emit(mov_reg(X12, X0));
+    b.emit_memcpy_up(X10, X11, X12);
+    b.b(done);
+
+    b.bind(ordinary);
+    b.call_import(IMP_READLINK);
+    b.bind(check);
+    check_posix_error(b);
+    b.bind(done);
+    b.emit(mov_sp(SP, FP));
+    b.emit(ldp_post(FP, LR, SP, 2));
+    b.emit(RET);
+}
+
+#[partial]
+pub fn emit_syscall(name: &str) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    match lookup_syscall(name) {
+        CallKind::Readlink => emit_readlink(&mut b),
+        CallKind::DirectWord(slot) => {
+            // These return `pid_t`, `uid_t`, `gid_t` or `mode_t`, which Apple gives in the low 32 bits of x0 only,
+            // and which cannot fail.
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.call_import(slot);
+            b.emit(uxt(Width::B32, X0, X0));
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Counted(slot) => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            cap_count(&mut b, X2);
+            if slot == IMP_READ {
+                read_closing(&mut b, false);
+            } else {
+                b.call_import(slot);
+                check_posix_error(&mut b);
+            }
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Vectored(slot) => {
+            // A list of no buffers moves no bytes on Linux. Darwin refuses it.
+            let empty = b.new_label();
+            b.emit(uxt(Width::B32, X2, X2));
+            b.cbz(X2, empty);
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            cap_buffers(&mut b, X1, X2);
+            if slot == IMP_READV {
+                read_closing(&mut b, true);
+            } else {
+                b.call_import(slot);
+                check_posix_error(&mut b);
+            }
+            b.emit(mov_sp(SP, FP));
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+            b.bind(empty);
+            b.emit(movz(X0, 0, 0));
+            b.emit(RET);
+        }
+        CallKind::Dirfd(slot) => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            fix_dirfd(&mut b, X0);
+            b.call_import(slot);
+            // `readlinkat` gives a `ssize_t`, `mkdirat` an `int`.
+            if slot == IMP_READLINKAT {
+                check_posix_error(&mut b);
+            } else {
+                check_int_error(&mut b);
+            }
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Dirfd2(slot) => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            fix_dirfd(&mut b, X0);
+            fix_dirfd(&mut b, X2);
+            b.call_import(slot);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Symlinkat => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            fix_dirfd(&mut b, X1);
+            b.call_import(IMP_SYMLINKAT);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Unlink => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(mov_reg(X1, X0));
+            b.emit(movn(X0, 1, 0)); // -2 = Darwin AT_FDCWD
+            b.emit(movz(X2, 0, 0));
+            b.call_import(IMP_UNLINKAT);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Unlinkat => {
+            let skip = b.new_label();
+            let refused = b.new_label();
+            refuse_unknown_flags(&mut b, X2, 0x200, refused); // AT_REMOVEDIR
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            fix_dirfd(&mut b, X0);
+            b.emit(movz(X9, 0x200, 0));
+            b.emit(and_reg(X9, X2, X9));
+            b.emit(movz(X2, 0, 0));
+            b.emit(cmp_imm(X9, 0));
+            b.b_cond(Cond::Eq, skip);
+            b.emit(movz(X2, 0x80, 0));
+            b.bind(skip);
+            b.call_import(IMP_UNLINKAT);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+            b.bind(refused);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::Rename => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(mov_reg(X3, X1));
+            b.emit(mov_reg(X1, X0));
+            b.emit(movn(X0, 1, 0)); // -2 = Darwin AT_FDCWD
+            b.emit(movn(X2, 1, 0)); // -2 = Darwin AT_FDCWD
+            b.call_import(IMP_RENAMEAT);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Flock => {
+            // Darwin `int flock(int fd, int operation)` shares LOCK_SH=1, LOCK_EX=2, LOCK_NB=4, LOCK_UN=8 with Linux.
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(uxt(Width::B32, X0, X0));
+            b.emit(uxt(Width::B32, X1, X1));
+            b.call_import(IMP_FLOCK);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Exit(slot) => {
+            b.call_import(slot);
+            b.emit(brk(0));
+        }
+        CallKind::Open => {
+            b.emit(mov_reg(X3, X2));
+            b.emit(mov_reg(X2, X1));
+            b.emit(mov_reg(X1, X0));
+            b.load_imm(X0, 0xFFFF_FF9C);
+            emit_openat_body(&mut b);
+        }
+        CallKind::Openat => {
+            emit_openat_body(&mut b);
+        }
+        CallKind::Stat(slot) => {
+            let on_err = b.new_label();
+            let done = b.new_label();
+            b.emit(sub_imm(SP, SP, 192));
+            b.emit(stp_off(FP, LR, SP, 0));
+            b.emit(stp_off(X19, X20, SP, 2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(mov_reg(X20, X1));
+            b.emit(add_imm(X19, SP, 32));
+            b.emit(mov_reg(X1, X19));
+            b.call_import(slot);
+            b.emit(sxt(Width::B32, X0, X0));
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Ne, on_err);
+            emit_translate_stat_buf(&mut b);
+            b.emit(movz(X0, 0, 0));
+            b.b(done);
+            b.bind(on_err);
+            check_posix_error(&mut b);
+            b.bind(done);
+            b.emit(ldp_off(X19, X20, SP, 2));
+            b.emit(ldp_off(FP, LR, SP, 0));
+            b.emit(add_imm(SP, SP, 192));
+            b.emit(RET);
+        }
+        CallKind::Newfstatat | CallKind::Statx => {
+            let is_extended = matches!(lookup_syscall(name), CallKind::Statx);
+            let no_name = b.new_label();
+            let the_working_directory = b.new_label();
+            let do_fstatat = b.new_label();
+            let skip_nf = b.new_label();
+            let after_call = b.new_label();
+            let on_err = b.new_label();
+            let done = b.new_label();
+            let refused = b.new_label();
+            // Linux takes AT_SYMLINK_NOFOLLOW (0x100), AT_NO_AUTOMOUNT (0x800), AT_EMPTY_PATH (0x1000) and, though
+            // only statx documents them, AT_STATX_FORCE_SYNC (0x2000) and AT_STATX_DONT_SYNC (0x4000).
+            refuse_unknown_flags(&mut b, if is_extended { X2 } else { X3 }, 0x7900, refused);
+            if is_extended {
+                b.emit(lsr_imm(X9, X2, 13));
+                b.emit(movz(X10, 3, 0));
+                b.emit(and_reg(X9, X9, X10));
+                b.emit(cmp_reg(X9, X10));
+                b.b_cond(Cond::Eq, refused); // the two contradict each other
+                b.emit(uxt(Width::B32, X9, X3));
+                b.emit(lsr_imm(X9, X9, 31));
+                b.cbnz(X9, refused); // STATX__RESERVED in the mask
+            }
+            b.emit(sub_imm(SP, SP, 192));
+            b.emit(stp_off(FP, LR, SP, 0));
+            b.emit(stp_off(X19, X20, SP, 2));
+            b.emit(mov_sp(FP, SP));
+            if is_extended {
+                b.emit(mov_reg(X20, X4));
+                b.emit(mov_reg(X3, X2)); // the flags
+            } else {
+                b.emit(mov_reg(X20, X2));
+            }
+            b.emit(add_imm(X19, SP, 32));
+            // AT_EMPTY_PATH only permits an empty name, or a null one: a name with something in it is resolved with
+            // the flag too. An empty one is the descriptor's own file, or the working directory for AT_FDCWD.
+            b.load_imm(X9, 0x1000);
+            b.emit(and_reg(X9, X3, X9));
+            b.cbz(X9, do_fstatat);
+            b.cbz(X1, no_name);
+            b.emit(ldr_uoff(Width::B8, X9, X1, 0));
+            b.cbnz(X9, do_fstatat);
+            b.bind(no_name);
+            leave_if_at_fdcwd(&mut b, the_working_directory);
+            b.emit(mov_reg(X1, X19));
+            b.call_import(IMP_FSTAT);
+            b.b(after_call);
+
+            // Darwin resolves no empty name, so it is `.`, as for `Utimensat`, in the 16 bytes above its stat.
+            b.bind(the_working_directory);
+            b.emit(movz(X9, 0x2E, 0)); // '.', and the byte above it is zero
+            b.emit(str_uoff(Width::B16, X9, SP, 88)); // scaled by two: byte 176
+            b.emit(add_imm(X1, SP, 176));
+
+            b.bind(do_fstatat);
+            fix_dirfd(&mut b, X0);
+            b.emit(movz(X9, 0x100, 0));
+            b.emit(and_reg(X9, X3, X9));
+            b.emit(movz(X3, 0, 0));
+            b.emit(cmp_imm(X9, 0));
+            b.b_cond(Cond::Eq, skip_nf);
+            b.emit(movz(X3, 0x20, 0));
+            b.bind(skip_nf);
+            b.emit(mov_reg(X2, X19));
+            b.call_import(IMP_FSTATAT);
+
+            b.bind(after_call);
+            b.emit(sxt(Width::B32, X0, X0));
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Ne, on_err);
+            if is_extended {
+                emit_translate_statx_buf(&mut b);
+            } else {
+                emit_translate_stat_buf(&mut b);
+            }
+            b.emit(movz(X0, 0, 0));
+            b.b(done);
+            b.bind(on_err);
+            check_posix_error(&mut b);
+            b.bind(done);
+            b.emit(ldp_off(X19, X20, SP, 2));
+            b.emit(ldp_off(FP, LR, SP, 0));
+            b.emit(add_imm(SP, SP, 192));
+            b.emit(RET);
+            b.bind(refused);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::Getdents64 => {
+            let on_le = b.new_label();
+            let rec_loop = b.new_label();
+            let copy_loop = b.new_label();
+            let copy_done = b.new_label();
+            let done = b.new_label();
+            b.emit(sub_imm(SP, SP, 64));
+            b.emit(stp_off(FP, LR, SP, 0));
+            b.emit(stp_off(X19, X20, SP, 2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(mov_reg(X19, X1));
+            b.emit(str_uoff(Width::B64, XZR, SP, 4));
+            b.emit(uxt(Width::B32, X2, X2));
+            b.emit(add_imm(X3, SP, 32));
+            b.call_import(IMP_GETDIRENTRIES64);
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Le, on_le);
+
+            b.emit(mov_reg(X9, X19));
+            b.emit(add_reg(X10, X19, X0));
+            b.bind(rec_loop);
+            b.emit(cmp_reg(X9, X10));
+            b.b_cond(Cond::Hs, done);
+            b.emit(ldr_uoff(Width::B16, X11, X9, 8));
+            b.emit(cmp_imm(X11, 0));
+            b.b_cond(Cond::Eq, done);
+            b.emit(ldr_uoff(Width::B16, X12, X9, 9));
+            b.emit(ldr_uoff(Width::B8, X13, X9, 20));
+            b.emit(str_uoff(Width::B8, X13, X9, 18));
+            b.emit(add_imm(X14, X9, 21));
+            b.emit(add_imm(X15, X9, 19));
+            b.emit(add_imm(X12, X12, 1));
+
+            b.bind(copy_loop);
+            b.emit(cmp_imm(X12, 0));
+            b.b_cond(Cond::Eq, copy_done);
+            b.emit(ldr_uoff(Width::B8, X13, X14, 0));
+            b.emit(str_uoff(Width::B8, X13, X15, 0));
+            b.emit(add_imm(X14, X14, 1));
+            b.emit(add_imm(X15, X15, 1));
+            b.emit(sub_imm(X12, X12, 1));
+            b.b(copy_loop);
+
+            b.bind(copy_done);
+            b.emit(add_reg(X9, X9, X11));
+            b.b(rec_loop);
+
+            b.bind(on_le);
+            check_posix_error(&mut b);
+            b.bind(done);
+            b.emit(ldp_off(X19, X20, SP, 2));
+            b.emit(ldp_off(FP, LR, SP, 0));
+            b.emit(add_imm(SP, SP, 64));
+            b.emit(RET);
+        }
+        CallKind::SchedAffinity => {
+            let counted = b.new_label();
+            let full_loop = b.new_label();
+            let rest = b.new_label();
+            let done = b.new_label();
+            let refused = b.new_label();
+            let leave = b.new_label();
+            b.emit(stp_pre(FP, LR, SP, -4));
+            b.emit(stp_off(X19, X20, SP, 2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(mov_reg(X19, X2));
+            b.emit(uxt(Width::B32, X20, X1));
+            // Linux writes whole words of 64 bits, and refuses a size that isn't a multiple of one or that has
+            // fewer bits than there are processors.
+            b.emit(movz(X9, 7, 0));
+            b.emit(and_reg(X9, X20, X9));
+            b.cbnz(X9, refused);
+            b.emit(movz(X0, 58, 0)); // _SC_NPROCESSORS_ONLN
+            b.call_import(IMP_SYSCONF);
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Gt, counted);
+            b.emit(movz(X0, 1, 0));
+            b.bind(counted);
+            b.emit(lsl_imm(X9, X20, 3));
+            b.emit(uxt(Width::B32, X9, X9)); // Linux counts the bits in 32 bits too
+            b.emit(cmp_reg(X9, X0));
+            b.b_cond(Cond::Lo, refused);
+
+            b.emit(mov_reg(X9, X0)); // the processors that are left
+            b.emit(mov_reg(X10, X19));
+            b.bind(full_loop);
+            b.emit(cmp_imm(X9, 64));
+            b.b_cond(Cond::Lo, rest);
+            b.emit(movn(X12, 0, 0));
+            b.emit(str_uoff(Width::B64, X12, X10, 0));
+            b.emit(add_imm(X10, X10, 8));
+            b.emit(sub_imm(X9, X9, 64));
+            b.b(full_loop);
+            b.bind(rest);
+            b.cbz(X9, done);
+            b.emit(movz(X12, 1, 0));
+            b.emit(lslv(X12, X12, X9));
+            b.emit(sub_imm(X12, X12, 1));
+            b.emit(str_uoff(Width::B64, X12, X10, 0));
+            b.emit(add_imm(X10, X10, 8));
+
+            b.bind(done);
+            b.emit(sub_reg(X0, X10, X19));
+            b.b(leave);
+            b.bind(refused);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.bind(leave);
+            b.emit(ldp_off(X19, X20, SP, 2));
+            b.emit(ldp_post(FP, LR, SP, 4));
+            b.emit(RET);
+        }
+        CallKind::Report => {
+            b.emit(mov_reg(X2, X1));
+            b.emit(mov_reg(X1, X0));
+            b.emit(movz(X0, 2, 0));
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            cap_count(&mut b, X2);
+            b.call_import(IMP_WRITE);
+            check_posix_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Clock => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            translate_number(&mut b, X0, Translated::Clock, 7, true);
+            b.call_import(IMP_CLOCK_GETTIME);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Lseek => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            translate_number(&mut b, X2, Translated::Whence, 4, false);
+            b.call_import(IMP_LSEEK);
+            check_posix_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Kill => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            translate_number(&mut b, X1, Translated::Signal, 31, false);
+            b.call_import(IMP_KILL);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::DirectInt(slot) => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.call_import(slot);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Wait4 => {
+            // WNOHANG 1 and WUNTRACED 2 are the same. Linux's other options, and what the child used, are not.
+            let refused = b.new_label();
+            let ended = b.new_label();
+            let done = b.new_label();
+            b.emit(uxt(Width::B32, X2, X2));
+            b.emit(cmp_imm(X2, 3));
+            b.b_cond(Cond::Hi, refused);
+            b.cbnz(X3, refused);
+            enter(&mut b);
+            b.emit(mov_reg(X19, X1));
+            b.call_import(IMP_WAIT4);
+            check_int_error(&mut b);
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Le, done);
+            b.cbz(X19, done); // the caller doesn't want the word
+            // The word has Linux's form. A signal that ended the child is in bits 0 to 6, below the bit for a
+            // core dump, and one that stopped it is in bits 8 to 15, above 0x7f. Only its number changes.
+            b.emit(ldr_uoff(Width::B32, X9, X19, 0));
+            b.emit(movz(X11, 0x7F, 0));
+            b.emit(and_reg(X10, X9, X11));
+            b.cbz(X10, done); // it exited
+            b.emit(movz(X13, 0, 0));
+            b.emit(cmp_reg(X10, X11));
+            b.b_cond(Cond::Ne, ended);
+            b.emit(movz(X13, 8, 0));
+            b.emit(lsr_imm(X10, X9, 8));
+            b.bind(ended);
+            b.emit(lslv(X12, X10, X13));
+            b.emit(sub_reg(X9, X9, X12));
+            translate_number(&mut b, X10, Translated::WaitSignal, 31, false);
+            b.emit(lslv(X10, X10, X13));
+            b.emit(orr_reg(X9, X9, X10));
+            b.emit(str_uoff(Width::B32, X9, X19, 0));
+            b.bind(done);
+            leave(&mut b);
+            b.bind(refused);
+            answer_enosys(&mut b);
+        }
+        CallKind::Sigaction => {
+            // Only the default action, which is all zeros on Linux, and without the old one. Any other would need
+            // Darwin's form of the action, and a handler would get Darwin's numbers.
+            // With neither action, Linux only says whether there is such a signal, from 1 to 64.
+            let refused = b.new_label();
+            let asks = b.new_label();
+            b.cbnz(X2, refused);
+            b.cbz(X1, asks);
+            for word in 0..4 {
+                b.emit(ldr_uoff(Width::B64, X9, X1, word));
+                b.cbnz(X9, refused);
+            }
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            translate_number(&mut b, X0, Translated::Signal, 31, false);
+            b.emit(movz(X1, 0, 0)); // SIG_DFL
+            b.call_import(IMP_SIGNAL);
+            check_posix_error(&mut b);
+            // It gives the old handler, and Linux's call gives 0.
+            b.emit(cmp_imm(X0, 0));
+            b.emit(csel(X0, X0, XZR, Cond::Lt));
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+            b.bind(asks);
+            b.emit(uxt(Width::B32, X0, X0));
+            b.emit(sub_imm(X9, X0, 1));
+            b.emit(cmp_imm(X9, 64));
+            b.emit(movn(X9, 21, 0)); // -22 (-EINVAL)
+            b.emit(csel(X0, XZR, X9, Cond::Lo));
+            b.emit(RET);
+            b.bind(refused);
+            answer_enosys(&mut b);
+        }
+        CallKind::Sigprocmask => {
+            // Linux's (how, set, old, size). SIG_BLOCK 0, SIG_UNBLOCK 1 and SIG_SETMASK 2 are 1, 2 and 3 on Darwin,
+            // whose set is 32 bits with Darwin's numbers. `pthread_sigmask` changes the mask of this thread only, as
+            // Linux's call does, and Darwin's `sigprocmask` that of every thread. With no set, `how` is not looked at.
+            // The frame has the caller's X19 at 16, then the new set at 24 and the old one at 28.
+            let invalid = b.new_label();
+            let refused = b.new_label();
+            let keeps = b.new_label();
+            let failed = b.new_label();
+            let done = b.new_label();
+            b.emit(cmp_imm(X3, 8));
+            b.b_cond(Cond::Ne, invalid);
+            b.emit(stp_pre(FP, LR, SP, -4));
+            b.emit(mov_sp(FP, SP));
+            b.emit(str_uoff(Width::B64, X19, SP, 2));
+            b.emit(mov_reg(X19, X2));
+            b.emit(uxt(Width::B32, X0, X0));
+            b.emit(add_imm(X13, X0, 1));
+            b.emit(movz(X0, 1, 0));
+            b.cbz(X1, keeps);
+            b.emit(cmp_imm(X13, 3));
+            b.b_cond(Cond::Hi, refused);
+            b.emit(mov_reg(X0, X13));
+            b.emit(ldr_uoff(Width::B64, X9, X1, 0));
+            translate_mask(&mut b, X10, X9, Translated::Signal);
+            b.emit(str_uoff(Width::B32, X10, SP, 6));
+            b.emit(add_imm(X1, SP, 24));
+            b.bind(keeps);
+            b.emit(add_imm(X2, SP, 28));
+            b.call_import(IMP_PTHREAD_SIGMASK);
+            // It gives the number of the error itself.
+            b.emit(uxt(Width::B32, X0, X0));
+            b.cbnz(X0, failed);
+            b.cbz(X19, done);
+            b.emit(ldr_uoff(Width::B32, X9, SP, 7));
+            translate_mask(&mut b, X10, X9, Translated::WaitSignal);
+            b.emit(str_uoff(Width::B64, X10, X19, 0));
+            b.b(done);
+            b.bind(refused);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.b(done);
+            b.bind(failed);
+            map_errno(&mut b);
+            b.emit(neg_reg(X0, X0));
+            b.bind(done);
+            b.emit(ldr_uoff(Width::B64, X19, SP, 2));
+            b.emit(ldp_post(FP, LR, SP, 4));
+            b.emit(RET);
+            b.bind(invalid);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::CloseRange => {
+            // Darwin has no such call. The kernel lists the descriptors that are open, so the cost doesn't depend
+            // on the limit, and one above a limit that was lowered is found. A child of `fork` runs this: the pages
+            // come from the kernel, and nothing here allocates or takes a lock.
+            let refused = b.new_label();
+            let invalid = b.new_label();
+            let failed = b.new_label();
+            let next = b.new_label();
+            let done = b.new_label();
+            let end = b.new_label();
+            b.emit(uxt(Width::B32, X2, X2));
+            b.emit(cmp_imm(X2, 4)); // CLOSE_RANGE_CLOEXEC
+            b.b_cond(Cond::Ne, refused);
+            b.emit(uxt(Width::B32, X0, X0));
+            b.emit(uxt(Width::B32, X1, X1));
+            b.emit(cmp_reg(X0, X1));
+            b.b_cond(Cond::Hi, invalid);
+            enter(&mut b);
+            b.emit(sub_imm(SP, SP, 16));
+            b.emit(mov_reg(X21, X0));
+            b.emit(mov_reg(X22, X1));
+            // Without a buffer it says how many bytes are enough, with some to spare, so 0 is an error.
+            list_descriptors(&mut b, XZR, XZR);
+            b.cbz(X0, failed);
+            b.emit(mov_reg(X20, X0));
+            b.emit(str_uoff(Width::B64, X20, SP, 1));
+            b.emit(movz(X0, 0, 0));
+            b.emit(mov_reg(X1, X20));
+            b.emit(movz(X2, 3, 0));
+            b.emit(movz(X3, 0x1002, 0));
+            b.emit(movn(X4, 0, 0));
+            b.emit(movz(X5, 0, 0));
+            b.call_import(IMP_MMAP);
+            b.emit(cmn_imm(X0, 1));
+            b.b_cond(Cond::Eq, failed);
+            b.emit(mov_reg(X19, X0));
+            // Now 0 is an error only if it sets errno: it is also the answer when nothing is open.
+            b.call_import(IMP_ERROR);
+            b.emit(str_uoff(Width::B32, XZR, X0, 0));
+            list_descriptors(&mut b, X19, X20);
+            b.emit(mov_reg(X20, X0));
+            b.cbnz(X20, next);
+            b.call_import(IMP_ERROR);
+            b.emit(ldr_uoff(Width::B32, X0, X0, 0));
+            map_errno(&mut b);
+            b.emit(neg_reg(X20, X0));
+            b.b(done);
+            // Each entry is the descriptor and its kind, 4 bytes each.
+            b.bind(next);
+            b.cbz(X20, done);
+            b.emit(sub_imm(X20, X20, 8));
+            b.emit(add_reg(X9, X19, X20));
+            b.emit(ldr_uoff(Width::B32, X0, X9, 0));
+            b.emit(cmp_reg(X0, X21));
+            b.b_cond(Cond::Lo, next);
+            b.emit(cmp_reg(X0, X22));
+            b.b_cond(Cond::Hi, next);
+            b.emit(movz(X9, 1, 0));
+            b.emit(str_uoff(Width::B64, X9, SP, 0)); // FD_CLOEXEC
+            b.emit(movz(X1, 2, 0)); // F_SETFD
+            b.call_import(IMP_FCNTL);
+            b.b(next);
+            // X20 is the answer: 0, or the error of the list.
+            b.bind(done);
+            b.emit(mov_reg(X0, X19));
+            b.emit(ldr_uoff(Width::B64, X1, SP, 1));
+            b.call_import(IMP_MUNMAP);
+            b.emit(mov_reg(X0, X20));
+            b.b(end);
+            b.bind(failed);
+            b.emit(movn(X0, 0, 0));
+            check_posix_error(&mut b);
+            b.bind(end);
+            b.emit(add_imm(SP, SP, 16));
+            leave(&mut b);
+            b.bind(refused);
+            answer_enosys(&mut b);
+            b.bind(invalid);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::Getrandom => {
+            let no_clamp = b.new_label();
+            let on_err = b.new_label();
+            let done = b.new_label();
+            let refused = b.new_label();
+            // GRND_NONBLOCK is 1, GRND_RANDOM 2 and GRND_INSECURE 4, and Linux refuses the last two together. So
+            // 5 is the largest that it takes. None changes what getentropy has to give.
+            b.emit(uxt(Width::B32, X2, X2));
+            b.emit(cmp_imm(X2, 5));
+            b.b_cond(Cond::Hi, refused);
+            b.emit(stp_pre(FP, LR, SP, -4));
+            b.emit(stp_off(X19, X20, SP, 2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(cmp_imm(X1, 256));
+            b.b_cond(Cond::Ls, no_clamp);
+            b.emit(movz(X1, 256, 0));
+            b.bind(no_clamp);
+            b.emit(mov_reg(X19, X1));
+            b.call_import(IMP_GETENTROPY);
+            b.emit(sxt(Width::B32, X0, X0));
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Ne, on_err);
+            b.emit(mov_reg(X0, X19));
+            b.b(done);
+            b.bind(on_err);
+            check_posix_error(&mut b);
+            b.bind(done);
+            b.emit(ldp_off(X19, X20, SP, 2));
+            b.emit(ldp_post(FP, LR, SP, 4));
+            b.emit(RET);
+            b.bind(refused);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::Pipe2 => {
+            let refused = b.new_label();
+            if name == "pipe2" {
+                // O_NONBLOCK and O_CLOEXEC. Darwin has no pipe of packets (O_DIRECT, 0x4000) and none for
+                // notifications (O_EXCL, 0x80), and a Linux without those refuses them the same way.
+                refuse_unknown_flags(&mut b, X1, 0x8_0800, refused);
+            }
+            enter(&mut b);
+            b.emit(mov_reg(X19, X0));
+            b.emit(if name == "pipe2" { mov_reg(X20, X1) } else { movz(X20, 0, 0) });
+            b.call_import(IMP_PIPE);
+            check_int_error(&mut b);
+            apply_pair_flags(&mut b);
+            leave(&mut b);
+            if name == "pipe2" {
+                b.bind(refused);
+                b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+                b.emit(RET);
+            }
+        }
+        CallKind::Socketpair => {
+            enter(&mut b);
+            b.emit(mov_reg(X19, X3));
+            b.emit(mov_reg(X20, X1));
+            b.emit(movz(X9, 0xF, 0));
+            b.emit(and_reg(X1, X1, X9));
+            b.call_import(IMP_SOCKETPAIR);
+            check_int_error(&mut b);
+            apply_pair_flags(&mut b);
+            leave(&mut b);
+        }
+        CallKind::Dup3 => {
+            let differ = b.new_label();
+            let refused = b.new_label();
+            let failed = b.new_label();
+            // Linux takes only O_CLOEXEC here, and O_NONBLOCK would be the open file's.
+            refuse_unknown_flags(&mut b, X2, 0x8_0000, refused);
+            b.emit(cmp_reg(X0, X1));
+            b.b_cond(Cond::Ne, differ);
+            b.bind(refused);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+            b.bind(differ);
+            enter(&mut b);
+            b.emit(mov_reg(X20, X2));
+            b.call_import(IMP_DUP2);
+            check_int_error(&mut b);
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Lt, failed);
+            b.emit(mov_reg(X21, X0));
+            apply_descriptor_flags(&mut b, X21, X20, false);
+            b.emit(mov_reg(X0, X21));
+            b.bind(failed);
+            leave(&mut b);
+        }
+        CallKind::Accept(has_flags) => {
+            // Darwin's new socket copies O_NONBLOCK from the one that listens, and Linux's doesn't.
+            let failed = b.new_label();
+            enter(&mut b);
+            b.emit(if has_flags { mov_reg(X20, X3) } else { movz(X20, 0, 0) });
+            emit_sockaddr_result(&mut b, IMP_ACCEPT, X1, X2);
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Lt, failed);
+            b.emit(mov_reg(X21, X0));
+            apply_descriptor_flags(&mut b, X21, X20, true);
+            b.emit(mov_reg(X0, X21));
+            b.bind(failed);
+            leave(&mut b);
+        }
+        CallKind::Fcntl(command) => {
+            // Darwin takes a variadic argument on the stack.
+            b.emit(sub_imm(SP, SP, 32));
+            b.emit(stp_off(FP, LR, SP, 2));
+            b.emit(str_uoff(Width::B64, X2, SP, 0));
+            b.emit(movz(X1, command, 0));
+            b.call_import(IMP_FCNTL);
+            check_int_error(&mut b);
+            if command == F_GETFL {
+                let failed = b.new_label();
+                b.emit(cmp_imm(X0, 0));
+                b.b_cond(Cond::Lt, failed);
+                b.emit(mov_reg(X9, X0));
+                b.emit(movz(X11, 3, 0));
+                b.emit(and_reg(X10, X9, X11)); // O_ACCMODE
+                map_flag(&mut b, 0x8, 0x400);       // O_APPEND
+                map_flag(&mut b, 0x4, 0x800);       // O_NONBLOCK
+                map_flag(&mut b, 0x40_0000, 0x1000); // O_DSYNC
+                map_flag(&mut b, 0x80, 0x10_1000);  // O_SYNC
+                b.emit(mov_reg(X0, X10));
+                b.bind(failed);
+            }
+            b.emit(ldp_off(FP, LR, SP, 2));
+            b.emit(add_imm(SP, SP, 32));
+            b.emit(RET);
+        }
+        CallKind::Ioctl(request) => {
+            b.emit(sub_imm(SP, SP, 32));
+            b.emit(stp_off(FP, LR, SP, 2));
+            b.emit(str_uoff(Width::B64, X2, SP, 0));
+            b.load_imm(X1, request);
+            b.call_import(IMP_IOCTL);
+            check_int_error(&mut b);
+            b.emit(ldp_off(FP, LR, SP, 2));
+            b.emit(add_imm(SP, SP, 32));
+            b.emit(RET);
+        }
+        CallKind::TerminalSettings => {
+            // Darwin's settings have another form and need more room than Linux's. They go to the stack, and
+            // the caller's buffer stays as it is: only the answer says whether this is a terminal.
+            b.emit(sub_imm(SP, SP, 112));
+            b.emit(stp_off(FP, LR, SP, 2));
+            b.emit(add_imm(X9, SP, 32));
+            b.emit(str_uoff(Width::B64, X9, SP, 0));
+            b.load_imm(X1, 0x4048_7413); // TIOCGETA
+            b.call_import(IMP_IOCTL);
+            check_int_error(&mut b);
+            b.emit(ldp_off(FP, LR, SP, 2));
+            b.emit(add_imm(SP, SP, 112));
+            b.emit(RET);
+        }
+        CallKind::NoFlags(slot) => {
+            // Linux's call has no flags, and Darwin's function takes them last.
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            fix_dirfd(&mut b, X0);
+            b.emit(movz(X3, 0, 0));
+            b.call_import(slot);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Link => {
+            // Darwin's `link` follows a symbolic link in the first path, and Linux's links the symbolic link itself.
+            // Darwin's `linkat` does that too, without AT_SYMLINK_FOLLOW.
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(mov_reg(X3, X1));
+            b.emit(mov_reg(X1, X0));
+            b.emit(movn(X0, 1, 0)); // -2 = Darwin AT_FDCWD
+            b.emit(movn(X2, 1, 0)); // -2 = Darwin AT_FDCWD
+            b.emit(movz(X4, 0, 0));
+            b.call_import(IMP_LINKAT);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Linkat => {
+            // AT_SYMLINK_FOLLOW is 0x400 on Linux and 0x40 on Darwin. Darwin has no AT_EMPTY_PATH (0x1000), and
+            // an empty name answers ENOENT with it too.
+            let refused = b.new_label();
+            refuse_unknown_flags(&mut b, X4, 0x1400, refused);
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            fix_dirfd(&mut b, X0);
+            fix_dirfd(&mut b, X2);
+            b.emit(lsr_imm(X4, X4, 10));
+            b.emit(movz(X9, 1, 0));
+            b.emit(and_reg(X4, X4, X9));
+            b.emit(lsl_imm(X4, X4, 6));
+            b.call_import(IMP_LINKAT);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+            b.bind(refused);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::Renameat2 => {
+            let has_flags = b.new_label();
+            let refused = b.new_label();
+            let done = b.new_label();
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            fix_dirfd(&mut b, X0);
+            fix_dirfd(&mut b, X2);
+            b.emit(uxt(Width::B32, X4, X4));
+            b.cbnz(X4, has_flags);
+            b.call_import(IMP_RENAMEAT);
+            check_int_error(&mut b);
+            b.b(done);
+            // RENAME_NOREPLACE is 1 on Linux and 4 (RENAME_EXCL) on Darwin, and to exchange is 2 on both.
+            b.bind(has_flags);
+            b.emit(cmp_imm(X4, 2));
+            b.b_cond(Cond::Hi, refused);
+            b.emit(movz(X9, 4, 0));
+            b.emit(csel(X4, X4, X9, Cond::Eq));
+            b.call_import(IMP_RENAMEATX_NP);
+            check_int_error(&mut b);
+            b.b(done);
+            b.bind(refused);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.bind(done);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Utimensat => {
+            let no_times = b.new_label();
+            let one_stands = b.new_label();
+            let copy_done = b.new_label();
+            let the_working_directory = b.new_label();
+            let by_path = b.new_label();
+            let null_path = b.new_label();
+            let on_descriptor = b.new_label();
+            let nothing = b.new_label();
+            let no_such_file = b.new_label();
+            let refused = b.new_label();
+            let done = b.new_label();
+            let leave = b.new_label();
+            // 64 bytes: two timespecs copied at 0 and 16, the saved pair at 32, and the two bytes
+            // of the name `.` at 48, for the one shape that has to be given a name it did not come
+            // with. See `the_working_directory` below.
+            b.emit(sub_imm(SP, SP, 64));
+            b.emit(stp_off(FP, LR, SP, 4));
+            b.cbz(X2, no_times);
+            // Two UTIME_OMITs answer 0 before anything else is read: not the flags, not the
+            // descriptor, not the path. `fs/utimes.c` short circuits in the call itself.
+            b.emit(ldr_uoff(Width::B64, X9, X2, 1));
+            b.emit(ldr_uoff(Width::B64, X10, X2, 3));
+            b.load_imm(X11, 0x3FFF_FFFE);
+            b.emit(cmp_reg(X9, X11));
+            b.b_cond(Cond::Ne, one_stands);
+            b.emit(cmp_reg(X10, X11));
+            b.b_cond(Cond::Eq, nothing);
+            b.bind(one_stands);
+            refuse_wide_nsec(&mut b, 1, refused);
+            refuse_wide_nsec(&mut b, 3, refused);
+            b.bind(no_times);
+            // Linux refuses every flag but AT_SYMLINK_NOFOLLOW and AT_EMPTY_PATH, and does so
+            // before it resolves the path, so an unknown bit answers EINVAL and not ENOENT.
+            b.emit(uxt(Width::B32, X3, X3));
+            b.load_imm(X9, 0xFFFF_EEFF); // every bit but 0x100 and 0x1000
+            b.emit(and_reg(X9, X3, X9));
+            b.cbnz(X9, refused);
+            b.cbz(X2, copy_done);
+            copy_file_time(&mut b, 0);
+            copy_file_time(&mut b, 2);
+            b.emit(mov_sp(X2, SP));
+            b.bind(copy_done);
+            // The descriptor form is the one Linux takes for a null pathname with a descriptor
+            // that is not AT_FDCWD. It is not AT_EMPTY_PATH that selects it: beside a pathname
+            // that flag only permits an empty one, and the path is still what gets stamped.
+            // Two shapes reach the descriptor's own file, and the flag alone decides neither.
+            // A pathname with nothing in it, beside AT_EMPTY_PATH: `path_init` starts the walk
+            // at the descriptor's file and `link_path_walk` returns there at once, the ENOTDIR
+            // guard being conditioned on the name not being empty. And a null pathname with a
+            // descriptor that is not AT_FDCWD, which is the form `do_utimes_fd` serves.
+            b.cbz(X1, null_path);
+            b.emit(ldr_uoff(Width::B8, X9, X1, 0));
+            b.cbnz(X9, by_path); // a pathname with something in it is resolved, flag or no flag
+            b.emit(lsr_imm(X9, X3, 12));
+            b.emit(movz(X10, 1, 0));
+            b.emit(and_reg(X9, X9, X10));
+            // An empty pathname with no AT_EMPTY_PATH beside it: ENOENT, and before the
+            // descriptor is read. Linux raises it in `do_getname`, which runs before the
+            // descriptor is looked at at all, so a closed one answers ENOENT and not EBADF.
+            // Darwin has no such answer to give: `nameiat` reads the descriptor first and
+            // says ENOTDIR for a file, EBADF for a closed one, so the number is made here.
+            b.cbz(X9, no_such_file);
+            leave_if_at_fdcwd(&mut b, the_working_directory);
+            b.b(on_descriptor);
+            b.bind(null_path);
+            leave_if_at_fdcwd(&mut b, by_path); // AT_FDCWD with a null name: the path form faults
+            b.cbnz(X3, refused); // that form refuses every flag, before it reads the descriptor
+            b.bind(on_descriptor);
+            b.emit(mov_reg(X1, X2));
+            b.call_import(IMP_FUTIMENS);
+            b.b(done);
+            // An empty name with AT_EMPTY_PATH beside AT_FDCWD is the working directory, and Darwin
+            // has no way to say that: its `namei` refuses an empty name outright. The name `.` is
+            // how the directory is spelled instead, which is what this tree's Windows port already
+            // does for the same call (`library/std/src/os/windows/files/control.rt`). It is not a
+            // perfect stand-in: `.` is resolved, so it wants the search bit on the directory, while
+            // Linux's empty-name form walks no component and wants nothing. Measured on macOS 26.2,
+            // a directory at mode 0400, 0200 or 0000 answers EACCES here where Linux answers 0.
+            b.bind(the_working_directory);
+            b.emit(movz(X9, 0x2E, 0)); // '.', and the byte above it is already zero
+            b.emit(str_uoff(Width::B16, X9, SP, 24)); // scaled by two: byte 48
+            b.emit(add_imm(X1, SP, 48));
+            b.bind(by_path);
+            fix_dirfd(&mut b, X0);
+            // AT_SYMLINK_NOFOLLOW is 0x100 on Linux and 0x20 on Darwin.
+            b.emit(lsr_imm(X3, X3, 8));
+            b.emit(movz(X9, 1, 0));
+            b.emit(and_reg(X3, X3, X9));
+            b.emit(lsl_imm(X3, X3, 5));
+            b.call_import(IMP_UTIMENSAT);
+            b.bind(done);
+            check_int_error(&mut b);
+            b.b(leave);
+            b.bind(nothing);
+            b.emit(movz(X0, 0, 0));
+            b.b(leave);
+            b.bind(no_such_file);
+            b.emit(movn(X0, 1, 0)); // -2 (-ENOENT)
+            b.b(leave);
+            b.bind(refused);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.bind(leave);
+            b.emit(ldp_off(FP, LR, SP, 4));
+            b.emit(add_imm(SP, SP, 64));
+            b.emit(RET);
+        }
+        CallKind::Settimeofday => {
+            // Darwin reads the microseconds from the low four bytes of Linux's eight, so the value
+            // passes as it is. Three ranges do not. Darwin never refuses a microsecond count of a
+            // million, it has no upper bound on the seconds where Linux refuses from 8277292036 on,
+            // and it does not hold `tz_minuteswest` to -900..900 as Linux does; the kernel
+            // normalises what it is given instead, so a privileged program would set a time or a
+            // zone that Linux refuses outright. Measured unprivileged, before these guards: this
+            // port answered EPERM for all three, Darwin having taken the range and then refused on
+            // the privilege. Linux answers EINVAL for the two number ranges, which it checks before
+            // it looks at the privilege. The zone it checks after, in `do_sys_settimeofday64`, so
+            // an unprivileged caller gets EPERM there where this answers EINVAL. That cannot be
+            // helped without knowing the privilege, and it errs on the safe side: the call is
+            // refused either way, and a run that passes the privilege check reaches Linux's own
+            // range check. A null timeval or timezone is left to the call, which both accept.
+            let wide = b.new_label();
+            refuse_wide_fraction(&mut b, X0, 1, 1_000_000, wide);
+            refuse_wide_fraction(&mut b, X0, 0, 8_277_292_036, wide);
+            refuse_wide_zone(&mut b, X1, wide);
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.call_import(IMP_SETTIMEOFDAY);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+            b.bind(wide);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::DirectLong(slot) => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.call_import(slot);
+            check_posix_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::ClockSet => {
+            // Only REALTIME can be set, on Darwin and on Linux, and Darwin numbers it 0 as Linux
+            // does, so clock 0 goes through untranslated and every other number is refused outright.
+            // The table of `clock_gettime` must not stand in for that refusal: it sends Linux's
+            // REALTIME_COARSE (5) to Darwin's REALTIME, which *is* settable, where Linux has no way
+            // to set clock 5. Linux's alarm and TAI clocks (8 and 11) carry no `clock_set` either,
+            // so refusing them matches it. The clock is judged before the pointer, the way Linux
+            // judges it, or `clock_settime(5, NULL)` would answer EFAULT where Linux answers EINVAL.
+            let fault = b.new_label();
+            let wide = b.new_label();
+            b.cbnz(X0, wide);
+            // Libc reads the timespec before it looks at the privilege, so a null one faults inside
+            // it where Linux answers EFAULT. Measured on macOS 26.2: it ends the program by signal 11.
+            b.cbz(X1, fault);
+            // Libc divides the nanoseconds by a thousand without looking at them, so a count of a
+            // billion reaches `settimeofday` as a million microseconds, which the kernel carries
+            // into the seconds; and xnu has no upper bound on the seconds, where Linux refuses from
+            // 8277292036 on. Measured unprivileged: this port answered EPERM where Linux, which
+            // checks both ranges before the privilege, answers EINVAL.
+            refuse_wide_fraction(&mut b, X1, 1, 1_000_000_000, wide);
+            refuse_wide_fraction(&mut b, X1, 0, 8_277_292_036, wide);
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.call_import(IMP_CLOCK_SETTIME);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+            b.bind(fault);
+            b.emit(movn(X0, 13, 0)); // -14 (-EFAULT)
+            b.emit(RET);
+            b.bind(wide);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::Gettimeofday => {
+            // Darwin's timeval is a time_t and a four-byte tv_usec followed by four bytes that
+            // libc's usual path does not write; Linux's tv_usec is the eight bytes at 8. Reading
+            // four back and writing eight widens the field and clears those four, whichever path
+            // libc took. Linux accepts a null tv, and gives the caller's buffer nothing on failure.
+            let done = b.new_label();
+            b.emit(sub_imm(SP, SP, 32));
+            b.emit(stp_off(FP, LR, SP, 2));
+            b.emit(str_uoff(Width::B64, X0, SP, 0)); // tv, which the call is about to overwrite
+            b.call_import(IMP_GETTIMEOFDAY);
+            check_int_error(&mut b);
+            b.cbnz(X0, done);
+            b.emit(ldr_uoff(Width::B64, X9, SP, 0));
+            b.cbz(X9, done);
+            b.emit(ldr_uoff(Width::B32, X10, X9, 2));
+            b.emit(str_uoff(Width::B64, X10, X9, 1));
+            b.bind(done);
+            b.emit(ldp_off(FP, LR, SP, 2));
+            b.emit(add_imm(SP, SP, 32));
+            b.emit(RET);
+        }
+        CallKind::Utimes => {
+            let wide = b.new_label();
+            refuse_wide_fraction(&mut b, X1, 1, 1_000_000, wide);
+            refuse_wide_fraction(&mut b, X1, 3, 1_000_000, wide);
+            // Darwin has `utimes`, but it reads its own narrower timeval, so the times would have
+            // to be narrowed into a second shape. They become timespecs instead and go through
+            // `utimensat`, the route `futimesat` has to take anyway, for one conversion rather
+            // than two. A null `times` means "now" to both calls.
+            let no_times = b.new_label();
+            b.emit(sub_imm(SP, SP, 48));
+            b.emit(stp_off(FP, LR, SP, 4));
+            b.emit(mov_reg(X12, X1)); // the times, kept clear of the argument registers
+            b.emit(mov_reg(X1, X0));  // the path, which `utimensat` takes second
+            b.emit(movn(X0, 1, 0));   // -2 = Darwin AT_FDCWD
+            b.emit(movz(X2, 0, 0));
+            b.emit(movz(X3, 0, 0)); // no flags: `utimes` follows the link
+            b.cbz(X12, no_times);
+            copy_timeval_pair(&mut b, X12);
+            b.emit(mov_sp(X2, SP));
+            b.bind(no_times);
+            b.call_import(IMP_UTIMENSAT);
+            check_int_error(&mut b);
+            b.emit(ldp_off(FP, LR, SP, 4));
+            b.emit(add_imm(SP, SP, 48));
+            b.emit(RET);
+            b.bind(wide);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::Futimesat => {
+            let wide = b.new_label();
+            refuse_wide_fraction(&mut b, X2, 1, 1_000_000, wide);
+            refuse_wide_fraction(&mut b, X2, 3, 1_000_000, wide);
+            // Darwin has no `futimesat` at all: libSystem exports no such symbol and the SDK
+            // declares none. The same route as `utimes`, with the descriptor renumbered.
+            let no_times = b.new_label();
+            b.emit(sub_imm(SP, SP, 48));
+            b.emit(stp_off(FP, LR, SP, 4));
+            b.emit(mov_reg(X12, X2));
+            b.emit(movz(X2, 0, 0));
+            b.emit(movz(X3, 0, 0));
+            fix_dirfd(&mut b, X0);
+            b.cbz(X12, no_times);
+            copy_timeval_pair(&mut b, X12);
+            b.emit(mov_sp(X2, SP));
+            b.bind(no_times);
+            b.call_import(IMP_UTIMENSAT);
+            check_int_error(&mut b);
+            b.emit(ldp_off(FP, LR, SP, 4));
+            b.emit(add_imm(SP, SP, 48));
+            b.emit(RET);
+            b.bind(wide);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.emit(RET);
+        }
+        CallKind::Vectored2(positioned, plain) => {
+            // With an offset of -1, Linux uses the file's own position. Darwin has none of the flags.
+            let refused = b.new_label();
+            let at_position = b.new_label();
+            let empty = b.new_label();
+            let done = b.new_label();
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(uxt(Width::B32, X5, X5));
+            b.cbnz(X5, refused);
+            b.emit(uxt(Width::B32, X2, X2));
+            b.cbz(X2, empty);
+            cap_buffers(&mut b, X1, X2);
+            b.emit(cmn_imm(X3, 1));
+            b.b_cond(Cond::Eq, at_position);
+            b.call_import(positioned);
+            check_posix_error(&mut b);
+            b.b(done);
+            b.bind(at_position);
+            if plain == IMP_READV {
+                read_closing(&mut b, true);
+            } else {
+                b.call_import(plain);
+                check_posix_error(&mut b);
+            }
+            b.b(done);
+            b.bind(empty);
+            b.emit(movz(X0, 0, 0));
+            b.b(done);
+            b.bind(refused);
+            b.emit(movn(X0, 94, 0)); // -95 (-EOPNOTSUPP)
+            b.bind(done);
+            b.emit(mov_sp(SP, FP));
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Sendmsg => {
+            // The two headers agree up to the control message's size, which is a u64 on Linux and a u32 on
+            // Darwin, with the flags after it. A control message itself has another form, so none is sent.
+            let refused = b.new_label();
+            let done = b.new_label();
+            b.emit(sub_imm(SP, SP, 208));
+            b.emit(stp_off(FP, LR, SP, 24));
+            b.emit(add_imm(FP, SP, 192));
+            b.emit(ldr_uoff(Width::B64, X9, X1, 5));
+            b.cbnz(X9, refused);
+            map_message_flags(&mut b, X2);
+            b.emit(ldp_off(X5, X6, X1, 2)); // the list of buffers
+            for word in [4u32, 5] {
+                b.emit(str_uoff(Width::B64, XZR, SP, word.wrapping_add(16)));
+            }
+            b.emit(ldr_uoff(Width::B32, X4, X1, 2)); // the address's length
+            b.emit(ldr_uoff(Width::B64, X3, X1, 0)); // the address
+            map_sockaddr(&mut b, X3, X4);
+            b.emit(stp_off(X3, X4, SP, 16));
+            b.emit(add_imm(X1, SP, 128));
+            cap_buffers(&mut b, X5, X6);
+            b.emit(stp_off(X5, X6, X1, 2));
+            b.call_import(IMP_SENDMSG);
+            check_posix_error(&mut b);
+            b.b(done);
+            b.bind(refused);
+            b.emit(movn(X0, 94, 0)); // -95 (-EOPNOTSUPP)
+            b.bind(done);
+            b.emit(sub_imm(SP, FP, 192));
+            b.emit(ldp_off(FP, LR, SP, 24));
+            b.emit(add_imm(SP, SP, 208));
+            b.emit(RET);
+        }
+        CallKind::Recvmsg => {
+            let refused = b.new_label();
+            let done = b.new_label();
+            enter(&mut b);
+            b.emit(mov_reg(X19, X1));
+            b.emit(ldr_uoff(Width::B64, X9, X1, 5));
+            b.cbnz(X9, refused);
+            b.emit(ldr_uoff(Width::B32, X20, X1, 2)); // the room for an address
+            map_message_flags(&mut b, X2);
+            // The header has another list only during the call, since Linux leaves the program's there.
+            b.emit(ldp_off(X21, X22, X19, 2));
+            b.emit(mov_reg(X3, X21));
+            b.emit(mov_reg(X4, X22));
+            cap_buffers(&mut b, X3, X4);
+            b.emit(stp_off(X3, X4, X19, 2));
+            receive_closing(&mut b);
+            b.emit(stp_off(X21, X22, X19, 2));
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Lt, done);
+
+            b.emit(ldr_uoff(Width::B32, X9, X19, 11)); // Darwin's flags
+            // A control message came, and the program gets none, which Linux says with MSG_CTRUNC.
+            let whole = b.new_label();
+            b.emit(ldr_uoff(Width::B32, X10, X19, 10));
+            b.cbz(X10, whole);
+            b.emit(movz(X11, 0x20, 0)); // Darwin's MSG_CTRUNC
+            b.emit(orr_reg(X9, X9, X11));
+            b.bind(whole);
+            b.emit(str_uoff(Width::B32, XZR, X19, 10)); // no control message's size
+            b.emit(movz(X11, 1, 0));
+            b.emit(and_reg(X10, X9, X11)); // MSG_OOB
+            map_flag(&mut b, 0x8, 0x80);  // MSG_EOR
+            map_flag(&mut b, 0x10, 0x20); // MSG_TRUNC
+            map_flag(&mut b, 0x20, 0x8);  // MSG_CTRUNC
+            b.emit(str_uoff(Width::B32, X10, X19, 12)); // Linux's place for them
+            b.emit(str_uoff(Width::B32, XZR, X19, 11));
+
+            b.emit(ldr_uoff(Width::B64, X10, X19, 0));
+            b.emit(ldr_uoff(Width::B32, X11, X19, 2));
+            b.cbz(X10, done);
+            map_family(&mut b, X10, X20, X11);
+            shorten_unnamed(&mut b, X10, X20, X11, 0);
+            b.emit(str_uoff(Width::B32, X11, X19, 2));
+            b.b(done);
+            b.bind(refused);
+            b.emit(movn(X0, 94, 0)); // -95 (-EOPNOTSUPP)
+            b.bind(done);
+            b.emit(mov_sp(SP, FP));
+            leave(&mut b);
+        }
+        CallKind::Getsockopt(level, optname, form) => {
+            enter(&mut b);
+            b.emit(mov_reg(X19, X3));
+            b.emit(movz(X1, level, 0));
+            b.emit(movz(X2, optname, 0));
+            b.call_import(IMP_GETSOCKOPT);
+            check_int_error(&mut b);
+            let done = b.new_label();
+            b.cbnz(X0, done);
+            match form {
+                Form::Same => {}
+                // Darwin gives the option's own bit, and Linux gives 1.
+                Form::Truth => {
+                    b.emit(ldr_uoff(Width::B32, X9, X19, 0));
+                    b.emit(cmp_imm(X9, 0));
+                    b.emit(cset(X9, Cond::Ne));
+                    b.emit(str_uoff(Width::B32, X9, X19, 0));
+                }
+                Form::Errno => {
+                    b.emit(ldr_uoff(Width::B32, X0, X19, 0));
+                    map_errno(&mut b);
+                    b.emit(str_uoff(Width::B32, X0, X19, 0));
+                    b.emit(movz(X0, 0, 0));
+                }
+            }
+            b.bind(done);
+            leave(&mut b);
+        }
+        CallKind::Getcwd => {
+            let on_null = b.new_label();
+            let scan = b.new_label();
+            let scan_done = b.new_label();
+            let done = b.new_label();
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.call_import(IMP_GETCWD);
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Eq, on_null);
+            b.emit(mov_reg(X9, X0));
+            b.bind(scan);
+            b.emit(ldr_uoff(Width::B8, X10, X9, 0));
+            b.emit(cmp_imm(X10, 0));
+            b.b_cond(Cond::Eq, scan_done);
+            b.emit(add_imm(X9, X9, 1));
+            b.b(scan);
+            b.bind(scan_done);
+            b.emit(sub_reg(X0, X9, X0));
+            b.emit(add_imm(X0, X0, 1));
+            b.b(done);
+            b.bind(on_null);
+            b.emit(movn(X0, 0, 0));
+            check_posix_error(&mut b);
+            b.bind(done);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Socket => {
+            // Translate Linux AF_INET6 (10) -> Darwin AF_INET6 (30), strip Linux
+            // SOCK_NONBLOCK/SOCK_CLOEXEC flags before `_socket`, enable SO_NOSIGPIPE
+            // on Darwin TCP sockets, and apply O_NONBLOCK / FD_CLOEXEC via `_fcntl`.
+            let not_v6 = b.new_label();
+            let on_err = b.new_label();
+            let skip_nosigpipe = b.new_label();
+            let check_nb = b.new_label();
+            let check_cloexec = b.new_label();
+            let ret_fd = b.new_label();
+            let done = b.new_label();
+
+            b.emit(sub_imm(SP, SP, 64));
+            b.emit(stp_off(FP, LR, SP, 2));
+            b.emit(stp_off(X19, X20, SP, 4));
+            b.emit(stp_off(X21, X22, SP, 6));
+
+            // AF_INET6: Linux 10 -> Darwin 30
+            b.emit(cmp_imm(X0, 10));
+            b.b_cond(Cond::Ne, not_v6);
+            b.emit(movz(X0, 30, 0));
+            b.bind(not_v6);
+
+            b.emit(mov_reg(X19, X0)); // translated domain
+            b.emit(mov_reg(X20, X1)); // original type + Linux flags
+            b.emit(movz(X9, 0xff, 0));
+            b.emit(and_reg(X1, X1, X9));
+            b.call_import(IMP_SOCKET);
+            b.emit(sxt(Width::B32, X0, X0));
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Lt, on_err);
+            b.emit(mov_reg(X21, X0)); // fd
+
+            // Apply SO_NOSIGPIPE (0x1022) on AF_INET (2) / AF_INET6 (30) SOCK_STREAM (1).
+            b.emit(movz(X9, 0xff, 0));
+            b.emit(and_reg(X9, X20, X9));
+            b.emit(cmp_imm(X9, 1));
+            b.b_cond(Cond::Ne, check_nb);
+            b.emit(cmp_imm(X19, 2));
+            b.b_cond(Cond::Eq, skip_nosigpipe);
+            b.emit(cmp_imm(X19, 30));
+            b.b_cond(Cond::Ne, check_nb);
+            b.bind(skip_nosigpipe);
+            b.emit(movz(X9, 1, 0));
+            b.emit(str_uoff(Width::B32, X9, SP, 0));
+            b.emit(mov_reg(X0, X21));
+            b.emit(movz(X1, 0xffff, 0)); // Darwin SOL_SOCKET
+            b.emit(movz(X2, 0x1022, 0)); // Darwin SO_NOSIGPIPE
+            b.emit(mov_sp(X3, SP));
+            b.emit(movz(X4, 4, 0));
+            b.call_import(IMP_SETSOCKOPT);
+
+            // Apply O_NONBLOCK (Darwin 4) if Linux SOCK_NONBLOCK (0x800) was requested.
+            b.bind(check_nb);
+            b.emit(movz(X9, 0x800, 0));
+            b.emit(and_reg(X9, X20, X9));
+            b.cbz(X9, check_cloexec);
+            b.emit(movz(X10, 4, 0)); // Darwin O_NONBLOCK
+            b.emit(str_uoff(Width::B64, X10, SP, 0)); // Apple Silicon variadic arg
+            b.emit(mov_reg(X0, X21));
+            b.emit(movz(X1, 4, 0)); // F_SETFL
+            b.call_import(IMP_FCNTL);
+
+            // Apply FD_CLOEXEC (1) if Linux SOCK_CLOEXEC (0x80000) was requested.
+            b.bind(check_cloexec);
+            b.emit(movz(X9, 0x0008, 1)); // 0x80000
+            b.emit(and_reg(X9, X20, X9));
+            b.cbz(X9, ret_fd);
+            b.emit(movz(X10, 1, 0)); // FD_CLOEXEC
+            b.emit(str_uoff(Width::B64, X10, SP, 0)); // Apple Silicon variadic arg
+            b.emit(mov_reg(X0, X21));
+            b.emit(movz(X1, 2, 0)); // F_SETFD
+            b.call_import(IMP_FCNTL);
+
+            b.bind(ret_fd);
+            b.emit(mov_reg(X0, X21));
+            b.b(done);
+
+            b.bind(on_err);
+            check_posix_error(&mut b);
+
+            b.bind(done);
+            b.emit(ldp_off(X21, X22, SP, 6));
+            b.emit(ldp_off(X19, X20, SP, 4));
+            b.emit(ldp_off(FP, LR, SP, 2));
+            b.emit(add_imm(SP, SP, 64));
+            b.emit(RET);
+        }
+        CallKind::SockaddrCall(imp, addr, len) => {
+            b.emit(sub_imm(SP, SP, 160));
+            b.emit(stp_off(FP, LR, SP, 16));
+            if imp == IMP_SENDTO {
+                cap_count(&mut b, X2);
+                map_message_flags(&mut b, X3);
+            }
+            map_sockaddr(&mut b, addr, len);
+            b.call_import(imp);
+            // `sendto` gives a `ssize_t`; `bind` and `connect` give an `int`.
+            if imp == IMP_SENDTO {
+                check_posix_error(&mut b);
+            } else {
+                check_int_error(&mut b);
+            }
+            b.emit(ldp_off(FP, LR, SP, 16));
+            b.emit(add_imm(SP, SP, 160));
+            b.emit(RET);
+        }
+        CallKind::SockaddrResult(imp, addr, len) => {
+            if imp == IMP_RECVFROM {
+                cap_count(&mut b, X2);
+                map_message_flags(&mut b, X3);
+            }
+            emit_sockaddr_result(&mut b, imp, addr, len);
+            b.emit(RET);
+        }
+        CallKind::RecvfromNoAddress => {
+            // Darwin reads a length even where there is no address.
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            cap_count(&mut b, X2);
+            map_message_flags(&mut b, X3);
+            b.emit(movz(X4, 0, 0));
+            b.emit(movz(X5, 0, 0));
+            receive_from_closing(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Setsockopt(level, optname) => {
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.emit(movz(X1, level, 0));
+            b.emit(movz(X2, optname, 0));
+            b.call_import(IMP_SETSOCKOPT);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+        }
+        CallKind::Flush => emit_flush(&mut b),
+        CallKind::RecordLock(command, of_file) => emit_record_lock(&mut b, command, of_file),
+        CallKind::Enosys => {
+            answer_enosys(&mut b);
+        }
+    }
+    b.resolve_labels();
+    b
+}
+
+/// Linux's `fsync` returns when the disk has the data for good. Darwin's leaves it in the disk's cache, and `F_FULLFSYNC`
+/// asks the disk to write that too. `fsync` goes first, since it refuses a closed descriptor, a pipe and a socket with
+/// Linux's numbers, which `F_FULLFSYNC` doesn't. Before macOS 26.4 a pipe and a socket got ENOTSUP from it.
+#[partial]
+fn emit_flush(b: &mut CodeBuf) {
+    let is_flushed = b.new_label();
+    let is_refused = b.new_label();
+    let done = b.new_label();
+    // The variadic argument at SP, which this command doesn't read, the descriptor at 8 and the frame at 16.
+    b.emit(sub_imm(SP, SP, 32));
+    b.emit(stp_off(FP, LR, SP, 2));
+    b.emit(str_uoff(Width::B64, X0, SP, 1));
+    b.call_import(IMP_FSYNC);
+    check_int_error(b);
+    b.emit(cmn_imm(X0, 95)); // EOPNOTSUPP, as Linux numbers it
+    b.b_cond(Cond::Eq, is_refused);
+    b.cbnz(X0, done);
+
+    b.emit(ldr_uoff(Width::B64, X0, SP, 1));
+    b.emit(movz(X1, F_FULLFSYNC, 0));
+    b.emit(str_uoff(Width::B64, XZR, SP, 0));
+    b.call_import(IMP_FCNTL);
+    b.emit(sxt(Width::B32, X0, X0));
+    b.emit(cmn_imm(X0, 1));
+    b.b_cond(Cond::Ne, is_flushed);
+    b.call_import(IMP_ERROR);
+    b.emit(ldr_uoff(Width::B32, X9, X0, 0));
+    // ENOTTY, ENOTSUP and EOPNOTSUPP: a file system without the command, such as a network's. `fsync` did all it can.
+    for number in [25, 45, 102] {
+        b.emit(cmp_imm(X9, number));
+        b.b_cond(Cond::Eq, is_flushed);
+    }
+    b.emit(cmp_imm(X9, 19)); // ENODEV
+    b.b_cond(Cond::Eq, is_refused);
+    b.emit(movn(X0, 0, 0));
+    check_posix_error(b);
+    b.b(done);
+
+    b.bind(is_refused);
+    b.emit(movn(X0, 21, 0)); // -22 (-EINVAL), Linux's answer for a pipe, a socket and `/dev/null`
+    b.b(done);
+    b.bind(is_flushed);
+    b.emit(movz(X0, 0, 0));
+    b.bind(done);
+    b.emit(ldp_off(FP, LR, SP, 2));
+    b.emit(add_imm(SP, SP, 32));
+    b.emit(RET);
+}
+
+/// `fcntl` with a `struct flock`. Linux's has the kind (16 bits), whence (16), start at 8, length at 16 and process at
+/// 24. Darwin's has start, length, process at 16, kind at 20 and whence at 22. Linux numbers the kinds read 0, write 1
+/// and unlock 2, and Darwin 1, 3 and 2.
+///
+/// Linux looks at the descriptor first, then at the pointer and then at the struct. Darwin does too, so what only Linux
+/// refuses goes there as the kind 0, which Darwin has not, and a null pointer as it is.
+#[partial]
+fn emit_record_lock(b: &mut CodeBuf, command: u32, of_file: bool) {
+    let asks = command == F_GETLK || command == F_OFD_GETLK;
+    let call = b.new_label();
+    let done = b.new_label();
+    // The variadic argument at SP, the frame at 16, Darwin's struct at 32 and the caller's pointer at 56.
+    b.emit(sub_imm(SP, SP, 64));
+    b.emit(stp_off(FP, LR, SP, 2));
+    b.emit(str_uoff(Width::B64, X2, SP, 7));
+    b.emit(str_uoff(Width::B64, X2, SP, 0));
+    b.cbz(X2, call);
+
+    b.emit(ldr_uoff(Width::B16, X9, X2, 0));
+    b.emit(ldr_uoff(Width::B32, X12, X2, 6));
+    b.emit(movz(X10, 0x2D, 0)); // two bits for each kind: 1, 3, 2
+    translate_lock_kind(b);
+    // Asked with an unlock, `F_GETLK` is refused by Linux, and `F_OFD_GETLK` gives the file's own locks. Darwin gives
+    // those of others for both, so both are refused.
+    b.emit(cmp_imm(X9, if asks { 1 } else { 2 }));
+    b.emit(csel(X10, X10, XZR, Cond::Ls));
+    // Darwin doesn't look at whence if the file has no lock.
+    b.emit(ldr_uoff(Width::B16, X9, X2, 1));
+    b.emit(str_uoff(Width::B16, X9, SP, 27));
+    b.emit(cmp_imm(X9, 2));
+    b.emit(csel(X10, X10, XZR, Cond::Ls));
+    if of_file {
+        // Linux refuses a process number here, and Darwin doesn't look at it.
+        b.emit(cmp_imm(X12, 0));
+        b.emit(csel(X10, X10, XZR, Cond::Eq));
+    }
+    b.emit(str_uoff(Width::B16, X10, SP, 26));
+    b.emit(str_uoff(Width::B32, X12, SP, 12));
+    b.emit(ldr_uoff(Width::B64, X9, X2, 1));
+    b.emit(str_uoff(Width::B64, X9, SP, 4));
+    b.emit(ldr_uoff(Width::B64, X9, X2, 2));
+    b.emit(str_uoff(Width::B64, X9, SP, 5));
+    b.emit(add_imm(X9, SP, 32));
+    b.emit(str_uoff(Width::B64, X9, SP, 0));
+
+    b.bind(call);
+    b.emit(movz(X1, command, 0));
+    b.call_import(IMP_FCNTL);
+    check_int_error(b);
+    if asks {
+        b.cbnz(X0, done);
+        b.emit(ldr_uoff(Width::B64, X2, SP, 7));
+        b.emit(ldr_uoff(Width::B16, X9, SP, 26));
+        b.emit(movz(X10, 0x60, 0)); // and back: 0, 2, 1 for 1, 2, 3
+        translate_lock_kind(b);
+        b.emit(str_uoff(Width::B16, X10, X2, 0));
+        // If no lock is in the way, Linux writes the kind only.
+        b.emit(cmp_imm(X10, 2));
+        b.b_cond(Cond::Eq, done);
+        b.emit(ldr_uoff(Width::B16, X9, SP, 27));
+        b.emit(str_uoff(Width::B16, X9, X2, 1));
+        b.emit(ldr_uoff(Width::B64, X9, SP, 4));
+        b.emit(str_uoff(Width::B64, X9, X2, 1));
+        b.emit(ldr_uoff(Width::B64, X9, SP, 5));
+        b.emit(str_uoff(Width::B64, X9, X2, 2));
+        b.emit(ldr_uoff(Width::B32, X9, SP, 12));
+        b.emit(str_uoff(Width::B32, X9, X2, 6));
+    }
+    b.bind(done);
+    b.emit(ldp_off(FP, LR, SP, 2));
+    b.emit(add_imm(SP, SP, 64));
+    b.emit(RET);
+}
+
+/// X10 holds two bits for each kind of lock, and then those of the kind in X9. It uses X11.
+#[partial]
+fn translate_lock_kind(b: &mut CodeBuf) {
+    b.emit(lsl_imm(X11, X9, 1));
+    b.emit(lsrv(X10, X10, X11));
+    b.emit(movz(X11, 3, 0));
+    b.emit(and_reg(X10, X10, X11));
+}
+
+// ---- LC_MAIN Entrypoint (`Start`)
+
+fn emit_count_list(b: &mut CodeBuf) {
+    let empty = b.new_label();
+    let str_loop = b.new_label();
+    let byte_loop = b.new_label();
+    let byte_done = b.new_label();
+    let done = b.new_label();
+
+    b.emit(cmp_imm(X9, 0));
+    b.b_cond(Cond::Eq, empty);
+    b.bind(str_loop);
+    b.emit(ldr_uoff(Width::B64, X10, X9, 0));
+    b.emit(cmp_imm(X10, 0));
+    b.b_cond(Cond::Eq, empty);
+    b.bind(byte_loop);
+    b.emit(ldr_uoff(Width::B8, X11, X10, 0));
+    b.emit(cmp_imm(X11, 0));
+    b.b_cond(Cond::Eq, byte_done);
+    b.emit(add_imm(X10, X10, 1));
+    b.emit(add_imm(X22, X22, 1));
+    b.b(byte_loop);
+    b.bind(byte_done);
+    b.emit(add_imm(X22, X22, 1));
+    b.emit(add_imm(X9, X9, 8));
+    b.emit(add_imm(X21, X21, 8));
+    b.b(str_loop);
+    b.bind(empty);
+    b.emit(add_imm(X21, X21, 8));
+    b.bind(done);
+}
+
+fn emit_copy_list(b: &mut CodeBuf) {
+    let empty = b.new_label();
+    let str_loop = b.new_label();
+    let byte_loop = b.new_label();
+    let byte_done = b.new_label();
+
+    b.emit(cmp_imm(X9, 0));
+    b.b_cond(Cond::Eq, empty);
+    b.bind(str_loop);
+    b.emit(ldr_uoff(Width::B64, X10, X9, 0));
+    b.emit(cmp_imm(X10, 0));
+    b.b_cond(Cond::Eq, empty);
+    b.emit(str_uoff(Width::B64, X24, X23, 0));
+    b.emit(add_imm(X23, X23, 8));
+    b.bind(byte_loop);
+    b.emit(ldr_uoff(Width::B8, X11, X10, 0));
+    b.emit(cmp_imm(X11, 0));
+    b.b_cond(Cond::Eq, byte_done);
+    b.emit(str_uoff(Width::B8, X11, X24, 0));
+    b.emit(add_imm(X10, X10, 1));
+    b.emit(add_imm(X24, X24, 1));
+    b.b(byte_loop);
+    b.bind(byte_done);
+    b.emit(str_uoff(Width::B8, XZR, X24, 0));
+    b.emit(add_imm(X24, X24, 1));
+    b.emit(add_imm(X9, X9, 8));
+    b.b(str_loop);
+    b.bind(empty);
+    b.emit(str_uoff(Width::B64, XZR, X23, 0));
+    b.emit(add_imm(X23, X23, 8));
+}
+
+pub fn emit_start(main_key: ItemKey, has_callbacks: bool) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let reloc_loop = b.new_label();
+    let reloc_done = b.new_label();
+    let mmap_ok = b.new_label();
+
+    // VERY FIRST instruction: BaseReg = VA of Start, then subtract start_offset -> image base!
+    b.emit(adr(BASE_REG, 0));
+    b.load_item_offset(X9, rt_key(MARKER_START_OFF), 0);
+    b.emit(sub_reg(BASE_REG, BASE_REG, X9));
+    b.emit(mov_reg(X19, X1)); // argv
+    b.emit(mov_reg(X20, X2)); // envp
+
+    // 1. Relocate all static pointers in [PointersStart .. PointersEnd)
+    b.load_item_addr(X9, rt_key(MARKER_POINTERS_START), 0);
+    b.load_item_addr(X10, rt_key(MARKER_POINTERS_END), 0);
+    b.bind(reloc_loop);
+    b.emit(cmp_reg(X9, X10));
+    b.b_cond(Cond::Eq, reloc_done);
+    b.emit(ldr_uoff(Width::B64, X11, X9, 0));
+    b.emit(ldr_uoff(Width::B64, X12, X9, 2));
+    b.emit(add_reg(X11, X11, BASE_REG));
+    b.emit(add_reg(X12, X12, BASE_REG));
+    b.emit(str_uoff(Width::B64, X12, X11, 0));
+    b.emit(add_imm(X9, X9, 24));
+    b.b(reloc_loop);
+    b.bind(reloc_done);
+
+    // 2. Copy argv & envp into mmap'd buffer and store 6 bounds in RT_BOUNDS (static 2001)
+    b.emit(movz(X21, 0, 0));
+    b.emit(movz(X22, 0, 0));
+    b.emit(mov_reg(X9, X19));
+    emit_count_list(&mut b);
+    b.emit(mov_reg(X9, X20));
+    emit_count_list(&mut b);
+
+    b.emit(add_reg(X1, X21, X22));
+    b.emit(add_imm(X1, X1, 16));
+    b.emit(movz(X0, 0, 0));
+    b.emit(movz(X2, 3, 0));
+    b.emit(movz(X3, 0x1002, 0));
+    b.emit(movn(X4, 0, 0));
+    b.emit(movz(X5, 0, 0));
+    b.call_import(IMP_MMAP);
+    b.emit(cmn_imm(X0, 1));
+    b.b_cond(Cond::Ne, mmap_ok);
+    b.emit(brk(2));
+    b.bind(mmap_ok);
+
+    b.emit(mov_reg(X23, X0));
+    b.emit(add_reg(X24, X0, X21));
+    b.load_item_addr(X14, rt_key(RT_BOUNDS), 0);
+    b.emit(str_uoff(Width::B64, X24, X14, 0));
+    b.emit(str_uoff(Width::B64, X23, X14, 3));
+    b.emit(mov_reg(X9, X19));
+    emit_copy_list(&mut b);
+    b.emit(str_uoff(Width::B64, X24, X14, 1));
+    b.emit(str_uoff(Width::B64, X23, X14, 4));
+    b.emit(mov_reg(X9, X20));
+    emit_copy_list(&mut b);
+    b.emit(str_uoff(Width::B64, X24, X14, 2));
+    b.emit(str_uoff(Width::B64, X23, X14, 5));
+
+    // As on Linux, a write to a closed pipe is an error and doesn't end the program.
+    b.emit(movz(X0, 13, 0)); // SIGPIPE
+    b.emit(movz(X1, 1, 0)); // SIG_IGN
+    b.call_import(IMP_SIGNAL);
+
+    // 3. Init Rattle registers and call `main`
+    b.emit(movz(TLS_REG, 0, 0));
+    b.emit(movz(FP, 0, 0));
+    b.sub_const(LIMIT_REG, SP, 0x1E0_0000); // 30 MiB stack budget on main thread (32 MiB LC_MAIN stack)
+    if has_callbacks {
+        emit_create_locals_key(&mut b, false);
+    }
+    b.call_item(main_key);
+
+    // 4. Exit with main's return status in X0
+    b.call_import(IMP_EXIT);
+    b.emit(brk(0));
+    b.resolve_labels();
+    b
+}
+
+// ---- ARM64 AAPCS64 Foreign Adapter (Darwin packed stack & Linux 8-byte stack slots)
+
+#[derive(Clone, Copy)]
+enum WordSrc {
+    /// Load value of Rattle param `r_idx` directly (scalar word in X0..X5 or stack).
+    RattleWord { r_idx: usize, width: Width },
+    /// The same for an `i8` or `i16`. Darwin's callee expects its caller to have extended the sign.
+    RattleSignedWord { r_idx: usize, width: Width },
+    /// High 32 bits of an 8-byte word Rattle param (2nd f32 lane of a 2x f32 HFA).
+    RattleWordHi32 { r_idx: usize },
+    /// Dereference `[rattle_param_ptr + offset]` reading `size` bytes (1..=8, byte-safe).
+    RattleDeref { r_idx: usize, offset: u64, size: u64 },
+}
+
+#[derive(Clone, Copy)]
+enum CArgAction {
+    GprReg { dst_x: u32, src: WordSrc },
+    FpReg { dst_v: u32, is_double: bool, src: WordSrc },
+    StackWord { off: u64, size: u64, src: WordSrc },
+    StackCopy { off: u64, r_idx: usize, size: u64 },
+    CopyPtrToReg { dst_x: u32, copy_off: u64, r_idx: usize, size: u64 },
+    CopyPtrToStack { off: u64, copy_off: u64, r_idx: usize, size: u64 },
+}
+
+/// Stops short of 2^64 instead of wrapping: a type can have 2^63 - 1 bytes, so two arguments can pass it.
+fn align_up_u64(v: u64, align: u64) -> u64 {
+    let a = align.max(1);
+    let mask = a.wrapping_sub(1);
+    v.saturating_add(mask) & !mask
+}
+
+fn scalar_float_format(types: &Types<'_>, c: Concrete) -> Option<bool> {
+    match types.try_view(c) {
+        Some(View::Scalar(Ty::Float(Format::Binary32) | Ty::MaybeNan(Format::Binary32))) => Some(false),
+        Some(View::Scalar(Ty::Float(Format::Binary64) | Ty::MaybeNan(Format::Binary64))) => Some(true),
+        _ => None,
+    }
+}
+
+fn offset(n: u64) -> Result<i64, String> {
+    checked::to_i64(n).ok_or_else(|| String::from("arm64: an offset is too large"))
+}
+
+/// What C takes a value for. That is its type, but an enum with no fields is an integer to C: its tag.
+#[partial]
+fn to_c(types: &mut Types<'_>, c: Concrete) -> Concrete {
+    let tag = match types.try_view(c) {
+        Some(View::Instance(id)) => match types.declaration(id) {
+            Some(Declaration::Type(definition)) => definition.repr.tag,
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(int) = tag
+        && let Ok(whole) = handles::lay_out(types, c)
+        && let Ok(alone) = handles::lay_out(types, Concrete::scalar(Ty::Int(int)))
+        && whole.size() == alone.size()
+    {
+        return Concrete::scalar(Ty::Int(int));
+    }
+    c
+}
+
+/// Detect an AAPCS64 Homogeneous Floating-Point Aggregate (1..=4 fields all of `f32` or all of `f64`,
+/// packed without non-float fields or padding). Assumes `handles::lay_out(types, root)` has already succeeded.
+#[partial]
+fn detect_hfa(types: &mut Types<'_>, root: Concrete, total_size: u64) -> Option<(bool, u32)>
+    ensures small { IfSome result λ found. found.1 ≤ 4 }
+{
+    if total_size == 0 || total_size > 32 {
+        return None;
+    }
+    if scalar_float_format(types, root).is_some() {
+        return None;
+    }
+    let mut stack: Vec<(u64, Concrete)> = Vec::new();
+    stack.push((0, root));
+    let mut is_double_opt: Option<bool> = None;
+    let mut count: u32 = 0;
+
+    while let Some((off, ty)) = stack.pop() {
+        let sz = match handles::lay_out(types, ty) {
+            Ok(l) => l.size(),
+            Err(_) => return None,
+        };
+        if sz == 0 {
+            continue;
+        }
+        match types.try_view(ty) {
+            Some(View::Scalar(Ty::Float(Format::Binary32) | Ty::MaybeNan(Format::Binary32))) => {
+                if let Some(d) = is_double_opt {
+                    if d {
+                        return None;
+                    }
+                } else {
+                    is_double_opt = Some(false);
+                }
+                count = count.wrapping_add(1);
+                if count > 4 {
+                    return None;
+                }
+            }
+            Some(View::Scalar(Ty::Float(Format::Binary64) | Ty::MaybeNan(Format::Binary64))) => {
+                if let Some(d) = is_double_opt {
+                    if !d {
+                        return None;
+                    }
+                } else {
+                    is_double_opt = Some(true);
+                }
+                count = count.wrapping_add(1);
+                if count > 4 {
+                    return None;
+                }
+            }
+            Some(View::Scalar(_) | View::Simd(..) | View::Const(_) | View::Witness(_)) | None => {
+                return None;
+            }
+            Some(View::MaybeUninit(inner)) => {
+                stack.push((off, inner));
+            }
+            Some(View::Array(elem, len)) => {
+                if len > 4 {
+                    return None;
+                }
+                let elem_sz = match handles::lay_out(types, elem) {
+                    Ok(l) => l.size(),
+                    Err(_) => return None,
+                };
+                let mut k = len;
+                while k > 0 {
+                    k = k.wrapping_sub(1);
+                    stack.push((off.wrapping_add(k.wrapping_mul(elem_sz)), elem));
+                }
+            }
+            Some(View::Instance(_)) => {
+                let Some(shape) = types.try_shape(ty) else {
+                    return None;
+                };
+                if shape.variant_count() != 1 || shape.tag().size() != 0 {
+                    return None;
+                }
+                let Some(fc) = shape.field_count(0) else {
+                    return None;
+                };
+                let mut k = fc;
+                while k > 0 {
+                    k = k.wrapping_sub(1);
+                    let Some((foff, fty)) = shape.field(0, k) else {
+                        return None;
+                    };
+                    stack.push((off.wrapping_add(foff), fty));
+                }
+            }
+        }
+    }
+
+    let is_double = is_double_opt?;
+    let elem_sz: u64 = if is_double { 8 } else { 4 };
+    if count >= 1 && count <= 4 && total_size == (count as u64).wrapping_mul(elem_sz) {
+        Some((is_double, count))
+    } else {
+        None
+    }
+}
+
+fn rattle_param_fp_off(r_idx: usize) -> i64 {
+    if r_idx < 6 {
+        (-16i64).wrapping_sub(signed(r_idx as u64).wrapping_mul(8))
+    } else {
+        16i64.wrapping_add(signed(r_idx.wrapping_sub(6) as u64).wrapping_mul(8))
+    }
+}
+
+/// Load `size` bytes (`1..=8`) from `[base + off]` into `dst` without reading past `base + off + size`.
+/// Uses `X11` as scratch when `size` is not 1/2/4/8.
+#[partial]
+pub(crate) fn emit_load_nbytes(b: &mut CodeBuf, dst: u32, base: u32, off: u64, size: u64) {
+    if off >= MAX_FRAME {
+        b.jump_item(rt_key(RT_OVERFLOW));
+        return;
+    }
+    if size == 8 {
+        b.load_at(Width::B64, dst, base, signed(off));
+    } else if size == 4 {
+        b.load_at(Width::B32, dst, base, signed(off));
+    } else if size == 2 {
+        b.load_at(Width::B16, dst, base, signed(off));
+    } else if size == 1 {
+        b.load_at(Width::B8, dst, base, signed(off));
+    } else {
+        b.emit(movz(dst, 0, 0));
+        let mut bi: u64 = 0;
+        while bi < size && bi < 8 {
+            b.load_at(Width::B8, X11, base, (off + bi) as i64);
+            if bi > 0 {
+                b.emit(lsl_imm(X11, X11, bi.wrapping_mul(8) as u32));
+            }
+            b.emit(orr_reg(dst, dst, X11));
+            bi = bi.wrapping_add(1);
+        }
+    }
+}
+
+/// Store low `size` bytes (`1..=8`) of `src` into `[base + off]`. Uses `X11` as scratch if non-power-of-two.
+#[partial]
+pub(crate) fn emit_store_nbytes(b: &mut CodeBuf, src: u32, base: u32, off: u64, size: u64) {
+    if off >= MAX_FRAME {
+        b.jump_item(rt_key(RT_OVERFLOW));
+        return;
+    }
+    if size == 8 {
+        b.store_at(Width::B64, src, base, signed(off));
+    } else if size == 4 {
+        b.store_at(Width::B32, src, base, signed(off));
+    } else if size == 2 {
+        b.store_at(Width::B16, src, base, signed(off));
+    } else if size == 1 {
+        b.store_at(Width::B8, src, base, signed(off));
+    } else {
+        let mut bi: u64 = 0;
+        while bi < size && bi < 8 {
+            if bi == 0 {
+                b.store_at(Width::B8, src, base, signed(off));
+            } else {
+                b.emit(lsr_imm(X11, src, bi.wrapping_mul(8) as u32));
+                b.store_at(Width::B8, X11, base, (off + bi) as i64);
+            }
+            bi = bi.wrapping_add(1);
+        }
+    }
+}
+
+/// Copy `size` bytes from `[src_base]` to `[dst_base + dst_off]`. Uses `X11` as scratch.
+#[partial]
+pub(crate) fn emit_memcpy_const(b: &mut CodeBuf, dst_base: u32, dst_off: u64, src_base: u32, size: u64) {
+    // The copy lies in the adapter frame. The source and destination offsets
+    // must both fit the signed displacements accepted by load_at and store_at.
+    if dst_off >= MAX_FRAME || size >= MAX_FRAME - dst_off {
+        b.jump_item(rt_key(RT_OVERFLOW));
+        return;
+    }
+    let mut off: u64 = 0;
+    while off < size && size - off >= 8 {
+        b.load_at(Width::B64, X11, src_base, off as i64);
+        b.store_at(Width::B64, X11, dst_base, (dst_off + off) as i64);
+        off = off + 8;
+    }
+    while off < size {
+        b.load_at(Width::B8, X11, src_base, off as i64);
+        b.store_at(Width::B8, X11, dst_base, (dst_off + off) as i64);
+        off = off + 1;
+    }
+}
+
+fn emit_load_word_src(b: &mut CodeBuf, src: WordSrc, dst: u32) {
+    match src {
+        WordSrc::RattleWord { r_idx, width } => {
+            b.load_at(Width::B64, dst, FP, rattle_param_fp_off(r_idx));
+            if !matches!(width, Width::B64) {
+                b.emit(uxt(width, dst, dst));
+            }
+        }
+        WordSrc::RattleSignedWord { r_idx, width } => {
+            b.load_at(Width::B64, dst, FP, rattle_param_fp_off(r_idx));
+            b.emit(sxt(width, dst, dst));
+        }
+        WordSrc::RattleWordHi32 { r_idx } => {
+            b.load_at(Width::B64, dst, FP, rattle_param_fp_off(r_idx));
+            b.emit(lsr_imm(dst, dst, 32));
+        }
+        WordSrc::RattleDeref { r_idx, offset, size } => {
+            b.load_at(Width::B64, X9, FP, rattle_param_fp_off(r_idx));
+            emit_load_nbytes(b, dst, X9, offset, size);
+        }
+    }
+}
+
+/// All that the adapter of a C function takes of the stack: FP and LR, 64 bytes of its own, the arguments that C reads
+/// there, and the copies of large ones. None from `MAX_FRAME` on.
+pub(crate) fn foreign_adapter_frame(c_stack_frame: u64, copy_frame: u64) -> Option<u64> {
+    let whole = 80u64.saturating_add(c_stack_frame).saturating_add(copy_frame);
+    if whole < MAX_FRAME { Some(whole) } else { None }
+}
+
+/// Emit an ARM64 AAPCS64 adapter bridging Rattle's internal ABI to an `extern "C"` / `extern "Rust"`
+/// foreign function in a dynamically linked library (`libSystem`/`libantt_facade.dylib` on macOS,
+/// `libc.so.6`/`libantt_facade.so`/custom `.so` on ARM64 Linux).
+///
+/// Handles integers, pointers, `bool` (masked on return), slices, opaque Rust `Box<T>`,
+/// `f32`/`f64` in `S0..S7`/`D0..D7`, HFAs (1..=4 floats), `u128`/`i128`, `#[repr(C)]` composites
+/// (`<=16 B` in registers and `>16 B` via caller-copy pointer / `X8` indirect return), and exact
+/// stack argument alignment (`8`-byte stride on Linux AAPCS64 vs natural packing on Darwin).
+///
+/// AAPCS64 passes an argument for `...` as any other, and Linux does too. Darwin passes each on the
+/// stack, in slots of 8 bytes ("Writing ARM64 code for Apple platforms").
+#[partial]
+pub fn emit_foreign_adapter(
+    crossing: &Crossing,
+    types: &mut Types<'_>,
+    got_slot: u32,
+    is_linux: bool,
+) -> Result<CodeBuf, String> {
+    // It takes the pointer first, which C doesn't get.
+    let calls_pointer = matches!(crossing.role(), Role::CallOfPointer);
+    if calls_pointer && matches!(crossing.abi(), Abi::Win64) {
+        return Err(String::from("error: ARM64 has no `extern \"win64\"` convention, so no such pointer can be called"));
+    }
+
+    let header = crossing.header().get();
+    let mut g_args = Vec::new();
+    let mut g: u32 = 0;
+    while g < header.generics.parameter_count {
+        g_args.push(Concrete::scalar(Ty::Unit));
+        g = g.wrapping_add(1);
+    }
+    let env = handles::instantiate(types, &header.generics, &g_args)
+        .map_err(|_| String::from("arm64: foreign adapter instantiate failed"))?;
+
+    let mut actions: Vec<CArgAction> = Vec::new();
+    let mut ngrn: u32 = 0;
+    let mut nsrn: u32 = 0;
+    let mut nsaa: u64 = 0;
+    let mut copy_area_off: u64 = 0;
+
+    let mut r_idx: usize = 0;
+    for pty in header.parameters.clone() {
+        if calls_pointer && r_idx == 0 {
+            r_idx = 1;
+            continue;
+        }
+        // Only a slice's elements can depend on a generic argument, and C gets just their address and number. The
+        // generic arguments above needn't have what the bounds of such a type ask for.
+        let concrete = if crossing.is_slice(r_idx) {
+            Concrete::scalar(Ty::Unit)
+        } else {
+            let ty = env.resolve(pty).map_err(|_| String::from("arm64: foreign adapter param resolve failed"))?;
+            to_c(types, ty)
+        };
+        let layout = handles::lay_out(types, concrete)
+            .map_err(|_| String::from("arm64: foreign adapter param layout failed"))?;
+        let sz = layout.size();
+        let nat_align = layout.align().max(1);
+        let param_is_word = is_word_type(types, concrete);
+        let on_stack = !is_linux && crossing.is_variadic(r_idx);
+        if on_stack {
+            // It leaves no register to those after it, which are for the `...` too.
+            ngrn = 8;
+            nsrn = 8;
+        }
+        let in_slots = is_linux || on_stack;
+
+        if crossing.is_slice(r_idx) {
+            let mut part: u64 = 0;
+            while part < 2 {
+                let src = WordSrc::RattleDeref {
+                    r_idx,
+                    offset: part.wrapping_mul(8),
+                    size: 8,
+                };
+                if ngrn < 8 {
+                    actions.push(CArgAction::GprReg { dst_x: ngrn, src });
+                    ngrn = ngrn.wrapping_add(1);
+                } else {
+                    nsaa = align_up_u64(nsaa, 8);
+                    actions.push(CArgAction::StackWord {
+                        off: nsaa,
+                        size: 8,
+                        src,
+                    });
+                    nsaa = nsaa.wrapping_add(8);
+                }
+                part = part.wrapping_add(1);
+            }
+        } else if sz == 0 {
+            // Skip ZST
+        } else if let Some(is_double) = scalar_float_format(types, concrete) {
+            let w = if is_double { Width::B64 } else { Width::B32 };
+            let src = WordSrc::RattleWord { r_idx, width: w };
+            if nsrn < 8 {
+                actions.push(CArgAction::FpReg {
+                    dst_v: nsrn,
+                    is_double,
+                    src,
+                });
+                nsrn = nsrn.wrapping_add(1);
+            } else {
+                let align = if in_slots { 8 } else { sz };
+                let slot = if in_slots { 8 } else { sz };
+                nsaa = align_up_u64(nsaa, align);
+                actions.push(CArgAction::StackWord {
+                    off: nsaa,
+                    size: slot,
+                    src,
+                });
+                nsaa = nsaa.wrapping_add(slot);
+            }
+        } else if let Some((is_double, count)) = detect_hfa(types, concrete, sz) {
+            let elem_sz: u64 = if is_double { 8 } else { 4 };
+            let elem_w = if is_double { Width::B64 } else { Width::B32 };
+            if nsrn.wrapping_add(count) <= 8 {
+                let mut k: u32 = 0;
+                while k < count {
+                    let src = if param_is_word {
+                        if k == 0 {
+                            WordSrc::RattleWord {
+                                r_idx,
+                                width: elem_w,
+                            }
+                        } else {
+                            WordSrc::RattleWordHi32 { r_idx }
+                        }
+                    } else {
+                        WordSrc::RattleDeref {
+                            r_idx,
+                            offset: (k as u64).wrapping_mul(elem_sz),
+                            size: elem_sz,
+                        }
+                    };
+                    actions.push(CArgAction::FpReg {
+                        dst_v: nsrn.wrapping_add(k),
+                        is_double,
+                        src,
+                    });
+                    k = k.wrapping_add(1);
+                }
+                nsrn = nsrn.wrapping_add(count);
+            } else {
+                nsrn = 8;
+                let align = if in_slots { elem_sz.max(8) } else { elem_sz };
+                let slot = if in_slots { align_up_u64(sz, 8) } else { sz };
+                nsaa = align_up_u64(nsaa, align);
+                if param_is_word {
+                    actions.push(CArgAction::StackWord {
+                        off: nsaa,
+                        size: sz,
+                        src: WordSrc::RattleWord {
+                            r_idx,
+                            width: Width::from_bytes(sz),
+                        },
+                    });
+                } else {
+                    actions.push(CArgAction::StackCopy {
+                        off: nsaa,
+                        r_idx,
+                        size: sz,
+                    });
+                }
+                nsaa = nsaa.wrapping_add(slot);
+            }
+        } else if sz <= 8 {
+            let is_short_signed = matches!(
+                types.try_view(concrete),
+                Some(View::Scalar(Ty::Int(IntTy::I8 | IntTy::I16)))
+            );
+            let src = if param_is_word && is_short_signed {
+                WordSrc::RattleSignedWord {
+                    r_idx,
+                    width: Width::from_bytes(sz),
+                }
+            } else if param_is_word {
+                WordSrc::RattleWord {
+                    r_idx,
+                    width: Width::from_bytes(sz),
+                }
+            } else {
+                WordSrc::RattleDeref {
+                    r_idx,
+                    offset: 0,
+                    size: sz,
+                }
+            };
+            if ngrn < 8 {
+                actions.push(CArgAction::GprReg { dst_x: ngrn, src });
+                ngrn = ngrn.wrapping_add(1);
+            } else {
+                // On Linux AAPCS64, and for `...` on Darwin, all stack args occupy 8-byte slots; on Darwin only
+                // fundamental scalars pack to natural alignment/size while composites use 8-byte slots.
+                let is_scalar = matches!(types.try_view(concrete), Some(View::Scalar(_)));
+                let align = if in_slots || !is_scalar { 8 } else { nat_align.min(8) };
+                let slot = if in_slots || !is_scalar { 8 } else { sz };
+                nsaa = align_up_u64(nsaa, align);
+                actions.push(CArgAction::StackWord {
+                    off: nsaa,
+                    size: slot,
+                    src,
+                });
+                nsaa = nsaa.wrapping_add(slot);
+            }
+        } else if sz <= 16 {
+            // Standard AAPCS64 (Linux) aligns 16-byte-aligned register args (u128/i128) to an
+            // even GPR (Rule C.8); Darwin ARM64 does not skip an odd GPR.
+            if is_linux && nat_align == 16 && (ngrn & 1) != 0 {
+                ngrn = ngrn.wrapping_add(1);
+            }
+            if ngrn.wrapping_add(2) <= 8 {
+                actions.push(CArgAction::GprReg {
+                    dst_x: ngrn,
+                    src: WordSrc::RattleDeref {
+                        r_idx,
+                        offset: 0,
+                        size: 8,
+                    },
+                });
+                actions.push(CArgAction::GprReg {
+                    dst_x: ngrn.wrapping_add(1),
+                    src: WordSrc::RattleDeref {
+                        r_idx,
+                        offset: 8,
+                        size: sz.wrapping_sub(8),
+                    },
+                });
+                ngrn = ngrn.wrapping_add(2);
+            } else {
+                ngrn = 8;
+                let align = nat_align.max(8);
+                nsaa = align_up_u64(nsaa, align);
+                actions.push(CArgAction::StackCopy {
+                    off: nsaa,
+                    r_idx,
+                    size: sz,
+                });
+                nsaa = nsaa.wrapping_add(align_up_u64(sz, 8));
+            }
+        } else {
+            // AAPCS64 Rule B.4: composite > 16 bytes passed by pointer to caller-allocated copy
+            let copy_align = nat_align.max(16);
+            copy_area_off = align_up_u64(copy_area_off, copy_align);
+            let this_copy = copy_area_off;
+            copy_area_off = copy_area_off.saturating_add(align_up_u64(sz, 16));
+            if ngrn < 8 {
+                actions.push(CArgAction::CopyPtrToReg {
+                    dst_x: ngrn,
+                    copy_off: this_copy,
+                    r_idx,
+                    size: sz,
+                });
+                ngrn = ngrn.wrapping_add(1);
+            } else {
+                nsaa = align_up_u64(nsaa, 8);
+                actions.push(CArgAction::CopyPtrToStack {
+                    off: nsaa,
+                    copy_off: this_copy,
+                    r_idx,
+                    size: sz,
+                });
+                nsaa = nsaa.wrapping_add(8);
+            }
+        }
+        r_idx = r_idx.wrapping_add(1);
+    }
+
+    let ret_concrete = env
+        .resolve(header.result)
+        .map_err(|_| String::from("arm64: foreign adapter result resolve failed"))?;
+    let ret_layout = handles::lay_out(types, ret_concrete)
+        .map_err(|_| String::from("arm64: foreign adapter result layout failed"))?;
+    let ret_sz = ret_layout.size();
+    let ret_is_word = is_word_type(types, ret_concrete);
+    let ret_is_bool = matches!(types.try_view(ret_concrete), Some(View::Scalar(Ty::Bool)));
+    let ret_float = scalar_float_format(types, ret_concrete);
+    let ret_hfa = if ret_float.is_none() {
+        detect_hfa(types, ret_concrete, ret_sz)
+    } else {
+        None
+    };
+    let ret_indirect_x8 = ret_sz > 16 && ret_hfa.is_none();
+
+    let c_stack_frame = align_up_u64(nsaa, 16);
+    let copy_frame = align_up_u64(copy_area_off, 16);
+
+    let mut b = CodeBuf::new();
+    let Some(whole_frame) = foreign_adapter_frame(c_stack_frame, copy_frame) else {
+        // No stack has room for this, so there is nothing to copy either.
+        b.jump_item(rt_key(RT_OVERFLOW));
+        b.resolve_labels();
+        return Ok(b);
+    };
+    // The copies of large arguments need stack as a function's frame does, and what is below the limit is for C.
+    b.check_stack(whole_frame);
+    // Prologue: save FP/LR, spill X8 (RES_REG) at [FP-8], incoming X0..X5 at [FP-16..-56]
+    b.emit(stp_pre(FP, LR, SP, -2));
+    b.emit(mov_sp(FP, SP));
+    b.sub_const(SP, SP, whole_frame.wrapping_sub(16));
+    b.store_at(Width::B64, RES_REG, FP, -8);
+    b.store_at(Width::B64, X0, FP, -16);
+    b.store_at(Width::B64, X1, FP, -24);
+    b.store_at(Width::B64, X2, FP, -32);
+    b.store_at(Width::B64, X3, FP, -40);
+    b.store_at(Width::B64, X4, FP, -48);
+    b.store_at(Width::B64, X5, FP, -56);
+
+    // 1. Perform all stack writes and >16 B argument copies first (before populating X0..X7)
+    let mut ai: usize = 0;
+    while ai < actions.len() {
+        if let Some(act) = actions.get(ai).copied() {
+            match act {
+                CArgAction::StackWord { off, size, src } => {
+                    emit_load_word_src(&mut b, src, X10);
+                    emit_store_nbytes(&mut b, X10, SP, off, size);
+                }
+                CArgAction::StackCopy { off, r_idx, size } => {
+                    b.load_at(Width::B64, X9, FP, rattle_param_fp_off(r_idx));
+                    emit_memcpy_const(&mut b, SP, off, X9, size);
+                }
+                CArgAction::CopyPtrToReg { copy_off, r_idx, size, .. } => {
+                    let sp_copy = c_stack_frame.wrapping_add(copy_off);
+                    b.load_at(Width::B64, X9, FP, rattle_param_fp_off(r_idx));
+                    emit_memcpy_const(&mut b, SP, sp_copy, X9, size);
+                }
+                CArgAction::CopyPtrToStack { off, copy_off, r_idx, size } => {
+                    let sp_copy = c_stack_frame.wrapping_add(copy_off);
+                    b.load_at(Width::B64, X9, FP, rattle_param_fp_off(r_idx));
+                    emit_memcpy_const(&mut b, SP, sp_copy, X9, size);
+                    b.add_const(X10, SP, sp_copy);
+                    b.store_at(Width::B64, X10, SP, offset(off)?);
+                }
+                CArgAction::GprReg { .. } | CArgAction::FpReg { .. } => {}
+            }
+        }
+        ai = ai.wrapping_add(1);
+    }
+
+    // 2. Populate outgoing FP registers (V0..V7) and GPRs (X0..X7)
+    ai = 0;
+    while ai < actions.len() {
+        if let Some(act) = actions.get(ai).copied() {
+            match act {
+                CArgAction::FpReg { dst_v, is_double, src } => {
+                    emit_load_word_src(&mut b, src, X10);
+                    b.emit(fmov_from_gpr(is_double, dst_v, X10));
+                }
+                CArgAction::GprReg { dst_x, src } => {
+                    emit_load_word_src(&mut b, src, arg_reg(dst_x as usize));
+                }
+                CArgAction::CopyPtrToReg { dst_x, copy_off, .. } => {
+                    let sp_copy = c_stack_frame.wrapping_add(copy_off);
+                    b.add_const(arg_reg(dst_x as usize), SP, sp_copy);
+                }
+                CArgAction::StackWord { .. }
+                | CArgAction::StackCopy { .. }
+                | CArgAction::CopyPtrToStack { .. } => {}
+            }
+        }
+        ai = ai.wrapping_add(1);
+    }
+
+    // If C returns >16 B composite indirectly, pass Rattle's RES_REG directly in X8!
+    if ret_indirect_x8 {
+        b.load_at(Width::B64, RES_REG, FP, -8);
+    }
+
+    // 3. Call foreign GOT slot, or the pointer
+    if calls_pointer {
+        b.load_at(Width::B64, X9, FP, rattle_param_fp_off(0));
+        emit_offer_limit(&mut b);
+        b.emit(blr(X9));
+        // C can call later with this same SP, on a thread that it started, and has no limit then.
+        b.emit(movz(X17, 0, 0));
+    } else {
+        b.call_import(got_slot);
+    }
+
+    // 4. Write C return value into Rattle's return location
+    if ret_sz > 0 {
+        if let Some(is_double) = ret_float {
+            b.emit(fmov_to_gpr(is_double, X0, 0));
+        } else if let Some((is_double, count)) = ret_hfa {
+            let elem_sz: u64 = if is_double { 8 } else { 4 };
+            let elem_w = if is_double { Width::B64 } else { Width::B32 };
+            if ret_is_word {
+                b.emit(fmov_to_gpr(is_double, X0, 0));
+                if count == 2 && !is_double {
+                    b.emit(fmov_to_gpr(false, X9, 1));
+                    b.emit(lsl_imm(X9, X9, 32));
+                    b.emit(orr_reg(X0, X0, X9));
+                }
+            } else {
+                b.load_at(Width::B64, X9, FP, -8);
+                let mut k: u32 = 0;
+                while k < count {
+                    b.emit(fmov_to_gpr(is_double, X10, k));
+                    b.store_at(elem_w, X10, X9, (k as i64).wrapping_mul(elem_sz as i64));
+                    k = k.wrapping_add(1);
+                }
+            }
+        } else if ret_sz <= 8 {
+            if ret_is_bool {
+                b.emit(movz(X9, 1, 0));
+                b.emit(and_reg(X0, X0, X9));
+            } else if !ret_is_word {
+                b.load_at(Width::B64, X9, FP, -8);
+                emit_store_nbytes(&mut b, X0, X9, 0, ret_sz);
+            }
+        } else if ret_sz <= 16 {
+            b.load_at(Width::B64, X9, FP, -8);
+            emit_store_nbytes(&mut b, X0, X9, 0, 8);
+            emit_store_nbytes(&mut b, X1, X9, 8, ret_sz.wrapping_sub(8));
+        }
+        // ret_sz > 16 (non-HFA): C already wrote directly into [X8] (RES_REG)
+    }
+
+    // 5. Epilogue
+    b.emit(mov_sp(SP, FP));
+    b.emit(ldp_post(FP, LR, SP, 2));
+    b.emit(RET);
+    b.resolve_labels();
+    Ok(b)
+}
+
+/// What an `extern "C" fn` pointer to an import points to. C calls such a pointer too, and `BASE_REG` then has a value of
+/// C's. So this finds the image by itself, and it changes only X16 and X17, which any call may lose. `own` is its key.
+///
+/// So C sees another address than its own `&function`, unlike on x86-64. All pointers made from one declaration of the
+/// import are the same, but each other declaration of the same C function has code of its own here, at another address.
+///
+/// An offer of the stack limit (`emit_offer_limit`) ends here. X17 is then an address in the image and not SP, so a
+/// function of the program that C jumps to doesn't take it, and finds the limit as in any call from C.
+pub fn emit_import_pointer(got_slot: u32, own: ItemKey) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    // This has to be the first instruction.
+    b.emit(adr(X17, 0));
+    b.load_item_offset(X16, own, 0);
+    b.emit(sub_reg(X17, X17, X16));
+    b.load_item_offset(X16, rt_key(MARKER_IMPORTS_START), (got_slot as u64).wrapping_mul(8));
+    b.emit(add_reg(X17, X17, X16));
+    b.emit(ldr_uoff(Width::B64, X16, X17, 0));
+    b.emit(br(X16));
+    b.resolve_labels();
+    b
+}
+
+// ---- Calls from C
+
+/// In the value that a thread keeps under `RT_LOCALS_KEY`, beside its `TLS_REG`, whose low bits are zero:
+/// it is there. The main thread's `TLS_REG` is zero.
+const LOCALS_NOTED: u32 = 1;
+/// C started the thread, so `RT_THREAD_END` has to drop its locals.
+const LOCALS_BORROWED: u32 = 2;
+
+/// The keys at these offsets from `RT_LOCALS_KEY` are for the thread's stack, as libpthread gives it: the address after
+/// its last byte, and its size. They are only there on macOS. A thread has zero there until its first callback, and again
+/// once libpthread has cleared its values at its end.
+///
+/// The word of a key that libpthread didn't make is zero, whatever libpthread left there: `emit_create_locals_key` sees to
+/// it. Zero is never the number of one that it gives out: the low numbers are the system's own, and `pthread_getspecific`
+/// would read a value of the system's there.
+const STACK_ADDRESS_KEY: u64 = 8;
+const STACK_SIZE_KEY: u64 = 16;
+
+/// The size of `RT_LOCALS_KEY`.
+pub fn bytes_of_keys(is_linux: bool) -> u64 {
+    if is_linux { 8 } else { 24 }
+}
+
+/// `X0 = pthread_getspecific(key)`, which is zero on a thread that C started, at its first call.
+fn emit_get_locals(b: &mut CodeBuf, is_linux: bool) {
+    b.load_item_addr(X9, rt_key(RT_LOCALS_KEY), 0);
+    b.emit(ldr_uoff(Width::B64, X0, X9, 0));
+    b.call_import(if is_linux { LINUX_IMP_PTHREAD_GETSPECIFIC } else { IMP_PTHREAD_GETSPECIFIC });
+}
+
+/// `pthread_setspecific(key, X1)`. A thread that can't note its locals would use another's, so stop there.
+fn emit_set_locals(b: &mut CodeBuf, is_linux: bool) {
+    let ok = b.new_label();
+    b.load_item_addr(X9, rt_key(RT_LOCALS_KEY), 0);
+    b.emit(ldr_uoff(Width::B64, X0, X9, 0));
+    b.call_import(if is_linux { LINUX_IMP_PTHREAD_SETSPECIFIC } else { IMP_PTHREAD_SETSPECIFIC });
+    // An `int`: the ABI leaves the upper half of X0 open.
+    b.emit(uxt(Width::B32, X0, X0));
+    b.cbz(X0, ok);
+    b.emit(brk(2));
+    b.bind(ok);
+}
+
+/// Note the `TLS_REG` of a thread that Rattle started. C code keeps the register for its caller but can
+/// use it meanwhile, so a callback can't take it from there.
+pub fn emit_note_locals(b: &mut CodeBuf, is_linux: bool) {
+    b.emit(add_imm(X1, TLS_REG, LOCALS_NOTED));
+    emit_set_locals(b, is_linux);
+}
+
+/// The locals are gone, so a destructor of C's that calls back later gets new ones.
+pub fn emit_forget_locals(b: &mut CodeBuf, is_linux: bool) {
+    b.emit(movz(X1, 0, 0));
+    emit_set_locals(b, is_linux);
+}
+
+/// On the main thread, before `main`.
+pub fn emit_create_locals_key(b: &mut CodeBuf, is_linux: bool) {
+    let ok = b.new_label();
+    b.load_item_addr(X0, rt_key(RT_LOCALS_KEY), 0);
+    b.load_item_addr(X1, rt_key(RT_THREAD_END), 0);
+    b.call_import(if is_linux { LINUX_IMP_PTHREAD_KEY_CREATE } else { IMP_PTHREAD_KEY_CREATE });
+    // An `int`: the ABI leaves the upper half of X0 open.
+    b.emit(uxt(Width::B32, X0, X0));
+    b.cbz(X0, ok);
+    b.emit(brk(2));
+    b.bind(ok);
+    if !is_linux {
+        // libpthread clears a thread's values in the order of the keys. So these come after the first one, whose
+        // destructor, `RT_THREAD_END`, still finds their values. The program can do without them, if there are none left.
+        // POSIX doesn't say what a failed call leaves in the word, so set that to zero.
+        for key in [STACK_ADDRESS_KEY, STACK_SIZE_KEY] {
+            b.load_item_addr(X0, rt_key(RT_LOCALS_KEY), key);
+            b.emit(movz(X1, 0, 0));
+            b.call_import(IMP_PTHREAD_KEY_CREATE);
+            let made = b.new_label();
+            b.emit(uxt(Width::B32, X0, X0));
+            b.cbz(X0, made);
+            b.load_item_addr(X9, rt_key(RT_LOCALS_KEY), key);
+            b.emit(str_uoff(Width::B64, XZR, X9, 0));
+            b.bind(made);
+        }
+    }
+    emit_note_locals(b, is_linux);
+}
+
+/// X16 holds this plus `LIMIT_REG` in a call through an `extern "C" fn` pointer that Rattle makes.
+const LIMIT_OFFERED: u64 = 0xB5C3_94D2_6E1F_A87B;
+
+/// Says that `LIMIT_REG` is this thread's stack limit, just before a call through a pointer: X16 has it, with the constant
+/// added, and X17 has SP. If the pointer is to one of the program's own functions, `emit_take_limit` finds them there.
+///
+/// C can also call us with both of these still there. The numbers of SP and of `LIMIT_REG` are then those of the offer,
+/// or the offer isn't taken. That the memory at SP is still the same stack doesn't follow from this.
+pub(crate) fn emit_offer_limit(b: &mut CodeBuf) {
+    b.load_imm(X16, LIMIT_OFFERED);
+    b.emit(add_reg(X16, X16, LIMIT_REG));
+    b.emit(mov_sp(X17, SP));
+}
+
+/// Sets X9 to zero if the caller has offered its limit. It has to be first, and changes only X9 and X10.
+pub(crate) fn emit_take_limit(b: &mut CodeBuf) {
+    b.emit(mov_sp(X9, SP));
+    b.emit(sub_reg(X9, X9, X17));
+    b.load_imm(X10, LIMIT_OFFERED);
+    b.emit(add_reg(X10, X10, LIMIT_REG));
+    b.emit(sub_reg(X10, X10, X16));
+    b.emit(orr_reg(X9, X9, X10));
+}
+
+/// `LIMIT_REG = saturating_sub(X9, 384 KiB)`, where X9 has SP as it is after the prologue of the code that C calls: C may
+/// call on a thread whose stack has only 512 KiB.
+///
+/// This is a guess, for a stack whose end isn't known, such as one that C made for a coroutine or a signal handler. On a
+/// smaller stack, or in a callback inside other callbacks, code can pass the stack's end. x86-64 borrows a whole stack
+/// instead, which this backend does not do yet.
+fn emit_limit_below(b: &mut CodeBuf) {
+    b.sub_const(X10, X9, 0x6_0000);
+    b.emit(cmp_reg(X9, X10));
+    b.emit(csel(LIMIT_REG, X10, XZR, Cond::Hi));
+}
+
+/// The most that a callback leaves of a thread's stack, below its limit, for the C functions that it calls.
+const ROOM_FOR_C: u64 = 128 << 10;
+
+/// `X0 = pthread_getspecific` of one of the two keys for the thread's stack, or zero without that key.
+fn emit_get_stack(b: &mut CodeBuf, key: u64) {
+    let no_key = b.new_label();
+    b.load_item_addr(X9, rt_key(RT_LOCALS_KEY), key);
+    b.emit(ldr_uoff(Width::B64, X0, X9, 0));
+    b.cbz(X0, no_key);
+    b.call_import(IMP_PTHREAD_GETSPECIFIC);
+    b.bind(no_key);
+}
+
+/// `pthread_setspecific(key, value)` for one of them. If it can't, the value stays as it was: zero, or the same number.
+/// With a zero there the next callback looks the stack up again. So what it returns doesn't matter.
+fn emit_note_stack(b: &mut CodeBuf, key: u64, value: u32) {
+    let no_key = b.new_label();
+    b.load_item_addr(X9, rt_key(RT_LOCALS_KEY), key);
+    b.emit(ldr_uoff(Width::B64, X0, X9, 0));
+    b.cbz(X0, no_key);
+    b.emit(mov_reg(X1, value));
+    b.call_import(IMP_PTHREAD_SETSPECIFIC);
+    b.bind(no_key);
+}
+
+/// The registers that `emit_limit` keeps its caller's lowest words in while it looks the stack up.
+const MOVED: [(u32, u32); 3] = [(X20, X21), (X22, X23), (X24, X25)];
+/// The bytes of those words.
+pub(crate) const MOVED_BYTES: u32 = 16 * MOVED.len() as u32;
+
+/// Sets `LIMIT_REG` from SP and from the thread's stack. `first_import` is the slot of the first of `LIMIT_IMPORTS`.
+/// It needs `BASE_REG`, and changes what a C function may, and X19 to X25, which the caller has saved.
+///
+/// C can call on a stack with little room, so this must not reach lower than `RT_ENTER`, which saves 16 bytes and calls
+/// `pthread_getspecific`. It has no frame of its own: X19 has LR. libpthread's functions that look the stack up use up to
+/// 64 bytes, as measured on macOS 27.0.1. So the thread looks it up once, and meanwhile the lowest `MOVED_BYTES` of the
+/// caller's frame are in registers and those functions use their place. The caller must have that many.
+/// `pthread_setspecific` notes the values from the usual SP. It used nothing there.
+///
+/// A signal handler can come between any two instructions here, and call back too. On one thread the values are always the
+/// same, so whoever writes one writes what is there or will be. The stack counts as known only if both are there.
+pub fn emit_limit(first_import: u32) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let look_up = b.new_label();
+    let known = b.new_label();
+
+    b.emit(mov_reg(X19, LR));
+    emit_get_stack(&mut b, STACK_ADDRESS_KEY);
+    b.cbz(X0, look_up);
+    b.emit(mov_reg(X20, X0));
+    emit_get_stack(&mut b, STACK_SIZE_KEY);
+    b.cbnz(X0, known);
+
+    b.bind(look_up);
+    let mut offset: i64 = 0;
+    for (first, second) in MOVED {
+        b.emit(ldp_off(first, second, SP, offset));
+        offset = offset.wrapping_add(2);
+    }
+    b.emit(add_imm(SP, SP, MOVED_BYTES));
+    b.call_import(first_import);
+    b.call_import(first_import.wrapping_add(1));
+    b.emit(mov_reg(LIMIT_REG, X0));
+    b.call_import(first_import);
+    b.call_import(first_import.wrapping_add(2));
+    b.emit(sub_imm(SP, SP, MOVED_BYTES));
+    let mut offset: i64 = 0;
+    for (first, second) in MOVED {
+        b.emit(stp_off(first, second, SP, offset));
+        offset = offset.wrapping_add(2);
+    }
+    b.emit(mov_reg(X20, LIMIT_REG));
+    b.emit(mov_reg(X21, X0));
+    emit_note_stack(&mut b, STACK_ADDRESS_KEY, X20);
+    emit_note_stack(&mut b, STACK_SIZE_KEY, X21);
+    b.emit(mov_reg(X0, X21));
+
+    b.bind(known);
+    b.emit(mov_reg(X13, X20));
+    emit_limit_in_stack(&mut b);
+    b.emit(mov_reg(LR, X19));
+    b.emit(RET);
+    b.resolve_labels();
+    b
+}
+
+/// `LIMIT_REG` as `emit_limit_below` sets it for SP. If FP is in the thread's stack, of `X0` bytes below address `X13`, and
+/// `ROOM_FOR_C` above that stack's end is higher, then it is that. With zeros for the stack, FP is not in it.
+///
+/// The thread's stack only ever makes the limit higher. That FP is in it doesn't say that the rest of it is free: C can
+/// have carved a coroutine's stack from it, as a local array. The two limits are compared as signed numbers, as
+/// `check_stack` compares: so no size or address that libpthread gives can make the limit lower for a check.
+///
+/// FP is where the code that C calls saved two registers, so that address is on the stack in use.
+pub(crate) fn emit_limit_in_stack(b: &mut CodeBuf) {
+    let done = b.new_label();
+    b.emit(mov_sp(X9, SP));
+    emit_limit_below(b);
+    b.emit(sub_reg(X10, X13, X0));
+    b.emit(sub_reg(X9, FP, X10));
+    b.emit(cmp_reg(X9, X0));
+    b.b_cond(Cond::Hs, done);
+    b.emit(lsr_imm(X11, X0, 2));
+    b.load_imm(X12, ROOM_FOR_C);
+    b.emit(cmp_reg(X11, X12));
+    b.emit(csel(X11, X12, X11, Cond::Hi));
+    b.emit(add_reg(X10, X10, X11));
+    b.emit(cmp_reg(X10, LIMIT_REG));
+    b.emit(csel(LIMIT_REG, X10, LIMIT_REG, Cond::Gt));
+    b.bind(done);
+}
+
+/// Set `BASE_REG`, and `TLS_REG` to the current thread's locals. A thread that C started gets its own at
+/// its first call.
+pub fn emit_enter(is_linux: bool) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let known = b.new_label();
+    let has_locals = b.new_label();
+    let mapped = b.new_label();
+    let note = b.new_label();
+    let done = b.new_label();
+
+    // This has to be the first instruction.
+    b.emit(adr(BASE_REG, 0));
+    b.load_item_offset(X9, rt_key(RT_ENTER), 0);
+    b.emit(sub_reg(BASE_REG, BASE_REG, X9));
+    b.emit(stp_pre(FP, LR, SP, -2));
+    b.emit(mov_sp(FP, SP));
+
+    emit_get_locals(&mut b, is_linux);
+    b.cbnz(X0, known);
+
+    // The pages are zero, as each thread local is at first.
+    b.load_item_offset(X0, rt_key(MARKER_LOCALS_SIZE), 0);
+    b.cbnz(X0, has_locals);
+    b.emit(movz(TLS_REG, 0, 0));
+    b.emit(movz(X1, LOCALS_NOTED, 0));
+    b.b(note);
+    b.bind(has_locals);
+    b.call_item(rt_key(RT_MAP_PAGES));
+    b.cbnz(X0, mapped);
+    b.emit(brk(2));
+    b.bind(mapped);
+    b.load_item_addr(X9, rt_key(MARKER_LOCALS_START), 0);
+    b.emit(sub_reg(TLS_REG, X0, X9));
+    b.emit(add_imm(X1, TLS_REG, LOCALS_NOTED | LOCALS_BORROWED));
+    b.bind(note);
+    emit_set_locals(&mut b, is_linux);
+    b.b(done);
+
+    b.bind(known);
+    b.emit(lsr_imm(X0, X0, 2));
+    b.emit(lsl_imm(TLS_REG, X0, 2));
+    b.bind(done);
+    b.emit(ldp_post(FP, LR, SP, 2));
+    b.emit(RET);
+    b.resolve_labels();
+    b
+}
+
+/// In a program that C can call, a thread's block of locals ends with the number of calls from C that are open on the
+/// thread. Only that thread changes it, since each call returns on the thread that made it. This leaves its address in
+/// X9 and the number in X10, or jumps to `no_block` if the program has no thread locals: then there is no block to keep.
+fn emit_open_calls(b: &mut CodeBuf, no_block: usize) {
+    b.load_item_offset(X9, rt_key(MARKER_LOCALS_SIZE), 0);
+    b.cbz(X9, no_block);
+    b.load_item_addr(X10, rt_key(MARKER_LOCALS_START), 0);
+    b.emit(add_reg(X9, X9, X10));
+    b.emit(add_reg(X9, X9, TLS_REG));
+    b.emit(sub_imm(X9, X9, 8));
+    b.emit(ldr_uoff(Width::B64, X10, X9, 0));
+}
+
+/// The destructor of `RT_LOCALS_KEY`. `destroy_locals` is the library's function that drops them, if the
+/// program has it.
+pub fn emit_thread_end(destroy_locals: Option<ItemKey>, is_linux: bool) -> CodeBuf {
+    let mut b = CodeBuf::new();
+    let borrowed = b.new_label();
+
+    // This has to be the first instruction. X16 and X17 are free, and BASE_REG belongs to the caller.
+    b.emit(adr(X17, 0));
+    b.emit(lsl_imm(X9, X0, 62));
+    b.emit(lsr_imm(X9, X9, 63));
+    b.cbnz(X9, borrowed);
+    b.emit(RET);
+
+    b.bind(borrowed);
+    b.emit(stp_pre(FP, LR, SP, -6));
+    b.emit(stp_off(X19, TLS_REG, SP, 2));
+    b.emit(stp_off(BASE_REG, LIMIT_REG, SP, 4));
+    b.emit(mov_sp(FP, SP));
+    b.load_item_offset(X9, rt_key(RT_THREAD_END), 0);
+    b.emit(sub_reg(BASE_REG, X17, X9));
+    b.emit(mov_reg(X19, X0));
+    b.emit(lsr_imm(TLS_REG, X0, 2));
+    b.emit(lsl_imm(TLS_REG, TLS_REG, 2));
+    // While a call from C is suspended on this thread, keep the value, so that libc calls this again in its next
+    // round, after that call may have returned. libc has a few rounds: a call that outlasts them leaks the block.
+    let none_open = b.new_label();
+    let end = b.new_label();
+    emit_open_calls(&mut b, none_open);
+    b.cbz(X10, none_open);
+    b.emit(mov_reg(X1, X19));
+    emit_set_locals(&mut b, is_linux);
+    b.b(end);
+    b.bind(none_open);
+    if is_linux {
+        b.emit(mov_sp(X9, SP));
+        emit_limit_below(&mut b);
+    } else {
+        // The callback that made the locals has noted the stack, or never could without the two keys. If it isn't there,
+        // this doesn't look it up, which needs more room, and the limit is the guess.
+        emit_get_stack(&mut b, STACK_ADDRESS_KEY);
+        b.emit(mov_reg(LIMIT_REG, X0));
+        emit_get_stack(&mut b, STACK_SIZE_KEY);
+        b.emit(mov_reg(X13, LIMIT_REG));
+        emit_limit_in_stack(&mut b);
+    }
+
+    // libc has cleared the value. A destructor may call C, which may call back.
+    b.emit(mov_reg(X1, X19));
+    emit_set_locals(&mut b, is_linux);
+    if let Some(destroy) = destroy_locals {
+        b.call_item(destroy);
+    }
+    emit_forget_locals(&mut b, is_linux);
+    b.load_item_addr(X0, rt_key(MARKER_LOCALS_START), 0);
+    b.emit(add_reg(X0, X0, TLS_REG));
+    b.load_item_offset(X1, rt_key(MARKER_LOCALS_SIZE), 0);
+    b.call_item(rt_key(RT_UNMAP_PAGES));
+
+    b.bind(end);
+    b.emit(ldp_off(BASE_REG, LIMIT_REG, SP, 4));
+    b.emit(ldp_off(X19, TLS_REG, SP, 2));
+    b.emit(ldp_post(FP, LR, SP, 6));
+    b.emit(RET);
+    b.resolve_labels();
+    b
+}
+
+#[derive(Clone, Copy)]
+enum CInLoc {
+    Gpr(u32),
+    Fp(u32),
+    Stack { off: u64, size: u64 },
+}
+
+#[derive(Clone, Copy)]
+enum EntryParamAction {
+    Zero { r_idx: usize },
+    Word { r_idx: usize, src: CInLoc, mask_bool: bool, width: Width },
+    Hfa2F32Word { r_idx: usize, lo: CInLoc, hi: CInLoc },
+    SliceBuf { r_idx: usize, buf_depth: u64, ptr_src: CInLoc, len_src: CInLoc },
+    SmallBuf { r_idx: usize, buf_depth: u64, src: CInLoc, size: u64 },
+    PairGprBuf { r_idx: usize, buf_depth: u64, lo_gpr: u32, hi_gpr: u32, size: u64 },
+    HfaRegBuf { r_idx: usize, buf_depth: u64, first_v: u32, count: u32, is_double: bool },
+    StackAddr { r_idx: usize, c_stack_off: u64 },
+    DirectPtr { r_idx: usize, src: CInLoc },
+}
+
+fn c_in_gpr_fp_off(k: u32) -> i64 {
+    (-96i64).wrapping_sub((k as i64).wrapping_mul(8))
+}
+
+fn c_in_fp_fp_off(k: u32) -> i64 {
+    (-160i64).wrapping_sub((k as i64).wrapping_mul(8))
+}
+
+fn emit_load_c_in(b: &mut CodeBuf, loc: CInLoc, dst: u32) {
+    match loc {
+        CInLoc::Gpr(k) => {
+            b.load_at(Width::B64, dst, FP, c_in_gpr_fp_off(k));
+        }
+        CInLoc::Fp(k) => {
+            b.load_at(Width::B64, dst, FP, c_in_fp_fp_off(k));
+        }
+        CInLoc::Stack { off, size } => {
+            emit_load_nbytes(b, dst, FP, 16u64.saturating_add(off), size);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn incoming_frame_header_addition_does_not_wrap() {
+    for short in [false, true] {
+        let mut expected = CodeBuf::new();
+        expected.short_branches = short;
+        expected.jump_item(rt_key(RT_OVERFLOW));
+        for off in [u64::MAX, u64::MAX - 15, MAX_FRAME - 16] {
+            let mut b = CodeBuf::new();
+            b.short_branches = short;
+            emit_load_c_in(&mut b, CInLoc::Stack { off, size: 8 }, X10);
+            assert_eq!(b.words, expected.words);
+            assert_eq!(b.fixups.len(), 1);
+            assert_eq!(b.fixups[0].target.kind, KIND_RUNTIME);
+            assert_eq!(b.fixups[0].target.id, RT_OVERFLOW);
+        }
+        let mut valid = CodeBuf::new();
+        valid.short_branches = short;
+        emit_load_c_in(&mut valid, CInLoc::Stack { off: 8, size: 8 }, X10);
+        assert_eq!(valid.words.len(), 1);
+        assert_eq!(valid.words[0], ldr_uoff(Width::B64, X10, FP, 3));
+    }
+}
+
+fn emit_entry_arg_val(b: &mut CodeBuf, act: EntryParamAction, dst: u32) {
+    match act {
+        EntryParamAction::Zero { .. } => {
+            b.emit(movz(dst, 0, 0));
+        }
+        EntryParamAction::Word { src, mask_bool, width, .. } => {
+            emit_load_c_in(b, src, dst);
+            if mask_bool {
+                b.emit(movz(X11, 1, 0));
+                b.emit(and_reg(dst, dst, X11));
+            } else if !matches!(width, Width::B64) {
+                b.emit(uxt(width, dst, dst));
+            }
+        }
+        EntryParamAction::Hfa2F32Word { lo, hi, .. } => {
+            emit_load_c_in(b, lo, dst);
+            b.emit(uxt(Width::B32, dst, dst));
+            emit_load_c_in(b, hi, X12);
+            b.emit(lsl_imm(X12, X12, 32));
+            b.emit(orr_reg(dst, dst, X12));
+        }
+        EntryParamAction::SliceBuf { buf_depth, .. }
+        | EntryParamAction::SmallBuf { buf_depth, .. }
+        | EntryParamAction::PairGprBuf { buf_depth, .. }
+        | EntryParamAction::HfaRegBuf { buf_depth, .. } => {
+            b.sub_const(dst, FP, buf_depth);
+        }
+        EntryParamAction::StackAddr { c_stack_off, .. } => {
+            b.add_const(dst, FP, 16u64.wrapping_add(c_stack_off));
+        }
+        EntryParamAction::DirectPtr { src, .. } => {
+            emit_load_c_in(b, src, dst);
+        }
+    }
+}
+
+fn entry_action_r_idx(act: EntryParamAction) -> usize {
+    match act {
+        EntryParamAction::Zero { r_idx }
+        | EntryParamAction::Word { r_idx, .. }
+        | EntryParamAction::Hfa2F32Word { r_idx, .. }
+        | EntryParamAction::SliceBuf { r_idx, .. }
+        | EntryParamAction::SmallBuf { r_idx, .. }
+        | EntryParamAction::PairGprBuf { r_idx, .. }
+        | EntryParamAction::HfaRegBuf { r_idx, .. }
+        | EntryParamAction::StackAddr { r_idx, .. }
+        | EntryParamAction::DirectPtr { r_idx, .. } => r_idx,
+    }
+}
+
+/// Emit the AAPCS64 trampoline that C calls for an `extern "C" fn`.
+///
+/// Preserves all AAPCS64 callee-saved registers (`FP`, `LR`, `X19..X28`), finds the thread's
+/// `BASE_REG` and `TLS_REG` (by `RT_ENTER`), sets `LIMIT_REG` (on macOS by `RT_LIMIT`), marshals C arguments (`X0..X7`, `V0..V7`, stack, `X8` indirect return) into Rattle's
+/// calling convention, invokes `target_key`, and marshals the return value back to C.
+///
+/// The program calls it too, through a pointer. The stack's limit is then the caller's, as in any other call.
+///
+/// `own` is its own key.
+#[partial]
+pub fn emit_export_trampoline(
+    crossing: &Crossing,
+    own: ItemKey,
+    target_key: ItemKey,
+    types: &mut Types<'_>,
+    is_linux: bool,
+    short_branches: bool,
+) -> Result<CodeBuf, String> {
+    let header = crossing.header().get();
+    let mut g_args = Vec::new();
+    let mut g: u32 = 0;
+    while g < header.generics.parameter_count {
+        g_args.push(Concrete::scalar(Ty::Unit));
+        g = g.wrapping_add(1);
+    }
+    let env = handles::instantiate(types, &header.generics, &g_args)
+        .map_err(|_| String::from("arm64: export trampoline instantiate failed"))?;
+
+    let mut actions: Vec<EntryParamAction> = Vec::new();
+    let mut ngrn: u32 = 0;
+    let mut nsrn: u32 = 0;
+    let mut nsaa: u64 = 0;
+    // Fixed save area occupies [FP - 224 .. FP]
+    let mut buf_cursor: u64 = 224;
+
+    let mut r_idx: usize = 0;
+    for pty in header.parameters.clone() {
+        let concrete = env
+            .resolve(pty)
+            .map_err(|_| String::from("arm64: export trampoline param resolve failed"))?;
+        let concrete = to_c(types, concrete);
+        let layout = handles::lay_out(types, concrete)
+            .map_err(|_| String::from("arm64: export trampoline param layout failed"))?;
+        let sz = layout.size();
+        let nat_align = layout.align().max(1);
+        let param_is_word = is_word_type(types, concrete);
+
+        if crossing.is_slice(r_idx) {
+            let ptr_src = if ngrn < 8 {
+                let s = CInLoc::Gpr(ngrn);
+                ngrn = ngrn.wrapping_add(1);
+                s
+            } else {
+                nsaa = align_up_u64(nsaa, 8);
+                let s = CInLoc::Stack { off: nsaa, size: 8 };
+                nsaa = nsaa.wrapping_add(8);
+                s
+            };
+            let len_src = if ngrn < 8 {
+                let s = CInLoc::Gpr(ngrn);
+                ngrn = ngrn.wrapping_add(1);
+                s
+            } else {
+                nsaa = align_up_u64(nsaa, 8);
+                let s = CInLoc::Stack { off: nsaa, size: 8 };
+                nsaa = nsaa.wrapping_add(8);
+                s
+            };
+            buf_cursor = align_up_u64(buf_cursor.wrapping_add(16), 16);
+            actions.push(EntryParamAction::SliceBuf {
+                r_idx,
+                buf_depth: buf_cursor,
+                ptr_src,
+                len_src,
+            });
+        } else if sz == 0 {
+            actions.push(EntryParamAction::Zero { r_idx });
+        } else if let Some(is_double) = scalar_float_format(types, concrete) {
+            let w = if is_double { Width::B64 } else { Width::B32 };
+            let src = if nsrn < 8 {
+                let s = CInLoc::Fp(nsrn);
+                nsrn = nsrn.wrapping_add(1);
+                s
+            } else {
+                let align = if is_linux { 8 } else { sz };
+                let slot = if is_linux { 8 } else { sz };
+                nsaa = align_up_u64(nsaa, align);
+                let s = CInLoc::Stack { off: nsaa, size: sz };
+                nsaa = nsaa.wrapping_add(slot);
+                s
+            };
+            actions.push(EntryParamAction::Word {
+                r_idx,
+                src,
+                mask_bool: false,
+                width: w,
+            });
+        } else if let Some((is_double, count)) = detect_hfa(types, concrete, sz) {
+            let elem_sz: u64 = if is_double { 8 } else { 4 };
+            let elem_w = if is_double { Width::B64 } else { Width::B32 };
+            if nsrn.wrapping_add(count) <= 8 {
+                let first_v = nsrn;
+                nsrn = nsrn.wrapping_add(count);
+                if param_is_word {
+                    if count == 1 {
+                        actions.push(EntryParamAction::Word {
+                            r_idx,
+                            src: CInLoc::Fp(first_v),
+                            mask_bool: false,
+                            width: elem_w,
+                        });
+                    } else {
+                        actions.push(EntryParamAction::Hfa2F32Word {
+                            r_idx,
+                            lo: CInLoc::Fp(first_v),
+                            hi: CInLoc::Fp(first_v.wrapping_add(1)),
+                        });
+                    }
+                } else {
+                    buf_cursor = align_up_u64(buf_cursor.wrapping_add(sz), 16);
+                    actions.push(EntryParamAction::HfaRegBuf {
+                        r_idx,
+                        buf_depth: buf_cursor,
+                        first_v,
+                        count,
+                        is_double,
+                    });
+                }
+            } else {
+                nsrn = 8;
+                let align = if is_linux { elem_sz.max(8) } else { elem_sz };
+                let slot = if is_linux { align_up_u64(sz, 8) } else { sz };
+                nsaa = align_up_u64(nsaa, align);
+                if param_is_word {
+                    actions.push(EntryParamAction::Word {
+                        r_idx,
+                        src: CInLoc::Stack { off: nsaa, size: sz },
+                        mask_bool: false,
+                        width: Width::from_bytes(sz),
+                    });
+                } else {
+                    actions.push(EntryParamAction::StackAddr {
+                        r_idx,
+                        c_stack_off: nsaa,
+                    });
+                }
+                nsaa = nsaa.wrapping_add(slot);
+            }
+        } else if sz <= 8 {
+            let is_bool = matches!(types.try_view(concrete), Some(View::Scalar(Ty::Bool)));
+            let src = if ngrn < 8 {
+                let s = CInLoc::Gpr(ngrn);
+                ngrn = ngrn.wrapping_add(1);
+                s
+            } else {
+                let is_scalar = matches!(types.try_view(concrete), Some(View::Scalar(_)));
+                let align = if is_linux || !is_scalar { 8 } else { nat_align.min(8) };
+                let slot = if is_linux || !is_scalar { 8 } else { sz };
+                nsaa = align_up_u64(nsaa, align);
+                let s = CInLoc::Stack { off: nsaa, size: sz };
+                nsaa = nsaa.wrapping_add(slot);
+                s
+            };
+            if param_is_word {
+                actions.push(EntryParamAction::Word {
+                    r_idx,
+                    src,
+                    mask_bool: is_bool,
+                    width: Width::from_bytes(sz),
+                });
+            } else {
+                buf_cursor = align_up_u64(buf_cursor.wrapping_add(16), 16);
+                actions.push(EntryParamAction::SmallBuf {
+                    r_idx,
+                    buf_depth: buf_cursor,
+                    src,
+                    size: sz,
+                });
+            }
+        } else if sz <= 16 {
+            if is_linux && nat_align == 16 && (ngrn & 1) != 0 {
+                ngrn = ngrn.wrapping_add(1);
+            }
+            if ngrn.wrapping_add(2) <= 8 {
+                buf_cursor = align_up_u64(buf_cursor.wrapping_add(16), 16);
+                actions.push(EntryParamAction::PairGprBuf {
+                    r_idx,
+                    buf_depth: buf_cursor,
+                    lo_gpr: ngrn,
+                    hi_gpr: ngrn.wrapping_add(1),
+                    size: sz,
+                });
+                ngrn = ngrn.wrapping_add(2);
+            } else {
+                ngrn = 8;
+                let align = nat_align.max(8);
+                nsaa = align_up_u64(nsaa, align);
+                actions.push(EntryParamAction::StackAddr {
+                    r_idx,
+                    c_stack_off: nsaa,
+                });
+                nsaa = nsaa.wrapping_add(align_up_u64(sz, 8));
+            }
+        } else {
+            let src = if ngrn < 8 {
+                let s = CInLoc::Gpr(ngrn);
+                ngrn = ngrn.wrapping_add(1);
+                s
+            } else {
+                nsaa = align_up_u64(nsaa, 8);
+                let s = CInLoc::Stack { off: nsaa, size: 8 };
+                nsaa = nsaa.wrapping_add(8);
+                s
+            };
+            actions.push(EntryParamAction::DirectPtr { r_idx, src });
+        }
+        r_idx = r_idx.wrapping_add(1);
+    }
+
+    let param_count = r_idx;
+    let ret_concrete = env
+        .resolve(header.result)
+        .map_err(|_| String::from("arm64: export trampoline result resolve failed"))?;
+    let ret_concrete = to_c(types, ret_concrete);
+    let ret_layout = handles::lay_out(types, ret_concrete)
+        .map_err(|_| String::from("arm64: export trampoline result layout failed"))?;
+    let ret_sz = ret_layout.size();
+    let ret_is_word = is_word_type(types, ret_concrete);
+    let ret_float = scalar_float_format(types, ret_concrete);
+    let ret_hfa = if ret_float.is_none() {
+        detect_hfa(types, ret_concrete, ret_sz)
+    } else {
+        None
+    };
+    let ret_indirect_x8 = ret_sz > 16 && ret_hfa.is_none();
+
+    let ret_buf_depth = if ret_sz > 0 && !ret_is_word && !ret_indirect_x8 {
+        buf_cursor = align_up_u64(buf_cursor.wrapping_add(ret_sz), 16);
+        buf_cursor
+    } else {
+        0
+    };
+
+    let extra_rattle_args = if param_count > 6 {
+        (param_count.wrapping_sub(6) as u64).wrapping_mul(8)
+    } else {
+        0
+    };
+    let total_frame = align_up_u64(buf_cursor.wrapping_add(extra_rattle_args), 16);
+
+    let mut b = CodeBuf::new();
+    b.short_branches = short_branches;
+
+    // 1. Prologue: save FP/LR, allocate frame, save X19..X28, X8, X0..X7, D0..D7
+    emit_take_limit(&mut b);
+    b.emit(stp_pre(FP, LR, SP, -2));
+    b.emit(mov_sp(FP, SP));
+    b.sub_const(SP, SP, total_frame);
+
+    b.emit(stp_off(X19, X20, FP, -2));
+    b.emit(mov_reg(X19, X9));
+    b.emit(stp_off(X21, X22, FP, -4));
+    b.emit(stp_off(X23, X24, FP, -6));
+    b.emit(stp_off(X25, TLS_REG, FP, -8));
+    b.emit(stp_off(BASE_REG, LIMIT_REG, FP, -10));
+
+    b.store_at(Width::B64, RES_REG, FP, -88);
+    let mut k: u32 = 0;
+    while k < 8 {
+        b.store_at(Width::B64, arg_reg(k as usize), FP, c_in_gpr_fp_off(k));
+        k = k.wrapping_add(1);
+    }
+    k = 0;
+    while k < 8 {
+        b.emit(fmov_to_gpr(true, X9, k));
+        b.store_at(Width::B64, X9, FP, c_in_fp_fp_off(k));
+        k = k.wrapping_add(1);
+    }
+
+    // 2. Initialize Rattle runtime registers (`BASE_REG`, `TLS_REG`, `LIMIT_REG`)
+    if !short_branches {
+        // A long call takes its target from `BASE_REG`, which `RT_ENTER` sets, and which still has a value of C's here.
+        let here = b.byte_len();
+        b.emit(adr(X16, 0));
+        b.load_item_offset(X17, own, here);
+        b.emit(sub_reg(BASE_REG, X16, X17));
+    }
+    b.call_item(rt_key(RT_ENTER));
+    let has_limit = b.new_label();
+    b.cbz(X19, has_limit);
+    if is_linux {
+        // glibc's `pthread_getattr_np` allocates, and reads a file on the main thread: too much for each callback.
+        b.emit(mov_sp(X9, SP));
+        emit_limit_below(&mut b);
+    } else {
+        b.call_item(rt_key(RT_LIMIT));
+    }
+    b.bind(has_limit);
+    let uncounted = b.new_label();
+    emit_open_calls(&mut b, uncounted);
+    b.emit(add_imm(X10, X10, 1));
+    b.emit(str_uoff(Width::B64, X10, X9, 0));
+    b.bind(uncounted);
+
+    // 3. Materialize local parameter buffers & outgoing Rattle stack args (r_idx >= 6)
+    let mut ai: usize = 0;
+    while ai < actions.len() {
+        if let Some(act) = actions.get(ai).copied() {
+            match act {
+                EntryParamAction::SliceBuf { buf_depth, ptr_src, len_src, .. } => {
+                    emit_load_c_in(&mut b, ptr_src, X10);
+                    // C may pass NULL for an empty slice; normalize NULL to non-null aligned 4096.
+                    b.emit(cmp_imm(X10, 0));
+                    b.load_imm(X12, 4096);
+                    b.emit(csel(X10, X12, X10, Cond::Eq));
+                    b.sub_const(X9, FP, buf_depth);
+                    b.store_at(Width::B64, X10, X9, 0);
+                    emit_load_c_in(&mut b, len_src, X10);
+                    b.store_at(Width::B64, X10, X9, 8);
+                }
+                EntryParamAction::SmallBuf { buf_depth, src, size, .. } => {
+                    emit_load_c_in(&mut b, src, X10);
+                    b.sub_const(X9, FP, buf_depth);
+                    emit_store_nbytes(&mut b, X10, X9, 0, size);
+                }
+                EntryParamAction::PairGprBuf { buf_depth, lo_gpr, hi_gpr, size, .. } => {
+                    b.sub_const(X9, FP, buf_depth);
+                    b.load_at(Width::B64, X10, FP, c_in_gpr_fp_off(lo_gpr));
+                    emit_store_nbytes(&mut b, X10, X9, 0, 8);
+                    b.load_at(Width::B64, X10, FP, c_in_gpr_fp_off(hi_gpr));
+                    emit_store_nbytes(&mut b, X10, X9, 8, size.wrapping_sub(8));
+                }
+                EntryParamAction::HfaRegBuf { buf_depth, first_v, count, is_double, .. } => {
+                    let elem_sz: u64 = if is_double { 8 } else { 4 };
+                    let elem_w = if is_double { Width::B64 } else { Width::B32 };
+                    b.sub_const(X9, FP, buf_depth);
+                    let mut j: u32 = 0;
+                    while j < count {
+                        b.load_at(
+                            Width::B64,
+                            X10,
+                            FP,
+                            c_in_fp_fp_off(first_v.wrapping_add(j)),
+                        );
+                        b.store_at(elem_w, X10, X9, offset(j as u64)?.wrapping_mul(elem_sz as i64));
+                        j = j.wrapping_add(1);
+                    }
+                }
+                EntryParamAction::Zero { .. }
+                | EntryParamAction::Word { .. }
+                | EntryParamAction::Hfa2F32Word { .. }
+                | EntryParamAction::StackAddr { .. }
+                | EntryParamAction::DirectPtr { .. } => {}
+            }
+            let r_i = entry_action_r_idx(act);
+            if r_i >= 6 {
+                emit_entry_arg_val(&mut b, act, X10);
+                let sp_off = offset(r_i.wrapping_sub(6) as u64)?.wrapping_mul(8);
+                b.store_at(Width::B64, X10, SP, sp_off);
+            }
+        }
+        ai = ai.wrapping_add(1);
+    }
+
+    // 4. Populate Rattle register args (X0..X5) and RES_REG (X8)
+    ai = 0;
+    while ai < actions.len() {
+        if let Some(act) = actions.get(ai).copied() {
+            let r_i = entry_action_r_idx(act);
+            if r_i < 6 {
+                emit_entry_arg_val(&mut b, act, arg_reg(r_i));
+            }
+        }
+        ai = ai.wrapping_add(1);
+    }
+    if ret_indirect_x8 {
+        b.load_at(Width::B64, RES_REG, FP, -88);
+    } else if ret_sz > 0 && !ret_is_word {
+        b.sub_const(RES_REG, FP, ret_buf_depth);
+    }
+
+    // 5. Call the compiled Rattle function
+    b.call_item(target_key);
+
+    // 6. Marshal Rattle return value back to AAPCS64 C registers
+    if ret_sz > 0 {
+        if let Some(is_double) = ret_float {
+            b.emit(fmov_from_gpr(is_double, 0, X0));
+        } else if let Some((is_double, count)) = ret_hfa {
+            let elem_sz: u64 = if is_double { 8 } else { 4 };
+            let elem_w = if is_double { Width::B64 } else { Width::B32 };
+            if ret_is_word {
+                b.emit(fmov_from_gpr(is_double, 0, X0));
+                if count == 2 && !is_double {
+                    b.emit(lsr_imm(X9, X0, 32));
+                    b.emit(fmov_from_gpr(false, 1, X9));
+                }
+            } else {
+                b.sub_const(X9, FP, ret_buf_depth);
+                let mut j: u32 = 0;
+                while j < count {
+                    b.load_at(elem_w, X10, X9, (j as i64).wrapping_mul(elem_sz as i64));
+                    b.emit(fmov_from_gpr(is_double, j, X10));
+                    j = j.wrapping_add(1);
+                }
+            }
+        } else if ret_sz <= 8 {
+            if ret_is_word {
+                match types.try_view(ret_concrete) {
+                    Some(View::Scalar(Ty::Bool | Ty::Int(IntTy::U8))) => {
+                        b.emit(uxt(Width::B8, X0, X0));
+                    }
+                    Some(View::Scalar(Ty::Int(IntTy::U16))) => {
+                        b.emit(uxt(Width::B16, X0, X0));
+                    }
+                    Some(View::Scalar(Ty::Int(IntTy::U32))) => {
+                        b.emit(uxt(Width::B32, X0, X0));
+                    }
+                    Some(View::Scalar(Ty::Int(IntTy::I8))) => {
+                        b.emit(sxt(Width::B8, X0, X0));
+                    }
+                    Some(View::Scalar(Ty::Int(IntTy::I16))) => {
+                        b.emit(sxt(Width::B16, X0, X0));
+                    }
+                    Some(View::Scalar(Ty::Int(IntTy::I32))) => {
+                        b.emit(sxt(Width::B32, X0, X0));
+                    }
+                    _ => {}
+                }
+            } else {
+                b.sub_const(X9, FP, ret_buf_depth);
+                emit_load_nbytes(&mut b, X0, X9, 0, ret_sz);
+            }
+        } else if ret_sz <= 16 {
+            b.sub_const(X9, FP, ret_buf_depth);
+            emit_load_nbytes(&mut b, X0, X9, 0, 8);
+            emit_load_nbytes(&mut b, X1, X9, 8, ret_sz.wrapping_sub(8));
+        }
+        // ret_sz > 16 (non-HFA): Rattle already wrote directly into C's [X8] buffer!
+    }
+
+    // 7. Epilogue: restore callee-saved registers and return to C
+    let returned = b.new_label();
+    emit_open_calls(&mut b, returned);
+    b.emit(sub_imm(X10, X10, 1));
+    b.emit(str_uoff(Width::B64, X10, X9, 0));
+    b.bind(returned);
+    b.emit(ldp_off(BASE_REG, LIMIT_REG, FP, -10));
+    b.emit(ldp_off(X25, TLS_REG, FP, -8));
+    b.emit(ldp_off(X23, X24, FP, -6));
+    b.emit(ldp_off(X21, X22, FP, -4));
+    b.emit(ldp_off(X19, X20, FP, -2));
+    b.emit(mov_sp(SP, FP));
+    b.emit(ldp_post(FP, LR, SP, 2));
+    b.emit(RET);
+    b.resolve_labels();
+    Ok(b)
+}

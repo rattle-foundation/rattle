@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! For Windows, a file `NAME.windows.rt` stands in for `NAME.rt`. For Linux it is not read.
-//! `cfg` follows the target, too.
+//! `cfg` follows the target, too. The ARM64 targets have files of their own in the same way.
 
-use driver::{LoadError, Session};
+use driver::{LoadError, Session, Target};
 use engine::Mode;
 use files::Memory;
 use limits::{CompilationConfig, EffortConfig};
@@ -13,9 +13,13 @@ use pool::Pool;
 const ROOT: &str = "src/lib.rt";
 
 fn open(is_windows: bool) -> Session {
+    open_for(if is_windows { Target::X86_64Windows } else { Target::X86_64Linux })
+}
+
+fn open_for(target: Target) -> Session {
     let (limits, effort) = (CompilationConfig::default(), EffortConfig::default());
     let mut session = Session::new(Mode::OneShot, "app", limits, effort, Vec::new(), &[]);
-    session.set_windows(is_windows);
+    session.set_target(target);
     session
 }
 
@@ -191,5 +195,126 @@ fn cfg_follows_the_target() {
         assert!(session.load(&files, root, &Pool::new(1)).is_ok());
         let paths: Vec<&str> = session.modules().iter().map(|it| it.path()).collect();
         assert_eq!(paths, [root, kept]);
+    }
+}
+
+/// `a.rt` is `x86_64-linux`'s once an ARM64 target has a file, so no other target may read it in silence.
+#[test]
+fn a_target_without_a_file_is_an_error() {
+    let words = [
+        (Target::X86_64Windows, "windows"),
+        (Target::Arm64Macos, "arm64-macos"),
+        (Target::Arm64Linux, "aarch64-linux"),
+    ];
+    let load = |files: &Memory, target: Target| {
+        let mut session = open_for(target);
+        session.load(files, ROOT, &Pool::new(1)).map_err(|(path, error)| (path, format!("{error:?}")))
+    };
+    for (missing, word) in words {
+        let mut files = memory(&[(ROOT, "mod a;"), ("src/a.rt", "")]);
+        assert!(load(&files, missing).is_ok());
+        for (target, other) in words {
+            if target != missing {
+                files.insert(&format!("src/a.{other}.rt"), Vec::new());
+            }
+        }
+        let expected = Err((format!("src/a.{word}.rt"), String::from("NoFileForTarget")));
+        assert_eq!(load(&files, missing), expected);
+        assert!(load(&files, Target::X86_64Linux).is_ok());
+        for (target, _) in words {
+            assert_eq!(load(&files, target).is_ok(), target != missing);
+        }
+    }
+}
+
+/// A word that means a target, and that no target's files have, is refused for that target and named.
+#[test]
+fn a_file_with_a_wrong_word_is_an_error() {
+    let all: [(Target, &str, &[&str]); 4] = [
+        (Target::X86_64Linux, "src/a.rt", &["x86_64-linux", "linux"]),
+        (Target::X86_64Windows, "src/a.windows.rt", &["x86_64-windows"]),
+        (Target::Arm64Macos, "src/a.arm64-macos.rt", &["aarch64-macos", "macos"]),
+        (Target::Arm64Linux, "src/a.aarch64-linux.rt", &["arm64-linux", "linux"]),
+    ];
+    for (target, right, words) in all {
+        for word in words {
+            let wrong = format!("src/a.{word}.rt");
+            // It is refused whether or not the target's own file is there too.
+            for beside in ["src/a.rt", right] {
+                let mut files = memory(&[(ROOT, "mod a;"), ("src/a.rt", ""), (beside, "")]);
+                let mut session = open_for(target);
+                assert!(session.load(&files, ROOT, &Pool::new(1)).is_ok());
+                let names: Vec<String> = words.iter().map(|it| format!("src/a.{it}.rt")).collect();
+                assert_eq!(session.modules()[1].wrong_paths(target), names);
+                files.insert(&wrong, Vec::new());
+                assert!(!session.is_in_place(&files, 1));
+                let outcome = open_for(target).load(&files, ROOT, &Pool::new(1));
+                let outcome = outcome.map_err(|(path, error)| (path, format!("{error:?}")));
+                assert_eq!(outcome, Err((wrong.clone(), format!("WrongFileWord({right:?})"))));
+            }
+        }
+    }
+}
+
+/// A `mod a;` that a macro writes may be no part of the crate. If it is one, the error is the same.
+#[test]
+fn a_macro_leads_to_a_module_without_a_file() {
+    let root = "src/lib.rs";
+    let direct = "macro_rules! m { () => { mod a; } } m!();";
+    let by_name = "macro_rules! m { ($it:ident) => { mod $it; } } m!(a);";
+    let unused = "macro_rules! m { () => { mod a; } } macro_rules! n { () => { } } n!();";
+    let elsewhere = "macro_rules! m { () => { #[path = \"b.rs\"] mod a; } } m!();";
+    let twins = [
+        ("src/a.aarch64-linux.rt", "src/a.arm64-macos.rt", "NoFileForTarget"),
+        ("src/a.macos.rt", "src/a.macos.rt", "WrongFileWord(\"src/a.arm64-macos.rt\")"),
+    ];
+    for (twin, named, expected) in twins {
+        for (text, is_error) in [(direct, true), (by_name, true), (unused, false), (elsewhere, false)] {
+            let files = memory(&[(root, text), ("src/a.rs", ""), ("src/b.rs", ""), (twin, "")]);
+            let mut session = open_for(Target::Arm64Macos);
+            assert!(session.load(&files, root, &Pool::new(1)).is_ok());
+            let outcome = session.load_asked(&files, root, &Pool::new(1));
+            let outcome = outcome.map_err(|(path, error)| (path, format!("{error:?}")));
+            let error = Err((String::from(named), String::from(expected)));
+            assert_eq!(outcome, if is_error { error } else { Ok(()) });
+        }
+    }
+}
+
+/// A file for Windows says only that Windows differs, so the ARM64 targets read `a.rt`.
+#[test]
+fn a_windows_file_asks_for_no_other() {
+    let files = memory(&[(ROOT, "mod a;"), ("src/a.rt", ""), ("src/a.windows.rt", "")]);
+    for target in [Target::Arm64Macos, Target::Arm64Linux] {
+        let mut session = open_for(target);
+        assert!(session.load(&files, ROOT, &Pool::new(1)).is_ok());
+        let paths: Vec<&str> = session.modules().iter().map(|it| it.path()).collect();
+        assert_eq!(paths, ["src/lib.rt", "src/a.rt"]);
+        assert!(session.is_in_place(&files, 1));
+    }
+}
+
+#[test]
+fn each_target_reads_its_own_file_and_values() {
+    let files = memory(&[
+        ("src/lib.rs", "#[cfg(target_os = \"macos\")] mod a; #[cfg(target_arch = \"aarch64\")] mod b; mod c;"),
+        ("src/a.rs", ""),
+        ("src/b.rs", ""),
+        ("src/c.rt", ""),
+        ("src/c.windows.rt", ""),
+        ("src/c.arm64-macos.rt", ""),
+        ("src/c.aarch64-linux.rt", ""),
+    ]);
+    let all: [(Target, &[&str]); 4] = [
+        (Target::X86_64Linux, &["src/lib.rs", "src/c.rt"]),
+        (Target::X86_64Windows, &["src/lib.rs", "src/c.windows.rt"]),
+        (Target::Arm64Macos, &["src/lib.rs", "src/a.rs", "src/b.rs", "src/c.arm64-macos.rt"]),
+        (Target::Arm64Linux, &["src/lib.rs", "src/c.aarch64-linux.rt"]),
+    ];
+    for (target, expected) in all {
+        let mut session = open_for(target);
+        assert!(session.load(&files, "src/lib.rs", &Pool::new(1)).is_ok());
+        let paths: Vec<&str> = session.modules().iter().map(|it| it.path()).collect();
+        assert_eq!(paths, expected);
     }
 }

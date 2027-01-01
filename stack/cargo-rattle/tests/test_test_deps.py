@@ -10,7 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_cargo_rattle import _cwd, cargo_rattle, run_cargo_rattle
+from test_cargo_rattle import _cwd, cargo_rattle, interface_package, run_cargo_rattle
+from test_macos import on_a_mac
 from test_test_functions import FAKE_COMPILER, write
 
 CRATES = {"app": {"path": "app", "deps": ["std"], "test_deps": ["helper"]}, "helper": {"path": "helper"}}
@@ -19,6 +20,7 @@ CRATES = {"app": {"path": "app", "deps": ["std"], "test_deps": ["helper"]}, "hel
 @unittest.skipIf(os.name == "nt", "the stand-in compiler is a shell script")
 class TestDeps(unittest.TestCase):
     def setUp(self):
+        self.enterContext(interface_package(windows=cargo_rattle.IS_WINDOWS))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name).resolve()
@@ -90,6 +92,7 @@ class DocAndBench(unittest.TestCase):
     """What doc tests and benchmarks are built with. The compiler's run is replaced: its words are what counts."""
 
     def setUp(self):
+        self.enterContext(interface_package(windows=cargo_rattle.IS_WINDOWS))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name).resolve()
@@ -165,6 +168,25 @@ class AddDev(unittest.TestCase):
                 self.assertIn("low", manifest["packages"])
                 self.assertIn("named low in the `%s` of the crate app" % key, out)
 
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in compiler is a shell script")
+class TestDepsOnAMac(unittest.TestCase):
+    """A Mac asks for the steps one by one, from the sources of the libraries: there, too, the tests' program sees the
+    crates of `test_deps`."""
+
+    def test_the_tests_program_names_and_links_the_crate(self):
+        unix = TestDeps("run_it")
+        unix.setUp()
+        self.addCleanup(unix.doCleanups)
+        for lib in ("core", "std"):
+            write(unix.compiler, {"library/%s/src/lib.rt" % lib: ""})
+        names = ("rattle", "rattle-aarch64-macos", "arm64-macos")
+        with on_a_mac(), mock.patch.object(cargo_rattle, "compiler_names", lambda: names):
+            _, said, steps = unix.run_it("test")
+        self.assertIn("helper.rti", unix.step(steps, "interface", "app") or said)
+        self.assertIn("helper.mir", unix.step(steps, "arm64-link", "harness_lib_app") or said)
+        self.assertIn("helper.rti", unix.step(steps, "test-list", "app") or said)
 
 if __name__ == "__main__":
     unittest.main()

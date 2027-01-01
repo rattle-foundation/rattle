@@ -1,10 +1,10 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-// Linux only: it expects `.so` and `lib` as the suffix and prefix of a shared library (`env::consts`).
+// It has run on Linux and on a Mac. The Windows tests leave out what names only `x86_64-linux`.
 #![targets("x86_64-linux")]
 
-use std::env::{self, consts};
+use std::env;
 use std::ffi::{OsStr, OsString};
 
 fn main() {
@@ -12,5 +12,4 @@ fn main() {
     println!("{:?} {:?}", env::var("UNSET_NAME"), env::var(&name));
     println!("{:?} {:?}", env::var(OsStr::new(&name)), env::var(OsString::from(&name)));
     println!("{:?}", env::var(name));
-    println!("{} {} {} {}", consts::ARCH, consts::DLL_PREFIX, consts::DLL_SUFFIX, consts::DLL_EXTENSION);
 }

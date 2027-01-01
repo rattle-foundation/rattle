@@ -346,6 +346,18 @@ logic_test(
 )
 
 logic_test(
+    name = "arm64_linker_test",
+    size = "small",
+    args = ["$(rootpath //bootstrap/macos/arm64-linker:arm64_linker)"],
+    compiler = "//bazel:rattle",
+    data = [
+        "//bootstrap/macos/arm64-linker:arm64_linker",
+        "//library/core:core_files",
+    ],
+    program = "arm64_linker.sh",
+)
+
+logic_test(
     name = "second_versions_test",
     size = "small",
     compiler = "//bazel:rattle",

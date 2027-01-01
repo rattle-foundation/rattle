@@ -1,0 +1,30 @@
+--- fs/status.rt
++++ fs/status.arm64-macos.rt
+@@ -2,2 +2,6 @@
+ // SPDX-License-Identifier: Apache-2.0
++
++//! The twin of `status.rt` for `--target arm64-macos`: `dev` and `rdev` give macOS's `dev_t`. No proof reads this file, and
++//! the clause that `MetadataExt` has for `dev`, that the result is the `device` of the model, is false here: that is Linux's
++//! number, which `linux_devices` gives.
+
+@@ -206,3 +210,3 @@
+     fn dev(&self) -> u64 {
+-        self.device
++        for_program(self.device)
+     }
+@@ -250,3 +254,3 @@
+     fn rdev(&self) -> u64 {
+-        self.others.special_device
++        for_program(self.others.special_device)
+     }
+@@ -268,2 +272,10 @@
+     }
++}
++
++/// macOS's `dev_t` for the device number that Linux's `stat` gives: 8 bits of major number above 24 of minor number, as
++/// an `i32` that is widened with its sign, as Rust's `dev` gives it.
++fn for_program(device: u64) -> u64 {
++    let minor = (device >> 20 & 0xffff) << 8 | device & 0xff;
++    let number = (device >> 8 & 0xff) << 24 | minor;
++    (number as u32).cast_signed() as i64 as u64
+ }

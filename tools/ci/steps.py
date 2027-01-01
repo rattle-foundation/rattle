@@ -128,7 +128,7 @@ def script_steps():
     add("tests-bisect", "scripts", "unit tests of the search for a faulty pass", PY + ["-m", "unittest", "discover", "-s", "tools/bisect", "-p", "test_*.py"])
     add("tests-packages", "scripts", "unit tests of the package runner and the weekly summary",
         PY + ["-m", "unittest", "discover", "-s", "tools/packages", "-p", "test_*.py"])
-    add("tests-library", "scripts", "unit tests of the comparison with Rust's library", PY + ["-m", "unittest", "discover", "-s", "tools/library", "-p", "test_*.py"])
+    add("tests-library", "scripts", "unit tests of the comparison with Rust's library, and the names that std uses inside", PY + ["-m", "unittest", "discover", "-s", "tools/library", "-p", "test_*.py"])
     add("tests-bazel-words", "scripts", "unit tests of the words that Starlark and Python read alike",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bazel", "-p", "test_*.py"])
     add("tests-a64check", "scripts", "unit tests of the ARM64 branch and call comparison",
@@ -175,6 +175,10 @@ def script_steps():
         PY + ["-m", "unittest", "discover", "-s", "rattle/tests/compatibility", "-p", "test_*.py"])
     add("tests-winget", "scripts", "unit tests of the winget manifest writer",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_winget.py"])
+    add("tests-macos-facade", "scripts", "the macOS build's Cargo workspace loads (and on a Mac, any folder gives the same bytes)",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/macos", "-p", "test_*.py"])
+    add("tests-prove-macos", "scripts", "unit tests of the macOS prover script, with a stub compiler",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/macos/tests", "-p", "test_*.py"])
     add("tests-release-files", "scripts", "unit tests of the check of a published release",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_release_files.py"])
     add("tests-match-laws", "scripts", "unit tests of where the match-laws programs may write",

@@ -42,7 +42,7 @@ unsafe extern "C" {
     safe fn find(is_there: bool) -> Option<Combine>;
 
     #[link_name = "snprintf"]
-    fn format_float(to: &mut [u8], format: *const c_char, value: f64) -> c_int;
+    fn format_float(to: &mut [u8], format: *const c_char, ...) -> c_int;
 }
 
 /// Only a static points to it, and it needs tables of its own.

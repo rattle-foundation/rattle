@@ -165,6 +165,12 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(plan([path])["scripts"])
 
+    def test_the_macos_prover_script_runs_the_scripts_job(self):
+        for path in ("rattle/bootstrap/macos/prove_macos.py", "rattle/bootstrap/macos/generate_sources.py",
+                     "rattle/bootstrap/macos/tests/test_prove_macos.py"):
+            with self.subTest(path=path):
+                self.assertTrue(plan([path])["scripts"])
+
     def test_docs_only_changes_select_no_heavy_job(self):
         p = plan(["README.md", "docs/a.md", "LICENSE", "rfcs/0001.md"])
         self.assertEqual(p["required"], P.ALWAYS)

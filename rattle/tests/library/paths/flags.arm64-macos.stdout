@@ -1,0 +1,4 @@
+true None
+false Some(None)
+Err(Some(9))
+false false

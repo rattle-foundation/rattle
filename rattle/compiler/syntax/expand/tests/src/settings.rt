@@ -3,7 +3,7 @@
 
 //! What a build says holds is what `cfg` finds to hold.
 
-use expansion::{Conditions, Configuration, Tests, erase_in_file};
+use expansion::{Conditions, Configuration, Target, Tests, erase_in_file};
 use syntax::Input;
 
 fn holds(configuration: &Configuration, condition: &str) -> bool {
@@ -43,7 +43,7 @@ fn a_setting_that_is_off_is_left_out() {
 #[test]
 fn a_crate_for_windows_has_windows_values() {
     let mut configuration = Configuration::without_features(Tests::Erased);
-    configuration.is_windows = true;
+    configuration.target = Target::X86_64Windows;
     let settings = configuration.settings();
     for on in [
         "windows",
@@ -61,5 +61,32 @@ fn a_crate_for_windows_has_windows_values() {
     }
     for setting in &settings {
         assert!(holds(&configuration, setting.as_str()));
+    }
+}
+
+/// `tests/dialect/conditions/targets` compares the values with rustc's, but for those that `targets.sh` there leaves out
+/// or changes, with its reasons. ARM64 Linux still has x86-64 Linux's, whose numbers `std` takes there.
+#[test]
+fn a_crate_for_macos_has_its_own_values() {
+    for (target, arch, os, vendor) in [(Target::Arm64Macos, "aarch64", "macos", "apple"), (Target::Arm64Linux, "x86_64", "linux", "unknown")] {
+        let mut configuration = Configuration::without_features(Tests::Erased);
+        configuration.target = target;
+        let settings = configuration.settings();
+        for on in [
+            String::from("unix"),
+            format!("target_arch=\"{arch}\""),
+            String::from("target_env=\"\""),
+            format!("target_os=\"{os}\""),
+            format!("target_vendor=\"{vendor}\""),
+        ] {
+            assert!(holds(&configuration, on.as_str()));
+            assert!(settings.contains(&on));
+        }
+        for off in ["windows", "target_env=\"gnu\"", "target_has_atomic=\"128\"", "target_feature=\"neon\""] {
+            assert!(!holds(&configuration, off));
+        }
+        assert_eq!(holds(&configuration, "target_os=\"linux\""), os == "linux");
+        assert_eq!(holds(&configuration, "target_arch=\"x86_64\""), os == "linux");
+        assert_eq!(settings.len(), 16);
     }
 }

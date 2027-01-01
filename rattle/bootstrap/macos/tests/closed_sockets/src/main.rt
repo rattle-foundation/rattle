@@ -1,0 +1,90 @@
+#![dialect(Rust)]
+
+//! The standard library raises no SIGPIPE when it writes to a socket whose peer is gone, also on one that C made, which
+//! lacks SO_NOSIGPIPE. The signal has its default action here, which ends the program. The exit code is 42.
+//! `tests/ffi/closed_peer` says the same for the library's own streams on every target.
+
+use std::io::{ErrorKind, IoSlice, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::process::exit;
+
+const SIGPIPE: i32 = 13;
+const SOL_SOCKET: i32 = 0xffff;
+const SO_LINGER: i32 = 0x80;
+const SO_NOSIGPIPE: i32 = 0x1022;
+
+const AF_UNIX: i32 = 1;
+const SOCK_STREAM: i32 = 1;
+
+unsafe extern "C" {
+    fn signal(number: i32, handler: usize) -> usize;
+    fn getsockopt(socket: i32, level: i32, name: i32, value: *mut i32, size: *mut u32) -> i32;
+    fn setsockopt(socket: i32, level: i32, name: i32, value: *const i32, size: u32) -> i32;
+    fn socketpair(family: i32, kind: i32, protocol: i32, pair: *mut i32) -> i32;
+}
+
+/// Whether a write may raise the signal unless the call itself says no.
+fn may_raise(socket: i32) -> bool {
+    let (mut value, mut size) = (1i32, 4u32);
+    assert!(unsafe { getsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &mut value, &mut size) } == 0);
+    value == 0
+}
+
+fn set(socket: i32, name: i32, value: &[i32]) {
+    let size = 4 * value.len() as u32;
+    assert!(unsafe { setsockopt(socket, SOL_SOCKET, name, value.as_ptr(), size) } == 0);
+}
+
+fn is_broken(mut stream: impl Write) -> bool {
+    let errors = [
+        stream.write(b"a").unwrap_err(),
+        stream.write_all(b"a").unwrap_err(),
+        stream.write_vectored(&[IoSlice::new(b"a"), IoSlice::new(b"b")]).unwrap_err(),
+    ];
+    errors.iter().all(|error| error.kind() == ErrorKind::BrokenPipe)
+}
+
+fn from_c() {
+    let mut pair = [0i32; 2];
+    assert!(unsafe { socketpair(AF_UNIX, SOCK_STREAM, 0, pair.as_mut_ptr()) } == 0);
+    let [stream, peer] = pair.map(|socket| unsafe { UnixStream::from_raw_fd(socket) });
+    drop(peer);
+    assert!(may_raise(stream.as_raw_fd()) && is_broken(stream));
+}
+
+/// A socket from `accept` has the options of the listening one, which lacks this one if it comes from C.
+fn accepted() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    set(listener.as_raw_fd(), SO_NOSIGPIPE, &[0]);
+    let address = listener.local_addr().unwrap();
+
+    let _peer = TcpStream::connect(address).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    stream.shutdown(Shutdown::Write).unwrap();
+    assert!(may_raise(stream.as_raw_fd()) && is_broken(stream));
+
+    // A peer that resets its connection, so that Darwin takes no more options for the socket.
+    let peer = TcpStream::connect(address).unwrap();
+    set(peer.as_raw_fd(), SO_LINGER, &[1, 0]);
+    drop(peer);
+    let (mut stream, _) = listener.accept().unwrap();
+    // The peer sent nothing, so this waits until the reset is here.
+    assert!(!matches!(stream.read(&mut [0]), Ok(1)));
+    assert!(may_raise(stream.as_raw_fd()) && is_broken(stream));
+}
+
+fn datagrams() {
+    let (socket, _peer) = UnixDatagram::pair().unwrap();
+    socket.shutdown(Shutdown::Write).unwrap();
+    assert!(socket.send(b"a").unwrap_err().kind() == ErrorKind::BrokenPipe);
+}
+
+fn main() {
+    unsafe { signal(SIGPIPE, 0) };
+    from_c();
+    accepted();
+    datagrams();
+    exit(42);
+}

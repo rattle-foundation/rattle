@@ -1,0 +1,14 @@
+// Copyright 2026 Anthropic PBC
+// Modified by the Open Rattle contributors, 2026.
+// SPDX-License-Identifier: Apache-2.0
+
+//! What is the same for every program built for x86-64 Windows.
+
+pub const ARCH: &str = "x86_64";
+pub const FAMILY: &str = "windows";
+pub const OS: &str = "windows";
+pub const DLL_EXTENSION: &str = "dll";
+pub const DLL_PREFIX: &str = "";
+pub const DLL_SUFFIX: &str = ".dll";
+pub const EXE_EXTENSION: &str = "exe";
+pub const EXE_SUFFIX: &str = ".exe";

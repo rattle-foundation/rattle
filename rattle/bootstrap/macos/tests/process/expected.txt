@@ -1,0 +1,17 @@
+failed starts: [Some(2), Some(2), Some(13), Some(63)]
+children left: 0
+this text was in C's buffer
+ended by 1: None Some(1) false | signal: 1 (SIGHUP)
+ended by 7: None Some(7) false | signal: 7 (SIGEMT)
+ended by 10: None Some(10) false | signal: 10 (SIGBUS)
+ended by 12: None Some(12) false | signal: 12 (SIGSYS)
+ended by 15: None Some(15) false | signal: 15 (SIGTERM)
+ended by 30: None Some(30) false | signal: 30 (SIGUSR1)
+ended by 31: None Some(31) false | signal: 31 (SIGUSR2)
+high descriptor: 9999
+in the child: descriptors 0 1 2, blocked 0, SIGPIPE default
+blocked in the parent: 20000000
+on threads: 200
+descriptors kept: 0, children left: 0
+one too many: Some(35)
+the parent ran the handlers of exit

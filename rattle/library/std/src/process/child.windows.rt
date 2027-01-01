@@ -157,7 +157,7 @@ impl Child {
                 if code == ACCESS_DENIED && self.try_wait().is_ok() {
                     return Ok(());
                 }
-                Err(io::Error::from_raw_os_error(errno_of(code) as i32))
+                Err(io::Error::from_linux(errno_of(code) as i32))
             }
         }
     }
@@ -178,8 +178,8 @@ impl Child {
                 Ok(status)
             }
             // `INFINITE` does not time out: this is a failed call that did not say why. 10 is `ECHILD`, as on Linux.
-            Ok(None) => Err(io::Error::from_raw_os_error(10)),
-            Err(errno) => Err(io::Error::from_raw_os_error(errno as i32)),
+            Ok(None) => Err(io::Error::from_linux(10)),
+            Err(errno) => Err(io::Error::from_linux(errno as i32)),
         }
     }
 
@@ -197,7 +197,7 @@ impl Child {
                 Ok(Some(status))
             }
             Ok(None) => Ok(None),
-            Err(errno) => Err(io::Error::from_raw_os_error(errno as i32)),
+            Err(errno) => Err(io::Error::from_linux(errno as i32)),
         }
     }
 
@@ -273,7 +273,7 @@ fn drain(number: u32, stream: &mut PipeReader, chunk: &mut [u8], bytes: &mut Vec
             if errno == EPIPE {
                 return Ok(END);
             }
-            Err(io::Error::from_raw_os_error(errno as i32))
+            Err(io::Error::from_linux(errno as i32))
         }
         Ok(0) => Ok(NOTHING),
         Ok(held) => {

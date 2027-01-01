@@ -1,0 +1,42 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// A program can't declare an intrinsic, but a crate with this name can.
+
+use core::simd::{LaneCount, Simd, SimdElement, SupportedLaneCount};
+
+#[intrinsic = "min"]
+pub fn least<T>(left: T, right: T) -> T;
+
+#[intrinsic = "max"]
+pub fn greatest<T>(left: T, right: T) -> T;
+
+#[intrinsic = "simd_from_array"]
+pub fn from_array<T: SimdElement, const N: usize>(lanes: [T; N]) -> Simd<T, N>
+where
+    LaneCount<N>: SupportedLaneCount;
+
+#[intrinsic = "simd_to_array"]
+pub fn to_array<T: SimdElement, const N: usize>(lanes: Simd<T, N>) -> [T; N]
+where
+    LaneCount<N>: SupportedLaneCount;
+
+#[intrinsic = "simd_min"]
+pub fn least_lanes<T: SimdElement, const N: usize>(a: Simd<T, N>, b: Simd<T, N>) -> Simd<T, N>
+where
+    LaneCount<N>: SupportedLaneCount;
+
+#[intrinsic = "simd_max"]
+pub fn greatest_lanes<T: SimdElement, const N: usize>(a: Simd<T, N>, b: Simd<T, N>) -> Simd<T, N>
+where
+    LaneCount<N>: SupportedLaneCount;
+
+#[intrinsic = "simd_fold_min"]
+pub fn least_of<T: SimdElement, const N: usize>(start: T, lanes: Simd<T, N>) -> T
+where
+    LaneCount<N>: SupportedLaneCount;
+
+#[intrinsic = "simd_fold_max"]
+pub fn greatest_of<T: SimdElement, const N: usize>(start: T, lanes: Simd<T, N>) -> T
+where
+    LaneCount<N>: SupportedLaneCount;

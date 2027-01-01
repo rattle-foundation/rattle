@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Narrowing that no contract bounds. A number that does not fit stops the compiler rather than being cut.
+
+pub(crate) fn to_i64(n: u64) -> Option<i64> {
+    if n > 0x7fff_ffff_ffff_ffff {
+        return None;
+    }
+    Some(n as i64)
+}
+
+pub(crate) fn to_u32(n: u64) -> Option<u32> {
+    if n > 0xffff_ffff {
+        return None;
+    }
+    Some(n as u32)
+}

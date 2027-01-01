@@ -4,6 +4,7 @@
 //! Finding a crate's tests, for `bazel/run_tests.sh` to run.
 
 use cli::arguments::Arguments;
+use cli::header::{self, Kind};
 use cli::{disk, render, steps};
 use codegen::Unit;
 use driver::{Session, Test, Tests};
@@ -44,13 +45,18 @@ pub fn has_test_code(arguments: &Arguments<'_>, pool: &Pool) -> Result<bool, Str
         .map_err(|errors| render::errors(&session, &errors))
 }
 
-/// Whether `with_io_tests` lists anything, given these interfaces. Its list comes from `add_tests` too.
+/// Whether `with_io_tests` lists anything, given its interfaces. Its list comes from `add_tests` too.
 #[never_panics]
 #[unconfined]
-pub fn has_io_test(interfaces: &[&str]) -> Result<bool, String> {
+pub fn has_io_test(arguments: &Arguments<'_>) -> Result<bool, String> {
     let mut tests = Vec::new();
-    for &path in interfaces {
-        let (_, interface) = disk::read_interface(path)?;
+    for &path in &arguments.if_io_tests {
+        let file = disk::read(path)?;
+        if arguments.checks_proofs() {
+            let made = header::made_for(path, &file, Kind::Interface)?;
+            header::check_for_proof(path, made, Kind::Interface)?;
+        }
+        let (_, interface) = disk::interface_in(path, file)?;
         interface.add_tests(&mut tests);
     }
     for test in &tests {

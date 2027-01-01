@@ -17,6 +17,6 @@ impl Error {
     #[partial]
     #[unconfined]
     pub fn last_os_error() -> Error {
-        Error::from_raw_os_error(errno_of_kind(GetLastError()) as i32)
+        Error::from_linux(errno_of_kind(GetLastError()) as i32)
     }
 }

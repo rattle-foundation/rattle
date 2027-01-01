@@ -5,7 +5,7 @@
 
 use crate::stored;
 use encoding::catalog::{Catalog, Run};
-use crate::header::{self, Kind};
+use crate::header::{self, Kind, MadeFor};
 use crate::messages;
 use base::Name;
 use encoding::Encode;
@@ -25,12 +25,7 @@ use std::sync::Arc;
 const BUFFER_BYTES: usize = 64 << 10;
 
 /// Its items are decoded on first use.
-#[unconfined]
-pub fn open_layouts(path: &str) -> Result<(Versions, Layouts), String> {
-    layouts_in(path, read(path)?)
-}
-
-pub(crate) fn layouts_in(path: &str, file: Vec<u8>) -> Result<(Versions, Layouts), String> {
+pub fn layouts_in(path: &str, file: Vec<u8>) -> Result<(Versions, Layouts), String> {
     let (versions, rest) = header::check(path, &file, Kind::CodegenInterface)?;
     let start = file.len().saturating_sub(rest.len());
     match StoredUnit::from_vec(file, start, &versions.checksums()) {
@@ -40,24 +35,24 @@ pub(crate) fn layouts_in(path: &str, file: Vec<u8>) -> Result<(Versions, Layouts
 }
 
 #[unconfined]
-pub fn write_layouts(path: &str, versions: Versions, file: Vec<u8>) -> Result<(), String> {
-    write_chunks(path, &[header::new(Kind::CodegenInterface, versions), file])
+pub fn write_layouts(
+    path: &str,
+    made: MadeFor,
+    versions: Versions,
+    file: Vec<u8>,
+) -> Result<(), String> {
+    let header = header::for_target(Kind::CodegenInterface, made, versions);
+    write_chunks(path, &[header, file])
 }
 
-/// Reads what [`write_with_limits`] or `exports::write` wrote, and fails unless that was given the same
-/// limits.
+/// Reads what [`write_with_limits`] wrote, and fails unless that was given the same limits.
 #[unconfined]
 pub fn read_with_limits<T: Encode>(
     path: &str,
     kind: Kind,
     limits: CompilationConfig,
 ) -> Result<(Versions, T), String> {
-    let mut file = read(path)?;
-    if let Kind::Bodies = kind
-        && let Some(len) = mir_library::without_directory(&file)
-    {
-        file.truncate(len);
-    }
+    let file = read(path)?;
     let (versions, rest) = header::check(path, &file, kind)?;
     let start = file
         .len()
@@ -89,7 +84,7 @@ fn decode<T: Encode>(path: &str, bytes: &[u8]) -> Result<T, String> {
     encoding::from_bytes(bytes).map_err(|_| damaged(path))
 }
 
-fn after_limits<'a>(
+pub(crate) fn after_limits<'a>(
     path: &str,
     file: &'a [u8],
     limits: CompilationConfig,
@@ -107,12 +102,7 @@ fn after_limits<'a>(
     Ok(rest)
 }
 
-#[unconfined]
-pub fn read_interface(path: &str) -> Result<(Versions, Interface), String> {
-    interface_in(path, read(path)?)
-}
-
-pub(crate) fn interface_in(path: &str, file: Vec<u8>) -> Result<(Versions, Interface), String> {
+pub fn interface_in(path: &str, file: Vec<u8>) -> Result<(Versions, Interface), String> {
     let (versions, rest) = header::check(path, &file, Kind::Interface)?;
     let start = file.len().saturating_sub(rest.len());
     match Interface::from_bytes_at(file, start) {
@@ -145,10 +135,15 @@ impl Summed {
 
 /// It takes what `to_bytes` gave.
 #[unconfined]
-pub fn write_interface(path: &str, interface: &Interface, file: Vec<u8>) -> Result<(), String> {
+pub fn write_interface(
+    path: &str,
+    made: MadeFor,
+    interface: &Interface,
+    file: Vec<u8>,
+) -> Result<(), String> {
     let mut versions = Versions::none();
     versions.add_interface(interface);
-    write_chunks(path, &[header::new(Kind::Interface, versions), file])
+    write_chunks(path, &[header::for_target(Kind::Interface, made, versions), file])
 }
 
 #[unconfined]
@@ -166,14 +161,13 @@ pub fn read_object(
     }
 }
 
-/// Gives `None` unless the bytes are just a header of this kind, and these limits.
+/// Gives `None` unless the bytes are just an object's header, and these limits.
 pub(crate) fn check_header(
     path: &str,
     bytes: &[u8],
-    kind: Kind,
     limits: CompilationConfig,
 ) -> Option<Versions> {
-    let (versions, rest) = header::check(path, bytes, kind).ok()?;
+    let (versions, rest) = header::check(path, bytes, Kind::Object).ok()?;
     let rest = after_limits(path, rest, limits).ok()?;
     rest.is_empty().then_some(versions)
 }
@@ -414,6 +408,15 @@ pub fn axioms_beside(executable: &str) -> String {
 pub fn write_executable(path: &str, bytes: &Rope) -> Result<(), String> {
     let (mut file, partial) = begin_executable(path)?;
     let outcome = write_rope(&mut file, bytes).map_err(|error| cannot("write", path, &error));
+    end_executable(path, file, &partial, outcome)
+}
+
+#[unconfined]
+pub fn write_executable_bytes(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let (mut file, partial) = begin_executable(path)?;
+    let outcome = file
+        .write_all(bytes)
+        .map_err(|error| cannot("write", path, &error));
     end_executable(path, file, &partial, outcome)
 }
 

@@ -23,6 +23,16 @@ number Signal.User2 = 12
 number Signal.Terminate = 15
 number Signal.WindowChange = 28
 
+-- Public macOS numbers, independent of the Linux ABI used by raw calls.
+abbrev pub darwin_number : Signal → ℕ
+darwin_number Signal.Hangup = 1
+darwin_number Signal.Interrupt = 2
+darwin_number Signal.Quit = 3
+darwin_number Signal.User1 = 30
+darwin_number Signal.User2 = 31
+darwin_number Signal.Terminate = 15
+darwin_number Signal.WindowChange = 28
+
 -- Signal n is bit n - 1.
 abbrev pub bits : List Signal → ℕ
 bits [] = 0

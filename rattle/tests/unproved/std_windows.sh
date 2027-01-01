@@ -4,7 +4,7 @@
 
 # Checks the Windows part of `std` (`os/windows.rt` and the files below it):
 #  * for Linux, std's interface, codegen interface and object are the same as with those files and `os.windows.rt`
-#    deleted, so a Linux program or proof cannot see them;
+#    deleted, and the files of the ARM64 targets too, so a Linux program or proof cannot see them;
 #  * `os.windows.rt` is `os.rt` and one more line;
 #  * `core/src/ffi.windows.rt` is `ffi.rt` with 32 bits for a C `long`, and a program for Windows gets it;
 #  * the twins of the system calls (`os/linux.windows.rt`, `intrinsics.windows.rt`) are what `std_windows/seam/gen.py` writes
@@ -115,11 +115,13 @@ for copy in full pruned; do
     cp -rL "$library/std/src" "$copy/std/src"
 done
 rm -rf pruned/std/src/os/windows pruned/std/src/os/windows.rt
-find pruned/std/src -name '*.windows.rt' -delete
+rm pruned/std/src/os/darwin.rt
+find pruned/std/src \( -name '*.windows.rt' -o -name '*.arm64-macos.rt' -o -name '*.aarch64-linux.rt' \) -delete
 [[ -e full/std/src/os/windows.rt && -e full/std/src/os.windows.rt && -e full/std/src/os/linux.windows.rt && \
     -e full/std/src/intrinsics.windows.rt && -e full/std/src/env.windows.rt &&
-    -e full/std/src/env/strings.windows.rt ]] ||
-    { echo "std has no Windows files"; exit 1; }
+    -e full/std/src/env/strings.windows.rt && -e full/std/src/os.arm64-macos.rt &&
+    -e full/std/src/os.aarch64-linux.rt ]] ||
+    { echo "std has no files of the other targets"; exit 1; }
 
 # std() COPY NAME [OPTION...] builds std from COPY, and writes the files NAME.interface, NAME.codegen-interface and NAME.object.
 std() {
@@ -138,14 +140,15 @@ std pruned pruned.linux
 std full full.explicit --target x86_64-linux
 std full full.windows --target x86_64-windows
 
-# Linux does not see the Windows files.
+# Linux does not see the files of the other targets.
 for output in interface codegen-interface object; do
-    cmp full.linux.$output pruned.linux.$output || { echo "the Windows files change std's $output for Linux"; exit 1; }
+    cmp full.linux.$output pruned.linux.$output || { echo "the other targets' files change std's $output for Linux"; exit 1; }
     cmp full.linux.$output full.explicit.$output || { echo "--target x86_64-linux changes std's $output"; exit 1; }
 done
 # Windows reads them.
 for output in interface codegen-interface object; do
-    if cmp -s full.linux.$output full.windows.$output; then echo "the Windows target read the same files as Linux (std's $output)"; exit 1; fi
+    # The first line of an interface says its target, so it isn't compared.
+    if cmp -s <(tail -n +2 full.linux.$output) <(tail -n +2 full.windows.$output); then echo "the Windows target read the same files as Linux (std's $output)"; exit 1; fi
 done
 grep -aq ProcessPrng full.windows.object || { echo "std for Windows does not hold the Windows imports"; exit 1; }
 ! grep -aq ProcessPrng full.linux.object || { echo "std for Linux holds a Windows import"; exit 1; }

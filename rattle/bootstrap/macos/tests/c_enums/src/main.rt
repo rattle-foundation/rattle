@@ -1,0 +1,79 @@
+#![targets("x86_64-linux")]
+
+//! Enums with no fields to and from C, in registers, on the stack and for `...`. It exits with the number of the first
+//! check that fails, or 42.
+
+#[repr(i8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sign {
+    Minus = -1,
+    Plus = 1,
+}
+
+#[repr(i16)]
+#[derive(Clone, Copy)]
+enum Wide {
+    Minus = -1,
+    Plus = 1,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+enum Plain {
+    Zero = 0,
+    Four = 4,
+}
+
+type AfterEight = extern "C" fn(i32, i32, i32, i32, i32, i32, i32, i32, Sign, Sign, Wide, Plain) -> i64;
+
+unsafe extern "C" {
+    safe fn widened(sign: Sign) -> i64;
+    safe fn widened_16(sign: Wide) -> i64;
+    safe fn after_eight(
+        _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, a: Sign, b: Sign, c: Wide, d: Plain,
+    ) -> i64;
+    safe fn minus() -> Sign;
+    safe fn widen_result(same: extern "C" fn(Sign) -> Sign) -> i64;
+    safe fn widen_result_16(same: extern "C" fn(Wide) -> Wide) -> i64;
+    safe fn call_after_eight(callee: AfterEight) -> i64;
+    fn variadic(count: i32, ...) -> i64;
+}
+
+extern "C" fn same(it: Sign) -> Sign {
+    it
+}
+
+extern "C" fn same_16(it: Wide) -> Wide {
+    it
+}
+
+extern "C" fn ours_after_eight(
+    _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, a: Sign, b: Sign, c: Wide, d: Plain,
+) -> i64 {
+    a as i64 + 10 * b as i64 + 100 * c as i64 + 1000 * d as i64
+}
+
+fn main() -> u8 {
+    if widened(Sign::Minus) != -1 || widened(Sign::Plus) != 1 {
+        return 1;
+    }
+    if widened_16(Wide::Minus) != -1 || widened_16(Wide::Plus) != 1 {
+        return 2;
+    }
+    if after_eight(0, 0, 0, 0, 0, 0, 0, 0, Sign::Minus, Sign::Plus, Wide::Minus, Plain::Four) != 3909 {
+        return 3;
+    }
+    if after_eight(0, 0, 0, 0, 0, 0, 0, 0, Sign::Plus, Sign::Minus, Wide::Plus, Plain::Zero) != 91 {
+        return 4;
+    }
+    if minus() != Sign::Minus || minus() as i64 != -1 {
+        return 5;
+    }
+    if widen_result(same) != -1 || widen_result_16(same_16) != -1 {
+        return 6;
+    }
+    if call_after_eight(ours_after_eight) != 3909 {
+        return 7;
+    }
+    if unsafe { variadic(4, Sign::Minus, Wide::Minus, Sign::Plus, Plain::Four) } != 4089 { 8 } else { 42 }
+}

@@ -41,7 +41,9 @@ edit() {
   echo "fn main() -> u8 { $2 }" > "$work/app.rt"
   build_program
   link
-  build_libraries "${1/"$3"/"$4"}"
+  # Bash 3.2 leaves the inner quotes in the source if the whole expansion is quoted.
+  local edited=${1/"$3"/"$4"}
+  build_libraries "$edited"
 }
 
 # Takes a part of the error, and then a command.
@@ -120,7 +122,7 @@ fails 'two crates are named `a`' \
 # An earlier verdict's list of axioms doesn't stay beside another executable.
 touch "$work/app.axioms"
 link
-[[ ! -e $work/app.axioms ]]
+[[ ! -e $work/app.axioms ]] || { echo "link left the old app.axioms beside the new executable"; exit 1; }
 
 # A specialized object has copies of its dependencies' bodies. Takes a crate's name, its root, its options, the
 # kind of bodies that it reads and then its dependencies.
@@ -133,7 +135,7 @@ specialize() {
   build "$1" "$2" "${@:5}"
   "$RATTLE" bodies "${options[@]}" --output "$work/$1.rtb" "$2"
   "$RATTLE" export --crate-name "$1" --output "$work/$1.rtg" "$work/$1.rtb"
-  "$RATTLE" object --crate-name "$1" $3 --output "$work/$1.rts" "$work/$1.rtb" "${below[@]}"
+  "$RATTLE" object --crate-name "$1" $3 --output "$work/$1.rts" "$work/$1.rtb" ${below[@]+"${below[@]}"}
 }
 
 link_specialized() {
@@ -151,7 +153,7 @@ for below in '' -O3; do
       specialize app "$work/app.rt" "$above" $kind core c
       link_specialized
 
-      sed -i 's/2/1/' "$work/c.rt"
+      sed -i.bak 's/2/1/' "$work/c.rt"
       specialize c "$work/c.rt" "$below" $kind core
       fails '`app` was compiled against another version of `c`' link_specialized
     done
@@ -186,8 +188,8 @@ refused_by_build() {
 }
 
 cp "$work"/core.{rtl,rtc}
-refused_by_build "$point" 'c::Point::new().x' \
-  "${point/'pub x: u8, pub y: u8'/'pub y: u8, pub x: u8'}" 'c::Point::new().x'
+swapped=${point/'pub x: u8, pub y: u8'/'pub y: u8, pub x: u8'}
+refused_by_build "$point" 'c::Point::new().x' "$swapped" 'c::Point::new().x'
 refused_by_build 'pub fn get(it: &u8) -> u8 { *it }' 'c::get(&1)' 'pub fn get(it: u8) -> u8 { it }' 'c::get(1)'
 refused_by_build 'pub fn get(it: &u64) -> u8 { *it as u8 }' 'c::get(&1)' \
   'pub fn get(it: &u8) -> u8 { *it }' 'c::get(&1)'
@@ -202,7 +204,7 @@ for level in '' --baseline -O3 --incremental; do
   echo 'pub fn get(it: &u8) -> u8 { *it }' > "$work/c.rt"
   specialize c "$work/c.rt" '' rtg core
   specialize d "$work/d.rt" '' rtg core c
-  sed -i 's/&u8/\&u64/; s/*it/*it as u8/' "$work/c.rt"
+  sed -i.bak 's/&u8/\&u64/; s/\*it/*it as u8/' "$work/c.rt"
   specialize c "$work/c.rt" '' rtg core
   cp "$work"/c.{rtl,rtc}
   cp "$work"/d.{rtl,rtc}
@@ -274,12 +276,12 @@ fails 'two items have the id' "$RATTLE" build --unproved --crate-name app --outp
   low="$work/low.rti,core" std="$work/std.rti,core,low" app="$work/colliding.rt,core,low,std"
 
 # An object doesn't grow with its dependencies.
-(($(wc -c < "$work/b.rto") < 1024))
+(($(wc -c < "$work/b.rto") < 1024)) || { echo "b.rto should be smaller than 1024 bytes"; exit 1; }
 
 fails 'core.rti is the wrong kind of file: expected `object`, found `interface`' \
   "$RATTLE" link --unproved --crate-name app --output "$work/app" "$work/core.rti"
 
 # A file's second word names its compiler.
-sed -i '1s/ / other/' "$work"/b.{rti,rto}
+LC_ALL=C sed -i.bak '1s/ / other/' "$work"/b.{rti,rto}
 fails 'b.rto was written by another version of the compiler' link
 fails 'b.rti was written by another version of the compiler' build_program

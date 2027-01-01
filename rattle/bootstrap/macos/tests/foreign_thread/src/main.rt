@@ -1,0 +1,51 @@
+#![targets("x86_64-linux")]
+
+//! C starts each thread, and nothing here starts one or names what drops a thread's locals. So only the backend
+//! knows that the program needs it, and an optimizer that isn't told drops it.
+
+use std::ffi::{c_int, c_void};
+use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+
+struct Noted(u64);
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        DROPPED.fetch_add(self.0, Ordering::SeqCst);
+    }
+}
+
+thread_local! {
+    static NOTED: Noted = Noted(3);
+}
+
+unsafe extern "C" {
+    fn pthread_create(
+        thread: *mut usize,
+        attributes: *const c_void,
+        start: extern "C" fn(*mut c_void) -> *mut c_void,
+        argument: *mut c_void,
+    ) -> c_int;
+
+    fn pthread_join(thread: usize, result: *mut *mut c_void) -> c_int;
+}
+
+extern "C" fn use_local(argument: *mut c_void) -> *mut c_void {
+    NOTED.with(|it| assert!(it.0 == 3));
+    argument
+}
+
+fn main() -> u8 {
+    for _ in 0..100 {
+        let mut thread = 0;
+        if unsafe { pthread_create(&raw mut thread, ptr::null(), use_local, ptr::null_mut()) } != 0 {
+            return 1;
+        }
+        if unsafe { pthread_join(thread, ptr::null_mut()) } != 0 {
+            return 2;
+        }
+    }
+    if DROPPED.load(Ordering::SeqCst) == 300 { 42 } else { 3 }
+}

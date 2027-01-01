@@ -155,7 +155,7 @@ fn copy_in_kernel(source: u32, target: u32) -> io::Result<u64> {
 
 /// The kernel, a sandbox or a file system doesn't offer the call for these files.
 fn is_refusal(error: &Error) -> bool {
-    matches!(error.raw_os_error(), Some(NOT_PERMITTED | CROSSES_DEVICES | INVALID | NOT_IMPLEMENTED | NOT_SUPPORTED))
+    matches!(error.linux_error(), Some(NOT_PERMITTED | CROSSES_DEVICES | INVALID | NOT_IMPLEMENTED | NOT_SUPPORTED))
 }
 
 #[derive(Drop)]

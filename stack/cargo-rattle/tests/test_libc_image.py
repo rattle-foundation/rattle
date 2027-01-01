@@ -529,15 +529,18 @@ class RealCompiler(unittest.TestCase):
             tmp = Path(tmp)
             small = self.make(tmp, "tiny", 'unsafe extern "C" { fn getpid() -> i32; }\n'
                               'fn main() { let p = unsafe { getpid() }; println!("{}", p > 0); }\n')
-            errno = self.make(tmp, "errno", 'unsafe extern "C" { fn __errno_location() -> *mut i32; '
+            location = "__error" if cargo_rattle.IS_MAC else "__errno_location"  # what the system's libc calls it
+            errno = self.make(tmp, "errno", 'unsafe extern "C" { fn %s() -> *mut i32; '
                               'fn close(fd: i32) -> i32; }\nfn main() {\n'
-                              '    let r = unsafe { close(-1) };\n    let e = unsafe { *__errno_location() };\n'
-                              '    println!("{} {}", r, e);\n}\n')
+                              '    let r = unsafe { close(-1) };\n    let e = unsafe { *%s() };\n'
+                              '    println!("{} {}", r, e);\n}\n' % (location, location))
             for folder, expected in ((small, "true\n"), (errno, "-1 9\n")):
                 for level in ((), ("--release",)):
                     done = self.cargo(folder, "run", *level)
                     self.assertEqual((done.returncode, done.stdout), (0, expected), done.stderr)
-                    self.assertIn("Linking `%s` with libc" % folder.name, done.stderr)
+                    # The compiler for a Mac links libSystem itself, in the one build that every program has there.
+                    self.assertEqual("Linking `%s` with libc" % folder.name in done.stderr, not cargo_rattle.IS_MAC,
+                                     done.stderr)
                     self.assertEqual(done.stderr.count("nothing was proved"), 1)
 
 

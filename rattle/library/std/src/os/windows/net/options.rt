@@ -330,8 +330,8 @@ pub unsafe fn setsockopt_reuseaddr(
 }
 
 /// `getsockopt(socket, SOL_SOCKET, SO_ERROR, &value, &size)`: the pending error as the Linux errno (a 4-byte number; 0
-/// is none). Windows gives the `WSAE...` code, which `errno_of` turns into the errno that `Error::from_raw_os_error`
-/// knows. Linux clears the error when it is read; Windows may not (the `getsockopt` page says "This per-socket error
+/// is none). Windows gives the `WSAE...` code, which `errno_of` turns into the errno that `Error::from_linux` takes.
+/// Linux clears the error when it is read; Windows may not (the `getsockopt` page says "This per-socket error
 /// code is not always immediately set", and nothing of clearing), so a second read can answer the same.
 #[partial]
 #[unconfined]

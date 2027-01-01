@@ -1922,6 +1922,7 @@ cargo_rattle.main()
 
 
 @unittest.skipIf(os.name == "nt", "the stand-in compiler is a script with a `#!` line, and Windows has no SIGCHLD")
+@unittest.skipIf(cargo_rattle.IS_MAC, "`prove` does not run on a Mac: nothing models macOS")
 class AStepThatEndsWithStatusOne(ProveBase):
     """A step that writes its outputs and ends with status 1 is refused, whatever the starting process set for SIGCHLD."""
 

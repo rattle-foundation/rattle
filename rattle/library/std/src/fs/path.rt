@@ -47,7 +47,7 @@ impl Terminated {
         }
 
         if text.len() >= MAX_BYTES {
-            return Terminated::refused(Error::from_raw_os_error(NAME_TOO_LONG));
+            return Terminated::refused(Error::from_linux(NAME_TOO_LONG));
         }
         string.push(0);
         Terminated { string, refusal: None }

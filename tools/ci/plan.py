@@ -190,6 +190,9 @@ class Plan:
             # their unit tests are in the scripts job (`tests-winget`, `tests-release-sh`)
             if path.startswith(("rattle/bootstrap/release/", "rattle/bootstrap/release.sh")):
                 self.scripts = True
+            # (`tests-prove-macos`; its test imports the scripts beside prove_macos.py)
+            if path.startswith("rattle/bootstrap/macos/") and path.endswith(".py"):
+                self.scripts = True
             # `tests-library` compares what generate-linux.sh wrote
             if path.startswith(("rattle/library/std/generate-linux", "rattle/library/std/src/os/", "rattle/library/std/src/intrinsics",
                                 "rattle/tests/unproved/std_windows/seam/")):

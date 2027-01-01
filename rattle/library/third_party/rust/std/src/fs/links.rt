@@ -105,7 +105,7 @@ pub fn canonicalize<P: AsPath + Drop>(path: P) -> io::Result<PathBuf> {
         resolved.push(name);
         if symlink_metadata(&resolved)?.is_symlink() {
             if links >= MAX_LINKS {
-                return Err(Error::from_raw_os_error(TOO_MANY_LINKS));
+                return Err(Error::from_linux(TOO_MANY_LINKS));
             }
             links += 1;
             push_reversed(&mut pending, read_link(&resolved)?.as_path());

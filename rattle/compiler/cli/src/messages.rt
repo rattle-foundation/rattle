@@ -25,6 +25,12 @@ pub fn load_error(path: &str, error: &LoadError) -> String {
         ),
         LoadError::TwoFiles =>
             format!("the module in {path} has a second file, which ends in `.rs`; remove one"),
+        LoadError::NoFileForTarget => format!(
+            "there is no {path}, which this target needs, since the module has a file for another target: only `x86_64-linux` reads its plain `.rt` file"
+        ),
+        LoadError::WrongFileWord(right) => format!(
+            "no target reads {path}: for this target the module's file is {right}"
+        ),
         LoadError::PathOutside => format!(
             "a `#[path]` in {path} isn't a plain string, or leaves the folder of the crate's root"
         ),

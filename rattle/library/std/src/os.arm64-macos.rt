@@ -1,0 +1,14 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! What is particular to an operating system. This is the twin of `os.rt` for `--target arm64-macos`.
+
+pub(crate) mod darwin;
+pub mod fd;
+pub mod linux;
+pub mod raw;
+pub mod unix;
+pub mod unproved;
+
+/// The bytes of a Unix socket's path in the system's `sockaddr_un`, with the zero at its end.
+pub(crate) const SOCKET_PATH_BYTES: usize = 104;

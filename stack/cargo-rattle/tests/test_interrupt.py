@@ -46,6 +46,8 @@ class Interrupt(unittest.TestCase):
         (self.compiler / "std").mkdir(parents=True)
         for name in ("core", "alloc", "std"):
             (self.compiler / "std" / (name + ".rti")).write_bytes(b"")
+            (self.compiler / "library" / name / "src").mkdir(parents=True)  # what a Mac looks for
+            (self.compiler / "library" / name / "src" / "lib.rt").write_bytes(b"")
         exe = self.compiler / "rattle"
         exe.write_text('#!/bin/sh\n[ "$1" = build ] || { echo usage; exit 0; }\ntrap "" INT\necho $$ >> "%s"\nexec sleep 60\n' % self.started, encoding="utf-8")
         exe.chmod(0o755)

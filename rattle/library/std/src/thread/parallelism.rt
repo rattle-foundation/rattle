@@ -16,7 +16,7 @@ pub fn available_parallelism() -> io::Result<NonZero<usize>>
     let mut mask: [u8; 1024] = [0; 1024];
     let answer = linux::sched_getaffinity(0, 1024, &mut mask);
     if answer >= -4095 && answer < 0 {
-        return Err(Error::from_raw_os_error(-answer as i32));
+        return Err(Error::from_linux(-answer as i32));
     }
     NonZero::new(ones_in(&mask)).ok_or(Error::from(ErrorKind::NotFound))
 }

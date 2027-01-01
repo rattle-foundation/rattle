@@ -3,6 +3,7 @@
 
 //! Refuses a file that another compiler wrote, or one of another kind.
 
+use crate::arguments::{TARGETS, Target};
 use crate::disk::damaged;
 use crate::source_hash::SOURCE_HASH;
 use file_header::Header;
@@ -31,20 +32,138 @@ impl Kind {
             Kind::Proof => "proof",
         }
     }
+
+    /// The word in the first line. A file that isn't x86-64 Linux's in every part says so here, so that no proof takes an
+    /// interface of that kind. A compiler that knows of no targets takes it for a file of the wrong kind.
+    fn name_for(self, made: MadeFor) -> String {
+        let name = self.name();
+        match made {
+            MadeFor { target: Target::X86_64Linux, over: None } => String::from(name),
+            MadeFor { target, over: None } => format!("{name} for {}", target_name(target)),
+            MadeFor { target, over: Some(other) } => {
+                format!("{name} for {} over {}", target_name(target), target_name(other))
+            }
+        }
+    }
+
+    /// What a file of this kind was made for, which only an interface and bodies say.
+    fn made_in(self, found: &[u8]) -> Option<MadeFor> {
+        if found == self.name().as_bytes() {
+            return Some(MadeFor::target(Target::X86_64Linux));
+        }
+        if !matches!(self, Kind::Interface | Kind::CodegenInterface | Kind::Bodies) {
+            return None;
+        }
+        for &(_, target) in TARGETS {
+            let mut made = MadeFor::target(target);
+            if self.name_for(made).as_bytes() == found {
+                return Some(made);
+            }
+            for &(_, other) in TARGETS {
+                made.over = Some(other);
+                if other != target && self.name_for(made).as_bytes() == found {
+                    return Some(made);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn target_name(target: Target) -> &'static str {
+    match TARGETS.iter().find(|it| it.1 == target) {
+        Some(&(name, _)) => name,
+        None => "",
+    }
+}
+
+/// What an interface or a crate's bodies were made for.
+#[derive(Clone, Copy)]
+pub struct MadeFor {
+    /// The one that decided the crate's own files and its `cfg`.
+    pub target: Target,
+    /// Another one that some interface below it was made for, so that this file may hold values of both. Of several it is an
+    /// ARM64 one, since `check_for_build` refuses each of those, and may take the others.
+    pub over: Option<Target>,
+}
+
+impl MadeFor {
+    pub fn target(target: Target) -> MadeFor {
+        MadeFor { target, over: None }
+    }
+
+    /// It was made over this interface.
+    pub fn note(&mut self, below: MadeFor) {
+        self.note_target(below.target);
+        if let Some(other) = below.over {
+            self.note_target(other);
+        }
+    }
+
+    fn note_target(&mut self, found: Target) {
+        if found != self.target && (self.over.is_none() || is_arm64(found)) {
+            self.over = Some(found);
+        }
+    }
 }
 
 pub fn new(kind: Kind, versions: Versions) -> Vec<u8> {
+    for_target(kind, MadeFor::target(Target::X86_64Linux), versions)
+}
+
+pub fn for_target(kind: Kind, made: MadeFor, versions: Versions) -> Vec<u8> {
+    let name = kind.name_for(made);
     let header = Header {
         compiler: SOURCE_HASH,
-        kind: kind.name().as_bytes(),
+        kind: name.as_bytes(),
     };
     let mut file = header.to_bytes();
     file_header::push_versions(&mut file, &versions.into_bytes());
     file
 }
 
-/// Returns the file's versions, and what follows its header.
+/// Who reads a crate's bodies, which decides what they may be made for.
+#[derive(Clone, Copy)]
+pub enum Reader {
+    /// A `build` for this target ([`check_for_build`]).
+    Build(Target),
+    /// `object`, which makes code for x86-64. No object says a target, so none is made of an ARM64 crate.
+    Object,
+    /// One that writes down again what they are made for, that only takes advice from them, or that makes other code.
+    Any,
+}
+
+/// As [`check`], for bodies and exports: every reader of those comes here.
+pub fn check_bodies<'a>(
+    path: &str,
+    file: &'a [u8],
+    reader: Reader,
+) -> Result<(MadeFor, Versions, &'a [u8]), String> {
+    let (made, rest) = split(path, file, Kind::Bodies)?;
+    match reader {
+        Reader::Build(target) => check_for_build(path, made, Kind::Bodies, target)?,
+        Reader::Object => check_for_object(path, made)?,
+        Reader::Any => {}
+    }
+    match split_versions(rest) {
+        Some((versions, rest)) => Ok((made, versions, rest)),
+        None => Err(damaged(path)),
+    }
+}
+
+/// Returns the file's versions, and what follows its header. Bodies go to [`check_bodies`].
 pub fn check<'a>(path: &str, file: &'a [u8], kind: Kind) -> Result<(Versions, &'a [u8]), String> {
+    let (_, rest) = split(path, file, kind)?;
+    split_versions(rest).ok_or_else(|| damaged(path))
+}
+
+/// Any other file than an interface or bodies says only x86-64 Linux.
+pub fn made_for(path: &str, file: &[u8], kind: Kind) -> Result<MadeFor, String> {
+    let (made, _) = split(path, file, kind)?;
+    Ok(made)
+}
+
+fn split<'a>(path: &str, file: &'a [u8], kind: Kind) -> Result<(MadeFor, &'a [u8]), String> {
     let Some((header, rest)) = Header::split(file) else {
         return Err(damaged(path));
     };
@@ -53,11 +172,75 @@ pub fn check<'a>(path: &str, file: &'a [u8], kind: Kind) -> Result<(Versions, &'
             "error: {path} was written by another version of the compiler; build it again"
         ));
     }
-    if header.kind != kind.name().as_bytes() {
-        return Err(wrong_kind(path, header.kind, kind));
+    match kind.made_in(header.kind) {
+        Some(made) => Ok((made, rest)),
+        None => Err(wrong_kind(path, header.kind, kind)),
     }
+}
 
-    split_versions(rest).ok_or_else(|| damaged(path))
+/// Every proof is about x86-64 Linux, so it takes no interface that was made for another target.
+pub fn check_for_proof(path: &str, made: MadeFor, kind: Kind) -> Result<(), String> {
+    let what = match made {
+        MadeFor { target: Target::X86_64Linux, over: None } => return Ok(()),
+        MadeFor { over: None, .. } => "it",
+        _ => "it and the crates below it",
+    };
+    Err(format!(
+        "error: {path} is the `{}`, and every proof is about `x86_64-linux`; make {what} again with no `--target`",
+        kind.name_for(made)
+    ))
+}
+
+/// A `build` takes no crate that is already built for another target, or over one that was, if one of the two targets is an
+/// ARM64 one. Each has an `std` with numbers of its own, and nothing else would say that a program's `cfg` picks others.
+/// Between Linux and Windows on x86-64 it takes a mix. And it can't refuse what it doesn't read: with `--baseline`,
+/// for x86-64, a crate that no crate given as source lists as a dependency. No source gets a value from that one.
+pub fn check_for_build(path: &str, made: MadeFor, kind: Kind, target: Target) -> Result<(), String> {
+    let is_over_another = match made.over {
+        Some(other) => is_refused(other, target),
+        None => false,
+    };
+    if !is_refused(made.target, target) && !is_over_another {
+        return Ok(());
+    }
+    let (what, over) = match made.over {
+        None => ("this crate's files", String::new()),
+        Some(other) => (
+            "the files of this crate and of those below it",
+            format!(" over a crate for `{}`", other.name()),
+        ),
+    };
+    Err(format!(
+        "error: {path} is the `{}` for `{}`{over}, and this build is for `{}`; make {what} again with `--target {2}`",
+        kind.name(),
+        made.target.name(),
+        target.name()
+    ))
+}
+
+/// `object` takes what a `build` for x86-64 Linux takes, for Windows too.
+fn check_for_object(path: &str, made: MadeFor) -> Result<(), String> {
+    let over = match made.over {
+        Some(other) if is_arm64(other) => format!(" over a crate for `{}`", other.name()),
+        _ if is_arm64(made.target) => String::new(),
+        _ => return Ok(()),
+    };
+    Err(format!(
+        "error: {path} is the `{}` for `{}`{over}, and `object` makes x86-64 code; a `build` for an ARM64 target reads such a file itself",
+        Kind::Bodies.name(),
+        made.target.name()
+    ))
+}
+
+fn is_refused(found: Target, target: Target) -> bool {
+    found != target && (is_arm64(found) || is_arm64(target))
+}
+
+fn is_arm64(target: Target) -> bool {
+    match target {
+        Target::Arm64Macos | Target::Arm64Linux => true,
+        Target::X86_64Linux | Target::X86_64Windows => false,
+    }
 }
 
 fn split_versions(bytes: &[u8]) -> Option<(Versions, &[u8])> {

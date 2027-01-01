@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_cargo_rattle import _cwd, cargo_rattle, no_compiler_to_find, run_cargo_rattle
+from test_cargo_rattle import _cwd, cargo_rattle, interface_package, no_compiler_to_find, run_cargo_rattle
 
 MANIFEST = '{"name": "tiny", "version": "0.1.0", "crates": {"tiny": {"path": ".", "deps": ["std"]}}}'
 
@@ -279,6 +279,7 @@ print(len(data) % 3)
 @unittest.skipIf(sys.platform == "win32", "the stand-in for the compiler is a shell script")
 class Running(unittest.TestCase):
     def setUp(self):
+        self.enterContext(interface_package())
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
         base = Path(self._dir.name).resolve()

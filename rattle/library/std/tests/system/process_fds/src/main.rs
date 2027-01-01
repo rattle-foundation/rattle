@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use std::process::{Command, Stdio};
 
 fn open_descriptors() -> usize {
-    std::fs::read_dir("/proc/self/fd").unwrap().count()
+    // macOS has no `/proc` and lists them in `/dev/fd`.
+    let linux = std::path::Path::new("/proc/self/fd").exists();
+    std::fs::read_dir(if linux { "/proc/self/fd" } else { "/dev/fd" }).unwrap().count()
 }
 
 /// Runs `round` that many times and says whether the count was the same after each. The sets go to standard error.
@@ -30,7 +32,10 @@ fn main() {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         assert!(command.status().unwrap().success());
     });
-    check("piped and dropped", 500, |_| {
+    // A dropped child is not waited for, so it stays a zombie until this program ends. A Mac lets one user have
+    // about a thousand processes, and several of these programs may run at once, so the rounds that drop are few.
+    // The count is taken after every round, so one descriptor lost in each is still seen.
+    check("piped and dropped", 100, |_| {
         let mut command = Command::new("true");
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         drop(command.spawn().unwrap());
@@ -49,7 +54,7 @@ fn main() {
         if round % 3 == 0 {
             command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         }
-        if round % 5 == 0 {
+        if round % 20 == 0 {
             drop(command.spawn().unwrap());
         } else {
             assert!(command.status().unwrap().success());

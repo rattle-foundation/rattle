@@ -6,8 +6,10 @@
 # example compiles.
 set -euo pipefail
 
-rattle=$(realpath -s "$RATTLE")
-core=$(realpath -s "$(dirname "$0")/../../library/core/src/lib.rt")
+rattle=$RATTLE
+[[ $rattle = /* ]] || rattle=$PWD/$rattle
+core=$(dirname "$0")/../../library/core/src/lib.rt
+[[ $core = /* ]] || core=$PWD/$core
 mkdir -p "$1"
 cd "$1"
 
@@ -21,14 +23,14 @@ compiles() {
 }
 
 "$rattle" --explain > codes
-[[ $(wc -l < codes) -ge 20 ]]
-[[ -z $(sort codes | uniq -d) ]]
+[[ $(wc -l < codes) -ge 20 ]] || { echo "--explain listed fewer than 20 codes"; exit 1; }
+[[ -z $(sort codes | uniq -d) ]] || { echo "--explain listed a code more than once"; exit 1; }
 while read -r code; do
     "$rattle" --explain "$code" > text
     # Its lines are indented, between the two headings and after the last.
     sed -n '/^This gives the error:$/,/^This doesn.t:$/s/^    //p' text > wrong.rt
     sed -n '/^This doesn.t:$/,$s/^    //p' text > right.rt
-    [[ -s wrong.rt && -s right.rt ]]
+    [[ -s wrong.rt && -s right.rt ]] || { echo "$code has an empty example"; exit 1; }
 
     if compiles wrong.rt; then echo "$code: the first example compiles"; exit 1; fi
     if [[ $(grep '^error' errors | cut -d: -f1 | sort -u) != "error[$code]" ]]; then

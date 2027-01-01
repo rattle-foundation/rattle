@@ -288,7 +288,7 @@ impl<'a> Schedule<'a> {
                 }
                 self.publish(listed.name, interfaces.clone());
                 self.start_bases();
-                let input = Input::Built(listed.position, stem, self.limits, interfaces);
+                let input = Input::Built(listed, stem, self.limits, interfaces);
                 self.add_finish(input, usize::MAX, listed.position);
             }
         }

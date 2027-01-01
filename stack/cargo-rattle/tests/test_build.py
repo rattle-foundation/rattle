@@ -28,7 +28,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_cargo_rattle import SCRIPT, _cwd, cargo_rattle, run_cargo_rattle
+from test_cargo_rattle import SCRIPT, _cwd, cargo_rattle, interface_package, run_cargo_rattle
 
 POSIX = os.name != "nt"
 STD = ("core", "os", "access", "heap", "global", "alloc", "std")
@@ -106,13 +106,28 @@ def write(path, text=""):
     return path
 
 
+class PackageLayout(unittest.TestCase):
+    def test_interface_packages_on_a_mac_do_not_change_which_library_the_mac_accepts(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, RATTLE_STD=""), \
+                mock.patch.multiple(cargo_rattle, IS_MAC=True, IS_WINDOWS=False):
+            mac = Path(tmp) / "mac"
+            write(mac / "rattle")
+            write(mac / "library/std/src/lib.rt")
+            for windows, system in ((False, "Linux"), (True, "Windows")):
+                with self.subTest(system=system):
+                    with interface_package(windows=windows):
+                        folder = make_compiler(Path(tmp) / system)
+                        self.assertEqual(cargo_rattle._compiler_in(folder).system, system)
+                        self.assertIsNone(cargo_rattle._compiler_in(mac))
+                    self.assertEqual(cargo_rattle._compiler_in(mac).system, "macOS")
+                    self.assertIsNone(cargo_rattle._compiler_in(folder))
+
+
 class Base(unittest.TestCase):
     windows = False  # which compiler package the tests pretend to have: Linux's, whatever this system is
 
     def setUp(self):
-        system = mock.patch.object(cargo_rattle, "IS_WINDOWS", self.windows)
-        system.start()
-        self.addCleanup(system.stop)
+        self.enterContext(interface_package(windows=self.windows))
         disk = mock.patch.object(cargo_rattle, "_ignores_case", lambda folder: False)
         disk.start()
         self.addCleanup(disk.stop)
@@ -1972,6 +1987,24 @@ class RealCompiler(unittest.TestCase):
                 for command in ("build", "check"):
                     done = self.cargo(folder, command)
                     self.assertEqual(done.returncode, status, (name, command, done.stderr))
+
+
+class ShortenedOptions(unittest.TestCase):
+    def test_a_target_is_not_read_as_the_folder_for_the_output(self):
+        with tempfile.TemporaryDirectory() as tmp, _cwd(Path(tmp)):
+            code, out, err = run_cargo_rattle("new", "hello")
+            self.assertEqual(code, 0, out + err)
+            with _cwd(Path(tmp) / "hello"):
+                for words in (("build", "--target", "x86_64-linux"), ("clean", "--target", "x86_64-linux")):
+                    code, out, err = run_cargo_rattle(*words)
+                    self.assertEqual(code, 2, out + err)
+                    self.assertIn("unrecognized arguments: --target x86_64-linux", err)
+                self.assertFalse(Path("x86_64-linux").exists())
+            for words in (("toolchain", "install", "one", "FILE", "--sha", "0" * 64), ("toolchain", "list", "--off"),
+                          ("add", "one", "--pa", "."), ("proof-status", "--js")):
+                code, out, err = run_cargo_rattle(*words)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("unrecognized arguments: --", err)
 
 
 if __name__ == "__main__":

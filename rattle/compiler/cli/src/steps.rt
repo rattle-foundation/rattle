@@ -3,9 +3,9 @@
 
 //! What each step reads and writes.
 
-use crate::arguments::{Arguments, Step, has_name};
+use crate::arguments::{Arguments, Arm64Cpu, Step, Target, has_name};
 use crate::disk::Summed;
-use crate::header::Kind;
+use crate::header::{self, Kind, MadeFor};
 use crate::stored::{self, Input};
 use crate::{disk, messages, render, windows_link};
 use base::{ItemId, Name};
@@ -27,30 +27,30 @@ use std::sync::Arc;
 
 #[unconfined]
 pub fn interface(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
-    let mut session = match arguments.codegen_output {
+    let (mut session, below) = match arguments.codegen_output {
         Some(path) => {
             disk::remove_old(path)?;
-            open_for_codegen(arguments, pool)?
+            load_for_codegen(arguments, pool)?
         }
-        None => open_lazily(arguments, arguments.tests, pool)?,
+        None => load(arguments, arguments.tests, Decoding::OnFirstUse, pool)?,
     };
     let outcome = session.interface(pool);
     check_layouts(arguments, &session)?;
     let interface = outcome.map_err(|errors| render::errors(&session, &errors))?;
     let file = file_of_interface(&interface)?;
     if let Some(path) = arguments.codegen_output {
-        write_layouts(arguments, &mut session, path, Some(&file), pool)?;
+        write_layouts(arguments, &mut session, path, below.made, Some(&file), pool)?;
     }
 
     // The process is about to exit, so freeing this would only waste time.
     std::mem::forget(session);
-    disk::write_interface(arguments.output, &interface, file)
+    disk::write_interface(arguments.output, below.made, &interface, file)
 }
 
 #[unconfined]
 pub fn codegen_interface(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
-    let mut session = open_for_codegen(arguments, pool)?;
-    write_layouts(arguments, &mut session, arguments.output, None, pool)?;
+    let (mut session, below) = load_for_codegen(arguments, pool)?;
+    write_layouts(arguments, &mut session, arguments.output, below.made, None, pool)?;
 
     // As in `interface`.
     std::mem::forget(session);
@@ -64,6 +64,7 @@ fn write_layouts(
     arguments: &Arguments<'_>,
     session: &mut Session,
     path: &str,
+    made: MadeFor,
     written: Option<&[u8]>,
     pool: &Pool,
 ) -> Result<(), String> {
@@ -80,7 +81,7 @@ fn write_layouts(
     for (krate, checksum) in session.library_checksums() {
         versions.add_checksum(krate, checksum);
     }
-    disk::write_layouts(path, versions, file_of_layouts(arguments, &layouts))
+    disk::write_layouts(path, made, versions, file_of_layouts(arguments, &layouts))
 }
 
 pub fn file_of_interface(interface: &Interface) -> Result<Vec<u8>, String> {
@@ -195,6 +196,40 @@ pub fn link(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     let (versions, inputs) = open_objects(arguments, pool)?;
     check_versions(&versions)?;
     link_inputs(arguments, inputs, &[], pool)
+}
+
+#[unconfined]
+pub fn arm64_link(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
+    let limits = arguments.limits;
+    let mut units = Vec::new();
+    for outcome in pool.map(&arguments.inputs, |path| {
+        disk::read_with_limits::<(Unit, Foreign)>(path, Kind::Mir, limits)
+    }) {
+        let (_, (unit, _)) = outcome?;
+        units.push(unit);
+    }
+    check_ids(&units, arguments.crate_name)?;
+    let os = match arguments.target {
+        Target::Arm64Linux => arm64_macos::Arm64Os::Linux,
+        Target::Arm64Macos | Target::X86_64Linux | Target::X86_64Windows => arm64_macos::Arm64Os::Macos,
+    };
+    let cpu = match arguments.cpu {
+        Some(Arm64Cpu::Armv80A) => arm64_macos::Arm64Cpu::Armv80A,
+        Some(Arm64Cpu::Armv81Lse) => arm64_macos::Arm64Cpu::Armv81Lse,
+        None => os.default_cpu(),
+    };
+    let image = arm64_macos::compile_program_for_with_linker(
+        os,
+        cpu,
+        &units,
+        arguments.crate_name,
+        arguments.image,
+        arguments.dynamic_linker,
+        limits,
+    )?;
+    let outcome = disk::write_executable_bytes(arguments.output, &image);
+    std::mem::forget((units, image));
+    outcome
 }
 
 pub fn check_versions(objects: &[Versions]) -> Result<(), String> {
@@ -408,8 +443,8 @@ pub fn open_summed(
     } else {
         Decoding::Summed
     };
-    let (session, _, sums) = load(arguments, arguments.tests, decoding, pool)?;
-    Ok((session, sums))
+    let (session, below) = load(arguments, arguments.tests, decoding, pool)?;
+    Ok((session, below.sums))
 }
 
 /// For a step that leads to no verdict. Call [`check_layouts`] after asking for an output.
@@ -423,21 +458,23 @@ pub fn open_lazily(
     Ok(session)
 }
 
-/// The source of a crate that the step's crate uses, for a step that only reads it.
+/// The source of a crate that the step's crate uses, as `target` has it, for a step that only reads it.
 #[unconfined]
 pub fn open_source(
     arguments: &Arguments<'_>,
+    target: Target,
+    tests: Tests,
     name: &str,
     root: &str,
     pool: &Pool,
 ) -> Result<Session, String> {
     let (limits, effort) = (arguments.limits, arguments.effort());
-    let mut session = Session::new(Mode::OneShot, name, limits, effort, Vec::new(), &[]);
+    let mut session = Session::with_tests(tests, Mode::OneShot, name, limits, effort, Vec::new(), &[]);
     session.set_features(arguments.features_of(name));
     session.set_debug_assertions(arguments.has_debug_assertions(name));
     session.set_edition(arguments.edition_of(name));
     session.set_variables(arguments.variables_of(name));
-    session.set_windows(arguments.is_windows);
+    session.set_target(target);
     session.set_may_be_library(has_name(&arguments.library_crates, name));
     match session.load(&Disk, root, pool) {
         Ok(()) => Ok(session),
@@ -454,22 +491,35 @@ enum Decoding {
     OnFirstUse,
 }
 
+/// What a step keeps of the interfaces that it read.
+#[derive(Drop)]
+struct Below {
+    versions: Versions,
+    sums: Vec<Summed>,
+    /// What the step's own output is made for, with these below it.
+    made: MadeFor,
+}
+
 #[unconfined]
 fn load(
     arguments: &Arguments<'_>,
     tests: Tests,
     decoding: Decoding,
     pool: &Pool,
-) -> Result<(Session, Versions, Vec<Summed>), String> {
+) -> Result<(Session, Below), String> {
     let root = match (arguments.step, arguments.inputs.as_slice()) {
         // Each of the others is the source of a crate that this one uses.
         (_, &[root]) | (Step::Lint, &[root, ..]) => root,
         _ => return Err(String::from("error: expected one source file")),
     };
 
-    let (mut used, mut sums) = (Versions::none(), Vec::new());
-    let interfaces = read_interfaces(arguments, decoding, &mut used, &mut sums, pool)?;
-    let layouts = read_codegen_interfaces(arguments, decoding, &mut used, &mut sums)?;
+    let mut below = Below {
+        versions: Versions::none(),
+        sums: Vec::new(),
+        made: MadeFor::target(arguments.target),
+    };
+    let interfaces = read_interfaces(arguments, decoding, &mut below, pool)?;
+    let layouts = read_codegen_interfaces(arguments, decoding, &mut below)?;
     let loaded = match decoding {
         Decoding::OnFirstUse if layouts.len() == interfaces.len() => {
             Loaded::new(&interfaces, &layouts)
@@ -498,14 +548,14 @@ fn load(
     session.set_checks(arguments.has_checks(arguments.crate_name));
     session.set_edition(arguments.edition_of(arguments.crate_name));
     session.set_variables(arguments.variables_of(arguments.crate_name));
-    session.set_windows(arguments.is_windows);
+    session.set_target(arguments.target);
     session.set_may_be_library(has_name(&arguments.library_crates, arguments.crate_name));
     let mut outcome = session.load(&Disk, root, pool);
     if outcome.is_ok() {
         outcome = session.load_asked(&Disk, root, pool);
     }
     match outcome {
-        Ok(()) => Ok((session, used, sums)),
+        Ok(()) => Ok((session, below)),
         Err((path, error)) => Err(format!("error: {}", messages::load_error(&path, &error))),
     }
 }
@@ -514,16 +564,18 @@ fn load(
 fn read_interfaces(
     arguments: &Arguments<'_>,
     decoding: Decoding,
-    used: &mut Versions,
-    sums: &mut Vec<Summed>,
+    below: &mut Below,
     pool: &Pool,
 ) -> Result<Vec<Interface>, String> {
     let mut interfaces = Vec::new();
-    let outcomes = pool.map(&arguments.interfaces, |path| read_interface(path, decoding));
+    let outcomes = pool.map(&arguments.interfaces, |path| {
+        read_interface(arguments, path, decoding)
+    });
     for (outcome, path) in outcomes.into_iter().zip(&arguments.interfaces) {
-        let (versions, interface, sum) = outcome?;
-        used.add_dependency(&versions);
-        sums.extend(sum);
+        let (versions, made, interface, sum) = outcome?;
+        below.versions.add_dependency(&versions);
+        below.sums.extend(sum);
+        below.made.note(made);
         interfaces.push(match decoding {
             Decoding::AtOnce | Decoding::Summed => {
                 interface.rebuilt(pool).ok_or_else(|| disk::damaged(path))?
@@ -536,13 +588,18 @@ fn read_interfaces(
 
 #[unconfined]
 fn read_interface(
+    arguments: &Arguments<'_>,
     path: &str,
     decoding: Decoding,
-) -> Result<(Versions, Interface, Option<Summed>), String> {
+) -> Result<(Versions, MadeFor, Interface, Option<Summed>), String> {
     let file = disk::read(path)?;
+    let made = header::made_for(path, &file, Kind::Interface)?;
+    if arguments.checks_proofs() {
+        header::check_for_proof(path, made, Kind::Interface)?;
+    }
     let sum = sum_if_asked(path, &file, Kind::Interface, decoding)?;
     let (versions, interface) = disk::interface_in(path, file)?;
-    Ok((versions, interface, sum))
+    Ok((versions, made, interface, sum))
 }
 
 fn sum_if_asked(
@@ -561,15 +618,19 @@ fn sum_if_asked(
 fn read_codegen_interfaces(
     arguments: &Arguments<'_>,
     decoding: Decoding,
-    used: &mut Versions,
-    sums: &mut Vec<Summed>,
+    below: &mut Below,
 ) -> Result<Vec<Layouts>, String> {
     let mut interfaces = Vec::new();
     for path in &arguments.codegen_interfaces {
         let file = disk::read(path)?;
-        sums.extend(sum_if_asked(path, &file, Kind::CodegenInterface, decoding)?);
+        let made = header::made_for(path, &file, Kind::CodegenInterface)?;
+        if arguments.checks_proofs() {
+            header::check_for_proof(path, made, Kind::CodegenInterface)?;
+        }
+        below.made.note(made);
+        below.sums.extend(sum_if_asked(path, &file, Kind::CodegenInterface, decoding)?);
         let (versions, layouts) = layouts_in(path, file, decoding)?;
-        used.add_dependency(&versions);
+        below.versions.add_dependency(&versions);
         interfaces.push(layouts);
     }
     Ok(interfaces)
@@ -603,12 +664,6 @@ pub fn check_layouts(arguments: &Arguments<'_>, session: &Session) -> Result<(),
     Ok(())
 }
 
-#[unconfined]
-pub fn open_for_codegen(arguments: &Arguments<'_>, pool: &Pool) -> Result<Session, String> {
-    let (session, _) = open_for_linking(arguments, pool)?;
-    Ok(session)
-}
-
 /// Also returns the versions of the interfaces that it read. Call [`check_layouts`] after asking for an
 /// output of either.
 #[unconfined]
@@ -616,13 +671,31 @@ pub fn open_for_linking(
     arguments: &Arguments<'_>,
     pool: &Pool,
 ) -> Result<(Session, Versions), String> {
+    let (session, versions, _) = open_for_bodies(arguments, pool)?;
+    Ok((session, versions))
+}
+
+/// Also returns what the bodies are made for.
+#[unconfined]
+pub fn open_for_bodies(
+    arguments: &Arguments<'_>,
+    pool: &Pool,
+) -> Result<(Session, Versions, MadeFor), String> {
+    let (session, below) = load_for_codegen(arguments, pool)?;
+    Ok((session, below.versions, below.made))
+}
+
+#[unconfined]
+fn load_for_codegen(
+    arguments: &Arguments<'_>,
+    pool: &Pool,
+) -> Result<(Session, Below), String> {
     if arguments.codegen_interfaces.len() != arguments.interfaces.len() {
         return Err(String::from(
             "error: this step needs a `--codegen-interface` for each `--interface`",
         ));
     }
-    let (session, used, _) = load(arguments, arguments.tests, Decoding::OnFirstUse, pool)?;
-    Ok((session, used))
+    load(arguments, arguments.tests, Decoding::OnFirstUse, pool)
 }
 
 pub fn whole_crate(batches: &[Arc<Unit>]) -> Unit {

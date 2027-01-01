@@ -22,7 +22,7 @@ pub mod io {
     pub type Result<T> = std::result::Result<T, Error>;
 
     impl Error {
-        pub fn from_raw_os_error(code: i32) -> Error {
+        pub fn from_linux(code: i32) -> Error {
             Error::Code(code)
         }
 

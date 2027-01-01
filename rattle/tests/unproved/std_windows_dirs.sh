@@ -70,7 +70,8 @@ std pruned pruned.linux
 std full full.windows --target x86_64-windows
 for output in interface codegen-interface object; do
     cmp full.linux.$output pruned.linux.$output || { echo "the directory part changes std's $output for Linux"; exit 1; }
-    if cmp -s full.linux.$output full.windows.$output; then echo "the Windows target read the same files as Linux (std's $output)"; exit 1; fi
+    # The first line of an interface says its target, so it isn't compared.
+    if cmp -s <(tail -n +2 full.linux.$output) <(tail -n +2 full.windows.$output); then echo "the Windows target read the same files as Linux (std's $output)"; exit 1; fi
 done
 grep -aq GetFileInformationByHandleEx full.windows.object || { echo "std for Windows does not import GetFileInformationByHandleEx"; exit 1; }
 ! grep -aq GetFileInformationByHandleEx full.linux.object || { echo "std for Linux holds a Windows import"; exit 1; }

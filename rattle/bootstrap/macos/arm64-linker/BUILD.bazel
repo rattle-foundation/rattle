@@ -1,0 +1,20 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_binary")
+
+# //tests/unproved:arm64_linker_test compares this dev build with the same linker in `rattle`, which is at O3.
+rattle_binary(
+    name = "arm64_linker",
+    cc_deps = [],
+    proved = False,
+    deps = [
+        "//compiler/backend/arm64:arm64_macos",
+        "//compiler/backend/bodies:mir_library",
+        "//compiler/backend/codegen",
+        "//compiler/cli/header:file_header",
+        "//compiler/encoding",
+        "//compiler/limits",
+        "//library/std",
+    ],
+)

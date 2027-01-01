@@ -19,9 +19,6 @@ static READ: Mutex<Option<BTreeMap<String, Result<Option<Vec<u8>>, ()>>>> = Mute
 /// The paths that two reads saw differently.
 static CHANGED: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
-/// Which of the character devices `/dev/null` is.
-const NULL_DEVICE: u64 = 0x103;
-
 /// The operating system's files. A proof knows nothing about what they hold.
 #[derive(Clone, Copy)]
 pub struct Disk;
@@ -152,7 +149,10 @@ fn is_stream(path: &str) -> bool {
     let Ok(it) = fs::metadata(path) else {
         return false;
     };
-    let is_null = it.file_type().is_char_device() && it.rdev() == NULL_DEVICE;
+    // The compiler host supplies rdev, even when building for another target.
+    // Darwin packs major 3 and minor 2 into dev_t. Linux uses major 1 and minor 3.
+    let null_device = if std::env::consts::OS == "macos" { 0x0300_0002u64 } else { 0x103u64 };
+    let is_null = it.file_type().is_char_device() && it.rdev() == null_device;
     !it.is_file() && !it.is_dir() && !is_null
 }
 

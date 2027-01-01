@@ -1,0 +1,240 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Narrow locals in large frames, which `-O3` keeps in registers and other levels in memory. Each section folds what
+// it computes into a hash, which rustc gives the same for the same source.
+
+#![dialect(Rust)]
+
+use std::hint::black_box;
+use std::process::ExitCode;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Token {
+    End,
+    Digit(u8),
+    Word(u32),
+    Wide(u64, u16),
+}
+
+#[derive(Clone, Copy)]
+#[repr(align(16))]
+struct Aligned {
+    flag: bool,
+    half: u16,
+    word: u32,
+    wide: u128,
+}
+
+#[inline(never)]
+fn fold(hash: u64, value: u64) -> u64 {
+    (hash ^ value).wrapping_mul(0x100_0000_01b3).rotate_left(23)
+}
+
+#[inline(never)]
+fn bump(byte: &mut u8, half: &mut i16) -> bool {
+    *byte = byte.wrapping_mul(5).wrapping_add(3);
+    *half = half.wrapping_sub(*byte as i16);
+    *half < 0
+}
+
+#[inline(never)]
+fn token_of(x: u64) -> Token {
+    match x % 4 {
+        0 => Token::End,
+        1 => Token::Digit((x >> 8) as u8),
+        2 => Token::Word((x >> 16) as u32),
+        _ => Token::Wide(x, (x >> 40) as u16),
+    }
+}
+
+/// Values of each width that live across loops and calls, with a large array in the same frame.
+#[inline(never)]
+fn widths(seed: u64) -> u64 {
+    let mut flag = seed & 1 == 0;
+    let mut byte = seed as u8;
+    let mut signed = seed as i8;
+    let mut half = (seed >> 3) as u16;
+    let mut short = (seed >> 5) as i16;
+    let mut word = (seed >> 7) as u32;
+    let mut int = (seed >> 9) as i32;
+    let mut wide = (seed as u128) << 60 | 7;
+    let mut table = [0u64; 700];
+    let mut hash = seed;
+    let mut i = 0usize;
+    while i < 700 {
+        table[i] = hash ^ (i as u64);
+        flag = flag != (table[i] & 4 == 0);
+        byte = byte.wrapping_add(table[i] as u8);
+        signed = signed.wrapping_sub(byte as i8);
+        half = half.wrapping_mul(31).wrapping_add(byte as u16);
+        short = short.wrapping_add(signed as i16);
+        word = word.rotate_left(5) ^ half as u32;
+        int = int.wrapping_sub(short as i32);
+        wide = wide.wrapping_mul(3).wrapping_add(word as u128);
+        if flag {
+            hash = fold(hash, byte as u64 | (half as u64) << 8 | (word as u64) << 24);
+        } else if signed < 0 {
+            hash = fold(hash, short as u64);
+        } else {
+            hash = fold(hash, int as u64);
+        }
+        i += 1;
+    }
+    let mut rest = 0usize;
+    while rest < 700 {
+        hash = fold(hash, table[black_box(rest)]);
+        rest += 41;
+    }
+    fold(fold(hash, wide as u64), (wide >> 64) as u64 ^ signed as u64 ^ int as u64 ^ flag as u64)
+}
+
+/// Narrow locals whose address goes to a call, beside others that stay out of it.
+#[inline(never)]
+fn addressed(seed: u64) -> u64 {
+    let mut seen = [0u8; 2600];
+    let (mut taken, mut kept) = (seed as u8, (seed >> 8) as u8);
+    let (mut lent, mut own) = ((seed >> 16) as i16, (seed >> 24) as i16);
+    let mut turned = false;
+    let mut hash = seed;
+    let mut i = 0usize;
+    while i < 300 {
+        let negative = bump(&mut taken, &mut lent);
+        turned = turned != negative;
+        kept = kept.wrapping_add(taken).rotate_left(1);
+        own = own.wrapping_mul(7).wrapping_sub(lent);
+        let at = (kept as usize) * 9 + i;
+        seen[at] = seen[at].wrapping_add(taken);
+        if turned && own > 0 {
+            hash = fold(hash, seen[at] as u64 + own as u64);
+        }
+        i += 1;
+    }
+    let mut total = 0u32;
+    for byte in seen {
+        total = total.wrapping_mul(33).wrapping_add(byte as u32);
+    }
+    fold(hash, total as u64 ^ kept as u64 ^ lent as u64)
+}
+
+/// Enums and structs of up to 64 bytes, whose tags and fields are narrower than the home.
+#[inline(never)]
+fn aggregates(seed: u64) -> u64 {
+    let mut last = Token::End;
+    let mut best: Option<u8> = None;
+    let mut pair: (bool, Option<u32>) = (false, None);
+    let mut block = Aligned { flag: false, half: 1, word: 2, wide: 3 };
+    let mut rows = [[0u32; 40]; 30];
+    let mut hash = seed;
+    let mut i = 0u64;
+    while i < 400 {
+        let token = token_of(fold(seed, i));
+        match token {
+            Token::End => pair = (!pair.0, None),
+            Token::Digit(d) => best = match best {
+                Some(b) if b >= d => Some(b.wrapping_sub(1)),
+                _ => Some(d),
+            },
+            Token::Word(w) => pair.1 = Some(w),
+            Token::Wide(x, h) => {
+                block = Aligned { flag: x & 16 == 0, half: h, word: block.word ^ h as u32, wide: block.wide + x as u128 };
+            }
+        }
+        let row = (i % 30) as usize;
+        let column = (block.half % 40) as usize;
+        rows[row][column] = rows[row][column].wrapping_add(block.word).wrapping_add(1);
+        if token == last || block.flag && pair.0 {
+            hash = fold(hash, rows[row][column] as u64);
+        }
+        if let (Some(b), (true, Some(w))) = (best, pair) {
+            hash = fold(hash, b as u64 + w as u64);
+        }
+        last = token;
+        i += 1;
+    }
+    for row in rows {
+        for cell in row {
+            hash = fold(hash, cell as u64);
+        }
+    }
+    fold(hash, block.wide as u64 ^ (block.wide >> 64) as u64)
+}
+
+#[derive(Clone, Copy)]
+struct Mixed {
+    flag: bool,
+    byte: u8,
+    half: i16,
+    word: u32,
+    hash: u64,
+}
+
+/// Inlined many times over, this gives its caller thousands of bytes of narrow homes.
+#[inline(always)]
+fn step(x: Mixed, seen: &mut i16) -> Mixed {
+    let flag = x.flag != (x.byte > 99);
+    let byte = x.byte.wrapping_mul(13).wrapping_add(flag as u8);
+    let half = x.half.wrapping_sub(byte as i16).wrapping_mul(9);
+    let below = half < *seen;
+    let word = if below { x.word.rotate_left(7) } else { x.word ^ half as u32 };
+    let found = if word & 6 == 0 { Some(byte) } else { None };
+    let hash = match found {
+        Some(b) if flag => x.hash.rotate_left(b as u32 & 63),
+        Some(b) => x.hash ^ (b as u64) << 9,
+        None => x.hash.wrapping_add(word as u64),
+    };
+    if below != flag {
+        *seen = half;
+    }
+    Mixed { flag: flag != below, byte, half, word, hash }
+}
+
+#[inline(always)]
+fn steps(x: Mixed, seen: &mut i16) -> Mixed {
+    let a = step(x, seen);
+    let b = step(a, seen);
+    let c = step(b, seen);
+    let d = step(c, seen);
+    Mixed { hash: d.hash ^ a.hash.rotate_left(1), flag: d.flag != b.flag, ..d }
+}
+
+/// More than 4 KiB of homes and no array, so that the order of the homes decides which of them SP reaches.
+#[inline(never)]
+fn crowded(seed: u64) -> u64 {
+    let start = Mixed { flag: seed & 2 == 0, byte: seed as u8, half: (seed >> 8) as i16, word: (seed >> 16) as u32, hash: seed };
+    let mut x = start;
+    let mut seen = 0i16;
+    let mut i = 0u32;
+    while i < 50 {
+        let a = steps(x, &mut seen);
+        let b = steps(a, &mut seen);
+        let c = steps(b, &mut seen);
+        let d = steps(c, &mut seen);
+        let hash = fold(d.hash, a.byte as u64 | (b.half as u16 as u64) << 8 | (c.word as u64) << 24);
+        let e = steps(Mixed { hash, ..d }, &mut seen);
+        let f = steps(e, &mut seen);
+        x = Mixed { flag: f.flag != a.flag, word: f.word ^ e.word, hash: fold(f.hash, b.flag as u64), ..f };
+        i += 1;
+    }
+    fold(x.hash, x.byte as u64 ^ x.half as u64 ^ seen as u64 ^ x.word as u64)
+}
+
+fn main() -> ExitCode {
+    // From rustc 1.99.0-nightly (d453bdd8f 2026-08-14), the same at opt-level 0 and 3.
+    let expected: [[u64; 4]; 3] = [
+        [0x67bcd6baa9ae0a73, 0xb9033ea68d0651cd, 0xef72a6385b3a04c6, 0xf16c4e022117d414],
+        [0x968975032113895b, 0xf75a032eda6e66d4, 0x2026157dbd1de98a, 0x9bcd4db8cdb61547],
+        [0x7b31fc7d02ab66a9, 0xff062a3340a6dbef, 0xafb88334467cae99, 0x6b4f1526e57c879e],
+    ];
+    let seeds = [1u64, 0xdead_beef_cafe_f00d, u64::MAX];
+    for i in 0..3 {
+        let seed = black_box(seeds[i]);
+        let found = [widths(seed), addressed(seed), aggregates(seed), crowded(seed)];
+        for section in 0..4 {
+            if found[section] != expected[i][section] {
+                return ExitCode::from((1 + 4 * i + section) as u8);
+            }
+        }
+    }
+    ExitCode::from(55)
+}

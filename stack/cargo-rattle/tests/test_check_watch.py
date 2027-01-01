@@ -703,7 +703,9 @@ class WatchTests(Case):
         self.assertEqual(set(threading.enumerate()) - before, set())
 
     def test_without_a_terminal_there_are_no_colors_and_no_clearing(self):
-        _, shown, _ = self.watch([lambda: self.edit("BAD\n")])
+        with mock.patch.dict(os.environ):
+            os.environ.pop("NO_COLOR", None)
+            _, shown, _ = self.watch([lambda: self.edit("BAD\n")])
         self.assertNotIn("\x1b", shown)
         self.edit("fn main() {\n}\n")
         _, colored, _ = self.watch([], color="always")
@@ -713,6 +715,7 @@ class WatchTests(Case):
         out = mock.Mock(wraps=io.StringIO())
         out.isatty.return_value = True
         with mock.patch.dict(os.environ, {"TERM": "dumb"}):
+            os.environ.pop("NO_COLOR", None)
             w = cargo_rattle.Watch(self.ns(), out)
         self.assertFalse(w.clear)
         self.assertFalse(w.color)

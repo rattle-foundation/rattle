@@ -1,0 +1,171 @@
+#![targets("x86_64-linux")]
+
+//! The calls under `Command` with arguments that it doesn't use, null pointers among them, and how a child of `fork`
+//! ends by itself: only by `exit_group_at_once` does it lose what it wrote through C. So `kept` is all that this
+//! prints. The exit code is 42, or the number of the first check that failed.
+
+use std::signal::Signal;
+use std::os::linux;
+use std::os::unproved;
+use std::process::{Command, ExitCode};
+
+const ENOSYS: isize = -38;
+
+unsafe extern "C" {
+    safe fn write_byte(byte: i32) -> i32;
+    safe fn block_signals(mask: u32);
+    safe fn blocked_signals() -> u32;
+}
+
+const EINVAL: isize = -22;
+
+/// The 8 bytes of Linux's mask with these signals, by Linux's numbers: bit n - 1 is signal n.
+fn mask_of(signals: &[u32]) -> [u8; 8] {
+    let mut mask: u64 = 0;
+    for signal in signals { mask |= 1 << (*signal - 1); }
+    mask.to_le_bytes()
+}
+
+/// Darwin's mask with these signals, by Darwin's numbers.
+fn darwin_mask_of(signals: &[u32]) -> u32 {
+    let mut mask: u32 = 0;
+    for signal in signals { mask |= 1 << (*signal - 1); }
+    mask
+}
+
+/// The mask that the thread has, by Linux's call.
+#[unconfined]
+fn mask_now() -> [u8; 8] {
+    let mut old = [0xffu8; 8];
+    if unproved::set_signal_mask(0, &[0u8; 8], Some(&mut old)) != 0 { return [0xee; 8]; }
+    old
+}
+
+/// Sets, reads back and restores a mask. C says what Darwin has, so a wrong number shows: 0, or the number of the
+/// first check that failed. SIGHUP is 1, SIGBUS 7 (10 on Darwin), SIGUSR1 10 (30), SIGUSR2 12 (31), SIGSTKFLT 16
+/// (none), SIGCHLD 17 (20), SIGPWR 30 (none), SIGSYS 31 (12), and 40 is a real-time signal (none).
+#[unconfined]
+fn check_signal_mask() -> u8 {
+    let saved = mask_now();
+    let asked = mask_of(&[1, 7, 10, 16, 17, 30, 31, 40]);
+    let mut old = [0xffu8; 8];
+    if unproved::set_signal_mask(2, &asked, Some(&mut old)) != 0 { return 50; }
+    if old != saved { return 51; }
+    if blocked_signals() != darwin_mask_of(&[1, 10, 30, 20, 12]) { return 52; }
+    if mask_now() != mask_of(&[1, 7, 10, 17, 31]) { return 53; }
+    if unproved::set_signal_mask(1, &mask_of(&[10, 31]), None) != 0 { return 54; }
+    if blocked_signals() != darwin_mask_of(&[1, 10, 20]) { return 55; }
+    if unproved::set_signal_mask(0, &mask_of(&[12]), None) != 0 { return 56; }
+    if blocked_signals() != darwin_mask_of(&[1, 10, 20, 31]) { return 57; }
+    // Darwin's EMT, 7, and INFO, 29, are not in Linux's mask.
+    block_signals(darwin_mask_of(&[7, 16, 29, 30]));
+    if mask_now() != mask_of(&[10, 23]) { return 58; }
+    // There is no fourth `how`, and it changes nothing.
+    if unproved::set_signal_mask(3, &asked, None) != EINVAL { return 59; }
+    if mask_now() != mask_of(&[10, 23]) { return 60; }
+    if unproved::set_signal_mask(2, &saved, None) != 0 { return 61; }
+    if mask_now() != saved { return 62; }
+    0
+}
+
+/// A null status, action or set, each of which Linux allows: 0, or the number of the first check that failed.
+#[unconfined]
+fn check_null_pointers() -> u8 {
+    // A child that a signal ended, whose word would be translated.
+    let child = Command::new("/bin/sh").arg("-c").arg("kill -s USR1 $$").spawn().unwrap();
+    let pid = child.id() as i32;
+    if unproved::wait4(pid, unsafe { &mut *(0 as *mut [u8; 4]) }, 0) != pid as isize { return 27; }
+
+    // It only asks whether there is such a signal.
+    let no_action = unsafe { std::slice::from_raw_parts(0 as *const u8, 0) };
+    for (signal, answer) in [(0, -22), (1, 0), (9, 0), (64, 0), (65, -22)] {
+        if unsafe { unproved::set_signal_action(signal, no_action) } != answer { return 28; }
+    }
+    // With no set, the mask stays, whatever the first argument is.
+    let no_set = unsafe { &*(0 as *const [u8; 8]) };
+    for how in [0, 2, 7] {
+        if unproved::set_signal_mask(how, no_set, None) != 0 { return 29; }
+    }
+    if unproved::set_signal_mask(7, no_set, Some(&mut [0u8; 8])) != 0 { return 30; }
+    0
+}
+
+#[unconfined]
+fn is_closed_on_exec(fd: u32) -> bool {
+    linux::fcntl_getfd(fd, 1) == 1
+}
+
+#[unconfined]
+fn main() -> ExitCode {
+    // A child that stops itself, with the options WNOHANG and WUNTRACED. SIGSTOP is 19 and SIGCONT 18, which are
+    // 17 and 19 on Darwin.
+    let child = Command::new("/bin/sh").arg("-c").arg("kill -s STOP $$; exit 7").spawn().unwrap();
+    let pid = child.id() as i32;
+    let mut status = [0u8; 4];
+    if unproved::wait4(pid, &mut status, 2) != pid as isize { return ExitCode::from(1); }
+    if status != [0x7f, 19, 0, 0] { return ExitCode::from(2); }
+    if unproved::wait4(pid, &mut status, 3) != 0 { return ExitCode::from(3); }
+    if unproved::kill(pid, 18) != 0 { return ExitCode::from(4); }
+    if unproved::wait4(pid, &mut status, 0) != pid as isize { return ExitCode::from(5); }
+    if status != [0, 7, 0, 0] { return ExitCode::from(6); }
+    if unproved::wait4(-1, &mut status, 0) != -10 { return ExitCode::from(7); }
+    if unproved::wait4(pid, &mut status, 8) != ENOSYS { return ExitCode::from(8); }
+
+    // Only the default action is there. SIGKILL and SIGSTOP take no action, and SIGSTOP's 19
+    // is SIGCONT on Darwin, which does.
+    let mut action = [0u8; 32];
+    if unsafe { unproved::set_signal_action(10, &action) } != 0 { return ExitCode::from(9); }
+    if unsafe { unproved::set_signal_action(9, &action) } != -22 { return ExitCode::from(10); }
+    if unsafe { unproved::set_signal_action(19, &action) } != -22 { return ExitCode::from(24); }
+    action[0] = 1;
+    if unsafe { unproved::set_signal_action(10, &action) } != ENOSYS { return ExitCode::from(11); }
+    // The public API uses Darwin's numbers. The raw mask checks below use Linux's.
+    for (signal, number) in [
+        (Signal::Hangup, 1u32), (Signal::Interrupt, 2), (Signal::Quit, 3),
+        (Signal::User1, 30), (Signal::User2, 31), (Signal::Terminate, 15), (Signal::WindowChange, 28),
+    ] {
+        if signal.number() != number { return ExitCode::from(70); }
+        if Signal::from_number(number) != Some(signal) { return ExitCode::from(71); }
+    }
+    for number in [0u32, 7, 10, 12, 29, 32, 0xffff_ffca, 0xffff_ffcc, 0xffff_ffff] {
+        if Signal::from_number(number).is_some() { return ExitCode::from(72); }
+    }
+    let failed = check_signal_mask();
+    if failed != 0 { return ExitCode::from(failed); }
+
+    // Both ends of a range are in it, and what isn't open is no error.
+    for fd in [40, 41, 42, 44] {
+        if unsafe { linux::dup2(0, fd) } != fd as isize { return ExitCode::from(16); }
+    }
+    if linux::close_range_cloexec(41, 43, 4) != 0 { return ExitCode::from(17); }
+    if !is_closed_on_exec(41) || !is_closed_on_exec(42) { return ExitCode::from(18); }
+    if is_closed_on_exec(40) || is_closed_on_exec(44) { return ExitCode::from(19); }
+    if linux::close_range_cloexec(41, 43, 0) != ENOSYS { return ExitCode::from(20); }
+    if linux::close_range_cloexec(43, 41, 4) != -22 { return ExitCode::from(21); }
+
+    let failed = check_null_pointers();
+    if failed != 0 { return ExitCode::from(failed); }
+
+    // It is no error either when nothing at all is open.
+    let child = unsafe { unproved::fork() };
+    if child == 0 {
+        for fd in 0..256 { unsafe { linux::close(fd) }; }
+        linux::exit_group((linux::close_range_cloexec(0, 0xffff_ffff, 4) != 0) as u8);
+    }
+    if unproved::wait4(child as i32, &mut status, 0) != child { return ExitCode::from(22); }
+    if status != [0; 4] { return ExitCode::from(23); }
+
+    // A child that returns from here ends by C's `exit`, so what it wrote through C arrives. One that ends at once
+    // writes none of it.
+    for at_once in [true, false] {
+        let child = unsafe { unproved::fork() };
+        if child == 0 {
+            for byte in if at_once { b"lost\n" } else { b"kept\n" } { write_byte(*byte as i32); }
+            if at_once { unproved::exit_group_at_once(5); }
+            return ExitCode::from(6);
+        }
+        if unproved::wait4(child as i32, &mut status, 0) != child { return ExitCode::from(25); }
+        if status != [0, if at_once { 5 } else { 6 }, 0, 0] { return ExitCode::from(26); }
+    }
+    ExitCode::from(42)
+}

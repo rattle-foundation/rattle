@@ -1,0 +1,133 @@
+--- io/error.rt
++++ io/error.arm64-macos.rt
+@@ -1,2 +1,6 @@
+ // Modified by Anthropic, 2026-12-14
++// Modified by the Open Rattle contributors, 2026.
++
++//! The twin of `error.rt` for `--target arm64-macos`: an error keeps macOS's number. No proof reads this file, and the
++//! clauses that are false for macOS's numbers are not in it.
+
+@@ -9,2 +13,3 @@
+ use crate::io::{Errno, ErrorKind};
++use crate::os::darwin::{darwin_error, named_in_linux};
+ use crate::string::String;
+@@ -18,3 +23,3 @@
+
+-/// Why reading or writing failed. A contract sees Linux's number for it, or 0 if it has none.
++/// Why reading or writing failed. Its model is macOS's number for it, or 0 if it has none.
+ /// One whose kind is `NotFound` or `Interrupted` has that error's number, 2 or 4.
+@@ -27,3 +32,6 @@
+ enum Cause<'a> {
++    /// macOS's number, as the program gave it or as it will see it.
+     Code(i32),
++    /// Linux's number of an error that macOS has none for. Nothing in `std` makes one on a Mac, but `From<Errno>` can.
++    Linux(i32),
+     Kind(ErrorKind),
+@@ -73,2 +81,3 @@
+           | types.io-error-Cause.Code code ↦ specs.io.error_number (Some code)
++          | types.io-error-Cause.Linux code ↦ specs.io.error_number (Some code)
+           | types.io-error-Cause.Kind kind ↦ specs.errors.kind_number kind
+@@ -80,5 +89,3 @@
+
+-pub(crate) fn described(answer: core::result::Result<usize, Errno>) -> Result<usize>
+-    ensures { result ≡ specs.io.described answer λ errno. errno.field-0 }
+-{
++pub(crate) fn described(answer: core::result::Result<usize, Errno>) -> Result<usize> {
+     match answer {
+@@ -131,11 +138,11 @@
+     /// the system's.
+-    pub(crate) fn from_linux(code: i32) -> Error
+-        ensures { result ≡ specs.io.error_number (Some code) }
+-    {
+-        Error(Cause::Code(code))
+-    }
+-
+-    pub(crate) fn from_errno(errno: Errno) -> Error
+-        ensures { result ≡ errno.field-0 }
+-    {
++    pub(crate) fn from_linux(code: i32) -> Error {
++        match darwin_error(code) {
++            Some(number) => Error(Cause::Code(number)),
++            None if code == 0 => Error(Cause::Code(0)),
++            None => Error(Cause::Linux(code)),
++        }
++    }
++
++    pub(crate) fn from_errno(errno: Errno) -> Error {
+         Error::from_linux(errno.0 as i32)
+@@ -154,3 +161,4 @@
+         let is_interrupted = match &self.0 {
+-            Cause::Code(code) => *code == INTERRUPTED,
++            Cause::Code(code) => *code == INTERRUPTED, // 4 on both systems
++            Cause::Linux(_) => false,
+             Cause::Kind(kind) => matches!(kind, ErrorKind::Interrupted),
+@@ -162,7 +170,6 @@
+
+-    pub fn kind(&self) -> ErrorKind
+-        ensures { specs.errors.IsKindOf self.now result }
+-    {
+-        match &self.0 {
+-            Cause::Code(code) => kind_of(*code),
++    pub fn kind(&self) -> ErrorKind {
++        match &self.0 {
++            Cause::Code(code) => kind_here(*code),
++            Cause::Linux(code) => kind_of(*code),
+             Cause::Kind(kind) => *kind,
+@@ -173,8 +180,3 @@
+
+-    pub fn raw_os_error(&self) -> Option<i32>
+-        ensures {
+-            (specs.io.error_number result ≡ self.now)
+-            ⊎ ((result ≡ None) × ((self.now ≡ 2) ⊎ (self.now ≡ 4)))
+-        }
+-    {
++    pub fn raw_os_error(&self) -> Option<i32> {
+         match &self.0 {
+@@ -186,10 +188,6 @@
+     /// Linux's number, which `std` compares with its own constants.
+-    pub(crate) fn linux_error(&self) -> Option<i32>
+-        ensures {
+-            (specs.io.error_number result ≡ self.now)
+-            ⊎ ((result ≡ None) × ((self.now ≡ 2) ⊎ (self.now ≡ 4)))
+-        }
+-    {
+-        match &self.0 {
+-            Cause::Code(code) => Some(*code),
++    pub(crate) fn linux_error(&self) -> Option<i32> {
++        match &self.0 {
++            Cause::Code(code) => named_in_linux(*code),
++            Cause::Linux(code) => Some(*code),
+             _ => None,
+@@ -214,4 +212,2 @@
+ impl From<Errno> for Error {
+-    ghost from_gives = { λ errno error. error ≡ errno.field-0 };
+-
+     fn from(errno: Errno) -> Error {
+@@ -230,2 +226,3 @@
+             },
++            Cause::Linux(code) => write!(f, "an error of Linux that macOS doesn't have (Linux's number {code})"),
+             Cause::Kind(kind) => Display::fmt(kind, f),
+@@ -241,3 +238,3 @@
+             Cause::Code(code) => {
+-                let (kind, text) = (kind_of(*code), error_text(*code));
++                let (kind, text) = (kind_here(*code), error_text(*code));
+                 let message = SystemMessage { code: *code, text };
+@@ -245,2 +242,3 @@
+             }
++            Cause::Linux(code) => f.debug_struct("Linux").field("code", code).field("kind", &kind_of(*code)).finish(),
+             Cause::Kind(kind) => f.debug_tuple("Kind").field(kind).finish(),
+@@ -257,2 +255,9 @@
+
++fn kind_here(code: i32) -> ErrorKind {
++    match named_in_linux(code) {
++        Some(linux) => kind_of(linux),
++        None => ErrorKind::Uncategorized,
++    }
++}
++
+ fn text_of(bytes: &[u8]) -> &str {
+@@ -270,3 +275,3 @@
+
+-/// What Linux's number for an error means, shown as a string.
++/// What macOS's number for an error means, shown as a string.
+ #[derive(Clone, Copy)]

@@ -4,30 +4,49 @@
 //! Files of bodies. An export ends with a directory, by which a build reads only what it reaches.
 
 use crate::disk::{self, Opened};
-use crate::header::{self, Kind};
+use crate::header::{self, Kind, MadeFor, Reader};
 use base::ItemId;
+use encoding::Encode;
 use limits::{CompilationConfig, MAX_SKIPPED_BYTES};
 use link_versions::Versions;
 use mir_library::{Bodies, Choice, Directory, Excerpt, FOOTER_BYTES, Piece, StoredBodies};
+use std::sync::Arc;
 
 /// It takes what [`mir_library::to_parts`] makes of the bodies.
 #[unconfined]
 pub fn write(
     path: &str,
+    made: MadeFor,
     versions: Versions,
     limits: CompilationConfig,
     (bodies, directory, footer): (Vec<u8>, Vec<u8>, Vec<u8>),
 ) -> Result<(), String> {
     let (header, limits) = (
-        header::new(Kind::Bodies, versions),
+        header::for_target(Kind::Bodies, made, versions),
         encoding::to_bytes(&limits),
     );
     disk::write_chunks(path, &[header, limits, bodies, directory, footer])
 }
 
+/// All of a file of bodies. It fails unless that was written with the same limits.
 #[unconfined]
-fn read_whole(path: &str, limits: CompilationConfig) -> Result<(Versions, StoredBodies), String> {
-    disk::read_with_limits(path, Kind::Bodies, limits)
+pub fn read_whole<T: Encode>(
+    path: &str,
+    limits: CompilationConfig,
+    reader: Reader,
+) -> Result<(MadeFor, Versions, T), String> {
+    let mut file = disk::read(path)?;
+    if let Some(len) = mir_library::without_directory(&file) {
+        file.truncate(len);
+    }
+    let (made, versions, rest) = header::check_bodies(path, &file, reader)?;
+    let start = file
+        .len()
+        .saturating_sub(disk::after_limits(path, rest, limits)?.len());
+    match encoding::from_shared_bytes(&Arc::new(file), start) {
+        Ok(value) => Ok((made, versions, value)),
+        Err(_) => Err(disk::damaged(path)),
+    }
 }
 
 /// An export of which at most the directory has been read.
@@ -35,6 +54,7 @@ fn read_whole(path: &str, limits: CompilationConfig) -> Result<(Versions, Stored
 pub struct Export {
     path: String,
     limits: CompilationConfig,
+    reader: Reader,
     /// What it recorded when it was opened.
     versions: Versions,
     listed: Option<Listed>,
@@ -52,14 +72,19 @@ struct Listed {
 impl Export {
     /// If the directory can't be read, reading the whole file says why.
     #[unconfined]
-    pub fn open(path: &str, limits: CompilationConfig) -> Result<(Versions, Self), String> {
-        let (versions, listed) = match read_directory(path, limits) {
+    pub fn open(
+        path: &str,
+        limits: CompilationConfig,
+        reader: Reader,
+    ) -> Result<(Versions, Self), String> {
+        let (versions, listed) = match read_directory(path, limits, reader) {
             Some((versions, listed)) => (versions, Some(listed)),
-            None => (read_whole(path, limits)?.0, None),
+            None => (read_whole::<StoredBodies>(path, limits, reader)?.1, None),
         };
         let export = Export {
             path: String::from(path),
             limits,
+            reader,
             versions: versions.copy(),
             listed,
         };
@@ -92,7 +117,7 @@ impl Listed {
 pub fn read_all(exports: &[Export]) -> Result<Vec<StoredBodies>, String> {
     let mut all = Vec::new();
     for it in exports {
-        let (versions, bodies) = read_whole(&it.path, it.limits)?;
+        let (_, versions, bodies) = read_whole(&it.path, it.limits, it.reader)?;
         disk::check_unchanged(&it.path, &it.versions, versions)?;
         all.push(bodies);
     }
@@ -143,7 +168,11 @@ fn finish(mut choice: Choice<'_>, exports: &[Export]) -> Option<Vec<Piece>> {
 }
 
 #[unconfined]
-fn read_directory(path: &str, limits: CompilationConfig) -> Option<(Versions, Listed)> {
+fn read_directory(
+    path: &str,
+    limits: CompilationConfig,
+    reader: Reader,
+) -> Option<(Versions, Listed)> {
     let file = Opened::new(path).ok()?;
     let footer_at = file.len().ok()?.checked_sub(FOOTER_BYTES as u64)?;
     let (len, all) = Directory::lengths_in(&file.read_part(footer_at, FOOTER_BYTES)?)?;
@@ -153,7 +182,10 @@ fn read_directory(path: &str, limits: CompilationConfig) -> Option<(Versions, Li
     let start = footer_at.checked_sub(all as u64)?;
     let first = start.checked_sub(directory.distance())?;
     let before = file.read_part(0, first as usize)?;
-    let versions = disk::check_header(path, &before, Kind::Bodies, limits)?;
+    let (_, versions, rest) = header::check_bodies(path, &before, reader).ok()?;
+    if !disk::after_limits(path, rest, limits).ok()?.is_empty() {
+        return None;
+    }
     Some((
         versions,
         Listed {

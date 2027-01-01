@@ -133,9 +133,11 @@ $ cargo rattle watch        # again at every save, on one screen
 $ cargo rattle watch --run --prove
 ```
 
-`check` makes no program and proves nothing; its last line says so. `watch` shows three answers that stay
-apart: `check` (the code reads), `run` and `test` (with `--run`, `--test`) and `proof` (`PROVED` only when
-`cargo rattle prove` proved these very files, otherwise `NOT PROVED` and why). With
+`check` makes no program that stays and proves nothing; its last line says so. On a Mac it builds each selected
+program and uses a temporary program for any libraries left over, and runs neither. Use `check --lib` to check just
+the libraries. `watch` shows three answers that stay apart: `check` (the code reads), `run` and `test` (with `--run`,
+`--test`) and `proof` (`PROVED` only when `cargo rattle prove` proved these very files, otherwise `NOT PROVED` and
+why). With
 `--prove` the proof runs by itself when you stop typing (Linux). Editors use
 `--message-format json`. The README has the details.
 

@@ -4,7 +4,7 @@ HTTPS for [`server`](../server/README.md): a certificate chain and a P-256 key f
 
 ## A first HTTPS server
 
-You need a certificate and its key. For trying it out, make your own (in PowerShell, `openssl` comes with Git: type `& "C:\Program Files\Git\usr\bin\openssl.exe"` in its place), in the new program's folder: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 30 -keyout privkey.pem -out fullchain.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost`. Read [Read this first](#read-this-first) before you put it on a network. With `cargo rattle` installed, take the source of `https`, make a program beside it, and add the crates from there:
+You need a certificate and its key. For trying it out, make your own (in PowerShell, `openssl` comes with Git: type `& "C:\Program Files\Git\usr\bin\openssl.exe"` in its place), in the new program's folder: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 30 -keyout privkey.pem -out fullchain.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost`. Read [Read this first](#read-this-first) before you put it on a network. With `cargo rattle` installed, take the source of `https`, make a program beside it, and add the crates from there:
 
 ```sh
 git clone https://github.com/rattle-foundation/rattle

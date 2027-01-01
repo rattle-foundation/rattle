@@ -1,0 +1,158 @@
+#![targets("x86_64-linux")]
+
+//! A call that asks to move 2 GiB or more moves up to 0x7FFFF000 bytes, as on Linux, and says how many. Darwin would
+//! refuse it. The large buffer is memory that nothing touches: `/dev/null` takes any number of its bytes, and a read
+//! gets the few that there are. The exit code is 42, or the number of the first check that failed.
+
+use std::ffi::c_void;
+use std::fs::File;
+use std::io::{
+    Errno, IoSlice, IoSliceMut, Read, Received, Write, read_vectored, read_vectored_at, read_vectored_with, receive_message,
+    send_message, write_vectored, write_vectored_at, write_vectored_with,
+};
+use std::os::fd::AsRawFd;
+use std::os::linux;
+use std::slice;
+
+const MOST: usize = 0x7FFF_F000;
+const LARGE: usize = (1 << 32) + 5;
+
+const NONBLOCKING: u32 = 0x800;
+const UNIX: u32 = 1;
+const STREAM: u32 = 1;
+const DATAGRAM: u32 = 2;
+/// "Message too long".
+const EMSGSIZE: isize = 90;
+
+unsafe extern "C" {
+    fn mmap(address: *mut c_void, bytes: usize, protection: i32, flags: i32, file: i32, offset: i64) -> *mut c_void;
+}
+
+/// A buffer of zeros, which takes no memory until it is written.
+fn untouched() -> &'static mut [u8] {
+    let start = unsafe { mmap(core::ptr::null_mut(), LARGE, 3, 0x1002, -1, 0) };
+    unsafe { slice::from_raw_parts_mut(start as *mut u8, LARGE) }
+}
+
+fn number_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn pair(kind: u32) -> (u32, u32) {
+    let mut both = [0u8; 8];
+    assert!(linux::socketpair(UNIX, kind | NONBLOCKING, 0, &mut both) == 0);
+    (number_at(&both, 0), number_at(&both, 4))
+}
+
+/// The number of bytes, or minus an error's number.
+fn moved(result: Result<usize, Errno>) -> isize {
+    match result {
+        Ok(count) => count as isize,
+        Err(error) => -(error.0 as isize),
+    }
+}
+
+fn received(result: Result<Received, Errno>) -> (isize, usize) {
+    match result {
+        Ok(it) => (it.count as isize, it.flags),
+        Err(error) => (-(error.0 as isize), 0),
+    }
+}
+
+fn plain(large: &mut [u8], null: u32, five: u32) -> u8 {
+    for size in [MOST - 1, MOST, MOST + 1, 0x7FFF_FFFF, 0x8000_0000, LARGE] {
+        let expected = if size < MOST { size } else { MOST } as isize;
+        if linux::write(null, &large[..size]) != expected { return 1; }
+        if linux::pwrite64(null, &large[..size], 0) != expected { return 2; }
+    }
+    if linux::pread64(five, large, 2) != 3 || &large[..4] != b"llo\0" { return 3; }
+    if linux::read(five, large) != 5 || &large[..6] != b"hello\0" { return 4; }
+    if linux::read(five, large) != 0 { return 5; }
+    0
+}
+
+fn lists(large: &mut [u8], null: u32, path: &str) -> u8 {
+    // A buffer that just fits, one that is cut in the middle of the list, and one that is after the end.
+    for (first, size) in [(3, MOST - 3), (3, MOST - 2), (0, LARGE), (3, LARGE), (MOST, LARGE)] {
+        let list = [IoSlice::new(&large[..first]), IoSlice::new(&large[..size]), IoSlice::new(b"end")];
+        if moved(write_vectored(null, &list)) != MOST as isize { return 10; }
+        if moved(write_vectored_at(null, &list, 0)) != MOST as isize { return 11; }
+        if moved(write_vectored_with(null, &list, 0, 0)) != MOST as isize { return 12; }
+    }
+    // The longest list, whose copy is the largest.
+    let mut list = vec![IoSlice::new(b"a"); 1023];
+    list.push(IoSlice::new(large));
+    if moved(write_vectored(null, &list)) != MOST as isize { return 13; }
+
+    large[..8].fill(0);
+    let mut start = [0u8; 2];
+    let file = File::open(path).unwrap();
+    let five = file.as_raw_fd() as u32;
+    if moved(read_vectored_at(five, &mut [IoSliceMut::new(&mut start), IoSliceMut::new(large)], 1)) != 4 { return 14; }
+    if &start != b"el" || &large[..3] != b"lo\0" { return 15; }
+    if moved(read_vectored_with(five, &mut [IoSliceMut::new(&mut start), IoSliceMut::new(large)], 2, 0)) != 3 { return 16; }
+    if &start != b"ll" || &large[..2] != b"oo" { return 17; }
+    let mut list = [IoSliceMut::new(&mut start), IoSliceMut::new(large)];
+    if moved(read_vectored(five, &mut list)) != 5 { return 18; }
+    if list[1].len() != LARGE || &list[0][..] != b"he" || &list[1][..3] != b"llo" { return 19; }
+    0
+}
+
+fn sockets(large: &mut [u8]) -> u8 {
+    let (a, b) = pair(STREAM);
+    let mut nobody = [0u8; 128];
+    let mut size = [128u8, 0, 0, 0];
+    let sent = linux::sendto(a, large, 0, None, 0);
+    if sent <= 0 || linux::recvfrom_no_address(b, large, 0, 0) != sent { return 30; }
+    let sent = linux::write(a, b"hello");
+    if sent != 5 || linux::recvfrom(b, large, 0, &mut nobody, &mut size) != 5 { return 31; }
+
+    large[..8].fill(0);
+    let list = [IoSlice::new(b"abc"), IoSlice::new(large)];
+    let sent = moved(send_message(a, &list, &[], 0));
+    if sent <= 3 { return 32; }
+    let mut start = [0u8; 2];
+    let mut list = [IoSliceMut::new(&mut start), IoSliceMut::new(large)];
+    if received(receive_message(b, &mut list, &mut [], 0)) != (sent, 0) { return 33; }
+    if list[1].len() != LARGE { return 34; }
+    if &start != b"ab" || &large[..2] != b"c\0" { return 35; }
+
+    // A datagram arrives whole or not at all.
+    let (a, b) = pair(DATAGRAM);
+    let list = [IoSlice::new(b"abc"), IoSlice::new(large)];
+    if moved(send_message(a, &list, &[], 0)) != -EMSGSIZE { return 36; }
+    if moved(write_vectored(a, &list)) != -EMSGSIZE { return 37; }
+    if linux::write(a, b"hello") != 5 { return 38; }
+    let mut list = [IoSliceMut::new(&mut start), IoSliceMut::new(large)];
+    if received(receive_message(b, &mut list, &mut [], 0)) != (5, 0) { return 39; }
+    if &start != b"he" || &large[..3] != b"llo" { return 40; }
+    0
+}
+
+/// The library's own loops go on after a short count.
+fn files(large: &mut [u8], path: &str) -> u8 {
+    let mut null = File::create("/dev/null").unwrap();
+    if null.write_all(large).is_err() { return 50; }
+    if null.write(large).ok() != Some(MOST) { return 51; }
+    if File::open(path).unwrap().read(large).ok() != Some(5) { return 52; }
+    0
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let path = "large_counts.txt";
+    std::fs::write(path, "hello").unwrap();
+    let large = untouched();
+    let null = File::create("/dev/null").unwrap();
+    let five = File::open(path).unwrap();
+
+    let failed = plain(large, null.as_raw_fd() as u32, five.as_raw_fd() as u32);
+    if failed != 0 { return failed; }
+    let failed = lists(large, null.as_raw_fd() as u32, path);
+    if failed != 0 { return failed; }
+    let failed = sockets(large);
+    if failed != 0 { return failed; }
+    let failed = files(large, path);
+    if failed != 0 { return failed; }
+    42
+}
