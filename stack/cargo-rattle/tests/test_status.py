@@ -294,11 +294,21 @@ class StatusTests(ProveBase):
         self.program()
         self.assertNotIn("tested", self.status().lower().replace("#[test]", ""))
 
-    def test_a_quote_or_a_brace_in_a_comment_of_a_clause_hides_no_function(self):
-        for comment in ("-- the delimiter is \".", "-- a { more", "{- \" } -}"):
-            write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rt": (
-                "fn f() -> u8\n    ensures {\n        result \u2261 0 %s\n    }\n{ 0 }\n\nfn main() {}\n" % comment)})
-            self.assertEqual(self.states(), {"app::f": "unproved", "app::main": "no-contract"}, comment)
+    def test_a_quote_in_a_comment_of_a_clause_hides_no_function(self):
+        write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rt": (
+            "fn f() -> u8\n    ensures {\n        result \u2261 0 -- the delimiter is \".\n    }\n{ 0 }\n\nfn main() {}\n")})
+        self.assertEqual(self.states(), {"app::f": "unproved", "app::main": "no-contract"})
+
+    def test_a_double_minus_or_a_brace_and_a_minus_in_code_hides_no_foreign_function(self):
+        """AnTT's comments, `--` and `{- -}`, are left out only to find doc tests: in code they are minus signs."""
+        foreign = 'unsafe extern "C" {\n    fn getpid() -> i32;\n}\n'
+        for before, after in (("fn a() -> i32 { 1 -- 2 }\n", "fn main() {}\n"),
+                              ("fn a() -> i32 {- 1}\n", 'fn main() { let s = "-}"; }\n'),
+                              ("fn a() -> i32 {- 1}\n", "// -}\nfn main() {}\n"),
+                              ("fn a() -> i32 {- 1}\n", "fn b(x: i32) -> i32 {x-}\nfn main() {}\n")):
+            write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rt": before + foreign + after})
+            with self.subTest(before + after):
+                self.assertEqual([a["name"] for a in self.report()["assumptions"]], ["app::getpid"])
 
     def test_a_file_of_rust_is_read_without_the_comments_of_antt(self):
         write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rs": (

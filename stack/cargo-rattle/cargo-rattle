@@ -11373,7 +11373,7 @@ def _scan_crate(crate, root_folder, windows=False):
 
 def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_test_file, trail=(), doubt=()):
     rel = file.relative_to(root_folder).as_posix() if _under(file, root_folder) else file.as_posix()
-    blanked = _blank(text, antt=file.suffix != ".rs")
+    blanked = _blank(text)
     lexemes, starts, line, last = [], [], 1, 0
     followed = set()  # where an `extern` or `mod` starts that this scan has looked into
     for match in _LEXEME.finditer(blanked):
