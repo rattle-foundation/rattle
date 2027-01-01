@@ -20,7 +20,7 @@ ghost { from RattleUsable.Conditions use Each };
 
 use crate::arm64::{b_rel, bl_rel, movk, movz};
 use crate::buf::*;
-use crate::darwin::{DylibImport, LIBSYSTEM_IMPORTS, LIMIT_IMPORTS};
+use crate::darwin::{ANY_LIBRARY, DylibImport, LIBSYSTEM_IMPORTS, LIMIT_IMPORTS};
 use crate::data::{self, EncodedData, Interner};
 use crate::emit;
 use crate::linux_elf;
@@ -2081,7 +2081,8 @@ impl Arm64Incremental {
                                     ));
                                 }
                                 uses_foreign_dylib = true;
-                                2
+                                // A C function doesn't say which library has it, and it can be one of C's own.
+                                if matches!(crossing.role(), Role::ShimImport) { 2 } else { ANY_LIBRARY }
                             } else {
                                 1
                             };

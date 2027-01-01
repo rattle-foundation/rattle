@@ -593,11 +593,17 @@ pub fn lookup_syscall(name: &str) -> CallKind {
     }
 }
 
+/// The ordinal of an import that dyld looks for in each library that it loaded, in that order
+/// (`BIND_SPECIAL_DYLIB_FLAT_LOOKUP`, -2). `libSystem` itself has almost nothing: C's functions are in libraries that it
+/// loads, which come after the one of `--image`. So that one is asked first, as on ARM64 Linux. A library that it passes
+/// on (`-reexport_library`) is asked in its own place, after C's: where both have a function of that name, C's is called.
+pub const ANY_LIBRARY: u8 = 0xFE;
+
 /// An imported symbol in the Mach-O `__DATA __got` page (bound by `LC_DYLD_CHAINED_FIXUPS`).
 #[derive(Clone, Drop)]
 pub struct DylibImport {
     /// Mach-O symbol name (including leading `_`).
     pub symbol: String,
-    /// Library ordinal: 1 = `/usr/lib/libSystem.B.dylib`, 2 = foreign dylib (e.g. `libantt_facade.dylib`).
+    /// Library ordinal: 1 = `/usr/lib/libSystem.B.dylib`, 2 = foreign dylib (e.g. `libantt_facade.dylib`), or `ANY_LIBRARY`.
     pub ordinal: u8,
 }

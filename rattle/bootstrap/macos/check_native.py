@@ -353,9 +353,8 @@ def check_variadic(compiler, folder, args):
     common = TESTS.parents[2] / 'tests/ffi/variadic'
     for name, test, expected, stdout in (('calls', common, 0, (common / 'expected.txt').read_bytes()),
                                          ('stack', TESTS / 'variadic', 42, b'')):
-        # An `--image` stands in for the C library too, so it passes on what that has.
         readers = folder / f'lib{name}.dylib'
-        sp.run(['cc', '-O1', '-dynamiclib', '-Wl,-reexport-lSystem', '-install_name', readers, '-o', readers,
+        sp.run(['cc', '-O1', '-dynamiclib', '-install_name', readers, '-o', readers,
                 test / 'readers.c'], check=True, timeout=60)
         binary = folder / f'variadic_{name}'
         sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args, '--image', readers,
@@ -641,20 +640,26 @@ def check_many_imports(compiler, folder, args):
     """Programs whose imports fill a page of slots, or two, with a function that C calls."""
     source = (TESTS.parents[2] / 'compiler/backend/arm64/src/darwin.rt').read_text()
     always = int(re.search(r'LIBSYSTEM_IMPORTS: \[&str; (\d+)\]', source)[1])
-    library = folder / 'libmany.dylib'
-    # The library has a `pthread_self` of its own, which the search for the thread's stack must not take.
+    library, passed_on = folder / 'libmany.dylib', folder / 'libpassed.dylib'
+    # The library has a `pthread_self` of its own, which the program calls. Its `write`, `mmap` and `pthread_create` fail
+    # and its `pthread_get_stackaddr_np` traps, since the runtime must not take them. It has no `abs`, so that one is C's,
+    # though a library that it passes on has one.
+    (folder / 'passed.c').write_text('int abs(int it) { return 77; }\n')
     (folder / 'many.c').write_text(
         'unsigned long pthread_self(void) { return 7; }\n'
+        'long write(void) { return -1; }\nlong mmap(void) { return -1; }\nint pthread_create(void) { return 35; }\n'
+        'void pthread_get_stackaddr_np(void) { __builtin_trap(); }\n'
         'unsigned long call(unsigned long (*function)(unsigned long)) { return function(41); }\n'
         + ''.join(f'unsigned long f{i}(void) {{ return {i}; }}\n' for i in range(4096)))
-    sp.run(['cc', '-O1', '-w', '-fno-builtin', '-dynamiclib', '-install_name', library, '-o', library, folder / 'many.c'],
-           check=True, timeout=60)
-    # `call` and `pthread_self` take two slots, and what a function that C calls needs takes three.
+    for name, options in ((passed_on, []), (library, [f'-Wl,-reexport_library,{passed_on}'])):
+        sp.run(['cc', '-O1', '-w', '-fno-builtin', '-dynamiclib', '-install_name', name, '-o', name, *options,
+                folder / f'{name.stem[3:]}.c'], check=True, timeout=60)
+    # `call`, `pthread_self` and `abs` take three slots, and what a function that C calls needs takes three.
     for slots in (2048, 2049, 4096, 4097):
-        count = slots - always - 5
+        count = slots - always - 6
         main = folder / 'many.rt'
         main.write_text(
-            '#![targets("x86_64-linux")]\nunsafe extern "C" {\n    safe fn pthread_self() -> u64;\n'
+            '#![targets("x86_64-linux")]\nunsafe extern "C" {\n    safe fn pthread_self() -> u64;\n    safe fn abs(it: i32) -> i32;\n'
             '    safe fn call(function: extern "C" fn(u64) -> u64) -> u64;\n'
             + ''.join(f'    safe fn f{i}() -> u64;\n' for i in range(count))
             + '}\nextern "C" fn next(it: u64) -> u64 { it + 1 }\n'
@@ -663,9 +668,10 @@ def check_many_imports(compiler, folder, args):
             + ''.join(f'#[inline(never)]\nfn part{part}() -> u64 {{\n    let mut wrong = 0;\n'
                       + ''.join(f'    wrong += is_wrong(f{i}(), {i});\n' for i in range(part, min(part + 100, count)))
                       + '    wrong\n}\n' for part in range(0, count, 100))
-            + 'fn main() -> std::process::ExitCode {\n    let mut wrong = is_wrong(pthread_self(), 7);\n'
+            + 'fn main() -> std::process::ExitCode {\n    let mut wrong = is_wrong(pthread_self(), 7) + is_wrong(abs(-3) as u64, 3);\n'
             + ''.join(f'    wrong += part{part}();\n' for part in range(0, count, 100))
-            + '    std::process::ExitCode::from(if wrong == 0 { call(next) as u8 } else { 1 })\n}\n')
+            + '    wrong += is_wrong(std::thread::spawn(|| 5).join(), 5);\n    println!("{wrong} wrong");\n'
+            '    std::process::ExitCode::from(if wrong == 0 { call(next) as u8 } else { 1 })\n}\n')
         if slots > 4096:
             try:
                 build_with_library(compiler, folder, args, main, '--image', library, stderr=sp.PIPE)
@@ -676,9 +682,35 @@ def check_many_imports(compiler, folder, args):
             raise SystemExit(f'many_imports {args} {slots}: it linked')
         binary = build_with_library(compiler, folder, args, main, '--image', library)
         run = sp.run([binary], cwd=folder, capture_output=True, timeout=30)
-        if run.returncode != 42:
-            raise SystemExit(f'many_imports {args} {slots}: exit={run.returncode}, {run.stderr!r}')
+        if (run.returncode, run.stdout) != (42, b'0 wrong\n'):
+            raise SystemExit(f'many_imports {args} {slots}: exit={run.returncode}, {run.stdout!r}, {run.stderr!r}')
     print(f'many_imports {args[0]} OK', flush=True)
+
+
+def check_rust_import(compiler, folder, args):
+    """What an `extern "Rust"` block imports comes from the library of `--image`, and not from one that is loaded first."""
+    library, first, main = folder / 'libshim.dylib', folder / 'libfirst.dylib', folder / 'shim.rt'
+    main.write_text('#[rust_path = "app"]\nextern "Rust" {\n    fn number() -> u32;\n}\n'
+                    'fn main() -> std::process::ExitCode { std::process::ExitCode::from(number() as u8) }\n')
+    try:
+        build_with_library(compiler, folder, args, main, stderr=sp.PIPE)
+    except sp.CalledProcessError as error:
+        if b'foreign function `app::number` requires `--image <dylib>`' not in error.stderr:
+            raise SystemExit(f'rust_import {args}: {error.stderr!r}')
+    else:
+        raise SystemExit(f'rust_import {args}: it linked without an image')
+    binary = build_with_library(compiler, folder, args, main, '--image', library)
+    # The name ends with a hash, so it is read from the program.
+    symbol = re.search(rb'_(rattle_shim_\w+)', binary.read_bytes())[1].decode()
+    for name, number in ((library, 42), (first, 1)):
+        source = name.with_suffix('.c')
+        source.write_text(f'unsigned {symbol}(void) {{ return {number}; }}\n')
+        sp.run(['cc', '-O1', '-dynamiclib', '-install_name', name, '-o', name, source], check=True, timeout=60)
+    run = sp.run([binary], cwd=folder, env=os.environ | {'DYLD_INSERT_LIBRARIES': str(first)}, capture_output=True,
+                 timeout=30)
+    if run.returncode != 42:
+        raise SystemExit(f'rust_import {args}: exit={run.returncode}, {run.stderr!r}')
+    print(f'rust_import {args[0]} OK', flush=True)
 
 
 def check_debug_info(compiler, folder):
@@ -784,6 +816,7 @@ def main():
             check_c_pointers(compiler, Path(temp), args)
             check_callback_stack(compiler, Path(temp), args)
             check_many_imports(compiler, Path(temp), args)
+            check_rust_import(compiler, Path(temp), args)
         # A plain dev build, which no other check has, puts a function's locals in other places.
         check_callback_stack(compiler, Path(temp), ['--threads', '1'])
 
