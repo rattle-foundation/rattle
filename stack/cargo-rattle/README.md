@@ -1631,7 +1631,9 @@ Rustdoc's rules, as far as Rattle has them:
 
 - **Which fences.** A fence of three or more backticks or tildes, bare or with `rust` or
   `rattle` and the words below. Any other word (`text`, `console`, `antt`) makes it not an
-  example. Indented code blocks are not examples.
+  example. A fence in a list item counts, however deep the item is. Indented code blocks are
+  not examples, and neither is a fence in a `>` quote. A fence in an HTML block or comment
+  counts, which it doesn't for rustdoc.
 - **`ignore`** (and `ignore-WORD`) is listed as ignored and never built. **`no_run`** builds the
   example and does not run it. **`compile_fail`** passes if the build fails. **`should_panic`**
   passes if the program panics (it is aborted by an illegal instruction: status 132, or the
@@ -1651,8 +1653,8 @@ Rustdoc's rules, as far as Rattle has them:
   (`name.rt`, `name/mod.rt`, `.rs` too), not a module with a `#[path]`.
 
 Not supported: `/** */` doc comments, a `?` at the end of an example (the wrapper's `main`
-returns nothing), and doc comments from macros. The scan reads lines, not Rattle: a `///` line
-inside a raw string, or braces in a raw string, can confuse the name of a test, never what runs.
+returns nothing), and doc comments from macros. Strings and comments are left out before the
+scan; the rest is read by lines, not as Rattle, so braces in a macro can confuse the name of a test.
 The examples are not run by Bazel, so they do not show in `bazel test //...`.
 
 The `stack/` crates are not in a Bazel module of their own: `stack/test.sh` (rustc) and

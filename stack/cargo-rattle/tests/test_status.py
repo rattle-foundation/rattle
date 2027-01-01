@@ -294,6 +294,26 @@ class StatusTests(ProveBase):
         self.program()
         self.assertNotIn("tested", self.status().lower().replace("#[test]", ""))
 
+    def test_a_quote_or_a_brace_in_a_comment_of_a_clause_hides_no_function(self):
+        for comment in ("-- the delimiter is \".", "-- a { more", "{- \" } -}"):
+            write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rt": (
+                "fn f() -> u8\n    ensures {\n        result \u2261 0 %s\n    }\n{ 0 }\n\nfn main() {}\n" % comment)})
+            self.assertEqual(self.states(), {"app::f": "unproved", "app::main": "no-contract"}, comment)
+
+    def test_a_file_of_rust_is_read_without_the_comments_of_antt(self):
+        write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rs": (
+            "const A: i8 = 1 -- (b\"\n\"[0] as i8);\nfn main() {}\nconst B: &str = \"b\";\n")})
+        self.assertEqual(self.states(), {"app::main": "no-contract"})
+
+    def test_an_attribute_of_the_crate_counts_with_a_comment_in_it(self):
+        write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {
+            "src/main.rs": "mod some;\nfn main() {}\n", "src/some.rs": "#!/* only for tests */[cfg(test)]\nfn helper() {}\n"})
+        self.assertEqual(self.states(), {"app::main": "no-contract"})
+
+    def test_a_quote_in_the_line_that_starts_a_script_hides_no_function(self):
+        write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rs": '#!/usr/bin/env -S run "\nfn main() {}\n'})
+        self.assertEqual(self.states(), {"app::main": "no-contract"})
+
     def test_a_fresh_verdict_proves_what_states_a_contract_up_to_the_foreign_contract(self):
         self.program()
         self.verdict()

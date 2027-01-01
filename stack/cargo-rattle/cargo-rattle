@@ -6344,6 +6344,10 @@ _FENCE_FLAGS = {"ignore", "no_run", "should_panic", "compile_fail", "test_harnes
                 "standalone_crate"}
 _FENCE_EDITION = re.compile(r"edition\d{4}")
 _FENCE_IGNORE_FOR = re.compile(r"ignore-[\w-]+")
+_FENCE = re.compile(r"(`{3,}(?!`)(?!.*`)|~{3,})(.*)$")
+_LIST_ITEM = re.compile(r"([-*+]|([0-9]{1,9})[.)])(?: +|$)")  # its mark, up to its text
+_RULE_LINE = re.compile(r"([-*_])(?: *\1){2,}$|#{1,6}(?: |$)|>")  # or a heading or a quote: no line goes on with it
+_UNDERLINE = re.compile(r"(?:-+|=+)$")  # below a text, it makes a heading of it
 
 _ITEM_HEAD = re.compile(
     r"(?:pub(?:\([^)]*\))?\s+)?(?:(?:unsafe|async|const|extern(?:\s+\"[^\"]*\")?|default)\s+)*"
@@ -6358,40 +6362,10 @@ class DocBlock:
 
     def __init__(self, line, inner, lines):
         self.line, self.inner = line, inner
-        # rustdoc takes away the indent that every line shares
-        indent = min([len(t) - len(t.lstrip()) for t in lines if t.strip()] or [0])
-        self.lines = [t[indent:] if t.strip() else "" for t in lines]
+        # rustdoc takes away the indent that every line shares. Other blanks than these, as U+00A0, are text
+        indent = min([len(t) - len(t.lstrip(" \t")) for t in lines if t.strip()] or [0])
+        self.lines = [t[indent:] if t.strip() else t.strip(" \t\r") for t in lines]
         self.path = ()
-
-
-def _code_without_strings(line, in_block):
-    """`line` with its strings, chars and comments blanked, and whether a `/* */` goes on."""
-    out, i, n = [], 0, len(line)
-    while i < n:
-        if in_block:
-            end = line.find("*/", i)
-            if end < 0:
-                return "".join(out), True
-            i, in_block = end + 2, False
-            continue
-        c = line[i]
-        if line.startswith("//", i):
-            break
-        if line.startswith("/*", i):
-            in_block = True
-            i += 2
-        elif c == '"':
-            i += 1
-            while i < n and line[i] != '"':
-                i += 2 if line[i] == "\\" else 1
-            i += 1
-        elif c == "'":
-            found = re.match(r"'(?:\\.[^']*|[^\\'])'", line[i:])
-            i += len(found.group(0)) if found else 1
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out), in_block
 
 
 def _impl_name(head):
@@ -6406,37 +6380,37 @@ def _impl_name(head):
                 rest = rest[index + 1:].lstrip()
                 break
     cut = re.split(r"\s+for\s+", re.split(r"\bwhere\b|\{", rest)[0], maxsplit=1)
-    found = re.match(r"[&\s]*(?:mut\s+)?([A-Za-z_][\w:]*)", cut[-1])
+    found = re.match(r"[&\s]*(?:'\w+\s+)?(?:pin\s+)?(?:mut\s+)?([A-Za-z_][\w:]*)", cut[-1])
     return found.group(1).split("::")[-1] if found else None
 
 
-def scan_doc_comments(text):
+def scan_doc_comments(text, antt=True):
     """(blocks, modules): the doc comments of one source file, each with the path of the item
     that it is on (`("inner", "twice")`), and the `mod name;` lines, as (path of the
     enclosing inline modules, name). The names have no `r#`, as the files of modules have none.
 
-    This reads lines, not Rattle: braces in raw strings or in a macro can make a path wrong,
-    and a path is only the name that a test is shown with."""
+    Strings and comments are left out first, wherever they start and end. The rest is read by
+    lines, not as Rattle: braces in a macro can make a path wrong, and a path is only the name
+    that a test is shown with."""
+    text = text.removeprefix("\ufeff")  # a byte order mark is no part of the source
     blocks, modules = [], []
-    names, depth, pending, in_block = [], 0, None, False  # names: (depth it opened at, name)
+    names, depth, pending = [], 0, None  # names: (depth it opened at, name)
     current, waiting = None, []
-    for number, raw in enumerate(text.splitlines(), 1):
-        stripped = raw.strip()
-        if not in_block and stripped.startswith(("///", "//!")) and not stripped.startswith("////"):
+    for number, line in enumerate(_blank(text, antt, line_comments=True).split("\n"), 1):
+        stripped = line.lstrip()
+        if stripped.startswith(("///", "//!")) and not stripped.startswith("////"):
             inner = stripped.startswith("//!")
-            body = raw.lstrip()[3:]
-            body = body[1:] if body.startswith(" ") else body
             if current is not None and current[1] != inner:
                 _end_block(current, names, waiting, blocks)
                 current = None
             if current is None:
                 current = (number, inner, [])
-            current[2].append(body)
+            current[2].append(stripped[3:])
             continue
         if current is not None:
             _end_block(current, names, waiting, blocks)
             current = None
-        code, in_block = _code_without_strings(raw, in_block)
+        code = line.partition("//")[0]
         head = code.strip()
         if not head or head.startswith(("#[", "#![")):
             continue  # a blank line or an attribute: the docs wait for their item
@@ -6496,7 +6470,7 @@ class DocTest:
 def fence_flags(info):
     """None if the fence is not Rattle code (`text`, `console`, `antt`...), else the set of its
     words that matter (`ignore`, `no_run`, `should_panic`, `compile_fail`, ...)."""
-    words = [w.lstrip(".") for w in re.split(r"[\s,{}]+", info.strip()) if w]
+    words = [w.lstrip(".") for w in re.split(r"[ \t,{}]+", info) if w]
     flags = set()
     for word in words:
         if word in _FENCE_RUNS or _FENCE_EDITION.fullmatch(word):
@@ -6510,24 +6484,71 @@ def fence_flags(info):
     return flags
 
 
+def _without_indent(line, columns):
+    """LINE without its first COLUMNS columns, as far as they are blank. What is left of a tab is spaces."""
+    at = 0
+    for index, c in enumerate(line):
+        if at >= columns or c not in " \t":
+            return " " * (at - columns) + line[index:]
+        at += 4 - at % 4 if c == "\t" else 1
+    return ""
+
+
 def fenced_examples(block):
     """(line number, flags, code) of each Rattle example in a doc block. Lines that start with
-    `# ` are kept for the compiler (they are only hidden when docs are shown), and `##` is `#`."""
+    `# ` are kept for the compiler (they are only hidden when docs are shown), and `##` is `#`.
+
+    A fence may stand in a list item. As in Markdown, it is one if it is indented by less than
+    four columns from the text of the item (or from the margin): with four it is a line of an
+    indented code block."""
     found, lines, i = [], block.lines, 0
+    items = [0]  # the margin, then the column where the text of each open list item starts
+    in_text = False  # the line before is text, which a line with less indent may go on with
+    empty = False  # the line before is a list mark alone: with a blank line after it, its item ends
     while i < len(lines):
-        opening = re.match(r"(```+|~~~+)(.*)$", lines[i])
-        if not opening:
-            i += 1
+        line, start = lines[i].expandtabs(4).rstrip(" \r"), i
+        i += 1
+        if not line:
+            if empty:
+                items.pop()
+            in_text = empty = False
             continue
-        fence, flags = opening.group(1), fence_flags(opening.group(2))
-        start = i
-        i += 1
-        body = []
-        while i < len(lines) and not re.match(re.escape(fence[0]) + "{%d,}\\s*$" % len(fence),
-                                              lines[i]):
-            body.append(lines[i])
+        column = len(line) - len(line.lstrip(" "))
+        item, fence = _LIST_ITEM.match(line, column), _FENCE.match(line, column)
+        rule = _RULE_LINE.match(line, column)
+        if in_text and column >= items[-1]:  # not every list may begin in the middle of a text
+            if column - items[-1] < 4 and _UNDERLINE.match(line, column):
+                in_text = False
+                continue
+            if column - items[-1] >= 4 or item and (item.end(1) == len(line) or int(item[2] or 1) != 1):
+                item = fence = rule = None
+        if in_text and not item and not fence and not rule:
+            continue
+        empty = False
+        while items[-1] > column:
+            items.pop()
+        while item and not rule and column - items[-1] < 4:
+            empty = item.end(1) == len(line)
+            # with five blanks or more, the text starts after the first, and is an indented code block
+            wide = empty or item.end() - item.end(1) > 4
+            items.append(item.end(1) + 1 if wide else item.end())
+            column = item.end()
+            item, fence = _LIST_ITEM.match(line, column), _FENCE.match(line, column)
+            rule = _RULE_LINE.match(line, column)
+        in_text = not fence and not rule and not empty and column - items[-1] < 4
+        if not fence or column - items[-1] >= 4:
+            continue
+        mark, flags, body = fence.group(1), fence_flags(fence.group(2)), []
+        closing = re.compile(mark + "+$")  # as long as the first, or longer
+        while i < len(lines):
+            line = lines[i].expandtabs(4).rstrip(" \r")
+            indent = len(line) - len(line.lstrip(" "))
+            if line and indent < items[-1]:
+                break  # the list item ends, and the fence with it
             i += 1
-        i += 1
+            if indent - items[-1] < 4 and closing.match(line, indent):
+                break
+            body.append(_without_indent(lines[i - 1], column))
         if flags is not None:
             found.append((block.line + start, flags, "\n".join(_unhide(l) for l in body) + "\n"))
     return found
@@ -6572,7 +6593,7 @@ def module_files(root):
         out.append((file, prefix, text))
         # a module of lib.rt, main.rt or mod.rt has its children beside it, and one of foo.rt in foo/
         folder = file.parent if file.stem in ("lib", "main", "mod") else file.parent / file.stem
-        for inside, name in scan_doc_comments(text)[1]:
+        for inside, name in scan_doc_comments(text, file.suffix != ".rs")[1]:
             where = folder.joinpath(*inside)
             for candidate in (where / (name + ".rt"), where / (name + ".rs"),
                               where / name / "mod.rt", where / name / "mod.rs"):
@@ -6614,7 +6635,7 @@ def collect_doc_tests(package):
     for name, root, _ in doc_crates(package):
         found = []
         for file, prefix, text in module_files(root):
-            blocks, _ = scan_doc_comments(text)
+            blocks, _ = scan_doc_comments(text, file.suffix != ".rs")
             shown = file.relative_to(package).as_posix()
             for block in blocks:
                 for line, flags, code in fenced_examples(block):
@@ -10867,19 +10888,69 @@ _LEXEME = re.compile(r'r#[A-Za-z_]\w*|[A-Za-z_]\w*|\d[\w.]*|"[^"\n]*"|->|::|=>|\
 _RAW_OPEN = re.compile(r'[bc]?r(#*)"')
 
 
-def _blank(text):
+# Antt has comments that Rust doesn't have, `--` and `{- -}`, and its names in `« »` can hold anything. Outside macros,
+# formatted Rust has no blank and no quote right after `--` or `{-`: `a --b` and `{-1}` are code. So this needn't know where
+# Antt stands.
+_ANTT_COMMENT = re.compile(r'''(?<![^\s(){};,.@"»⦃⦄])--+(?![^\s"'])[^\n]*|«[^»\n]*»|\{-+(?=[\s"'])''')
+_ANTT_NESTED = re.compile(r"\{-|-\}")
+
+
+# The first line of a file, and not an attribute: as Rust has it, blanks and comments that are no docs can stand before the `[`.
+_HASHBANG = re.compile(r"\ufeff?#!(?!(?:\s|//(?![/!])[^\n]*|/\*\*/|/\*(?![*!])(?:[^*]|\*(?!/))*\*/)*\[)[^\n]*")
+
+
+def _blank(text, antt=False, line_comments=False):
     """TEXT with the insides of comments, strings and character literals replaced by spaces, so
-    that nothing in them is read as code. Newlines stay, so a position keeps its line."""
+    that nothing in them is read as code. Newlines stay, so a position keeps its line. With ANTT the comments
+    of Antt and its names in `« »` are replaced too. LINE_COMMENTS keeps the text of `//`
+    comments, for the docs in them."""
     out, i, n = [], 0, len(text)
+    comments = []  # where in OUT each `//` comment is, and its text
+    nameless = 0  # up to here, no `«` has its `»` on its line
+    unclosed = set()  # the quotes that nothing closes from here on: each later one is escaped, so nothing closes it either
 
     def gap(a, b):
         return "".join(c if c == "\n" else " " for c in text[a:b])
 
+    def closing(i):
+        """Where the quote that closes the one at I is, or the end of the text."""
+        j = n if text[i] in unclosed else i + 1
+        while j < n and text[j] != text[i]:
+            j += 2 if text[j] == "\\" else 1
+        if j >= n:
+            unclosed.add(text[i])
+        return j
+
+    def antt_comment(i):
+        """Where the comment or the name of Antt that starts at I ends, or None if there is none."""
+        nonlocal nameless
+        if text[i] == "{" and "{-" in unclosed or i < nameless and text[i] == "«":
+            return None
+        if not (found := _ANTT_COMMENT.match(text, i)):
+            if text[i] == "«":
+                end = text.find("\n", i)
+                nameless = n if end < 0 else end
+            return None
+        j, depth = found.end(), text[i] == "{"
+        while depth:
+            if not (found := _ANTT_NESTED.search(text, j)):
+                unclosed.add("{-")
+                return None
+            j, depth = found.end(), depth + (1 if found[0] == "{-" else -1)
+        return j
+
+    if first := _HASHBANG.match(text):  # a quote in it opens nothing
+        out.append(gap(0, first.end()))
+        i = first.end()
     while i < n:
         c = text[i]
-        if text.startswith("//", i):
+        if antt and c in "-{«" and (j := antt_comment(i)):
+            out.append(gap(i, j))
+            i = j
+        elif text.startswith("//", i):
             j = text.find("\n", i)
             j = n if j < 0 else j
+            comments.append((len(out), text[i:j]))
             out.append(gap(i, j))
             i = j
         elif text.startswith("/*", i):
@@ -10901,10 +10972,8 @@ def _blank(text):
             out.append(gap(i, j))
             i = j
         elif c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            j = min(j + 1, n)
+            j = closing(i)
+            j = j + 1 if j < n else i + 1  # one that nothing closes is only a mark, as in `-->"`
             if re.search(r"\bextern\s*$", "".join(out[-14:])):
                 out.append(text[i:j])  # the ABI of an extern block or function
             else:
@@ -10913,9 +10982,7 @@ def _blank(text):
         elif c == "'":
             j = 0  # a character; `'a` with no closing quote is a lifetime and stays
             if text[i + 1:i + 2] == "\\" or text[i + 2:i + 3] == "'":
-                j = i + 1
-                while j < n and text[j] != "'":
-                    j += 2 if text[j] == "\\" else 1
+                j = closing(i)
             if j and j < n:
                 out.append(gap(i, j + 1))
                 i = j + 1
@@ -10925,6 +10992,9 @@ def _blank(text):
         else:
             out.append(c)
             i += 1
+    if line_comments:  # only now, so that nothing in them is read as code above
+        for at, comment in comments:
+            out[at] = comment
     return "".join(out)
 
 
@@ -11303,7 +11373,7 @@ def _scan_crate(crate, root_folder, windows=False):
 
 def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_test_file, trail=(), doubt=()):
     rel = file.relative_to(root_folder).as_posix() if _under(file, root_folder) else file.as_posix()
-    blanked = _blank(text)
+    blanked = _blank(text, antt=file.suffix != ".rs")
     lexemes, starts, line, last = [], [], 1, 0
     followed = set()  # where an `extern` or `mod` starts that this scan has looked into
     for match in _LEXEME.finditer(blanked):
