@@ -1235,11 +1235,22 @@ stdout in place of the one in Rattle.json, and the build needs no network
   `package`, are the archive's is `unchanged` and not written; one that differs (an edit, a
   new version) is `updated`, and gets exactly the archive's files. A folder with that file
   that no entry names, and no `path` entry points into, is `removed`, as `cargo vendor`
-  deletes what it did not write; `--no-delete` keeps it. Anything without the file is never
-  touched: if `PATH/NAME` exists without it (a folder or a file of yours, `vendor .` next to
-  a `src/` folder), that is an error, it is listed with the others, and nothing is written.
-  Running it again on the `packages` it printed removes nothing.
-- **`--locked` and `--frozen`.** `--locked` refuses, before anything is written, unless
+  deletes what it did not write; `--no-delete` keeps it. A build's `target` at the top of a package
+  leaves it `unchanged`. Anything without the file is never touched: if `PATH/NAME` exists without it
+  (a folder or a file of yours, `vendor .` next to a `src/` folder), that is an error, it is
+  listed with the others, and nothing is written. Running it again on the `packages` it printed
+  removes nothing.
+- **Your changes are kept.** A folder with a file that you changed or added, or one that can't be read, is not removed: it
+  becomes `PATH/.NAME.vendor-kept-1`, or the next free number, and a note says so. Take what is yours out of it, then
+  remove it. `vendor` leaves it alone, and `pack` leaves it out, also behind a link, and says so. Other line ends, a line end after `.cargo-checksum.json`, and what
+  Finder and Explorer write (`.DS_Store`, `._NAME`, `Thumbs.db`, `desktop.ini`) are no change.
+- **A run that stops** leaves the old package or the new one, and the next run finishes it. Until then they can be at
+  `.NAME.vendor-old` and `.NAME.vendor-new`: keep no files of your own there. A second run in the same folder waits for
+  the first. Windows has no such lock: run one at a time there, or a package can end up incomplete.
+- **The program itself in a vendored folder, or a member of the workspace that you put inside one,** is an error, like a
+  `path` package there, and nothing is written: set aside, the next command would not find it. A member that is the
+  vendored folder itself is updated or removed like any other package.
+- **`--locked` and `--frozen`.** `--locked` refuses, before anything is written but the end of a stopped run, unless
   `Rattle.lock.json` agrees with `Rattle.json` (see Lock). `--frozen` is `--locked` and
   `--offline`.
 - **Not done.** `--versioned-dirs` (a program lists one version of a package, so the

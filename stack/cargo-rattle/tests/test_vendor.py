@@ -247,7 +247,7 @@ class VendorTests(unittest.TestCase):
         write_program(self.prog, {"http": self.file_entry("http"),
                                   "mine": {"version": "0.1.0", "path": "vendor/http"}})
         _, err = self.vendor(code=1)
-        self.assertIn("same folder or one holds the other", err)
+        self.assertIn("http and the package mine of this program are the same folder or one holds the other", err)
         self.assertEqual((other / "Rattle.json").read_text(), "{}")
 
     def test_a_path_package_in_a_vendored_one_stays_however_its_path_is_written(self):
@@ -450,7 +450,7 @@ class VendorTests(unittest.TestCase):
                                   "core": self.file_entry("core")})
         out, err = self.vendor(".", code=1)
         self.assertIn("src: ", err)
-        self.assertIn("was not written by `cargo rattle vendor`; move it away", err)
+        self.assertIn("was not written by `cargo rattle vendor`, or can't be read; move it away", err)
         self.assertEqual((mine / "main.rt").read_text(), "mine\n")
         self.assertFalse((self.prog / "core").exists())  # all or nothing
         self.assertEqual(out, "")

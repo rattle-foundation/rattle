@@ -822,7 +822,7 @@ def pack_folder(folder, strict=False):
     # `publish --submit` pack again and find the same file, and anyone can pack the
     # commit and compare. A source archive is small, and the cap below is on the
     # stored size, which is what a user downloads.
-    members = []
+    members, aside = [], set()
     whole = folder.resolve()
     errors = {}
     paths = list(_paths_below(folder, errors))  # it grows
@@ -831,6 +831,12 @@ def pack_folder(folder, strict=False):
     where = functools.cache(_resolved)  # each folder above a link is asked for again and again
     for path in paths:
         rel = path.relative_to(folder)
+        if not aside.isdisjoint(rel.parents):
+            continue
+        if _VENDOR_BESIDE.fullmatch(path.name) and path.is_dir() and not is_link(path):
+            if rel.parts[0] != "target" and not holds_git(rel):
+                aside.add(rel)
+            continue  # an old package that `vendor` set aside, maybe since it can't be read
         if rel.parts[0] != "target" and not holds_git(rel) and not is_link(path):
             _refuse_unreadable(path, errors.get(path))
         if _skip(path, folder):
@@ -846,6 +852,10 @@ def pack_folder(folder, strict=False):
         if is_link(path) and holds_git(real.relative_to(whole)):
             die("%s leads into .git, which can hold a password for the remote, and what is there would go "
                 "into the archive. Remove the link" % path)
+        if is_link(path) and any(_VENDOR_BESIDE.fullmatch(at.name) and os.path.isdir(at) for at in (real, *real.parents) if whole in at.parents):
+            print("cargo rattle: note: %s leads into a copy that is `cargo rattle vendor`'s own, and nothing in there goes into the "
+                  "archive" % q(str(path), 1000), file=sys.stderr)
+            continue
         if is_link(path) and path.is_dir():  # the compiler reads what is behind it
             first = whole / real.relative_to(whole).parts[0]
             # A Mac's disk and Windows find `target` by `TARGET` too, and a link can be written that way.
@@ -873,6 +883,9 @@ def pack_folder(folder, strict=False):
         refuse_proof_file("the package", path.relative_to(folder).as_posix())
         members.append((path.relative_to(folder).as_posix(), path))
     members.sort()
+    if aside:
+        print("cargo rattle: note: not in this archive, because `cargo rattle vendor` gives such names to its own copies: %s%s"
+              % (", ".join(q(rel, 100) for rel in sorted(at.as_posix() for at in aside)[:5]), ", ..." if len(aside) > 5 else ""), file=sys.stderr)
     hidden = _ignored_by_git(folder)
     if hidden:  # Git names a file by its own path, and a link, but not a file at a path that goes through a link
         own_files = set()  # the link can spell that path in another way, on a disk that sees no difference
@@ -2680,14 +2693,32 @@ def _vendor_unpack(data, name, version, stage):
     return None
 
 
+def _files_below(folder):
+    """(its path from FOLDER with slashes, its Path) for all below FOLDER but folders; a link is not followed. A folder that
+    can't be listed is an OSError: `rglob` leaves it out without a word, and half a package would pass for a whole one."""
+    folders = [folder]
+    for here in folders:  # it grows
+        for path in [Path(entry) for entry in os.scandir(here)]:
+            if not is_link(path) and path.is_dir():
+                folders.append(path)
+            else:
+                yield path.relative_to(folder).as_posix(), path
+
+
+def _plain_sum(path):
+    """The sha256 of the plain file PATH, or None for a link, a pipe and the like."""
+    return sha256_file(path) if not is_link(path) and stat.S_ISREG(os.lstat(path).st_mode) else None
+
+
+def _checksum_text(files, package_sha256):
+    return json.dumps({"files": files, "package": package_sha256}, sort_keys=True, separators=(",", ":"))
+
+
 def _write_checksum(folder, package_sha256):
     """Write CHECKSUM_FILE into `folder`: the sha256 of every file in it, by its path
     from `folder` with slashes, and the archive's sha256, as `cargo vendor` does."""
-    files = {p.relative_to(folder).as_posix(): sha256_file(p)
-             for p in folder.rglob("*") if p.is_file()}
-    (folder / CHECKSUM_FILE).write_text(
-        json.dumps({"files": files, "package": package_sha256}, sort_keys=True,
-                   separators=(",", ":")), encoding="utf-8", newline="\n")
+    files = {rel: sha256_file(path) for rel, path in _files_below(folder)}
+    (folder / CHECKSUM_FILE).write_text(_checksum_text(files, package_sha256), encoding="utf-8", newline="\n")
 
 
 def _numbers(*paths):
@@ -2705,13 +2736,181 @@ def _numbers(*paths):
     return found
 
 
-def _same_files(a, b):
-    """Whether folders `a` and `b` hold the same files with the same bytes."""
-    def files(root):
-        return {p.relative_to(root).as_posix(): p for p in root.rglob("*") if p.is_file()}
-    left, right = files(a), files(b)
-    return left.keys() == right.keys() and all(
-        left[k].read_bytes() == right[k].read_bytes() for k in left)
+def _same_files(stage, dest):
+    """Whether the folder DEST has the files of STAGE with the same bytes. A `target` that a build made there may stay."""
+    left = dict(_files_below(stage))
+    try:
+        right = {rel: path for rel, path in _files_below(dest) if rel in left or not rel.startswith("target/")}
+        return left.keys() == right.keys() and all(_plain_sum(right[rel]) == sha256_file(left[rel]) for rel in left)
+    except OSError:  # what can't be read is not the same, and is set aside
+        return False
+
+
+# The names beside a package's folder. NEW is a copy that is being made or removed, and may be half of one: what a stopped
+# run left there is used only if it is whole and the only copy. OLD is the package that was there, whole, until the new one
+# is in its place. KEPT-1, KEPT-2, ... have something of the person's: nothing here reads, moves or removes them.
+_VENDOR_BESIDE = re.compile(r"(?s)\.(.+)\.vendor-(?:new|old|kept-[0-9]+)")
+_VENDOR_TWICE = "another `cargo rattle vendor` writes to %s. Run the command again when it has ended"
+
+
+def _vendor_beside(dest, word):
+    return dest.with_name(".%s.vendor-%s" % (dest.name, word))
+
+
+def _vendor_wrote(folder):
+    """Whether FOLDER is one of `vendor`: it has CHECKSUM_FILE, or it is a name beside a package and empty. A marker that is
+    a link isn't ours."""
+    mark = folder / CHECKSUM_FILE
+    return not is_link(folder) and os.path.isdir(folder) and (
+        os.path.lexists(mark) and not is_link(mark) and os.path.isfile(mark) or _VENDOR_BESIDE.fullmatch(folder.name) and not os.listdir(folder))
+
+
+def _vendor_has(out, path):
+    """Whether PATH, below a package in the vendor folder OUT, is a file that came with the package."""
+    top, *rest = path.relative_to(out).parts
+    try:
+        return "/".join(rest) in json.loads(read_regular(out / top / CHECKSUM_FILE, MOST_BYTES))["files"]
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
+def _vendor_changed(folder, whole=False):
+    """The path from FOLDER of the first thing in it that is not as `vendor` wrote it, or can't be read; None if there
+    is none. A file that is missing is no loss, and counts only if FOLDER has to be WHOLE. Other line ends, which git
+    writes on Windows, one that a hook puts at the end of CHECKSUM_FILE, and what Finder and Explorer leave don't
+    count."""
+    rel = CHECKSUM_FILE
+    try:
+        text = (read_regular(folder / CHECKSUM_FILE, MOST_BYTES) or b"").rstrip(b"\r\n")
+        mark = json.loads(text)
+        files = dict(mark["files"])
+        if not files or text != _checksum_text(files, mark["package"]).encode("utf-8"):
+            return CHECKSUM_FILE
+        # what a build left is named last: next to an edit it says nothing to the person
+        there = sorted(_files_below(folder), key=lambda it: it[0].startswith("target/"))
+        for rel, path in there:
+            found = _plain_sum(path)
+            if rel == CHECKSUM_FILE or found is not None and found == files.get(rel):
+                continue
+            if rel not in files and found is not None and (path.name.lower() in (".ds_store", "thumbs.db", "desktop.ini") or (
+                    path.name.startswith("._") and os.path.lexists(path.with_name(path.name[2:])))):
+                continue  # `._NAME` has the tags of NAME, on an exFAT disk of a Mac
+            data = read_regular(path, MOST_BYTES) if rel in files else None
+            if data is None:
+                return rel
+            data = data.replace(b"\r\n", b"\n")
+            if files[rel] not in (hashlib.sha256(d).hexdigest() for d in (data, data.replace(b"\n", b"\r\n"))):
+                return rel
+        if whole and not files.keys() <= dict(there).keys():
+            return CHECKSUM_FILE
+    except OSError as error:
+        return os.path.relpath(error.filename, folder) if error.filename else rel
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return rel
+    return None
+
+
+def _vendor_drop(folder):
+    """Remove a folder that `vendor` wrote. CHECKSUM_FILE goes last: what a stopped removal leaves is still known by
+    it. A file that is gone by itself is fine: on an exFAT disk macOS removes `._NAME` with NAME."""
+    def unless_gone(_act, _path, failed):
+        if not isinstance(failed[1], FileNotFoundError):
+            raise failed[1]
+    if not os.path.lexists(folder):
+        return
+    for path in folder.iterdir():
+        if not is_link(path) and path.is_dir():
+            shutil.rmtree(path, onerror=unless_gone)  # by itself it passes over a missing file since Python 3.13
+        elif path.name != CHECKSUM_FILE:
+            path.unlink(missing_ok=True)
+    (folder / CHECKSUM_FILE).unlink(missing_ok=True)
+    folder.rmdir()
+
+
+def _vendor_move(folder, place, goes=False):
+    """Rename FOLDER to PLACE, or end the command. If FOLDER GOES anyway and only its image has it (overlayfs in a
+    container renames no such folder), it is removed where it is, unless something in it is the person's."""
+    try:
+        os.rename(folder, place)
+    except OSError as error:
+        if goes and error.errno == errno.EXDEV and _vendor_changed(folder) is None:
+            _vendor_drop(folder)
+            return
+        die("cannot rename %s to %s: %s. Change its permissions, close the program that uses it, or move the folder away "
+            "yourself, and run the command again" % (folder, place, error.strerror.lower()))
+
+
+def _vendor_settle(dest):
+    """Bring DEST and the names beside it to rest, wherever a run stopped: a whole package is at DEST, and the old one is
+    gone, or kept if it has something of the person's. Whether it was kept."""
+    new, old = _vendor_beside(dest, "new"), _vendor_beside(dest, "old")
+    if not os.path.lexists(dest) and not os.path.lexists(old) and _vendor_changed(new, whole=True) is None:
+        _vendor_move(new, dest)  # the only copy: the old one was removed where it was (see `_vendor_move`)
+    _vendor_drop(new)
+    if not os.path.lexists(old):
+        return False
+    if not os.path.lexists(dest):
+        _vendor_move(old, dest)
+        return False
+    return _vendor_retire(dest)
+
+
+def _vendor_retire(dest):
+    """Remove what is at OLD beside DEST, or keep it if something in it is not as `vendor` wrote it. Whether it was kept."""
+    old, changed = _vendor_beside(dest, "old"), _vendor_changed(_vendor_beside(dest, "old"))
+    if changed is None:
+        new = _vendor_beside(dest, "new")
+        _vendor_move(old, new, goes=True)  # a removal may stop half-way, and OLD is never half a package
+        _vendor_drop(new)
+        return False
+    number = 1
+    while os.path.lexists(_vendor_beside(dest, "kept-%d" % number)):
+        number += 1
+    kept = _vendor_beside(dest, "kept-%d" % number)
+    _vendor_move(old, kept)
+    print("cargo rattle: note: the old folder of %s is now %s, because %s in it was changed or added, or can't be read. "
+          "Take what is yours out of it, then remove it" % tuple(visible(str(what)) for what in (dest.name, kept, changed)), file=sys.stderr)
+    return True
+
+
+def _vendor_put(stage, dest):
+    """Put a copy of the package in STAGE at DEST. It is whole, beside DEST, before the old one moves."""
+    new, old = _vendor_beside(dest, "new"), _vendor_beside(dest, "old")
+    try:
+        new.mkdir()
+    except FileExistsError:  # made meanwhile (Windows has no lock): it is not ours to fill or to remove
+        die(_VENDOR_TWICE % dest.parent)
+    try:
+        # By the names in CHECKSUM_FILE and not by a listing. That file is first: `vendor` knows its folders by it.
+        for rel in (CHECKSUM_FILE, *_manifest_json((stage / CHECKSUM_FILE).read_bytes())["files"]):
+            (new / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(stage / rel, new / rel)
+        with _not_to_be_stopped(later=True):  # Ctrl+C or `kill` counts when a package is at DEST again
+            if os.path.lexists(dest):
+                _vendor_move(dest, old, goes=True)
+            _vendor_move(new, dest)
+    finally:
+        _vendor_settle(dest)
+
+
+def _vendor_leave(dest):
+    """Take away the package at DEST, which no entry names. Whether it was kept beside DEST."""
+    _vendor_move(dest, _vendor_beside(dest, "old"), goes=True)
+    return os.path.lexists(_vendor_beside(dest, "old")) and _vendor_retire(dest)
+
+
+def _vendor_resume(out):
+    """Finish what a run that was killed left in OUT. Where something that `vendor` didn't write is at one of the names,
+    nothing is touched."""
+    try:
+        there = os.listdir(out)
+    except OSError:  # it is not there yet, or can't be listed, which `--no-delete` doesn't need
+        return
+    # of dots (or blanks, on Windows) alone is no package's name: it would lead to OUT itself, or above it
+    for name in sorted({m[1] for m in map(_VENDOR_BESIDE.fullmatch, there) if m and m[1].strip(". ")}):
+        dest = out / name
+        if all(_vendor_wrote(p) or not os.path.lexists(p) for p in (dest, _vendor_beside(dest, "new"), _vendor_beside(dest, "old"))):
+            _vendor_settle(dest)
 
 
 def no_program_manifest(given, path):
@@ -2723,11 +2922,46 @@ def no_program_manifest(given, path):
     return "--manifest-path has to be a %s that exists, not %s" % (MANIFEST, path)
 
 
+def _vendor_alone(out, held):
+    """Lock the folder OUT until HELD closes, and wait if another `vendor` has it: two at once would use the same
+    names beside a package. The lock is of the folder itself, so it leaves no file. False if there is no such folder yet,
+    or the system opens none (Windows)."""
+    if not os.path.isdir(out):  # to open a pipe would wait
+        return False
+    try:
+        folder = os.open(out, os.O_RDONLY)
+    except OSError:
+        return False
+    held.callback(os.close, folder)
+    if not _lock_alone(folder):
+        print("cargo rattle: waiting for another `cargo rattle vendor` in %s" % visible(str(out)), file=sys.stderr)
+        while not _lock_alone(folder):
+            time.sleep(0.1)
+    return True
+
+
 def cmd_vendor(args):
+    with contextlib.ExitStack() as held:
+        _vendor(args, held)
+
+
+def _vendor(args, held):
     manifest_file = _program_manifest(args.manifest_path)
     if manifest_file.name != MANIFEST or not manifest_file.is_file():
         die(no_program_manifest(args.manifest_path, manifest_file))
     base = manifest_file.resolve().parent
+    # beside the Rattle.json that was found, and not in the src/ that the command was typed in
+    out = Path(os.path.abspath(args.path or (VENDOR_FOLDER if args.manifest_path else base / VENDOR_FOLDER)))
+    for inside in (base, Path.cwd()):  # below the project no link leads the copies somewhere else
+        if inside in out.parents:
+            refuse_links(inside, out, "give `vendor` the folder that you mean")
+    out = out.resolve()
+    if out in base.parents and _VENDOR_BESIDE.fullmatch(base.relative_to(out).parts[0]):
+        die("this program is in a folder whose name `vendor` uses for its own copies: %s. Move it" % base)
+    there = os.path.isdir(out)
+    locked = _vendor_alone(out, held)
+    if there:  # what another run makes meanwhile is not left over. Before the workspace is read, which can have a package as a member
+        _vendor_resume(out)
     found = locate(base)
     if found is not None:
         # All members, one folder: the paths are those from the root of the workspace.
@@ -2741,12 +2975,6 @@ def cmd_vendor(args):
             die("`packages` of %s has to be an object" % manifest_file)
         own = data.get("name")
         _refuse_one_crate_twice(packages, manifest_file, own if type(own) is str else None)
-    # beside the Rattle.json that was found, and not in the src/ that the command was typed in
-    out = Path(os.path.abspath(args.path or (VENDOR_FOLDER if args.manifest_path else base / VENDOR_FOLDER)))
-    for inside in (base, Path.cwd()):  # below the project no link leads the copies somewhere else
-        if inside in out.parents:
-            refuse_links(inside, out, "give `vendor` the folder that you mean")
-    out = out.resolve()
     archives = Path(args.archives) if args.archives else None
     offline = args.offline or args.frozen
     if args.locked or args.frozen:
@@ -2774,20 +3002,25 @@ def cmd_vendor(args):
             problems.append((name, "the entry has neither `path` nor `url` with a `sha256`"))
     if out.exists() and not out.is_dir():
         die("%s is not a folder" % out)
+    # Nor may it be or hold the program itself, or hold a member that did not come with the package: the next command would
+    # not find it. A member that is a vendored folder is updated like any other.
+    for folder in [base] + [m.folder for m in members or ()]:
+        if out in folder.parents and (folder == base or folder.parent != out and not _vendor_has(out, folder / MANIFEST)):
+            kept.append((visible(os.path.relpath(folder, root)), {}, folder))
     above = {folder: _numbers(folder, *folder.parents) for _n, _e, folder in kept}
     above_out, own = _numbers(out, *out.parents), {folder: _numbers(folder) for folder in above}
     # A vendored folder may not be, or hold, a package that is a `path` already.
     for name, _entry in todo:
         dest = out / name
         here = _numbers(dest)
-        if (dest.exists() or dest.is_symlink()) and (
-                dest.is_symlink() or not (dest / CHECKSUM_FILE).is_file()):
-            problems.append((name, "%s exists and was not written by `cargo rattle "
-                             "vendor`; move it away" % dest))
+        for place in (dest, _vendor_beside(dest, "new"), _vendor_beside(dest, "old")):
+            if os.path.lexists(place) and not _vendor_wrote(place):
+                problems.append((name, "%s exists and was not written by `cargo rattle "
+                                 "vendor`, or can't be read; move it away" % place))
         for other, _e, folder in kept:
             if dest == folder or dest in folder.parents or folder in dest.parents or here & above[folder] or own[folder] & above_out:
-                problems.append((name, "its folder %s and the `path` package %s are the "
-                                 "same folder or one holds the other" % (dest, other)))
+                problems.append((name, "its folder %s and %s are the same folder or one holds the other" % (
+                    dest, "this program" if folder == base else "the package %s of this program" % other)))
 
     done = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -2811,15 +3044,15 @@ def cmd_vendor(args):
                    "\n".join("  %s: %s" % p for p in problems)))
 
         out.mkdir(parents=True, exist_ok=True)
+        if not locked:
+            _vendor_alone(out, held)
         for name, stage in sorted(done.items()):
             dest = out / name
             if dest.is_dir() and _same_files(stage, dest):
                 state = "unchanged"
             else:
                 state = "updated" if dest.exists() else "vendored"
-                if dest.is_dir():
-                    shutil.rmtree(dest)  # it has CHECKSUM_FILE: `vendor` wrote it
-                shutil.copytree(stage, dest)
+                _vendor_put(stage, dest)
             print("cargo rattle: %s %s %s" % (state, name, visible(packages[name]["version"])),
                   file=sys.stderr)
 
@@ -2831,11 +3064,10 @@ def cmd_vendor(args):
                                 if f != out and out in f.parents}
         stay = _numbers(*(out / name for name in packages)).union(*above.values())
         for child in sorted(out.iterdir()):
-            if child.name not in keep and not _numbers(child) & stay and not child.is_symlink() and child.is_dir() \
-                    and (child / CHECKSUM_FILE).is_file():
-                shutil.rmtree(child)
-                print("cargo rattle: removed %s (no entry names it)" % child.name,
-                      file=sys.stderr)
+            if child.name not in keep and not _numbers(child) & stay and not _VENDOR_BESIDE.fullmatch(child.name) \
+                    and _vendor_wrote(child):
+                print("cargo rattle: %s %s (no entry names it)" % ("set aside" if _vendor_leave(child) else "removed",
+                                                                   visible(child.name)), file=sys.stderr)
 
     # What to put in the build's Rattle.json in place of `packages`: the entries
     # that were archives now name their folder. Bazel then fetches nothing.
@@ -11711,8 +11943,8 @@ def build_lock_for(target):
 
 
 def _lock_alone(file):
-    """Takes the lock of FILE (an open one, or None) until it is closed. False if another command holds it. A file system
-    that has no locks counts as free."""
+    """Takes the lock of FILE (an open one, its number, or None) until it is closed. False if another command holds it. A
+    file system that has no locks counts as free."""
     if file is None:
         return True
     try:
