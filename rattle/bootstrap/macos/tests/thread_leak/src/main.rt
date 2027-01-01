@@ -23,7 +23,7 @@ fn main() -> ExitCode {
     let mut started: u64 = 0;
     while started < total {
         let count = if total - started < 8 { total - started } else { 8 };
-        // Each waits for the others, so that no thread gets the heap's record of one that has ended.
+        // Each waits for the others, so that at most one of them gets the heap's record of a thread that has ended.
         let barrier = Arc::new(Barrier::new(count as usize));
         let mut batch = Vec::new();
         let mut index = 0;

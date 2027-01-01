@@ -3,11 +3,11 @@
 
 //! What depends on the target.
 
-/// macOS has no huge pages to decline. Its own pages are 16 KiB, and `unmap_pages` leaves one mapped that a mapping
-/// only partly fills, so here every mapping of a large block is whole units.
+/// macOS has no huge pages to decline. Its own pages are 16 KiB, and 4 KiB more than whole units would leave the last
+/// one mapped after `unmap_pages`, so here every mapping of a large block is whole units.
 pub const DECLINING: usize = 0;
 
-/// macOS has pages of 16 KiB, and `unmap_pages` leaves one mapped that a mapping only partly fills.
+/// macOS has pages of 16 KiB. `unmap_pages` leaves the last one mapped if the size, rounded up to 4 KiB, doesn't fill it.
 const PAGE: usize = 16384;
 
 /// What to ask the host for when `size` bytes are needed: whole pages. The same number is what has to be unmapped.

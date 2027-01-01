@@ -288,7 +288,7 @@ def check_thread_stack(compiler, folder, args):
 
 
 def check_thread_leak(compiler, folder, args):
-    """A thread that has ended gives back its stack and its heap's record: `vmmap` shows no region for them."""
+    """A thread that has ended gives back its stack and its heap's record: `vmmap` shows few stacks and little memory."""
     lib = TESTS.parents[2] / 'library'
     crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
               'alloc': ',core,global', 'heap': ',core,os,access,alloc',
