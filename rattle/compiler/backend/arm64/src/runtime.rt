@@ -2109,8 +2109,8 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
         }
         CallKind::Getrandom => {
             // getentropy gives at most 256 bytes a call and Linux fills the whole buffer, so this asks until it is
-            // full. One call gives at most 0x1ffffff bytes on Linux. X19 is the buffer, X20 its size, X21 what is
-            // done and X22 the part that is asked for.
+            // full. One call gives at most 0x7ffff000 bytes on Linux, as a read does. X19 is the buffer, X20 its
+            // size, X21 what is done and X22 the part that is asked for.
             let refused = b.new_label();
             let fits = b.new_label();
             let next = b.new_label();
@@ -2125,7 +2125,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             enter(&mut b);
             b.emit(mov_reg(X19, X0));
             b.emit(mov_reg(X20, X1));
-            b.load_imm(X9, 0x01FF_FFFF);
+            b.load_imm(X9, 0x7FFF_F000);
             b.emit(cmp_reg(X20, X9));
             b.b_cond(Cond::Ls, fits);
             b.emit(mov_reg(X20, X9));
@@ -2146,7 +2146,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.cbnz(X0, failed);
             b.emit(add_reg(X21, X21, X22));
             b.b(next);
-            // As on Linux, an error after some bytes gives their number.
+            // As on Linux, an error after some bytes gives their number, here of whole parts.
             b.bind(failed);
             b.cbnz(X21, done);
             check_posix_error(&mut b);
