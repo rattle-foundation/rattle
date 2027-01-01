@@ -535,7 +535,7 @@ jobs:
           # is the tip of the base branch when the pull request was opened, and main has moved since. A run that was
           # started by hand has no base: it checks everything.
           if [ "$EVENT" = pull_request ]; then range=(--base "$(git rev-parse HEAD^1)" --head HEAD); else range=(--all); fi
-          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . "${range[@]}" --budget 2700 --max-shards 18 \
+          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . "${range[@]}" --budget 2700 --max-shards 26 \
             --out "$RUNNER_TEMP/shards" \
             --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - name: Every manual test that no run reaches has a reason in rattle/tests/manual-tests.txt
