@@ -601,6 +601,20 @@ fn each_call_about_a_process_has_a_routine() {
     assert!(has_word(&b, csel(X2, X2, X9, Cond::Le)));
 }
 
+/// They need no translation: a priority counts down from 40 as on x86-64, and `struct rusage` has the same 144 bytes.
+#[test]
+fn each_call_about_a_process_is_passed_to_arm64_linux_as_it_is() {
+    for (name, number) in [("setpriority", 140), ("getpriority", 141), ("getresuid", 148), ("getresgid", 150),
+        ("getpgid", 155), ("getsid", 156), ("setsid", 157), ("getgroups", 158), ("getrusage", 165)] {
+        assert_eq!(linux_runtime::emit_syscall(name).words[..], [movz(X8, number, 0), svc(0), RET]);
+    }
+}
+
+#[test]
+fn arm64_linux_has_no_getpgrp_so_it_is_getpgid_of_the_caller() {
+    assert_eq!(linux_runtime::emit_syscall("getpgrp").words[..], [movz(X0, 0, 0), movz(X8, 155, 0), svc(0), RET]);
+}
+
 #[test]
 fn truncate_by_path_is_a_call_of_arm64_linux() {
     assert_eq!(linux_runtime::emit_syscall("truncate").words[..], [movz(X8, 45, 0), svc(0), RET]);

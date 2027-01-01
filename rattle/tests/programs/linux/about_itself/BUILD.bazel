@@ -3,7 +3,7 @@
 
 load("//tests:defs.bzl", "program_test")
 
-# The output was written by hand. It is the same on x86-64 Linux and on macOS. The ARM64 Linux backend lacks these calls.
+# The output was written by hand. It is the same on Linux, for x86-64 and ARM64, and on macOS.
 program_test(
     name = "about_itself",
     interpret = False,

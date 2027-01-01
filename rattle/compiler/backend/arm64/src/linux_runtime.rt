@@ -133,7 +133,16 @@ const SYS_SCHED_YIELD: u32 = 124;
 const SYS_KILL: u32 = 129;
 const SYS_RT_SIGACTION: u32 = 134;
 const SYS_RT_SIGPROCMASK: u32 = 135;
+const SYS_SETPRIORITY: u32 = 140;
+const SYS_GETPRIORITY: u32 = 141;
+const SYS_GETRESUID: u32 = 148;
+const SYS_GETRESGID: u32 = 150;
+const SYS_GETPGID: u32 = 155;
+const SYS_GETSID: u32 = 156;
+const SYS_SETSID: u32 = 157;
+const SYS_GETGROUPS: u32 = 158;
 const SYS_UNAME: u32 = 160;
+const SYS_GETRUSAGE: u32 = 165;
 const SYS_UMASK: u32 = 166;
 const SYS_PRCTL: u32 = 167;
 pub(crate) const SYS_GETPID: u32 = 172;
@@ -754,6 +763,15 @@ fn lookup_direct_syscall(name: &str) -> Option<u32> {
         "getgid" => Some(SYS_GETGID),
         "getegid" => Some(SYS_GETEGID),
         "gettid" => Some(SYS_GETTID),
+        "getresuid" => Some(SYS_GETRESUID),
+        "getresgid" => Some(SYS_GETRESGID),
+        "getgroups" => Some(SYS_GETGROUPS),
+        "getpgid" => Some(SYS_GETPGID),
+        "getsid" => Some(SYS_GETSID),
+        "setsid" => Some(SYS_SETSID),
+        "getpriority" => Some(SYS_GETPRIORITY),
+        "setpriority" => Some(SYS_SETPRIORITY),
+        "getrusage" => Some(SYS_GETRUSAGE),
         "prlimit64" => Some(SYS_PRLIMIT64),
         "getrandom" => Some(SYS_GETRANDOM),
         "execve" => Some(SYS_EXECVE),
@@ -1072,6 +1090,11 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
         "inotify_init" => {
             b.emit(movz(X0, 0, 0));
             emit_svc(&mut b, SYS_INOTIFY_INIT1);
+            b.emit(RET);
+        }
+        "getpgrp" => {
+            b.emit(movz(X0, 0, 0)); // of the calling process
+            emit_svc(&mut b, SYS_GETPGID);
             b.emit(RET);
         }
         "fork" => {
