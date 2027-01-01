@@ -218,9 +218,9 @@ pub fn emit_unmap_pages() -> CodeBuf {
 }
 
 /// Maps anew, copies, and then gives the old range back. `munmap` takes each page of 16 KiB that its range touches,
-/// and the program may remap any of the language's pages of 4 KiB. So of the old range, which ends at the next 4 KiB
-/// as on Linux, only the pages that lie whole in it are unmapped, and the others stay mapped. A start that is not a
-/// multiple of 4 KiB gives null and changes nothing, as on Linux.
+/// and refuses a start inside one, and the program may remap any of the language's pages of 4 KiB. So of the old
+/// range, which ends at the next 4 KiB as on Linux, only the pages that lie whole in it are unmapped, and the others
+/// stay mapped. A start that is not a multiple of 4 KiB gives null and changes nothing, as on Linux.
 pub fn emit_remap_pages() -> CodeBuf {
     let mut b = CodeBuf::new();
     let fail = b.new_label();
