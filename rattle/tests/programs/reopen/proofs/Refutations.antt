@@ -1,7 +1,7 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- A session may seek, resize or write at an offset, but this claim allows none of those.
+-- A session may seek, resize, write at an offset or change the mode or owner, but this claim allows none of those.
 
 from Prim.Native.Nat use ℕ
 from Rattle.reopen.specs use AllExpected, closes, creates_first, creates_second, prints, writes
@@ -13,7 +13,7 @@ from std.List use [], ◌∷◌
 from std.Path use sym, ◌≡◌
 
 abbrev is_unwanted : Exchange → Bool
-is_unwanted call = is_among call [ "lseek", "ftruncate", "pwrite64" ]
+is_unwanted call = is_among call [ "lseek", "ftruncate", "pwrite64", "fchmod", "fchown" ]
 
 never : (earlier : Log) (file : ℕ) (call : Exchange)
     → AllExpected (then_call earlier file call)

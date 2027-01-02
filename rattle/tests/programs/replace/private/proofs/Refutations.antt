@@ -1,0 +1,53 @@
+-- Copyright 2026 Anthropic PBC
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The claim refuses a write unless the change of the mode to 0600 is the call before it, and succeeded.
+
+from Prim.Native.Nat use ℕ
+from Rattle.private.specs use AllExpected, IsPrivate, closes, creates, gives, narrows, writes
+from RattleDenotation.Platform use Exchange
+from RattleDescriptions.Io.Sessions use Log, history, then_call
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use pos
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev is_write : Exchange → Bool
+is_write call = is_named "write" call.request.name
+
+abbrev is_good_change : Exchange → Bool
+is_good_change call =
+    is_named "fchmod" call.request.name
+    && eqb (get_or call.request.arguments 1 0) 0x180
+    && elim call.result as (λ _. Bool) [ pos _ ↦ true | _ ↦ false ]
+
+abbrev ends_well : List Exchange → Bool
+ends_well [] = false
+ends_well (last ∷ []) = is_good_change last
+ends_well (_ ∷ next ∷ rest) = ends_well (next ∷ rest)
+
+at_the_end : (earlier : List Exchange) (last : Exchange) → ends_well (earlier ++ [ last ]) ≡ is_good_change last
+at_the_end [] _ = refl
+at_the_end (_ ∷ []) _ = refl
+at_the_end (_ ∷ next ∷ rest) last = at_the_end (next ∷ rest) last
+
+is_changed : {calls : List Exchange} → IsPrivate calls → ends_well calls ≡ true
+is_changed it =
+    let (_, _, is, gave) = it.changed in
+    ap ends_well (sym it.are_all)
+    ∙ at_the_end it.earlier it.change
+    ∙ λ i. is_good_change (record it.change { request = is.0 i; result = gave i })
+
+changes_first : (earlier : Log) (session : ℕ) (call : Exchange)
+    → AllExpected (then_call earlier session call)
+    → (is_write call ≡ false) ⊎ (ends_well (history 1 earlier) ≡ true)
+changes_first _ _ _ (_, writes _ _ it) = inr (is_changed it)
+changes_first _ _ call (_, creates is) = inl λ i. is_write (record call { request = sym is i })
+changes_first _ _ call (_, gives _ is) = inl λ i. is_write (record call { request = is.0 i })
+changes_first _ _ call (_, narrows _ is) = inl λ i. is_write (record call { request = is.0 i })
+changes_first _ _ call (_, closes _ _ is) = inl λ i. is_write (record call { request = sym is i })

@@ -7,7 +7,7 @@ from Prim.Native.Nat use bit_or, suc, ℕ, ◌+◌
 from Rattle.std.specs.System.Fs.Clauses use IsOpenWith, Made, OpenFile
 from Rattle.std.specs.System.Linux use IsCall, request
 from RattleDenotation.Platform use Exchange, SystemRequest
-from RattleGenerated.Prelude use Err, Ok, Result
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLinuxSignatures.Signatures use has_flag
 from native.Bool use ltb
@@ -24,6 +24,12 @@ mod _ (descriptor : ℕ) where
 
   abbrev pub IsResize : (size : ℕ) → Exchange → Type 0
   IsResize size = IsCall (request "ftruncate" [ descriptor, size ] [])
+
+  abbrev pub IsModeChange : (mode : ℕ) → Exchange → Type 0
+  IsModeChange mode = IsCall (request "fchmod" [ descriptor, mode ] [])
+
+  abbrev pub IsOwnerChange : (owner group : ℕ) → Exchange → Type 0
+  IsOwnerChange owner group = IsCall (request "fchown" [ descriptor, owner, group ] [])
 
   -- The origin is 0 for the start, 1 for the position and 2 for the end.
   abbrev pub IsSeek : (offset origin : ℕ) → Exchange → Type 0
@@ -44,6 +50,11 @@ pub record Did (old new : OpenFile) (Is Gives : Exchange → Type 0) : Type 0 wh
   pub is : Is call
   pub made : Made old call new
   pub gives : Gives call
+
+-- Linux's -1, which leaves the owner or the group as it is.
+abbrev pub or_unchanged : Option ℕ → ℕ
+or_unchanged None = 0xffffffff
+or_unchanged (Some id) = id
 
 -- An answer that is no position and no error's number counts as `EOVERFLOW`.
 abbrev pub position : (answer : ℤ) → Result ℕ ℕ

@@ -32,6 +32,7 @@ Start with a program's `main`, whose contract is its claim. The build gives an e
 | `replace` | Renames a file into place only after it has written and closed it | 0 | |
 | `replace/durable` | The same, after a sync, with `OpenOptions` and a clock | 0 | Renaming before the sync. Ignoring its failure. |
 | `replace/crash_safe` | The same, and syncs the folder too, so a power cut leaves the old file or the new one ([the model](../../../docs/CRASH.md)). After status 0 the new one stays | 0 | |
+| `replace/private` | Writes to a file only after Linux has changed its mode to 0600 | 0 | Writing first. Ignoring that the change failed. Another mode. Changing the owner in between. |
 | `save` | Copies its input to a file, and writes only what a read gave. | 0 or 1 | |
 | `head` | Reads its input through a buffer, and prints the first line of all that it read. | 0 or 1 | |
 | `printers` | Two threads print with no lock. The claim is of attempts, which may fail. | 0 | |
@@ -102,13 +103,14 @@ The type checker has known holes. So with `proved = False`, safe code can crash.
 - **A smaller `--max-type-depth` makes a claim say less,** since more types are then too deep, and that abort meets any contract.
 - **A claim with no `io` clause is about one status,** and a `main` that just returns it would do. What `Vec`'s methods, the queue and cancellation do, and that a score is the largest leaf, are only in contracts.
 - **`queue`, `solve`, `cat`, `cp`, `reopen`, `replace`, `save` and `printers` aren't proved to make progress,** so a program that hangs meets their claims, even a `cp` that has just emptied its target. `quadratic` has fixed coefficients so that it can be. The statuses of `cancel` and `separate` don't show that a future finished.
-- **`cp/named`, `reopen`, `replace`, `replace/durable`, `save` and `showing` claim only which calls they may make,** so a `main` that does nothing and exits with 0 meets their claims.
+- **`cp/named`, `reopen`, `replace`, `replace/durable`, `replace/private`, `save` and `showing` claim only which calls they may make,** so a `main` that does nothing and exits with 0 meets their claims.
 - **`replace/crash_safe` may exit with 1 for no reason,** and then the old file may still be there. Its claim rests on the model in [`docs/CRASH.md`](../../../docs/CRASH.md), and says nothing after a call whose effect that model doesn't know, such as a failed `write` or `fsync`.
 - **`head` says what it printed only if it exits with 0,** and it may exit with 1 for no reason.
 - **`solve`'s root is the formula with each step rounded,** which can be far from the true one. For (1, 1e9, 1) it is 0.
 - **`cat`'s input is what `read` returned.** On a socket of records, that may not be all that was sent.
 - **`replace` may write any number of times, and `cat` may go on after a failed call,** by their claims. Neither does.
 - **`replace/durable` may panic,** if Linux refuses it the clock. It takes an existing `new` for another run's, so one that a crash or an error leaves has to be removed by hand.
+- **`replace/private` says nothing of who could read the file before,** and empties an `out` that is there. Whoever had it open already can read the byte.
 - **`cp`'s claim is about its calls.** It goes by what `fstat` says of the two files. `cp/named` doesn't ask, so it empties a file that both paths name.
 - **A freed block, and the block after a `Vec`'s, are still memory in MIR.** Only the contracts rule out a use after free or a heap buffer overflow.
 - **Constants are computed for a 64-bit target.** A theorem is about the MIR that holds those values. Computing one owes no goals, so it may break a `const fn`'s `requires`.

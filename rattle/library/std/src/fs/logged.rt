@@ -95,6 +95,35 @@ pub trait Logged<level l> logic l {
               λ call. result ≡ specs.paths.done (λ error. error) call.result
         };
 
+    /// Changes the file's permissions, of which Linux reads the lower 12 bits. Nothing here says that the change is
+    /// on the device: that takes `sync_all`. Windows has only the owner's write bit, so 0o600 succeeds there and hides
+    /// the file from no one.
+    fn set_mode(&mut self, mode: u32) -> io::Result<()>
+        requires {
+            specs.fs.MayDo allows (file self.old).session
+              (specs.control.IsModeChange (file self.old).descriptor mode)
+        }
+        ensures {
+            specs.control.Did (file self.old) (file self.new)
+              (specs.control.IsModeChange (file self.old).descriptor mode)
+              λ call. result ≡ specs.paths.done (λ error. error) call.result
+        };
+
+    /// Changes the file's owner and group, where `None` or `Some(u32::MAX)` leaves one as it is. Linux may then clear
+    /// the set-user-ID and set-group-ID bits, so call this before `set_mode`. It needs `sync_all` as `set_mode` does.
+    fn set_owner(&mut self, owner: Option<u32>, group: Option<u32>) -> io::Result<()>
+        requires {
+            specs.fs.MayDo allows (file self.old).session
+              (specs.control.IsOwnerChange (file self.old).descriptor
+                (specs.control.or_unchanged owner) (specs.control.or_unchanged group))
+        }
+        ensures {
+            specs.control.Did (file self.old) (file self.new)
+              (specs.control.IsOwnerChange (file self.old).descriptor
+                (specs.control.or_unchanged owner) (specs.control.or_unchanged group))
+              λ call. result ≡ specs.paths.done (λ error. error) call.result
+        };
+
     /// This and the next two return the position, from the start of the file.
     fn seek_to(&mut self, offset: usize) -> io::Result<usize>
         requires {

@@ -1,0 +1,11 @@
+# Copyright 2026 Anthropic PBC
+# Copyright 2026 Rattle Foundation contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_binary")
+
+# No test runs it, since it writes to its working directory.
+rattle_binary(
+    name = "private",
+    deps = ["//library/std"],
+)

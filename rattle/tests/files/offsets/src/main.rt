@@ -1,14 +1,15 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Writes a file out of order, in the directory that its last argument names. It claims only that it never panics.
+//! Writes a file out of order, in the directory that its last argument names, and changes its mode. It claims only that
+//! it never panics.
 //! Each check gives its own status.
 
 #![never_panics]
 
 use std::fs::File;
 use std::fs::logged::Logged;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::{env, io};
 
 const BAD_DESCRIPTOR: i32 = 9;
@@ -35,6 +36,16 @@ fn check(path: &str) -> io::Result<u8> {
 
     // The position is still at the start.
     file.write(&[1])?;
+
+    // The umask decides the old mode. The new one differs in the group's read bit, so a change that is missing shows.
+    let old = file.metadata()?;
+    let mode = if old.mode() & 0o040 == 0 { 0o640 } else { 0o600 };
+    file.set_owner(None, Some(old.gid()))?;
+    file.set_mode(mode)?;
+    let new = file.metadata()?;
+    if (new.mode() & 0o7777, new.uid(), new.gid()) != (mode, old.uid(), old.gid()) {
+        return Ok(5);
+    }
     file.close()?;
 
     let mut file = File::open(path)?;

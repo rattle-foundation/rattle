@@ -15,7 +15,7 @@ use core::marker::Owns;
 use crate::fmt::{self, Debug, Formatter};
 use crate::fs::AsPath;
 use crate::fs::extended::{self, AT_EMPTY_PATH};
-use crate::fs::file::other_calls::{SEEK_CUR, SEEK_END, SEEK_SET, to_count, to_position, to_unit};
+use crate::fs::file::other_calls::{SEEK_CUR, SEEK_END, SEEK_SET, or_unchanged, to_count, to_position, to_unit};
 use crate::fs::logged::Logged;
 use crate::fs::path::Terminated;
 use crate::fs::status::{Metadata, STATUS_BYTES};
@@ -167,6 +167,20 @@ impl Logged for File {
         panics_only_if { ⊥ }
     {
         to_unit(self.call_resize(size))
+    }
+
+    #[partial]
+    fn set_mode(&mut self, mode: u32) -> io::Result<()>
+        panics_only_if { ⊥ }
+    {
+        to_unit(self.call_mode(mode))
+    }
+
+    #[partial]
+    fn set_owner(&mut self, owner: Option<u32>, group: Option<u32>) -> io::Result<()>
+        panics_only_if { ⊥ }
+    {
+        to_unit(self.call_owner(or_unchanged(owner), or_unchanged(group)))
     }
 
     #[partial]

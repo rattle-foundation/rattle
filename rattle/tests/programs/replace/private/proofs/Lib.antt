@@ -1,0 +1,117 @@
+-- Copyright 2026 Anthropic PBC
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+mod Guarantee
+mod Refutations
+from Prim.Native.Nat use suc, ℕ
+use Rattle.private.crate.needs as needs
+from Rattle.private.specs use
+    AllExpected, IsExpected, IsPrivate, closes, creates, gives, narrows, target, writes
+from Rattle.std.specs.System.Files use AreFiles
+from Rattle.std.specs.System.Fs.Clauses use IsCreate, MayDo, MayStart, next, progress
+from Rattle.std.specs.System.Fs.Paths use done
+from Rattle.std.specs.Lemmas.Fs use did_open, ghost_for, may_do, may_start, means_it, within_claim
+from RattleDenotation.Platform use Exchange
+from RattleDescriptions.Io.Known use MayBe, Session
+from RattleDescriptions.Io.Sessions use Log, history
+from RattleGenerated.Prelude use Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev errno : ℕ → ℕ
+errno code = code
+
+expected {𝓁} : {id : ℕ} (file : Session) (Is : Exchange → Type 0)
+    → file.id ≡ id
+    → ((call : Exchange) (now : Log)
+        → Is call
+        → MayBe file.run now
+        → AreFiles now
+        → history id now ≡ file.calls
+        → IsExpected now call id)
+    → MayDo (ghost_for {𝓁} AllExpected) file Is
+expected file Is is each =
+    may_do (ghost_for AllExpected) AllExpected (means_it AllExpected) file Is
+      λ call it now is_now kept so_far.
+        (kept.1,
+          subst (IsExpected now call) (sym is)
+            (each call now it is_now kept.0 (ap (λ id. history id now) (sym is) ∙ so_far)))
+
+starts {𝓁} : MayStart (ghost_for {𝓁} AllExpected)
+starts =
+    may_start (ghost_for AllExpected) AllExpected (means_it AllExpected) tt
+      λ _ file descriptor _ kept _ is. (kept.1, closes file descriptor (sym is))
+
+was_done : {result : Result (Unit {0}) ℕ} {value : Unit {0}} (answer : ℤ)
+    → result ≡ done errno answer
+    → result ≡ Ok value
+    → (code : ℕ) × (answer ≡ pos code)
+was_done (pos code) _ _ = (code, refl)
+was_done (negsuc _) is is_ok = absurd (cc only (is, is_ok))
+
+pub keep {𝓁} : needs.keep-needs {𝓁}
+keep = record {
+  create-file-requires = λ known.
+      let file = next (progress known.this-call.ends known.io.old) in
+      record {
+        plain = tt;
+        io = ((refl, omega), (starts,
+            expected file _ (ap suc known.requires.io) λ _ _ is _ _ _. creates is));
+      };
+  create-file-always = λ _. within_claim (ghost_for AllExpected) AllExpected (means_it AllExpected);
+  set_owner-_given-requires = λ known.
+      let file = known.in_ok-file.field-0 in
+      let opened =
+        did_open errno (progress known.this-call.ends known.io.old) (IsCreate target)
+          known.create-file.ensures.io.0 known.in_ok-file.is in
+      expected file.session _ ((λ i. (sym opened i).id) ∙ ap suc known.requires.io)
+        λ _ _ is _ _ _. gives file.descriptor is;
+  set_mode-requires = λ known.
+      let file = known.borrow-set_owner.new in
+      let opened =
+        did_open errno (progress known.this-call.ends known.io.old) (IsCreate target)
+          known.create-file.ensures.io.0 known.in_ok-file.is in
+      expected file.session _
+        ((λ i. (sym known.set_owner-_given.ensures.value.made.is i).session.id)
+          ∙ (λ i. (sym opened i).id)
+          ∙ ap suc known.requires.io)
+        λ _ _ is _ _ _. narrows file.descriptor is;
+  write-_count-requires = λ known. record {
+    not_empty = omega;
+    allowed =
+        let file = known.borrow-set_mode.new in
+        let opened =
+          did_open errno (progress known.this-call.ends known.io.old) (IsCreate target)
+            known.create-file.ensures.io.0 known.in_ok-file.is in
+        let change = known.set_mode.ensures.value in
+        let private : IsPrivate file.session.calls = record {
+          earlier = known.borrow-set_owner.new.session.calls;
+          change = change.call;
+          are_all = λ i. (change.made.is i).session.calls;
+          changed =
+              let (code, is) = was_done change.call.result change.gives known.in_ok-set_mode.is in
+              (_, code, change.is, is);
+        } in
+        expected file.session _
+          ((λ i. (sym change.made.is i).session.id)
+            ∙ (λ i. (sym known.set_owner-_given.ensures.value.made.is i).session.id)
+            ∙ (λ i. (sym opened i).id)
+            ∙ ap suc known.requires.io)
+          λ _ _ is _ _ so_far. writes file.descriptor is (subst IsPrivate (sym so_far) private);
+  };
+  returns-in_err-file = λ _. record { plain = tt; io = tt };
+  returns-in_err-set_mode = λ _. record { plain = tt; io = tt };
+  returns-in_err-_count = λ _. record { plain = tt; io = tt };
+  returns-in_err-_closed = λ _. record { plain = tt; io = tt };
+  returns = λ _. record { plain = tt; io = tt };
+}
+
+pub main {𝓁} : needs.main-needs {𝓁}
+main = record {
+  keep-requires = λ _. record { plain = tt; io = refl };
+  keep-always = λ _ _ kept. kept;
+  returns = λ _ _ _. record { plain = tt; io = tt };
+}

@@ -200,6 +200,14 @@ pub unsafe fn ftruncate(file: u32, size: usize) -> isize {
     unsafe { crate::os::windows::files::ftruncate(file, size) }
 }
 
+pub unsafe fn fchmod(file: u32, mode: u32) -> isize {
+    unsafe { crate::os::windows::files::fchmod(file, mode) }
+}
+
+pub unsafe fn fchown(file: u32, owner: u32, group: u32) -> isize {
+    -1
+}
+
 pub unsafe fn lseek(file: u32, offset: usize, origin: u32) -> isize {
     unsafe { crate::os::windows::files::lseek(file, offset, origin) }
 }

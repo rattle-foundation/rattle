@@ -8,7 +8,7 @@
 
 STD_SRC is `library/std/src`. For the Windows target, the loader reads `os/linux.windows.rt` and `intrinsics.windows.rt`
 in place of `os/linux.rt` and `intrinsics.rt`. Each twin is its original with every `#[system_call = "NAME"]` declaration
-(`unsafe fn raw_NAME(...) -> isize;`, 293 in `os/linux.rt`, and 24 in `intrinsics.rt`) given a body, so that nothing
+(`unsafe fn raw_NAME(...) -> isize;`, 294 in `os/linux.rt`, and 26 in `intrinsics.rt`) given a body, so that nothing
 else changes: the wrappers and their contracts are the original's own lines. The body is a call of the part of
 `std::os::windows` that `areas.txt` names for NAME, if that part defines it, or else `-38` (ENOSYS), or the refusal
 that `areas.txt` gives.

@@ -114,6 +114,7 @@ logic_test(
             "queue/tree",
             "replace",
             "replace/durable",
+            "replace/private",
             "separate/a",
             "separate/b",
             "separate/c",

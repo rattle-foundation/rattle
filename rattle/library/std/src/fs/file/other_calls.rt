@@ -12,6 +12,7 @@ pub(super) const SEEK_CUR: u32 = 1;
 pub(super) const SEEK_END: u32 = 2;
 
 const EOVERFLOW: u16 = 75;
+const UNCHANGED: u32 = 0xffff_ffff;
 
 impl File {
     #[partial]
@@ -54,6 +55,35 @@ impl File {
         panics_only_if { ⊥ }
     {
         unsafe { intrinsics::ftruncate(self.descriptor, size) }
+    }
+
+    #[partial]
+    pub(super) fn call_mode(&mut self, mode: u32) -> isize
+        requires {
+            specs.fs.MayDo File-ghosts.allows self.old.session (specs.control.IsModeChange self.old.descriptor mode)
+        }
+        ensures {
+            specs.control.Did self.old self.new (specs.control.IsModeChange self.old.descriptor mode)
+              λ call. specs.linux.Gave call [] result
+        }
+        panics_only_if { ⊥ }
+    {
+        unsafe { intrinsics::fchmod(self.descriptor, mode) }
+    }
+
+    #[partial]
+    pub(super) fn call_owner(&mut self, owner: u32, group: u32) -> isize
+        requires {
+            specs.fs.MayDo File-ghosts.allows self.old.session
+              (specs.control.IsOwnerChange self.old.descriptor owner group)
+        }
+        ensures {
+            specs.control.Did self.old self.new (specs.control.IsOwnerChange self.old.descriptor owner group)
+              λ call. specs.linux.Gave call [] result
+        }
+        panics_only_if { ⊥ }
+    {
+        unsafe { intrinsics::fchown(self.descriptor, owner, group) }
     }
 
     #[partial]
@@ -121,6 +151,16 @@ impl File {
     {
         let start = buffer.as_mut_ptr();
         unsafe { intrinsics::getdents64(self.descriptor, start, size) }
+    }
+}
+
+/// What `fchown` takes for an owner or a group.
+pub(super) fn or_unchanged(id: Option<u32>) -> u32
+    ensures { result ≡ specs.control.or_unchanged id }
+{
+    match id {
+        Some(id) => id,
+        None => UNCHANGED,
     }
 }
 

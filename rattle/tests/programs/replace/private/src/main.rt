@@ -1,0 +1,30 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes a byte to the file `out`, once only its owner may read it. It first tries to give the file to group 0.
+
+use std::fs::File;
+use std::fs::logged::Logged;
+use std::io;
+
+fn keep() -> io::Result<()>
+    requires io { length io.old ≡ 0 }
+    always io { specs.Kept specs.AllExpected io.log }
+{
+    let mut file = File::create("out")?;
+    // Linux refuses this to most users.
+    let _given = Logged::set_owner(&mut file, None, Some(0));
+    Logged::set_mode(&mut file, 0o600)?;
+    let _count = Logged::write(&mut file, &[120])?;
+    let _closed = file.close()?;
+    Ok(())
+}
+
+fn main() -> u8
+    always io { specs.Kept specs.AllExpected io.log }
+{
+    match keep() {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

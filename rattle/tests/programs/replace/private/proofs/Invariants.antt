@@ -1,0 +1,12 @@
+-- Copyright 2026 Anthropic PBC
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.private.crate.given use keep-given
+from Rattle.private.specs use AllExpected
+from Rattle.std.specs.Lemmas.Fs use ghost_for
+
+abbrev pub keep {𝓁} : keep-given {𝓁}
+keep = record { File-ghosts = record { allows = ghost_for AllExpected } }

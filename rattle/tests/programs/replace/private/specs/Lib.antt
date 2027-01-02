@@ -1,0 +1,38 @@
+-- Copyright 2026 Anthropic PBC
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- It writes to "out" only if its last call on that file changed the mode to 0600, and succeeded. It needn't get that
+-- far. Whoever opened the file before that can still read it.
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.std.specs.System.Files use Kept
+from Rattle.std.specs.System.Fs.Clauses use IsClose, IsCreate, IsWrite
+from Rattle.std.specs.System.Fs.Control use IsModeChange, IsOwnerChange
+from RattleDenotation.Platform use Exchange
+from RattleDescriptions.Io.Sessions use Log, history, no_calls, then_call
+from RattleIntegers.Integer use pos
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub target : List ℕ
+target = [ 111, 117, 116, 0 ]
+
+pub record IsPrivate (calls : List Exchange) : Type 0 where
+  pub earlier : List Exchange
+  pub change : Exchange
+  pub are_all : earlier ++ [ change ] ≡ calls
+  pub changed : (descriptor code : ℕ) × IsModeChange descriptor 0x180 change × (change.result ≡ pos code)
+
+pub data IsExpected (earlier : Log) (call : Exchange) : (session : ℕ) → Type 0 where
+  creates : IsCreate target call → IsExpected earlier call 1
+  -- To group 0, with the owner left as it is.
+  gives : (descriptor : ℕ) → IsOwnerChange descriptor 0xffffffff 0 call → IsExpected earlier call 1
+  narrows : (descriptor : ℕ) → IsModeChange descriptor 0x180 call → IsExpected earlier call 1
+  writes : (descriptor : ℕ) → IsWrite descriptor [ 120 ] call → IsPrivate (history 1 earlier)
+      → IsExpected earlier call 1
+  closes : (file descriptor : ℕ) → IsClose descriptor call → IsExpected earlier call file
+
+abbrev pub AllExpected : Log → Type 0
+AllExpected no_calls = Unit {0}
+AllExpected (then_call earlier session call) = AllExpected earlier × IsExpected earlier call session

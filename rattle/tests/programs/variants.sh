@@ -455,6 +455,26 @@ check_replace() {
     edit replace/durable/src/main.rt 'Logged::sync_all(&mut file)?;' 'drop(Logged::sync_all(&mut file));'
     edit replace/durable/proofs/Lib.antt "${closed/_closed/sync_all}" ''
     fails replace/durable 'ignoring a failed sync' 'has no field `in_ok-sync_all`'
+
+    local owner='let _given = Logged::set_owner(&mut file, None, Some(0));'
+    local mode='Logged::set_mode(&mut file, 0o600)?;' write='let _count = Logged::write(&mut file, &[120])?;'
+    edit replace/private/src/main.rt 'None, Some(0)' 'Some(u32::MAX), Some(0)'
+    proves replace/private 'the number that stands for no change'
+
+    edit replace/private/src/main.rt "$write" ''
+    edit replace/private/src/main.rt "$mode" "$write $mode"
+    fails replace/private 'writing before the change' 'has no field `borrow-set_mode`'
+
+    edit replace/private/src/main.rt "$mode" "drop(${mode%?;});"
+    edit replace/private/proofs/Lib.antt "${closed/_closed/set_mode}" ''
+    fails replace/private 'ignoring a failed change' 'has no field `in_ok-set_mode`'
+
+    edit replace/private/src/main.rt '0o600' '0o644'
+    fails replace/private 'another mode' 'one has `420` (expected)'
+
+    edit replace/private/src/main.rt "$owner" ''
+    edit replace/private/src/main.rt "$mode" "$mode $owner"
+    fails replace/private 'changing the owner in between' 'has no field `borrow-set_owner`'
 }
 
 check_cat() {

@@ -43,7 +43,7 @@ abbrev pub naming : Exchange → Naming
 naming call =
     cond
       (is_among call [ "read", "write", "close", "fstat", "fsync", "fdatasync", "ftruncate", "lseek",
-        "pread64", "pwrite64", "getdents64" ])
+        "pread64", "pwrite64", "getdents64", "fchmod", "fchown" ])
       by_descriptor
       (cond (is_among call [ "renameat2", "unlinkat", "newfstatat", "mkdirat" ]) by_path (
         cond (is_among call [ "clock_gettime", "clock_getres", "nanosleep", "clock_nanosleep", "getrandom" ])

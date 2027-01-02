@@ -500,6 +500,24 @@ files:
   - {"path": "rattle/README.md", "change": "edited", "why": "A line saying that the text is upstream's, the guide before the long build, and \"currently targets\" with a link to the roadmap in place of \"only supports\""}
   - {"path": "rattle/library/std/generate-linux.sh", "change": "edited", "why": "After it writes `src/os/linux.rt`, run the seam generator, so that the Windows twins `os/linux.windows.rt` and `intrinsics.windows.rt` are written in the same step (#294)"}
   - {"path": "rattle/library/std/generate-linux.sh", "change": "edited", "why": "`std::os::linux::read` is limited to reads of the descriptor that it is given, as `write` is to writes (#1077)"}
+  - {"path": "rattle/library/std/proofs/Lib.antt", "change": "edited", "why": "The proofs of `call_mode` and `call_owner` (#129)"}
+  - {"path": "rattle/library/std/proofs/System/Fs/OtherCalls.antt", "change": "edited", "why": "The proofs of `call_mode` and `call_owner`, as for `call_resize` (#129)"}
+  - {"path": "rattle/library/std/specs/Allows.antt", "change": "edited", "why": "The system calls of `Logged`'s `set_mode` and `set_owner` (#129)"}
+  - {"path": "rattle/library/std/specs/System/Files.antt", "change": "edited", "why": "A claim on files may allow `fchmod` and `fchown` of an open file (#129)"}
+  - {"path": "rattle/library/std/specs/System/Fs/Control.antt", "change": "edited", "why": "`IsModeChange`, `IsOwnerChange` and `or_unchanged` (#129)"}
+  - {"path": "rattle/library/std/specs/System/Fs/Models.antt", "change": "edited", "why": "A session may make `fchmod` and `fchown` (#129)"}
+  - {"path": "rattle/library/std/src/fs/file/other_calls.rt", "change": "edited", "why": "`call_mode`, `call_owner` and `or_unchanged` (#129)"}
+  - {"path": "rattle/library/std/src/fs/logged.rt", "change": "edited", "why": "`set_mode` and `set_owner`, which keep a claim (#129)"}
+  - {"path": "rattle/library/std/src/intrinsics.rt", "change": "edited", "why": "The system calls `fchmod` and `fchown` (#129)"}
+  - {"path": "rattle/library/third_party/rust/std/src/fs/file.rt", "change": "edited", "why": "`Logged`'s `set_mode` and `set_owner` for a `File` (#129)"}
+  - {"path": "rattle/library/std/README.md", "change": "edited", "why": "`Logged` changes a file's mode and owner (#129)"}
+  - {"path": "rattle/tests/programs/BUILD.bazel", "change": "edited", "why": "The program `replace/private` (#129)"}
+  - {"path": "rattle/tests/programs/README.md", "change": "edited", "why": "The program `replace/private` (#129)"}
+  - {"path": "rattle/tests/programs/printers/proofs/Refutations.antt", "change": "edited", "why": "Its claim allows no `fchmod` and no `fchown` (#129)"}
+  - {"path": "rattle/tests/programs/reopen/proofs/Refutations.antt", "change": "edited", "why": "Its claim allows no `fchmod` and no `fchown` (#129)"}
+  - {"path": "rattle/tests/programs/replace/proofs/Refutations.antt", "change": "edited", "why": "Which `fchmod` and `fchown` every claim on files refuses (#129)"}
+  - {"path": "rattle/tests/programs/variants.sh", "change": "edited", "why": "The variants of `replace/private` that must not prove (#129)"}
+  - {"path": "rattle/tests/files/offsets/src/main.rt", "change": "edited", "why": "It runs `set_mode` and `set_owner` (#129)"}
   - {"path": "rattle/compiler/backend/codegen/src/lib.rt", "change": "edited", "why": "Modules `fills`, `program` and `system_calls` are public, for `compiler/backend/windows` (#294); it lists `x86_64-windows` beside `x86_64-linux` (#291)"}
   - {"path": "rattle/compiler/backend/abi/ffi/hosted/src/lib.rt", "change": "edited", "why": "It lists `x86_64-windows` beside `x86_64-linux` (#291)"}
   - {"path": "rattle/compiler/backend/bodies/src/lib.rt", "change": "edited", "why": "It lists `x86_64-windows` beside `x86_64-linux` (#291)"}

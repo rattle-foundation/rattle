@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use ℕ
 from Prim.Native.String use String
-from Rattle.std.specs.System.Files use misused, over, stage_in, standard
+from Rattle.std.specs.System.Files use misused, open_as, over, stage_in, standard
 from RattleDenotation.Platform use Exchange
 from RattleIntegers.Integer use pos
 from std.List use List, [], ◌∷◌
@@ -82,6 +82,39 @@ duplicates_output = refl
 
 changes_a_mode_as_output : stage_in 0 [ call "fchmodat" [ 1, 0x1ff ] 0 ] ≡ misused
 changes_a_mode_as_output = refl
+
+one_mode_is_fine :
+    stage_in 1 [ call "openat" [ here, 0x100, 0 ] 3, call "fchmod" [ 3, 0x180 ] 0 ] ≡ open_as 3
+one_mode_is_fine = refl
+
+one_owner_is_fine :
+    stage_in 1 [ call "openat" [ here, 0x100, 0 ] 3, call "fchown" [ 3, 0, 0 ] 0 ] ≡ open_as 3
+one_owner_is_fine = refl
+
+changes_the_mode_of_output : stage_in 0 [ call "fchmod" [ 1, 0x180 ] 0 ] ≡ misused
+changes_the_mode_of_output = refl
+
+gives_output_away : stage_in 0 [ call "fchown" [ 1, 0, 0 ] 0 ] ≡ misused
+gives_output_away = refl
+
+changes_the_mode_of_input : stage_in 0 [ call "fchmod" [ 0, 0x180 ] 0 ] ≡ misused
+changes_the_mode_of_input = refl
+
+gives_errors_away : stage_in 0 [ call "fchown" [ 2, 0, 0 ] 0 ] ≡ misused
+gives_errors_away = refl
+
+changes_the_mode_of_another_file :
+    stage_in 1 [ call "openat" [ here, 0x100, 0 ] 3, call "fchmod" [ 4, 0x180 ] 0 ] ≡ misused
+changes_the_mode_of_another_file = refl
+
+gives_another_file_away :
+    stage_in 1 [ call "openat" [ here, 0x100, 0 ] 3, call "fchown" [ 4, 0, 0 ] 0 ] ≡ misused
+gives_another_file_away = refl
+
+gives_a_closed_file_away :
+    stage_in 1 [ call "openat" [ here, 0x100, 0 ] 3, call "close" [ 3 ] 0, call "fchown" [ 3, 0, 0 ] 0 ]
+    ≡ misused
+gives_a_closed_file_away = refl
 
 -- The file would stay open under the new descriptor, so `over` wouldn't mean closed.
 outlives_its_close :
