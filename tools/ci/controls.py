@@ -3076,6 +3076,19 @@ def apply(base, rel, old, new):
 
 
 # Where the test modules of the controls are. The last two are for a module that no other folder has, and for bugs in cargo-rattle.
+# The checks that ran only by hand before (extra_proofs.py, stack_rattle.py, antt-mathlib): rows in a block of their own.
+CONTROLS += [
+    # The disk model's planted errors are no longer run.
+    (".github/workflows/ci.yml", '        run: python3 -B tools/ci/extra_proofs.py disk antt/target/release/antt\n', '        run: true\n',
+     "test_extra_proofs", "test_the_job_of_the_release_build_runs_it"),
+    # A group of planted errors that fails is forgotten.
+    (CI + "extra_proofs.py", '        if run(command, cwd=root):', '        if run(command, cwd=root) and False:',
+     "test_extra_proofs", "test_every_group_runs_also_after_one_has_failed"),
+    # Nothing found to check is a pass.
+    (CI + "extra_proofs.py", '    if not todo:', '    if False:',
+     "test_extra_proofs", "test_no_group_is_a_failure"),
+]
+
 FOLDERS = (".github/scripts", "tools/packages", "rattle/bazel", "tools/proofs", "stack/deploy/live", "tools/release", "tools/partners", "tools/contracts", "rattle/bootstrap/release",
            "tools/ci", "stack/cargo-rattle/tests")
 

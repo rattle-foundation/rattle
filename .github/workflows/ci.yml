@@ -388,6 +388,10 @@ jobs:
         # check with antt's main kernel. Some 3 minutes on 4 cores.
         working-directory: .
         run: bash .github/scripts/recheck_proved.sh antt/target/release/antt antt/target/release/antt-core
+      - name: The disk model's planted errors are refused
+        # After the step above, which leaves the table of system calls that these libraries mount.
+        working-directory: .
+        run: python3 -B tools/ci/extra_proofs.py disk antt/target/release/antt
       - name: Check it again from the cache
         run: |
           ./target/release/antt check lib > out.txt 2>&1
