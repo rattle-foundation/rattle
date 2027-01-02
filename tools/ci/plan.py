@@ -74,10 +74,13 @@ ANTT_POSTGRES = re.compile(r"^stack/postgres/(?!.*\.md$)")
 ANTT_RECHECKED = re.compile(r"^(?:\.github/scripts/recheck_proved\.sh$|(?:x86-model|rattle/(?:logic|reference|compiler/backend|bootstrap/proof|bootstrap/mounts))/(?!.*\.md$)|rattle/bootstrap/steps\.sh$|rattle/(?:compiler/(?:base|limits|lemmas/std)|library/std)/(?:specs|lemmas)/(?!.*\.md$))")
 # The second-spec checks under rattle/benchmarks/everyday/: the AnTT job checks them with the release checker. Prose does not.
 ANTT_SPEC_CHECKS = re.compile(r"^rattle/benchmarks/everyday/spec-checks/(?!.*\.md$)")
-# Paths that reach proofs (tools/proofs/reach.py: antt builds the checker that every proof runs, the models are read by a
-# repository rule, and every file of a stack workspace belongs to one of its Bazel packages, whose proofs are then reached)
-# and for which no Bazel job is selected: said in `not_run`. test_plan.py compares this with reach.py on the files of the tree.
-LEFT_OUT = re.compile(r"^(antt/|x86-model/|stack/(http|crypto|x509)/)")
+# What the proofs of a stack workspace are made of (each rattle_library there takes only `.rt` sources). A change to one selects
+# the Bazel jobs, and bazel_select.py then asks tools/proofs/reach.py which proofs it reaches, `//cost` of stack/http among
+# them. Rust sources, which no proof reads, stay with the stack jobs.
+STACK_PROOFS = re.compile(r"^stack/(http|crypto|x509)/(.*(\.rt|\.antt|/antt-project\.json|/BUILD\.bazel)|BUILD\.bazel|MODULE\.bazel(\.lock)?|\.bazelrc|\.bazelversion)$")
+# Paths that reach proofs (tools/proofs/reach.py: antt builds the checker that every proof runs, and the models are read by a
+# repository rule) and for which no Bazel job is selected: said in `not_run`.
+LEFT_OUT = re.compile(r"^(antt/|x86-model/)")
 RATTLE_DOCS = re.compile(r"^rattle/(docs/|[^/]*\.md$|LICENSE|NOTICE)")
 # What the compiler's executable is made of is decided by compiler.is_input (the same rule stamps main's compiler): a change
 # to it needs a compiler built from the change (job `rattle-compiler`, 35 to 48 minutes on a runner, beside the shards),
@@ -207,6 +210,8 @@ class Plan:
             if self.stack_quiet(path):
                 return self.note(path, "stack, outside every crate and control (its own tests run in the first stage)")
             self.stack_files.append(path)
+            if STACK_PROOFS.match(path):
+                self.bazel_pkgs.add(path.rpartition("/")[0])
             if ANTT_POSTGRES.match(path):
                 self.postgres = True
             return self.note(path, "stack")
@@ -421,7 +426,7 @@ def not_run(plan, event):
         out.append("Rattle's own tests and proofs: no compiler is pinned yet (tools/ci/compiler.json), so no job can run them")
     if b.get("left_out"):
         out.append(f"Rattle's proofs that {b['left_out'][0]}" + (f" and {len(b['left_out']) - 1} more path(s)" if len(b["left_out"]) > 1 else "")
-                   + " reach (antt/ and x86-model/ reach all of them, a file in a stack workspace reaches its own proofs) are left to the nightly run")
+                   + " reach (antt/ and x86-model/ reach all of them) are left to the nightly run")
     if (b["run"] or plan["lean"]) and event == "merge_group":
         out.append("Rattle's tests and proofs and the Lean models are not run in the merge queue; the pull request and the nightly run do")
     return out

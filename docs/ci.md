@@ -552,8 +552,9 @@ kind) hold everything.
 
 `not_run` in the plan, printed by the summary and by `ci-ok`, names what a change reaches and no job runs: Rattle's proofs when no
 compiler is pinned, everything of Rattle and the Lean models in the merge queue, and the proofs that a change to `antt/` or
-`x86-model/` reaches (`tools/proofs/reach.py` says every proof) or that a change to any file of `stack/http`, `stack/crypto` or `stack/x509`
-reaches (the proofs of that workspace: every file belongs to one of its Bazel packages). A run of all of them is the nightly run's.
+`x86-model/` reaches (`tools/proofs/reach.py` says every proof). A run of all of them is the nightly run's. A change to what the proofs
+of `stack/http`, `stack/crypto` or `stack/x509` are made of (`.rt`, `.antt` and the build files; `STACK_PROOFS` in `plan.py`) selects the
+Rattle jobs, which prove what it reaches, `//cost` of `stack/http` among it.
 A night that was started for a commit and ran no job of Rattle's while a compiler is pinned is red, and so is its run.
 The `stack/` jobs build with the `rustc` that the runner image carries, not with a pinned release: `stack/` has no toolchain file,
 and the version that builds it cleanly is not recorded anywhere yet. A new Rust release can therefore turn a `stack/` job red
