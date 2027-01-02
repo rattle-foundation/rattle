@@ -377,9 +377,9 @@ class Workflow(unittest.TestCase):
     def test_every_required_job_is_a_job_of_the_workflow(self):
         bazel = {"run": True, "enabled": True, "compiler": True}
         every = P.required_jobs({"antt": {"run": True, "fast": ["a"], "slow": ["b"], "lib": True}, "bazel": bazel, "lean": ["x86-model"],
-                                 "stack": {"run": True, "controls": True}, "x86run": True, "ci": True}, "pull_request")
+                                 "stack": {"run": True, "controls": True, "rattle": True}, "x86run": True, "ci": True}, "pull_request")
         every += P.required_jobs({"antt": {"run": True, "fast": [], "slow": [], "lib": True}, "bazel": bazel, "lean": [],
-                                  "stack": {"run": True, "controls": True}, "x86run": True, "ci": True}, "merge_group")
+                                  "stack": {"run": True, "controls": True, "rattle": True}, "x86run": True, "ci": True}, "merge_group")
         for job in set(every) | set(P.ALWAYS):
             self.assertIn(job, self.jobs)
 
@@ -414,9 +414,9 @@ class Workflow(unittest.TestCase):
         gate = rest[rest.index("\n  ci-ok:\n"):]
         self.assertEqual(rest.replace(gate, "").count("pull_request.base.ref"), 0)
         self.assertEqual(gate.count("ref: ${{ needs.plan.outputs.tools_sha || github.event.pull_request.base.ref"), 1)
-        self.assertEqual(rest.count("ref: ${{ needs.plan.outputs.tools_sha }}"), 8)    # select, stamp, remote, compiler, libraries, tests, both proofs
+        self.assertEqual(rest.count("ref: ${{ needs.plan.outputs.tools_sha }}"), 9)    # select, stamp, remote, compiler, libraries, tests, both proofs, stack-rattle
         self.assertEqual(rest.count("ref: ${{ needs.plan.outputs.tools_sha || github.event.pull_request.base.ref"), 1)    # ci-ok
-        self.assertEqual(self.text.count("path: trusted"), 10)
+        self.assertEqual(self.text.count("path: trusted"), 11)
 
     def test_the_select_job_hands_its_count_of_left_out_targets_to_the_gate(self):
         """Without this line the gate reads nothing and used to call it 0."""
@@ -771,6 +771,30 @@ class Rattle(unittest.TestCase):
             self.assertIn("antt-proofs", plan([f])["required"], f)
         for f in ("win-model/win-user/lean/WinUser.lean", "win-model/win-user/antt/README.md"):
             self.assertNotIn("antt-proofs", plan([f])["required"], f)
+
+    def test_a_change_to_a_stack_crate_requires_it_to_be_built_with_rattle(self):
+        self.assertIn("stack-rattle", plan(["stack/log/src/lib.rs"], pinned=True)["required"])
+        for p in (plan(["stack/log/src/lib.rs"]), plan(["stack/log/src/lib.rs"], pinned=True, draft=True),
+                  plan(["stack/log/src/lib.rs"], event="merge_group", pinned=True), plan(["stack/cargo-rattle/tests/test_fmt.py"], pinned=True)):
+            self.assertNotIn("stack-rattle", p["required"])
+        self.assertTrue(any("with Rattle" in t for t in plan(["stack/log/src/lib.rs"])["not_run"]))
+
+    def test_a_change_to_what_stack_is_built_with_runs_every_crate_under_rattle(self):
+        for path in ("stack/cargo-rattle/cargo-rattle", "rattle/tools/format/src/lib.rt", "rattle/bootstrap/steps.sh"):
+            p = plan([path], pinned=True)
+            self.assertIn("stack-rattle", p["required"], path)
+            self.assertEqual(p["stack"]["rattle_tests"], [], path)
+            p = plan([path, "stack/log/src/lib.rs"], pinned=True)
+            self.assertEqual(p["stack"]["rattle_tests"], [], path)
+        p = plan(["stack/log/src/lib.rs"], pinned=True)
+        self.assertEqual(p["stack"]["rattle_tests"], p["stack"]["tests"])
+        self.assertNotEqual(p["stack"]["tests"], [])
+
+    def test_a_compiler_that_main_lacks_is_built_for_a_change_to_stack_alone(self):
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for job in ("rattle-stamp", "rattle-compiler"):
+            line = re.search(rf"^  {job}:\n(?:    .*\n)*?    if: (.*)$", text, re.M)[1]
+            self.assertIn("fromJSON(needs.plan.outputs.plan).stack.rattle", line, job)
 
     def test_a_model_change_requires_the_lean_job(self):
         self.assertIn("lean", plan(["ptx-model/PTXModel/Main.lean"])["required"])

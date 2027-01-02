@@ -459,6 +459,52 @@ jobs:
           # shellcheck disable=SC2086 # CRATES is split into words on purpose
           python3 -B stack/controls.py --shard "$PART/$PARTS" $CRATES
 
+  # The crates of stack/ with the compiler, which the jobs of stage 1 build with rustc alone (tools/ci/stack_rattle.py).
+  stack-rattle:
+    name: stack, built and tested with Rattle
+    needs: [plan, rattle-stamp, rattle-compiler, stage1-repo, stage1-workflows, stage1-scripts, stage1-rust, antt-fast, stack-tests, ci-controls]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).bazel.enabled && fromJSON(needs.plan.outputs.plan).stack.rattle && needs.rattle-stamp.result == 'success' && !fromJSON(needs.plan.outputs.plan).draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the base too: what already fails there is not the change's fault
+          fetch-depth: 2
+          persist-credentials: false
+      # The tools that decide which compiler is trusted come from the base of the change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.tools_sha }}
+          path: trusted
+          sparse-checkout: |
+            tools/ci
+            tools/proofs
+          persist-credentials: false
+      - id: bazel
+        uses: ./.github/actions/bazel
+        with:
+          compiler: ${{ needs.rattle-compiler.result == 'success' && 'artifact' || 'cache' }}
+          compiler-key: ${{ needs.rattle-stamp.outputs.key }}
+      - name: The affected crates, with the compiler of this tree
+        env:
+          # Empty means every crate; crate folder names never hold a space.
+          CRATES: ${{ join(fromJSON(needs.plan.outputs.plan).stack.rattle_tests, ' ') }}
+          # Some tests watch a clock, as in the job of the planted bugs.
+          STACK_JOBS: "2"
+        run: |
+          package="$RUNNER_TEMP/package"
+          mkdir -p "$package" "$RUNNER_TEMP/base"
+          cp rattle/build/rattle "$package/"
+          RATTLE="$package/rattle" bash rattle/bootstrap/release/make-std.sh rattle "$package/std"
+          # In a pull request the first parent of the checked out merge is the base.
+          git archive HEAD^1 stack rattle/examples | tar -x -C "$RUNNER_TEMP/base"
+          # shellcheck disable=SC2086 # CRATES is split into words on purpose
+          python3 -B tools/ci/stack_rattle.py "$package" "$RUNNER_TEMP/base" $CRATES
+
   x86-run:
     name: x86 runner, host tests
     needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, stage1-rust, antt-fast, stack-tests, ci-controls]
@@ -580,7 +626,7 @@ jobs:
   rattle-stamp:
     name: Rattle, is main's compiler the one of this tree
     needs: [plan]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).bazel.enabled && fromJSON(needs.plan.outputs.plan).bazel.run && !fromJSON(needs.plan.outputs.plan).draft }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).bazel.enabled && (fromJSON(needs.plan.outputs.plan).bazel.run || fromJSON(needs.plan.outputs.plan).stack.rattle) && !fromJSON(needs.plan.outputs.plan).draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -720,7 +766,7 @@ jobs:
     # Not after the tests of the scripts: they take minutes that every compiler change would wait. A red one still
     # blocks the merge (ci-ok needs them) and stops rattle-select, and with it the tests and proofs.
     needs: [plan, rattle-stamp, stage1-repo, stage1-workflows, stage1-rust, antt-fast, stack-tests, ci-controls]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).bazel.enabled && (fromJSON(needs.plan.outputs.plan).bazel.compiler || (fromJSON(needs.plan.outputs.plan).bazel.run && needs.rattle-stamp.outputs.fresh != 'true')) && !fromJSON(needs.plan.outputs.plan).draft }}
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).bazel.enabled && (fromJSON(needs.plan.outputs.plan).bazel.compiler || ((fromJSON(needs.plan.outputs.plan).bazel.run || fromJSON(needs.plan.outputs.plan).stack.rattle) && needs.rattle-stamp.outputs.fresh != 'true')) && !fromJSON(needs.plan.outputs.plan).draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     permissions:
@@ -1039,7 +1085,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: ${{ always() }}
-    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, stack-controls, x86-run, rattle-select, rattle-stamp, rattle-remote, rattle-compiler, rattle-libraries, rattle-tests, rattle-proofs, rattle-proofs-rest, lean, landing, macos]
+    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, stack-controls, stack-rattle, x86-run, rattle-select, rattle-stamp, rattle-remote, rattle-compiler, rattle-libraries, rattle-tests, rattle-proofs, rattle-proofs-rest, lean, landing, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

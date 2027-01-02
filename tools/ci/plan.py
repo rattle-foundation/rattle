@@ -143,6 +143,10 @@ def bazel_package(path, root=ROOT):
         d = d.parent
     return None
 
+# What the crates of stack/ are built and run with under Rattle, besides themselves: a change here runs all of them in the
+# job `stack-rattle`, also when no crate changed (so that no stack job of rustc runs).
+RATTLE_TOOLS = re.compile(r"^(stack/cargo-rattle/cargo-rattle|rattle/tools/format/(?!.*\.md$).*|rattle/bootstrap/steps\.sh)$")
+
 
 class Plan:
     """Collects what the changed paths select."""
@@ -167,6 +171,7 @@ class Plan:
         self.win_antt = False          # the AnTT files of win-model changed
         self.antt_any = False
         self.stack_files = []
+        self.rattle_tools = False
         self.bazel_pkgs = set()
         self.bazel_all = False
         self.compiler_inputs = False
@@ -203,6 +208,8 @@ class Plan:
             return self.note(path, "scripts")
         if path.startswith("antt/"):
             return self.add_antt(path)
+        if RATTLE_TOOLS.match(path):
+            self.rattle_tools = True
         if path.startswith("stack/"):
             if path == "stack/controls.py" and self.controls_rows is not None:
                 self.rows_changed = bool(self.controls_rows)
@@ -341,15 +348,17 @@ class Plan:
         """Which stack crates to test, whether controls run, on how many parts."""
         touched = bool(self.stack_files) or self.rows_changed or everything
         if not touched:
-            return {"run": False, "all": False, "tests": [], "crates": [], "controls": False, "parts": [1]}
+            return {"run": False, "all": False, "tests": [], "crates": [], "controls": False, "parts": [1],
+                    "rattle": self.rattle_tools, "rattle_tests": []}
         sec = self.timings.get("stack", {}).get("seconds_per_control", stack_scope.SECONDS_PER_CONTROL)
         per_part = max(1, int(stack_scope.PART_SECONDS / sec))
         extra = self.controls_rows or ()
         reach = None if everything else stack_scope.scope(self.stack_files, self.stack_graph, extra)
         names, run, parts = stack_scope.plan(self.stack_files, self.stack_graph, self.per_crate,
                                              everything=everything, per_part=per_part, extra=extra)
-        return {"run": True, "all": reach is None, "tests": [] if reach is None else sorted(reach),
-                "crates": names, "controls": bool(run), "parts": parts}
+        tests = [] if reach is None else sorted(reach)
+        return {"run": True, "all": reach is None, "tests": tests, "crates": names, "controls": bool(run), "parts": parts,
+                "rattle": True, "rattle_tests": [] if self.rattle_tools else tests}
 
     def result(self, event):
         everything = bool(self.full)
@@ -381,7 +390,7 @@ ALWAYS = ["plan", "stage1-repo", "stage1-workflows", "stage1-scripts"]
 
 
 # Needed only once a pull request is ready for review: a draft cannot be merged anyway.
-HEAVY = {"antt-shards", "antt-proofs", "stack-controls", "x86-run", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs", "lean"}
+HEAVY = {"antt-shards", "antt-proofs", "stack-controls", "stack-rattle", "x86-run", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs", "lean"}
 
 
 def required_jobs(plan, event, draft=False):
@@ -410,6 +419,8 @@ def required_jobs(plan, event, draft=False):
         jobs += ["rattle-select", "rattle-tests", "rattle-proofs"]
     if plan["bazel"]["compiler"] and plan["bazel"]["enabled"] and event != "merge_group":
         jobs += ["rattle-compiler"]    # also for a change that selects no Bazel target: antt/ is linked into the compiler
+    if s["rattle"] and plan["bazel"]["enabled"] and event != "merge_group":
+        jobs += ["stack-rattle"]       # with main's compiler, or the one that rattle-compiler builds in this run
     if plan["lean"] and event != "merge_group":
         jobs += ["lean"]
     if event == "merge_group":
@@ -424,6 +435,8 @@ def not_run(plan, event):
     b = plan["bazel"]
     if b["run"] and not b["enabled"]:
         out.append("Rattle's own tests and proofs: no compiler is pinned yet (tools/ci/compiler.json), so no job can run them")
+    if plan["stack"]["rattle"] and not b["enabled"]:
+        out.append("the crates of stack/ with Rattle: no compiler is pinned yet, so they are built with rustc alone")
     if b.get("left_out"):
         out.append(f"Rattle's proofs that {b['left_out'][0]}" + (f" and {len(b['left_out']) - 1} more path(s)" if len(b["left_out"]) > 1 else "")
                    + " reach (antt/ and x86-model/ reach all of them) are left to the nightly run")

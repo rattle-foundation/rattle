@@ -259,7 +259,8 @@ CONTROLS = [
      "test_plan", "test_the_deepest_crate_folder_wins"),
     # A draft is held to the heavy stage as well.
     (CI + "plan.py", "if not (draft and j in HEAVY)]", "if not (False and j in HEAVY)]",
-     "test_plan", ("test_a_draft_does_not_require_the_heavy_stage", "test_a_draft_does_not_require_them")),
+     "test_plan", ("test_a_draft_does_not_require_the_heavy_stage", "test_a_draft_does_not_require_them",
+                   "test_a_change_to_a_stack_crate_requires_it_to_be_built_with_rattle")),
     # The merge queue stops requiring the landing gate.
     (CI + "plan.py", '            jobs += ["landing", "macos"]', '            jobs += ["macos"]',
      "test_plan", "test_the_merge_queue_adds_the_landing_gate_and_drops_the_pull_request_tests"),
@@ -3089,6 +3090,23 @@ CONTROLS += [
     # Nothing found to check is a pass.
     (CI + "extra_proofs.py", '    if not todo:', '    if False:',
      "test_extra_proofs", ("test_no_group_is_a_failure", "test_no_library_is_a_failure")),
+    # The crates of stack/ are no longer built with Rattle.
+    (CI + "plan.py", '        jobs += ["stack-rattle"]', '        jobs += []', "test_plan",
+     ("test_a_change_to_a_stack_crate_requires_it_to_be_built_with_rattle", "test_a_change_to_what_stack_is_built_with_runs_every_crate_under_rattle")),
+    # A stale compiler of main is not built anew for a change to stack/ alone.
+    (".github/workflows/ci.yml", "((fromJSON(needs.plan.outputs.plan).bazel.run || fromJSON(needs.plan.outputs.plan).stack.rattle) && needs", "(fromJSON(needs.plan.outputs.plan).bazel.run && (needs",
+     "test_plan", "test_a_compiler_that_main_lacks_is_built_for_a_change_to_stack_alone"),
+    # A crate that does not build under Rattle passes as long as its tests are not asked for.
+    (CI + "stack_rattle.py", '        return None if base is None else "`cargo', '        return None if True else "`cargo',
+     "test_stack_rattle", ("test_a_crate_that_built_in_the_base_and_does_not_now_is_red", "test_a_new_crate_has_to_pass")),
+    # What failed in the base is not looked at, so every failure there hides every failure here.
+    (CI + "stack_rattle.py", 'new = head - allowed - (base or set())', 'new = head - allowed - (base or head)',
+     "test_stack_rattle", ("test_a_test_that_fails_now_is_red_and_one_that_failed_before_is_not", "test_a_new_crate_has_to_pass")),
+    # rattle.sh's answer is dropped.
+    (CI + "stack_rattle.py", 'return 1 if problems or script else 0', 'return 1 if problems else 0',
+     "test_stack_rattle", "test_rattle_sh_alone_makes_it_red"),
+    # A change to cargo-rattle alone runs no crate under Rattle.
+    (CI + "plan.py", "            self.rattle_tools = True\n", "            pass\n", "test_plan", "test_a_change_to_what_stack_is_built_with_runs_every_crate_under_rattle"),
 ]
 
 FOLDERS = (".github/scripts", "tools/packages", "rattle/bazel", "tools/proofs", "stack/deploy/live", "tools/release", "tools/partners", "tools/contracts", "rattle/bootstrap/release",

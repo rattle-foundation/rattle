@@ -47,7 +47,7 @@ LIBRARIES = "rattle-libraries"
 # list equal to what the planner writes and to what the workflow reads).
 PLAN_KEYS = {"required": None, "not_run": None, "ci": None, "full": None, "event": None, "draft": None, "lean": None, "x86run": None,
              "antt": ("all", "crates", "fast", "lib", "run", "seconds", "slow"),
-             "stack": ("all", "controls", "crates", "parts", "run", "tests"),
+             "stack": ("all", "controls", "crates", "parts", "rattle", "rattle_tests", "run", "tests"),
              "bazel": ("all", "compiler", "enabled", "left_out", "packages", "run")}
 
 
