@@ -3,7 +3,9 @@ use crate::i18n::plural::Plural;
 
 /// The numbers, then a line for each group of languages with the same rules:
 /// their names, and a letter for each number. Made with `Intl.PluralRules` of
-/// Node 24 (ICU 78, CLDR 48).
+/// Node 24 (ICU 78, CLDR 48). CLDR 49 changed three languages, and each now has
+/// the rules of a group that was there: `vi` and `tg` those of `hi`, `gl` those of
+/// `it`.
 const REFERENCE: &str = include_str!("fixtures/plurals.txt");
 
 #[test]
