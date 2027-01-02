@@ -95,3 +95,4 @@ built n = refl
 
 pub bundled : (CommRingCat.of ⟨ ℤ ⟩).carrier.carrier ≡ ℤ
 bundled = refl
+-- Throwaway line for a CI trial; not to be merged.

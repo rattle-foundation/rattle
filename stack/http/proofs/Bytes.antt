@@ -178,3 +178,4 @@ digits_end-returns known =
     | inr way ↦ sym (scanned_stop is_digit known.args.text.now known.args.start known.loop-i.i way.element-text.value known.loop-i.invariant way.element-text.is (sym way.is_digit.ensures.value ∙ way.if-is_digit.is))
     ]
 
+-- Throwaway line for a CI trial; not to be merged.
