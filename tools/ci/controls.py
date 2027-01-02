@@ -1768,7 +1768,7 @@ CONTROLS = [
     ('stack/cargo-rattle/cargo-rattle', '            left = self.number(left) + right if op == "+" else max(self.number(left) - right, 0)  # ℕ stops at 0', '            left = self.number(left) + right if op == "+" else self.number(left) - right',
      'test_broken_by', 'test_arithmetic_stops_at_zero_and_binds_as_written'),
     ('stack/cargo-rattle/cargo-rattle', '        if goal["name"] != "returns" and not goal["name"].startswith("returns-"):\n            return None\n', '',
-     'test_broken_by', ('test_a_clause_that_holds_for_the_run_says_that_the_values_are_no_run_of_the_program', 'test_on_windows_a_run_is_said_to_be_of_another_program_than_the_proof', 'test_a_goal_has_its_values_by_name_and_the_line_that_human_prints', 'test_a_line_stands_under_the_place_of_the_function_and_the_compilers_text_is_kept', 'test_a_loop_goal_is_never_run', 'test_if_a_fits_line_said_counterexample_the_test_for_the_word_would_see_it', 'test_the_values_are_the_users_names_in_the_order_of_the_parameters')),
+     'test_broken_by', ('test_a_clause_that_holds_for_the_run_says_that_the_values_are_no_run_of_the_program', 'test_on_windows_a_run_is_said_to_be_of_another_program_than_the_proof', 'test_a_goal_has_its_values_by_name_and_the_line_that_human_prints', 'test_first_goals_line_and_indent_but_original_declaration_in_json', 'test_missing_source_keeps_the_declaration_and_other_goals_keep_their_notes', 'test_a_loop_goal_is_never_run', 'test_if_a_fits_line_said_counterexample_the_test_for_the_word_would_see_it', 'test_the_values_are_the_users_names_in_the_order_of_the_parameters')),
     ('stack/cargo-rattle/cargo-rattle', '                if clause is None or _bb_holds(clause, env) is not True:\n                    return None', '                if False:\n                    return None',
      'test_broken_by', 'test_nothing_is_run_where_the_requires_is_not_known_to_hold'),
     ('stack/cargo-rattle/cargo-rattle', '            if not low <= number <= high:\n                return None\n', '',
@@ -1780,9 +1780,13 @@ CONTROLS = [
     ('stack/cargo-rattle/cargo-rattle', '_BB_RUNS_MOST = 4 ', '_BB_RUNS_MOST = 400 ',
      'test_broken_by', 'test_only_a_few_different_calls_are_built'),
     ('stack/cargo-rattle/cargo-rattle', '        if _BBParser(message, env).top() is not False:\n            return None', '        if _BBParser(message, env).top() is not True:\n            return None',
-     'test_broken_by', ('test_a_claim_about_a_parameter_that_is_said_with_its_path_is_computed', 'test_a_field_of_a_parameter_called_args_is_not_taken_for_another_parameter', 'test_a_goal_about_a_parameter_behind_a_reference_is_computed', 'test_a_goal_has_its_values_by_name_and_the_line_that_human_prints', 'test_a_name_that_a_macro_gives_is_kept_with_its_mark', 'test_the_values_are_the_users_names_in_the_order_of_the_parameters')),
-    ('stack/cargo-rattle/cargo-rattle', '            where = a + 1\n            if _BLOCK_PLACE.match', '            where = a + 1\n            if False and _BLOCK_PLACE.match',
-     'test_broken_by', 'test_a_line_stands_under_the_place_of_the_function_and_the_compilers_text_is_kept'),
+     'test_broken_by', ('test_a_claim_about_a_parameter_that_is_said_with_its_path_is_computed', 'test_a_field_of_a_parameter_called_args_is_not_taken_for_another_parameter', 'test_a_goal_about_a_parameter_behind_a_reference_is_computed', 'test_default_text_for_an_overflow_and_an_index_keeps_other_notes', 'test_a_goal_has_its_values_by_name_and_the_line_that_human_prints', 'test_a_name_that_a_macro_gives_is_kept_with_its_mark', 'test_the_values_are_the_users_names_in_the_order_of_the_parameters')),
+    ('stack/cargo-rattle/cargo-rattle', 'out.extend(_bb_excerpt(block, goals[0], read_line) or lines[at + 1:body])',
+     'out.extend(lines[at + 1:body])', 'test_broken_by', 'test_first_goals_line_and_indent_but_original_declaration_in_json'),
+    ('stack/cargo-rattle/cargo-rattle', 'if not verbose and entry and entry["how"] == "fits"',
+     'if entry and entry["how"] == "fits"', 'test_broken_by', 'test_default_text_for_an_overflow_and_an_index_keeps_other_notes'),
+    ('stack/cargo-rattle/cargo-rattle', 'if _bb_holds(part, env) is False:',
+     'if _bb_holds(part, env) is True:', 'test_broken_by', 'test_false_conjunct_uses_the_binding_of_result_not_a_similar_name'),
     ('stack/cargo-rattle/cargo-rattle', '        if entry["caveat"]:\n            text += " (%s)" % entry["caveat"]', '        if False:\n            pass',
      'test_broken_by', 'test_what_the_tactic_left_out_is_said_in_the_line'),
     ('stack/cargo-rattle/cargo-rattle', '            elif ran["holds"] is True:', '            elif ran["holds"] is None:',
@@ -1790,7 +1794,7 @@ CONTROLS = [
     ('stack/cargo-rattle/cargo-rattle', '    if len(parts) == 2 and parts[0].startswith("loop-") and not parts[1].endswith("-initial"):', '    if len(parts) == 2 and parts[0].startswith("loop-"):',
      'test_broken_by', 'test_names_that_have_no_name_of_the_users_are_dropped'),
     ('stack/cargo-rattle/cargo-rattle', '    checked = next(filter(None, (_bb_checked(note, groups) for note in notes)), None)', '    checked = None',
-     'test_broken_by', ('test_a_claim_about_a_parameter_that_is_said_with_its_path_is_computed', 'test_a_field_of_a_parameter_called_args_is_not_taken_for_another_parameter', 'test_the_compilers_own_line_is_read_for_lists_options_floats_and_structs', 'test_the_group_of_a_value_goes_by_the_tactics_own_term', 'test_the_values_that_the_compiler_says_are_taken_as_they_are')),
+     'test_broken_by', ('test_a_claim_about_a_parameter_that_is_said_with_its_path_is_computed', 'test_a_field_of_a_parameter_called_args_is_not_taken_for_another_parameter', 'test_the_compilers_own_line_is_read_for_lists_options_floats_and_structs', 'test_the_group_of_a_value_goes_by_the_tactics_own_term', 'test_the_values_that_the_compiler_says_are_taken_as_they_are', 'test_default_text_for_an_overflow_and_an_index_keeps_other_notes')),
     ('stack/cargo-rattle/cargo-rattle', '    return parts + [text[start:].strip()] if depth == 0 else []', '    return parts + [text[start:].strip()]',
      'test_broken_by', 'test_the_values_that_the_compiler_says_are_taken_as_they_are'),
     ('stack/cargo-rattle/cargo-rattle', '        known = groups.get(_BB_PART.sub("", name))\n', '        known = None\n',
@@ -3027,6 +3031,7 @@ COPY = [CI.rstrip("/"), "rattle/reference/stage0/stage0.sh", "rattle/reference/a
 
 
 COPY.append("stack/proof_controls.py")
+COPY.append("rattle/tests/prover/open_goals.rt")    # test_broken_by.OpenGoals runs it with the compiler
 COPY.append("tools/incremental")    # test_red.py gives red.py's arguments to the parser of build.py
 COPY.append("rattle/tests/programs/library_variants.sh")    # test_variant_edits.py runs its `refuses`
 # test_bazel_select.py asks that what the selection's queries name is there

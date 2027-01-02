@@ -83,9 +83,9 @@ for a person. It is `null` for a goal with no values, for one that a tactic gave
 | `function`, `place`, `what` | The function, `file:line` of the goal, and what the goal asks, in words |
 | `values` | Each with `name` (as the contract names it: `a`, `balance.old`, `x.new`, `v.now` for the value behind a `&`, `v.len()` or `v.now.len()`, `now.i` for a loop's state, `result` for what the function returns, another name for what a step made; two that would share a name have their paths, as `args.now.i` and `loop-i.i`, and one that a macro gives ends in `!`, as `count!`), `value` (the text of a number, or of any other value: `[7, 9]`, `Some(2)`, `None`, `-1.5`, `{ x: 1, y: 2 }`), `prover` (the prover's own term, or `null` where the compiler said the value itself) and `group` (`"arg"`, `"loop"` or `"step"`) |
 | `caveat` | `null`, or what the tactic itself says makes the values a weaker claim (it left out facts, or did not read some) |
-| `claim` | For a goal that is only about the arguments (an overflow, a bound): `claim`, the goal in the user's names, and `numbers`, with the values put in. Only when it computes to false |
+| `claim` | `claim` is the goal in the user's names (an overflow, a bound) or one false part of a conjunction in `ensures`. `numbers` puts the values in. Only when it computes to false |
 | `ran` | `null`, or the run: `target` (the system whose program ran: `"x86_64-linux"`, and `"x86_64-windows"` on Windows, where the proof is about another program than this one), `call` (`midpoint(2147483648, 2147483648)`), `outcome` (`"returned"`, `"panicked"`, `"ended"`), `returned` (what it printed, or `null`), `after` (a `&mut` parameter as the call left it), `clause` (the `ensures` clause that the goal is about), `holds` (`true` or `false` if `prove` could compute the clause on the run, else `null`), `expected` (for `result ≡ E`, the value of `E`) and `numbers` (the clause with the numbers put in) |
-| `text` | The sentence that `prove` prints under the place of the function |
+| `text` | The sentence that `prove` prints below the source excerpt |
 
 A run is made only for a goal of an `ensures` clause, of a plain `pub fn` at the top of a library crate whose
 parameters are whole numbers, bools and `&mut` of them, with a value for each, and whose `requires` is computed true

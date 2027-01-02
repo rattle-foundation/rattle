@@ -1,0 +1,24 @@
+// Copyright 2027 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Refusals checked by test_broken_by.py with a release proof kit.
+#![targets("x86_64-linux")]
+
+#[total]
+pub fn pick(a: u32, b: u32) -> u32
+    ensures { (a ≤ result) × (b ≤ result) × (result ≤ a) }
+{
+    if a < b { b } else { a }
+}
+
+#[total]
+pub fn two(x: u8, y: u8) -> u8 {
+    let sum = x + y;
+    sum * y
+}
+
+#[total]
+pub fn at(i: usize) -> u8 {
+    let bytes = [2u8, 3u8];
+    bytes[i]
+}

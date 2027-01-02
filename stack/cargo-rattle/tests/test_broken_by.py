@@ -31,6 +31,7 @@ from unittest import mock
 
 from test_build import write
 from test_cargo_rattle import SCRIPT, cargo_rattle
+from test_prove import REAL
 from test_prove_json import JsonBase, Says, lines_of
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "broken-by"
@@ -94,6 +95,29 @@ class Probe:
 
 
 class Reading(unittest.TestCase):
+    def test_the_raw_witness_keeps_an_argument_or_step_the_summary_cannot_print(self):
+        end = ": the hypotheses hold, and the goal fails, since `p` does not hold"
+        for extra in ("`known.args.s` = `Rattle.app.types.Line 1`", "`known.loop-i.i` = `idx`",
+                      "`known.if-x.value` = `opaque`", "`known.if-y.value` = `2`, `known.if-z.value` = `3`"):
+            note = "Take `known.args.a` = `0`, " + extra + end
+            self.assertEqual(cargo_rattle._bb_repeated([note]), set(), extra)
+    def test_false_conjunct_uses_the_binding_of_result_not_a_similar_name(self):
+        values = [("known.args.a", "a", "arg", 0), ("known.args.b", "b", "arg", 1),
+                  ("known.if-a-b.value", "value", "step", 1)]
+        goal = "⟦(a ≤ result) × (b ≤ result) × (result ≤ a)⟧ where a = args.a, b = args.b, result = if-a-b.value"
+        answer = {"claim": "result ≤ a", "numbers": "1 ≤ 0"}
+        self.assertEqual(cargo_rattle._bb_conjunct(goal, values), answer)
+        self.assertEqual(cargo_rattle._bb_conjunct(goal, [(None, "a", "arg", 0), (None, "b", "arg", 1),
+                                                          (None, "result", "step", 1)]), answer)
+        for unknown in (goal.replace("if-a-b.value", "match-a.value"), goal.replace("result ≤ a", "a ≤ result"),
+                        goal.replace(" × ", " ⊎ ", 1), goal.replace(" × ", " → ", 1), goal.replace("b ≤", "other ≤")):
+            self.assertIsNone(cargo_rattle._bb_conjunct(unknown, values), unknown)
+
+    def test_only_complete_repetitions_are_removed(self):
+        first = "Take `known.args.a` = `0`: the hypotheses hold, and the goal fails, since `term`"
+        self.assertEqual(cargo_rattle._bb_repeated([first]), set())
+        self.assertEqual(cargo_rattle._bb_repeated([first, "keep this", "does not hold"]), set())
+        self.assertEqual(cargo_rattle._bb_repeated([first, "does not hold", "other advice"]), {0, 1})
     def test_the_values_of_each_recorded_goal_are_read_in_the_users_names(self):
         for case in CASES:
             for function, goal in goals_of(case):
@@ -345,16 +369,88 @@ def said(err):
     return [l.strip() for l in err.splitlines() if l.strip().startswith(("broken by:", "values at this goal:"))]
 
 
+@REAL
+class OpenGoals(unittest.TestCase):
+    def test_the_first_goal_gets_the_arrow_but_all_goals_keep_their_own_place(self):
+        source = (SCRIPT.parents[2] / "rattle/tests/prover/open_goals.rt").read_text(encoding="utf-8")
+        def line(fragment):
+            return next(i for i, row in enumerate(source.splitlines(), 1) if fragment in row)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            cases = FIXTURES.parent / "strength"
+            shutil.copy(cases / "Rattle.json", pkg)
+            shutil.copytree(cases / "proofs", pkg / "proofs")
+            write(pkg / "src/lib.rt", source)
+            def prove(*options):
+                run = subprocess.run([sys.executable, str(SCRIPT), "prove", "--no-cache", "--compiler",
+                                      os.environ["RATTLE_COMPILER"], *options], cwd=pkg, capture_output=True,
+                                     text=True, encoding="utf-8", timeout=300)
+                self.assertEqual(run.returncode, 101, run.stderr)
+                return run
+
+            human = prove().stderr
+            self.assertIn("the claim `result ≤ a` is false", human)
+            self.assertIn(f"--> src/lib.rt:{line('let sum')}:5", human)
+            self.assertNotIn(f"--> src/lib.rt:{line('sum * y')}:5", human)
+            self.assertIn(f"--> src/lib.rt:{line('bytes[i]')}:5", human)
+            goals = [g for g in lines_of(prove("--message-format", "json").stdout) if g["reason"] == "goal"]
+            both = [g for g in goals if g["declaration"] == "two"]
+            self.assertEqual([g["line"] for g in both], [line("let sum"), line("sum * y")])
+            self.assertEqual([g["declaration_at"]["line"] for g in both], [line("fn two")] * 2)
+            self.assertTrue(both[0]["notes"])
+
+
 class Lines(Setup):
-    def test_a_line_stands_under_the_place_of_the_function_and_the_compilers_text_is_kept(self):
+    def test_first_goals_line_and_indent_but_original_declaration_in_json(self):
         self.lib("c01-midpoint")
         self.probe()
         err = self.human()
         plain = self.prove(self.pkg, "--no-values")[2]
-        lines = err.splitlines()
-        at = next(i for i, l in enumerate(lines) if l.strip() == "| ^")
-        self.assertTrue(lines[at + 1].startswith("    values at this goal: in `midpoint` (src/lib.rt:10)"), lines[at + 1])
-        self.assertEqual("\n".join(lines[:at + 1] + lines[at + 2:]), plain.rstrip("\n"))
+        self.assertIn(" --> src/lib.rt:5:1", plain)
+        self.assertIn("  --> src/lib.rt:10:5\n   |\n10 |     (a + b) / 2\n   |     ^\n    values at this goal:", err)
+        self.assertIn("The hypotheses hold, and the goal fails", err)  # not the repeated Take report
+        goal = next(row for row in lines_of(self.json()[1]) if row["reason"] == "goal")
+        self.assertEqual(goal["declaration_at"], {"line": 5, "column": 1})
+        self.assertEqual((goal["line"], goal["column"]), (10, 5))
+
+    def test_default_text_for_an_overflow_and_an_index_keeps_other_notes(self):
+        self.lib("c01-midpoint")
+        self.probe()
+        for name, message, values, what, explanation in [
+                ("overflow_add-result", "(args.a + args.b) < (2 ^ 32)", "a = 4294967295, b = 1",
+                 '"`+` stays in range"', ", and the claim `(a + b) < (2 ^ 32)` is false for them ((4294967295 + 1) < (2 ^ 32))"),
+                ("in_bounds-v", "args.i < (length args.v.now)", "i = 3, v.len() = 3",
+                 '"the index into `v` is in bounds"', "")]:
+            title = "error: `f` has goals that its tactic doesn't prove\n"
+            place = " --> src/lib.rt:5:1\n  |\n5 | fn f()\n  | ^\n"
+            goal = f"    goal {name}, line 5 : {message}\n"
+            checked = f"      -- all that is known holds, and the goal fails, at {values}\n"
+            advice = "      -- change the statement, or bring in a hypothesis\n"
+            args = ", ".join(f"`known.args.{k}` = `{v}`" for k, v in (s.split(" = ") for s in values.split(", ")))
+            take = (f"      -- Take {args}: the hypotheses hold, and the goal fails, since `term`\n"
+                    "      -- does not hold\n")
+            tail = "      -- a separate note\n    answer in proofs/:\n      pub f = grind_qf\n"
+            text = title + place + goal + checked + advice + take + tail
+            self.says(text)
+            summary = (f"    values at this goal: in `f` (src/lib.rt:5), {what} does not follow. "
+                       f"{values} fit everything that is known here{explanation}. "
+                       "Either the code is wrong there, or an invariant or a `requires` is missing.\n")
+            def block(*flags):
+                output = self.human(*flags)
+                return output[output.index(title):output.index("pub f = grind_qf") + len("pub f = grind_qf\n")]
+            self.assertEqual(block(), title + place + summary + goal + advice + tail)
+            self.assertEqual(block("--verbose"), title + place + summary + goal + checked + advice + take + tail)
+            self.assertEqual(block("--no-values"), text)
+
+    def test_missing_source_keeps_the_declaration_and_other_goals_keep_their_notes(self):
+        first = "    goal in_bounds-v, line 2000 : 1 < 0\n      -- first note\n"
+        self.lib("c01-midpoint", text_of("c01-midpoint").replace("    goal overflow", first + "    goal overflow"))
+        self.probe()
+        output = self.human()
+        self.assertIn(" --> src/lib.rt:5:1", output)
+        self.assertIn(first, output)
+        self.assertIn("values at this goal: in `midpoint` (src/lib.rt:10)", output)
 
     def test_no_values_is_the_text_as_it_was(self):
         for case in CASES:

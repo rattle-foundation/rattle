@@ -636,7 +636,7 @@ parameter `now` has a field `i` too, both are said with their paths, as `args.no
 float, a struct and an enum are written as in your code. `usize::BITS = 32` says that the goal fails on a 32-bit
 target, which counts unless the crate's `#![targets]` leaves it out. Where it finds none, `grind_qf` and `omega` may still print
 numbers of their own, as terms of the prover (`known.args.a` = `2147483648`), and `prove` puts your names on them. It
-says either in one line under the place of the function:
+points to the first open goal's line, when available, and says either in one line below the source:
 
 ```text
 values at this goal: in `midpoint` (src/lib.rt:10), "`+` stays in range" does not follow. a = 2147483648, b = 2147483648 fit everything that is known here, and the claim `(a + b) < (2 ^ 32)` is false for them ((2147483648 + 2147483648) < (2 ^ 32)). Either the code is wrong there, or an invariant or a `requires` is missing.
@@ -664,7 +664,9 @@ are no run of the program and that the facts lack something that the code never 
 proof is about the one for Linux, which can do something else, as where a module has a `NAME.windows.rt`. If `prove` cannot compute the
 clause (a list, a signed number, a function of your crate), it says so and shows nothing as false. A run is made at most
 four times in one `prove`, and a build that fails leaves the first kind of line. A goal
-for which nothing finds values gets no line. `--no-values` prints the compiler's text as it was, and leaves `broken_by`
+for which nothing finds values gets no line. For a conjunction of numeric claims, `prove` can show the part
+that is false at the displayed values, such as `result ≤ a` when `1 ≤ 0` fails. Use `--verbose` to keep the
+prover's repeated value reports as well. JSON keeps the original notes. `--no-values` prints the compiler's text as it was, and leaves `broken_by`
 null in the JSON ([PROVE-JSON.md](PROVE-JSON.md)).
 
 **What a yes says, and what it does not.** It says that every contract in `specs/` holds for the code (and for a program, that it has no

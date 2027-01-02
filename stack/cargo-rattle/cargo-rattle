@@ -16230,8 +16230,7 @@ class Prove:
             if t.strip():
                 shown = self.shown(t)
                 if self.broken is not None:
-                    shown = _bb_annotate(shown, lambda function, goal, block, how:
-                                         self.broken_by_goal(function, how, goal, block))
+                    shown = _bb_annotate(shown, self.broken_by_goal, self.source_line, self.verbose)
                 print(shown.rstrip("\n"), file=stream)
 
     def broken_by_goal(self, function, how, goal, block):
@@ -17416,13 +17415,14 @@ def _parse_block(lines):
             "rendered": "\n".join(lines) + "\n"}
 
 
-def _parse_goals(body, name):
+def _parse_goals(body, name, note_rows=None):
     """The goals in the body of a `has goals that ...` block: [{name, line, text, facts, notes, paste}].
     `facts` are what is printed above a goal and not yet gone (`-- no longer known: ...`). `paste` holds
     each text that the compiler says to put into proofs/."""
     facts, last_fact, goals, current, pasting, pastes = {}, None, [], None, None, []
     early = []  # what the compiler says about a `given` before the first goal
-    for text in body:
+    early_rows = []
+    for row, text in enumerate(body):
         if pasting is not None and text.startswith("  "):
             pasting["lines"].append(text[2:])
         elif text.startswith("given "):
@@ -17436,6 +17436,9 @@ def _parse_goals(body, name):
             current = {"name": goal_name, "line": int(line) if line else None, "text": claim,
                        "facts": [dict(f) for f in facts.values()], "notes": early}
             early = []
+            if note_rows is not None:
+                note_rows.append(early_rows)
+                early_rows = []
             goals.append(current)
             last_fact, pasting = None, None
         elif text.startswith("  -- no longer known: "):
@@ -17444,6 +17447,8 @@ def _parse_goals(body, name):
             last_fact = None
         elif text.startswith("  -- "):
             (current["notes"] if current is not None else early).append(text[5:])
+            if note_rows is not None:
+                (note_rows[-1] if current is not None else early_rows).append(row)
         elif _FACT_LINE.match(text) and not text.startswith("   "):
             fact, kind = _FACT_LINE.match(text).groups()
             facts[fact] = {"name": fact, "text": kind, "given": False}
@@ -17932,6 +17937,38 @@ def _bb_holds(clause, env):
     return value if isinstance(value, bool) else None
 
 
+def _bb_conjunct(message, values):
+    """One false part of an ensures, only for a conjunction we can evaluate in full."""
+    clause = _bb_clause(message)
+    if not clause or "×" not in clause or "→" in clause or "⊎" in clause:
+        return None
+    # A source name and a generated term are not interchangeable. In particular
+    # two branches may both have a field named `value`.
+    known = {term.removeprefix("known.") if term else name: n for term, name, _, n in values
+             if type(n) is int and n >= 0}
+    env = {}
+    for binding in message.partition("⟧ where ")[2].split(", "):
+        name, _, path = binding.partition(" = ")
+        if name in env or not re.fullmatch(r"[^\W\d][\w!]*", name):
+            return None
+        if path in known:
+            env[name] = known[path]
+        elif path == "args." + name and name in known:
+            env[name] = known[name]
+        elif name == "result" and "result" in known:
+            env[name] = known[name]
+    if not env or _bb_holds(clause, env) is not False:
+        return None
+    for part in clause.split("×"):
+        part = part.strip()
+        if part.startswith("(") and part.endswith(")") and _bb_holds(part[1:-1], env) is False:
+            part = part[1:-1].strip()
+        if _bb_holds(part, env) is False:
+            numbers = re.sub(r"[^\W\d][\w!]*", lambda m: str(env.get(m[0], m[0])), part)
+            return {"claim": part, "numbers": numbers}
+    return None
+
+
 def _bb_claim(message, values, notes):
     """For a goal whose statement is only about the arguments (an overflow, a `requires` of a call): the statement in
     the user's names, with the numbers put in, if it is false for them. {"claim", "numbers"}, or None.
@@ -18174,6 +18211,8 @@ class BrokenBy:
             entry["how"], entry["ran"] = "ran", ran
         else:
             entry["claim"] = _bb_claim(goal["message"], values, goal["notes"])
+            if entry["claim"] is None and goal["name"].startswith("returns"):
+                entry["claim"] = _bb_conjunct(goal["message"], values)
         entry["values"].sort(key=rank)
         entry["text"] = self.say(entry)
         return entry
@@ -18332,43 +18371,84 @@ class BrokenBy:
         return text + "."
 
 
-def _bb_annotate(text, by):
-    """`text` (what a step printed) with a line `broken by: ...` under the place of each block that has goals
-    with values. `by(function, goal, place)` gives the entry or None."""
+def _bb_excerpt(block, goal, read_line):
+    """The line of the first open goal. Keep the compiler's own column on the same line."""
+    if not block["place"] or not goal["line"]:
+        return None
+    file, declaration, _ = block["place"]
+    line = goal["line"]
+    if line == declaration:
+        return None
+    source = read_line(file, line)
+    if not source or not source.strip():
+        return None
+    indent = source[:len(source) - len(source.lstrip())]
+    pad = " " * len(str(line))
+    return [f"{pad}--> {file}:{line}:{len(indent) + 1}", f"{pad} |", f"{line} | {source}", f"{pad} | {indent}^"]
+
+
+def _bb_repeated(notes):
+    """Indices of the two complete value reports. Keep other advice and truncated notes."""
+    checked = [i for i, note in enumerate(notes) if note.startswith(_BB_CHECKED)]
+    takes = [i for i, note in enumerate(notes) if _BB_TAKE.match(note)]
+    if len(checked) > 1 or len(takes) > 1:
+        return set()
+    skip = set()
+    if checked and _bb_checked(notes[checked[0]], _bb_groups(notes)):
+        skip.add(checked[0])
+    if takes:
+        start = takes[0]
+        for i in range(start, len(notes)):
+            if notes[i].endswith("does not hold"):
+                report = " ".join(notes[start:i + 1])
+                if re.fullmatch(r"Take (?:`[^`]+` = (?:`[^`]+`|-?\d+),? )*`[^`]+` = (?:`[^`]+`|-?\d+)"
+                                r":? the hypotheses hold, and the goal fails, since `[^`]+` does not hold", report):
+                    # Without the compiler's checked witness, `_bb_read` can only show
+                    # named numbers. A term that was dropped (or that shares another's
+                    # display name) is evidence the reader still needs.
+                    if not skip:
+                        values, _, _ = _bb_read(notes)
+                        shown = {term for term, _, _, _ in values or ()}
+                        if any(term not in shown for term, _ in _BB_PAIR.findall(report)):
+                            return set()
+                    skip.update(range(start, i + 1))
+                break
+    return skip
+
+
+def _bb_annotate(text, by, read_line, verbose):
+    """Format human output only. The JSON reader and the probe need the original declaration and notes."""
     lines = text.split("\n")
     out, at = [], 0
-    blocks = []
-    start = None
-    for i, line in enumerate(lines):
-        if start is None and _BLOCK_HEAD.match(line):
-            start = i
-        elif start is not None and line.strip() == "":
-            blocks.append((start, i))
-            start = None
-    if start is not None:
-        blocks.append((start, len(lines)))
-    inserts = {}
-    for a, b in blocks:
-        block = _parse_block(lines[a:b])
-        heading = _GOALS_HEAD.match(block["message"])
-        goals = _parse_goals(block["body"], heading.group(1)) if heading else []
-        if not goals:
+    while at < len(lines):
+        head = _BLOCK_HEAD.match(lines[at])
+        heading = _GOALS_HEAD.match(head[3]) if head else None
+        if not heading:
+            out.append(lines[at])
+            at += 1
             continue
-        here = []
-        for goal in goals:
-            entry = by(heading.group(1), goal, block, heading.group(2))
+        end = at + 1
+        while end < len(lines) and lines[end].strip():
+            end += 1
+        block = _parse_block(lines[at:end])
+        rows = []
+        goals = _parse_goals(block["body"], heading[1], rows)
+        if not goals:
+            out.extend(lines[at:end])
+            at = end
+            continue
+        out.append(lines[at])
+        body = end - len(block["body"])
+        out.extend(_bb_excerpt(block, goals[0], read_line) or lines[at + 1:body])
+        skipped = set()
+        for goal, indices in zip(goals, rows, strict=True):
+            entry = by(heading[1], heading[2], goal, block)
             if entry is not None:
-                here.append("    " + entry["text"])
-        if here:
-            where = a + 1
-            if _BLOCK_PLACE.match(lines[a + 1] if a + 1 < b else ""):
-                where = a + 2
-                while where < b and _BLOCK_GUTTER.match(lines[where]):
-                    where += 1
-            inserts[where] = here
-    for i, line in enumerate(lines):
-        out.extend(inserts.get(i, []))
-        out.append(line)
+                out.append("    " + entry["text"])
+            if not verbose and entry and entry["how"] == "fits" and not entry["caveat"]:
+                skipped.update(indices[i] for i in _bb_repeated(goal["notes"]))
+        out.extend(lines[body + i] for i in range(len(block["body"])) if i not in skipped)
+        at = end
     return "\n".join(out)
 
 
