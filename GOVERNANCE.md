@@ -14,7 +14,7 @@ Nobody changes the [trusted base](CONTRIBUTING.md#the-trusted-base) alone. That 
 | Does a change to the trusted base merge? | The core team | Another member's approval (or [nobody answers](#if-nobody-answers)), and a `## Soundness` section that holds up ([the list](CONTRIBUTING.md#the-trusted-base)) |
 | Does an RFC get accepted? | The core team, after comments on the pull request | [rfcs/README.md](rfcs/README.md) |
 | Project direction and the roadmap | The core team, in the open | [ROADMAP.md](ROADMAP.md) and its issues |
-| Changing this file, `MAINTAINERS` or `CODEOWNERS` | The core team | A pull request open for at least seven days, and the approval of a majority of the team, its author counted |
+| Changing this file, `MAINTAINERS` or `CODEOWNERS` | The core team | A pull request with the approval of every member, its author counted, merges at once. Otherwise it stays open for at least seven days and needs the approval of a majority, its author counted |
 
 ## Becoming a member
 
