@@ -65,8 +65,8 @@ What is here:
   -j 1` on this tree's surface library (`lib/`), on the cubical port's `Cubical/Hits/S1/Base` and on
   `port/collections`' `Finset` (each port module inside its project, so with the
   modules it imports, in one session), as fresh processes in `run.sh`'s TSV format with cases
-  `real-lib`, `real-cubical-S1Base`, `real-collections-Finset` and `LABEL` (default `antt`; use
-  the commit) in the system column. The other systems have no counterpart for these files, so
+  `real-lib`, `real-cubical-S1Base`, `real-collections-Finset` and `LABEL` (default `antt-real`;
+  use the commit) in the system column. The other systems have no counterpart for these files, so
   these rows compare AnTT with itself across commits — label each build (default label
   `antt-real`) and concatenate the TSVs. The conversion and elaboration rows above are synthetic
   and do not exercise what real code spends its time on (universe-polymorphic unfolding, interval

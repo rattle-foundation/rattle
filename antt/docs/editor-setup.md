@@ -176,7 +176,8 @@ for the manifest and command interfaces.
 
 In `src/Lib.antt`, find the call to `plus_zero n` inside the last line
 (`ap suc (plus_zero n)`). Hover on the called name `plus_zero`: the
-server shows its type, `(n : Nat) → plus n zero ≡ n`. Use the editor's
-**Go to Definition** action on the same name to jump to the
-`plus_zero : ...` signature above it. Use the call, not the name at the
-start of the clause, to see the jump.
+server shows `plus_zero : (n : Nat) → plus n zero ≡ n`, then its type at
+this use, `Nat → plus n 0 ≡ n`. Use the editor's **Go to Definition**
+action on the same name to jump to the `plus_zero : ...` signature above
+it. Use the call, not the name at the start of the clause, to see the
+jump.
