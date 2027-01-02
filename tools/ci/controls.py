@@ -260,7 +260,8 @@ CONTROLS = [
     # A draft is held to the heavy stage as well.
     (CI + "plan.py", "if not (draft and j in HEAVY)]", "if not (False and j in HEAVY)]",
      "test_plan", ("test_a_draft_does_not_require_the_heavy_stage", "test_a_draft_does_not_require_them",
-                   "test_a_change_to_a_stack_crate_requires_it_to_be_built_with_rattle")),
+                   "test_a_change_to_a_stack_crate_requires_it_to_be_built_with_rattle",
+                   "test_a_change_to_mathlib_or_to_what_it_reads_requires_its_proofs_to_be_checked")),
     # The merge queue stops requiring the landing gate.
     (CI + "plan.py", '            jobs += ["landing", "macos"]', '            jobs += ["macos"]',
      "test_plan", "test_the_merge_queue_adds_the_landing_gate_and_drops_the_pull_request_tests"),
@@ -3112,6 +3113,9 @@ CONTROLS += [
     # A formatter that does not build, or fails, is dropped from the problems.
     (CI + "stack_rattle.py", '[f"rattle_format: {why}"] if why else []', '[]', "test_stack_rattle",
      ("test_a_formatter_that_does_not_build_or_fails_its_tests_is_red", "test_tests_of_the_formatter_that_are_skipped_are_red")),
+    # The proofs of mathlib are checked by no job again.
+    (CI + "plan.py", '        jobs += ["antt-mathlib"]', '        jobs += []', "test_plan", "test_a_change_to_mathlib_or_to_what_it_reads_requires_its_proofs_to_be_checked"),
+    (".github/workflows/ci.yml", 'run.sh library - "$RUNNER_TEMP/mathlib"', 'run.sh library - "$RUNNER_TEMP/mathlib" || true', "test_plan", "test_a_change_to_mathlib_or_to_what_it_reads_requires_its_proofs_to_be_checked"),
 ]
 
 FOLDERS = (".github/scripts", "tools/packages", "rattle/bazel", "tools/proofs", "stack/deploy/live", "tools/release", "tools/partners", "tools/contracts", "rattle/bootstrap/release",

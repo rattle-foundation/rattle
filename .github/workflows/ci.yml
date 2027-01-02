@@ -505,6 +505,32 @@ jobs:
           # shellcheck disable=SC2086 # CRATES is split into words on purpose
           python3 -B tools/ci/stack_rattle.py "$package" "$RUNNER_TEMP/base" $CRATES
 
+  # antt/mathlib is a library of proofs of its own, which `antt check lib` does not reach: its own tool checks all of it,
+  # and mlkem, p256 and x25519 on top. It needs about 12 GiB of memory, 9 GB of disk and 25 minutes.
+  antt-mathlib:
+    name: antt, the proofs of mathlib
+    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, stage1-rust, antt-fast, stack-tests, ci-controls]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.plan).antt.mathlib && !fromJSON(needs.plan.outputs.plan).draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: "true"
+          rust-key: antt-release
+      - name: Build
+        working-directory: antt
+        run: cargo build --locked --release -p antt -p antt-core
+      - name: Check mathlib, its examples, mlkem, p256 and x25519
+        env:
+          JOBS: "4"
+        run: bash antt/mathlib/tools/run.sh library - "$RUNNER_TEMP/mathlib"
+
   x86-run:
     name: x86 runner, host tests
     needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, stage1-rust, antt-fast, stack-tests, ci-controls]
@@ -1085,7 +1111,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: ${{ always() }}
-    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, stack-controls, stack-rattle, x86-run, rattle-select, rattle-stamp, rattle-remote, rattle-compiler, rattle-libraries, rattle-tests, rattle-proofs, rattle-proofs-rest, lean, landing, macos]
+    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, antt-mathlib, stack-controls, stack-rattle, x86-run, rattle-select, rattle-stamp, rattle-remote, rattle-compiler, rattle-libraries, rattle-tests, rattle-proofs, rattle-proofs-rest, lean, landing, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -143,6 +143,11 @@ def bazel_package(path, root=ROOT):
         d = d.parent
     return None
 
+# The AnTT library mathlib and everything its files are read from (antt/lib and the shelves of antt/third_party that its
+# links lead to, and the specs that x25519/rfc7748/src links to): the job `antt-mathlib`, some 25 minutes. A change to the
+# checker alone does not run it.
+MATHLIB = re.compile(r"^(antt/(mathlib|lib|third_party)/(?!.*\.md$)|stack/crypto/x25519/specs/)")
+
 # What the crates of stack/ are built and run with under Rattle, besides themselves: a change here runs all of them in the
 # job `stack-rattle`, also when no crate changed (so that no stack job of rustc runs).
 RATTLE_TOOLS = re.compile(r"^(stack/cargo-rattle/cargo-rattle|rattle/tools/format/(?!.*\.md$).*|rattle/bootstrap/steps\.sh)$")
@@ -172,6 +177,7 @@ class Plan:
         self.antt_any = False
         self.stack_files = []
         self.rattle_tools = False
+        self.mathlib = False
         self.bazel_pkgs = set()
         self.bazel_all = False
         self.compiler_inputs = False
@@ -206,6 +212,8 @@ class Plan:
         if path.startswith("tools/"):
             self.scripts = True
             return self.note(path, "scripts")
+        if MATHLIB.match(path):
+            self.mathlib = True
         if path.startswith("antt/"):
             return self.add_antt(path)
         if RATTLE_TOOLS.match(path):
@@ -342,7 +350,8 @@ class Plan:
         slow = [c for c in crates if c not in fast]
         run = bool(crates) or self.antt_any or self.antt_lib or bool(self.full)
         return {"run": run, "all": bool(self.antt_all or self.full), "crates": crates, "fast": sorted(fast), "slow": sorted(slow),
-                "lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.win_antt or self.full), "seconds": round(sum(sec(c) for c in crates))}
+                "lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.win_antt or self.full),
+                "mathlib": bool(self.mathlib or self.full), "seconds": round(sum(sec(c) for c in crates))}
 
     def stack(self, everything):
         """Which stack crates to test, whether controls run, on how many parts."""
@@ -390,7 +399,7 @@ ALWAYS = ["plan", "stage1-repo", "stage1-workflows", "stage1-scripts"]
 
 
 # Needed only once a pull request is ready for review: a draft cannot be merged anyway.
-HEAVY = {"antt-shards", "antt-proofs", "stack-controls", "stack-rattle", "x86-run", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs", "lean"}
+HEAVY = {"antt-shards", "antt-proofs", "antt-mathlib", "stack-controls", "stack-rattle", "x86-run", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs", "lean"}
 
 
 def required_jobs(plan, event, draft=False):
@@ -405,6 +414,8 @@ def required_jobs(plan, event, draft=False):
         jobs += ["antt-shards"]
     if a["lib"]:
         jobs += ["antt-proofs"]
+    if a["mathlib"]:
+        jobs += ["antt-mathlib"]
     if s["run"]:
         jobs += ["stack-tests"]
     if s["controls"]:

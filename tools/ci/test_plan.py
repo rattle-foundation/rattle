@@ -376,9 +376,9 @@ class Workflow(unittest.TestCase):
 
     def test_every_required_job_is_a_job_of_the_workflow(self):
         bazel = {"run": True, "enabled": True, "compiler": True}
-        every = P.required_jobs({"antt": {"run": True, "fast": ["a"], "slow": ["b"], "lib": True}, "bazel": bazel, "lean": ["x86-model"],
+        every = P.required_jobs({"antt": {"run": True, "fast": ["a"], "slow": ["b"], "lib": True, "mathlib": True}, "bazel": bazel, "lean": ["x86-model"],
                                  "stack": {"run": True, "controls": True, "rattle": True}, "x86run": True, "ci": True}, "pull_request")
-        every += P.required_jobs({"antt": {"run": True, "fast": [], "slow": [], "lib": True}, "bazel": bazel, "lean": [],
+        every += P.required_jobs({"antt": {"run": True, "fast": [], "slow": [], "lib": True, "mathlib": True}, "bazel": bazel, "lean": [],
                                   "stack": {"run": True, "controls": True, "rattle": True}, "x86run": True, "ci": True}, "merge_group")
         for job in set(every) | set(P.ALWAYS):
             self.assertIn(job, self.jobs)
@@ -771,6 +771,17 @@ class Rattle(unittest.TestCase):
             self.assertIn("antt-proofs", plan([f])["required"], f)
         for f in ("win-model/win-user/lean/WinUser.lean", "win-model/win-user/antt/README.md"):
             self.assertNotIn("antt-proofs", plan([f])["required"], f)
+
+    def test_a_change_to_mathlib_or_to_what_it_reads_requires_its_proofs_to_be_checked(self):
+        for path in ("antt/mathlib/coded/Choice.antt", "antt/lib/src/Nat.antt", "antt/third_party/lean4/lib/src/Nat.antt",
+                     "stack/crypto/x25519/specs/Lib.antt"):
+            self.assertIn("antt-mathlib", plan([path])["required"], path)
+            self.assertNotIn("antt-mathlib", plan([path], draft=True)["required"], path)
+        for path in ("antt/mathlib/README.md", "stack/log/src/lib.rs"):
+            self.assertNotIn("antt-mathlib", plan([path])["required"], path)
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = re.search(r"^  antt-mathlib:\n(?:(?:    .*)?\n)+", text, re.M)[0]
+        self.assertIn('run: bash antt/mathlib/tools/run.sh library - "$RUNNER_TEMP/mathlib"\n', job)
 
     def test_a_change_to_a_stack_crate_requires_it_to_be_built_with_rattle(self):
         self.assertIn("stack-rattle", plan(["stack/log/src/lib.rs"], pinned=True)["required"])
