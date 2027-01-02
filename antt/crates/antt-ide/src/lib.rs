@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Rattle Foundation contributors, 2027.
 
 //! What a front end tells the language server about one analyzed file — `docs/tooling.md`, "One
 //! server, two front doors". The server (`antt-lsp`) speaks LSP; the front ends (`antt-text`
@@ -446,6 +447,14 @@ pub trait FrontEnd {
     fn handles(&self, path: &str, text: &str) -> bool;
     /// Analyze `text` (the editor's current contents of `path`, saved or not).
     fn analyze(&self, path: &str, text: &str) -> Box<dyn Analysis>;
+    /// Source files to search beside this one. A front end with no project sees the current text only.
+    fn reference_files(&self, _path: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// Use the front end's usual size bounds when loading unopened source files.
+    fn reference_source(&self, path: &str) -> std::io::Result<String> {
+        std::fs::read_to_string(path)
+    }
     /// [`Self::analyze`], but hovers and definitions may be missing away from byte `at` ([`Analysis::answers_at`]). With `asked`, they are all there at `at`.
     fn analyze_near(&self, path: &str, text: &str, _at: u32, _asked: bool) -> Box<dyn Analysis> {
         self.analyze(path, text)

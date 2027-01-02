@@ -232,6 +232,7 @@ impl<'f> Server<'f> {
             "textDocument/hover" => self.hover(&params),
             "textDocument/completion" => self.completion(&params),
             "textDocument/definition" => self.definition(&params),
+            "textDocument/references" => self.references(&params),
             "textDocument/formatting" => self.formatting(&params),
             _ => Err((METHOD_NOT_FOUND, format!("no such method: {method}"))),
         };
@@ -300,6 +301,7 @@ impl<'f> Server<'f> {
                 "hoverProvider": true,
                 "completionProvider": {"triggerCharacters": ["."]},
                 "definitionProvider": true,
+                "referencesProvider": true,
                 "documentFormattingProvider": true,
                 "semanticTokensProvider": {
                     "legend": {"tokenTypes": legend, "tokenModifiers": []},
@@ -606,6 +608,57 @@ impl<'f> Server<'f> {
             "contents": {"kind": kind, "value": value},
             "range": idx.range_json(h.span.start as usize, h.span.end as usize),
         }))
+    }
+
+    fn references(&self, params: &Value) -> Result<Value, RpcError> {
+        let Some((doc, _)) = self.doc_or_none(params)? else {
+            return Ok(Value::Null);
+        };
+        let Some(at) = Self::offset(doc, params)? else {
+            return Ok(Value::Null);
+        };
+        let include = params["context"]["includeDeclaration"].as_bool().ok_or((
+            INVALID_PARAMS,
+            "missing context.includeDeclaration".to_owned(),
+        ))?;
+        let uri = params["textDocument"]["uri"]
+            .as_str()
+            .expect("checked by doc_or_none");
+        let path = uri_to_path(uri);
+        let text = doc.index.text();
+        let Some(front) = self.front_ends.iter().find(|f| f.handles(&path, text)) else {
+            return Ok(Value::Null);
+        };
+        // A document URI is the client's key, not a unique spelling of its file.
+        // Decode each open URI once, and use the same lookup for the text and the reply.
+        let mut opened = HashMap::new();
+        for (key, document) in &self.docs {
+            let file = crate::references::absolute(&uri_to_path(key));
+            if opened.insert(file, (key.as_str(), document)).is_some() {
+                return Err((REQUEST_FAILED, "multiple open URIs for one file".to_owned()));
+            }
+        }
+        let by_path = |file: &str| opened.get(&crate::references::absolute(file)).copied();
+        let mut locations = Vec::new();
+        crate::references::visit(
+            *front, &path, text, at, include,
+            |file| by_path(file).map(|(_, d)| d.index.text()),
+            |file, source, spans| {
+                let (encoded, positions);
+                let (file_uri, idx) = match by_path(file) {
+                    Some((key, document)) => (key, &document.index),
+                    None => {
+                        encoded = path_to_uri(file);
+                        positions = LineIndex::new(source);
+                        (encoded.as_str(), &positions)
+                    }
+                };
+                for span in spans {
+                    locations.push(json!({"uri": file_uri, "range": idx.range_json(span.start as usize, span.end as usize)}));
+                }
+            },
+        ).map_err(|why| (REQUEST_FAILED, why))?;
+        Ok(Value::Array(locations))
     }
 
     fn definition(&mut self, params: &Value) -> Result<Value, RpcError> {

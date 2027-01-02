@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Rattle Foundation contributors, 2027.
 
 //! The surface language as a language-server front end (`antt_ide::FrontEnd`; `docs/tooling.md`,
 //! "One server, two front doors"). Coloring and navigation come from what the session knows
@@ -369,6 +370,34 @@ impl FrontEnd for Surface {
     fn handles(&self, path: &str, text: &str) -> bool {
         let _ = text;
         is_surface(path)
+    }
+    fn reference_source(&self, path: &str) -> std::io::Result<String> {
+        crate::input::text(path)
+    }
+    fn reference_files(&self, path: &str) -> Result<Vec<String>, String> {
+        if self.resolver.is_some() {
+            return Ok(Vec::new());
+        }
+        let path = std::path::Path::new(path);
+        let Some(project) = crate::project::Project::locate(path)? else {
+            return Ok(Vec::new());
+        };
+        let Some(root) = project
+            .library_holding(path)
+            .and_then(|i| project.libraries[i].src())
+        else {
+            return Ok(Vec::new());
+        };
+        session::module_files(root)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|p| p.to_str().is_some_and(is_surface))
+            .map(|p| {
+                p.into_os_string()
+                    .into_string()
+                    .map_err(|_| "non-UTF-8 module path".to_owned())
+            })
+            .collect()
     }
     fn analyze(&self, path: &str, text: &str) -> Box<dyn Analysis> {
         Box::new(self.analysis(path, text))

@@ -155,7 +155,7 @@ fn usage_text(registry: NativeRegistry) -> String {
         "usage: antt check [--timings] [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [-j N] [--allow-holes] [--goals] [--no-advice] [--allow-axioms NAME,…] [--interfaces] [--recheck-links DIR] [--no-cache] [--allow-native-ext EXT,…] FILE|DIR | antt print [--standalone] [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [-j N] [--interfaces] [--recheck-links DIR] [--no-cache] [--allow-native-ext EXT,…] FILE [NAME] | antt print FILE.oantt | antt print --json [-j N] FILE.oantt…|FILE.iantt…|DIR… | antt print FILE.decls.oantt\n       \
          antt nf [--shared] [--whole] [--proofs] [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [-j N] [--interfaces] [--recheck-links DIR] [--no-cache] [--allow-native-ext EXT,…] FILE NAME | antt type [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [-j N] [--interfaces] [--recheck-links DIR] [--no-cache] [--allow-native-ext EXT,…] FILE NAME\n       \
          antt reads [--argument N] [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [-j N] [--interfaces] [--recheck-links DIR] [--no-cache] [--allow-native-ext EXT,…] FILE NAME\n       \
-         antt fmt [--check | --stdout] [--turn-imports] FILE… | antt lsp [--stdio] | antt info [--json] [--no-cache] [--step-limit N] [--allow-native-ext EXT,…] FILE[:LINE:COL[-LINE:COL]] | antt tokens [--no-cache] [--step-limit N] [--type-limit BYTES] [--allow-native-ext EXT,…] FILE | antt report [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [--allow-holes] [--goals] [--no-advice] [--allow-axioms NAME,…] [--interfaces] [--recheck-links DIR] [--no-cache] [--allow-native-ext EXT,…] FILE.antt | antt report [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [-j N] [--declared] [--allow-holes] [--goals] [--allow-axioms NAME,…] [--interfaces] [--recheck-links DIR] [--no-cache] [--allow-native-ext EXT,…] DIR\n       \
+         antt fmt [--check | --stdout] [--turn-imports] FILE… | antt lsp [--stdio] | antt info [--json] [--references] [--no-cache] [--step-limit N] [--allow-native-ext EXT,…] FILE[:LINE:COL[-LINE:COL]] | antt tokens [--no-cache] [--step-limit N] [--type-limit BYTES] [--allow-native-ext EXT,…] FILE | antt report [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [--allow-holes] [--goals] [--no-advice] [--allow-axioms NAME,…] [--interfaces] [--recheck-links DIR] [--no-cache] [--allow-native-ext EXT,…] FILE.antt | antt report [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [-j N] [--declared] [--allow-holes] [--goals] [--allow-axioms NAME,…] [--interfaces] [--recheck-links DIR] [--no-cache] [--allow-native-ext EXT,…] DIR\n       \
          antt interface [--step-limit N] [--memory-limit SIZE] [--arena-nodes N] [-j N] [--allow-axioms NAME,…] [--allow-native-ext EXT,…] DIR FILE | antt init --project-notes [DIR]\n       \
          antt help [COMMAND] | antt COMMAND --help | antt --version\n\
          Except for lsp, a command's flags may stand anywhere among its arguments, each at most once.\n\
@@ -258,7 +258,7 @@ const COMMANDS: [(&str, &str); 12] = [
 ];
 
 /// What each flag does, in a line, for a command's own help ([`help_for`]). The usage text has the defaults, and more on some of them.
-const FLAGS: [(&str, &str); 27] = [
+const FLAGS: [(&str, &str); 28] = [
     (
         "--interfaces",
         "takes the project's interfaces on trust: interfaces that are not of one build can prove ⊥ together",
@@ -356,6 +356,10 @@ const FLAGS: [(&str, &str); 27] = [
         "writes at the repository's root each of the project notes (TODO.yaml, MISTAKES.yaml and the rest) that is missing there",
     ),
     ("--json", "the answer as JSON, for a program"),
+    (
+        "--references",
+        "with info --json FILE:LINE:COL, list the uses and declaration of one resolved name",
+    ),
     (
         "--type-limit",
         "the most bytes of one hover type that is given (4096 or more); it shapes the size of the answer and nothing else",
@@ -5069,6 +5073,7 @@ impl LibrarySums {
 fn info(
     spec: &str,
     json: bool,
+    references: bool,
     no_cache: bool,
     step_limit: Option<u64>,
     (natives, kernel): (NativeSet, Option<kernel::Given>),
@@ -5084,6 +5089,9 @@ fn info(
         ExitCode::from(2)
     };
     let stretch = a_stretch(spec);
+    if references && (!json || stretch.is_some()) {
+        return malformed();
+    }
     // (a colon in a folder name before `/`, or of a drive letter as in `C:\dir\f.antt`, is part of the file)
     let from = stretch.map_or(spec, |(from, _)| from);
     let prefix_len = from.rfind('/').map_or_else(|| drive_len(from), |i| i + 1);
@@ -5095,7 +5103,7 @@ fn info(
             _ => return malformed(),
         },
         // (no colon: a file)
-        (Some(f), None, None) if stretch.is_none() => {
+        (Some(f), None, None) if stretch.is_none() && !references => {
             return info_of_file(
                 &format!("{prefix}{f}"),
                 json,
@@ -5152,6 +5160,36 @@ fn info(
         let held = kept_till_exit(std::rc::Rc::new(antt_elab::session::Held::new(false)));
         let mut surface = (info_surface(stack, no_cache, step_limit, natives).with_kernel(kernel))
             .holding(std::rc::Rc::clone(&held));
+        if references {
+            let fronts = front_ends(&core, &surface);
+            let Some(front) = fronts.iter().find(|f| f.handles(&file, &src)) else {
+                say(format_args!("antt: no front end for {file}"));
+                return ExitCode::from(2);
+            };
+            let mut rows = Vec::new();
+            let result = antt_lsp::references::visit(
+                *front,
+                &file,
+                &src,
+                offset as u32,
+                true,
+                |_| None,
+                |path, text, spans| {
+                    let positions = line_cols(text);
+                    for span in spans {
+                        let (line, column) = positions(span.start as usize);
+                        let (_, end_column) = positions(span.end as usize);
+                        rows.push(serde_json::json!({"file":path, "line":line, "column":column, "end_column":end_column}));
+                    }
+                },
+            );
+            if let Err(why) = result {
+                say(format_args!("antt: {why}"));
+                return ExitCode::from(3);
+            }
+            out.line(format_args!("{}", serde_json::json!({"references": rows})));
+            return ExitCode::SUCCESS;
+        }
         let (start, end) = (offset as u32, until.unwrap_or(offset) as u32);
         surface.asked_at(Some(antt_ide::Span { start, end }));
         if let Some(until) = until {
@@ -6262,6 +6300,7 @@ struct Flags {
     no_cache: bool,
     timings: bool,
     json: bool,
+    references: bool,
     shared: bool,
     whole: bool,
     proofs: bool,
@@ -6331,6 +6370,7 @@ fn take_flags(
         no_cache: !is(&["interface"]) && take_flag(args, "--no-cache"),
         timings: is(&["check"]) && take_flag(args, "--timings"),
         json: is(&["info", "print"]) && take_flag(args, "--json"),
+        references: is(&["info"]) && take_flag(args, "--references"),
         shared: is(&["nf"]) && take_flag(args, "--shared"),
         whole: is(&["nf"]) && take_flag(args, "--whole"),
         proofs: is(&["nf"]) && take_flag(args, "--proofs"),
@@ -6514,6 +6554,7 @@ fn command(kernel: Option<kernel::Given>) -> ExitCode {
         no_cache,
         timings,
         json,
+        references,
         shared,
         whole,
         proofs,
@@ -6539,7 +6580,15 @@ fn command(kernel: Option<kernel::Given>) -> ExitCode {
     let axioms = AcceptedAxioms::TheProjectsAnd(axioms_named.clone());
     if cmd == "info" {
         return match rest.as_slice() {
-            [spec] => info(spec, json, no_cache, step_limit, (natives, kernel), out),
+            [spec] => info(
+                spec,
+                json,
+                references,
+                no_cache,
+                step_limit,
+                (natives, kernel),
+                out,
+            ),
             given => miscalled(&cmd, given),
         };
     }
