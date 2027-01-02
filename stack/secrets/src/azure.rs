@@ -17,7 +17,8 @@ pub const API_VERSION: &str = "7.4";
 /// Connection and authentication settings for Azure Key Vault.
 #[derive(Clone)]
 pub struct AzureConfig {
-    /// Vault endpoint URL (`"https://myvault.vault.azure.net"` or loopback `"http://127.0.0.1:8080"`).
+    /// The address of the vault, `"https://myvault.vault.azure.net/"` as Azure shows it or without the last `/`, or
+    /// loopback `"http://127.0.0.1:8080"`.
     pub endpoint: String,
     /// Microsoft Entra ID Bearer access token. Never printed in `Debug`.
     bearer_token: String,
@@ -60,7 +61,8 @@ impl AzureClient {
     /// Reads a secret via `GET /secrets/{name}/{version}?api-version=7.4`
     /// (or `/secrets/{name}?api-version=7.4` when `version` is `None`).
     pub fn get_secret(&self, name: &str, version: Option<&str>) -> Result<SecretValue, Error> {
-        validate_endpoint(&self.config.endpoint)?;
+        let endpoint = self.config.endpoint.strip_suffix('/').unwrap_or(&self.config.endpoint);
+        validate_endpoint(endpoint)?;
         validate_segment(name, "secret name")?;
         if let Some(v) = version {
             validate_segment(v, "secret version")?;
@@ -70,11 +72,11 @@ impl AzureClient {
         let url = match version {
             Some(v) => format!(
                 "{}/secrets/{}/{}?api-version={}",
-                self.config.endpoint, name, v, API_VERSION
+                endpoint, name, v, API_VERSION
             ),
             None => format!(
                 "{}/secrets/{}?api-version={}",
-                self.config.endpoint, name, API_VERSION
+                endpoint, name, API_VERSION
             ),
         };
         let auth = format!("Bearer {}", self.config.bearer_token);
