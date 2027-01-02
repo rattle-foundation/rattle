@@ -13,7 +13,7 @@
 //!
 //! The properties it keeps, tested in `tests.rs`: secret values, bearer
 //! tokens, AWS secret keys and STS session tokens never appear in `Debug`
-//! output or in errors; empty names, control characters, quotes, path
+//! output or in errors (`DetailedError::name` is the server's own word); empty names, control characters, quotes, path
 //! traversal segments (`..`) and non-loopback `http://` endpoints are refused
 //! before any network request is sent; payloads and names are size-bounded;
 //! all three cloud wire protocols and SigV4 signatures are verified against
@@ -28,7 +28,7 @@ pub mod secret;
 
 pub use aws::{AwsClient, AwsConfig};
 pub use azure::{AzureClient, AzureConfig};
-pub use error::Error;
+pub use error::{DetailedError, Error};
 pub use gcp::{GcpClient, GcpConfig};
 pub use secret::{SecretValue, MAX_ENDPOINT, MAX_NAME, MAX_SECRET_SIZE};
 
@@ -36,7 +36,7 @@ use client::request::Request;
 use client::{Options, Response};
 
 /// Sends an HTTP request and checks for a 2xx status.
-pub(crate) fn send_request(request: &Request, options: &Options) -> Result<Response, Error> {
+pub(crate) fn send_request(request: &Request, options: &Options) -> Result<Response, DetailedError> {
     let response = client::send(request, options).map_err(|e| {
         Error::Client(match e {
             client::Error::BadUrl(_) => "the URL is not valid",
@@ -53,7 +53,7 @@ pub(crate) fn send_request(request: &Request, options: &Options) -> Result<Respo
     if (200..300).contains(&response.status) {
         Ok(response)
     } else {
-        Err(Error::Http(response.status))
+        Err(DetailedError::refused(&response))
     }
 }
 

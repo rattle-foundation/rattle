@@ -4,7 +4,7 @@
 //! (`GET /secrets/{name}/{version}?api-version=7.4` or without version)
 //! with Bearer authentication.
 
-use crate::error::Error;
+use crate::error::{DetailedError, Error};
 use crate::secret::{validate_endpoint, validate_segment, validate_token, SecretValue};
 use crate::send_request;
 use client::request::Request;
@@ -60,6 +60,12 @@ impl AzureClient {
     /// Reads a secret via `GET /secrets/{name}/{version}?api-version=7.4`
     /// (or `/secrets/{name}?api-version=7.4` when `version` is `None`).
     pub fn get_secret(&self, name: &str, version: Option<&str>) -> Result<SecretValue, Error> {
+        self.get_secret_detailed(name, version).map_err(DetailedError::into_error)
+    }
+
+    /// Like `get_secret`, and an error has the name that the service gave it
+    /// too: see `DetailedError::name`.
+    pub fn get_secret_detailed(&self, name: &str, version: Option<&str>) -> Result<SecretValue, DetailedError> {
         validate_endpoint(&self.config.endpoint)?;
         validate_segment(name, "secret name")?;
         if let Some(v) = version {
@@ -91,6 +97,6 @@ impl AzureClient {
             .get("value")
             .and_then(|v| v.as_str())
             .ok_or(Error::Json("missing value string"))?;
-        SecretValue::from_string(value.to_string())
+        Ok(SecretValue::from_string(value.to_string())?)
     }
 }

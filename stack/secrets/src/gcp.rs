@@ -6,11 +6,11 @@
 //! `payload.dataCrc32c`.
 
 use crate::base64;
-use crate::error::Error;
+use crate::error::{DetailedError, Error};
 use crate::secret::{validate_endpoint, validate_segment, validate_token, SecretValue};
 use crate::send_request;
 use client::request::Request;
-use client::Options;
+use client::{Options, Response};
 use std::fmt;
 use std::sync::Arc;
 
@@ -95,6 +95,12 @@ impl GcpClient {
     /// Reads a secret version via
     /// `GET /v1/projects/{project}/secrets/{name}/versions/{version}:access`.
     pub fn access_secret_version(&self, name: &str, version: &str) -> Result<SecretValue, Error> {
+        self.access_secret_version_detailed(name, version).map_err(DetailedError::into_error)
+    }
+
+    /// Like `access_secret_version`, and an error has the name that the service gave it
+    /// too: see `DetailedError::name`.
+    pub fn access_secret_version_detailed(&self, name: &str, version: &str) -> Result<SecretValue, DetailedError> {
         validate_endpoint(&self.config.endpoint)?;
         validate_segment(&self.config.project, "project")?;
         validate_segment(name, "secret name")?;
@@ -110,24 +116,28 @@ impl GcpClient {
             .header("Authorization", &auth)
             .map_err(|_| Error::BadInput("invalid Authorization header"))?;
 
-        let response = send_request(&request, &self.options)?;
-        let text = std::str::from_utf8(&response.body)
-            .map_err(|_| Error::Json("response body is not valid UTF-8"))?;
-        let doc = json::decode(text).map_err(|_| Error::Json("malformed JSON response"))?;
-        let encoded = doc
-            .get("payload")
-            .and_then(|p| p.get("data"))
-            .and_then(|d| d.as_str())
-            .ok_or(Error::Json("missing payload.data string"))?;
-        let decoded = base64::decode(encoded)?;
-        // An `int64`, which JSON spells as a string. The service keeps one for every version that it was given.
-        if let Some(sum) = doc.get("payload").and_then(|p| p.get("dataCrc32c")) {
-            if sum.as_str().and_then(|s| s.parse::<u32>().ok()) != Some(crc32c(&decoded)) {
-                return Err(Error::Checksum);
-            }
-        }
-        SecretValue::new(decoded)
+        Ok(secret_in(&send_request(&request, &self.options)?)?)
     }
+}
+
+/// The secret in an answer to `access`, which has to match the checksum if one came with it.
+fn secret_in(response: &Response) -> Result<SecretValue, Error> {
+    let text = std::str::from_utf8(&response.body)
+        .map_err(|_| Error::Json("response body is not valid UTF-8"))?;
+    let doc = json::decode(text).map_err(|_| Error::Json("malformed JSON response"))?;
+    let encoded = doc
+        .get("payload")
+        .and_then(|p| p.get("data"))
+        .and_then(|d| d.as_str())
+        .ok_or(Error::Json("missing payload.data string"))?;
+    let decoded = base64::decode(encoded)?;
+    // An `int64`, which JSON spells as a string. The service keeps one for every version that it was given.
+    if let Some(sum) = doc.get("payload").and_then(|p| p.get("dataCrc32c")) {
+        if sum.as_str().and_then(|s| s.parse::<u32>().ok()) != Some(crc32c(&decoded)) {
+            return Err(Error::Checksum);
+        }
+    }
+    SecretValue::new(decoded)
 }
 
 /// The CRC32C (Castagnoli) of `data`. It finds damage, not an attacker: against those there is TLS.

@@ -6,7 +6,7 @@
 //! `object_store::sigv4::sign`.
 
 use crate::base64;
-use crate::error::Error;
+use crate::error::{DetailedError, Error};
 use crate::secret::{
     validate_endpoint, validate_secret_id, validate_segment, validate_token, SecretValue,
 };
@@ -76,6 +76,17 @@ impl AwsClient {
         version_id: Option<&str>,
         date: &Date,
     ) -> Result<SecretValue, Error> {
+        self.get_secret_value_detailed(secret_id, version_id, date).map_err(DetailedError::into_error)
+    }
+
+    /// Like `get_secret_value`, and an error has the name that the service gave it
+    /// too: see `DetailedError::name`.
+    pub fn get_secret_value_detailed(
+        &self,
+        secret_id: &str,
+        version_id: Option<&str>,
+        date: &Date,
+    ) -> Result<SecretValue, DetailedError> {
         validate_endpoint(&self.config.endpoint)?;
         validate_segment(&self.config.region, "region")?;
         validate_secret_id(secret_id, "secret_id")?;
@@ -83,7 +94,7 @@ impl AwsClient {
             validate_segment(vid, "version_id")?;
         }
         if !date.is_valid() {
-            return Err(Error::BadDate("not a valid date and time"));
+            return Err(Error::BadDate("not a valid date and time").into());
         }
         if let Some(token) = &self.config.credentials.session_token {
             validate_token(token)?;
@@ -143,12 +154,12 @@ impl AwsClient {
         let doc = json::decode(text).map_err(|_| Error::Json("malformed JSON response"))?;
 
         if let Some(secret_string) = doc.get("SecretString").and_then(|v| v.as_str()) {
-            return SecretValue::from_string(secret_string.to_string());
+            return Ok(SecretValue::from_string(secret_string.to_string())?);
         }
         if let Some(secret_binary) = doc.get("SecretBinary").and_then(|v| v.as_str()) {
             let decoded = base64::decode(secret_binary)?;
-            return SecretValue::new(decoded);
+            return Ok(SecretValue::new(decoded)?);
         }
-        Err(Error::Json("missing SecretString or SecretBinary"))
+        Err(Error::Json("missing SecretString or SecretBinary").into())
     }
 }

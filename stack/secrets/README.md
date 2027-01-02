@@ -19,7 +19,7 @@ This is plain Rust, **tested and not proved**, and it has had **no outside revie
 | Module | What it owns |
 |---|---|
 | `secret` | `SecretValue` (whose `Debug` always prints `"[redacted]"`), size limits (`MAX_NAME`, `MAX_ENDPOINT`, `MAX_SECRET_SIZE`) and strict input/endpoint validation (`https://` or loopback-only `http://`). |
-| `error` | `Error`: input validation, date, size limit, HTTP status, transport, JSON and Base64 errors without leaking secret values. |
+| `error` | `Error`: input validation, date, size limit, HTTP status, transport, JSON and Base64 errors without leaking secret values. `DetailedError`, from the functions whose names end in `_detailed`, is that and the name that the service gives a refusal, such as `AccessDeniedException`, but not its message. |
 | `base64` | Pure standard Base64 (RFC 4648) encoder and decoder. |
 | `gcp` | `GcpClient` (`access_secret_version`: `GET /v1/projects/{project}/secrets/{name}/versions/{version}:access` with Bearer auth, Base64-decodes `payload.data` and refuses it if `payload.dataCrc32c` does not match). |
 | `aws` | `AwsClient` (`get_secret_value`: `POST /` with `X-Amz-Target: secretsmanager.GetSecretValue`, `Content-Type: application/x-amz-json-1.1`, signed via `object_store::sigv4::sign`, with optional `X-Amz-Security-Token` for STS/OIDC temporary credentials). |
@@ -29,7 +29,7 @@ This is plain Rust, **tested and not proved**, and it has had **no outside revie
 
 Tested in `src/tests.rs` over loopback sockets against fake servers:
 
-- secret values, bearer tokens, AWS secret keys and STS session tokens never appear in `Debug` output or in errors;
+- secret values, bearer tokens, AWS secret keys and STS session tokens never appear in `Debug` output or in errors (the name in a `DetailedError` is the server's own word);
 - empty names, control characters, quotes, `.` / `..` traversal segments and non-loopback `http://` endpoints are refused before any network request is sent;
 - `https://` endpoints pass `client::Options.tls` roots through to `client` and initiate a TLS handshake without sending tokens in the clear;
 - names, endpoints and secret payloads are size-bounded;

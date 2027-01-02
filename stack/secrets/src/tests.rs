@@ -6,7 +6,7 @@
 use crate::aws::{AwsClient, AwsConfig};
 use crate::azure::{AzureClient, AzureConfig};
 use crate::base64;
-use crate::error::Error;
+use crate::error::{DetailedError, Error};
 use crate::gcp::{GcpClient, GcpConfig};
 use crate::secret::{validate_endpoint, SecretValue, MAX_NAME, MAX_SECRET_SIZE};
 use client::{Options, Roots};
@@ -340,6 +340,92 @@ fn gcp_http_error_returns_status() {
         "not-a-secret-gcp-bearer",
     ));
     assert_eq!(client.access_secret_version("missing", "1"), Err(Error::Http(404)));
+}
+
+#[test]
+fn each_client_gives_the_name_of_a_refusal_beside_the_same_error() {
+    let at = |body: &str| format!("http://{}", fake_server(http_json("503 Service Unavailable", body)).0);
+    let aws = r#"{"__type":"InternalServiceError","Message":"SENT"}"#;
+    let google = r#"{"error":{"code":503,"message":"SENT","status":"UNAVAILABLE"}}"#;
+    let azure = r#"{"error":{"code":"ServiceUnavailable","message":"SENT"}}"#;
+    let aws_at = |url: &str| AwsClient::new(AwsConfig::new(url, "eu-north-1", test_aws_credentials()));
+    let date = test_date();
+
+    let refused = aws_at(&at(aws)).get_secret_value_detailed("s", None, &date).unwrap_err();
+    assert_eq!((refused.error(), refused.name()), (&Error::Http(503), Some("InternalServiceError")));
+    assert_eq!(aws_at(&at(aws)).get_secret_value("s", None, &date), Err(Error::Http(503)));
+
+    let refused = GcpClient::new(GcpConfig::new(&at(google), "p", "t")).access_secret_version_detailed("s", "1").unwrap_err();
+    assert_eq!((refused.error(), refused.name()), (&Error::Http(503), Some("UNAVAILABLE")));
+    assert_eq!(GcpClient::new(GcpConfig::new(&at(google), "p", "t")).access_secret_version("s", "1"), Err(Error::Http(503)));
+
+    let refused = AzureClient::new(AzureConfig::new(&at(azure), "t")).get_secret_detailed("s", None).unwrap_err();
+    assert_eq!((refused.error(), refused.name()), (&Error::Http(503), Some("ServiceUnavailable")));
+    assert_eq!(AzureClient::new(AzureConfig::new(&at(azure), "t")).get_secret("s", None), Err(Error::Http(503)));
+
+    // An error that isn't a refusal has no name, and reads as before.
+    let early = AzureClient::new(AzureConfig::new("http://127.0.0.1:1", "t")).get_secret_detailed("", None).unwrap_err();
+    assert_eq!(early.name(), None);
+    assert_eq!(early.to_string(), early.error().to_string());
+}
+
+/// Code that builds with 0.1.0 has to build with each later 0.1.x (docs/promises.md): a `match` on `Error` without `_`,
+/// the three functions by their types, and an `into()` whose type only `Error` decides.
+#[test]
+fn code_for_0_1_0_still_builds() {
+    fn words(error: &Error) -> String {
+        match error {
+            Error::BadInput(why) | Error::BadDate(why) | Error::TooLarge(why) | Error::Client(why) | Error::Json(why) | Error::Base64(why) => why.to_string(),
+            Error::Http(status) => status.to_string(),
+            Error::Checksum => String::new(),
+        }
+    }
+    fn converted(client: &AzureClient) -> Result<SecretValue, Error> {
+        Ok(client.get_secret("", None).map_err(|error| error.into())?)
+    }
+    let _: fn(&AwsClient, &str, Option<&str>, &Date) -> Result<SecretValue, Error> = AwsClient::get_secret_value;
+    let _: fn(&GcpClient, &str, &str) -> Result<SecretValue, Error> = GcpClient::access_secret_version;
+    let _: fn(&AzureClient, &str, Option<&str>) -> Result<SecretValue, Error> = AzureClient::get_secret;
+    assert_eq!(words(&Error::Http(404)), "404");
+    assert!(converted(&AzureClient::new(AzureConfig::new("http://127.0.0.1:1", "t"))).is_err());
+}
+
+#[test]
+fn a_refusal_keeps_the_name_of_the_error_and_not_the_message() {
+    // The first three are what the services answered to a request with no valid key, on 2026-12-30, the messages cut.
+    for (status, body, name) in [
+        (400, r#"{"__type":"UnrecognizedClientException", "message":"The security token SENT"}"#, "UnrecognizedClientException"),
+        (401, r#"{"error":{"code":401,"message":"SENT","status":"UNAUTHENTICATED","details":[]}}"#, "UNAUTHENTICATED"),
+        (401, r#"{"error":{"code":"Unauthorized","message":"AKV10000: SENT"}}"#, "Unauthorized"),
+        (400, r#"{"__type":"com.amazonaws.x#AccessDeniedException","Message":"SENT"}"#, "AccessDeniedException"),
+        (400, r#"{"__type":"x.y#Not_Found.Here:http://internal.amazon.com/coral/x.y/#z"}"#, "Not_Found.Here"),
+        (400, "{\"__type\":\"Bad\\n\\u001b[1mName\"}", "Bad1mName"),
+        (403, r#"{"error":{"code":403,"message":"SENT"}}"#, ""),
+        (403, r#"{"error":{"status":"","code":"Forbidden","message":"SENT"}}"#, "Forbidden"),
+        (403, r#"{"error":{"status":"   ","code":"Forbidden","message":"SENT"}}"#, "Forbidden"),
+        (403, r#"{"error":{"status":"!!!","code":"Forbidden","message":"SENT"}}"#, "Forbidden"),
+        (403, r#"{"error":{"status":"a#:b","code":"Forbidden","message":"SENT"}}"#, "Forbidden"),
+        (403, r#"{"error":{"status":"   ","code":"!!!","message":"SENT"}}"#, ""),
+        (403, r#"{"error":{"status":"First","code":"Second","__type":"Third"}}"#, "First"),
+        (403, r#"{"error":{"code":"Second","__type":"Third"}}"#, "Second"),
+        (400, r#"{"__type":"a#b#Name"}"#, "Name"),
+        (403, r#"{"message":"SENT"}"#, ""),
+        (403, r#"{"status":403,"code":"Forbidden","message":"SENT"}"#, "Forbidden"),
+        (403, r#"{"__type":"N\u0430me"}"#, "Nme"),
+        (502, "<html>SENT</html>", ""),
+        (503, "", ""),
+    ] {
+        let response = client::Response { status, headers: Vec::new(), body: body.as_bytes().to_vec() };
+        let refused = DetailedError::refused(&response);
+        assert_eq!(refused.error(), &Error::Http(status), "{body}");
+        assert_eq!(refused.name(), if name.is_empty() { None } else { Some(name) }, "{body}");
+        let shown = if name.is_empty() { format!("server returned HTTP {status}") } else { format!("server returned HTTP {status} ({name})") };
+        assert_eq!(refused.to_string(), shown, "{body}");
+    }
+    // What is cut out doesn't count towards the limit.
+    let long = format!(r#"{{"__type":"{}{}"}}"#, "-".repeat(100), "x".repeat(1000));
+    let response = client::Response { status: 400, headers: Vec::new(), body: long.into_bytes() };
+    assert_eq!(DetailedError::refused(&response).name(), Some("x".repeat(64).as_str()));
 }
 
 /// One answer of Secret Manager to `access`, with the checksum as given.
