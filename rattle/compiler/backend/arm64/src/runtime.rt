@@ -1341,8 +1341,8 @@ fn cap_buffers(b: &mut CodeBuf, list: u32, count: u32) {
     b.bind(done);
 }
 
-/// Compares the type of the socket X0 with SOCK_STREAM, so that `Cond::Hi` holds for a socket that keeps datagrams
-/// apart, and not for a stream or for what is not a socket. X0 to X2 keep their values. FP and LR must be saved.
+/// Compares the type of the socket X0 with SOCK_STREAM, the least that a socket has, so that `Cond::Hs` holds for a
+/// socket and not for anything else. X0 to X2 keep their values. FP and LR must be saved.
 fn compare_socket_type(b: &mut CodeBuf) {
     // X0 to X2 at 0, the type at 24 and its size at 32.
     b.emit(sub_imm(SP, SP, 48));
@@ -1363,44 +1363,63 @@ fn compare_socket_type(b: &mut CodeBuf) {
     b.emit(add_imm(SP, SP, 48));
 }
 
-/// Darwin's read with no room takes a datagram and drops it, and Linux's answers 0 and leaves it. This branches to
-/// `nothing` for a datagram socket X0 whose list at X1, of X2 buffers, holds no bytes. It uses X9 to X11.
-fn leave_if_no_room(b: &mut CodeBuf, nothing: usize) {
+/// On Linux, `readv` and `writev` of no bytes ask only whether the descriptor is open, and open for this. On Darwin they
+/// refuse a list of no buffers, and with empty ones they take or send a datagram, or take the error that is pending.
+/// Where the list at X1, of X2 buffers, holds no bytes, X0 becomes Linux's answer for `slot` and this branches to
+/// `done`. It uses X9 to X11. FP and LR must be saved.
+fn answer_no_bytes(b: &mut CodeBuf, slot: u32, done: usize) {
     let look = b.new_label();
     let empty = b.new_label();
-    let read = b.new_label();
+    let refused = b.new_label();
+    let some = b.new_label();
     b.emit(cmp_imm(X2, MOST_BUFFERS));
-    b.b_cond(Cond::Hi, read); // Darwin refuses it.
+    b.b_cond(Cond::Hi, some); // Darwin refuses it.
     b.emit(mov_reg(X9, X1));
     b.emit(mov_reg(X10, X2));
     b.bind(look);
     b.cbz(X10, empty);
     b.emit(ldr_uoff(Width::B64, X11, X9, 1));
-    b.cbnz(X11, read);
+    b.cbnz(X11, some);
     b.emit(add_imm(X9, X9, 16));
     b.emit(sub_imm(X10, X10, 1));
     b.b(look);
     b.bind(empty);
-    compare_socket_type(b);
-    b.b_cond(Cond::Hi, nothing);
-    b.bind(read);
-}
-
-/// X0 becomes the answer for a list of no buffers on the descriptor X0: 0, or -9 (EBADF) if it isn't open, which
-/// is all that F_GETFD can say. FP and LR must be saved.
-fn answer_empty_list(b: &mut CodeBuf) {
-    let open = b.new_label();
-    let done = b.new_label();
-    b.emit(movz(X1, 1, 0)); // F_GETFD
+    b.emit(movz(X1, 3, 0)); // F_GETFL
     b.call_import(IMP_FCNTL);
     b.emit(sxt(Width::B32, X9, X0));
+    b.emit(movz(X0, 0, 0));
     b.emit(cmp_imm(X9, 0));
-    b.b_cond(Cond::Ge, open);
+    b.b_cond(Cond::Lt, refused);
+    b.emit(movz(X10, 3, 0)); // O_ACCMODE
+    b.emit(and_reg(X9, X9, X10));
+    b.emit(cmp_imm(X9, if slot == IMP_READV { 1 } else { 0 })); // O_WRONLY or O_RDONLY
+    b.b_cond(Cond::Ne, done);
+    b.bind(refused);
     b.emit(movn(X0, 8, 0)); // -9 (-EBADF)
     b.b(done);
-    b.bind(open);
+    b.bind(some);
+}
+
+/// Darwin refuses a list of no buffers, and Linux still looks at the descriptor and the offset. So where X2 is 0, the
+/// call at `slot` gets one empty buffer of our own, and this branches to `done` with Darwin's answer. Only EISDIR
+/// becomes 0: Darwin says it to a read of a folder also with no room, and Linux doesn't for a list of no buffers.
+/// FP and LR must be saved, and the caller takes SP from FP.
+#[partial]
+fn answer_no_buffers_at(b: &mut CodeBuf, slot: u32, done: usize) {
+    let some = b.new_label();
+    b.cbnz(X2, some);
+    b.emit(sub_imm(SP, SP, 16));
+    b.emit(stp_off(XZR, XZR, SP, 0));
+    b.emit(mov_sp(X1, SP));
+    b.emit(movz(X2, 1, 0));
+    b.emit(asr_imm(X3, X3, 63)); // Only its sign counts: Darwin looks at a file's limit even for no bytes.
+    b.call_import(slot);
+    check_posix_error(b);
+    b.emit(cmn_imm(X0, 21)); // -21 (-EISDIR)
+    b.b_cond(Cond::Ne, done);
     b.emit(movz(X0, 0, 0));
-    b.bind(done);
+    b.b(done);
+    b.bind(some);
 }
 
 /// Linux's current_exe reads this link. Darwin has no procfs, so ask the
@@ -1484,11 +1503,11 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(mov_sp(FP, SP));
             cap_count(&mut b, X2);
             if slot == IMP_READ {
-                // A read of no bytes from a datagram socket answers 0 without a call.
+                // Linux answers this for a socket. Darwin takes a datagram or the error that is pending.
                 let read = b.new_label();
                 b.cbnz(X2, read);
                 compare_socket_type(&mut b);
-                b.b_cond(Cond::Ls, read);
+                b.b_cond(Cond::Lo, read);
                 b.emit(movz(X0, 0, 0));
                 b.b(done);
                 b.bind(read);
@@ -1500,29 +1519,18 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(RET);
         }
         CallKind::Vectored(slot) => {
-            // A list of no buffers moves no bytes on Linux, which still says EBADF. Darwin refuses the list.
-            let empty = b.new_label();
             let done = b.new_label();
             b.emit(stp_pre(FP, LR, SP, -2));
             b.emit(mov_sp(FP, SP));
             b.emit(uxt(Width::B32, X2, X2));
-            b.cbz(X2, empty);
-            if slot == IMP_READV {
-                let nothing = b.new_label();
-                let read = b.new_label();
-                leave_if_no_room(&mut b, nothing);
-                b.b(read);
-                b.bind(nothing);
-                b.emit(movz(X0, 0, 0));
-                b.b(done);
-                b.bind(read);
+            if slot == IMP_READV || slot == IMP_WRITEV {
+                answer_no_bytes(&mut b, slot, done);
+            } else {
+                answer_no_buffers_at(&mut b, slot, done);
             }
             cap_buffers(&mut b, X1, X2);
             b.call_import(slot);
             check_posix_error(&mut b);
-            b.b(done);
-            b.bind(empty);
-            answer_empty_list(&mut b);
             b.bind(done);
             b.emit(mov_sp(SP, FP));
             b.emit(ldp_post(FP, LR, SP, 2));
@@ -2727,26 +2735,24 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             // With an offset of -1, Linux uses the file's own position. Darwin has none of the flags.
             let refused = b.new_label();
             let at_position = b.new_label();
-            let empty = b.new_label();
             let done = b.new_label();
             b.emit(stp_pre(FP, LR, SP, -2));
             b.emit(mov_sp(FP, SP));
             b.emit(uxt(Width::B32, X5, X5));
             b.cbnz(X5, refused);
             b.emit(uxt(Width::B32, X2, X2));
-            b.cbz(X2, empty);
-            cap_buffers(&mut b, X1, X2);
             b.emit(cmn_imm(X3, 1));
             b.b_cond(Cond::Eq, at_position);
+            answer_no_buffers_at(&mut b, positioned, done);
+            cap_buffers(&mut b, X1, X2);
             b.call_import(positioned);
             check_posix_error(&mut b);
             b.b(done);
             b.bind(at_position);
+            answer_no_bytes(&mut b, plain, done);
+            cap_buffers(&mut b, X1, X2);
             b.call_import(plain);
             check_posix_error(&mut b);
-            b.b(done);
-            b.bind(empty);
-            answer_empty_list(&mut b);
             b.b(done);
             b.bind(refused);
             b.emit(movn(X0, 94, 0)); // -95 (-EOPNOTSUPP)

@@ -1,11 +1,12 @@
 // Copyright 2026 Rattle Foundation contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! A `read` or `readv` with no room leaves a datagram where it is, and a list of no buffers on a descriptor that is
-//! not open says EBADF, both as on Linux.
+//! A `read` or `readv` with no room leaves a datagram where it is, a `writev` of no bytes sends none, and a list of no
+//! buffers still gives the descriptor's error, all as on Linux.
 
 #![dialect(Rust)]
 
+use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut};
 use std::os::fd::AsRawFd;
 use std::os::linux;
@@ -18,10 +19,16 @@ const CLOSED: u32 = 900;
 /// EBADF.
 const BAD_DESCRIPTOR: u16 = 9;
 
+/// ESPIPE.
+const NO_POSITION: u16 = 29;
+
 /// The offset that stands for the file's own position.
 const AT_POSITION: usize = usize::MAX;
 
 fn main() -> io::Result<()> {
+    let scratch = std::env::var("TEST_TMPDIR").unwrap();
+    std::env::set_current_dir(scratch.as_str())?;
+
     let (near, far) = UnixDatagram::pair()?;
     far.set_read_timeout(Some(Duration::from_secs(2)))?;
     let socket = far.as_raw_fd() as u32;
@@ -40,6 +47,29 @@ fn main() -> io::Result<()> {
     assert!(far.recv(&mut byte)? == 1);
     assert!(byte == *b"b");
 
+    // At the file's own position, `preadv2` is `readv`.
+    near.send(b"d")?;
+    assert!(matches!(io::read_vectored_with(socket, &mut list, AT_POSITION, 0), Ok(0)));
+    assert!(far.recv(&mut byte)? == 1);
+    assert!(byte == *b"d");
+
+    // No datagram is sent for a list of no bytes, so the next to arrive is the one sent after.
+    let sender = near.as_raw_fd() as u32;
+    let empty = [IoSlice::new(b""), IoSlice::new(b"")];
+    assert!(matches!(io::write_vectored(sender, &empty), Ok(0)));
+    assert!(matches!(io::write_vectored_with(sender, &empty, AT_POSITION, 0), Ok(0)));
+    near.send(b"e")?;
+    assert!(far.recv(&mut byte)? == 1);
+    assert!(byte == *b"e");
+
+    // A stream isn't asked either, nor is a folder: a TCP socket that isn't connected would have an error to give.
+    let stream = linux::socket(2, 1, 0) as u32;
+    assert!(linux::read(stream, &mut []) == 0);
+    assert!(matches!(io::read_vectored(stream, &mut list), Ok(0)));
+    assert!(matches!(io::write_vectored(stream, &empty), Ok(0)));
+    let folder = File::open("/")?;
+    assert!(matches!(io::read_vectored(folder.as_raw_fd() as u32, &mut list), Ok(0)));
+
     // With room, a datagram is taken as before.
     near.send(b"c")?;
     assert!(linux::read(socket, &mut byte) == 1);
@@ -49,6 +79,26 @@ fn main() -> io::Result<()> {
     let nothing: [IoSlice<'_>; 0] = [];
     assert!(matches!(io::read_vectored(socket, &mut none), Ok(0)));
     assert!(matches!(io::write_vectored(socket, &nothing), Ok(0)));
+
+    // Darwin says EISDIR to a read of a folder also with no room, which a list of no buffers doesn't on Linux.
+    let directory = folder.as_raw_fd() as u32;
+    assert!(matches!(io::read_vectored_at(directory, &mut none, 0), Ok(0)));
+    assert!(matches!(io::read_vectored_with(directory, &mut none, 0, 0), Ok(0)));
+
+    // Nor does a file's limit count, however far the offset is.
+    let file = File::create("target")?;
+    let target = file.as_raw_fd() as u32;
+    assert!(matches!(io::write_vectored_at(target, &nothing, usize::MAX >> 1), Ok(0)));
+    assert!(matches!(io::write_vectored_with(target, &nothing, usize::MAX >> 1, 0), Ok(0)));
+
+    // A socket has no position, and a file open for reading can't be written.
+    let answer = io::read_vectored_at(socket, &mut none, 0);
+    assert!(matches!(answer, Err(error) if error.0 == NO_POSITION));
+    let answer = io::write_vectored_at(socket, &nothing, 0);
+    assert!(matches!(answer, Err(error) if error.0 == NO_POSITION));
+    let file = File::open("/dev/null")?;
+    let answer = io::write_vectored(file.as_raw_fd() as u32, &nothing);
+    assert!(matches!(answer, Err(error) if error.0 == BAD_DESCRIPTOR));
 
     assert!(linux::read(CLOSED, &mut []) == -9);
     let answer = io::read_vectored(CLOSED, &mut none);

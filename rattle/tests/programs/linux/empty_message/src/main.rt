@@ -54,6 +54,13 @@ fn main() -> io::Result<()> {
     let answer = io::receive_message(socket, &mut none, &mut [], NO_WAIT);
     assert!(matches!(answer, Err(error) if error.0 == NOTHING_THERE));
 
+    // A buffer with room after one of no bytes gets the datagram.
+    near.send(b"z")?;
+    let mut list = [IoSliceMut::new(&mut first), IoSliceMut::new(&mut byte)];
+    let answer = io::receive_message(socket, &mut list, &mut [], 0);
+    assert!(matches!(answer, Ok(it) if it.count == 1 && it.flags == 0));
+    assert!(byte == *b"z");
+
     // A datagram of no bytes is not cut.
     near.send(b"")?;
     let answer = io::receive_message(socket, &mut none, &mut [], 0);
