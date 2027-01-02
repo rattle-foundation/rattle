@@ -8,8 +8,8 @@ file is the human map, and `python3 .github/scripts/codeowners.py --check`
 fails when the two drift apart.
 
 Who decides: the core team, @rattle-foundation/core, by simple majority
-(GOVERNANCE.md). Every area below is looked after by the team and not by one
-person, so nobody has a path of their own.
+(GOVERNANCE.md). The team answers for every area below, so no path can only be
+changed by one person. An area can also name people who look after it day to day.
 Core team: @AlxcBTW (lead) @DavidNiessen @PrivacyOnion
 
 A person is added by the process in GOVERNANCE.md, with their agreement.
@@ -20,6 +20,9 @@ place to start.
 
 Fields:
   M: Maintainer: a person or a team (GitHub handle). Reviews and merges.
+  R: Area maintainer: a person (GitHub handle) who looks after the area with the
+     team: reviews its pull requests and sorts its issues. Approving a change to
+     the trusted base and merging stay with M:.
   S: Status, one of:
        Maintained   Someone looks after it.
        Odd fixes    Someone will merge fixes, but nobody is working on it.
@@ -130,11 +133,17 @@ F:	antt/mathlib/
 F:	antt/docs/
 F:	antt/editors/
 
-RATTLE PROGRAM LOGIC AND LIBRARY CONTRACTS
+RATTLE PROGRAM LOGIC
 M:	@rattle-foundation/core
 S:	Odd fixes
 L:	area: compiler
 F:	/rattle/logic/
+
+RATTLE LIBRARY AND ITS CONTRACTS
+M:	@rattle-foundation/core
+R:	@oxura
+S:	Maintained
+L:	area: library
 F:	/rattle/library/
 
 RATTLE COMPILER, BOOTSTRAP AND BUILD

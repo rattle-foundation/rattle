@@ -20,5 +20,5 @@ body:
 roles:
   lead: Leads the core team and calls its votes (GOVERNANCE.md); has no path of their own.
   core-team: The GitHub team @rattle-foundation/core; decides by simple majority.
-  maintainers: Named per area in MAINTAINERS (M:), reviewers under R:.
+  maintainers: Named per area in MAINTAINERS (M:), area maintainers who work with the team under R:.
   contributors: Anyone; a pull request merges once its checks pass and a core team member has reviewed it.
