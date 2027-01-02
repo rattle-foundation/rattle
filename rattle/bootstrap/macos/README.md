@@ -52,6 +52,22 @@ reproducibility for that configuration. It cannot establish compiler correctness
 Use a fresh worktree for independent builds since the builder shares a Cargo
 workspace and the generated logic tables within one checkout.
 
+The compiler built by `arm64-link` can optionally build the same sources again
+with `build -O3`. This step uses `--unproved` and `--unchecked`. No proof covers
+the executable, and the build omits the extra runtime checks that `build`
+normally inserts. An optimizer failure stops the build (`--no-fallback`).
+
+```sh
+python3 -B "$mac/build_rattle.py" build-optimized build/rattle build/optimized -j 4
+python3 -B "$mac/check_native.py" build/optimized/rattle
+python3 -B "$mac/check_programs.py" --compiler build/optimized/rattle
+```
+
+This step builds all crates in one call. It used 4.3 GB on Linux with either
+one or four threads. It copies `libantt_facade.dylib` from beside the given
+compiler into the output folder. The two compiler executables differ, but
+both must pass the same program tests.
+
 To build with a `rattle` from before this tree, use `build_rattle.py build-rattle
 RATTLE FOLDER --older-compiler`. Such a compiler takes no `--target arm64-macos`
 where it reads source, so what it makes has Linux's error numbers in its own

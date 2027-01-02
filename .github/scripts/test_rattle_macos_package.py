@@ -39,6 +39,30 @@ def fake_root(root):
         (text / name).write_text("@VERSION@ @SIZE@\n", encoding="utf-8")
 
 
+class Rounds(unittest.TestCase):
+    """What `stage` and `optimize` hand to build_rattle.py: the same version and commit for both."""
+
+    def test_both_put_the_version_and_the_commit_into_the_compiler(self):
+        build = mock.Mock()
+        build.build_rattle_stage.return_value = (Path(__file__), None)
+        run_step = build.run_step
+        with mock.patch.object(p, "build_module", return_value=build), mock.patch("builtins.print"), \
+                mock.patch.dict(os.environ, VERSION="0.1.0", COMMIT=COMMIT):
+            p.main(["optimize", "a/rattle", "b", "-j", "2"])
+            p.main(["stage", "a/rattle", "b", "-j", "2", "--dylib", "c"])
+            build.run_step("a", "b", "compiler/cli", "mir", [])
+        (compiler, out, jobs, variables), _ = build.build_optimized.call_args
+        self.assertEqual((compiler, out, jobs), (Path("a/rattle").resolve(), Path("b").resolve(), 2))
+        self.assertEqual(variables, ["RATTLE_VERSION=0.1.0", "RATTLE_COMMIT=" + COMMIT])
+        self.assertEqual(run_step.call_args[0][4], ["--env", "cli/RATTLE_VERSION=0.1.0", "--env", "cli/RATTLE_COMMIT=" + COMMIT])
+
+    def test_only_stage_takes_a_library(self):
+        with mock.patch.object(p, "build_module", return_value=mock.Mock()):
+            for wrong in (["optimize", "a", "b", "--dylib", "c"], ["stage", "a", "b"]):
+                with self.assertRaises(SystemExit):
+                    p.main(wrong)
+
+
 class Pack(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

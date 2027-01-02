@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Tests of how build_rattle.py builds libantt_facade.dylib, and of its errors. They need no Rattle compiler."""
+"""Tests of how build_rattle.py builds libantt_facade.dylib and the optimized compiler, and of its errors. They need no Rattle compiler."""
 
 import argparse
 import contextlib
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
@@ -198,6 +199,113 @@ class OlderCompiler(unittest.TestCase):
             self.assertNotIn("Traceback", run.stderr)
             run = subprocess.run([*command, "--older-compiler"], capture_output=True, text=True)
             self.assertIn("interface failed for library/core", run.stderr)
+
+
+@unittest.skipIf(sys.platform == "win32", "the compiler is a shell script")
+class Optimized(unittest.TestCase):
+    """`build-optimized` with a stand-in for the compiler, which notes its words and writes its output."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name).resolve()
+        self.compiler, self.out = self.temp / "given/a-compiler", self.temp / "optimized"
+        self.compiler.parent.mkdir()
+        self.compiler_that("exit 0")
+        self.facade = self.compiler.parent / "libantt_facade.dylib"
+        self.facade.write_bytes(b"library")
+        # The computed crates may not be there: any file does for the root of a crate.
+        for patch in (mock.patch.object(build.gs, "crate_root", lambda crate: build.RATTLE_DIR / "roots" / crate.replace(":", "/")), mock.patch("builtins.print")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def compiler_that(self, ends):
+        self.compiler.write_text(f"""#!/bin/sh
+pwd > '{self.temp}/words'
+for word; do echo "$word" >> '{self.temp}/words'; [ "$last" != --output ] || echo made > "$word"; last=$word; done
+{ends}
+""", encoding="utf-8")
+        self.compiler.chmod(0o755)
+
+    def run_main(self, *words):
+        with mock.patch.object(sys, "argv", ["build_rattle.py", "build-optimized", str(self.compiler), str(self.out), *words]):
+            build.main()
+        return (self.temp / "words").read_text(encoding="utf-8").splitlines()
+
+    def test_the_compiler_is_given_these_words_and_every_crate(self):
+        folder, *words = self.run_main("-j", "3")
+        self.assertEqual(Path(folder), build.RATTLE_DIR)
+        crates = build.gs.all_crates("compiler/cli/rattle")
+        options, listed = words[:-len(crates)], words[-len(crates):]
+        self.assertEqual(options, ["build", "--unproved", "--unchecked", "--target", "arm64-macos", "-O3", "--no-fallback", "--threads", "3",
+                                   "--library-crates", "core,os,access,heap,global,alloc,std", "--crate-name", "rattle",
+                                   "--image", "@loader_path/libantt_facade.dylib", "--env", "cli/RATTLE_HOST_TARGET=arm64-macos",
+                                   "--output", str(self.out / "rattle")])
+        self.assertIn("compiler/backend/arm64", {crate.partition(":")[0].removesuffix("/stub") for crate in crates})
+        known = set()
+        for crate, word in zip(crates, listed):
+            given, *below = word.split(",")
+            self.assertEqual(given, f"{build.crate_name(crate)}=roots/{crate.replace(':', '/')}")
+            self.assertEqual(below, [build.crate_name(it) for it in build.gs.deps_of(crate)])
+            self.assertLessEqual(set(below), known)
+            known.add(given.partition("=")[0])
+        self.assertEqual(len(known), len(crates))
+
+    def test_version_and_commit_reach_the_compiler(self):
+        build.build_optimized(self.compiler, self.out, 1, ["RATTLE_VERSION=1.2.3", "RATTLE_COMMIT=abc"])
+        words = (self.temp / "words").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([words[i + 1] for i, word in enumerate(words) if word == "--env"],
+                         ["cli/RATTLE_HOST_TARGET=arm64-macos", "cli/RATTLE_VERSION=1.2.3", "cli/RATTLE_COMMIT=abc"])
+
+    def test_the_result_lies_beside_its_library(self):
+        self.run_main()
+        self.assertEqual((self.out / "rattle").read_text(encoding="utf-8"), "made\n")
+        self.assertEqual((self.out / "libantt_facade.dylib").read_bytes(), b"library")
+
+    def test_a_directory_cannot_take_the_place_of_the_library(self):
+        destination = self.out / self.facade.name
+        destination.mkdir(parents=True)
+        with self.assertRaisesRegex(IsADirectoryError, self.facade.name):
+            self.run_main()
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertFalse((self.out / "rattle").exists())
+
+    def test_warnings_reach_the_caller_even_when_the_build_succeeds(self):
+        self.compiler_that("echo 'warning: --unproved --unchecked' >&2")
+        with mock.patch.object(sys, "stderr", new_callable=StringIO) as errors:
+            self.run_main()
+        self.assertIn("warning: --unproved --unchecked", errors.getvalue())
+
+    def test_a_failure_leaves_no_compiler_not_even_an_older_one(self):
+        self.run_main()
+        self.compiler_that("echo no memory >&2; exit 1")
+        with self.assertRaisesRegex(RuntimeError, "no memory"):
+            self.run_main()
+        self.assertFalse((self.out / "rattle").exists())
+        self.compiler_that(f"rm '{self.facade}'")
+        with self.assertRaises(FileNotFoundError):
+            self.run_main()
+        self.assertFalse((self.out / "rattle").exists())
+
+    def test_an_older_result_goes_before_anything_can_fail(self):
+        self.run_main()
+        self.compiler.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        with self.assertRaises(FileNotFoundError):
+            self.run_main()
+        self.assertFalse((self.out / "rattle").exists())
+        self.compiler_that("exit 0")
+        self.run_main()
+        self.facade.unlink()
+        with self.assertRaisesRegex(RuntimeError, "libantt_facade.dylib is missing"):
+            self.run_main()
+        self.assertFalse((self.out / "rattle").exists())
+
+    def test_it_never_writes_into_the_folder_of_the_given_compiler(self):
+        self.out.symlink_to(self.compiler.parent)
+        (self.out / "rattle").write_text("another compiler", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "name another folder"):
+            build.build_optimized(self.compiler, self.out, 1)
+        self.assertEqual((self.out / "rattle").read_text(encoding="utf-8"), "another compiler")
 
 
 if __name__ == "__main__":

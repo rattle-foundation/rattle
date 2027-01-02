@@ -10,6 +10,10 @@
       file stands in: the link only writes its name into the program). The environment VERSION and COMMIT are put
       into the program like the Linux build puts them (`rattle --version`). It is the build of
       rattle/bootstrap/macos/build_rattle.py, with nothing else changed.
+  rattle_macos_package.py optimize COMPILER OUTDIR [-j N]
+      COMPILER, a finished one with libantt_facade.dylib beside it, builds OUTDIR/rattle once more at -O3, with the
+      same VERSION and COMMIT, and copies the library there: `build_rattle.py build-optimized`. OUTDIR is then a
+      BINDIR for `pack`, as the folder of COMPILER is. The package can be made without this step.
   rattle_macos_package.py facade SHIMS OUT
       Builds libantt_facade.dylib (native, with Cargo) from the shims that a round wrote, as build_rattle.py does.
   rattle_macos_package.py macho FILE
@@ -68,6 +72,12 @@ def stage(compiler, outdir, jobs, dylib):
     out, lib = b.build_rattle_stage(pathlib.Path(compiler).resolve(), pathlib.Path(outdir).resolve(), jobs,
                                     dylib_source=pathlib.Path(dylib).resolve())
     print("sha256", sha(out), out)
+
+
+def optimize(compiler, outdir, jobs):
+    named = {"RATTLE_VERSION": os.environ.get("VERSION"), "RATTLE_COMMIT": os.environ.get("COMMIT")}
+    build_module().build_optimized(pathlib.Path(compiler).resolve(), pathlib.Path(outdir).resolve(), jobs,
+                                   [f"{name}={value}" for name, value in named.items() if value])
 
 
 def facade(shims, out):
@@ -271,7 +281,7 @@ that the library links are under `licenses/rust-crates/`. The files of `library`
 
 
 def main(args):
-    if args[:1] == ["stage"] and len(args) >= 3:
+    if args[:1] in (["stage"], ["optimize"]) and len(args) >= 3:
         jobs, dylib = 3, None
         rest = args[1:]
         i = 0
@@ -283,9 +293,12 @@ def main(args):
                 dylib = rest[i + 1]; i += 2
             else:
                 pos.append(rest[i]); i += 1
-        if len(pos) != 2 or dylib is None:
+        if len(pos) != 2 or (dylib is None) != (args[0] == "optimize"):
             sys.exit(__doc__)
-        stage(pos[0], pos[1], jobs, dylib)
+        if args[0] == "optimize":
+            optimize(pos[0], pos[1], jobs)
+        else:
+            stage(pos[0], pos[1], jobs, dylib)
     elif args[:1] == ["facade"] and len(args) == 3:
         facade(args[1], args[2])
     elif args[:1] == ["macho"] and len(args) == 2:

@@ -395,3 +395,96 @@ jobs:
           path: ${{ runner.temp }}/mac-report.json
           if-no-files-found: error
           retention-days: 14
+
+  # The finished compiler builds itself once more at -O3 (build_rattle.py build-optimized), and the result has to pass what the other
+  # one passes. No job needs this one, so it can be left out. It waits for `archive`: the jobs above and that one take the five Macs
+  # that a project may have at once.
+  optimized:
+    name: The Mac compiler at -O3, built and checked on a Mac
+    needs: [cross, archive]
+    if: ${{ !cancelled() && needs.cross.result == 'success' }}
+    runs-on: macos-15
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      CARGO_INCREMENTAL: "0"
+      SOURCE_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stage-a
+          path: ${{ runner.temp }}/stage-a
+      - name: The machine
+        run: |
+          { sw_vers; uname -m; sysctl -n hw.ncpu hw.memsize; python3 --version; } | tee "$RUNNER_TEMP/machine.txt"
+          [ "$(uname -m)" = arm64 ] || { echo "this is not an Apple silicon runner"; exit 1; }
+      - name: Install the pinned toolchain
+        working-directory: antt
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: The compiler folder, as the package lays it out
+        run: |
+          package="$RUNNER_TEMP/package"
+          mkdir -p "$package"
+          python3 -B .github/scripts/rattle_macos_package.py facade "$RUNNER_TEMP/stage-a/antt.shims" "$package/libantt_facade.dylib"
+          cp "$RUNNER_TEMP/stage-a/rattle" "$package/rattle"
+          chmod +x "$package/rattle"
+          for lib in core os access heap global alloc std; do
+            mkdir -p "$package/library/$lib"
+            cp -RL "rattle/library/$lib/src" "$package/library/$lib/src"
+          done
+          codesign --verify --verbose=2 "$package/rattle"
+          "$package/rattle" --version
+          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+      # The computed crates that the tests read, made on the Mac as the package workflow makes them.
+      - name: antt and the computed crates
+        run: |
+          (cd antt && cargo build --release --locked -p antt --config profile.release.lto=false --config profile.release.codegen-units=16)
+          python3 -B rattle/bootstrap/macos/generate_mounts.py
+          python3 -B rattle/bootstrap/macos/generate_sources.py "$GITHUB_WORKSPACE/antt/target/release/antt"
+      - name: Build it at -O3
+        env:
+          VERSION: 0.1.0-ci
+          COMMIT: ${{ github.sha }}
+        run: |
+          optimized="$RUNNER_TEMP/optimized"
+          /usr/bin/time -l python3 -B .github/scripts/rattle_macos_package.py optimize "$PACKAGE/rattle" "$optimized" -j 3 2>&1 | tee "$RUNNER_TEMP/optimized.log"
+          cp -R "$PACKAGE/library" "$optimized/library"
+          python3 -B .github/scripts/rattle_macos_package.py macho "$optimized/rattle"
+          codesign --verify --verbose=2 "$optimized/rattle"
+          given=$("$PACKAGE/rattle" --version)
+          made=$("$optimized/rattle" --version)
+          [ "$made" = "$given" ]
+          if cmp -s "$PACKAGE/rattle" "$optimized/rattle"; then echo "this is the given compiler, not an optimized one"; exit 1; fi
+          echo "OPTIMIZED=$optimized/rattle" >> "$GITHUB_ENV"
+      - name: check_native.py
+        run: python3 -B .github/scripts/rattle_macos_verdict.py native "$OPTIMIZED" 2>&1 | tee "$RUNNER_TEMP/optimized-native.log"
+      # All four parts in one job. Status 1 says that a check failed, and the verdict says which. Any other is a fault of the run.
+      - name: check_programs.py
+        if: ${{ !cancelled() && env.OPTIMIZED != '' }}
+        run: |
+          status=0
+          python3 -B rattle/bootstrap/macos/check_programs.py --compiler "$OPTIMIZED" --jobs 3 --report "$RUNNER_TEMP/optimized-programs.json" 2>&1 | tee "$RUNNER_TEMP/optimized-programs.log" || status=$?
+          python3 -B .github/scripts/rattle_macos_verdict.py programs "$RUNNER_TEMP/optimized-programs.json" "$RUNNER_TEMP/optimized-programs.log"
+          [ "$status" -le 1 ]
+      # Also after a failed check, to look for the reason: few Macs at hand can build it. After a download it needs `chmod +x`.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && env.OPTIMIZED != '' }}
+        with:
+          name: rattle-optimized
+          path: |
+            ${{ runner.temp }}/optimized/rattle
+            ${{ runner.temp }}/optimized/libantt_facade.dylib
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: rattle-macos-ci-optimized
+          path: ${{ runner.temp }}/optimized*.*
+          if-no-files-found: ignore
+          retention-days: 14

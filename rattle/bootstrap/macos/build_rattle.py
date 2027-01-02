@@ -8,6 +8,7 @@ Orchestrates:
   - Native `aarch64-apple-darwin` `libantt_facade.dylib` build with exported `rattle_shim_*`
   - Direct ARM64 Mach-O linking (`arm64-link`)
   - Full Stage 2 -> Stage 3 -> Stage 4 byte-for-byte fixed-point self-hosting
+  - The same compiler at `-O3`, built by a finished one, as a step of its own
 """
 
 from __future__ import annotations
@@ -32,6 +33,8 @@ import generate_sources as gs  # noqa: E402
 
 LIBRARY_CRATES = "core,os,access,heap,global,alloc,std"
 TARGET = "arm64-macos"
+# The facade as the compiler's Mach-O names it: beside the compiler
+FACADE = "@loader_path/libantt_facade.dylib"
 
 
 def crate_name(crate: str) -> str:
@@ -408,9 +411,56 @@ def build_rattle_stage(
         crates,
         "rattle",
         out_bin,
-        foreign_dylib="@loader_path/libantt_facade.dylib",
+        foreign_dylib=FACADE,
     )
     return out_bin, stage_dylib
+
+
+def optimized_command(compiler: Path, out_bin: Path, threads: int, variables: list[str], target: str = TARGET) -> list[str]:
+    """The one `build` that makes the whole compiler at -O3, which `arm64-link` can't.
+
+    It differs from the steps of the other stages in two ways. `build` adds checks at run time to every crate that isn't
+    the library's, and `--unchecked` takes them out again. And its `as` always keeps the low bits of a number that
+    doesn't fit, where the steps rely on a proof that it does. `--no-fallback`: a compiler that the optimizer gave up on
+    has to be an error here, not a note.
+    """
+    cmd = [str(compiler), "build", "--unproved", "--unchecked", "--target", target, "-O3", "--no-fallback"]
+    cmd += ["--threads", str(threads), "--library-crates", LIBRARY_CRATES, "--crate-name", "rattle", "--image", FACADE]
+    for variable in [f"RATTLE_HOST_TARGET={target}", *variables]:
+        cmd += ["--env", f"cli/{variable}"]
+    cmd += ["--output", str(out_bin)]
+    for crate in gs.all_crates("compiler/cli/rattle"):
+        # Relative to the folder that it runs in: `,` and `=` in the path of a checkout would mean something else here.
+        root = gs.crate_root(crate).relative_to(RATTLE_DIR)
+        cmd.append(",".join([f"{crate_name(crate)}={root}", *map(crate_name, gs.deps_of(crate))]))
+    return cmd
+
+
+def build_optimized(compiler: Path, out_dir: Path, threads: int, variables: list[str] | None = None) -> Path:
+    """Have a finished compiler build OUT_DIR/rattle at -O3. The facade beside `compiler` serves the result too."""
+    out_bin, facade = out_dir / "rattle", compiler.parent / "libantt_facade.dylib"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if out_dir.samefile(compiler.parent):
+        raise RuntimeError(f"{out_dir} holds the compiler that builds: name another folder")
+    out_bin.unlink(missing_ok=True)
+    if not facade.is_file():
+        raise RuntimeError(f"{facade} is missing: the compiler and its library belong together")
+    out_facade = out_dir / facade.name
+    if out_facade.is_dir():
+        raise IsADirectoryError(f"{out_facade} is a directory")
+    t0 = time.monotonic()
+    try:
+        res = subprocess.run(optimized_command(compiler, out_bin, threads, variables or []), cwd=RATTLE_DIR, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"build -O3 failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+        sys.stderr.write(res.stderr)
+        shutil.copy2(facade, out_facade)
+    except BaseException:
+        out_bin.unlink(missing_ok=True)
+        raise
+    print(f"[optimized] built {out_bin} ({out_bin.stat().st_size:,} bytes in {time.monotonic() - t0:.0f}s)", flush=True)
+    print(f"[optimized] sha256 = {sha256_file(out_bin)}", flush=True)
+    return out_bin
 
 
 def main() -> None:
@@ -441,6 +491,11 @@ def main() -> None:
     p_self = sub.add_parser("self-host", help="Run Stage 2 -> Stage 3 -> Stage 4 fixed-point self-hosting")
     p_self.add_argument("stage1_bootstrap", type=Path)
     p_self.add_argument("-j", "--jobs", type=int, default=8)
+
+    p_opt = sub.add_parser("build-optimized", help="Build the whole compiler once more, at -O3, with a finished one")
+    p_opt.add_argument("compiler", type=Path, help="A finished compiler of this tree, with libantt_facade.dylib beside it")
+    p_opt.add_argument("out_dir", type=Path)
+    p_opt.add_argument("-j", "--threads", type=int, default=4)
 
     p_man = sub.add_parser("write-manifest", help="Write a Stage 0 crates.manifest for any crate target")
     p_man.add_argument("crate", help="Target crate (e.g. compiler/cli/bootstrap)")
@@ -497,6 +552,8 @@ def main() -> None:
         shutil.copy2(s4_dylib, final_dylib)
         os.chmod(final_bin, 0o755)
         print(f"[install] installed {final_bin} and {final_dylib}", flush=True)
+    elif args.cmd == "build-optimized":
+        build_optimized(args.compiler.resolve(), args.out_dir.resolve(), args.threads)
     elif args.cmd == "write-manifest":
         crates = gs.all_crates(args.crate)
         lines = []
