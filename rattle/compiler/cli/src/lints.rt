@@ -10,7 +10,7 @@
 //! | Lint | Fires on |
 //! |---|---|
 //! | `always_true` | an `ensures` that is `⊤`, has the same text on both sides of `≡` or `↔`, or compares two numerals truly |
-//! | `unmet_requires` | a `requires` with a conjunct that is `⊥`, compares a term with itself by `≢`, `<` or `>`, or compares two numerals falsely |
+//! | `unmet_requires` | a `requires` with a conjunct that is `⊥`, compares a term with itself by `≢`, `<` or `>`, compares two numerals falsely, or gives incompatible bounds on an unsigned parameter |
 //! | `shadowed_constant` | an `elim` arm whose pattern names a `const` of the crate, so it binds a new variable |
 //! | `unqualified_constructor` | an `elim` arm whose pattern holds a bare name like `Green`, which binds a variable and tests nothing |
 //! | `io_without_always` | a function that has an `io` clause and no `always io`, which then allows any IO |
@@ -24,8 +24,8 @@
 use crate::render;
 use base::{SourceFile, Span};
 use driver::Session;
-use std::collections::BTreeSet;
-use syntax::{Function, Item, ItemKind, List, Parameter, ParsedFile, TypeKind};
+use std::collections::{BTreeMap, BTreeSet};
+use syntax::{Function, Item, ItemKind, List, Parameter, ParsedFile, PatternKind, TypeKind};
 
 const ALWAYS_TRUE: u8 = 1;
 const UNMET_REQUIRES: u8 = 2;
@@ -181,6 +181,8 @@ fn check_function(
     let (mut has_star, mut ensures_text) = (false, Vec::new());
     let (mut first_io, mut has_always) = (None, false);
     let blind = blind_names(function, source);
+    let mut bounds = BTreeMap::new();
+    let mut warned = false;
     for index in 0..clauses.len() {
         let clause = clauses.element(index);
         let (keyword, text) = (clause.keyword().as_str(), clause.text());
@@ -230,6 +232,15 @@ fn check_function(
                          meets, such as a bound on {}; a function that must never be called has the \
                          result type `!`"
                     , stronger_requires(function, source)),
+                });
+            } else if !warned && let Some(why) = incompatible_bounds(function, source, &words, &mut bounds) {
+                warned = true;
+                found.push(Warning {
+                    span: text.span(),
+                    message: format!(
+                        "warning[unmet_requires]: the `requires` clauses of `{name}` cannot all hold: {why}\nnote: \
+                         no call is allowed, so proving the result says nothing about an actual input"
+                    ),
                 });
             }
         }
@@ -755,6 +766,77 @@ pub fn always_true(words: &[String]) -> Option<&'static str> {
         return Some("compares two numbers, and is true");
     }
     None
+}
+
+/// Intersect only simple bounds on an unsigned parameter. The upper end is
+/// exclusive. `numeral` reads at most 18 digits, so even its successor fits;
+/// the initial upper end is a sentinel, not an assumed limit on `u128`.
+fn incompatible_bounds(
+    function: Function<'_>,
+    source: &SourceFile,
+    words: &[String],
+    bounds: &mut BTreeMap<String, (u64, u64)>,
+) -> Option<String> {
+    let words = unwrapped(words);
+    // Do not take a conjunct out of an implication, choice or binder.
+    // A dependent pair `(x : ℕ) × P x` introduces a fresh x, not the function's parameter.
+    if words.iter().any(|w| w.contains(':') || matches!(w.as_str(), "→" | "⊎" | "↔" | "λ" | "let" | "elim" | "where")) {
+        return None;
+    }
+    for part in split_at_top(words, "×") {
+        let Some(r) = relation(unwrapped(part)) else { continue };
+        let (param, n, op) = if let Some(n) = numeral(r.right) {
+            (r.left, n, r.symbol)
+        } else if let Some(n) = numeral(r.left) {
+            let flipped = match r.symbol {
+                "<" => ">",
+                ">" => "<",
+                "≤" => "≥",
+                "≥" => "≤",
+                other => other,
+            };
+            (r.right, n, flipped)
+        } else {
+            continue;
+        };
+        let [name] = param else { continue };
+        if !unsigned_parameter(function, source, name) {
+            continue;
+        }
+        let ends = bounds.entry(name.clone()).or_insert((0, u64::MAX));
+        match op {
+            "<" => ends.1 = ends.1.min(n),
+            "≤" => ends.1 = ends.1.min(n + 1),
+            ">" => ends.0 = ends.0.max(n + 1),
+            "≥" => ends.0 = ends.0.max(n),
+            "≡" => {
+                ends.0 = ends.0.max(n);
+                ends.1 = ends.1.min(n + 1);
+            }
+            _ => continue,
+        }
+        if ends.0 >= ends.1 {
+            return Some(format!("`{name}` must be at least {} and less than {}", ends.0, ends.1));
+        }
+    }
+    None
+}
+
+fn unsigned_parameter(function: Function<'_>, source: &SourceFile, name: &str) -> bool {
+    let params = function.parameters();
+    for i in 0..params.len() {
+        let Parameter::Pattern { pattern, ty: Some(ty), .. } = params.element(i) else { continue };
+        let ident = match pattern.kind() {
+            PatternKind::Path(path) => path.as_ident(),
+            PatternKind::Binding { name, .. } => Some(name),
+            _ => None,
+        };
+        if ident.is_some_and(|id| id.as_str() == name) {
+            return matches!(source.find_snippet(0, ty.span()).unwrap_or("").trim(),
+                "u8" | "u16" | "u32" | "u64" | "u128" | "usize");
+        }
+    }
+    false
 }
 
 /// Why a `requires` clause fails for every call, if its text shows it.
