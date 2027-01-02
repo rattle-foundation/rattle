@@ -6,18 +6,22 @@
     python3 -B tools/ci/stack_rattle.py PACKAGE BASE [CRATE...]
 
 PACKAGE holds `rattle` and `std/`. BASE is a folder with the base of the change (its stack/ and rattle/examples/).
-Without names, every crate of stack/test.sh. Both run, and either one makes it fail:
+Without names, every crate of stack/test.sh. All three run, and any one of them makes it fail:
 
 1. stack/rattle.sh PACKAGE CRATE...: builds and runs the tests with the compiler, against its own list of what does not
    pass yet.
 2. `cargo rattle test` in each crate, as its user runs it. Some crates do not pass that today, and no list of them is kept
    here: a crate that fails is run again in BASE, and only what the change breaks counts, which is a crate that built
    there and does not now, or a test that passed there and fails now. A test of rattle.sh's KNOWN_TEST_FAILS may fail.
+3. The formatter `rattle_format` is built with PACKAGE's compiler (about 5 s), put into PACKAGE, and the class
+   `RealFormatter` of stack/cargo-rattle/tests/test_fmt.py runs it; no other job has a formatter, so there it is skipped.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # The seconds that one crate's `cargo rattle test` may take, its build included.
@@ -72,6 +76,35 @@ def cargo_rattle(root, folder, package, run=subprocess.run):
     return done.returncode, done.stdout.decode("utf-8", "replace")
 
 
+# The formatter is no crate of stack/ and make-std.sh does not build it: the compiler compiles it with the steps of the
+# bootstrap, into $1, linked as $1/cli.
+FORMAT = """
+source bootstrap/steps.sh
+set -euo pipefail
+compile "$2" "$1" tools/format/cli
+link "$2" "$1" cli
+"""
+
+
+def formatter(root, package, run=subprocess.run):
+    """Why the real formatter's tests did not pass, or None. A skip is a failure: here the formatter is there."""
+    with tempfile.TemporaryDirectory(prefix="rattle-format-") as out:
+        built = run(["bash", "-c", FORMAT, "bash", out, str(package / "rattle")], cwd=root / "rattle")
+        if built.returncode or not (Path(out) / "cli").is_file():
+            return "rattle_format did not build"
+        shutil.copy2(Path(out) / "cli", package / "rattle_format")
+    command = [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_fmt.py", "-k", "RealFormatter", "-v"]
+    done = run(command, cwd=root / "stack/cargo-rattle", env={**os.environ, "RATTLE_FORMAT_FOLDER": str(package)},
+               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    said = done.stdout.decode("utf-8", "replace")
+    print(said, flush=True)
+    if done.returncode:
+        return "the tests with the real rattle_format failed"
+    if "skipped" in said or not re.search(r"^Ran [1-9]", said, re.M):
+        return "the tests with the real rattle_format did not run"
+    return None
+
+
 def main(argv, root=Path("."), run=subprocess.run):
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
@@ -85,8 +118,10 @@ def main(argv, root=Path("."), run=subprocess.run):
         return 2
     print("== stack/rattle.sh", flush=True)
     script = run(["bash", str(root / "stack/rattle.sh"), str(package), *wanted], cwd=root).returncode
+    print("== the real rattle_format", flush=True)
+    why = formatter(root, package, run)
+    allowed, problems = known(root), [f"rattle_format: {why}"] if why else []
     print("== cargo rattle test, crate by crate", flush=True)
-    allowed, problems = known(root), []
     for folder in wanted or names:
         name = names[folder]
         status, said = cargo_rattle(root, folder, package, run)

@@ -3107,6 +3107,11 @@ CONTROLS += [
      "test_stack_rattle", "test_rattle_sh_alone_makes_it_red"),
     # A change to cargo-rattle alone runs no crate under Rattle.
     (CI + "plan.py", "            self.rattle_tools = True\n", "            pass\n", "test_plan", "test_a_change_to_what_stack_is_built_with_runs_every_crate_under_rattle"),
+    # The formatter's tests may be skipped.
+    (CI + "stack_rattle.py", 'if "skipped" in said or not', 'if False and not', "test_stack_rattle", "test_tests_of_the_formatter_that_are_skipped_are_red"),
+    # A formatter that does not build, or fails, is dropped from the problems.
+    (CI + "stack_rattle.py", '[f"rattle_format: {why}"] if why else []', '[]', "test_stack_rattle",
+     ("test_a_formatter_that_does_not_build_or_fails_its_tests_is_red", "test_tests_of_the_formatter_that_are_skipped_are_red")),
 ]
 
 FOLDERS = (".github/scripts", "tools/packages", "rattle/bazel", "tools/proofs", "stack/deploy/live", "tools/release", "tools/partners", "tools/contracts", "rattle/bootstrap/release",

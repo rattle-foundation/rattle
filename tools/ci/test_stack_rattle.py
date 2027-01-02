@@ -20,8 +20,9 @@ def fails(*tests):
     return 101, "".join(f"test {t} ... FAILED\n" for t in tests) + "test result: FAILED. 0 passed\n"
 
 
-def check(head, base=None, script=0, argv=(), new=False, known=""):
-    """`head` and `base` are what `cargo rattle test` of the crate `one-a` answers there."""
+def check(head, base=None, script=0, argv=(), new=False, known="", fmt=(0, "Ran 1 test\n\nOK\n"), build=0):
+    """`head` and `base` are what `cargo rattle test` of the crate `one-a` answers there, `build` and `fmt` what the
+    formatter's build and tests do. The answer counts the runs of rattle.sh and of the crate."""
     ran = []
     with tempfile.TemporaryDirectory() as folder:
         top = Path(folder).resolve()
@@ -34,14 +35,21 @@ def check(head, base=None, script=0, argv=(), new=False, known=""):
         (top / "head/stack/rattle.sh").write_text(f"KNOWN_TEST_FAILS=(\n{known})\n", encoding="utf-8")
 
         def fake(command, **options):
+            if command[:2] == ["bash", "-c"]:
+                if not build:
+                    (Path(command[4]) / "cli").write_bytes(b"")
+                return subprocess.CompletedProcess(command, build)
+            if "unittest" in command:
+                return subprocess.CompletedProcess(command, fmt[0], fmt[1].encode())
             ran.append(command[0])
             if command[0] == "bash":
                 return subprocess.CompletedProcess(command, script)
             status, said = head if options["cwd"] == top / "head/stack/one-a" else base
             return subprocess.CompletedProcess(command, status, said.encode())
 
+        (top / "pkg").mkdir()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            status = S.main(["pkg", str(top / "base"), *argv], root=top / "head", run=fake)
+            status = S.main([str(top / "pkg"), str(top / "base"), *argv], root=top / "head", run=fake)
     return status, ran
 
 
@@ -77,6 +85,14 @@ class Verdict(unittest.TestCase):
 
     def test_rattle_sh_alone_makes_it_red(self):
         self.assertEqual(check(OK, script=1)[0], 1)
+
+    def test_a_formatter_that_does_not_build_or_fails_its_tests_is_red(self):
+        self.assertEqual(check(OK, build=1)[0], 1)
+        self.assertEqual(check(OK, fmt=(1, "Ran 1 test\nFAILED\n"))[0], 1)
+
+    def test_tests_of_the_formatter_that_are_skipped_are_red(self):
+        self.assertEqual(check(OK, fmt=(0, "x ... skipped 'no'\nRan 1 test\n\nOK (skipped=1)\n"))[0], 1)
+        self.assertEqual(check(OK, fmt=(0, "Ran 0 tests\n\nOK\n"))[0], 1)
 
     def test_an_unknown_name_checks_nothing_and_is_red(self):
         self.assertEqual(check(OK, argv=("two",)), (2, []))
