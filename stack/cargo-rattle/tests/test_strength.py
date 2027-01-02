@@ -136,6 +136,21 @@ class Values(unittest.TestCase):
         with self.assertRaises(cargo_rattle._StNoValues):
             self.types.values("f64")
 
+    def test_a_payload_beyond_the_bounds_leaves_other_variants_available(self):
+        values = self.types.values
+        big = "[u8; 65]"
+        self.assertEqual(values(f"Option<{big}>"), [("None",)])
+        self.assertEqual(values("Option<u8>", depth=3), [("None",)])
+        self.assertEqual(values(f"Result<{big}, bool>", excluded=[("Err", False)]), [("Err", True)])
+        self.assertEqual(values(f"Result<{big}, bool>"), [("Err", False), ("Err", True)])
+        self.assertEqual(values(f"Result<Option<{big}>, {big}>"), [("Ok", ("None",))])
+        for kind, excluded in ((f"Result<{big}, {big}>", []), (f"Option<{big}>", [("None",)]),
+                               (f"Result<{big}, bool>", [("Err", False), ("Err", True)])):
+            with self.subTest(kind=kind), self.assertRaises(cargo_rattle._StNoValues) as error:
+                values(kind, excluded=excluded)
+            self.assertEqual(str(error.exception), big)
+        self.assertEqual(values(f"Option<{big}>"), [("None",)])
+
     def test_option_requirements_choose_inputs_without_mutating_the_payload_domain(self):
         f = read_one("""pub fn f(a: Option<u8>, b: &Option<u8>, c: &mut Option<u8>) -> u8
     requires { a ≢ None }
@@ -1375,6 +1390,55 @@ pub fn constant(x: Option<Amount>) -> u8
         self.assertIsNone(found["present"]["witness"])
         self.assertIn("Amount", found["present"]["why"])
         self.assertEqual(found["constant"]["verdict"], "fixed", found)
+
+    def test_an_array_too_long_to_sample_does_not_hide_the_other_arm(self):
+        rows = self.verdicts("""#![targets("x86_64-linux")]
+
+#[total]
+pub fn optional(x: Option<[u8; 65]>) -> u8
+    ensures { ⊤ }
+{ 0 }
+
+#[total]
+pub fn recover(x: Result<[u8; 65], u8>) -> u8
+    requires { x ≢ Err 0 }
+    ensures { ⊤ }
+{ 0 }
+
+#[total]
+pub fn success(x: Result<u8, [u8; 65]>) -> u8
+    ensures { ⊤ }
+{ 0 }
+
+#[total]
+pub fn present(x: Option<[u8; 65]>) -> u8
+    requires { x ≢ None }
+    ensures { ⊤ }
+{ 0 }
+
+#[total]
+pub fn constant(x: Option<[u8; 65]>) -> u8
+    requires { x ≢ None }
+    ensures { result ≡ 0 }
+{ 0 }
+
+#[total]
+pub fn outcome() -> Result<[u8; 65], bool>
+    ensures { ⊤ }
+{ Err(false) }
+""")
+        found = {row["function"]: row for row in rows}
+        self.assertEqual(len(rows), 6)
+        for name, value in (("optional", "None"), ("recover", "Err(1)"), ("success", "Ok(0)")):
+            self.assertEqual(found[name]["verdict"], "loose", found[name])
+            self.assertEqual(found[name]["witness"]["inputs"], "x = " + value)
+        for name in ("present", "constant"):
+            self.assertEqual(found[name]["verdict"], "open", found[name])
+            self.assertIsNone(found[name]["witness"])
+            self.assertIn("[u8; 65]", found[name]["why"])
+        self.assertEqual(found["outcome"]["verdict"], "loose", found["outcome"])
+        witness = found["outcome"]["witness"]
+        self.assertEqual({witness["first"], witness["second"]}, {"result = Err(false)", "result = Err(true)"})
 
     def test_exact_inputs_survive_the_bounded_product(self):
         inputs = self.loose_input('''#![targets("x86_64-linux")]

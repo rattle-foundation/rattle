@@ -19816,13 +19816,26 @@ class _StTypes:
             return self.product([self.values(t, depth + 1, for_twins=for_twins)
                                  for t in _st_type_args(kind[1:-1])])
 
+        # A payload beyond the sampling bounds need not rule out the other arm.
+        missing = []
+
         def payloads(tag, payload):
             omit = [v[1] for v in excluded if isinstance(v, tuple) and v[:1] == (tag,)]
-            return self.values(payload, depth + 1, omit)
+            try:
+                return self.values(payload, depth + 1, omit)
+            except _StNoValues as why:
+                missing.append(why.args)
+                return []
+
+        def alternatives(values):
+            if missing and not any(v not in excluded for v in values):
+                raise _StNoValues(*missing[0])
+            return values
 
         option = re.match(r"^Option\s*<(.+)>$", kind)
         if option:
-            return [("None",)] + [("Some", v) for v in payloads("Some", option[1].strip())[:5]]
+            some = payloads("Some", option[1].strip())
+            return alternatives([("None",)] + [("Some", v) for v in some[:5]])
         bracket = _st_bracket(kind)
         if bracket and bracket[1] is not None:
             n = self.length(bracket[1])
@@ -19850,7 +19863,7 @@ class _StTypes:
                 return [(tag, v) for v in values[:3]]
 
             ok, err = _st_type_args(result.group(1))
-            return arm("Ok", ok) + arm("Err", err)
+            return alternatives(arm("Ok", ok) + arm("Err", err))
         # Twins need constructor facts for enum inputs, including fields that
         # facts() visits in tuples and structs. Other callers can use unit variants.
         if kind in self.enums and (kind not in self.ctors or
