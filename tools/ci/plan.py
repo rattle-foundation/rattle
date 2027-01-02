@@ -161,6 +161,7 @@ class Plan:
         self.postgres = False          # the PostgreSQL crate, and so its framing proof, changed
         self.spec_checks = False       # the second-spec checks under rattle/benchmarks/everyday/ changed
         self.rechecked = False         # proofs that the proved kernel rechecks changed
+        self.win_antt = False          # the AnTT files of win-model changed
         self.antt_any = False
         self.stack_files = []
         self.bazel_pkgs = set()
@@ -304,6 +305,8 @@ class Plan:
             self.docs = True
             return self.note(path, "model docs")
         self.lean.add(model)
+        if model == "win-model" and "/antt/" in path:
+            self.win_antt = True
         if path.startswith("x86-model/x86/lean/"):
             self.lean.add("win-model")  # win-call imports it
         self.note(path, f"lean model {model}" + (f" ({name})" if name else ""))
@@ -327,7 +330,7 @@ class Plan:
         slow = [c for c in crates if c not in fast]
         run = bool(crates) or self.antt_any or self.antt_lib or bool(self.full)
         return {"run": run, "all": bool(self.antt_all or self.full), "crates": crates, "fast": sorted(fast), "slow": sorted(slow),
-                "lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.full), "seconds": round(sum(sec(c) for c in crates))}
+                "lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.win_antt or self.full), "seconds": round(sum(sec(c) for c in crates))}
 
     def stack(self, everything):
         """Which stack crates to test, whether controls run, on how many parts."""

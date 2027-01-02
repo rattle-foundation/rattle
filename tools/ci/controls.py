@@ -80,10 +80,10 @@ CONTROLS = [
     (CI + "proof_reuse.py", "2 * option(\"optimize_too\")", "option(\"optimize_too\")",
      "test_proof_reuse", "test_bazel_variants_and_globs"),
     # --- plan.py: the mounts' source must select the AnTT proofs job
-    (CI + "plan.py", '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.full),', '"lib": bool(self.antt_lib or self.postgres or self.spec_checks or self.rechecked or self.full),',
+    (CI + "plan.py", '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.win_antt or self.full),', '"lib": bool(self.antt_lib or self.postgres or self.spec_checks or self.rechecked or self.win_antt or self.full),',
      "test_plan", "test_the_reference_mounts_and_their_source_select_the_library_check_only"),
     # --- plan.py: the everyday spec-checks project must select it too, and the job must check it with no axiom
-    (CI + "plan.py", '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.full),', '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.rechecked or self.full),',
+    (CI + "plan.py", '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.win_antt or self.full),', '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.rechecked or self.win_antt or self.full),',
      "test_plan", ("test_the_everyday_spec_checks_select_the_library_check_and_no_antt_test",
                    "test_the_everyday_spec_checks_rule_and_the_unread_rule_meet_without_taking_from_each_other",
                    "test_a_green_ci_ok_needs_the_everyday_spec_checks_checked_never_a_silent_skip")),
@@ -92,7 +92,7 @@ CONTROLS = [
     (WF, '          if got != ("accepted", [], []):\n', '          if False:\n',
      "test_plan", "test_the_antt_job_checks_the_everyday_spec_checks_with_the_checker_it_built"),
     # --- plan.py: the PostgreSQL crate must select it too, for the framing proof, and the job must check that proof
-    (CI + "plan.py", '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.full),', '"lib": bool(self.antt_lib or self.mounts or self.spec_checks or self.rechecked or self.full),',
+    (CI + "plan.py", '"lib": bool(self.antt_lib or self.mounts or self.postgres or self.spec_checks or self.rechecked or self.win_antt or self.full),', '"lib": bool(self.antt_lib or self.mounts or self.spec_checks or self.rechecked or self.win_antt or self.full),',
      "test_plan", ("test_the_postgres_crate_selects_the_library_check_and_no_antt_test",
                    "test_a_green_ci_ok_needs_the_framing_proof_checked_never_a_silent_skip",
                    "test_the_postgres_rule_and_the_quiet_stack_rule_meet_without_taking_from_each_other")),
@@ -3078,15 +3078,18 @@ def apply(base, rel, old, new):
 # Where the test modules of the controls are. The last two are for a module that no other folder has, and for bugs in cargo-rattle.
 # The checks that ran only by hand before (extra_proofs.py, stack_rattle.py, antt-mathlib): rows in a block of their own.
 CONTROLS += [
+    # The AnTT files of win-model select the Lean job alone.
+    (CI + "plan.py", '            self.win_antt = True', '            pass',
+     "test_plan", "test_the_antt_files_of_the_windows_models_select_the_job_that_checks_them"),
     # The disk model's planted errors are no longer run.
     (".github/workflows/ci.yml", '        run: python3 -B tools/ci/extra_proofs.py disk antt/target/release/antt\n', '        run: true\n',
-     "test_extra_proofs", "test_the_job_of_the_release_build_runs_it"),
+     "test_extra_proofs", "test_the_job_of_the_release_build_runs_both"),
     # A group of planted errors that fails is forgotten.
     (CI + "extra_proofs.py", '        if run(command, cwd=root):', '        if run(command, cwd=root) and False:',
-     "test_extra_proofs", "test_every_group_runs_also_after_one_has_failed"),
+     "test_extra_proofs", ("test_every_group_runs_also_after_one_has_failed", "test_every_library_is_checked_and_a_refused_one_is_a_failure")),
     # Nothing found to check is a pass.
     (CI + "extra_proofs.py", '    if not todo:', '    if False:',
-     "test_extra_proofs", "test_no_group_is_a_failure"),
+     "test_extra_proofs", ("test_no_group_is_a_failure", "test_no_library_is_a_failure")),
 ]
 
 FOLDERS = (".github/scripts", "tools/packages", "rattle/bazel", "tools/proofs", "stack/deploy/live", "tools/release", "tools/partners", "tools/contracts", "rattle/bootstrap/release",

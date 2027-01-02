@@ -765,6 +765,12 @@ class Rattle(unittest.TestCase):
         self.assertEqual([t for t in plan(["antt/README.md"])["not_run"] if "nightly" in t], [])
         self.assertEqual([t for t in plan(["rattle/library/core/a.rt"])["not_run"] if "nightly" in t], [])
 
+    def test_the_antt_files_of_the_windows_models_select_the_job_that_checks_them(self):
+        for f in ("win-model/win-user/antt/WinUser/Api.antt", "win-model/win-call/antt/antt-project.json"):
+            self.assertIn("antt-proofs", plan([f])["required"], f)
+        for f in ("win-model/win-user/lean/WinUser.lean", "win-model/win-user/antt/README.md"):
+            self.assertNotIn("antt-proofs", plan([f])["required"], f)
+
     def test_a_model_change_requires_the_lean_job(self):
         self.assertIn("lean", plan(["ptx-model/PTXModel/Main.lean"])["required"])
         self.assertNotIn("lean", plan(["antt/crates/core/src/lib.rs"])["required"])
