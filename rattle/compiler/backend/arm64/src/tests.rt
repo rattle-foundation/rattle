@@ -9,10 +9,10 @@ use crate::arm64::Width;
 use crate::data::{Interner, only_function};
 use crate::emit::{Home, atomic_width, begins_in_the_end, compile_function, place_homes, read_variant, refuse_missing};
 use crate::arm64::{
-    BASE_REG, Cond, FP, LIMIT_REG, LR, NOP, RET, SP, X0, X1, X2, X3, X4, X6, X8, X9, X10, X11, X12, X13, X15, X16, X17,
-    X19, X20, X21, XZR, add_imm, add_reg, adr, b_cond, b_rel, bl_rel, blr, br, brk, cbnz, cbz, cmn_imm, cmp_imm, cmp_reg,
-    csel, cset, ldp_off, ldr_uoff, ldur, lsr_imm, mov_reg, mov_sp, movk, movn, movz, mul, orr_reg, stp_off, stp_pre,
-    str_uoff, stur, sub_imm, sub_reg, sub_sp_reg, svc, sxt, uxt,
+    BASE_REG, Cond, FP, LIMIT_REG, LR, NOP, RET, SP, X0, X1, X2, X3, X4, X5, X6, X8, X9, X10, X11, X12, X13, X14, X15, X16,
+    X17, X19, X20, X21, XZR, add_imm, add_reg, adr, b_cond, b_rel, bl_rel, blr, br, brk, cbnz, cbz, cmn_imm, cmp_imm, cmp_reg,
+    csel, cset, ldp_off, ldr_uoff, ldur, lsr_imm, mov_reg, mov_sp, movk, movn, movz, msub, mul, orr_reg, sdiv, stp_off,
+    stp_pre, str_uoff, stur, sub_imm, sub_reg, sub_sp_reg, svc, sxt, udiv, uxt,
 };
 use crate::buf::{
     CodeBuf, FixupKind, IMPORT_POINTER, ItemKey, KIND_FOREIGN_ADAPTER, KIND_FUNCTION, KIND_RUNTIME, KIND_STATIC,
@@ -628,6 +628,48 @@ fn a_signal_action_is_passed_to_arm64_linux_as_it_is() {
 #[test]
 fn a_signal_mask_is_passed_to_arm64_linux_as_it_is() {
     assert_eq!(linux_runtime::emit_syscall("rt_sigprocmask").words[..], [movz(X8, 135, 0), svc(0), RET]);
+}
+
+#[test]
+fn the_time_of_day_is_passed_to_arm64_linux_as_it_is() {
+    assert_eq!(linux_runtime::emit_syscall("gettimeofday").words[..], [movz(X8, 169, 0), svc(0), RET]);
+}
+
+/// The kernel's `select` takes a million microseconds or more, and refuses a negative time. It writes what is left.
+#[test]
+fn select_is_pselect6_on_arm64_linux_and_gives_the_time_that_is_left() {
+    let b = linux_runtime::emit_syscall("select");
+    assert!(b.failure().is_none());
+    assert_eq!(b.words[..], [
+        sub_imm(SP, SP, 16),
+        movz(X5, 0, 0),
+        mov_reg(X9, X4),
+        cbz(X9, 11),
+        // From seconds and microseconds to seconds and nanoseconds
+        ldp_off(X10, X11, X9, 0),
+        movz(X12, 0x4240, 0),
+        movk(X12, 0xf, 1),
+        sdiv(X13, X11, X12),
+        add_reg(X10, X10, X13),
+        msub(X11, X13, X12, X11),
+        movz(X12, 1000, 0),
+        mul(X11, X11, X12),
+        stp_off(X10, X11, SP, 0),
+        mov_sp(X4, SP),
+        movz(X8, 72, 0),
+        svc(0),
+        cbz(X9, 8),
+        // And back, if either number has changed
+        ldp_off(X13, X14, SP, 0),
+        cmp_reg(X13, X10),
+        b_cond(Cond::Ne, 3),
+        cmp_reg(X14, X11),
+        b_cond(Cond::Eq, 3),
+        udiv(X14, X14, X12),
+        stp_off(X13, X14, X9, 0),
+        add_imm(SP, SP, 16),
+        RET,
+    ]);
 }
 
 #[test]

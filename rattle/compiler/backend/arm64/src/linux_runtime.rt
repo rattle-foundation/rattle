@@ -145,6 +145,7 @@ const SYS_UNAME: u32 = 160;
 const SYS_GETRUSAGE: u32 = 165;
 const SYS_UMASK: u32 = 166;
 const SYS_PRCTL: u32 = 167;
+const SYS_GETTIMEOFDAY: u32 = 169;
 pub(crate) const SYS_GETPID: u32 = 172;
 const SYS_GETPPID: u32 = 173;
 const SYS_GETUID: u32 = 174;
@@ -654,6 +655,41 @@ fn emit_epoll_wait(b: &mut CodeBuf, nr: u32) {
     b.emit(RET);
 }
 
+/// aarch64 Linux has no `select`, so this is `pselect6` with a `timespec` on the stack in place of the `timeval` at `X4`.
+/// Both write the time that is left. It goes back into the `timeval`, unless the kernel left the `timespec` alone.
+fn emit_select(b: &mut CodeBuf) {
+    let call = b.new_label();
+    let write_back = b.new_label();
+    let done = b.new_label();
+    b.emit(sub_imm(SP, SP, 16));
+    b.emit(movz(X5, 0, 0)); // no signal mask
+    b.emit(mov_reg(X9, X4));
+    b.cbz(X9, call);
+    b.emit(ldp_off(X10, X11, X9, 0));
+    b.load_imm(X12, 1_000_000);
+    b.emit(sdiv(X13, X11, X12));
+    b.emit(add_reg(X10, X10, X13));
+    b.emit(msub(X11, X13, X12, X11));
+    b.emit(movz(X12, 1000, 0));
+    b.emit(mul(X11, X11, X12)); // a negative one stays so, and the kernel refuses it
+    b.emit(stp_off(X10, X11, SP, 0));
+    b.emit(mov_sp(X4, SP));
+    b.bind(call);
+    emit_svc(b, SYS_PSELECT6);
+    b.cbz(X9, done);
+    b.emit(ldp_off(X13, X14, SP, 0));
+    b.emit(cmp_reg(X13, X10));
+    b.b_cond(Cond::Ne, write_back);
+    b.emit(cmp_reg(X14, X11));
+    b.b_cond(Cond::Eq, done);
+    b.bind(write_back);
+    b.emit(udiv(X14, X14, X12));
+    b.emit(stp_off(X13, X14, X9, 0));
+    b.bind(done);
+    b.emit(add_imm(SP, SP, 16));
+    b.emit(RET);
+}
+
 fn lookup_direct_syscall(name: &str) -> Option<u32> {
     if name.starts_with("setsockopt_") {
         return Some(SYS_SETSOCKOPT);
@@ -747,6 +783,7 @@ fn lookup_direct_syscall(name: &str) -> Option<u32> {
         "fcntl" => Some(SYS_FCNTL),
         "ioctl" => Some(SYS_IOCTL),
         "nanosleep" => Some(SYS_NANOSLEEP),
+        "gettimeofday" => Some(SYS_GETTIMEOFDAY),
         "clock_gettime" => Some(SYS_CLOCK_GETTIME),
         "clock_getres" => Some(SYS_CLOCK_GETRES),
         "clock_nanosleep" => Some(SYS_CLOCK_NANOSLEEP),
@@ -1068,6 +1105,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(add_imm(SP, SP, 16));
             b.emit(RET);
         }
+        "select" => emit_select(&mut b),
         "epoll_create" => {
             b.emit(movz(X0, 0, 0));
             emit_svc(&mut b, SYS_EPOLL_CREATE1);
