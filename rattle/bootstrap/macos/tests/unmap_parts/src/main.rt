@@ -17,6 +17,11 @@ unsafe fn at(start: *mut u8, offset: usize) -> *mut u8 {
     unsafe { with_addr(start, addr(start) + offset) }
 }
 
+/// Whether the page of 16 KiB at this offset is mapped.
+unsafe fn is_mapped(start: *mut u8, offset: usize) -> bool {
+    unsafe { msync(at(start, offset), 4 * PART, 1) == 0 }
+}
+
 fn main() -> u8 {
     unsafe {
         let start = map_pages(12 * PART);
@@ -48,16 +53,22 @@ fn main() -> u8 {
         if load(high as *const u8) != 23 {
             return 5;
         }
-        // The whole page between is gone.
-        if msync(at(start, 4 * PART), 4 * PART, 1) != -1 {
+        // The whole page between is gone, and the first one is still there.
+        if is_mapped(start, 4 * PART) {
             return 6;
+        }
+        if !is_mapped(start, 0) {
+            return 7;
         }
 
         // An end inside a part goes up to the part's end, as on Linux.
         let other = map_pages(8 * PART);
+        if addr(other) == 0 {
+            return 8;
+        }
         unmap_pages(at(other, 4 * PART), 3 * PART + 1);
-        if msync(at(other, 4 * PART), 4 * PART, 1) != -1 {
-            return 7;
+        if is_mapped(other, 4 * PART) {
+            return 9;
         }
         42
     }

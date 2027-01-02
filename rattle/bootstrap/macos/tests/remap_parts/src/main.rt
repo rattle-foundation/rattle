@@ -75,6 +75,15 @@ fn main() -> u8 {
         if msync(at(last, 4 * PART), 4 * PART, 1) != 0 || load(at(last, 9 * PART) as *const u8) != 29 {
             return 11;
         }
+
+        // A range inside one page of 16 KiB leaves that page.
+        let inside = remap_pages(at(last, 9 * PART), PART, 2 * PART);
+        if addr(inside) == 0 || load(inside as *const u8) != 29 {
+            return 12;
+        }
+        if load(at(last, 9 * PART) as *const u8) != 29 {
+            return 13;
+        }
         42
     }
 }

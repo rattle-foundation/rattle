@@ -4,6 +4,8 @@
 //! `nanosleep` with no time to sleep says EFAULT, as on Linux, and the program goes on.
 
 #![dialect(Rust)]
+// Windows reads the time without a look at its place.
+#![targets("x86_64-linux")]
 
 use std::os::linux;
 
@@ -11,9 +13,10 @@ use std::os::linux;
 const FAULT: isize = -14;
 
 fn main() {
-    let mut left = [0u8; 16];
+    let mut left = [7u8; 16];
     assert!(linux::nanosleep(None, None) == FAULT);
     assert!(linux::nanosleep(None, Some(&mut left)) == FAULT);
+    assert!(left == [7; 16]);
     // A time of zero is slept.
     assert!(linux::nanosleep(Some(&[0; 16]), None) == 0);
 }

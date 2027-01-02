@@ -9,10 +9,12 @@
 use std::os::linux;
 
 fn main() {
-    let mut bytes = [0u8; 600];
-    assert!(linux::getrandom(&mut bytes, 0) == 600);
+    let mut bytes = [0u8; 700];
+    assert!(linux::getrandom(&mut bytes[..600], 0) == 600);
     assert!(bytes[0..256] != [0; 256]);
     assert!(bytes[256..512] != [0; 256]);
     // The last part is short.
     assert!(bytes[512..600] != [0; 88]);
+    // What isn't lent stays as it was.
+    assert!(bytes[600..700] == [0; 100]);
 }

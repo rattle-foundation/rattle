@@ -217,15 +217,12 @@ pub fn emit_unmap_pages() -> CodeBuf {
     b
 }
 
-/// Maps anew, copies, and then gives the old range back. `munmap` takes each page of 16 KiB that its range touches,
-/// and the program may remap any of the language's pages of 4 KiB. So of the old range, which ends at the next 4 KiB
-/// as on Linux, only the pages that lie whole in it are unmapped, and the others stay mapped. A start that is not a
-/// multiple of 4 KiB gives null and changes nothing, as on Linux.
+/// Maps anew, copies, and then gives the old range back through `unmap_pages`, which keeps each page of 16 KiB that
+/// lies only partly in it. A start that is not a multiple of 4 KiB gives null and changes nothing, as on Linux.
 pub fn emit_remap_pages() -> CodeBuf {
     let mut b = CodeBuf::new();
     let fail = b.new_label();
     let done = b.new_label();
-    let kept = b.new_label();
     b.emit(stp_pre(FP, LR, SP, -6));
     b.emit(stp_off(X19, X20, SP, 2));
     b.emit(stp_off(X21, X22, SP, 4));
@@ -256,20 +253,9 @@ pub fn emit_remap_pages() -> CodeBuf {
     b.emit(mov_reg(X12, X20));
     b.emit_memcpy_up(X10, X11, X12);
 
-    // X10: where the last whole page of the old range ends. X11: where the first one starts.
-    b.emit(add_reg(X10, X19, X20));
-    b.emit(add_imm(X10, X10, 4095));
-    b.load_imm(X9, 16383);
-    b.emit(add_reg(X11, X19, X9));
-    b.load_imm(X9, !16383u64);
-    b.emit(and_reg(X10, X10, X9));
-    b.emit(and_reg(X11, X11, X9));
-    b.emit(cmp_reg(X11, X10));
-    b.b_cond(Cond::Hs, kept);
-    b.emit(mov_reg(X0, X11));
-    b.emit(sub_reg(X1, X10, X11));
-    b.call_import(IMP_MUNMAP);
-    b.bind(kept);
+    b.emit(mov_reg(X0, X19));
+    b.emit(mov_reg(X1, X20));
+    b.call_item(rt_key(RT_UNMAP_PAGES));
     b.emit(mov_reg(X0, X22));
     b.b(done);
 
@@ -1911,7 +1897,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(RET);
         }
         CallKind::Nanosleep => {
-            // Linux answers a null time to sleep with EFAULT. It must not reach libc, which reads it.
+            // Linux answers a null time to sleep with EFAULT, and Darwin's nanosleep with EINVAL.
             let fault = b.new_label();
             b.cbz(X0, fault);
             b.emit(stp_pre(FP, LR, SP, -2));
@@ -2233,8 +2219,8 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
         }
         CallKind::Getrandom => {
             // getentropy gives at most 256 bytes a call and Linux fills the whole buffer, so this asks until it is
-            // full. One call gives at most 0x1ffffff bytes on Linux. X19 is the buffer, X20 its size, X21 what is
-            // done and X22 the part that is asked for.
+            // full. One call gives at most 0x7ffff000 bytes on Linux, as a read does. X19 is the buffer, X20 its
+            // size, X21 what is done and X22 the part that is asked for.
             let refused = b.new_label();
             let fits = b.new_label();
             let next = b.new_label();
@@ -2249,7 +2235,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             enter(&mut b);
             b.emit(mov_reg(X19, X0));
             b.emit(mov_reg(X20, X1));
-            b.load_imm(X9, 0x01FF_FFFF);
+            b.load_imm(X9, 0x7FFF_F000);
             b.emit(cmp_reg(X20, X9));
             b.b_cond(Cond::Ls, fits);
             b.emit(mov_reg(X20, X9));
@@ -2270,7 +2256,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.cbnz(X0, failed);
             b.emit(add_reg(X21, X21, X22));
             b.b(next);
-            // As on Linux, an error after some bytes gives their number.
+            // As on Linux, an error after some bytes gives their number, here of whole parts.
             b.bind(failed);
             b.cbnz(X21, done);
             check_posix_error(&mut b);
