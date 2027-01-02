@@ -42,6 +42,7 @@ Some of the older notes have bare numbers in their text that don't fit the issue
 | [0000-package-index](0000-package-index.md) | An index of packages | [#28](https://github.com/rattle-foundation/rattle/issues/28) |
 | [0000-packages](0000-packages.md) | `cargo rattle` and packages | None yet |
 | [0000-ptx-backend](0000-ptx-backend.md) | Compiling kernels to PTX | [#41](https://github.com/rattle-foundation/rattle/issues/41) |
+| [0000-processes](0000-processes.md) | Starting another program: what a proof may claim | [#91](https://github.com/rattle-foundation/rattle/issues/91) |
 | [0000-python-interop](0000-python-interop.md) | Calling proved Rattle code from Python | [#43](https://github.com/rattle-foundation/rattle/issues/43) |
 | [0000-source-validation](0000-source-validation.md) | Checking the source against the MIR after every compile | none yet |
 | [0000-wasm-target](0000-wasm-target.md) | WebAssembly with WASI | [#34](https://github.com/rattle-foundation/rattle/issues/34) |
