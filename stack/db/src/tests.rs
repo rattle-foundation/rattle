@@ -870,3 +870,97 @@ fn an_answer_is_printed_a_row_a_line_and_only_a_reader_that_has_gone_is_no_error
         }
     }
 }
+
+#[test]
+fn alter_table_add_column_works_rolls_back_and_persists() {
+    let path = scratch("alter-table");
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", &[]).unwrap();
+    db.execute("INSERT INTO item VALUES (?, ?)", &[int(1), text("tea")]).unwrap();
+
+    // Outside a transaction: existing rows receive NULL.
+    db.execute("ALTER TABLE item ADD COLUMN note TEXT;", &[]).unwrap();
+    let got = db.execute("SELECT * FROM item ORDER BY id", &[]).unwrap();
+    assert_eq!(got.columns, vec!["id", "name", "note"]);
+    assert_eq!(got.rows, vec![vec![int(1), text("tea"), Value::Null]]);
+
+    // Inside a transaction: visible before ROLLBACK, removed after it.
+    db.execute("BEGIN", &[]).unwrap();
+    db.execute("alter table item add column temp integer", &[]).unwrap();
+    assert_eq!(db.execute("SELECT * FROM item", &[]).unwrap().columns, vec!["id", "name", "note", "temp"]);
+    db.execute("ROLLBACK", &[]).unwrap();
+    let after_rollback = db.execute("SELECT * FROM item", &[]).unwrap();
+    assert_eq!(after_rollback.columns, vec!["id", "name", "note"]);
+    assert_eq!(after_rollback.rows, vec![vec![int(1), text("tea"), Value::Null]]);
+    assert!(db.execute("SELECT temp FROM item", &[]).unwrap_err().contains("no column temp"));
+
+    // Inside a transaction: COMMIT persists across closing and reopening.
+    db.execute("BEGIN", &[]).unwrap();
+    db.execute("ALTER TABLE item ADD COLUMN score INT", &[]).unwrap();
+    db.execute("INSERT INTO item VALUES (?, ?, ?, ?)", &[int(2), text("coffee"), text("dark"), int(9)]).unwrap();
+    db.execute("COMMIT", &[]).unwrap();
+    drop(db);
+
+    let mut reopened = Database::open(&path).unwrap();
+    let got = reopened.execute("SELECT * FROM item ORDER BY id", &[]).unwrap();
+    assert_eq!(got.columns, vec!["id", "name", "note", "score"]);
+    assert_eq!(
+        got.rows,
+        vec![
+            vec![int(1), text("tea"), Value::Null, Value::Null],
+            vec![int(2), text("coffee"), text("dark"), int(9)],
+        ]
+    );
+    reopened.execute("UPDATE item SET note = ? WHERE id = ?", &[text("green"), int(1)]).unwrap();
+    assert_eq!(
+        reopened.execute("SELECT note FROM item WHERE id = 1", &[]).unwrap().rows,
+        vec![vec![text("green")]]
+    );
+
+    // NOT NULL is allowed on an empty table, and enforced on later inserts.
+    reopened.execute("CREATE TABLE empty (id INTEGER PRIMARY KEY)", &[]).unwrap();
+    reopened.execute("ALTER TABLE empty ADD COLUMN tag TEXT NOT NULL", &[]).unwrap();
+    assert!(reopened.execute("INSERT INTO empty (id) VALUES (1)", &[]).unwrap_err().contains("may not be NULL"));
+    reopened.execute("INSERT INTO empty VALUES (1, ?)", &[text("ok")]).unwrap();
+    assert_eq!(reopened.execute("SELECT * FROM empty", &[]).unwrap().rows, vec![vec![int(1), text("ok")]]);
+
+    // `alter`, `add` and `column` stay usable as table and column names.
+    reopened.execute("CREATE TABLE words (id INTEGER, add INTEGER)", &[]).unwrap();
+    reopened.execute("ALTER TABLE words ADD COLUMN column TEXT", &[]).unwrap();
+    reopened.execute("INSERT INTO words VALUES (1, 2, 'ok')", &[]).unwrap();
+    assert_eq!(reopened.execute("SELECT add, column FROM words", &[]).unwrap().rows, vec![vec![int(2), text("ok")]]);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn alter_table_add_column_refuses_bad_changes_without_altering_table() {
+    let path = scratch("alter-refused");
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)", &[]).unwrap();
+    db.execute("INSERT INTO item VALUES (1, 'tea')", &[]).unwrap();
+
+    for (sql, want) in [
+        ("ALTER TABLE nope ADD COLUMN x INTEGER", "no table nope"),
+        ("ALTER TABLE item ADD COLUMN code INTEGER PRIMARY KEY", "PRIMARY KEY"),
+        ("ALTER TABLE item ADD COLUMN code INTEGER PRIMARY KEY NOT NULL", "PRIMARY KEY"),
+        ("ALTER TABLE item ADD COLUMN note TEXT NOT NULL", "may not be NULL"),
+        ("ALTER TABLE item ADD COLUMN NAME TEXT", "named twice"),
+        ("ALTER TABLE item ADD COLUMN bad REAL", "INTEGER or TEXT"),
+        ("ALTER TABLE item ADD x INTEGER", "expected COLUMN"),
+        ("ALTER TABLE item DROP COLUMN name", "expected ADD"),
+    ] {
+        let err = db.execute(sql, &[]).unwrap_err();
+        assert!(err.contains(want), "{sql}: got {err:?}, wanted {want:?}");
+    }
+
+    // A failed ALTER TABLE inside a transaction preserves earlier changes.
+    db.execute("BEGIN", &[]).unwrap();
+    db.execute("INSERT INTO item VALUES (2, 'water')", &[]).unwrap();
+    assert!(db.execute("ALTER TABLE item ADD COLUMN note TEXT NOT NULL", &[]).is_err());
+    db.execute("COMMIT", &[]).unwrap();
+
+    let got = db.execute("SELECT * FROM item ORDER BY id", &[]).unwrap();
+    assert_eq!(got.columns, vec!["id", "name"]);
+    assert_eq!(got.rows, vec![vec![int(1), text("tea")], vec![int(2), text("water")]]);
+    let _ = std::fs::remove_file(&path);
+}

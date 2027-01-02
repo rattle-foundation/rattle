@@ -357,7 +357,7 @@ fn check_depth(statement: &Statement) -> Result<(), String> {
             exprs.extend(filter);
         }
         Statement::Delete { filter, .. } => exprs.extend(filter),
-        Statement::CreateTable { .. } | Statement::DropTable { .. } | Statement::Begin | Statement::Commit | Statement::Rollback => {}
+        Statement::CreateTable { .. } | Statement::DropTable { .. } | Statement::AlterTableAddColumn { .. } | Statement::Begin | Statement::Commit | Statement::Rollback => {}
     }
     exprs.into_iter().try_for_each(within_depth)
 }
@@ -410,6 +410,24 @@ pub(crate) fn run_changed(tables: &mut Tables, statement: &Statement, params: &[
                 return Err(format!("no table {name}"));
             }
             (Output::default(), there.is_some())
+        }
+        Statement::AlterTableAddColumn { table: name, column } => {
+            let table = tables.get_mut(name).ok_or_else(|| format!("no table {name}"))?;
+            if column.primary_key {
+                return Err("ALTER TABLE ADD COLUMN can't add a PRIMARY KEY".into());
+            }
+            if column.not_null && !table.rows.is_empty() {
+                return Err(format!("column {} may not be NULL in a table that has rows", column.name));
+            }
+            if table.columns.iter().any(|c| c.name == column.name) {
+                return Err(format!("column {} is named twice", column.name));
+            }
+            let table = Arc::make_mut(table);
+            table.columns.push(column.clone());
+            for row in &mut table.rows {
+                row.push(Value::Null);
+            }
+            (Output::default(), true)
         }
         Statement::Insert { table: name, columns, rows } => {
             let table = tables.get_mut(name).ok_or_else(|| format!("no table {name}"))?;

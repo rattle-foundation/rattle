@@ -21,7 +21,7 @@
 //! `analysis_tests.rs`, `having_tests.rs`, `order_tests.rs`, `expr_tests.rs`, `join/tests.rs`,
 //! `review_tests.rs` and `shared_tests.rs`:
 //! - SQL is CREATE TABLE (INTEGER and TEXT columns, PRIMARY KEY, NOT
-//!   NULL), DROP TABLE, INSERT, SELECT (WHERE, GROUP BY, HAVING, ORDER
+//!   NULL), DROP TABLE, ALTER TABLE ADD COLUMN, INSERT, SELECT (WHERE, GROUP BY, HAVING, ORDER
 //!   BY, LIMIT, OFFSET, `count(*)`, `count(expr)` and the aggregates
 //!   `sum`, `avg`, `min` and `max` in the SELECT list, HAVING and ORDER
 //!   BY), UPDATE and DELETE; anything else, and anything after the

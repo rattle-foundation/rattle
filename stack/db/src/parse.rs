@@ -3,7 +3,8 @@
 
 //! SQL text to a `Statement`. Pure.
 //!
-//! The statements: CREATE TABLE, DROP TABLE, INSERT, SELECT (WHERE, GROUP
+//! The statements: CREATE TABLE, DROP TABLE, ALTER TABLE ADD COLUMN, INSERT,
+//! SELECT (WHERE, GROUP
 //! BY, HAVING, ORDER BY, LIMIT and OFFSET, `count(*)`, `count(expr)` and
 //! the aggregates `sum`, `avg`, `min` and `max` in the SELECT list, HAVING
 //! and ORDER BY), UPDATE, DELETE, BEGIN, COMMIT and ROLLBACK, one per call,
@@ -180,6 +181,7 @@ pub struct Join {
 pub enum Statement {
     CreateTable { name: String, columns: Vec<ColumnDef>, if_not_exists: bool },
     DropTable { name: String, if_exists: bool },
+    AlterTableAddColumn { table: String, column: ColumnDef },
     Insert { table: String, columns: Option<Vec<String>>, rows: Vec<Vec<Expr>> },
     Select { table: String, alias: Option<String>, joins: Vec<Join>, picks: Vec<Pick>, filter: Option<Expr>, group: Vec<Expr>, having: Option<Expr>, order: Vec<(Expr, bool)>, limit: Option<Expr>, offset: Option<Expr> },
     Update { table: String, set: Vec<(String, Expr)>, filter: Option<Expr> },
@@ -481,6 +483,30 @@ impl Parser {
         }
     }
 
+    fn column_def(&mut self) -> Result<ColumnDef, String> {
+        let name = self.name()?;
+        let ty = if self.eat_word("integer") || self.eat_word("int") {
+            Type::Integer
+        } else if self.eat_word("text") {
+            Type::Text
+        } else {
+            return Err(format!("column {name}: the type must be INTEGER or TEXT"));
+        };
+        let (mut primary_key, mut not_null) = (false, false);
+        loop {
+            if self.eat_word("primary") {
+                self.word("key")?;
+                primary_key = true;
+            } else if self.eat_word("not") {
+                self.word("null")?;
+                not_null = true;
+            } else {
+                break;
+            }
+        }
+        Ok(ColumnDef { name, ty, primary_key, not_null: not_null || primary_key })
+    }
+
     fn statement(&mut self) -> Result<Statement, String> {
         let Some(Token::Word(first)) = self.next() else { return Err("expected a statement".into()) };
         match first.as_str() {
@@ -493,29 +519,7 @@ impl Parser {
                 }
                 let name = self.name()?;
                 self.symbol("(")?;
-                let columns = self.list(|p| {
-                    let name = p.name()?;
-                    let ty = if p.eat_word("integer") || p.eat_word("int") {
-                        Type::Integer
-                    } else if p.eat_word("text") {
-                        Type::Text
-                    } else {
-                        return Err(format!("column {name}: the type must be INTEGER or TEXT"));
-                    };
-                    let (mut primary_key, mut not_null) = (false, false);
-                    loop {
-                        if p.eat_word("primary") {
-                            p.word("key")?;
-                            primary_key = true;
-                        } else if p.eat_word("not") {
-                            p.word("null")?;
-                            not_null = true;
-                        } else {
-                            break;
-                        }
-                    }
-                    Ok(ColumnDef { name, ty, primary_key, not_null: not_null || primary_key })
-                })?;
+                let columns = self.list(Parser::column_def)?;
                 self.symbol(")")?;
                 Ok(Statement::CreateTable { name, columns, if_not_exists })
             }
@@ -526,6 +530,14 @@ impl Parser {
                     self.word("exists")?;
                 }
                 Ok(Statement::DropTable { name: self.name()?, if_exists })
+            }
+            "alter" => {
+                self.word("table")?;
+                let table = self.name()?;
+                self.word("add")?;
+                self.word("column")?;
+                let column = self.column_def()?;
+                Ok(Statement::AlterTableAddColumn { table, column })
             }
             "insert" => {
                 self.word("into")?;
