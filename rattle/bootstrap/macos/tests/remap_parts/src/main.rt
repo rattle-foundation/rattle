@@ -31,8 +31,8 @@ fn main() -> u8 {
         store(middle, 21);
         store(high, 23);
 
-        // The first 4 KiB, which shares its page with `low`.
-        let first = remap_pages(start, PART, 2 * PART);
+        // The first 4 KiB, which shares its page with `low`. The new size, a whole page, is not what goes back.
+        let first = remap_pages(start, PART, 4 * PART);
         if addr(first) == 0 {
             return 2;
         }
