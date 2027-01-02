@@ -109,6 +109,23 @@ class Build(unittest.TestCase):
                 self.assertEqual([Path(cwd).relative_to(Path(root) / "win-model").as_posix()
                                   for cmd, cwd in log if cmd[0] == "lake"], built)
 
+    def test_arm64_stops_on_a_failed_digit_pair_control(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "arm64-model"
+            folder.mkdir()
+            (folder / "lean-toolchain").write_text("leanprover/lean4:v4.33.1\n")
+            log = []
+            pair = ["lake", "env", "lean", "--run", "darwin/probes/digit_pair_controls.lean"]
+
+            def run(cmd, **kw):
+                result = runner("4.33.1", log)(cmd, **kw)
+                if cmd == pair:
+                    result.returncode = 5
+                return result
+
+            self.assertEqual(L.build("arm64-model", root, run), 5)
+            self.assertEqual(log[1:], [(["lake", "build"], folder), (pair, folder)])
+
     def test_arm64_runs_the_byte_load_probe_only_after_a_successful_build(self):
         for build, probe, image, expected in ((0, 0, 0, 0), (0, 0, 5, 5), (0, 7, 0, 7), (3, 0, 0, 3)):
             with self.subTest(build=build, probe=probe, image=image), tempfile.TemporaryDirectory() as root:
@@ -119,7 +136,7 @@ class Build(unittest.TestCase):
 
                 def run(cmd, **kw):
                     result = runner("4.33.1", log)(cmd, **kw)
-                    if cmd[0] == "lake":
+                    if cmd[0] == "lake" and cmd[-1] != "darwin/probes/digit_pair_controls.lean":
                         result.returncode = build if cmd[1] == "build" else probe
                     if cmd[0] == sys.executable:
                         result.returncode = image
@@ -128,6 +145,7 @@ class Build(unittest.TestCase):
                 self.assertEqual(L.build("arm64-model", root, run), expected)
                 calls = [(["lake", "build"], folder)]
                 if not build:
+                    calls.append((["lake", "env", "lean", "--run", "darwin/probes/digit_pair_controls.lean"], folder))
                     calls.append((["lake", "env", "lean", "--run", "darwin/probes/inline_read.lean"], folder))
                     if not probe:
                         calls.append(([sys.executable, "-B", "darwin/probes/tiny_image.py", "--example"], folder))

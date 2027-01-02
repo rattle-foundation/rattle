@@ -30,7 +30,13 @@ import Darwin.WriteSearch
 import Darwin.PositiveWrites
 import Darwin.ThroughMain
 import Darwin.Selected
+import Darwin.Acknowledged
 import Darwin.Commands
+import Darwin.FileResult
+import Darwin.FileOperands
+import Darwin.FileKernel
+import Darwin.FileLookup
+import Darwin.FileRelay
 import Darwin.TinyReturn
 import Darwin.TinyImage
 import Darwin.TinyClaim
@@ -46,7 +52,7 @@ import Darwin.Write.Install
 
 1. Scans non-internal-detail `Darwin.*` theorems, definitions, opaques, and axioms in the imported
    environment (`Darwin.Signature`, `Darwin.Rows`, `Darwin.Call`, `Darwin.Checks`, `Darwin.Read`, `Darwin.Exit`, `Darwin.Startup`, `Darwin.FileSum`, `Darwin.EntryPath`, `Darwin.StartupSearch`, `Darwin.ReadSearch`, `Darwin.InlineRead`, `Darwin.InlineAdd`, `Darwin.ReadAdd`, `Darwin.ReadWrite`, `Darwin.Reload`,
-   `Darwin.WriteSearch`, `Darwin.PositiveWrites`, `Darwin.ThroughMain`, `Darwin.Selected`,
+   `Darwin.WriteSearch`, `Darwin.PositiveWrites`, `Darwin.ThroughMain`, `Darwin.Selected`, `Darwin.Acknowledged`, `Darwin.FileReport`, `Darwin.FileResult`, `Darwin.FileKernel`, `Darwin.FileDigits`, `Darwin.FileLookup`, `Darwin.FileRelay`,
    `Darwin.Commands`, `Darwin.Placement`, `Darwin.Write.*`) and fails
    `lake build` if any is an `axiom` or rests on an axiom outside Lean's core three (`propext`,
    `Classical.choice`, `Quot.sound`) — catching `sorry` and `native_decide` in those declarations

@@ -47,6 +47,8 @@ def build(model, root=ROOT, runner=subprocess.run):
         if want != have:
             raise SystemExit(f"{folder} wants Lean {want}, and {have} is installed")
         status = runner(["lake", "build"], cwd=folder).returncode
+        if not status and model == "arm64-model":
+            status = runner(["lake", "env", "lean", "--run", "darwin/probes/digit_pair_controls.lean"], cwd=folder).returncode
         if status:
             return status
     if model != "arm64-model":

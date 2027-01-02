@@ -1156,7 +1156,8 @@ CONTROLS = [
     (CI + "lean.py", "    for sub in FOLDERS[model]:", "    for sub in FOLDERS[model][:1]:", "test_lean",
      "test_each_part_of_a_model_is_built_and_the_first_failure_ends_it"),
     (CI + "lean.py", "        if status:\n            return status", "        if False:\n            return status", "test_lean",
-     ("test_arm64_runs_the_byte_load_probe_only_after_a_successful_build", "test_each_part_of_a_model_is_built_and_the_first_failure_ends_it")),
+     ("test_arm64_runs_the_byte_load_probe_only_after_a_successful_build", "test_arm64_stops_on_a_failed_digit_pair_control",
+      "test_each_part_of_a_model_is_built_and_the_first_failure_ends_it")),
     (CI + "plan.py", '            self.lean.add("win-model")  # win-call imports it', "            pass",
      "test_plan", "test_a_change_to_the_x86_lean_also_builds_the_windows_models_that_import_it"),
     # --- workflow_rules.py: the new rules
