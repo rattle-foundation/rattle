@@ -1,4 +1,5 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2027.
 // SPDX-License-Identifier: Apache-2.0
 
 //! The files that a proving step's errors can be in.
@@ -108,7 +109,22 @@ impl<'a> Sources<'a> {
     #[never_panics]
     pub fn render(&self, errors: &[Error]) -> String {
         let mut report = String::new();
+        let mut projections = Vec::new();
+        let mut count = errors.len();
         for error in errors.iter().take(limits::MAX_PRINTED_ERRORS) {
+            if let Error::Antt(antt::Error::Rejected { location, message }) = error
+                && let Some(help) = self.length_projection(*location, message)
+            {
+                // The same type mismatch may be reported again after unfolding the slice model.
+                let key = (self.krate.place(*location), help);
+                if projections.contains(&key) {
+                    count = count.saturating_sub(1);
+                    continue;
+                }
+                report.push_str(&self.diagnostic(*location, &key.1));
+                projections.push(key);
+                continue;
+            }
             report.push_str(&match error {
                 Error::Antt(
                     antt::Error::Rejected { location, message }
@@ -341,7 +357,46 @@ impl<'a> Sources<'a> {
                 ),
             });
         }
-        render::with_count(&report, errors.len())
+        render::with_count(&report, count)
+    }
+
+    /// AnTT checks both the named slice model and its unfolding. Only advise on the
+    /// argument of `length` itself, not a list expected by an unrelated function.
+    #[never_panics]
+    fn length_projection(&self, at: Location, message: &str) -> Option<String> {
+        if !message.starts_with("expected type `List ") || !message.contains("of `length` (introduced at") {
+            return None;
+        }
+        let (_, actual) = message.lines().next()?.split_once("but this has type `")?;
+        let mutable = if actual.starts_with("Rattle.core.crate.declarations.slice-MutSlice-Value ")
+            || actual.starts_with("RattleOwnership.References.MutValue (List ")
+        {
+            true
+        } else if actual.starts_with("Rattle.core.crate.declarations.slice-RefSlice-Value ")
+            || actual.starts_with("RattleOwnership.References.RefValue (List ")
+        {
+            false
+        } else {
+            return None;
+        };
+        let place = self.krate.place(at);
+        let (_, file) = self.files.get(&place.file())?;
+        let name = file.find_snippet(0, place.span())?;
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let before = file.as_str().get(..place.span().start() as usize)?.trim_end();
+        let prefix = before.strip_suffix("length")?;
+        if let Some(c) = prefix.chars().next_back()
+            && !c.is_whitespace() && c != '(' && c != '{'
+        {
+            return None;
+        }
+        if mutable {
+            Some(format!("`length` needs a list, not a mutable reference\nhelp: use `length {name}.old` on entry or `length {name}.new` on return"))
+        } else {
+            Some(format!("`length` needs a list, not a reference\nhelp: write `length {name}.now`"))
+        }
     }
 
     /// The first line of `message` goes above the source, and the others below it.

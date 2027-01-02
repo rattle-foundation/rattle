@@ -99,6 +99,20 @@ sed -n 's/^ *\(.* as default_tactic\)$/\1/p' "$work/errors" > "$work/Lib.antt"
 proofs=(--antt "Lib.antt=$work/Lib.antt")
 proved "$halve"
 
+# The slice model and its unfolding are the same mistake, not two errors.
+told '#[total] fn f(v: &[u32]) -> usize ensures { result ≤ length v } { 0 }' \
+  '`length` needs a list, not a reference' 'help: write `length v.now`' 'found 1 error'
+but_not 'RefValue' 'RefSlice' 'implicit argument'
+[[ $(grep -c '^error:' "$work/errors") == 1 ]] || unexpected 'one diagnostic for a shared slice'
+told '#[total] fn f(v: &[u32]) -> usize ensures {result ≤ (length v)} { 0 }' \
+  'help: write `length v.now`' 'found 1 error'
+[[ $(grep -c '^error:' "$work/errors") == 1 ]] || unexpected 'one diagnostic inside parentheses'
+told '#[total] fn f(xs: &mut [u32]) -> usize ensures { result ≤ length xs } { 0 }' \
+  'help: use `length xs.old` on entry or `length xs.new` on return' 'found 1 error'
+but_not 'xs.now' 'MutValue'
+[[ $(grep -c '^error:' "$work/errors") == 1 ]] || unexpected 'one diagnostic for a mutable slice'
+proved '#[total] fn f(v: &[u32]) -> usize ensures { result ≤ length v.now } { 0 }'
+
 told 'fn f(a: u8) -> u8 { a + 1 } #[total] fn g(a: &u8) { while *a > 9 {} }' "its tactic doesn't prove" "proofs/ doesn't answer"
 but_not 'default_tactic'
 
