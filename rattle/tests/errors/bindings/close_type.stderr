@@ -1,0 +1,53 @@
+error: nothing named `Piont` is in scope
+  --> close_type.rt:12:12
+   |
+12 |     let _: Piont;
+   |            ^^^^^
+note: you may mean `crate::Point`
+
+error: nothing named `Pint` is in scope
+  --> close_type.rt:13:12
+   |
+13 |     let _: Pint;
+   |            ^^^^
+note: you may mean `crate::Point`
+
+error: nothing named `Pointt` is in scope
+  --> close_type.rt:14:12
+   |
+14 |     let _: Pointt;
+   |            ^^^^^^
+note: you may mean `crate::Point`
+
+error: nothing named `Poent` is in scope
+  --> close_type.rt:15:12
+   |
+15 |     let _: Poent;
+   |            ^^^^^
+note: you may mean `crate::Point`
+
+error: nothing named `Litter` is in scope
+  --> close_type.rt:16:12
+   |
+16 |     let _: Litter;
+   |            ^^^^^^
+
+error: nothing named `Secrett` is in scope
+  --> close_type.rt:17:12
+   |
+17 |     let _: Secrett;
+   |            ^^^^^^^
+
+error: nothing named `Other` is in scope
+  --> close_type.rt:18:12
+   |
+18 |     let _: Other;
+   |            ^^^^^
+
+error: nothing named `Stonex` is in scope
+  --> close_type.rt:19:12
+   |
+19 |     let _: Stonex;
+   |            ^^^^^^
+
+found 8 errors

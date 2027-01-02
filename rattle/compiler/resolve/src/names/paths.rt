@@ -1,9 +1,10 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2027.
 // SPDX-License-Identifier: Apache-2.0
 
 //! Finds the paths by which a name could be imported, for a message.
 
-use super::{Binding, NAMESPACES, Names, Target};
+use super::{Binding, NAMESPACES, Names, Namespace, Target};
 use crate::Definitions;
 use base::ItemId;
 use std::collections::HashSet;
@@ -23,7 +24,8 @@ impl Definitions {
         }
 
         let (names, mut found, mut paths) = (self.names(), HashSet::new(), Vec::new());
-        for (module, path) in &names.visible_modules() {
+        let modules = names.visible_modules();
+        for (module, path) in &modules {
             if paths.len() < SHOWN
                 && let Some(target) = names.visible_member(*module, name)
                 && found.insert(target.id())
@@ -31,11 +33,66 @@ impl Definitions {
                 paths.push(format!("{path}::{name}"));
             }
         }
+        // Keep an exact import, even when another name is very close. For a typo,
+        // prefer silence to choosing between two plausible targets.
+        if paths.is_empty() && let Some(path) = names.close_type(name, &modules) {
+            paths.push(path);
+        }
         paths
     }
 }
 
+/// One insertion, deletion, replacement or adjacent transposition, on characters.
+/// Short names and different initials are too easy to confuse.
+fn close(left: &str, right: &str) -> bool {
+    if left.chars().take(4).count() < 4 || left.chars().next() != right.chars().next() {
+        return false;
+    }
+    let (mut a, mut b) = (left.chars(), right.chars());
+    loop {
+        let (before_a, before_b) = (a.as_str(), b.as_str());
+        match (a.next(), b.next()) {
+            (None, None) => return false,
+            (Some(x), Some(y)) if x == y => {}
+            (x, y) => {
+                return a.as_str() == b.as_str()
+                    || before_a == b.as_str()
+                    || a.as_str() == before_b
+                    || (x.is_some() && y.is_some() && a.next() == y && b.next() == x && a.as_str() == b.as_str());
+            }
+        }
+    }
+}
+
 impl Names {
+    fn close_type(&self, name: &str, modules: &[Way]) -> Option<String> {
+        let mut found: Option<(Target, String)> = None;
+        for binding in self.added() {
+            let candidate = binding.name.as_str();
+            if binding.namespace != Namespace::Types || !matches!(binding.target, Target::Item(_))
+                || !self.can_see(self.root, binding.visibility) || !close(name, candidate)
+            {
+                continue;
+            }
+            if let Some((_, path)) = modules.iter().find(|(module, _)| *module == binding.parent)
+                && self.visible_member(binding.parent, candidate) == Some(binding.target)
+            {
+                // Imports can give one item several visible paths. Prefer a short one;
+                // a second item, not a second way to reach the first, is ambiguous.
+                let way = format!("{path}::{candidate}");
+                if let Some((target, best)) = &found {
+                    if *target != binding.target {
+                        return None;
+                    }
+                    if (best.len(), best.as_str()) <= (way.len(), way.as_str()) {
+                        continue;
+                    }
+                }
+                found = Some((binding.target, way));
+            }
+        }
+        found.map(|(_, path)| path)
+    }
     fn visible_member(&self, module: ItemId, name: &str) -> Option<Target> {
         for namespace in NAMESPACES {
             if let Ok(Some((target, visibility))) = self.member(module, name, namespace)

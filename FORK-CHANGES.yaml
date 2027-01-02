@@ -1804,6 +1804,7 @@ files:
   - {"path": "rattle/bootstrap/recheck/README.md", "change": "edited", "why": "Which kernel is the default"}
   - {"path": "rattle/bazel/antt_src.bzl", "change": "edited", "why": "Third-party crates are built with overflow checks, as Cargo does"}
   - {"path": "rattle/compiler/resolve/src/names/lookup.rt", "change": "edited", "why": "`super` goes on only after a module that the path is in"}
+  - {"path": "rattle/compiler/resolve/src/names/paths.rt", "change": "edited", "why": "Suggest one close visible type only when no exact import was found (#1630)"}
   - {"path": "antt/crates/antt-bytes/src/bytes.rs", "change": "edited", "why": "A number with more bits than 64 is refused, not cut"}
   - {"path": "antt/crates/antt-bytes/src/wire.rs", "change": "edited", "why": "A number with more bits than 128 is refused, not cut"}
   - {"path": "antt/crates/antt-text/src/wire.rs", "change": "edited", "why": "A number with more bits than 64 is refused, not cut"}
