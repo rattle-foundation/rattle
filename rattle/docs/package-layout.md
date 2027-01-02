@@ -17,6 +17,8 @@ Rattle package was a `.tar.gz` with the same files.) The release page is
 
 The name of a file never changes, only the tag does. The sums on the release page (GitHub shows them) and `SHA256SUMS` agree.
 
+The Windows-package workflow has an optional maintainer-triggered build-provenance attestation for its tested CI zip. If that option was used, verify the exact downloaded CI artifact with `gh attestation verify rattle-x86_64-windows.zip -R rattle-foundation/rattle --signer-workflow rattle-foundation/rattle/.github/workflows/windows-package.yml`. An attestation identifies a build; it is not an Authenticode signature, notarization, or evidence that an independently made release archive has the same bytes. Releases remain unsigned unless their maintainers explicitly state otherwise.
+
 ## Inside a package
 
 Every archive has one folder at the top, named like the archive without its ending (`rattle-x86_64-linux`, ...). No other path comes first.
