@@ -326,12 +326,36 @@ impl<'a> Generics<'a> {
             let value = self.values.evaluate(ty, &self.own)?;
             known.append(&mut self.lives_in(&self.components_of(&value), true));
         }
+        self.add_implied(&mut known);
         for life in lives {
             if !known.contains(life) {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// Adds what the header says to outlive one of these, and each associated type's whose trait's arguments all do.
+    fn add_implied(&self, known: &mut Vec<Region>) {
+        loop {
+            let before = known.len();
+            for (shorter, longer) in &self.lives.related {
+                if known.contains(shorter) && !known.contains(longer) {
+                    known.push(longer.clone());
+                }
+            }
+            for (name, life) in &self.lives.variables {
+                if let Some(all) = self.outlived_by_associated(name)
+                    && all.iter().all(|it| known.contains(it))
+                    && !known.contains(life)
+                {
+                    known.push(life.clone());
+                }
+            }
+            if known.len() == before {
+                return;
+            }
+        }
     }
 
     /// What else the header says of a bound's type, which its methods have to allow for.

@@ -288,6 +288,7 @@ impl<'a> Terms<'a> {
             let found = Components::of(&self.scope.evaluate(ty, &own)?);
             known.append(&mut self.scope.lives_in(&found, true));
         }
+        let known = self.outliving_meet(&known);
         for life in lives {
             if !known.contains(life) {
                 return Ok(false);

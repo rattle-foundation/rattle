@@ -164,7 +164,7 @@ impl<'a> Terms<'a> {
     }
 
     /// These, and each lifetime that the function's bounds say to outlive their meet.
-    fn outliving_meet(&self, meet: &[Region]) -> Vec<Region> {
+    pub(super) fn outliving_meet(&self, meet: &[Region]) -> Vec<Region> {
         let (joint, mut known) = (self.scope.joint_lives(), meet.to_vec());
         loop {
             let before = known.len();
